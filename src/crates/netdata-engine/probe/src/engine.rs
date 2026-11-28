@@ -1,7 +1,8 @@
 //! The probe as an engine: a node (`netdata-engine-rt`) serving the lab
-//! service, with a control socket through which the checks ask it for its
-//! links and its table of hosts, and make it call a node. Also the client
-//! side of that socket.
+//! service (to any caller) and the census (to callers above; versions 1 and
+//! 2, or version 1 only), with a control socket through which the checks ask
+//! it for its links and its table of hosts, make it call a node, and ask for
+//! the census of its subtree. Also the client side of that socket.
 //!
 //! The control protocol is one request line per connection, answered with
 //! lines, then the engine closes:
@@ -24,9 +25,23 @@
 //!   `ok <messages> <bytes> <complete|incomplete> <in-order|out-of-order> <milliseconds>`
 //!   once the stream ended (complete: exactly `count` messages arrived;
 //!   in order: message `i` carried sequence number `i`), or
-//!   `error <messages> <bytes> <reason>` with what had arrived.
+//!   `error <messages> <bytes> <reason>` with what had arrived;
+//! - `census <seconds>`: the engine's own census of its subtree
+//!   (`CensusService::subtree`: nobody asked before, the given time, its
+//!   newest version), answered with
+//!   `entry <machine guid> <outcome> <reported by> <version> <hostname>` per
+//!   entry, in the census's order, then `end <milliseconds>`; the outcome is
+//!   `answered`, `unreachable`, `link-lost`, `refused`, `deadline`,
+//!   `cancelled`, `unimplemented` or `service-error`, and the hostname `-`
+//!   when the entry has none; or `error <reason>`;
+//! - `call <machine guid> <seconds>`: one `Echo` call to that node through
+//!   `Manager::call`, marked `Repeat::Safe`, within the given time, answered
+//!   with `ok <milliseconds> ...` followed by what `echo` prints after `ok`,
+//!   or `error <milliseconds> <reason>`.
 //!
-//! A reason is the text of `netdata_engine_link::CallError`.
+//! A reason is the text of `netdata_engine_link::CallError`. The client
+//! waits for the answer of `census` and `call` as long as their time plus a
+//! margin.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -44,6 +59,8 @@ const CHANNEL_WAIT: Duration = Duration::from_secs(2);
 const ECHO_DEADLINE: Duration = Duration::from_secs(5);
 const COUNT_DEADLINE: Duration = Duration::from_secs(60);
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
+/// Beyond the time of a `census` or `call` request, for its answer to arrive.
+const REPLY_MARGIN: Duration = Duration::from_secs(5);
 const STOP_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(clap::Args)]
@@ -57,6 +74,9 @@ pub(crate) struct EngineArgs {
     /// The engine's name in the agent's logs.
     #[arg(long, default_value = "probe-engine")]
     name: String,
+    /// Serve version 1 of the census only; by default the engine has versions 1 and 2.
+    #[arg(long)]
+    census_v1_only: bool,
 }
 
 #[derive(clap::Args)]
@@ -64,7 +84,8 @@ pub(crate) struct ControlArgs {
     /// The directory of the engine's control socket.
     #[arg(long)]
     control: PathBuf,
-    /// The request: identity, links, hosts, echo <machine guid>, or count <machine guid> <count> <size>.
+    /// The request: identity, links, hosts, echo <machine guid>, count <machine guid> <count> <size>,
+    /// census <seconds>, or call <machine guid> <seconds>.
     #[arg(required = true, num_args = 1..)]
     request: Vec<String>,
 }
@@ -112,10 +133,13 @@ pub(crate) fn engine(args: &EngineArgs) -> std::process::ExitCode {
             name: args.name.clone(),
             manager: netdata_engine_link::ManagerConfig::default(),
         };
-        let node = netdata_engine_rt::Node::spawn(
-            config,
-            netdata_engine_link::lab::LabService::new().services(),
-        );
+        let newest = match args.census_v1_only {
+            true => netdata_engine_link::census::Version::V1,
+            false => netdata_engine_link::census::Version::V2,
+        };
+        let census = netdata_engine_link::census::CensusService::new(newest);
+        let services = census.add_to(netdata_engine_link::lab::LabService::new().services());
+        let node = netdata_engine_rt::Node::spawn(config, services);
 
         let mut terminate =
             tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
@@ -131,7 +155,7 @@ pub(crate) fn engine(args: &EngineArgs) -> std::process::ExitCode {
                 }
                 accepted = listener.accept() => match accepted {
                     Ok((stream, _)) => {
-                        tokio::spawn(serve(stream, node.clone(), start));
+                        tokio::spawn(serve(stream, node.clone(), census.clone(), start));
                     }
                     Err(e) => eprintln!("control socket: {e}"),
                 },
@@ -152,7 +176,12 @@ pub(crate) fn engine(args: &EngineArgs) -> std::process::ExitCode {
     std::process::ExitCode::from(code)
 }
 
-async fn serve(stream: tokio::net::UnixStream, node: netdata_engine_rt::Node, start: Instant) {
+async fn serve(
+    stream: tokio::net::UnixStream,
+    node: netdata_engine_rt::Node,
+    census: netdata_engine_link::census::CensusService,
+    start: Instant,
+) {
     let (reader, mut writer) = stream.into_split();
     let mut reader = tokio::io::BufReader::new(reader.take(1024));
     let mut line = String::new();
@@ -162,11 +191,16 @@ async fn serve(stream: tokio::net::UnixStream, node: netdata_engine_rt::Node, st
         Ok(Err(_)) | Err(_) => return,
     }
 
-    let reply = answer(line.trim(), &node, start).await;
+    let reply = answer(line.trim(), &node, &census, start).await;
     let _ = writer.write_all(reply.as_bytes()).await;
 }
 
-async fn answer(request: &str, node: &netdata_engine_rt::Node, start: Instant) -> String {
+async fn answer(
+    request: &str,
+    node: &netdata_engine_rt::Node,
+    census: &netdata_engine_link::census::CensusService,
+    start: Instant,
+) -> String {
     let words: Vec<&str> = request.split_whitespace().collect();
 
     match words.as_slice() {
@@ -206,7 +240,111 @@ async fn answer(request: &str, node: &netdata_engine_rt::Node, start: Instant) -
             (Ok(count), Ok(size)) => count_from(node, peer, count, size).await,
             _ => "error 0 0 count and size must be numbers\n".to_string(),
         },
+        ["census", seconds] => match seconds.parse() {
+            Ok(seconds) => census_of(node, census, Duration::from_secs(seconds)).await,
+            Err(_) => "error the time must be a number of seconds\n".to_string(),
+        },
+        ["call", peer, seconds] => match seconds.parse() {
+            Ok(seconds) => call(node, peer, Duration::from_secs(seconds)).await,
+            Err(_) => "error 0 the time must be a number of seconds\n".to_string(),
+        },
         _ => "error unknown request\n".to_string(),
+    }
+}
+
+/// What the `Echo` handler saw, as `echo` and `call` print it after `ok`.
+fn echoed(reply: lab::EchoReply) -> String {
+    let caller = reply.caller.unwrap_or_default();
+    let direction = match lab::caller::Direction::try_from(caller.direction) {
+        Ok(lab::caller::Direction::Child) => "child",
+        Ok(lab::caller::Direction::Parent) => "parent",
+        _ => "unknown",
+    };
+    let passed = match caller.passed {
+        true => "passed",
+        false => "direct",
+    };
+    format!(
+        "{} {direction} {} {} {passed} {}",
+        caller.machine_guid, reply.request_id, caller.origin, caller.hostname
+    )
+}
+
+async fn census_of(
+    node: &netdata_engine_rt::Node,
+    census: &netdata_engine_link::census::CensusService,
+    within: Duration,
+) -> String {
+    let Some(manager) = node.manager() else {
+        return "error the engine has not attached yet\n".to_string();
+    };
+
+    let started = Instant::now();
+    let Some(entries) = census.subtree(&manager, &[], within, census.newest()).await else {
+        return "error the engine's manager is gone\n".to_string();
+    };
+    let millis = started.elapsed().as_millis();
+
+    let mut reply = String::new();
+    for entry in entries {
+        let hostname = match entry.hostname.as_str() {
+            "" => "-",
+            hostname => hostname,
+        };
+        reply.push_str(&format!(
+            "entry {} {} {} {} {hostname}\n",
+            entry.machine_guid,
+            outcome_word(entry.outcome),
+            entry.reported_by,
+            entry.version
+        ));
+    }
+    reply.push_str(&format!("end {millis}\n"));
+    reply
+}
+
+fn outcome_word(outcome: i32) -> &'static str {
+    use netdata_engine_link::census::v2::Outcome;
+
+    match Outcome::try_from(outcome) {
+        Ok(Outcome::Answered) => "answered",
+        Ok(Outcome::Unreachable) => "unreachable",
+        Ok(Outcome::LinkLost) => "link-lost",
+        Ok(Outcome::Refused) => "refused",
+        Ok(Outcome::Deadline) => "deadline",
+        Ok(Outcome::Cancelled) => "cancelled",
+        Ok(Outcome::Unimplemented) => "unimplemented",
+        Ok(Outcome::ServiceError) => "service-error",
+        // never made by the census; a check that meets it fails on the word
+        Ok(Outcome::Unspecified) | Err(_) => "unspecified",
+    }
+}
+
+async fn call(node: &netdata_engine_rt::Node, peer: &str, within: Duration) -> String {
+    let Some(manager) = node.manager() else {
+        return "error 0 the engine has not attached yet\n".to_string();
+    };
+
+    let started = Instant::now();
+    let outcome = manager
+        .call(
+            peer,
+            within,
+            netdata_engine_link::Repeat::Safe,
+            |channel| async move {
+                let request = lab::EchoRequest {
+                    payload: b"probe".to_vec().into(),
+                    delay_ms: 0,
+                };
+                lab::lab_client::LabClient::new(channel).echo(request).await
+            },
+        )
+        .await;
+    let millis = started.elapsed().as_millis();
+
+    match outcome {
+        Ok(reply) => format!("ok {millis} {}\n", echoed(reply.into_inner())),
+        Err(e) => format!("error {millis} {e}\n"),
     }
 }
 
@@ -227,23 +365,7 @@ async fn echo(node: &netdata_engine_rt::Node, peer: &str) -> String {
     request.set_timeout(ECHO_DEADLINE);
 
     match client.echo(request).await {
-        Ok(reply) => {
-            let reply = reply.into_inner();
-            let caller = reply.caller.unwrap_or_default();
-            let direction = match lab::caller::Direction::try_from(caller.direction) {
-                Ok(lab::caller::Direction::Child) => "child",
-                Ok(lab::caller::Direction::Parent) => "parent",
-                _ => "unknown",
-            };
-            let passed = match caller.passed {
-                true => "passed",
-                false => "direct",
-            };
-            format!(
-                "ok {} {direction} {} {} {passed} {}\n",
-                caller.machine_guid, reply.request_id, caller.origin, caller.hostname
-            )
-        }
+        Ok(reply) => format!("ok {}\n", echoed(reply.into_inner())),
         Err(status) => format!("error {}\n", netdata_engine_link::CallError::from(status)),
     }
 }
@@ -313,13 +435,28 @@ async fn count_from(node: &netdata_engine_rt::Node, peer: &str, count: u64, size
 // --------------------------------------------------------------------------------------------------------------------
 // the client side
 
+/// How long the client waits for the answer to `request`: the time a
+/// `census` or `call` request names plus a margin, else a fixed time.
+fn reply_timeout(request: &str) -> Duration {
+    let words: Vec<&str> = request.split_whitespace().collect();
+    let seconds = match words.as_slice() {
+        ["census", seconds] | ["call", _, seconds] => seconds.parse::<u64>().ok(),
+        _ => None,
+    };
+
+    match seconds {
+        Some(seconds) => Duration::from_secs(seconds) + REPLY_MARGIN,
+        None => REPLY_TIMEOUT,
+    }
+}
+
 /// Sends one request to the engine whose control socket is under `dir`.
 pub(crate) fn request(dir: &Path, request: &str) -> Result<String, String> {
     let path = socket_path(dir);
     let mut stream = std::os::unix::net::UnixStream::connect(&path)
         .map_err(|e| format!("cannot connect to {}: {e}", path.display()))?;
     stream
-        .set_read_timeout(Some(REPLY_TIMEOUT))
+        .set_read_timeout(Some(reply_timeout(request)))
         .map_err(|e| e.to_string())?;
 
     stream
@@ -453,26 +590,120 @@ pub(crate) fn echo_reply(dir: &Path, peer: &str) -> Result<Result<Echoed, String
     let reply = request(dir, &format!("echo {peer}"))?;
     let line = reply.trim_end();
 
-    let words: Vec<&str> = line.splitn(7, ' ').collect();
-    match words.as_slice() {
-        ["ok", guid, direction, request_id, origin, passed, hostname] => {
-            let passed = match *passed {
-                "passed" => true,
-                "direct" => false,
-                _ => return Err(format!("unexpected echo answer: {line:?}")),
-            };
-            Ok(Ok(Echoed {
-                machine_guid: guid.to_string(),
-                direction: direction.to_string(),
-                request_id: request_id.to_string(),
-                origin: origin.to_string(),
-                passed,
-                hostname: hostname.to_string(),
-            }))
-        }
-        ["error", ..] => Ok(Err(line.trim_start_matches("error ").to_string())),
+    match line.split_once(' ') {
+        Some(("ok", seen)) => match parse_echoed(seen) {
+            Some(echoed) => Ok(Ok(echoed)),
+            None => Err(format!("unexpected echo answer: {line:?}")),
+        },
+        Some(("error", reason)) => Ok(Err(reason.to_string())),
         _ => Err(format!("unexpected echo answer: {line:?}")),
     }
+}
+
+/// What `echo` and `call` print after `ok`.
+fn parse_echoed(seen: &str) -> Option<Echoed> {
+    let words: Vec<&str> = seen.splitn(6, ' ').collect();
+    let [guid, direction, request_id, origin, passed, hostname] = words.as_slice() else {
+        return None;
+    };
+
+    let passed = match *passed {
+        "passed" => true,
+        "direct" => false,
+        _ => return None,
+    };
+    Some(Echoed {
+        machine_guid: guid.to_string(),
+        direction: direction.to_string(),
+        request_id: request_id.to_string(),
+        origin: origin.to_string(),
+        passed,
+        hostname: hostname.to_string(),
+    })
+}
+
+/// The answer of a `call` request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Called {
+    /// How long the call took in the engine, all attempts.
+    pub(crate) millis: u64,
+    /// What the handler saw, or the reason the call failed.
+    pub(crate) outcome: Result<Echoed, String>,
+}
+
+pub(crate) fn call_reply(dir: &Path, peer: &str, seconds: u64) -> Result<Called, String> {
+    let reply = request(dir, &format!("call {peer} {seconds}"))?;
+    let line = reply.trim_end();
+    let unexpected = || format!("unexpected call answer: {line:?}");
+
+    let words: Vec<&str> = line.splitn(3, ' ').collect();
+    let [verdict, millis, rest] = words.as_slice() else {
+        return Err(unexpected());
+    };
+    let millis = millis.parse::<u64>().map_err(|_| unexpected())?;
+    let outcome = match *verdict {
+        "ok" => Ok(parse_echoed(rest).ok_or_else(unexpected)?),
+        "error" => Err(rest.to_string()),
+        _ => return Err(unexpected()),
+    };
+    Ok(Called { millis, outcome })
+}
+
+/// One entry of a census.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Entry {
+    pub(crate) machine_guid: String,
+    /// `answered`, `unreachable`, `link-lost`, ...
+    pub(crate) outcome: String,
+    pub(crate) reported_by: String,
+    pub(crate) version: u32,
+    pub(crate) hostname: Option<String>,
+}
+
+/// The answer of a `census` request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Census {
+    pub(crate) entries: Vec<Entry>,
+    /// How long the census took in the engine.
+    pub(crate) millis: u64,
+}
+
+/// The engine's census of its subtree within `seconds`, or the reason the
+/// engine gave for having none. The outer error is the probe's own.
+pub(crate) fn census_reply(dir: &Path, seconds: u64) -> Result<Result<Census, String>, String> {
+    let reply = request(dir, &format!("census {seconds}"))?;
+    let mut entries = Vec::new();
+
+    for line in reply.lines() {
+        if let Some(reason) = line.strip_prefix("error ") {
+            return Ok(Err(reason.to_string()));
+        }
+        if let Some(millis) = line.strip_prefix("end ") {
+            let millis = millis
+                .parse::<u64>()
+                .map_err(|_| format!("unexpected census answer: {line:?}"))?;
+            return Ok(Ok(Census { entries, millis }));
+        }
+
+        let words: Vec<&str> = line.splitn(6, ' ').collect();
+        let version = words.get(4).and_then(|s| s.parse::<u32>().ok());
+        match (words.as_slice(), version) {
+            (["entry", guid, outcome, reported_by, _, hostname], Some(version)) => {
+                entries.push(Entry {
+                    machine_guid: guid.to_string(),
+                    outcome: outcome.to_string(),
+                    reported_by: reported_by.to_string(),
+                    version,
+                    hostname: match *hostname {
+                        "-" => None,
+                        hostname => Some(hostname.to_string()),
+                    },
+                })
+            }
+            _ => return Err(format!("unexpected census answer: {line:?}")),
+        }
+    }
+    Err(format!("the census answer has no end: {reply:?}"))
 }
 
 pub(crate) fn echo_through(dir: &Path, peer: &str) -> Result<Echoed, String> {

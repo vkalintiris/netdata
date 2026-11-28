@@ -22,7 +22,7 @@ use crate::linkcheck::{TlsArgs, is_uuid, open_link, runtime, wait_until};
 
 const IDENTITY_WAIT: Duration = Duration::from_secs(10);
 const CHAIN_WAIT: Duration = Duration::from_secs(30);
-const ENGINE_WAIT: Duration = Duration::from_secs(30);
+pub(crate) const ENGINE_WAIT: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(50);
 const CALL_DEADLINE: Duration = Duration::from_secs(5);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
@@ -33,21 +33,21 @@ const STREAM_SIZE: u32 = 64 * 1024;
 const WATCH_EVERY: Duration = Duration::from_secs(2);
 
 /// Lines the script acts on.
-const STOP_CHILD_ENGINE: &str = "stop the child's engine now";
-const START_CHILD_ENGINE: &str = "start the child's engine now";
+pub(crate) const STOP_CHILD_ENGINE: &str = "stop the child's engine now";
+pub(crate) const START_CHILD_ENGINE: &str = "start the child's engine now";
 
 /// The three engines of the chain.
 #[derive(clap::Args)]
 pub(crate) struct ChainArgs {
     /// The control directory of the parent agent's engine.
     #[arg(long)]
-    parent_control: PathBuf,
+    pub(crate) parent_control: PathBuf,
     /// The control directory of the child agent's engine.
     #[arg(long)]
-    child_control: PathBuf,
+    pub(crate) child_control: PathBuf,
     /// The control directory of the grandchild agent's engine.
     #[arg(long)]
-    grandchild_control: PathBuf,
+    pub(crate) grandchild_control: PathBuf,
 }
 
 #[derive(clap::Args)]
@@ -95,18 +95,18 @@ pub(crate) struct FailoverArgs {
 // --------------------------------------------------------------------------------------------------------------------
 // the chain
 
-struct Chain<'a> {
-    args: &'a ChainArgs,
-    parent: Identity,
-    child: Identity,
-    grandchild: Identity,
+pub(crate) struct Chain<'a> {
+    pub(crate) args: &'a ChainArgs,
+    pub(crate) parent: Identity,
+    pub(crate) child: Identity,
+    pub(crate) grandchild: Identity,
 }
 
 impl<'a> Chain<'a> {
     /// The three engines once each has attached and the chain is linked: the
     /// child dialled the parent, the grandchild dialled the child, and the
     /// parent's table has the grandchild through the child.
-    fn new(args: &'a ChainArgs) -> Result<Chain<'a>, String> {
+    pub(crate) fn new(args: &'a ChainArgs) -> Result<Chain<'a>, String> {
         let chain = Chain {
             args,
             parent: attached(&args.parent_control)?,
@@ -117,7 +117,7 @@ impl<'a> Chain<'a> {
         Ok(chain)
     }
 
-    fn linked(&self) -> Result<(), String> {
+    pub(crate) fn linked(&self) -> Result<(), String> {
         self.child_link()?;
         self.grandchild_link()?;
         self.expect_route()
@@ -261,7 +261,7 @@ pub(crate) fn expect_seen(
     Ok(())
 }
 
-fn unreachable_text() -> String {
+pub(crate) fn unreachable_text() -> String {
     netdata_engine_link::CallError::Unreachable.to_string()
 }
 
@@ -356,7 +356,10 @@ async fn expect_refused(
 }
 
 /// A call on `link` that names nobody is served by the far node itself.
-async fn expect_served(link: &netdata_engine_link::Link, me: &str) -> Result<(), String> {
+pub(crate) async fn expect_served(
+    link: &netdata_engine_link::Link,
+    me: &str,
+) -> Result<(), String> {
     let reply = echo_on(link, None, None)
         .await?
         .map_err(|e| format!("the call to the child itself: {e}"))?;

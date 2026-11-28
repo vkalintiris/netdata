@@ -91,7 +91,12 @@ pub(crate) struct TwoParentsArgs {
 // shared
 
 /// The verdict line, then the detail lines.
-fn report(number: u32, name: &str, result: Result<(), String>, detail: &[String]) -> bool {
+pub(crate) fn report(
+    number: u32,
+    name: &str,
+    result: Result<(), String>,
+    detail: &[String],
+) -> bool {
     let passed = match result {
         Ok(()) => {
             println!("PASS {number} {name}");
@@ -276,7 +281,7 @@ pub(crate) fn two_parents(args: &TwoParentsArgs) -> std::process::ExitCode {
 
 /// The two links of one engine with the other, by their `since`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Both {
+pub(crate) struct Both {
     dialled: u128,
     accepted: u128,
 }
@@ -298,7 +303,7 @@ fn connections(pid: u32, port: u16) -> usize {
 
 /// Both pairs of links held, each parent with the other as a direct child in
 /// its table, and the parent's table with the grandchild through the child.
-fn pair_linked(
+pub(crate) fn pair_linked(
     parent: (&Path, &Identity),
     child: (&Path, &Identity),
     grandchild: &Identity,

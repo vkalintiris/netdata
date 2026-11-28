@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use netdata_engine_channel::pb;
 use prost::Message;
 
+mod censuscheck;
 mod engine;
 mod linkcheck;
 mod movecheck;
@@ -92,7 +93,8 @@ enum Command {
         #[command(flatten)]
         args: nodes::FollowArgs,
     },
-    /// Run as an engine: a node with the lab service and a control socket, until SIGTERM.
+    /// Run as an engine: a node with the lab service, the census and a control socket, until
+    /// SIGTERM.
     Engine {
         #[command(flatten)]
         args: engine::EngineArgs,
@@ -155,6 +157,19 @@ enum Command {
         #[command(flatten)]
         args: Box<movecheck::MoveArgs>,
     },
+    /// Checks 48 to 52 on the chain's engines: the census of the subtree (all answer, a child's
+    /// engine stopped, refused to a child, a version 1 engine) and a call repeated over an
+    /// engine's restart. Prints lines that ask the script to stop, start or restart engines.
+    CensusCheck {
+        #[command(flatten)]
+        args: Box<censuscheck::CensusCheckArgs>,
+    },
+    /// Check 53 (census-two-parents): the parent and the child stream to each other; the census
+    /// from each of their engines.
+    CensusTwoParents {
+        #[command(flatten)]
+        args: Box<censuscheck::CensusTwoParentsArgs>,
+    },
 }
 
 /// The hand-over checks; they run only when `--agent` is given.
@@ -209,6 +224,8 @@ fn main() -> std::process::ExitCode {
         Command::FailoverIndependent { args } => movecheck::failover_independent(&args),
         Command::TwoParents { args } => movecheck::two_parents(&args),
         Command::TwoParentsFailover { args } => movecheck::two_parents_failover(&args),
+        Command::CensusCheck { args } => censuscheck::census_check(&args),
+        Command::CensusTwoParents { args } => censuscheck::census_two_parents(&args),
     }
 }
 
