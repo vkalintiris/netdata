@@ -5,6 +5,7 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -19,11 +20,13 @@ pub mod pb {
 /// The handlers of the lab service.
 ///
 /// It counts the `Hold` handlers and the delayed `Echo` handlers that are
-/// running, so a test can see that a cancelled call's handler ended.
+/// running, so a test can see that a cancelled call's handler ended, and the
+/// `Count` messages it made, so a test can see a handler stop producing.
 #[derive(Debug, Clone)]
 pub struct LabService {
     holds: Arc<tokio::sync::watch::Sender<usize>>,
     delayed_echoes: Arc<tokio::sync::watch::Sender<usize>>,
+    counted: Arc<AtomicU64>,
 }
 
 impl Default for LabService {
@@ -37,6 +40,7 @@ impl LabService {
         LabService {
             holds: Arc::new(tokio::sync::watch::channel(0).0),
             delayed_echoes: Arc::new(tokio::sync::watch::channel(0).0),
+            counted: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -48,6 +52,11 @@ impl LabService {
     /// The number of `Echo` handlers waiting out their delay now.
     pub fn delayed_echoes(&self) -> tokio::sync::watch::Receiver<usize> {
         self.delayed_echoes.subscribe()
+    }
+
+    /// The `Count` messages made so far, by all calls.
+    pub fn counted(&self) -> u64 {
+        self.counted.load(Ordering::Relaxed)
     }
 
     /// The service, ready to add to a link's routes.
@@ -87,6 +96,8 @@ fn caller_message(caller: &Caller) -> pb::Caller {
         machine_guid: caller.machine_guid.clone(),
         hostname: caller.hostname.clone(),
         direction: direction as i32,
+        origin: caller.origin.clone(),
+        passed: caller.passed,
     }
 }
 
@@ -140,6 +151,7 @@ impl pb::lab_server::Lab for LabService {
             payload: prost::bytes::Bytes::from(vec![0u8; size as usize]),
             pause,
             sleep: None,
+            counted: self.counted.clone(),
         };
 
         Ok(tonic::Response::new(stream))
@@ -180,6 +192,7 @@ pub struct CountStream {
     pause: Option<Duration>,
     // The pause before the next message, once started.
     sleep: Option<Pin<Box<tokio::time::Sleep>>>,
+    counted: Arc<AtomicU64>,
 }
 
 impl tokio_stream::Stream for CountStream {
@@ -208,6 +221,7 @@ impl tokio_stream::Stream for CountStream {
             payload: this.payload.clone(),
         };
         this.next += 1;
+        this.counted.fetch_add(1, Ordering::Relaxed);
 
         Poll::Ready(Some(Ok(chunk)))
     }

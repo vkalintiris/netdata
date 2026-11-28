@@ -356,7 +356,7 @@ impl hyper::body::Body for OneFrame {
 async fn serving_side_ends_a_unary_call_past_its_deadline() {
     let lab = LabService::new();
     let mut running = lab.delayed_echoes();
-    let mut serving = crate::serve::Serving::new(lab.routes());
+    let mut serving = crate::serve::Serving::new(lab.routes(), &parent(), None);
 
     let message = prost::Message::encode_to_vec(&pb::EchoRequest {
         payload: Default::default(),
@@ -395,9 +395,9 @@ async fn serving_side_ends_a_unary_call_past_its_deadline() {
 /// The lab service, except that every `Hold` call is reset by this side
 /// after its first message, with `reason`.
 #[derive(Clone)]
-struct ResetHold {
-    lab: pb::lab_server::LabServer<LabService>,
-    reason: h2::Reason,
+pub(super) struct ResetHold {
+    pub(super) lab: pb::lab_server::LabServer<LabService>,
+    pub(super) reason: h2::Reason,
 }
 
 impl tonic::server::NamedService for ResetHold {

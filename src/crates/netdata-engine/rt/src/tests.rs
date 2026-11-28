@@ -472,7 +472,9 @@ async fn acceptor(handle: &tokio::runtime::Handle, machine_guid: &str) -> Accept
     let started = handle.spawn(async move {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let manager = netdata_engine_link::Manager::new(node, LabService::new().routes(), quick());
+        let router = std::sync::Arc::new(netdata_engine_link::NoRoutes);
+        let manager =
+            netdata_engine_link::Manager::new(node, LabService::new().routes(), router, quick());
 
         let serving = manager.clone();
         let task = tokio::spawn(async move {

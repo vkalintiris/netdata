@@ -17,15 +17,23 @@ pub struct EchoReply {
     #[prost(string, tag = "3")]
     pub request_id: ::prost::alloc::string::String,
 }
-/// The far node, as the serving engine knows it from the link.
+/// Who sent the call, as the serving engine knows it.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct Caller {
+    /// The neighbour the call came from.
     #[prost(string, tag = "1")]
     pub machine_guid: ::prost::alloc::string::String,
     #[prost(string, tag = "2")]
     pub hostname: ::prost::alloc::string::String,
     #[prost(enumeration = "caller::Direction", tag = "3")]
     pub direction: i32,
+    /// The node the call started at: the first entry of its path when it was
+    /// passed, otherwise the neighbour itself.
+    #[prost(string, tag = "4")]
+    pub origin: ::prost::alloc::string::String,
+    /// True when an engine passed the call on to the serving node.
+    #[prost(bool, tag = "5")]
+    pub passed: bool,
 }
 /// Nested message and enum types in `Caller`.
 pub mod caller {

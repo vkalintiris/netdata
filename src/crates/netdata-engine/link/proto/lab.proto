@@ -29,7 +29,7 @@ message EchoReply {
   string request_id = 3;
 }
 
-// The far node, as the serving engine knows it from the link.
+// Who sent the call, as the serving engine knows it.
 message Caller {
   enum Direction {
     DIRECTION_UNSPECIFIED = 0;
@@ -38,9 +38,15 @@ message Caller {
     // The serving node dialled the link: the caller is its parent.
     DIRECTION_PARENT = 2;
   }
+  // The neighbour the call came from.
   string machine_guid = 1;
   string hostname = 2;
   Direction direction = 3;
+  // The node the call started at: the first entry of its path when it was
+  // passed, otherwise the neighbour itself.
+  string origin = 4;
+  // True when an engine passed the call on to the serving node.
+  bool passed = 5;
 }
 
 message CountRequest {

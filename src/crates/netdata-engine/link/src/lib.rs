@@ -34,6 +34,17 @@
 //! one link per peer: a second link from a peer is refused as busy, and of
 //! two links that two engines dialled to each other, both keep the one
 //! dialled by the smaller machine GUID.
+//!
+//! A call names the node that must serve it, in the metadata key
+//! [`TARGET_KEY`]. [`Manager::channel`] reaches a node through the link to it,
+//! or through the link to the next hop its [`Router`] names. An engine that
+//! is not the target passes the HTTP/2 request on to the next hop as it came,
+//! adding itself to the call's path ([`PATH_KEY`]); nothing is decoded or
+//! held. It passes a call only when the call came from its own parent and
+//! the target is below it, so a passed call has only travelled down, and the
+//! handler's [`Caller`] names the node where it started. An engine's own
+//! answer about a call it could not deliver carries [`RELAY_KEY`], which
+//! [`CallError`] reads as unreachable or link lost.
 
 use std::fmt;
 
@@ -44,6 +55,7 @@ mod io;
 mod lane;
 mod link;
 mod manager;
+mod route;
 mod serve;
 mod setup;
 mod tls;
@@ -54,12 +66,16 @@ pub mod lab;
 #[cfg(test)]
 mod tests;
 
-pub use call::{CallError, REQUEST_ID_KEY, RequestId, WithDeadline, with_deadline};
+pub use call::{
+    CallError, PATH_KEY, RELAY_KEY, RELAY_LINK_LOST, RELAY_UNREACHABLE, REQUEST_ID_KEY, RequestId,
+    TARGET_KEY, WithDeadline, with_deadline,
+};
 pub use channel::LinkChannel;
 pub use config::LinkConfig;
 pub use io::LinkIo;
 pub use link::{Caller, Closed, LaneError, Link, accept, dial};
 pub use manager::{AdoptError, DialTarget, Manager, ManagerConfig, PeerLink};
+pub use route::{NoRoutes, Router};
 pub use setup::{
     AcceptError, AcceptTls, Admission, DialError, DialTls, Established, Refusal, RefusalKind,
     accept_setup, dial_setup,

@@ -5,17 +5,20 @@ use std::task::{Context, Poll};
 
 use tonic::codegen::{Service, http};
 
-use crate::call::{LinkClosed, REQUEST_ID_KEY, RequestId};
+use crate::call::{LinkClosed, REQUEST_ID_KEY, RequestId, TARGET_KEY};
 use crate::link::Shared;
 
-/// A gRPC channel whose calls are served by the far engine. Cloneable; works
-/// with any generated client. It adds the metadata key [`REQUEST_ID_KEY`],
-/// a new UUID, to every call that has none. Calls fail once the link is
-/// closed; the channel never reconnects.
+/// A gRPC channel whose calls go over one link. Cloneable; works with any
+/// generated client. It adds two metadata keys to every call that has none:
+/// [`REQUEST_ID_KEY`], a new UUID, and [`TARGET_KEY`], the node the channel
+/// was made for (the far node of the link, or a node behind it). Calls fail
+/// once the link is closed; the channel never reconnects.
 #[derive(Clone)]
 pub struct LinkChannel {
     inner: tonic::transport::Channel,
     shared: Arc<Shared>,
+    // The machine GUID of the node the calls are for.
+    target: http::HeaderValue,
     // The inner channel can no longer take calls; they fail as on a closed
     // link, since none of them would be sent.
     broken: bool,
@@ -24,16 +27,22 @@ pub struct LinkChannel {
 impl std::fmt::Debug for LinkChannel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LinkChannel")
+            .field("target", &self.target)
             .field("closed", &self.shared.is_closed())
             .finish_non_exhaustive()
     }
 }
 
 impl LinkChannel {
-    pub(crate) fn new(inner: tonic::transport::Channel, shared: Arc<Shared>) -> LinkChannel {
+    pub(crate) fn new(
+        inner: tonic::transport::Channel,
+        shared: Arc<Shared>,
+        target: http::HeaderValue,
+    ) -> LinkChannel {
         LinkChannel {
             inner,
             shared,
+            target,
             broken: false,
         }
     }
@@ -71,10 +80,12 @@ impl Service<http::Request<tonic::body::Body>> for LinkChannel {
             return Box::pin(std::future::ready(Err(LinkClosed.into())));
         }
 
-        let key = http::HeaderName::from_static(REQUEST_ID_KEY);
         let headers = request.headers_mut();
-        if !headers.contains_key(&key) {
-            headers.insert(key, RequestId::new().header_value());
+        if !headers.contains_key(REQUEST_ID_KEY) {
+            headers.insert(REQUEST_ID_KEY, RequestId::new().header_value());
+        }
+        if !headers.contains_key(TARGET_KEY) {
+            headers.insert(TARGET_KEY, self.target.clone());
         }
 
         let response = self.inner.call(request);

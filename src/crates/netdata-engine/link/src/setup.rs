@@ -504,7 +504,7 @@ fn check_names(local: &LocalNode, machine_guid: &str, hostname: &str) -> Result<
 }
 
 /// True for the hyphenated lower-case form, `8-4-4-4-12` hex digits.
-fn is_canonical_uuid(text: &str) -> bool {
+pub(crate) fn is_canonical_uuid(text: &str) -> bool {
     let bytes = text.as_bytes();
     if bytes.len() != 36 {
         return false;

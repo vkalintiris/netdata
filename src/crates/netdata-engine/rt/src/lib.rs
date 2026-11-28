@@ -395,8 +395,14 @@ impl Task {
             hostname,
         };
         let routes = self.routes.take().unwrap_or_default();
-        let manager =
-            netdata_engine_link::Manager::new(local.clone(), routes, self.manager_config.clone());
+        // This node keeps no table of received hosts yet, so it passes no call on.
+        let router = std::sync::Arc::new(netdata_engine_link::NoRoutes);
+        let manager = netdata_engine_link::Manager::new(
+            local.clone(),
+            routes,
+            router,
+            self.manager_config.clone(),
+        );
         if let Some(targets) = self.targets.take() {
             manager.follow(targets);
         }

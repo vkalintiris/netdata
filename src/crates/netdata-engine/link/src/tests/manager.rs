@@ -19,7 +19,7 @@ const LARGE_GUID: &str = "00000000-0000-4000-8000-00000000000b";
 const OTHER_GUID: &str = "00000000-0000-4000-8000-0000000000ff";
 
 /// Short times, so a test sees several redials within a second.
-fn quick() -> ManagerConfig {
+pub(super) fn quick() -> ManagerConfig {
     ManagerConfig {
         redial_min: Duration::from_millis(20),
         redial_max: Duration::from_millis(200),
@@ -27,7 +27,7 @@ fn quick() -> ManagerConfig {
     }
 }
 
-fn node(machine_guid: &str) -> LocalNode {
+pub(super) fn node(machine_guid: &str) -> LocalNode {
     LocalNode {
         machine_guid: machine_guid.into(),
         hostname: format!("host-{}", &machine_guid[34..]),
@@ -46,7 +46,7 @@ fn peer(machine_guid: &str) -> PeerNode {
 }
 
 /// Admits the nodes that send the test key.
-struct KeyCheck;
+pub(super) struct KeyCheck;
 
 impl Admission for KeyCheck {
     async fn admit(&self, _: &str, _: &str, api_key: &ApiKey, _: &str) -> Result<(), Refusal> {
@@ -58,20 +58,25 @@ impl Admission for KeyCheck {
 }
 
 fn manager(machine_guid: &str, config: ManagerConfig) -> Manager {
-    Manager::new(node(machine_guid), LabService::new().routes(), config)
+    Manager::new(
+        node(machine_guid),
+        LabService::new().routes(),
+        Arc::new(NoRoutes),
+        config,
+    )
 }
 
 /// A listener loop feeding an accepting manager, one task per connection.
 /// Stopping it (or dropping its task) ends the tasks of its connections.
-struct Listener {
-    addr: SocketAddr,
+pub(super) struct Listener {
+    pub(super) addr: SocketAddr,
     task: tokio::task::JoinHandle<()>,
     arrivals: Arc<AtomicUsize>,
     results: tokio::sync::mpsc::UnboundedReceiver<Result<PeerNode, AdoptError>>,
 }
 
 impl Listener {
-    async fn start(manager: &Manager) -> Listener {
+    pub(super) async fn start(manager: &Manager) -> Listener {
         Listener::start_on(manager, "127.0.0.1:0".parse().unwrap()).await
     }
 
@@ -119,13 +124,13 @@ impl Listener {
     }
 
     /// Stops listening; the port is free when this returns.
-    async fn stop(self) {
+    pub(super) async fn stop(self) {
         self.task.abort();
         let _ = self.task.await;
     }
 }
 
-fn target(addr: SocketAddr, expect: Option<&str>) -> DialTarget {
+pub(super) fn target(addr: SocketAddr, expect: Option<&str>) -> DialTarget {
     DialTarget {
         address: addr,
         tls: DialTls::Off,
@@ -134,7 +139,7 @@ fn target(addr: SocketAddr, expect: Option<&str>) -> DialTarget {
     }
 }
 
-fn follow(
+pub(super) fn follow(
     manager: &Manager,
     target: Option<DialTarget>,
 ) -> tokio::sync::watch::Sender<Option<DialTarget>> {
@@ -144,7 +149,7 @@ fn follow(
 }
 
 /// Waits until the manager's links satisfy `what`; they are returned.
-async fn until(
+pub(super) async fn until(
     manager: &Manager,
     within: Duration,
     what: impl Fn(&[PeerLink]) -> bool,
@@ -366,7 +371,11 @@ async fn target_change_moves_the_link_and_none_dials_nothing() {
 }
 
 /// A dial by hand, as `node` would, with `key`.
-async fn dial_by_hand(addr: SocketAddr, node: &LocalNode, key: &str) -> Result<Link, DialError> {
+pub(super) async fn dial_by_hand(
+    addr: SocketAddr,
+    node: &LocalNode,
+    key: &str,
+) -> Result<Link, DialError> {
     let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
     let routes = LabService::new().routes();
 

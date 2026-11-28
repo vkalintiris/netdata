@@ -18,17 +18,28 @@ use crate::{
 // hands out the lane whatever it asks for.
 const CHANNEL_URI: &str = "http://link.invalid";
 
-/// The far node, as the serving engine knows it from the link. The server
-/// session puts it in the extensions of every request it serves, so a handler
-/// reads it with `request.extensions().get::<Caller>()`, next to the call's
+/// Who sent a call, as the serving engine knows it. The serving side puts it
+/// in the extensions of every request it serves, so a handler reads it with
+/// `request.extensions().get::<Caller>()`, next to the call's
 /// [`crate::RequestId`].
+///
+/// The neighbour (its machine GUID, host name and the direction of the link)
+/// is authenticated by the link. The origin of a passed call is what the
+/// neighbour says, and the neighbour is this engine's parent: a path is
+/// accepted only from the parent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Caller {
+    /// The neighbour the call came from.
     pub machine_guid: String,
     pub hostname: String,
-    /// `Accepted`: the caller dialled the link and is our child. `Dialled`:
-    /// we dialled the caller, it is our parent.
+    /// `Accepted`: the neighbour dialled the link and is our child.
+    /// `Dialled`: we dialled the neighbour, it is our parent.
     pub direction: Direction,
+    /// The machine GUID of the node the call started at: the first entry of
+    /// its path when it was passed, otherwise the neighbour itself.
+    pub origin: String,
+    /// True when an engine passed the call on to this node.
+    pub passed: bool,
 }
 
 /// Why a link closed.
@@ -104,6 +115,8 @@ struct Handle {
     channel: tonic::transport::Channel,
     shared: Arc<Shared>,
     closed: tokio::sync::watch::Receiver<Option<Closed>>,
+    // The far node's machine GUID, the target of a channel made for it.
+    peer_target: tonic::codegen::http::HeaderValue,
 }
 
 impl Drop for Handle {
@@ -131,10 +144,21 @@ impl Link {
         self.handle.direction
     }
 
-    /// A gRPC channel whose calls are served by the far engine. Calls fail
-    /// once the link is closed; the channel never reconnects.
+    /// A gRPC channel whose calls are served by the far engine: they name the
+    /// far node as their target. Calls fail once the link is closed; the
+    /// channel never reconnects.
     pub fn channel(&self) -> LinkChannel {
-        LinkChannel::new(self.handle.channel.clone(), self.handle.shared.clone())
+        self.channel_to(self.handle.peer_target.clone())
+    }
+
+    /// A channel on this link whose calls name `target`, a node the far
+    /// engine passes them on to.
+    pub(crate) fn channel_to(&self, target: tonic::codegen::http::HeaderValue) -> LinkChannel {
+        LinkChannel::new(
+            self.handle.channel.clone(),
+            self.handle.shared.clone(),
+            target,
+        )
     }
 
     /// Resolves once the link is closed and every task of it has ended.
@@ -160,7 +184,8 @@ impl Link {
 }
 
 /// The acceptor's side: the setup exchange, then the lanes. `routes` are the
-/// services this engine offers the far one.
+/// services this engine offers the far one. The link passes no call on: one
+/// that names another node is refused or answered as unreachable.
 pub async fn accept<A: Admission>(
     tcp: tokio::net::TcpStream,
     client_ip: &str,
@@ -170,14 +195,29 @@ pub async fn accept<A: Admission>(
     routes: tonic::service::Routes,
     config: &LinkConfig,
 ) -> Result<Link, AcceptError> {
+    let serving = Serving::new(routes, local, None);
+    accept_with(tcp, client_ip, tls, local, admission, serving, config).await
+}
+
+/// [`accept`], serving calls through `serving`.
+pub(crate) async fn accept_with<A: Admission>(
+    tcp: tokio::net::TcpStream,
+    client_ip: &str,
+    tls: AcceptTls,
+    local: &LocalNode,
+    admission: &A,
+    serving: Serving,
+    config: &LinkConfig,
+) -> Result<Link, AcceptError> {
     let established = crate::accept_setup(tcp, client_ip, tls, local, admission, config).await?;
-    let link = start(established, routes, config).await?;
+    let link = start(established, serving, config).await?;
 
     Ok(link)
 }
 
 /// The dialler's side: the setup exchange, then the lanes. `routes` are the
-/// services this engine offers the far one.
+/// services this engine offers the far one. The link passes no call on: one
+/// that names another node is refused or answered as unreachable.
 pub async fn dial(
     tcp: tokio::net::TcpStream,
     tls: DialTls,
@@ -186,8 +226,21 @@ pub async fn dial(
     routes: tonic::service::Routes,
     config: &LinkConfig,
 ) -> Result<Link, DialError> {
+    let serving = Serving::new(routes, local, None);
+    dial_with(tcp, tls, local, api_key, serving, config).await
+}
+
+/// [`dial`], serving calls through `serving`.
+pub(crate) async fn dial_with(
+    tcp: tokio::net::TcpStream,
+    tls: DialTls,
+    local: &LocalNode,
+    api_key: &ApiKey,
+    serving: Serving,
+    config: &LinkConfig,
+) -> Result<Link, DialError> {
     let established = crate::dial_setup(tcp, tls, local, api_key, config).await?;
-    let link = start(established, routes, config).await?;
+    let link = start(established, serving, config).await?;
 
     Ok(link)
 }
@@ -195,7 +248,7 @@ pub async fn dial(
 /// Turns an established link into a running one.
 async fn start(
     established: Established,
-    routes: tonic::service::Routes,
+    serving: Serving,
     config: &LinkConfig,
 ) -> Result<Link, LaneError> {
     let Established {
@@ -225,11 +278,18 @@ async fn start(
         reason: Mutex::new(None),
         stop: tokio_util::sync::CancellationToken::new(),
     });
+    // A direct call's caller; the serving side fills in the origin of each
+    // call it serves.
     let caller = Caller {
         machine_guid: peer.machine_guid.clone(),
         hostname: peer.hostname.clone(),
         direction,
+        origin: peer.machine_guid.clone(),
+        passed: false,
     };
+    // The setup accepted only a canonical machine GUID.
+    let peer_target = tonic::codegen::http::HeaderValue::from_str(&peer.machine_guid)
+        .unwrap_or_else(|_| unreachable!("a canonical UUID is a valid header value"));
     let (alive, lanes_gone) = tokio::sync::mpsc::channel(1);
     let (closed_tx, mut closed) = tokio::sync::watch::channel(None);
 
@@ -245,7 +305,7 @@ async fn start(
     let driver = Driver {
         conn,
         shared: shared.clone(),
-        routes: Some(routes),
+        serving: Some(serving),
         caller,
         config: config.clone(),
         alive,
@@ -281,6 +341,7 @@ async fn start(
             channel,
             shared,
             closed,
+            peer_target,
         }),
     })
 }
@@ -378,7 +439,7 @@ struct Driver {
     conn: Conn,
     shared: Arc<Shared>,
     // Taken when the far side's lane arrives.
-    routes: Option<tonic::service::Routes>,
+    serving: Option<Serving>,
     caller: Caller,
     config: LinkConfig,
     alive: tokio::sync::mpsc::Sender<()>,
@@ -395,8 +456,8 @@ impl Driver {
             };
 
             match next {
-                Some(Ok(stream)) => match self.routes.take() {
-                    Some(routes) => self.serve(stream, routes).await,
+                Some(Ok(stream)) => match self.serving.take() {
+                    Some(serving) => self.serve(stream, serving).await,
                     None => {
                         self.shared.close(Closed::SecondLane);
                         break;
@@ -443,8 +504,8 @@ impl Driver {
     /// Starts the server session on the far side's lane. The incoming stream
     /// holds one lane, so `serve_with_incoming` returns as soon as it has
     /// spawned the session's task; the lane ends that task. Calls reach the
-    /// routes through [`Serving`].
-    async fn serve(&mut self, stream: yamux::Stream, routes: tonic::service::Routes) {
+    /// routes, or the next hop, through [`Serving`].
+    async fn serve(&mut self, stream: yamux::Stream, serving: Serving) {
         let lane = Lane::new(
             stream,
             self.config.lane_write_buffer,
@@ -456,7 +517,7 @@ impl Driver {
         let incoming = tokio_stream::once(Ok::<Lane, io::Error>(lane));
 
         let served = server(&self.config)
-            .serve_with_incoming(Serving::new(routes), incoming)
+            .serve_with_incoming(serving, incoming)
             .await;
         if let Err(err) = served {
             tracing::debug!("the gRPC server did not start on the lane: {err}");

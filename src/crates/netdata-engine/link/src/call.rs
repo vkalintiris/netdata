@@ -12,17 +12,43 @@ use std::task::{Context, Poll, ready};
 /// [`RequestId`].
 pub const REQUEST_ID_KEY: &str = "nd-request-id";
 
+/// The metadata key that names the node a call is for, by machine GUID.
+/// [`crate::LinkChannel`] adds it to every call that has none; a node serves
+/// a call that names it, or carries no target, and passes on or refuses the
+/// others.
+pub const TARGET_KEY: &str = "nd-target";
+
+/// The metadata key of a passed call's path: the machine GUIDs of the origin
+/// and of every engine that passed the call on, in order, separated by
+/// commas. Engines write it; a caller never sets it.
+pub const PATH_KEY: &str = "nd-path";
+
+/// The metadata key that marks an engine's own answer about a call it did
+/// not deliver: [`RELAY_UNREACHABLE`] or [`RELAY_LINK_LOST`]. The serving side
+/// removes it from the answers of local services, so only an engine sets it.
+pub const RELAY_KEY: &str = "nd-relay";
+
+/// The call was not delivered beyond the engine that answered.
+pub const RELAY_UNREACHABLE: &str = "unreachable";
+
+/// The link to the next hop went away while the call was on it.
+pub const RELAY_LINK_LOST: &str = "link-lost";
+
 /// The one answer a caller gets when a call on a link does not succeed.
 #[derive(Debug, thiserror::Error)]
 pub enum CallError {
-    /// The link went away after the call was sent. Nothing says whether the
-    /// far side acted on it; repeat only calls that are safe to repeat.
+    /// The link went away after the call was sent, or, for a passed call, the
+    /// link to a later hop did. Nothing says whether the target acted on it;
+    /// repeat only calls that are safe to repeat.
     #[error("the link was lost after the call was sent")]
     LinkLost,
-    /// There is no link to the node: the call was never sent.
-    #[error("there is no link to the node; the call was not sent")]
+    /// There is no way to the node: no link to it or to a next hop, or an
+    /// engine on the way could not pass the call on. The call was never
+    /// delivered, so it is safe to repeat.
+    #[error("the node is unreachable; the call was not delivered")]
     Unreachable,
-    /// The far engine does not serve this caller (the message of its status).
+    /// The far engine does not serve this caller, or does not pass its call
+    /// on (the message of its status).
     #[error("the far engine refused the call: {0}")]
     Refused(String),
     #[error("the deadline of the call passed")]
@@ -34,17 +60,24 @@ pub enum CallError {
     Service(tonic::Status),
 }
 
-/// The classification. A status the far side sent (in its headers or
-/// trailers, or as the reset of this one call) is classified by its code. A
-/// status made on this side carries the error that caused it: the link was
-/// closed before the call was sent, the caller's deadline passed, or the
-/// connection failed; whatever else it is, it is taken for a lost link.
+/// The classification. A status that carries the mark [`RELAY_KEY`] is an
+/// engine's answer about a call it did not deliver, whatever its code:
+/// unreachable or link lost. Any other status the far side sent (in its
+/// headers or trailers, or as the reset of this one call) is classified by
+/// its code. A status made on this side carries the error that caused it:
+/// the link was closed before the call was sent, the caller's deadline
+/// passed, or the connection failed; whatever else it is, it is taken for a
+/// lost link.
 ///
 /// A status made on this side without a cause (a reply that does not decode,
 /// a message over the size limit) counts as the far side's: the call was
 /// answered, and the link is not in question.
 impl From<tonic::Status> for CallError {
     fn from(status: tonic::Status) -> CallError {
+        if let Some(marked) = relay_mark(&status) {
+            return marked;
+        }
+
         let mut next = match status.source() {
             Some(source) => Some(source),
             None => return sent_by_far_side(status),
@@ -80,6 +113,48 @@ fn sent_by_far_side(status: tonic::Status) -> CallError {
         }
         _ => CallError::Service(status),
     }
+}
+
+/// The outcome an engine's mark names, when the status carries one.
+fn relay_mark(status: &tonic::Status) -> Option<CallError> {
+    let mark = status.metadata().get(RELAY_KEY)?.to_str().ok()?;
+
+    match mark {
+        RELAY_UNREACHABLE => Some(CallError::Unreachable),
+        RELAY_LINK_LOST => Some(CallError::LinkLost),
+        _ => None,
+    }
+}
+
+/// True when the error, or one it wraps, says that the call was not sent
+/// because its link was closed.
+pub(crate) fn never_sent(err: &(dyn Error + 'static)) -> bool {
+    let mut next = Some(err);
+
+    while let Some(err) = next {
+        if is_link_closed(err) {
+            return true;
+        }
+        next = err.source();
+    }
+    false
+}
+
+/// True when the error, or one it wraps, is the far side's reset of this one
+/// call: an answer, not a lost link.
+pub(crate) fn remote_reset(err: &(dyn Error + 'static)) -> bool {
+    let mut next = Some(err);
+
+    while let Some(err) = next {
+        if let Some(h2) = err.downcast_ref::<h2::Error>()
+            && h2.is_reset()
+            && h2.is_remote()
+        {
+            return true;
+        }
+        next = err.source();
+    }
+    false
 }
 
 // An io::Error does not list the error it wraps among its sources.

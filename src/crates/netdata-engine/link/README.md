@@ -30,9 +30,12 @@ for its log. A refusal made with `Refusal::busy` gives the dialler "busy" in its
   with any generated gRPC client.
 - `Link::closed`: waits until the link is closed and gives the reason. `Link::close` closes the link. When you drop
   the last `Link`, the link closes.
-- `Caller`: each request that a link serves has the far node in its extensions: its machine GUID, its host name,
-  and the direction of the link. A service uses it to decide whom it serves.
+- `Caller`: each request that a link serves has the caller in its extensions: the far node (its machine GUID, its
+  host name, the direction of the link), the node where the call started, and if an engine passed the call on. A
+  service uses it to decide whom it serves. See "Passing calls on" below.
 - `Manager`: the links of one engine. See "The manager" below.
+- `Router` and `NoRoutes`: the manager asks a `Router` for the next hop toward a node below this node. `NoRoutes`
+  knows no node.
 - `CallError`, `RequestId` and `with_deadline`: see "Calls" below.
 - `dial_setup` and `accept_setup`: only the setup exchange. They return an `Established` link: the far node, the
   agreed version, and the byte stream after the answer.
@@ -53,9 +56,10 @@ values:
 
 - `LinkLost`: the link went away after the call was sent. You cannot know if the far side did the work. Send the
   call again only when it is safe to do it two times.
-- `Unreachable`: the link was closed before the call. The call was not sent.
-- `Refused`: the far engine does not serve this caller. The far service answered `PERMISSION_DENIED` or
-  `UNAUTHENTICATED`; the value holds its message.
+- `Unreachable`: the call did not get to the node. There was no link, the link was closed before the call, or an
+  engine on the way could not pass the call on. You can send the call again.
+- `Refused`: the far engine does not serve this caller, or does not pass its call on. The far side answered
+  `PERMISSION_DENIED` or `UNAUTHENTICATED`; the value holds its message.
 - `DeadlineExceeded`: the deadline of the call passed. It does not matter which side saw it first.
 - `Cancelled`: the far side cancelled the call.
 - `Service`: the far service answered with a different error. The value holds its status.
@@ -88,7 +92,7 @@ Set a deadline on a call with `tonic::Request::set_timeout`. The call then has t
 ## The manager
 
 A `Manager` holds the links of one engine. Make one with `Manager::new`, from this node, the services that this
-engine gives to the far engines, and a `ManagerConfig`.
+engine gives to the far engines, a `Router`, and a `ManagerConfig`.
 
 - `accept` runs the setup on a connection that the agent gave, and keeps the link. Your `Admission` checks the key
   first. The manager then applies its own rules.
@@ -96,9 +100,10 @@ engine gives to the far engines, and a `ManagerConfig`.
   machine GUID of the node at that address. The manager keeps one link to the target. Call it one time. When the
   target changes, the manager closes the link to the old target and dials the new target at once. When the target is
   `None`, the manager closes that link and dials nothing.
-- `channel` gives the channel of the link to a peer. It waits for a link for the time that you give. Then it gives
-  `CallError::Unreachable`. The channel belongs to the link of that moment. When that link closes, its calls give
-  `Unreachable`, and you must ask for a new channel.
+- `channel` gives a channel to a node: the channel of the link to the node, or of the link to the next hop that the
+  router names. It waits for one of the two for the time that you give. Then it looks one more time, because a
+  route can come without a change of links, and gives `CallError::Unreachable`. The channel belongs to the link of
+  that moment. When that link closes, its calls give `Unreachable`, and you must ask for a new channel.
 - `links` gives the links that the manager holds now. `changes` tells you when a link comes or goes.
 - `shutdown` closes all links and stops dialling. When you drop the last `Manager`, the same occurs. No task of the
   manager stays after that.
@@ -136,6 +141,79 @@ closes the link (in 20 seconds with the default values). The peer then dials aga
   admitted. An answer with a bad name is an invalid answer.
 - At most 256 connections can be in setup at the same time on the accepting side. The manager closes a connection
   above this limit at once and reads nothing from it.
+
+## Passing calls on
+
+A call names the node that must serve it. The metadata key `nd-target` holds the machine GUID of that node.
+`LinkChannel` adds the key when the call does not have it: `Link::channel` uses the far node, and `Manager::channel`
+uses the node that you ask for. Services and generated clients do not see these keys.
+
+### The serving side
+
+Before a service sees a call from the neighbour P, the link applies these rules:
+
+1. The metadata key `nd-path` is optional. When it is there, it must be one value of 1 to 16 machine GUIDs in lower
+   case, with commas between them. The last GUID must be P, and P must be the parent of this engine. If not, the
+   engine refuses the call.
+2. When the call has no `nd-target`, or `nd-target` is this node, a service on this node serves the call.
+3. When `nd-target` is a different node, the engine passes the call on only when all of these are true:
+   - P is the parent of this engine. If not, the engine refuses the call.
+   - The router names a next hop toward the target.
+   - The next hop is not P, and it is not in the path.
+   - The path has 16 entries or less after this engine adds itself.
+   - The manager has a link to the next hop.
+
+   If one of the last four is false, the answer is "unreachable".
+
+The parent of an engine is the far node of a link that the engine dialled, and no other node. The engine dialled the
+address that its agent streams to, and checked the certificate when the stream uses TLS. On a link that the engine
+accepted, the far node only gave a machine GUID and the stream API key, as a streaming child does. Thus an accepted
+link never gives the rights of a parent, whatever machine GUID the far node gives.
+
+### How a call is passed on
+
+The engine sends the HTTP/2 request on the link to the next hop as it came: the method, the path, the metadata and
+the body frames. It adds its machine GUID to `nd-path`. The first engine that passes the call writes P first, and
+then itself. The gRPC library adds its name to `user-agent` at each hop; no other metadata changes. The response
+headers, frames and trailers come back as they arrive.
+
+The engine does not decode or keep the messages. Frames move as the flow control of the two links lets them. For
+one passed call, an engine holds at most the window of one call (256 KiB) and one frame in each direction.
+
+The request id and `grpc-timeout` do not change. Each engine on the way ends the call when its deadline passes, as
+it does for its own calls, and then it cancels the call to the next hop.
+
+### The answers of an engine
+
+- A call that the rules do not let through: `PERMISSION_DENIED`. The caller gets `CallError::Refused`.
+- A call that the engine cannot pass on: `UNAVAILABLE` with the metadata `nd-relay: unreachable`. The call did not
+  go past this engine. The caller gets `CallError::Unreachable`.
+- The link to the next hop goes away while the call is on it: `UNAVAILABLE` with `nd-relay: link-lost`, in the
+  trailers when the response has started. The caller gets `CallError::LinkLost`.
+- When the next hop resets the call, the engine resets it with the same reason.
+
+Engines above pass these answers on as they are. `CallError` reads `nd-relay` before the gRPC code. The link removes
+`nd-relay` from the answers of the services of its own node, so a service cannot make its error look like
+"unreachable".
+
+### What a handler can believe
+
+- `machine_guid`, `hostname` and `direction` are the neighbour. The link authenticated the neighbour.
+- When `passed` is false, `origin` is the neighbour.
+- When `passed` is true, `origin` is the first entry of the path. The engine accepts a path only from its parent,
+  and each engine passes calls only down. Thus the origin is a node above this node. Trust it as much as you trust
+  your parent, the node that this node sends its data to.
+
+### Limits
+
+- Calls go down only. A child cannot get to its sibling or to its grandparent through its parent. Neighbours can
+  still call each other directly, in the two directions.
+- Two parents that stream to each other keep one link. Only the engine that dialled that link has the other engine
+  as its parent. Thus this pair passes calls in one direction only: the engine that dialled the link passes on the
+  calls of the other engine. In the other direction the engine refuses them.
+- A passed call uses one of the 8 call slots on each link that it goes through. To read from many nodes behind one
+  hop, ask the engine of that hop to send the calls.
+- A link made with `dial` or `accept`, without a manager, does not pass calls on.
 
 ## Lifetime
 

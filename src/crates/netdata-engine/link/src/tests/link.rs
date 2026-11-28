@@ -334,6 +334,8 @@ async fn handlers_see_the_far_node_and_direction() {
         machine_guid: CHILD_GUID.into(),
         hostname: "child-host".into(),
         direction: pb::caller::Direction::Child as i32,
+        origin: CHILD_GUID.into(),
+        passed: false,
     };
     assert_eq!(reply.caller, Some(expected));
 
@@ -342,6 +344,8 @@ async fn handlers_see_the_far_node_and_direction() {
         machine_guid: PARENT_GUID.into(),
         hostname: "parent-host".into(),
         direction: pb::caller::Direction::Parent as i32,
+        origin: PARENT_GUID.into(),
+        passed: false,
     };
     assert_eq!(reply.caller, Some(expected));
 }

@@ -1,5 +1,7 @@
 //! The manager: the links of one engine. It adopts the links it accepts,
-//! keeps one link dialled to a target, and hands out channels by peer.
+//! keeps one link dialled to a target, and hands out channels by node: to a
+//! neighbour, or through the neighbour its router names as the next hop. The
+//! serving side of its links asks it which link a passed call goes on.
 //!
 //! The registry holds at most one link per peer, keyed by the peer's machine
 //! GUID. Its lock is a plain mutex and is never held across an await: a
@@ -12,12 +14,14 @@ use std::future::Future;
 use std::hash::{BuildHasher, Hasher};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
+use crate::route::Hops;
+use crate::serve::Serving;
 use crate::{
     AcceptError, AcceptTls, Admission, ApiKey, CallError, Closed, DialError, DialTls, Direction,
-    Link, LinkChannel, LinkConfig, LocalNode, PeerNode, Refusal,
+    Link, LinkChannel, LinkConfig, LocalNode, PeerNode, Refusal, Router,
 };
 
 /// Times and limits of a manager.
@@ -127,8 +131,15 @@ impl std::fmt::Debug for Manager {
 }
 
 impl Manager {
-    /// A manager for `local`, offering `routes` to every far engine.
-    pub fn new(local: LocalNode, routes: tonic::service::Routes, config: ManagerConfig) -> Manager {
+    /// A manager for `local`, offering `routes` to every far engine. `router`
+    /// names the next hop toward a node below this one; [`crate::NoRoutes`]
+    /// knows none.
+    pub fn new(
+        local: LocalNode,
+        routes: tonic::service::Routes,
+        router: Arc<dyn Router>,
+        config: ManagerConfig,
+    ) -> Manager {
         let (changes, _) = tokio::sync::watch::channel(0);
         let setups = Arc::new(tokio::sync::Semaphore::new(config.max_setups));
         let local_key = local.machine_guid.to_ascii_lowercase();
@@ -137,6 +148,7 @@ impl Manager {
             local,
             local_key,
             routes,
+            router,
             config,
             state: Mutex::new(State::default()),
             changes,
@@ -181,13 +193,13 @@ impl Manager {
             caller: admission,
             reservation: Mutex::new(None),
         };
-        let link = crate::accept(
+        let link = crate::link::accept_with(
             tcp,
             client_ip,
             tls,
             &shared.local,
             &gate,
-            shared.routes.clone(),
+            shared.serving(),
             &shared.config.link,
         )
         .await?;
@@ -228,10 +240,14 @@ impl Manager {
         tokio::spawn(dialler.run());
     }
 
-    /// A channel to the peer, waiting up to `wait` for a link to it;
-    /// `CallError::Unreachable` otherwise. The channel is bound to the link
-    /// held now: once that link is replaced or lost its calls are
-    /// `Unreachable`, and the caller asks again.
+    /// A channel whose calls reach the node `machine_guid`: on the link to it
+    /// when one is held, otherwise on the link to the next hop the router
+    /// names, which passes them on. It waits up to `wait` for either;
+    /// `CallError::Unreachable` otherwise. Every call names the node in the
+    /// metadata key [`crate::TARGET_KEY`].
+    ///
+    /// The channel is bound to the link held now: once that link is replaced
+    /// or lost its calls are `Unreachable`, and the caller asks again.
     pub async fn channel(
         &self,
         machine_guid: &str,
@@ -239,22 +255,28 @@ impl Manager {
     ) -> Result<LinkChannel, CallError> {
         let shared = &self.handle.shared;
         let key = machine_guid.to_ascii_lowercase();
+        let Ok(target) = tonic::codegen::http::HeaderValue::from_str(&key) else {
+            return Err(CallError::Unreachable);
+        };
         let deadline = tokio::time::Instant::now() + wait;
 
         // Subscribed before the first look, so no change is missed.
         let mut changes = shared.changes.subscribe();
 
         loop {
-            // A closed link not yet removed is no link: wait for its removal.
-            if let Some(held) = shared.held(&key)
-                && !held.link.is_closed()
-            {
-                return Ok(held.link.channel());
+            if let Some(link) = shared.toward(&key) {
+                return Ok(link.channel_to(target));
             }
             match tokio::time::timeout_at(deadline, changes.changed()).await {
                 Ok(Ok(())) => {}
-                Ok(Err(_)) | Err(_) => return Err(CallError::Unreachable),
+                Ok(Err(_)) | Err(_) => break,
             }
+        }
+
+        // A route can appear without any link changing: one last look.
+        match shared.toward(&key) {
+            Some(link) => Ok(link.channel_to(target)),
+            None => Err(CallError::Unreachable),
         }
     }
 
@@ -334,6 +356,7 @@ struct Shared {
     // The local machine GUID in lower case, for the tie rule.
     local_key: String,
     routes: tonic::service::Routes,
+    router: Arc<dyn Router>,
     config: ManagerConfig,
     state: Mutex<State>,
     changes: tokio::sync::watch::Sender<u64>,
@@ -350,6 +373,18 @@ enum Decision {
     Keep,
     /// Close the new link; the held one stays.
     Refuse,
+}
+
+impl Hops for Shared {
+    fn next_hop(&self, target: &str) -> Option<String> {
+        let next = self.router.next_hop(target)?;
+        Some(next.to_ascii_lowercase())
+    }
+
+    fn channel(&self, machine_guid: &str) -> Option<LinkChannel> {
+        let link = self.open_link(machine_guid)?;
+        Some(link.channel())
+    }
 }
 
 impl Shared {
@@ -521,6 +556,37 @@ impl Shared {
         state.peers.get(guid).and_then(|entry| entry.held.clone())
     }
 
+    /// The link held now to `guid`, if it is open. A closed link not yet
+    /// removed is no link.
+    fn open_link(&self, guid: &str) -> Option<Link> {
+        let held = self.held(guid)?;
+        match held.link.is_closed() {
+            true => None,
+            false => Some(held.link),
+        }
+    }
+
+    /// The link a call for `target` goes on: the link to it, or the link to
+    /// the router's next hop.
+    fn toward(&self, target: &str) -> Option<Link> {
+        if let Some(link) = self.open_link(target) {
+            return Some(link);
+        }
+
+        let next = Hops::next_hop(self, target)?;
+        if next == self.local_key {
+            return None;
+        }
+        self.open_link(&next)
+    }
+
+    /// The serving side of a new link: this manager's routes, and this
+    /// manager for the calls it passes on.
+    fn serving(self: &Arc<Self>) -> Serving {
+        let hops = Arc::downgrade(self) as Weak<dyn Hops>;
+        Serving::new(self.routes.clone(), &self.local, Some(hops))
+    }
+
     fn is_held(&self, held: &Held) -> bool {
         let state = self.lock();
         let entry = state.peers.get(&held.guid);
@@ -552,7 +618,7 @@ impl Shared {
         self.bump();
     }
 
-    async fn dial(&self, target: &DialTarget) -> Result<Link, DialFailure> {
+    async fn dial(self: &Arc<Self>, target: &DialTarget) -> Result<Link, DialFailure> {
         let connect = tokio::net::TcpStream::connect(target.address);
         let tcp = match tokio::time::timeout(self.config.connect_timeout, connect).await {
             Ok(Ok(tcp)) => tcp,
@@ -560,12 +626,12 @@ impl Shared {
             Err(_) => return Err(DialFailure::ConnectTimeout(self.config.connect_timeout)),
         };
 
-        let link = crate::dial(
+        let link = crate::link::dial_with(
             tcp,
             target.tls.clone(),
             &self.local,
             &target.api_key,
-            self.routes.clone(),
+            self.serving(),
             &self.config.link,
         )
         .await?;
@@ -861,6 +927,7 @@ mod tests {
         Manager::new(
             local,
             tonic::service::Routes::default(),
+            Arc::new(crate::NoRoutes),
             ManagerConfig::default(),
         )
     }
