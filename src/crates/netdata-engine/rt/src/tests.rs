@@ -155,7 +155,7 @@ impl StandIn {
                 tls,
                 &node,
                 &netdata_engine_link::ApiKey::new(KEY),
-                LabService::new().routes(),
+                LabService::new().services(),
                 &netdata_engine_link::LinkConfig::default(),
             )
             .await
@@ -379,7 +379,7 @@ fn local(machine_guid: &str) -> netdata_engine_link::LocalNode {
 }
 
 fn spawn_node(agent: &StandIn) -> Node {
-    Node::spawn(agent.config(), LabService::new().routes())
+    Node::spawn(agent.config(), LabService::new().services())
 }
 
 async fn manager_of(node: &Node) -> netdata_engine_link::Manager {
@@ -480,7 +480,7 @@ async fn acceptor(handle: &tokio::runtime::Handle, machine_guid: &str) -> Accept
         let addr = listener.local_addr().unwrap();
         let router = std::sync::Arc::new(netdata_engine_link::NoRoutes);
         let manager =
-            netdata_engine_link::Manager::new(node, LabService::new().routes(), router, quick());
+            netdata_engine_link::Manager::new(node, LabService::new().services(), router, quick());
 
         let serving = manager.clone();
         let task = tokio::spawn(async move {

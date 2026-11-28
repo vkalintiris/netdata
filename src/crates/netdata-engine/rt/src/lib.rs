@@ -86,9 +86,10 @@ impl std::fmt::Debug for Node {
 }
 
 impl Node {
-    /// Attaches to the agent and runs the node; `routes` are the services this
-    /// engine offers every far engine. Must be called inside a tokio runtime.
-    pub fn spawn(config: NodeConfig, routes: tonic::service::Routes) -> Node {
+    /// Attaches to the agent and runs the node; `services` are the services
+    /// this engine offers every far engine, each with the callers it accepts.
+    /// Must be called inside a tokio runtime.
+    pub fn spawn(config: NodeConfig, services: netdata_engine_link::Services) -> Node {
         let channel_config = netdata_engine_channel::Config {
             socket: config.socket,
             name: config.name,
@@ -102,7 +103,7 @@ impl Node {
 
         let task = Task {
             manager_config: config.manager,
-            routes: Some(routes),
+            services: Some(services),
             channel,
             events,
             state: state_tx,
@@ -299,7 +300,7 @@ async fn accept(
 struct Task {
     manager_config: netdata_engine_link::ManagerConfig,
     // Taken when the manager is made.
-    routes: Option<tonic::service::Routes>,
+    services: Option<netdata_engine_link::Services>,
     channel: netdata_engine_channel::Channel,
     events: tokio::sync::mpsc::Receiver<netdata_engine_channel::Event>,
     state: tokio::sync::watch::Sender<State>,
@@ -415,11 +416,11 @@ impl Task {
             machine_guid,
             hostname,
         };
-        let routes = self.routes.take().unwrap_or_default();
+        let services = self.services.take().unwrap_or_default();
         let router = Arc::new(self.hosts.router(&local.machine_guid));
         let manager = netdata_engine_link::Manager::new(
             local.clone(),
-            routes,
+            services,
             router,
             self.manager_config.clone(),
         );

@@ -16,6 +16,8 @@ mod link;
 mod manager;
 #[cfg(feature = "lab")]
 mod relay;
+#[cfg(feature = "lab")]
+mod services;
 
 use crate::setup::{accept_with_versions, dial_with_versions, read_opening, starts_tls};
 use crate::*;

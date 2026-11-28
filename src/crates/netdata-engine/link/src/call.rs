@@ -55,6 +55,12 @@ pub enum CallError {
     DeadlineExceeded,
     #[error("the call was cancelled")]
     Cancelled,
+    /// The far engine does not have the service, or the method: it answered
+    /// `UNIMPLEMENTED`. A service that answers `UNIMPLEMENTED` itself cannot
+    /// be told from a missing method and reads the same. A caller that
+    /// speaks several versions of a service falls back on this outcome.
+    #[error("the far engine does not have this service or method")]
+    Unimplemented,
     /// The far service answered with an error of its own.
     #[error("the far service answered {:?}: {}", .0.code(), .0.message())]
     Service(tonic::Status),
@@ -111,6 +117,7 @@ fn sent_by_far_side(status: tonic::Status) -> CallError {
         tonic::Code::PermissionDenied | tonic::Code::Unauthenticated => {
             CallError::Refused(status.message().to_owned())
         }
+        tonic::Code::Unimplemented => CallError::Unimplemented,
         _ => CallError::Service(status),
     }
 }

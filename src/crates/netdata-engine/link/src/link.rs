@@ -11,7 +11,7 @@ use crate::serve::Serving;
 use crate::setup::{AcceptTls, Admission, DialTls};
 use crate::{
     AcceptError, ApiKey, DialError, Direction, Established, LinkChannel, LinkConfig, LinkIo,
-    LocalNode, PeerNode,
+    LocalNode, PeerNode, Services,
 };
 
 // The URI tonic needs for a channel; nothing resolves it, the connector
@@ -183,7 +183,7 @@ impl Link {
     }
 }
 
-/// The acceptor's side: the setup exchange, then the lanes. `routes` are the
+/// The acceptor's side: the setup exchange, then the lanes. `services` are the
 /// services this engine offers the far one. The link passes no call on: one
 /// that names another node is refused or answered as unreachable.
 pub async fn accept<A: Admission>(
@@ -192,10 +192,10 @@ pub async fn accept<A: Admission>(
     tls: AcceptTls,
     local: &LocalNode,
     admission: &A,
-    routes: tonic::service::Routes,
+    services: Services,
     config: &LinkConfig,
 ) -> Result<Link, AcceptError> {
-    let serving = Serving::new(routes, local, None);
+    let serving = Serving::new(services, local, None);
     accept_with(tcp, client_ip, tls, local, admission, serving, config).await
 }
 
@@ -215,7 +215,7 @@ pub(crate) async fn accept_with<A: Admission>(
     Ok(link)
 }
 
-/// The dialler's side: the setup exchange, then the lanes. `routes` are the
+/// The dialler's side: the setup exchange, then the lanes. `services` are the
 /// services this engine offers the far one. The link passes no call on: one
 /// that names another node is refused or answered as unreachable.
 pub async fn dial(
@@ -223,10 +223,10 @@ pub async fn dial(
     tls: DialTls,
     local: &LocalNode,
     api_key: &ApiKey,
-    routes: tonic::service::Routes,
+    services: Services,
     config: &LinkConfig,
 ) -> Result<Link, DialError> {
-    let serving = Serving::new(routes, local, None);
+    let serving = Serving::new(services, local, None);
     dial_with(tcp, tls, local, api_key, serving, config).await
 }
 
@@ -504,7 +504,7 @@ impl Driver {
     /// Starts the server session on the far side's lane. The incoming stream
     /// holds one lane, so `serve_with_incoming` returns as soon as it has
     /// spawned the session's task; the lane ends that task. Calls reach the
-    /// routes, or the next hop, through [`Serving`].
+    /// services, or the next hop, through [`Serving`].
     async fn serve(&mut self, stream: yamux::Stream, serving: Serving) {
         let lane = Lane::new(
             stream,

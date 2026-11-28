@@ -1,4 +1,4 @@
-//! The serving side of a link: what wraps the routes the caller gave, and
+//! The serving side of a link: what wraps the services the caller gave, and
 //! passes on the calls that name another node.
 
 use std::convert::Infallible;
@@ -15,7 +15,7 @@ use crate::call::{
     never_sent, remote_reset,
 };
 use crate::route::Hops;
-use crate::{Caller, Direction, LinkChannel, LocalNode};
+use crate::{Caller, Direction, LinkChannel, LocalNode, Services};
 
 const DEADLINE_MESSAGE: &str = "the deadline of the call passed";
 
@@ -24,11 +24,12 @@ const DEADLINE_MESSAGE: &str = "the deadline of the call passed";
 /// loop made by routes that disagree for a moment.
 pub(crate) const MAX_PATH: usize = 16;
 
-/// The routes a link serves, with these additions for every call:
+/// The services a link serves, with these additions for every call:
 ///
 /// - the handler gets a [`RequestId`] in the request's extensions: the one
 ///   the caller sent when it is a UUID, otherwise a new one;
-/// - the handler gets a [`Caller`] that says where the call started;
+/// - the handler gets a [`Caller`] that says where the call started, and
+///   each service's check of its callers reads it (see [`Services`]);
 /// - a call that names another node is passed on to the next hop, refused,
 ///   or answered as unreachable, before any service sees it (see `route`);
 /// - a call whose `grpc-timeout` passes is ended with `DEADLINE_EXCEEDED`,
@@ -66,12 +67,12 @@ enum Route {
 
 impl Serving {
     pub(crate) fn new(
-        routes: tonic::service::Routes,
+        services: Services,
         local: &LocalNode,
         hops: Option<Weak<dyn Hops>>,
     ) -> Serving {
         Serving {
-            routes: routes.prepare(),
+            routes: services.into_routes().prepare(),
             local: Arc::from(local.machine_guid.to_ascii_lowercase()),
             hops,
         }

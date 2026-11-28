@@ -58,17 +58,17 @@ pub(super) async fn pair_over(
     tls: bool,
     config: &LinkConfig,
 ) -> Pair {
-    pair_serving(d, a, tls, config, LabService::routes).await
+    pair_serving(d, a, tls, config, LabService::services).await
 }
 
-/// Runs both ends over a connected pair; `parent_routes` makes the routes the
+/// Runs both ends over a connected pair; `parent_services` makes the services the
 /// parent serves from its lab service.
 pub(super) async fn pair_serving(
     d: tokio::net::TcpStream,
     a: tokio::net::TcpStream,
     tls: bool,
     config: &LinkConfig,
-    parent_routes: impl FnOnce(&LabService) -> tonic::service::Routes,
+    parent_services: impl FnOnce(&LabService) -> Services,
 ) -> Pair {
     let (dial_tls, accept_tls) = match tls {
         true => tls_configs(),
@@ -79,14 +79,14 @@ pub(super) async fn pair_serving(
     let admission = AdmitAll::default();
 
     let (child, parent) = tokio::join!(
-        dial(d, dial_tls, &child_node, &key, child_lab.routes(), config),
+        dial(d, dial_tls, &child_node, &key, child_lab.services(), config),
         accept(
             a,
             CLIENT_IP,
             accept_tls,
             &parent_node,
             &admission,
-            parent_routes(&parent_lab),
+            parent_services(&parent_lab),
             config
         ),
     );
@@ -408,7 +408,7 @@ async fn second_lane_closes_the_link() {
         AcceptTls::None,
         &parent(),
         &AdmitAll::default(),
-        lab.routes(),
+        lab.services(),
         &LinkConfig::default(),
     )
     .await

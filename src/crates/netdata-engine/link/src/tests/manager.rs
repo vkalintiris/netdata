@@ -60,7 +60,7 @@ impl Admission for KeyCheck {
 fn manager(machine_guid: &str, config: ManagerConfig) -> Manager {
     Manager::new(
         node(machine_guid),
-        LabService::new().routes(),
+        LabService::new().services(),
         Arc::new(NoRoutes),
         config,
     )
@@ -377,14 +377,14 @@ pub(super) async fn dial_by_hand(
     key: &str,
 ) -> Result<Link, DialError> {
     let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
-    let routes = LabService::new().routes();
+    let services = LabService::new().services();
 
     dial(
         tcp,
         DialTls::Off,
         node,
         &ApiKey::new(key),
-        routes,
+        services,
         &LinkConfig::default(),
     )
     .await
@@ -762,14 +762,14 @@ async fn far_acceptors(
     let task = tokio::spawn(async move {
         loop {
             let (tcp, _) = socket.accept().await.unwrap();
-            let routes = LabService::new().routes();
+            let services = LabService::new().services();
             let accepted = accept(
                 tcp,
                 CLIENT_IP,
                 AcceptTls::None,
                 &node(guid),
                 &KeyCheck,
-                routes,
+                services,
                 &LinkConfig::default(),
             )
             .await;
@@ -1014,7 +1014,7 @@ async fn far_acceptor() -> (SocketAddr, tokio::task::JoinHandle<Link>) {
 
     let task = tokio::spawn(async move {
         let (tcp, _) = socket.accept().await.unwrap();
-        let routes = LabService::new().routes();
+        let services = LabService::new().services();
         let config = LinkConfig::default();
         let parent = node(PARENT_GUID);
         accept(
@@ -1023,7 +1023,7 @@ async fn far_acceptor() -> (SocketAddr, tokio::task::JoinHandle<Link>) {
             AcceptTls::None,
             &parent,
             &AdmitAll::default(),
-            routes,
+            services,
             &config,
         )
         .await

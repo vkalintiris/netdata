@@ -59,14 +59,14 @@ impl LabService {
         self.counted.load(Ordering::Relaxed)
     }
 
-    /// The service, ready to add to a link's routes.
+    /// The service, ready to add to [`crate::Services`].
     pub fn server(&self) -> pb::lab_server::LabServer<LabService> {
         pb::lab_server::LabServer::new(self.clone())
     }
 
-    /// Routes holding only this service.
-    pub fn routes(&self) -> tonic::service::Routes {
-        tonic::service::Routes::new(self.server())
+    /// Services holding only this one, offered to any caller: it is a lab.
+    pub fn services(&self) -> crate::Services {
+        crate::Services::new().add(crate::Callers::Any, self.server())
     }
 }
 

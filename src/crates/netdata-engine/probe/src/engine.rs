@@ -114,7 +114,7 @@ pub(crate) fn engine(args: &EngineArgs) -> std::process::ExitCode {
         };
         let node = netdata_engine_rt::Node::spawn(
             config,
-            netdata_engine_link::lab::LabService::new().routes(),
+            netdata_engine_link::lab::LabService::new().services(),
         );
 
         let mut terminate =

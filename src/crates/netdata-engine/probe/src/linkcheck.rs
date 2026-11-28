@@ -258,7 +258,7 @@ pub(crate) async fn open_link(
         dial_tls,
         &local,
         &netdata_engine_link::ApiKey::new(key),
-        netdata_engine_link::lab::LabService::new().routes(),
+        netdata_engine_link::lab::LabService::new().services(),
         &netdata_engine_link::LinkConfig::default(),
     )
     .await;

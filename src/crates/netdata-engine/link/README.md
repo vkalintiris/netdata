@@ -26,13 +26,15 @@ for its log. A refusal made with `Refusal::busy` gives the dialler "busy" in its
 ## What this crate gives now
 
 - `dial` and `accept`: the setup exchange, then the lanes and the two gRPC sessions. They return a running `Link`.
+- `Services` and `Callers`: the gRPC services that an engine gives to the far engines, and who can call each one.
+  See "Services" below.
 - `Link::channel`: a gRPC channel, `LinkChannel`. The far engine serves the calls on this channel. You can use it
   with any generated gRPC client.
 - `Link::closed`: waits until the link is closed and gives the reason. `Link::close` closes the link. When you drop
   the last `Link`, the link closes.
 - `Caller`: each request that a link serves has the caller in its extensions: the far node (its machine GUID, its
-  host name, the direction of the link), the node where the call started, and if an engine passed the call on. A
-  service uses it to decide whom it serves. See "Passing calls on" below.
+  host name, the direction of the link), the node where the call started, and if an engine passed the call on. The
+  check of `Callers` uses it, and a service can use it for finer rules. See "Passing calls on" below.
 - `Manager`: the links of one engine. See "The manager" below.
 - `Router` and `NoRoutes`: the manager asks a `Router` for the next hop toward a node below this node. `NoRoutes`
   knows no node.
@@ -45,14 +47,42 @@ for its log. A refusal made with `Refusal::busy` gives the dialler "busy" in its
 - With the feature `lab`: `lab::LabService`, a small gRPC service for tests and for the development probe. It
   echoes a message (after a delay, when asked), sends a stream, holds a stream open, and fails with a status that
   you choose. It counts its `Hold` handlers and its delayed `Echo` handlers that run, so a test can see a handler
-  stop.
+  stop. `LabService::services` gives it for `Callers::Any`, because it is a lab.
+
+## Services
+
+An engine gives its gRPC services to the far engines in a `Services` value. Make an empty one with
+`Services::new()`. Add each service with `add`, and say who can call it:
+
+```rust
+let services = netdata_engine_link::Services::new()
+    .add(netdata_engine_link::Callers::Above, MyServiceServer::new(handlers))
+    .add(netdata_engine_link::Callers::Any, lab.server());
+```
+
+`add` takes a generated gRPC server, as `tonic::service::Routes::add_service` does. You cannot add a service
+without `Callers`, and you cannot make `Services` from routes. Thus a service never serves a caller that you did not
+name. Add each service one time: `add` panics when a service with the same gRPC name is already there. `dial`,
+`accept`, `Manager::new` and the node crate take `Services`.
+
+`Callers` has three values:
+
+- `Above`: the parent of this engine. The call came on the link that this engine dialled. The parent can call for
+  itself, or pass on a call from a node above it.
+- `Below`: a child. The call came on a link that this engine accepted.
+- `Any`: a parent or a child.
+
+The link does the check before the handler runs. When the caller is not one that the service accepts, the link
+answers `PERMISSION_DENIED` and the handler does not run. A request without a `Caller` gets the same answer. The
+caller gets `CallError::Refused`, and the link stays up. For finer rules (for example, one origin only, or direct
+calls only), the handler reads `Caller`.
 
 ## Calls
 
 ### When a call fails
 
 Make a `CallError` from the `tonic::Status` of a failed call (`CallError::from(status)`). It has one of these
-values:
+seven values:
 
 - `LinkLost`: the link went away after the call was sent. You cannot know if the far side did the work. Send the
   call again only when it is safe to do it two times.
@@ -62,6 +92,9 @@ values:
   `PERMISSION_DENIED` or `UNAUTHENTICATED`; the value holds its message.
 - `DeadlineExceeded`: the deadline of the call passed. It does not matter which side saw it first.
 - `Cancelled`: the far side cancelled the call.
+- `Unimplemented`: the far engine does not have the service or the method. The far side answered `UNIMPLEMENTED`,
+  directly or through other engines. When a service answers `UNIMPLEMENTED` itself, you get the same value: the two
+  cannot be told apart. A caller that knows two versions of a service can try the older version after this value.
 - `Service`: the far service answered with a different error. The value holds its status.
 
 When the far side resets one call, the link stays up. This is not `LinkLost`: the reset is the answer of the far
@@ -91,7 +124,7 @@ Set a deadline on a call with `tonic::Request::set_timeout`. The call then has t
 
 ## The manager
 
-A `Manager` holds the links of one engine. Make one with `Manager::new`, from this node, the services that this
+A `Manager` holds the links of one engine. Make one with `Manager::new`, from this node, the `Services` that this
 engine gives to the far engines, a `Router`, and a `ManagerConfig`.
 
 - `accept` runs the setup on a connection that the agent gave, and keeps the link. Your `Admission` checks the key

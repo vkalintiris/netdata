@@ -27,7 +27,7 @@ use crate::route::Hops;
 use crate::serve::Serving;
 use crate::{
     AcceptError, AcceptTls, Admission, ApiKey, CallError, Closed, DialError, DialTls, Direction,
-    Link, LinkChannel, LinkConfig, LocalNode, PeerNode, Refusal, Router,
+    Link, LinkChannel, LinkConfig, LocalNode, PeerNode, Refusal, Router, Services,
 };
 
 /// Times and limits of a manager.
@@ -133,12 +133,12 @@ impl std::fmt::Debug for Manager {
 }
 
 impl Manager {
-    /// A manager for `local`, offering `routes` to every far engine. `router`
+    /// A manager for `local`, offering `services` to every far engine. `router`
     /// names the next hop toward a node below this one; [`crate::NoRoutes`]
     /// knows none.
     pub fn new(
         local: LocalNode,
-        routes: tonic::service::Routes,
+        services: Services,
         router: Arc<dyn Router>,
         config: ManagerConfig,
     ) -> Manager {
@@ -149,7 +149,7 @@ impl Manager {
         let shared = Shared {
             local,
             local_key,
-            routes,
+            services,
             router,
             config,
             state: Mutex::new(State::default()),
@@ -393,7 +393,7 @@ struct Shared {
     local: LocalNode,
     // The local machine GUID in lower case.
     local_key: String,
-    routes: tonic::service::Routes,
+    services: Services,
     router: Arc<dyn Router>,
     config: ManagerConfig,
     state: Mutex<State>,
@@ -583,11 +583,11 @@ impl Shared {
         self.dialled_link(target)
     }
 
-    /// The serving side of a new link: this manager's routes, and this
+    /// The serving side of a new link: this manager's services, and this
     /// manager for the calls it passes on.
     fn serving(self: &Arc<Self>) -> Serving {
         let hops = Arc::downgrade(self) as Weak<dyn Hops>;
-        Serving::new(self.routes.clone(), &self.local, Some(hops))
+        Serving::new(self.services.clone(), &self.local, Some(hops))
     }
 
     fn shutdown(&self) {
@@ -893,7 +893,7 @@ mod tests {
         };
         Manager::new(
             local,
-            tonic::service::Routes::default(),
+            Services::new(),
             Arc::new(crate::NoRoutes),
             ManagerConfig::default(),
         )

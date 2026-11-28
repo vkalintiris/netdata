@@ -351,12 +351,14 @@ impl hyper::body::Body for OneFrame {
 }
 
 // Test 26, before the answer: the serving side alone, without a caller whose
-// channel also keeps the deadline. tonic would answer CANCELLED here.
+// channel also keeps the deadline. tonic would answer CANCELLED here. The
+// request carries the caller a server session would put in it, without which
+// the lab service refuses the call.
 #[tokio::test]
 async fn serving_side_ends_a_unary_call_past_its_deadline() {
     let lab = LabService::new();
     let mut running = lab.delayed_echoes();
-    let mut serving = crate::serve::Serving::new(lab.routes(), &parent(), None);
+    let mut serving = crate::serve::Serving::new(lab.services(), &parent(), None);
 
     let message = prost::Message::encode_to_vec(&pb::EchoRequest {
         payload: Default::default(),
@@ -370,6 +372,13 @@ async fn serving_side_ends_a_unary_call_past_its_deadline() {
         .uri("/netdata.engine.lab.v1.Lab/Echo")
         .header("content-type", "application/grpc")
         .header("grpc-timeout", "200m")
+        .extension(Caller {
+            machine_guid: CHILD_GUID.into(),
+            hostname: child().hostname,
+            direction: Direction::Accepted,
+            origin: CHILD_GUID.into(),
+            passed: false,
+        })
         .body(tonic::body::Body::new(OneFrame(Some(frame.into()))))
         .unwrap();
 
@@ -470,10 +479,13 @@ async fn far_side_resetting_one_call_is_not_link_lost() {
     for reason in [h2::Reason::CANCEL, h2::Reason::INTERNAL_ERROR] {
         let (d, a) = tcp_pair().await;
         let pair = pair_serving(d, a, false, &LinkConfig::default(), |lab| {
-            tonic::service::Routes::new(ResetHold {
-                lab: lab.server(),
-                reason,
-            })
+            Services::new().add(
+                Callers::Any,
+                ResetHold {
+                    lab: lab.server(),
+                    reason,
+                },
+            )
         })
         .await;
         let mut to_parent = pair.to_parent();
@@ -610,10 +622,13 @@ async fn observe_statuses() {
     for reason in [h2::Reason::CANCEL, h2::Reason::INTERNAL_ERROR] {
         let (d, a) = tcp_pair().await;
         let pair = pair_serving(d, a, false, &LinkConfig::default(), |lab| {
-            tonic::service::Routes::new(ResetHold {
-                lab: lab.server(),
-                reason,
-            })
+            Services::new().add(
+                Callers::Any,
+                ResetHold {
+                    lab: lab.server(),
+                    reason,
+                },
+            )
         })
         .await;
         let mut call = hold(&mut pair.to_parent(), None).await;

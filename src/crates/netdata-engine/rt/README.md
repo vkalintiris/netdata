@@ -11,8 +11,9 @@ The link crate does not use the channel crate. This crate uses both.
 
 1. Make a `NodeConfig`: the path of the agent's channel socket, a short name for the agent's logs, and a
    `ManagerConfig` for the links.
-2. Call `Node::spawn` with the config and the gRPC services that the engine gives to other engines. Call it inside a
-   tokio runtime. The node attaches to the agent and says that it accepts links.
+2. Call `Node::spawn` with the config and the gRPC services that the engine gives to other engines, as
+   `netdata_engine_link::Services`. Each service in it says who can call it. Call `Node::spawn` inside a tokio
+   runtime. The node attaches to the agent and says that it accepts links.
 3. Call `Node::wait_manager` to get the link manager. Use it to call other engines (`Manager::channel`) and to see
    the links (`Manager::links`).
 4. Drop the last `Node`, or call `Node::shutdown`, to stop. The node then closes all links, stops dialling and

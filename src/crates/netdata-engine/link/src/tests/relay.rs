@@ -20,11 +20,11 @@ use super::*;
 use crate::lab::LabService;
 use crate::lab::pb;
 
-const A_GUID: &str = "00000000-0000-4000-8000-0000000000a1";
-const B_GUID: &str = "00000000-0000-4000-8000-0000000000b1";
-const C_GUID: &str = "00000000-0000-4000-8000-0000000000c1";
+pub(super) const A_GUID: &str = "00000000-0000-4000-8000-0000000000a1";
+pub(super) const B_GUID: &str = "00000000-0000-4000-8000-0000000000b1";
+pub(super) const C_GUID: &str = "00000000-0000-4000-8000-0000000000c1";
 const C2_GUID: &str = "00000000-0000-4000-8000-0000000000c2";
-const D_GUID: &str = "00000000-0000-4000-8000-0000000000d1";
+pub(super) const D_GUID: &str = "00000000-0000-4000-8000-0000000000d1";
 const RAW_GUID: &str = "00000000-0000-4000-8000-0000000000f1";
 const UNKNOWN_GUID: &str = "00000000-0000-4000-8000-000000000099";
 
@@ -42,28 +42,28 @@ impl Router for Table {
 
 /// One engine: a manager serving its own lab service, accepting links on a
 /// listener, and dialling at most one parent.
-struct Engine {
-    guid: &'static str,
-    manager: Manager,
-    lab: LabService,
+pub(super) struct Engine {
+    pub(super) guid: &'static str,
+    pub(super) manager: Manager,
+    pub(super) lab: LabService,
     table: Arc<Table>,
     listener: Listener,
     target: Option<tokio::sync::watch::Sender<Option<DialTarget>>>,
 }
 
 impl Engine {
-    async fn new(guid: &'static str) -> Engine {
-        Engine::serving(guid, LabService::routes).await
+    pub(super) async fn new(guid: &'static str) -> Engine {
+        Engine::serving(guid, LabService::services).await
     }
 
-    /// An engine whose routes `routes` makes from its lab service.
-    async fn serving(
+    /// An engine whose services `services` makes from its lab service.
+    pub(super) async fn serving(
         guid: &'static str,
-        routes: impl FnOnce(&LabService) -> tonic::service::Routes,
+        services: impl FnOnce(&LabService) -> Services,
     ) -> Engine {
         let lab = LabService::new();
         let table = Arc::new(Table::default());
-        let manager = Manager::new(node(guid), routes(&lab), table.clone(), quick());
+        let manager = Manager::new(node(guid), services(&lab), table.clone(), quick());
         let listener = Listener::start(&manager).await;
 
         Engine {
@@ -83,7 +83,7 @@ impl Engine {
     }
 
     /// Dials `parent`, expecting its machine GUID, and waits for the link.
-    async fn dial(&mut self, parent: &Engine) {
+    pub(super) async fn dial(&mut self, parent: &Engine) {
         let to = target(parent.listener.addr, Some(parent.guid));
         match &self.target {
             Some(targets) => targets.send(Some(to)).unwrap(),
@@ -98,12 +98,12 @@ impl Engine {
         targets.send(None).unwrap();
     }
 
-    async fn client(&self, to: &str) -> LabClient {
+    pub(super) async fn client(&self, to: &str) -> LabClient {
         let channel = self.manager.channel(to, Duration::from_secs(1)).await;
         pb::lab_client::LabClient::new(channel.unwrap())
     }
 
-    async fn stop(self) {
+    pub(super) async fn stop(self) {
         self.listener.stop().await;
     }
 }
@@ -130,12 +130,12 @@ async fn linked(child: &Engine, parent: &Engine) {
 
 /// Three engines in a chain, each the parent of the next: A, B, C. A routes
 /// C through B; B routes C to C.
-async fn chain() -> (Engine, Engine, Engine) {
+pub(super) async fn chain() -> (Engine, Engine, Engine) {
     chain_to(Engine::new(C_GUID).await).await
 }
 
 /// A chain whose last engine is `c`.
-async fn chain_to(mut c: Engine) -> (Engine, Engine, Engine) {
+pub(super) async fn chain_to(mut c: Engine) -> (Engine, Engine, Engine) {
     let a = Engine::new(A_GUID).await;
     let mut b = Engine::new(B_GUID).await;
 
@@ -165,7 +165,7 @@ fn echo_request(
 
 /// An echo with a delay, so that the lab service's counter of delayed echoes
 /// shows whether a handler ran.
-async fn echo_with(
+pub(super) async fn echo_with(
     client: &mut LabClient,
     metadata: &[(&'static str, &str)],
 ) -> Result<pb::EchoReply, CallError> {
@@ -511,7 +511,7 @@ async fn raw_parent(child: &mut Engine) -> Link {
     let addr: SocketAddr = socket.local_addr().unwrap();
     let accepting = tokio::spawn(async move {
         let (tcp, _) = socket.accept().await.unwrap();
-        let routes = LabService::new().routes();
+        let services = LabService::new().services();
         let raw = node(RAW_GUID);
         accept(
             tcp,
@@ -519,7 +519,7 @@ async fn raw_parent(child: &mut Engine) -> Link {
             AcceptTls::None,
             &raw,
             &KeyCheck,
-            routes,
+            services,
             &LinkConfig::default(),
         )
         .await
@@ -690,7 +690,7 @@ async fn two_parents(x_guid: &'static str, y_guid: &'static str) -> (Engine, Eng
 }
 
 /// The caller a handler saw: neighbour, direction, origin, passed.
-fn seen(caller: &pb::Caller) -> (&str, i32, &str, bool) {
+pub(super) fn seen(caller: &pb::Caller) -> (&str, i32, &str, bool) {
     (
         caller.machine_guid.as_str(),
         caller.direction,
@@ -699,8 +699,8 @@ fn seen(caller: &pb::Caller) -> (&str, i32, &str, bool) {
     )
 }
 
-const AS_PARENT: i32 = pb::caller::Direction::Parent as i32;
-const AS_CHILD: i32 = pb::caller::Direction::Child as i32;
+pub(super) const AS_PARENT: i32 = pb::caller::Direction::Parent as i32;
+pub(super) const AS_CHILD: i32 = pb::caller::Direction::Child as i32;
 
 // Test 50 (test 47 restored to both ways). Two parents that dial each other,
 // each with a child. A call from each parent reaches the other's child,
@@ -947,10 +947,13 @@ async fn a_ninth_passed_call_waits_for_a_slot() {
 #[tokio::test]
 async fn a_reset_below_is_passed_as_the_answer() {
     let c = Engine::serving(C_GUID, |lab| {
-        tonic::service::Routes::new(ResetHold {
-            lab: lab.server(),
-            reason: h2::Reason::CANCEL,
-        })
+        Services::new().add(
+            Callers::Any,
+            ResetHold {
+                lab: lab.server(),
+                reason: h2::Reason::CANCEL,
+            },
+        )
     })
     .await;
     let (a, b, c) = chain_to(c).await;
@@ -1044,7 +1047,7 @@ impl hyper::body::Body for MarkedEnd {
 #[tokio::test]
 async fn a_service_cannot_mark_its_own_answer() {
     let c = Engine::serving(C_GUID, |lab| {
-        tonic::service::Routes::new(Marking { lab: lab.server() })
+        Services::new().add(Callers::Any, Marking { lab: lab.server() })
     })
     .await;
     let (a, b, c) = chain_to(c).await;

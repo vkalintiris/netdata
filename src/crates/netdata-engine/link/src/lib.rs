@@ -19,10 +19,17 @@
 //! gRPC server; the result is a running [`Link`]. The schema is
 //! `proto/link.proto`; `src/generated/` holds the code generated from it.
 //!
+//! An engine offers its gRPC services through [`Services`]: a service is
+//! added only together with the [`Callers`] it accepts (this engine's parent,
+//! its children, or any neighbour), and the serving side refuses every other
+//! caller before the handler runs. There is no way to add a service without
+//! saying who may call it.
+//!
 //! Calls go through [`Link::channel`], a [`LinkChannel`] that gives every call
-//! a request id. A failed call's status becomes one [`CallError`]: the link
-//! was lost, the node is unreachable, the far side refused, the deadline
-//! passed, the call was cancelled, or the service answered with its own
+//! a request id. A failed call's status becomes one of seven [`CallError`]
+//! outcomes: the link was lost, the node is unreachable, the far side
+//! refused, the deadline passed, the call was cancelled, the far engine does
+//! not have the service or method, or the service answered with its own
 //! error. The serving side gives handlers the [`Caller`] and the
 //! [`RequestId`], and ends a call whose deadline passed, streams included;
 //! [`with_deadline`] does the same on the caller's side.
@@ -59,6 +66,7 @@ mod link;
 mod manager;
 mod route;
 mod serve;
+mod services;
 mod setup;
 mod tls;
 
@@ -78,6 +86,7 @@ pub use io::LinkIo;
 pub use link::{Caller, Closed, LaneError, Link, accept, dial};
 pub use manager::{AdoptError, DialTarget, Manager, ManagerConfig, PeerLink};
 pub use route::{NoRoutes, Router};
+pub use services::{Callers, Services};
 pub use setup::{
     AcceptError, AcceptTls, Admission, DialError, DialTls, Established, Refusal, RefusalKind,
     accept_setup, dial_setup,
