@@ -38,7 +38,8 @@ Each frame is a 4-byte big-endian length followed by one `Frame` message of that
 2. The agent answers with one of:
    - `Welcome`: the chosen version, the agent's identity (machine GUID, host name, version) and `link_certificate`
      (the files of `[web] ssl certificate` and `[web] ssl key`, as configured). The files may not exist: each
-     `Connection` says whether TLS is available on it. The engine is attached. A `Parents` frame follows at once.
+     `Connection` says whether TLS is available on it. The engine is attached. A `Parents` frame follows at once,
+     then the whole set of `Nodes`.
    - `Refused`: the reason and the agent's version range. The agent closes the connection after it.
 3. Any other first frame ends the connection.
 
@@ -86,6 +87,31 @@ verifies a parent's certificate: `verify_certificate` (the opposite of `ssl skip
 
 The agent's `stream_info` reply carries `engine_links`: true when the agent is built with the engine channel.
 
+An agent built with the engine channel adds `sender_machine_guid` (the machine GUID of its own host) to the `STREAM`
+request of every host it sends, unless the parent's `stream_info` said `engine_links` false. Every agent recognises
+this key, so it never logs it as an unused parameter; a value that is not a UUID counts as absent.
+
+## Nodes
+
+`Nodes` frames tell the engines which hosts the agent receives by streaming, and the next hop toward each: the
+machine GUID of the agent at the other end of that host's stream connection. Each `Node` has the host's machine
+GUID, `present` (false when the agent no longer receives the host), `via` (the next hop) and `hops`.
+
+- For a host that arrives with hops 1, the next hop is the host itself. For a host that arrives with more hops, the
+  next hop is the `sender_machine_guid` of its `STREAM` request. When the request has no such key, or its value is
+  not a UUID, `via` is empty.
+- Streaming writes each gain and loss of a receiver into a table the channel owns, keyed by the host's machine GUID.
+  A host is present from the moment the agent accepts its stream, before the agent reads the stream.
+- After `Welcome` and `Parents`, the agent sends the whole set of hosts present at that moment, in frames of at most
+  128 nodes. The last frame of the set has `complete` set. An agent that receives no host sends one empty frame with
+  `complete`.
+- After the whole set, every `Nodes` frame carries changes: the hosts gained or lost since the agent last sent
+  changes, in frames of at most 128 nodes. When a host is lost and gained again before the agent sends, only the
+  newest state goes out.
+- The frames of the whole set do not count toward the 4 MiB limit for an engine that does not read. The set is
+  bounded by the number of hosts the agent receives.
+- After the engine attaches again, the whole set comes again. Forget what was known before.
+
 ## Stream keys
 
 An engine asks `ValidateStreamKey` with an API key, a machine GUID and the client address of the `Connection` the
@@ -108,8 +134,10 @@ With `--agent <host:port>` it also runs the hand-over checks against that web po
 descriptor count, `--expect-tls-available` and `--expect-tls-required` state what the port should report, and
 `--http-tls` makes its HTTP requests over TLS, for a port with a certificate that redirects plain HTTP.
 
-With `--child-run-dir <dir>` of a child that streams to the target, it also runs the checks of parents, stream keys
-and the link certificate (`--help` lists their options). `follow` waits while the child's parent restarts.
+With `--child-run-dir <dir>` of a child that streams to the target, it also runs the checks of parents, stream keys,
+the link certificate and the hosts in `Nodes` (`--help` lists their options). `follow` waits while the child's parent
+restarts. `nodes-pages` opens many `STREAM` requests and checks the whole set in pages. `nodes-follow` waits while
+the child restarts.
 
 The Rust code generated from `proto/channel.proto` is committed in
 `src/crates/netdata-engine/channel/src/generated/`, so a build needs no `protoc`. After a change to the schema,

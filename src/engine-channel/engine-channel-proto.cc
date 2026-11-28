@@ -64,6 +64,10 @@ bool engine_channel_frame_decode(const void *data, size_t len, ENGINE_CHANNEL_FR
             frame->body = ENGINE_CHANNEL_BODY_STREAM_KEY_VERDICT;
             break;
 
+        case Frame::kNodes:
+            frame->body = ENGINE_CHANNEL_BODY_NODES;
+            break;
+
         default:
             frame->body = ENGINE_CHANNEL_BODY_NONE;
             break;
@@ -162,6 +166,23 @@ char *engine_channel_frame_encode(const ENGINE_CHANNEL_FRAME *frame, size_t *len
             verdict->set_accepted(frame->stream_key_verdict.accepted);
             if (frame->stream_key_verdict.reason)
                 verdict->set_reason(frame->stream_key_verdict.reason);
+            break;
+        }
+
+        case ENGINE_CHANNEL_BODY_NODES: {
+            Nodes *nodes = msg.mutable_nodes();
+            const ENGINE_CHANNEL_NODES *n = &frame->nodes;
+            for (size_t i = 0; i < n->count; i++) {
+                const ENGINE_CHANNEL_NODE *src = &n->nodes[i];
+                Node *dst = nodes->add_nodes();
+                if (src->machine_guid)
+                    dst->set_machine_guid(src->machine_guid);
+                dst->set_present(src->present);
+                if (src->via)
+                    dst->set_via(src->via);
+                dst->set_hops(src->hops);
+            }
+            nodes->set_complete(n->complete);
             break;
         }
 

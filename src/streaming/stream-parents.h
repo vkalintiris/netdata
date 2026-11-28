@@ -58,6 +58,7 @@ void rrdhost_stream_parents_init(struct rrdhost *host);
 
 #if defined(ENABLE_ENGINE_CHANNEL)
 void stream_parents_engine_publish(struct rrdhost *host, const char *peer);
+STREAM_PARENT_ENGINE_LINKS stream_parents_current_engine_links(struct rrdhost *host);
 #endif
 
 #endif //NETDATA_STREAM_PARENTS_H

@@ -21,6 +21,7 @@ typedef enum {
     ENGINE_CHANNEL_BODY_VALIDATE_STREAM_KEY,
     ENGINE_CHANNEL_BODY_PARENTS,
     ENGINE_CHANNEL_BODY_STREAM_KEY_VERDICT,
+    ENGINE_CHANNEL_BODY_NODES,
 } ENGINE_CHANNEL_BODY;
 
 // Values of Refused.Reason; they are the wire values.
@@ -109,6 +110,23 @@ typedef struct {
     const char *reason;
 } ENGINE_CHANNEL_STREAM_KEY_VERDICT;
 
+// One host this agent receives by streaming, or the end of one. NULL strings are
+// sent as empty ones.
+typedef struct {
+    const char *machine_guid;
+    bool present;
+    // the next hop toward the host; NULL when unknown
+    const char *via;
+    uint32_t hops;
+} ENGINE_CHANNEL_NODE;
+
+typedef struct {
+    const ENGINE_CHANNEL_NODE *nodes;
+    size_t count;
+    // this frame ends the whole set
+    bool complete;
+} ENGINE_CHANNEL_NODES;
+
 typedef struct {
     uint64_t id;
     ENGINE_CHANNEL_BODY body;
@@ -120,6 +138,7 @@ typedef struct {
         ENGINE_CHANNEL_PARENTS parents;
         ENGINE_CHANNEL_VALIDATE_STREAM_KEY validate_stream_key;
         ENGINE_CHANNEL_STREAM_KEY_VERDICT stream_key_verdict;
+        ENGINE_CHANNEL_NODES nodes;
     };
 } ENGINE_CHANNEL_FRAME;
 

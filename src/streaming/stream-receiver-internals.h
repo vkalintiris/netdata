@@ -46,6 +46,8 @@ struct receiver_state {
     char *hostname;
     char *registry_hostname;
     char *machine_guid;
+    // the sending agent's own machine GUID, when the request named one that is a UUID
+    char *sender_machine_guid;
     char *os;
     char *timezone;             // Unused?
     char *abbrev_timezone;
@@ -55,6 +57,11 @@ struct receiver_state {
     char *program_version;
     struct rrdhost_system_info *system_info;
     time_t connected_since_s;
+
+#if defined(ENABLE_ENGINE_CHANNEL)
+    // the host's connection number when this receiver attached (host->stream.rcv.status.connections)
+    uint32_t connection;
+#endif
 
     struct {
         // The parser pointer is safe to read and use, only when having the host receiver lock.

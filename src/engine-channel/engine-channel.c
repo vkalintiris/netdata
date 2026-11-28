@@ -13,6 +13,7 @@
 #define ENGINE_CHANNEL_MAX_WAITING 64
 #define ENGINE_CHANNEL_DIR "engine"
 #define ENGINE_CHANNEL_SOCKET "channel.sock"
+#define ENGINE_CHANNEL_NODES_PER_FRAME 128
 
 #define WORKER_JOB_ACCEPT 0
 #define WORKER_JOB_READ 1
@@ -21,6 +22,7 @@
 #define WORKER_JOB_PASS 4
 #define WORKER_JOB_PARENTS 5
 #define WORKER_JOB_REQUEST 6
+#define WORKER_JOB_NODES 7
 
 #ifdef MSG_NOSIGNAL
 #define ENGINE_CHANNEL_SEND_FLAGS MSG_NOSIGNAL
@@ -38,6 +40,10 @@ typedef struct engine_channel_engine {
 
     // a Refused is queued; close once it is sent
     bool closing;
+
+    // the first bytes of out, up to the end of the whole set of hosts sent on
+    // attach; they do not count toward ENGINE_CHANNEL_MAX_UNSENT
+    size_t set_end;
 
     // non-zero while this engine has the link connections; see ecw.links_id
     uint64_t links_id;
@@ -84,6 +90,37 @@ typedef struct engine_channel_passed {
     struct engine_channel_passed *prev, *next;
 } ENGINE_CHANNEL_PASSED;
 
+// A host the agent receives by streaming, in the table streaming feeds.
+typedef struct engine_channel_host {
+    // the key in ecw.hosts.index
+    ND_UUID host_id;
+    ND_UUID via;
+    bool via_known;
+
+    // false: lost, kept until the thread has sent that
+    bool present;
+
+    // on ecw.hosts.changed
+    bool changed;
+
+    uint32_t hops;
+
+    // the receiver connection of the gain; a loss must carry the same
+    uint32_t connection;
+
+    struct engine_channel_host *prev, *next;
+    struct engine_channel_host *changed_prev, *changed_next;
+} ENGINE_CHANNEL_HOST;
+
+// What the thread copies out of the table, to encode without the mutex.
+typedef struct {
+    ND_UUID host_id;
+    ND_UUID via;
+    bool via_known;
+    bool present;
+    uint32_t hops;
+} ENGINE_CHANNEL_HOST_STATE;
+
 // The state other threads touch, always under the mutex. Everything else in this
 // file belongs to the channel thread.
 static struct {
@@ -108,6 +145,16 @@ static struct {
         char *data;
         size_t len;
     } parents;
+
+    // the hosts received now, fed by streaming; bounded by the hosts that have a
+    // receiver, plus lost ones until the thread has sent the loss
+    struct {
+        // JudyHS: the 16 bytes of the host's machine GUID -> ENGINE_CHANNEL_HOST
+        Pvoid_t index;
+        ENGINE_CHANNEL_HOST *all;
+        // changed since the thread last looked; only while it runs
+        ENGINE_CHANNEL_HOST *changed;
+    } hosts;
 } ecw = {
     .mutex = PTHREAD_MUTEX_INITIALIZER,
 };
@@ -252,6 +299,7 @@ static bool engine_flush(ENGINE_CHANNEL_ENGINE *e) {
 
     if (e->out.sent == e->out.len) {
         e->out.sent = e->out.len = 0;
+        e->set_end = 0;
 
         if (e->closing) {
             engine_close(e, "refused");
@@ -271,13 +319,16 @@ static bool engine_flush(ENGINE_CHANNEL_ENGINE *e) {
 // Queues one encoded frame (NULL when encoding failed), with a descriptor to attach
 // to its first byte unless fd is -1, and tries to send it. The descriptor belongs to
 // the engine from here on: it is closed once sent, or when the engine is closed.
-// Returns false when the engine was closed.
-static bool engine_queue_fd(ENGINE_CHANNEL_ENGINE *e, const char *bin, size_t len, int fd) {
+// A frame of the whole set of hosts (whole_set) does not count toward the unsent
+// limit: the set is bounded by the table, and an engine must be able to attach to
+// a parent of any size. Returns false when the engine was closed.
+static bool engine_queue_fd(ENGINE_CHANNEL_ENGINE *e, const char *bin, size_t len, int fd, bool whole_set) {
     if (e->out.sent) {
         memmove(e->out.data, &e->out.data[e->out.sent], e->out.len - e->out.sent);
         e->out.len -= e->out.sent;
         for (size_t i = 0; i < e->fds.len; i++)
             e->fds.items[i].offset -= e->out.sent;
+        e->set_end = (e->set_end > e->out.sent) ? e->set_end - e->out.sent : 0;
         e->out.sent = 0;
     }
 
@@ -298,7 +349,7 @@ static bool engine_queue_fd(ENGINE_CHANNEL_ENGINE *e, const char *bin, size_t le
     }
 
     // an engine that does not read gets a fresh start instead of unbounded memory
-    if (e->out.len + len > ENGINE_CHANNEL_MAX_UNSENT) {
+    if (!whole_set && e->out.len - e->set_end + len > ENGINE_CHANNEL_MAX_UNSENT) {
         engine_close(e, "the engine is not reading");
         return false;
     }
@@ -311,13 +362,16 @@ static bool engine_queue_fd(ENGINE_CHANNEL_ENGINE *e, const char *bin, size_t le
     memcpy(&e->out.data[e->out.len], bin, len);
     e->out.len += len;
 
+    if (whole_set)
+        e->set_end = e->out.len;
+
     return engine_flush(e);
 }
 
 static bool engine_send_fd(ENGINE_CHANNEL_ENGINE *e, const ENGINE_CHANNEL_FRAME *frame, int fd) {
     size_t len = 0;
     char *bin = engine_channel_frame_encode(frame, &len);
-    bool rc = engine_queue_fd(e, bin, len, fd);
+    bool rc = engine_queue_fd(e, bin, len, fd, false);
     freez(bin);
     return rc;
 }
@@ -344,6 +398,8 @@ static bool engine_refuse(ENGINE_CHANNEL_ENGINE *e, uint64_t id, ENGINE_CHANNEL_
     e->closing = true;
     return engine_send(e, &frame);
 }
+
+static bool engine_channel_nodes_update(ENGINE_CHANNEL_ENGINE *attaching);
 
 static bool links_taken(void) {
     for (ENGINE_CHANNEL_ENGINE *e = ec.engines; e; e = e->next) {
@@ -407,7 +463,10 @@ static bool engine_hello(ENGINE_CHANNEL_ENGINE *e, const ENGINE_CHANNEL_FRAME *f
     if (!engine_send(e, &welcome))
         return false;
 
-    return engine_queue_fd(e, ec.parents.data, ec.parents.len, -1);
+    if (!engine_queue_fd(e, ec.parents.data, ec.parents.len, -1, false))
+        return false;
+
+    return engine_channel_nodes_update(e);
 }
 
 // Answered on this thread by the rules of the STREAM request, which do not block.
@@ -636,12 +695,15 @@ static void engine_channel_pass_queued(void) {
         engine_channel_waiting_done(closed);
 }
 
+static void engine_channel_hosts_forget_changes_unsafe(void);
+
 // Closes what the queue holds once the thread no longer takes work.
 static void engine_channel_stop_work(void) {
     netdata_mutex_lock(&ecw.mutex);
     ecw.running = false;
     ENGINE_CHANNEL_PASSED *queue = ecw.queue;
     ecw.queue = NULL;
+    engine_channel_hosts_forget_changes_unsafe();
     netdata_mutex_unlock(&ecw.mutex);
 
     size_t closed = 0;
@@ -738,7 +800,7 @@ static void engine_channel_parents_update(void) {
         next = e->next;
 
         if (e->attached && !e->closing)
-            engine_queue_fd(e, ec.parents.data, ec.parents.len, -1);
+            engine_queue_fd(e, ec.parents.data, ec.parents.len, -1, false);
     }
 }
 
@@ -769,6 +831,241 @@ void engine_channel_set_parents(const ENGINE_CHANNEL_PARENTS *parents) {
     }
 
     netdata_mutex_unlock(&ecw.mutex);
+}
+
+// --------------------------------------------------------------------------------------------------------------------
+// the hosts this agent receives
+
+static void engine_channel_host_remove_unsafe(ENGINE_CHANNEL_HOST *h) {
+    if (h->changed)
+        DOUBLE_LINKED_LIST_REMOVE_ITEM_UNSAFE(ecw.hosts.changed, h, changed_prev, changed_next);
+
+    DOUBLE_LINKED_LIST_REMOVE_ITEM_UNSAFE(ecw.hosts.all, h, prev, next);
+
+    if (JudyHSDel(&ecw.hosts.index, (void *)h->host_id.uuid, sizeof(nd_uuid_t), PJE0) != 1)
+        fatal("ENGINE CHANNEL: corrupted JudyHS array of hosts");
+
+    freez(h);
+}
+
+// While the thread does not run no engine is attached: an attaching engine gets
+// the whole set, so there is nothing to remember about changes, and a lost host
+// can go at once.
+static void engine_channel_host_changed_unsafe(ENGINE_CHANNEL_HOST *h) {
+    if (!ecw.running) {
+        if (!h->present)
+            engine_channel_host_remove_unsafe(h);
+        return;
+    }
+
+    if (h->changed)
+        return;
+
+    bool wake = !ecw.hosts.changed;
+    DOUBLE_LINKED_LIST_APPEND_ITEM_UNSAFE(ecw.hosts.changed, h, changed_prev, changed_next);
+    h->changed = true;
+
+    // once per batch; under the mutex, because the thread closes the pipe only after it stops running
+    if (wake && write(ec.pipe[PIPE_WRITE], "n", 1) != 1) {
+        // a full pipe already wakes the thread
+    }
+}
+
+// Called when the thread stops running.
+static void engine_channel_hosts_forget_changes_unsafe(void) {
+    while (ecw.hosts.changed) {
+        ENGINE_CHANNEL_HOST *h = ecw.hosts.changed;
+        DOUBLE_LINKED_LIST_REMOVE_ITEM_UNSAFE(ecw.hosts.changed, h, changed_prev, changed_next);
+        h->changed = false;
+
+        if (!h->present)
+            engine_channel_host_remove_unsafe(h);
+    }
+}
+
+void engine_channel_node_gained(const ND_UUID *host_id, const ND_UUID *via, uint32_t hops, uint32_t connection) {
+    netdata_mutex_lock(&ecw.mutex);
+
+    Pvoid_t *PValue = JudyHSIns(&ecw.hosts.index, (void *)host_id->uuid, sizeof(nd_uuid_t), PJE0);
+    if (!PValue || PValue == PJERR)
+        fatal("ENGINE CHANNEL: corrupted JudyHS array of hosts");
+
+    ENGINE_CHANNEL_HOST *h = *PValue;
+    if (!h) {
+        h = callocz(1, sizeof(*h));
+        h->host_id = *host_id;
+        *PValue = h;
+        DOUBLE_LINKED_LIST_APPEND_ITEM_UNSAFE(ecw.hosts.all, h, prev, next);
+    }
+
+    h->present = true;
+    h->via_known = via != NULL;
+    h->via = via ? *via : UUID_ZERO;
+    h->hops = hops;
+    h->connection = connection;
+
+    engine_channel_host_changed_unsafe(h);
+
+    netdata_mutex_unlock(&ecw.mutex);
+}
+
+void engine_channel_node_lost(const ND_UUID *host_id, uint32_t connection) {
+    netdata_mutex_lock(&ecw.mutex);
+
+    Pvoid_t *PValue = JudyHSGet(ecw.hosts.index, (void *)host_id->uuid, sizeof(nd_uuid_t));
+    ENGINE_CHANNEL_HOST *h = PValue ? *PValue : NULL;
+
+    // a loss of another connection of the host is not this entry's
+    if (h && h->present && h->connection == connection) {
+        h->present = false;
+        engine_channel_host_changed_unsafe(h);
+    }
+
+    netdata_mutex_unlock(&ecw.mutex);
+}
+
+static void engine_channel_host_state(ENGINE_CHANNEL_HOST_STATE *dst, const ENGINE_CHANNEL_HOST *h) {
+    dst->host_id = h->host_id;
+    dst->via = h->via;
+    dst->via_known = h->via_known;
+    dst->present = h->present;
+    dst->hops = h->hops;
+}
+
+// Encodes states as Nodes frames of at most ENGINE_CHANNEL_NODES_PER_FRAME nodes.
+// With whole_set, they go to `only`, the last frame (a single empty one when there
+// are no states) is complete, and the result says whether `only` is still open.
+// Otherwise every attached engine other than skip gets them, and the result is true.
+static bool engine_channel_nodes_send(
+    ENGINE_CHANNEL_ENGINE *only, ENGINE_CHANNEL_ENGINE *skip,
+    const ENGINE_CHANNEL_HOST_STATE *states, size_t count, bool whole_set)
+{
+    ENGINE_CHANNEL_NODE nodes[ENGINE_CHANNEL_NODES_PER_FRAME];
+    char guids[ENGINE_CHANNEL_NODES_PER_FRAME][UUID_STR_LEN];
+    char vias[ENGINE_CHANNEL_NODES_PER_FRAME][UUID_STR_LEN];
+
+    size_t pos = 0;
+    do {
+        size_t n = MIN(count - pos, (size_t)ENGINE_CHANNEL_NODES_PER_FRAME);
+
+        for (size_t i = 0; i < n; i++) {
+            const ENGINE_CHANNEL_HOST_STATE *st = &states[pos + i];
+
+            uuid_unparse_lower(st->host_id.uuid, guids[i]);
+            nodes[i] = (ENGINE_CHANNEL_NODE){
+                .machine_guid = guids[i],
+                .present = st->present,
+                .hops = st->hops,
+            };
+
+            if (st->present && st->via_known) {
+                uuid_unparse_lower(st->via.uuid, vias[i]);
+                nodes[i].via = vias[i];
+            }
+
+            // a loss says only which host
+            if (!st->present)
+                nodes[i].hops = 0;
+        }
+
+        ENGINE_CHANNEL_FRAME frame = {
+            .id = 0,
+            .body = ENGINE_CHANNEL_BODY_NODES,
+            .nodes = {
+                .nodes = nodes,
+                .count = n,
+                .complete = whole_set && pos + n == count,
+            },
+        };
+
+        size_t len = 0;
+        char *bin = engine_channel_frame_encode(&frame, &len);
+
+        if (whole_set) {
+            if (!engine_queue_fd(only, bin, len, -1, true)) {
+                freez(bin);
+                return false;
+            }
+        }
+        else {
+            ENGINE_CHANNEL_ENGINE *next;
+            for (ENGINE_CHANNEL_ENGINE *e = ec.engines; e; e = next) {
+                next = e->next;
+
+                if (e->attached && !e->closing && e != skip)
+                    engine_queue_fd(e, bin, len, -1, false);
+            }
+        }
+
+        freez(bin);
+        pos += n;
+    } while (pos < count);
+
+    return true;
+}
+
+// Takes the changes since the thread last looked and, for an attaching engine,
+// the whole set, in one hold of the mutex: every change after it reaches every
+// engine, and none before it reaches the attaching engine as well as its set.
+// Returns false when the attaching engine was closed.
+static bool engine_channel_nodes_update(ENGINE_CHANNEL_ENGINE *attaching) {
+    ENGINE_CHANNEL_HOST_STATE *changes = NULL;
+    size_t changes_count = 0;
+
+    ENGINE_CHANNEL_HOST_STATE *set = NULL;
+    size_t set_count = 0;
+
+    netdata_mutex_lock(&ecw.mutex);
+
+    for (ENGINE_CHANNEL_HOST *h = ecw.hosts.changed; h; h = h->changed_next)
+        changes_count++;
+
+    if (changes_count) {
+        changes = mallocz(changes_count * sizeof(*changes));
+
+        size_t i = 0;
+        while (ecw.hosts.changed) {
+            ENGINE_CHANNEL_HOST *h = ecw.hosts.changed;
+            DOUBLE_LINKED_LIST_REMOVE_ITEM_UNSAFE(ecw.hosts.changed, h, changed_prev, changed_next);
+            h->changed = false;
+
+            engine_channel_host_state(&changes[i++], h);
+
+            // its loss is sent below; nobody needs it after that
+            if (!h->present)
+                engine_channel_host_remove_unsafe(h);
+        }
+    }
+
+    if (attaching) {
+        for (ENGINE_CHANNEL_HOST *h = ecw.hosts.all; h; h = h->next) {
+            if (h->present)
+                set_count++;
+        }
+
+        if (set_count) {
+            set = mallocz(set_count * sizeof(*set));
+
+            size_t i = 0;
+            for (ENGINE_CHANNEL_HOST *h = ecw.hosts.all; h; h = h->next) {
+                if (h->present)
+                    engine_channel_host_state(&set[i++], h);
+            }
+        }
+    }
+
+    netdata_mutex_unlock(&ecw.mutex);
+
+    if (changes_count)
+        engine_channel_nodes_send(NULL, attaching, changes, changes_count, false);
+
+    bool alive = true;
+    if (attaching)
+        alive = engine_channel_nodes_send(attaching, NULL, set, set_count, true);
+
+    freez(changes);
+    freez(set);
+    return alive;
 }
 
 // --------------------------------------------------------------------------------------------------------------------
@@ -967,6 +1264,7 @@ void engine_channel_main(void *ptr) {
     worker_register_job_name(WORKER_JOB_PASS, "pass");
     worker_register_job_name(WORKER_JOB_PARENTS, "parents");
     worker_register_job_name(WORKER_JOB_REQUEST, "request");
+    worker_register_job_name(WORKER_JOB_NODES, "nodes");
 
     if (engine_channel_setup()) {
         nd_thread_register_canceller(engine_channel_canceller, NULL);
@@ -1002,6 +1300,9 @@ void engine_channel_main(void *ptr) {
 
                 worker_is_busy(WORKER_JOB_PARENTS);
                 engine_channel_parents_update();
+
+                worker_is_busy(WORKER_JOB_NODES);
+                engine_channel_nodes_update(NULL);
             }
             else if (ev.data == &listener_marker) {
                 worker_is_busy(WORKER_JOB_ACCEPT);

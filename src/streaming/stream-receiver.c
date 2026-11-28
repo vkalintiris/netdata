@@ -4,6 +4,10 @@
 #include "stream-thread.h"
 #include "stream-receiver-internals.h"
 
+#if defined(ENABLE_ENGINE_CHANNEL)
+#include "engine-channel/engine-channel.h"
+#endif
+
 #if defined(__APPLE__) && !defined(TCP_KEEPIDLE)
 #define TCP_KEEPIDLE TCP_KEEPALIVE
 #endif
@@ -1375,6 +1379,24 @@ static void stream_receiver_replication_reset(RRDHOST *host) {
     __atomic_store_n(&host->stream.rcv.status.replication.backfill_pending, 0, __ATOMIC_RELAXED);
 }
 
+#if defined(ENABLE_ENGINE_CHANNEL)
+// The next hop toward a received host: the host itself when it is the sender's
+// own (hops 1), whatever the request said; otherwise the agent the request named.
+static void stream_receiver_engine_node_gained(RRDHOST *host, struct receiver_state *rpt) {
+    ND_UUID via;
+    bool via_known = false;
+
+    if(rpt->hops <= 1) {
+        via = host->host_id;
+        via_known = true;
+    }
+    else if(rpt->sender_machine_guid && uuid_parse_flexi(rpt->sender_machine_guid, via.uuid) == 0)
+        via_known = true;
+
+    engine_channel_node_gained(&host->host_id, via_known ? &via : NULL, (uint32_t)rpt->hops, rpt->connection);
+}
+#endif
+
 RRDHOST_SET_RECEIVER_RESULT rrdhost_set_receiver(RRDHOST *host, struct receiver_state *rpt) {
     bool signal_rrdcontext = false;
     bool set_this = false;
@@ -1416,6 +1438,11 @@ RRDHOST_SET_RECEIVER_RESULT rrdhost_set_receiver(RRDHOST *host, struct receiver_
         __atomic_add_fetch(&host->stream.rcv.status.connections, 1, __ATOMIC_RELAXED);
         streaming_receiver_connected();
 
+#if defined(ENABLE_ENGINE_CHANNEL)
+        // its only writer is the line above, under this lock
+        rpt->connection = __atomic_load_n(&host->stream.rcv.status.connections, __ATOMIC_RELAXED);
+#endif
+
         host->receiver = rpt;
         rpt->host = host;
 
@@ -1455,6 +1482,13 @@ RRDHOST_SET_RECEIVER_RESULT rrdhost_set_receiver(RRDHOST *host, struct receiver_
 
     rrdhost_receiver_unlock(host);
 
+#if defined(ENABLE_ENGINE_CHANNEL)
+    // without the receiver lock: the channel takes its mutex. Every loss of this
+    // receiver comes after this function returns, so the engines see them in order.
+    if(set_this)
+        stream_receiver_engine_node_gained(host, rpt);
+#endif
+
     if(signal_rrdcontext)
         rrdcontext_host_child_connected(host);
 
@@ -1477,6 +1511,11 @@ void rrdhost_clear_receiver(struct receiver_state *rpt, STREAM_HANDSHAKE reason)
 
             rrdhost_receiver_unlock(host);
             {
+#if defined(ENABLE_ENGINE_CHANNEL)
+                // before host->receiver = NULL, so it precedes the next receiver's gain
+                engine_channel_node_lost(&host->host_id, rpt->connection);
+#endif
+
                 // in case we are connected to netdata cloud, we inform cloud that a child got disconnected.
                 // This must happen after the online flag is cleared: scheduled earlier, the update could be
                 // evaluated while the child still looks online, report it live, and never be repeated.

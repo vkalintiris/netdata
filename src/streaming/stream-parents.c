@@ -1028,6 +1028,17 @@ void rrdhost_stream_parents_init(RRDHOST *host) {
 // the parents of localhost, for the engines
 
 #if defined(ENABLE_ENGINE_CHANNEL)
+// What the parent chosen for the current connection attempt said about
+// handing over links; UNKNOWN when there is none.
+STREAM_PARENT_ENGINE_LINKS stream_parents_current_engine_links(RRDHOST *host) {
+    rw_spinlock_read_lock(&host->stream.snd.parents.spinlock);
+    STREAM_PARENT *current = host->stream.snd.parents.current;
+    STREAM_PARENT_ENGINE_LINKS links = current ? current->remote.engine_links : STREAM_PARENT_ENGINE_LINKS_UNKNOWN;
+    rw_spinlock_read_unlock(&host->stream.snd.parents.spinlock);
+
+    return links;
+}
+
 // Builds the snapshot under the parents lock and hands it to the engine channel
 // after releasing it, so no streaming lock is held while the channel takes its
 // mutex. peer, when given, is the address of the connection just made to the

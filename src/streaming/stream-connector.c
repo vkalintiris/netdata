@@ -236,6 +236,12 @@ bool stream_connect(struct sender_state *s, uint16_t default_port, time_t timeou
         rrdhost_tz_free(&host_tz);
     }
     buffer_sprintf(wb, "&hops=%d", s->hops);
+#if defined(ENABLE_ENGINE_CHANNEL)
+    // the parent's engines route calls toward this host through this agent; a
+    // parent that said it does not hand over links has no use for it
+    if(stream_parents_current_engine_links(host) != STREAM_PARENT_ENGINE_LINKS_NO)
+        buffer_key_value_urlencode(wb, "&sender_machine_guid", localhost->machine_guid);
+#endif
     buffer_sprintf(wb, "&ver=%u", s->capabilities);
     spinlock_lock(&host->rrdhost_update_lock);
     struct rrdhost_system_info *system_info = rrdhost_system_info_dup(host->system_info);

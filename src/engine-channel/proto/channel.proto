@@ -23,6 +23,7 @@ message Frame {
     Connection connection = 33;
     Parents parents = 34;
     StreamKeyVerdict stream_key_verdict = 35;
+    Nodes nodes = 36;
   }
 }
 
@@ -137,4 +138,28 @@ message StreamKeyVerdict {
   bool accepted = 1;
   // The agent's reason, for the engine's log only. Never sent to the dialler.
   string reason = 2;
+}
+
+// The hosts this agent receives by streaming, for routing calls toward
+// them. After Welcome and Parents the agent sends the whole set as one or
+// more Nodes frames; the last frame of the set has `complete` set. Every
+// Nodes frame after it carries changes.
+message Nodes {
+  repeated Node nodes = 1;
+  // This frame ends the whole set.
+  bool complete = 2;
+}
+
+message Node {
+  // The machine GUID of the host.
+  string machine_guid = 1;
+  // False: the agent no longer receives the host; forget it.
+  bool present = 2;
+  // The machine GUID of the agent that sends the host's stream to this
+  // agent: the next hop toward the host. The host's own for a direct
+  // child. Empty when the sender did not say.
+  string via = 3;
+  // 1 for a direct child's own host; more for a host that came through
+  // other agents.
+  uint32 hops = 4;
 }

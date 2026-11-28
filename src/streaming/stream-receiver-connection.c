@@ -76,6 +76,7 @@ void stream_receiver_free(struct receiver_state *rpt) {
     freez(rpt->hostname);
     freez(rpt->registry_hostname);
     freez(rpt->machine_guid);
+    freez(rpt->sender_machine_guid);
     freez(rpt->os);
     freez(rpt->timezone);
     freez(rpt->abbrev_timezone);
@@ -464,6 +465,12 @@ int stream_receiver_accept_connection(struct web_client *w, char *decoded_query_
 
         else if(!strcmp(name, "machine_guid") && !rpt->machine_guid)
             rpt->machine_guid = strdupz(value);
+
+        // recognised in every build, so it is never reported as unused; a value that is not a UUID counts as absent
+        else if(!strcmp(name, "sender_machine_guid")) {
+            if(!rpt->sender_machine_guid && rrdhost_machine_guid_is_valid(value))
+                rpt->sender_machine_guid = strdupz(value);
+        }
 
         else if(!strcmp(name, "update_every")) {
             rpt->config.update_every = (int)strtoul(value, NULL, 0);
