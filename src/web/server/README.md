@@ -361,6 +361,8 @@ Netdata will:
 - Allow both HTTP and HTTPS requests to port 20000 for `netdata.conf`
 - Force HTTP requests to port 20001 to be redirected to HTTPS (same port). Only allow requests for the dashboard, the read API and the Registry on port 20001.
 
+Engine links between Netdata Agents use the streaming ports. They follow the same `streaming` role and the same `allow streaming from` setting. A link starts with an 8-byte opening. On a port with `^SSL=force`, Netdata accepts these 8 bytes unencrypted. After them, the link must start TLS. Netdata refuses a link that continues without TLS.
+
 ### TLS/SSL Errors
 
 When you start using Netdata with TLS, you may find errors in the Netdata log, which is stored at `/var/log/netdata/error.log` by default.

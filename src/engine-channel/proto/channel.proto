@@ -19,6 +19,7 @@ message Frame {
     Welcome welcome = 30;
     Refused refused = 31;
     Unsupported unsupported = 32;
+    Connection connection = 33;
   }
 }
 
@@ -65,3 +66,16 @@ message Refused {
 
 // The reply to a request the agent does not know. It repeats the request's id.
 message Unsupported {}
+
+// One TCP connection handed over by the agent. Its descriptor travels as
+// SCM_RIGHTS ancillary data with the first byte of this frame. Every byte the
+// client sent is still unread, the opening included.
+message Connection {
+  // The client's address as the agent formats it (for example "localhost").
+  string client_ip = 1;
+  string client_port = 2;
+  // The agent has a TLS server certificate and the port allows TLS.
+  bool tls_available = 3;
+  // The port forces TLS: accept nothing but a TLS handshake after the opening.
+  bool tls_required = 4;
+}

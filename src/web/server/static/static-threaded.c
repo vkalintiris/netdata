@@ -3,6 +3,10 @@
 #define WEB_SERVER_INTERNALS 1
 #include "static-threaded.h"
 
+#if defined(ENABLE_ENGINE_CHANNEL)
+#include "engine-channel/engine-channel.h"
+#endif
+
 int web_client_timeout = DEFAULT_DISCONNECT_IDLE_WEB_CLIENTS_AFTER_SECONDS;
 int web_client_first_request_timeout = DEFAULT_TIMEOUT_TO_RECEIVE_FIRST_WEB_REQUEST;
 long web_client_streaming_rate_t = 0L;
@@ -181,6 +185,76 @@ static bool web_server_check_tcp_ssl(struct web_client *w, nd_poll_event_t *even
     return false;
 }
 
+#if defined(ENABLE_ENGINE_CHANNEL)
+// The first byte of an engine link: an ASCII control character that starts
+// neither an HTTP request nor a TLS record.
+#define WEB_SERVER_LINK_FIRST_BYTE 0x1E
+
+typedef enum {
+    WEB_SERVER_LINK_NO,     // not a link connection: continue exactly as before
+    WEB_SERVER_LINK_WAIT,   // no byte yet: wait for one
+    WEB_SERVER_LINK_DONE,   // handed over or refused: this web client is finished
+} WEB_SERVER_LINK;
+
+// Runs once per TCP connection, before the TLS-or-plaintext peek, and consumes
+// nothing: a link connection reaches the engine with every byte unread.
+static WEB_SERVER_LINK web_server_check_link(struct web_client *w, POLLINFO *pi, nd_poll_event_t *events) {
+    unsigned char first;
+    ssize_t bytes = recv(w->fd, &first, 1, MSG_PEEK | MSG_DONTWAIT);
+
+    if(bytes < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+        *events |= ND_POLL_READ;
+        return WEB_SERVER_LINK_WAIT;
+    }
+
+    pi->flags |= POLLINFO_FLAG_FIRST_BYTE_CHECKED;
+
+    // errors and EOF are left to the normal path, which already handles them
+    if(bytes != 1 || first != WEB_SERVER_LINK_FIRST_BYTE)
+        return WEB_SERVER_LINK_NO;
+
+    WEB_CLIENT_IS_DEAD(w);
+
+    // the same gate as the STREAM request; the poll loop closes the socket, and the
+    // unread byte makes the close a reset
+    if(!http_can_access_stream(w)) {
+        web_server_log_connection(w, "LINK REFUSED (streaming not allowed)");
+        return WEB_SERVER_LINK_DONE;
+    }
+
+    bool tls_available = netdata_ssl_web_server_ctx != NULL;
+    bool tls_required = tls_available && http_is_using_ssl_force(w);
+
+    // let go of the socket before the channel can close it and its number can be
+    // reused: no cleanup of this web client or of the poll loop may touch it
+    web_client_flag_set(w, WEB_CLIENT_FLAG_DONT_CLOSE_SOCKET);
+    poll_process_remove_from_poll(pi);
+    int fd = w->fd;
+    w->fd = -1;
+
+    const char *why;
+    switch(engine_channel_pass_connection(fd, w->user_auth.client_ip, w->client_port, tls_available, tls_required)) {
+        case ENGINE_CHANNEL_PASS_OK:
+            web_server_log_connection(w, "LINK PASSED");
+            return WEB_SERVER_LINK_DONE;
+
+        case ENGINE_CHANNEL_PASS_BUSY:
+            why = "LINK REFUSED (too many connections waiting for the engine)";
+            break;
+
+        case ENGINE_CHANNEL_PASS_NO_ENGINE:
+        default:
+            why = "LINK REFUSED (no engine accepts link connections)";
+            break;
+    }
+
+    // still ours; closing it with the byte unread resets the connection
+    close(fd);
+    web_server_log_connection(w, why);
+    return WEB_SERVER_LINK_DONE;
+}
+#endif
+
 static void *web_server_add_callback(POLLINFO *pi, nd_poll_event_t *events, void *data __maybe_unused) {
     worker_is_busy(WORKER_JOB_ADD_CONNECTION);
     worker_private->connected++;
@@ -241,6 +315,19 @@ static int web_server_rcv_callback(POLLINFO *pi, nd_poll_event_t *events) {
 
     struct web_client *w = (struct web_client *)pi->data;
     int fd = pi->fd;
+
+#if defined(ENABLE_ENGINE_CHANNEL)
+    if(unlikely(!(pi->flags & POLLINFO_FLAG_FIRST_BYTE_CHECKED)) && web_client_check_conn_tcp(w)) {
+        WEB_SERVER_LINK link = web_server_check_link(w, pi, events);
+        if(link == WEB_SERVER_LINK_WAIT) {
+            ret = 0;
+            goto cleanup;
+        }
+
+        if(link == WEB_SERVER_LINK_DONE)
+            goto cleanup;
+    }
+#endif
 
     if(!web_server_check_tcp_ssl(w, events)) {
         ret = web_server_check_client_status(w);

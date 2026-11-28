@@ -43,6 +43,31 @@ Each frame is a 4-byte big-endian length followed by one `Frame` message of that
 The agent speaks version 1. At most 8 engines are attached at a time, and at most one of them with `accepts_links`.
 The agent's logs use the prefix `ENGINE CHANNEL:`.
 
+## Link connections
+
+A link connection is a TCP connection to the agent's web server whose first byte is `0x1E`. The web server looks at
+that byte without reading it, before it decides between TLS and plain HTTP. Every other first byte is served as
+before.
+
+- The web server refuses a link connection unless the port has the `streaming` role and the client passes
+  `[web] allow streaming from`, an attached engine has `accepts_links`, and fewer than 64 connections wait to be sent
+  to it. A refusal closes the socket at once; the client's bytes are unread, so the client sees a reset.
+- Otherwise the web server gives the socket to the channel thread and forgets it. The thread sends a `Connection`
+  frame with the socket's descriptor attached to the frame's first byte (`SCM_RIGHTS`), then closes its own copy.
+  Every byte the client sent is still unread, the opening included.
+- `Connection` carries the client's address and port as the agent formats them, `tls_available` (the agent has a TLS
+  server certificate) and `tls_required` (the port has `^SSL=force`).
+- An engine matches descriptors to `Connection` frames in order: each frame takes the oldest descriptor received and
+  not yet taken. A frame without a descriptor, or a descriptor that no `Connection` frame takes, is a protocol error.
+- If the engine detaches before a connection is sent, the agent closes the connection.
+- "Waiting" counts only what the agent holds. The kernel buffers a few hundred `Connection` frames on the channel
+  socket before the agent holds any, so an engine that stops reading sees the refusals start only after those.
+- The access log records `LINK PASSED` or `LINK REFUSED (<why>)` for each link connection.
+
+Other agent threads never touch the channel's sockets. They put connections on a queue protected by a mutex and
+wake the thread through a pipe. Handing over a connection never blocks, and it is safe before the channel starts and
+after it stops (the connection is then refused).
+
 ## The Rust side
 
 The crate `netdata-engine-channel` (`src/crates/netdata-engine/channel`) is the engine's side. The tool
@@ -52,6 +77,10 @@ conformance checks against it (`check`):
 ```sh
 cargo run -p netdata-engine-probe -- check --run-dir <the agent's run directory>
 ```
+
+With `--agent <host:port>` it also runs the hand-over checks against that web port. `--agent-pid` adds the
+descriptor count, `--expect-tls-available` and `--expect-tls-required` state what the port should report, and
+`--http-tls` makes its HTTP requests over TLS, for a port with a certificate that redirects plain HTTP.
 
 The Rust code generated from `proto/channel.proto` is committed in
 `src/crates/netdata-engine/channel/src/generated/`, so a build needs no `protoc`. After a change to the schema,

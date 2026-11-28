@@ -39,6 +39,10 @@ bool engine_channel_frame_decode(const void *data, size_t len, ENGINE_CHANNEL_FR
             frame->body = ENGINE_CHANNEL_BODY_UNSUPPORTED;
             break;
 
+        case Frame::kConnection:
+            frame->body = ENGINE_CHANNEL_BODY_CONNECTION;
+            break;
+
         default:
             frame->body = ENGINE_CHANNEL_BODY_NONE;
             break;
@@ -77,6 +81,17 @@ char *engine_channel_frame_encode(const ENGINE_CHANNEL_FRAME *frame, size_t *len
         case ENGINE_CHANNEL_BODY_UNSUPPORTED:
             msg.mutable_unsupported();
             break;
+
+        case ENGINE_CHANNEL_BODY_CONNECTION: {
+            Connection *connection = msg.mutable_connection();
+            if (frame->connection.client_ip)
+                connection->set_client_ip(frame->connection.client_ip);
+            if (frame->connection.client_port)
+                connection->set_client_port(frame->connection.client_port);
+            connection->set_tls_available(frame->connection.tls_available);
+            connection->set_tls_required(frame->connection.tls_required);
+            break;
+        }
 
         // the agent never sends these
         case ENGINE_CHANNEL_BODY_HELLO:

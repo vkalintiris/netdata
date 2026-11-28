@@ -10,6 +10,7 @@
 #define POLLINFO_FLAG_DONT_CLOSE        (1U << 2)
 #define POLLINFO_FLAG_REMOVED_FROM_POLL (1U << 3)
 #define POLLINFO_FLAG_FIRST_REQUEST_RECEIVED (1U << 4)
+#define POLLINFO_FLAG_FIRST_BYTE_CHECKED (1U << 5) // the owner has looked at the connection's first byte
 
 typedef struct poll POLLJOB;
 typedef struct pollinfo POLLINFO;

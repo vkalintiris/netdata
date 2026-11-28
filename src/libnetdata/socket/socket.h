@@ -26,6 +26,12 @@ int sock_setnonblock(int fd, bool nonblock);
 // the peer of a connected UNIX socket. Returns false when it cannot be read.
 bool sock_peer_credentials(int fd, uid_t *uid, pid_t *pid);
 
+// Sends bytes on a connected UNIX socket with one descriptor attached to the
+// first byte (SCM_RIGHTS). Returns what sendmsg() returns: when it is positive,
+// the receiver gets a copy of the descriptor and the caller still owns its own;
+// otherwise nothing was sent.
+ssize_t sock_send_with_fd(int sock, const void *buf, size_t len, int fd, int flags);
+
 // Returns -1 for errors, 0 if SO_REUSEADDR is unset, 1 if SO_REUSEADDR is set
 int sock_setreuse_addr(int fd, bool reuse);
 

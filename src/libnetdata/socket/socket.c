@@ -273,6 +273,42 @@ bool sock_peer_credentials(int fd, uid_t *uid, pid_t *pid) {
 #endif
 }
 
+ssize_t sock_send_with_fd(int sock, const void *buf, size_t len, int fd, int flags) {
+#if defined(OS_WINDOWS)
+    (void)sock;
+    (void)buf;
+    (void)len;
+    (void)fd;
+    (void)flags;
+    errno = ENOTSUP;
+    return -1;
+#else
+    struct iovec iov = { .iov_base = (void *)buf, .iov_len = len };
+
+    // a union keeps the control buffer aligned for struct cmsghdr
+    union {
+        char buf[CMSG_SPACE(sizeof(int))];
+        struct cmsghdr align;
+    } control;
+    memset(&control, 0, sizeof(control));
+
+    struct msghdr msg = {
+        .msg_iov = &iov,
+        .msg_iovlen = 1,
+        .msg_control = control.buf,
+        .msg_controllen = sizeof(control.buf),
+    };
+
+    struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
+    cmsg->cmsg_level = SOL_SOCKET;
+    cmsg->cmsg_type = SCM_RIGHTS;
+    cmsg->cmsg_len = CMSG_LEN(sizeof(int));
+    memcpy(CMSG_DATA(cmsg), &fd, sizeof(fd));
+
+    return sendmsg(sock, &msg, flags);
+#endif
+}
+
 // Returns -1 for errors, 0 if SO_REUSEADDR is unset, 1 if SO_REUSEADDR is set
 int sock_setreuse_addr(int fd, bool reuse) {
     int rc = -1;

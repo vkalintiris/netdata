@@ -9,6 +9,7 @@
 #define ENGINE_CHANNEL_MAX_FRAME (1024 * 1024)
 #define ENGINE_CHANNEL_MAX_UNSENT (4 * 1024 * 1024)
 #define ENGINE_CHANNEL_READ_CHUNK (64 * 1024)
+#define ENGINE_CHANNEL_MAX_WAITING 64
 #define ENGINE_CHANNEL_DIR "engine"
 #define ENGINE_CHANNEL_SOCKET "channel.sock"
 
@@ -16,6 +17,7 @@
 #define WORKER_JOB_READ 1
 #define WORKER_JOB_WRITE 2
 #define WORKER_JOB_WAKE 3
+#define WORKER_JOB_PASS 4
 
 #ifdef MSG_NOSIGNAL
 #define ENGINE_CHANNEL_SEND_FLAGS MSG_NOSIGNAL
@@ -34,6 +36,9 @@ typedef struct engine_channel_engine {
     // a Refused is queued; close once it is sent
     bool closing;
 
+    // non-zero while this engine has the link connections; see ecw.links_id
+    uint64_t links_id;
+
     char name[ENGINE_CHANNEL_NAME_MAX + 1];
     nd_poll_event_t events;
 
@@ -50,8 +55,52 @@ typedef struct engine_channel_engine {
         size_t size;
     } out;
 
+    // descriptors waiting in out, oldest first; each goes with the first byte
+    // of the frame that starts at its offset in out.data
+    struct {
+        struct {
+            int fd;
+            size_t offset;
+        } *items;
+        size_t len;
+        size_t size;
+    } fds;
+
     struct engine_channel_engine *prev, *next;
 } ENGINE_CHANNEL_ENGINE;
+
+// A connection handed over by a web server thread, waiting for the channel thread.
+typedef struct engine_channel_passed {
+    int fd;
+    // the attachment it was accepted for; another attachment never receives it
+    uint64_t links_id;
+    bool tls_available;
+    bool tls_required;
+    char client_ip[INET6_ADDRSTRLEN];
+    char client_port[NI_MAXSERV];
+    struct engine_channel_passed *prev, *next;
+} ENGINE_CHANNEL_PASSED;
+
+// The state other threads touch, always under the mutex. Everything else in this
+// file belongs to the channel thread.
+static struct {
+    // uv_mutex_t is a pthread mutex where the channel is built; a static
+    // initializer makes it usable before the thread starts and after it stops
+    netdata_mutex_t mutex;
+
+    // the thread takes work, and the wake-up pipe is open
+    bool running;
+
+    // the attachment of the engine with accepts_links; 0 when there is none
+    uint64_t links_id;
+
+    // connections in the queue, plus those an engine's output still holds
+    size_t waiting;
+
+    ENGINE_CHANNEL_PASSED *queue;
+} ecw = {
+    .mutex = PTHREAD_MUTEX_INITIALIZER,
+};
 
 static struct {
     nd_poll_t *ndpl;
@@ -59,6 +108,7 @@ static struct {
     int pipe[2];
     uid_t euid;
     size_t attached;
+    uint64_t links_seq;
     char path[sizeof(((struct sockaddr_un *)NULL)->sun_path)];
     ENGINE_CHANNEL_ENGINE *engines;
 } ec = {
@@ -89,13 +139,33 @@ static void engine_close(ENGINE_CHANNEL_ENGINE *e, const char *why) {
         ec.attached--;
     }
 
+    // the engine went away before these were sent
+    for (size_t i = 0; i < e->fds.len; i++)
+        close(e->fds.items[i].fd);
+
+    if (e->links_id) {
+        netdata_mutex_lock(&ecw.mutex);
+        if (ecw.links_id == e->links_id)
+            ecw.links_id = 0;
+        ecw.waiting -= e->fds.len;
+        netdata_mutex_unlock(&ecw.mutex);
+    }
+
     nd_poll_del(ec.ndpl, e->fd);
     close(e->fd);
 
     DOUBLE_LINKED_LIST_REMOVE_ITEM_UNSAFE(ec.engines, e, prev, next);
     freez(e->in.data);
     freez(e->out.data);
+    freez(e->fds.items);
     freez(e);
+}
+
+// Connections that left the channel's hands: sent, or closed.
+static void engine_channel_waiting_done(size_t n) {
+    netdata_mutex_lock(&ecw.mutex);
+    ecw.waiting -= n;
+    netdata_mutex_unlock(&ecw.mutex);
 }
 
 static void engine_protocol_error(ENGINE_CHANNEL_ENGINE *e, const char *why) {
@@ -111,20 +181,57 @@ static void engine_protocol_error(ENGINE_CHANNEL_ENGINE *e, const char *why) {
 
 // Returns false when the engine was closed.
 static bool engine_flush(ENGINE_CHANNEL_ENGINE *e) {
+    size_t passed = 0;
+    bool failed = false;
+
     while (e->out.sent < e->out.len) {
-        ssize_t rc = send(e->fd, &e->out.data[e->out.sent], e->out.len - e->out.sent, ENGINE_CHANNEL_SEND_FLAGS);
+        // stop before the next frame that carries a descriptor, or send it with it
+        size_t end = e->out.len;
+        int fd = -1;
+        if (e->fds.len) {
+            if (e->fds.items[0].offset == e->out.sent) {
+                fd = e->fds.items[0].fd;
+                if (e->fds.len > 1)
+                    end = e->fds.items[1].offset;
+            }
+            else
+                end = e->fds.items[0].offset;
+        }
+
+        const char *data = &e->out.data[e->out.sent];
+        size_t len = end - e->out.sent;
+        ssize_t rc = (fd == -1) ? send(e->fd, data, len, ENGINE_CHANNEL_SEND_FLAGS)
+                                : sock_send_with_fd(e->fd, data, len, fd, ENGINE_CHANNEL_SEND_FLAGS);
         if (rc < 0) {
             if (errno == EINTR)
                 continue;
 
-            if (errno == EAGAIN || errno == EWOULDBLOCK)
-                break;
+            if (errno != EAGAIN && errno != EWOULDBLOCK)
+                failed = true;
 
-            engine_close(e, "write failed");
-            return false;
+            break;
+        }
+
+        if (rc == 0)
+            break;
+
+        if (fd != -1) {
+            // the engine has its own copy now
+            close(fd);
+            e->fds.len--;
+            memmove(&e->fds.items[0], &e->fds.items[1], e->fds.len * sizeof(e->fds.items[0]));
+            passed++;
         }
 
         e->out.sent += (size_t)rc;
+    }
+
+    if (passed)
+        engine_channel_waiting_done(passed);
+
+    if (failed) {
+        engine_close(e, "write failed");
+        return false;
     }
 
     if (e->out.sent == e->out.len) {
@@ -145,19 +252,36 @@ static bool engine_flush(ENGINE_CHANNEL_ENGINE *e) {
     return true;
 }
 
-// Queues one frame and tries to send it. Returns false when the engine was closed.
-static bool engine_send(ENGINE_CHANNEL_ENGINE *e, const ENGINE_CHANNEL_FRAME *frame) {
+// Queues one frame, with a descriptor to attach to its first byte unless fd is -1,
+// and tries to send it. The descriptor belongs to the engine from here on: it is
+// closed once sent, or when the engine is closed. Returns false when the engine
+// was closed.
+static bool engine_send_fd(ENGINE_CHANNEL_ENGINE *e, const ENGINE_CHANNEL_FRAME *frame, int fd) {
     size_t len = 0;
     char *bin = engine_channel_frame_encode(frame, &len);
-    if (!bin) {
-        engine_close(e, "cannot encode a frame");
-        return false;
-    }
 
     if (e->out.sent) {
         memmove(e->out.data, &e->out.data[e->out.sent], e->out.len - e->out.sent);
         e->out.len -= e->out.sent;
+        for (size_t i = 0; i < e->fds.len; i++)
+            e->fds.items[i].offset -= e->out.sent;
         e->out.sent = 0;
+    }
+
+    if (fd != -1) {
+        if (e->fds.len == e->fds.size) {
+            e->fds.size = e->fds.size ? e->fds.size * 2 : 8;
+            e->fds.items = reallocz(e->fds.items, e->fds.size * sizeof(e->fds.items[0]));
+        }
+
+        e->fds.items[e->fds.len].fd = fd;
+        e->fds.items[e->fds.len].offset = e->out.len;
+        e->fds.len++;
+    }
+
+    if (!bin) {
+        engine_close(e, "cannot encode a frame");
+        return false;
     }
 
     // an engine that does not read gets a fresh start instead of unbounded memory
@@ -177,6 +301,10 @@ static bool engine_send(ENGINE_CHANNEL_ENGINE *e, const ENGINE_CHANNEL_FRAME *fr
     freez(bin);
 
     return engine_flush(e);
+}
+
+static bool engine_send(ENGINE_CHANNEL_ENGINE *e, const ENGINE_CHANNEL_FRAME *frame) {
+    return engine_send_fd(e, frame, -1);
 }
 
 static bool engine_refuse(ENGINE_CHANNEL_ENGINE *e, uint64_t id, ENGINE_CHANNEL_REFUSED_REASON reason, const char *why) {
@@ -229,6 +357,14 @@ static bool engine_hello(ENGINE_CHANNEL_ENGINE *e, const ENGINE_CHANNEL_FRAME *f
     e->attached = true;
     e->accepts_links = hello->accepts_links;
     ec.attached++;
+
+    if (e->accepts_links) {
+        e->links_id = ++ec.links_seq;
+
+        netdata_mutex_lock(&ecw.mutex);
+        ecw.links_id = e->links_id;
+        netdata_mutex_unlock(&ecw.mutex);
+    }
 
     nd_log(NDLS_DAEMON, NDLP_INFO,
            "ENGINE CHANNEL: engine '%s' (pid %d) attached%s",
@@ -383,6 +519,119 @@ static void engine_accept(void) {
 }
 
 // --------------------------------------------------------------------------------------------------------------------
+// link connections
+
+// Sends the queued connections to the engine they were accepted for; a connection
+// whose engine went away is closed.
+static void engine_channel_pass_queued(void) {
+    netdata_mutex_lock(&ecw.mutex);
+    ENGINE_CHANNEL_PASSED *queue = ecw.queue;
+    ecw.queue = NULL;
+    netdata_mutex_unlock(&ecw.mutex);
+
+    ENGINE_CHANNEL_ENGINE *links = NULL;
+    for (ENGINE_CHANNEL_ENGINE *e = ec.engines; e; e = e->next) {
+        if (e->links_id) {
+            links = e;
+            break;
+        }
+    }
+
+    size_t closed = 0;
+    while (queue) {
+        ENGINE_CHANNEL_PASSED *p = queue;
+        DOUBLE_LINKED_LIST_REMOVE_ITEM_UNSAFE(queue, p, prev, next);
+
+        if (links && links->links_id == p->links_id) {
+            ENGINE_CHANNEL_FRAME frame = {
+                .id = 0,
+                .body = ENGINE_CHANNEL_BODY_CONNECTION,
+                .connection = {
+                    .client_ip = p->client_ip,
+                    .client_port = p->client_port,
+                    .tls_available = p->tls_available,
+                    .tls_required = p->tls_required,
+                },
+            };
+
+            if (!engine_send_fd(links, &frame, p->fd))
+                links = NULL;
+        }
+        else {
+            close(p->fd);
+            closed++;
+        }
+
+        freez(p);
+    }
+
+    if (closed)
+        engine_channel_waiting_done(closed);
+}
+
+// Closes what the queue holds once the thread no longer takes work.
+static void engine_channel_stop_work(void) {
+    netdata_mutex_lock(&ecw.mutex);
+    ecw.running = false;
+    ENGINE_CHANNEL_PASSED *queue = ecw.queue;
+    ecw.queue = NULL;
+    netdata_mutex_unlock(&ecw.mutex);
+
+    size_t closed = 0;
+    while (queue) {
+        ENGINE_CHANNEL_PASSED *p = queue;
+        DOUBLE_LINKED_LIST_REMOVE_ITEM_UNSAFE(queue, p, prev, next);
+        close(p->fd);
+        freez(p);
+        closed++;
+    }
+
+    if (closed)
+        engine_channel_waiting_done(closed);
+}
+
+ENGINE_CHANNEL_PASS engine_channel_pass_connection(
+    int fd, const char *client_ip, const char *client_port, bool tls_available, bool tls_required)
+{
+    ENGINE_CHANNEL_PASSED *p = callocz(1, sizeof(*p));
+    p->fd = fd;
+    p->tls_available = tls_available;
+    p->tls_required = tls_required;
+    strncpyz(p->client_ip, client_ip ? client_ip : "", sizeof(p->client_ip) - 1);
+    strncpyz(p->client_port, client_port ? client_port : "", sizeof(p->client_port) - 1);
+
+    ENGINE_CHANNEL_PASS rc;
+
+    netdata_mutex_lock(&ecw.mutex);
+
+    if (!ecw.running || !ecw.links_id)
+        rc = ENGINE_CHANNEL_PASS_NO_ENGINE;
+    else if (ecw.waiting >= ENGINE_CHANNEL_MAX_WAITING)
+        rc = ENGINE_CHANNEL_PASS_BUSY;
+    else {
+        p->links_id = ecw.links_id;
+
+        bool wake = !ecw.queue;
+        DOUBLE_LINKED_LIST_APPEND_ITEM_UNSAFE(ecw.queue, p, prev, next);
+        ecw.waiting++;
+
+        // under the mutex, because the thread closes the pipe only after it stops running
+        if (wake && write(ec.pipe[PIPE_WRITE], "w", 1) != 1) {
+            // a full pipe already wakes the thread
+        }
+
+        rc = ENGINE_CHANNEL_PASS_OK;
+    }
+
+    netdata_mutex_unlock(&ecw.mutex);
+
+    if (rc != ENGINE_CHANNEL_PASS_OK)
+        freez(p);
+
+    return rc;
+}
+
+// --------------------------------------------------------------------------------------------------------------------
 // the listener
 
 // The run directory may be shared with other users (or be /tmp), so the socket
@@ -526,6 +775,8 @@ static bool engine_channel_setup(void) {
 }
 
 static void engine_channel_cleanup(void) {
+    engine_channel_stop_work();
+
     while (ec.engines)
         engine_close(ec.engines, "the agent is stopping");
 
@@ -561,10 +812,15 @@ void engine_channel_main(void *ptr) {
     worker_register_job_name(WORKER_JOB_READ, "read");
     worker_register_job_name(WORKER_JOB_WRITE, "write");
     worker_register_job_name(WORKER_JOB_WAKE, "wake");
+    worker_register_job_name(WORKER_JOB_PASS, "pass");
 
     if (engine_channel_setup()) {
         nd_thread_register_canceller(engine_channel_canceller, NULL);
         nd_log(NDLS_DAEMON, NDLP_INFO, "ENGINE CHANNEL: engines attach at '%s'", ec.path);
+
+        netdata_mutex_lock(&ecw.mutex);
+        ecw.running = true;
+        netdata_mutex_unlock(&ecw.mutex);
 
         while (!nd_thread_signaled_to_cancel()) {
             worker_is_idle();
@@ -581,7 +837,11 @@ void engine_channel_main(void *ptr) {
 
             if (ev.data == &pipe_marker) {
                 worker_is_busy(WORKER_JOB_WAKE);
+                // drained before the queue is taken, so a later hand-over always wakes the thread again
                 engine_channel_drain_pipe();
+
+                worker_is_busy(WORKER_JOB_PASS);
+                engine_channel_pass_queued();
             }
             else if (ev.data == &listener_marker) {
                 worker_is_busy(WORKER_JOB_ACCEPT);

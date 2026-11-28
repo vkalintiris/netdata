@@ -17,6 +17,7 @@ typedef enum {
     ENGINE_CHANNEL_BODY_WELCOME,
     ENGINE_CHANNEL_BODY_REFUSED,
     ENGINE_CHANNEL_BODY_UNSUPPORTED,
+    ENGINE_CHANNEL_BODY_CONNECTION,
 } ENGINE_CHANNEL_BODY;
 
 // Values of Refused.Reason; they are the wire values.
@@ -50,6 +51,15 @@ typedef struct {
     uint32_t version_max;
 } ENGINE_CHANNEL_REFUSED;
 
+// The descriptor of the connection is not part of the message; it travels as
+// ancillary data with the frame's first byte.
+typedef struct {
+    const char *client_ip;
+    const char *client_port;
+    bool tls_available;
+    bool tls_required;
+} ENGINE_CHANNEL_CONNECTION;
+
 typedef struct {
     uint64_t id;
     ENGINE_CHANNEL_BODY body;
@@ -57,6 +67,7 @@ typedef struct {
         ENGINE_CHANNEL_HELLO hello;
         ENGINE_CHANNEL_WELCOME welcome;
         ENGINE_CHANNEL_REFUSED refused;
+        ENGINE_CHANNEL_CONNECTION connection;
     };
 } ENGINE_CHANNEL_FRAME;
 
