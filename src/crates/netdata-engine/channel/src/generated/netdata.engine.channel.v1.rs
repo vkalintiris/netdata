@@ -8,7 +8,7 @@ pub struct Frame {
     /// that expects no reply.
     #[prost(uint64, tag = "1")]
     pub id: u64,
-    #[prost(oneof = "frame::Body", tags = "10, 11, 30, 31, 32, 33, 34, 35")]
+    #[prost(oneof = "frame::Body", tags = "10, 11, 30, 31, 32, 33, 34, 35, 36")]
     pub body: ::core::option::Option<frame::Body>,
 }
 /// Nested message and enum types in `Frame`.
@@ -33,6 +33,8 @@ pub mod frame {
         Parents(super::Parents),
         #[prost(message, tag = "35")]
         StreamKeyVerdict(super::StreamKeyVerdict),
+        #[prost(message, tag = "36")]
+        Nodes(super::Nodes),
     }
 }
 /// The first frame an engine sends.
@@ -259,4 +261,34 @@ pub struct StreamKeyVerdict {
     /// The agent's reason, for the engine's log only. Never sent to the dialler.
     #[prost(string, tag = "2")]
     pub reason: ::prost::alloc::string::String,
+}
+/// The hosts this agent receives by streaming, for routing calls toward
+/// them. After Welcome and Parents the agent sends the whole set as one or
+/// more Nodes frames; the last frame of the set has `complete` set. Every
+/// Nodes frame after it carries changes.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct Nodes {
+    #[prost(message, repeated, tag = "1")]
+    pub nodes: ::prost::alloc::vec::Vec<Node>,
+    /// This frame ends the whole set.
+    #[prost(bool, tag = "2")]
+    pub complete: bool,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct Node {
+    /// The machine GUID of the host.
+    #[prost(string, tag = "1")]
+    pub machine_guid: ::prost::alloc::string::String,
+    /// False: the agent no longer receives the host; forget it.
+    #[prost(bool, tag = "2")]
+    pub present: bool,
+    /// The machine GUID of the agent that sends the host's stream to this
+    /// agent: the next hop toward the host. The host's own for a direct
+    /// child. Empty when the sender did not say.
+    #[prost(string, tag = "3")]
+    pub via: ::prost::alloc::string::String,
+    /// 1 for a direct child's own host; more for a host that came through
+    /// other agents.
+    #[prost(uint32, tag = "4")]
+    pub hops: u32,
 }

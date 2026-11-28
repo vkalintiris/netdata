@@ -20,7 +20,7 @@ const FOLLOW_DISCONNECT_WITHIN: Duration = Duration::from_secs(5);
 pub(crate) struct ParentArgs {
     /// The run directory of a child agent that streams to the target.
     #[arg(long)]
-    child_run_dir: Option<PathBuf>,
+    pub(crate) child_run_dir: Option<PathBuf>,
     /// The child's process id, to find its stream connection for stream-unchanged.
     #[arg(long)]
     child_pid: Option<u32>,
@@ -38,7 +38,7 @@ pub(crate) struct ParentArgs {
     expect_ca_file: Option<PathBuf>,
     /// An enabled stream API key of the target.
     #[arg(long)]
-    key_valid: Option<String>,
+    pub(crate) key_valid: Option<String>,
     /// A disabled stream API key of the target.
     #[arg(long)]
     key_disabled: Option<String>,
@@ -164,8 +164,9 @@ fn connected_to(parents: &Parents, destination: &str) -> Result<bool, String> {
     }
 }
 
-/// The child's TCP connection to the parent's port: (socket inode, local port).
-type StreamConnection = Result<(u64, u16), String>;
+/// The child's TCP connections to the parent's port, (socket inode, local port)
+/// sorted: one for its own host, and one for each host it forwards.
+type StreamConnection = Result<Vec<(u64, u16)>, String>;
 
 pub(crate) struct Checks<'a> {
     runtime: &'a tokio::runtime::Runtime,
@@ -419,7 +420,7 @@ impl<'a> Checks<'a> {
         Ok(())
     }
 
-    /// 22, first half: the child's stream connection before the other checks.
+    /// 22, first half: the child's stream connections before the other checks.
     pub(crate) fn stream_connection(&self) -> StreamConnection {
         let Some(pid) = self.args.child_pid else {
             return Err("--child-pid is required".to_string());
@@ -437,7 +438,7 @@ impl<'a> Checks<'a> {
         stream_connection(pid, port)
     }
 
-    /// 22, second half: the same connection after them, and still connected.
+    /// 22, second half: the same connections after them, and still connected.
     pub(crate) fn stream_unchanged(&self, before: StreamConnection) -> Result<(), String> {
         let before = before.map_err(|e| format!("before the checks: {e}"))?;
         let after = self
@@ -446,7 +447,7 @@ impl<'a> Checks<'a> {
 
         if before != after {
             return Err(format!(
-                "the stream connection (inode, local port) was {before:?}, now {after:?}"
+                "the stream connections (inode, local port) were {before:?}, now {after:?}"
             ));
         }
 
@@ -467,7 +468,7 @@ impl<'a> Checks<'a> {
     }
 }
 
-/// The one established TCP connection of `pid` to remote port `port`.
+/// The established TCP connections of `pid` to remote port `port`.
 fn stream_connection(pid: u32, port: u16) -> StreamConnection {
     let mut inodes = Vec::new();
     for table in ["tcp", "tcp6"] {
@@ -515,16 +516,14 @@ fn stream_connection(pid: u32, port: u16) -> StreamConnection {
         }
     }
 
-    match owned.as_slice() {
-        [one] => Ok(*one),
-        [] => Err(format!(
+    if owned.is_empty() {
+        return Err(format!(
             "process {pid} has no established connection to port {port}"
-        )),
-        many => Err(format!(
-            "process {pid} has {} connections to port {port}",
-            many.len()
-        )),
+        ));
     }
+
+    owned.sort_unstable();
+    Ok(owned)
 }
 
 /// Check 19.

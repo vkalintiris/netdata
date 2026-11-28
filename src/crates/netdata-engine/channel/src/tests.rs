@@ -10,7 +10,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::{
     ApiKey, Channel, Config, DetachReason, Event, Identity, KeyVerdict, LinkCertificate, Links,
-    Parent, Parents, PassedConnection, RefusedReason, RequestError, pb,
+    NodeChange, NodeState, Nodes, Parent, Parents, PassedConnection, RefusedReason, RequestError,
+    pb,
 };
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -566,6 +567,111 @@ async fn parents_arrive_as_events() {
         match next_event(&mut events).await {
             Event::Parents(got) => assert_eq!(got, expected),
             other => panic!("expected parents, got {other:?}"),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nodes_arrive_as_events() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_path(&dir);
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+
+    let (_channel, mut events) = Channel::spawn(config(&path));
+    let mut agent = answer_hello(&listener, welcome()).await;
+    expect_attached(&mut events).await;
+
+    let child = "11111111-2222-4333-8444-555555555555";
+    let grandchild = "66666666-7777-4888-8999-000000000000";
+    let unknown = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+
+    let frames = [
+        pb::Nodes {
+            nodes: vec![
+                pb::Node {
+                    machine_guid: child.to_string(),
+                    present: true,
+                    via: child.to_string(),
+                    hops: 1,
+                },
+                pb::Node {
+                    machine_guid: grandchild.to_string(),
+                    present: true,
+                    via: child.to_string(),
+                    hops: 2,
+                },
+            ],
+            complete: false,
+        },
+        pb::Nodes {
+            nodes: vec![pb::Node {
+                machine_guid: unknown.to_string(),
+                present: true,
+                via: String::new(),
+                hops: 3,
+            }],
+            complete: true,
+        },
+        pb::Nodes {
+            nodes: vec![pb::Node {
+                machine_guid: grandchild.to_string(),
+                present: false,
+                via: String::new(),
+                hops: 0,
+            }],
+            complete: false,
+        },
+    ];
+
+    let expected = [
+        Nodes {
+            changes: vec![
+                NodeChange {
+                    machine_guid: child.to_string(),
+                    state: NodeState::Present {
+                        via: Some(child.to_string()),
+                        hops: 1,
+                    },
+                },
+                NodeChange {
+                    machine_guid: grandchild.to_string(),
+                    state: NodeState::Present {
+                        via: Some(child.to_string()),
+                        hops: 2,
+                    },
+                },
+            ],
+            complete: false,
+        },
+        Nodes {
+            changes: vec![NodeChange {
+                machine_guid: unknown.to_string(),
+                state: NodeState::Present { via: None, hops: 3 },
+            }],
+            complete: true,
+        },
+        Nodes {
+            changes: vec![NodeChange {
+                machine_guid: grandchild.to_string(),
+                state: NodeState::Gone,
+            }],
+            complete: false,
+        },
+    ];
+
+    for (frame, expected) in frames.into_iter().zip(expected) {
+        write_frame(
+            &mut agent,
+            pb::Frame {
+                id: 0,
+                body: Some(pb::frame::Body::Nodes(frame)),
+            },
+        )
+        .await;
+
+        match next_event(&mut events).await {
+            Event::Nodes(got) => assert_eq!(got, expected),
+            other => panic!("expected nodes, got {other:?}"),
         }
     }
 }

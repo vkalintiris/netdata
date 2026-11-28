@@ -7,8 +7,12 @@
 //! task that attaches again after every loss, and reports what happens as
 //! [`Event`]s. An engine attached with `accepts_links` receives the link
 //! connections the agent hands over, as [`Event::Connection`]. The agent also
-//! tells every engine the parents of its own host ([`Event::Parents`]) and
-//! checks stream API keys for it ([`Channel::validate_stream_key`]). The schema is
+//! tells every engine the parents of its own host ([`Event::Parents`]) and the
+//! hosts it receives by streaming with the next hop toward each
+//! ([`Event::Nodes`]: the whole set after attaching, then changes), and checks
+//! stream API keys for it ([`Channel::validate_stream_key`]). The crate keeps
+//! no state of its own: after every [`Event::Attached`] the parents and the
+//! set of hosts start again, so forget what was known. The schema is
 //! `src/engine-channel/proto/channel.proto` in the agent's tree;
 //! `src/generated/` holds the code generated from it.
 
@@ -191,6 +195,66 @@ impl From<pb::Parents> for Parents {
     }
 }
 
+/// What is known now about one host the agent receives by streaming.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NodeState {
+    /// The agent receives the host.
+    Present {
+        /// The machine GUID of the agent that sends the host's stream to
+        /// this agent: the next hop toward the host. The host's own for a
+        /// direct child. `None` when the sender did not say.
+        via: Option<String>,
+        /// 1 for a direct child's own host; more for a host that came
+        /// through other agents.
+        hops: u32,
+    },
+    /// The agent no longer receives the host; forget it.
+    Gone,
+}
+
+/// One host of a [`Nodes`] event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeChange {
+    /// The machine GUID of the host.
+    pub machine_guid: String,
+    pub state: NodeState,
+}
+
+/// One `Nodes` frame: part of the whole set of hosts the agent receives,
+/// sent after attaching, or changes to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Nodes {
+    pub changes: Vec<NodeChange>,
+    /// This frame ends the whole set; every `Nodes` after it carries changes.
+    pub complete: bool,
+}
+
+impl From<pb::Nodes> for Nodes {
+    fn from(msg: pb::Nodes) -> Self {
+        let mut changes = Vec::with_capacity(msg.nodes.len());
+        for node in msg.nodes {
+            let state = if node.present {
+                NodeState::Present {
+                    via: non_empty(node.via),
+                    hops: node.hops,
+                }
+            } else {
+                NodeState::Gone
+            };
+
+            changes.push(NodeChange {
+                machine_guid: node.machine_guid,
+                state,
+            });
+        }
+
+        Nodes {
+            changes,
+            complete: msg.complete,
+        }
+    }
+}
+
 /// The agent's answer to [`Channel::validate_stream_key`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyVerdict {
@@ -291,13 +355,17 @@ pub struct PassedConnection {
 /// What happens on the channel.
 #[derive(Debug)]
 pub enum Event {
-    /// The agent answered the hello. Everything known from an earlier attachment is stale.
+    /// The agent answered the hello. Everything known from an earlier
+    /// attachment is stale: the parents and the whole set of hosts follow.
     Attached(Identity),
     /// The agent handed over a link connection.
     Connection(PassedConnection),
     /// The parents of the agent's own host: sent right after attaching, and
     /// again whenever they change.
     Parents(Parents),
+    /// Hosts the agent receives by streaming: after attaching, the whole set
+    /// in one or more events, the last with `complete`; then changes.
+    Nodes(Nodes),
     /// The connection to the agent ended. The channel keeps trying to attach again.
     Detached(DetachReason),
 }
@@ -507,6 +575,8 @@ impl Task {
 
         let mut reader = frame::FrameReader::new();
 
+        let (requests_tx, mut requests) = tokio::sync::mpsc::channel(REQUEST_QUEUE);
+
         let answer = reader.next(&stream).await?.frame;
         match answer.body {
             Some(pb::frame::Body::Welcome(welcome)) => {
@@ -538,6 +608,8 @@ impl Task {
 
                 *attached = true;
                 self.set_identity(Some(identity.clone()));
+                // before the event: whoever sees it may ask the agent at once
+                self.set_requests(Some(requests_tx));
                 tracing::info!(socket = %self.config.socket.display(), "engine channel attached");
 
                 // a slow consumer keeps the socket unread meanwhile
@@ -558,9 +630,6 @@ impl Task {
                 ));
             }
         }
-
-        let (requests_tx, mut requests) = tokio::sync::mpsc::channel(REQUEST_QUEUE);
-        self.set_requests(Some(requests_tx));
 
         let mut pending = Pending::default();
 
@@ -600,6 +669,7 @@ impl Task {
             (Some(pb::frame::Body::Parents(parents)), None) => {
                 Event::Parents(Parents::from(parents))
             }
+            (Some(pb::frame::Body::Nodes(nodes)), None) => Event::Nodes(Nodes::from(nodes)),
             (Some(pb::frame::Body::StreamKeyVerdict(verdict)), None) => {
                 let verdict = if verdict.accepted {
                     KeyVerdict::Accepted

@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use netdata_engine_channel::pb;
 use prost::Message;
 
+mod nodes;
 mod parents;
 
 const READ_TIMEOUT: Duration = Duration::from_secs(2);
@@ -64,6 +65,8 @@ enum Command {
         links: LinkArgs,
         #[command(flatten)]
         parents: Box<parents::ParentArgs>,
+        #[command(flatten)]
+        nodes: nodes::NodeArgs,
     },
     /// Check 19 (parents-follow): waits until the child streams to its parent, then
     /// until it does not after the parent's port refuses connections, then until it
@@ -71,6 +74,18 @@ enum Command {
     Follow {
         #[command(flatten)]
         args: parents::FollowArgs,
+    },
+    /// Check 27 (nodes-pages): opens many STREAM requests, checks the whole set an
+    /// attaching engine gets, closes them and waits until every one is gone.
+    NodesPages {
+        #[command(flatten)]
+        args: nodes::PagesArgs,
+    },
+    /// Check 28 (nodes-follow): waits until the child's host (and the grandchild's)
+    /// go from the parent and come back with the same next hops. Restart the child meanwhile.
+    NodesFollow {
+        #[command(flatten)]
+        args: nodes::FollowArgs,
     },
 }
 
@@ -104,8 +119,17 @@ fn main() -> std::process::ExitCode {
             expect_guid,
             links,
             parents,
-        } => check(&target.socket(), expect_guid.as_deref(), &links, &parents),
+            nodes,
+        } => check(
+            &target.socket(),
+            expect_guid.as_deref(),
+            &links,
+            &parents,
+            &nodes,
+        ),
         Command::Follow { args } => parents::follow(&args),
+        Command::NodesPages { args } => nodes::pages(&args),
+        Command::NodesFollow { args } => nodes::follow(&args),
     }
 }
 
@@ -137,6 +161,7 @@ fn attach(socket: PathBuf) -> std::process::ExitCode {
                     ),
                     // the API key's Debug does not print it
                     Some(netdata_engine_channel::Event::Parents(parents)) => println!("parents: {parents:?}"),
+                    Some(netdata_engine_channel::Event::Nodes(nodes)) => println!("nodes: {nodes:?}"),
                     Some(netdata_engine_channel::Event::Detached(reason)) => println!("detached: {reason}"),
                     // attach does not accept links, so the agent never hands one over
                     Some(netdata_engine_channel::Event::Connection(passed)) => println!(
@@ -203,13 +228,13 @@ impl Raw {
         self.send_body(id, Some(pb::frame::Body::Hello(hello)))
     }
 
-    /// The next frame other than `Parents`, which the agent may send at any
-    /// time, or `Closed` when the agent ended the connection.
+    /// The next frame other than `Parents` and `Nodes`, which the agent may send
+    /// at any time, or `Closed` when the agent ended the connection.
     fn read(&mut self) -> Result<Answer, String> {
         loop {
             match self.read_raw()? {
                 Answer::Frame(pb::Frame {
-                    body: Some(pb::frame::Body::Parents(_)),
+                    body: Some(pb::frame::Body::Parents(_) | pb::frame::Body::Nodes(_)),
                     ..
                 }) => continue,
                 answer => return Ok(answer),
@@ -521,6 +546,7 @@ fn check(
     expect_guid: Option<&str>,
     links: &LinkArgs,
     parent_args: &parents::ParentArgs,
+    node_args: &nodes::NodeArgs,
 ) -> std::process::ExitCode {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -528,7 +554,7 @@ fn check(
         .build()
         .expect("build the tokio runtime");
 
-    // check 22 brackets every other check: it records the child's stream connection first
+    // check 22 brackets every other check: it records the child's stream connections first
     let parent_checks = parents::Checks::new(&runtime, socket, parent_args);
     let stream_before = parent_checks.as_ref().map(|p| p.stream_connection());
 
@@ -575,6 +601,17 @@ fn check(
     if let Some(p) = &parent_checks {
         p.add(&mut checks);
     }
+
+    let node_checks = nodes::Checks::new(
+        &runtime,
+        socket,
+        node_args,
+        parent_args.child_run_dir.as_deref(),
+        links.agent.as_deref(),
+        links.http_tls,
+        parent_args.key_valid.as_deref(),
+    );
+    node_checks.add(&mut checks);
 
     let mut failed = 0;
     for (name, run) in checks {
@@ -748,7 +785,7 @@ impl rustls::client::danger::ServerCertVerifier for AnyCertificate {
     }
 }
 
-fn tls_client(
+pub(crate) fn tls_client(
     tcp: std::net::TcpStream,
 ) -> Result<rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>, String> {
     let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
