@@ -7,8 +7,8 @@
 //! An engine answers for itself, asks its direct children through the
 //! manager its handler finds in the request, with less time than it has, and
 //! returns one entry per node of its subtree, never fewer than the nodes it
-//! knows of. Its request carries the engines that already asked, so two
-//! engines that are each other's parent do not ask each other without end.
+//! knows of. Its request carries the nodes whose engines already asked, so
+//! two parents that stream to each other do not ask each other without end.
 //!
 //! Its limit: one reply is one message, and a message is limited to 4 MiB,
 //! about 40 000 nodes. A real service streams its result; the census is a
@@ -117,7 +117,7 @@ impl CensusService {
     ///
     /// 1. Its own entry first: answered, reported by itself, with the version
     ///    it answers in and, in version 2, its host name.
-    /// 2. The engines already asked are `asked` plus this one.
+    /// 2. The nodes that already asked are `asked` plus this one.
     /// 3. Its direct children are the nodes below it whose next hop is
     ///    themselves and that are not already asked.
     /// 4. It calls them with [`Manager::each`], safe to repeat, within four
@@ -129,9 +129,12 @@ impl CensusService {
     ///    that did not answer is entered with its outcome, reported by this
     ///    engine, version 0. A node has one entry, the first one, except that
     ///    an answer takes the place of a report that the node did not answer.
-    /// 7. Last, every node below this one that is not already asked and has
-    ///    no entry is entered as unreachable, reported by this engine, unless
-    ///    its next hop is an engine already asked: that engine counts it.
+    /// 7. Last, every node below this one that is not in the list of rule 2
+    ///    and has no entry is entered as unreachable, reported by this node.
+    ///    A node that arrives through a node of that list is left out. With
+    ///    parents P1 and P2 that stream to each other and a child C of P2,
+    ///    P1 gets C through P2: in a census that P2 started, the entry of C
+    ///    is P2's to make.
     pub async fn subtree(
         &self,
         manager: &Manager,
@@ -192,8 +195,8 @@ impl CensusService {
             if asked.contains(&node.machine_guid) || entries.has(&node.machine_guid) {
                 continue;
             }
-            // Behind an engine that already asked: two parents that stream
-            // to each other each list the nodes behind the other.
+            // It arrives through a node that already asked, which has it
+            // in its own table.
             if let Some(next_hop) = &node.next_hop
                 && asked.contains(next_hop)
             {

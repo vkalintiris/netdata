@@ -235,12 +235,25 @@ that have a link.
 
 The engine's own code gets the census of its subtree with `subtree`. The handlers use the same function.
 
-**The engines that already asked.** Two parents that stream to each other are each the parent of the other. So
-each one can call the census of the other, and the two could ask each other with no end. The request of the census
-has the list of the engines that already asked. The handler adds itself to the list and sends the list to its
-children. It does not call a node in the list, and it does not count a node behind a node in the list: that node
-counts it. A service that asks its children must do the same: put the engines that already asked in its own
-request. The link does not do it for the service.
+**The nodes that already asked.** The request of the census has a list: the nodes whose engines already asked on
+the way to this engine. The handler adds its own node to the list and sends the list to its children. It uses the
+list for two things:
+
+- It does not call a node that is in the list.
+- It makes no entry for a node that it gets through a node in the list.
+
+This example shows why. Nodes P1 and P2 are parents that stream to each other. Node C streams to P2. Thus the agent
+of P1 gets P2, and it gets C through P2. The agent of P2 gets P1 and C.
+
+1. The engine of P2 starts a census. The list is "P2". The engine calls the engines of P1 and C.
+2. The engine of C answers for C.
+3. The engine of P1 answers for P1. It does not call P2, because P2 is in the list. Without the list, P1 and P2
+   would call each other with no end.
+4. The engine of P1 makes no entry for C, because it gets C through P2, and P2 is in the list. P2 has C in its own
+   table and makes the entry. Without this rule, P1 would report "C: unreachable", although P1 did not call C.
+
+A service that asks its children must do the same: put the nodes that already asked in its own request. The link
+does not do it for the service.
 
 **Two versions.** An engine with the two versions calls version 2 on a child. When the child answers
 `Unimplemented`, the engine calls version 1 on the same channel, in the same attempt. The entries of a version 1
