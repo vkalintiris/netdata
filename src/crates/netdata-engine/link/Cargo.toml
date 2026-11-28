@@ -3,19 +3,29 @@ name = "netdata-engine-link"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "Links between Netdata engines: opening, TLS and the setup exchange"
+description = "Links between Netdata engines: opening, TLS, the setup exchange, lanes and gRPC calls"
 
 [lints]
 workspace = true
 
+[features]
+# The lab service: a gRPC service for tests and for the development probe.
+lab = ["dep:tonic-prost"]
+
 [dependencies]
+hyper-util = { workspace = true, features = ["tokio"] }
 prost = { workspace = true }
 rustls = { workspace = true }
 rustls-native-certs = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tokio-rustls = { workspace = true }
+tokio-stream = { workspace = true }
+tokio-util = { workspace = true, features = ["compat"] }
+tonic = { workspace = true }
+tonic-prost = { workspace = true, optional = true }
 tracing = { workspace = true }
+yamux = { workspace = true }
 
 [dev-dependencies]
 protoc-bin-vendored = { workspace = true }

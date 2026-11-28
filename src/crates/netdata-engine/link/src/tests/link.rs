@@ -1,0 +1,471 @@
+//! Running links, tests 11 to 19: two engines in one process over loopback
+//! TCP, each serving the lab service to the other.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+use super::*;
+use crate::lab::LabService;
+use crate::lab::pb;
+
+type LabClient = pb::lab_client::LabClient<tonic::transport::Channel>;
+
+const KIB: usize = 1024;
+const MIB: usize = 1024 * KIB;
+
+/// Both ends of a running link: the child dialled, the parent accepted.
+struct Pair {
+    child: Link,
+    parent: Link,
+    parent_lab: LabService,
+}
+
+impl Pair {
+    /// Calls served by the parent.
+    fn to_parent(&self) -> LabClient {
+        pb::lab_client::LabClient::new(self.child.channel())
+    }
+
+    /// Calls served by the child.
+    fn to_child(&self) -> LabClient {
+        pb::lab_client::LabClient::new(self.parent.channel())
+    }
+}
+
+fn tls_configs() -> (DialTls, AcceptTls) {
+    let dir = tempfile::tempdir().unwrap();
+    let ca = Authority::new("test authority");
+    let (cert, key) = ca.sign(&["localhost"]);
+    let ca_file = write(dir.path(), "ca.pem", &ca.pem());
+
+    let accept = AcceptTls::Required(server_tls(dir.path(), &cert, &key));
+    let dial = dial_tls(&verifying(Some(ca_file), None, true), "localhost");
+    (dial, accept)
+}
+
+async fn pair(tls: bool, config: &LinkConfig) -> Pair {
+    let (d, a) = tcp_pair().await;
+    pair_over(d, a, tls, config).await
+}
+
+/// Runs both ends over a connected pair.
+async fn pair_over(
+    d: tokio::net::TcpStream,
+    a: tokio::net::TcpStream,
+    tls: bool,
+    config: &LinkConfig,
+) -> Pair {
+    let (dial_tls, accept_tls) = match tls {
+        true => tls_configs(),
+        false => (DialTls::Off, AcceptTls::None),
+    };
+    let (child_node, parent_node, key) = (child(), parent(), ApiKey::new(KEY));
+    let (child_lab, parent_lab) = (LabService::new(), LabService::new());
+    let admission = AdmitAll::default();
+
+    let (child, parent) = tokio::join!(
+        dial(d, dial_tls, &child_node, &key, child_lab.routes(), config),
+        accept(
+            a,
+            CLIENT_IP,
+            accept_tls,
+            &parent_node,
+            &admission,
+            parent_lab.routes(),
+            config
+        ),
+    );
+
+    Pair {
+        child: child.unwrap(),
+        parent: parent.unwrap(),
+        parent_lab,
+    }
+}
+
+async fn echo(client: &mut LabClient, payload: &[u8]) -> Result<pb::EchoReply, tonic::Status> {
+    let request = pb::EchoRequest {
+        payload: payload.to_vec().into(),
+    };
+    client.echo(request).await.map(tonic::Response::into_inner)
+}
+
+async fn count(
+    client: &mut LabClient,
+    count: u64,
+    size: usize,
+) -> tonic::Streaming<pb::CountChunk> {
+    let request = pb::CountRequest {
+        count,
+        size: size as u32,
+        pause_ms: 0,
+    };
+    client.count(request).await.unwrap().into_inner()
+}
+
+/// Reads a `Count` stream to its end: (messages, payload bytes). Panics on a
+/// gap in the sequence.
+async fn read_count(mut stream: tonic::Streaming<pb::CountChunk>) -> (u64, usize) {
+    let (mut seq, mut bytes) = (0, 0);
+
+    while let Some(chunk) = stream.message().await.unwrap() {
+        assert_eq!(chunk.seq, seq);
+        seq += 1;
+        bytes += chunk.payload.len();
+    }
+    (seq, bytes)
+}
+
+// Test 11.
+#[tokio::test]
+async fn unary_calls_both_ways_plaintext_and_tls() {
+    for tls in [false, true] {
+        let pair = pair(tls, &LinkConfig::default()).await;
+
+        let reply = echo(&mut pair.to_parent(), b"from the child")
+            .await
+            .unwrap();
+        assert_eq!(&reply.payload[..], b"from the child", "tls {tls}");
+
+        let reply = echo(&mut pair.to_child(), b"from the parent")
+            .await
+            .unwrap();
+        assert_eq!(&reply.payload[..], b"from the parent", "tls {tls}");
+    }
+}
+
+// Test 12.
+#[tokio::test]
+async fn count_both_ways_at_once_arrives_in_order() {
+    let pair = pair(false, &LinkConfig::default()).await;
+    let (mut to_parent, mut to_child) = (pair.to_parent(), pair.to_child());
+
+    let (up, down) = tokio::join!(
+        async { read_count(count(&mut to_parent, 1000, 1024).await).await },
+        async { read_count(count(&mut to_child, 1000, 1024).await).await },
+    );
+    assert_eq!(up, (1000, 1000 * 1024));
+    assert_eq!(down, (1000, 1000 * 1024));
+}
+
+// Test 13. The child starts eight endless `Count` calls served by the parent,
+// reads one message of each and then stops reading. The parent's handlers keep
+// producing until each call's 256 KiB stream window is full; together they
+// hold 2 MiB of the child's 2.25 MiB connection window, and all eight of the
+// eight streams the parent's session admits are taken.
+#[tokio::test]
+async fn stalled_calls_block_neither_direction() {
+    let pair = pair(false, &LinkConfig::default()).await;
+    let mut to_parent = pair.to_parent();
+
+    let mut stalled = Vec::new();
+
+    for _ in 0..8 {
+        let mut stream = count(&mut to_parent, u64::MAX, 64 * KIB).await;
+        stream.message().await.unwrap().unwrap();
+        stalled.push(stream);
+    }
+    // Time for the handlers to fill the windows.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    // The other direction runs on the other lane and session.
+    let mut to_child = pair.to_child();
+    let other = tokio::time::timeout(Duration::from_secs(1), echo(&mut to_child, b"x"));
+    other
+        .await
+        .expect("the other direction is blocked")
+        .unwrap();
+
+    // A ninth call in the stalled direction waits for a free stream...
+    let ninth = {
+        let mut client = pair.to_parent();
+        tokio::spawn(async move { echo(&mut client, b"ninth").await })
+    };
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!ninth.is_finished(), "the ninth call did not wait");
+
+    // ...and completes once one of the eight is dropped.
+    drop(stalled.pop());
+    let ninth = tokio::time::timeout(Duration::from_secs(2), ninth);
+    let reply = ninth.await.expect("the ninth call still waits").unwrap();
+    assert_eq!(&reply.unwrap().payload[..], b"ninth");
+
+    // With seven stalled, a unary call in the same direction goes through.
+    let same = tokio::time::timeout(Duration::from_secs(1), echo(&mut to_parent, b"same"));
+    same.await.expect("the same direction is blocked").unwrap();
+
+    drop(stalled);
+}
+
+// Test 14.
+#[tokio::test]
+async fn large_message_refused_large_stream_whole() {
+    let pair = pair(false, &LinkConfig::default()).await;
+    let mut to_parent = pair.to_parent();
+
+    let status = echo(&mut to_parent, &vec![7u8; 5 * MIB]).await.unwrap_err();
+    assert_eq!(status.code(), tonic::Code::OutOfRange, "{status:?}");
+
+    let stream = count(&mut to_parent, 64, MIB).await;
+    assert_eq!(read_count(stream).await, (64, 64 * MIB));
+}
+
+// Test 15. The far side learns the same reason with and without TLS.
+#[tokio::test]
+async fn closing_one_side_closes_the_other() {
+    for tls in [false, true] {
+        let pair = pair(tls, &LinkConfig::default()).await;
+
+        let mut call = pair
+            .to_parent()
+            .hold(pb::HoldRequest {})
+            .await
+            .unwrap()
+            .into_inner();
+        call.message().await.unwrap().unwrap();
+
+        pair.parent.close();
+        let closed = tokio::time::timeout(Duration::from_secs(1), pair.child.closed()).await;
+        assert_eq!(
+            closed.expect("the child's link is still open"),
+            Closed::Peer,
+            "tls {tls}"
+        );
+        assert_eq!(pair.parent.closed().await, Closed::Local);
+
+        let next = tokio::time::timeout(Duration::from_secs(1), call.message()).await;
+        assert!(next.unwrap().is_err(), "the call in flight did not fail");
+
+        // The sessions and drivers ended with the link; what remains are the
+        // channels' workers, which end with the last handle.
+        drop((call, pair));
+        let metrics = tokio::runtime::Handle::current().metrics();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while metrics.num_alive_tasks() > 0 {
+            assert!(Instant::now() < deadline, "a task outlived the link");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+}
+
+/// Forwards bytes between two sockets while `forward` is set; afterwards it
+/// keeps reading and drops what it reads, so neither end hears anything again
+/// and neither end's writes block.
+async fn relay(
+    mut from: tokio::net::tcp::OwnedReadHalf,
+    mut to: tokio::net::tcp::OwnedWriteHalf,
+    forward: Arc<AtomicBool>,
+) {
+    let mut buf = vec![0u8; 64 * KIB];
+
+    loop {
+        let n = match from.read(&mut buf).await {
+            Ok(0) | Err(_) => return,
+            Ok(n) => n,
+        };
+        if forward.load(Ordering::Relaxed) && to.write_all(&buf[..n]).await.is_err() {
+            return;
+        }
+    }
+}
+
+// Test 16. A relay task sits between the two ends. Once it stops forwarding,
+// only the HTTP/2 keepalive pings can notice: a ping goes unanswered and the
+// session that sent it ends, which closes the link.
+#[tokio::test]
+async fn silent_peer_closes_both_ends() {
+    let config = LinkConfig {
+        keepalive_interval: Duration::from_millis(300),
+        keepalive_timeout: Duration::from_millis(300),
+        ..LinkConfig::default()
+    };
+
+    let (d, relay_child) = tcp_pair().await;
+    let (relay_parent, a) = tcp_pair().await;
+    let forward = Arc::new(AtomicBool::new(true));
+    let (child_read, child_write) = relay_child.into_split();
+    let (parent_read, parent_write) = relay_parent.into_split();
+    let up = tokio::spawn(relay(child_read, parent_write, forward.clone()));
+    let down = tokio::spawn(relay(parent_read, child_write, forward.clone()));
+
+    let pair = pair_over(d, a, false, &config).await;
+    echo(&mut pair.to_parent(), b"through the relay")
+        .await
+        .unwrap();
+
+    forward.store(false, Ordering::Relaxed);
+    let silent = Instant::now();
+    let both = async { tokio::join!(pair.child.closed(), pair.parent.closed()) };
+    tokio::time::timeout(Duration::from_secs(2), both)
+        .await
+        .expect("a silent peer was not noticed within 2 s");
+    tracing::debug!(elapsed = ?silent.elapsed(), "silent peer noticed");
+
+    up.abort();
+    down.abort();
+}
+
+// Test 17.
+#[tokio::test]
+async fn handlers_see_the_far_node_and_direction() {
+    let pair = pair(false, &LinkConfig::default()).await;
+
+    let reply = echo(&mut pair.to_parent(), b"").await.unwrap();
+    let expected = pb::Caller {
+        machine_guid: "child-guid".into(),
+        hostname: "child-host".into(),
+        direction: pb::caller::Direction::Child as i32,
+    };
+    assert_eq!(reply.caller, Some(expected));
+
+    let reply = echo(&mut pair.to_child(), b"").await.unwrap();
+    let expected = pb::Caller {
+        machine_guid: "parent-guid".into(),
+        hostname: "parent-host".into(),
+        direction: pb::caller::Direction::Parent as i32,
+    };
+    assert_eq!(reply.caller, Some(expected));
+}
+
+/// A dialler that completes the setup, waits for the acceptor's lane, then
+/// opens two lanes of its own. It keeps polling yamux until the link ends.
+async fn dial_two_lanes(tcp: tokio::net::TcpStream) {
+    let config = LinkConfig::default();
+    let established = dial_setup(tcp, DialTls::Off, &child(), &ApiKey::new(KEY), &config)
+        .await
+        .unwrap();
+    let io = tokio_util::compat::TokioAsyncReadCompatExt::compat(established.io);
+    let mut conn = yamux::Connection::new(io, yamux::Config::default(), yamux::Mode::Client);
+
+    let mut lanes = Vec::new();
+
+    for _ in 0..2 {
+        let lane = std::future::poll_fn(|cx| conn.poll_new_outbound(cx))
+            .await
+            .unwrap();
+        lanes.push(tokio_util::compat::FuturesAsyncReadCompatExt::compat(lane));
+    }
+
+    let (first_inbound, inbound_seen) = tokio::sync::oneshot::channel();
+
+    let driver = tokio::spawn(async move {
+        let mut first_inbound = Some(first_inbound);
+        let mut held = Vec::new();
+        while let Some(Ok(stream)) = std::future::poll_fn(|cx| conn.poll_next_inbound(cx)).await {
+            held.push(stream);
+            if let Some(tx) = first_inbound.take() {
+                let _ = tx.send(());
+            }
+        }
+    });
+
+    // The acceptor's own lane is up, so its client session has started.
+    inbound_seen.await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    // yamux announces a lane with the first bytes written on it.
+    for lane in &mut lanes {
+        lane.write_all(b"P").await.unwrap();
+        lane.flush().await.unwrap();
+    }
+
+    driver.await.unwrap();
+}
+
+// Test 18.
+#[tokio::test]
+async fn second_lane_closes_the_link() {
+    let (d, a) = tcp_pair().await;
+    let far = tokio::spawn(dial_two_lanes(d));
+
+    let lab = LabService::new();
+    let link = accept(
+        a,
+        CLIENT_IP,
+        AcceptTls::None,
+        &parent(),
+        &AdmitAll::default(),
+        lab.routes(),
+        &LinkConfig::default(),
+    )
+    .await
+    .unwrap();
+
+    let closed = tokio::time::timeout(Duration::from_secs(1), link.closed()).await;
+    assert_eq!(closed.expect("the link is still open"), Closed::SecondLane);
+
+    tokio::time::timeout(Duration::from_secs(1), far)
+        .await
+        .expect("the far side did not see the link end")
+        .unwrap();
+}
+
+// Test 19.
+#[tokio::test]
+async fn cancelled_hold_ends_its_handler() {
+    let pair = pair(false, &LinkConfig::default()).await;
+    let mut holds = pair.parent_lab.holds();
+
+    let mut call = pair
+        .to_parent()
+        .hold(pb::HoldRequest {})
+        .await
+        .unwrap()
+        .into_inner();
+    call.message().await.unwrap().unwrap();
+    assert_eq!(*holds.borrow_and_update(), 1);
+
+    drop(call);
+    let ended = tokio::time::timeout(Duration::from_millis(100), holds.wait_for(|n| *n == 0));
+    ended.await.expect("the handler still runs").unwrap();
+}
+
+/// Throughput of one `Count` stream of 1 MiB chunks, child to parent, for each
+/// mix of plaintext or TLS and lane writer size. Reported, not asserted:
+/// `cargo test -p netdata-engine-link --features lab -- --ignored --nocapture
+/// measure_count_throughput`
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "a measurement, not a check"]
+async fn measure_count_throughput() {
+    let warmup = Duration::from_millis(500);
+    let measured = Duration::from_secs(3);
+
+    for tls in [false, true] {
+        for lane_buffer in [256 * KIB, MIB] {
+            let config = LinkConfig {
+                lane_write_buffer: lane_buffer,
+                ..LinkConfig::default()
+            };
+            let pair = pair(tls, &config).await;
+            let mut stream = count(&mut pair.to_parent(), u64::MAX, MIB).await;
+
+            let start = Instant::now();
+            let mut counted: Option<(Instant, usize)> = None;
+
+            loop {
+                let chunk = stream.message().await.unwrap().unwrap();
+                match counted.as_mut() {
+                    None if start.elapsed() >= warmup => counted = Some((Instant::now(), 0)),
+                    None => {}
+                    Some((since, bytes)) => {
+                        *bytes += chunk.payload.len();
+                        if since.elapsed() >= measured {
+                            break;
+                        }
+                    }
+                }
+            }
+
+            let (since, bytes) = counted.unwrap();
+            let rate = bytes as f64 / since.elapsed().as_secs_f64() / MIB as f64;
+            println!(
+                "tls={tls} lane_buffer={}KiB: {rate:.0} MiB/s over {:.1} s",
+                lane_buffer / KIB,
+                since.elapsed().as_secs_f64()
+            );
+        }
+    }
+}

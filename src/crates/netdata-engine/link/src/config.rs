@@ -14,6 +14,10 @@ const CONCURRENT_CALLS: u32 = 8;
 /// on both ends, because one stalled call then blocks the whole lane, and
 /// keepalive pings are sent while idle too, because they are the only thing
 /// that notices a silent peer.
+///
+/// Message sizes are not here: tonic limits them per service, and the routes
+/// a link serves are built by its caller. Services keep tonic's default of
+/// 4 MiB and send larger results as streams of chunks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkConfig {
     /// Concurrent calls per direction: the server's `max_concurrent_streams`
@@ -32,19 +36,21 @@ pub struct LinkConfig {
     /// yamux splits writes into frames of this size.
     pub lane_split_send_size: usize,
     /// A lane's receive window; at least `connection_window`, so yamux is
-    /// never the limiting layer.
+    /// never the limiting layer. yamux starts every lane at 256 KiB and grows
+    /// it with use, within one limit for the whole connection; that limit is
+    /// sized so both lanes can reach this value.
     pub lane_receive_window: usize,
-    /// The buffered writers between yamux and the stream below it, and on
-    /// each lane.
+    /// The buffered writer between yamux and the stream below it.
     pub write_buffer: usize,
+    /// The buffered writer on each lane. Larger than the one below yamux:
+    /// with TLS it measured a tenth to a fifth more throughput than 256 KiB.
+    pub lane_write_buffer: usize,
     /// HTTP/2 ping interval, from the client and the server session.
     pub keepalive_interval: Duration,
     /// How long a ping may stay unanswered before the link is dead.
     pub keepalive_timeout: Duration,
     /// From the first byte of the opening to the answer of the setup exchange.
     pub setup_timeout: Duration,
-    /// The largest gRPC message; larger results travel as streams of chunks.
-    pub max_message_size: usize,
 }
 
 impl Default for LinkConfig {
@@ -58,10 +64,10 @@ impl Default for LinkConfig {
             lane_split_send_size: (256 * KIB) as usize,
             lane_receive_window: ((CONCURRENT_CALLS + 1) * CALL_WINDOW) as usize,
             write_buffer: (256 * KIB) as usize,
+            lane_write_buffer: (1024 * KIB) as usize,
             keepalive_interval: Duration::from_secs(10),
             keepalive_timeout: Duration::from_secs(10),
             setup_timeout: Duration::from_secs(10),
-            max_message_size: 4 * 1024 * 1024,
         }
     }
 }

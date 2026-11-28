@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+use crate::link::LaneError;
 use crate::pb::link_answer::Answer;
 use crate::pb::link_refused::Reason;
 use crate::{
@@ -112,6 +113,8 @@ pub enum AcceptError {
     NotAdmitted(Refusal),
     #[error("setup not complete within {0:?}")]
     Timeout(Duration),
+    #[error("the setup succeeded but the lanes did not start: {0}")]
+    Lanes(#[from] LaneError),
     #[error(transparent)]
     Io(#[from] io::Error),
 }
@@ -138,6 +141,8 @@ pub enum DialError {
     Closed,
     #[error("setup not complete within {0:?}")]
     Timeout(Duration),
+    #[error("the setup succeeded but the lanes did not start: {0}")]
+    Lanes(#[from] LaneError),
     #[error(transparent)]
     Io(io::Error),
 }
@@ -276,6 +281,10 @@ async fn accept_steps<A: Admission>(
     admission: &A,
     versions: RangeInclusive<u32>,
 ) -> Result<Established, AcceptError> {
+    // Window updates and pings are small writes; with Nagle's algorithm they
+    // wait for the far side's delayed ACK, which held a lane to about 12 MB/s
+    // on loopback.
+    tcp.set_nodelay(true)?;
     read_opening(&mut tcp).await?;
 
     let tls_offered = starts_tls(&tcp).await?;
@@ -363,6 +372,8 @@ async fn dial_steps(
     api_key: &ApiKey,
     versions: RangeInclusive<u32>,
 ) -> Result<Established, DialError> {
+    // As on the accepting side: small writes must leave at once.
+    tcp.set_nodelay(true)?;
     tcp.write_all(&OPENING).await?;
 
     let mut io = match tls {

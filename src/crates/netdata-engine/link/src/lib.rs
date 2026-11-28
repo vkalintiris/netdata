@@ -13,21 +13,30 @@
 //!    message of at most [`MAX_SETUP_MESSAGE`] bytes.
 //!
 //! [`dial_setup`] and [`accept_setup`] run these steps and return an
-//! [`Established`] link. The schema is `proto/link.proto`; `src/generated/`
-//! holds the code generated from it.
+//! [`Established`] link. [`dial`] and [`accept`] go on to the lanes: yamux
+//! over the stream, the acceptor as its server, one lane opened by each side.
+//! On the lane it opened an engine is the gRPC client, on the other one the
+//! gRPC server; the result is a running [`Link`]. The schema is
+//! `proto/link.proto`; `src/generated/` holds the code generated from it.
 
 use std::fmt;
 
 mod config;
 mod io;
+mod lane;
+mod link;
 mod setup;
 mod tls;
+
+#[cfg(feature = "lab")]
+pub mod lab;
 
 #[cfg(test)]
 mod tests;
 
 pub use config::LinkConfig;
 pub use io::LinkIo;
+pub use link::{Caller, Closed, LaneError, Link, accept, dial};
 pub use setup::{
     AcceptError, AcceptTls, Admission, DialError, DialTls, Established, Refusal, accept_setup,
     dial_setup,

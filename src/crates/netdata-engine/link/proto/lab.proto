@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+syntax = "proto3";
+
+package netdata.engine.lab.v1;
+
+// A service for tests and for the development probe. It belongs to no engine;
+// it exists to exercise links.
+service Lab {
+  // Returns the payload and who the handler saw calling.
+  rpc Echo(EchoRequest) returns (EchoReply);
+  // Sends `count` messages of `size` bytes, pausing `pause_ms` between them.
+  rpc Count(CountRequest) returns (stream CountChunk);
+  // Sends one message, then waits until the caller cancels the call.
+  rpc Hold(HoldRequest) returns (stream HoldChunk);
+}
+
+message EchoRequest {
+  bytes payload = 1;
+}
+
+message EchoReply {
+  bytes payload = 1;
+  Caller caller = 2;
+}
+
+// The far node, as the serving engine knows it from the link.
+message Caller {
+  enum Direction {
+    DIRECTION_UNSPECIFIED = 0;
+    // The caller dialled the link: it is a child of the serving node.
+    DIRECTION_CHILD = 1;
+    // The serving node dialled the link: the caller is its parent.
+    DIRECTION_PARENT = 2;
+  }
+  string machine_guid = 1;
+  string hostname = 2;
+  Direction direction = 3;
+}
+
+message CountRequest {
+  uint64 count = 1;
+  uint32 size = 2;
+  uint32 pause_ms = 3;
+}
+
+message CountChunk {
+  // 0, 1, 2, ... in sending order.
+  uint64 seq = 1;
+  bytes payload = 2;
+}
+
+message HoldRequest {}
+
+message HoldChunk {}
