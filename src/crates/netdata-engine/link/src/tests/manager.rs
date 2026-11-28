@@ -113,7 +113,7 @@ impl Listener {
         }
     }
 
-    fn arrivals(&self) -> usize {
+    pub(super) fn arrivals(&self) -> usize {
         self.arrivals.load(Ordering::SeqCst)
     }
 
@@ -567,21 +567,61 @@ impl Twins {
         }
     }
 
-    /// One link, the one the smaller GUID dialled, on both ends, and it
-    /// stays so; calls work both ways.
-    async fn settled_on_the_smaller_dial(self) {
+    /// Two links on each end, one per direction, and they stay so: no link
+    /// closes, none is added, and each listener saw one dial only. A call
+    /// from either goes on the link the other dialled, so its handler sees
+    /// the caller as its parent.
+    async fn settled_with_two_links(self) {
         let within = Duration::from_secs(3);
-        let small = until(&self.small, within, only(LARGE_GUID, Direction::Dialled)).await;
-        let large = until(&self.large, within, only(SMALL_GUID, Direction::Accepted)).await;
+        let small = until(&self.small, within, both_ways(LARGE_GUID)).await;
+        let large = until(&self.large, within, both_ways(SMALL_GUID)).await;
+        let mut changes = (self.small.changes(), self.large.changes());
+        changes.0.mark_unchanged();
+        changes.1.mark_unchanged();
 
         // Several redial delays: nothing changes.
         tokio::time::sleep(Duration::from_millis(400)).await;
         assert_eq!(self.small.links(), small);
         assert_eq!(self.large.links(), large);
+        assert!(
+            !changes.0.has_changed().unwrap(),
+            "a link of the smaller changed"
+        );
+        assert!(
+            !changes.1.has_changed().unwrap(),
+            "a link of the larger changed"
+        );
+        let arrivals = (
+            self.small_listener.arrivals(),
+            self.large_listener.arrivals(),
+        );
+        assert_eq!(arrivals, (1, 1), "somebody redialled");
 
-        calls_work_both_ways((&self.small, SMALL_GUID), (&self.large, LARGE_GUID)).await;
+        for (from, from_guid, to_guid) in [
+            (&self.small, SMALL_GUID, LARGE_GUID),
+            (&self.large, LARGE_GUID, SMALL_GUID),
+        ] {
+            let reply = echo(&mut client(from, to_guid).await, b"x").await.unwrap();
+            let caller = reply.caller.unwrap();
+            let seen = (caller.machine_guid.as_str(), caller.direction);
+            assert_eq!(seen, (from_guid, pb::caller::Direction::Parent as i32));
+        }
+
         self.small_listener.stop().await;
         self.large_listener.stop().await;
+    }
+}
+
+/// Exactly two links, both with `peer`: the one dialled to it and the one
+/// accepted from it.
+fn both_ways(peer: &'static str) -> impl Fn(&[PeerLink]) -> bool {
+    move |links| {
+        let with = |direction| {
+            links
+                .iter()
+                .any(|l| l.peer.machine_guid == peer && l.direction == direction)
+        };
+        links.len() == 2 && with(Direction::Dialled) && with(Direction::Accepted)
     }
 }
 
@@ -642,65 +682,54 @@ impl GatedRelay {
     }
 }
 
-// Test 34: the smaller's dial arrives first. The larger's dial is held at a
-// gate until the smaller's link is up; then it is refused as busy, since the
-// smaller holds the link it dialled, which wins.
-#[tokio::test]
-async fn tie_smaller_dials_first() {
+// Test 49 (replaces the three tie tests of test 34). One engine's dial is
+// held at a gate until the other engine's dial is up in the reverse
+// direction; then it is admitted and kept beside it. Run with the gate on
+// the smaller and on the larger machine GUID's dial, since the tie rule
+// treated the two orders differently.
+async fn a_crossed_dial_is_kept(gated: &str) {
     let mut twins = Twins::new().await;
     let within = Duration::from_secs(2);
+    let ((first, first_guid), (second, second_guid)) = match gated == SMALL_GUID {
+        true => ((&twins.small, SMALL_GUID), (&twins.large, LARGE_GUID)),
+        false => ((&twins.large, LARGE_GUID), (&twins.small, SMALL_GUID)),
+    };
+    let (first_listener, second_listener) = match gated == SMALL_GUID {
+        true => (&mut twins.small_listener, &mut twins.large_listener),
+        false => (&mut twins.large_listener, &mut twins.small_listener),
+    };
 
-    let mut gate = GatedRelay::start(twins.small_listener.addr).await;
-    let _large_target = follow(&twins.large, Some(target(gate.addr, Some(SMALL_GUID))));
+    let mut gate = GatedRelay::start(second_listener.addr).await;
+    let _first_target = follow(first, Some(target(gate.addr, Some(second_guid))));
     gate.held().await;
 
-    let to_large = target(twins.large_listener.addr, Some(LARGE_GUID));
-    let _small_target = follow(&twins.small, Some(to_large));
-    until(&twins.large, within, only(SMALL_GUID, Direction::Accepted)).await;
-    until(&twins.small, within, only(LARGE_GUID, Direction::Dialled)).await;
-    assert!(twins.large_listener.next().await.is_ok());
+    let _second_target = follow(second, Some(target(first_listener.addr, Some(first_guid))));
+    until(first, within, only(second_guid, Direction::Accepted)).await;
+    until(second, within, only(first_guid, Direction::Dialled)).await;
+    assert!(first_listener.next().await.is_ok());
 
     let relays = gate.open();
-    let result = twins.small_listener.next().await;
-    assert!(
-        matches!(result, Err(AdoptError::Setup(AcceptError::Busy(_)))),
-        "{result:?}"
-    );
-
-    twins.settled_on_the_smaller_dial().await;
-    relays.abort();
-}
-
-// Test 34: the larger's dial arrives first. The smaller's dial is held at a
-// gate until the larger's link is up; then it is admitted and replaces the
-// larger's link on both ends once established.
-#[tokio::test]
-async fn tie_larger_dials_first() {
-    let mut twins = Twins::new().await;
-    let within = Duration::from_secs(2);
-
-    let mut gate = GatedRelay::start(twins.large_listener.addr).await;
-    let _small_target = follow(&twins.small, Some(target(gate.addr, Some(LARGE_GUID))));
-    gate.held().await;
-
-    let to_small = target(twins.small_listener.addr, Some(SMALL_GUID));
-    let _large_target = follow(&twins.large, Some(to_small));
-    until(&twins.small, within, only(LARGE_GUID, Direction::Accepted)).await;
-    until(&twins.large, within, only(SMALL_GUID, Direction::Dialled)).await;
-    assert!(twins.small_listener.next().await.is_ok());
-
-    let relays = gate.open();
-    let result = twins.large_listener.next().await;
+    let result = second_listener.next().await;
     assert!(result.is_ok(), "{result:?}");
 
-    twins.settled_on_the_smaller_dial().await;
+    twins.settled_with_two_links().await;
     relays.abort();
 }
 
-// Test 34: both dial at the same moment, several times over, so the
+#[tokio::test]
+async fn a_crossed_dial_of_the_smaller_is_kept() {
+    a_crossed_dial_is_kept(SMALL_GUID).await;
+}
+
+#[tokio::test]
+async fn a_crossed_dial_of_the_larger_is_kept() {
+    a_crossed_dial_is_kept(LARGE_GUID).await;
+}
+
+// Test 49: both dial at the same moment, several times over, so the
 // arrivals interleave in different orders.
 #[tokio::test]
-async fn tie_both_dial_at_once() {
+async fn two_managers_that_dial_each_other_keep_two_links() {
     for _ in 0..5 {
         let twins = Twins::new().await;
         let (small_tx, small_rx) = tokio::sync::watch::channel(None);
@@ -713,8 +742,112 @@ async fn tie_both_dial_at_once() {
         small_tx.send(Some(to_large)).unwrap();
         large_tx.send(Some(to_small)).unwrap();
 
-        twins.settled_on_the_smaller_dial().await;
+        twins.settled_with_two_links().await;
     }
+}
+
+/// An acceptor that is not a manager, as node `guid`: it accepts every link
+/// and hands it over, so the test can close it.
+async fn far_acceptors(
+    guid: &'static str,
+) -> (
+    SocketAddr,
+    tokio::sync::mpsc::UnboundedReceiver<Link>,
+    tokio::task::JoinHandle<()>,
+) {
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = socket.local_addr().unwrap();
+    let (links_tx, links) = tokio::sync::mpsc::unbounded_channel();
+
+    let task = tokio::spawn(async move {
+        loop {
+            let (tcp, _) = socket.accept().await.unwrap();
+            let routes = LabService::new().routes();
+            let accepted = accept(
+                tcp,
+                CLIENT_IP,
+                AcceptTls::None,
+                &node(guid),
+                &KeyCheck,
+                routes,
+                &LinkConfig::default(),
+            )
+            .await;
+            let _ = links_tx.send(accepted.unwrap());
+        }
+    });
+    (addr, links, task)
+}
+
+/// The engine's link in `direction`; there is one.
+fn link_in(links: &[PeerLink], direction: Direction) -> PeerLink {
+    let mut found = links.iter().filter(|l| l.direction == direction);
+    let link = found.next().expect("no link in that direction").clone();
+    assert!(found.next().is_none(), "two links in that direction");
+    link
+}
+
+// Test 53. The expected node's link toward this engine is up first; the
+// dial loop dials anyway and keeps its link. When its link closes it redials
+// after the backoff, and the accepted link is untouched throughout.
+#[tokio::test]
+async fn the_dial_loop_keeps_its_own_link_whatever_is_accepted() {
+    let config = ManagerConfig {
+        redial_min: Duration::from_millis(100),
+        redial_max: Duration::from_millis(400),
+        ..ManagerConfig::default()
+    };
+    let child_manager = manager(CHILD_GUID, config);
+    let listener = Listener::start(&child_manager).await;
+    let (parent_addr, mut parent_links, parent_task) = far_acceptors(PARENT_GUID).await;
+    let within = Duration::from_secs(2);
+
+    let accepted = dial_by_hand(listener.addr, &node(PARENT_GUID), KEY)
+        .await
+        .unwrap();
+    let before = until(
+        &child_manager,
+        within,
+        only(PARENT_GUID, Direction::Accepted),
+    )
+    .await;
+
+    let _target = follow(&child_manager, Some(target(parent_addr, Some(PARENT_GUID))));
+    let next = tokio::time::timeout(within, parent_links.recv());
+    let first = next
+        .await
+        .expect("no dial while a link from the node is up");
+    let first = first.unwrap();
+    let links = until(&child_manager, within, both_ways(PARENT_GUID)).await;
+    assert_eq!(link_in(&links, Direction::Accepted), before[0]);
+
+    // Kept: several redial delays later nothing was dialled again.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(parent_links.try_recv().is_err(), "dialled again");
+    assert_eq!(child_manager.links(), links);
+
+    // The dialled link closes: a redial after 75 to 100 ms (the first
+    // backoff, a link that lived under 10 s).
+    let closed_at = Instant::now();
+    first.close();
+    let next = tokio::time::timeout(within, parent_links.recv());
+    let second = next.await.expect("no redial").unwrap();
+    let gap = closed_at.elapsed();
+    assert!(
+        gap >= Duration::from_millis(75) && gap < Duration::from_millis(600),
+        "{gap:?}"
+    );
+
+    let links = until(&child_manager, within, |links| {
+        both_ways(PARENT_GUID)(links) && link_in(links, Direction::Dialled).since > closed_at
+    })
+    .await;
+    assert_eq!(link_in(&links, Direction::Accepted), before[0]);
+    assert!(!accepted.is_closed(), "the accepted link closed");
+
+    drop((first, second, accepted));
+    parent_task.abort();
+    listener.stop().await;
 }
 
 // Test 35.

@@ -3,8 +3,14 @@
 //! neighbour, or through the neighbour its router names as the next hop. The
 //! serving side of its links asks it which link a passed call goes on.
 //!
-//! The registry holds at most one link per peer, keyed by the peer's machine
-//! GUID. Its lock is a plain mutex and is never held across an await: a
+//! A link belongs to one streaming relation, and its direction is its role.
+//! The registry holds at most one dialled link, the one the dial loop made to
+//! the current target, whose peer is this engine's parent; and at most one
+//! accepted link per machine GUID, from a node that gave that GUID and the
+//! stream API key. The two are independent: two engines that dial each other
+//! keep two links, one per direction, and no rule chooses between them.
+//!
+//! The registry's lock is a plain mutex and is never held across an await: a
 //! decision that needs an asynchronous step after it is made with a
 //! reservation (admission, then the rest of the setup) or with a check after
 //! the step (a dial, then the registry).
@@ -62,8 +68,8 @@ pub struct DialTarget {
     pub address: SocketAddr,
     pub tls: DialTls,
     pub api_key: ApiKey,
-    /// The machine GUID expected there, when known. While a link to it
-    /// exists, in either direction, nothing is dialled.
+    /// The machine GUID expected there, when known. A dial that reaches
+    /// another node is logged, and its link kept under that node's GUID.
     pub expect: Option<String>,
 }
 
@@ -95,10 +101,6 @@ pub enum AdoptError {
     TooManySetups(usize),
     #[error("the manager is shut down")]
     ShutDown,
-    /// The link came up, but another link to the same node was kept by the
-    /// tie rule; the new one was closed.
-    #[error("another link to this node is kept; the new link was closed")]
-    Duplicate,
     #[error(transparent)]
     Setup(#[from] AcceptError),
 }
@@ -234,17 +236,22 @@ impl Manager {
             targets_open: true,
             target: None,
             ours: None,
-            learned: None,
             retry_at: None,
         };
         tokio::spawn(dialler.run());
     }
 
-    /// A channel whose calls reach the node `machine_guid`: on the link to it
-    /// when one is held, otherwise on the link to the next hop the router
-    /// names, which passes them on. It waits up to `wait` for either;
-    /// `CallError::Unreachable` otherwise. Every call names the node in the
-    /// metadata key [`crate::TARGET_KEY`].
+    /// A channel whose calls reach the node `machine_guid`, on the first of
+    /// these that is held:
+    ///
+    /// 1. the link the node dialled to this engine (this engine is its parent
+    ///    there);
+    /// 2. the link the router's next hop dialled to this engine, which passes
+    ///    the calls on (a routed call goes down, so never the dialled link);
+    /// 3. the link this engine dialled, when its peer is the node.
+    ///
+    /// It waits up to `wait` for one; `CallError::Unreachable` otherwise.
+    /// Every call names the node in the metadata key [`crate::TARGET_KEY`].
     ///
     /// The channel is bound to the link held now: once that link is replaced
     /// or lost its calls are `Unreachable`, and the caller asks again.
@@ -280,19 +287,22 @@ impl Manager {
         }
     }
 
-    /// The links held now.
+    /// The links held now: the dialled link first, if any, then the accepted
+    /// ones. A node appears twice when a link in each direction is held.
     pub fn links(&self) -> Vec<PeerLink> {
         let state = self.handle.shared.lock();
         let mut links = Vec::new();
 
-        for entry in state.peers.values() {
-            if let Some(held) = &entry.held {
-                links.push(PeerLink {
-                    peer: held.link.peer().clone(),
-                    direction: held.link.direction(),
-                    since: held.since,
-                });
-            }
+        let accepted = state
+            .accepted
+            .values()
+            .filter_map(|entry| entry.held.as_ref());
+        for held in state.dialled.iter().chain(accepted) {
+            links.push(PeerLink {
+                peer: held.link.peer().clone(),
+                direction: held.link.direction(),
+                since: held.since,
+            });
         }
         links
     }
@@ -325,9 +335,23 @@ struct Held {
     since: Instant,
 }
 
+/// The link of `held`, unless it closed and its watcher has not removed it
+/// yet.
+fn open(held: &Held) -> Option<Link> {
+    match held.link.is_closed() {
+        true => None,
+        false => Some(held.link.clone()),
+    }
+}
+
 #[derive(Default)]
 struct State {
-    peers: HashMap<String, Entry>,
+    // The link the dial loop made to its current target. Only the dial loop
+    // adopts one; the link's watcher, the dial loop and shutdown remove it.
+    dialled: Option<Held>,
+    // The accepted links and the setups in flight, by the machine GUID the
+    // dialler gave.
+    accepted: HashMap<String, Entry>,
     next_id: u64,
     shut_down: bool,
 }
@@ -335,25 +359,39 @@ struct State {
 #[derive(Default)]
 struct Entry {
     held: Option<Held>,
-    // A setup from this peer passed admission and has not ended yet.
+    // A setup from this node passed admission and has not ended yet.
     accepting: bool,
 }
 
 impl State {
-    /// Drops the entry of a peer that has neither a link nor a setup.
+    /// Drops the entry of a dialler that has neither a link nor a setup.
     fn prune(&mut self, guid: &str) {
-        if let Some(entry) = self.peers.get(guid)
+        if let Some(entry) = self.accepted.get(guid)
             && entry.held.is_none()
             && !entry.accepting
         {
-            self.peers.remove(guid);
+            self.accepted.remove(guid);
         }
+    }
+
+    /// The slot of a link in `direction` to or from `guid`.
+    fn slot(&mut self, direction: Direction, guid: &str) -> Option<&mut Option<Held>> {
+        match direction {
+            Direction::Dialled => Some(&mut self.dialled),
+            Direction::Accepted => self.accepted.get_mut(guid).map(|entry| &mut entry.held),
+        }
+    }
+
+    /// Whether `held` is still the link in its slot.
+    fn is_current(&mut self, held: &Held) -> bool {
+        let slot = self.slot(held.link.direction(), &held.guid);
+        slot.is_some_and(|slot| slot.as_ref().is_some_and(|h| h.id == held.id))
     }
 }
 
 struct Shared {
     local: LocalNode,
-    // The local machine GUID in lower case, for the tie rule.
+    // The local machine GUID in lower case.
     local_key: String,
     routes: tonic::service::Routes,
     router: Arc<dyn Router>,
@@ -366,23 +404,15 @@ struct Shared {
     following: AtomicBool,
 }
 
-/// What to do with a new link to a peer, given the one held.
-#[derive(Debug, PartialEq, Eq)]
-enum Decision {
-    /// Keep the new link; close the held one, if any.
-    Keep,
-    /// Close the new link; the held one stays.
-    Refuse,
-}
-
 impl Hops for Shared {
     fn next_hop(&self, target: &str) -> Option<String> {
         let next = self.router.next_hop(target)?;
         Some(next.to_ascii_lowercase())
     }
 
+    // A passed call goes down, on the link the next hop dialled.
     fn channel(&self, machine_guid: &str) -> Option<LinkChannel> {
-        let link = self.open_link(machine_guid)?;
+        let link = self.accepted_link(machine_guid)?;
         Some(link.channel())
     }
 }
@@ -396,47 +426,21 @@ impl Shared {
         self.changes.send_modify(|n| *n = n.wrapping_add(1));
     }
 
-    /// One link per peer. Two links dialled by the same side: the newer wins
-    /// (the target moved to another address of the same node). Two links
-    /// dialled by different sides: the one dialled by the smaller machine
-    /// GUID wins, on both ends alike.
-    fn decide(&self, peer_key: &str, held: Option<Direction>, new: Direction) -> Decision {
-        let Some(held) = held else {
-            return Decision::Keep;
-        };
-        if held == new {
-            return match new {
-                Direction::Dialled => Decision::Keep,
-                // Admission's reservation keeps a second accepted link out.
-                Direction::Accepted => Decision::Refuse,
-            };
-        }
-
-        let winner = match self.local_key.as_str() < peer_key {
-            true => Direction::Dialled,
-            false => Direction::Accepted,
-        };
-        match new == winner {
-            true => Decision::Keep,
-            false => Decision::Refuse,
-        }
-    }
-
-    /// The accepting side's rules, at admission, after the key check passed.
+    /// The accepting side's rules, at admission, after the key check passed:
+    /// one accepted link per machine GUID, and one setup at a time from it.
+    /// A link this engine dialled to the same node does not count.
     fn reserve(self: &Arc<Self>, guid: &str) -> Result<Reservation, Refusal> {
         let mut state = self.lock();
         if state.shut_down {
             return Err(Refusal::busy("the manager is shut down"));
         }
 
-        let entry = state.peers.entry(guid.to_owned()).or_default();
+        let entry = state.accepted.entry(guid.to_owned()).or_default();
         if entry.accepting {
-            return Err(Refusal::busy("another setup with this node is in flight"));
+            return Err(Refusal::busy("another setup from this node is in flight"));
         }
-        let held = entry.held.as_ref().map(|h| h.link.direction());
-        if self.decide(guid, held, Direction::Accepted) == Decision::Refuse {
-            state.prune(guid);
-            return Err(Refusal::busy("a link with this node is up"));
+        if entry.held.is_some() {
+            return Err(Refusal::busy("a link from this node is up"));
         }
 
         entry.accepting = true;
@@ -447,8 +451,9 @@ impl Shared {
         })
     }
 
-    /// Takes a link that came up into the registry, by the same rules, and
-    /// starts the task that removes it when it closes.
+    /// Takes a link that came up into its slot and starts the task that
+    /// removes it when it closes. An accepted link comes with the
+    /// reservation of its dialler.
     fn adopt(
         self: &Arc<Self>,
         link: Link,
@@ -461,7 +466,7 @@ impl Shared {
             let mut state = self.lock();
             if let Some(mut reservation) = reservation {
                 reservation.armed = false;
-                if let Some(entry) = state.peers.get_mut(&guid) {
+                if let Some(entry) = state.accepted.get_mut(&guid) {
                     entry.accepting = false;
                 }
             }
@@ -476,22 +481,22 @@ impl Shared {
             let id = state.next_id;
             state.next_id += 1;
 
-            let entry = state.peers.entry(guid.clone()).or_default();
-            let held = entry.held.as_ref().map(|h| h.link.direction());
-            if self.decide(&guid, held, direction) == Decision::Refuse {
-                drop(state);
-                tracing::debug!(peer = %guid, ?direction, "link closed: another link to this node is kept");
-                link.close();
-                return Err(AdoptError::Duplicate);
-            }
-
             let held = Held {
                 guid: guid.clone(),
                 id,
                 link,
                 since: Instant::now(),
             };
-            let replaced = entry.held.replace(held.clone());
+            // Neither slot is taken here: the dial loop dials only once its
+            // own link is gone, and the reservation kept every other link
+            // from this dialler out. A link in it would be replaced.
+            let replaced = match direction {
+                Direction::Dialled => state.dialled.replace(held.clone()),
+                Direction::Accepted => {
+                    let entry = state.accepted.entry(guid.clone()).or_default();
+                    entry.held.replace(held.clone())
+                }
+            };
             self.watch(held.clone());
 
             (held, replaced)
@@ -522,19 +527,15 @@ impl Shared {
         });
     }
 
-    /// Removes a link that closed, if it is still the one held: a newer link
-    /// to the same peer may have replaced it.
+    /// Removes a link that closed, if it is still the one in its slot: a
+    /// newer link may have taken the slot.
     fn remove(&self, held: &Held, reason: &Closed) {
         let removed = {
             let mut state = self.lock();
-            let current = state
-                .peers
-                .get_mut(&held.guid)
-                .filter(|entry| entry.held.as_ref().is_some_and(|h| h.id == held.id));
-            let removed = match current {
-                Some(entry) => entry.held.take().is_some(),
-                None => false,
-            };
+            let removed = state.is_current(held);
+            if removed && let Some(slot) = state.slot(held.link.direction(), &held.guid) {
+                *slot = None;
+            }
             state.prune(&held.guid);
             removed
         };
@@ -551,33 +552,35 @@ impl Shared {
         self.remove(held, &Closed::Local);
     }
 
-    fn held(&self, guid: &str) -> Option<Held> {
-        let state = self.lock();
-        state.peers.get(guid).and_then(|entry| entry.held.clone())
-    }
-
-    /// The link held now to `guid`, if it is open. A closed link not yet
+    /// The link accepted from `guid`, if it is open. A closed link not yet
     /// removed is no link.
-    fn open_link(&self, guid: &str) -> Option<Link> {
-        let held = self.held(guid)?;
-        match held.link.is_closed() {
-            true => None,
-            false => Some(held.link),
-        }
+    fn accepted_link(&self, guid: &str) -> Option<Link> {
+        let state = self.lock();
+        let held = state.accepted.get(guid)?.held.as_ref()?;
+        open(held)
     }
 
-    /// The link a call for `target` goes on: the link to it, or the link to
-    /// the router's next hop.
+    /// The dialled link, if its peer is `guid` and it is open.
+    fn dialled_link(&self, guid: &str) -> Option<Link> {
+        let state = self.lock();
+        let held = state.dialled.as_ref().filter(|held| held.guid == guid)?;
+        open(held)
+    }
+
+    /// The link a call for `target` goes on; see [`Manager::channel`].
     fn toward(&self, target: &str) -> Option<Link> {
-        if let Some(link) = self.open_link(target) {
+        if let Some(link) = self.accepted_link(target) {
             return Some(link);
         }
 
-        let next = Hops::next_hop(self, target)?;
-        if next == self.local_key {
-            return None;
+        if let Some(next) = Hops::next_hop(self, target)
+            && next != self.local_key
+            && let Some(link) = self.accepted_link(&next)
+        {
+            return Some(link);
         }
-        self.open_link(&next)
+
+        self.dialled_link(target)
     }
 
     /// The serving side of a new link: this manager's routes, and this
@@ -587,24 +590,21 @@ impl Shared {
         Serving::new(self.routes.clone(), &self.local, Some(hops))
     }
 
-    fn is_held(&self, held: &Held) -> bool {
-        let state = self.lock();
-        let entry = state.peers.get(&held.guid);
-        entry.is_some_and(|e| e.held.as_ref().is_some_and(|h| h.id == held.id))
-    }
-
     fn shutdown(&self) {
         let mut closing = Vec::new();
 
         {
             let mut state = self.lock();
             state.shut_down = true;
-            for entry in state.peers.values_mut() {
+            if let Some(held) = state.dialled.take() {
+                closing.push(held);
+            }
+            for entry in state.accepted.values_mut() {
                 if let Some(held) = entry.held.take() {
                     closing.push(held);
                 }
             }
-            state.peers.retain(|_, entry| entry.accepting);
+            state.accepted.retain(|_, entry| entry.accepting);
         }
         self.stop.cancel();
 
@@ -655,7 +655,7 @@ impl Drop for Reservation {
         }
 
         let mut state = self.shared.lock();
-        if let Some(entry) = state.peers.get_mut(&self.guid) {
+        if let Some(entry) = state.accepted.get_mut(&self.guid) {
             entry.accepting = false;
         }
         state.prune(&self.guid);
@@ -752,8 +752,6 @@ struct DialLoop {
     target: Option<DialTarget>,
     // The link this loop dialled to the current target.
     ours: Option<Held>,
-    // Who the current target turned out to be, when it named nobody.
-    learned: Option<String>,
     backoff: Backoff,
     // No dial before this.
     retry_at: Option<tokio::time::Instant>,
@@ -790,16 +788,17 @@ impl DialLoop {
             return self.wait(std::future::pending::<()>()).await;
         };
 
-        if let Some(watched) = self.watched(&target) {
-            let reason = self.wait(watched.link.closed()).await?;
-            self.link_ended(&watched, &reason);
+        // Also when its watcher already took it out of the registry: the
+        // end of the link is what sets the wait before the next dial.
+        if let Some(ours) = self.ours.clone() {
+            let reason = self.wait(ours.link.closed()).await?;
+            self.link_ended(&ours, &reason);
             return Ok(());
         }
 
         if let Some(at) = self.retry_at {
             self.wait(tokio::time::sleep_until(at)).await?;
             self.retry_at = None;
-            // Look again: a link to the peer may have come meanwhile.
             return Ok(());
         }
 
@@ -816,23 +815,21 @@ impl DialLoop {
         };
 
         let reached = link.peer().machine_guid.clone();
-        match &target.expect {
-            Some(expect) if !expect.eq_ignore_ascii_case(&reached) => {
-                tracing::info!(
-                    address = %target.address,
-                    expected = %expect,
-                    peer = %reached,
-                    "the dial reached another node; its link is kept under its own machine GUID"
-                );
-            }
-            Some(_) => {}
-            None => self.learned = Some(reached),
+        if let Some(expect) = &target.expect
+            && !expect.eq_ignore_ascii_case(&reached)
+        {
+            tracing::info!(
+                address = %target.address,
+                expected = %expect,
+                peer = %reached,
+                "the dial reached another node; its link is kept under its own machine GUID"
+            );
         }
 
         match self.shared.adopt(link, None) {
             Ok(held) => self.ours = Some(held),
             Err(err) => {
-                // The far node's link is kept; its end is what to wait for.
+                // Only a manager that shuts down refuses; the stop is near.
                 let delay = self.backoff.next();
                 tracing::debug!(address = %target.address, "dialled link not kept: {err}");
                 self.retry_at = Some(tokio::time::Instant::now() + delay);
@@ -841,39 +838,10 @@ impl DialLoop {
         Ok(())
     }
 
-    /// The link whose end the loop waits for, if one exists: the link to the
-    /// expected node, in either direction, or else the link it dialled.
-    fn watched(&mut self, target: &DialTarget) -> Option<Held> {
-        let expected = match &target.expect {
-            Some(expect) => Some(expect.to_ascii_lowercase()),
-            None => self.learned.clone(),
-        };
-        if let Some(guid) = expected
-            && let Some(held) = self.shared.held(&guid)
-        {
-            return Some(held);
-        }
-
-        if let Some(ours) = &self.ours
-            && self.shared.is_held(ours)
-        {
-            return Some(ours.clone());
-        }
-        self.ours = None;
-        None
-    }
-
     fn link_ended(&mut self, ended: &Held, reason: &Closed) {
         // The task that watches the link may not have run yet.
         self.shared.remove(ended, reason);
-        if self.ours.as_ref().is_some_and(|o| o.id == ended.id) {
-            self.ours = None;
-        }
-
-        // A newer link to the same peer replaced it: wait for that one.
-        if self.shared.held(&ended.guid).is_some() {
-            return;
-        }
+        self.ours = None;
 
         if ended.since.elapsed() >= self.shared.config.redial_reset_after {
             self.backoff.reset();
@@ -892,7 +860,6 @@ impl DialLoop {
             self.shared.discard(&ours);
         }
 
-        self.learned = None;
         self.backoff.reset();
         self.retry_at = None;
         tracing::debug!(target = ?self.target, "link target changed");
@@ -932,33 +899,6 @@ mod tests {
         )
     }
 
-    // Two links between the same two nodes: L_s, dialled by the smaller
-    // GUID, and L_l, dialled by the larger. Whichever is held when the other
-    // comes, each end keeps L_s. The local GUID's case does not matter.
-    #[test]
-    fn tie_rule_keeps_the_same_link_on_both_ends() {
-        use Decision::{Keep, Refuse};
-        use Direction::{Accepted, Dialled};
-
-        for (small_local, large_local) in [(SMALL, LARGE), (&*SMALL.to_uppercase(), LARGE)] {
-            let small = manager(small_local).handle.shared.clone();
-            let large = manager(large_local).handle.shared.clone();
-
-            // On the smaller end, L_s is Dialled and L_l Accepted.
-            assert_eq!(small.decide(LARGE, Some(Accepted), Dialled), Keep);
-            assert_eq!(small.decide(LARGE, Some(Dialled), Accepted), Refuse);
-            // On the larger end, L_s is Accepted and L_l Dialled.
-            assert_eq!(large.decide(SMALL, Some(Dialled), Accepted), Keep);
-            assert_eq!(large.decide(SMALL, Some(Accepted), Dialled), Refuse);
-        }
-
-        let shared = manager(SMALL).handle.shared.clone();
-        assert_eq!(shared.decide(LARGE, None, Dialled), Keep);
-        assert_eq!(shared.decide(LARGE, None, Accepted), Keep);
-        assert_eq!(shared.decide(LARGE, Some(Dialled), Dialled), Keep);
-        assert_eq!(shared.decide(LARGE, Some(Accepted), Accepted), Refuse);
-    }
-
     // A setup that passed admission and then failed or was cancelled drops
     // its gate, and with it the reservation.
     #[test]
@@ -981,7 +921,7 @@ mod tests {
 
         let again = shared.reserve(LARGE).unwrap();
         drop(again);
-        assert!(shared.lock().peers.is_empty());
+        assert!(shared.lock().accepted.is_empty());
     }
 
     #[test]

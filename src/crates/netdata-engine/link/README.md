@@ -100,23 +100,31 @@ engine gives to the far engines, a `Router`, and a `ManagerConfig`.
   machine GUID of the node at that address. The manager keeps one link to the target. Call it one time. When the
   target changes, the manager closes the link to the old target and dials the new target at once. When the target is
   `None`, the manager closes that link and dials nothing.
-- `channel` gives a channel to a node: the channel of the link to the node, or of the link to the next hop that the
-  router names. It waits for one of the two for the time that you give. Then it looks one more time, because a
-  route can come without a change of links, and gives `CallError::Unreachable`. The channel belongs to the link of
-  that moment. When that link closes, its calls give `Unreachable`, and you must ask for a new channel.
-- `links` gives the links that the manager holds now. `changes` tells you when a link comes or goes.
+- `channel` gives a channel to a node. It uses the first of these links that the manager has:
+  1. the link that the node dialled. This engine is the parent of the node on that link.
+  2. the link that the next hop dialled, when the router names a next hop. The next hop passes the calls on. A call
+     to another node goes down only, so the manager never sends it on the link that this engine dialled.
+  3. the link that this engine dialled, when the node is the far node of that link.
+
+  It waits for one of them for the time that you give. Then it looks one more time, because a route can come without
+  a change of links, and gives `CallError::Unreachable`. The channel belongs to the link of that moment. When that
+  link closes, its calls give `Unreachable`, and you must ask for a new channel.
+- `links` gives the links that the manager holds now. A node can be in the list two times, one time for each
+  direction. `changes` tells you when a link comes or goes.
 - `shutdown` closes all links and stops dialling. When you drop the last `Manager`, the same occurs. No task of the
   manager stays after that.
 
-### One link for each peer
+### One link for each streaming relation
 
-The manager keys the links by the machine GUID of the peer.
+A link belongs to one streaming relation. Its direction is its role: the far node of the link that this engine
+dialled is the parent of this engine; the far node of a link that this engine accepted is a child.
 
-- When a peer dials and the manager already has a link that this peer dialled, the manager refuses the new link as
-  busy. The manager also refuses as busy when a different setup from that peer is not complete yet. Only a node that
-  passed the key check can get the busy answer.
-- When two engines dial each other, both keep the link that the node with the smaller machine GUID dialled. Each
-  engine closes the other link. A link that wins replaces the old link only when it is up.
+- The manager has at most one link that it dialled: the link to the current target.
+- The manager has at most one accepted link for each machine GUID. When it has a link that a node dialled, it
+  refuses a new link from that node as busy. It also refuses as busy when a different setup from that node is not
+  complete yet. Only a node that passed the key check can get the busy answer.
+- The two kinds of link do not affect each other. When two engines dial each other, each engine keeps two links, one
+  for each direction. No rule closes one of them.
 - A node does not link to itself.
 
 The manager does not test whether an old link is still alive. When the far side of a link goes silent, the keepalive
@@ -124,8 +132,8 @@ closes the link (in 20 seconds with the default values). The peer then dials aga
 
 ### Dialling
 
-- The manager does not dial while it has a link to the expected node, in either direction. It waits until that link
-  closes or the target changes.
+- The manager dials the target also when it has a link that the expected node dialled. It waits only until the link
+  that it dialled closes or the target changes.
 - After a dial fails, the manager waits before it dials again. The first wait is 200 ms. Each wait after a failure
   is two times longer, up to 30 seconds. Each wait is up to 25% shorter, at random, so that many engines do not dial
   at the same time. A busy answer is a failure too.
@@ -161,7 +169,7 @@ Before a service sees a call from the neighbour P, the link applies these rules:
    - The router names a next hop toward the target.
    - The next hop is not P, and it is not in the path.
    - The path has 16 entries or less after this engine adds itself.
-   - The manager has a link to the next hop.
+   - The manager has a link that the next hop dialled.
 
    If one of the last four is false, the answer is "unreachable".
 
@@ -208,9 +216,13 @@ Engines above pass these answers on as they are. `CallError` reads `nd-relay` be
 
 - Calls go down only. A child cannot get to its sibling or to its grandparent through its parent. Neighbours can
   still call each other directly, in the two directions.
-- Two parents that stream to each other keep one link. Only the engine that dialled that link has the other engine
-  as its parent. Thus this pair passes calls in one direction only: the engine that dialled the link passes on the
-  calls of the other engine. In the other direction the engine refuses them.
+- Two parents that stream to each other keep two links, one for each direction. Each engine is the parent of the
+  other on the link that the other dialled, so the pair passes calls on in the two directions.
+- A node that has the stream API key can dial and give the machine GUID of a different node, also of the parent of
+  this engine. It gets the rights of a child only: it cannot send a path, and it cannot get to other nodes. But it
+  gets the calls that this engine makes to that machine GUID, because the manager uses the accepted link first, and
+  it can give false answers. The key already lets a node do this by streaming: it can send false data for any
+  machine GUID.
 - A passed call uses one of the 8 call slots on each link that it goes through. To read from many nodes behind one
   hop, ask the engine of that hop to send the calls.
 - A link made with `dial` or `accept`, without a manager, does not pass calls on.

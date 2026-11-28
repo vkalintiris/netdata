@@ -28,6 +28,8 @@ pub(crate) trait Hops: Send + Sync {
     /// The router's next hop toward `target`, in lower case.
     fn next_hop(&self, target: &str) -> Option<String>;
 
-    /// The channel of the link held now to `machine_guid`, if one is open.
+    /// The channel of the link `machine_guid` dialled to this engine, if one
+    /// is open. A passed call goes down, never on the link this engine
+    /// dialled.
     fn channel(&self, machine_guid: &str) -> Option<LinkChannel>;
 }

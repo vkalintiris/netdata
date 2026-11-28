@@ -30,14 +30,16 @@
 //! A [`Manager`] owns the links of one engine. It adopts the links it
 //! accepts ([`Manager::accept`]), keeps one link dialled to a target that it
 //! follows ([`Manager::follow`]), redialling with a backoff, and hands out
-//! the channel of the link to a peer ([`Manager::channel`]). It holds at most
-//! one link per peer: a second link from a peer is refused as busy, and of
-//! two links that two engines dialled to each other, both keep the one
-//! dialled by the smaller machine GUID.
+//! the channel of the link to a peer ([`Manager::channel`]). A link belongs
+//! to one streaming relation: the manager holds at most one dialled link,
+//! whose peer is the engine's parent, and at most one accepted link per
+//! machine GUID; a second link from a peer is refused as busy. Two engines
+//! that dial each other keep two links, one per direction.
 //!
 //! A call names the node that must serve it, in the metadata key
-//! [`TARGET_KEY`]. [`Manager::channel`] reaches a node through the link to it,
-//! or through the link to the next hop its [`Router`] names. An engine that
+//! [`TARGET_KEY`]. [`Manager::channel`] reaches a node through the link the
+//! node dialled, or the link the next hop its [`Router`] names dialled, or
+//! else the link the engine dialled to that node. An engine that
 //! is not the target passes the HTTP/2 request on to the next hop as it came,
 //! adding itself to the call's path ([`PATH_KEY`]); nothing is decoded or
 //! held. It passes a call only when the call came from its own parent and

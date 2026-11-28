@@ -673,78 +673,241 @@ async fn a_call_from_the_parent_is_passed_only_by_the_rules() {
     b.stop().await;
 }
 
-// Test 47. Two parents that dial each other keep one link. Only the engine
-// that dialled it has the other as its parent: an accepted link gives no
-// parent's rights, whatever machine GUID its dialler gave. So the pair passes
-// calls one way: the dialler passes on what the acceptor sends, and the
-// acceptor refuses what the dialler sends for another node. Their routers
-// each name the other for the same target: that call ends at the second hop,
-// which will not send it back.
-#[tokio::test]
-async fn two_parents_pass_calls_one_way_and_a_loop_ends() {
-    // The smaller machine GUID's dial wins the tie.
-    let mut small = Engine::new(A_GUID).await;
-    let mut large = Engine::new(B_GUID).await;
-    let mut small_child = Engine::new(C_GUID).await;
-    let mut large_child = Engine::new(C2_GUID).await;
+/// Two parents that dial each other, each with a link in each direction.
+async fn two_parents(x_guid: &'static str, y_guid: &'static str) -> (Engine, Engine) {
+    let mut x = Engine::new(x_guid).await;
+    let mut y = Engine::new(y_guid).await;
 
-    let to_large = target(large.listener.addr, Some(B_GUID));
-    let to_small = target(small.listener.addr, Some(A_GUID));
-    small.target = Some(follow(&small.manager, Some(to_large)));
-    large.target = Some(follow(&large.manager, Some(to_small)));
+    x.dial(&y).await;
+    y.dial(&x).await;
+    for (engine, other) in [(&x, y_guid), (&y, x_guid)] {
+        until(&engine.manager, Duration::from_secs(3), |links| {
+            links.len() == 2 && links.iter().all(|l| l.peer.machine_guid == other)
+        })
+        .await;
+    }
+    (x, y)
+}
+
+/// The caller a handler saw: neighbour, direction, origin, passed.
+fn seen(caller: &pb::Caller) -> (&str, i32, &str, bool) {
+    (
+        caller.machine_guid.as_str(),
+        caller.direction,
+        caller.origin.as_str(),
+        caller.passed,
+    )
+}
+
+const AS_PARENT: i32 = pb::caller::Direction::Parent as i32;
+const AS_CHILD: i32 = pb::caller::Direction::Child as i32;
+
+// Test 50 (test 47 restored to both ways). Two parents that dial each other,
+// each with a child. A call from each parent reaches the other's child,
+// passed, and the child sees the passing parent as its parent. A target that
+// each router sends to the other ends unreachable from both sides: the second
+// hop will not send it back.
+#[tokio::test]
+async fn two_parents_pass_calls_both_ways_and_a_loop_ends() {
+    let (x, y) = two_parents(A_GUID, B_GUID).await;
+    let mut x_child = Engine::new(C_GUID).await;
+    let mut y_child = Engine::new(C2_GUID).await;
+    x_child.dial(&x).await;
+    y_child.dial(&y).await;
+
+    x.route(C_GUID, C_GUID);
+    x.route(C2_GUID, B_GUID);
+    x.route(UNKNOWN_GUID, B_GUID);
+    y.route(C2_GUID, C2_GUID);
+    y.route(C_GUID, A_GUID);
+    y.route(UNKNOWN_GUID, A_GUID);
+
+    let reply = echo_with(&mut x.client(C2_GUID).await, &[]).await.unwrap();
+    let caller = reply.caller.unwrap();
+    assert_eq!(seen(&caller), (B_GUID, AS_PARENT, A_GUID, true));
+
+    let reply = echo_with(&mut y.client(C_GUID).await, &[]).await.unwrap();
+    let caller = reply.caller.unwrap();
+    assert_eq!(seen(&caller), (A_GUID, AS_PARENT, B_GUID, true));
+
+    for from in [&x, &y] {
+        let err = echo_with(&mut from.client(UNKNOWN_GUID).await, &[])
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, CallError::Unreachable),
+            "{}: {err:?}",
+            from.guid
+        );
+    }
+
+    for engine in [x_child, y_child, x, y] {
+        engine.stop().await;
+    }
+}
+
+// Test 51. An engine E holds the link it dialled to its parent P and the link
+// its child C dialled to it. An impostor holds E's stream API key, dials E
+// and gives P's machine GUID. Both links with P's GUID are held, the dialled
+// one never closes, and the impostor gets a child's rights only: its call
+// with a path and its call that names C are refused, and C's handler does
+// not run. The real parent's call to C is still passed.
+async fn an_impostor_of_the_parent_has_only_the_rights_of_a_child(parent_guid: &'static str) {
+    let parent = Engine::new(parent_guid).await;
+    let mut engine = Engine::new(B_GUID).await;
+    let mut child = Engine::new(C_GUID).await;
+    engine.dial(&parent).await;
+    child.dial(&engine).await;
+    parent.route(C_GUID, B_GUID);
+    engine.route(C_GUID, C_GUID);
+
     let within = Duration::from_secs(3);
-    until(&small.manager, within, |links| {
+    let before = until(&engine.manager, within, |links| links.len() == 2).await;
+    let dialled = before
+        .iter()
+        .find(|l| l.direction == Direction::Dialled)
+        .unwrap()
+        .clone();
+    assert_eq!(dialled.peer.machine_guid, parent_guid);
+    // Made before the impostor came, so it is bound to the dialled link.
+    let to_parent = engine.manager.channel(parent_guid, Duration::ZERO).await;
+    let to_parent = to_parent.unwrap();
+    let parent_arrivals = parent.listener.arrivals();
+
+    let impostor = dial_by_hand(engine.listener.addr, &node(parent_guid), KEY)
+        .await
+        .expect("the impostor gives a valid key");
+    let links = until(&engine.manager, within, |links| links.len() == 3).await;
+    assert!(
+        links.contains(&dialled),
+        "the dialled link changed: {links:?}"
+    );
+    let from_impostor = links
+        .iter()
+        .filter(|l| l.peer.machine_guid == parent_guid && l.direction == Direction::Accepted);
+    assert_eq!(from_impostor.count(), 1, "{links:?}");
+
+    let mut below = child.lab.delayed_echoes();
+    below.mark_unchanged();
+    let mut by_hand = pb::lab_client::LabClient::new(impostor.channel());
+    let forged: [&[(&'static str, &str)]; 3] = [
+        &[(PATH_KEY, parent_guid)],
+        &[(TARGET_KEY, C_GUID)],
+        &[(TARGET_KEY, C_GUID), (PATH_KEY, parent_guid)],
+    ];
+    for metadata in forged {
+        let err = echo_with(&mut by_hand, metadata).await.unwrap_err();
+        assert!(
+            matches!(err, CallError::Refused(_)),
+            "{metadata:?}: {err:?}"
+        );
+    }
+    assert!(!below.has_changed().unwrap(), "the child's handler ran");
+
+    // The dialled link never closed: the channel made on it still reaches
+    // the real parent, which sees this engine as its child, and nobody
+    // redialled.
+    let mut parent_handler = parent.lab.delayed_echoes();
+    parent_handler.mark_unchanged();
+    let mut on_dialled = pb::lab_client::LabClient::new(to_parent);
+    let reply = echo_with(&mut on_dialled, &[]).await.unwrap();
+    let caller = reply.caller.unwrap();
+    assert_eq!(seen(&caller), (B_GUID, AS_CHILD, B_GUID, false));
+    assert!(
+        parent_handler.has_changed().unwrap(),
+        "the real parent did not answer"
+    );
+    assert_eq!(parent.listener.arrivals(), parent_arrivals, "redialled");
+    assert!(engine.manager.links().contains(&dialled));
+
+    // The limit decision 17 accepts: a new channel to P's GUID goes on the
+    // accepted link, to the impostor, which sees this engine as its parent.
+    let reply = echo_with(&mut engine.client(parent_guid).await, &[])
+        .await
+        .unwrap();
+    assert_eq!(reply.caller.unwrap().direction, AS_PARENT);
+
+    // The real parent's call to the child is still passed, and the counter
+    // that showed no run above moves.
+    let reply = echo_with(&mut parent.client(C_GUID).await, &[])
+        .await
+        .unwrap();
+    let caller = reply.caller.unwrap();
+    assert_eq!(seen(&caller), (B_GUID, AS_PARENT, parent_guid, true));
+    assert!(
+        below.has_changed().unwrap(),
+        "the counter does not see the child's handler"
+    );
+
+    drop((by_hand, impostor));
+    for engine in [child, engine, parent] {
+        engine.stop().await;
+    }
+}
+
+// The engine is B: the parent's machine GUID smaller (A), then larger (D).
+#[tokio::test]
+async fn an_impostor_of_a_smaller_parent_has_only_the_rights_of_a_child() {
+    assert!(A_GUID < B_GUID);
+    an_impostor_of_the_parent_has_only_the_rights_of_a_child(A_GUID).await;
+}
+
+#[tokio::test]
+async fn an_impostor_of_a_larger_parent_has_only_the_rights_of_a_child() {
+    assert!(D_GUID > B_GUID);
+    an_impostor_of_the_parent_has_only_the_rights_of_a_child(D_GUID).await;
+}
+
+// Test 52. Which link a channel uses. With both links to a node, a call goes
+// on the one the node dialled and arrives as from its parent; once that link
+// is gone, on the dialled one, as from its child. With only the dialled link,
+// as from its child. With only a dialled link to the router's next hop, a
+// routed call is unreachable and nothing is sent.
+#[tokio::test]
+async fn a_channel_takes_the_link_by_its_role() {
+    let (x, y) = two_parents(A_GUID, B_GUID).await;
+
+    let reply = echo_with(&mut x.client(B_GUID).await, &[]).await.unwrap();
+    let caller = reply.caller.unwrap();
+    assert_eq!(seen(&caller), (A_GUID, AS_PARENT, A_GUID, false));
+
+    y.undial();
+    until(&x.manager, Duration::from_secs(3), |links| {
         links.len() == 1 && links[0].direction == Direction::Dialled
     })
     .await;
-    until(&large.manager, within, |links| {
-        links.len() == 1 && links[0].direction == Direction::Accepted
-    })
-    .await;
-    small_child.dial(&small).await;
-    large_child.dial(&large).await;
+    let reply = echo_with(&mut x.client(B_GUID).await, &[]).await.unwrap();
+    let caller = reply.caller.unwrap();
+    assert_eq!(seen(&caller), (A_GUID, AS_CHILD, A_GUID, false));
 
-    small.route(UNKNOWN_GUID, B_GUID);
-    large.route(UNKNOWN_GUID, A_GUID);
-    small.route(C2_GUID, B_GUID);
-    large.route(C2_GUID, C2_GUID);
-    large.route(C_GUID, A_GUID);
-    small.route(C_GUID, C_GUID);
+    // Only the dialled link, from the start.
+    let parent = Engine::new(D_GUID).await;
+    let mut child = Engine::new(C_GUID).await;
+    child.dial(&parent).await;
+    let reply = echo_with(&mut child.client(D_GUID).await, &[])
+        .await
+        .unwrap();
+    let caller = reply.caller.unwrap();
+    assert_eq!(seen(&caller), (C_GUID, AS_CHILD, C_GUID, false));
 
-    // From the acceptor: the dialler would send it back, so it is unreachable.
-    let err = echo_with(&mut large.client(UNKNOWN_GUID).await, &[])
+    // Only a dialled link to the next hop: a routed call goes down, never up.
+    child.route(UNKNOWN_GUID, D_GUID);
+    let mut handler = parent.lab.delayed_echoes();
+    handler.mark_unchanged();
+    let started = tokio::time::Instant::now();
+    let err = child
+        .manager
+        .channel(UNKNOWN_GUID, Duration::from_millis(200))
         .await
         .unwrap_err();
     assert!(matches!(err, CallError::Unreachable), "{err:?}");
-
-    // From the acceptor, through the dialler, to the dialler's child.
-    let caller = echo_with(&mut large.client(C_GUID).await, &[])
-        .await
-        .unwrap()
-        .caller
-        .unwrap();
-    assert_eq!(
-        (
-            caller.machine_guid.as_str(),
-            caller.origin.as_str(),
-            caller.passed
-        ),
-        (A_GUID, B_GUID, true)
+    assert!(started.elapsed() >= Duration::from_millis(200));
+    assert!(
+        !handler.has_changed().unwrap(),
+        "the next hop's handler ran"
     );
 
-    // From the dialler: the acceptor holds an accepted link from a node that
-    // gives its parent's machine GUID, and passes nothing on for it.
-    let mut below = large_child.lab.delayed_echoes();
-    below.mark_unchanged();
-    for target in [C2_GUID, UNKNOWN_GUID] {
-        let err = echo_with(&mut small.client(target).await, &[])
-            .await
-            .unwrap_err();
-        assert!(matches!(err, CallError::Refused(_)), "{target}: {err:?}");
-    }
-    assert!(!below.has_changed().unwrap(), "the handler below ran");
-
-    for engine in [small_child, large_child, small, large] {
+    for engine in [x, y, child, parent] {
         engine.stop().await;
     }
 }
