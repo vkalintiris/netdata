@@ -18,13 +18,24 @@
 //! On the lane it opened an engine is the gRPC client, on the other one the
 //! gRPC server; the result is a running [`Link`]. The schema is
 //! `proto/link.proto`; `src/generated/` holds the code generated from it.
+//!
+//! Calls go through [`Link::channel`], a [`LinkChannel`] that gives every call
+//! a request id. A failed call's status becomes one [`CallError`]: the link
+//! was lost, the node is unreachable, the far side refused, the deadline
+//! passed, the call was cancelled, or the service answered with its own
+//! error. The serving side gives handlers the [`Caller`] and the
+//! [`RequestId`], and ends a call whose deadline passed, streams included;
+//! [`with_deadline`] does the same on the caller's side.
 
 use std::fmt;
 
+mod call;
+mod channel;
 mod config;
 mod io;
 mod lane;
 mod link;
+mod serve;
 mod setup;
 mod tls;
 
@@ -34,6 +45,8 @@ pub mod lab;
 #[cfg(test)]
 mod tests;
 
+pub use call::{CallError, REQUEST_ID_KEY, RequestId, WithDeadline, with_deadline};
+pub use channel::LinkChannel;
 pub use config::LinkConfig;
 pub use io::LinkIo;
 pub use link::{Caller, Closed, LaneError, Link, accept, dial};

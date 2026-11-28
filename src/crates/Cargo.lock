@@ -2321,6 +2321,8 @@ dependencies = [
 name = "netdata-engine-link"
 version = "0.1.3"
 dependencies = [
+ "h2",
+ "hyper",
  "hyper-util",
  "prost",
  "protoc-bin-vendored",
@@ -2337,6 +2339,7 @@ dependencies = [
  "tonic-prost",
  "tonic-prost-build",
  "tracing",
+ "uuid",
  "yamux",
 ]
 

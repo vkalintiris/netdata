@@ -13,6 +13,8 @@ workspace = true
 lab = ["dep:tonic-prost"]
 
 [dependencies]
+h2 = { workspace = true }
+hyper = { workspace = true }
 hyper-util = { workspace = true, features = ["tokio"] }
 prost = { workspace = true }
 rustls = { workspace = true }
@@ -25,6 +27,7 @@ tokio-util = { workspace = true, features = ["compat"] }
 tonic = { workspace = true }
 tonic-prost = { workspace = true, optional = true }
 tracing = { workspace = true }
+uuid = { workspace = true, features = ["v4"] }
 yamux = { workspace = true }
 
 [dev-dependencies]

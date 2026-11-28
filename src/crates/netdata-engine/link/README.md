@@ -26,17 +26,63 @@ for its log. The crate never writes the API key to a log or to an error.
 ## What this crate gives now
 
 - `dial` and `accept`: the setup exchange, then the lanes and the two gRPC sessions. They return a running `Link`.
-- `Link::channel`: a gRPC channel. The far engine serves the calls on this channel.
+- `Link::channel`: a gRPC channel, `LinkChannel`. The far engine serves the calls on this channel. You can use it
+  with any generated gRPC client.
 - `Link::closed`: waits until the link is closed and gives the reason. `Link::close` closes the link. When you drop
   the last `Link`, the link closes.
 - `Caller`: each request that a link serves has the far node in its extensions: its machine GUID, its host name,
   and the direction of the link. A service uses it to decide whom it serves.
+- `CallError`, `RequestId` and `with_deadline`: see "Calls" below.
 - `dial_setup` and `accept_setup`: only the setup exchange. They return an `Established` link: the far node, the
   agreed version, and the byte stream after the answer.
 - `server_config` and `client_config`: TLS configurations. The client checks the certificate of the parent in the
   same way as streaming does.
 - `LinkConfig`: the limits and timeouts of a link.
-- With the feature `lab`: `lab::LabService`, a small gRPC service for tests and for the development probe.
+- With the feature `lab`: `lab::LabService`, a small gRPC service for tests and for the development probe. It
+  echoes a message (after a delay, when asked), sends a stream, holds a stream open, and fails with a status that
+  you choose. It counts its `Hold` handlers and its delayed `Echo` handlers that run, so a test can see a handler
+  stop.
+
+## Calls
+
+### When a call fails
+
+Make a `CallError` from the `tonic::Status` of a failed call (`CallError::from(status)`). It has one of these
+values:
+
+- `LinkLost`: the link went away after the call was sent. You cannot know if the far side did the work. Send the
+  call again only when it is safe to do it two times.
+- `Unreachable`: the link was closed before the call. The call was not sent.
+- `Refused`: the far engine does not serve this caller. The far service answered `PERMISSION_DENIED` or
+  `UNAUTHENTICATED`; the value holds its message.
+- `DeadlineExceeded`: the deadline of the call passed. It does not matter which side saw it first.
+- `Cancelled`: the far side cancelled the call.
+- `Service`: the far service answered with a different error. The value holds its status.
+
+When the far side resets one call, the link stays up. This is not `LinkLost`: the reset is the answer of the far
+side, and the next call on the link can succeed. When the crate cannot tell a lost link from an answer of the far
+side, it gives `LinkLost`, because that value is the careful one.
+
+### Request ids
+
+Each call has a request id, a UUID, in the metadata key `nd-request-id`. `LinkChannel` adds a new id when the call
+has no id. You can set your own id, for example to send the same id again when you repeat a call.
+
+The serving side gives the handler the id as a `RequestId` in the request extensions, next to `Caller`. When the id
+from the far side is not a UUID, the serving side uses a new id in its place. The id is only for logs and for the
+handler.
+
+### Deadlines
+
+Set a deadline on a call with `tonic::Request::set_timeout`. The call then has the `grpc-timeout` header.
+
+- On the serving side, the link ends the call when its deadline passes, also in the middle of a response stream.
+  The caller gets `DeadlineExceeded`. The link drops the handler's future or stream, so the handler stops. Note:
+  when a caller stops reading a stream and the stream window is full, the serving side waits for the caller. It
+  ends that stream when the caller reads again, cancels, or the link closes.
+- On the calling side, tonic stops waiting for the first answer when the deadline passes. tonic does not stop a
+  response stream. Use `with_deadline` on the stream: when the deadline passes, it gives `DeadlineExceeded` and
+  drops the stream. This cancels the call.
 
 ## Lifetime
 

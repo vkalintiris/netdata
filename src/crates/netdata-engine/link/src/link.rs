@@ -5,10 +5,13 @@ use std::io;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
+use crate::call::LinkClosed;
 use crate::lane::Lane;
+use crate::serve::Serving;
 use crate::setup::{AcceptTls, Admission, DialTls};
 use crate::{
-    AcceptError, ApiKey, DialError, Direction, Established, LinkConfig, LinkIo, LocalNode, PeerNode,
+    AcceptError, ApiKey, DialError, Direction, Established, LinkChannel, LinkConfig, LinkIo,
+    LocalNode, PeerNode,
 };
 
 // The URI tonic needs for a channel; nothing resolves it, the connector
@@ -17,7 +20,8 @@ const CHANNEL_URI: &str = "http://link.invalid";
 
 /// The far node, as the serving engine knows it from the link. The server
 /// session puts it in the extensions of every request it serves, so a handler
-/// reads it with `request.extensions().get::<Caller>()`.
+/// reads it with `request.extensions().get::<Caller>()`, next to the call's
+/// [`crate::RequestId`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Caller {
     pub machine_guid: String,
@@ -78,6 +82,10 @@ impl Shared {
         self.stop.cancel();
     }
 
+    pub(crate) fn is_closed(&self) -> bool {
+        self.stop.is_cancelled()
+    }
+
     fn reason(&self) -> Closed {
         let current = self.reason.lock().unwrap_or_else(|e| e.into_inner());
         current.clone().unwrap_or(Closed::Abandoned)
@@ -125,8 +133,8 @@ impl Link {
 
     /// A gRPC channel whose calls are served by the far engine. Calls fail
     /// once the link is closed; the channel never reconnects.
-    pub fn channel(&self) -> tonic::transport::Channel {
-        self.handle.channel.clone()
+    pub fn channel(&self) -> LinkChannel {
+        LinkChannel::new(self.handle.channel.clone(), self.handle.shared.clone())
     }
 
     /// Resolves once the link is closed and every task of it has ended.
@@ -314,24 +322,25 @@ fn endpoint(config: &LinkConfig) -> tonic::transport::Endpoint {
 
 /// Hands the own lane to tonic once. tonic calls it again only after the
 /// session on that lane ended, which dropped the lane and so closed the link;
-/// a link never reconnects, so that call fails.
+/// a link never reconnects, so that call fails, with the error that makes
+/// the call `Unreachable`.
 struct Connector {
     lane: Option<Lane>,
 }
 
 impl tonic::codegen::Service<tonic::transport::Uri> for Connector {
     type Response = hyper_util::rt::TokioIo<Lane>;
-    type Error = io::Error;
-    type Future = std::future::Ready<Result<Self::Response, io::Error>>;
+    type Error = LinkClosed;
+    type Future = std::future::Ready<Result<Self::Response, LinkClosed>>;
 
-    fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), io::Error>> {
+    fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), LinkClosed>> {
         Poll::Ready(Ok(()))
     }
 
     fn call(&mut self, _uri: tonic::transport::Uri) -> Self::Future {
         let result = match self.lane.take() {
             Some(lane) => Ok(hyper_util::rt::TokioIo::new(lane)),
-            None => Err(io::Error::other("the link is closed")),
+            None => Err(LinkClosed),
         };
 
         std::future::ready(result)
@@ -428,7 +437,8 @@ impl Driver {
 
     /// Starts the server session on the far side's lane. The incoming stream
     /// holds one lane, so `serve_with_incoming` returns as soon as it has
-    /// spawned the session's task; the lane ends that task.
+    /// spawned the session's task; the lane ends that task. Calls reach the
+    /// routes through [`Serving`].
     async fn serve(&mut self, stream: yamux::Stream, routes: tonic::service::Routes) {
         let lane = Lane::new(
             stream,
@@ -441,8 +451,7 @@ impl Driver {
         let incoming = tokio_stream::once(Ok::<Lane, io::Error>(lane));
 
         let served = server(&self.config)
-            .add_routes(routes)
-            .serve_with_incoming(incoming)
+            .serve_with_incoming(Serving::new(routes), incoming)
             .await;
         if let Err(err) = served {
             tracing::debug!("the gRPC server did not start on the lane: {err}");

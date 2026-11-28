@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[cfg(feature = "lab")]
+mod calls;
+#[cfg(feature = "lab")]
 mod link;
 
 use crate::setup::{accept_with_versions, dial_with_versions, read_opening, starts_tls};
@@ -660,4 +662,33 @@ async fn oversized_answer_is_a_typed_error() {
         matches!(dialled, Err(DialError::MessageTooLarge { len: 65537 })),
         "{dialled:?}"
     );
+}
+
+// The serving side reads `grpc-timeout` as tonic does, so its own timer is
+// never later than tonic's; a value that overflows a deadline is no timeout.
+#[test]
+fn grpc_timeout_is_read_as_tonic_reads_it() {
+    let cases = [
+        ("200m", Some(Duration::from_millis(200))),
+        ("3S", Some(Duration::from_secs(3))),
+        ("2M", Some(Duration::from_secs(120))),
+        ("1H", Some(Duration::from_secs(3600))),
+        ("7u", Some(Duration::from_micros(7))),
+        ("9n", Some(Duration::from_nanos(9))),
+        ("99999999H", Some(Duration::from_secs(99_999_999 * 3600))),
+        ("123456789S", None),
+        ("", None),
+        ("m", None),
+        ("10", None),
+        ("10x", None),
+        ("-1S", None),
+    ];
+
+    for (value, expected) in cases {
+        let mut headers = tonic::codegen::http::HeaderMap::new();
+        headers.insert("grpc-timeout", value.parse().unwrap());
+        assert_eq!(crate::serve::grpc_timeout(&headers), expected, "{value:?}");
+    }
+    let none = tonic::codegen::http::HeaderMap::new();
+    assert_eq!(crate::serve::grpc_timeout(&none), None);
 }

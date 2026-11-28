@@ -12,15 +12,21 @@ service Lab {
   rpc Count(CountRequest) returns (stream CountChunk);
   // Sends one message, then waits until the caller cancels the call.
   rpc Hold(HoldRequest) returns (stream HoldChunk);
+  // Fails with the status asked for.
+  rpc Fail(FailRequest) returns (FailReply);
 }
 
 message EchoRequest {
   bytes payload = 1;
+  // The handler waits this long before it answers.
+  uint32 delay_ms = 2;
 }
 
 message EchoReply {
   bytes payload = 1;
   Caller caller = 2;
+  // The request id the handler saw.
+  string request_id = 3;
 }
 
 // The far node, as the serving engine knows it from the link.
@@ -52,3 +58,11 @@ message CountChunk {
 message HoldRequest {}
 
 message HoldChunk {}
+
+message FailRequest {
+  // A gRPC status code, for example 3 for INVALID_ARGUMENT.
+  uint32 code = 1;
+  string message = 2;
+}
+
+message FailReply {}

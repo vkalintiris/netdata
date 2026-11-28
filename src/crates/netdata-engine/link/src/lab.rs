@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use crate::{Caller, Direction};
+use crate::{Caller, Direction, RequestId};
 
 /// Messages and the client and server of the lab service, generated from
 /// `proto/lab.proto`.
@@ -18,11 +18,12 @@ pub mod pb {
 
 /// The handlers of the lab service.
 ///
-/// It counts the `Hold` handlers that are running, so a test can see that a
-/// cancelled call's handler ended.
+/// It counts the `Hold` handlers and the delayed `Echo` handlers that are
+/// running, so a test can see that a cancelled call's handler ended.
 #[derive(Debug, Clone)]
 pub struct LabService {
     holds: Arc<tokio::sync::watch::Sender<usize>>,
+    delayed_echoes: Arc<tokio::sync::watch::Sender<usize>>,
 }
 
 impl Default for LabService {
@@ -35,12 +36,18 @@ impl LabService {
     pub fn new() -> LabService {
         LabService {
             holds: Arc::new(tokio::sync::watch::channel(0).0),
+            delayed_echoes: Arc::new(tokio::sync::watch::channel(0).0),
         }
     }
 
     /// The number of `Hold` handlers running now.
     pub fn holds(&self) -> tokio::sync::watch::Receiver<usize> {
         self.holds.subscribe()
+    }
+
+    /// The number of `Echo` handlers waiting out their delay now.
+    pub fn delayed_echoes(&self) -> tokio::sync::watch::Receiver<usize> {
+        self.delayed_echoes.subscribe()
     }
 
     /// The service, ready to add to a link's routes.
@@ -51,6 +58,22 @@ impl LabService {
     /// Routes holding only this service.
     pub fn routes(&self) -> tonic::service::Routes {
         tonic::service::Routes::new(self.server())
+    }
+}
+
+/// Counts one running handler for as long as it lives.
+struct Running(Arc<tokio::sync::watch::Sender<usize>>);
+
+impl Running {
+    fn start(count: &Arc<tokio::sync::watch::Sender<usize>>) -> Running {
+        count.send_modify(|n| *n += 1);
+        Running(count.clone())
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.send_modify(|n| *n -= 1);
     }
 }
 
@@ -74,9 +97,22 @@ impl pb::lab_server::Lab for LabService {
         request: tonic::Request<pb::EchoRequest>,
     ) -> Result<tonic::Response<pb::EchoReply>, tonic::Status> {
         let caller = request.extensions().get::<Caller>().map(caller_message);
+        let request_id = match request.extensions().get::<RequestId>() {
+            Some(id) => id.to_string(),
+            None => String::new(),
+        };
+        let pb::EchoRequest { payload, delay_ms } = request.into_inner();
+
+        // Dropping this future (a cancelled call, a deadline) ends the wait.
+        if delay_ms > 0 {
+            let _running = Running::start(&self.delayed_echoes);
+            tokio::time::sleep(Duration::from_millis(u64::from(delay_ms))).await;
+        }
+
         let reply = pb::EchoReply {
-            payload: request.into_inner().payload,
+            payload,
             caller,
+            request_id,
         };
 
         Ok(tonic::Response::new(reply))
@@ -115,13 +151,23 @@ impl pb::lab_server::Lab for LabService {
         &self,
         _request: tonic::Request<pb::HoldRequest>,
     ) -> Result<tonic::Response<HoldStream>, tonic::Status> {
-        self.holds.send_modify(|n| *n += 1);
         let stream = HoldStream {
             sent: false,
-            holds: self.holds.clone(),
+            _running: Running::start(&self.holds),
         };
 
         Ok(tonic::Response::new(stream))
+    }
+
+    async fn fail(
+        &self,
+        request: tonic::Request<pb::FailRequest>,
+    ) -> Result<tonic::Response<pb::FailReply>, tonic::Status> {
+        let pb::FailRequest { code, message } = request.into_inner();
+
+        // Codes outside the gRPC range become UNKNOWN, as on the wire.
+        let code = tonic::Code::from(i32::try_from(code).unwrap_or(i32::MAX));
+        Err(tonic::Status::new(code, message))
     }
 }
 
@@ -171,13 +217,7 @@ impl tokio_stream::Stream for CountStream {
 /// and the session drops the stream.
 pub struct HoldStream {
     sent: bool,
-    holds: Arc<tokio::sync::watch::Sender<usize>>,
-}
-
-impl Drop for HoldStream {
-    fn drop(&mut self) {
-        self.holds.send_modify(|n| *n -= 1);
-    }
+    _running: Running,
 }
 
 impl tokio_stream::Stream for HoldStream {

@@ -11,26 +11,26 @@ use super::*;
 use crate::lab::LabService;
 use crate::lab::pb;
 
-type LabClient = pb::lab_client::LabClient<tonic::transport::Channel>;
+pub(super) type LabClient = pb::lab_client::LabClient<LinkChannel>;
 
 const KIB: usize = 1024;
 const MIB: usize = 1024 * KIB;
 
 /// Both ends of a running link: the child dialled, the parent accepted.
-struct Pair {
-    child: Link,
-    parent: Link,
-    parent_lab: LabService,
+pub(super) struct Pair {
+    pub(super) child: Link,
+    pub(super) parent: Link,
+    pub(super) parent_lab: LabService,
 }
 
 impl Pair {
     /// Calls served by the parent.
-    fn to_parent(&self) -> LabClient {
+    pub(super) fn to_parent(&self) -> LabClient {
         pb::lab_client::LabClient::new(self.child.channel())
     }
 
     /// Calls served by the child.
-    fn to_child(&self) -> LabClient {
+    pub(super) fn to_child(&self) -> LabClient {
         pb::lab_client::LabClient::new(self.parent.channel())
     }
 }
@@ -46,17 +46,29 @@ fn tls_configs() -> (DialTls, AcceptTls) {
     (dial, accept)
 }
 
-async fn pair(tls: bool, config: &LinkConfig) -> Pair {
+pub(super) async fn pair(tls: bool, config: &LinkConfig) -> Pair {
     let (d, a) = tcp_pair().await;
     pair_over(d, a, tls, config).await
 }
 
 /// Runs both ends over a connected pair.
-async fn pair_over(
+pub(super) async fn pair_over(
     d: tokio::net::TcpStream,
     a: tokio::net::TcpStream,
     tls: bool,
     config: &LinkConfig,
+) -> Pair {
+    pair_serving(d, a, tls, config, LabService::routes).await
+}
+
+/// Runs both ends over a connected pair; `parent_routes` makes the routes the
+/// parent serves from its lab service.
+pub(super) async fn pair_serving(
+    d: tokio::net::TcpStream,
+    a: tokio::net::TcpStream,
+    tls: bool,
+    config: &LinkConfig,
+    parent_routes: impl FnOnce(&LabService) -> tonic::service::Routes,
 ) -> Pair {
     let (dial_tls, accept_tls) = match tls {
         true => tls_configs(),
@@ -74,7 +86,7 @@ async fn pair_over(
             accept_tls,
             &parent_node,
             &admission,
-            parent_lab.routes(),
+            parent_routes(&parent_lab),
             config
         ),
     );
@@ -86,9 +98,13 @@ async fn pair_over(
     }
 }
 
-async fn echo(client: &mut LabClient, payload: &[u8]) -> Result<pb::EchoReply, tonic::Status> {
+pub(super) async fn echo(
+    client: &mut LabClient,
+    payload: &[u8],
+) -> Result<pb::EchoReply, tonic::Status> {
     let request = pb::EchoRequest {
         payload: payload.to_vec().into(),
+        delay_ms: 0,
     };
     client.echo(request).await.map(tonic::Response::into_inner)
 }
@@ -254,7 +270,7 @@ async fn closing_one_side_closes_the_other() {
 /// Forwards bytes between two sockets while `forward` is set; afterwards it
 /// keeps reading and drops what it reads, so neither end hears anything again
 /// and neither end's writes block.
-async fn relay(
+pub(super) async fn relay(
     mut from: tokio::net::tcp::OwnedReadHalf,
     mut to: tokio::net::tcp::OwnedWriteHalf,
     forward: Arc<AtomicBool>,
