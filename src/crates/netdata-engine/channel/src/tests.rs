@@ -8,7 +8,10 @@ use std::time::Duration;
 use prost::Message;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::{Channel, Config, DetachReason, Event, Identity, PassedConnection, RefusedReason, pb};
+use crate::{
+    ApiKey, Channel, Config, DetachReason, Event, Identity, KeyVerdict, LinkCertificate, Links,
+    Parent, Parents, PassedConnection, RefusedReason, RequestError, pb,
+};
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -32,6 +35,7 @@ fn identity() -> Identity {
         machine_guid: "11111111-2222-3333-4444-555555555555".to_string(),
         hostname: "stand-in".to_string(),
         agent_version: "v0.0.0-test".to_string(),
+        link_certificate: None,
     }
 }
 
@@ -98,6 +102,7 @@ fn welcome() -> pb::frame::Body {
             hostname: id.hostname,
             agent_version: id.agent_version,
         }),
+        link_certificate: None,
     })
 }
 
@@ -430,4 +435,291 @@ async fn descriptor_no_connection_takes_is_a_protocol_error() {
     });
     write_with_fd(&agent, &unsupported, accepted.as_raw_fd()).await;
     expect_protocol_error(&mut events, "no connection frame takes").await;
+}
+
+// --------------------------------------------------------------------------------------------------------------------
+// parents, certificates and stream keys
+
+const KEY: &str = "00000000-1111-2222-3333-444444444444";
+
+#[test]
+fn api_key_is_never_printed() {
+    let key = ApiKey::new(KEY);
+    assert!(!format!("{key:?}").contains(KEY));
+    assert!(!format!("{key}").contains(KEY));
+
+    let parents = Parents {
+        api_key: Some(key.clone()),
+        parents: Vec::new(),
+        verify_certificate: true,
+        verify_server_name: false,
+        ca_file: None,
+        ca_path: None,
+    };
+    assert!(!format!("{parents:?}").contains(KEY));
+    assert_eq!(key.expose(), KEY);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn welcome_carries_the_link_certificate() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_path(&dir);
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+
+    let (channel, mut events) = Channel::spawn(config(&path));
+
+    let mut body = welcome();
+    if let pb::frame::Body::Welcome(w) = &mut body {
+        w.link_certificate = Some(pb::LinkCertificate {
+            certificate_path: "/etc/netdata/ssl/cert.pem".to_string(),
+            key_path: "/etc/netdata/ssl/key.pem".to_string(),
+        });
+    }
+    let _stream = answer_hello(&listener, body).await;
+
+    let expected = Identity {
+        link_certificate: Some(LinkCertificate {
+            certificate: PathBuf::from("/etc/netdata/ssl/cert.pem"),
+            key: PathBuf::from("/etc/netdata/ssl/key.pem"),
+        }),
+        ..identity()
+    };
+    match next_event(&mut events).await {
+        Event::Attached(id) => assert_eq!(id, expected),
+        other => panic!("expected attached, got {other:?}"),
+    }
+    assert_eq!(channel.identity(), Some(expected));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn parents_arrive_as_events() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_path(&dir);
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+
+    let (_channel, mut events) = Channel::spawn(config(&path));
+    let mut agent = answer_hello(&listener, welcome()).await;
+    expect_attached(&mut events).await;
+
+    let parents = |connected: bool| pb::Parents {
+        api_key: KEY.to_string(),
+        parents: vec![
+            pb::Parent {
+                destination: "parent.example:19999".to_string(),
+                tls: true,
+                connected,
+                address: if connected {
+                    "192.0.2.1:19999".to_string()
+                } else {
+                    String::new()
+                },
+                links: pb::parent::Links::Yes as i32,
+                machine_guid: "66666666-7777-8888-9999-000000000000".to_string(),
+            },
+            pb::Parent {
+                destination: "other.example".to_string(),
+                ..Default::default()
+            },
+        ],
+        verify_certificate: true,
+        verify_server_name: false,
+        ca_file: "/etc/ssl/ca.pem".to_string(),
+        ca_path: String::new(),
+    };
+
+    for connected in [true, false] {
+        write_frame(
+            &mut agent,
+            pb::Frame {
+                id: 0,
+                body: Some(pb::frame::Body::Parents(parents(connected))),
+            },
+        )
+        .await;
+
+        let expected = Parents {
+            api_key: Some(ApiKey::new(KEY)),
+            parents: vec![
+                Parent {
+                    destination: "parent.example:19999".to_string(),
+                    tls: true,
+                    connected,
+                    address: connected.then(|| "192.0.2.1:19999".to_string()),
+                    links: Links::Yes,
+                    machine_guid: Some("66666666-7777-8888-9999-000000000000".to_string()),
+                },
+                Parent {
+                    destination: "other.example".to_string(),
+                    tls: false,
+                    connected: false,
+                    address: None,
+                    links: Links::Unknown,
+                    machine_guid: None,
+                },
+            ],
+            verify_certificate: true,
+            verify_server_name: false,
+            ca_file: Some(PathBuf::from("/etc/ssl/ca.pem")),
+            ca_path: None,
+        };
+
+        match next_event(&mut events).await {
+            Event::Parents(got) => assert_eq!(got, expected),
+            other => panic!("expected parents, got {other:?}"),
+        }
+    }
+}
+
+/// Reads one ValidateStreamKey from the stand-in's side and returns its id.
+async fn expect_validate(agent: &mut tokio::net::UnixStream) -> (u64, pb::ValidateStreamKey) {
+    let frame = read_frame(agent).await;
+    match frame.body {
+        Some(pb::frame::Body::ValidateStreamKey(v)) => (frame.id, v),
+        _ => panic!("expected a ValidateStreamKey (id {})", frame.id),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn validate_stream_key_round_trips() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_path(&dir);
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+
+    let (channel, mut events) = Channel::spawn(config(&path));
+    let mut agent = answer_hello(&listener, welcome()).await;
+    expect_attached(&mut events).await;
+
+    let key = ApiKey::new(KEY);
+    let asking = tokio::spawn({
+        let channel = channel.clone();
+        let key = key.clone();
+        async move {
+            let first = channel
+                .validate_stream_key(&key, "guid-1", "localhost")
+                .await;
+            let second = channel
+                .validate_stream_key(&key, "guid-2", "192.0.2.7")
+                .await;
+            (first, second)
+        }
+    });
+
+    let (id1, v1) = expect_validate(&mut agent).await;
+    assert_eq!(
+        (
+            v1.api_key.as_str(),
+            v1.machine_guid.as_str(),
+            v1.client_ip.as_str()
+        ),
+        (KEY, "guid-1", "localhost")
+    );
+    write_frame(
+        &mut agent,
+        pb::Frame {
+            id: id1,
+            body: Some(pb::frame::Body::StreamKeyVerdict(pb::StreamKeyVerdict {
+                accepted: true,
+                reason: String::new(),
+            })),
+        },
+    )
+    .await;
+
+    let (id2, v2) = expect_validate(&mut agent).await;
+    assert_ne!(id1, id2);
+    assert_eq!(
+        (v2.machine_guid.as_str(), v2.client_ip.as_str()),
+        ("guid-2", "192.0.2.7")
+    );
+    write_frame(
+        &mut agent,
+        pb::Frame {
+            id: id2,
+            body: Some(pb::frame::Body::StreamKeyVerdict(pb::StreamKeyVerdict {
+                accepted: false,
+                reason: "denied".to_string(),
+            })),
+        },
+    )
+    .await;
+
+    let (first, second) = tokio::time::timeout(WAIT, asking).await.unwrap().unwrap();
+    assert_eq!(first.unwrap(), KeyVerdict::Accepted);
+    assert_eq!(
+        second.unwrap(),
+        KeyVerdict::Refused {
+            reason: "denied".to_string()
+        }
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn validate_stream_key_fails_at_once_while_detached() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_path(&dir);
+
+    let (channel, _events) = Channel::spawn(config(&path));
+
+    let started = std::time::Instant::now();
+    let result = channel
+        .validate_stream_key(&ApiKey::new(KEY), "guid", "localhost")
+        .await;
+    assert!(matches!(result, Err(RequestError::Detached)), "{result:?}");
+    assert!(started.elapsed() < Duration::from_secs(1));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn validate_stream_key_unsupported_lost_and_timeout() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = socket_path(&dir);
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+
+    let (channel, mut events) = Channel::spawn(config(&path));
+    let mut agent = answer_hello(&listener, welcome()).await;
+    expect_attached(&mut events).await;
+    let key = ApiKey::new(KEY);
+
+    // an agent without the request answers Unsupported
+    let asking = tokio::spawn({
+        let (channel, key) = (channel.clone(), key.clone());
+        async move { channel.validate_stream_key(&key, "guid", "localhost").await }
+    });
+    let (id, _) = expect_validate(&mut agent).await;
+    write_frame(
+        &mut agent,
+        pb::Frame {
+            id,
+            body: Some(pb::frame::Body::Unsupported(pb::Unsupported {})),
+        },
+    )
+    .await;
+    let result = tokio::time::timeout(WAIT, asking).await.unwrap().unwrap();
+    assert!(
+        matches!(result, Err(RequestError::Unsupported)),
+        "{result:?}"
+    );
+
+    // no answer
+    let started = std::time::Instant::now();
+    let asking = tokio::spawn({
+        let (channel, key) = (channel.clone(), key.clone());
+        async move { channel.validate_stream_key(&key, "guid", "localhost").await }
+    });
+    let _ = expect_validate(&mut agent).await;
+    let result = tokio::time::timeout(WAIT, asking).await.unwrap().unwrap();
+    assert!(
+        matches!(result, Err(RequestError::Timeout(_))),
+        "{result:?}"
+    );
+    assert!(started.elapsed() >= crate::REQUEST_TIMEOUT);
+
+    // the agent goes away while a request waits
+    let asking = tokio::spawn({
+        let (channel, key) = (channel.clone(), key.clone());
+        async move { channel.validate_stream_key(&key, "guid", "localhost").await }
+    });
+    let _ = expect_validate(&mut agent).await;
+    drop(agent);
+    let result = tokio::time::timeout(WAIT, asking).await.unwrap().unwrap();
+    assert!(matches!(result, Err(RequestError::Lost)), "{result:?}");
 }

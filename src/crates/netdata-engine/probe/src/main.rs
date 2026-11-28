@@ -9,12 +9,14 @@ use std::time::{Duration, Instant};
 use netdata_engine_channel::pb;
 use prost::Message;
 
+mod parents;
+
 const READ_TIMEOUT: Duration = Duration::from_secs(2);
 const RETRY_FOR: Duration = Duration::from_secs(2);
 const MAX_FRAME: usize = 1024 * 1024;
 const MAX_ENGINES: usize = 8;
 
-type Check<'a> = (&'static str, Box<dyn Fn() -> Result<(), String> + 'a>);
+pub(crate) type Check<'a> = (&'static str, Box<dyn Fn() -> Result<(), String> + 'a>);
 
 #[derive(clap::Parser)]
 #[command(about = "Exercise the engine channel of a running Netdata Agent")]
@@ -60,6 +62,15 @@ enum Command {
         expect_guid: Option<String>,
         #[command(flatten)]
         links: LinkArgs,
+        #[command(flatten)]
+        parents: Box<parents::ParentArgs>,
+    },
+    /// Check 19 (parents-follow): waits until the child streams to its parent, then
+    /// until it does not after the parent's port refuses connections, then until it
+    /// streams again. Restart the parent meanwhile.
+    Follow {
+        #[command(flatten)]
+        args: parents::FollowArgs,
     },
 }
 
@@ -92,7 +103,9 @@ fn main() -> std::process::ExitCode {
             target,
             expect_guid,
             links,
-        } => check(&target.socket(), expect_guid.as_deref(), &links),
+            parents,
+        } => check(&target.socket(), expect_guid.as_deref(), &links, &parents),
+        Command::Follow { args } => parents::follow(&args),
     }
 }
 
@@ -119,9 +132,11 @@ fn attach(socket: PathBuf) -> std::process::ExitCode {
                 _ = tokio::signal::ctrl_c() => break,
                 event = events.recv() => match event {
                     Some(netdata_engine_channel::Event::Attached(id)) => println!(
-                        "attached: machine_guid={} hostname={} agent_version={}",
-                        id.machine_guid, id.hostname, id.agent_version
+                        "attached: machine_guid={} hostname={} agent_version={} link_certificate={:?}",
+                        id.machine_guid, id.hostname, id.agent_version, id.link_certificate
                     ),
+                    // the API key's Debug does not print it
+                    Some(netdata_engine_channel::Event::Parents(parents)) => println!("parents: {parents:?}"),
                     Some(netdata_engine_channel::Event::Detached(reason)) => println!("detached: {reason}"),
                     // attach does not accept links, so the agent never hands one over
                     Some(netdata_engine_channel::Event::Connection(passed)) => println!(
@@ -139,18 +154,18 @@ fn attach(socket: PathBuf) -> std::process::ExitCode {
 // --------------------------------------------------------------------------------------------------------------------
 // raw frames, for the checks that need a misbehaving engine
 
-struct Raw {
+pub(crate) struct Raw {
     stream: std::os::unix::net::UnixStream,
 }
 
 /// What a read from the agent gave.
-enum Answer {
+pub(crate) enum Answer {
     Frame(pb::Frame),
     Closed,
 }
 
 impl Raw {
-    fn connect(socket: &Path) -> Result<Raw, String> {
+    pub(crate) fn connect(socket: &Path) -> Result<Raw, String> {
         let stream = std::os::unix::net::UnixStream::connect(socket)
             .map_err(|e| format!("cannot connect to {}: {e}", socket.display()))?;
         stream
@@ -188,8 +203,22 @@ impl Raw {
         self.send_body(id, Some(pb::frame::Body::Hello(hello)))
     }
 
-    /// The next frame, or `Closed` when the agent ended the connection.
+    /// The next frame other than `Parents`, which the agent may send at any
+    /// time, or `Closed` when the agent ended the connection.
     fn read(&mut self) -> Result<Answer, String> {
+        loop {
+            match self.read_raw()? {
+                Answer::Frame(pb::Frame {
+                    body: Some(pb::frame::Body::Parents(_)),
+                    ..
+                }) => continue,
+                answer => return Ok(answer),
+            }
+        }
+    }
+
+    /// The next frame, or `Closed` when the agent ended the connection.
+    pub(crate) fn read_raw(&mut self) -> Result<Answer, String> {
         let mut len = [0u8; 4];
         if !self.read_exact(&mut len)? {
             return Ok(Answer::Closed);
@@ -239,7 +268,10 @@ impl Raw {
     fn expect_closed(&mut self) -> Result<(), String> {
         match self.read()? {
             Answer::Closed => Ok(()),
-            Answer::Frame(frame) => Err(format!("the connection stayed open and sent {frame:?}")),
+            Answer::Frame(frame) => Err(format!(
+                "the connection stayed open and sent {}",
+                describe(&frame)
+            )),
         }
     }
 
@@ -250,12 +282,12 @@ impl Raw {
                 id,
                 body: Some(body),
             }) => Ok((id, body)),
-            Answer::Frame(frame) => Err(format!("a frame with no body: {frame:?}")),
+            Answer::Frame(frame) => Err(format!("a frame with no body: {}", describe(&frame))),
         }
     }
 
     /// Sends a hello and returns the agent's answer, checking that it repeats the id.
-    fn hello(
+    pub(crate) fn hello(
         &mut self,
         min: u32,
         max: u32,
@@ -270,10 +302,26 @@ impl Raw {
     }
 }
 
-fn expect_welcome(body: pb::frame::Body) -> Result<pb::Welcome, String> {
+/// A frame for messages: bodies that carry a stream API key are named, never printed.
+fn describe(frame: &pb::Frame) -> String {
+    match &frame.body {
+        Some(body) => format!("id {} {}", frame.id, describe_body(body)),
+        None => format!("id {} with no body", frame.id),
+    }
+}
+
+pub(crate) fn describe_body(body: &pb::frame::Body) -> String {
+    match body {
+        pb::frame::Body::Parents(_) => "Parents".to_string(),
+        pb::frame::Body::ValidateStreamKey(_) => "ValidateStreamKey".to_string(),
+        other => format!("{other:?}"),
+    }
+}
+
+pub(crate) fn expect_welcome(body: pb::frame::Body) -> Result<pb::Welcome, String> {
     match body {
         pb::frame::Body::Welcome(welcome) => Ok(welcome),
-        other => Err(format!("expected welcome, got {other:?}")),
+        other => Err(format!("expected welcome, got {}", describe_body(&other))),
     }
 }
 
@@ -283,7 +331,10 @@ fn expect_refused(
 ) -> Result<pb::Refused, String> {
     match body {
         pb::frame::Body::Refused(refused) if refused.reason == reason as i32 => Ok(refused),
-        other => Err(format!("expected refused with {reason:?}, got {other:?}")),
+        other => Err(format!(
+            "expected refused with {reason:?}, got {}",
+            describe_body(&other)
+        )),
     }
 }
 
@@ -389,7 +440,12 @@ fn check_unknown_request(socket: &Path) -> Result<(), String> {
         raw.send_bytes(&unknown_request(id))?;
         match raw.expect_body()? {
             (got, pb::frame::Body::Unsupported(_)) if got == u64::from(id) => {}
-            (got, body) => return Err(format!("request {id} got id {got} with {body:?}")),
+            (got, body) => {
+                return Err(format!(
+                    "request {id} got id {got} with {}",
+                    describe_body(&body)
+                ));
+            }
         }
     }
 
@@ -460,12 +516,21 @@ fn check_socket_private(socket: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn check(socket: &Path, expect_guid: Option<&str>, links: &LinkArgs) -> std::process::ExitCode {
+fn check(
+    socket: &Path,
+    expect_guid: Option<&str>,
+    links: &LinkArgs,
+    parent_args: &parents::ParentArgs,
+) -> std::process::ExitCode {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
         .expect("build the tokio runtime");
+
+    // check 22 brackets every other check: it records the child's stream connection first
+    let parent_checks = parents::Checks::new(&runtime, socket, parent_args);
+    let stream_before = parent_checks.as_ref().map(|p| p.stream_connection());
 
     let mut checks: Vec<Check> = vec![
         ("attach", Box::new(|| check_attach(socket, expect_guid))),
@@ -507,6 +572,10 @@ fn check(socket: &Path, expect_guid: Option<&str>, links: &LinkArgs) -> std::pro
         ));
     }
 
+    if let Some(p) = &parent_checks {
+        p.add(&mut checks);
+    }
+
     let mut failed = 0;
     for (name, run) in checks {
         match run() {
@@ -519,6 +588,16 @@ fn check(socket: &Path, expect_guid: Option<&str>, links: &LinkArgs) -> std::pro
 
         // the engines a check left behind are gone before the next one counts them
         std::thread::sleep(Duration::from_millis(100));
+    }
+
+    if let (Some(p), Some(before)) = (&parent_checks, stream_before) {
+        match p.stream_unchanged(before) {
+            Ok(()) => println!("PASS stream-unchanged"),
+            Err(e) => {
+                println!("FAIL stream-unchanged: {e}");
+                failed += 1;
+            }
+        }
     }
 
     if failed == 0 {
@@ -556,7 +635,7 @@ struct LinksEngine {
     events: tokio::sync::mpsc::Receiver<netdata_engine_channel::Event>,
 }
 
-fn nonce() -> Result<[u8; NONCE_LEN], String> {
+pub(crate) fn nonce() -> Result<[u8; NONCE_LEN], String> {
     let mut nonce = [0u8; NONCE_LEN];
     std::fs::File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut nonce))

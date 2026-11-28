@@ -2,22 +2,24 @@
 /// The local channel between a Netdata Agent and an engine: a UNIX stream socket
 /// created by the agent. Each frame on it is a 4-byte big-endian length followed by
 /// one Frame of that many bytes.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Frame {
     /// Chosen by the sender of a request and repeated by its reply. Zero on a message
     /// that expects no reply.
     #[prost(uint64, tag = "1")]
     pub id: u64,
-    #[prost(oneof = "frame::Body", tags = "10, 30, 31, 32, 33")]
+    #[prost(oneof = "frame::Body", tags = "10, 11, 30, 31, 32, 33, 34, 35")]
     pub body: ::core::option::Option<frame::Body>,
 }
 /// Nested message and enum types in `Frame`.
 pub mod frame {
-    #[derive(Clone, PartialEq, Eq, Hash, ::prost::Oneof)]
+    #[derive(Clone, PartialEq, ::prost::Oneof)]
     pub enum Body {
         /// engine to agent
         #[prost(message, tag = "10")]
         Hello(super::Hello),
+        #[prost(message, tag = "11")]
+        ValidateStreamKey(super::ValidateStreamKey),
         /// agent to engine
         #[prost(message, tag = "30")]
         Welcome(super::Welcome),
@@ -27,6 +29,10 @@ pub mod frame {
         Unsupported(super::Unsupported),
         #[prost(message, tag = "33")]
         Connection(super::Connection),
+        #[prost(message, tag = "34")]
+        Parents(super::Parents),
+        #[prost(message, tag = "35")]
+        StreamKeyVerdict(super::StreamKeyVerdict),
     }
 }
 /// The first frame an engine sends.
@@ -52,6 +58,8 @@ pub struct Welcome {
     pub version: u32,
     #[prost(message, optional, tag = "2")]
     pub identity: ::core::option::Option<Identity>,
+    #[prost(message, optional, tag = "3")]
+    pub link_certificate: ::core::option::Option<LinkCertificate>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct Identity {
@@ -140,4 +148,115 @@ pub struct Connection {
     /// The port forces TLS: accept nothing but a TLS handshake after the opening.
     #[prost(bool, tag = "4")]
     pub tls_required: bool,
+}
+/// What an engine needs to accept encrypted links: the agent's own files, as
+/// configured (\[web\] ssl certificate and ssl key). They may not exist: whether
+/// a connection can use TLS is said on each Connection (tls_available).
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct LinkCertificate {
+    #[prost(string, tag = "1")]
+    pub certificate_path: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub key_path: ::prost::alloc::string::String,
+}
+/// The parents of this agent's own host and how to reach them. Sent after
+/// Welcome and again whenever anything in it changes.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct Parents {
+    /// The stream API key of this node. A secret: never log it.
+    #[prost(string, tag = "1")]
+    pub api_key: ::prost::alloc::string::String,
+    #[prost(message, repeated, tag = "2")]
+    pub parents: ::prost::alloc::vec::Vec<Parent>,
+    /// How streaming verifies a parent's certificate, to be mirrored by links.
+    #[prost(bool, tag = "3")]
+    pub verify_certificate: bool,
+    #[prost(bool, tag = "4")]
+    pub verify_server_name: bool,
+    #[prost(string, tag = "5")]
+    pub ca_file: ::prost::alloc::string::String,
+    #[prost(string, tag = "6")]
+    pub ca_path: ::prost::alloc::string::String,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct Parent {
+    /// As configured, without the ":SSL" suffix.
+    #[prost(string, tag = "1")]
+    pub destination: ::prost::alloc::string::String,
+    /// The stream to it uses TLS.
+    #[prost(bool, tag = "2")]
+    pub tls: bool,
+    /// This agent is streaming its own host to it now.
+    #[prost(bool, tag = "3")]
+    pub connected: bool,
+    /// Numeric address and port of that stream connection; empty when not connected.
+    #[prost(string, tag = "4")]
+    pub address: ::prost::alloc::string::String,
+    /// Whether its stream_info said it can hand over links.
+    #[prost(enumeration = "parent::Links", tag = "5")]
+    pub links: i32,
+    /// Machine GUID of the parent's agent, from stream_info; may be empty.
+    #[prost(string, tag = "6")]
+    pub machine_guid: ::prost::alloc::string::String,
+}
+/// Nested message and enum types in `Parent`.
+pub mod parent {
+    #[derive(
+        Clone,
+        Copy,
+        Debug,
+        PartialEq,
+        Eq,
+        Hash,
+        PartialOrd,
+        Ord,
+        ::prost::Enumeration
+    )]
+    #[repr(i32)]
+    pub enum Links {
+        Unknown = 0,
+        Yes = 1,
+        No = 2,
+    }
+    impl Links {
+        /// String value of the enum field names used in the ProtoBuf definition.
+        ///
+        /// The values are not transformed in any way and thus are considered stable
+        /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+        pub fn as_str_name(&self) -> &'static str {
+            match self {
+                Self::Unknown => "LINKS_UNKNOWN",
+                Self::Yes => "LINKS_YES",
+                Self::No => "LINKS_NO",
+            }
+        }
+        /// Creates an enum from field names used in the ProtoBuf definition.
+        pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+            match value {
+                "LINKS_UNKNOWN" => Some(Self::Unknown),
+                "LINKS_YES" => Some(Self::Yes),
+                "LINKS_NO" => Some(Self::No),
+                _ => None,
+            }
+        }
+    }
+}
+/// Ask the agent whether a stream API key is valid for a machine GUID coming
+/// from a client address (the client_ip of the Connection it arrived on).
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ValidateStreamKey {
+    #[prost(string, tag = "1")]
+    pub api_key: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub machine_guid: ::prost::alloc::string::String,
+    #[prost(string, tag = "3")]
+    pub client_ip: ::prost::alloc::string::String,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct StreamKeyVerdict {
+    #[prost(bool, tag = "1")]
+    pub accepted: bool,
+    /// The agent's reason, for the engine's log only. Never sent to the dialler.
+    #[prost(string, tag = "2")]
+    pub reason: ::prost::alloc::string::String,
 }
