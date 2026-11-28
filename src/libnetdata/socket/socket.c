@@ -248,6 +248,31 @@ int sock_setnonblock(int fd, bool nonblock) {
     return rc;
 }
 
+// The kernel's view of who is on the other end of a connected UNIX socket, so a
+// local peer cannot claim another identity.
+bool sock_peer_credentials(int fd, uid_t *uid, pid_t *pid) {
+    *pid = 0;
+
+#if defined(OS_LINUX)
+    struct ucred cred;
+    socklen_t len = sizeof(cred);
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) != 0 || len != sizeof(cred))
+        return false;
+
+    *uid = cred.uid;
+    *pid = cred.pid;
+    return true;
+#elif defined(OS_MACOS) || defined(OS_FREEBSD)
+    gid_t gid;
+    return getpeereid(fd, uid, &gid) == 0;
+#else
+    (void)fd;
+    (void)uid;
+    errno = ENOTSUP;
+    return false;
+#endif
+}
+
 // Returns -1 for errors, 0 if SO_REUSEADDR is unset, 1 if SO_REUSEADDR is set
 int sock_setreuse_addr(int fd, bool reuse) {
     int rc = -1;

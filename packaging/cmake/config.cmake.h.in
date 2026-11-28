@@ -138,6 +138,7 @@
 #cmakedefine ENABLE_BROTLI
 
 #cmakedefine ENABLE_PROMETHEUS_REMOTE_WRITE
+#cmakedefine ENABLE_ENGINE_CHANNEL
 
 // enabled plugins
 

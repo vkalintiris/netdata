@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+syntax = "proto3";
+
+package netdata.engine.channel.v1;
+
+// The local channel between a Netdata Agent and an engine: a UNIX stream socket
+// created by the agent. Each frame on it is a 4-byte big-endian length followed by
+// one Frame of that many bytes.
+message Frame {
+  // Chosen by the sender of a request and repeated by its reply. Zero on a message
+  // that expects no reply.
+  uint64 id = 1;
+
+  oneof body {
+    // engine to agent
+    Hello hello = 10;
+
+    // agent to engine
+    Welcome welcome = 30;
+    Refused refused = 31;
+    Unsupported unsupported = 32;
+  }
+}
+
+// The first frame an engine sends.
+message Hello {
+  // The range of channel versions the engine speaks. This file is version 1.
+  uint32 version_min = 1;
+  uint32 version_max = 2;
+  // A short name for the agent's logs, for example "otel".
+  string name = 3;
+  // True when the engine wants the link connections the agent hands over. At most
+  // one attached engine may have them.
+  bool accepts_links = 4;
+}
+
+// The agent's answer to an accepted Hello. The engine is attached from here on.
+message Welcome {
+  uint32 version = 1;
+  Identity identity = 2;
+}
+
+message Identity {
+  string machine_guid = 1;
+  string hostname = 2;
+  string agent_version = 3;
+}
+
+// The agent's answer to a Hello it does not accept. The agent closes after it.
+message Refused {
+  enum Reason {
+    REASON_UNSPECIFIED = 0;
+    // No version in the engine's range is spoken by the agent; version_min and
+    // version_max below give the agent's range.
+    REASON_VERSION = 1;
+    // Another attached engine already has the link connections.
+    REASON_LINKS_TAKEN = 2;
+    // The agent serves no more engines.
+    REASON_TOO_MANY_ENGINES = 3;
+  }
+  Reason reason = 1;
+  uint32 version_min = 2;
+  uint32 version_max = 3;
+}
+
+// The reply to a request the agent does not know. It repeats the request's id.
+message Unsupported {}

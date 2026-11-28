@@ -7,6 +7,10 @@
 #include "daemon-systemd-watcher.h"
 #endif
 
+#if defined(ENABLE_ENGINE_CHANNEL)
+#include "engine-channel/engine-channel.h"
+#endif
+
 void aclk_main(void *ptr);
 void analytics_main(void *ptr);
 void cpuidlejitter_main(void *ptr);
@@ -199,6 +203,19 @@ const struct netdata_static_thread static_threads_common[] = {
         .thread = NULL,
         .init_routine = NULL,
         .start_routine = systemd_watcher_thread
+    },
+#endif
+
+#if defined(ENABLE_ENGINE_CHANNEL)
+    {
+        .name = "ENGINE_CHANNEL",
+        .config_section = NULL,
+        .config_name = NULL,
+        .enable_routine = NULL,
+        .enabled = 1,
+        .thread = NULL,
+        .init_routine = NULL,
+        .start_routine = engine_channel_main
     },
 #endif
 

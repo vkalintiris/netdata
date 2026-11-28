@@ -22,6 +22,10 @@ int sock_setcloexec(int fd, bool cloexec);
 // Returns -1 for errors, 0 if O_NONBLOCK is unset, 1 if O_NONBLOCK is set
 int sock_setnonblock(int fd, bool nonblock);
 
+// The user id (and, where the kernel gives it, the process id; 0 otherwise) of
+// the peer of a connected UNIX socket. Returns false when it cannot be read.
+bool sock_peer_credentials(int fd, uid_t *uid, pid_t *pid);
+
 // Returns -1 for errors, 0 if SO_REUSEADDR is unset, 1 if SO_REUSEADDR is set
 int sock_setreuse_addr(int fd, bool reuse);
 

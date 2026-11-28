@@ -125,6 +125,22 @@ list(APPEND ACLK_FILES ${ACLK_PROTO_BUILT_SRCS}
                        ${ACLK_PROTO_BUILT_HDRS})
 
 #
+# engine channel
+#
+
+if(ENABLE_ENGINE_CHANNEL)
+        netdata_protoc_generate_cpp("${CMAKE_SOURCE_DIR}/src/engine-channel/proto"
+                                    "${CMAKE_BINARY_DIR}/src/engine-channel/proto"
+                                    ENGINE_CHANNEL_PROTO_BUILT_SRCS
+                                    ENGINE_CHANNEL_PROTO_BUILT_HDRS
+                                    ${ENGINE_CHANNEL_PROTO_DEFS})
+
+        list(APPEND NETDATA_FILES ${ENGINE_CHANNEL_FILES}
+                                  ${ENGINE_CHANNEL_PROTO_BUILT_SRCS}
+                                  ${ENGINE_CHANNEL_PROTO_BUILT_HDRS})
+endif()
+
+#
 # exporters
 #
 
@@ -198,6 +214,7 @@ target_compile_options(netdata PRIVATE
 
 target_include_directories(netdata PRIVATE
         "${CMAKE_BINARY_DIR}/src/aclk/aclk-schemas"
+        "$<$<BOOL:${ENABLE_ENGINE_CHANNEL}>:${CMAKE_BINARY_DIR}/src/engine-channel>"
         "$<$<BOOL:${ENABLE_EXPORTER_MONGODB}>:${MONGOC_INCLUDE_DIRS}>"
         "$<$<BOOL:${ENABLE_EXPORTER_PROMETHEUS_REMOTE_WRITE}>:${SNAPPY_INCLUDE_DIRS}>"
 )

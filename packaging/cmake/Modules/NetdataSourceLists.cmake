@@ -405,6 +405,17 @@ set(NRPC_FILES
         src/nrpc/nrpc-unittest.c
 )
 
+set(ENGINE_CHANNEL_FILES
+        src/engine-channel/engine-channel.c
+        src/engine-channel/engine-channel.h
+        src/engine-channel/engine-channel-proto.cc
+        src/engine-channel/engine-channel-proto.h
+)
+
+set(ENGINE_CHANNEL_PROTO_DEFS
+        src/engine-channel/proto/channel.proto
+)
+
 set(RRD_PLUGIN_FILES
         src/database/contexts/api_v1_contexts.c
         src/database/contexts/api_v2_contexts.c
