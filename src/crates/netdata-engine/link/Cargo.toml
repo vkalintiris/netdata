@@ -3,7 +3,7 @@ name = "netdata-engine-link"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "Links between Netdata engines: opening, TLS, the setup exchange, lanes and gRPC calls"
+description = "Links between Netdata engines: opening, TLS, the setup exchange, lanes, gRPC calls and the manager"
 
 [lints]
 workspace = true

@@ -148,6 +148,11 @@ impl Link {
         reason.unwrap_or(Closed::Abandoned)
     }
 
+    /// True once the link is closing or closed.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.handle.shared.is_closed()
+    }
+
     /// Closes the link; `closed()` then resolves with `Closed::Local`.
     pub fn close(&self) {
         self.handle.shared.close(Closed::Local);

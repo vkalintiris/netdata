@@ -331,7 +331,7 @@ async fn handlers_see_the_far_node_and_direction() {
 
     let reply = echo(&mut pair.to_parent(), b"").await.unwrap();
     let expected = pb::Caller {
-        machine_guid: "child-guid".into(),
+        machine_guid: CHILD_GUID.into(),
         hostname: "child-host".into(),
         direction: pb::caller::Direction::Child as i32,
     };
@@ -339,7 +339,7 @@ async fn handlers_see_the_far_node_and_direction() {
 
     let reply = echo(&mut pair.to_child(), b"").await.unwrap();
     let expected = pb::Caller {
-        machine_guid: "parent-guid".into(),
+        machine_guid: PARENT_GUID.into(),
         hostname: "parent-host".into(),
         direction: pb::caller::Direction::Parent as i32,
     };

@@ -21,7 +21,7 @@ engine. The agent does not read any bytes of the link.
 
 The dialler sends its machine GUID, host name and stream API key in the hello. The acceptor asks the caller to
 admit the node. When the node is not admitted, the dialler only gets "not admitted". The acceptor keeps the reason
-for its log. The crate never writes the API key to a log or to an error.
+for its log. A refusal made with `Refusal::busy` gives the dialler "busy" in its place. The crate never writes the API key to a log or to an error.
 
 ## What this crate gives now
 
@@ -32,6 +32,7 @@ for its log. The crate never writes the API key to a log or to an error.
   the last `Link`, the link closes.
 - `Caller`: each request that a link serves has the far node in its extensions: its machine GUID, its host name,
   and the direction of the link. A service uses it to decide whom it serves.
+- `Manager`: the links of one engine. See "The manager" below.
 - `CallError`, `RequestId` and `with_deadline`: see "Calls" below.
 - `dial_setup` and `accept_setup`: only the setup exchange. They return an `Established` link: the far node, the
   agreed version, and the byte stream after the answer.
@@ -83,6 +84,58 @@ Set a deadline on a call with `tonic::Request::set_timeout`. The call then has t
 - On the calling side, tonic stops waiting for the first answer when the deadline passes. tonic does not stop a
   response stream. Use `with_deadline` on the stream: when the deadline passes, it gives `DeadlineExceeded` and
   drops the stream. This cancels the call.
+
+## The manager
+
+A `Manager` holds the links of one engine. Make one with `Manager::new`, from this node, the services that this
+engine gives to the far engines, and a `ManagerConfig`.
+
+- `accept` runs the setup on a connection that the agent gave, and keeps the link. Your `Admission` checks the key
+  first. The manager then applies its own rules.
+- `follow` gives the manager a target to dial: an address, the TLS settings, the API key, and, when you know it, the
+  machine GUID of the node at that address. The manager keeps one link to the target. Call it one time. When the
+  target changes, the manager closes the link to the old target and dials the new target at once. When the target is
+  `None`, the manager closes that link and dials nothing.
+- `channel` gives the channel of the link to a peer. It waits for a link for the time that you give. Then it gives
+  `CallError::Unreachable`. The channel belongs to the link of that moment. When that link closes, its calls give
+  `Unreachable`, and you must ask for a new channel.
+- `links` gives the links that the manager holds now. `changes` tells you when a link comes or goes.
+- `shutdown` closes all links and stops dialling. When you drop the last `Manager`, the same occurs. No task of the
+  manager stays after that.
+
+### One link for each peer
+
+The manager keys the links by the machine GUID of the peer.
+
+- When a peer dials and the manager already has a link that this peer dialled, the manager refuses the new link as
+  busy. The manager also refuses as busy when a different setup from that peer is not complete yet. Only a node that
+  passed the key check can get the busy answer.
+- When two engines dial each other, both keep the link that the node with the smaller machine GUID dialled. Each
+  engine closes the other link. A link that wins replaces the old link only when it is up.
+- A node does not link to itself.
+
+The manager does not test whether an old link is still alive. When the far side of a link goes silent, the keepalive
+closes the link (in 20 seconds with the default values). The peer then dials again and the manager accepts it.
+
+### Dialling
+
+- The manager does not dial while it has a link to the expected node, in either direction. It waits until that link
+  closes or the target changes.
+- After a dial fails, the manager waits before it dials again. The first wait is 200 ms. Each wait after a failure
+  is two times longer, up to 30 seconds. Each wait is up to 25% shorter, at random, so that many engines do not dial
+  at the same time. A busy answer is a failure too.
+- A link that closes before it was up for 10 seconds counts as a failure. After a link that was up for 10 seconds
+  or more, the wait starts again at 200 ms and the manager dials at once.
+- When the dial reaches a different node than expected, the manager keeps the link under the real machine GUID of
+  that node.
+
+### Names and limits
+
+- The setup checks the names that the far side sends. A machine GUID must be a UUID in lower case with hyphens. A
+  host name must be 255 bytes or less, without control characters. A hello with a bad name is refused as not
+  admitted. An answer with a bad name is an invalid answer.
+- At most 256 connections can be in setup at the same time on the accepting side. The manager closes a connection
+  above this limit at once and reads nothing from it.
 
 ## Lifetime
 

@@ -26,6 +26,14 @@
 //! error. The serving side gives handlers the [`Caller`] and the
 //! [`RequestId`], and ends a call whose deadline passed, streams included;
 //! [`with_deadline`] does the same on the caller's side.
+//!
+//! A [`Manager`] owns the links of one engine. It adopts the links it
+//! accepts ([`Manager::accept`]), keeps one link dialled to a target that it
+//! follows ([`Manager::follow`]), redialling with a backoff, and hands out
+//! the channel of the link to a peer ([`Manager::channel`]). It holds at most
+//! one link per peer: a second link from a peer is refused as busy, and of
+//! two links that two engines dialled to each other, both keep the one
+//! dialled by the smaller machine GUID.
 
 use std::fmt;
 
@@ -35,6 +43,7 @@ mod config;
 mod io;
 mod lane;
 mod link;
+mod manager;
 mod serve;
 mod setup;
 mod tls;
@@ -50,9 +59,10 @@ pub use channel::LinkChannel;
 pub use config::LinkConfig;
 pub use io::LinkIo;
 pub use link::{Caller, Closed, LaneError, Link, accept, dial};
+pub use manager::{AdoptError, DialTarget, Manager, ManagerConfig, PeerLink};
 pub use setup::{
-    AcceptError, AcceptTls, Admission, DialError, DialTls, Established, Refusal, accept_setup,
-    dial_setup,
+    AcceptError, AcceptTls, Admission, DialError, DialTls, Established, Refusal, RefusalKind,
+    accept_setup, dial_setup,
 };
 pub use tls::{TlsConfigError, TrustPolicy, client_config, server_config};
 

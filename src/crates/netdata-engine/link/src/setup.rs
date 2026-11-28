@@ -44,18 +44,43 @@ pub enum DialTls {
     },
 }
 
-/// Why a node is not admitted. It stays on the accepting side, for its log;
-/// the dialler only learns that it was not admitted.
+/// Why a node is not admitted. The reason stays on the accepting side, for
+/// its log; the dialler only learns the kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refusal {
+    kind: RefusalKind,
     reason: String,
 }
 
+/// What the dialler is told about a refusal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefusalKind {
+    /// `REASON_NOT_ADMITTED`: deliberately without detail.
+    NotAdmitted,
+    /// `REASON_BUSY`: the acceptor already has a link with this node, or is
+    /// at its limit. Only given to a node that passed the key check.
+    Busy,
+}
+
 impl Refusal {
+    /// A node that is not admitted.
     pub fn new(reason: impl Into<String>) -> Refusal {
         Refusal {
+            kind: RefusalKind::NotAdmitted,
             reason: reason.into(),
         }
+    }
+
+    /// An admitted node that must not link now.
+    pub fn busy(reason: impl Into<String>) -> Refusal {
+        Refusal {
+            kind: RefusalKind::Busy,
+            reason: reason.into(),
+        }
+    }
+
+    pub fn kind(&self) -> RefusalKind {
+        self.kind
     }
 
     pub fn reason(&self) -> &str {
@@ -111,6 +136,8 @@ pub enum AcceptError {
     NoCommonVersion { min: u32, max: u32 },
     #[error("node not admitted: {0}")]
     NotAdmitted(Refusal),
+    #[error("node refused as busy: {0}")]
+    Busy(Refusal),
     #[error("setup not complete within {0:?}")]
     Timeout(Duration),
     #[error("the setup succeeded but the lanes did not start: {0}")]
@@ -316,6 +343,19 @@ async fn accept_steps<A: Admission>(
     } = hello;
     let api_key = ApiKey::new(api_key);
 
+    // Nothing from the hello is logged before this check: the names are the
+    // far side's text until then.
+    if let Err(problem) = check_names(local, &machine_guid, &hostname) {
+        let refused = pb::LinkRefused {
+            reason: Reason::NotAdmitted as i32,
+            version_min: 0,
+            version_max: 0,
+        };
+        refuse(&mut io, refused).await;
+        tracing::debug!(client_ip, "link refused: {problem}");
+        return Err(AcceptError::NotAdmitted(Refusal::new(problem)));
+    }
+
     let Some(version) = common_version(&versions, version_min, version_max) else {
         let refused = pb::LinkRefused {
             reason: Reason::Version as i32,
@@ -334,14 +374,21 @@ async fn accept_steps<A: Admission>(
         .admit(&machine_guid, &hostname, &api_key, client_ip)
         .await
     {
+        let reason = match refusal.kind() {
+            RefusalKind::NotAdmitted => Reason::NotAdmitted,
+            RefusalKind::Busy => Reason::Busy,
+        };
         let refused = pb::LinkRefused {
-            reason: Reason::NotAdmitted as i32,
+            reason: reason as i32,
             version_min: 0,
             version_max: 0,
         };
         refuse(&mut io, refused).await;
-        tracing::debug!(%machine_guid, %hostname, client_ip, %refusal, "link refused: not admitted");
-        return Err(AcceptError::NotAdmitted(refusal));
+        tracing::debug!(%machine_guid, %hostname, client_ip, %refusal, ?reason, "link refused");
+        return match refusal.kind() {
+            RefusalKind::NotAdmitted => Err(AcceptError::NotAdmitted(refusal)),
+            RefusalKind::Busy => Err(AcceptError::Busy(refusal)),
+        };
     }
 
     let accepted = pb::LinkAccepted {
@@ -408,6 +455,8 @@ async fn dial_steps(
                     "the agreed version is outside the offered range",
                 ));
             }
+            check_names(local, &accepted.machine_guid, &accepted.hostname)
+                .map_err(DialError::InvalidAnswer)?;
             Ok(Established {
                 peer: PeerNode {
                     machine_guid: accepted.machine_guid,
@@ -430,6 +479,47 @@ async fn dial_steps(
             }),
         },
     }
+}
+
+/// The longest host name the far side may send, as DNS allows.
+const MAX_HOSTNAME: usize = 255;
+
+/// Checks the names the far side sent, in a hello or an answer: the manager
+/// keys links by the machine GUID and logs both. A node never links to
+/// itself.
+fn check_names(local: &LocalNode, machine_guid: &str, hostname: &str) -> Result<(), &'static str> {
+    if !is_canonical_uuid(machine_guid) {
+        return Err("the machine GUID is not a canonical lower-case UUID");
+    }
+    if machine_guid.eq_ignore_ascii_case(&local.machine_guid) {
+        return Err("the far side has this node's machine GUID");
+    }
+    if hostname.len() > MAX_HOSTNAME {
+        return Err("the host name is longer than 255 bytes");
+    }
+    if hostname.chars().any(char::is_control) {
+        return Err("the host name has a control character");
+    }
+    Ok(())
+}
+
+/// True for the hyphenated lower-case form, `8-4-4-4-12` hex digits.
+fn is_canonical_uuid(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    if bytes.len() != 36 {
+        return false;
+    }
+
+    for (i, byte) in bytes.iter().enumerate() {
+        let ok = match i {
+            8 | 13 | 18 | 23 => *byte == b'-',
+            _ => matches!(byte, b'0'..=b'9' | b'a'..=b'f'),
+        };
+        if !ok {
+            return false;
+        }
+    }
+    true
 }
 
 /// The highest version both ranges contain.

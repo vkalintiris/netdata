@@ -12,23 +12,27 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 mod calls;
 #[cfg(feature = "lab")]
 mod link;
+#[cfg(feature = "lab")]
+mod manager;
 
 use crate::setup::{accept_with_versions, dial_with_versions, read_opening, starts_tls};
 use crate::*;
 
 const KEY: &str = "11111111-2222-3333-4444-555555555555";
 const CLIENT_IP: &str = "127.0.0.1";
+const CHILD_GUID: &str = "00000000-0000-4000-8000-00000000c0de";
+const PARENT_GUID: &str = "00000000-0000-4000-8000-00000000fade";
 
 fn child() -> LocalNode {
     LocalNode {
-        machine_guid: "child-guid".into(),
+        machine_guid: CHILD_GUID.into(),
         hostname: "child-host".into(),
     }
 }
 
 fn parent() -> LocalNode {
     LocalNode {
-        machine_guid: "parent-guid".into(),
+        machine_guid: PARENT_GUID.into(),
         hostname: "parent-host".into(),
     }
 }
@@ -249,14 +253,14 @@ async fn plaintext_setup_succeeds() {
     assert_eq!(
         dialled.peer,
         PeerNode {
-            machine_guid: "parent-guid".into(),
+            machine_guid: PARENT_GUID.into(),
             hostname: "parent-host".into()
         }
     );
     assert_eq!(
         accepted.peer,
         PeerNode {
-            machine_guid: "child-guid".into(),
+            machine_guid: CHILD_GUID.into(),
             hostname: "child-host".into()
         }
     );
@@ -269,7 +273,7 @@ async fn plaintext_setup_succeeds() {
 
     let asked = admission.asked.lock().unwrap().clone();
     let expected = vec![(
-        "child-guid".into(),
+        CHILD_GUID.into(),
         "child-host".into(),
         KEY.into(),
         CLIENT_IP.into(),
@@ -312,8 +316,8 @@ async fn tls_setup_succeeds_with_authority_in_ca_file() {
     let (mut dialled, mut accepted) = (dialled.unwrap(), accepted.unwrap());
 
     assert!(dialled.io.is_tls() && accepted.io.is_tls());
-    assert_eq!(dialled.peer.machine_guid, "parent-guid");
-    assert_eq!(accepted.peer.machine_guid, "child-guid");
+    assert_eq!(dialled.peer.machine_guid, PARENT_GUID);
+    assert_eq!(accepted.peer.machine_guid, CHILD_GUID);
     assert_eq!(admission.asked.lock().unwrap()[0].2, KEY);
 
     accepted.io.write_all(b"pong").await.unwrap();
@@ -469,7 +473,7 @@ async fn admission_refusal_stays_on_the_acceptor_and_the_key_is_never_printed() 
     let hello = pb::LinkHello {
         version_min: 1,
         version_max: 1,
-        machine_guid: "child-guid".into(),
+        machine_guid: CHILD_GUID.into(),
         hostname: "child-host".into(),
         api_key: KEY.into(),
     };
@@ -691,4 +695,166 @@ fn grpc_timeout_is_read_as_tonic_reads_it() {
     }
     let none = tonic::codegen::http::HeaderMap::new();
     assert_eq!(crate::serve::grpc_timeout(&none), None);
+}
+
+/// Names the far side may not send, around a valid `machine_guid`:
+/// (machine GUID, host name).
+fn bad_names(machine_guid: &str) -> Vec<(String, String)> {
+    vec![
+        ("not-a-uuid".into(), "a-host".into()),
+        (machine_guid.to_uppercase(), "a-host".into()),
+        (format!("{{{machine_guid}}}"), "a-host".into()),
+        (machine_guid.into(), "h".repeat(256)),
+        (machine_guid.into(), "a\nhost".into()),
+        (machine_guid.into(), "a\u{7f}host".into()),
+    ]
+}
+
+// Test 36, the hello: the caller's admission is never asked.
+#[tokio::test]
+async fn bad_names_in_the_hello_are_not_admitted() {
+    let (key, config) = (ApiKey::new(KEY), LinkConfig::default());
+    let (parent, admit_all) = (parent(), AdmitAll::default());
+
+    for (machine_guid, hostname) in bad_names(CHILD_GUID) {
+        let node = LocalNode {
+            machine_guid,
+            hostname,
+        };
+        let admission = AdmitAll::default();
+        let (d, a) = tcp_pair().await;
+        let (dialled, accepted) = tokio::join!(
+            dial_setup(d, DialTls::Off, &node, &key, &config),
+            accept_setup(a, CLIENT_IP, AcceptTls::None, &parent, &admission, &config),
+        );
+
+        assert!(
+            matches!(dialled, Err(DialError::NotAdmitted)),
+            "{node:?}: {dialled:?}"
+        );
+        assert!(
+            matches!(accepted, Err(AcceptError::NotAdmitted(_))),
+            "{node:?}: {accepted:?}"
+        );
+        assert!(admission.asked.lock().unwrap().is_empty(), "{node:?}");
+    }
+
+    // At the limit of 255 bytes the name passes.
+    let node = LocalNode {
+        machine_guid: CHILD_GUID.into(),
+        hostname: "h".repeat(255),
+    };
+    let (d, a) = tcp_pair().await;
+    let (dialled, accepted) = tokio::join!(
+        dial_setup(d, DialTls::Off, &node, &key, &config),
+        accept_setup(a, CLIENT_IP, AcceptTls::None, &parent, &admit_all, &config),
+    );
+    dialled.unwrap();
+    assert_eq!(accepted.unwrap().peer.hostname.len(), 255);
+}
+
+// Test 36, the answer.
+#[tokio::test]
+async fn bad_names_in_the_answer_are_an_invalid_answer() {
+    let (key, config) = (ApiKey::new(KEY), LinkConfig::default());
+    let (child, admit_all) = (child(), AdmitAll::default());
+
+    for (machine_guid, hostname) in bad_names(PARENT_GUID) {
+        let far = LocalNode {
+            machine_guid,
+            hostname,
+        };
+        let (d, a) = tcp_pair().await;
+        let (dialled, _accepted) = tokio::join!(
+            dial_setup(d, DialTls::Off, &child, &key, &config),
+            accept_setup(a, CLIENT_IP, AcceptTls::None, &far, &admit_all, &config),
+        );
+
+        assert!(
+            matches!(dialled, Err(DialError::InvalidAnswer(_))),
+            "{far:?}: {dialled:?}"
+        );
+    }
+}
+
+// Test 38, the hello: a node that dials itself is not admitted.
+#[tokio::test]
+async fn hello_from_this_node_is_not_admitted() {
+    let (key, config) = (ApiKey::new(KEY), LinkConfig::default());
+    let parent = parent();
+    let admission = AdmitAll::default();
+    let (d, a) = tcp_pair().await;
+
+    let (dialled, accepted) = tokio::join!(
+        dial_setup(d, DialTls::Off, &parent, &key, &config),
+        accept_setup(a, CLIENT_IP, AcceptTls::None, &parent, &admission, &config),
+    );
+    assert!(
+        matches!(dialled, Err(DialError::NotAdmitted)),
+        "{dialled:?}"
+    );
+    assert!(
+        matches!(accepted, Err(AcceptError::NotAdmitted(_))),
+        "{accepted:?}"
+    );
+    assert!(admission.asked.lock().unwrap().is_empty());
+}
+
+// Test 38, the answer: a far side that answers with the dialler's own
+// machine GUID is an invalid answer.
+#[tokio::test]
+async fn answer_naming_this_node_is_invalid() {
+    let (d, mut a) = tcp_pair().await;
+    let far = async move {
+        let mut opening = [0u8; 8];
+        a.read_exact(&mut opening).await.unwrap();
+        let len = a.read_u32().await.unwrap();
+        let mut hello = vec![0u8; len as usize];
+        a.read_exact(&mut hello).await.unwrap();
+
+        let answer = pb::LinkAnswer {
+            answer: Some(pb::link_answer::Answer::Accepted(pb::LinkAccepted {
+                version: VERSION,
+                machine_guid: CHILD_GUID.into(),
+                hostname: "child-host".into(),
+            })),
+        };
+        let encoded = prost::Message::encode_to_vec(&answer);
+        a.write_u32(encoded.len() as u32).await.unwrap();
+        a.write_all(&encoded).await.unwrap();
+        a
+    };
+
+    let (child, key, config) = (child(), ApiKey::new(KEY), LinkConfig::default());
+    let (dialled, _a) = tokio::join!(dial_setup(d, DialTls::Off, &child, &key, &config), far);
+    assert!(
+        matches!(dialled, Err(DialError::InvalidAnswer(_))),
+        "{dialled:?}"
+    );
+}
+
+// The busy answer: a refusal of that kind reaches the dialler as busy.
+#[tokio::test]
+async fn busy_refusal_reaches_the_dialler_as_busy() {
+    struct Busy;
+
+    impl Admission for Busy {
+        async fn admit(&self, _: &str, _: &str, _: &ApiKey, _: &str) -> Result<(), Refusal> {
+            Err(Refusal::busy("a link with this node is up"))
+        }
+    }
+
+    let (key, config) = (ApiKey::new(KEY), LinkConfig::default());
+    let (child, parent) = (child(), parent());
+    let (d, a) = tcp_pair().await;
+    let (dialled, accepted) = tokio::join!(
+        dial_setup(d, DialTls::Off, &child, &key, &config),
+        accept_setup(a, CLIENT_IP, AcceptTls::None, &parent, &Busy, &config),
+    );
+
+    assert!(matches!(dialled, Err(DialError::Busy)), "{dialled:?}");
+    let Err(AcceptError::Busy(refusal)) = accepted else {
+        panic!("expected Busy, got {accepted:?}");
+    };
+    assert_eq!(refusal.kind(), RefusalKind::Busy);
 }
