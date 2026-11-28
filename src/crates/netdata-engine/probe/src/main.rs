@@ -1,5 +1,6 @@
-//! Development tool for the engine channel: attaches to a running agent, or
-//! runs the channel's conformance checks against it. Never packaged.
+//! Development tool for the engine channel and links: attaches to a running
+//! agent, runs the channel's conformance checks against it, or runs as an
+//! engine for the link checks. Never packaged.
 
 use std::io::{Read, Write};
 use std::os::unix::fs::MetadataExt;
@@ -9,6 +10,8 @@ use std::time::{Duration, Instant};
 use netdata_engine_channel::pb;
 use prost::Message;
 
+mod engine;
+mod linkcheck;
 mod nodes;
 mod parents;
 
@@ -28,7 +31,7 @@ struct Cli {
 
 #[derive(clap::Args)]
 #[group(required = true, multiple = false)]
-struct Target {
+pub(crate) struct Target {
     /// The agent's channel socket.
     #[arg(long)]
     socket: Option<PathBuf>,
@@ -38,7 +41,7 @@ struct Target {
 }
 
 impl Target {
-    fn socket(&self) -> PathBuf {
+    pub(crate) fn socket(&self) -> PathBuf {
         match (&self.socket, &self.run_dir) {
             (Some(socket), _) => socket.clone(),
             (None, Some(dir)) => dir.join("engine").join("channel.sock"),
@@ -87,6 +90,32 @@ enum Command {
         #[command(flatten)]
         args: nodes::FollowArgs,
     },
+    /// Run as an engine: a node with the lab service and a control socket, until SIGTERM.
+    Engine {
+        #[command(flatten)]
+        args: engine::EngineArgs,
+    },
+    /// Send one request to an engine's control socket and print the answer.
+    Control {
+        #[command(flatten)]
+        args: engine::ControlArgs,
+    },
+    /// Dial a link by hand with a chosen identity, key and trust; print what it ended with.
+    Dial {
+        #[command(flatten)]
+        args: linkcheck::DialArgs,
+    },
+    /// Checks 30 to 35 on a parent's engine and a child's engine, linked.
+    LinkCheck {
+        #[command(flatten)]
+        args: Box<linkcheck::LinkCheckArgs>,
+    },
+    /// Wait for the engines' link: at start (link-up), after the parent's engine restarted
+    /// (36, engine-restart), or around a restart of the parent agent (37, agent-restart).
+    Relink {
+        #[command(flatten)]
+        args: Box<linkcheck::RelinkArgs>,
+    },
 }
 
 /// The hand-over checks; they run only when `--agent` is given.
@@ -130,6 +159,11 @@ fn main() -> std::process::ExitCode {
         Command::Follow { args } => parents::follow(&args),
         Command::NodesPages { args } => nodes::pages(&args),
         Command::NodesFollow { args } => nodes::follow(&args),
+        Command::Engine { args } => engine::engine(&args),
+        Command::Control { args } => engine::control(&args),
+        Command::Dial { args } => linkcheck::dial(&args),
+        Command::LinkCheck { args } => linkcheck::link_check(&args),
+        Command::Relink { args } => linkcheck::relink(&args),
     }
 }
 

@@ -78,7 +78,7 @@ fn child_socket(run_dir: &Path) -> PathBuf {
 }
 
 /// A random version 4 UUID, as text.
-fn random_uuid() -> Result<String, String> {
+pub(crate) fn random_uuid() -> Result<String, String> {
     let mut b = crate::nonce()?;
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
@@ -469,7 +469,7 @@ impl<'a> Checks<'a> {
 }
 
 /// The established TCP connections of `pid` to remote port `port`.
-fn stream_connection(pid: u32, port: u16) -> StreamConnection {
+pub(crate) fn stream_connection(pid: u32, port: u16) -> StreamConnection {
     let mut inodes = Vec::new();
     for table in ["tcp", "tcp6"] {
         let path = format!("/proc/{pid}/net/{table}");

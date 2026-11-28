@@ -139,6 +139,19 @@ the link certificate and the hosts in `Nodes` (`--help` lists their options). `f
 restarts. `nodes-pages` opens many `STREAM` requests and checks the whole set in pages. `nodes-follow` waits while
 the child restarts.
 
+The probe also runs as an engine, for the checks of links between engines:
+
+- `engine --run-dir <dir> --control <dir>` runs a node (`netdata-engine-rt`) with the lab service until it gets
+  SIGTERM. It listens on `control.sock` in the control directory. Use a short directory: a UNIX socket path is limited
+  to about 100 bytes. An agent allows only one engine that accepts links, so do not run `check` with `--agent` on the
+  same agent at the same time.
+- `control --control <dir> <request>` sends one request to an engine and prints the answer: `identity`, `links`, or
+  `echo <machine GUID>`.
+- `dial --agent <host:port> --key <key>` dials one link by hand, with a machine GUID, a host name and TLS settings
+  that you choose (`--help` lists them). It prints the result: admitted, not admitted, busy, or why it failed.
+- `link-check` runs the checks of one pair of engines: an engine on a parent agent and an engine on a child that
+  streams to it. `relink` waits for their link after the parent's engine or the parent agent restarts.
+
 The Rust code generated from `proto/channel.proto` is committed in
 `src/crates/netdata-engine/channel/src/generated/`, so a build needs no `protoc`. After a change to the schema,
 refresh it with:

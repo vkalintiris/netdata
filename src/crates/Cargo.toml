@@ -16,6 +16,7 @@ members = [
     "netdata-engine/channel",
     "netdata-engine/link",
     "netdata-engine/probe",
+    "netdata-engine/rt",
 
     # OTel plugin: the supervisor binary, its worker processes and their IPC.
     "ferryboat",
@@ -74,6 +75,7 @@ netdata-plugin-types = { path = "netdata-plugin/types" }
 # Internal crates: engines.
 netdata-engine-channel = { path = "netdata-engine/channel" }
 netdata-engine-link = { path = "netdata-engine/link" }
+netdata-engine-rt = { path = "netdata-engine/rt" }
 
 # Internal crates: OTel plugin.
 ferryboat = { path = "ferryboat" }

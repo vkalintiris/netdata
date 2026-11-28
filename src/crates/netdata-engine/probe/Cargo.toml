@@ -12,8 +12,12 @@ workspace = true
 clap = { workspace = true }
 libc = { workspace = true }
 netdata-engine-channel = { workspace = true }
+# the lab service: what the engine command serves and the checks call
+netdata-engine-link = { workspace = true, features = ["lab"] }
+netdata-engine-rt = { workspace = true }
 prost = { workspace = true }
 # HTTP over TLS for http-unchanged: a port with a certificate redirects plain HTTP
 rustls = { workspace = true, features = ["std"] }
 tokio = { workspace = true }
+tonic = { workspace = true }
 tracing-subscriber = { workspace = true }

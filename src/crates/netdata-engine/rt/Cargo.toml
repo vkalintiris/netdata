@@ -1,0 +1,26 @@
+[package]
+name = "netdata-engine-rt"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "What a Netdata engine runs to be a node: the channel to its agent and the link manager, joined"
+
+[lints]
+workspace = true
+
+[dependencies]
+netdata-engine-channel = { workspace = true }
+netdata-engine-link = { workspace = true }
+rustls = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+tonic = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+libc = { workspace = true }
+netdata-engine-link = { workspace = true, features = ["lab"] }
+prost = { workspace = true }
+rcgen = { workspace = true }
+tempfile = { workspace = true }
