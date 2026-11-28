@@ -8,6 +8,7 @@ use tonic::codegen::{Service, http};
 use crate::call::{
     GRPC_TIMEOUT_KEY, LinkClosed, REQUEST_ID_KEY, RequestId, TARGET_KEY, grpc_timeout_value,
 };
+use crate::limit::{Limited, Refusal, Way};
 use crate::link::Shared;
 
 /// A gRPC channel whose calls go over one link. Cloneable; works with any
@@ -19,10 +20,16 @@ use crate::link::Shared;
 /// The channel that [`crate::Manager::call`] gives an attempt adds the
 /// request id of that call instead of a new one, and a `grpc-timeout` of
 /// the time the call has left, to every call that has none of its own.
+///
+/// A message above the link's largest message, sent or received, ends its
+/// call with `RESOURCE_EXHAUSTED`. The caller reads it as the status of the
+/// call (`CallError::Service`), whichever end refused it. The link stays.
 #[derive(Clone)]
 pub struct LinkChannel {
     inner: tonic::transport::Channel,
     shared: Arc<Shared>,
+    // The largest message of the link.
+    max_message: u32,
     // The machine GUID of the node the calls are for.
     target: http::HeaderValue,
     // The inner channel can no longer take calls; they fail as on a closed
@@ -52,11 +59,13 @@ impl LinkChannel {
     pub(crate) fn new(
         inner: tonic::transport::Channel,
         shared: Arc<Shared>,
+        max_message: u32,
         target: http::HeaderValue,
     ) -> LinkChannel {
         LinkChannel {
             inner,
             shared,
+            max_message,
             target,
             broken: false,
             call: None,
@@ -123,7 +132,33 @@ impl Service<http::Request<tonic::body::Body>> for LinkChannel {
             headers.insert(TARGET_KEY, self.target.clone());
         }
 
+        // A request that refuses its own message makes the refusal here,
+        // and the call's answer becomes its status: before the response it
+        // is the response, after it the response body ends with it. The
+        // reset that hyper sends for the failed request body would
+        // otherwise reach the caller as a lost link.
+        let refusal = Refusal::default();
+        let limit = self.max_message;
+        let request = request.map(|body| {
+            tonic::body::Body::new(Limited::request(body, limit, Way::Send, refusal.clone()))
+        });
         let response = self.inner.call(request);
-        Box::pin(async move { response.await.map_err(Into::into) })
+
+        Box::pin(async move {
+            let response = tokio::select! {
+                biased;
+                _ = refusal.made() => None,
+                response = response => Some(response),
+            };
+
+            match (response, refusal.status()) {
+                (_, Some(status)) => Ok(status.into_http()),
+                (Some(Ok(response)), None) => Ok(response.map(|body| {
+                    tonic::body::Body::new(Limited::response(body, limit, Way::Receive, refusal))
+                })),
+                (Some(Err(err)), None) => Err(err.into()),
+                (None, None) => unreachable!("the refusal is made before it is signalled"),
+            }
+        })
     }
 }

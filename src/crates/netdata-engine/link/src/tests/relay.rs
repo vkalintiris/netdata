@@ -75,9 +75,23 @@ impl Engine {
         guid: &'static str,
         services: impl FnOnce(&LabService) -> Services,
     ) -> Engine {
+        Engine::build(guid, services, quick()).await
+    }
+
+    /// An engine whose links use `link`.
+    pub(super) async fn configured(guid: &'static str, link: LinkConfig) -> Engine {
+        let config = ManagerConfig { link, ..quick() };
+        Engine::build(guid, LabService::services, config).await
+    }
+
+    async fn build(
+        guid: &'static str,
+        services: impl FnOnce(&LabService) -> Services,
+        config: ManagerConfig,
+    ) -> Engine {
         let lab = LabService::new();
         let table = Arc::new(Table::default());
-        let manager = Manager::new(node(guid), services(&lab), table.clone(), quick());
+        let manager = Manager::new(node(guid), services(&lab), table.clone(), config);
         let listener = Listener::start(&manager).await;
 
         Engine {
@@ -258,7 +272,7 @@ async fn a_passed_stream_arrives_whole_and_b_holds_no_backlog() {
     assert_eq!(seq, 1000);
 
     let before = c.lab.counted();
-    let mut stalled = count(&mut to_c, u64::MAX, 64 * KIB).await;
+    let mut stalled = count(&mut to_c, u64::MAX, LARGEST_COUNT_PAYLOAD).await;
     stalled.message().await.unwrap().unwrap();
 
     // Settles once the windows are full; then nothing moves.
@@ -276,7 +290,7 @@ async fn a_passed_stream_arrives_whole_and_b_holds_no_backlog() {
 
     // Two stream windows of 256 KiB (A's from B, B's from C), one frame held
     // by B, and what C's encoder holds: about 1 MiB, never the stream.
-    let bytes = made as usize * 64 * KIB;
+    let bytes = made as usize * LARGEST_COUNT_PAYLOAD;
     assert!(bytes <= 1536 * KIB, "{made} messages of 64 KiB were made");
     eprintln!("made {made} messages of 64 KiB while A did not read");
 

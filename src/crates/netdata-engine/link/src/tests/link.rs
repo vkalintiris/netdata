@@ -168,6 +168,7 @@ async fn count_both_ways_at_once_arrives_in_order() {
 }
 
 // Test 13. The child starts eight endless `Count` calls served by the parent,
+// with messages of the largest size a link allows,
 // reads one message of each and then stops reading. The parent's handlers keep
 // producing until each call's 256 KiB stream window is full; together they
 // hold 2 MiB of the child's 2.25 MiB connection window, and all eight of the
@@ -180,7 +181,7 @@ async fn stalled_calls_block_neither_direction() {
     let mut stalled = Vec::new();
 
     for _ in 0..8 {
-        let mut stream = count(&mut to_parent, u64::MAX, 64 * KIB).await;
+        let mut stream = count(&mut to_parent, u64::MAX, LARGEST_COUNT_PAYLOAD).await;
         stream.message().await.unwrap().unwrap();
         stalled.push(stream);
     }
@@ -216,17 +217,21 @@ async fn stalled_calls_block_neither_direction() {
     drop(stalled);
 }
 
-// Test 14.
+// Test 14. A message above the link's largest is refused by the link; a
+// large result arrives whole as a stream of messages at the limit.
 #[tokio::test]
 async fn large_message_refused_large_stream_whole() {
     let pair = pair(false, &LinkConfig::default()).await;
     let mut to_parent = pair.to_parent();
 
     let status = echo(&mut to_parent, &vec![7u8; 5 * MIB]).await.unwrap_err();
-    assert_eq!(status.code(), tonic::Code::OutOfRange, "{status:?}");
+    assert_eq!(status.code(), tonic::Code::ResourceExhausted, "{status:?}");
 
-    let stream = count(&mut to_parent, 64, MIB).await;
-    assert_eq!(read_count(stream).await, (64, 64 * MIB));
+    let stream = count(&mut to_parent, 1024, LARGEST_COUNT_PAYLOAD).await;
+    assert_eq!(
+        read_count(stream).await,
+        (1024, 1024 * LARGEST_COUNT_PAYLOAD)
+    );
 }
 
 // Test 15. The far side learns the same reason with and without TLS.
@@ -443,49 +448,50 @@ async fn cancelled_hold_ends_its_handler() {
     ended.await.expect("the handler still runs").unwrap();
 }
 
-/// Throughput of one `Count` stream of 1 MiB chunks, child to parent, for each
-/// mix of plaintext or TLS and lane writer size. Reported, not asserted:
+/// Throughput of one `Count` stream of 100 MiB, child to parent, for each
+/// mix of plaintext or TLS and lane writer size: in messages of the largest
+/// size a link allows, and, for comparison, in messages of 1 MiB on a link
+/// whose largest message is raised to allow them. Reported, not asserted:
 /// `cargo test -p netdata-engine-link --features lab -- --ignored --nocapture
 /// measure_count_throughput`
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "a measurement, not a check"]
 async fn measure_count_throughput() {
-    let warmup = Duration::from_millis(500);
-    let measured = Duration::from_secs(3);
+    const TOTAL: usize = 100 * MIB;
 
     for tls in [false, true] {
         for lane_buffer in [256 * KIB, MIB] {
-            let config = LinkConfig {
-                lane_write_buffer: lane_buffer,
-                ..LinkConfig::default()
-            };
-            let pair = pair(tls, &config).await;
-            let mut stream = count(&mut pair.to_parent(), u64::MAX, MIB).await;
+            for size in [LARGEST_COUNT_PAYLOAD, MIB] {
+                let config = LinkConfig {
+                    lane_write_buffer: lane_buffer,
+                    max_message: (2 * MIB) as u32,
+                    ..LinkConfig::default()
+                };
+                let config = match size {
+                    LARGEST_COUNT_PAYLOAD => LinkConfig {
+                        max_message: LinkConfig::default().max_message,
+                        ..config
+                    },
+                    _ => config,
+                };
+                let pair = pair(tls, &config).await;
+                let messages = TOTAL.div_ceil(size) as u64;
 
-            let start = Instant::now();
-            let mut counted: Option<(Instant, usize)> = None;
+                let start = Instant::now();
+                let stream = count(&mut pair.to_parent(), messages, size).await;
+                let (got, bytes) = read_count(stream).await;
+                let took = start.elapsed();
+                assert_eq!(got, messages);
 
-            loop {
-                let chunk = stream.message().await.unwrap().unwrap();
-                match counted.as_mut() {
-                    None if start.elapsed() >= warmup => counted = Some((Instant::now(), 0)),
-                    None => {}
-                    Some((since, bytes)) => {
-                        *bytes += chunk.payload.len();
-                        if since.elapsed() >= measured {
-                            break;
-                        }
-                    }
-                }
+                let rate = bytes as f64 / took.as_secs_f64() / MIB as f64;
+                println!(
+                    "tls={tls} lane_buffer={}KiB messages={size}B max_message={}B: {} MiB in {:.3} s, {rate:.0} MiB/s",
+                    lane_buffer / KIB,
+                    config.max_message,
+                    bytes / MIB,
+                    took.as_secs_f64()
+                );
             }
-
-            let (since, bytes) = counted.unwrap();
-            let rate = bytes as f64 / since.elapsed().as_secs_f64() / MIB as f64;
-            println!(
-                "tls={tls} lane_buffer={}KiB: {rate:.0} MiB/s over {:.1} s",
-                lane_buffer / KIB,
-                since.elapsed().as_secs_f64()
-            );
         }
     }
 }

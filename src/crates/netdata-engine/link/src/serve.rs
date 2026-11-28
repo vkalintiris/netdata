@@ -14,6 +14,7 @@ use crate::call::{
     GRPC_TIMEOUT_KEY, PATH_KEY, RELAY_KEY, RELAY_LINK_LOST, RELAY_UNREACHABLE, REQUEST_ID_KEY,
     RequestId, TARGET_KEY, never_sent, remote_reset,
 };
+use crate::limit::{Limited, Refusal, Way, trailers};
 use crate::route::Hops;
 use crate::{Caller, Deadline, Direction, LinkChannel, LocalNode, Manager, Services};
 
@@ -41,7 +42,10 @@ pub(crate) const MAX_PATH: usize = 16;
 ///   headers, and answers that with `CANCELLED`, which a caller cannot tell
 ///   from a cancelled call;
 /// - a local service's answer loses the key [`RELAY_KEY`], which only an
-///   engine may set.
+///   engine may set;
+/// - a message above the link's largest message, in the request or in the
+///   response, ends the call with `RESOURCE_EXHAUSTED`: the handler's future
+///   or stream (or the call to the next hop) is dropped at once.
 #[derive(Clone)]
 pub(crate) struct Serving {
     routes: tonic::service::Routes,
@@ -52,6 +56,8 @@ pub(crate) struct Serving {
     hops: Option<Weak<dyn Hops>>,
     // The same manager for the handlers, as a copy that does not own it.
     manager: Option<Manager>,
+    // The largest message of the link.
+    max_message: u32,
 }
 
 /// What to do with one call.
@@ -76,12 +82,14 @@ impl Serving {
         local: &LocalNode,
         hops: Option<Weak<dyn Hops>>,
         manager: Option<Manager>,
+        max_message: u32,
     ) -> Serving {
         Serving {
             routes: services.into_routes().prepare(),
             local: Arc::from(local.machine_guid.to_ascii_lowercase()),
             hops,
             manager,
+            max_message,
         }
     }
 
@@ -214,6 +222,16 @@ impl Service<http::Request<tonic::body::Body>> for Serving {
             None => "",
         };
 
+        // The request's refusal of a message ends the call, whatever the
+        // handler or the next hop does with the error its body gives.
+        let refusal = Refusal::default();
+        let limit = self.max_message;
+        let limited = |request: http::Request<tonic::body::Body>| {
+            request.map(|body| {
+                tonic::body::Body::new(Limited::request(body, limit, Way::Receive, refusal.clone()))
+            })
+        };
+
         let (response, passed): (Self::Future, bool) = match route {
             Route::Here(caller) => {
                 let extensions = request.extensions_mut();
@@ -227,12 +245,12 @@ impl Service<http::Request<tonic::body::Body>> for Serving {
                 if let Some(deadline) = deadline {
                     extensions.insert(Deadline(deadline));
                 }
-                (Box::pin(self.routes.call(request)), false)
+                (Box::pin(self.routes.call(limited(request))), false)
             }
             Route::Pass { channel, path } => {
                 tracing::trace!(request_id = %id, peer, "a call is passed on");
                 request.headers_mut().insert(PATH_KEY, path);
-                (Box::pin(forward(channel, request, id)), true)
+                (Box::pin(forward(channel, limited(request), id)), true)
             }
             Route::Refuse(reason) => {
                 tracing::debug!(request_id = %id, peer, reason, "a call was refused");
@@ -248,24 +266,32 @@ impl Service<http::Request<tonic::body::Body>> for Serving {
         };
 
         Box::pin(async move {
-            let wrap = |mut response: http::Response<tonic::body::Body>| {
-                if !passed {
-                    response.headers_mut().remove(RELAY_KEY);
+            let expired = async {
+                match deadline {
+                    Some(deadline) => tokio::time::sleep_until(deadline).await,
+                    None => std::future::pending().await,
                 }
-                response
-                    .map(|body| tonic::body::Body::new(ServedBody::new(body, deadline, id, passed)))
             };
 
-            let Some(deadline) = deadline else {
-                return Ok(wrap(response.await?));
-            };
-
+            // Dropping the response future drops the handler, or the call to
+            // the next hop.
             tokio::select! {
                 biased;
-                response = response => Ok(wrap(response?)),
-                // Dropping the response future drops the handler, or the call
-                // to the next hop.
-                _ = tokio::time::sleep_until(deadline) => {
+                _ = refusal.made() => {
+                    tracing::debug!(request_id = %id, "the request was refused before the answer");
+                    Ok(refused_answer(&refusal))
+                }
+                response = response => {
+                    let mut response = response?;
+                    if !passed {
+                        response.headers_mut().remove(RELAY_KEY);
+                    }
+                    Ok(response.map(|body| {
+                        let body = Limited::response(body, limit, Way::Send, refusal);
+                        tonic::body::Body::new(ServedBody::new(body, deadline, id, passed))
+                    }))
+                }
+                _ = expired => {
                     tracing::debug!(request_id = %id, "the deadline passed before the answer");
                     Ok(tonic::Status::deadline_exceeded(DEADLINE_MESSAGE).into_http())
                 }
@@ -306,6 +332,14 @@ async fn forward(
     tracing::debug!(request_id = %id, "the link to the next hop was lost under a call: {err}");
     let status = relay_answer(RELAY_LINK_LOST, "the link to the next hop was lost");
     Ok(status.into_http())
+}
+
+/// The answer to a call whose request was refused.
+fn refused_answer(refusal: &Refusal) -> http::Response<tonic::body::Body> {
+    match refusal.status() {
+        Some(status) => status.into_http(),
+        None => unreachable!("the refusal is made before it is signalled"),
+    }
 }
 
 /// An engine's own answer about a call it did not deliver.
@@ -434,10 +468,12 @@ pub(crate) fn grpc_timeout(headers: &http::HeaderMap) -> Option<Duration> {
 /// - for a local service, the trailers lose the key [`RELAY_KEY`];
 /// - for a passed call, a lost link to the next hop ends it with trailers
 ///   marked [`RELAY_LINK_LOST`]; the next hop's reset of the call passes as
-///   a reset with the same reason.
+///   a reset with the same reason;
+/// - a refused message ends it with trailers that say so (see
+///   [`Limited`]).
 struct ServedBody {
     // None once the body ended.
-    inner: Option<tonic::body::Body>,
+    inner: Option<Limited>,
     // None for a call without a deadline.
     sleep: Option<Pin<Box<tokio::time::Sleep>>>,
     id: RequestId,
@@ -446,7 +482,7 @@ struct ServedBody {
 
 impl ServedBody {
     fn new(
-        inner: tonic::body::Body,
+        inner: Limited,
         deadline: Option<tokio::time::Instant>,
         id: RequestId,
         passed: bool,
@@ -458,15 +494,6 @@ impl ServedBody {
             passed,
         }
     }
-}
-
-/// Trailers that carry `status`.
-fn trailers(status: &tonic::Status) -> hyper::body::Frame<tonic::codegen::Bytes> {
-    let mut trailers = http::HeaderMap::new();
-    if status.add_header(&mut trailers).is_err() {
-        unreachable!("a fixed status always makes valid headers");
-    }
-    hyper::body::Frame::trailers(trailers)
 }
 
 impl hyper::body::Body for ServedBody {

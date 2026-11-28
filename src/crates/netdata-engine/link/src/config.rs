@@ -15,9 +15,10 @@ const CONCURRENT_CALLS: u32 = 8;
 /// keepalive pings are sent while idle too, because they are the only thing
 /// that notices a silent peer.
 ///
-/// Message sizes are not here: tonic limits them per service, and the routes
-/// a link serves are built by its caller. Services keep tonic's default of
-/// 4 MiB and send larger results as streams of chunks.
+/// The largest message is here too, enforced by the link on both sides and
+/// in both directions whatever the service: a stalled call holds two whole
+/// messages beside its window, so only the size of a message keeps the
+/// memory of a stalled call near its window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkConfig {
     /// Concurrent calls per direction: the server's `max_concurrent_streams`
@@ -31,6 +32,10 @@ pub struct LinkConfig {
     pub connection_window: u32,
     /// The largest HTTP/2 frame.
     pub max_frame_size: u32,
+    /// The largest length a gRPC message prefix may state: the encoded
+    /// message as it travels, without its 5-byte prefix. A larger message
+    /// ends its call with `RESOURCE_EXHAUSTED`; the link stays.
+    pub max_message: u32,
     /// The most yamux streams on a link.
     pub lane_max_streams: usize,
     /// yamux splits writes into frames of this size.
@@ -60,6 +65,7 @@ impl Default for LinkConfig {
             call_window: CALL_WINDOW,
             connection_window: (CONCURRENT_CALLS + 1) * CALL_WINDOW,
             max_frame_size: 256 * KIB,
+            max_message: 64 * KIB,
             lane_max_streams: 4,
             lane_split_send_size: (256 * KIB) as usize,
             lane_receive_window: ((CONCURRENT_CALLS + 1) * CALL_WINDOW) as usize,

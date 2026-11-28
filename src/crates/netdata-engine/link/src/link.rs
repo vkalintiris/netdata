@@ -117,6 +117,8 @@ struct Handle {
     closed: tokio::sync::watch::Receiver<Option<Closed>>,
     // The far node's machine GUID, the target of a channel made for it.
     peer_target: tonic::codegen::http::HeaderValue,
+    // The largest message, for the channels of the link.
+    max_message: u32,
 }
 
 impl Drop for Handle {
@@ -157,6 +159,7 @@ impl Link {
         LinkChannel::new(
             self.handle.channel.clone(),
             self.handle.shared.clone(),
+            self.handle.max_message,
             target,
         )
     }
@@ -195,7 +198,7 @@ pub async fn accept<A: Admission>(
     services: Services,
     config: &LinkConfig,
 ) -> Result<Link, AcceptError> {
-    let serving = Serving::new(services, local, None, None);
+    let serving = Serving::new(services, local, None, None, config.max_message);
     accept_with(tcp, client_ip, tls, local, admission, serving, config).await
 }
 
@@ -226,7 +229,7 @@ pub async fn dial(
     services: Services,
     config: &LinkConfig,
 ) -> Result<Link, DialError> {
-    let serving = Serving::new(services, local, None, None);
+    let serving = Serving::new(services, local, None, None, config.max_message);
     dial_with(tcp, tls, local, api_key, serving, config).await
 }
 
@@ -342,6 +345,7 @@ async fn start(
             shared,
             closed,
             peer_target,
+            max_message: config.max_message,
         }),
     })
 }

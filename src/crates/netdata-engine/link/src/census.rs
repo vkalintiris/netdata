@@ -10,8 +10,9 @@
 //! knows of. Its request carries the nodes whose engines already asked, so
 //! two parents that stream to each other do not ask each other without end.
 //!
-//! Its limit: one reply is one message, and a message is limited to 4 MiB,
-//! about 40 000 nodes. A real service streams its result; the census is a
+//! Its limit: one reply is one message, and a message on a link is at most
+//! 64 KiB: about 800 nodes in version 1, about 630 in version 2 with host
+//! names of 20 bytes. A real service streams its result; the census is a
 //! proof.
 
 use std::collections::HashMap;

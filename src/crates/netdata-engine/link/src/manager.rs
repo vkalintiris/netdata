@@ -898,6 +898,7 @@ impl Shared {
             &self.local,
             Some(hops),
             Some(manager),
+            self.config.link.max_message,
         )
     }
 

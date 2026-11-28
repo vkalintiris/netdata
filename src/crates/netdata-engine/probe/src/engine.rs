@@ -69,7 +69,8 @@ const COUNT_DEADLINE: Duration = Duration::from_secs(60);
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 /// Beyond the time a request names, for its answer to arrive.
 const REPLY_MARGIN: Duration = Duration::from_secs(5);
-/// The load's `stall` starts every call within 10 s.
+/// The load's `stall` starts every call within 10 s, and its `oversized`
+/// reads the first item of every call within 10 s.
 const STALL_REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 const STOP_WAIT: Duration = Duration::from_secs(5);
 
@@ -97,7 +98,7 @@ pub(crate) struct ControlArgs {
     /// The request: identity, links, hosts, echo <machine guid>, count <machine guid> <count> <size>,
     /// census <seconds>, call <machine guid> <seconds> or each <seconds>; for the load: status,
     /// wait <count> <seconds>, echo-all <seconds> <all|free|stalled>, stall <nodes> <streams> <size>,
-    /// unstall, close <count> or stop.
+    /// unstall, oversized <nodes> <size>, close <count> or stop.
     #[arg(required = true, num_args = 1..)]
     request: Vec<String>,
 }
@@ -545,7 +546,7 @@ async fn count_from(node: &netdata_engine_rt::Node, peer: &str, count: u64, size
 fn reply_timeout(request: &str) -> Duration {
     let words: Vec<&str> = request.split_whitespace().collect();
     let seconds = match words.as_slice() {
-        ["stall", ..] => return STALL_REPLY_TIMEOUT,
+        ["stall", ..] | ["oversized", ..] => return STALL_REPLY_TIMEOUT,
         ["census", seconds]
         | ["call", _, seconds]
         | ["each", seconds]

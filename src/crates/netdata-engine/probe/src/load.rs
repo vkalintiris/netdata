@@ -37,6 +37,15 @@
 //!   failure, `end`;
 //! - `unstall`: drops every stalled stream, which cancels it; answered with
 //!   `unstalled <nodes> <calls>`;
+//! - `oversized <nodes> <size>`: on `nodes` nodes that are up and not
+//!   stalled, one call of the lab's `Count` stream each, asking for messages
+//!   of `size` bytes without end, read to its first item; answered with
+//!   `oversized <called> refused <n>` (the first item was the link's refusal
+//!   of a message above its largest: `RESOURCE_EXHAUSTED`, read as
+//!   `CallError::Service`), `outcome <name> <n>` per other first item
+//!   (`message` when a message arrived, `ended` when the stream ended
+//!   without one), `text <the status message of the first refusal, or ->`,
+//!   `end`;
 //! - `close <count>`: shuts down the managers of `count` nodes that are up
 //!   and not stalled, which closes their links and stops their dialling;
 //!   answered with `closed <n>`;
@@ -65,6 +74,8 @@ const WATCH_EVERY: Duration = Duration::from_millis(100);
 const STALL_START: Duration = Duration::from_secs(10);
 /// Messages a stalled `Count` call asks for: more than ever arrive.
 const STALL_COUNT: u64 = u64::MAX;
+/// The time an `oversized` call has, to its first item.
+const OVERSIZED_WITHIN: Duration = Duration::from_secs(10);
 /// After the managers are shut down, for their links to close.
 const STOP_WAIT: Duration = Duration::from_secs(1);
 
@@ -383,6 +394,10 @@ async fn answer(request: &str, load: &Arc<Load>) -> String {
             (Ok(nodes), Ok(streams), Ok(size)) => stall(load, nodes, streams, size).await,
             _ => "error nodes, streams and size must be numbers\n".to_string(),
         },
+        ["oversized", nodes, size] => match (nodes.parse(), size.parse()) {
+            (Ok(nodes), Ok(size)) => oversized(load, nodes, size).await,
+            _ => "error nodes and size must be numbers\n".to_string(),
+        },
         ["unstall"] => {
             let stalled = std::mem::take(&mut *load.lock_stalled());
             let mut calls = 0;
@@ -649,6 +664,85 @@ async fn stall_node(
         calls.push(call);
     }
     calls
+}
+
+async fn oversized(load: &Arc<Load>, count: usize, size: u32) -> String {
+    let nodes = load.snapshot();
+    let mut chosen = Vec::new();
+    {
+        let stalled = load.lock_stalled();
+        for (index, node) in nodes.into_iter().enumerate() {
+            if chosen.len() == count {
+                break;
+            }
+            if !stalled.contains_key(&index) && node.parent().is_some() {
+                chosen.push(node);
+            }
+        }
+    }
+
+    let mut calls = tokio::task::JoinSet::new();
+    for node in chosen {
+        calls.spawn(async move { first_item(&node, size).await });
+    }
+
+    let (mut called, mut refused) = (0, 0);
+    let mut outcomes = BTreeMap::new();
+    let mut text = None;
+    while let Some(done) = calls.join_next().await {
+        called += 1;
+        let outcome = match done {
+            Ok(Ok(true)) => "message",
+            Ok(Ok(false)) => "ended",
+            Ok(Err(netdata_engine_link::CallError::Service(status)))
+                if status.code() == tonic::Code::ResourceExhausted =>
+            {
+                refused += 1;
+                text.get_or_insert_with(|| status.message().to_owned());
+                continue;
+            }
+            Ok(Err(err)) => crate::engine::call_outcome(&err),
+            Err(_) => "task-failed",
+        };
+        *outcomes.entry(outcome).or_insert(0) += 1;
+    }
+
+    let mut reply = format!("oversized {called} refused {refused}\n");
+    for (name, n) in outcomes {
+        reply.push_str(&format!("outcome {name} {n}\n"));
+    }
+    let text = text.unwrap_or_else(|| "-".to_string());
+    reply.push_str(&format!("text {text}\nend\n"));
+    reply
+}
+
+/// One `Count` call on the node's dialled link, asking for messages of
+/// `size` bytes without end, read to its first item: true when it is a
+/// message, false when the stream ended without one.
+async fn first_item(node: &LoadNode, size: u32) -> Result<bool, netdata_engine_link::CallError> {
+    let (Some(manager), Some(parent)) = (node.manager(), node.parent()) else {
+        return Err(netdata_engine_link::CallError::Unreachable);
+    };
+    let channel = manager.channel(&parent, Duration::ZERO).await?;
+
+    let mut request = tonic::Request::new(lab::CountRequest {
+        count: STALL_COUNT,
+        size,
+        pause_ms: 0,
+    });
+    request.set_timeout(OVERSIZED_WITHIN);
+    let mut client = lab::lab_client::LabClient::new(channel);
+    let read = async {
+        let mut stream = client.count(request).await?.into_inner();
+        let first = stream.message().await?;
+        Ok::<bool, tonic::Status>(first.is_some())
+    };
+
+    match tokio::time::timeout(OVERSIZED_WITHIN, read).await {
+        Ok(Ok(first)) => Ok(first),
+        Ok(Err(status)) => Err(netdata_engine_link::CallError::from(status)),
+        Err(_) => Err(netdata_engine_link::CallError::DeadlineExceeded),
+    }
 }
 
 fn close(load: &Load, count: usize) -> String {

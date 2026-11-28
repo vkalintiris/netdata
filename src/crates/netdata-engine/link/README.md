@@ -259,8 +259,10 @@ does not do it for the service.
 `Unimplemented`, the engine calls version 1 on the same channel, in the same attempt. The entries of a version 1
 answer have version 1 and no host name.
 
-**Its limit.** One reply is one message. A message can be 4 MiB at most, about 40 000 nodes. A real service sends
-its result as a stream. The census is only a proof.
+**Its limit.** One reply is one message, and a message on a link is 64 KiB at most (see "The largest message"
+below). One reply holds about 800 nodes with version 1. With version 2, one reply holds about 630 nodes with host
+names of 20 bytes, and about 190 nodes with host names of 255 bytes. A reply that grows with the number of nodes
+belongs in a stream of messages. The census is only a proof.
 
 ## The manager
 
@@ -446,15 +448,48 @@ HTTP/2 keepalive pings find a peer that is silent. Both sessions send them, also
 - 8 calls at the same time in each direction. A ninth call waits until a call ends.
 - 256 KiB of data in flight for each call, and 9 x 256 KiB for all calls in one direction. Thus calls that the
   receiver does not read cannot stop the other calls.
+- 64 KiB (65 536 bytes) for one message, in each direction. See "The largest message" below.
 - HTTP/2 frames of 256 KiB at most. The adaptive window of HTTP/2 is off.
 - yamux: 4 streams at most, frames of 256 KiB at most. The receive window of a lane can grow to 9 x 256 KiB, so
   yamux does not limit the calls.
 - A keepalive ping every 10 seconds. When the answer does not come in 10 seconds, the link closes.
 - 10 seconds for the opening, TLS and the setup exchange.
 
-The link does not limit the size of a gRPC message. tonic sets this limit for each service, and the caller makes
-the services. Services keep the default of tonic, 4 MiB for each message. A service sends larger results as a stream
-of smaller messages.
+### The largest message
+
+A message on a link is 65 536 bytes or less (`LinkConfig::max_message`). The limit counts the message as it travels:
+the encoded message, without its 5-byte gRPC prefix. The link does not compress messages.
+
+This example shows why. Node C is a child of node P. The engine of C asks the engine of P for a stream, and then
+it stops reading.
+
+1. The engine of C keeps the data that it received and did not read, up to the window of the call: 256 KiB. Then
+   the engine of P cannot send more.
+2. The engine of P keeps two whole messages of that call. hyper takes one message from the service and gives all
+   of it to HTTP/2, which keeps it whatever the window says. Then hyper takes the next message and keeps it.
+   Measured, one stalled call holds these two messages and about 128 KiB more.
+3. With messages of 1 MiB, one stalled call holds about 2 MiB in the engine of P. A link with 8 stalled calls
+   holds 17 MiB.
+4. With messages of 64 KiB or less, one stalled call holds 256 KiB or less in the engine of P. A link with 8
+   stalled calls holds 2 MiB, and a thousand children hold about 2 GiB.
+
+A service that has more to say sends a stream of messages of 64 KiB or less.
+
+When a message is larger than the limit, the call ends with `RESOURCE_EXHAUSTED`. The caller gets
+`CallError::Service` with this status. The text gives the size of the message, the limit, and if this side refused
+to send the message or to receive it. For example: "refused to send a message of 1048580 bytes: a message on a
+link is at most 65536 bytes".
+
+- The link checks each message where it sends and where it receives, on the calling side and on the serving side.
+  The service does not matter.
+- The link reads the prefix of each message as the data goes through. It does not keep the message.
+- The check uses the length in the prefix. Thus the link refuses a message at its first bytes.
+- In a response, the messages before the refused message arrive first. Then the call ends.
+- The far side stops the call. The handler stops, also the handler of a stream.
+- The link stays up. The other calls on the link continue.
+- `Manager::call` does not repeat a refused call, also with `Repeat::Safe`.
+- An engine that passes a call on checks the messages on its two links.
+- Each side uses its own limit. The setup exchange does not agree on a limit.
 
 ## Generated code
 
