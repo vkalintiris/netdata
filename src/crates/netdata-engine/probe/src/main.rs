@@ -13,6 +13,7 @@ use prost::Message;
 mod censuscheck;
 mod engine;
 mod linkcheck;
+mod load;
 mod movecheck;
 mod nodes;
 mod parents;
@@ -170,6 +171,12 @@ enum Command {
         #[command(flatten)]
         args: Box<censuscheck::CensusTwoParentsArgs>,
     },
+    /// The scale load: many nodes in one process, each a link manager that dials the parent
+    /// agent's port; a control socket reports and drives them. Until SIGTERM or `stop`.
+    Load {
+        #[command(flatten)]
+        args: load::LoadArgs,
+    },
 }
 
 /// The hand-over checks; they run only when `--agent` is given.
@@ -226,6 +233,7 @@ fn main() -> std::process::ExitCode {
         Command::TwoParentsFailover { args } => movecheck::two_parents_failover(&args),
         Command::CensusCheck { args } => censuscheck::census_check(&args),
         Command::CensusTwoParents { args } => censuscheck::census_two_parents(&args),
+        Command::Load { args } => load::load(&args),
     }
 }
 

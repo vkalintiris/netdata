@@ -37,10 +37,18 @@
 //! - `call <machine guid> <seconds>`: one `Echo` call to that node through
 //!   `Manager::call`, marked `Repeat::Safe`, within the given time, answered
 //!   with `ok <milliseconds> ...` followed by what `echo` prints after `ok`,
-//!   or `error <milliseconds> <reason>`.
+//!   or `error <milliseconds> <reason>`;
+//! - `each <seconds>`: one `Echo` to every node that dialled this engine (its
+//!   accepted links) through `Manager::each`, marked `Repeat::Safe`, within
+//!   the given time, answered with
+//!   `each <nodes> ok <n> min <us> median <us> p99 <us> max <us> ms <total>`
+//!   (the latencies of the calls that answered, in microseconds, each from
+//!   the start of its last attempt to its reply; the total in milliseconds),
+//!   `outcome <name> <n>` per other outcome, then `end`.
 //!
 //! A reason is the text of `netdata_engine_link::CallError`. The client
-//! waits for the answer of `census` and `call` as long as their time plus a
+//! waits for the answer of a request that names a time (`census`, `call`,
+//! `each`, and the load's `wait` and `echo-all`) as long as that time plus a
 //! margin.
 
 use std::io::{Read, Write};
@@ -53,14 +61,16 @@ use netdata_engine_link::lab::pb as lab;
 
 const CONTROL_SOCKET: &str = "control.sock";
 /// A UNIX socket path longer than this is cut silently by some systems.
-const MAX_SOCKET_PATH: usize = 100;
+pub(crate) const MAX_SOCKET_PATH: usize = 100;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 const CHANNEL_WAIT: Duration = Duration::from_secs(2);
 const ECHO_DEADLINE: Duration = Duration::from_secs(5);
 const COUNT_DEADLINE: Duration = Duration::from_secs(60);
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
-/// Beyond the time of a `census` or `call` request, for its answer to arrive.
+/// Beyond the time a request names, for its answer to arrive.
 const REPLY_MARGIN: Duration = Duration::from_secs(5);
+/// The load's `stall` starts every call within 10 s.
+const STALL_REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 const STOP_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(clap::Args)]
@@ -85,12 +95,14 @@ pub(crate) struct ControlArgs {
     #[arg(long)]
     control: PathBuf,
     /// The request: identity, links, hosts, echo <machine guid>, count <machine guid> <count> <size>,
-    /// census <seconds>, or call <machine guid> <seconds>.
+    /// census <seconds>, call <machine guid> <seconds> or each <seconds>; for the load: status,
+    /// wait <count> <seconds>, echo-all <seconds> <all|free|stalled>, stall <nodes> <streams> <size>,
+    /// unstall, close <count> or stop.
     #[arg(required = true, num_args = 1..)]
     request: Vec<String>,
 }
 
-fn socket_path(dir: &Path) -> PathBuf {
+pub(crate) fn socket_path(dir: &Path) -> PathBuf {
     dir.join(CONTROL_SOCKET)
 }
 
@@ -248,6 +260,10 @@ async fn answer(
             Ok(seconds) => call(node, peer, Duration::from_secs(seconds)).await,
             Err(_) => "error 0 the time must be a number of seconds\n".to_string(),
         },
+        ["each", seconds] => match seconds.parse() {
+            Ok(seconds) => each(node, Duration::from_secs(seconds)).await,
+            Err(_) => "error the time must be a number of seconds\n".to_string(),
+        },
         _ => "error unknown request\n".to_string(),
     }
 }
@@ -348,6 +364,95 @@ async fn call(node: &netdata_engine_rt::Node, peer: &str, within: Duration) -> S
     }
 }
 
+/// The word of a call's outcome in the control answers.
+pub(crate) fn call_outcome(err: &netdata_engine_link::CallError) -> &'static str {
+    match err {
+        netdata_engine_link::CallError::LinkLost => "link-lost",
+        netdata_engine_link::CallError::Unreachable => "unreachable",
+        netdata_engine_link::CallError::Refused(_) => "refused",
+        netdata_engine_link::CallError::DeadlineExceeded => "deadline",
+        netdata_engine_link::CallError::Cancelled => "cancelled",
+        netdata_engine_link::CallError::Unimplemented => "unimplemented",
+        netdata_engine_link::CallError::Service(_) => "service-error",
+    }
+}
+
+/// `min <us> median <us> p99 <us> max <us>`, by the nearest rank; `-` for
+/// each when there is none.
+pub(crate) fn latency_summary(latencies: &mut [Duration]) -> String {
+    if latencies.is_empty() {
+        return "min - median - p99 - max -".to_string();
+    }
+    latencies.sort();
+
+    let rank = |fraction: f64| {
+        let rank = (fraction * latencies.len() as f64).ceil() as usize;
+        latencies[rank.clamp(1, latencies.len()) - 1].as_micros()
+    };
+    format!(
+        "min {} median {} p99 {} max {}",
+        latencies[0].as_micros(),
+        rank(0.5),
+        rank(0.99),
+        latencies[latencies.len() - 1].as_micros()
+    )
+}
+
+/// One `Echo` to every node that dialled this engine, through `Manager::each`.
+async fn each(node: &netdata_engine_rt::Node, within: Duration) -> String {
+    let Some(manager) = node.manager() else {
+        return "error the engine has not attached yet\n".to_string();
+    };
+    let mut nodes = Vec::new();
+    for link in manager.links() {
+        if link.direction == netdata_engine_link::Direction::Accepted {
+            nodes.push(link.peer.machine_guid);
+        }
+    }
+
+    let started = Instant::now();
+    let outcomes = manager
+        .each(
+            &nodes,
+            within,
+            netdata_engine_link::Repeat::Safe,
+            |_, channel| async move {
+                let request = lab::EchoRequest {
+                    payload: b"probe".to_vec().into(),
+                    delay_ms: 0,
+                };
+                let attempt = Instant::now();
+                lab::lab_client::LabClient::new(channel)
+                    .echo(request)
+                    .await
+                    .map(|_| attempt.elapsed())
+            },
+        )
+        .await;
+    let millis = started.elapsed().as_millis();
+
+    let mut latencies = Vec::new();
+    let mut failed = std::collections::BTreeMap::new();
+    for outcome in outcomes {
+        match outcome {
+            Ok(latency) => latencies.push(latency),
+            Err(err) => *failed.entry(call_outcome(&err)).or_insert(0) += 1,
+        }
+    }
+
+    let mut reply = format!(
+        "each {} ok {} {} ms {millis}\n",
+        nodes.len(),
+        latencies.len(),
+        latency_summary(&mut latencies)
+    );
+    for (name, n) in failed {
+        reply.push_str(&format!("outcome {name} {n}\n"));
+    }
+    reply.push_str("end\n");
+    reply
+}
+
 async fn echo(node: &netdata_engine_rt::Node, peer: &str) -> String {
     let Some(manager) = node.manager() else {
         return "error the engine has not attached yet\n".to_string();
@@ -435,12 +540,17 @@ async fn count_from(node: &netdata_engine_rt::Node, peer: &str, count: u64, size
 // --------------------------------------------------------------------------------------------------------------------
 // the client side
 
-/// How long the client waits for the answer to `request`: the time a
-/// `census` or `call` request names plus a margin, else a fixed time.
+/// How long the client waits for the answer to `request`: the time the
+/// request names plus a margin, else a fixed time.
 fn reply_timeout(request: &str) -> Duration {
     let words: Vec<&str> = request.split_whitespace().collect();
     let seconds = match words.as_slice() {
-        ["census", seconds] | ["call", _, seconds] => seconds.parse::<u64>().ok(),
+        ["stall", ..] => return STALL_REPLY_TIMEOUT,
+        ["census", seconds]
+        | ["call", _, seconds]
+        | ["each", seconds]
+        | ["wait", _, seconds]
+        | ["echo-all", seconds, ..] => seconds.parse::<u64>().ok(),
         _ => None,
     };
 
