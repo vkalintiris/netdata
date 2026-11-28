@@ -32,6 +32,7 @@ jobs:
           files: |
             .github/workflows/rust-tests.yml
             src/crates/**
+            src/engine-channel/proto/**
           files_ignore: |
             **/*.md
             src/crates/**/metadata.yaml

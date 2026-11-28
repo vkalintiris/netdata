@@ -11,6 +11,10 @@ members = [
     "netdata-plugin/rt",
     "netdata-plugin/types",
 
+    # Engines: the local channel to the agent and its development probe.
+    "netdata-engine/channel",
+    "netdata-engine/probe",
+
     # OTel plugin: the supervisor binary, its worker processes and their IPC.
     "ferryboat",
     "file-lifecycle",
@@ -64,6 +68,9 @@ netdata-plugin-metrics = { path = "netdata-plugin/metrics" }
 netdata-plugin-protocol = { path = "netdata-plugin/protocol" }
 netdata-plugin-rt = { path = "netdata-plugin/rt" }
 netdata-plugin-types = { path = "netdata-plugin/types" }
+
+# Internal crates: engines.
+netdata-engine-channel = { path = "netdata-engine/channel" }
 
 # Internal crates: OTel plugin.
 ferryboat = { path = "ferryboat" }

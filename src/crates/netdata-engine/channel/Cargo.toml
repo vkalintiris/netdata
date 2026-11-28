@@ -1,0 +1,21 @@
+[package]
+name = "netdata-engine-channel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The engine's side of the local channel to the Netdata Agent"
+
+[lints]
+workspace = true
+
+[dependencies]
+libc = { workspace = true }
+prost = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+protoc-bin-vendored = { workspace = true }
+tempfile = { workspace = true }
+tonic-prost-build = { workspace = true }
