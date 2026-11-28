@@ -2321,6 +2321,7 @@ dependencies = [
 name = "netdata-engine-link"
 version = "0.1.3"
 dependencies = [
+ "futures-util",
  "h2",
  "hyper",
  "hyper-util",

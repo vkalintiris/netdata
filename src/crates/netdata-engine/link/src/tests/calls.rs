@@ -358,7 +358,7 @@ impl hyper::body::Body for OneFrame {
 async fn serving_side_ends_a_unary_call_past_its_deadline() {
     let lab = LabService::new();
     let mut running = lab.delayed_echoes();
-    let mut serving = crate::serve::Serving::new(lab.services(), &parent(), None);
+    let mut serving = crate::serve::Serving::new(lab.services(), &parent(), None, None);
 
     let message = prost::Message::encode_to_vec(&pb::EchoRequest {
         payload: Default::default(),

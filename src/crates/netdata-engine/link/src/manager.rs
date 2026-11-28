@@ -27,8 +27,18 @@ use crate::route::Hops;
 use crate::serve::Serving;
 use crate::{
     AcceptError, AcceptTls, Admission, ApiKey, CallError, Closed, DialError, DialTls, Direction,
-    Link, LinkChannel, LinkConfig, LocalNode, PeerNode, Refusal, Router, Services,
+    Link, LinkChannel, LinkConfig, LocalNode, NodeBelow, PeerNode, Refusal, Repeat, RequestId,
+    Router, Services,
 };
+
+/// The wait before the first repeat of a call, and before the first look
+/// again for a route; each later wait is twice as long, up to
+/// [`SPACING_MAX`].
+const SPACING_MIN: Duration = Duration::from_millis(100);
+const SPACING_MAX: Duration = Duration::from_secs(1);
+
+/// The most calls [`Manager::each`] keeps in flight at one time.
+const EACH_IN_FLIGHT: usize = 128;
 
 /// Times and limits of a manager.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,13 +117,29 @@ pub enum AdoptError {
 
 /// The links of one engine. Clones share the manager; dropping the last one
 /// closes every link and stops dialling, as [`Manager::shutdown`] does.
+///
+/// A handler finds a copy of the manager of its link in the request's
+/// extensions (`request.extensions().get::<Manager>()`). That copy, and its
+/// clones, do not own the links: they never keep them up. Once the engine
+/// drops its last own copy, or shuts the manager down, the links close and
+/// [`Manager::channel`], [`Manager::call`] and [`Manager::each`] answer
+/// [`CallError::Unreachable`] at once on every copy.
 #[derive(Clone)]
 pub struct Manager {
-    handle: Arc<Handle>,
+    inner: Inner,
 }
 
-// Tasks of the manager hold `Shared`, never `Handle`, so the last handle of
-// the caller is what ends them.
+#[derive(Clone)]
+enum Inner {
+    // A copy of the engine: the last one dropped shuts the manager down.
+    Own(Arc<Handle>),
+    // The copy in a request. Never turned into an owner; weak, so a copy a
+    // handler keeps holds nothing of the manager while it is not calling.
+    Request(Weak<Shared>),
+}
+
+// Tasks of the manager hold `Shared`, never `Handle`, and requests hold a
+// weak `Shared`, so the engine's last own copy is what ends them.
 struct Handle {
     shared: Arc<Shared>,
 }
@@ -126,8 +152,12 @@ impl Drop for Handle {
 
 impl std::fmt::Debug for Manager {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let own = matches!(self.inner, Inner::Own(_));
+        let local = self.shared().map(|shared| shared.local.clone());
+
         f.debug_struct("Manager")
-            .field("local", &self.handle.shared.local)
+            .field("local", &local)
+            .field("own", &own)
             .finish_non_exhaustive()
     }
 }
@@ -159,9 +189,17 @@ impl Manager {
             following: AtomicBool::new(false),
         };
         Manager {
-            handle: Arc::new(Handle {
+            inner: Inner::Own(Arc::new(Handle {
                 shared: Arc::new(shared),
-            }),
+            })),
+        }
+    }
+
+    /// What the manager shares; `None` once a request's copy outlived it.
+    fn shared(&self) -> Option<Arc<Shared>> {
+        match &self.inner {
+            Inner::Own(handle) => Some(handle.shared.clone()),
+            Inner::Request(shared) => shared.upgrade(),
         }
     }
 
@@ -175,7 +213,10 @@ impl Manager {
         tls: AcceptTls,
         admission: &A,
     ) -> Result<PeerNode, AdoptError> {
-        let shared = &self.handle.shared;
+        let Some(shared) = self.shared() else {
+            return Err(AdoptError::ShutDown);
+        };
+        let shared = &shared;
         if shared.stop.is_cancelled() {
             return Err(AdoptError::ShutDown);
         }
@@ -220,7 +261,9 @@ impl Manager {
     /// Keeps a link dialled to the target, for as long as the manager lives.
     /// Called once; a further call is ignored.
     pub fn follow(&self, target: tokio::sync::watch::Receiver<Option<DialTarget>>) {
-        let shared = &self.handle.shared;
+        let Some(shared) = self.shared() else {
+            return;
+        };
         if shared.following.swap(true, Ordering::SeqCst) {
             tracing::warn!("the link manager already follows a target; the new one is ignored");
             return;
@@ -250,8 +293,10 @@ impl Manager {
     ///    the calls on (a routed call goes down, so never the dialled link);
     /// 3. the link this engine dialled, when its peer is the node.
     ///
-    /// It waits up to `wait` for one; `CallError::Unreachable` otherwise.
-    /// Every call names the node in the metadata key [`crate::TARGET_KEY`].
+    /// It waits up to `wait` for one, looking again whenever a link comes or
+    /// goes and once more at the end; `CallError::Unreachable` otherwise, and
+    /// at once when the manager is shut down. Every call names the node in
+    /// the metadata key [`crate::TARGET_KEY`].
     ///
     /// The channel is bound to the link held now: once that link is replaced
     /// or lost its calls are `Unreachable`, and the caller asks again.
@@ -260,37 +305,220 @@ impl Manager {
         machine_guid: &str,
         wait: Duration,
     ) -> Result<LinkChannel, CallError> {
-        let shared = &self.handle.shared;
-        let key = machine_guid.to_ascii_lowercase();
-        let Ok(target) = tonic::codegen::http::HeaderValue::from_str(&key) else {
+        let Some(shared) = self.shared() else {
             return Err(CallError::Unreachable);
         };
-        let deadline = tokio::time::Instant::now() + wait;
+        let key = machine_guid.to_ascii_lowercase();
+        let deadline = deadline_after(wait);
 
-        // Subscribed before the first look, so no change is missed.
-        let mut changes = shared.changes.subscribe();
+        shared.wait_toward(&key, deadline, Looks::AtTheEnd).await
+    }
 
-        loop {
-            if let Some(link) = shared.toward(&key) {
-                return Ok(link.channel_to(target));
-            }
-            match tokio::time::timeout_at(deadline, changes.changed()).await {
-                Ok(Ok(())) => {}
-                Ok(Err(_)) | Err(_) => break,
-            }
+    /// One call to the node `machine_guid`, within `within`. `attempt` makes
+    /// a generated client from the channel it is given and calls it; the
+    /// manager may run it more than once:
+    ///
+    /// 1. one deadline (now plus `within`) and one request id for every
+    ///    attempt;
+    /// 2. every attempt takes a channel again (see [`Manager::channel`]), so
+    ///    a node that moved is followed; it waits for one as long as the time
+    ///    lasts, looking again at the spacing of rule 6 as well, and is
+    ///    [`CallError::Unreachable`] when none came;
+    /// 3. the channel adds the request id and a `grpc-timeout` of the time
+    ///    left to every call that has none of its own;
+    /// 4. an attempt still running when the time is used ends with
+    ///    [`CallError::DeadlineExceeded`];
+    /// 5. `Unreachable` is always tried again, [`CallError::LinkLost`] only
+    ///    with [`Repeat::Safe`]; every other outcome is returned;
+    /// 6. before another attempt the manager waits 100 ms, then twice as
+    ///    long each time, up to 1 s; when the time is used before the next
+    ///    attempt can start, the last attempt's outcome is returned;
+    /// 7. for a stream, the attempts end when the response starts; bound the
+    ///    stream with [`crate::with_deadline`].
+    ///
+    /// Once the manager is shut down, a call answers `Unreachable` at once;
+    /// a call already between attempts returns its last outcome.
+    pub async fn call<T, F, Fut>(
+        &self,
+        machine_guid: &str,
+        within: Duration,
+        repeat: Repeat,
+        mut attempt: F,
+    ) -> Result<T, CallError>
+    where
+        F: FnMut(LinkChannel) -> Fut,
+        Fut: Future<Output = Result<T, tonic::Status>>,
+    {
+        let deadline = deadline_after(within);
+
+        self.call_until(
+            machine_guid,
+            deadline,
+            RequestId::new(),
+            repeat,
+            &mut attempt,
+        )
+        .await
+    }
+
+    /// The same call to each node of `nodes`, by the rules of
+    /// [`Manager::call`], under one deadline (now plus `within`), each with a
+    /// request id of its own; `attempt` is given the node and the channel.
+    /// At most 128 calls are in flight at one time; a call that is slow
+    /// holds one of those places, not the calls behind it. The outcomes are
+    /// one per node, in the order of `nodes`, never fewer; a node given
+    /// twice is called twice.
+    ///
+    /// Meant for one call per link, as an engine that asks its direct
+    /// children: calls to many nodes behind one hop share the eight call
+    /// slots of that link.
+    pub async fn each<T, F, Fut>(
+        &self,
+        nodes: &[String],
+        within: Duration,
+        repeat: Repeat,
+        attempt: F,
+    ) -> Vec<Result<T, CallError>>
+    where
+        F: Fn(&str, LinkChannel) -> Fut,
+        Fut: Future<Output = Result<T, tonic::Status>>,
+    {
+        let deadline = deadline_after(within);
+        let attempt = &attempt;
+
+        let mut calls = Vec::with_capacity(nodes.len());
+        for (place, node) in nodes.iter().enumerate() {
+            let node = node.as_str();
+            calls.push(async move {
+                let mut one = |channel| attempt(node, channel);
+                let outcome = self
+                    .call_until(node, deadline, RequestId::new(), repeat, &mut one)
+                    .await;
+                (place, outcome)
+            });
         }
 
-        // A route can appear without any link changing: one last look.
-        match shared.toward(&key) {
-            Some(link) => Ok(link.channel_to(target)),
-            None => Err(CallError::Unreachable),
+        // In the order they end, so a slow call holds one of the places in
+        // flight and not the calls behind it; each outcome then takes the
+        // place of its node.
+        let mut ended = std::pin::pin!(futures_util::StreamExt::buffer_unordered(
+            futures_util::stream::iter(calls),
+            EACH_IN_FLIGHT,
+        ));
+        let mut outcomes = Vec::with_capacity(nodes.len());
+        outcomes.resize_with(nodes.len(), || None);
+        while let Some((place, outcome)) = futures_util::StreamExt::next(&mut ended).await {
+            outcomes[place] = Some(outcome);
+        }
+
+        let mut each = Vec::with_capacity(nodes.len());
+        for outcome in outcomes {
+            each.push(
+                outcome
+                    .unwrap_or_else(|| unreachable!("every call of `each` ends with an outcome")),
+            );
+        }
+        each
+    }
+
+    /// Every node below this one, with its next hop when known, as the
+    /// router lists them. Empty once a request's copy outlived the manager.
+    pub fn below(&self) -> Vec<NodeBelow> {
+        let Some(shared) = self.shared() else {
+            return Vec::new();
+        };
+
+        let mut below = shared.router.below();
+        for node in &mut below {
+            node.machine_guid.make_ascii_lowercase();
+            if let Some(next_hop) = &mut node.next_hop {
+                next_hop.make_ascii_lowercase();
+            }
+        }
+        below
+    }
+
+    /// The rules of [`Manager::call`], for one call whose deadline and
+    /// request id are given.
+    async fn call_until<T, F, Fut>(
+        &self,
+        machine_guid: &str,
+        deadline: tokio::time::Instant,
+        id: RequestId,
+        repeat: Repeat,
+        attempt: &mut F,
+    ) -> Result<T, CallError>
+    where
+        F: FnMut(LinkChannel) -> Fut,
+        Fut: Future<Output = Result<T, tonic::Status>>,
+    {
+        let key = machine_guid.to_ascii_lowercase();
+        let mut spacing = SPACING_MIN;
+
+        loop {
+            let err = match self.attempt(&key, deadline, id, attempt).await {
+                Ok(value) => return Ok(value),
+                Err(err) => err,
+            };
+
+            let again = match err {
+                CallError::Unreachable => true,
+                CallError::LinkLost => repeat == Repeat::Safe,
+                _ => false,
+            };
+            if !again {
+                return Err(err);
+            }
+
+            let Some(shared) = self.shared() else {
+                return Err(err);
+            };
+            let next = tokio::time::Instant::now() + spacing;
+            if shared.stop.is_cancelled() || next >= deadline {
+                return Err(err);
+            }
+            tokio::select! {
+                _ = shared.stop.cancelled() => return Err(err),
+                _ = tokio::time::sleep_until(next) => {}
+            }
+            spacing = (spacing * 2).min(SPACING_MAX);
+        }
+    }
+
+    /// One attempt of a call: a channel within the time, then `attempt` on
+    /// it, ended at the deadline.
+    async fn attempt<T, F, Fut>(
+        &self,
+        key: &str,
+        deadline: tokio::time::Instant,
+        id: RequestId,
+        attempt: &mut F,
+    ) -> Result<T, CallError>
+    where
+        F: FnMut(LinkChannel) -> Fut,
+        Fut: Future<Output = Result<T, tonic::Status>>,
+    {
+        let Some(shared) = self.shared() else {
+            return Err(CallError::Unreachable);
+        };
+        let channel = shared.wait_toward(key, deadline, Looks::Spaced).await?;
+        drop(shared);
+
+        let channel = channel.for_call(id, deadline);
+        match tokio::time::timeout_at(deadline, attempt(channel)).await {
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(status)) => Err(CallError::from(status)),
+            Err(_) => Err(CallError::DeadlineExceeded),
         }
     }
 
     /// The links held now: the dialled link first, if any, then the accepted
     /// ones. A node appears twice when a link in each direction is held.
     pub fn links(&self) -> Vec<PeerLink> {
-        let state = self.handle.shared.lock();
+        let Some(shared) = self.shared() else {
+            return Vec::new();
+        };
+        let state = shared.lock();
         let mut links = Vec::new();
 
         let accepted = state
@@ -307,20 +535,28 @@ impl Manager {
         links
     }
 
-    /// Changes whenever a link is adopted or lost.
+    /// Changes whenever a link is adopted or lost. Once a request's copy
+    /// outlived the manager, the receiver is closed.
     pub fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
-        self.handle.shared.changes.subscribe()
+        match self.shared() {
+            Some(shared) => shared.changes.subscribe(),
+            None => tokio::sync::watch::channel(0).1,
+        }
     }
 
-    /// Closes every link and stops dialling. Setups still running are closed
-    /// when they finish.
+    /// Closes every link and stops dialling, from any copy. Setups still
+    /// running are closed when they finish.
     pub fn shutdown(&self) {
-        self.handle.shared.shutdown();
+        if let Some(shared) = self.shared() {
+            shared.shutdown();
+        }
     }
 
     #[cfg(all(test, feature = "lab"))]
     pub(crate) fn setups_in_flight(&self) -> usize {
-        let shared = &self.handle.shared;
+        let Some(shared) = self.shared() else {
+            return 0;
+        };
         shared.config.max_setups - shared.setups.available_permits()
     }
 }
@@ -567,6 +803,62 @@ impl Shared {
         open(held)
     }
 
+    /// A channel toward `key` (lower case), waiting until `deadline` for
+    /// one: it looks again whenever a link comes or goes, and as `looks`
+    /// says, since a route can appear without any link changing. Unreachable
+    /// when none came, and at once when the manager is shut down.
+    async fn wait_toward(
+        &self,
+        key: &str,
+        deadline: tokio::time::Instant,
+        looks: Looks,
+    ) -> Result<LinkChannel, CallError> {
+        let Ok(target) = tonic::codegen::http::HeaderValue::from_str(key) else {
+            return Err(CallError::Unreachable);
+        };
+
+        // Subscribed before the first look, so no change is missed.
+        let mut changes = self.changes.subscribe();
+        let mut spacing = SPACING_MIN;
+
+        loop {
+            if self.stop.is_cancelled() {
+                return Err(CallError::Unreachable);
+            }
+            if let Some(link) = self.toward(key) {
+                return Ok(link.channel_to(target));
+            }
+
+            let wake = match looks {
+                Looks::AtTheEnd => deadline,
+                Looks::Spaced => {
+                    let wake = tokio::time::Instant::now() + spacing;
+                    spacing = (spacing * 2).min(SPACING_MAX);
+                    wake.min(deadline)
+                }
+            };
+            tokio::select! {
+                _ = self.stop.cancelled() => return Err(CallError::Unreachable),
+                changed = tokio::time::timeout_at(wake, changes.changed()) => match changed {
+                    Ok(Ok(())) => {}
+                    // The sender lives in `self`; it cannot be gone.
+                    Ok(Err(_)) => break,
+                    Err(_) if wake < deadline => {}
+                    Err(_) => break,
+                },
+            }
+        }
+
+        match looks {
+            Looks::AtTheEnd => match self.toward(key) {
+                Some(link) => Ok(link.channel_to(target)),
+                None => Err(CallError::Unreachable),
+            },
+            // A channel found at the deadline would leave its attempt no time.
+            Looks::Spaced => Err(CallError::Unreachable),
+        }
+    }
+
     /// The link a call for `target` goes on; see [`Manager::channel`].
     fn toward(&self, target: &str) -> Option<Link> {
         if let Some(link) = self.accepted_link(target) {
@@ -583,11 +875,21 @@ impl Shared {
         self.dialled_link(target)
     }
 
-    /// The serving side of a new link: this manager's services, and this
-    /// manager for the calls it passes on.
+    /// The serving side of a new link: this manager's services, this
+    /// manager for the calls it passes on, and a copy of it that does not
+    /// own the links for the handlers.
     fn serving(self: &Arc<Self>) -> Serving {
         let hops = Arc::downgrade(self) as Weak<dyn Hops>;
-        Serving::new(self.services.clone(), &self.local, Some(hops))
+        let manager = Manager {
+            inner: Inner::Request(Arc::downgrade(self)),
+        };
+
+        Serving::new(
+            self.services.clone(),
+            &self.local,
+            Some(hops),
+            Some(manager),
+        )
     }
 
     fn shutdown(&self) {
@@ -636,6 +938,28 @@ impl Shared {
         )
         .await?;
         Ok(link)
+    }
+}
+
+/// When [`Shared::wait_toward`] looks for a route besides the changes of
+/// links.
+#[derive(Debug, Clone, Copy)]
+enum Looks {
+    /// Once more at the deadline, as [`Manager::channel`] does.
+    AtTheEnd,
+    /// After 100 ms, then twice as long each time up to 1 s, as an attempt
+    /// of [`Manager::call`] does, so a route that appears is used while time
+    /// is left.
+    Spaced,
+}
+
+/// Now plus `wait`; a wait too long for the clock is about thirty years.
+fn deadline_after(wait: Duration) -> tokio::time::Instant {
+    let now = tokio::time::Instant::now();
+
+    match now.checked_add(wait) {
+        Some(deadline) => deadline,
+        None => now + Duration::from_secs(86_400 * 365 * 30),
     }
 }
 
@@ -904,7 +1228,7 @@ mod tests {
     #[test]
     fn reservation_is_released_when_dropped() {
         let manager = manager(SMALL);
-        let shared = manager.handle.shared.clone();
+        let shared = manager.shared().unwrap();
 
         let first = shared.reserve(LARGE).unwrap();
         let busy = shared.reserve(LARGE).map(|_| ()).unwrap_err();

@@ -18,6 +18,9 @@ pub const REQUEST_ID_KEY: &str = "nd-request-id";
 /// others.
 pub const TARGET_KEY: &str = "nd-target";
 
+/// The metadata key of a call's time, as gRPC over HTTP/2 defines it.
+pub(crate) const GRPC_TIMEOUT_KEY: &str = "grpc-timeout";
+
 /// The metadata key of a passed call's path: the machine GUIDs of the origin
 /// and of every engine that passed the call on, in order, separated by
 /// commas. Engines write it; a caller never sets it.
@@ -65,6 +68,26 @@ pub enum CallError {
     #[error("the far service answered {:?}: {}", .0.code(), .0.message())]
     Service(tonic::Status),
 }
+
+/// Whether [`crate::Manager::call`] may send a call again after its link was
+/// lost under it. A call that was never delivered ([`CallError::Unreachable`])
+/// is sent again in both cases, until its time is used.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Repeat {
+    /// The far side may not do the work twice: a lost link ends the call
+    /// with [`CallError::LinkLost`].
+    #[default]
+    NotDelivered,
+    /// Doing the work twice is harmless: a lost link is tried again. Every
+    /// attempt carries the same request id, so the service can tell.
+    Safe,
+}
+
+/// The instant at which the serving side ends a call it serves here. It is
+/// in the request's extensions when the caller sent a `grpc-timeout`; a
+/// handler that calls other nodes gives them less time than this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Deadline(pub tokio::time::Instant);
 
 /// The classification. A status that carries the mark [`RELAY_KEY`] is an
 /// engine's answer about a call it did not deliver, whatever its code:
@@ -216,6 +239,36 @@ impl fmt::Display for RequestId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(&self.0.hyphenated(), f)
     }
+}
+
+/// `timeout` as a `grpc-timeout` value: at most eight digits, in the finest
+/// unit that fits, as tonic writes it.
+pub(crate) fn grpc_timeout_value(
+    timeout: std::time::Duration,
+) -> tonic::codegen::http::HeaderValue {
+    const MAX: u128 = 99_999_999;
+
+    let units = [
+        (timeout.as_nanos(), 'n'),
+        (timeout.as_micros(), 'u'),
+        (timeout.as_millis(), 'm'),
+        (u128::from(timeout.as_secs()), 'S'),
+        (u128::from(timeout.as_secs() / 60), 'M'),
+    ];
+    let mut text = None;
+    for (value, unit) in units {
+        if value <= MAX {
+            text = Some(format!("{value}{unit}"));
+            break;
+        }
+    }
+    let text = text.unwrap_or_else(|| {
+        let hours = u128::from(timeout.as_secs() / 3600).min(MAX);
+        format!("{hours}H")
+    });
+
+    tonic::codegen::http::HeaderValue::from_str(&text)
+        .unwrap_or_else(|_| unreachable!("digits and a unit are a valid header value"))
 }
 
 /// Bounds a response stream on the caller's side: when `deadline` passes, the

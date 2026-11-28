@@ -13,6 +13,7 @@ workspace = true
 lab = ["dep:tonic-prost"]
 
 [dependencies]
+futures-util = { workspace = true }
 h2 = { workspace = true }
 hyper = { workspace = true }
 hyper-util = { workspace = true, features = ["tokio"] }

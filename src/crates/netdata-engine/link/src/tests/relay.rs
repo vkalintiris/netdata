@@ -38,6 +38,20 @@ impl Router for Table {
     fn next_hop(&self, target: &str) -> Option<String> {
         self.0.lock().unwrap().get(target).cloned()
     }
+
+    fn below(&self) -> Vec<NodeBelow> {
+        let table = self.0.lock().unwrap();
+        let mut below = Vec::new();
+        for (machine_guid, next_hop) in table.iter() {
+            below.push(NodeBelow {
+                machine_guid: machine_guid.clone(),
+                next_hop: Some(next_hop.clone()),
+            });
+        }
+
+        below.sort_by(|a, b| a.machine_guid.cmp(&b.machine_guid));
+        below
+    }
 }
 
 /// One engine: a manager serving its own lab service, accepting links on a
@@ -77,7 +91,7 @@ impl Engine {
     }
 
     /// The next hop toward `target` is `next`.
-    fn route(&self, target: &str, next: &str) {
+    pub(super) fn route(&self, target: &str, next: &str) {
         let mut table = self.table.0.lock().unwrap();
         table.insert(target.to_owned(), next.to_owned());
     }
@@ -93,7 +107,7 @@ impl Engine {
     }
 
     /// Stops dialling; the link dialled to the parent closes.
-    fn undial(&self) {
+    pub(super) fn undial(&self) {
         let targets = self.target.as_ref().expect("this engine dials no parent");
         targets.send(None).unwrap();
     }
@@ -273,7 +287,11 @@ async fn a_passed_stream_arrives_whole_and_b_holds_no_backlog() {
 }
 
 /// Waits until a lab counter reads `n`.
-async fn reaches(running: &mut tokio::sync::watch::Receiver<usize>, n: usize, within: Duration) {
+pub(super) async fn reaches(
+    running: &mut tokio::sync::watch::Receiver<usize>,
+    n: usize,
+    within: Duration,
+) {
     let reached = tokio::time::timeout(within, running.wait_for(|now| *now == n)).await;
     reached
         .unwrap_or_else(|_| panic!("the counter did not reach {n}"))
@@ -531,7 +549,7 @@ async fn raw_parent(child: &mut Engine) -> Link {
 }
 
 /// `n` machine GUIDs that name no engine.
-fn strangers(n: usize) -> Vec<String> {
+pub(super) fn strangers(n: usize) -> Vec<String> {
     (0..n)
         .map(|i| format!("00000000-0000-4000-8000-{:012x}", 0x100 + i))
         .collect()

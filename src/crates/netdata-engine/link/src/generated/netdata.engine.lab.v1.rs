@@ -16,6 +16,10 @@ pub struct EchoReply {
     /// The request id the handler saw.
     #[prost(string, tag = "3")]
     pub request_id: ::prost::alloc::string::String,
+    /// The time the handler had left when it started, by the deadline it found
+    /// in its request; absent when it found none.
+    #[prost(uint64, optional, tag = "4")]
+    pub deadline_left_ms: ::core::option::Option<u64>,
 }
 /// Who sent the call, as the serving engine knows it.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -110,6 +114,40 @@ pub struct FailRequest {
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct FailReply {}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct AskRequest {
+    /// The machine GUID of the node to call.
+    #[prost(string, tag = "1")]
+    pub target: ::prost::alloc::string::String,
+    /// The time of each call.
+    #[prost(uint32, tag = "2")]
+    pub within_ms: u32,
+    /// When not 0: after the first call, the task waits this long and calls
+    /// again. The task runs on when the link of this call closes, so the second
+    /// call shows what the manager in a request does after its engine dropped
+    /// the manager.
+    #[prost(uint32, tag = "3")]
+    pub again_after_ms: u32,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct AskReply {
+    #[prost(message, repeated, tag = "1")]
+    pub asked: ::prost::alloc::vec::Vec<Asked>,
+}
+/// One call of an Ask task.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct Asked {
+    /// "ok", or the outcome: "link_lost", "unreachable", "refused",
+    /// "deadline_exceeded", "cancelled", "unimplemented", "service".
+    #[prost(string, tag = "1")]
+    pub outcome: ::prost::alloc::string::String,
+    /// The payload of the reply, when the outcome is "ok".
+    #[prost(bytes = "bytes", tag = "2")]
+    pub payload: ::prost::bytes::Bytes,
+    /// How long the call took.
+    #[prost(uint64, tag = "3")]
+    pub elapsed_ms: u64,
+}
 /// Generated client implementations.
 pub mod lab_client {
     #![allow(
@@ -297,6 +335,29 @@ pub mod lab_client {
                 .insert(GrpcMethod::new("netdata.engine.lab.v1.Lab", "Fail"));
             self.inner.unary(req, path, codec).await
         }
+        /// Calls Echo at another node through the link manager the handler finds in
+        /// its request, from a task the handler starts, and returns the outcomes.
+        pub async fn ask(
+            &mut self,
+            request: impl tonic::IntoRequest<super::AskRequest>,
+        ) -> std::result::Result<tonic::Response<super::AskReply>, tonic::Status> {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/netdata.engine.lab.v1.Lab/Ask",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(GrpcMethod::new("netdata.engine.lab.v1.Lab", "Ask"));
+            self.inner.unary(req, path, codec).await
+        }
     }
 }
 /// Generated server implementations.
@@ -344,6 +405,12 @@ pub mod lab_server {
             &self,
             request: tonic::Request<super::FailRequest>,
         ) -> std::result::Result<tonic::Response<super::FailReply>, tonic::Status>;
+        /// Calls Echo at another node through the link manager the handler finds in
+        /// its request, from a task the handler starts, and returns the outcomes.
+        async fn ask(
+            &self,
+            request: tonic::Request<super::AskRequest>,
+        ) -> std::result::Result<tonic::Response<super::AskReply>, tonic::Status>;
     }
     /// A service for tests and for the development probe. It belongs to no engine;
     /// it exists to exercise links.
@@ -586,6 +653,49 @@ pub mod lab_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = FailSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/netdata.engine.lab.v1.Lab/Ask" => {
+                    #[allow(non_camel_case_types)]
+                    struct AskSvc<T: Lab>(pub Arc<T>);
+                    impl<T: Lab> tonic::server::UnaryService<super::AskRequest>
+                    for AskSvc<T> {
+                        type Response = super::AskReply;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::AskRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as Lab>::ask(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = AskSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(

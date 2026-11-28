@@ -5,7 +5,9 @@ use std::task::{Context, Poll};
 
 use tonic::codegen::{Service, http};
 
-use crate::call::{LinkClosed, REQUEST_ID_KEY, RequestId, TARGET_KEY};
+use crate::call::{
+    GRPC_TIMEOUT_KEY, LinkClosed, REQUEST_ID_KEY, RequestId, TARGET_KEY, grpc_timeout_value,
+};
 use crate::link::Shared;
 
 /// A gRPC channel whose calls go over one link. Cloneable; works with any
@@ -13,6 +15,10 @@ use crate::link::Shared;
 /// [`REQUEST_ID_KEY`], a new UUID, and [`TARGET_KEY`], the node the channel
 /// was made for (the far node of the link, or a node behind it). Calls fail
 /// once the link is closed; the channel never reconnects.
+///
+/// The channel that [`crate::Manager::call`] gives an attempt adds the
+/// request id of that call instead of a new one, and a `grpc-timeout` of
+/// the time the call has left, to every call that has none of its own.
 #[derive(Clone)]
 pub struct LinkChannel {
     inner: tonic::transport::Channel,
@@ -22,6 +28,15 @@ pub struct LinkChannel {
     // The inner channel can no longer take calls; they fail as on a closed
     // link, since none of them would be sent.
     broken: bool,
+    // The call of the manager this channel was given to.
+    call: Option<CallScope>,
+}
+
+/// What a channel of [`crate::Manager::call`] adds to its calls.
+#[derive(Debug, Clone, Copy)]
+struct CallScope {
+    id: RequestId,
+    deadline: tokio::time::Instant,
 }
 
 impl std::fmt::Debug for LinkChannel {
@@ -44,7 +59,15 @@ impl LinkChannel {
             shared,
             target,
             broken: false,
+            call: None,
         }
+    }
+
+    /// This channel for one call of the manager: its calls carry `id` and
+    /// the time left until `deadline`, unless they have their own.
+    pub(crate) fn for_call(mut self, id: RequestId, deadline: tokio::time::Instant) -> LinkChannel {
+        self.call = Some(CallScope { id, deadline });
+        self
     }
 
     fn sendable(&self) -> bool {
@@ -82,7 +105,19 @@ impl Service<http::Request<tonic::body::Body>> for LinkChannel {
 
         let headers = request.headers_mut();
         if !headers.contains_key(REQUEST_ID_KEY) {
-            headers.insert(REQUEST_ID_KEY, RequestId::new().header_value());
+            let id = match &self.call {
+                Some(call) => call.id,
+                None => RequestId::new(),
+            };
+            headers.insert(REQUEST_ID_KEY, id.header_value());
+        }
+        if let Some(call) = &self.call
+            && !headers.contains_key(GRPC_TIMEOUT_KEY)
+        {
+            let left = call
+                .deadline
+                .saturating_duration_since(tokio::time::Instant::now());
+            headers.insert(GRPC_TIMEOUT_KEY, grpc_timeout_value(left));
         }
         if !headers.contains_key(TARGET_KEY) {
             headers.insert(TARGET_KEY, self.target.clone());

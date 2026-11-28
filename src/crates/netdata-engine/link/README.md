@@ -36,9 +36,11 @@ for its log. A refusal made with `Refusal::busy` gives the dialler "busy" in its
   host name, the direction of the link), the node where the call started, and if an engine passed the call on. The
   check of `Callers` uses it, and a service can use it for finer rules. See "Passing calls on" below.
 - `Manager`: the links of one engine. See "The manager" below.
-- `Router` and `NoRoutes`: the manager asks a `Router` for the next hop toward a node below this node. `NoRoutes`
-  knows no node.
-- `CallError`, `RequestId` and `with_deadline`: see "Calls" below.
+- `Manager::call`, `Manager::each` and `Repeat`: calls through the manager that the manager repeats when it is
+  safe. See "Calls through the manager" below.
+- `Router` and `NoRoutes`: the manager asks a `Router` for the next hop toward a node below this node, and for the
+  list of the nodes below this node (`NodeBelow`). `NoRoutes` knows no node.
+- `CallError`, `RequestId`, `Deadline` and `with_deadline`: see "Calls" below.
 - `dial_setup` and `accept_setup`: only the setup exchange. They return an `Established` link: the far node, the
   agreed version, and the byte stream after the answer.
 - `server_config` and `client_config`: TLS configurations. The client checks the certificate of the parent in the
@@ -47,7 +49,10 @@ for its log. A refusal made with `Refusal::busy` gives the dialler "busy" in its
 - With the feature `lab`: `lab::LabService`, a small gRPC service for tests and for the development probe. It
   echoes a message (after a delay, when asked), sends a stream, holds a stream open, and fails with a status that
   you choose. It counts its `Hold` handlers and its delayed `Echo` handlers that run, so a test can see a handler
-  stop. `LabService::services` gives it for `Callers::Any`, because it is a lab.
+  stop. It keeps the request id of each `Echo` and `Fail` handler that starts, so a test can count the runs of a
+  call. An `Echo` reply tells how much time the handler had, by the deadline in its request. `Ask` calls `Echo`
+  on another node through the manager in its request, from a task that the handler starts, and keeps the outcome
+  of each call. `LabService::services` gives it for `Callers::Any`, because it is a lab.
 
 ## Services
 
@@ -104,7 +109,8 @@ side, it gives `LinkLost`, because that value is the careful one.
 ### Request ids
 
 Each call has a request id, a UUID, in the metadata key `nd-request-id`. `LinkChannel` adds a new id when the call
-has no id. You can set your own id, for example to send the same id again when you repeat a call.
+has no id. You can set your own id, for example to send the same id again when you repeat a call. `Manager::call`
+does this for you: each attempt of one call has the same id.
 
 The serving side gives the handler the id as a `RequestId` in the request extensions, next to `Caller`. When the id
 from the far side is not a UUID, the serving side uses a new id in its place. The id is only for logs and for the
@@ -121,6 +127,79 @@ Set a deadline on a call with `tonic::Request::set_timeout`. The call then has t
 - On the calling side, tonic stops waiting for the first answer when the deadline passes. tonic does not stop a
   response stream. Use `with_deadline` on the stream: when the deadline passes, it gives `DeadlineExceeded` and
   drops the stream. This cancels the call.
+- `Manager::call` sets the `grpc-timeout` of each attempt to the time that is left. A call that has its own
+  `grpc-timeout` keeps it.
+
+### Calls through the manager
+
+`Manager::call` makes one call to one node within a time. Give it the node, the time, a `Repeat`, and a closure.
+The closure gets a `LinkChannel`, makes a generated client from it, and calls it:
+
+```rust
+let reply = manager
+    .call(&node, Duration::from_secs(5), netdata_engine_link::Repeat::Safe, |channel| async move {
+        MyServiceClient::new(channel).my_method(request.clone()).await
+    })
+    .await?;
+```
+
+The manager can run the closure more than one time. These are the rules:
+
+1. One call has one deadline (now plus the time) and one request id. All attempts use them.
+2. Each attempt gets a channel from the manager again. Thus the call follows a node that moved to a different
+   parent. The attempt waits for a route for the time that is left, and gives `Unreachable` when no route comes.
+3. The channel adds the request id and a `grpc-timeout` of the time that is left to each call. A call that has
+   its own id or `grpc-timeout` keeps them. Your closure does not set them.
+4. When the time ends during an attempt, the attempt stops and the call gives `DeadlineExceeded`.
+5. The manager tries `Unreachable` again. It tries `LinkLost` again only with `Repeat::Safe`. It gives all other
+   outcomes to you at once.
+6. Before the next attempt, the manager waits 100 ms. Each wait is two times longer, up to 1 second. When the time
+   ends before the next attempt can start, you get the outcome of the last attempt.
+7. For a response stream, the attempts stop when the response starts. Use `with_deadline` on the stream.
+
+`Repeat` has two values:
+
+- `NotDelivered` (the default): the far side must not do the work two times. Use it when you do not know.
+- `Safe`: the far side can do the work two times, or it knows a repeat by its request id.
+
+Each outcome tells you this:
+
+- `Ok`: an attempt got the answer. With `Safe`, an earlier attempt can also have done the work.
+- `LinkLost`: with `NotDelivered`, the link went away after the call was sent, and the far side possibly did the
+  work. With `Safe`, you get it only when the time ended before the next attempt.
+- `Unreachable`: the last attempt did not get to the node. With `NotDelivered`, no attempt got to the node. With
+  `Safe`, an earlier attempt can have got to the node before its link was lost.
+- `DeadlineExceeded`: the time ended during an attempt. The far side possibly did the work, or a part of it.
+- `Refused`, `Unimplemented`, `Cancelled`, `Service`: the far side answered. The manager did not try again.
+
+When the manager is shut down, a new call gives `Unreachable` at once. A call that waits between two attempts
+gives the outcome of its last attempt at once.
+
+`Manager::each` makes the same call to each node of a list. The calls have one deadline, and each call has its own
+request id and the rules above. The closure also gets the node. You get one outcome for each node, in the order of
+the list, also for a node that is two times in the list. At most 128 calls run at the same time. A slow call
+keeps one of these 128 places, and the calls after it start when a different place is free. Use `each` for one
+call on each link, for example to ask the direct children of this node. Calls to many nodes behind one hop share
+the 8 call slots of that link.
+
+`Manager::below` gives each node below this node and its next hop, when the router knows it. A direct child is
+its own next hop.
+
+### What a handler gets
+
+The serving side puts these in the extensions of each request that a service of this node serves:
+
+- `Caller` and `RequestId` (see above).
+- `Manager`: the manager of the link, when the link has a manager. Get it with
+  `request.extensions().get::<netdata_engine_link::Manager>()`. A handler uses it to call other nodes. A link made
+  with `dial` or `accept` has no manager.
+- `Deadline`: the time at which the serving side ends the call, when the caller set a `grpc-timeout`. A handler
+  that calls other nodes gives them less time than this.
+
+The manager in a request does not keep the links up. This is also true for its clones. When the engine drops its
+own last `Manager`, or calls `shutdown`, the links close. Then `channel`, `call` and `each` on the copy in a request
+give `Unreachable` at once. The handler of a call stops when the link of the call closes. A task that the handler
+started continues, but its copy of the manager cannot keep the links up.
 
 ## The manager
 
@@ -140,12 +219,14 @@ engine gives to the far engines, a `Router`, and a `ManagerConfig`.
   3. the link that this engine dialled, when the node is the far node of that link.
 
   It waits for one of them for the time that you give. Then it looks one more time, because a route can come without
-  a change of links, and gives `CallError::Unreachable`. The channel belongs to the link of that moment. When that
-  link closes, its calls give `Unreachable`, and you must ask for a new channel.
+  a change of links, and gives `CallError::Unreachable`. When the manager is shut down, it gives `Unreachable` at
+  once. The channel belongs to the link of that moment. When that link closes, its calls give `Unreachable`, and you
+  must ask for a new channel.
+- `call`, `each` and `below`: see "Calls through the manager" above.
 - `links` gives the links that the manager holds now. A node can be in the list two times, one time for each
   direction. `changes` tells you when a link comes or goes.
-- `shutdown` closes all links and stops dialling. When you drop the last `Manager`, the same occurs. No task of the
-  manager stays after that.
+- `shutdown` closes all links and stops dialling. You can call it on any copy. When you drop the last `Manager` of
+  the engine, the same occurs. The copies in requests do not count. No task of the manager stays after that.
 
 ### One link for each streaming relation
 

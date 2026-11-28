@@ -195,7 +195,7 @@ pub async fn accept<A: Admission>(
     services: Services,
     config: &LinkConfig,
 ) -> Result<Link, AcceptError> {
-    let serving = Serving::new(services, local, None);
+    let serving = Serving::new(services, local, None, None);
     accept_with(tcp, client_ip, tls, local, admission, serving, config).await
 }
 
@@ -226,7 +226,7 @@ pub async fn dial(
     services: Services,
     config: &LinkConfig,
 ) -> Result<Link, DialError> {
-    let serving = Serving::new(services, local, None);
+    let serving = Serving::new(services, local, None, None);
     dial_with(tcp, tls, local, api_key, serving, config).await
 }
 

@@ -945,13 +945,13 @@ async fn the_table_is_replaced_by_each_whole_set() {
 }
 
 // The router names the next hop of a present host whose sender said who it
-// is, and nothing for any other target.
+// is, and nothing for any other target; the manager lists the present hosts.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_router_answers_from_the_table() {
     let agent = StandIn::start();
     let node = spawn_node(&agent);
     agent.attach(NODE_GUID, None).await;
-    manager_of(&node).await;
+    let manager = manager_of(&node).await;
 
     let (direct, behind, unnamed, went) = (guid(0xa), guid(0xb), guid(0xc), guid(0xd));
     let via = guid(0x100);
@@ -989,6 +989,18 @@ async fn the_router_answers_from_the_table() {
         None,
     ];
     assert_eq!(answers, expected);
+
+    // The listing: every present host with its next hop, without this node.
+    let below = |machine_guid: &str, next_hop: Option<&str>| netdata_engine_link::NodeBelow {
+        machine_guid: machine_guid.to_owned(),
+        next_hop: next_hop.map(str::to_owned),
+    };
+    let expected = vec![
+        below(&direct, Some(&direct)),
+        below(&behind, Some(&via)),
+        below(&unnamed, None),
+    ];
+    assert_eq!(manager.below(), expected);
 }
 
 // The manager asks the node's table: a call that names a host behind a

@@ -14,8 +14,9 @@ The link crate does not use the channel crate. This crate uses both.
 2. Call `Node::spawn` with the config and the gRPC services that the engine gives to other engines, as
    `netdata_engine_link::Services`. Each service in it says who can call it. Call `Node::spawn` inside a tokio
    runtime. The node attaches to the agent and says that it accepts links.
-3. Call `Node::wait_manager` to get the link manager. Use it to call other engines (`Manager::channel`) and to see
-   the links (`Manager::links`).
+3. Call `Node::wait_manager` to get the link manager. Use it to call other engines (`Manager::call`,
+   `Manager::each`, `Manager::channel`) and to see the links (`Manager::links`). A handler of a service finds the
+   manager in its request; see the README of the link crate.
 4. Drop the last `Node`, or call `Node::shutdown`, to stop. The node then closes all links, stops dialling and
    detaches from the agent. No task of the node stays after that. `Node::stopped` tells you when this is done, and
    why the node stopped.
@@ -69,8 +70,9 @@ The table changes in these ways:
 - When the agent goes away, the table stays as it is.
 
 The node gives the table to the link manager as its router. For a call that names a host, the router gives the next
-hop of that host, and the manager sends the call on the link from that next hop. `Node::hosts` gives a copy of the
-table.
+hop of that host, and the manager sends the call on the link from that next hop. The router also gives the list of
+the hosts in the table, sorted by machine GUID, each with its next hop when known (`Manager::below`). `Node::hosts`
+gives a copy of the table.
 
 The router gives no next hop, so the call is unreachable, for:
 

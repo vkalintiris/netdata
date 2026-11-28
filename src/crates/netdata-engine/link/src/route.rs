@@ -3,6 +3,17 @@
 
 use crate::LinkChannel;
 
+/// One node below this one, as the router knows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeBelow {
+    /// The node's machine GUID, in lower case.
+    pub machine_guid: String,
+    /// The machine GUID of the neighbour below this node that is the next
+    /// hop toward the node, in lower case; `None` when it is not known. A
+    /// direct child is its own next hop.
+    pub next_hop: Option<String>,
+}
+
 /// The route toward the nodes below this one. A manager asks it for the next
 /// hop of a call that names a node it has no link to.
 pub trait Router: Send + Sync + 'static {
@@ -10,6 +21,11 @@ pub trait Router: Send + Sync + 'static {
     /// toward `target`; `None` when `target` is not below this node or its
     /// next hop is not known. `target` is in lower case.
     fn next_hop(&self, target: &str) -> Option<String>;
+
+    /// Every node below this one, with its next hop when known. A service
+    /// that asks its direct children uses it to name the nodes behind a
+    /// child that did not answer.
+    fn below(&self) -> Vec<NodeBelow>;
 }
 
 /// A router that knows no node.
@@ -19,6 +35,10 @@ pub struct NoRoutes;
 impl Router for NoRoutes {
     fn next_hop(&self, _target: &str) -> Option<String> {
         None
+    }
+
+    fn below(&self) -> Vec<NodeBelow> {
+        Vec::new()
     }
 }
 

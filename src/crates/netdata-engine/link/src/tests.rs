@@ -17,6 +17,8 @@ mod manager;
 #[cfg(feature = "lab")]
 mod relay;
 #[cfg(feature = "lab")]
+mod repeats;
+#[cfg(feature = "lab")]
 mod services;
 
 use crate::setup::{accept_with_versions, dial_with_versions, read_opening, starts_tls};
@@ -699,6 +701,37 @@ fn grpc_timeout_is_read_as_tonic_reads_it() {
     }
     let none = tonic::codegen::http::HeaderMap::new();
     assert_eq!(crate::serve::grpc_timeout(&none), None);
+}
+
+// The value a manager's channel writes: the finest unit of at most eight
+// digits, which the serving side reads back as written.
+#[test]
+fn grpc_timeout_is_written_as_tonic_writes_it() {
+    let cases = [
+        (Duration::from_nanos(9), "9n"),
+        (Duration::from_millis(500), "500000u"),
+        (Duration::from_secs(30), "30000000u"),
+        (Duration::from_secs(3600), "3600000m"),
+        (Duration::from_secs(200_000), "200000S"),
+        (Duration::from_secs(99_999_999 * 60), "99999999M"),
+        (Duration::MAX, "99999999H"),
+    ];
+
+    for (timeout, expected) in cases {
+        let value = crate::call::grpc_timeout_value(timeout);
+        assert_eq!(value, expected, "{timeout:?}");
+
+        let mut headers = tonic::codegen::http::HeaderMap::new();
+        headers.insert("grpc-timeout", value);
+        let read = crate::serve::grpc_timeout(&headers).unwrap();
+        // A time beyond the largest value is cut to it.
+        if timeout != Duration::MAX {
+            assert!(
+                read <= timeout && timeout - read < Duration::from_secs(60),
+                "{timeout:?}"
+            );
+        }
+    }
 }
 
 /// Names the far side may not send, around a valid `machine_guid`:

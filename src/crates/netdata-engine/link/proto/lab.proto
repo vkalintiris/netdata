@@ -14,6 +14,9 @@ service Lab {
   rpc Hold(HoldRequest) returns (stream HoldChunk);
   // Fails with the status asked for.
   rpc Fail(FailRequest) returns (FailReply);
+  // Calls Echo at another node through the link manager the handler finds in
+  // its request, from a task the handler starts, and returns the outcomes.
+  rpc Ask(AskRequest) returns (AskReply);
 }
 
 message EchoRequest {
@@ -27,6 +30,9 @@ message EchoReply {
   Caller caller = 2;
   // The request id the handler saw.
   string request_id = 3;
+  // The time the handler had left when it started, by the deadline it found
+  // in its request; absent when it found none.
+  optional uint64 deadline_left_ms = 4;
 }
 
 // Who sent the call, as the serving engine knows it.
@@ -72,3 +78,30 @@ message FailRequest {
 }
 
 message FailReply {}
+
+message AskRequest {
+  // The machine GUID of the node to call.
+  string target = 1;
+  // The time of each call.
+  uint32 within_ms = 2;
+  // When not 0: after the first call, the task waits this long and calls
+  // again. The task runs on when the link of this call closes, so the second
+  // call shows what the manager in a request does after its engine dropped
+  // the manager.
+  uint32 again_after_ms = 3;
+}
+
+message AskReply {
+  repeated Asked asked = 1;
+}
+
+// One call of an Ask task.
+message Asked {
+  // "ok", or the outcome: "link_lost", "unreachable", "refused",
+  // "deadline_exceeded", "cancelled", "unimplemented", "service".
+  string outcome = 1;
+  // The payload of the reply, when the outcome is "ok".
+  bytes payload = 2;
+  // How long the call took.
+  uint64 elapsed_ms = 3;
+}

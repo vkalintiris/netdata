@@ -43,6 +43,22 @@
 //! machine GUID; a second link from a peer is refused as busy. Two engines
 //! that dial each other keep two links, one per direction.
 //!
+//! [`Manager::call`] makes one call to a node within a time, and repeats it
+//! where that is safe: a call that was never delivered
+//! ([`CallError::Unreachable`]) is tried again until the time is used, a
+//! call whose link was lost ([`CallError::LinkLost`]) only when the caller
+//! marked it [`Repeat::Safe`], nothing else. Every attempt takes a channel
+//! again, so a node that moved is followed, and carries the same request id
+//! and the time left. [`Manager::each`] makes the same call to each node of
+//! a list and returns one outcome per node, in order. [`Manager::below`]
+//! lists the nodes below this one, as the [`Router`] knows them.
+//!
+//! A handler finds the [`Manager`] of its link in the request's extensions,
+//! when the link has one, and the call's [`Deadline`] when the caller set a
+//! time. The manager in a request does not own the links: once the engine
+//! drops its own manager or shuts it down, the links close and every call
+//! through the request's copy is unreachable at once.
+//!
 //! A call names the node that must serve it, in the metadata key
 //! [`TARGET_KEY`]. [`Manager::channel`] reaches a node through the link the
 //! node dialled, or the link the next hop its [`Router`] names dialled, or
@@ -77,15 +93,15 @@ pub mod lab;
 mod tests;
 
 pub use call::{
-    CallError, PATH_KEY, RELAY_KEY, RELAY_LINK_LOST, RELAY_UNREACHABLE, REQUEST_ID_KEY, RequestId,
-    TARGET_KEY, WithDeadline, with_deadline,
+    CallError, Deadline, PATH_KEY, RELAY_KEY, RELAY_LINK_LOST, RELAY_UNREACHABLE, REQUEST_ID_KEY,
+    Repeat, RequestId, TARGET_KEY, WithDeadline, with_deadline,
 };
 pub use channel::LinkChannel;
 pub use config::LinkConfig;
 pub use io::LinkIo;
 pub use link::{Caller, Closed, LaneError, Link, accept, dial};
 pub use manager::{AdoptError, DialTarget, Manager, ManagerConfig, PeerLink};
-pub use route::{NoRoutes, Router};
+pub use route::{NoRoutes, NodeBelow, Router};
 pub use services::{Callers, Services};
 pub use setup::{
     AcceptError, AcceptTls, Admission, DialError, DialTls, Established, Refusal, RefusalKind,

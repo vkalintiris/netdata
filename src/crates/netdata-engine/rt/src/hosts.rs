@@ -138,7 +138,7 @@ impl Writer {
 }
 
 /// The router the node gives its link manager: the next hop of a host the
-/// agent receives, when the agent knows it.
+/// agent receives, when the agent knows it, and the list of those hosts.
 pub(crate) struct HostsRouter {
     table: Arc<Table>,
     // This node's machine GUID, in lower case: never a target to pass on.
@@ -160,5 +160,21 @@ impl netdata_engine_link::Router for HostsRouter {
             return None;
         }
         self.table.next_hop(target)
+    }
+
+    /// The table, sorted by machine GUID, without this node.
+    fn below(&self) -> Vec<netdata_engine_link::NodeBelow> {
+        let mut below = Vec::new();
+
+        for host in self.table.hosts() {
+            if host.machine_guid == self.local {
+                continue;
+            }
+            below.push(netdata_engine_link::NodeBelow {
+                machine_guid: host.machine_guid,
+                next_hop: host.via,
+            });
+        }
+        below
     }
 }

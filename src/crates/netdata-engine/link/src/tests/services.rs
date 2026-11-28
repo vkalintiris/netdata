@@ -23,11 +23,11 @@ const MISSING_SERVICE: &str = "/netdata.engine.absent.v1.Absent/Echo";
 const RENAMED: &str = "netdata.engine.lab.v1.Renamed";
 const RENAMED_ECHO: &str = "/netdata.engine.lab.v1.Renamed/Echo";
 
-const NOT_A_CHILD: &str = "this service serves only this engine's parent";
-const NOT_THE_PARENT: &str = "this service serves only this engine's children";
+pub(super) const NOT_A_CHILD: &str = "this service serves only this engine's parent";
+pub(super) const NOT_THE_PARENT: &str = "this service serves only this engine's children";
 
 /// The lab service, for `callers` only.
-fn lab_for(callers: Callers) -> impl FnOnce(&LabService) -> Services {
+pub(super) fn lab_for(callers: Callers) -> impl FnOnce(&LabService) -> Services {
     move |lab| Services::new().add(callers, lab.server())
 }
 

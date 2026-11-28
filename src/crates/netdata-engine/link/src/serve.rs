@@ -11,11 +11,11 @@ use std::time::Duration;
 use tonic::codegen::{Service, http};
 
 use crate::call::{
-    PATH_KEY, RELAY_KEY, RELAY_LINK_LOST, RELAY_UNREACHABLE, REQUEST_ID_KEY, RequestId, TARGET_KEY,
-    never_sent, remote_reset,
+    GRPC_TIMEOUT_KEY, PATH_KEY, RELAY_KEY, RELAY_LINK_LOST, RELAY_UNREACHABLE, REQUEST_ID_KEY,
+    RequestId, TARGET_KEY, never_sent, remote_reset,
 };
 use crate::route::Hops;
-use crate::{Caller, Direction, LinkChannel, LocalNode, Services};
+use crate::{Caller, Deadline, Direction, LinkChannel, LocalNode, Manager, Services};
 
 const DEADLINE_MESSAGE: &str = "the deadline of the call passed";
 
@@ -30,6 +30,9 @@ pub(crate) const MAX_PATH: usize = 16;
 ///   the caller sent when it is a UUID, otherwise a new one;
 /// - the handler gets a [`Caller`] that says where the call started, and
 ///   each service's check of its callers reads it (see [`Services`]);
+/// - the handler of a call served here gets the [`Manager`] of the link,
+///   when the link has one, as a copy that does not own the links, and the
+///   call's [`Deadline`] when it has a `grpc-timeout`;
 /// - a call that names another node is passed on to the next hop, refused,
 ///   or answered as unreachable, before any service sees it (see `route`);
 /// - a call whose `grpc-timeout` passes is ended with `DEADLINE_EXCEEDED`,
@@ -47,6 +50,8 @@ pub(crate) struct Serving {
     // The manager of the link; none for a link made without one. Weak, so a
     // session that outlives its manager keeps nothing of it alive.
     hops: Option<Weak<dyn Hops>>,
+    // The same manager for the handlers, as a copy that does not own it.
+    manager: Option<Manager>,
 }
 
 /// What to do with one call.
@@ -70,11 +75,13 @@ impl Serving {
         services: Services,
         local: &LocalNode,
         hops: Option<Weak<dyn Hops>>,
+        manager: Option<Manager>,
     ) -> Serving {
         Serving {
             routes: services.into_routes().prepare(),
             local: Arc::from(local.machine_guid.to_ascii_lowercase()),
             hops,
+            manager,
         }
     }
 
@@ -209,8 +216,16 @@ impl Service<http::Request<tonic::body::Body>> for Serving {
 
         let (response, passed): (Self::Future, bool) = match route {
             Route::Here(caller) => {
+                let extensions = request.extensions_mut();
                 if let Some(caller) = caller {
-                    request.extensions_mut().insert(caller);
+                    extensions.insert(caller);
+                }
+                if let Some(manager) = &self.manager {
+                    extensions.insert(manager.clone());
+                }
+                // The instant at which this side ends the call, below.
+                if let Some(deadline) = deadline {
+                    extensions.insert(Deadline(deadline));
                 }
                 (Box::pin(self.routes.call(request)), false)
             }
@@ -390,7 +405,7 @@ fn request_id(headers: &mut http::HeaderMap) -> RequestId {
 /// The `grpc-timeout` of a request, as gRPC over HTTP/2 defines it: at most
 /// eight digits and a unit. Anything else counts as no timeout, as in tonic.
 pub(crate) fn grpc_timeout(headers: &http::HeaderMap) -> Option<Duration> {
-    let value = headers.get("grpc-timeout")?.to_str().ok()?;
+    let value = headers.get(GRPC_TIMEOUT_KEY)?.to_str().ok()?;
     if value.is_empty() || value.len() > 9 {
         return None;
     }
