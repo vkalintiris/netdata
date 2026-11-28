@@ -193,10 +193,17 @@ bool stream_connect(struct sender_state *s, uint16_t default_port, time_t timeou
     s->sock.ctx = netdata_ssl_streaming_sender_ctx;
 
     pulse_host_status(s->host, PULSE_HOST_STATUS_SND_PENDING, 0);
-    if(!stream_parent_connect_to_one(
-            &s->sock, host, default_port, timeout,
-            s->remote_ip, sizeof(s->remote_ip) - 1,
-            &host->stream.snd.parents.current)) {
+    bool connected = stream_parent_connect_to_one(
+        &s->sock, host, default_port, timeout,
+        s->remote_ip, sizeof(s->remote_ip) - 1,
+        &host->stream.snd.parents.current);
+
+#if defined(ENABLE_ENGINE_CHANNEL)
+    // the stream_info replies of this attempt are parsed now; the parents lock is released
+    stream_parents_engine_publish(host, NULL);
+#endif
+
+    if(!connected) {
 
         if(s->sock.error != ND_SOCK_ERR_NO_DESTINATION_AVAILABLE) {
             nd_log(NDLS_DAEMON, NDLP_WARNING, "can't connect to a parent, last error: %s",

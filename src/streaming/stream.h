@@ -34,6 +34,7 @@ bool stream_sender_has_capabilities(struct rrdhost *host, STREAM_CAPABILITIES ca
 uint32_t stream_receivers_currently_connected(void);
 struct web_client;
 int stream_receiver_accept_connection(struct web_client *w, char *decoded_query_string);
+STREAM_HANDSHAKE stream_receiver_check_key(const char *api_key, const char *machine_guid, const char *client_ip, const char **why);
 bool receiver_has_capability(struct rrdhost *host, STREAM_CAPABILITIES caps);
 void stream_receiver_free(struct receiver_state *rpt);
 bool stream_receiver_signal_to_stop_and_wait(struct rrdhost *host, STREAM_HANDSHAKE reason);

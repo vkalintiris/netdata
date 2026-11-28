@@ -339,6 +339,83 @@ static bool stream_receiver_send_first_response(struct receiver_state *rpt) {
     return true;
 }
 
+// The stream key rules, shared by the STREAM request and the engine channel, which
+// runs them on its own thread: they must not block (no name lookups, only short
+// locks of the in-memory stream.conf). Returns STREAM_HANDSHAKE_NEVER when the key
+// is accepted for this machine GUID from this client address; otherwise the reason,
+// with *why set to a message for the logs. Neither ever contains the key.
+STREAM_HANDSHAKE stream_receiver_check_key(const char *api_key, const char *machine_guid, const char *client_ip, const char **why) {
+    // the STREAM request checks these before, with its own messages
+    if(!api_key || !*api_key) {
+        *why = "rejecting streaming connection; request without an API key";
+        return STREAM_HANDSHAKE_PARENT_DENIED_ACCESS;
+    }
+
+    if(!machine_guid || !*machine_guid) {
+        *why = "rejecting streaming connection; request without a machine UUID";
+        return STREAM_HANDSHAKE_PARENT_DENIED_ACCESS;
+    }
+
+    if(!client_ip)
+        client_ip = "";
+
+    {
+        char buf[GUID_LEN + 1];
+
+        if (regenerate_guid(api_key, buf) == -1) {
+            *why = "rejecting streaming connection; API key is not a valid UUID (use the command uuidgen to generate one)";
+            return STREAM_HANDSHAKE_PARENT_DENIED_ACCESS;
+        }
+
+        if (!rrdhost_machine_guid_is_valid(machine_guid)) {
+            *why = "rejecting streaming connection; machine UUID is not a valid UUID";
+            return STREAM_HANDSHAKE_PARENT_DENIED_ACCESS;
+        }
+    }
+
+    if(!stream_conf_is_key_type(api_key, "api")) {
+        *why = "rejecting streaming connection; API key provided is a machine UUID (did you mix them up?)";
+        return STREAM_HANDSHAKE_PARENT_DENIED_ACCESS;
+    }
+
+    // the default for api keys is false, so that users
+    // have to enable them manually
+    if(!stream_conf_api_key_is_enabled(api_key, false)) {
+        *why = "rejecting streaming connection; API key is not enabled in stream.conf";
+        return STREAM_HANDSHAKE_PARENT_DENIED_ACCESS;
+    }
+
+    if(!stream_conf_api_key_allows_client(api_key, client_ip)) {
+        *why = "rejecting streaming connection; API key is not allowed from this IP";
+        return STREAM_HANDSHAKE_PARENT_DENIED_ACCESS;
+    }
+
+    if (!stream_conf_is_key_type(machine_guid, "machine")) {
+        *why = "rejecting streaming connection; machine UUID is an API key (did you mix them up?)";
+        return STREAM_HANDSHAKE_PARENT_DENIED_ACCESS;
+    }
+
+    // the default for machine guids is true, so that users do not
+    // have to enable them manually
+    if(!stream_conf_api_key_is_enabled(machine_guid, true)) {
+        *why = "rejecting streaming connection; machine UUID is not enabled in stream.conf";
+        return STREAM_HANDSHAKE_PARENT_DENIED_ACCESS;
+    }
+
+    if(!stream_conf_api_key_allows_client(machine_guid, client_ip)) {
+        *why = "rejecting streaming connection; machine UUID is not allowed from this IP";
+        return STREAM_HANDSHAKE_PARENT_DENIED_ACCESS;
+    }
+
+    if (strcmp(machine_guid, localhost->machine_guid) == 0) {
+        *why = "rejecting streaming connection; machine UUID is my own";
+        return STREAM_HANDSHAKE_PARENT_IS_LOCALHOST;
+    }
+
+    *why = NULL;
+    return STREAM_HANDSHAKE_NEVER;
+}
+
 int stream_receiver_accept_connection(struct web_client *w, char *decoded_query_string) {
     pulse_parent_receiver_request();
 
@@ -521,113 +598,34 @@ int stream_receiver_accept_connection(struct web_client *w, char *decoded_query_
     }
 
     {
-        char buf[GUID_LEN + 1];
+        const char *why;
+        STREAM_HANDSHAKE reason = stream_receiver_check_key(rpt->key, rpt->machine_guid, w->user_auth.client_ip, &why);
 
-        if (regenerate_guid(rpt->key, buf) == -1) {
-            stream_receiver_log_status(
-                rpt,
-                "rejecting streaming connection; API key is not a valid UUID (use the command uuidgen to generate one)",
-                STREAM_HANDSHAKE_PARENT_DENIED_ACCESS, NDLP_WARNING);
+        if (reason == STREAM_HANDSHAKE_PARENT_IS_LOCALHOST) {
+            stream_receiver_takeover_web_connection(w, rpt);
+
+            stream_receiver_log_status(rpt, why, reason, NDLP_DEBUG);
+
+            char initial_response[HTTP_HEADER_SIZE + 1];
+            snprintfz(initial_response, HTTP_HEADER_SIZE, "%s", START_STREAMING_ERROR_SAME_LOCALHOST);
+
+            if(nd_sock_send_timeout(&rpt->sock, initial_response, strlen(initial_response), 0, 60) !=
+                (ssize_t)strlen(initial_response)) {
+
+                nd_log_daemon(NDLP_ERR, "STREAM RCV '%s' [from [%s]:%s]: failed to reply.",
+                              rpt->hostname, rpt->remote_ip, rpt->remote_port);
+            }
+
+            stream_receiver_free(rpt);
+            return HTTP_RESP_OK;
+        }
+
+        if (reason != STREAM_HANDSHAKE_NEVER) {
+            stream_receiver_log_status(rpt, why, reason, NDLP_WARNING);
 
             stream_receiver_free(rpt);
             return stream_receiver_response_permission_denied(w);
         }
-
-        if (!rrdhost_machine_guid_is_valid(rpt->machine_guid)) {
-            stream_receiver_log_status(
-                rpt,
-                "rejecting streaming connection; machine UUID is not a valid UUID",
-                STREAM_HANDSHAKE_PARENT_DENIED_ACCESS, NDLP_WARNING);
-
-            stream_receiver_free(rpt);
-            return stream_receiver_response_permission_denied(w);
-        }
-    }
-
-    if(!stream_conf_is_key_type(rpt->key, "api")) {
-        stream_receiver_log_status(
-            rpt,
-            "rejecting streaming connection; API key provided is a machine UUID (did you mix them up?)",
-            STREAM_HANDSHAKE_PARENT_DENIED_ACCESS, NDLP_WARNING);
-
-        stream_receiver_free(rpt);
-        return stream_receiver_response_permission_denied(w);
-    }
-
-    // the default for api keys is false, so that users
-    // have to enable them manually
-    if(!stream_conf_api_key_is_enabled(rpt->key, false)) {
-        stream_receiver_log_status(
-            rpt,
-            "rejecting streaming connection; API key is not enabled in stream.conf",
-            STREAM_HANDSHAKE_PARENT_DENIED_ACCESS, NDLP_WARNING);
-
-        stream_receiver_free(rpt);
-        return stream_receiver_response_permission_denied(w);
-    }
-
-    if(!stream_conf_api_key_allows_client(rpt->key, w->user_auth.client_ip)) {
-        stream_receiver_log_status(
-            rpt,
-            "rejecting streaming connection; API key is not allowed from this IP",
-            STREAM_HANDSHAKE_PARENT_DENIED_ACCESS, NDLP_WARNING);
-
-        stream_receiver_free(rpt);
-        return stream_receiver_response_permission_denied(w);
-    }
-
-    if (!stream_conf_is_key_type(rpt->machine_guid, "machine")) {
-        stream_receiver_log_status(
-            rpt,
-            "rejecting streaming connection; machine UUID is an API key (did you mix them up?)",
-            STREAM_HANDSHAKE_PARENT_DENIED_ACCESS, NDLP_WARNING);
-
-        stream_receiver_free(rpt);
-        return stream_receiver_response_permission_denied(w);
-    }
-
-    // the default for machine guids is true, so that users do not
-    // have to enable them manually
-    if(!stream_conf_api_key_is_enabled(rpt->machine_guid, true)) {
-        stream_receiver_log_status(
-            rpt,
-            "rejecting streaming connection; machine UUID is not enabled in stream.conf",
-            STREAM_HANDSHAKE_PARENT_DENIED_ACCESS, NDLP_WARNING);
-
-        stream_receiver_free(rpt);
-        return stream_receiver_response_permission_denied(w);
-    }
-
-    if(!stream_conf_api_key_allows_client(rpt->machine_guid, w->user_auth.client_ip)) {
-        stream_receiver_log_status(
-            rpt,
-            "rejecting streaming connection; machine UUID is not allowed from this IP",
-            STREAM_HANDSHAKE_PARENT_DENIED_ACCESS, NDLP_WARNING);
-
-        stream_receiver_free(rpt);
-        return stream_receiver_response_permission_denied(w);
-    }
-
-    if (strcmp(rpt->machine_guid, localhost->machine_guid) == 0) {
-        stream_receiver_takeover_web_connection(w, rpt);
-
-        stream_receiver_log_status(
-            rpt,
-            "rejecting streaming connection; machine UUID is my own",
-            STREAM_HANDSHAKE_PARENT_IS_LOCALHOST, NDLP_DEBUG);
-
-        char initial_response[HTTP_HEADER_SIZE + 1];
-        snprintfz(initial_response, HTTP_HEADER_SIZE, "%s", START_STREAMING_ERROR_SAME_LOCALHOST);
-
-        if(nd_sock_send_timeout(&rpt->sock, initial_response, strlen(initial_response), 0, 60) !=
-            (ssize_t)strlen(initial_response)) {
-
-            nd_log_daemon(NDLP_ERR, "STREAM RCV '%s' [from [%s]:%s]: failed to reply.",
-                          rpt->hostname, rpt->remote_ip, rpt->remote_port);
-        }
-
-        stream_receiver_free(rpt);
-        return HTTP_RESP_OK;
     }
 
     {

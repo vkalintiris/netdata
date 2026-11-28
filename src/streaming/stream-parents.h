@@ -10,6 +10,13 @@ struct rrdhost_status_t;
 struct stream_parent;
 typedef struct stream_parent STREAM_PARENT;
 
+// What a parent's stream_info said about handing link connections to an engine.
+typedef enum {
+    STREAM_PARENT_ENGINE_LINKS_UNKNOWN = 0,     // never fetched, or the last fetch failed
+    STREAM_PARENT_ENGINE_LINKS_YES,
+    STREAM_PARENT_ENGINE_LINKS_NO,
+} STREAM_PARENT_ENGINE_LINKS;
+
 typedef struct rrdhost_stream_parents {
     RW_SPINLOCK spinlock;
     STREAM_PARENT *all;         // a linked list of possible destinations
@@ -48,5 +55,9 @@ void rrdhost_stream_parents_update_from_destination(struct rrdhost *host);
 void rrdhost_stream_parents_free(struct rrdhost *host, bool having_write_lock);
 
 void rrdhost_stream_parents_init(struct rrdhost *host);
+
+#if defined(ENABLE_ENGINE_CHANNEL)
+void stream_parents_engine_publish(struct rrdhost *host, const char *peer);
+#endif
 
 #endif //NETDATA_STREAM_PARENTS_H

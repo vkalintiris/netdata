@@ -14,12 +14,15 @@ message Frame {
   oneof body {
     // engine to agent
     Hello hello = 10;
+    ValidateStreamKey validate_stream_key = 11;
 
     // agent to engine
     Welcome welcome = 30;
     Refused refused = 31;
     Unsupported unsupported = 32;
     Connection connection = 33;
+    Parents parents = 34;
+    StreamKeyVerdict stream_key_verdict = 35;
   }
 }
 
@@ -39,6 +42,7 @@ message Hello {
 message Welcome {
   uint32 version = 1;
   Identity identity = 2;
+  LinkCertificate link_certificate = 3;
 }
 
 message Identity {
@@ -78,4 +82,59 @@ message Connection {
   bool tls_available = 3;
   // The port forces TLS: accept nothing but a TLS handshake after the opening.
   bool tls_required = 4;
+}
+
+// What an engine needs to accept encrypted links: the agent's own files, as
+// configured ([web] ssl certificate and ssl key). They may not exist: whether
+// a connection can use TLS is said on each Connection (tls_available).
+message LinkCertificate {
+  string certificate_path = 1;
+  string key_path = 2;
+}
+
+// The parents of this agent's own host and how to reach them. Sent after
+// Welcome and again whenever anything in it changes.
+message Parents {
+  // The stream API key of this node. A secret: never log it.
+  string api_key = 1;
+  repeated Parent parents = 2;
+  // How streaming verifies a parent's certificate, to be mirrored by links.
+  bool verify_certificate = 3;
+  bool verify_server_name = 4;
+  string ca_file = 5;
+  string ca_path = 6;
+}
+
+message Parent {
+  enum Links {
+    LINKS_UNKNOWN = 0;
+    LINKS_YES = 1;
+    LINKS_NO = 2;
+  }
+  // As configured, without the ":SSL" suffix.
+  string destination = 1;
+  // The stream to it uses TLS.
+  bool tls = 2;
+  // This agent is streaming its own host to it now.
+  bool connected = 3;
+  // Numeric address and port of that stream connection; empty when not connected.
+  string address = 4;
+  // Whether its stream_info said it can hand over links.
+  Links links = 5;
+  // Machine GUID of the parent's agent, from stream_info; may be empty.
+  string machine_guid = 6;
+}
+
+// Ask the agent whether a stream API key is valid for a machine GUID coming
+// from a client address (the client_ip of the Connection it arrived on).
+message ValidateStreamKey {
+  string api_key = 1;
+  string machine_guid = 2;
+  string client_ip = 3;
+}
+
+message StreamKeyVerdict {
+  bool accepted = 1;
+  // The agent's reason, for the engine's log only. Never sent to the dialler.
+  string reason = 2;
 }

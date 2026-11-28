@@ -36,7 +36,9 @@ Each frame is a 4-byte big-endian length followed by one `Frame` message of that
 1. The engine connects and sends `Hello` with the range of channel versions it speaks, a short name for the agent's
    logs, and whether it wants the link connections the agent hands over (`accepts_links`).
 2. The agent answers with one of:
-   - `Welcome`: the chosen version and the agent's identity (machine GUID, host name, version). The engine is attached.
+   - `Welcome`: the chosen version, the agent's identity (machine GUID, host name, version) and `link_certificate`
+     (the files of `[web] ssl certificate` and `[web] ssl key`, as configured). The files may not exist: each
+     `Connection` says whether TLS is available on it. The engine is attached. A `Parents` frame follows at once.
    - `Refused`: the reason and the agent's version range. The agent closes the connection after it.
 3. Any other first frame ends the connection.
 
@@ -68,6 +70,30 @@ Other agent threads never touch the channel's sockets. They put connections on a
 wake the thread through a pipe. Handing over a connection never blocks, and it is safe before the channel starts and
 after it stops (the connection is then refused).
 
+## Parents
+
+`Parents` describes the parents of the agent's own host: the stream API key, each configured destination (without
+`:SSL`), whether the stream to it uses TLS, whether the agent streams to it now and over which address, what its
+`stream_info` said about `engine_links` (unknown, yes or no) and its machine GUID. It also carries how streaming
+verifies a parent's certificate: `verify_certificate` (the opposite of `ssl skip certificate verification`),
+`verify_server_name` (always false, because streaming does not check the name) and `CAfile` and `CApath`.
+
+- The streaming code builds the snapshot when the agent's own host connects to a parent or loses that connection,
+  when its list of destinations is set, and after each attempt to connect, which fetches `stream_info`.
+- The channel sends it to every attached engine only when it differs from the one sent before, and sends the latest
+  one right after every `Welcome`. An agent without destinations sends an empty `Parents`.
+- The API key is a secret. The agent never logs it.
+
+The agent's `stream_info` reply carries `engine_links`: true when the agent is built with the engine channel.
+
+## Stream keys
+
+An engine asks `ValidateStreamKey` with an API key, a machine GUID and the client address of the `Connection` the
+request came on. The agent answers `StreamKeyVerdict` with the same id. It applies the rules of the `STREAM` request,
+from one function that both use: the key's section is of type `api`, enabled and allows the address; the GUID's
+section is of type `machine`, enabled and allows the address; the GUID is not the agent's own. `reason` is the
+agent's message and handshake reason, for the engine's log only; never send it to the dialler.
+
 ## The Rust side
 
 The crate `netdata-engine-channel` (`src/crates/netdata-engine/channel`) is the engine's side. The tool
@@ -81,6 +107,9 @@ cargo run -p netdata-engine-probe -- check --run-dir <the agent's run directory>
 With `--agent <host:port>` it also runs the hand-over checks against that web port. `--agent-pid` adds the
 descriptor count, `--expect-tls-available` and `--expect-tls-required` state what the port should report, and
 `--http-tls` makes its HTTP requests over TLS, for a port with a certificate that redirects plain HTTP.
+
+With `--child-run-dir <dir>` of a child that streams to the target, it also runs the checks of parents, stream keys
+and the link certificate (`--help` lists their options). `follow` waits while the child's parent restarts.
 
 The Rust code generated from `proto/channel.proto` is committed in
 `src/crates/netdata-engine/channel/src/generated/`, so a build needs no `protoc`. After a change to the schema,

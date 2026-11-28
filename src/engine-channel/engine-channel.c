@@ -3,6 +3,7 @@
 #include "engine-channel.h"
 #include "engine-channel-proto.h"
 #include "daemon/machine-guid.h"
+#include "streaming/stream.h"
 
 #define ENGINE_CHANNEL_VERSION 1
 #define ENGINE_CHANNEL_MAX_ENGINES 8
@@ -18,6 +19,8 @@
 #define WORKER_JOB_WRITE 2
 #define WORKER_JOB_WAKE 3
 #define WORKER_JOB_PASS 4
+#define WORKER_JOB_PARENTS 5
+#define WORKER_JOB_REQUEST 6
 
 #ifdef MSG_NOSIGNAL
 #define ENGINE_CHANNEL_SEND_FLAGS MSG_NOSIGNAL
@@ -98,6 +101,13 @@ static struct {
     size_t waiting;
 
     ENGINE_CHANNEL_PASSED *queue;
+
+    // the latest Parents frame from streaming, encoded, not yet taken by the
+    // thread; it may arrive before the thread starts
+    struct {
+        char *data;
+        size_t len;
+    } parents;
 } ecw = {
     .mutex = PTHREAD_MUTEX_INITIALIZER,
 };
@@ -111,6 +121,12 @@ static struct {
     uint64_t links_seq;
     char path[sizeof(((struct sockaddr_un *)NULL)->sun_path)];
     ENGINE_CHANNEL_ENGINE *engines;
+
+    // the Parents frame last sent to the engines; every Welcome is followed by it
+    struct {
+        char *data;
+        size_t len;
+    } parents;
 } ec = {
     .listen_fd = -1,
     .pipe = { -1, -1 },
@@ -252,14 +268,11 @@ static bool engine_flush(ENGINE_CHANNEL_ENGINE *e) {
     return true;
 }
 
-// Queues one frame, with a descriptor to attach to its first byte unless fd is -1,
-// and tries to send it. The descriptor belongs to the engine from here on: it is
-// closed once sent, or when the engine is closed. Returns false when the engine
-// was closed.
-static bool engine_send_fd(ENGINE_CHANNEL_ENGINE *e, const ENGINE_CHANNEL_FRAME *frame, int fd) {
-    size_t len = 0;
-    char *bin = engine_channel_frame_encode(frame, &len);
-
+// Queues one encoded frame (NULL when encoding failed), with a descriptor to attach
+// to its first byte unless fd is -1, and tries to send it. The descriptor belongs to
+// the engine from here on: it is closed once sent, or when the engine is closed.
+// Returns false when the engine was closed.
+static bool engine_queue_fd(ENGINE_CHANNEL_ENGINE *e, const char *bin, size_t len, int fd) {
     if (e->out.sent) {
         memmove(e->out.data, &e->out.data[e->out.sent], e->out.len - e->out.sent);
         e->out.len -= e->out.sent;
@@ -286,7 +299,6 @@ static bool engine_send_fd(ENGINE_CHANNEL_ENGINE *e, const ENGINE_CHANNEL_FRAME 
 
     // an engine that does not read gets a fresh start instead of unbounded memory
     if (e->out.len + len > ENGINE_CHANNEL_MAX_UNSENT) {
-        freez(bin);
         engine_close(e, "the engine is not reading");
         return false;
     }
@@ -298,9 +310,16 @@ static bool engine_send_fd(ENGINE_CHANNEL_ENGINE *e, const ENGINE_CHANNEL_FRAME 
 
     memcpy(&e->out.data[e->out.len], bin, len);
     e->out.len += len;
-    freez(bin);
 
     return engine_flush(e);
+}
+
+static bool engine_send_fd(ENGINE_CHANNEL_ENGINE *e, const ENGINE_CHANNEL_FRAME *frame, int fd) {
+    size_t len = 0;
+    char *bin = engine_channel_frame_encode(frame, &len);
+    bool rc = engine_queue_fd(e, bin, len, fd);
+    freez(bin);
+    return rc;
 }
 
 static bool engine_send(ENGINE_CHANNEL_ENGINE *e, const ENGINE_CHANNEL_FRAME *frame) {
@@ -378,10 +397,75 @@ static bool engine_hello(ENGINE_CHANNEL_ENGINE *e, const ENGINE_CHANNEL_FRAME *f
             .machine_guid = machine_guid_get_txt(),
             .hostname = netdata_configured_hostname,
             .agent_version = NETDATA_VERSION,
+            // as configured, whether or not the web server could load them: each
+            // Connection says if TLS is available on it
+            .certificate_path = netdata_ssl_security_cert,
+            .key_path = netdata_ssl_security_key,
         },
     };
 
-    return engine_send(e, &welcome);
+    if (!engine_send(e, &welcome))
+        return false;
+
+    return engine_queue_fd(e, ec.parents.data, ec.parents.len, -1);
+}
+
+// Answered on this thread by the rules of the STREAM request, which do not block.
+static bool engine_validate_stream_key(ENGINE_CHANNEL_ENGINE *e, const ENGINE_CHANNEL_FRAME *frame) {
+    const ENGINE_CHANNEL_VALIDATE_STREAM_KEY *v = &frame->validate_stream_key;
+
+    const char *why;
+    STREAM_HANDSHAKE reason;
+    if (v->malformed) {
+        reason = STREAM_HANDSHAKE_PARENT_DENIED_ACCESS;
+        why = "a field of the request holds a NUL byte";
+    }
+    else
+        reason = stream_receiver_check_key(v->api_key, v->machine_guid, v->client_ip, &why);
+
+    char text[256];
+    if (reason != STREAM_HANDSHAKE_NEVER)
+        snprintfz(text, sizeof(text) - 1, "%s (%s)", why, stream_handshake_error_to_string(reason));
+
+    ENGINE_CHANNEL_FRAME reply = {
+        .id = frame->id,
+        .body = ENGINE_CHANNEL_BODY_STREAM_KEY_VERDICT,
+        .stream_key_verdict = {
+            .accepted = reason == STREAM_HANDSHAKE_NEVER,
+            .reason = reason == STREAM_HANDSHAKE_NEVER ? NULL : text,
+        },
+    };
+
+    return engine_send(e, &reply);
+}
+
+// Returns false when the engine was closed.
+static bool engine_frame_decoded(ENGINE_CHANNEL_ENGINE *e, const ENGINE_CHANNEL_FRAME *frame) {
+    if (!e->attached) {
+        if (frame->body != ENGINE_CHANNEL_BODY_HELLO) {
+            engine_protocol_error(e, "the first frame is not a hello");
+            return false;
+        }
+
+        return engine_hello(e, frame);
+    }
+
+    if (frame->body == ENGINE_CHANNEL_BODY_VALIDATE_STREAM_KEY) {
+        worker_is_busy(WORKER_JOB_REQUEST);
+        return engine_validate_stream_key(e, frame);
+    }
+
+    if (frame->body == ENGINE_CHANNEL_BODY_NONE && frame->id != 0) {
+        ENGINE_CHANNEL_FRAME reply = {
+            .id = frame->id,
+            .body = ENGINE_CHANNEL_BODY_UNSUPPORTED,
+        };
+
+        return engine_send(e, &reply);
+    }
+
+    engine_protocol_error(e, "a frame the agent does not expect from an engine");
+    return false;
 }
 
 // Returns false when the engine was closed.
@@ -392,26 +476,9 @@ static bool engine_frame(ENGINE_CHANNEL_ENGINE *e, const char *data, size_t len)
         return false;
     }
 
-    if (!e->attached) {
-        if (frame.body != ENGINE_CHANNEL_BODY_HELLO) {
-            engine_protocol_error(e, "the first frame is not a hello");
-            return false;
-        }
-
-        return engine_hello(e, &frame);
-    }
-
-    if (frame.body == ENGINE_CHANNEL_BODY_NONE && frame.id != 0) {
-        ENGINE_CHANNEL_FRAME reply = {
-            .id = frame.id,
-            .body = ENGINE_CHANNEL_BODY_UNSUPPORTED,
-        };
-
-        return engine_send(e, &reply);
-    }
-
-    engine_protocol_error(e, "a frame the agent does not expect from an engine");
-    return false;
+    bool rc = engine_frame_decoded(e, &frame);
+    engine_channel_frame_cleanup(&frame);
+    return rc;
 }
 
 static void engine_read(ENGINE_CHANNEL_ENGINE *e) {
@@ -632,6 +699,79 @@ ENGINE_CHANNEL_PASS engine_channel_pass_connection(
 }
 
 // --------------------------------------------------------------------------------------------------------------------
+// parents
+
+static char *engine_channel_parents_encode(const ENGINE_CHANNEL_PARENTS *parents, size_t *len) {
+    ENGINE_CHANNEL_FRAME frame = {
+        .id = 0,
+        .body = ENGINE_CHANNEL_BODY_PARENTS,
+        .parents = *parents,
+    };
+
+    return engine_channel_frame_encode(&frame, len);
+}
+
+// Sends the latest snapshot from streaming to every attached engine, unless it is
+// the one they already have.
+static void engine_channel_parents_update(void) {
+    netdata_mutex_lock(&ecw.mutex);
+    char *data = ecw.parents.data;
+    size_t len = ecw.parents.len;
+    ecw.parents.data = NULL;
+    ecw.parents.len = 0;
+    netdata_mutex_unlock(&ecw.mutex);
+
+    if (!data)
+        return;
+
+    if (ec.parents.data && len == ec.parents.len && memcmp(data, ec.parents.data, len) == 0) {
+        freez(data);
+        return;
+    }
+
+    freez(ec.parents.data);
+    ec.parents.data = data;
+    ec.parents.len = len;
+
+    ENGINE_CHANNEL_ENGINE *next;
+    for (ENGINE_CHANNEL_ENGINE *e = ec.engines; e; e = next) {
+        next = e->next;
+
+        if (e->attached && !e->closing)
+            engine_queue_fd(e, ec.parents.data, ec.parents.len, -1);
+    }
+}
+
+void engine_channel_set_parents(const ENGINE_CHANNEL_PARENTS *parents) {
+    // encoded here, so the mutex covers only a pointer swap and the wake-up
+    size_t len = 0;
+    char *data = engine_channel_parents_encode(parents, &len);
+    if (!data) {
+        nd_log_limit_static_global_var(erl, 10, 0);
+        nd_log_limit(&erl, NDLS_DAEMON, NDLP_ERR, "ENGINE CHANNEL: cannot encode the parents");
+        return;
+    }
+
+    netdata_mutex_lock(&ecw.mutex);
+
+    bool same = ecw.parents.data && ecw.parents.len == len && memcmp(ecw.parents.data, data, len) == 0;
+    if (same)
+        freez(data);
+    else {
+        freez(ecw.parents.data);
+        ecw.parents.data = data;
+        ecw.parents.len = len;
+
+        // under the mutex, because the thread closes the pipe only after it stops running
+        if (ecw.running && write(ec.pipe[PIPE_WRITE], "p", 1) != 1) {
+            // a full pipe already wakes the thread
+        }
+    }
+
+    netdata_mutex_unlock(&ecw.mutex);
+}
+
+// --------------------------------------------------------------------------------------------------------------------
 // the listener
 
 // The run directory may be shared with other users (or be /tmp), so the socket
@@ -763,6 +903,14 @@ static bool engine_channel_setup(void) {
         return false;
     }
 
+    // until streaming says otherwise, the agent has no parents
+    ENGINE_CHANNEL_PARENTS none = { 0 };
+    ec.parents.data = engine_channel_parents_encode(&none, &ec.parents.len);
+    if (!ec.parents.data) {
+        nd_log(NDLS_DAEMON, NDLP_ERR, "ENGINE CHANNEL: cannot encode the parents");
+        return false;
+    }
+
     if (!engine_channel_listen())
         return false;
 
@@ -802,6 +950,10 @@ static void engine_channel_cleanup(void) {
 
     nd_poll_destroy(ec.ndpl);
     ec.ndpl = NULL;
+
+    freez(ec.parents.data);
+    ec.parents.data = NULL;
+    ec.parents.len = 0;
 }
 
 void engine_channel_main(void *ptr) {
@@ -813,6 +965,8 @@ void engine_channel_main(void *ptr) {
     worker_register_job_name(WORKER_JOB_WRITE, "write");
     worker_register_job_name(WORKER_JOB_WAKE, "wake");
     worker_register_job_name(WORKER_JOB_PASS, "pass");
+    worker_register_job_name(WORKER_JOB_PARENTS, "parents");
+    worker_register_job_name(WORKER_JOB_REQUEST, "request");
 
     if (engine_channel_setup()) {
         nd_thread_register_canceller(engine_channel_canceller, NULL);
@@ -821,6 +975,9 @@ void engine_channel_main(void *ptr) {
         netdata_mutex_lock(&ecw.mutex);
         ecw.running = true;
         netdata_mutex_unlock(&ecw.mutex);
+
+        // a snapshot handed over before the thread ran
+        engine_channel_parents_update();
 
         while (!nd_thread_signaled_to_cancel()) {
             worker_is_idle();
@@ -842,6 +999,9 @@ void engine_channel_main(void *ptr) {
 
                 worker_is_busy(WORKER_JOB_PASS);
                 engine_channel_pass_queued();
+
+                worker_is_busy(WORKER_JOB_PARENTS);
+                engine_channel_parents_update();
             }
             else if (ev.data == &listener_marker) {
                 worker_is_busy(WORKER_JOB_ACCEPT);

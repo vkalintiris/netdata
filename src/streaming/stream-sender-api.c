@@ -62,6 +62,11 @@ void stream_sender_structures_init(RRDHOST *host, bool stream, STRING *parents, 
         string_freez(t);
     }
 
+#if defined(ENABLE_ENGINE_CHANNEL)
+    // the destinations above were published before the key was set
+    stream_parents_engine_publish(host, NULL);
+#endif
+
     // gracefully swap send_charts_matching
     {
         SIMPLE_PATTERN *t = simple_pattern_create(

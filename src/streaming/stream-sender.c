@@ -161,6 +161,18 @@ void stream_sender_on_connect(struct sender_state *s) {
     // record the real uplink interface before the first host-labels push
     stream_sender_update_egress_iface_label(s);
 
+#if defined(ENABLE_ENGINE_CHANNEL)
+    if(s->host == localhost) {
+        SOCKET_PEERS peers = nd_sock_socket_peers(&s->sock);
+        char peer[INET6_ADDRSTRLEN + 10];
+        if(strchr(peers.peer.ip, ':'))
+            snprintfz(peer, sizeof(peer) - 1, "[%s]:%d", peers.peer.ip, peers.peer.port);
+        else
+            snprintfz(peer, sizeof(peer) - 1, "%s:%d", peers.peer.ip, peers.peer.port);
+        stream_parents_engine_publish(s->host, peer);
+    }
+#endif
+
     freez(s->thread.rbuf.b);
     s->thread.rbuf.size = PLUGINSD_LINE_MAX + 1;
     s->thread.rbuf.b = mallocz(s->thread.rbuf.size);
@@ -413,6 +425,10 @@ void stream_sender_remove(struct sender_state *s, STREAM_HANDSHAKE reason) {
 
     stream_parents_host_reset(s->host, reason);
 
+#if defined(ENABLE_ENGINE_CHANNEL)
+    stream_parents_engine_publish(s->host, NULL);
+#endif
+
 #ifdef NETDATA_LOG_STREAM_SENDER
     spinlock_lock(&s->log.spinlock);
     if (s->log.fp) {
@@ -491,6 +507,10 @@ static void stream_sender_move_running_to_connector_or_remove_internal(struct st
     stream_parent_set_host_disconnect_reason(s->host, reason, now_realtime_sec());
     stream_sender_clear_parent_claim_id(s->host);
     sender_host_buffer_free(s->host);
+
+#if defined(ENABLE_ENGINE_CHANNEL)
+    stream_parents_engine_publish(s->host, NULL);
+#endif
 
     pulse_host_status(s->host, PULSE_HOST_STATUS_SND_OFFLINE, reason);
 

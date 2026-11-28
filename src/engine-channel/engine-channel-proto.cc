@@ -27,6 +27,19 @@ bool engine_channel_frame_decode(const void *data, size_t len, ENGINE_CHANNEL_FR
             break;
         }
 
+        case Frame::kValidateStreamKey: {
+            const ValidateStreamKey &v = msg.validate_stream_key();
+            frame->body = ENGINE_CHANNEL_BODY_VALIDATE_STREAM_KEY;
+            frame->validate_stream_key.malformed =
+                v.api_key().find('\0') != std::string::npos ||
+                v.machine_guid().find('\0') != std::string::npos ||
+                v.client_ip().find('\0') != std::string::npos;
+            frame->validate_stream_key.api_key = strdupz(v.api_key().c_str());
+            frame->validate_stream_key.machine_guid = strdupz(v.machine_guid().c_str());
+            frame->validate_stream_key.client_ip = strdupz(v.client_ip().c_str());
+            break;
+        }
+
         case Frame::kWelcome:
             frame->body = ENGINE_CHANNEL_BODY_WELCOME;
             break;
@@ -43,12 +56,31 @@ bool engine_channel_frame_decode(const void *data, size_t len, ENGINE_CHANNEL_FR
             frame->body = ENGINE_CHANNEL_BODY_CONNECTION;
             break;
 
+        case Frame::kParents:
+            frame->body = ENGINE_CHANNEL_BODY_PARENTS;
+            break;
+
+        case Frame::kStreamKeyVerdict:
+            frame->body = ENGINE_CHANNEL_BODY_STREAM_KEY_VERDICT;
+            break;
+
         default:
             frame->body = ENGINE_CHANNEL_BODY_NONE;
             break;
     }
 
     return true;
+}
+
+void engine_channel_frame_cleanup(ENGINE_CHANNEL_FRAME *frame)
+{
+    if (frame->body != ENGINE_CHANNEL_BODY_VALIDATE_STREAM_KEY)
+        return;
+
+    freez(frame->validate_stream_key.api_key);
+    freez(frame->validate_stream_key.machine_guid);
+    freez(frame->validate_stream_key.client_ip);
+    memset(&frame->validate_stream_key, 0, sizeof(frame->validate_stream_key));
 }
 
 char *engine_channel_frame_encode(const ENGINE_CHANNEL_FRAME *frame, size_t *len)
@@ -67,6 +99,11 @@ char *engine_channel_frame_encode(const ENGINE_CHANNEL_FRAME *frame, size_t *len
                 identity->set_hostname(frame->welcome.hostname);
             if (frame->welcome.agent_version)
                 identity->set_agent_version(frame->welcome.agent_version);
+            LinkCertificate *certificate = welcome->mutable_link_certificate();
+            if (frame->welcome.certificate_path)
+                certificate->set_certificate_path(frame->welcome.certificate_path);
+            if (frame->welcome.key_path)
+                certificate->set_key_path(frame->welcome.key_path);
             break;
         }
 
@@ -93,7 +130,43 @@ char *engine_channel_frame_encode(const ENGINE_CHANNEL_FRAME *frame, size_t *len
             break;
         }
 
+        case ENGINE_CHANNEL_BODY_PARENTS: {
+            Parents *parents = msg.mutable_parents();
+            const ENGINE_CHANNEL_PARENTS *p = &frame->parents;
+            if (p->api_key)
+                parents->set_api_key(p->api_key);
+            for (size_t i = 0; i < p->count; i++) {
+                const ENGINE_CHANNEL_PARENT *src = &p->parents[i];
+                Parent *dst = parents->add_parents();
+                if (src->destination)
+                    dst->set_destination(src->destination);
+                dst->set_tls(src->tls);
+                dst->set_connected(src->connected);
+                if (src->address)
+                    dst->set_address(src->address);
+                dst->set_links((Parent_Links)src->links);
+                if (src->machine_guid)
+                    dst->set_machine_guid(src->machine_guid);
+            }
+            parents->set_verify_certificate(p->verify_certificate);
+            parents->set_verify_server_name(p->verify_server_name);
+            if (p->ca_file)
+                parents->set_ca_file(p->ca_file);
+            if (p->ca_path)
+                parents->set_ca_path(p->ca_path);
+            break;
+        }
+
+        case ENGINE_CHANNEL_BODY_STREAM_KEY_VERDICT: {
+            StreamKeyVerdict *verdict = msg.mutable_stream_key_verdict();
+            verdict->set_accepted(frame->stream_key_verdict.accepted);
+            if (frame->stream_key_verdict.reason)
+                verdict->set_reason(frame->stream_key_verdict.reason);
+            break;
+        }
+
         // the agent never sends these
+        case ENGINE_CHANNEL_BODY_VALIDATE_STREAM_KEY:
         case ENGINE_CHANNEL_BODY_HELLO:
         case ENGINE_CHANNEL_BODY_NONE:
             return NULL;

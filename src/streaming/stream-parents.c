@@ -3,6 +3,10 @@
 #include "stream-sender-internals.h"
 #include "stream-replication-sender.h"
 
+#if defined(ENABLE_ENGINE_CHANNEL)
+#include "engine-channel/engine-channel.h"
+#endif
+
 #define TIME_TO_CONSIDER_PARENTS_SIMILAR 120
 
 struct stream_parent {
@@ -24,6 +28,9 @@ struct stream_parent {
         size_t nodes;                           // how many nodes the parent has
         size_t receivers;                       // how many receivers the parent has
 
+        // can its agent hand link connections to an engine; UNKNOWN until a fetch succeeds
+        STREAM_PARENT_ENGINE_LINKS engine_links;
+
         // these are from RRDHOST_STATUS and can only be used when status == 200
         RRDHOST_DB_STATUS db_status;
         RRDHOST_DB_LIVENESS db_liveness;
@@ -32,6 +39,11 @@ struct stream_parent {
         time_t db_first_time_s;                 // the oldest timestamp for us in the parent's database
         time_t db_last_time_s;                  // the latest timestamp for us in the parent's database
     } remote;
+
+#if defined(ENABLE_ENGINE_CHANNEL)
+    // numeric address and port of the last stream connection to it, for the engines
+    char engine_peer[INET6_ADDRSTRLEN + 10];
+#endif
 
     struct {
         size_t batch;                           // the batch priority (>= 1, 0 == excluded)
@@ -336,6 +348,13 @@ int stream_info_to_json_v1(BUFFER *wb, const char *machine_guid) {
     buffer_json_member_add_uint64(wb, "receivers", stream_receivers_currently_connected());
     buffer_json_member_add_uint64(wb, "nonce", os_random32());
 
+    // outside the status check: a child that never streamed here gets 404
+#if defined(ENABLE_ENGINE_CHANNEL)
+    buffer_json_member_add_boolean(wb, "engine_links", true);
+#else
+    buffer_json_member_add_boolean(wb, "engine_links", false);
+#endif
+
     if(ret == HTTP_RESP_OK) {
         if((status.ingest.status == RRDHOST_INGEST_STATUS_ARCHIVED || status.ingest.status == RRDHOST_INGEST_STATUS_OFFLINE) &&
             !stream_control_children_should_be_accepted())
@@ -362,6 +381,13 @@ static bool stream_info_json_parse_v1(struct json_object *jobj, const char *path
     JSONC_PARSE_UINT64_OR_ERROR_AND_RETURN(jobj, path, "nodes", d->remote.nodes, error, JSONC_REQUIRED);
     JSONC_PARSE_UINT64_OR_ERROR_AND_RETURN(jobj, path, "receivers", d->remote.receivers, error, JSONC_REQUIRED);
     JSONC_PARSE_UINT64_OR_ERROR_AND_RETURN(jobj, path, "nonce", d->remote.nonce, error, JSONC_REQUIRED);
+
+    // optional, and never a reason to fail the fetch: parents that predate it cannot hand over links
+    json_object *engine_links;
+    d->remote.engine_links =
+        json_object_object_get_ex(jobj, "engine_links", &engine_links) &&
+        json_object_is_type(engine_links, json_type_boolean) && json_object_get_boolean(engine_links)
+            ? STREAM_PARENT_ENGINE_LINKS_YES : STREAM_PARENT_ENGINE_LINKS_NO;
 
     if(d->remote.status == HTTP_RESP_OK) {
         JSONC_PARSE_UINT64_OR_ERROR_AND_RETURN(jobj, path, "first_time_s", d->remote.db_first_time_s, error, JSONC_REQUIRED);
@@ -399,6 +425,9 @@ static bool stream_info_fetch(STREAM_PARENT *d, const char *uuid, int default_po
 
     char buf[HTTP_HEADER_SIZE];
     CLEAN_ND_SOCK sock = ND_SOCK_INIT(sender_sock->ctx, sender_sock->verify_certificate);
+
+    // remote persists across attempts; a failed fetch must not keep an old answer
+    d->remote.engine_links = STREAM_PARENT_ENGINE_LINKS_UNKNOWN;
 
     // Build HTTP request
     snprintf(buf, sizeof(buf),
@@ -966,6 +995,10 @@ void rrdhost_stream_parents_update_from_destination(RRDHOST *host) {
     }
 
     rw_spinlock_write_unlock(&host->stream.snd.parents.spinlock);
+
+#if defined(ENABLE_ENGINE_CHANNEL)
+    stream_parents_engine_publish(host, NULL);
+#endif
 }
 
 void rrdhost_stream_parents_free(RRDHOST *host, bool having_write_lock) {
@@ -990,3 +1023,95 @@ void rrdhost_stream_parents_free(RRDHOST *host, bool having_write_lock) {
 void rrdhost_stream_parents_init(RRDHOST *host) {
     rw_spinlock_init(&host->stream.snd.parents.spinlock);
 }
+
+// --------------------------------------------------------------------------------------------------------------------
+// the parents of localhost, for the engines
+
+#if defined(ENABLE_ENGINE_CHANNEL)
+// Builds the snapshot under the parents lock and hands it to the engine channel
+// after releasing it, so no streaming lock is held while the channel takes its
+// mutex. peer, when given, is the address of the connection just made to the
+// current parent. Must be called without the parents lock held.
+void stream_parents_engine_publish(RRDHOST *host, const char *peer) {
+    if(!host || host != localhost)
+        return;
+
+    STRING *api_key = string_dup(host->stream.snd.api_key);
+    bool sender_connected = rrdhost_flag_check(host, RRDHOST_FLAG_STREAM_SENDER_CONNECTED);
+
+    rw_spinlock_write_lock(&host->stream.snd.parents.spinlock);
+
+    STREAM_PARENT *current = host->stream.snd.parents.current;
+    if(peer && current)
+        strncpyz(current->engine_peer, peer, sizeof(current->engine_peer) - 1);
+
+    size_t count = 0;
+    for(STREAM_PARENT *d = host->stream.snd.parents.all; d; d = d->next)
+        count++;
+
+    ENGINE_CHANNEL_PARENT *parents = count ? callocz(count, sizeof(*parents)) : NULL;
+    STRING **destinations = count ? callocz(count, sizeof(*destinations)) : NULL;
+    char (*guids)[UUID_STR_LEN] = count ? callocz(count, sizeof(*guids)) : NULL;
+    char (*peers)[sizeof(current->engine_peer)] = count ? callocz(count, sizeof(*peers)) : NULL;
+
+    size_t i = 0;
+    for(STREAM_PARENT *d = host->stream.snd.parents.all; d && i < count; d = d->next, i++) {
+        ENGINE_CHANNEL_PARENT *p = &parents[i];
+
+        destinations[i] = string_dup(d->destination);
+        p->destination = string2str(destinations[i]);
+        p->tls = d->ssl;
+
+        // current is not cleared on disconnect, so only the flag says it is live
+        p->connected = sender_connected && d == current;
+        if(p->connected) {
+            memcpy(peers[i], d->engine_peer, sizeof(peers[i]));
+            p->address = peers[i];
+        }
+
+        switch(d->remote.engine_links) {
+            case STREAM_PARENT_ENGINE_LINKS_YES:
+                p->links = ENGINE_CHANNEL_LINKS_YES;
+                break;
+
+            case STREAM_PARENT_ENGINE_LINKS_NO:
+                p->links = ENGINE_CHANNEL_LINKS_NO;
+                break;
+
+            default:
+            case STREAM_PARENT_ENGINE_LINKS_UNKNOWN:
+                p->links = ENGINE_CHANNEL_LINKS_UNKNOWN;
+                break;
+        }
+
+        if(!UUIDiszero(d->remote.host_id)) {
+            uuid_unparse_lower(d->remote.host_id.uuid, guids[i]);
+            p->machine_guid = guids[i];
+        }
+    }
+
+    rw_spinlock_write_unlock(&host->stream.snd.parents.spinlock);
+
+    ENGINE_CHANNEL_PARENTS snapshot = {
+        .api_key = string2str(api_key),
+        .parents = parents,
+        .count = i,
+        .verify_certificate = netdata_ssl_validate_certificate_sender,
+        // streaming never checks the parent's name (design decision 3), so links do not either
+        .verify_server_name = false,
+        .ca_file = string2str(stream_send.parents.ssl_ca_file),
+        .ca_path = string2str(stream_send.parents.ssl_ca_path),
+    };
+
+    engine_channel_set_parents(&snapshot);
+
+    for(size_t j = 0; j < i; j++)
+        string_freez(destinations[j]);
+
+    freez(destinations);
+    freez(guids);
+    freez(peers);
+    freez(parents);
+    string_freez(api_key);
+}
+#endif
