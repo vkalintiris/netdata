@@ -12,6 +12,7 @@ use prost::Message;
 
 mod engine;
 mod linkcheck;
+mod movecheck;
 mod nodes;
 mod parents;
 mod routecheck;
@@ -136,6 +137,24 @@ enum Command {
         #[command(flatten)]
         args: Box<routecheck::FailoverArgs>,
     },
+    /// Check 45 (failover-independent): the grandchild's second destination does not receive
+    /// it before; the child stops (agent and engine), as the printed lines ask.
+    FailoverIndependent {
+        #[command(flatten)]
+        args: Box<movecheck::MoveArgs>,
+    },
+    /// Check 46 (two-parents): the parent and the child stream to each other; their engines'
+    /// links, tables and calls.
+    TwoParents {
+        #[command(flatten)]
+        args: Box<movecheck::TwoParentsArgs>,
+    },
+    /// Check 47 (two-parents-failover): from the state of check 46 the child stops and comes
+    /// back (agent and engine), as the printed lines ask.
+    TwoParentsFailover {
+        #[command(flatten)]
+        args: Box<movecheck::MoveArgs>,
+    },
 }
 
 /// The hand-over checks; they run only when `--agent` is given.
@@ -187,6 +206,9 @@ fn main() -> std::process::ExitCode {
         Command::RouteCheck { args } => routecheck::route_check(&args),
         Command::RouteFollow { args } => routecheck::route_follow(&args),
         Command::Failover { args } => routecheck::failover(&args),
+        Command::FailoverIndependent { args } => movecheck::failover_independent(&args),
+        Command::TwoParents { args } => movecheck::two_parents(&args),
+        Command::TwoParentsFailover { args } => movecheck::two_parents_failover(&args),
     }
 }
 

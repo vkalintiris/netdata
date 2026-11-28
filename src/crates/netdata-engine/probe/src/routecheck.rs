@@ -188,7 +188,7 @@ impl<'a> Chain<'a> {
     }
 }
 
-fn attached(dir: &Path) -> Result<Identity, String> {
+pub(crate) fn attached(dir: &Path) -> Result<Identity, String> {
     wait_until(IDENTITY_WAIT, || match engine::identity(dir)? {
         Some(identity) => Ok(identity),
         None => Err(format!("the engine of {} has not attached", dir.display())),
@@ -196,7 +196,7 @@ fn attached(dir: &Path) -> Result<Identity, String> {
 }
 
 /// The one link to or from `guid` in `direction`; its `since`.
-fn holds(links: &[engine::Link], guid: &str, direction: &str) -> Result<u128, String> {
+pub(crate) fn holds(links: &[engine::Link], guid: &str, direction: &str) -> Result<u128, String> {
     let mut found = Vec::new();
     for link in links {
         if link.machine_guid == guid && link.direction == direction {
@@ -213,11 +213,16 @@ fn holds(links: &[engine::Link], guid: &str, direction: &str) -> Result<u128, St
     }
 }
 
-fn find_host<'h>(hosts: &'h [engine::Host], guid: &str) -> Option<&'h engine::Host> {
+pub(crate) fn find_host<'h>(hosts: &'h [engine::Host], guid: &str) -> Option<&'h engine::Host> {
     hosts.iter().find(|host| host.machine_guid == guid)
 }
 
-fn expect_host(hosts: &[engine::Host], guid: &str, via: &str, hops: u32) -> Result<(), String> {
+pub(crate) fn expect_host(
+    hosts: &[engine::Host],
+    guid: &str,
+    via: &str,
+    hops: u32,
+) -> Result<(), String> {
     let Some(host) = find_host(hosts, guid) else {
         return Err(format!("no host {guid}"));
     };
@@ -233,7 +238,10 @@ fn expect_host(hosts: &[engine::Host], guid: &str, via: &str, hops: u32) -> Resu
 
 /// The handler saw (neighbour, its hostname, direction, origin, passed), and
 /// a request id that is a UUID.
-fn expect_seen(seen: &Echoed, expected: (&str, &str, &str, &str, bool)) -> Result<(), String> {
+pub(crate) fn expect_seen(
+    seen: &Echoed,
+    expected: (&str, &str, &str, &str, bool),
+) -> Result<(), String> {
     let got = (
         seen.machine_guid.as_str(),
         seen.hostname.as_str(),
@@ -282,14 +290,14 @@ fn verdict(number: u32, name: &str, result: Result<String, String>) -> bool {
     }
 }
 
-fn exit_code(passed: bool) -> std::process::ExitCode {
+pub(crate) fn exit_code(passed: bool) -> std::process::ExitCode {
     match passed {
         true => std::process::ExitCode::SUCCESS,
         false => std::process::ExitCode::FAILURE,
     }
 }
 
-fn secs(d: Duration) -> String {
+pub(crate) fn secs(d: Duration) -> String {
     format!("{:.1} s", d.as_secs_f64())
 }
 
@@ -662,14 +670,14 @@ pub(crate) fn failover(args: &FailoverArgs) -> std::process::ExitCode {
     exit_code(verdict(44, "failover", result))
 }
 
-fn answers(agent: &str) -> bool {
+pub(crate) fn answers(agent: &str) -> bool {
     let Ok(addr) = agent.parse::<std::net::SocketAddr>() else {
         return false;
     };
     std::net::TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT).is_ok()
 }
 
-fn port(agent: &str) -> Result<u16, String> {
+pub(crate) fn port(agent: &str) -> Result<u16, String> {
     agent
         .rsplit_once(':')
         .and_then(|(_, port)| port.parse().ok())
@@ -678,7 +686,7 @@ fn port(agent: &str) -> Result<u16, String> {
 
 /// Where the grandchild's agent streams: the agent ports it holds an
 /// established connection to.
-fn streams_to(pid: u32, ports: &[(&str, u16)]) -> String {
+pub(crate) fn streams_to(pid: u32, ports: &[(&str, u16)]) -> String {
     let mut to = Vec::new();
     for (name, port) in ports {
         if crate::parents::stream_connection(pid, *port).is_ok() {
@@ -692,9 +700,203 @@ fn streams_to(pid: u32, ports: &[(&str, u16)]) -> String {
     }
 }
 
+/// Asks for the child's agent to start and waits until it answers, then
+/// asks for the child's engine to start and waits until it attached; the
+/// moment the agent answered.
+pub(crate) fn start_child(
+    child_agent: &str,
+    child_control: &Path,
+    within: Duration,
+) -> Result<Instant, String> {
+    println!("start the child's agent now");
+    wait_until(within, || match answers(child_agent) {
+        true => Ok(()),
+        false => Err("the child's agent does not answer yet".to_string()),
+    })?;
+    let back = Instant::now();
+    println!("the child's agent answers");
+    println!("{START_CHILD_ENGINE}");
+    attached(child_control)?;
+    Ok(back)
+}
+
+/// A node that moves to a new parent after its parent stopped, agent and
+/// engine (checks 44, 45 and 47).
+pub(crate) struct Move<'a> {
+    /// The old parent agent's web port, host:port; it stops answering when
+    /// the agent stops.
+    pub(crate) old_agent: &'a str,
+    /// The old parent agent's port, where the node's agent streams before
+    /// the move.
+    pub(crate) old_port: u16,
+    /// The new parent's engine, which calls the node.
+    pub(crate) parent_control: &'a Path,
+    pub(crate) parent: &'a Identity,
+    /// The new parent agent's port, where the node's agent streams after the move.
+    pub(crate) parent_port: u16,
+    pub(crate) node_control: &'a Path,
+    pub(crate) node: &'a Identity,
+    /// The node agent's process id, to see where it streams.
+    pub(crate) node_pid: u32,
+}
+
+/// The steps of a move, each from the prompt to stop the old parent's agent.
+pub(crate) struct Moved {
+    /// The node's agent no longer streams to the old parent.
+    lost: Duration,
+    /// The old parent's agent stopped answering on its web port.
+    silent: Duration,
+    /// The node's agent streams to the new parent.
+    streamed: Duration,
+    /// The node's engine holds a dialled link to the new parent's.
+    linked: Duration,
+    /// The new parent's table has the node as a direct child.
+    tabled: Duration,
+    /// The first direct call from the new parent's engine worked.
+    called: Duration,
+    /// Calls the old parent's engine passed from the prompt until it stopped.
+    passed_before: u32,
+}
+
+impl Moved {
+    /// `at` in seconds from the moment the node's stream to the old parent
+    /// was seen gone, signed.
+    pub(crate) fn after_loss(&self, at: Duration) -> String {
+        let delta = at.as_secs_f64() - self.lost.as_secs_f64();
+        format!("{delta:+.2} s")
+    }
+
+    /// The steps in words, `old` and `new` naming the two parents.
+    pub(crate) fn describe(&self, node: &str, old: &str, new: &str) -> String {
+        format!(
+            "from the moment {node}'s stream to {old} was seen gone: {old}'s agent stopped \
+             answering at {}, {node}'s agent streams to {new} at {}, its engine holds a dialled \
+             link to {new}'s at {}, {new}'s table has it as a direct child at {}, the first direct \
+             call from {new}'s engine works at {}; {} calls were passed by {old}'s engine from the \
+             prompt until it stopped",
+            self.after_loss(self.silent),
+            self.after_loss(self.streamed),
+            self.after_loss(self.linked),
+            self.after_loss(self.tabled),
+            self.after_loss(self.called),
+            self.passed_before
+        )
+    }
+}
+
+impl Move<'_> {
+    /// Asks for the old parent's agent to stop and, once it stopped
+    /// answering, for its engine to stop; waits for every step of the move,
+    /// up to `within` from the prompt. The steps are watched from the prompt
+    /// on, since the node's agent can move before the old parent's web port
+    /// closes.
+    pub(crate) fn measure(&self, within: Duration) -> Result<Moved, String> {
+        let (parent, node) = (&self.parent.machine_guid, &self.node.machine_guid);
+        println!("stop the child's agent now");
+        let prompted = Instant::now();
+
+        // The first call that works on the new route, measured on a thread of
+        // its own, since one attempt can wait for a link. Until the script has
+        // stopped the old parent's engine, a call can still be passed by it,
+        // from the agent's last table: those are counted, not taken as the new
+        // route.
+        let first_call: Arc<Mutex<Option<(Duration, Echoed)>>> = Arc::default();
+        let passed_before = Arc::new(Mutex::new(0u32));
+        let caller = {
+            let (first_call, passed_before) = (first_call.clone(), passed_before.clone());
+            let dir = self.parent_control.to_path_buf();
+            let target = node.clone();
+            std::thread::spawn(move || {
+                while prompted.elapsed() < within {
+                    match engine::echo_reply(&dir, &target) {
+                        Ok(Ok(seen)) if seen.passed => {
+                            *passed_before.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+                        }
+                        Ok(Ok(seen)) => {
+                            *first_call.lock().unwrap_or_else(|e| e.into_inner()) =
+                                Some((prompted.elapsed(), seen));
+                            return;
+                        }
+                        _ => {}
+                    }
+                    std::thread::sleep(POLL);
+                }
+            })
+        };
+
+        let (mut lost, mut silent) = (None, None);
+        let (mut streamed, mut linked, mut tabled) = (None, None, None);
+        let steps = wait_until(within, || {
+            let now = prompted.elapsed();
+            if lost.is_none()
+                && crate::parents::stream_connection(self.node_pid, self.old_port).is_err()
+            {
+                lost = Some(now);
+            }
+            if silent.is_none() && !answers(self.old_agent) {
+                silent = Some(now);
+                println!("the child's agent stopped answering");
+                println!("{STOP_CHILD_ENGINE}");
+            }
+            if streamed.is_none()
+                && crate::parents::stream_connection(self.node_pid, self.parent_port).is_ok()
+            {
+                streamed = Some(now);
+            }
+            if linked.is_none() {
+                let links = engine::links(self.node_control)?;
+                if holds(&links, parent, "dialled").is_ok() {
+                    linked = Some(now);
+                }
+            }
+            if tabled.is_none() {
+                let hosts = engine::hosts(self.parent_control)?;
+                if expect_host(&hosts, node, node, 1).is_ok() {
+                    tabled = Some(now);
+                }
+            }
+            match (lost, silent, streamed, linked, tabled) {
+                (Some(l), Some(q), Some(s), Some(k), Some(t)) => Ok((l, q, s, k, t)),
+                _ => Err(format!(
+                    "stream to the old parent gone {lost:?}, the old parent's agent silent \
+                     {silent:?}, stream to the new parent {streamed:?}, link to the new parent \
+                     {linked:?}, direct in the new parent's table {tabled:?} (from the prompt)"
+                )),
+            }
+        });
+        let _ = caller.join();
+        let (lost, silent, streamed, linked, tabled) = steps?;
+        let Some((called, seen)) = first_call.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        else {
+            return Err(format!(
+                "no direct call from {}'s engine to {} worked within {within:?} of the prompt",
+                self.parent.hostname, self.node.hostname
+            ));
+        };
+        let expected = (
+            parent.as_str(),
+            self.parent.hostname.as_str(),
+            "parent",
+            parent.as_str(),
+            false,
+        );
+        expect_seen(&seen, expected).map_err(|e| format!("the first call after the stop: {e}"))?;
+
+        let passed_before = *passed_before.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(Moved {
+            lost,
+            silent,
+            streamed,
+            linked,
+            tabled,
+            called,
+            passed_before,
+        })
+    }
+}
+
 fn fail_over(chain: &Chain, args: &FailoverArgs) -> Result<String, String> {
     let within = Duration::from_secs(args.within);
-    let (parent, grandchild) = (&chain.parent.machine_guid, &chain.grandchild.machine_guid);
     let parent_port = port(&args.parent_agent)?;
     let ports = [
         ("the child", port(&args.child_agent)?),
@@ -709,106 +911,20 @@ fn fail_over(chain: &Chain, args: &FailoverArgs) -> Result<String, String> {
     }
     chain.route_down()?;
 
-    println!("stop the child's agent now");
-    wait_until(within, || match answers(&args.child_agent) {
-        false => Ok(()),
-        true => Err("the child's agent still answers".to_string()),
-    })?;
-    let stopped = Instant::now();
-    println!("the child's agent stopped answering");
-    println!("{STOP_CHILD_ENGINE}");
+    let moved = Move {
+        old_agent: &args.child_agent,
+        old_port: port(&args.child_agent)?,
+        parent_control: &chain.args.parent_control,
+        parent: &chain.parent,
+        parent_port,
+        node_control: &chain.args.grandchild_control,
+        node: &chain.grandchild,
+        node_pid: args.grandchild_pid,
+    }
+    .measure(within)?;
+    let mut report = moved.describe("the grandchild", "the child", "the parent");
 
-    // The first call that works on the new route, measured on a thread of
-    // its own, since one attempt can wait for a link. Until the script has
-    // stopped the child's engine, a call can still be passed by it, from
-    // the agent's last table: those are counted, not taken as the new route.
-    let first_call: Arc<Mutex<Option<(Duration, Echoed)>>> = Arc::default();
-    let passed_after_stop = Arc::new(Mutex::new(0u32));
-    let caller = {
-        let (first_call, passed_after_stop) = (first_call.clone(), passed_after_stop.clone());
-        let dir = chain.args.parent_control.clone();
-        let target = grandchild.clone();
-        std::thread::spawn(move || {
-            while stopped.elapsed() < within {
-                match engine::echo_reply(&dir, &target) {
-                    Ok(Ok(seen)) if seen.passed => {
-                        *passed_after_stop.lock().unwrap_or_else(|e| e.into_inner()) += 1;
-                    }
-                    Ok(Ok(seen)) => {
-                        *first_call.lock().unwrap_or_else(|e| e.into_inner()) =
-                            Some((stopped.elapsed(), seen));
-                        return;
-                    }
-                    _ => {}
-                }
-                std::thread::sleep(POLL);
-            }
-        })
-    };
-
-    let (mut streamed, mut linked, mut tabled) = (None, None, None);
-    let steps = wait_until(within, || {
-        let now = stopped.elapsed();
-        if streamed.is_none()
-            && crate::parents::stream_connection(args.grandchild_pid, parent_port).is_ok()
-        {
-            streamed = Some(now);
-        }
-        if linked.is_none() {
-            let links = engine::links(&chain.args.grandchild_control)?;
-            if holds(&links, parent, "dialled").is_ok() {
-                linked = Some(now);
-            }
-        }
-        if tabled.is_none() {
-            let hosts = engine::hosts(&chain.args.parent_control)?;
-            if expect_host(&hosts, grandchild, grandchild, 1).is_ok() {
-                tabled = Some(now);
-            }
-        }
-        match (streamed, linked, tabled) {
-            (Some(s), Some(l), Some(t)) => Ok((s, l, t)),
-            _ => Err(format!(
-                "stream to the parent {streamed:?}, link to the parent {linked:?}, direct in the parent's table {tabled:?}"
-            )),
-        }
-    });
-    let _ = caller.join();
-    let (streamed, linked, tabled) = steps?;
-    let Some((called, seen)) = first_call.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
-        return Err(format!(
-            "no call from the parent's engine to the grandchild worked within {within:?} of the stop"
-        ));
-    };
-    let expected = (
-        parent.as_str(),
-        chain.parent.hostname.as_str(),
-        "parent",
-        parent.as_str(),
-        false,
-    );
-    expect_seen(&seen, expected).map_err(|e| format!("the first call after the stop: {e}"))?;
-
-    let mut report = format!(
-        "from the stop: the grandchild streams to the parent at {}, its engine holds a link to the \
-         parent's at {}, the parent's table has it as a direct child at {}, the first call works \
-         at {} (direct); {} calls were still passed by the child's engine before it stopped",
-        secs(streamed),
-        secs(linked),
-        secs(tabled),
-        secs(called),
-        *passed_after_stop.lock().unwrap_or_else(|e| e.into_inner())
-    );
-
-    println!("start the child's agent now");
-    wait_until(within, || match answers(&args.child_agent) {
-        true => Ok(()),
-        false => Err("the child's agent does not answer yet".to_string()),
-    })?;
-    let back = Instant::now();
-    println!("the child's agent answers");
-    println!("{START_CHILD_ENGINE}");
-    attached(&chain.args.child_control)?;
+    let back = start_child(&args.child_agent, &chain.args.child_control, within)?;
 
     // what the chain looks like while the child is back, one line per change
     let watch = Duration::from_secs(args.watch);
