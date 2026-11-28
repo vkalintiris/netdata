@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+syntax = "proto3";
+
+package netdata.engine.link.v1;
+
+// The first message on a link, sent by the dialling engine after the opening
+// and, when the link is encrypted, inside TLS.
+message LinkHello {
+  // The range of link versions the dialler speaks. This file is version 1.
+  uint32 version_min = 1;
+  uint32 version_max = 2;
+  // The dialling node.
+  string machine_guid = 3;
+  string hostname = 4;
+  // The stream API key of the dialling node. A secret.
+  string api_key = 5;
+}
+
+// The accepting engine's answer. After LinkRefused the acceptor closes.
+message LinkAnswer {
+  oneof answer {
+    LinkAccepted accepted = 1;
+    LinkRefused refused = 2;
+  }
+}
+
+message LinkAccepted {
+  uint32 version = 1;
+  // The accepting node.
+  string machine_guid = 2;
+  string hostname = 3;
+}
+
+message LinkRefused {
+  enum Reason {
+    REASON_UNSPECIFIED = 0;
+    // No common version; version_min and version_max give the acceptor's range.
+    REASON_VERSION = 1;
+    // The node is not admitted. Deliberately without detail.
+    REASON_NOT_ADMITTED = 2;
+    // The acceptor already has a live link with this node, or is at its limit.
+    REASON_BUSY = 3;
+  }
+  Reason reason = 1;
+  uint32 version_min = 2;
+  uint32 version_max = 3;
+}

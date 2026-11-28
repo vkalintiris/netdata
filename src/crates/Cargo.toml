@@ -11,8 +11,10 @@ members = [
     "netdata-plugin/rt",
     "netdata-plugin/types",
 
-    # Engines: the local channel to the agent and its development probe.
+    # Engines: the local channel to the agent, links between engines, and
+    # their development probe.
     "netdata-engine/channel",
+    "netdata-engine/link",
     "netdata-engine/probe",
 
     # OTel plugin: the supervisor binary, its worker processes and their IPC.
@@ -71,6 +73,7 @@ netdata-plugin-types = { path = "netdata-plugin/types" }
 
 # Internal crates: engines.
 netdata-engine-channel = { path = "netdata-engine/channel" }
+netdata-engine-link = { path = "netdata-engine/link" }
 
 # Internal crates: OTel plugin.
 ferryboat = { path = "ferryboat" }
@@ -97,8 +100,8 @@ sfst = { path = "sfst" }
 treight = { path = "treight" }
 wal = { path = "wal" }
 
-# External crates used by more than one group (plugin SDK, OTel, NetFlow,
-# netipc).
+# External crates used by more than one group (plugin SDK, engines, OTel,
+# NetFlow, netipc).
 allocative = "0.3.4"
 anyhow = "1.0"
 async-trait = "0.1.89"
@@ -124,10 +127,17 @@ nix = { version = "0.30" }
 notify = "8.2"
 proptest = "1.9"
 prost = "0.14"
+protoc-bin-vendored = "3"
+# Test-only: in-memory authorities and certificates for the TLS tests, so no
+# key material is committed. Default features select `ring`, the workspace's
+# rustls backend.
+rcgen = "0.14"
 regex = "1.10"
 reqwest = { version = "0.13.2", default-features = false }
 roaring = { git = "https://github.com/netdata/roaring-rs.git", branch="allocative" }
 rustc-hash = "2.1"
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+rustls-native-certs = "0.8.4"
 serde = { version = "1.0" }
 serde_ignored = "0.1"
 serde_json = "1.0"
@@ -135,8 +145,10 @@ serde_yaml = "0.9.34"
 tempfile = { version = "3" }
 thiserror = "2"
 tokio = { version = "1.45", features = ["full"] }
+tokio-rustls = "0.26"
 tokio-util = { version = "0.7", features = ["codec"] }
 tonic = "0.14"
+tonic-prost-build = "0.14"
 tracing = { version = "0.1" }
 tracing-subscriber = "0.3"
 twox-hash = { version = "2.1", default-features = false }
@@ -165,7 +177,6 @@ tracing-journald = "0.3"
 axum = { version = "0.8", default-features = false, features = ["http1", "http2", "tokio"] }
 http = "1"
 http-body-util = "0.1"
-tokio-rustls = "0.26"
 
 # reqwest-rustls-tls is load-bearing: without a TLS backend, reqwest rejects
 # every https:// URL in-process (S3/STS never reachable). Guarded by
@@ -183,11 +194,6 @@ opendal = { version = "0.59", default-features = false, features = [
 # (v0.17.0, `grep -rc unsafe src/` == 0); re-audit before any bump.
 fastbloom = { version = "=0.17.0", features = ["serde"] }
 
-# Test-only: in-memory CA/server/client certificates for the OTLP/HTTP TLS
-# listener tests, so no key material is committed. Default features select
-# `ring`, the workspace's rustls backend.
-rcgen = "0.14"
-
 base64 = "0.22"
 bincode = { version = "2.0", features = ["serde"] }
 crc32fast = "1"
@@ -195,7 +201,6 @@ criterion = { version = "0.5" }
 flate2 = "1"
 moka = { version = "0.12", features = ["future"] }
 opentelemetry-proto = "0.33"
-rustls = { version = "0.23", default-features = false, features = ["ring"] }
 serde_bytes = "0.11"
 serde_regex = "1.1.0"
 tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
@@ -227,13 +232,11 @@ netflow_parser = "1.0.6"
 netgauze-bgp-pkt = "0.11.0"
 netgauze-bmp-pkt = "0.11.0"
 pcap-file = "2.0.0"
-protoc-bin-vendored = "3"
 rmp-serde = "1.3.1"
 sflow-parser = "0.6.0"
 socket2 = "0.6.3"
 tokio-stream = "0.1"
 tonic-prost = "0.14"
-tonic-prost-build = "0.14"
 
 [profile.dev]
 opt-level = 1

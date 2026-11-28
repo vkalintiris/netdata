@@ -1,0 +1,113 @@
+//! Links between Netdata engines.
+//!
+//! A link is one TCP connection between the engines of two neighbouring nodes.
+//! The child's engine dials the parent's agent port; the agent recognises the
+//! opening and passes the connection, still unread, to its engine. On the wire,
+//! in order:
+//!
+//! 1. the opening, [`OPENING`], written by the dialler;
+//! 2. TLS 1.3, when the stream to that parent uses TLS; the acceptor tells by
+//!    peeking one byte;
+//! 3. the setup exchange: the dialler's [`pb::LinkHello`] and the acceptor's
+//!    [`pb::LinkAnswer`], each a 4-byte big-endian length and a protobuf
+//!    message of at most [`MAX_SETUP_MESSAGE`] bytes.
+//!
+//! [`dial_setup`] and [`accept_setup`] run these steps and return an
+//! [`Established`] link. The schema is `proto/link.proto`; `src/generated/`
+//! holds the code generated from it.
+
+use std::fmt;
+
+mod config;
+mod io;
+mod setup;
+mod tls;
+
+#[cfg(test)]
+mod tests;
+
+pub use config::LinkConfig;
+pub use io::LinkIo;
+pub use setup::{
+    AcceptError, AcceptTls, Admission, DialError, DialTls, Established, Refusal, accept_setup,
+    dial_setup,
+};
+pub use tls::{TlsConfigError, TrustPolicy, client_config, server_config};
+
+/// Messages of the setup exchange, generated from `proto/link.proto`.
+pub mod pb {
+    include!("generated/netdata.engine.link.v1.rs");
+}
+
+/// The link version this crate speaks.
+pub const VERSION: u32 = 1;
+
+/// The first eight bytes of every link: the byte the agent recognises, then a
+/// tag naming the layout of everything that follows.
+pub const OPENING: [u8; 8] = [0x1E, b'N', b'D', b'L', b'I', b'N', b'K', b'1'];
+
+/// The largest setup message, without its length prefix.
+pub const MAX_SETUP_MESSAGE: usize = 64 * 1024;
+
+/// This node, as it introduces itself to the far side.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalNode {
+    pub machine_guid: String,
+    pub hostname: String,
+}
+
+/// The node at the far end of a link, as it introduced itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeerNode {
+    pub machine_guid: String,
+    pub hostname: String,
+}
+
+/// Who dialled the link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    /// The far node dialled us: it is our child.
+    Accepted,
+    /// We dialled the far node: it is our parent.
+    Dialled,
+}
+
+/// A stream API key. Neither `Debug` nor `Display` prints it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ApiKey(String);
+
+impl ApiKey {
+    pub fn new(key: impl Into<String>) -> ApiKey {
+        ApiKey(key.into())
+    }
+
+    /// The key itself, for the one place that must check or send it.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for ApiKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ApiKey([REDACTED])")
+    }
+}
+
+impl fmt::Display for ApiKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
+// Written by hand (the generator skips it) so the API key is never printed.
+impl fmt::Debug for pb::LinkHello {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LinkHello")
+            .field("version_min", &self.version_min)
+            .field("version_max", &self.version_max)
+            .field("machine_guid", &self.machine_guid)
+            .field("hostname", &self.hostname)
+            .field("api_key", &"[REDACTED]")
+            .finish()
+    }
+}
