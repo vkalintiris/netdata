@@ -14,7 +14,7 @@ use netdata_engine_link::lab::LabService;
 use prost::Message;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::{Node, NodeConfig, Stopped};
+use crate::{Host, Node, NodeConfig, Stopped};
 
 const WAIT: Duration = Duration::from_secs(5);
 const KEY: &str = "11111111-2222-3333-4444-555555555555";
@@ -45,6 +45,7 @@ enum Command {
         done: tokio::sync::oneshot::Sender<()>,
     },
     Parents(pb::Parents),
+    Nodes(pb::Nodes),
     Pass {
         tls_available: bool,
         tls_required: bool,
@@ -310,6 +311,11 @@ async fn agent(
                     Command::Parents(parents) => {
                         let engine = engine.as_mut().expect("parents while detached");
                         let frame = encode(0, pb::frame::Body::Parents(parents));
+                        engine.writer.write_all(&frame).await.unwrap();
+                    }
+                    Command::Nodes(nodes) => {
+                        let engine = engine.as_mut().expect("nodes while detached");
+                        let frame = encode(0, pb::frame::Body::Nodes(nodes));
                         engine.writer.write_all(&frame).await.unwrap();
                     }
                     Command::Pass { tls_available, tls_required } => {
@@ -803,4 +809,238 @@ async fn shutdown_leaves_no_task() {
     // the handle is still alive: shutdown alone ended every task
     no_task_left(WAIT).await;
     drop(node);
+}
+
+// --------------------------------------------------------------------------------------------------------------------
+// the table of received hosts
+
+fn present(machine_guid: &str, via: Option<&str>, hops: u32) -> pb::Node {
+    pb::Node {
+        machine_guid: machine_guid.to_string(),
+        present: true,
+        via: via.unwrap_or_default().to_string(),
+        hops,
+    }
+}
+
+fn gone(machine_guid: &str) -> pb::Node {
+    pb::Node {
+        machine_guid: machine_guid.to_string(),
+        present: false,
+        via: String::new(),
+        hops: 0,
+    }
+}
+
+fn host(machine_guid: &str, via: Option<&str>, hops: u32) -> Host {
+    Host {
+        machine_guid: machine_guid.to_string(),
+        via: via.map(str::to_string),
+        hops,
+    }
+}
+
+fn sorted(mut hosts: Vec<Host>) -> Vec<Host> {
+    hosts.sort_by(|a, b| a.machine_guid.cmp(&b.machine_guid));
+    hosts
+}
+
+/// Returns once the node has handled every frame sent before: a connection
+/// is handed over and admitted, which the events' task does in order.
+async fn handled(agent: &StandIn, n: u32) {
+    let off = netdata_engine_link::DialTls::Off;
+    let link = agent.pass_and_dial(false, false, &guid(n), off).await;
+    link.expect("the sync link is admitted");
+}
+
+/// What the node's router answers for `target`.
+fn next_hop(node: &Node, target: &str) -> Option<String> {
+    let router = crate::hosts::HostsRouter::new(node.handle.hosts.clone(), NODE_GUID);
+    netdata_engine_link::Router::next_hop(&router, target)
+}
+
+// The whole set is built aside and replaces the table at its last frame;
+// changes apply after it; a detach keeps the table, and the next set
+// replaces it only when complete.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_table_is_replaced_by_each_whole_set() {
+    let agent = StandIn::start();
+    let node = spawn_node(&agent);
+    agent.attach(NODE_GUID, None).await;
+    manager_of(&node).await;
+
+    let (a, b, c, d) = (guid(0xa), guid(0xb), guid(0xc), guid(0xd));
+    let via = guid(0x100);
+
+    agent.send(Command::Nodes(pb::Nodes {
+        nodes: vec![present(&a, Some(&a), 1)],
+        complete: false,
+    }));
+    handled(&agent, 1).await;
+    assert_eq!(
+        node.hosts(),
+        vec![],
+        "a set that is not complete is not used"
+    );
+
+    // in upper case from the agent, kept in lower case
+    agent.send(Command::Nodes(pb::Nodes {
+        nodes: vec![present(&b.to_uppercase(), Some(&via.to_uppercase()), 2)],
+        complete: true,
+    }));
+    handled(&agent, 2).await;
+    let first = sorted(vec![host(&a, Some(&a), 1), host(&b, Some(&via), 2)]);
+    assert_eq!(node.hosts(), first);
+
+    // changes after the set
+    agent.send(Command::Nodes(pb::Nodes {
+        nodes: vec![gone(&a), present(&c, None, 2), present(&b, Some(&b), 1)],
+        complete: false,
+    }));
+    handled(&agent, 3).await;
+    let changed = sorted(vec![host(&b, Some(&b), 1), host(&c, None, 2)]);
+    assert_eq!(node.hosts(), changed);
+
+    // the agent goes: the table stays
+    agent.send(Command::Detach);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(node.hosts(), changed);
+
+    // back: the table stays until the new set is complete
+    agent.attach(NODE_GUID, None).await;
+    agent.send(Command::Nodes(pb::Nodes {
+        nodes: vec![present(&d, Some(&d), 1)],
+        complete: false,
+    }));
+    handled(&agent, 4).await;
+    assert_eq!(node.hosts(), changed);
+
+    // a set cut by a detach is dropped (d is not in the table at the end),
+    // and the table stays
+    agent.send(Command::Detach);
+    agent.attach(NODE_GUID, None).await;
+    agent.send(Command::Nodes(pb::Nodes {
+        nodes: vec![],
+        complete: false,
+    }));
+    handled(&agent, 5).await;
+    assert_eq!(node.hosts(), changed);
+
+    agent.send(Command::Nodes(pb::Nodes {
+        nodes: vec![present(&a, Some(&via), 3)],
+        complete: true,
+    }));
+    handled(&agent, 6).await;
+    assert_eq!(node.hosts(), vec![host(&a, Some(&via), 3)]);
+
+    // an agent that receives no host sends one empty frame with complete
+    agent.send(Command::Detach);
+    agent.attach(NODE_GUID, None).await;
+    agent.send(Command::Nodes(pb::Nodes {
+        nodes: vec![],
+        complete: true,
+    }));
+    handled(&agent, 7).await;
+    assert_eq!(node.hosts(), vec![]);
+}
+
+// The router names the next hop of a present host whose sender said who it
+// is, and nothing for any other target.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_router_answers_from_the_table() {
+    let agent = StandIn::start();
+    let node = spawn_node(&agent);
+    agent.attach(NODE_GUID, None).await;
+    manager_of(&node).await;
+
+    let (direct, behind, unnamed, went) = (guid(0xa), guid(0xb), guid(0xc), guid(0xd));
+    let via = guid(0x100);
+    agent.send(Command::Nodes(pb::Nodes {
+        nodes: vec![
+            present(&direct, Some(&direct), 1),
+            present(&behind, Some(&via), 2),
+            present(&unnamed, None, 2),
+            present(&went, Some(&via), 2),
+            // the agent never sends its own host; the router ignores it anyway
+            present(NODE_GUID, Some(&via), 2),
+        ],
+        complete: true,
+    }));
+    agent.send(Command::Nodes(pb::Nodes {
+        nodes: vec![gone(&went)],
+        complete: false,
+    }));
+    handled(&agent, 1).await;
+
+    let answers = vec![
+        next_hop(&node, &direct),
+        next_hop(&node, &behind),
+        next_hop(&node, &unnamed),
+        next_hop(&node, &went),
+        next_hop(&node, &guid(0xe)),
+        next_hop(&node, NODE_GUID),
+    ];
+    let expected = vec![
+        Some(direct.clone()),
+        Some(via.clone()),
+        None,
+        None,
+        None,
+        None,
+    ];
+    assert_eq!(answers, expected);
+}
+
+// The manager asks the node's table: a call that names a host behind a
+// child goes on that child's link; any other target is unreachable here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_manager_routes_with_the_table() {
+    let agent = StandIn::start();
+    let node = spawn_node(&agent);
+    agent.attach(NODE_GUID, None).await;
+    let manager = manager_of(&node).await;
+
+    let child = guid(1);
+    let (behind, unnamed) = (guid(0xb), guid(0xc));
+    let off = netdata_engine_link::DialTls::Off;
+    let link = agent
+        .pass_and_dial(false, false, &child, off)
+        .await
+        .unwrap();
+
+    agent.send(Command::Nodes(pb::Nodes {
+        nodes: vec![
+            present(&child, Some(&child), 1),
+            present(&behind, Some(&child), 2),
+            present(&unnamed, None, 2),
+        ],
+        complete: true,
+    }));
+    handled(&agent, 2).await;
+
+    let routed = manager.channel(&behind, Duration::ZERO).await;
+    assert!(routed.is_ok(), "a host behind the child goes on its link");
+    for target in [unnamed.clone(), guid(0xe), NODE_GUID.to_string()] {
+        let channel = manager.channel(&target, Duration::ZERO).await;
+        assert!(
+            matches!(channel, Err(netdata_engine_link::CallError::Unreachable)),
+            "{target}: {channel:?}"
+        );
+    }
+
+    // the host goes: unreachable again, while the child's link stays
+    agent.send(Command::Nodes(pb::Nodes {
+        nodes: vec![gone(&behind)],
+        complete: false,
+    }));
+    handled(&agent, 3).await;
+    let channel = manager.channel(&behind, Duration::ZERO).await;
+    assert!(
+        matches!(channel, Err(netdata_engine_link::CallError::Unreachable)),
+        "{channel:?}"
+    );
+    assert_eq!(
+        echo(link.channel()).await.caller.unwrap().machine_guid,
+        child
+    );
 }

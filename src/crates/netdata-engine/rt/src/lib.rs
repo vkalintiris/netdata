@@ -6,15 +6,20 @@
 //! from the agent's identity; the manager then lives as long as the node.
 //! Every link connection the agent hands over is accepted in a task of its
 //! own, with the agent checking the stream API key. The parents the agent
-//! reports give the manager its dial target. Losing the agent changes
-//! nothing about the links or the target; connections simply stop arriving
-//! until it is back. Dropping the last [`Node`] (or [`Node::shutdown`])
+//! reports give the manager its dial target. The hosts the agent receives
+//! by streaming make the node's table, which is the manager's router: a call
+//! that names one of them goes to its next hop. Losing the agent changes
+//! nothing about the links, the target or the table; connections simply stop
+//! arriving until it is back. Dropping the last [`Node`] (or [`Node::shutdown`])
 //! closes every link, stops dialling and detaches; no task outlives it.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
+mod hosts;
 mod target;
+
+pub use hosts::Host;
 
 #[cfg(test)]
 mod tests;
@@ -61,6 +66,7 @@ pub struct Node {
 struct Handle {
     stop: tokio_util::sync::CancellationToken,
     state: tokio::sync::watch::Receiver<State>,
+    hosts: Arc<hosts::Table>,
 }
 
 impl Drop for Handle {
@@ -92,6 +98,7 @@ impl Node {
         let (follow, targets) = target::Follow::new();
         let (state_tx, state) = tokio::sync::watch::channel(State::default());
         let stop = tokio_util::sync::CancellationToken::new();
+        let table = Arc::new(hosts::Table::default());
 
         let task = Task {
             manager_config: config.manager,
@@ -106,11 +113,16 @@ impl Node {
             tls: ServingTls::new(None),
             connections: tokio::task::JoinSet::new(),
             attached: false,
+            hosts: hosts::Writer::new(table.clone()),
         };
         tokio::spawn(task.run());
 
         Node {
-            handle: Arc::new(Handle { stop, state }),
+            handle: Arc::new(Handle {
+                stop,
+                state,
+                hosts: table,
+            }),
         }
     }
 
@@ -135,6 +147,13 @@ impl Node {
             Ok(state) => state.manager.clone(),
             Err(_) => None,
         }
+    }
+
+    /// A copy of the table of hosts the agent receives by streaming, sorted
+    /// by machine GUID: the last whole set the agent sent, with the changes
+    /// since. Empty until the first set is complete.
+    pub fn hosts(&self) -> Vec<Host> {
+        self.handle.hosts.hosts()
     }
 
     /// Closes every link, stops dialling and detaches. [`Node::stopped`] says
@@ -293,6 +312,8 @@ struct Task {
     // The tasks of accepted connections.
     connections: tokio::task::JoinSet<()>,
     attached: bool,
+    // The only writer of the table.
+    hosts: hosts::Writer,
 }
 
 impl Task {
@@ -346,8 +367,7 @@ impl Task {
             netdata_engine_channel::Event::Attached(identity) => self.on_attached(identity)?,
             netdata_engine_channel::Event::Connection(passed) => self.on_connection(passed),
             netdata_engine_channel::Event::Parents(parents) => self.follow.on_parents(&parents),
-            // Routing to nodes that are not neighbours uses them (step 3).
-            netdata_engine_channel::Event::Nodes(_) => {}
+            netdata_engine_channel::Event::Nodes(nodes) => self.hosts.on_nodes(&nodes),
             netdata_engine_channel::Event::Detached(reason) => {
                 if self.attached {
                     tracing::info!("detached from the agent ({reason}); the links stay");
@@ -377,6 +397,7 @@ impl Task {
         }
 
         self.tls = ServingTls::new(identity.link_certificate);
+        self.hosts.on_attached();
         self.attached = true;
         Ok(())
     }
@@ -395,8 +416,7 @@ impl Task {
             hostname,
         };
         let routes = self.routes.take().unwrap_or_default();
-        // This node keeps no table of received hosts yet, so it passes no call on.
-        let router = std::sync::Arc::new(netdata_engine_link::NoRoutes);
+        let router = Arc::new(self.hosts.router(&local.machine_guid));
         let manager = netdata_engine_link::Manager::new(
             local.clone(),
             routes,

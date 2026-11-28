@@ -40,6 +40,17 @@ pub(crate) struct TlsArgs {
     no_verify: bool,
 }
 
+impl TlsArgs {
+    /// No TLS after the opening.
+    pub(crate) fn plaintext() -> TlsArgs {
+        TlsArgs {
+            tls: false,
+            ca_file: None,
+            no_verify: false,
+        }
+    }
+}
+
 #[derive(clap::Args)]
 pub(crate) struct DialArgs {
     /// The agent's web port as host:port.
@@ -183,6 +194,25 @@ pub(crate) async fn dial_by_hand(
     key: &str,
     tls: &TlsArgs,
 ) -> Dialled {
+    match open_link(agent, machine_guid, hostname, key, tls).await {
+        Ok(link) => {
+            let peer = link.peer().clone();
+            link.close();
+            Dialled::Admitted(peer)
+        }
+        Err(dialled) => dialled,
+    }
+}
+
+/// Dials one link and keeps it; what the dial ended with when it was not
+/// admitted. The link serves the lab service.
+pub(crate) async fn open_link(
+    agent: &str,
+    machine_guid: &str,
+    hostname: &str,
+    key: &str,
+    tls: &TlsArgs,
+) -> Result<netdata_engine_link::Link, Dialled> {
     let dial_tls = match tls.tls {
         false => netdata_engine_link::DialTls::Off,
         true => {
@@ -194,12 +224,12 @@ pub(crate) async fn dial_by_hand(
             };
             let config = match netdata_engine_link::client_config(&policy) {
                 Ok(config) => config,
-                Err(e) => return Dialled::Other(format!("TLS client configuration: {e}")),
+                Err(e) => return Err(Dialled::Other(format!("TLS client configuration: {e}"))),
             };
             let server_name =
                 match rustls::pki_types::ServerName::try_from(host_of(agent).to_string()) {
                     Ok(name) => name,
-                    Err(e) => return Dialled::Other(format!("server name: {e}")),
+                    Err(e) => return Err(Dialled::Other(format!("server name: {e}"))),
                 };
             netdata_engine_link::DialTls::On {
                 config,
@@ -211,11 +241,11 @@ pub(crate) async fn dial_by_hand(
     let connect = tokio::net::TcpStream::connect(agent);
     let tcp = match tokio::time::timeout(CONNECT_TIMEOUT, connect).await {
         Ok(Ok(tcp)) => tcp,
-        Ok(Err(e)) => return Dialled::Other(format!("cannot connect to {agent}: {e}")),
+        Ok(Err(e)) => return Err(Dialled::Other(format!("cannot connect to {agent}: {e}"))),
         Err(_) => {
-            return Dialled::Other(format!(
+            return Err(Dialled::Other(format!(
                 "no connection to {agent} within {CONNECT_TIMEOUT:?}"
-            ));
+            )));
         }
     };
 
@@ -234,22 +264,18 @@ pub(crate) async fn dial_by_hand(
     .await;
 
     match dialled {
-        Ok(link) => {
-            let peer = link.peer().clone();
-            link.close();
-            Dialled::Admitted(peer)
-        }
-        Err(netdata_engine_link::DialError::NotAdmitted) => Dialled::NotAdmitted,
-        Err(netdata_engine_link::DialError::Busy) => Dialled::Busy,
+        Ok(link) => Ok(link),
+        Err(netdata_engine_link::DialError::NotAdmitted) => Err(Dialled::NotAdmitted),
+        Err(netdata_engine_link::DialError::Busy) => Err(Dialled::Busy),
         Err(netdata_engine_link::DialError::TlsHandshake(e)) => {
-            Dialled::TlsHandshake(e.to_string())
+            Err(Dialled::TlsHandshake(e.to_string()))
         }
-        Err(netdata_engine_link::DialError::Closed) => Dialled::Closed,
-        Err(e) => Dialled::Other(e.to_string()),
+        Err(netdata_engine_link::DialError::Closed) => Err(Dialled::Closed),
+        Err(e) => Err(Dialled::Other(e.to_string())),
     }
 }
 
-fn runtime() -> tokio::runtime::Runtime {
+pub(crate) fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -285,7 +311,7 @@ pub(crate) fn dial(args: &DialArgs) -> std::process::ExitCode {
 // helpers of the checks
 
 /// Polls `what` until it gives `Ok`, or `within` passed; then its last error.
-fn wait_until<T>(
+pub(crate) fn wait_until<T>(
     within: Duration,
     mut what: impl FnMut() -> Result<T, String>,
 ) -> Result<T, String> {
@@ -320,7 +346,7 @@ fn wait_for_line(path: &Path, needle: &str, before: usize, within: Duration) -> 
     })
 }
 
-fn is_uuid(text: &str) -> bool {
+pub(crate) fn is_uuid(text: &str) -> bool {
     text.len() == 36
         && text.chars().enumerate().all(|(i, c)| match i {
             8 | 13 | 18 | 23 => c == '-',

@@ -47,7 +47,43 @@ The link crate does not use the channel crate. This crate uses both.
   - When no parent is connected, the last target stays.
   - The node sends a target only when it is different from the last target sent. The manager closes its dialled link
     each time it gets a target.
-- **Nodes.** The node does not use them yet.
-- **Detached.** The links and the target stay. Connections stop until the agent is back.
+- **Nodes.** The node keeps a table of the hosts that the agent receives by streaming. See below.
+- **Detached.** The links, the target and the table stay. Connections stop until the agent is back.
+
+## The table of hosts and the router
+
+For each host that the agent receives by streaming, the node knows three things:
+
+- the machine GUID of the host;
+- the next hop: the machine GUID of the agent that sends the stream of the host to this agent;
+- the hops: 1 for the own host of a direct child, more for a host that came through other agents.
+
+The table changes in these ways:
+
+- After each attachment, the agent sends the whole set of hosts in one or more frames. The node builds a new table
+  from these frames. The new table replaces the old table when the last frame of the set arrives. Until then, the old
+  table stays in use.
+- After the whole set, each frame gives changes: a host is new, a host has a new next hop, or a host is gone. The node
+  applies each frame when it arrives.
+- When the agent goes away, the table stays as it is.
+
+The node gives the table to the link manager as its router. For a call that names a host, the router gives the next
+hop of that host, and the manager sends the call on the link from that next hop. `Node::hosts` gives a copy of the
+table.
+
+The router gives no next hop, so the call is unreachable, for:
+
+- a host that is not in the table, or a host that is gone;
+- a host whose sender did not give its own machine GUID. An old agent does not give it;
+- this node.
+
+Some hosts are in the table but cannot be reached by design:
+
+- A virtual node behind a child. The table names the child as the next hop, but the child's engine does not have the
+  virtual node in its own table. The child's engine answers that the call is unreachable.
+- A host behind an agent that has no engine. The call goes to that agent's link, and there is no such link.
+
+The events of the channel are the only writer of the table. The router and `Node::hosts` read it. A lock protects the
+table. The node holds the lock only to apply one frame or to replace the table, and never while it waits.
 
 The node never writes the stream API key to a log.

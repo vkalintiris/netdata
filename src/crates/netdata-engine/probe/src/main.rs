@@ -14,6 +14,7 @@ mod engine;
 mod linkcheck;
 mod nodes;
 mod parents;
+mod routecheck;
 
 const READ_TIMEOUT: Duration = Duration::from_secs(2);
 const RETRY_FOR: Duration = Duration::from_secs(2);
@@ -116,6 +117,25 @@ enum Command {
         #[command(flatten)]
         args: Box<linkcheck::RelinkArgs>,
     },
+    /// Checks 38 to 42 on the engines of a parent, a child and a grandchild: calls
+    /// passed down, a stream, unreachable nodes, links by hand to the child's agent.
+    /// Check 40 prints "stop the child's engine now" and "start the child's engine now".
+    RouteCheck {
+        #[command(flatten)]
+        args: Box<routecheck::RouteCheckArgs>,
+    },
+    /// Check 43 (route-follow): prints "restart the child's agent now" and waits until the
+    /// parent's table lost and regained both hosts and a call to the grandchild works.
+    RouteFollow {
+        #[command(flatten)]
+        args: Box<routecheck::RouteFollowArgs>,
+    },
+    /// Check 44 (failover): the grandchild has the parent as its second destination; the child
+    /// stops (agent and engine) and comes back, as the printed lines ask.
+    Failover {
+        #[command(flatten)]
+        args: Box<routecheck::FailoverArgs>,
+    },
 }
 
 /// The hand-over checks; they run only when `--agent` is given.
@@ -164,6 +184,9 @@ fn main() -> std::process::ExitCode {
         Command::Dial { args } => linkcheck::dial(&args),
         Command::LinkCheck { args } => linkcheck::link_check(&args),
         Command::Relink { args } => linkcheck::relink(&args),
+        Command::RouteCheck { args } => routecheck::route_check(&args),
+        Command::RouteFollow { args } => routecheck::route_follow(&args),
+        Command::Failover { args } => routecheck::failover(&args),
     }
 }
 
