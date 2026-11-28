@@ -438,6 +438,14 @@ impl Manager {
         below
     }
 
+    /// This node, as the manager was made for it; `None` once a request's
+    /// copy outlived the manager. Services are built before the node is
+    /// known, so a handler learns it here.
+    pub fn local(&self) -> Option<LocalNode> {
+        let shared = self.shared()?;
+        Some(shared.local.clone())
+    }
+
     /// The rules of [`Manager::call`], for one call whose deadline and
     /// request id are given.
     async fn call_until<T, F, Fut>(

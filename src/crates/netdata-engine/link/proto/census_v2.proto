@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+syntax = "proto3";
+
+package netdata.engine.census.v2;
+
+// A census of the subtree, for tests and for the development probe: an engine
+// answers for itself, asks its direct children and returns one entry per node.
+// It is a proof, not a product: one reply is one message.
+service Census {
+  rpc Count(CountRequest) returns (CountReply);
+}
+
+message CountRequest {
+  // The engines that already asked on the way to this one, the first asker
+  // first: machine GUIDs, lower case.
+  repeated string asked = 1;
+}
+
+message CountReply {
+  repeated Node nodes = 1;
+}
+
+message Node {
+  // Lower case.
+  string machine_guid = 1;
+  Outcome outcome = 2;
+  // The node itself when it answered; else the engine that got no answer from
+  // it.
+  string reported_by = 3;
+  // The census version the node answered with; 0 when it did not answer.
+  uint32 version = 4;
+  // The node's host name when it answered.
+  string hostname = 5;
+}
+
+enum Outcome {
+  OUTCOME_UNSPECIFIED = 0;
+  OUTCOME_ANSWERED = 1;
+  OUTCOME_UNREACHABLE = 2;
+  OUTCOME_LINK_LOST = 3;
+  OUTCOME_REFUSED = 4;
+  OUTCOME_DEADLINE = 5;
+  OUTCOME_CANCELLED = 6;
+  OUTCOME_UNIMPLEMENTED = 7;
+  OUTCOME_SERVICE_ERROR = 8;
+}

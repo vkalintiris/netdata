@@ -11,6 +11,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 #[cfg(feature = "lab")]
 mod calls;
 #[cfg(feature = "lab")]
+mod census;
+#[cfg(feature = "lab")]
 mod link;
 #[cfg(feature = "lab")]
 mod manager;

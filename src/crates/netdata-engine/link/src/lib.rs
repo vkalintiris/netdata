@@ -55,9 +55,10 @@
 //!
 //! A handler finds the [`Manager`] of its link in the request's extensions,
 //! when the link has one, and the call's [`Deadline`] when the caller set a
-//! time. The manager in a request does not own the links: once the engine
-//! drops its own manager or shuts it down, the links close and every call
-//! through the request's copy is unreachable at once.
+//! time; [`Manager::local`] tells it which node it serves. The manager in a
+//! request does not own the links: once the engine drops its own manager or
+//! shuts it down, the links close and every call through the request's copy
+//! is unreachable at once.
 //!
 //! A call names the node that must serve it, in the metadata key
 //! [`TARGET_KEY`]. [`Manager::channel`] reaches a node through the link the
@@ -86,6 +87,8 @@ mod services;
 mod setup;
 mod tls;
 
+#[cfg(feature = "lab")]
+pub mod census;
 #[cfg(feature = "lab")]
 pub mod lab;
 

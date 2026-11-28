@@ -1,7 +1,8 @@
 //! Regeneration check for the committed protobuf code.
 //!
-//! This test compiles `proto/link.proto` and `proto/lab.proto` and compares
-//! the output against `src/generated/`, which the crate includes so ordinary
+//! This test compiles `proto/link.proto`, `proto/lab.proto`,
+//! `proto/census_v1.proto` and `proto/census_v2.proto` and compares the output
+//! against `src/generated/`, which the crate includes so ordinary
 //! builds need no `protoc`.
 //!
 //! - Locally: if there is a diff, the test **overwrites** the committed file
@@ -56,8 +57,24 @@ fn generated_proto_code_is_up_to_date() {
         )
         .expect("protobuf compilation failed");
 
+    tonic_prost_build::configure()
+        .out_dir(tmp_dir.path())
+        .compile_protos(
+            &[
+                proto_root.join("census_v1.proto"),
+                proto_root.join("census_v2.proto"),
+            ],
+            std::slice::from_ref(&proto_root),
+        )
+        .expect("protobuf compilation failed");
+
     let mut stale = Vec::new();
-    for name in ["netdata.engine.link.v1.rs", "netdata.engine.lab.v1.rs"] {
+    for name in [
+        "netdata.engine.link.v1.rs",
+        "netdata.engine.lab.v1.rs",
+        "netdata.engine.census.v1.rs",
+        "netdata.engine.census.v2.rs",
+    ] {
         let fresh = std::fs::read_to_string(tmp_dir.path().join(name))
             .unwrap_or_else(|e| panic!("read generated {name}: {e}"));
         let committed_path = generated_dir.join(name);

@@ -53,6 +53,8 @@ for its log. A refusal made with `Refusal::busy` gives the dialler "busy" in its
   call. An `Echo` reply tells how much time the handler had, by the deadline in its request. `Ask` calls `Echo`
   on another node through the manager in its request, from a task that the handler starts, and keeps the outcome
   of each call. `LabService::services` gives it for `Callers::Any`, because it is a lab.
+- With the feature `lab`: `census::CensusService`, a census of the subtree in two versions. It is the model of a
+  service that asks its children. See "A service that asks its children" below.
 
 ## Services
 
@@ -196,10 +198,56 @@ The serving side puts these in the extensions of each request that a service of 
 - `Deadline`: the time at which the serving side ends the call, when the caller set a `grpc-timeout`. A handler
   that calls other nodes gives them less time than this.
 
+`Manager::local` gives the node of the manager: its machine GUID and its host name. The services are made before
+the node is known, so a handler gets them here.
+
 The manager in a request does not keep the links up. This is also true for its clones. When the engine drops its
 own last `Manager`, or calls `shutdown`, the links close. Then `channel`, `call` and `each` on the copy in a request
 give `Unreachable` at once. The handler of a call stops when the link of the call closes. A task that the handler
 started continues, but its copy of the manager cannot keep the links up.
+
+### A service that asks its children
+
+The census (`census::CensusService`, with the feature `lab`) is the model of a service that asks its children. It
+counts the nodes of a subtree. The schemas are `proto/census_v1.proto` and `proto/census_v2.proto`. Version 2 adds
+the host name of each node. An engine has version 1 only, or the two versions. `add_to` adds the census to a
+`Services` for `Callers::Above` only.
+
+The handler of `Count` does these steps:
+
+1. It gets the `Manager` and the `Deadline` from its request. When the request has no manager, it answers
+   `FAILED_PRECONDITION`. When the caller set no time, the handler has 30 seconds.
+2. It writes its own entry first. `Manager::local` gives its machine GUID and its host name.
+3. It finds its direct children in `Manager::below`: the nodes whose next hop is the node itself.
+4. It calls each child with `Manager::each`, with `Repeat::Safe`, within four fifths of the time that it has. Thus
+   a slow child costs only its own entry, and the handler still answers in time.
+5. It adds the entries of each child that answered, in order. A child that did not answer gets an entry with its
+   outcome. A node has one entry, the first one. There is one exception: an answer replaces an entry that says the
+   node did not answer. While a node moves to a different parent, two engines can list it, and only one of them
+   gets to it.
+6. Last, each node of `Manager::below` that has no entry gets the entry "unreachable". These are the nodes behind a
+   child that did not answer, and the nodes that a child did not tell about. Thus the entries are never fewer than
+   the nodes that the engine knows.
+
+A child that has no link uses all the time that the handler gives to its children, because `each` waits for a route
+until that time ends. A service that must answer quickly reads `Manager::links` first, and calls only the children
+that have a link.
+
+The engine's own code gets the census of its subtree with `subtree`. The handlers use the same function.
+
+**The engines that already asked.** Two parents that stream to each other are each the parent of the other. So
+each one can call the census of the other, and the two could ask each other with no end. The request of the census
+has the list of the engines that already asked. The handler adds itself to the list and sends the list to its
+children. It does not call a node in the list, and it does not count a node behind a node in the list: that node
+counts it. A service that asks its children must do the same: put the engines that already asked in its own
+request. The link does not do it for the service.
+
+**Two versions.** An engine with the two versions calls version 2 on a child. When the child answers
+`Unimplemented`, the engine calls version 1 on the same channel, in the same attempt. The entries of a version 1
+answer have version 1 and no host name.
+
+**Its limit.** One reply is one message. A message can be 4 MiB at most, about 40 000 nodes. A real service sends
+its result as a stream. The census is only a proof.
 
 ## The manager
 
@@ -368,6 +416,7 @@ of smaller messages.
 
 ## Generated code
 
-`src/generated/` holds the Rust code made from `proto/link.proto` and `proto/lab.proto`. A normal build does not
+`src/generated/` holds the Rust code made from `proto/link.proto`, `proto/lab.proto`, `proto/census_v1.proto` and
+`proto/census_v2.proto`. A normal build does not
 need `protoc`. After you change a schema, run `cargo test -p netdata-engine-link --test proto_build` and commit the
 new files.
