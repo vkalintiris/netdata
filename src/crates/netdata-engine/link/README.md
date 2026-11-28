@@ -317,6 +317,35 @@ closes the link (in 20 seconds with the default values). The peer then dials aga
 - When the dial reaches a different node than expected, the manager keeps the link under the real machine GUID of
   that node.
 
+### What the dial loop logs
+
+A streak is the failed dials to the target since the last link to it, or since the target was set. A new target
+starts a new streak.
+
+- The first failed dial of a streak is a warning. The line has the address of the target, the reason and the full
+  error text.
+- A failed dial with a reason that is different from the reason before it is also a warning, with the same fields.
+- A failed dial with the same reason as the dial before it is a debug line. Thus a parent that is down for an hour
+  gives one warning, not one warning for each dial.
+- The link that comes up after a streak is an info line. It has the number of failed dials and the time since the
+  first of them. A link that comes up with no failed dial before it has only the usual "link adopted" line.
+- A dialled link that the manager does not keep because it shuts down is a debug line. It is not a failed dial.
+- No line at any level contains the API key.
+
+The reason is one of these short texts. It is the same for each repeat of one cause:
+
+| Reason | Cause |
+|---|---|
+| `cannot connect` | The TCP connection failed or did not complete in time, or the connection failed during the setup. |
+| `TLS failed` | The TLS handshake failed, for example because the certificate is not trusted. |
+| `no common version` | The far engine speaks no link version that this engine speaks. |
+| `not admitted` | The far agent did not accept the API key, the machine GUID or the address of this node. |
+| `busy` | The far engine already has a link with this node, or is at its limit. |
+| `refused` | The far engine answered with a refusal that has no reason of its own in this table. |
+| `closed before the answer` | The far side closed the connection without an answer. An agent does this when it refuses a link: no engine accepts links there, streaming from this address is not allowed, or too many connections wait for its engine. The access log of that agent has a `LINK REFUSED` line with the cause. |
+| `setup not complete in time` | The setup did not complete in the setup time. |
+| `invalid answer` | The answer of the far side is not a valid setup answer, or the link did not start after it. |
+
 ### Names and limits
 
 - The setup checks the names that the far side sends. A machine GUID must be a UUID in lower case with hyphens. A

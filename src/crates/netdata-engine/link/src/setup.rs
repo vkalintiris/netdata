@@ -164,7 +164,9 @@ pub enum DialError {
     Refused { reason: i32 },
     #[error("invalid answer: {0}")]
     InvalidAnswer(&'static str),
-    #[error("the far node closed the connection before its answer")]
+    #[error(
+        "the far node closed the connection before its answer; an agent that refuses a link does this, and its access log says why"
+    )]
     Closed,
     #[error("setup not complete within {0:?}")]
     Timeout(Duration),

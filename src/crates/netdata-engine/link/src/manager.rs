@@ -280,6 +280,7 @@ impl Manager {
             target: None,
             ours: None,
             retry_at: None,
+            streak: None,
         };
         tokio::spawn(dialler.run());
     }
@@ -1030,6 +1031,79 @@ enum DialFailure {
     Setup(#[from] DialError),
 }
 
+/// The reason of a failed dial as the log names it: one class per cause, so
+/// a detail that changes between repeats (a port, a time) does not make each
+/// failure a new reason.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DialReason {
+    CannotConnect,
+    Tls,
+    NoCommonVersion,
+    NotAdmitted,
+    Busy,
+    Refused,
+    Closed,
+    SetupTimeout,
+    InvalidAnswer,
+}
+
+impl DialReason {
+    fn text(self) -> &'static str {
+        match self {
+            DialReason::CannotConnect => "cannot connect",
+            DialReason::Tls => "TLS failed",
+            DialReason::NoCommonVersion => "no common version",
+            DialReason::NotAdmitted => "not admitted",
+            DialReason::Busy => "busy",
+            DialReason::Refused => "refused",
+            DialReason::Closed => "closed before the answer",
+            DialReason::SetupTimeout => "setup not complete in time",
+            DialReason::InvalidAnswer => "invalid answer",
+        }
+    }
+}
+
+impl DialFailure {
+    /// From the type of the error, never from its text. No arm catches the
+    /// rest, so a new variant does not compile until it has a reason.
+    fn reason(&self) -> DialReason {
+        let setup = match self {
+            DialFailure::Connect(_) | DialFailure::ConnectTimeout(_) => {
+                return DialReason::CannotConnect;
+            }
+            DialFailure::Setup(setup) => setup,
+        };
+
+        match setup {
+            DialError::TlsHandshake(_) => DialReason::Tls,
+            DialError::NoCommonVersion { .. } => DialReason::NoCommonVersion,
+            DialError::NotAdmitted => DialReason::NotAdmitted,
+            DialError::Busy => DialReason::Busy,
+            DialError::Refused { .. } => DialReason::Refused,
+            // An agent refuses a link connection by closing it unread; its
+            // access log has the cause, this side does not.
+            DialError::Closed => DialReason::Closed,
+            DialError::Timeout(_) => DialReason::SetupTimeout,
+            DialError::MessageTooLarge { .. }
+            | DialError::Undecodable(_)
+            | DialError::InvalidAnswer(_)
+            | DialError::Lanes(_) => DialReason::InvalidAnswer,
+            // The connection failed under the setup for another reason
+            // than a close: the network, as for a connect.
+            DialError::Io(_) => DialReason::CannotConnect,
+        }
+    }
+}
+
+/// The failed dials toward the current target since the last link to it,
+/// or since the target was set.
+struct Streak {
+    // The reason of the last failure.
+    reason: DialReason,
+    failures: u64,
+    first: Instant,
+}
+
 /// The delay between failed dials.
 struct Backoff {
     min: Duration,
@@ -1087,6 +1161,8 @@ struct DialLoop {
     backoff: Backoff,
     // No dial before this.
     retry_at: Option<tokio::time::Instant>,
+    // None while no dial to the current target failed since its last link.
+    streak: Option<Streak>,
 }
 
 impl DialLoop {
@@ -1140,7 +1216,7 @@ impl DialLoop {
             Ok(link) => link,
             Err(err) => {
                 let delay = self.backoff.next();
-                tracing::debug!(address = %target.address, ?delay, "link dial failed: {err}");
+                self.dial_failed(target.address, &err, delay);
                 self.retry_at = Some(tokio::time::Instant::now() + delay);
                 return Ok(());
             }
@@ -1159,15 +1235,66 @@ impl DialLoop {
         }
 
         match self.shared.adopt(link, None) {
-            Ok(held) => self.ours = Some(held),
+            Ok(held) => {
+                self.ours = Some(held);
+                if let Some(streak) = self.streak.take() {
+                    let failing = Duration::from_millis(streak.first.elapsed().as_millis() as u64);
+                    tracing::info!(
+                        address = %target.address,
+                        failed_dials = streak.failures,
+                        since_first_failure = ?failing,
+                        "link up after failed dials"
+                    );
+                }
+            }
             Err(err) => {
                 // Only a manager that shuts down refuses; the stop is near.
+                // Not a failed dial, so the streak stays as it is.
                 let delay = self.backoff.next();
                 tracing::debug!(address = %target.address, "dialled link not kept: {err}");
                 self.retry_at = Some(tokio::time::Instant::now() + delay);
             }
         }
         Ok(())
+    }
+
+    /// Logs a failed dial: at warning when it starts a streak or its reason
+    /// differs from the one before, at debug when it repeats that reason.
+    fn dial_failed(&mut self, address: SocketAddr, err: &DialFailure, delay: Duration) {
+        let reason = err.reason();
+
+        let warn = match &mut self.streak {
+            Some(streak) => {
+                streak.failures += 1;
+                let changed = streak.reason != reason;
+                streak.reason = reason;
+                changed
+            }
+            None => {
+                self.streak = Some(Streak {
+                    reason,
+                    failures: 1,
+                    first: Instant::now(),
+                });
+                true
+            }
+        };
+
+        match warn {
+            true => tracing::warn!(
+                %address,
+                reason = reason.text(),
+                error = %err,
+                "link dial failed"
+            ),
+            false => tracing::debug!(
+                %address,
+                reason = reason.text(),
+                error = %err,
+                ?delay,
+                "link dial failed"
+            ),
+        }
     }
 
     fn link_ended(&mut self, ended: &Held, reason: &Closed) {
@@ -1194,6 +1321,7 @@ impl DialLoop {
 
         self.backoff.reset();
         self.retry_at = None;
+        self.streak = None;
         tracing::debug!(target = ?self.target, "link target changed");
     }
 }

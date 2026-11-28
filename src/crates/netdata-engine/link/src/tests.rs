@@ -13,6 +13,8 @@ mod calls;
 #[cfg(feature = "lab")]
 mod census;
 #[cfg(feature = "lab")]
+mod dials;
+#[cfg(feature = "lab")]
 mod link;
 #[cfg(feature = "lab")]
 mod manager;

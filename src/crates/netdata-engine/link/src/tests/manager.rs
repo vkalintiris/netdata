@@ -57,7 +57,7 @@ impl Admission for KeyCheck {
     }
 }
 
-fn manager(machine_guid: &str, config: ManagerConfig) -> Manager {
+pub(super) fn manager(machine_guid: &str, config: ManagerConfig) -> Manager {
     Manager::new(
         node(machine_guid),
         LabService::new().services(),
