@@ -58,7 +58,29 @@ enum Command {
         /// The machine GUID the agent must report.
         #[arg(long)]
         expect_guid: Option<String>,
+        #[command(flatten)]
+        links: LinkArgs,
     },
+}
+
+/// The hand-over checks; they run only when `--agent` is given.
+#[derive(clap::Args)]
+struct LinkArgs {
+    /// The agent's web port as host:port, where link connections are dialled.
+    #[arg(long)]
+    agent: Option<String>,
+    /// The agent's process id, to compare its open descriptors before and after many hand-overs.
+    #[arg(long)]
+    agent_pid: Option<u32>,
+    /// The agent has a TLS certificate for this port.
+    #[arg(long)]
+    expect_tls_available: bool,
+    /// The port forces TLS.
+    #[arg(long)]
+    expect_tls_required: bool,
+    /// Speak TLS for the HTTP requests (a port with a certificate redirects plain HTTP).
+    #[arg(long)]
+    http_tls: bool,
 }
 
 fn main() -> std::process::ExitCode {
@@ -69,7 +91,8 @@ fn main() -> std::process::ExitCode {
         Command::Check {
             target,
             expect_guid,
-        } => check(&target.socket(), expect_guid.as_deref()),
+            links,
+        } => check(&target.socket(), expect_guid.as_deref(), &links),
     }
 }
 
@@ -100,6 +123,10 @@ fn attach(socket: PathBuf) -> std::process::ExitCode {
                         id.machine_guid, id.hostname, id.agent_version
                     ),
                     Some(netdata_engine_channel::Event::Detached(reason)) => println!("detached: {reason}"),
+                    // attach does not accept links, so the agent never hands one over
+                    Some(netdata_engine_channel::Event::Connection(passed)) => println!(
+                        "unexpected connection from {}:{}", passed.client_ip, passed.client_port
+                    ),
                     None => break,
                 },
             }
@@ -433,8 +460,14 @@ fn check_socket_private(socket: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn check(socket: &Path, expect_guid: Option<&str>) -> std::process::ExitCode {
-    let checks: Vec<Check> = vec![
+fn check(socket: &Path, expect_guid: Option<&str>, links: &LinkArgs) -> std::process::ExitCode {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("build the tokio runtime");
+
+    let mut checks: Vec<Check> = vec![
         ("attach", Box::new(|| check_attach(socket, expect_guid))),
         (
             "version-refused",
@@ -451,6 +484,28 @@ fn check(socket: &Path, expect_guid: Option<&str>) -> std::process::ExitCode {
         ("too-many", Box::new(|| check_too_many(socket))),
         ("socket-private", Box::new(|| check_socket_private(socket))),
     ];
+
+    if let Some(agent) = links.agent.as_deref() {
+        let t = Links {
+            runtime: &runtime,
+            socket,
+            agent,
+            args: links,
+        };
+        checks.push(("handover", Box::new(move || t.handover())));
+        checks.push(("handover-one-byte", Box::new(move || t.handover_one_byte())));
+        checks.push((
+            "handover-refused-no-engine",
+            Box::new(move || t.refused_no_engine()),
+        ));
+        checks.push(("http-unchanged", Box::new(move || t.http_unchanged())));
+        checks.push(("handover-many", Box::new(move || t.handover_many())));
+        checks.push(("handover-flags", Box::new(move || t.handover_flags())));
+        checks.push((
+            "engine-not-reading",
+            Box::new(move || t.engine_not_reading()),
+        ));
+    }
 
     let mut failed = 0;
     for (name, run) in checks {
@@ -470,5 +525,442 @@ fn check(socket: &Path, expect_guid: Option<&str>) -> std::process::ExitCode {
         std::process::ExitCode::SUCCESS
     } else {
         std::process::ExitCode::FAILURE
+    }
+}
+
+// --------------------------------------------------------------------------------------------------------------------
+// the hand-over checks
+
+/// What a link connection starts with.
+const OPENING: [u8; 8] = [0x1E, b'N', b'D', b'L', b'I', b'N', b'K', b'1'];
+const NONCE_LEN: usize = 16;
+const EVENT_WAIT: Duration = Duration::from_secs(3);
+const REFUSED_WITHIN: Duration = Duration::from_millis(100);
+const MANY: usize = 200;
+const MAX_WAITING: usize = 64;
+/// Bounds engine-not-reading: the agent's socket to the engine buffers a few
+/// hundred connection frames before the agent itself holds any.
+const NOT_READING_LIMIT: usize = 600;
+
+#[derive(Clone, Copy)]
+struct Links<'a> {
+    runtime: &'a tokio::runtime::Runtime,
+    socket: &'a Path,
+    agent: &'a str,
+    args: &'a LinkArgs,
+}
+
+/// An engine attached with `accepts_links` through the library.
+struct LinksEngine {
+    _channel: netdata_engine_channel::Channel,
+    events: tokio::sync::mpsc::Receiver<netdata_engine_channel::Event>,
+}
+
+fn nonce() -> Result<[u8; NONCE_LEN], String> {
+    let mut nonce = [0u8; NONCE_LEN];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut nonce))
+        .map_err(|e| format!("cannot read random bytes: {e}"))?;
+    Ok(nonce)
+}
+
+fn open_descriptors(pid: u32) -> Result<usize, String> {
+    std::fs::read_dir(format!("/proc/{pid}/fd"))
+        .map(|dir| dir.count())
+        .map_err(|e| format!("/proc/{pid}/fd: {e}"))
+}
+
+/// The status code of `GET /api/v1/info`, over plain TCP or TLS.
+fn http_status(agent: &str, tls: bool) -> Result<u16, String> {
+    let tcp = std::net::TcpStream::connect(agent).map_err(|e| format!("connect {agent}: {e}"))?;
+    tcp.set_read_timeout(Some(READ_TIMEOUT))
+        .map_err(|e| e.to_string())?;
+
+    let request = b"GET /api/v1/info HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+    let head = if tls {
+        let mut stream = tls_client(tcp)?;
+        stream
+            .write_all(request)
+            .map_err(|e| format!("TLS write: {e}"))?;
+        read_status_line(&mut stream)?
+    } else {
+        let mut stream = tcp;
+        stream
+            .write_all(request)
+            .map_err(|e| format!("write: {e}"))?;
+        read_status_line(&mut stream)?
+    };
+
+    let code = head
+        .split(' ')
+        .nth(1)
+        .and_then(|code| code.parse::<u16>().ok())
+        .ok_or_else(|| format!("not an HTTP status line: {head:?}"))?;
+    Ok(code)
+}
+
+fn read_status_line(stream: &mut impl Read) -> Result<String, String> {
+    let mut line = Vec::new();
+    let mut byte = [0u8; 1];
+    while !line.ends_with(b"\r\n") && line.len() < 256 {
+        match stream.read(&mut byte) {
+            Ok(0) => break,
+            Ok(_) => line.push(byte[0]),
+            Err(e) => return Err(format!("reading the reply: {e}")),
+        }
+    }
+    Ok(String::from_utf8_lossy(&line).trim_end().to_string())
+}
+
+fn expect_http_200(agent: &str, tls: bool, when: &str) -> Result<(), String> {
+    match http_status(agent, tls)? {
+        200 => Ok(()),
+        code => Err(format!("{when}: GET /api/v1/info answered {code}")),
+    }
+}
+
+/// Accepts any certificate: the checks test the agent's behaviour, not its
+/// certificate.
+#[derive(Debug)]
+struct AnyCertificate(std::sync::Arc<rustls::crypto::CryptoProvider>);
+
+impl rustls::client::danger::ServerCertVerifier for AnyCertificate {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &rustls::pki_types::CertificateDer<'_>,
+        _intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        _server_name: &rustls::pki_types::ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.0.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+fn tls_client(
+    tcp: std::net::TcpStream,
+) -> Result<rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>, String> {
+    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+
+    let config = rustls::ClientConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()
+        .map_err(|e| e.to_string())?
+        .dangerous()
+        .with_custom_certificate_verifier(std::sync::Arc::new(AnyCertificate(provider)))
+        .with_no_client_auth();
+
+    let name = rustls::pki_types::ServerName::try_from("localhost")
+        .map_err(|e| e.to_string())?
+        .to_owned();
+    let connection = rustls::ClientConnection::new(std::sync::Arc::new(config), name)
+        .map_err(|e| e.to_string())?;
+    Ok(rustls::StreamOwned::new(connection, tcp))
+}
+
+impl Links<'_> {
+    fn dial(&self) -> Result<std::net::TcpStream, String> {
+        let stream = std::net::TcpStream::connect(self.agent)
+            .map_err(|e| format!("connect {}: {e}", self.agent))?;
+        stream
+            .set_read_timeout(Some(READ_TIMEOUT))
+            .map_err(|e| e.to_string())?;
+        stream.set_nodelay(true).map_err(|e| e.to_string())?;
+        Ok(stream)
+    }
+
+    /// Attaches with `accepts_links`, waiting while an engine of an earlier
+    /// check may still hold the link connections.
+    fn attach_links(&self) -> Result<LinksEngine, String> {
+        let config = netdata_engine_channel::Config {
+            socket: self.socket.to_path_buf(),
+            name: "probe".to_string(),
+            accepts_links: true,
+        };
+
+        self.runtime.block_on(async {
+            let (channel, mut events) = netdata_engine_channel::Channel::spawn(config);
+            let deadline = tokio::time::Instant::now() + EVENT_WAIT;
+
+            loop {
+                match tokio::time::timeout_at(deadline, events.recv()).await {
+                    Ok(Some(netdata_engine_channel::Event::Attached(_))) => {
+                        return Ok(LinksEngine {
+                            _channel: channel,
+                            events,
+                        });
+                    }
+                    Ok(Some(_)) => continue,
+                    Ok(None) => return Err("the channel task ended".to_string()),
+                    Err(_) => {
+                        return Err(format!(
+                            "not attached with accepts_links within {EVENT_WAIT:?}"
+                        ));
+                    }
+                }
+            }
+        })
+    }
+
+    fn next_connection(
+        &self,
+        engine: &mut LinksEngine,
+    ) -> Result<netdata_engine_channel::PassedConnection, String> {
+        self.runtime.block_on(async {
+            loop {
+                match tokio::time::timeout(EVENT_WAIT, engine.events.recv()).await {
+                    Ok(Some(netdata_engine_channel::Event::Connection(passed))) => {
+                        return Ok(passed);
+                    }
+                    Ok(Some(netdata_engine_channel::Event::Detached(reason))) => {
+                        return Err(format!("detached while waiting for a connection: {reason}"));
+                    }
+                    Ok(Some(_)) => continue,
+                    Ok(None) => return Err("the channel task ended".to_string()),
+                    Err(_) => return Err(format!("no connection within {EVENT_WAIT:?}")),
+                }
+            }
+        })
+    }
+
+    /// Dials one link connection and checks that it arrives untouched and that
+    /// a reply reaches the dialler. With `split`, the first byte goes alone.
+    fn handover_once(
+        &self,
+        engine: &mut LinksEngine,
+        split: bool,
+    ) -> Result<netdata_engine_channel::PassedConnection, String> {
+        let nonce = nonce()?;
+        let mut sent = OPENING.to_vec();
+        sent.extend_from_slice(&nonce);
+
+        let mut dialler = self.dial()?;
+        if split {
+            dialler
+                .write_all(&sent[..1])
+                .map_err(|e| format!("write: {e}"))?;
+            std::thread::sleep(Duration::from_millis(300));
+            dialler
+                .write_all(&sent[1..])
+                .map_err(|e| format!("write: {e}"))?;
+        } else {
+            dialler
+                .write_all(&sent)
+                .map_err(|e| format!("write: {e}"))?;
+        }
+
+        let mut passed = self.next_connection(engine)?;
+
+        let got = self.runtime.block_on(async {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+            let mut got = vec![0u8; sent.len()];
+            tokio::time::timeout(EVENT_WAIT, passed.stream.read_exact(&mut got))
+                .await
+                .map_err(|_| "the passed stream gave too few bytes in time".to_string())?
+                .map_err(|e| format!("reading the passed stream: {e}"))?;
+
+            passed
+                .stream
+                .write_all(&nonce)
+                .await
+                .map_err(|e| format!("writing the passed stream: {e}"))?;
+            Ok::<_, String>(got)
+        })?;
+
+        if got != sent {
+            return Err(format!(
+                "the passed stream gave {got:02x?}, the dialler sent {sent:02x?}"
+            ));
+        }
+
+        let mut reply = [0u8; NONCE_LEN];
+        dialler
+            .read_exact(&mut reply)
+            .map_err(|e| format!("the reply did not reach the dialler: {e}"))?;
+        if reply != nonce {
+            return Err("the dialler read a different reply".to_string());
+        }
+
+        Ok(passed)
+    }
+
+    fn handover(&self) -> Result<(), String> {
+        let mut engine = self.attach_links()?;
+        self.handover_once(&mut engine, false).map(drop)
+    }
+
+    fn handover_one_byte(&self) -> Result<(), String> {
+        let mut engine = self.attach_links()?;
+        self.handover_once(&mut engine, true).map(drop)
+    }
+
+    fn refused_no_engine(&self) -> Result<(), String> {
+        // the link connections are free, and nobody holds them
+        drop(attached_eventually(self.socket, true)?);
+        std::thread::sleep(Duration::from_millis(100));
+
+        let mut dialler = self.dial()?;
+        dialler
+            .write_all(&OPENING)
+            .map_err(|e| format!("write: {e}"))?;
+        let start = Instant::now();
+
+        let mut buf = [0u8; 1];
+        let result = dialler.read(&mut buf);
+        let elapsed = start.elapsed();
+
+        match result {
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {
+                if elapsed > REFUSED_WITHIN {
+                    return Err(format!("reset after {elapsed:?}"));
+                }
+                Ok(())
+            }
+            Ok(0) => Err("closed without a reset".to_string()),
+            Ok(_) => Err("the agent answered".to_string()),
+            Err(e) => Err(format!("no reset: {e}")),
+        }
+    }
+
+    fn http_unchanged(&self) -> Result<(), String> {
+        let tls = self.args.http_tls;
+        expect_http_200(self.agent, tls, "before")?;
+
+        let mut engine = self.attach_links()?;
+        let held = self.handover_once(&mut engine, false)?;
+        expect_http_200(self.agent, tls, "during")?;
+        drop(held);
+        drop(engine);
+
+        expect_http_200(self.agent, tls, "after")
+    }
+
+    fn handover_many(&self) -> Result<(), String> {
+        let mut engine = self.attach_links()?;
+
+        let before = match self.args.agent_pid {
+            Some(pid) => Some(open_descriptors(pid)?),
+            None => None,
+        };
+
+        for i in 0..MANY {
+            self.handover_once(&mut engine, false)
+                .map_err(|e| format!("connection {}: {e}", i + 1))?;
+        }
+
+        if let (Some(pid), Some(before)) = (self.args.agent_pid, before) {
+            // the agent closes its copies right after sending them
+            std::thread::sleep(Duration::from_millis(300));
+            let after = open_descriptors(pid)?;
+            if after.abs_diff(before) > 2 {
+                return Err(format!(
+                    "the agent had {before} open descriptors before and {after} after"
+                ));
+            }
+        }
+
+        Ok(())
+    }
+
+    fn handover_flags(&self) -> Result<(), String> {
+        let mut engine = self.attach_links()?;
+        let passed = self.handover_once(&mut engine, false)?;
+
+        let got = (passed.tls_available, passed.tls_required);
+        let expected = (
+            self.args.expect_tls_available,
+            self.args.expect_tls_required,
+        );
+        if got != expected {
+            return Err(format!(
+                "(tls_available, tls_required) is {got:?}, expected {expected:?}"
+            ));
+        }
+
+        Ok(())
+    }
+
+    fn engine_not_reading(&self) -> Result<(), String> {
+        // attached with accepts_links, and never reads again
+        let _engine = attached_eventually(self.socket, true)?;
+
+        let mut waiting = Vec::new();
+        let mut refused_after = None;
+
+        for i in 0..NOT_READING_LIMIT {
+            let mut dialler = self.dial()?;
+            dialler
+                .set_read_timeout(Some(Duration::from_millis(30)))
+                .map_err(|e| e.to_string())?;
+            dialler
+                .write_all(&OPENING)
+                .map_err(|e| format!("write: {e}"))?;
+
+            let mut buf = [0u8; 1];
+            match dialler.read(&mut buf) {
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {
+                    refused_after = Some(i);
+                    break;
+                }
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    waiting.push(dialler);
+                }
+                Ok(0) => return Err(format!("connection {} closed without a reset", i + 1)),
+                Ok(_) => return Err(format!("connection {} got an answer", i + 1)),
+                Err(e) => return Err(format!("connection {}: {e}", i + 1)),
+            }
+        }
+
+        let Some(count) = refused_after else {
+            return Err(format!(
+                "no refusal after {NOT_READING_LIMIT} connections to an engine that does not read"
+            ));
+        };
+        eprintln!("engine-not-reading: the first refusal came after {count} connections");
+
+        if count < MAX_WAITING {
+            return Err(format!(
+                "refused after {count} connections, before {MAX_WAITING} could wait"
+            ));
+        }
+
+        expect_http_200(self.agent, self.args.http_tls, "while refusing links")
     }
 }

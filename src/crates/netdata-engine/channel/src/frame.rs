@@ -3,7 +3,14 @@
 //! Reading uses `recvmsg` directly rather than a codec over `AsyncRead`,
 //! because a descriptor travels as ancillary data with the first byte of a
 //! frame and a codec would lose it.
+//!
+//! A `Connection` frame takes the oldest descriptor not yet taken. The kernel
+//! may return the bytes before a descriptor's byte in the same read as the
+//! descriptor, so a descriptor is only known to lie somewhere in the bytes of
+//! the read that brought it. One whose read ended by the end of a frame of
+//! another kind belongs to no `Connection` frame: that is a protocol error.
 
+use std::collections::VecDeque;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 
 use prost::Message;
@@ -30,25 +37,46 @@ pub(crate) fn encode(frame: &pb::Frame) -> Vec<u8> {
     buf
 }
 
-/// Reads frames from the agent and keeps the bytes of a partial frame.
+/// A descriptor received from the agent and not yet taken by a frame.
+struct ReceivedFd {
+    fd: OwnedFd,
+    /// Stream offset just past the last byte of the read that brought it.
+    read_end: u64,
+}
+
+/// A complete frame, with the descriptor it carries when it is a `Connection`.
+pub(crate) struct Received {
+    pub(crate) frame: pb::Frame,
+    pub(crate) fd: Option<OwnedFd>,
+}
+
+/// Reads frames from the agent and keeps the bytes of a partial frame and the
+/// descriptors no frame has taken yet.
 pub(crate) struct FrameReader {
     buf: Vec<u8>,
+    /// Stream offset of `buf[0]`.
+    offset: u64,
+    fds: VecDeque<ReceivedFd>,
 }
 
 impl FrameReader {
     pub(crate) fn new() -> FrameReader {
-        FrameReader { buf: Vec::new() }
+        FrameReader {
+            buf: Vec::new(),
+            offset: 0,
+            fds: VecDeque::new(),
+        }
     }
 
-    /// The next complete frame. A received descriptor is a protocol error in
-    /// this version of the channel; it is closed before returning.
+    /// The next complete frame. Descriptors the reader drops on an error are
+    /// closed.
     pub(crate) async fn next(
         &mut self,
         stream: &tokio::net::UnixStream,
-    ) -> Result<pb::Frame, DetachReason> {
+    ) -> Result<Received, DetachReason> {
         loop {
-            if let Some(frame) = self.take_frame()? {
-                return Ok(frame);
+            if let Some(received) = self.take_frame()? {
+                return Ok(received);
             }
 
             stream.readable().await.map_err(DetachReason::Io)?;
@@ -73,11 +101,9 @@ impl FrameReader {
                     )));
                 }
                 Ok(_) => {
-                    if !fds.is_empty() {
-                        return Err(DetachReason::Protocol(format!(
-                            "the agent sent {} descriptor(s) with no frame that takes them",
-                            fds.len()
-                        )));
+                    let read_end = self.offset + self.buf.len() as u64;
+                    for fd in fds {
+                        self.fds.push_back(ReceivedFd { fd, read_end });
                     }
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
@@ -89,7 +115,7 @@ impl FrameReader {
         }
     }
 
-    fn take_frame(&mut self) -> Result<Option<pb::Frame>, DetachReason> {
+    fn take_frame(&mut self) -> Result<Option<Received>, DetachReason> {
         if self.buf.len() < 4 {
             return Ok(None);
         }
@@ -107,8 +133,32 @@ impl FrameReader {
 
         let frame = pb::Frame::decode(&self.buf[4..4 + len])
             .map_err(|e| DetachReason::Protocol(format!("a frame does not decode: {e}")))?;
+
         self.buf.drain(..4 + len);
-        Ok(Some(frame))
+        self.offset += (4 + len) as u64;
+
+        let fd = if matches!(frame.body, Some(pb::frame::Body::Connection(_))) {
+            match self.fds.pop_front() {
+                Some(received) => Some(received.fd),
+                None => {
+                    return Err(DetachReason::Protocol(
+                        "a connection frame arrived without a descriptor".to_string(),
+                    ));
+                }
+            }
+        } else {
+            // the read that brought it ended within this frame or before it
+            if let Some(oldest) = self.fds.front() {
+                if oldest.read_end <= self.offset {
+                    return Err(DetachReason::Protocol(
+                        "the agent sent a descriptor that no connection frame takes".to_string(),
+                    ));
+                }
+            }
+            None
+        };
+
+        Ok(Some(Received { frame, fd }))
     }
 }
 

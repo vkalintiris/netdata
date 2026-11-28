@@ -8,7 +8,7 @@ pub struct Frame {
     /// that expects no reply.
     #[prost(uint64, tag = "1")]
     pub id: u64,
-    #[prost(oneof = "frame::Body", tags = "10, 30, 31, 32")]
+    #[prost(oneof = "frame::Body", tags = "10, 30, 31, 32, 33")]
     pub body: ::core::option::Option<frame::Body>,
 }
 /// Nested message and enum types in `Frame`.
@@ -25,6 +25,8 @@ pub mod frame {
         Refused(super::Refused),
         #[prost(message, tag = "32")]
         Unsupported(super::Unsupported),
+        #[prost(message, tag = "33")]
+        Connection(super::Connection),
     }
 }
 /// The first frame an engine sends.
@@ -122,3 +124,20 @@ pub mod refused {
 /// The reply to a request the agent does not know. It repeats the request's id.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct Unsupported {}
+/// One TCP connection handed over by the agent. Its descriptor travels as
+/// SCM_RIGHTS ancillary data with the first byte of this frame. Every byte the
+/// client sent is still unread, the opening included.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct Connection {
+    /// The client's address as the agent formats it (for example "localhost").
+    #[prost(string, tag = "1")]
+    pub client_ip: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub client_port: ::prost::alloc::string::String,
+    /// The agent has a TLS server certificate and the port allows TLS.
+    #[prost(bool, tag = "3")]
+    pub tls_available: bool,
+    /// The port forces TLS: accept nothing but a TLS handshake after the opening.
+    #[prost(bool, tag = "4")]
+    pub tls_required: bool,
+}

@@ -5,8 +5,10 @@
 //! agent runs as the same user, and sends `Hello`; the agent answers `Welcome`
 //! (the engine is attached) or `Refused`. [`Channel::spawn`] runs this in a
 //! task that attaches again after every loss, and reports what happens as
-//! [`Event`]s. The schema is `src/engine-channel/proto/channel.proto` in the
-//! agent's tree; `src/generated/` holds the code generated from it.
+//! [`Event`]s. An engine attached with `accepts_links` receives the link
+//! connections the agent hands over, as [`Event::Connection`]. The schema is
+//! `src/engine-channel/proto/channel.proto` in the agent's tree;
+//! `src/generated/` holds the code generated from it.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -118,11 +120,27 @@ pub enum DetachReason {
     Io(#[from] std::io::Error),
 }
 
+/// A TCP connection the agent handed over. Every byte the client sent is
+/// still unread, the opening included.
+#[derive(Debug)]
+pub struct PassedConnection {
+    pub stream: tokio::net::TcpStream,
+    /// The client's address as the agent formats it.
+    pub client_ip: String,
+    pub client_port: String,
+    /// The agent has a TLS server certificate and the port allows TLS.
+    pub tls_available: bool,
+    /// The port forces TLS: accept nothing but a TLS handshake after the opening.
+    pub tls_required: bool,
+}
+
 /// What happens on the channel.
 #[derive(Debug)]
 pub enum Event {
     /// The agent answered the hello. Everything known from an earlier attachment is stale.
     Attached(Identity),
+    /// The agent handed over a link connection.
+    Connection(PassedConnection),
     /// The connection to the agent ended. The channel keeps trying to attach again.
     Detached(DetachReason),
 }
@@ -275,7 +293,7 @@ impl Task {
 
         let mut reader = frame::FrameReader::new();
 
-        let answer = reader.next(&stream).await?;
+        let answer = reader.next(&stream).await?.frame;
         match answer.body {
             Some(pb::frame::Body::Welcome(welcome)) => {
                 if welcome.version != VERSION {
@@ -315,11 +333,32 @@ impl Task {
             }
         }
 
-        // nothing the agent sends after the welcome is expected in this version
-        let unexpected = reader.next(&stream).await?;
-        Err(DetachReason::Protocol(format!(
-            "unexpected frame from the agent (id {})",
-            unexpected.id
-        )))
+        loop {
+            let received = reader.next(&stream).await?;
+
+            let (Some(pb::frame::Body::Connection(connection)), Some(fd)) =
+                (received.frame.body, received.fd)
+            else {
+                return Err(DetachReason::Protocol(format!(
+                    "unexpected frame from the agent (id {})",
+                    received.frame.id
+                )));
+            };
+
+            let stream = std::net::TcpStream::from(fd);
+            stream.set_nonblocking(true)?;
+            let passed = PassedConnection {
+                stream: tokio::net::TcpStream::from_std(stream)?,
+                client_ip: connection.client_ip,
+                client_port: connection.client_port,
+                tls_available: connection.tls_available,
+                tls_required: connection.tls_required,
+            };
+
+            // a slow consumer keeps the socket unread meanwhile
+            if self.events.send(Event::Connection(passed)).await.is_err() {
+                tracing::debug!("engine channel event receiver is gone");
+            }
+        }
     }
 }
