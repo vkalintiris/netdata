@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
-use crate::account::Accounts;
+use crate::account::Account;
 use crate::route::Hops;
 use crate::serve::Serving;
 use crate::{
@@ -46,12 +46,10 @@ const EACH_IN_FLIGHT: usize = 128;
 pub struct ManagerConfig {
     /// Every link the manager dials or accepts.
     pub link: LinkConfig,
-    /// The bytes the messages of all the manager's links may hold together,
-    /// in each direction: the engine has one account of this size for the
-    /// messages it sends and one for those it receives, so that a receive
-    /// never waits behind its own sends. Each link may hold
-    /// `link.message_part` of each. The sent account can go above this by
-    /// one chunk.
+    /// The bytes the messages that all the manager's links receive may hold
+    /// together: the engine's account. Each link may hold `link.message_part`
+    /// of it. A message of up to a quarter of the call's window is not
+    /// counted (its window covers it), and nothing sent is counted.
     pub message_account: usize,
     /// The TCP connect limit of a dial.
     pub connect_timeout: Duration,
@@ -178,8 +176,8 @@ impl Manager {
     ///
     /// # Panics
     ///
-    /// When the part of one link is larger than the accounts of the engine:
-    /// a message that fits the part could then never fit an account.
+    /// When the part of one link is larger than the account of the engine: a
+    /// message that fits the part could then never fit the account.
     pub fn new(
         local: LocalNode,
         services: Services,
@@ -188,12 +186,12 @@ impl Manager {
     ) -> Manager {
         assert!(
             config.link.message_part <= config.message_account,
-            "the part of a link ({} bytes) is larger than the accounts of the engine ({} bytes)",
+            "the part of a link ({} bytes) is larger than the account of the engine ({} bytes)",
             config.link.message_part,
             config.message_account
         );
         let (changes, _) = tokio::sync::watch::channel(0);
-        let accounts = Accounts::new(config.message_account);
+        let account = Account::new(config.message_account);
         let setups = Arc::new(tokio::sync::Semaphore::new(config.max_setups));
         let local_key = local.machine_guid.to_ascii_lowercase();
 
@@ -203,7 +201,7 @@ impl Manager {
             services,
             router,
             config,
-            accounts,
+            account,
             state: Mutex::new(State::default()),
             changes,
             setups,
@@ -217,11 +215,11 @@ impl Manager {
         }
     }
 
-    /// The accounts of the engine's messages; `None` once a request's copy
-    /// outlived the manager.
+    /// The account of the messages the engine receives; `None` once a
+    /// request's copy outlived the manager.
     #[cfg(all(test, feature = "lab"))]
-    pub(crate) fn accounts(&self) -> Option<Accounts> {
-        Some(self.shared()?.accounts.clone())
+    pub(crate) fn account(&self) -> Option<Account> {
+        Some(self.shared()?.account.clone())
     }
 
     /// What the manager shares; `None` once a request's copy outlived it.
@@ -670,8 +668,8 @@ struct Shared {
     services: Services,
     router: Arc<dyn Router>,
     config: ManagerConfig,
-    // What the messages of all the links hold, sent and received.
-    accounts: Accounts,
+    // What the large messages all the links receive hold.
+    account: Account,
     state: Mutex<State>,
     changes: tokio::sync::watch::Sender<u64>,
     setups: Arc<tokio::sync::Semaphore>,
@@ -917,7 +915,7 @@ impl Shared {
 
     /// The serving side of a new link: this manager's services, this
     /// manager for the calls it passes on, a copy of it that does not own
-    /// the links for the handlers, and the link's parts of the accounts.
+    /// the links for the handlers, and the link's part of the account.
     fn serving(self: &Arc<Self>) -> Serving {
         let hops = Arc::downgrade(self) as Weak<dyn Hops>;
         let manager = Manager {
@@ -929,7 +927,7 @@ impl Shared {
             &self.local,
             Some(hops),
             Some(manager),
-            self.accounts.part(self.config.link.message_part),
+            self.account.part(&self.config.link),
         )
     }
 

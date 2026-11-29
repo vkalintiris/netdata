@@ -1,25 +1,24 @@
 //! What the messages of a link hold. Every body a link sends or receives for
 //! a call served or made here passes through [`Limited`], which follows the
 //! gRPC framing as the frames go by (a flag byte and a big-endian length of
-//! four bytes before each message) and charges the link's part of one of
-//! the engine's accounts (see `account`): the sent one for what it sends,
-//! the received one for what it receives:
+//! four bytes before each message):
 //!
-//! - a received message is charged with the length its prefix states, before
-//!   the byte that completes the prefix goes on, because the decoder
-//!   reserves the whole message at that byte. It is released at the first
-//!   poll after its last byte went on, when the decoder has handed it over.
-//!   When it does not fit, the body waits: the frame stays here, the call's
-//!   window runs out and the far side stops sending;
-//! - a sent chunk is charged whole when it leaves the service, and released
-//!   when HTTP/2 drops it after its last byte was written. The body asks the
-//!   service for the next chunk only while there is room.
+//! - a received message larger than a quarter of the call's window is
+//!   charged to the link's part of the engine's account (see `account`)
+//!   with the length its prefix states, before the byte that completes the
+//!   prefix goes on, because the decoder reserves the whole message at that
+//!   byte. It is released at the first poll after its last byte went on,
+//!   when the decoder has handed it over. When it does not fit, the body
+//!   waits: the frame stays here, the call's window runs out and the far
+//!   side stops sending. A smaller message is covered by the window and
+//!   never waits;
+//! - nothing sent is charged.
 //!
-//! A message larger than the part can never be admitted and is refused by
-//! its stated length, at its first bytes. When it starts inside a frame, the
-//! complete messages before it are copied out, so the memory of the refused
-//! message is freed at once. A body that an engine passes on to another link
-//! does not pass through here.
+//! A message larger than the part, sent or received, can never be admitted
+//! and is refused by its stated length, at its first bytes. When it starts
+//! inside a frame, the complete messages before it are copied out, so the
+//! memory of the refused message is freed at once. A body that an engine
+//! passes on to another link does not pass through here.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -28,7 +27,7 @@ use std::task::{Context, Poll, ready};
 
 use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 
-use crate::account::{Need, Part, WaitId};
+use crate::account::{Part, WaitId};
 
 type Frame = hyper::body::Frame<tonic::codegen::Bytes>;
 
@@ -167,7 +166,8 @@ enum End {
     Fail(Refusal),
 }
 
-/// A body whose messages are charged to the part of its link.
+/// A body whose messages are checked against the part of its link, and,
+/// when it receives, whose large messages are charged to that part.
 ///
 /// At a message above the part it drops the inner body, which stops
 /// whatever produces it, gives the data before that message, then ends (see
@@ -186,7 +186,7 @@ pub(crate) struct Limited {
     watched: Option<(Refusal, Pin<Box<WaitForCancellationFutureOwned>>)>,
     // The status to end with, once the data before the refused message went.
     next: Option<tonic::Status>,
-    // The wait for room, while one is queued.
+    // Receiving: the wait for room, while one is queued.
     wait: Option<WaitId>,
     // Receiving: the rest of a frame, from the byte that completes a prefix
     // whose message waits for room.
@@ -332,68 +332,30 @@ impl Limited {
         }
     }
 
-    /// Asks the inner body for a chunk only with room, and charges the chunk
-    /// it gets whole.
+    /// Checks the messages of each chunk against the part; charges nothing.
     fn poll_send(&mut self, cx: &mut Context<'_>) -> Poll<Option<Result<Frame, tonic::Status>>> {
-        if self.inner.is_none() {
-            return Poll::Ready(None);
-        }
-        let reserved = ready!(self.part.poll_admit(cx, &mut self.wait, Need::Room));
-
-        let frame = match self.poll_inner(cx) {
-            Poll::Ready(Some(Ok(frame))) => frame,
-            other => {
-                self.part.end_room(reserved, 0);
-                return other;
-            }
+        let frame = match ready!(self.poll_inner(cx)) {
+            Some(Ok(frame)) => frame,
+            other => return Poll::Ready(other),
         };
         let Some(data) = frame.data_ref() else {
-            self.part.end_room(reserved, 0);
             return Poll::Ready(Some(Ok(frame)));
         };
 
         let mut at = 0;
         loop {
             match self.framing.step(data, at) {
-                Step::End => break,
+                Step::End => return Poll::Ready(Some(Ok(frame))),
                 Step::Ended(end) => at = end,
                 Step::Prefix { at: last, length } => {
                     if u64::from(length) > self.part.size() {
-                        return match self.refuse(data, last, length) {
-                            Poll::Ready(Some(Ok(frame))) if frame.is_data() => {
-                                let before = frame.into_data().unwrap_or_else(|_| unreachable!());
-                                self.part.end_room(reserved, before.len() as u64);
-                                Poll::Ready(Some(Ok(self.charged(before))))
-                            }
-                            other => {
-                                self.part.end_room(reserved, 0);
-                                other
-                            }
-                        };
+                        return self.refuse(data, last, length);
                     }
                     self.framing.admit(length);
                     at = last + 1;
                 }
             }
         }
-
-        let data = frame.into_data().unwrap_or_else(|_| unreachable!());
-        self.part.end_room(reserved, data.len() as u64);
-        Poll::Ready(Some(Ok(self.charged(data))))
-    }
-
-    /// `data`, charged already, as a chunk whose charge is released when its
-    /// memory is dropped.
-    fn charged(&self, data: tonic::codegen::Bytes) -> Frame {
-        if data.is_empty() {
-            return hyper::body::Frame::data(data);
-        }
-
-        let chunk = Chunk {
-            data,
-            part: self.part.clone(),
-        };
-        hyper::body::Frame::data(tonic::codegen::Bytes::from_owner(chunk))
     }
 
     /// Charges each message at the byte that completes its prefix, and holds
@@ -429,14 +391,15 @@ impl Limited {
                         return self.refuse(&data, last, length);
                     }
 
-                    let admitted = match length {
-                        0 => Poll::Ready(0),
-                        _ => {
-                            let need = Need::Bytes(u64::from(length));
-                            self.part.poll_admit(cx, &mut self.wait, need)
-                        }
+                    let charged = match self.part.charges(length) {
+                        true => u64::from(length),
+                        false => 0,
                     };
-                    if let Poll::Ready(charged) = admitted {
+                    let admitted = match charged {
+                        0 => Poll::Ready(()),
+                        _ => self.part.poll_admit(cx, &mut self.wait, charged),
+                    };
+                    if admitted.is_ready() {
                         self.current = charged;
                         if self.framing.admit(length) {
                             self.passed += std::mem::take(&mut self.current);
@@ -542,23 +505,5 @@ impl Drop for Limited {
     fn drop(&mut self) {
         self.part.cancel(&mut self.wait);
         self.part.release(self.current + self.passed);
-    }
-}
-
-/// A sent chunk, whose charge is released when HTTP/2 drops its memory.
-struct Chunk {
-    data: tonic::codegen::Bytes,
-    part: Part,
-}
-
-impl AsRef<[u8]> for Chunk {
-    fn as_ref(&self) -> &[u8] {
-        &self.data
-    }
-}
-
-impl Drop for Chunk {
-    fn drop(&mut self) {
-        self.part.release(self.data.len() as u64);
     }
 }

@@ -5,7 +5,7 @@ use std::task::{Context, Poll};
 
 use tonic::codegen::{Service, http};
 
-use crate::account::Parts;
+use crate::account::Part;
 use crate::call::{
     GRPC_TIMEOUT_KEY, LinkClosed, REQUEST_ID_KEY, RequestId, TARGET_KEY, grpc_timeout_value,
 };
@@ -22,9 +22,9 @@ use crate::link::Shared;
 /// request id of that call instead of a new one, and a `grpc-timeout` of
 /// the time the call has left, to every call that has none of its own.
 ///
-/// The messages of its calls are charged to the link's parts of the
-/// engine's accounts (one for what it sends, one for what it receives), and
-/// wait while there is no room. A message larger than
+/// The received messages of its calls above a quarter of the call's window
+/// are charged to the link's part of the engine's account, and wait while
+/// there is no room. A message larger than
 /// the part, sent or received, ends its call with `RESOURCE_EXHAUSTED`. The
 /// caller reads it as the status of the call (`CallError::Service`),
 /// whichever end refused it. The link stays.
@@ -32,9 +32,9 @@ use crate::link::Shared;
 pub struct LinkChannel {
     inner: tonic::transport::Channel,
     shared: Arc<Shared>,
-    // The link's parts of the engine's accounts; none for a channel that
-    // passes calls on, whose bodies carry no account.
-    parts: Option<Parts>,
+    // The link's part of the engine's account; none for a channel that
+    // passes calls on, whose bodies carry no account and no check.
+    part: Option<Part>,
     // The machine GUID of the node the calls are for.
     target: http::HeaderValue,
     // The inner channel can no longer take calls; they fail as on a closed
@@ -64,13 +64,13 @@ impl LinkChannel {
     pub(crate) fn new(
         inner: tonic::transport::Channel,
         shared: Arc<Shared>,
-        parts: Parts,
+        part: Part,
         target: http::HeaderValue,
     ) -> LinkChannel {
         LinkChannel {
             inner,
             shared,
-            parts: Some(parts),
+            part: Some(part),
             target,
             broken: false,
             call: None,
@@ -87,7 +87,7 @@ impl LinkChannel {
     /// This channel for calls an engine passes on: their bodies go as they
     /// came, with no account and no check of their messages.
     pub(crate) fn passing(mut self) -> LinkChannel {
-        self.parts = None;
+        self.part = None;
         self
     }
 
@@ -144,7 +144,7 @@ impl Service<http::Request<tonic::body::Body>> for LinkChannel {
             headers.insert(TARGET_KEY, self.target.clone());
         }
 
-        let Some(parts) = self.parts.clone() else {
+        let Some(part) = self.part.clone() else {
             let response = self.inner.call(request);
             return Box::pin(async move { response.await.map_err(Into::into) });
         };
@@ -155,7 +155,7 @@ impl Service<http::Request<tonic::body::Body>> for LinkChannel {
         // reset that hyper sends for the failed request body would
         // otherwise reach the caller as a lost link.
         let refusal = Refusal::default();
-        let sending = parts.sent;
+        let sending = part.clone();
         let request = request.map(|body| {
             tonic::body::Body::new(Limited::request(body, sending, Way::Send, refusal.clone()))
         });
@@ -172,8 +172,7 @@ impl Service<http::Request<tonic::body::Body>> for LinkChannel {
             match (response, refusal.status()) {
                 (_, Some(status)) => Ok(status.into_http()),
                 (Some(Ok(response)), None) => Ok(response.map(|body| {
-                    let body =
-                        Limited::response(body, parts.received, Way::Receive, refusal, Some(lost));
+                    let body = Limited::response(body, part, Way::Receive, refusal, Some(lost));
                     tonic::body::Body::new(body)
                 })),
                 (Some(Err(err)), None) => Err(err.into()),

@@ -488,9 +488,10 @@ the requests and the cancellations of these calls arrive at P together. P keeps 
 
 - 8 calls at the same time in each direction. A ninth call waits until a call ends.
 - 256 KiB of data in flight for each call, and 9 x 256 KiB for all calls in one direction. Thus calls that the
-  receiver does not read cannot stop the other calls.
-- 256 MiB for the messages of all the links of an engine (`ManagerConfig::message_account`), and 64 MiB for the
-  messages of one link (`message_part`), in each direction. See "What the messages of a link hold" below.
+  receiver does not read cannot stop the other calls. One exception: a received message above 64 KiB can wait for
+  room behind large messages that other calls hold (see "What the messages of a link hold" below).
+- 256 MiB for the received messages above 64 KiB of all the links of an engine (`ManagerConfig::message_account`),
+  and 64 MiB of them for one link (`message_part`). See "What the messages of a link hold" below.
 - HTTP/2 frames of 256 KiB at most. The adaptive window of HTTP/2 is off.
 - yamux: 4 streams at most, frames of 256 KiB at most. The receive window of a lane can grow to 9 x 256 KiB, so
   yamux does not limit the calls.
@@ -517,52 +518,47 @@ sizes.
 
 ### What the messages of a link hold
 
-An engine has two accounts for the messages of all its links: one for the messages that it receives, and one for
-the messages that it sends. Each account is 256 MiB (`ManagerConfig::message_account`). Each link can hold a part of
-each account: 64 MiB (`LinkConfig::message_part`). Thus an engine holds at most 256 MiB of messages that it receives
-and 256 MiB of messages that it sends. The part cannot be larger than the account. `Manager::new` panics when it is.
-A link that you make with `dial` or `accept`, without a manager, has two accounts of its own, each as large as its
-part. You set these values in code. There is no option for an operator.
+**Small messages are free.** A message of 64 KiB or less is never counted and never waits, in each direction. The
+window of its call (256 KiB) already limits the memory that it can hold. The limit is a quarter of the window
+(`LinkConfig::call_window`), so it changes when the window changes.
 
-The two accounts do not wait for each other. The account for received messages becomes free when the services of
-this engine read. The account for sent messages becomes free when the far engines read. With one account for the two
-directions, two engines that send large messages to each other can each fill it with their own sent messages. Then
-neither engine has room to receive, and the messages of both stop.
+**Large received messages have an account.** An engine has one account for the large messages that its links
+receive: 256 MiB (`ManagerConfig::message_account`). Each link can hold a part of the account: 64 MiB
+(`LinkConfig::message_part`). The part cannot be larger than the account. `Manager::new` panics when it is. A link
+that you make with `dial` or `accept`, without a manager, has an account of its own, as large as its part. You set
+these values in code. There is no option for an operator.
 
-The accounts count the bytes where the link allocates them:
-
-- **Receive.** A message gets a charge when its 5-byte gRPC prefix arrives. The charge is the length in the prefix.
-  tonic allocates the full message when it reads the prefix, so the link charges the message first. The charge
-  stops when the service has taken the message: when it asks for the next data, or when the call ends.
-- **Send.** A chunk of encoded messages gets a charge when it leaves the service. The charge stops when HTTP/2 has
-  written the last byte of the chunk, or when the call or the link stops.
-
-When the part of the link or the account has no room, the message waits:
-
-- **Receive.** The link reads no more data of that call. The window of the call (256 KiB) fills, and the far engine
-  stops sending. Nothing more collects in this engine.
-- **Send.** The link does not ask the service for the next message. A chunk that the service made already gets its
-  full charge, also when the room is smaller, because the chunk is in memory. Only one call at a time can ask for a
-  chunk. Thus the account for sent messages goes above its size by one chunk at most.
+- A received message above 64 KiB gets a charge when its 5-byte gRPC prefix arrives. The charge is the length in
+  the prefix. tonic allocates the full message when it reads the prefix, so the link charges the message first.
+- The charge stops when the service has taken the message: when it asks for the next data, or when the call ends.
+- When the part of the link or the account has no room, the message waits. The link reads no more data of that
+  call. The window of the call fills, and the far engine stops sending. Nothing more collects in this engine.
 - Messages wait in the order in which they arrive. A message that waits for the part of its link does not stop the
   messages of the other links.
 - A message waits as long as its call. The deadline of the call, a cancel, or the loss of the link ends the wait.
   Then the call holds no charge.
+- A large message can wait behind large messages that slow or stalled calls hold, until those calls end.
+
+**Sent messages are not counted.** A service makes each message that it sends, and the link does not stop it.
+When the receiver does not read, the sending engine holds two whole messages of each stalled call: hyper takes one
+message from the service and gives it to HTTP/2, which keeps it, and then hyper takes the next message and keeps
+it. These are messages that the services of this engine made. A service that sends large messages to many peers
+must limit that itself.
 
 An example. Node P is the parent of node C, and C is the parent of node G. The engine of P asks the engine of G
 for a reply of 16 MiB. The engine of C passes the call on.
 
-1. The engine of G sends the reply. It charges 16 MiB to the sent part of its link to C until HTTP/2 has written
-   the reply.
-2. The engine of C charges nothing and checks nothing. It holds the window of the call on each of its two links:
+1. The engine of G sends the reply. It counts nothing.
+2. The engine of C counts nothing and checks nothing. It holds the window of the call on each of its two links:
    about 512 KiB for any size of message.
-3. The engine of P reads the prefix of the reply and charges 16 MiB to the received part of its link to C. The
-   charge stops when the service of P has taken the reply.
-4. When the service of P stops reading, the engine of P holds only the window of the call: 256 KiB. The engine of
-   G keeps the reply, and at most 64 MiB on the sent part of its link to C.
+3. The engine of P reads the prefix of the reply and charges 16 MiB to the part of its link to C. The charge stops
+   when the service of P has taken the reply.
+4. When the service of P stops reading before the prefix, the engine of P holds only the window of the call:
+   256 KiB. The engine of G keeps two messages of the call: 32 MiB.
 5. When 100 children of P send replies of 16 MiB at the same time, the engine of P charges at most 64 MiB to the
-   received part of each link and at most 256 MiB to its account for received messages. The other replies wait.
-   They continue when P has taken the earlier replies, or they end at the deadline of their calls.
+   part of each link and at most 256 MiB to its account. The other replies wait. They continue when P has taken
+   the earlier replies, or they end at the deadline of their calls. Small calls to the children, such as an echo
+   of 1 KiB, do not wait.
 
 When a message is larger than the part of its link, it can never get room. The call ends with `RESOURCE_EXHAUSTED`.
 The caller gets `CallError::Service` with this status. The text gives the size of the message, the part, and if this
@@ -577,7 +573,7 @@ messages of a link may hold at most 67108864 bytes". This is the only limit on t
 - The link stays up. The other calls on the link continue.
 - `Manager::call` does not repeat a refused call, also with `Repeat::Safe`.
 - An engine that passes a call on does not check it. The engines at the two ends check it.
-- Each engine uses its own accounts and parts. The setup exchange does not agree on them.
+- Each engine uses its own account and parts. The setup exchange does not agree on them.
 
 Some values do not change with the account:
 
@@ -585,7 +581,7 @@ Some values do not change with the account:
   of its two links. A link with 8 stalled calls holds about 2 MiB in the receiving engine, for any size of message.
 - 8 calls at the same time in each direction. A ninth call waits.
 
-The accounts do not count the copies that a service keeps: the object that it encodes from, and the messages that
+The account does not count the copies that a service keeps: the object that it encodes from, and the messages that
 it decoded and keeps. A service that merges the replies of many children holds those replies, and must limit them.
 
 ## Generated code

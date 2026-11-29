@@ -232,10 +232,8 @@ async fn large_message_and_large_stream_arrive_whole() {
     let stream = count(&mut to_parent, 1024, COUNT_PAYLOAD).await;
     assert_eq!(read_count(stream).await, (1024, 1024 * COUNT_PAYLOAD));
 
-    // A chunk's charge goes when HTTP/2 drops it, after its last byte.
-    let child = pair.child.parts();
-    let parent = pair.parent.parts();
-    let parts = [&child.sent, &child.received, &parent.sent, &parent.received];
+    // A received message's charge goes once the decoder has handed it over.
+    let parts = [pair.child.part(), pair.parent.part()];
     let start = Instant::now();
     while parts.iter().any(|part| part.used() != 0) {
         assert!(

@@ -1,63 +1,19 @@
-//! The accounts of an engine: the bytes the messages of all its links hold
-//! together, one account for what it sends and one for what it receives, and
-//! the part of each that one link may hold. The two never wait for each
-//! other: the received account drains when the local consumers read, the
-//! sent one when the far engines read. Were they one, two engines sending to
-//! each other could each fill it with chunks the other cannot admit.
+//! The account of an engine: the bytes the large messages that all its links
+//! receive hold together, and the part of it each link may hold. A message
+//! is charged before the decoder allocates it; a charge that does not fit
+//! waits. Waits are granted first come, first served, except that a wait
+//! whose link is at its part never holds up the waits of other links.
 //!
-//! A received message is charged before the decoder allocates it, a sent
-//! chunk when it leaves the service; a charge that does not fit waits. Waits
-//! are granted first come, first served, except that a wait whose link is at
-//! its part never holds up the waits of other links.
-//!
-//! A sent chunk is charged whole, also beyond the room, because it exists
-//! once the service made it. So only one body at a time may ask for a chunk:
-//! the sent account then goes beyond its size by one chunk at most.
+//! A message of up to a quarter of the call's window is never charged: the
+//! window of its call covers it. Nothing sent is charged.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll, Waker};
 
-/// The two accounts of an engine, each of the same size. Clones share them.
-#[derive(Debug, Clone)]
-pub(crate) struct Accounts {
-    pub(crate) sent: Account,
-    pub(crate) received: Account,
-}
+use crate::LinkConfig;
 
-impl Accounts {
-    pub(crate) fn new(size: usize) -> Accounts {
-        Accounts {
-            sent: Account::new(size),
-            received: Account::new(size),
-        }
-    }
-
-    /// The parts of one link, of `size` bytes each.
-    pub(crate) fn part(&self, size: usize) -> Parts {
-        Parts {
-            sent: self.sent.part(size),
-            received: self.received.part(size),
-        }
-    }
-}
-
-/// The parts of one link: of the sent account and of the received one.
-#[derive(Debug, Clone)]
-pub(crate) struct Parts {
-    pub(crate) sent: Part,
-    pub(crate) received: Part,
-}
-
-impl Parts {
-    /// Parts with accounts of their own of the same size: the parts of a
-    /// link made without a manager.
-    pub(crate) fn alone(size: usize) -> Parts {
-        Accounts::new(size).part(size)
-    }
-}
-
-/// One account of an engine. Clones share it.
+/// The account of one engine. Clones share it.
 #[derive(Debug, Clone)]
 pub(crate) struct Account(Arc<Shared>);
 
@@ -75,8 +31,6 @@ struct State {
     queue: VecDeque<u64>,
     // Every wait until its body takes the grant or gives the wait up.
     waits: HashMap<u64, Wait>,
-    // A grant of room that its body has not turned into a chunk yet.
-    room_granted: bool,
     next_id: u64,
 }
 
@@ -89,27 +43,14 @@ struct PartState {
 #[derive(Debug)]
 struct Wait {
     part: u64,
-    need: Need,
+    bytes: u64,
     waker: Waker,
-    // The bytes charged when the wait was granted.
-    granted: Option<u64>,
+    granted: bool,
 }
 
-/// What a body waits for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Need {
-    /// A received message of this many bytes, charged whole.
-    Bytes(u64),
-    /// Room for the next chunk a sending body gets: at least one free byte
-    /// in the part and in the account, and no other grant of room open. The
-    /// grant reserves all the room that is free; the body ends it with
-    /// [`Part::end_room`] once it has the chunk, or has none.
-    Room,
-}
-
-/// The outcome of a check of one need.
+/// The outcome of a check of one charge.
 enum Check {
-    Fits(u64),
+    Fits,
     PartFull,
     AccountFull,
 }
@@ -126,23 +67,19 @@ impl Account {
         }))
     }
 
-    /// A new part of this account, of `size` bytes, for one link.
-    fn part(&self, size: usize) -> Part {
+    /// A new part of this account for one link that uses `config`.
+    pub(crate) fn part(&self, config: &LinkConfig) -> Part {
+        let size = config.message_part as u64;
         let mut state = self.lock();
         let id = state.next_id;
         state.next_id += 1;
-        state.parts.insert(
-            id,
-            PartState {
-                size: size as u64,
-                used: 0,
-            },
-        );
+        state.parts.insert(id, PartState { size, used: 0 });
 
         Part(Arc::new(PartHandle {
             account: self.clone(),
             id,
-            size: size as u64,
+            size,
+            free: config.call_window / 4,
         }))
     }
 
@@ -158,8 +95,7 @@ impl Account {
 }
 
 /// The part of an account one link may hold. Clones share it; the link's
-/// bodies and the chunks they sent hold clones until their charges are
-/// released.
+/// bodies hold clones until their charges are released.
 #[derive(Debug, Clone)]
 pub(crate) struct Part(Arc<PartHandle>);
 
@@ -168,6 +104,7 @@ struct PartHandle {
     account: Account,
     id: u64,
     size: u64,
+    free: u32,
 }
 
 impl Drop for PartHandle {
@@ -179,9 +116,20 @@ impl Drop for PartHandle {
 }
 
 impl Part {
+    /// A part with an account of its own of the same size: the part of a
+    /// link made without a manager.
+    pub(crate) fn alone(config: &LinkConfig) -> Part {
+        Account::new(config.message_part).part(config)
+    }
+
     /// The most one message may be: one larger can never be admitted.
     pub(crate) fn size(&self) -> u64 {
         self.0.size
+    }
+
+    /// Whether a message of `length` bytes is charged at all.
+    pub(crate) fn charges(&self, length: u32) -> bool {
+        length > self.0.free
     }
 
     /// The bytes this part holds now.
@@ -197,15 +145,15 @@ impl Part {
         &self.0.account
     }
 
-    /// Charges `need` when it fits and nothing is waiting before it, else
-    /// queues a wait in `wait` and returns `Pending` until it is granted.
-    /// Gives the bytes charged.
+    /// Charges `bytes` when they fit and nothing is waiting before them,
+    /// else queues a wait in `wait` and returns `Pending` until it is
+    /// granted.
     pub(crate) fn poll_admit(
         &self,
         cx: &mut Context<'_>,
         wait: &mut Option<WaitId>,
-        need: Need,
-    ) -> Poll<u64> {
+        bytes: u64,
+    ) -> Poll<()> {
         let account = &self.0.account;
         let mut state = account.lock();
 
@@ -213,10 +161,10 @@ impl Part {
             let Some(entry) = state.waits.get_mut(&id.0) else {
                 unreachable!("a wait stays until its body takes it or gives it up");
             };
-            if let Some(charged) = entry.granted {
+            if entry.granted {
                 state.waits.remove(&id.0);
                 *wait = None;
-                return Poll::Ready(charged);
+                return Poll::Ready(());
             }
             if !entry.waker.will_wake(cx.waker()) {
                 entry.waker = cx.waker().clone();
@@ -225,10 +173,10 @@ impl Part {
         }
 
         if state.queue.is_empty()
-            && let Check::Fits(charged) = check(&state, account.0.size, self.0.id, need)
+            && let Check::Fits = check(&state, account.0.size, self.0.id, bytes)
         {
-            state.admit(self.0.id, need, charged);
-            return Poll::Ready(charged);
+            state.charge(self.0.id, bytes);
+            return Poll::Ready(());
         }
 
         let id = state.next_id;
@@ -237,21 +185,21 @@ impl Part {
             id,
             Wait {
                 part: self.0.id,
-                need,
+                bytes,
                 waker: cx.waker().clone(),
-                granted: None,
+                granted: false,
             },
         );
         state.queue.push_back(id);
         let woken = state.grant(account.0.size);
 
-        let granted = state.waits.get(&id).and_then(|entry| entry.granted);
+        let granted = state.waits.get(&id).is_some_and(|entry| entry.granted);
         let poll = match granted {
-            Some(charged) => {
+            true => {
                 state.waits.remove(&id);
-                Poll::Ready(charged)
+                Poll::Ready(())
             }
-            None => {
+            false => {
                 *wait = Some(WaitId(id));
                 Poll::Pending
             }
@@ -260,21 +208,6 @@ impl Part {
 
         wake(woken);
         poll
-    }
-
-    /// Ends a grant of room: the `reserved` bytes become a charge of
-    /// `chunk`, whatever room is left, because a chunk that exists is counted
-    /// whole; zero when the body got no chunk.
-    pub(crate) fn end_room(&self, reserved: u64, chunk: u64) {
-        let account = &self.0.account;
-        let mut state = account.lock();
-        state.room_granted = false;
-        state.discharge(self.0.id, reserved);
-        state.charge(self.0.id, chunk);
-        let woken = state.grant(account.0.size);
-        drop(state);
-
-        wake(woken);
     }
 
     pub(crate) fn release(&self, bytes: u64) {
@@ -303,13 +236,8 @@ impl Part {
             unreachable!("a wait stays until its body takes it or gives it up");
         };
         match entry.granted {
-            Some(charged) => {
-                state.discharge(self.0.id, charged);
-                if entry.need == Need::Room {
-                    state.room_granted = false;
-                }
-            }
-            None => state.queue.retain(|queued| *queued != id.0),
+            true => state.discharge(self.0.id, entry.bytes),
+            false => state.queue.retain(|queued| *queued != id.0),
         }
         let woken = state.grant(account.0.size);
         drop(state);
@@ -318,41 +246,21 @@ impl Part {
     }
 }
 
-fn check(state: &State, size: u64, part: u64, need: Need) -> Check {
+fn check(state: &State, size: u64, part: u64, bytes: u64) -> Check {
     let Some(held) = state.parts.get(&part) else {
         unreachable!("a part is in its account while a clone of it lives");
     };
 
-    match need {
-        Need::Bytes(bytes) => {
-            if held.used.saturating_add(bytes) > held.size {
-                return Check::PartFull;
-            }
-            if state.used.saturating_add(bytes) > size {
-                return Check::AccountFull;
-            }
-            Check::Fits(bytes)
-        }
-        Need::Room => {
-            if held.used >= held.size {
-                return Check::PartFull;
-            }
-            if state.used >= size || state.room_granted {
-                return Check::AccountFull;
-            }
-            Check::Fits((held.size - held.used).min(size - state.used))
-        }
+    if held.used.saturating_add(bytes) > held.size {
+        return Check::PartFull;
     }
+    if state.used.saturating_add(bytes) > size {
+        return Check::AccountFull;
+    }
+    Check::Fits
 }
 
 impl State {
-    fn admit(&mut self, part: u64, need: Need, charged: u64) {
-        self.charge(part, charged);
-        if need == Need::Room {
-            self.room_granted = true;
-        }
-    }
-
     fn charge(&mut self, part: u64, bytes: u64) {
         self.used += bytes;
         if let Some(held) = self.parts.get_mut(&part) {
@@ -381,23 +289,23 @@ impl State {
             let Some(entry) = self.waits.get(&id) else {
                 unreachable!("a queued wait is in the waits");
             };
-            let (part, need) = (entry.part, entry.need);
+            let (part, bytes) = (entry.part, entry.bytes);
             if full_parts.contains(&part) {
                 at += 1;
                 continue;
             }
 
-            match check(self, size, part, need) {
+            match check(self, size, part, bytes) {
                 Check::PartFull => {
                     full_parts.push(part);
                     at += 1;
                 }
                 Check::AccountFull => break,
-                Check::Fits(charged) => {
-                    self.admit(part, need, charged);
+                Check::Fits => {
+                    self.charge(part, bytes);
                     self.queue.remove(at);
                     if let Some(entry) = self.waits.get_mut(&id) {
-                        entry.granted = Some(charged);
+                        entry.granted = true;
                         woken.push(entry.waker.clone());
                     }
                 }

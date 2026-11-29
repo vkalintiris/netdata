@@ -1,4 +1,4 @@
-//! The accounts of a link's messages, tests 77 to 88. A message larger than
+//! The account of a link's received messages, tests 77 to 90. A message larger than
 //! the part of its link ends its call with `RESOURCE_EXHAUSTED` in each of
 //! the four places the link checks it (the calling side on what it sends and
 //! receives, the serving side on what it receives and sends), and the link
@@ -20,7 +20,7 @@ use super::link::LabClient;
 use super::manager::node;
 use super::relay::{A_GUID, B_GUID, C_GUID, Engine};
 use super::*;
-use crate::account::{Account, Parts};
+use crate::account::{Account, Part};
 use crate::lab::pb;
 use crate::limit::{Framing, Limited, Refusal, Step, Way};
 
@@ -39,7 +39,7 @@ const EDGE_PASSED: u64 = 128;
 const LARGE: usize = 100_000;
 /// The time any call of these tests has.
 const WITHIN: Duration = Duration::from_secs(5);
-/// The parts and the accounts of the tests of waiting.
+/// The part and the account of the tests of waiting.
 const SMALL_PART: usize = MIB;
 /// The payload of a message of which one fits `SMALL_PART` and two do not.
 const HALF_AND_MORE: usize = 700 * KIB;
@@ -201,22 +201,13 @@ fn largest(limit: u32, message: impl Fn(usize) -> u32) -> usize {
     payload
 }
 
-/// The account of the messages an engine sends.
-fn sent(engine: &Engine) -> Account {
-    engine.manager.accounts().expect("the manager lives").sent
-}
-
 /// The account of the messages an engine receives.
-fn received(engine: &Engine) -> Account {
-    engine
-        .manager
-        .accounts()
-        .expect("the manager lives")
-        .received
+fn account(engine: &Engine) -> Account {
+    engine.manager.account().expect("the manager lives")
 }
 
-/// Waits until `account` of `engine` holds `bytes`.
-async fn holds(engine: &Engine, account: fn(&Engine) -> Account, bytes: u64) {
+/// Waits until the account of `engine` holds `bytes`.
+async fn holds(engine: &Engine, bytes: u64) {
     let account = account(engine);
     let start = tokio::time::Instant::now();
     while account.used() != bytes {
@@ -230,10 +221,9 @@ async fn holds(engine: &Engine, account: fn(&Engine) -> Account, bytes: u64) {
     }
 }
 
-/// Waits until both accounts of `engine` hold nothing.
+/// Waits until the account of `engine` holds nothing.
 async fn empty(engine: &Engine) {
-    holds(engine, sent, 0).await;
-    holds(engine, received, 0).await;
+    holds(engine, 0).await;
 }
 
 /// The length of the `Count` message number `seq` of `size` bytes.
@@ -413,18 +403,23 @@ fn boundaries(chunks: &[&[u8]]) -> (Vec<(usize, u32)>, Vec<usize>) {
 
 // Test 79. The parser and the body wrapper. The framing finds every prefix
 // and every end of a message wherever the frames split. A received message
-// is charged at the byte that completes its prefix, before that byte goes
-// on, and released at the next poll after its last byte went on; one that
-// does not fit waits with its frame held back, and goes on once room is
-// released; a body dropped while it waits leaves nothing charged. A sent
-// chunk is charged whole, also beyond the room, until its memory is
-// dropped, and no chunk is asked for while there is no room. A message above
-// the part is refused at its prefix: the complete messages before it go on
-// as a copy.
+// above a quarter of the window is charged at the byte that completes its
+// prefix, before that byte goes on, and released at the next poll after its
+// last byte went on; one that does not fit waits with its frame held back,
+// and goes on once room is released; a body dropped while it waits leaves
+// nothing charged. A smaller message, and anything sent, is not charged and
+// never waits. A message above the part is refused at its prefix: the
+// complete messages before it go on as a copy.
 #[tokio::test]
 async fn the_parser_and_the_body_follow_the_framing_and_the_part() {
     const SMALL: u32 = 100;
     let refusal_text = "the messages of a link may hold at most 100 bytes";
+    // A part of 100 bytes; messages of 40 bytes or less are not charged.
+    let config = LinkConfig {
+        message_part: SMALL as usize,
+        call_window: 160,
+        ..LinkConfig::default()
+    };
 
     // Messages of 10, 0 and 100 bytes, split into two frames at every point.
     let mut stream = message(10);
@@ -440,7 +435,7 @@ async fn the_parser_and_the_body_follow_the_framing_and_the_part() {
     // The first is charged and goes on with four bytes of the second's
     // prefix; the second waits until the first is released at the next
     // poll. The data goes on as views into the frame, not copied.
-    let part = Parts::alone(SMALL as usize).received;
+    let part = Part::alone(&config);
     let mut two = message(60);
     two.extend_from_slice(&message(60));
     let two = Bytes::from(two);
@@ -462,8 +457,9 @@ async fn the_parser_and_the_body_follow_the_framing_and_the_part() {
 
     // Two bodies on one part: Y waits while X holds a message whose last
     // byte has not arrived, and goes on once X has released it. Z, which
-    // waits behind Y, gives up its wait; nothing of it stays.
-    let part = Parts::alone(SMALL as usize).received;
+    // waits behind Y, gives up its wait; nothing of it stays. W's message
+    // of 30 bytes is not charged and goes on at once.
+    let part = Part::alone(&config);
     let whole = message(60);
     let (head, tail) = whole.split_at(40);
     let receive = |input: Vec<hyper::body::Frame<Bytes>>| {
@@ -480,15 +476,19 @@ async fn the_parser_and_the_body_follow_the_framing_and_the_part() {
         data(&Bytes::copy_from_slice(tail)),
     ]);
     let mut y = receive(vec![data(&Bytes::from(message(60)))]);
-    let mut z = receive(vec![data(&Bytes::from(message(30)))]);
+    let mut z = receive(vec![data(&Bytes::from(message(50)))]);
+    let small = Bytes::from(message(30));
+    let mut w = receive(vec![data(&small)]);
     assert_eq!(&ready_data(&mut x)[..], head);
     assert_eq!(part.used(), 60);
     // The first four bytes of a prefix go on; the decoder reserves nothing
     // before the fifth.
     assert_eq!(&ready_data(&mut y)[..], &whole[..4]);
     assert!(poll(&mut y).is_pending());
-    assert_eq!(&ready_data(&mut z)[..], &prefix(30)[..4]);
+    assert_eq!(&ready_data(&mut z)[..], &prefix(50)[..4]);
     assert!(poll(&mut z).is_pending(), "Z went before Y, which waits");
+    assert_eq!(&ready_data(&mut w)[..], &small[..]);
+    assert!(matches!(poll(&mut w), Poll::Ready(None)));
     assert_eq!(part.used(), 60);
     drop(z);
     assert_eq!(&ready_data(&mut x)[..], tail);
@@ -499,26 +499,17 @@ async fn the_parser_and_the_body_follow_the_framing_and_the_part() {
     drop((x, y));
     assert_eq!((part.used(), part.account().used()), (0, 0));
 
-    // Sending: chunks of 60 bytes on a part of 100. The second is taken
-    // with 40 bytes of room and charged whole; the third is not taken until
-    // the first chunk's memory is dropped.
-    let part = Parts::alone(SMALL as usize).sent;
-    let chunk = Bytes::from(message(55));
+    // Sending: nothing is charged, also beyond the part's room.
+    let part = Part::alone(&config);
+    let chunk = Bytes::from(message(95));
     let input = vec![data(&chunk), data(&chunk), data(&chunk)];
     let mut body = Limited::request(frames(input), part.clone(), Way::Send, Refusal::default());
-    let first = ready_data(&mut body);
-    assert_eq!(part.used(), 60);
-    let second = ready_data(&mut body);
-    assert_eq!((&second[..], part.used()), (&chunk[..], 120));
-    assert!(poll(&mut body).is_pending());
-    // The waiting body is granted the free room, until it has its chunk.
-    drop(first);
-    assert_eq!(part.used(), 100);
-    let third = ready_data(&mut body);
-    assert_eq!(part.used(), 120);
-    drop((second, third));
+    let mut sent = Vec::new();
+    for _ in 0..3 {
+        sent.push(ready_data(&mut body));
+    }
+    assert_eq!((sent, part.used()), (vec![chunk.clone(); 3], 0));
     assert!(matches!(poll(&mut body), Poll::Ready(None)));
-    assert_eq!(part.used(), 0);
 
     // Several messages in one frame, the last above the part: the complete
     // ones go on as a copy, then the call ends. A request makes its refusal
@@ -532,10 +523,10 @@ async fn the_parser_and_the_body_follow_the_framing_and_the_part() {
     for request in [false, true] {
         let refusal = Refusal::default();
         let inner = frames(vec![data(&packed)]);
-        let parts = Parts::alone(SMALL as usize);
+        let part = Part::alone(&config);
         let mut body = match request {
-            true => Limited::request(inner, parts.sent, Way::Send, refusal.clone()),
-            false => Limited::response(inner, parts.received, Way::Receive, refusal.clone(), None),
+            true => Limited::request(inner, part, Way::Send, refusal.clone()),
+            false => Limited::response(inner, part, Way::Receive, refusal.clone(), None),
         };
 
         let cut = next(&mut body).await.unwrap().unwrap().into_data().unwrap();
@@ -574,7 +565,7 @@ async fn the_parser_and_the_body_follow_the_framing_and_the_part() {
     trailers.insert("grpc-status", "0".parse().unwrap());
     input.push(hyper::body::Frame::trailers(trailers.clone()));
 
-    let part = Parts::alone(SMALL as usize).received;
+    let part = Part::alone(&config);
     let mut body = Limited::response(frames(input), part, Way::Receive, Refusal::default(), None);
     for bytes in &sent {
         let frame = next(&mut body).await.unwrap().unwrap().into_data().unwrap();
@@ -593,7 +584,7 @@ async fn the_parser_and_the_body_follow_the_framing_and_the_part() {
     two.extend_from_slice(&[9; 50]);
     let two = Bytes::from(two);
     let inner = frames(vec![data(&one), data(&two)]);
-    let part = Parts::alone(SMALL as usize).sent;
+    let part = Part::alone(&config);
     let mut body = Limited::response(inner, part, Way::Send, Refusal::default(), None);
     let passed = next(&mut body).await.unwrap().unwrap().into_data().unwrap();
     assert_eq!(passed, one);
@@ -603,14 +594,14 @@ async fn the_parser_and_the_body_follow_the_framing_and_the_part() {
 
     // The request's refusal ends the response of its call, before its data.
     let refusal = Refusal::default();
-    let parts = Parts::alone(SMALL as usize);
+    let part = Part::alone(&config);
     let request = frames(vec![hyper::body::Frame::data(Bytes::from(message(
         SMALL + 1,
     )))]);
-    let mut request = Limited::request(request, parts.received, Way::Receive, refusal.clone());
+    let mut request = Limited::request(request, part.clone(), Way::Receive, refusal.clone());
     let mut response = Limited::response(
         frames(vec![data(&Bytes::from(message(3)))]),
-        parts.sent,
+        part,
         Way::Send,
         refusal,
         None,
@@ -809,9 +800,9 @@ async fn other_calls_go_on_and_a_refused_call_is_not_repeated() {
 
 // Test 83. With the default configuration, a message of 16 MiB passes as a
 // request and as a response (an echo of 16 MiB, and a stream), directly from
-// P to M and from P to C through M. M charges the calls it serves, and
-// nothing while it passes a call on; P and C, at the ends, charge them, in
-// the account of each direction. Afterwards every engine holds nothing.
+// P to M and from P to C through M. The engines at the ends charge what they
+// receive; M charges nothing while it passes a call on. Afterwards every
+// engine holds nothing.
 #[tokio::test]
 async fn a_large_message_passes_directly_and_through_an_engine() {
     let (p, m, c) = super::relay::chain().await;
@@ -820,15 +811,10 @@ async fn a_large_message_passes_directly_and_through_an_engine() {
     let message = payload as u64;
 
     // (the target, whether P, M and C are at an end of the calls); an end
-    // sends and receives a message, so it charges both its accounts.
+    // receives a message, either the request or the replies.
     let cases = [(B_GUID, [true, true, false]), (C_GUID, [true, false, true])];
     for (target, ends) in cases {
-        let mut accounts = Vec::new();
-        for engine in [&p, &m, &c] {
-            accounts.push(sent(engine));
-            accounts.push(received(engine));
-        }
-        let sampler = Sampler::start(accounts);
+        let sampler = Sampler::start(vec![account(&p), account(&m), account(&c)]);
 
         let mut client = p.client(target).await;
         let answer = echo(&mut client, payload).await.unwrap();
@@ -838,14 +824,13 @@ async fn a_large_message_passes_directly_and_through_an_engine() {
 
         let peaks = sampler.stop().await;
         let engines = ["P", "M", "C"].into_iter().zip(ends);
-        for ((engine, end), at) in engines.zip(peaks.chunks(2)) {
-            let (sent, received) = (at[0], at[1]);
+        for ((engine, end), peak) in engines.zip(peaks) {
             match end {
                 true => assert!(
-                    sent >= message && received >= message,
-                    "{target}: {engine} held at most {sent} sent and {received} received bytes"
+                    peak >= message,
+                    "{target}: {engine} held at most {peak} bytes"
                 ),
-                false => assert_eq!((sent, received), (0, 0), "{target}: {engine} charged"),
+                false => assert_eq!(peak, 0, "{target}: {engine} charged"),
             }
         }
         for engine in [&p, &m, &c] {
@@ -884,7 +869,7 @@ impl Sampler {
     }
 }
 
-/// A parent P whose parts and accounts are `SMALL_PART`, and a child C with
+/// A parent P whose part and account are `SMALL_PART`, and a child C with
 /// the defaults that dialled it.
 async fn small_parent() -> (Engine, Engine) {
     let p = Engine::configured(A_GUID, SMALL_PART, SMALL_PART).await;
@@ -929,13 +914,13 @@ async fn a_message_that_does_not_fit_waits_until_room_is_released() {
         (first.seq, b)
     });
     tokio::time::sleep(Duration::from_millis(300)).await;
-    holds(&p, received, held).await;
+    holds(&p, held).await;
     assert!(!first.is_finished(), "B's message did not wait");
 
     drop(a);
     let (seq, b) = tokio::time::timeout(WITHIN, first).await.unwrap().unwrap();
     assert_eq!(seq, 0);
-    holds(&p, received, held).await;
+    holds(&p, held).await;
 
     drop(b);
     empty(&p).await;
@@ -962,7 +947,7 @@ async fn a_waiting_call_ends_at_its_deadline_and_leaves_nothing() {
         matches!(outcome.unwrap(), Some(Err(CallError::DeadlineExceeded))),
         "B did not end at its deadline"
     );
-    holds(&p, received, held).await;
+    holds(&p, held).await;
 
     let outcome = c
         .manager
@@ -980,7 +965,7 @@ async fn a_waiting_call_ends_at_its_deadline_and_leaves_nothing() {
         matches!(outcome, Err(CallError::DeadlineExceeded)),
         "{outcome:?}"
     );
-    holds(&p, received, held).await;
+    holds(&p, held).await;
     assert_eq!(p.lab.request_ids(), Vec::new(), "the echo's handler ran");
 
     drop((a, b));
@@ -1061,13 +1046,13 @@ async fn one_link_at_its_part_does_not_stop_another() {
     let mut w = half_and_more(&mut to_c).await;
     let waiting = tokio::spawn(async move { w.message().await.map(|_| ()) });
     tokio::time::sleep(Duration::from_millis(200)).await;
-    holds(&p, received, held).await;
+    holds(&p, held).await;
 
     let mut to_b = p.client(B_GUID).await;
     let (arrived, err) = count(&mut to_b, 20, HALF_AND_MORE as u32).await;
     assert_eq!((arrived, err.is_none()), (20, true));
     assert!(!waiting.is_finished(), "W did not wait for its link's part");
-    holds(&p, received, held).await;
+    holds(&p, held).await;
 
     drop(a);
     let ended = tokio::time::timeout(WITHIN, waiting)
@@ -1082,8 +1067,8 @@ async fn one_link_at_its_part_does_not_stop_another() {
 // Test 88. The two engines of a link send to each other at the same time,
 // and each reads what it receives: P streams twenty messages of 400 KiB to
 // C, and C twenty to P, on two calls at once, with parts of 1 MiB on both
-// engines and no deadline. Every message arrives: what an engine sends never
-// takes the room of what it receives.
+// engines and no deadline. Every message arrives: what an engine sends is
+// not charged, so it never takes the room of what it receives.
 #[tokio::test]
 async fn two_engines_sending_to_each_other_do_not_stall() {
     let p = Engine::configured(A_GUID, SMALL_PART, SMALL_PART).await;
@@ -1101,4 +1086,77 @@ async fn two_engines_sending_to_each_other_do_not_stall() {
         assert_eq!((arrived, err.is_none()), (20, true));
     }
     stop(vec![p, c]).await;
+}
+
+/// An echo of `payload` bytes from `engine` to `target` through the manager,
+/// with `within`; its reply carries the payload and less than 100 bytes more.
+async fn echo_within(
+    engine: &Engine,
+    target: &str,
+    payload: usize,
+    within: Duration,
+) -> Result<usize, CallError> {
+    let outcome = engine
+        .manager
+        .call(target, within, Repeat::NotDelivered, |channel| async move {
+            let mut client = pb::lab_client::LabClient::new(channel);
+            client.echo(echo_request(payload)).await
+        })
+        .await;
+    outcome.map(|reply| reply.into_inner().payload.len())
+}
+
+// Test 89. Stalled large sends do not stop other calls. P (account and
+// parts of 1 MiB) sends an endless stream of 700 KiB messages to its child
+// B, which never reads it. Meanwhile a small echo from P's other child C
+// is answered in time, and so is a stream of twenty 700 KiB messages to C.
+#[tokio::test]
+async fn stalled_large_sends_do_not_stop_other_calls() {
+    let p = Engine::configured(A_GUID, SMALL_PART, SMALL_PART).await;
+    let mut b = Engine::new(B_GUID).await;
+    let mut c = Engine::new(C_GUID).await;
+    b.dial(&p).await;
+    c.dial(&p).await;
+
+    let mut to_p = b.client(A_GUID).await;
+    let stalled = half_and_more(&mut to_p).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let answered = echo_within(&c, A_GUID, 1024, Duration::from_secs(2)).await;
+    assert_eq!(answered.unwrap(), 1024, "the echo was not answered");
+    let mut to_p = c.client(A_GUID).await;
+    let (arrived, err) = count(&mut to_p, 20, HALF_AND_MORE as u32).await;
+    assert_eq!((arrived, err.is_none()), (20, true));
+
+    drop(stalled);
+    stop(vec![p, b, c]).await;
+}
+
+// Test 90. A full account does not stop a message of 64 KiB or less. P
+// (account and parts of 1 MiB) holds a message of 1 MiB less 32 KiB from
+// its child C, and the next one waits. Echoes whose replies are about
+// 60 KiB are answered in time, from C on the same link and from B on
+// another.
+#[tokio::test]
+async fn a_full_account_does_not_stop_small_messages() {
+    let p = Engine::configured(A_GUID, SMALL_PART, SMALL_PART).await;
+    let mut b = Engine::new(B_GUID).await;
+    let mut c = Engine::new(C_GUID).await;
+    b.dial(&p).await;
+    c.dial(&p).await;
+
+    let mut to_c = p.client(C_GUID).await;
+    let request = count_request(u64::MAX, SMALL_PART - 32 * KIB);
+    let mut held = to_c.count(request).await.unwrap().into_inner();
+    let first = tokio::time::timeout(WITHIN, held.message()).await;
+    assert_eq!(first.unwrap().unwrap().unwrap().seq, 0);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    for target in [C_GUID, B_GUID] {
+        let answered = echo_within(&p, target, 60 * KIB, Duration::from_secs(2)).await;
+        assert_eq!(answered.unwrap(), 60 * KIB, "the echo from {target} waited");
+    }
+
+    drop(held);
+    stop(vec![p, b, c]).await;
 }

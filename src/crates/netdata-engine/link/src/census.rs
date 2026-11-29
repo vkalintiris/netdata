@@ -13,7 +13,7 @@
 //! Its limit: one reply is one message, and a message is at most the part of
 //! the link (64 MiB by default): about 800 000 nodes in version 1, about
 //! 650 000 in version 2 with host names of 20 bytes. Every engine on the way
-//! holds a whole reply while it merges it, and the accounts of the link do
+//! holds a whole reply while it merges it, and the account of the link does
 //! not count that copy. A real service streams its result; the census is a
 //! proof.
 //!

@@ -28,13 +28,13 @@ pub struct LinkConfig {
     pub connection_window: u32,
     /// The largest HTTP/2 frame.
     pub max_frame_size: u32,
-    /// The bytes the messages of this link may hold at one time, in each
-    /// direction: its part of each of the engine's two accounts, sent and
-    /// received (`ManagerConfig::message_account`), never larger than an
-    /// account. A link made without a manager has two accounts of its own of
-    /// this size. A message whose prefix states a
-    /// larger length can never be admitted and ends its call with
-    /// `RESOURCE_EXHAUSTED`; the link stays.
+    /// The bytes the messages this link receives may hold at one time: its
+    /// part of the engine's account (`ManagerConfig::message_account`), never
+    /// larger than that account. A received message of up to a quarter of
+    /// `call_window` is not counted: its window covers it. A link made
+    /// without a manager has an account of its own of this size. A message
+    /// whose prefix states a larger length, sent or received, can never be
+    /// admitted and ends its call with `RESOURCE_EXHAUSTED`; the link stays.
     pub message_part: usize,
     /// The most yamux streams on a link.
     pub lane_max_streams: usize,

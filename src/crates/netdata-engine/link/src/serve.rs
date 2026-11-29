@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use tonic::codegen::{Service, http};
 
-use crate::account::Parts;
+use crate::account::Part;
 use crate::call::{
     GRPC_TIMEOUT_KEY, PATH_KEY, RELAY_KEY, RELAY_LINK_LOST, RELAY_UNREACHABLE, REQUEST_ID_KEY,
     RequestId, TARGET_KEY, never_sent, remote_reset,
@@ -44,8 +44,9 @@ pub(crate) const MAX_PATH: usize = 16;
 ///   from a cancelled call;
 /// - a local service's answer loses the key [`RELAY_KEY`], which only an
 ///   engine may set;
-/// - the messages of a call served here are charged to the link's parts of
-///   the engine's accounts and wait while there is no room; a message larger
+/// - the received messages of a call served here above a quarter of the
+///   call's window are charged to the link's part of the engine's account
+///   and wait while there is no room; a message larger
 ///   than the part, in the request or in the response, ends the call with
 ///   `RESOURCE_EXHAUSTED`: the handler's future or stream is dropped at
 ///   once. A passed call's bodies go as they came, with no account and no
@@ -60,8 +61,8 @@ pub(crate) struct Serving {
     hops: Option<Weak<dyn Hops>>,
     // The same manager for the handlers, as a copy that does not own it.
     manager: Option<Manager>,
-    // The link's parts of the engine's accounts.
-    parts: Parts,
+    // The link's part of the engine's account.
+    part: Part,
 }
 
 /// What to do with one call.
@@ -86,20 +87,20 @@ impl Serving {
         local: &LocalNode,
         hops: Option<Weak<dyn Hops>>,
         manager: Option<Manager>,
-        parts: Parts,
+        part: Part,
     ) -> Serving {
         Serving {
             routes: services.into_routes().prepare(),
             local: Arc::from(local.machine_guid.to_ascii_lowercase()),
             hops,
             manager,
-            parts,
+            part,
         }
     }
 
-    /// The link's parts of the engine's accounts.
-    pub(crate) fn parts(&self) -> &Parts {
-        &self.parts
+    /// The link's part of the engine's account.
+    pub(crate) fn part(&self) -> &Part {
+        &self.part
     }
 
     /// The rules for a call from `caller`, before any service:
@@ -237,7 +238,7 @@ impl Service<http::Request<tonic::body::Body>> for Serving {
         // The request's refusal of a message ends the call, whatever the
         // handler does with the error its body gives.
         let refusal = Refusal::default();
-        let parts = self.parts.clone();
+        let part = self.part.clone();
 
         let (response, passed): (Self::Future, bool) = match route {
             Route::Here(caller) => {
@@ -253,12 +254,7 @@ impl Service<http::Request<tonic::body::Body>> for Serving {
                     extensions.insert(Deadline(deadline));
                 }
                 let request = request.map(|body| {
-                    let body = Limited::request(
-                        body,
-                        parts.received.clone(),
-                        Way::Receive,
-                        refusal.clone(),
-                    );
+                    let body = Limited::request(body, part.clone(), Way::Receive, refusal.clone());
                     tonic::body::Body::new(body)
                 });
                 (Box::pin(self.routes.call(request)), false)
@@ -306,7 +302,7 @@ impl Service<http::Request<tonic::body::Body>> for Serving {
                         if passed {
                             return tonic::body::Body::new(ServedBody::new(body, deadline, id, true));
                         }
-                        let body = Limited::response(body, parts.sent, Way::Send, refusal, None);
+                        let body = Limited::response(body, part, Way::Send, refusal, None);
                         tonic::body::Body::new(ServedBody::new(body, deadline, id, false))
                     }))
                 }

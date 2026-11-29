@@ -1,6 +1,9 @@
-//! The bytes the messages of stalled calls hold, per engine: a sending
-//! engine holds no more than its account and one message, and a receiving
-//! engine holds the windows of its calls, whatever the size of a message.
+//! The bytes the messages of stalled calls hold, per engine. A sending
+//! engine holds about two whole messages per stalled call: nothing sent is
+//! charged to an account. A receiving engine whose consumer does not read
+//! holds the windows of its calls, whatever the size of a message; one whose
+//! consumer reads one message per call and then holds the stream holds no
+//! more than its account beside the windows.
 //!
 //! Two engines run in one process, each on a tokio runtime of its own whose
 //! threads carry a tag. A global allocator puts the tag of the allocating
@@ -15,10 +18,7 @@
 //! - `Pull`, server streaming: M sends messages without end;
 //! - `Push`, bidirectional: T streams messages without end.
 //!
-//! The consumer never reads: T holds the response streams unread, M's
-//! handler holds the request streams unread. Eight such calls run at once,
-//! the most a direction allows. Without the account, a sender holds two
-//! whole messages per stalled call.
+//! Eight calls run at once, the most a direction allows.
 //!
 //! Its own binary, so the counting allocator belongs to this test only:
 //!
@@ -129,17 +129,16 @@ fn live(tag: usize) -> i64 {
 
 const KIB: i64 = 1024;
 const MIB: i64 = 1024 * KIB;
-/// Each account of each engine, and the parts of its one link.
-const ACCOUNT: i64 = 16 * MIB;
-/// A message that does not divide the account, so the last chunk a sender
-/// takes goes beyond it.
-const MESSAGE: i64 = 5 * MIB;
+/// The account of each engine, and the part of its one link.
+const ACCOUNT: i64 = 8 * MIB;
+/// A message far above the 64 KiB that are never charged.
+const MESSAGE: i64 = 2 * MIB;
 const CALLS: usize = 8;
 /// What a stalled call holds at its receiver: the window of the call.
 const CALL_WINDOW: i64 = 256 * KIB;
 /// Room for what is not a message or a window: HTTP/2 and yamux state,
-/// frames in transit, the tasks of the calls.
-const SLACK: i64 = MIB;
+/// frames in transit, the tasks of the calls, about 128 KiB per call.
+const SLACK: i64 = MIB + CALLS as i64 * 128 * KIB;
 
 const KEY: &str = "11111111-2222-3333-4444-555555555555";
 const T_GUID: &str = "00000000-0000-4000-8000-0000000000a1";
@@ -424,45 +423,79 @@ fn settle() -> [i64; TAGS] {
     }
 }
 
-/// Starts `CALLS` stalled calls from T to M, the large messages going from
-/// M to T (`pulled`) or from T to M; returns what each engine holds above
-/// the idle state, as (sender, receiver), once it settled. The calls end
-/// before it returns, and both engines come back to the idle state.
+/// How the calls of one case go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Case {
+    /// M sends; T never reads.
+    Pulled,
+    /// T sends; M never reads.
+    Pushed,
+    /// M sends; T reads one message of each call and holds the stream.
+    PulledAndHeld,
+}
+
+async fn stopped(stop: &mut tokio::sync::watch::Receiver<bool>) {
+    let _ = stop.wait_for(|stop| *stop).await;
+}
+
+/// Starts `CALLS` calls from T to M as `case` says; returns what each engine
+/// holds above the idle state, as (sender, receiver), once it settled. The
+/// calls end before it returns, and both engines come back to the idle
+/// state. Every call runs in a task of its own: in `PulledAndHeld` the
+/// first message of a call may wait for room until the end.
 fn stalled(
     t: &Engine,
     payload: &Bytes,
     release: &tokio::sync::watch::Sender<u64>,
-    pulled: bool,
+    case: Case,
 ) -> (i64, i64) {
-    let (sender, receiver) = match pulled {
-        true => (SERVER, CALLER),
-        false => (CALLER, SERVER),
+    let (sender, receiver) = match case {
+        Case::Pulled | Case::PulledAndHeld => (SERVER, CALLER),
+        Case::Pushed => (CALLER, SERVER),
     };
     let base = settle();
-    let manager = t.manager.clone();
-    let source = payload.slice(..MESSAGE as usize);
-    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
-    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let channel = {
+        let manager = t.manager.clone();
+        on(&t.rt, async move {
+            manager.channel(M_GUID, WAIT).await.unwrap()
+        })
+    };
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
 
-    t.rt.spawn(async move {
-        let channel = manager.channel(M_GUID, WAIT).await.unwrap();
-        let mut held = Vec::new();
-        for _ in 0..CALLS {
-            let stream = match pulled {
-                true => pull(channel.clone()).await,
-                false => push(channel.clone(), source.clone()).await,
+    let mut calls = Vec::new();
+    for _ in 0..CALLS {
+        let channel = channel.clone();
+        let source = payload.slice(..MESSAGE as usize);
+        let mut stop = stop_rx.clone();
+        calls.push(t.rt.spawn(async move {
+            let call = async {
+                match case {
+                    Case::Pulled => pull(channel).await,
+                    Case::Pushed => push(channel, source).await,
+                    Case::PulledAndHeld => {
+                        let mut stream = pull(channel).await;
+                        drop(stream.message().await.unwrap());
+                        stream
+                    }
+                }
             };
-            held.push(stream);
-        }
-        ready_tx.send(()).unwrap();
-        let _ = stop_rx.await;
-        drop(held);
-    });
-    ready_rx.recv_timeout(WAIT).unwrap();
+            tokio::select! {
+                _ = stopped(&mut stop) => {}
+                held = call => {
+                    stopped(&mut stop).await;
+                    drop(held);
+                }
+            }
+        }));
+    }
     let held = settle();
 
-    let _ = stop_tx.send(());
+    let _ = stop_tx.send(true);
     release.send_modify(|generation| *generation += 1);
+    for call in calls {
+        t.rt.block_on(call).unwrap();
+    }
+    drop(channel);
     let after = settle();
     for tag in [sender, receiver] {
         let residual = after[tag] - base[tag];
@@ -476,7 +509,7 @@ fn stalled(
 }
 
 #[test]
-fn stalled_large_messages_are_bounded_by_the_account_and_the_windows() {
+fn stalled_large_messages_are_bounded_by_the_calls_the_account_and_the_windows() {
     // Allocated here, on the main thread: charged to no engine.
     let payload = Bytes::from(vec![7u8; MESSAGE as usize]);
     let (release, released) = tokio::sync::watch::channel(0u64);
@@ -490,27 +523,33 @@ fn stalled_large_messages_are_bounded_by_the_account_and_the_windows() {
     wait_link(&t);
     wait_link(&m);
 
-    // The sender fills its account and goes beyond it by less than one
-    // message; without the account it would hold two messages per call.
-    // The receiver holds the window of each call.
+    // A sender holds two messages per stalled call: one queued in HTTP/2,
+    // one waiting in hyper for the window. A receiver that does not read
+    // holds the window of each call.
+    let two_per_call = CALLS as i64 * 2 * MESSAGE;
     let windows = CALLS as i64 * CALL_WINDOW;
-    for (way, pulled) in [("response", true), ("request", false)] {
-        let (sender, receiver) = stalled(&t, &payload, &release, pulled);
-        println!("{way}: sender {sender} bytes, receiver {receiver} bytes");
+    for case in [Case::Pulled, Case::Pushed] {
+        let (sender, receiver) = stalled(&t, &payload, &release, case);
+        println!("{case:?}: sender {sender} bytes, receiver {receiver} bytes");
 
         assert!(
-            sender >= ACCOUNT,
-            "{way}: the sender held only {sender} bytes"
-        );
-        assert!(
-            sender <= ACCOUNT + MESSAGE + SLACK,
-            "{way}: the sender held {sender} bytes"
+            (two_per_call..=two_per_call + SLACK).contains(&sender),
+            "{case:?}: the sender held {sender} bytes"
         );
         assert!(
             receiver <= windows + SLACK,
-            "{way}: the receiver held {receiver} bytes"
+            "{case:?}: the receiver held {receiver} bytes"
         );
     }
+
+    // A receiver that reads one message per call and holds the stream holds
+    // what its account admitted, and the windows of the calls that wait.
+    let (_, receiver) = stalled(&t, &payload, &release, Case::PulledAndHeld);
+    println!("PulledAndHeld: receiver {receiver} bytes");
+    assert!(
+        receiver <= ACCOUNT + windows + SLACK,
+        "PulledAndHeld: the receiver held {receiver} bytes"
+    );
 
     for engine in [&m, &t] {
         engine.manager.shutdown();
