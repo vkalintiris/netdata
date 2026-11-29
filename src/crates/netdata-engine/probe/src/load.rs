@@ -178,7 +178,10 @@ pub(crate) fn load(args: &LoadArgs) -> std::process::ExitCode {
                     Ok((stream, _)) => {
                         tokio::spawn(serve(stream, load.clone()));
                     }
-                    Err(e) => eprintln!("control socket: {e}"),
+                    Err(e) => {
+                        eprintln!("control socket: {e}");
+                        tokio::time::sleep(crate::engine::ACCEPT_RETRY).await;
+                    }
                 },
             }
         }

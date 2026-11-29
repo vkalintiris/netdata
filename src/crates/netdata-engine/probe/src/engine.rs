@@ -46,6 +46,13 @@
 //!   the start of its last attempt to its reply; the total in milliseconds),
 //!   `outcome <name> <n>` per other outcome, then `end`.
 //!
+//! SIGUSR1 makes the engine write one line to standard error:
+//! `usr1 links <accepted links> each <nodes> ok <n> ms <total>`, then
+//! ` outcome <name> <n>` per other outcome of one `Manager::each` echo to its
+//! accepted links within 5 s, or `usr1 not-attached`. An engine at its limit
+//! of open files cannot accept a control connection, and the scale check must
+//! still be able to ask it what it holds.
+//!
 //! A reason is the text of `netdata_engine_link::CallError`. The client
 //! waits for the answer of a request that names a time (`census`, `call`,
 //! `each`, and the load's `wait` and `echo-all`) as long as that time plus a
@@ -73,6 +80,11 @@ const REPLY_MARGIN: Duration = Duration::from_secs(5);
 /// reads the first item of every call within 10 s.
 const STALL_REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 const STOP_WAIT: Duration = Duration::from_secs(5);
+/// After a failed accept on a control socket, so that a process at its limit
+/// of open files does not spin and fill its log.
+pub(crate) const ACCEPT_RETRY: Duration = Duration::from_millis(100);
+/// The time of the `Manager::each` that SIGUSR1 starts.
+const USR1_EACH: Duration = Duration::from_secs(5);
 
 #[derive(clap::Args)]
 pub(crate) struct EngineArgs {
@@ -158,6 +170,10 @@ pub(crate) fn engine(args: &EngineArgs) -> std::process::ExitCode {
             tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
                 .expect("install the SIGTERM handler");
 
+        let mut usr1 =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined1())
+                .expect("install the SIGUSR1 handler");
+
         let code = loop {
             tokio::select! {
                 _ = terminate.recv() => break 0,
@@ -166,11 +182,17 @@ pub(crate) fn engine(args: &EngineArgs) -> std::process::ExitCode {
                     eprintln!("the node stopped: {reason}");
                     break 1;
                 }
+                _ = usr1.recv() => {
+                    tokio::spawn(usr1_report(node.clone()));
+                }
                 accepted = listener.accept() => match accepted {
                     Ok((stream, _)) => {
                         tokio::spawn(serve(stream, node.clone(), census.clone(), start));
                     }
-                    Err(e) => eprintln!("control socket: {e}"),
+                    Err(e) => {
+                        eprintln!("control socket: {e}");
+                        tokio::time::sleep(ACCEPT_RETRY).await;
+                    }
                 },
             }
         };
@@ -399,11 +421,16 @@ pub(crate) fn latency_summary(latencies: &mut [Duration]) -> String {
     )
 }
 
+/// The outcomes of one `Echo` to every node that dialled this engine.
+struct EachOutcomes {
+    nodes: usize,
+    latencies: Vec<Duration>,
+    failed: std::collections::BTreeMap<&'static str, usize>,
+    millis: u128,
+}
+
 /// One `Echo` to every node that dialled this engine, through `Manager::each`.
-async fn each(node: &netdata_engine_rt::Node, within: Duration) -> String {
-    let Some(manager) = node.manager() else {
-        return "error the engine has not attached yet\n".to_string();
-    };
+async fn each_outcomes(manager: &netdata_engine_link::Manager, within: Duration) -> EachOutcomes {
     let mut nodes = Vec::new();
     for link in manager.links() {
         if link.direction == netdata_engine_link::Direction::Accepted {
@@ -441,17 +468,55 @@ async fn each(node: &netdata_engine_rt::Node, within: Duration) -> String {
         }
     }
 
+    EachOutcomes {
+        nodes: nodes.len(),
+        latencies,
+        failed,
+        millis,
+    }
+}
+
+async fn each(node: &netdata_engine_rt::Node, within: Duration) -> String {
+    let Some(manager) = node.manager() else {
+        return "error the engine has not attached yet\n".to_string();
+    };
+    let mut each = each_outcomes(&manager, within).await;
+
     let mut reply = format!(
-        "each {} ok {} {} ms {millis}\n",
-        nodes.len(),
-        latencies.len(),
-        latency_summary(&mut latencies)
+        "each {} ok {} {} ms {}\n",
+        each.nodes,
+        each.latencies.len(),
+        latency_summary(&mut each.latencies),
+        each.millis
     );
-    for (name, n) in failed {
+    for (name, n) in each.failed {
         reply.push_str(&format!("outcome {name} {n}\n"));
     }
     reply.push_str("end\n");
     reply
+}
+
+/// The answer to SIGUSR1: one line on standard error, which opens no
+/// descriptor.
+async fn usr1_report(node: netdata_engine_rt::Node) {
+    let Some(manager) = node.manager() else {
+        eprintln!("usr1 not-attached");
+        return;
+    };
+    let each = each_outcomes(&manager, USR1_EACH).await;
+
+    // the links that `each` called are the accepted links, as `links` counts them
+    let mut line = format!(
+        "usr1 links {} each {} ok {} ms {}",
+        each.nodes,
+        each.nodes,
+        each.latencies.len(),
+        each.millis
+    );
+    for (name, n) in each.failed {
+        line.push_str(&format!(" outcome {name} {n}"));
+    }
+    eprintln!("{line}");
 }
 
 async fn echo(node: &netdata_engine_rt::Node, peer: &str) -> String {
