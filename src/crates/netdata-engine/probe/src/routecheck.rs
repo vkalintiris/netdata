@@ -26,10 +26,9 @@ pub(crate) const ENGINE_WAIT: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(50);
 const CALL_DEADLINE: Duration = Duration::from_secs(5);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
-/// Check 39: 64 messages of the largest `Count` payload a link allows, about
-/// 4 MiB in all. A chunk adds at most 15 bytes to its payload (the sequence
-/// number, 11; the payload's tag and length, 4), and a message on a link is
-/// at most 65 536 bytes.
+/// Check 39: 64 messages of 64 KiB, about 4 MiB in all. A chunk adds at most
+/// 15 bytes to its payload (the sequence number, 11; the payload's tag and
+/// length, 4).
 const STREAM_COUNT: u64 = 64;
 const STREAM_SIZE: u32 = 65_521;
 /// How often check 44 looks at the chain after the child came back.

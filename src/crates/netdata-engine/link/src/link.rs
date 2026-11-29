@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use crate::account::Parts;
 use crate::call::LinkClosed;
 use crate::io::{Arrivals, Watched};
 use crate::lane::Lane;
@@ -112,6 +113,11 @@ impl Shared {
         self.stop.is_cancelled()
     }
 
+    /// Resolves once the link is closing or closed.
+    pub(crate) fn stopped(&self) -> tokio_util::sync::WaitForCancellationFutureOwned {
+        self.stop.clone().cancelled_owned()
+    }
+
     fn reason(&self) -> Closed {
         let current = self.reason.lock().unwrap_or_else(|e| e.into_inner());
         current.clone().unwrap_or(Closed::Abandoned)
@@ -132,8 +138,8 @@ struct Handle {
     closed: tokio::sync::watch::Receiver<Option<Closed>>,
     // The far node's machine GUID, the target of a channel made for it.
     peer_target: tonic::codegen::http::HeaderValue,
-    // The largest message, for the channels of the link.
-    max_message: u32,
+    // The link's parts of the engine's accounts, for the channels of the link.
+    parts: Parts,
 }
 
 impl Drop for Handle {
@@ -174,9 +180,15 @@ impl Link {
         LinkChannel::new(
             self.handle.channel.clone(),
             self.handle.shared.clone(),
-            self.handle.max_message,
+            self.handle.parts.clone(),
             target,
         )
+    }
+
+    /// The link's parts of the engine's accounts.
+    #[cfg(all(test, feature = "lab"))]
+    pub(crate) fn parts(&self) -> &Parts {
+        &self.handle.parts
     }
 
     /// Resolves once the link is closed and every task of it has ended.
@@ -204,6 +216,7 @@ impl Link {
 /// The acceptor's side: the setup exchange, then the lanes. `services` are the
 /// services this engine offers the far one. The link passes no call on: one
 /// that names another node is refused or answered as unreachable.
+/// Its messages have accounts of their own, of `config.message_part` each.
 pub async fn accept<A: Admission>(
     tcp: tokio::net::TcpStream,
     client_ip: &str,
@@ -213,7 +226,8 @@ pub async fn accept<A: Admission>(
     services: Services,
     config: &LinkConfig,
 ) -> Result<Link, AcceptError> {
-    let serving = Serving::new(services, local, None, None, config.max_message);
+    let parts = Parts::alone(config.message_part);
+    let serving = Serving::new(services, local, None, None, parts);
     accept_with(tcp, client_ip, tls, local, admission, serving, config).await
 }
 
@@ -236,6 +250,7 @@ pub(crate) async fn accept_with<A: Admission>(
 /// The dialler's side: the setup exchange, then the lanes. `services` are the
 /// services this engine offers the far one. The link passes no call on: one
 /// that names another node is refused or answered as unreachable.
+/// Its messages have accounts of their own, of `config.message_part` each.
 pub async fn dial(
     tcp: tokio::net::TcpStream,
     tls: DialTls,
@@ -244,7 +259,8 @@ pub async fn dial(
     services: Services,
     config: &LinkConfig,
 ) -> Result<Link, DialError> {
-    let serving = Serving::new(services, local, None, None, config.max_message);
+    let parts = Parts::alone(config.message_part);
+    let serving = Serving::new(services, local, None, None, parts);
     dial_with(tcp, tls, local, api_key, serving, config).await
 }
 
@@ -277,6 +293,7 @@ async fn start(
     } = established;
 
     let tls = io.is_tls();
+    let parts = serving.parts().clone();
 
     let mode = match direction {
         Direction::Accepted => yamux::Mode::Server,
@@ -363,7 +380,7 @@ async fn start(
             shared,
             closed,
             peer_target,
-            max_message: config.max_message,
+            parts,
         }),
     })
 }

@@ -41,7 +41,8 @@
 //!   stalled, one call of the lab's `Count` stream each, asking for messages
 //!   of `size` bytes without end, read to its first item; answered with
 //!   `oversized <called> refused <n>` (the first item was the link's refusal
-//!   of a message above its largest: `RESOURCE_EXHAUSTED`, read as
+//!   of a message larger than the part of a link, 64 MiB by default, which
+//!   can never be admitted: `RESOURCE_EXHAUSTED`, read as
 //!   `CallError::Service`), `outcome <name> <n>` per other first item
 //!   (`message` when a message arrived, `ended` when the stream ended
 //!   without one), `text <the status message of the first refusal, or ->`,
@@ -734,7 +735,9 @@ async fn first_item(node: &LoadNode, size: u32) -> Result<bool, netdata_engine_l
         pause_ms: 0,
     });
     request.set_timeout(OVERSIZED_WITHIN);
-    let mut client = lab::lab_client::LabClient::new(channel);
+    // A message that fits the part arrives whole, also above tonic's own
+    // limit.
+    let mut client = lab::lab_client::LabClient::new(channel).max_decoding_message_size(usize::MAX);
     let read = async {
         let mut stream = client.count(request).await?.into_inner();
         let first = stream.message().await?;

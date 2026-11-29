@@ -37,12 +37,12 @@ const CLIENT_IP: &str = "127.0.0.1";
 const CHILD_GUID: &str = "00000000-0000-4000-8000-00000000c0de";
 const PARENT_GUID: &str = "00000000-0000-4000-8000-00000000fade";
 
-/// The largest payload of a lab `Count` message that fits the default
-/// largest message of a link: a chunk adds at most 15 bytes to its payload
+/// The payload of a lab `Count` message of at most 64 KiB, the size of a
+/// typical message of a stream: a chunk adds at most 15 bytes to its payload
 /// (the sequence number's tag and varint, 11; the payload's tag and length,
 /// 4).
 #[cfg(feature = "lab")]
-const LARGEST_COUNT_PAYLOAD: usize = 65_521;
+const COUNT_PAYLOAD: usize = 65_521;
 
 fn child() -> LocalNode {
     LocalNode {

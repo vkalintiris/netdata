@@ -26,12 +26,12 @@ pub(super) struct Pair {
 impl Pair {
     /// Calls served by the parent.
     pub(super) fn to_parent(&self) -> LabClient {
-        pb::lab_client::LabClient::new(self.child.channel())
+        pb::lab_client::LabClient::new(self.child.channel()).max_decoding_message_size(usize::MAX)
     }
 
     /// Calls served by the child.
     pub(super) fn to_child(&self) -> LabClient {
-        pb::lab_client::LabClient::new(self.parent.channel())
+        pb::lab_client::LabClient::new(self.parent.channel()).max_decoding_message_size(usize::MAX)
     }
 }
 
@@ -181,7 +181,7 @@ async fn stalled_calls_block_neither_direction() {
     let mut stalled = Vec::new();
 
     for _ in 0..8 {
-        let mut stream = count(&mut to_parent, u64::MAX, LARGEST_COUNT_PAYLOAD).await;
+        let mut stream = count(&mut to_parent, u64::MAX, COUNT_PAYLOAD).await;
         stream.message().await.unwrap().unwrap();
         stalled.push(stream);
     }
@@ -217,21 +217,33 @@ async fn stalled_calls_block_neither_direction() {
     drop(stalled);
 }
 
-// Test 14. A message above the link's largest is refused by the link; a
-// large result arrives whole as a stream of messages at the limit.
+// Test 14. A message of 16 MiB passes both ways with the default part of a
+// link; a large result arrives whole as a stream of messages. After the
+// calls, the link holds nothing.
 #[tokio::test]
-async fn large_message_refused_large_stream_whole() {
+async fn large_message_and_large_stream_arrive_whole() {
     let pair = pair(false, &LinkConfig::default()).await;
     let mut to_parent = pair.to_parent();
 
-    let status = echo(&mut to_parent, &vec![7u8; 5 * MIB]).await.unwrap_err();
-    assert_eq!(status.code(), tonic::Code::ResourceExhausted, "{status:?}");
+    let payload = vec![7u8; 16 * MIB];
+    let reply = echo(&mut to_parent, &payload).await.unwrap();
+    assert!(reply.payload == payload, "the echo changed the payload");
 
-    let stream = count(&mut to_parent, 1024, LARGEST_COUNT_PAYLOAD).await;
-    assert_eq!(
-        read_count(stream).await,
-        (1024, 1024 * LARGEST_COUNT_PAYLOAD)
-    );
+    let stream = count(&mut to_parent, 1024, COUNT_PAYLOAD).await;
+    assert_eq!(read_count(stream).await, (1024, 1024 * COUNT_PAYLOAD));
+
+    // A chunk's charge goes when HTTP/2 drops it, after its last byte.
+    let child = pair.child.parts();
+    let parent = pair.parent.parts();
+    let parts = [&child.sent, &child.received, &parent.sent, &parent.received];
+    let start = Instant::now();
+    while parts.iter().any(|part| part.used() != 0) {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "the link holds bytes"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 // Test 15. The far side learns the same reason with and without TLS.
@@ -472,7 +484,7 @@ async fn measure_count_throughput() {
             .any(|cell| cell.trim() == format!("{}/{}", lane / KIB, below / KIB)),
         None => true,
     };
-    let messages = TOTAL.div_ceil(LARGEST_COUNT_PAYLOAD) as u64;
+    let messages = TOTAL.div_ceil(COUNT_PAYLOAD) as u64;
 
     println!("transport  lane KiB  below KiB  median MiB/s  lowest  highest");
     for tls in [false, true] {
@@ -493,8 +505,7 @@ async fn measure_count_throughput() {
                     let pair = pair(tls, &config).await;
 
                     let start = Instant::now();
-                    let stream =
-                        count(&mut pair.to_parent(), messages, LARGEST_COUNT_PAYLOAD).await;
+                    let stream = count(&mut pair.to_parent(), messages, COUNT_PAYLOAD).await;
                     let (got, bytes) = read_count(stream).await;
                     let took = start.elapsed();
                     assert_eq!(got, messages);

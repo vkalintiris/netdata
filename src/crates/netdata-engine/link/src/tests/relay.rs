@@ -78,9 +78,17 @@ impl Engine {
         Engine::build(guid, services, quick()).await
     }
 
-    /// An engine whose links use `link`.
-    pub(super) async fn configured(guid: &'static str, link: LinkConfig) -> Engine {
-        let config = ManagerConfig { link, ..quick() };
+    /// An engine whose messages may hold `account` bytes, and `part` on
+    /// each link.
+    pub(super) async fn configured(guid: &'static str, account: usize, part: usize) -> Engine {
+        let config = ManagerConfig {
+            link: LinkConfig {
+                message_part: part,
+                ..LinkConfig::default()
+            },
+            message_account: account,
+            ..quick()
+        };
         Engine::build(guid, LabService::services, config).await
     }
 
@@ -128,7 +136,7 @@ impl Engine {
 
     pub(super) async fn client(&self, to: &str) -> LabClient {
         let channel = self.manager.channel(to, Duration::from_secs(1)).await;
-        pb::lab_client::LabClient::new(channel.unwrap())
+        pb::lab_client::LabClient::new(channel.unwrap()).max_decoding_message_size(usize::MAX)
     }
 
     pub(super) async fn stop(self) {
@@ -272,7 +280,7 @@ async fn a_passed_stream_arrives_whole_and_b_holds_no_backlog() {
     assert_eq!(seq, 1000);
 
     let before = c.lab.counted();
-    let mut stalled = count(&mut to_c, u64::MAX, LARGEST_COUNT_PAYLOAD).await;
+    let mut stalled = count(&mut to_c, u64::MAX, COUNT_PAYLOAD).await;
     stalled.message().await.unwrap().unwrap();
 
     // Settles once the windows are full; then nothing moves.
@@ -290,7 +298,7 @@ async fn a_passed_stream_arrives_whole_and_b_holds_no_backlog() {
 
     // Two stream windows of 256 KiB (A's from B, B's from C), one frame held
     // by B, and what C's encoder holds: about 1 MiB, never the stream.
-    let bytes = made as usize * LARGEST_COUNT_PAYLOAD;
+    let bytes = made as usize * COUNT_PAYLOAD;
     assert!(bytes <= 1536 * KIB, "{made} messages of 64 KiB were made");
     eprintln!("made {made} messages of 64 KiB while A did not read");
 

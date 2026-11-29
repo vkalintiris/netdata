@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use tonic::codegen::{Service, http};
 
+use crate::account::Parts;
 use crate::call::{
     GRPC_TIMEOUT_KEY, PATH_KEY, RELAY_KEY, RELAY_LINK_LOST, RELAY_UNREACHABLE, REQUEST_ID_KEY,
     RequestId, TARGET_KEY, never_sent, remote_reset,
@@ -43,9 +44,12 @@ pub(crate) const MAX_PATH: usize = 16;
 ///   from a cancelled call;
 /// - a local service's answer loses the key [`RELAY_KEY`], which only an
 ///   engine may set;
-/// - a message above the link's largest message, in the request or in the
-///   response, ends the call with `RESOURCE_EXHAUSTED`: the handler's future
-///   or stream (or the call to the next hop) is dropped at once.
+/// - the messages of a call served here are charged to the link's parts of
+///   the engine's accounts and wait while there is no room; a message larger
+///   than the part, in the request or in the response, ends the call with
+///   `RESOURCE_EXHAUSTED`: the handler's future or stream is dropped at
+///   once. A passed call's bodies go as they came, with no account and no
+///   check: an engine on the way holds its windows, never a message.
 #[derive(Clone)]
 pub(crate) struct Serving {
     routes: tonic::service::Routes,
@@ -56,8 +60,8 @@ pub(crate) struct Serving {
     hops: Option<Weak<dyn Hops>>,
     // The same manager for the handlers, as a copy that does not own it.
     manager: Option<Manager>,
-    // The largest message of the link.
-    max_message: u32,
+    // The link's parts of the engine's accounts.
+    parts: Parts,
 }
 
 /// What to do with one call.
@@ -82,15 +86,20 @@ impl Serving {
         local: &LocalNode,
         hops: Option<Weak<dyn Hops>>,
         manager: Option<Manager>,
-        max_message: u32,
+        parts: Parts,
     ) -> Serving {
         Serving {
             routes: services.into_routes().prepare(),
             local: Arc::from(local.machine_guid.to_ascii_lowercase()),
             hops,
             manager,
-            max_message,
+            parts,
         }
+    }
+
+    /// The link's parts of the engine's accounts.
+    pub(crate) fn parts(&self) -> &Parts {
+        &self.parts
     }
 
     /// The rules for a call from `caller`, before any service:
@@ -192,7 +201,10 @@ impl Serving {
         let path = http::HeaderValue::from_str(&extended)
             .unwrap_or_else(|_| unreachable!("machine GUIDs and commas are a valid header value"));
 
-        Route::Pass { channel, path }
+        Route::Pass {
+            channel: channel.passing(),
+            path,
+        }
     }
 }
 
@@ -223,14 +235,9 @@ impl Service<http::Request<tonic::body::Body>> for Serving {
         };
 
         // The request's refusal of a message ends the call, whatever the
-        // handler or the next hop does with the error its body gives.
+        // handler does with the error its body gives.
         let refusal = Refusal::default();
-        let limit = self.max_message;
-        let limited = |request: http::Request<tonic::body::Body>| {
-            request.map(|body| {
-                tonic::body::Body::new(Limited::request(body, limit, Way::Receive, refusal.clone()))
-            })
-        };
+        let parts = self.parts.clone();
 
         let (response, passed): (Self::Future, bool) = match route {
             Route::Here(caller) => {
@@ -245,12 +252,21 @@ impl Service<http::Request<tonic::body::Body>> for Serving {
                 if let Some(deadline) = deadline {
                     extensions.insert(Deadline(deadline));
                 }
-                (Box::pin(self.routes.call(limited(request))), false)
+                let request = request.map(|body| {
+                    let body = Limited::request(
+                        body,
+                        parts.received.clone(),
+                        Way::Receive,
+                        refusal.clone(),
+                    );
+                    tonic::body::Body::new(body)
+                });
+                (Box::pin(self.routes.call(request)), false)
             }
             Route::Pass { channel, path } => {
                 tracing::trace!(request_id = %id, peer, "a call is passed on");
                 request.headers_mut().insert(PATH_KEY, path);
-                (Box::pin(forward(channel, limited(request), id)), true)
+                (Box::pin(forward(channel, request, id)), true)
             }
             Route::Refuse(reason) => {
                 tracing::debug!(request_id = %id, peer, reason, "a call was refused");
@@ -287,8 +303,11 @@ impl Service<http::Request<tonic::body::Body>> for Serving {
                         response.headers_mut().remove(RELAY_KEY);
                     }
                     Ok(response.map(|body| {
-                        let body = Limited::response(body, limit, Way::Send, refusal);
-                        tonic::body::Body::new(ServedBody::new(body, deadline, id, passed))
+                        if passed {
+                            return tonic::body::Body::new(ServedBody::new(body, deadline, id, true));
+                        }
+                        let body = Limited::response(body, parts.sent, Way::Send, refusal, None);
+                        tonic::body::Body::new(ServedBody::new(body, deadline, id, false))
                     }))
                 }
                 _ = expired => {
@@ -469,24 +488,24 @@ pub(crate) fn grpc_timeout(headers: &http::HeaderMap) -> Option<Duration> {
 /// - for a passed call, a lost link to the next hop ends it with trailers
 ///   marked [`RELAY_LINK_LOST`]; the next hop's reset of the call passes as
 ///   a reset with the same reason;
-/// - a refused message ends it with trailers that say so (see
-///   [`Limited`]).
-struct ServedBody {
+/// - for a local service, a refused message ends it with trailers that say
+///   so (see [`Limited`]).
+struct ServedBody<B> {
     // None once the body ended.
-    inner: Option<Limited>,
+    inner: Option<B>,
     // None for a call without a deadline.
     sleep: Option<Pin<Box<tokio::time::Sleep>>>,
     id: RequestId,
     passed: bool,
 }
 
-impl ServedBody {
+impl<B> ServedBody<B> {
     fn new(
-        inner: Limited,
+        inner: B,
         deadline: Option<tokio::time::Instant>,
         id: RequestId,
         passed: bool,
-    ) -> ServedBody {
+    ) -> ServedBody<B> {
         ServedBody {
             inner: Some(inner),
             sleep: deadline.map(|deadline| Box::pin(tokio::time::sleep_until(deadline))),
@@ -496,7 +515,10 @@ impl ServedBody {
     }
 }
 
-impl hyper::body::Body for ServedBody {
+impl<B> hyper::body::Body for ServedBody<B>
+where
+    B: hyper::body::Body<Data = tonic::codegen::Bytes, Error = tonic::Status> + Unpin,
+{
     type Data = tonic::codegen::Bytes;
     type Error = tonic::Status;
 

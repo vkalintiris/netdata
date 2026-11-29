@@ -29,10 +29,9 @@ use netdata_engine_link::lab::pb as lab;
 const PARENT_GUID: &str = "00000000-0000-4000-8000-0000000000aa";
 const CHILD_GUID: &str = "00000000-0000-4000-8000-0000000000cc";
 
-/// The largest payload of a lab `Count` message a link allows: a chunk adds
-/// at most 15 bytes to its payload, and a message on a link is at most
-/// 65 536 bytes (decision 22).
-const LARGEST_COUNT_PAYLOAD: u32 = 65_521;
+/// The payload of a lab `Count` message of 64 KiB, a typical message of a
+/// stream: a chunk adds at most 15 bytes to its payload.
+const COUNT_PAYLOAD: u32 = 65_521;
 
 /// For the first link under a profile; the dial loop retries within it.
 /// At 50 % loss a first link took 39 s.
@@ -634,7 +633,7 @@ impl<'a> Net<'a> {
             .await
             .map_err(|e| format!("no channel to P: {e}"))?;
         let limit = Duration::from_secs(self.args.stream_limit_secs);
-        let count = (self.args.stream_mib * MIB).div_ceil(u64::from(LARGEST_COUNT_PAYLOAD));
+        let count = (self.args.stream_mib * MIB).div_ceil(u64::from(COUNT_PAYLOAD));
 
         let started = Instant::now();
         let mut got = Arrived {
@@ -646,7 +645,7 @@ impl<'a> Net<'a> {
         let read = async {
             let request = lab::CountRequest {
                 count,
-                size: LARGEST_COUNT_PAYLOAD,
+                size: COUNT_PAYLOAD,
                 pause_ms: 0,
             };
             let mut stream = lab::lab_client::LabClient::new(channel)
@@ -655,7 +654,7 @@ impl<'a> Net<'a> {
                 .into_inner();
             while let Some(chunk) = stream.message().await? {
                 got.in_order &= chunk.seq == got.messages;
-                got.sizes &= chunk.payload.len() == LARGEST_COUNT_PAYLOAD as usize;
+                got.sizes &= chunk.payload.len() == COUNT_PAYLOAD as usize;
                 got.messages += 1;
                 got.bytes += chunk.payload.len() as u64;
             }
@@ -679,7 +678,7 @@ impl<'a> Net<'a> {
             None => "no link at the end".to_string(),
         };
         let arrived = format!(
-            "{} of {count} messages of {LARGEST_COUNT_PAYLOAD} bytes, {mib:.1} MiB in {}: {:.3} MiB/s; {}, {}; \
+            "{} of {count} messages of {COUNT_PAYLOAD} bytes, {mib:.1} MiB in {}: {:.3} MiB/s; {}, {}; \
              limit {}; {same}, links lost on C {c_losses}, on P {p_losses}",
             got.messages,
             secs(elapsed),
@@ -712,7 +711,7 @@ impl<'a> Net<'a> {
         }
 
         let mut failures = Vec::new();
-        if got.messages != count || got.bytes != count * u64::from(LARGEST_COUNT_PAYLOAD) {
+        if got.messages != count || got.bytes != count * u64::from(COUNT_PAYLOAD) {
             failures.push("incomplete".to_string());
         }
         if !got.in_order {

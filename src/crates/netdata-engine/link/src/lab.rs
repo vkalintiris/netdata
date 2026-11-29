@@ -87,9 +87,11 @@ impl LabService {
         }
     }
 
-    /// The service, ready to add to [`crate::Services`].
+    /// The service, ready to add to [`crate::Services`]. tonic's own limit
+    /// on a received message is lifted: the link refuses what can never fit
+    /// its part.
     pub fn server(&self) -> pb::lab_server::LabServer<LabService> {
-        pb::lab_server::LabServer::new(self.clone())
+        pb::lab_server::LabServer::new(self.clone()).max_decoding_message_size(usize::MAX)
     }
 
     /// Services holding only this one, offered to any caller: it is a lab.
@@ -273,7 +275,10 @@ async fn ask_once(manager: &Manager, target: &str, within: Duration) -> pb::Aske
                 payload: prost::bytes::Bytes::from_static(b"asked"),
                 delay_ms: 1,
             };
-            pb::lab_client::LabClient::new(channel).echo(request).await
+            pb::lab_client::LabClient::new(channel)
+                .max_decoding_message_size(usize::MAX)
+                .echo(request)
+                .await
         })
         .await;
     let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);

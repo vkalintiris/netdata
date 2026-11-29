@@ -118,7 +118,7 @@ async fn a_slow_link_that_is_busy_stays() {
     let started = Instant::now();
     let request = pb::CountRequest {
         count: MESSAGES,
-        size: LARGEST_COUNT_PAYLOAD as u32,
+        size: COUNT_PAYLOAD as u32,
         pause_ms: 0,
     };
     let mut stream = pair.to_parent().count(request).await.unwrap().into_inner();
@@ -144,7 +144,7 @@ async fn a_slow_link_that_is_busy_stays() {
              with {child_reason:?}, on the parent with {parent_reason:?}"
         )
     });
-    assert_eq!(read, (MESSAGES, MESSAGES as usize * LARGEST_COUNT_PAYLOAD));
+    assert_eq!(read, (MESSAGES, MESSAGES as usize * COUNT_PAYLOAD));
     assert_eq!((child_reason, parent_reason), (None, None));
     echo(&mut pair.to_parent(), b"after").await.unwrap();
 

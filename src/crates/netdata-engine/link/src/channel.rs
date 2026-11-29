@@ -5,6 +5,7 @@ use std::task::{Context, Poll};
 
 use tonic::codegen::{Service, http};
 
+use crate::account::Parts;
 use crate::call::{
     GRPC_TIMEOUT_KEY, LinkClosed, REQUEST_ID_KEY, RequestId, TARGET_KEY, grpc_timeout_value,
 };
@@ -21,15 +22,19 @@ use crate::link::Shared;
 /// request id of that call instead of a new one, and a `grpc-timeout` of
 /// the time the call has left, to every call that has none of its own.
 ///
-/// A message above the link's largest message, sent or received, ends its
-/// call with `RESOURCE_EXHAUSTED`. The caller reads it as the status of the
-/// call (`CallError::Service`), whichever end refused it. The link stays.
+/// The messages of its calls are charged to the link's parts of the
+/// engine's accounts (one for what it sends, one for what it receives), and
+/// wait while there is no room. A message larger than
+/// the part, sent or received, ends its call with `RESOURCE_EXHAUSTED`. The
+/// caller reads it as the status of the call (`CallError::Service`),
+/// whichever end refused it. The link stays.
 #[derive(Clone)]
 pub struct LinkChannel {
     inner: tonic::transport::Channel,
     shared: Arc<Shared>,
-    // The largest message of the link.
-    max_message: u32,
+    // The link's parts of the engine's accounts; none for a channel that
+    // passes calls on, whose bodies carry no account.
+    parts: Option<Parts>,
     // The machine GUID of the node the calls are for.
     target: http::HeaderValue,
     // The inner channel can no longer take calls; they fail as on a closed
@@ -59,13 +64,13 @@ impl LinkChannel {
     pub(crate) fn new(
         inner: tonic::transport::Channel,
         shared: Arc<Shared>,
-        max_message: u32,
+        parts: Parts,
         target: http::HeaderValue,
     ) -> LinkChannel {
         LinkChannel {
             inner,
             shared,
-            max_message,
+            parts: Some(parts),
             target,
             broken: false,
             call: None,
@@ -76,6 +81,13 @@ impl LinkChannel {
     /// the time left until `deadline`, unless they have their own.
     pub(crate) fn for_call(mut self, id: RequestId, deadline: tokio::time::Instant) -> LinkChannel {
         self.call = Some(CallScope { id, deadline });
+        self
+    }
+
+    /// This channel for calls an engine passes on: their bodies go as they
+    /// came, with no account and no check of their messages.
+    pub(crate) fn passing(mut self) -> LinkChannel {
+        self.parts = None;
         self
     }
 
@@ -132,17 +144,23 @@ impl Service<http::Request<tonic::body::Body>> for LinkChannel {
             headers.insert(TARGET_KEY, self.target.clone());
         }
 
+        let Some(parts) = self.parts.clone() else {
+            let response = self.inner.call(request);
+            return Box::pin(async move { response.await.map_err(Into::into) });
+        };
+
         // A request that refuses its own message makes the refusal here,
         // and the call's answer becomes its status: before the response it
         // is the response, after it the response body ends with it. The
         // reset that hyper sends for the failed request body would
         // otherwise reach the caller as a lost link.
         let refusal = Refusal::default();
-        let limit = self.max_message;
+        let sending = parts.sent;
         let request = request.map(|body| {
-            tonic::body::Body::new(Limited::request(body, limit, Way::Send, refusal.clone()))
+            tonic::body::Body::new(Limited::request(body, sending, Way::Send, refusal.clone()))
         });
         let response = self.inner.call(request);
+        let lost = self.shared.stopped();
 
         Box::pin(async move {
             let response = tokio::select! {
@@ -154,7 +172,9 @@ impl Service<http::Request<tonic::body::Body>> for LinkChannel {
             match (response, refusal.status()) {
                 (_, Some(status)) => Ok(status.into_http()),
                 (Some(Ok(response)), None) => Ok(response.map(|body| {
-                    tonic::body::Body::new(Limited::response(body, limit, Way::Receive, refusal))
+                    let body =
+                        Limited::response(body, parts.received, Way::Receive, refusal, Some(lost));
+                    tonic::body::Body::new(body)
                 })),
                 (Some(Err(err)), None) => Err(err.into()),
                 (None, None) => unreachable!("the refusal is made before it is signalled"),

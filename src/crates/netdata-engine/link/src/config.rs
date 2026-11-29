@@ -5,6 +5,7 @@
 use std::time::Duration;
 
 const KIB: u32 = 1024;
+const MIB: usize = 1024 * 1024;
 const CALL_WINDOW: u32 = 256 * KIB;
 const CONCURRENT_CALLS: u32 = 8;
 
@@ -14,11 +15,6 @@ const CONCURRENT_CALLS: u32 = 8;
 /// on both ends, because one stalled call then blocks the whole lane, and
 /// keepalive pings are sent while idle too, because on an idle link they are
 /// what makes the far engine send.
-///
-/// The largest message is here too, enforced by the link on both sides and
-/// in both directions whatever the service: a stalled call holds two whole
-/// messages beside its window, so only the size of a message keeps the
-/// memory of a stalled call near its window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkConfig {
     /// Concurrent calls per direction: the server's `max_concurrent_streams`
@@ -32,10 +28,14 @@ pub struct LinkConfig {
     pub connection_window: u32,
     /// The largest HTTP/2 frame.
     pub max_frame_size: u32,
-    /// The largest length a gRPC message prefix may state: the encoded
-    /// message as it travels, without its 5-byte prefix. A larger message
-    /// ends its call with `RESOURCE_EXHAUSTED`; the link stays.
-    pub max_message: u32,
+    /// The bytes the messages of this link may hold at one time, in each
+    /// direction: its part of each of the engine's two accounts, sent and
+    /// received (`ManagerConfig::message_account`), never larger than an
+    /// account. A link made without a manager has two accounts of its own of
+    /// this size. A message whose prefix states a
+    /// larger length can never be admitted and ends its call with
+    /// `RESOURCE_EXHAUSTED`; the link stays.
+    pub message_part: usize,
     /// The most yamux streams on a link.
     pub lane_max_streams: usize,
     /// yamux splits writes into frames of this size.
@@ -53,7 +53,7 @@ pub struct LinkConfig {
     /// idle or not; after it closes the allocator keeps what was allocated,
     /// so large buffers make an engine's memory grow with every link that
     /// came and went. Only a bulk stream gains from a large buffer: 100 MiB
-    /// in messages at the limit, release build, measured 1121 and 1092 MiB/s
+    /// in messages of 64 KiB, release build, measured 1121 and 1092 MiB/s
     /// under TLS with 1 MiB here and 256 KiB below yamux, and 1106 and
     /// 1093 MiB/s with 8 KiB and 16 KiB; without TLS, about 1800 against
     /// 1400 MiB/s.
@@ -90,7 +90,7 @@ impl Default for LinkConfig {
             call_window: CALL_WINDOW,
             connection_window: (CONCURRENT_CALLS + 1) * CALL_WINDOW,
             max_frame_size: 256 * KIB,
-            max_message: 64 * KIB,
+            message_part: 64 * MIB,
             lane_max_streams: 4,
             lane_split_send_size: (256 * KIB) as usize,
             lane_receive_window: ((CONCURRENT_CALLS + 1) * CALL_WINDOW) as usize,

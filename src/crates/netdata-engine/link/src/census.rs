@@ -10,10 +10,15 @@
 //! knows of. Its request carries the nodes whose engines already asked, so
 //! two parents that stream to each other do not ask each other without end.
 //!
-//! Its limit: one reply is one message, and a message on a link is at most
-//! 64 KiB: about 800 nodes in version 1, about 630 in version 2 with host
-//! names of 20 bytes. A real service streams its result; the census is a
+//! Its limit: one reply is one message, and a message is at most the part of
+//! the link (64 MiB by default): about 800 000 nodes in version 1, about
+//! 650 000 in version 2 with host names of 20 bytes. Every engine on the way
+//! holds a whole reply while it merges it, and the accounts of the link do
+//! not count that copy. A real service streams its result; the census is a
 //! proof.
+//!
+//! The servers and the clients lift tonic's own limit on a received message
+//! (4 MiB): the link refuses what can never fit its part.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -98,14 +103,16 @@ impl CensusService {
     pub fn add_to(&self, services: Services) -> Services {
         let services = services.add(
             Callers::Above,
-            v1::census_server::CensusServer::new(self.clone()),
+            v1::census_server::CensusServer::new(self.clone())
+                .max_decoding_message_size(usize::MAX),
         );
 
         match self.newest {
             Version::V1 => services,
             Version::V2 => services.add(
                 Callers::Above,
-                v2::census_server::CensusServer::new(self.clone()),
+                v2::census_server::CensusServer::new(self.clone())
+                    .max_decoding_message_size(usize::MAX),
             ),
         }
     }
@@ -334,7 +341,8 @@ async fn ask(
         let request = v2::CountRequest {
             asked: asked.clone(),
         };
-        let mut client = v2::census_client::CensusClient::new(channel.clone());
+        let mut client = v2::census_client::CensusClient::new(channel.clone())
+            .max_decoding_message_size(usize::MAX);
         match client.count(request).await {
             Ok(reply) => return Ok(reply.into_inner().nodes),
             Err(status) if !is_unimplemented(&status) => return Err(status),
@@ -342,7 +350,8 @@ async fn ask(
         }
     }
 
-    let mut client = v1::census_client::CensusClient::new(channel);
+    let mut client =
+        v1::census_client::CensusClient::new(channel).max_decoding_message_size(usize::MAX);
     let reply = client.count(v1::CountRequest { asked }).await?;
 
     let mut nodes = Vec::new();

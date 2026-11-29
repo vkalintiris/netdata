@@ -363,7 +363,7 @@ async fn serving_side_ends_a_unary_call_past_its_deadline() {
         &parent(),
         None,
         None,
-        LinkConfig::default().max_message,
+        crate::account::Parts::alone(LinkConfig::default().message_part),
     );
 
     let message = prost::Message::encode_to_vec(&pb::EchoRequest {

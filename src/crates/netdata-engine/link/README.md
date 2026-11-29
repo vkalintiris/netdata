@@ -84,6 +84,21 @@ answers `PERMISSION_DENIED` and the handler does not run. A request without a `C
 caller gets `CallError::Refused`, and the link stays up. For finer rules (for example, one origin only, or direct
 calls only), the handler reads `Caller`.
 
+### tonic's own limit on a message
+
+A generated server and a generated client refuse a received message above 4 MiB. This is the default of tonic. The
+link refuses a message that is larger than the part of the link (see "What the messages of a link hold" below), so
+the limit of tonic is not necessary on a link. Remove it on each server and on each client that you use on a link:
+
+```rust
+let server = MyServiceServer::new(handlers).max_decoding_message_size(usize::MAX);
+let client = MyServiceClient::new(channel).max_decoding_message_size(usize::MAX);
+```
+
+If you do not do this, a message above 4 MiB ends its call with `OUT_OF_RANGE`, and the caller gets
+`CallError::Service`. The link cannot do this for you, because tonic keeps the limit in each generated server and
+client. The lab and census services remove the limit.
+
 ## Calls
 
 ### When a call fails
@@ -259,10 +274,11 @@ does not do it for the service.
 `Unimplemented`, the engine calls version 1 on the same channel, in the same attempt. The entries of a version 1
 answer have version 1 and no host name.
 
-**Its limit.** One reply is one message, and a message on a link is 64 KiB at most (see "The largest message"
-below). One reply holds about 800 nodes with version 1. With version 2, one reply holds about 630 nodes with host
-names of 20 bytes, and about 190 nodes with host names of 255 bytes. A reply that grows with the number of nodes
-belongs in a stream of messages. The census is only a proof.
+**Its limit.** One reply is one message. A message can be as large as the part of a link: 64 MiB by default (see
+"What the messages of a link hold" below). One reply holds about 800 000 nodes with version 1. With version 2, one
+reply holds about 650 000 nodes with host names of 20 bytes, and about 190 000 nodes with host names of 255 bytes.
+Each engine that asks its children keeps their replies while it merges them, and the account does not count these
+copies. A reply that grows with the number of nodes belongs in a stream of messages. The census is only a proof.
 
 ## The manager
 
@@ -392,8 +408,9 @@ the body frames. It adds its machine GUID to `nd-path`. The first engine that pa
 then itself. The gRPC library adds its name to `user-agent` at each hop; no other metadata changes. The response
 headers, frames and trailers come back as they arrive.
 
-The engine does not decode or keep the messages. Frames move as the flow control of the two links lets them. For
-one passed call, an engine holds at most the window of one call (256 KiB) and one frame in each direction.
+The engine does not decode or keep the messages. It does not charge its account, and it does not check the size of
+a message. Frames move as the flow control of the two links lets them. For one passed call, an engine holds at most
+the window of one call (256 KiB) and one frame in each direction.
 
 The request id and `grpc-timeout` do not change. Each engine on the way ends the call when its deadline passes, as
 it does for its own calls, and then it cancels the call to the next hop.
@@ -472,7 +489,8 @@ the requests and the cancellations of these calls arrive at P together. P keeps 
 - 8 calls at the same time in each direction. A ninth call waits until a call ends.
 - 256 KiB of data in flight for each call, and 9 x 256 KiB for all calls in one direction. Thus calls that the
   receiver does not read cannot stop the other calls.
-- 64 KiB (65 536 bytes) for one message, in each direction. See "The largest message" below.
+- 256 MiB for the messages of all the links of an engine (`ManagerConfig::message_account`), and 64 MiB for the
+  messages of one link (`message_part`), in each direction. See "What the messages of a link hold" below.
 - HTTP/2 frames of 256 KiB at most. The adaptive window of HTTP/2 is off.
 - yamux: 4 streams at most, frames of 256 KiB at most. The receive window of a lane can grow to 9 x 256 KiB, so
   yamux does not limit the calls.
@@ -493,45 +511,82 @@ buffers whole when it comes up and keeps them while it is up, also when it is id
 2.25 GiB. An idle link costs about 76 KiB of resident memory in the engine of P. When a link closes, the allocator
 keeps the memory that the link freed. Measured, after ten rounds in which a thousand children link to P and go, the
 engine of P holds about 145 MiB with the small buffers and 580 MiB with the earlier sizes. Only a bulk stream gains
-from large buffers. With TLS, a stream of 100 MiB in messages at the limit measured about 1100 MiB/s with both
+from large buffers. With TLS, a stream of 100 MiB in messages of 64 KiB measured about 1100 MiB/s with both
 sizes. Without TLS, it measured about 1400 MiB/s with the small buffers and about 1800 MiB/s with the earlier
 sizes.
 
-### The largest message
+### What the messages of a link hold
 
-A message on a link is 65 536 bytes or less (`LinkConfig::max_message`). The limit counts the message as it travels:
-the encoded message, without its 5-byte gRPC prefix. The link does not compress messages.
+An engine has two accounts for the messages of all its links: one for the messages that it receives, and one for
+the messages that it sends. Each account is 256 MiB (`ManagerConfig::message_account`). Each link can hold a part of
+each account: 64 MiB (`LinkConfig::message_part`). Thus an engine holds at most 256 MiB of messages that it receives
+and 256 MiB of messages that it sends. The part cannot be larger than the account. `Manager::new` panics when it is.
+A link that you make with `dial` or `accept`, without a manager, has two accounts of its own, each as large as its
+part. You set these values in code. There is no option for an operator.
 
-This example shows why. Node C is a child of node P. The engine of C asks the engine of P for a stream, and then
-it stops reading.
+The two accounts do not wait for each other. The account for received messages becomes free when the services of
+this engine read. The account for sent messages becomes free when the far engines read. With one account for the two
+directions, two engines that send large messages to each other can each fill it with their own sent messages. Then
+neither engine has room to receive, and the messages of both stop.
 
-1. The engine of C keeps the data that it received and did not read, up to the window of the call: 256 KiB. Then
-   the engine of P cannot send more.
-2. The engine of P keeps two whole messages of that call. hyper takes one message from the service and gives all
-   of it to HTTP/2, which keeps it whatever the window says. Then hyper takes the next message and keeps it.
-   Measured, one stalled call holds these two messages and about 128 KiB more.
-3. With messages of 1 MiB, one stalled call holds about 2 MiB in the engine of P. A link with 8 stalled calls
-   holds 17 MiB.
-4. With messages of 64 KiB or less, one stalled call holds 256 KiB or less in the engine of P. A link with 8
-   stalled calls holds 2 MiB, and a thousand children hold about 2 GiB.
+The accounts count the bytes where the link allocates them:
 
-A service that has more to say sends a stream of messages of 64 KiB or less.
+- **Receive.** A message gets a charge when its 5-byte gRPC prefix arrives. The charge is the length in the prefix.
+  tonic allocates the full message when it reads the prefix, so the link charges the message first. The charge
+  stops when the service has taken the message: when it asks for the next data, or when the call ends.
+- **Send.** A chunk of encoded messages gets a charge when it leaves the service. The charge stops when HTTP/2 has
+  written the last byte of the chunk, or when the call or the link stops.
 
-When a message is larger than the limit, the call ends with `RESOURCE_EXHAUSTED`. The caller gets
-`CallError::Service` with this status. The text gives the size of the message, the limit, and if this side refused
-to send the message or to receive it. For example: "refused to send a message of 1048580 bytes: a message on a
-link is at most 65536 bytes".
+When the part of the link or the account has no room, the message waits:
+
+- **Receive.** The link reads no more data of that call. The window of the call (256 KiB) fills, and the far engine
+  stops sending. Nothing more collects in this engine.
+- **Send.** The link does not ask the service for the next message. A chunk that the service made already gets its
+  full charge, also when the room is smaller, because the chunk is in memory. Only one call at a time can ask for a
+  chunk. Thus the account for sent messages goes above its size by one chunk at most.
+- Messages wait in the order in which they arrive. A message that waits for the part of its link does not stop the
+  messages of the other links.
+- A message waits as long as its call. The deadline of the call, a cancel, or the loss of the link ends the wait.
+  Then the call holds no charge.
+
+An example. Node P is the parent of node C, and C is the parent of node G. The engine of P asks the engine of G
+for a reply of 16 MiB. The engine of C passes the call on.
+
+1. The engine of G sends the reply. It charges 16 MiB to the sent part of its link to C until HTTP/2 has written
+   the reply.
+2. The engine of C charges nothing and checks nothing. It holds the window of the call on each of its two links:
+   about 512 KiB for any size of message.
+3. The engine of P reads the prefix of the reply and charges 16 MiB to the received part of its link to C. The
+   charge stops when the service of P has taken the reply.
+4. When the service of P stops reading, the engine of P holds only the window of the call: 256 KiB. The engine of
+   G keeps the reply, and at most 64 MiB on the sent part of its link to C.
+5. When 100 children of P send replies of 16 MiB at the same time, the engine of P charges at most 64 MiB to the
+   received part of each link and at most 256 MiB to its account for received messages. The other replies wait.
+   They continue when P has taken the earlier replies, or they end at the deadline of their calls.
+
+When a message is larger than the part of its link, it can never get room. The call ends with `RESOURCE_EXHAUSTED`.
+The caller gets `CallError::Service` with this status. The text gives the size of the message, the part, and if this
+side refused to send the message or to receive it. For example: "refused to send a message of 70000000 bytes: the
+messages of a link may hold at most 67108864 bytes". This is the only limit on the size of a message.
 
 - The link checks each message where it sends and where it receives, on the calling side and on the serving side.
   The service does not matter.
-- The link reads the prefix of each message as the data goes through. It does not keep the message.
 - The check uses the length in the prefix. Thus the link refuses a message at its first bytes.
 - In a response, the messages before the refused message arrive first. Then the call ends.
 - The far side stops the call. The handler stops, also the handler of a stream.
 - The link stays up. The other calls on the link continue.
 - `Manager::call` does not repeat a refused call, also with `Repeat::Safe`.
-- An engine that passes a call on checks the messages on its two links.
-- Each side uses its own limit. The setup exchange does not agree on a limit.
+- An engine that passes a call on does not check it. The engines at the two ends check it.
+- Each engine uses its own accounts and parts. The setup exchange does not agree on them.
+
+Some values do not change with the account:
+
+- The window of a call is 256 KiB. A stalled receiver holds it, and an engine that passes a call on holds it on each
+  of its two links. A link with 8 stalled calls holds about 2 MiB in the receiving engine, for any size of message.
+- 8 calls at the same time in each direction. A ninth call waits.
+
+The accounts do not count the copies that a service keeps: the object that it encodes from, and the messages that
+it decoded and keeps. A service that merges the replies of many children holds those replies, and must limit them.
 
 ## Generated code
 
