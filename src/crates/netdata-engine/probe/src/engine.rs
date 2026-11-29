@@ -44,7 +44,17 @@
 //!   `each <nodes> ok <n> min <us> median <us> p99 <us> max <us> ms <total>`
 //!   (the latencies of the calls that answered, in microseconds, each from
 //!   the start of its last attempt to its reply; the total in milliseconds),
-//!   `outcome <name> <n>` per other outcome, then `end`.
+//!   `outcome <name> <n>` per other outcome, then `end`;
+//! - `take <links> <streams> <size>`: on `links` accepted links, `streams`
+//!   calls of the lab's `Count` stream each, asking for messages of `size`
+//!   bytes without end; each call reads its first message and then holds it
+//!   and its stream unread, so the message stays charged to the engine's
+//!   account and later ones are not read. Answered 10 s after the calls
+//!   started with `take <links> calls <started> first <n> waiting <n> failed <n>`
+//!   (`first`: the calls that hold their first message; `waiting`: those
+//!   still waiting for it), `outcome <name> <n>` per failure, then `end`;
+//! - `untake`: drops every call of `take`, which cancels it; answered with
+//!   `untaken <calls>`.
 //!
 //! SIGUSR1 makes the engine write one line to standard error:
 //! `usr1 links <accepted links> each <nodes> ok <n> ms <total>`, then
@@ -60,6 +70,8 @@
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
@@ -76,13 +88,17 @@ const COUNT_DEADLINE: Duration = Duration::from_secs(60);
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 /// Beyond the time a request names, for its answer to arrive.
 const REPLY_MARGIN: Duration = Duration::from_secs(5);
-/// The load's `stall` starts every call within 10 s, and its `oversized`
-/// reads the first item of every call within 10 s.
+/// The load's `stall` starts every call within 10 s, its `oversized` reads
+/// the first item of every call within 10 s, and the engine's `take` answers
+/// 10 s after its calls started.
 const STALL_REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 const STOP_WAIT: Duration = Duration::from_secs(5);
 /// After a failed accept on a control socket, so that a process at its limit
 /// of open files does not spin and fill its log.
 pub(crate) const ACCEPT_RETRY: Duration = Duration::from_millis(100);
+/// After the calls of `take` started, for the first messages that have room
+/// to arrive.
+const TAKE_SETTLE: Duration = Duration::from_secs(10);
 /// The time of the `Manager::each` that SIGUSR1 starts.
 const USR1_EACH: Duration = Duration::from_secs(5);
 
@@ -118,7 +134,8 @@ pub(crate) struct ControlArgs {
     #[arg(long)]
     control: PathBuf,
     /// The request: identity, links, hosts, echo <machine guid>, count <machine guid> <count> <size>,
-    /// census <seconds>, call <machine guid> <seconds> or each <seconds>; for the load: status,
+    /// census <seconds>, call <machine guid> <seconds>, each <seconds>, take <links> <streams> <size>
+    /// or untake; for the load: status,
     /// wait <count> <seconds>, echo-all <seconds> <all|free|stalled>, stall <nodes> <streams> <size>,
     /// unstall, oversized <nodes> <size>, close <count> or stop.
     #[arg(required = true, num_args = 1..)]
@@ -191,6 +208,7 @@ pub(crate) fn engine(args: &EngineArgs) -> std::process::ExitCode {
         let census = netdata_engine_link::census::CensusService::new(newest);
         let services = census.add_to(netdata_engine_link::lab::LabService::new().services());
         let node = netdata_engine_rt::Node::spawn(config, services);
+        let taken = Taken::default();
 
         let mut terminate =
             tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
@@ -213,7 +231,7 @@ pub(crate) fn engine(args: &EngineArgs) -> std::process::ExitCode {
                 }
                 accepted = listener.accept() => match accepted {
                     Ok((stream, _)) => {
-                        tokio::spawn(serve(stream, node.clone(), census.clone(), start));
+                        tokio::spawn(serve(stream, node.clone(), census.clone(), taken.clone(), start));
                     }
                     Err(e) => {
                         eprintln!("control socket: {e}");
@@ -223,6 +241,7 @@ pub(crate) fn engine(args: &EngineArgs) -> std::process::ExitCode {
             }
         };
 
+        taken.drop_all();
         node.shutdown();
         if tokio::time::timeout(STOP_WAIT, node.stopped())
             .await
@@ -241,6 +260,7 @@ async fn serve(
     stream: tokio::net::UnixStream,
     node: netdata_engine_rt::Node,
     census: netdata_engine_link::census::CensusService,
+    taken: Taken,
     start: Instant,
 ) {
     let (reader, mut writer) = stream.into_split();
@@ -252,7 +272,7 @@ async fn serve(
         Ok(Err(_)) | Err(_) => return,
     }
 
-    let reply = answer(line.trim(), &node, &census, start).await;
+    let reply = answer(line.trim(), &node, &census, &taken, start).await;
     let _ = writer.write_all(reply.as_bytes()).await;
 }
 
@@ -260,6 +280,7 @@ async fn answer(
     request: &str,
     node: &netdata_engine_rt::Node,
     census: &netdata_engine_link::census::CensusService,
+    taken: &Taken,
     start: Instant,
 ) -> String {
     let words: Vec<&str> = request.split_whitespace().collect();
@@ -313,6 +334,11 @@ async fn answer(
             Ok(seconds) => each(node, Duration::from_secs(seconds)).await,
             Err(_) => "error the time must be a number of seconds\n".to_string(),
         },
+        ["take", links, streams, size] => match (links.parse(), streams.parse(), size.parse()) {
+            (Ok(links), Ok(streams), Ok(size)) => take(node, taken, links, streams, size).await,
+            _ => "error links, streams and size must be numbers\n".to_string(),
+        },
+        ["untake"] => format!("untaken {}\n", taken.drop_all()),
         _ => "error unknown request\n".to_string(),
     }
 }
@@ -629,6 +655,137 @@ async fn count_from(node: &netdata_engine_rt::Node, peer: &str, count: u64, size
     )
 }
 
+/// The calls of `take`, each a task that holds its first message and its
+/// stream until it is aborted.
+#[derive(Clone, Default)]
+struct Taken {
+    calls: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
+}
+
+impl Taken {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<tokio::task::JoinHandle<()>>> {
+        self.calls.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Aborts every call, which drops its stream and cancels it; the number
+    /// of calls.
+    fn drop_all(&self) -> usize {
+        let calls = std::mem::take(&mut *self.lock());
+        for call in &calls {
+            call.abort();
+        }
+        calls.len()
+    }
+}
+
+async fn take(
+    node: &netdata_engine_rt::Node,
+    taken: &Taken,
+    links: usize,
+    streams: usize,
+    size: u32,
+) -> String {
+    let Some(manager) = node.manager() else {
+        return "error the engine has not attached yet\n".to_string();
+    };
+    let mut peers = Vec::new();
+    for link in manager.links() {
+        if peers.len() == links {
+            break;
+        }
+        if link.direction == netdata_engine_link::Direction::Accepted {
+            peers.push(link.peer.machine_guid);
+        }
+    }
+
+    let first = Arc::new(AtomicUsize::new(0));
+    let (failures, mut failed) = tokio::sync::mpsc::unbounded_channel();
+    let mut outcomes = std::collections::BTreeMap::new();
+    let mut calls = Vec::new();
+    for peer in &peers {
+        let channel = match manager.channel(peer, CHANNEL_WAIT).await {
+            Ok(channel) => channel,
+            Err(e) => {
+                *outcomes.entry(call_outcome(&e)).or_insert(0) += streams;
+                continue;
+            }
+        };
+        for _ in 0..streams {
+            // A message that fits the part arrives whole, also above tonic's
+            // own limit.
+            let client = lab::lab_client::LabClient::new(channel.clone())
+                .max_decoding_message_size(usize::MAX);
+            calls.push(tokio::spawn(hold_first(
+                client,
+                size,
+                first.clone(),
+                failures.clone(),
+            )));
+        }
+    }
+    drop(failures);
+    let started = calls.len();
+    taken.lock().extend(calls);
+
+    tokio::time::sleep(TAKE_SETTLE).await;
+    while let Ok(outcome) = failed.try_recv() {
+        *outcomes.entry(outcome).or_insert(0) += 1;
+    }
+
+    let first = first.load(Ordering::SeqCst);
+    let mut failed = 0;
+    for n in outcomes.values() {
+        failed += n;
+    }
+    let waiting = started.saturating_sub(first + failed);
+    let mut reply = format!(
+        "take {} calls {started} first {first} waiting {waiting} failed {failed}\n",
+        peers.len()
+    );
+    for (name, n) in outcomes {
+        reply.push_str(&format!("outcome {name} {n}\n"));
+    }
+    reply.push_str("end\n");
+    reply
+}
+
+/// One `Count` call: reads its first message, then holds it and the stream
+/// unread until the task is aborted. A failure is sent as its outcome word.
+async fn hold_first(
+    mut client: lab::lab_client::LabClient<netdata_engine_link::LinkChannel>,
+    size: u32,
+    first: Arc<AtomicUsize>,
+    failures: tokio::sync::mpsc::UnboundedSender<&'static str>,
+) {
+    let request = lab::CountRequest {
+        count: u64::MAX,
+        size,
+        pause_ms: 0,
+    };
+    let mut stream = match client.count(request).await {
+        Ok(response) => response.into_inner(),
+        Err(status) => {
+            let _ = failures.send(call_outcome(&netdata_engine_link::CallError::from(status)));
+            return;
+        }
+    };
+
+    match stream.message().await {
+        Ok(Some(message)) => {
+            first.fetch_add(1, Ordering::SeqCst);
+            // Not asking for the next message keeps this one charged.
+            let _held = (message, stream);
+            std::future::pending::<()>().await;
+        }
+        Ok(None) => {
+            let _ = failures.send("ended");
+        }
+        Err(status) => {
+            let _ = failures.send(call_outcome(&netdata_engine_link::CallError::from(status)));
+        }
+    }
+}
+
 // --------------------------------------------------------------------------------------------------------------------
 // the client side
 
@@ -637,7 +794,7 @@ async fn count_from(node: &netdata_engine_rt::Node, peer: &str, count: u64, size
 fn reply_timeout(request: &str) -> Duration {
     let words: Vec<&str> = request.split_whitespace().collect();
     let seconds = match words.as_slice() {
-        ["stall", ..] | ["oversized", ..] => return STALL_REPLY_TIMEOUT,
+        ["stall", ..] | ["oversized", ..] | ["take", ..] => return STALL_REPLY_TIMEOUT,
         ["census", seconds]
         | ["call", _, seconds]
         | ["each", seconds]
