@@ -632,12 +632,13 @@ impl Task {
         }
 
         let mut pending = Pending::default();
+        let mut lost: Option<LostStreak> = None;
 
         loop {
             // reading a frame is cancel-safe: bytes and descriptors stay in the reader
             tokio::select! {
                 received = reader.next(&stream) => {
-                    self.on_frame(received?, &mut pending).await?;
+                    self.on_frame(received?, &mut pending, &mut lost).await?;
                 }
                 Some(request) = requests.recv() => {
                     let frame = pending.add(request);
@@ -651,11 +652,28 @@ impl Task {
         &self,
         received: frame::Received,
         pending: &mut Pending,
+        lost: &mut Option<LostStreak>,
     ) -> Result<(), DetachReason> {
         let id = received.frame.id;
 
         let event = match (received.frame.body, received.fd) {
-            (Some(pb::frame::Body::Connection(connection)), Some(fd)) => {
+            (Some(pb::frame::Body::Connection(connection)), Some(frame::Descriptor::Lost)) => {
+                connection_lost(lost, &connection);
+                return Ok(());
+            }
+            (
+                Some(pb::frame::Body::Connection(connection)),
+                Some(frame::Descriptor::Received(fd)),
+            ) => {
+                if let Some(streak) = lost.take() {
+                    let losing = Duration::from_millis(streak.first.elapsed().as_millis() as u64);
+                    tracing::info!(
+                        lost = streak.lost,
+                        since_first_loss = ?losing,
+                        "link connection taken after lost connections"
+                    );
+                }
+
                 let stream = std::net::TcpStream::from(fd);
                 stream.set_nonblocking(true)?;
                 Event::Connection(PassedConnection {
@@ -699,6 +717,58 @@ impl Task {
 
         Ok(())
     }
+}
+
+/// The link connections lost in a row on one attachment: the agent passed
+/// them, but this process had no free descriptor to take them.
+struct LostStreak {
+    lost: u64,
+    first: std::time::Instant,
+}
+
+/// Logs a lost connection: at warning when it starts a streak, at debug
+/// after that. The far node sees its connection closed and dials again.
+fn connection_lost(lost: &mut Option<LostStreak>, connection: &pb::Connection) {
+    match lost {
+        Some(streak) => {
+            streak.lost += 1;
+            tracing::debug!(
+                client_ip = %connection.client_ip,
+                client_port = %connection.client_port,
+                lost = streak.lost,
+                "link connection lost"
+            );
+        }
+        None => {
+            *lost = Some(LostStreak {
+                lost: 1,
+                first: std::time::Instant::now(),
+            });
+            tracing::warn!(
+                client_ip = %connection.client_ip,
+                client_port = %connection.client_port,
+                open_files_limit = %open_files_limit(),
+                "link connection lost: the agent passed it, but this process has no free \
+                 descriptor (it is at its limit of open files); raise the limit of open files"
+            );
+        }
+    }
+}
+
+/// The soft limit of open files of this process, as text.
+fn open_files_limit() -> String {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
+        return "unknown".to_string();
+    }
+    if limit.rlim_cur == libc::RLIM_INFINITY {
+        return "unlimited".to_string();
+    }
+    limit.rlim_cur.to_string()
 }
 
 /// Requests sent to the agent and not answered yet, by frame id.
