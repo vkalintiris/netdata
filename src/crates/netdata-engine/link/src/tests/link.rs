@@ -448,48 +448,68 @@ async fn cancelled_hold_ends_its_handler() {
     ended.await.expect("the handler still runs").unwrap();
 }
 
-/// Throughput of one `Count` stream of 100 MiB, child to parent, for each
-/// mix of plaintext or TLS and lane writer size: in messages of the largest
-/// size a link allows, and, for comparison, in messages of 1 MiB on a link
-/// whose largest message is raised to allow them. Reported, not asserted:
-/// `cargo test -p netdata-engine-link --features lab -- --ignored --nocapture
-/// measure_count_throughput`
+/// Throughput of one `Count` stream of 100 MiB, child to parent, in messages
+/// of the largest size a link allows, for each mix of plaintext or TLS, lane
+/// writer size and writer size below yamux: five runs per cell, the median
+/// with the lowest and highest beside it. Reported, not asserted:
+/// `cargo test --release -p netdata-engine-link --features lab --lib
+/// measure_count_throughput -- --ignored --nocapture`
+///
+/// `LINK_THROUGHPUT_CELLS` limits the run to some cells, as `lane/below` in
+/// KiB separated by commas (`1024/256,16/64`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "a measurement, not a check"]
 async fn measure_count_throughput() {
     const TOTAL: usize = 100 * MIB;
+    const RUNS: usize = 5;
+    const LANE_BUFFERS: [usize; 6] = [8 * KIB, 16 * KIB, 32 * KIB, 64 * KIB, 256 * KIB, MIB];
+    const BELOW_BUFFERS: [usize; 3] = [16 * KIB, 64 * KIB, 256 * KIB];
 
+    let cells = std::env::var("LINK_THROUGHPUT_CELLS").ok();
+    let wanted = |lane: usize, below: usize| match &cells {
+        Some(cells) => cells
+            .split(',')
+            .any(|cell| cell.trim() == format!("{}/{}", lane / KIB, below / KIB)),
+        None => true,
+    };
+    let messages = TOTAL.div_ceil(LARGEST_COUNT_PAYLOAD) as u64;
+
+    println!("transport  lane KiB  below KiB  median MiB/s  lowest  highest");
     for tls in [false, true] {
-        for lane_buffer in [256 * KIB, MIB] {
-            for size in [LARGEST_COUNT_PAYLOAD, MIB] {
+        for lane_buffer in LANE_BUFFERS {
+            for write_buffer in BELOW_BUFFERS {
+                if !wanted(lane_buffer, write_buffer) {
+                    continue;
+                }
                 let config = LinkConfig {
                     lane_write_buffer: lane_buffer,
-                    max_message: (2 * MIB) as u32,
+                    write_buffer,
                     ..LinkConfig::default()
                 };
-                let config = match size {
-                    LARGEST_COUNT_PAYLOAD => LinkConfig {
-                        max_message: LinkConfig::default().max_message,
-                        ..config
-                    },
-                    _ => config,
-                };
-                let pair = pair(tls, &config).await;
-                let messages = TOTAL.div_ceil(size) as u64;
 
-                let start = Instant::now();
-                let stream = count(&mut pair.to_parent(), messages, size).await;
-                let (got, bytes) = read_count(stream).await;
-                let took = start.elapsed();
-                assert_eq!(got, messages);
+                let mut rates = Vec::with_capacity(RUNS);
 
-                let rate = bytes as f64 / took.as_secs_f64() / MIB as f64;
+                for _ in 0..RUNS {
+                    let pair = pair(tls, &config).await;
+
+                    let start = Instant::now();
+                    let stream =
+                        count(&mut pair.to_parent(), messages, LARGEST_COUNT_PAYLOAD).await;
+                    let (got, bytes) = read_count(stream).await;
+                    let took = start.elapsed();
+                    assert_eq!(got, messages);
+
+                    rates.push(bytes as f64 / took.as_secs_f64() / MIB as f64);
+                }
+                rates.sort_by(f64::total_cmp);
                 println!(
-                    "tls={tls} lane_buffer={}KiB messages={size}B max_message={}B: {} MiB in {:.3} s, {rate:.0} MiB/s",
+                    "{:<9}  {:>8}  {:>9}  {:>12.0}  {:>6.0}  {:>7.0}",
+                    if tls { "tls" } else { "plaintext" },
                     lane_buffer / KIB,
-                    config.max_message,
-                    bytes / MIB,
-                    took.as_secs_f64()
+                    write_buffer / KIB,
+                    rates[RUNS / 2],
+                    rates[0],
+                    rates[RUNS - 1]
                 );
             }
         }

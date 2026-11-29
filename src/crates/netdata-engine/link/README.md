@@ -452,8 +452,21 @@ HTTP/2 keepalive pings find a peer that is silent. Both sessions send them, also
 - HTTP/2 frames of 256 KiB at most. The adaptive window of HTTP/2 is off.
 - yamux: 4 streams at most, frames of 256 KiB at most. The receive window of a lane can grow to 9 x 256 KiB, so
   yamux does not limit the calls.
+- Write buffers of 8 KiB on each lane and 16 KiB below yamux. See "Small write buffers" below.
 - A keepalive ping every 10 seconds. When the answer does not come in 10 seconds, the link closes.
 - 10 seconds for the opening, TLS and the setup exchange.
+
+### Small write buffers
+
+Node P is a parent with a thousand children, and each child keeps a link to P. Each link allocates its three write
+buffers whole when it comes up and keeps them while it is up, also when it is idle. With 8 KiB on each lane and
+16 KiB below yamux, the thousand links allocate 32 MiB. With 1 MiB and 256 KiB, the earlier sizes, they allocated
+2.25 GiB. An idle link costs about 76 KiB of resident memory in the engine of P. When a link closes, the allocator
+keeps the memory that the link freed. Measured, after ten rounds in which a thousand children link to P and go, the
+engine of P holds about 145 MiB with the small buffers and 580 MiB with the earlier sizes. Only a bulk stream gains
+from large buffers. With TLS, a stream of 100 MiB in messages at the limit measured about 1100 MiB/s with both
+sizes. Without TLS, it measured about 1400 MiB/s with the small buffers and about 1800 MiB/s with the earlier
+sizes.
 
 ### The largest message
 

@@ -45,10 +45,18 @@ pub struct LinkConfig {
     /// it with use, within one limit for the whole connection; that limit is
     /// sized so both lanes can reach this value.
     pub lane_receive_window: usize,
-    /// The buffered writer between yamux and the stream below it.
+    /// The buffered writer between yamux and the stream below it. Small, as
+    /// `lane_write_buffer` says why.
     pub write_buffer: usize,
-    /// The buffered writer on each lane. Larger than the one below yamux:
-    /// with TLS it measured a tenth to a fifth more throughput than 256 KiB.
+    /// The buffered writer on each lane. Every link allocates its three write
+    /// buffers whole when it comes up and pays for them as long as it is up,
+    /// idle or not; after it closes the allocator keeps what was allocated,
+    /// so large buffers make an engine's memory grow with every link that
+    /// came and went. Only a bulk stream gains from a large buffer: 100 MiB
+    /// in messages at the limit, release build, measured 1121 and 1092 MiB/s
+    /// under TLS with 1 MiB here and 256 KiB below yamux, and 1106 and
+    /// 1093 MiB/s with 8 KiB and 16 KiB; without TLS, about 1800 against
+    /// 1400 MiB/s.
     pub lane_write_buffer: usize,
     /// HTTP/2 ping interval, from the client and the server session.
     pub keepalive_interval: Duration,
@@ -69,8 +77,8 @@ impl Default for LinkConfig {
             lane_max_streams: 4,
             lane_split_send_size: (256 * KIB) as usize,
             lane_receive_window: ((CONCURRENT_CALLS + 1) * CALL_WINDOW) as usize,
-            write_buffer: (256 * KIB) as usize,
-            lane_write_buffer: (1024 * KIB) as usize,
+            write_buffer: (16 * KIB) as usize,
+            lane_write_buffer: (8 * KIB) as usize,
             keepalive_interval: Duration::from_secs(10),
             keepalive_timeout: Duration::from_secs(10),
             setup_timeout: Duration::from_secs(10),
