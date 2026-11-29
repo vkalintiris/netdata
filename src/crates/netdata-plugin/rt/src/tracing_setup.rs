@@ -104,10 +104,12 @@ pub fn init_tracing_with_identifier(syslog_identifier: &str) {
         .unwrap_or("info");
 
     // Target-specific directives pin the HTTP/watch crates (notify, h2, tower,
-    // hyper) at info: they cap those targets when the default level is trace,
-    // and — being more specific than the level-less default — also lift them
-    // to info when the configured level is coarser, e.g. error.
-    let filter = format!("{filter_str},notify=info,h2=info,tower=info,hyper=info");
+    // hyper) and yamux, the multiplexer under an engine's links, at info:
+    // they cap those targets when the default level is trace, and — being
+    // more specific than the level-less default — also lift them to info
+    // when the configured level is coarser, e.g. error. Without the cap,
+    // yamux writes a line per frame: hundreds a minute for one idle link.
+    let filter = format!("{filter_str},notify=info,h2=info,tower=info,hyper=info,yamux=info");
     let env_filter = EnvFilter::new(&filter);
 
     let registry = tracing_subscriber::registry().with(env_filter);
