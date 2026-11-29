@@ -52,6 +52,25 @@ The link crate does not use the channel crate. This crate uses both.
 - **Nodes.** The node keeps a table of the hosts that the agent receives by streaming. See below.
 - **Detached.** The links, the target and the table stay. Connections stop until the agent is back.
 
+## When the node cannot attach
+
+The channel tries again and again to attach. The log shows each failed try like this:
+
+- A streak is the failed tries from the start, or from the last attachment.
+- The first failure of a streak goes to the log at info, with the reason. The line says that the engine tries again.
+- A failure with a different reason from the failure before it also goes to the log at info.
+- A failure with the same reason as the failure before it goes to the log at debug.
+- An attachment ends the streak.
+
+Two reasons are the same when they are the same kind of reason. For an I/O error, the kind of the I/O error must also
+be the same. A different text in an error does not make a different reason.
+
+The first line is info, not a warning. An agent starts its plugins before its channel listens, so the first try of a
+healthy start can fail.
+
+When an attached node becomes detached, the log shows one info line that says that the links stay. That line also
+starts a new streak.
+
 ## The table of hosts and the router
 
 For each host that the agent receives by streaming, the node knows three things:

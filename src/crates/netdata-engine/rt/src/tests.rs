@@ -1056,3 +1056,103 @@ async fn the_manager_routes_with_the_table() {
         child
     );
 }
+
+// --------------------------------------------------------------------------------------------------------------------
+// the log of a node that cannot attach
+
+/// The level and the message of every event of this crate, logged on the
+/// thread of the test while the capture was its default.
+#[derive(Clone, Default)]
+struct Capture {
+    lines: Arc<Mutex<Vec<(tracing::Level, String)>>>,
+}
+
+impl Capture {
+    fn not_attached(&self) -> Vec<(tracing::Level, String)> {
+        let mut found = Vec::new();
+        for (level, message) in self.lines.lock().unwrap().iter() {
+            if message.starts_with("not attached to the agent") {
+                found.push((*level, message.clone()));
+            }
+        }
+        found
+    }
+}
+
+struct MessageText(String);
+
+impl tracing::field::Visit for MessageText {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            self.0 = format!("{value:?}");
+        }
+    }
+}
+
+impl tracing::Subscriber for Capture {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn max_level_hint(&self) -> Option<tracing::level_filters::LevelFilter> {
+        Some(tracing::level_filters::LevelFilter::TRACE)
+    }
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        if !event.metadata().target().starts_with("netdata_engine_rt") {
+            return;
+        }
+        let mut message = MessageText(String::new());
+        event.record(&mut message);
+        let level = *event.metadata().level();
+        self.lines.lock().unwrap().push((level, message.0));
+    }
+
+    fn enter(&self, _: &tracing::span::Id) {}
+
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+// The capture is the default of this thread only. The runtime of the test
+// has one thread, so the node's and the channel's tasks run, and log, here.
+#[tokio::test]
+async fn a_node_that_cannot_attach_says_why_once() {
+    let flavor = tokio::runtime::Handle::current().runtime_flavor();
+    assert_eq!(flavor, tokio::runtime::RuntimeFlavor::CurrentThread);
+    let capture = Capture::default();
+    let _guard = tracing::subscriber::set_default(capture.clone());
+
+    let dir = tempfile::tempdir().unwrap();
+    let config = NodeConfig {
+        socket: dir.path().join("no-agent.sock"),
+        name: "test".to_string(),
+        manager: quick(),
+    };
+    let node = Node::spawn(config, netdata_engine_link::Services::new());
+
+    // the channel tries again after 0.1 s, 0.2 s and 0.4 s
+    let deadline = Instant::now() + WAIT;
+    while capture.not_attached().len() < 4 {
+        assert!(Instant::now() < deadline, "{:?}", capture.not_attached());
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    drop(node);
+
+    let lines = capture.not_attached();
+    let reason = "not attached to the agent: the agent's socket was not found";
+    assert_eq!(
+        lines[0],
+        (tracing::Level::INFO, format!("{reason}; trying again"))
+    );
+    for line in &lines[1..] {
+        assert_eq!(line, &(tracing::Level::DEBUG, reason.to_string()));
+    }
+}

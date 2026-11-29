@@ -114,6 +114,7 @@ impl Node {
             tls: ServingTls::new(None),
             connections: tokio::task::JoinSet::new(),
             attached: false,
+            failure: None,
             hosts: hosts::Writer::new(table.clone()),
         };
         tokio::spawn(task.run());
@@ -296,6 +297,29 @@ async fn accept(
     }
 }
 
+/// The reason of a failed try, compared by kind: the text of an error can
+/// change from try to try while its cause stays the same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FailureKind {
+    reason: std::mem::Discriminant<netdata_engine_channel::DetachReason>,
+    // An I/O error's kind tells a missing permission from a reset connection.
+    io: Option<std::io::ErrorKind>,
+}
+
+impl FailureKind {
+    fn of(reason: &netdata_engine_channel::DetachReason) -> FailureKind {
+        let io = match reason {
+            netdata_engine_channel::DetachReason::Io(err) => Some(err.kind()),
+            _ => None,
+        };
+
+        FailureKind {
+            reason: std::mem::discriminant(reason),
+            io,
+        }
+    }
+}
+
 /// The task that receives the channel's events and owns everything else.
 struct Task {
     manager_config: netdata_engine_link::ManagerConfig,
@@ -313,6 +337,8 @@ struct Task {
     // The tasks of accepted connections.
     connections: tokio::task::JoinSet<()>,
     attached: bool,
+    // The kind of the last failed try since the start or the last attachment.
+    failure: Option<FailureKind>,
     // The only writer of the table.
     hosts: hosts::Writer,
 }
@@ -370,12 +396,19 @@ impl Task {
             netdata_engine_channel::Event::Parents(parents) => self.follow.on_parents(&parents),
             netdata_engine_channel::Event::Nodes(nodes) => self.hosts.on_nodes(&nodes),
             netdata_engine_channel::Event::Detached(reason) => {
+                let kind = FailureKind::of(&reason);
+
+                // The channel tries again every few seconds: one line per streak
+                // and per new reason, so that a missing agent does not fill the log.
                 if self.attached {
                     tracing::info!("detached from the agent ({reason}); the links stay");
                     self.attached = false;
+                } else if self.failure != Some(kind) {
+                    tracing::info!("not attached to the agent: {reason}; trying again");
                 } else {
                     tracing::debug!("not attached to the agent: {reason}");
                 }
+                self.failure = Some(kind);
             }
         }
         Ok(())
@@ -400,6 +433,7 @@ impl Task {
         self.tls = ServingTls::new(identity.link_certificate);
         self.hosts.on_attached();
         self.attached = true;
+        self.failure = None;
         Ok(())
     }
 
