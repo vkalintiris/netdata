@@ -15,6 +15,7 @@ mod engine;
 mod linkcheck;
 mod load;
 mod movecheck;
+mod netcheck;
 mod nodes;
 mod parents;
 mod routecheck;
@@ -177,6 +178,14 @@ enum Command {
         #[command(flatten)]
         args: load::LoadArgs,
     },
+    /// Checks 62 to 67 (task 5c): a parent's and a child's link manager in this process, linked
+    /// over the loopback; run inside a network namespace whose loopback delays, loses or drops
+    /// packets. One check per run.
+    #[command(name = "netcheck")]
+    NetCheck {
+        #[command(flatten)]
+        args: Box<netcheck::NetCheckArgs>,
+    },
 }
 
 /// The hand-over checks; they run only when `--agent` is given.
@@ -234,6 +243,7 @@ fn main() -> std::process::ExitCode {
         Command::CensusCheck { args } => censuscheck::census_check(&args),
         Command::CensusTwoParents { args } => censuscheck::census_two_parents(&args),
         Command::Load { args } => load::load(&args),
+        Command::NetCheck { args } => netcheck::netcheck(&args),
     }
 }
 
