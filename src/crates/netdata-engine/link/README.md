@@ -304,8 +304,9 @@ dialled is the parent of this engine; the far node of a link that this engine ac
   for each direction. No rule closes one of them.
 - A node does not link to itself.
 
-The manager does not test whether an old link is still alive. When the far side of a link goes silent, the keepalive
-closes the link (in 20 seconds with the default values). The peer then dials again and the manager accepts it.
+The manager does not test whether an old link is still alive. When nothing arrives from the far side of a link for
+20 seconds (the default values), the link closes. See "When a link counts as lost" below. The peer then dials again
+and the manager accepts it.
 
 ### Dialling
 
@@ -439,7 +440,30 @@ A link is one unit. When a lane or a gRPC session ends, for any reason, the whol
 and `closed()` gives the reason. No task of the link stays after that. The gRPC channel does not connect again.
 A new link must be dialled.
 
-HTTP/2 keepalive pings find a peer that is silent. Both sessions send them, also when no call is active.
+### When a link counts as lost
+
+Node P is a parent, and node C is its child. The engine of P records the time when bytes last arrived from the
+engine of C. All bytes count, not only the answer to a ping. When nothing arrives from C for 20 seconds, the engine
+of P closes the link. `closed()` then gives the reason "nothing arrived from the far engine for 20 s", and the
+manager writes this reason in its `link lost` log line. The engine of C does the same for the bytes from P.
+
+An idle link carries no calls, so the pings keep it alive. Each HTTP/2 session sends a ping after 10 seconds in which
+it read nothing, also when no call is active. The answer to the ping is bytes that arrive.
+
+A slow link that is busy stays. For example, C reads a large stream from P on a network that loses packets, and
+the data moves at 30 KiB per second. A ping from C can wait a long time for its answer, because the answer waits
+behind the stream data that P sent before it. While C reads, C also sends P small frames that let P send more data,
+so bytes arrive at both ends. The link stays while bytes arrive at each end at least every 20 seconds. The session
+does not wait more than ten minutes for the answer to its ping. Only a far session that stopped answering pings, on
+a link that still receives bytes, reaches this limit. A network problem does not cause that.
+
+There is a lower limit for a stream in one direction. C sends the small frames about once for every 85 KiB that it
+reads. When the stream moves at less than about 4 KiB per second, 20 seconds can pass with nothing for P, and the
+link closes. Measured on a network that loses packets: a stream at 12 KiB per second keeps its link, and a stream
+at 4 KiB per second loses it.
+
+When the network is silent for some seconds, C can abandon calls at their deadlines. When the network comes back,
+the requests and the cancellations of these calls arrive at P together. P keeps the link for up to 1024 such calls.
 
 ## Limits
 
@@ -453,7 +477,12 @@ HTTP/2 keepalive pings find a peer that is silent. Both sessions send them, also
 - yamux: 4 streams at most, frames of 256 KiB at most. The receive window of a lane can grow to 9 x 256 KiB, so
   yamux does not limit the calls.
 - Write buffers of 8 KiB on each lane and 16 KiB below yamux. See "Small write buffers" below.
-- A keepalive ping every 10 seconds. When the answer does not come in 10 seconds, the link closes.
+- A ping from each HTTP/2 session after 10 seconds in which it read nothing (`keepalive_interval`).
+- The link closes when nothing arrives from the far engine for 20 seconds: 10 seconds plus 10 seconds
+  (`keepalive_timeout`). See "When a link counts as lost" above.
+- Ten minutes for the answer to a ping (`session_ping_timeout`). The 20 seconds above close a silent link first.
+- 1024 calls that the far engine cancels before the server of this engine takes them (`max_abandoned_calls`). One
+  more ends the link.
 - 10 seconds for the opening, TLS and the setup exchange.
 
 ### Small write buffers

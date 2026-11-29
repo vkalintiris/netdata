@@ -4,14 +4,16 @@ use std::future::poll_fn;
 use std::io;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use crate::call::LinkClosed;
+use crate::io::{Arrivals, Watched};
 use crate::lane::Lane;
 use crate::serve::Serving;
 use crate::setup::{AcceptTls, Admission, DialTls};
 use crate::{
-    AcceptError, ApiKey, DialError, Direction, Established, LinkChannel, LinkConfig, LinkIo,
-    LocalNode, PeerNode, Services,
+    AcceptError, ApiKey, DialError, Direction, Established, LinkChannel, LinkConfig, LocalNode,
+    PeerNode, Services,
 };
 
 // The URI tonic needs for a channel; nothing resolves it, the connector
@@ -62,8 +64,21 @@ pub enum Closed {
     ServerSession,
     #[error("the gRPC client session ended")]
     ClientSession,
+    /// Nothing arrived from the far engine for this long, although the
+    /// sessions' pings ask it to send.
+    #[error("nothing arrived from the far engine for {}", silence(.0))]
+    Silent(Duration),
     #[error("the task that drives the link stopped without a reason")]
     Abandoned,
+}
+
+/// A length of silence as the reason prints it: whole seconds when it is
+/// whole seconds, as the budget's are.
+fn silence(length: &Duration) -> String {
+    match length.subsec_nanos() {
+        0 => format!("{} s", length.as_secs()),
+        _ => format!("{} ms", length.as_millis()),
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -267,7 +282,9 @@ async fn start(
         Direction::Accepted => yamux::Mode::Server,
         Direction::Dialled => yamux::Mode::Client,
     };
-    let below = tokio::io::BufWriter::with_capacity(config.write_buffer, io);
+    let arrivals = Arc::new(Arrivals::new());
+    let below = Watched::new(io, arrivals.clone());
+    let below = tokio::io::BufWriter::with_capacity(config.write_buffer, below);
     let below = tokio_util::compat::TokioAsyncReadCompatExt::compat(below);
     let mut conn = yamux::Connection::new(below, yamux_config(config), mode);
 
@@ -307,6 +324,7 @@ async fn start(
 
     let driver = Driver {
         conn,
+        arrivals,
         shared: shared.clone(),
         serving: Some(serving),
         caller,
@@ -375,7 +393,9 @@ fn server(config: &LinkConfig) -> tonic::transport::Server {
         .max_frame_size(config.max_frame_size)
         // hyper's server session always pings while idle; it has no switch.
         .http2_keepalive_interval(Some(config.keepalive_interval))
-        .http2_keepalive_timeout(Some(config.keepalive_timeout))
+        // The link decides when the far side is silent; see `Driver::run`.
+        .http2_keepalive_timeout(Some(config.session_ping_timeout))
+        .http2_max_pending_accept_reset_streams(Some(config.max_abandoned_calls))
 }
 
 fn endpoint(config: &LinkConfig) -> tonic::transport::Endpoint {
@@ -386,7 +406,7 @@ fn endpoint(config: &LinkConfig) -> tonic::transport::Endpoint {
         .http2_adaptive_window(false)
         .max_frame_size(config.max_frame_size)
         .http2_keep_alive_interval(config.keepalive_interval)
-        .keep_alive_timeout(config.keepalive_timeout)
+        .keep_alive_timeout(config.session_ping_timeout)
         .keep_alive_while_idle(true)
 }
 
@@ -417,7 +437,7 @@ impl tonic::codegen::Service<tonic::transport::Uri> for Connector {
     }
 }
 
-type Conn = yamux::Connection<tokio_util::compat::Compat<tokio::io::BufWriter<LinkIo>>>;
+type Conn = yamux::Connection<tokio_util::compat::Compat<tokio::io::BufWriter<Watched>>>;
 
 /// True when the error says that the connection ended: closed, reset, or cut
 /// (TLS reports an end without its close notification as an error).
@@ -441,6 +461,8 @@ fn connection_ended(err: &yamux::ConnectionError) -> bool {
 /// The one task that polls yamux. Nothing on the link moves unless it does.
 struct Driver {
     conn: Conn,
+    // When bytes last arrived on `conn`.
+    arrivals: Arc<Arrivals>,
     shared: Arc<Shared>,
     // Taken when the far side's lane arrives.
     serving: Option<Serving>,
@@ -453,10 +475,32 @@ struct Driver {
 
 impl Driver {
     async fn run(mut self) {
+        // A session's ping waits behind the data sent before it, so its
+        // answer can be late on a slow link that works; any bytes that arrive
+        // say the far engine is there. The sleep wakes only when the limit has
+        // passed since the last arrival it knew of.
+        let limit = self.config.keepalive_interval + self.config.keepalive_timeout;
+        let silence = tokio::time::sleep_until(self.arrivals.last() + limit);
+        tokio::pin!(silence);
+
         loop {
             let next = tokio::select! {
+                // In this order: the connection is polled, and so reads what
+                // waits for it, before the silence is judged. A task that was
+                // kept from running must not take its own delay for silence.
+                biased;
+
                 _ = self.shared.stop.cancelled() => break,
                 next = poll_fn(|cx| self.conn.poll_next_inbound(cx)) => next,
+                () = &mut silence => {
+                    let due = self.arrivals.last() + limit;
+                    if due > silence.deadline() {
+                        silence.as_mut().reset(due);
+                        continue;
+                    }
+                    self.shared.close(Closed::Silent(limit));
+                    break;
+                }
             };
 
             match next {

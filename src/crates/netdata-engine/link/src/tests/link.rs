@@ -109,7 +109,7 @@ pub(super) async fn echo(
     client.echo(request).await.map(tonic::Response::into_inner)
 }
 
-async fn count(
+pub(super) async fn count(
     client: &mut LabClient,
     count: u64,
     size: usize,
@@ -124,7 +124,7 @@ async fn count(
 
 /// Reads a `Count` stream to its end: (messages, payload bytes). Panics on a
 /// gap in the sequence.
-async fn read_count(mut stream: tonic::Streaming<pb::CountChunk>) -> (u64, usize) {
+pub(super) async fn read_count(mut stream: tonic::Streaming<pb::CountChunk>) -> (u64, usize) {
     let (mut seq, mut bytes) = (0, 0);
 
     while let Some(chunk) = stream.message().await.unwrap() {

@@ -17,6 +17,8 @@ mod dials;
 #[cfg(feature = "lab")]
 mod link;
 #[cfg(feature = "lab")]
+mod liveness;
+#[cfg(feature = "lab")]
 mod manager;
 #[cfg(feature = "lab")]
 mod messages;

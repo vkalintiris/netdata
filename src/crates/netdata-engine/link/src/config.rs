@@ -12,8 +12,8 @@ const CONCURRENT_CALLS: u32 = 8;
 ///
 /// Two settings are fixed and so have no field: hyper's adaptive window is off
 /// on both ends, because one stalled call then blocks the whole lane, and
-/// keepalive pings are sent while idle too, because they are the only thing
-/// that notices a silent peer.
+/// keepalive pings are sent while idle too, because on an idle link they are
+/// what makes the far engine send.
 ///
 /// The largest message is here too, enforced by the link on both sides and
 /// in both directions whatever the service: a stalled call holds two whole
@@ -58,10 +58,27 @@ pub struct LinkConfig {
     /// 1093 MiB/s with 8 KiB and 16 KiB; without TLS, about 1800 against
     /// 1400 MiB/s.
     pub lane_write_buffer: usize,
-    /// HTTP/2 ping interval, from the client and the server session.
+    /// Each HTTP/2 session, client and server, pings after this long without
+    /// reading anything. The answer is bytes from the far engine, so an idle
+    /// link keeps receiving.
     pub keepalive_interval: Duration,
-    /// How long a ping may stay unanswered before the link is dead.
+    /// Added to `keepalive_interval`, how long nothing may arrive from the far
+    /// engine before the link is lost. Any bytes count, not only the answer to
+    /// a ping: an answer waits behind the data sent before it, so on a slow
+    /// link that is busy it can take far longer than this.
     pub keepalive_timeout: Duration,
+    /// The HTTP/2 sessions' own ping timeout. A backstop for a session whose
+    /// far side stopped answering pings while the link still receives bytes;
+    /// a network does not cause that.
+    pub session_ping_timeout: Duration,
+    /// Calls the far engine cancelled before this engine's server took them
+    /// up, beyond which h2 ends the server session (its guard against floods
+    /// of resets). h2's default of 20 ends a link when a few seconds of
+    /// network silence end with the requests and cancellations of the calls
+    /// abandoned meanwhile arriving together. 1024 is what h2 allows for the
+    /// resets it makes itself: a link lives through 20 s of silence at most
+    /// with eight calls at a time, so more would need deadlines under 160 ms.
+    pub max_abandoned_calls: usize,
     /// From the first byte of the opening to the answer of the setup exchange.
     pub setup_timeout: Duration,
 }
@@ -81,6 +98,8 @@ impl Default for LinkConfig {
             lane_write_buffer: (8 * KIB) as usize,
             keepalive_interval: Duration::from_secs(10),
             keepalive_timeout: Duration::from_secs(10),
+            session_ping_timeout: Duration::from_secs(600),
+            max_abandoned_calls: 1024,
             setup_timeout: Duration::from_secs(10),
         }
     }
