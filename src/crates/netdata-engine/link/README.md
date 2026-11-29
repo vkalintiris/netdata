@@ -581,6 +581,11 @@ Some values do not change with the account:
   of its two links. A link with 8 stalled calls holds about 2 MiB in the receiving engine, for any size of message.
 - 8 calls at the same time in each direction. A ninth call waits.
 
+The account counts the length of each message, not the memory that the engine uses for it. The memory is higher.
+In a check on real agents, an engine held 63 received messages of 1 MiB and used 79 MiB for them: tonic reads each
+message into a buffer that it grows. A call that waits held its window in 1.4 to 1.8 times 256 KiB: HTTP/2 keeps a
+buffer whole while a part of it is in use.
+
 The account does not count the copies that a service keeps: the object that it encodes from, and the messages that
 it decoded and keeps. A service that merges the replies of many children holds those replies, and must limit them.
 
