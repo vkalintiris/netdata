@@ -23,6 +23,7 @@
 //! `otel_ledger`); this crate owns only the entry point, the supervisor, and
 //! configuration loading.
 mod config;
+mod engine;
 mod lifeline;
 mod supervisor;
 

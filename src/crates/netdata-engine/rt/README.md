@@ -7,6 +7,15 @@ An engine uses this crate to become a node. The crate joins two parts:
 
 The link crate does not use the channel crate. This crate uses both.
 
+## Who uses it
+
+- The development probe (`netdata-engine-probe`).
+- The OpenTelemetry plugin (`otel-plugin`), when `NETDATA_OTEL_ENGINE_ENABLED=true`. The engine is off by default.
+  - The engine of the plugin gives no service of its own yet.
+  - It attaches to the agent and accepts link connections.
+  - It makes a link to the engine of the node that its agent streams to.
+  - It sends calls for nodes below it to the next hop.
+
 ## How an engine uses it
 
 1. Make a `NodeConfig`: the path of the agent's channel socket, a short name for the agent's logs, and a

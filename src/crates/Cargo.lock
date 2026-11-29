@@ -3142,6 +3142,8 @@ dependencies = [
  "ferryboat",
  "file-registry",
  "humantime",
+ "netdata-engine-link",
+ "netdata-engine-rt",
  "netdata-plugin-protocol",
  "netdata-plugin-rt",
  "netdata-plugin-types",

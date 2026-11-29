@@ -27,7 +27,8 @@
 //!
 //! Failure model: a worker failure is fatal to the plugin (the agent starts
 //! the whole process again, unless the plugin had sent it no data yet: then
-//! it leaves the plugin off until the agent itself restarts).
+//! it leaves the plugin off until the agent itself restarts). So is an
+//! engine that stops (`crate::engine`).
 
 use std::collections::HashMap;
 use std::process::Stdio;
@@ -271,6 +272,8 @@ enum Startup<T> {
     Answer(T),
     /// The agent asked the plugin to stop first; the reason, for the log.
     Stop(&'static str),
+    /// The engine stopped first ([`crate::engine::Engine::failed`]).
+    EngineFailed(anyhow::Error),
 }
 
 /// All supervisor IPC state: the agent connection, one ferryboat connection
@@ -300,6 +303,8 @@ struct Supervisor {
     /// never replies and is never cancelled.
     transactions: HashMap<String, Worker>,
     agent: AgentLink<tokio::io::Stdin, tokio::io::Stdout>,
+    /// Watched for a failure, which is fatal as a worker's is.
+    engine: crate::engine::Engine,
     /// Removes socket files on drop.
     #[allow(dead_code)]
     sockets: [SocketGuard; 3],
@@ -359,7 +364,7 @@ impl Supervisor {
             .await
             .context("failed to send Configure to ingestor")?;
 
-        let response = recv_during_startup(&mut self.ingestor, &mut self.agent)
+        let response = recv_during_startup(&mut self.ingestor, &mut self.agent, &self.engine)
             .await
             .context("ingestor handshake")?;
 
@@ -369,6 +374,7 @@ impl Supervisor {
             }
             Startup::Answer(other) => bail!("expected Ready from ingestor, got: {other:?}"),
             Startup::Stop(reason) => Ok(Startup::Stop(reason)),
+            Startup::EngineFailed(error) => Ok(Startup::EngineFailed(error)),
         }
     }
 
@@ -384,7 +390,7 @@ impl Supervisor {
             .await
             .context("failed to send Configure to ledger")?;
 
-        let response = recv_during_startup(&mut self.ledger, &mut self.agent)
+        let response = recv_during_startup(&mut self.ledger, &mut self.agent, &self.engine)
             .await
             .context("ledger handshake")?;
 
@@ -394,6 +400,7 @@ impl Supervisor {
             }
             Startup::Answer(other) => bail!("expected Ready from ledger, got: {other:?}"),
             Startup::Stop(reason) => Ok(Startup::Stop(reason)),
+            Startup::EngineFailed(error) => Ok(Startup::EngineFailed(error)),
         }
     }
 
@@ -615,10 +622,11 @@ impl Supervisor {
         self.ledger_child.kill().await;
     }
 
-    /// Main event loop: read from stdin + ingestor + ledger.
+    /// Main event loop: read from stdin + ingestor + ledger, and watch the
+    /// engine.
     ///
     /// Returns a human-readable reason when shutting down gracefully, or an
-    /// error if a worker disconnects unexpectedly.
+    /// error if a worker disconnects unexpectedly or the engine stops.
     ///
     /// We intentionally do not restart workers — the Netdata agent is
     /// responsible for restarting the entire plugin.
@@ -640,6 +648,7 @@ impl Supervisor {
                     let r = resp.context("ledger disconnected")?;
                     self.handle_ledger_response(r).await;
                 }
+                error = self.engine.failed() => return Err(error),
             }
         }
     }
@@ -647,7 +656,7 @@ impl Supervisor {
 
 /// Wait for `worker`'s answer to its `Configure`. Until it arrives, write a
 /// keepalive to the agent whenever one is due, and end the wait when the
-/// agent asks the plugin to stop.
+/// agent asks the plugin to stop or when `engine` fails.
 ///
 /// For the handshakes: a worker answers only when its start-up is over, which
 /// has no limit (the ledger indexes its whole backlog of WAL files, and waits
@@ -656,6 +665,7 @@ impl Supervisor {
 async fn recv_during_startup<S, R, I, O>(
     worker: &mut Connection<S, R>,
     agent: &mut AgentLink<I, O>,
+    engine: &crate::engine::Engine,
 ) -> anyhow::Result<Startup<R>>
 where
     S: Serialize + Send + 'static,
@@ -681,6 +691,7 @@ where
                     tracing::debug!("agent message during start-up, ignored: {message:?}");
                 }
             },
+            error = engine.failed() => return Ok(Startup::EngineFailed(error)),
         }
     }
 }
@@ -848,6 +859,10 @@ pub async fn run() -> anyhow::Result<()> {
         "NETDATA_REGISTRY_UNIQUE_ID",
     )?;
 
+    // Before the workers: an engine that cannot start stops the plugin
+    // before any worker runs.
+    let engine = crate::engine::Engine::start(nd_env.run_dir.as_deref())?;
+
     // Instance id: a fresh UUID per process. The agent restarts a crashed
     // plugin without changing NETDATA_INVOCATION_ID, so that value cannot tell
     // two plugin processes apart; a self-generated id gives each process a
@@ -889,6 +904,7 @@ pub async fn run() -> anyhow::Result<()> {
         // From here on a stop request is watched without a gap: by each
         // handshake below, then by the event loop.
         agent: AgentLink::new(tokio::io::stdin(), tokio::io::stdout())?,
+        engine,
         sockets: [writer_sock, ledger_sock, ingestor_sock],
     };
 
@@ -923,6 +939,7 @@ pub async fn run() -> anyhow::Result<()> {
             supervisor.stop_before_serving(reason).await;
             return Ok(());
         }
+        Startup::EngineFailed(error) => return Err(error),
     };
 
     let ingestor_declarations = match supervisor
@@ -935,6 +952,7 @@ pub async fn run() -> anyhow::Result<()> {
             supervisor.stop_before_serving(reason).await;
             return Ok(());
         }
+        Startup::EngineFailed(error) => return Err(error),
     };
 
     supervisor
@@ -978,6 +996,7 @@ mod tests {
         AgentLink, Startup, recv_during_startup, resolve_identity, worker_command,
         worker_malloc_arena_max,
     };
+    use crate::engine::Engine;
 
     /// The supervisor's and the worker's end of one connection.
     async fn connected(name: &str) -> (Connection<u32, u32>, Connection<u32, u32>) {
@@ -1030,7 +1049,7 @@ mod tests {
         });
         let (mut agent, _agent_writes, agent_reads) = agent_link();
 
-        let answer = recv_during_startup(&mut supervisor, &mut agent)
+        let answer = recv_during_startup(&mut supervisor, &mut agent, &Engine::off())
             .await
             .unwrap();
 
@@ -1049,7 +1068,7 @@ mod tests {
         let (mut agent, _agent_writes, agent_reads) = agent_link();
         drop(agent_reads);
 
-        let error = recv_during_startup(&mut supervisor, &mut agent)
+        let error = recv_during_startup(&mut supervisor, &mut agent, &Engine::off())
             .await
             .err()
             .unwrap();
@@ -1065,7 +1084,7 @@ mod tests {
         let (mut agent, mut agent_writes, _agent_reads) = agent_link();
         agent_writes.write_all(b"QUIT\n").await.unwrap();
 
-        let end = recv_during_startup(&mut supervisor, &mut agent)
+        let end = recv_during_startup(&mut supervisor, &mut agent, &Engine::off())
             .await
             .unwrap();
 
@@ -1078,7 +1097,7 @@ mod tests {
         let (mut agent, agent_writes, _agent_reads) = agent_link();
         drop(agent_writes);
 
-        let end = recv_during_startup(&mut supervisor, &mut agent)
+        let end = recv_during_startup(&mut supervisor, &mut agent, &Engine::off())
             .await
             .unwrap();
 
@@ -1095,7 +1114,7 @@ mod tests {
         let (mut agent, mut agent_writes, _agent_reads) = agent_link();
         agent_writes.write_all(b"QUIT\n").await.unwrap();
 
-        let end = recv_during_startup(&mut supervisor, &mut agent)
+        let end = recv_during_startup(&mut supervisor, &mut agent, &Engine::off())
             .await
             .unwrap();
 
@@ -1118,7 +1137,7 @@ mod tests {
             .await
             .unwrap();
 
-        let end = recv_during_startup(&mut supervisor, &mut agent)
+        let end = recv_during_startup(&mut supervisor, &mut agent, &Engine::off())
             .await
             .unwrap();
 

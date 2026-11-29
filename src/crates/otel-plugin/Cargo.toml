@@ -23,6 +23,8 @@ netdata-plugin-types = { workspace = true }
 otel-ledger = { workspace = true }
 otel-ingestor = { workspace = true }
 netdata-plugin-rt = { workspace = true }
+netdata-engine-link = { workspace = true }
+netdata-engine-rt = { workspace = true }
 # Process-level TLS crypto provider selection (see `main`).
 rustls = { workspace = true }
 sfsq-cli = { workspace = true }
