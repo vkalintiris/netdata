@@ -794,10 +794,47 @@ pub(crate) fn nonce() -> Result<[u8; NONCE_LEN], String> {
     Ok(nonce)
 }
 
+#[cfg(not(target_os = "macos"))]
 fn open_descriptors(pid: u32) -> Result<usize, String> {
     std::fs::read_dir(format!("/proc/{pid}/fd"))
         .map(|dir| dir.count())
         .map_err(|e| format!("/proc/{pid}/fd: {e}"))
+}
+
+// macOS has no /proc; the kernel lists a process's descriptors through proc_pidinfo.
+#[cfg(target_os = "macos")]
+fn open_descriptors(pid: u32) -> Result<usize, String> {
+    let entry = std::mem::size_of::<libc::proc_fdinfo>();
+    let pid = pid as libc::c_int;
+
+    // without a buffer it returns the room to allocate, with some to spare
+    let room =
+        unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
+    if room <= 0 {
+        return Err(format!(
+            "proc_pidinfo({pid}): {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+
+    let mut list: Vec<libc::proc_fdinfo> = Vec::with_capacity(room as usize / entry + 1);
+    let filled = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDLISTFDS,
+            0,
+            list.as_mut_ptr().cast(),
+            (list.capacity() * entry) as libc::c_int,
+        )
+    };
+    if filled <= 0 {
+        return Err(format!(
+            "proc_pidinfo({pid}): {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+
+    Ok(filled as usize / entry)
 }
 
 /// The status code of `GET /api/v1/info`, over plain TCP or TLS.

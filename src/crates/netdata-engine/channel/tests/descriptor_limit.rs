@@ -4,8 +4,12 @@
 //! The only test of this binary: it lowers the limit of open files of its
 //! process, which cargo runs apart from the other test binaries, so no other
 //! test runs with that limit.
+//!
+//! It runs on Linux and on macOS: what a kernel does with a descriptor that
+//! does not fit differs between systems, and the engine must stay attached on
+//! both.
 
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
 use std::sync::{Arc, Mutex};
@@ -188,7 +192,8 @@ async fn tcp_pair() -> (tokio::net::TcpStream, std::net::TcpStream) {
 /// The highest descriptor number open in this process.
 fn highest_fd() -> i32 {
     let mut highest = 0;
-    for entry in std::fs::read_dir("/proc/self/fd").unwrap() {
+    // On Linux and on macOS, the descriptors of the process that reads it.
+    for entry in std::fs::read_dir("/dev/fd").unwrap() {
         let name = entry.unwrap().file_name();
         if let Ok(fd) = name.to_string_lossy().parse::<i32>() {
             highest = highest.max(fd);
