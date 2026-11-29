@@ -11,7 +11,7 @@
 //!
 //! One check per run, one line: `PASS <number> <name>: <measurements>` or
 //! `FAIL <number> <name>: <measurements>; failed: <what>`. The check `idle`
-//! is one step of the search for the loss at which keepalive takes a slow
+//! is one step of the search for the loss at which a link takes a slow
 //! network for a dead one: it prints `SEARCH <profile>: ...` and judges
 //! nothing.
 
@@ -54,8 +54,7 @@ const ECHOES_IN_FLIGHT: usize = 8;
 const ECHO_DEADLINE: Duration = Duration::from_secs(10);
 const ECHO_PAYLOAD: usize = 1024;
 
-/// net-stream: 100 MiB in messages of the largest payload.
-const STREAM_BYTES: u64 = 100 * 1024 * 1024;
+const MIB: u64 = 1024 * 1024;
 
 /// net-blackhole.
 const BLACKHOLE_FOR: Duration = Duration::from_secs(40);
@@ -103,6 +102,10 @@ pub(crate) struct NetCheckArgs {
     /// net-stream: the time limit of each stream, seconds.
     #[arg(long, default_value_t = 1800)]
     stream_limit_secs: u64,
+    /// net-stream: the size of the stream, MiB, in messages of the largest
+    /// payload.
+    #[arg(long, default_value_t = 100)]
+    stream_mib: u64,
 }
 
 /// The `netcheck` command.
@@ -614,14 +617,24 @@ impl<'a> Net<'a> {
     // 64
 
     async fn stream(&self) -> Result<String, String> {
-        let (parent, child, _) = self.pair().await?;
+        let (parent, child, first) = self.pair().await?;
+        let c_side = record(
+            &child.manager,
+            PARENT_GUID,
+            netdata_engine_link::Direction::Dialled,
+        );
+        let p_side = record(
+            &parent.manager,
+            CHILD_GUID,
+            netdata_engine_link::Direction::Accepted,
+        );
         let channel = child
             .manager
             .channel(PARENT_GUID, Duration::ZERO)
             .await
             .map_err(|e| format!("no channel to P: {e}"))?;
         let limit = Duration::from_secs(self.args.stream_limit_secs);
-        let count = STREAM_BYTES.div_ceil(u64::from(LARGEST_COUNT_PAYLOAD));
+        let count = (self.args.stream_mib * MIB).div_ceil(u64::from(LARGEST_COUNT_PAYLOAD));
 
         let started = Instant::now();
         let mut got = Arrived {
@@ -650,13 +663,24 @@ impl<'a> Net<'a> {
         };
         let outcome = tokio::time::timeout(limit, read).await;
         let elapsed = started.elapsed();
+        let last = identity(&parent, &child);
+        let (c_losses, p_losses) = (c_side.losses(), p_side.losses());
         drop(child);
         drop(parent);
 
-        let mib = got.bytes as f64 / (1024.0 * 1024.0);
+        let mib = got.bytes as f64 / MIB as f64;
+        let same = match last {
+            Some(last) if last == first => format!("the same link at the end {}", self.name(last)),
+            Some(last) => format!(
+                "link {} at the start, {} at the end",
+                self.name(first),
+                self.name(last)
+            ),
+            None => "no link at the end".to_string(),
+        };
         let arrived = format!(
             "{} of {count} messages of {LARGEST_COUNT_PAYLOAD} bytes, {mib:.1} MiB in {}: {:.3} MiB/s; {}, {}; \
-             limit {}",
+             limit {}; {same}, links lost on C {c_losses}, on P {p_losses}",
             got.messages,
             secs(elapsed),
             mib / elapsed.as_secs_f64(),
@@ -696,6 +720,13 @@ impl<'a> Net<'a> {
         }
         if !got.sizes {
             failures.push("payloads of a wrong size".to_string());
+        }
+        // a slow link that is busy stays
+        if last != Some(first) {
+            failures.push("the link at the end is not the one at the start".to_string());
+        }
+        if c_losses + p_losses > 0 {
+            failures.push("a link was lost during the stream".to_string());
         }
         verdict(arrived, failures)
     }
@@ -1042,6 +1073,11 @@ impl<'a> Net<'a> {
             PARENT_GUID,
             netdata_engine_link::Direction::Dialled,
         );
+        let p_side = record(
+            &parent.manager,
+            CHILD_GUID,
+            netdata_engine_link::Direction::Accepted,
+        );
 
         let stop = Arc::new(AtomicBool::new(false));
         let mut workers = tokio::task::JoinSet::new();
@@ -1185,9 +1221,17 @@ impl<'a> Net<'a> {
             None => "no link".to_string(),
         };
         parts.push(format!(
-            "the link was replaced {} times ({replaced})",
-            c_side.losses()
+            "the link was replaced {} times ({replaced}); links lost on P {}",
+            c_side.losses(),
+            p_side.losses()
         ));
+        // a silence of 5 s is shorter than the 20 s a link lives through
+        if last != Some(first) || c_side.losses() + p_side.losses() > 0 {
+            failures.push("the link was replaced".to_string());
+        }
+        if lost > 0 {
+            failures.push(format!("{lost} calls ended as link lost"));
+        }
 
         drop(child);
         drop(parent);
