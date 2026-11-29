@@ -100,6 +100,16 @@ pub(crate) struct EngineArgs {
     /// Serve version 1 of the census only; by default the engine has versions 1 and 2.
     #[arg(long)]
     census_v1_only: bool,
+    /// The bytes of the engine's account for large received messages
+    /// (`ManagerConfig::message_account`); the library's value when absent.
+    /// For checks that need an account other than the default.
+    #[arg(long)]
+    message_account: Option<usize>,
+    /// The bytes of a link's part of the account (`LinkConfig::message_part`);
+    /// the library's value when absent. A small part makes a refused message
+    /// cheap: the sending engine builds the whole message before it refuses it.
+    #[arg(long)]
+    message_part: Option<usize>,
 }
 
 #[derive(clap::Args)]
@@ -135,6 +145,22 @@ pub(crate) fn engine(args: &EngineArgs) -> std::process::ExitCode {
         return std::process::ExitCode::FAILURE;
     }
 
+    let mut manager = netdata_engine_link::ManagerConfig::default();
+    if let Some(account) = args.message_account {
+        manager.message_account = account;
+    }
+    if let Some(part) = args.message_part {
+        manager.link.message_part = part;
+    }
+    // Manager::new panics on this; say it here instead.
+    if manager.link.message_part > manager.message_account {
+        eprintln!(
+            "the part of a link ({} bytes) is larger than the account ({} bytes)",
+            manager.link.message_part, manager.message_account
+        );
+        return std::process::ExitCode::FAILURE;
+    }
+
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -156,7 +182,7 @@ pub(crate) fn engine(args: &EngineArgs) -> std::process::ExitCode {
         let config = netdata_engine_rt::NodeConfig {
             socket: args.target.socket(),
             name: args.name.clone(),
-            manager: netdata_engine_link::ManagerConfig::default(),
+            manager,
         };
         let newest = match args.census_v1_only {
             true => netdata_engine_link::census::Version::V1,
