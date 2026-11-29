@@ -74,7 +74,8 @@ option(ENABLE_DBENGINE "Enable dbengine metrics storage" True)
 option(ENABLE_UNITTESTS "Build the unit tests and test tools behind netdata -W into the agent" True)
 option(ENABLE_DASHBOARD "Enable local dashboard" True)
 mark_as_advanced(ENABLE_DASHBOARD)
-cmake_dependent_option(ENABLE_ENGINE_CHANNEL "Enable the local channel between the agent and its engines" True "OS_LINUX" False)
+# On by default on Linux only; on macOS it can be switched on with -DENABLE_ENGINE_CHANNEL=On
+cmake_dependent_option(ENABLE_ENGINE_CHANNEL "Enable the local channel between the agent and its engines" ${OS_LINUX} "OS_LINUX OR OS_MACOS" False)
 
 # Data collection plugins
 option(ENABLE_PLUGIN_GO "Enable metric collectors written in Go" ${DEFAULT_FEATURE_STATE})

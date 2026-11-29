@@ -3,8 +3,8 @@
 The engine channel is the local connection between the Netdata Agent and the engines it serves (for example the
 OpenTelemetry plugin). One agent thread, `ENGINE_CHANNEL`, owns it. Only that thread reads and writes the sockets.
 
-The code is built only when the CMake option `ENABLE_ENGINE_CHANNEL` is on. It is on for Linux and off everywhere
-else for now.
+The code is built only when the CMake option `ENABLE_ENGINE_CHANNEL` is on. It is on for Linux by default. On macOS it
+is off by default and can be switched on with `-DENABLE_ENGINE_CHANNEL=On`. Elsewhere it is off.
 
 ## The socket
 
