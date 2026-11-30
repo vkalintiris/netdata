@@ -18,7 +18,8 @@
 //! - `StatsAcc` — adding the shards in any order, each with its source
 //!   index, gives `LogsShard::merge` of them in source order, including
 //!   the field table's lowest-index tier rule and a facet cap applied to
-//!   the complete sums only.
+//!   the complete sums only; and accumulators fed any partition of the
+//!   shards (empty parts included), merged in any order, give the same.
 use super::*;
 
 #[test]
@@ -344,4 +345,54 @@ fn merge_applies_the_tier_rule_and_the_facet_cap_to_the_complete_fold() {
     assert_eq!(counts, vec![vec![6, 1, 2], vec![0, 3, 0], vec![2, 0, 5]]);
     let unset: Vec<u64> = timeline.buckets.iter().map(|b| b.unset).collect();
     assert_eq!(unset, vec![0, 3, 6]);
+}
+
+#[test]
+fn accumulators_of_any_partition_merge_into_the_sequential_fold() {
+    // `run` gives each worker its own accumulator and merges them once all
+    // sources are in: every way of spreading the shards over three
+    // accumulators (some left empty), each fed in either order and merged
+    // in either order, must give the merge of the shards in source order.
+    let expected = LogsShard::merge(shards());
+    let parts = 3;
+    let mut assignments = 1;
+    for _ in 0..shards().len() {
+        assignments *= parts;
+    }
+    for assignment in 0..assignments {
+        // Shard `index` goes to part `(assignment / parts^index) % parts`.
+        let mut owner = Vec::new();
+        let mut rest = assignment;
+        for _ in 0..shards().len() {
+            owner.push(rest % parts);
+            rest /= parts;
+        }
+        for reverse_adds in [false, true] {
+            for reverse_merge in [false, true] {
+                let mut slots: Vec<Option<LogsShard>> = shards().into_iter().map(Some).collect();
+                let mut indexes: Vec<usize> = (0..slots.len()).collect();
+                if reverse_adds {
+                    indexes.reverse();
+                }
+                let mut accs: Vec<StatsAcc> = (0..parts).map(|_| StatsAcc::default()).collect();
+                for index in indexes {
+                    accs[owner[index]].add(index, slots[index].take().unwrap());
+                }
+                if reverse_merge {
+                    accs.reverse();
+                }
+                let mut merged = StatsAcc::default();
+                for acc in accs {
+                    merged.merge(acc);
+                }
+                let got = merged.finish();
+                let ctx =
+                    format!("{owner:?} reverse_adds={reverse_adds} reverse_merge={reverse_merge}");
+                assert_eq!(got.matched, expected.matched, "{ctx}");
+                assert_eq!(got.facets, expected.facets, "{ctx}");
+                assert_eq!(got.timeline, expected.timeline, "{ctx}");
+                assert_eq!(got.fields, expected.fields, "{ctx}");
+            }
+        }
+    }
 }

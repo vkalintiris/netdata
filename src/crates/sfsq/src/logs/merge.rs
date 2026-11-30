@@ -16,6 +16,8 @@
 
 use std::collections::BTreeMap;
 
+use rustc_hash::FxHashMap;
+
 /// Hard ceiling on the number of values a merged facet may carry.
 ///
 /// Per-shard facets are bounded by facet eligibility: a field must sit
@@ -47,6 +49,17 @@ impl FacetAcc {
             let bucket = self.by_field.entry(facet.field).or_default();
             for (value, count) in facet.values {
                 *bucket.entry(value).or_insert(0) += u64::from(count);
+            }
+        }
+    }
+
+    /// Fold another accumulator in: the same union and sums as adding its
+    /// facets here.
+    pub(crate) fn merge(&mut self, other: FacetAcc) {
+        for (field, values) in other.by_field {
+            let bucket = self.by_field.entry(field).or_default();
+            for (value, count) in values {
+                *bucket.entry(value).or_insert(0) += count;
             }
         }
     }
@@ -125,6 +138,34 @@ impl TimelineAcc {
         }
     }
 
+    /// Fold another accumulator in: the same sums as adding its timelines
+    /// here. Both must be on one grid, asserted as in [`add`](Self::add).
+    pub(crate) fn merge(&mut self, other: TimelineAcc) {
+        let Some(other) = other.sum else {
+            return;
+        };
+        let Some(sum) = &mut self.sum else {
+            self.sum = Some(other);
+            return;
+        };
+        assert_eq!(other.grid, sum.grid);
+        for (dimension, column) in other.counts {
+            match sum.counts.get_mut(&dimension) {
+                Some(totals) => {
+                    for (total, count) in totals.iter_mut().zip(&column) {
+                        *total += count;
+                    }
+                }
+                None => {
+                    sum.counts.insert(dimension, column);
+                }
+            }
+        }
+        for (total, unset) in sum.unset.iter_mut().zip(&other.unset) {
+            *total += unset;
+        }
+    }
+
     /// The summed timeline, dimensions sorted by name, or `None` if no
     /// timeline was added.
     pub(crate) fn finish(self) -> Option<sfst::Timeline> {
@@ -164,8 +205,9 @@ pub fn merge_timelines(per_file: Vec<sfst::Timeline>) -> Option<sfst::Timeline> 
     acc.finish()
 }
 
-/// Running union of per-shard field tables, keyed and sorted by field
-/// name (a file's table is tier-ordered; the merged one is not).
+/// Running union of per-shard field tables, keyed by field name and
+/// sorted by it when finished (a file's table is tier-ordered; the merged
+/// one is not).
 ///
 /// Keeps **every** field across **all** tiers: a field is
 /// `sfst::FieldTier::High` if it is high-card in *any* table, otherwise it
@@ -183,7 +225,9 @@ pub fn merge_timelines(per_file: Vec<sfst::Timeline>) -> Option<sfst::Timeline> 
 /// builds `available_fields`.
 #[derive(Debug, Default)]
 pub(crate) struct FieldTableAcc {
-    by_name: BTreeMap<String, FieldAcc>,
+    // Hashed rather than ordered: every field of every source is looked up
+    // here, and the order is only needed once, at `finish`.
+    by_name: FxHashMap<String, FieldAcc>,
 }
 
 #[derive(Debug)]
@@ -219,9 +263,31 @@ impl FieldTableAcc {
         }
     }
 
+    /// Fold another accumulator in: per field the max cardinality, high-card
+    /// in either, and the tier of the lower source index. Each source is
+    /// added to one accumulator only, so the two never hold the same index.
+    pub(crate) fn merge(&mut self, other: FieldTableAcc) {
+        for (name, theirs) in other.by_name {
+            match self.by_name.get_mut(name.as_str()) {
+                Some(acc) => {
+                    acc.cardinality = acc.cardinality.max(theirs.cardinality);
+                    acc.high |= theirs.high;
+                    if theirs.first.0 < acc.first.0 {
+                        acc.first = theirs.first;
+                    }
+                }
+                None => {
+                    self.by_name.insert(name, theirs);
+                }
+            }
+        }
+    }
+
     pub(crate) fn finish(self) -> sfst::FieldTable {
-        let mut fields = Vec::with_capacity(self.by_name.len());
-        for (name, acc) in self.by_name {
+        let mut by_name: Vec<(String, FieldAcc)> = self.by_name.into_iter().collect();
+        by_name.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        let mut fields = Vec::with_capacity(by_name.len());
+        for (name, acc) in by_name {
             let tier = if acc.high {
                 sfst::FieldTier::High
             } else {
