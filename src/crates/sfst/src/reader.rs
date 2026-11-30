@@ -16,7 +16,7 @@
 //! under `test-util` for fixtures, the `inspect` example, and
 //! `benches/decode.rs`.
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 
 use crate::PrefixMap;
 use chunk_file::container::{self, Container};
@@ -69,10 +69,96 @@ pub fn read_summary_path(path: &std::path::Path) -> Result<Summary, Error> {
 /// accessors. `benches/decode.rs` mirrors this exact pipeline for its
 /// baselines — keep the two in sync.
 pub(crate) fn unpack<T: DeserializeOwned>(data: &[u8]) -> Result<T, Error> {
-    let decompressed = zstd::decode_all(data).map_err(|e| Error::Zstd(e.to_string()))?;
+    let decompressed = decompress(data, None)?;
     let (val, _len) =
         bincode::serde::decode_from_slice(&decompressed, bincode::config::standard())?;
     Ok(val)
+}
+
+/// Capacity reserved up front from a frame's declared content size, at most:
+/// the header is not checked by the chunk's crc alone, so a larger claim is
+/// grown into as the output arrives rather than allocated on trust.
+const MAX_RESERVE_BYTES: usize = 64 << 20;
+
+/// Smallest growth step of the output while decompressing.
+const MIN_GROW_BYTES: usize = 64 << 10;
+
+thread_local! {
+    // A zstd context is about a hundred kilobytes: one per thread serves
+    // every chunk that thread decompresses.
+    static DECODER: RefCell<Option<zstd::stream::raw::Decoder<'static>>> =
+        const { RefCell::new(None) };
+}
+
+/// Decompress a whole chunk payload, one or more concatenated zstd frames,
+/// with the semantics of `zstd::decode_all` (a truncated last frame is an
+/// error) but written straight into the returned buffer: `decode_all` goes
+/// through an 8 KiB stack buffer, zero-fills the vector's spare capacity
+/// before each read and grows it from nothing. The buffer is sized from the
+/// first frame's content size when the frame carries one, else from `hint`,
+/// else from the compressed size; it still grows when that is short.
+/// Public under `test-util` so `benches/decode.rs` prices this pipeline.
+pub fn decompress(data: &[u8], hint: Option<usize>) -> Result<Vec<u8>, Error> {
+    use zstd::stream::raw::{InBuffer, Operation, OutBuffer};
+
+    let zstd_err = |e: std::io::Error| Error::Zstd(e.to_string());
+    let declared = zstd::zstd_safe::get_frame_content_size(data)
+        .ok()
+        .flatten()
+        .and_then(|size| usize::try_from(size).ok());
+    let reserve = match (declared, hint) {
+        (Some(size), _) => size.min(MAX_RESERVE_BYTES),
+        (None, Some(hint)) => hint,
+        (None, None) => data.len().saturating_mul(4),
+    };
+    let mut out = Vec::with_capacity(reserve.max(1));
+
+    DECODER.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let decoder = match &mut *slot {
+            Some(decoder) => decoder,
+            None => slot.insert(zstd::stream::raw::Decoder::new().map_err(zstd_err)?),
+        };
+        // A previous call that failed may have left a frame half read.
+        decoder.reinit().map_err(zstd_err)?;
+
+        let mut input = InBuffer::around(data);
+        let mut frame_done = false;
+        loop {
+            if out.len() == out.capacity() {
+                out.reserve(out.capacity().max(MIN_GROW_BYTES));
+            }
+            // A new frame follows a finished one: start a fresh session,
+            // as the stream decoder behind `decode_all` does.
+            if frame_done && input.pos() < data.len() {
+                decoder.reinit().map_err(zstd_err)?;
+                frame_done = false;
+            }
+            let pos = out.len();
+            let mut output = OutBuffer::around_pos(&mut out, pos);
+            let remaining = decoder.run(&mut input, &mut output).map_err(zstd_err)?;
+            let full = output.pos() == output.capacity();
+            if remaining == 0 {
+                frame_done = true;
+            }
+            if input.pos() == data.len() {
+                if frame_done {
+                    return Ok(());
+                }
+                // All input was given and zstd had room to write: the
+                // frame ends early.
+                if !full {
+                    return Err(Error::Zstd("incomplete frame".into()));
+                }
+            }
+        }
+    })?;
+    Ok(out)
+}
+
+thread_local! {
+    // The decompressed size of the last stream batch this thread read.
+    static LAST_BATCH_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Decode a whole `HF{i}` payload, framed or not: the zstd stream decoder
@@ -701,10 +787,16 @@ impl<'a> ChunkReader<'a> {
     /// chronological order; concatenating all batches in order yields the
     /// full chronological log stream.
     pub fn stream_batch(&self, index: u8) -> Result<StreamBatch, Error> {
-        let mut batch: StreamBatch = unpack(self.stream_batch_raw(index)?)?;
-        // `row_offsets` is `#[serde(skip)]`, so it deserializes empty —
-        // derive it from the decoded `row_lens` before the batch is used.
-        // A length mismatch is corruption the CRC cannot catch alone.
+        // The batch keeps the decompressed bytes and reads its rows' ids
+        // in place, so they are not copied out. Batches of one file are
+        // about the same size, so the last one sizes the next buffer.
+        let hint = LAST_BATCH_BYTES.get();
+        let bytes = decompress(self.stream_batch_raw(index)?, (hint > 0).then_some(hint))?;
+        LAST_BATCH_BYTES.set(bytes.len());
+        let mut batch = StreamBatch::decode(bytes)?;
+        // `row_offsets` is not serialized — derive it from the decoded
+        // `row_lens` before the batch is used. A length mismatch is
+        // corruption the CRC cannot catch alone.
         if !batch.rebuild_offsets() {
             return Err(Error::CorruptIndex(
                 "stream batch row lengths disagree with its kv bytes".into(),

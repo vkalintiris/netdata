@@ -403,7 +403,7 @@ impl<'a> Primary<'a> {
     /// decoder reads concatenated frames as one stream). The caller
     /// verified the chunk's crc32.
     pub(crate) fn whole(raw: &[u8]) -> Result<Self, Error> {
-        let buf = zstd::decode_all(raw).map_err(|e| Error::Zstd(e.to_string()))?;
+        let buf = crate::reader::decompress(raw, None)?;
         let layout = parse_tree(&buf).ok_or_else(|| corrupt("the tree does not parse".into()))?;
         let mut values = Vec::new();
         parse_values(&buf, layout.values_start, layout.count, &mut values, None)
