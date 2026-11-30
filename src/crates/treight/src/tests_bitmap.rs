@@ -24,6 +24,9 @@
 //! - A double `complement()` round-trips to the original set.
 //! - `union_many` is the fold of `or` over every mix of shapes and input
 //!   counts, and over normal parts alone it writes the fold's very bytes.
+//! - `and_range_counts` equals `and` followed by `range_cardinality`, for
+//!   scopes and values of every shape and form, overlapping values, one to
+//!   hundreds of values, and ranges of every kind; as a proptest too.
 //! - `from_range` holds exactly the range, follows the half-universe
 //!   complement rule, and stores the same bytes as the direct builder
 //!   over the stored set, exhaustively in small universes, at large ones
@@ -852,6 +855,189 @@ proptest! {
         prop_assert_eq!(
             union.iter(&out).collect::<Vec<_>>(),
             fold.iter(&fold_data).collect::<Vec<_>>()
+        );
+    }
+}
+
+// ── and_range_counts ──────────────────────────────────────────────
+
+/// Position ranges of every kind `and_range_counts` takes over `universe`:
+/// none, the whole universe, one position, a partition into uneven buckets
+/// with empty ones and edges inside leaf bytes, ranges with gaps between
+/// them, and ranges reaching past the universe.
+fn count_ranges(universe: u32) -> Vec<Vec<(u32, u32)>> {
+    let mut state = 0x2545_f491_4f6c_dd1du64 ^ universe as u64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let mut edges: Vec<u32> = (0..26)
+        .map(|_| (next() % (universe as u64 + 6)) as u32)
+        .collect();
+    edges.push(0);
+    edges.push(universe);
+    edges.push(universe);
+    edges.sort_unstable();
+    let partition = edges.windows(2).map(|w| (w[0], w[1])).collect();
+    let gaps = edges.chunks_exact(2).map(|w| (w[0], w[1])).collect();
+    let middle = universe / 3;
+    vec![
+        Vec::new(),
+        vec![(0, universe)],
+        vec![(middle, middle + 1)],
+        vec![(3, universe + 7)],
+        partition,
+        gaps,
+    ]
+}
+
+/// The reference: `and` per value, then `range_cardinality` per range.
+fn and_then_count(
+    scope: &(Bitmap, Vec<u8>),
+    values: &[(Bitmap, Vec<u8>)],
+    ranges: &[(u32, u32)],
+) -> Vec<u64> {
+    let mut counts = Vec::with_capacity(values.len() * ranges.len());
+    for (value, data) in values {
+        let mut out = Vec::new();
+        let both = value.and(data, &scope.0, &scope.1, &mut out);
+        for &(start, end) in ranges {
+            counts.push(both.range_cardinality(&out, start..end));
+        }
+    }
+    counts
+}
+
+fn counts_of(
+    scope: &(Bitmap, Vec<u8>),
+    values: &[(Bitmap, Vec<u8>)],
+    ranges: &[(u32, u32)],
+) -> Vec<u64> {
+    let parts: Vec<(Bitmap, &[u8])> = values.iter().map(|(b, d)| (*b, d.as_slice())).collect();
+    scope.0.and_range_counts(&scope.1, &parts, ranges)
+}
+
+#[test]
+fn test_and_range_counts_is_and_then_count() {
+    // A single leaf, a single full leaf, a root of height 2, a tree short of
+    // a power of eight, a deeper one, and one of six levels.
+    for universe in [1u32, 8, 50, 500, 5_000, 70_000] {
+        // Every shape of scope: empty, full, inverted, sparse, dense, one
+        // value, a range (inverted when it covers most of the universe).
+        let scopes = union_inputs(universe, 7, false);
+        for count in [1usize, 2, 7, 300] {
+            for normal_only in [false, true] {
+                let values = union_inputs(universe, count, normal_only);
+                for scope in &scopes {
+                    for ranges in count_ranges(universe) {
+                        assert_eq!(
+                            counts_of(scope, &values, &ranges),
+                            and_then_count(scope, &values, &ranges),
+                            "universe {universe}, {count} values, normal only: {normal_only}, \
+                             scope inverted: {}, ranges {ranges:?}",
+                            scope.0.is_inverted()
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Values that share positions, as the values of a multi-valued field do,
+/// under scopes in both forms.
+#[test]
+fn test_and_range_counts_overlapping_values() {
+    let universe = 4_000;
+    let mut values = Vec::new();
+    for step in [2u32, 3, 5, 7, 64, 512] {
+        let mut data = Vec::new();
+        let bitmap =
+            Bitmap::from_sorted_iter((0..universe).step_by(step as usize), universe, &mut data);
+        values.push((bitmap, data));
+        let mut data = Vec::new();
+        let bitmap = Bitmap::from_sorted_iter_complemented(
+            (1..universe).step_by(step as usize),
+            universe,
+            &mut data,
+        );
+        values.push((bitmap, data));
+    }
+    let mut data = Vec::new();
+    let sparse =
+        Bitmap::from_sorted_iter((0..universe).filter(|p| p % 11 < 4), universe, &mut data);
+    let sparse = (sparse, data);
+    let mut data = Vec::new();
+    let holes =
+        Bitmap::from_sorted_iter_complemented((0..universe).step_by(13), universe, &mut data);
+    let holes = (holes, data);
+    for scope in [&sparse, &holes] {
+        for ranges in count_ranges(universe) {
+            assert_eq!(
+                counts_of(scope, &values, &ranges),
+                and_then_count(scope, &values, &ranges),
+                "scope inverted: {}, ranges {ranges:?}",
+                scope.0.is_inverted()
+            );
+        }
+    }
+}
+
+/// Universe sizes are checked as `and` checks them: an empty or full
+/// operand short-circuits without a check, two stored trees must match.
+#[test]
+fn test_and_range_counts_universe_checks() {
+    let mut scope_data = Vec::new();
+    let scope = Bitmap::from_sorted_iter([1, 50].into_iter(), 100, &mut scope_data);
+    let mut value_data = Vec::new();
+    let value = Bitmap::from_sorted_iter([1, 150].into_iter(), 200, &mut value_data);
+    let empty = Bitmap::empty(200);
+    let full = Bitmap::full(200);
+    let counts = scope.and_range_counts(&scope_data, &[(empty, &[]), (full, &[])], &[(0, 100)]);
+    assert_eq!(counts, vec![0, 2]);
+    // `and` checks before any range is counted, so no range is needed.
+    for ranges in [&[(0, 100)][..], &[]] {
+        let mismatch = std::panic::catch_unwind(|| {
+            scope.and_range_counts(&scope_data, &[(value, &value_data)], ranges)
+        });
+        assert!(mismatch.is_err());
+    }
+}
+
+proptest! {
+    #[test]
+    fn prop_and_range_counts_is_and_then_count(
+        scope in (prop::collection::btree_set(0u32..3_000, 0..400), any::<bool>()),
+        sets in prop::collection::vec(
+            (prop::collection::btree_set(0u32..3_000, 0..300), any::<bool>()),
+            0..24,
+        ),
+        mut edges in prop::collection::vec(0u32..3_010, 0..40),
+        contiguous in any::<bool>(),
+    ) {
+        let universe = 3_000;
+        let build = |values: &std::collections::BTreeSet<u32>, invert: bool| {
+            let mut data = Vec::new();
+            let bitmap = if invert {
+                Bitmap::from_sorted_iter_complemented(values.iter().copied(), universe, &mut data)
+            } else {
+                Bitmap::from_sorted_iter(values.iter().copied(), universe, &mut data)
+            };
+            (bitmap, data)
+        };
+        let scope = build(&scope.0, scope.1);
+        let values: Vec<_> = sets.iter().map(|(set, invert)| build(set, *invert)).collect();
+        edges.sort_unstable();
+        let ranges: Vec<(u32, u32)> = if contiguous {
+            edges.windows(2).map(|w| (w[0], w[1])).collect()
+        } else {
+            edges.chunks_exact(2).map(|w| (w[0], w[1])).collect()
+        };
+        prop_assert_eq!(
+            counts_of(&scope, &values, &ranges),
+            and_then_count(&scope, &values, &ranges)
         );
     }
 }
