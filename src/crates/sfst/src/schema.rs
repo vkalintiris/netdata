@@ -504,25 +504,50 @@ impl SchemaTree {
     /// missing `LeafStats` are skipped defensively (a well-formed tree has
     /// stats on every leaf).
     pub fn derive_field_table(&self) -> FieldTable {
-        use std::collections::BTreeMap;
-        // BTreeMap keyed by (tier, name) yields the canonical
-        // low→mid→high-then-by-name order directly.
-        let mut by_path: BTreeMap<(FieldTier, String), LeafStats> = BTreeMap::new();
-        for (id, node) in self.iter() {
+        // Every file's table is derived when the file is opened, so the paths
+        // are rendered in one pass into one buffer instead of walking up from
+        // each leaf: a parent precedes its children (`validate`), so its
+        // path is already there when a child extends it.
+        let mut text = String::new();
+        let mut spans: Vec<std::ops::Range<usize>> = Vec::with_capacity(self.nodes.len());
+        let mut leaves: Vec<(FieldTier, String, LeafStats)> = Vec::new();
+        for node in &self.nodes {
+            let start = text.len();
+            if let Some(edge) = &node.edge {
+                let parent = spans[edge.parent as usize].clone();
+                text.extend_from_within(parent.clone());
+                match &edge.step {
+                    Step::Field(name) => {
+                        if !parent.is_empty() {
+                            text.push('.');
+                        }
+                        text.push_str(name);
+                    }
+                    Step::ArrayElem => text.push_str("[]"),
+                }
+            }
+            spans.push(start..text.len());
             if !node.kind.is_leaf() {
                 continue;
             }
-            let Some(stats) = node.leaf else { continue };
-            by_path.entry((stats.tier, self.path(id))).or_insert(stats);
+            if let Some(stats) = node.leaf {
+                leaves.push((stats.tier, text[start..].to_owned(), stats));
+            }
         }
-        by_path
-            .into_iter()
-            .map(|((_, name), stats)| FieldEntry {
+
+        // The canonical low→mid→high-then-by-name order; the sort is stable,
+        // so of a repeated (tier, path) the first leaf's stats are kept.
+        leaves.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+        leaves.dedup_by(|later, kept| later.0 == kept.0 && later.1 == kept.1);
+        let mut fields = Vec::with_capacity(leaves.len());
+        for (_, name, stats) in leaves {
+            fields.push(FieldEntry {
                 name,
                 cardinality: stats.cardinality,
                 tier: stats.tier,
-            })
-            .collect()
+            });
+        }
+        FieldTable(fields)
     }
 
     /// Every leaf path with the set of leaf kinds it holds — all a file
