@@ -25,6 +25,7 @@ use std::ops::ControlFlow;
 use crate::PrefixMap;
 use crate::reader::ChunkReader;
 
+mod evaluation;
 mod kv_resolver;
 mod rollup_resolver;
 mod session;
@@ -32,6 +33,7 @@ mod trace_plan;
 
 use kv_resolver::KvResolver;
 
+pub use evaluation::{DecodedChunks, FileQuery};
 use rollup_resolver::RollupRefMemo;
 pub use rollup_resolver::{RollupRefOutcome, RollupRefResolver};
 pub use session::{PartEvidence, RollupEvidence, TraceFileSession};
@@ -745,7 +747,15 @@ impl<'a> IndexReader<'a> {
         &self,
         positions: &[u32],
     ) -> Result<Vec<crate::MaterializedRow>, crate::Error> {
-        let timestamps = self.load_timestamps()?;
+        self.materialize_rows_in(None, positions)
+    }
+
+    fn materialize_rows_in(
+        &self,
+        chunks: Option<&DecodedChunks>,
+        positions: &[u32],
+    ) -> Result<Vec<crate::MaterializedRow>, crate::Error> {
+        let timestamps = self.timestamps_in(chunks)?;
         let total = self.summary.record_count;
         let batch_size = crate::stream_batch_size(total);
 
@@ -1009,10 +1019,19 @@ impl<'a> IndexReader<'a> {
         filter: &Filter,
         query: Option<&str>,
     ) -> Result<BitmapFilter, crate::Error> {
+        self.compile_filter_in(None, filter, query)
+    }
+
+    fn compile_filter_in(
+        &self,
+        chunks: Option<&DecodedChunks>,
+        filter: &Filter,
+        query: Option<&str>,
+    ) -> Result<BitmapFilter, crate::Error> {
         let universe = self.summary.record_count;
         let mut per_field: Vec<(String, PosSet)> = Vec::new();
         for (field, values) in filter.iter() {
-            per_field.push((field.clone(), self.field_values_or(field, values)?));
+            per_field.push((field.clone(), self.field_values_or(chunks, field, values)?));
         }
         // full = AND of every field; an empty filter is the full range.
         let mut full: Option<PosSet> = None;
@@ -1037,7 +1056,7 @@ impl<'a> IndexReader<'a> {
         let query_set = match query {
             Some(src) => {
                 let regex = crate::query::compile_query(src)?;
-                let set = self.query_positions(&regex)?;
+                let set = self.query_positions(chunks, &regex)?;
                 full.and_assign(&set);
                 Some(set)
             }
@@ -1060,8 +1079,17 @@ impl<'a> IndexReader<'a> {
         filter: &BitmapFilter,
         window_ns: std::ops::Range<i64>,
     ) -> Result<u64, crate::Error> {
+        self.matched_count_in(None, filter, window_ns)
+    }
+
+    fn matched_count_in(
+        &self,
+        chunks: Option<&DecodedChunks>,
+        filter: &BitmapFilter,
+        window_ns: std::ops::Range<i64>,
+    ) -> Result<u64, crate::Error> {
         let total = self.summary.record_count;
-        let (lo, hi) = self.range_positions(window_ns)?;
+        let (lo, hi) = self.window_positions(chunks, window_ns)?;
         let mut set = filter.full().clone();
         set.and_assign(&PosSet::range(lo, hi, total));
         Ok(set.len())
@@ -1076,23 +1104,32 @@ impl<'a> IndexReader<'a> {
         filter: &BitmapFilter,
         window_ns: std::ops::Range<i64>,
     ) -> Result<Vec<u32>, crate::Error> {
+        self.matched_positions_in(None, filter, window_ns)
+    }
+
+    fn matched_positions_in(
+        &self,
+        chunks: Option<&DecodedChunks>,
+        filter: &BitmapFilter,
+        window_ns: std::ops::Range<i64>,
+    ) -> Result<Vec<u32>, crate::Error> {
         let total = self.summary.record_count;
-        let (lo, hi) = self.range_positions(window_ns)?;
+        let (lo, hi) = self.window_positions(chunks, window_ns)?;
         let mut set = filter.full().clone();
         set.and_assign(&PosSet::range(lo, hi, total));
         Ok(set.iter().collect())
     }
 
     /// Position range `[lo, hi)` whose timestamps fall in `window_ns`
-    /// (`[start, end)`), via `partition_point` on the chronological
-    /// timestamps. Clamps naturally when the window extends past the
-    /// file's range; the windowed query paths use it to count directly on
-    /// the on-disk bitmaps via `treight::Bitmap::range_cardinality`.
+    /// (`[start, end)`), as [`Timestamps::window`] gives it. Clamps
+    /// naturally when the window extends past the file's range; the
+    /// windowed query paths use it to count directly on the on-disk bitmaps
+    /// via `treight::Bitmap::range_cardinality`.
     pub fn range_positions(
         &self,
         window_ns: std::ops::Range<i64>,
     ) -> Result<(u32, u32), crate::Error> {
-        Ok(self.load_timestamps()?.window(window_ns))
+        self.window_positions(None, window_ns)
     }
 
     /// Compute per-field value counts for the UI's facet sidebar.
@@ -1121,8 +1158,18 @@ impl<'a> IndexReader<'a> {
         filter: &BitmapFilter,
         window_ns: std::ops::Range<i64>,
     ) -> Result<Vec<FacetResult>, crate::Error> {
+        self.facets_in(None, fields, filter, window_ns)
+    }
+
+    fn facets_in<S: AsRef<str>>(
+        &self,
+        chunks: Option<&DecodedChunks>,
+        fields: &[S],
+        filter: &BitmapFilter,
+        window_ns: std::ops::Range<i64>,
+    ) -> Result<Vec<FacetResult>, crate::Error> {
         let total = self.summary.record_count;
-        let (lo, hi) = self.range_positions(window_ns)?;
+        let (lo, hi) = self.window_positions(chunks, window_ns)?;
         let range_set = PosSet::range(lo, hi, total);
 
         // Full filtered set in the window; reused by every facet whose
@@ -1141,13 +1188,13 @@ impl<'a> IndexReader<'a> {
             // on-disk bitmap — no per-value intersection (the hot path for
             // unfiltered / single-field-filtered queries).
             let values = if filter.is_unconstrained(field) {
-                self.value_counts_in_range(field, lo, hi)?
+                self.value_counts_in_range(chunks, field, lo, hi)?
             } else if filter.contains_field(field) {
                 let mut scope = filter.without(field);
                 scope.and_assign(&range_set);
-                self.value_counts_under(field, &scope)?
+                self.value_counts_under(chunks, field, &scope)?
             } else {
-                self.value_counts_under(field, &full_set)?
+                self.value_counts_under(chunks, field, &full_set)?
             };
             results.push(FacetResult {
                 field: field.to_string(),
@@ -1182,6 +1229,16 @@ impl<'a> IndexReader<'a> {
         filter: &BitmapFilter,
         grid: Grid,
     ) -> Result<Timeline, crate::Error> {
+        self.timeline_in(None, field, filter, grid)
+    }
+
+    fn timeline_in(
+        &self,
+        chunks: Option<&DecodedChunks>,
+        field: &str,
+        filter: &BitmapFilter,
+        grid: Grid,
+    ) -> Result<Timeline, crate::Error> {
         if grid.bucket_width_ns <= 0 {
             return Err(crate::Error::InvalidBucketWidth(grid.bucket_width_ns));
         }
@@ -1195,7 +1252,7 @@ impl<'a> IndexReader<'a> {
 
         // Per-bucket position ranges `[pos_lo, pos_hi)`, clamped naturally:
         // a grid extending past the file's range yields empty outer buckets.
-        let bucket_ranges = self.load_timestamps()?.bucket_ranges(grid);
+        let bucket_ranges = self.bucket_positions(chunks, grid)?;
 
         // Enumerate the field's values into dimensions + per-bucket counts
         // (dimension-major; transposed below). An absent field leaves both
@@ -1219,7 +1276,7 @@ impl<'a> IndexReader<'a> {
                 }
             }
             Some(FieldLocation::Mid(idx)) => {
-                let chunk = self.sfst.mid_field(idx)?;
+                let chunk = self.mid_field_in(chunks, idx)?;
                 chunk.for_each(|kv_bytes, bv| {
                     dimensions.push(String::from_utf8_lossy(&kv_bytes[prefix_len..]).into_owned());
                     dim_counts.push(bucket_counts(bv, fast, filter_set, &bucket_ranges));
@@ -1274,8 +1331,7 @@ impl<'a> IndexReader<'a> {
     ) -> Result<Vec<u64>, crate::Error> {
         let full = filter.full();
         Ok(self
-            .load_timestamps()?
-            .bucket_ranges(grid)
+            .bucket_positions(None, grid)?
             .into_iter()
             .map(|(lo, hi)| full.range_cardinality(lo, hi))
             .collect())
@@ -1320,7 +1376,12 @@ impl<'a> IndexReader<'a> {
     ///
     /// A malformed pattern is a hard failure ([`crate::Error::InvalidPattern`]),
     /// not "matches nothing" — validate patterns at the request boundary.
-    fn field_values_or(&self, field: &str, matchers: &[Matcher]) -> Result<PosSet, crate::Error> {
+    fn field_values_or(
+        &self,
+        chunks: Option<&DecodedChunks>,
+        field: &str,
+        matchers: &[Matcher],
+    ) -> Result<PosSet, crate::Error> {
         let total = self.summary.record_count;
         let location = match self.locate_field(field) {
             Some(loc) => loc,
@@ -1368,7 +1429,7 @@ impl<'a> IndexReader<'a> {
                 Ok(result)
             }
             FieldLocation::Mid(idx) => {
-                let chunk = self.sfst.mid_field(idx)?;
+                let chunk = self.mid_field_in(chunks, idx)?;
                 let mut result = PosSet::empty(total);
                 for value in &exacts {
                     let kv = format!("{field}={value}");
@@ -1408,7 +1469,11 @@ impl<'a> IndexReader<'a> {
     /// stream batches (as in [`field_values_or`](Self::field_values_or)).
     /// This is a full distinct-key scan — the inherent cost of field-less
     /// full text without a token index.
-    fn query_positions(&self, query: &regex::bytes::Regex) -> Result<PosSet, crate::Error> {
+    fn query_positions(
+        &self,
+        chunks: Option<&DecodedChunks>,
+        query: &regex::bytes::Regex,
+    ) -> Result<PosSet, crate::Error> {
         let total = self.summary.record_count;
         let mut result = PosSet::empty(total);
 
@@ -1435,7 +1500,7 @@ impl<'a> IndexReader<'a> {
             match field.tier {
                 FieldTier::Low => {}
                 FieldTier::Mid => {
-                    let chunk = self.sfst.mid_field(ti)?;
+                    let chunk = self.mid_field_in(chunks, ti)?;
                     chunk.for_each(|kv_bytes, bv| {
                         if query.is_match(kv_bytes) {
                             result.or_assign(&PosSet::from_value(bv));
@@ -1577,6 +1642,7 @@ impl<'a> IndexReader<'a> {
     /// [`crate::Error::HighCardFacet`] as appropriate.
     fn value_counts_under(
         &self,
+        chunks: Option<&DecodedChunks>,
         field: &str,
         scope: &PosSet,
     ) -> Result<Vec<(String, u32)>, crate::Error> {
@@ -1600,7 +1666,7 @@ impl<'a> IndexReader<'a> {
                 }
             }
             FieldLocation::Mid(idx) => {
-                let chunk = self.sfst.mid_field(idx)?;
+                let chunk = self.mid_field_in(chunks, idx)?;
                 chunk.for_each(|kv_bytes, bv| {
                     let value = String::from_utf8_lossy(&kv_bytes[prefix_len..]).into_owned();
                     let mut set = PosSet::from_value(bv);
@@ -1626,6 +1692,7 @@ impl<'a> IndexReader<'a> {
     /// range. Errors as [`value_counts_under`](Self::value_counts_under).
     fn value_counts_in_range(
         &self,
+        chunks: Option<&DecodedChunks>,
         field: &str,
         lo: u32,
         hi: u32,
@@ -1648,7 +1715,7 @@ impl<'a> IndexReader<'a> {
                 }
             }
             FieldLocation::Mid(idx) => {
-                let chunk = self.sfst.mid_field(idx)?;
+                let chunk = self.mid_field_in(chunks, idx)?;
                 chunk.for_each(|kv_bytes, bv| {
                     let count = bv.desc.range_cardinality(&bv.data, lo..hi) as u32;
                     if count > 0 {
