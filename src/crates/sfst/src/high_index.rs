@@ -290,10 +290,11 @@ fn frame_high_field(
 
 /// A framed `HF{i}` payload with its validated `HX{i}` index: the keys can
 /// be read one block at a time. The payload is not hashed as a chunk (that
-/// would read every page of it); each frame verifies its own checksum when
-/// its block is decoded, and opening reads only the payload's length.
+/// would read every page of it); each frame is read and verifies its own
+/// checksum when its block is decoded, and opening reads only the payload's
+/// length.
 pub(crate) struct FramedDict<'a> {
-    payload: &'a [u8],
+    payload: chunk_file::Bytes<'a>,
     index: HighFieldIndex,
     /// Start of each block's separator in `index.separators`, then its end.
     separator_starts: Vec<usize>,
@@ -408,7 +409,11 @@ fn corrupt(what: String) -> Error {
 impl<'a> FramedDict<'a> {
     /// Validate the `HX{i}` payload `packed_index` against the `HF{i}`
     /// payload it indexes.
-    pub(crate) fn open(payload: &'a [u8], packed_index: &[u8]) -> Result<Self, Error> {
+    pub(crate) fn open(
+        payload: impl Into<chunk_file::Bytes<'a>>,
+        packed_index: &[u8],
+    ) -> Result<Self, Error> {
+        let payload = payload.into();
         let index: HighFieldIndex = crate::reader::unpack(packed_index)?;
         let blocks = index.first_ordinals.len();
         if blocks == 0 {
@@ -544,11 +549,12 @@ impl<'a> FramedDict<'a> {
     }
 
     fn frame(&self, frames: &[u64], b: usize) -> Result<&'a [u8], Error> {
-        usize::try_from(frames[b])
+        let frame = usize::try_from(frames[b])
             .ok()
             .zip(usize::try_from(frames[b + 1]).ok())
             .and_then(|(start, end)| self.payload.get(start..end))
-            .ok_or_else(|| corrupt("frame outside the payload".into()))
+            .ok_or_else(|| corrupt("frame outside the payload".into()))?;
+        Ok(frame.read()?)
     }
 
     /// Decode block `b` into `out` (nothing to do when `out` holds it).

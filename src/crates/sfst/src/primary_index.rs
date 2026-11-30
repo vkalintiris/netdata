@@ -363,10 +363,10 @@ enum Values<'a> {
 }
 
 /// A framed `PRIM` payload with its validated index. The payload is not
-/// hashed as a chunk (that would read every page of it); each frame
-/// verifies its own checksum when it is decoded.
+/// hashed as a chunk (that would read every page of it); each frame is
+/// read and verifies its own checksum when it is decoded.
 struct Framed<'a> {
-    payload: &'a [u8],
+    payload: chunk_file::Bytes<'a>,
     index: PrimaryIndex,
     groups: Vec<OnceCell<Group>>,
 }
@@ -418,7 +418,11 @@ impl<'a> Primary<'a> {
     /// Open a framed `PRIM` `payload` through its `PRIX` payload
     /// `packed_index`, decoding the tree alone. The index is validated
     /// against the payload and the tree.
-    pub(crate) fn framed(payload: &'a [u8], packed_index: &[u8]) -> Result<Self, Error> {
+    pub(crate) fn framed(
+        payload: impl Into<chunk_file::Bytes<'a>>,
+        packed_index: &[u8],
+    ) -> Result<Self, Error> {
+        let payload = payload.into();
         let index: PrimaryIndex = crate::reader::unpack(packed_index)?;
         let groups = index.first_ordinals.len();
         if groups == 0 {
@@ -453,7 +457,7 @@ impl<'a> Primary<'a> {
             .filter(|&b| b <= u32::MAX as usize)
             .ok_or_else(|| corrupt("tree bytes out of range".into()))?;
 
-        let frame = &payload[..index.group_frames[0] as usize];
+        let frame = frame_of(payload, 0..index.group_frames[0] as usize)?;
         let mut buf = Vec::new();
         decode_frame(frame, &mut buf, tree_bytes, "tree")?;
         let layout = parse_tree(&buf)
@@ -598,6 +602,12 @@ impl<'a> Primary<'a> {
     }
 }
 
+/// The bytes of a frame at `range` of the payload, validated at open to
+/// lie within it.
+fn frame_of(payload: chunk_file::Bytes<'_>, range: Range<usize>) -> Result<&[u8], Error> {
+    Ok(payload.get(range).expect("validated at open").read()?)
+}
+
 /// The value `span` of decoded `bytes`.
 fn span_ref(bytes: &[u8], span: ValueSpan) -> BitmapRef<'_> {
     BitmapRef {
@@ -621,8 +631,10 @@ impl Framed<'_> {
     fn decode_group(&self, g: usize) -> Result<Group, Error> {
         let index = &self.index;
         // Validated at open: increasing, within the payload and within u32.
-        let frame =
-            &self.payload[index.group_frames[g] as usize..index.group_frames[g + 1] as usize];
+        let frame = frame_of(
+            self.payload,
+            index.group_frames[g] as usize..index.group_frames[g + 1] as usize,
+        )?;
         let size = (index.value_byte_starts[g + 1] - index.value_byte_starts[g]) as usize;
         let count = index
             .first_ordinals

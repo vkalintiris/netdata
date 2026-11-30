@@ -66,7 +66,13 @@ pub struct MetaReader<'a> {
 impl<'a> MetaReader<'a> {
     /// Open a split-FST index from a byte slice, decoding the summary only.
     pub fn open(data: &'a [u8]) -> Result<Self, crate::Error> {
-        let sfst = ChunkReader::open(data)?;
+        Self::open_bytes(chunk_file::Bytes::Slice(data))
+    }
+
+    /// [`open`](Self::open) over any [`chunk_file::Bytes`], such as a file
+    /// read on demand ([`chunk_file::Image`]).
+    pub fn open_bytes(data: chunk_file::Bytes<'a>) -> Result<Self, crate::Error> {
+        let sfst = ChunkReader::open_bytes(data)?;
         let summary = sfst.summary()?;
         Ok(Self { sfst, summary })
     }
@@ -350,6 +356,12 @@ impl<'a> IndexReader<'a> {
     /// stream batches) decodes lazily, on the accessor that needs it.
     pub fn open(data: &'a [u8]) -> Result<Self, crate::Error> {
         MetaReader::open(data)?.into_index_reader()
+    }
+
+    /// [`open`](Self::open) over any [`chunk_file::Bytes`], such as a file
+    /// read on demand ([`chunk_file::Image`]).
+    pub fn open_bytes(data: chunk_file::Bytes<'a>) -> Result<Self, crate::Error> {
+        MetaReader::open_bytes(data)?.into_index_reader()
     }
 
     /// Drop the primary dictionary and keep the metadata view (summary
@@ -2207,4 +2219,4 @@ fn field_table_tiered(fields: &[FieldEntry]) -> impl Iterator<Item = (&FieldEntr
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

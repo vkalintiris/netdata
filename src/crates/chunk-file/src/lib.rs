@@ -71,7 +71,10 @@
 //! container with an arbitrary envelope version for its heal test). The
 //! raw codec layer has no external consumer.
 
+pub mod bytes;
 pub mod container;
+
+pub use bytes::{Bytes, Image};
 
 use std::collections::VecDeque;
 use std::io::Write;
@@ -258,29 +261,44 @@ impl<'a> Toc<'a> {
     /// zero end-marker id — so a corrupt TOC is rejected at parse time,
     /// not discovered as a bogus slice later.
     pub fn parse(file: &'a [u8], toc_offset: usize, num_chunks: u32) -> Result<Self, Error> {
+        Self::parse_within(file, file.len(), toc_offset, num_chunks)
+    }
+
+    /// [`parse`](Toc::parse) for a file of `file_len` bytes of which only
+    /// `prefix`, its first bytes, is in memory: the offsets are validated
+    /// against `file_len`, and `prefix` must hold the whole TOC.
+    pub fn parse_within(
+        prefix: &'a [u8],
+        file_len: usize,
+        toc_offset: usize,
+        num_chunks: u32,
+    ) -> Result<Self, Error> {
         let n = num_chunks as usize;
         // Size the TOC in u64 so a hostile num_chunks can't wrap usize
         // on 32-bit targets (u32::MAX entries × 12 exceeds u32 range);
         // the cast below is safe once the length check bounds it by the
         // file size.
         let toc_size_u64 = (num_chunks as u64 + 1) * size_of::<TocEntry>() as u64;
-        if (file.len() as u64) < toc_offset as u64 + toc_size_u64 {
+        if (file_len as u64) < toc_offset as u64 + toc_size_u64 {
             return Err(Error::TocTooShort {
                 expected: usize::try_from(toc_size_u64).unwrap_or(usize::MAX),
-                actual: file.len().saturating_sub(toc_offset),
+                actual: file_len.saturating_sub(toc_offset),
             });
         }
         let toc_size = toc_size_u64 as usize;
         let toc_end = toc_offset + toc_size;
 
-        let toc_bytes = &file[toc_offset..toc_end];
+        let toc_bytes = prefix.get(toc_offset..toc_end).ok_or(Error::TocTooShort {
+            expected: toc_size,
+            actual: prefix.len().saturating_sub(toc_offset),
+        })?;
         let entries: Ref<&[u8], [TocEntry]> =
             Ref::from_bytes(toc_bytes).map_err(|_| Error::TocTooShort {
                 expected: toc_size,
                 actual: toc_bytes.len(),
             })?;
 
-        let data_len = file.len();
+        let data_len = file_len;
         let num_entries = entries.len(); // N + 1 (chunks + end marker)
         if entries[0].offset() < toc_end as u64 {
             return Err(Error::ChunkOverlapsToc {
