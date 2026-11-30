@@ -1,12 +1,15 @@
-//! A [`FileQuery`] over one [`DecodedChunks`] answers every question as
-//! the reader's own methods do, when the questions share chunks: a filter
-//! on a low, a mid and a high-card field plus a full-text query, then the
-//! statistics and the page work over it.
+//! - A [`FileQuery`] over one [`DecodedChunks`] answers every question as
+//!   the reader's own methods do, when the questions share chunks: a filter
+//!   on a low, a mid and a high-card field plus a full-text query, then the
+//!   statistics and the page work over it.
+//! - Position ranges from the per-second count table equal the ones from
+//!   `TIMS` for whole-second edges; other edges, and tables that fail a
+//!   validity check, take `TIMS`.
 
 use bumpalo::Bump;
 
-use super::DecodedChunks;
-use crate::{Filter, Grid, IndexReader, IndexWriter, RowIndex};
+use super::{DecodedChunks, table_lower_bounds};
+use crate::{Filter, Grid, Histogram, IndexReader, IndexWriter, RowIndex};
 
 const NS_PER_S: i64 = 1_000_000_000;
 const BASE_S: i64 = 1_700_000_000;
@@ -105,5 +108,173 @@ fn shared_chunks_answer_as_the_reader_does() {
             );
         }
         assert_eq!(page.materialize_rows(&positions).unwrap(), rows);
+    }
+}
+
+/// Files with adversarial timestamps (given in any order; the writer
+/// sorts them).
+fn adversarial_files() -> Vec<(&'static str, Vec<i64>)> {
+    let second = |s: i64| (BASE_S + s) * NS_PER_S;
+    let mut burst: Vec<i64> = (0..500).map(|i| second(10) + i * 1_000).collect();
+    burst.extend([second(9), second(11) + 5, second(40)]);
+    let hours = vec![
+        second(0),
+        second(0) + 1,
+        second(3 * 3600) + 999_999_999,
+        second(5 * 3600),
+        second(5 * 3600),
+        second(9 * 3600) + 7,
+    ];
+    let boundary = vec![
+        second(20) - 1,
+        second(20),
+        second(20) + 1,
+        second(21) - 1,
+        second(21),
+        second(22) + 1,
+    ];
+    vec![
+        ("burst", burst),
+        ("hours", hours),
+        ("boundary", boundary),
+        ("single", vec![second(30) + 123]),
+    ]
+}
+
+/// Whole-second grids around the files' span: 1 s to 1 h buckets from 3 h
+/// before to 10 h after the base, plus empty ones.
+fn whole_second_grids() -> Vec<Grid> {
+    let mut grids = Vec::new();
+    for start_s in (-3 * 3600..10 * 3600).step_by(1789) {
+        for (width_s, buckets) in [(1, 50), (7, 20), (60, 30), (3600, 4)] {
+            grids.push(Grid::new(
+                (BASE_S + start_s) * NS_PER_S,
+                width_s * NS_PER_S,
+                buckets,
+            ));
+        }
+    }
+    for start_s in [8, 9, 10, 11, 19, 20, 21, 22, 29, 30, 31] {
+        for width_s in [1, 2] {
+            grids.push(Grid::new(
+                (BASE_S + start_s) * NS_PER_S,
+                width_s * NS_PER_S,
+                3,
+            ));
+        }
+    }
+    // An empty window, before, inside and after the records.
+    for start_s in [-100, 10, 20, 100_000] {
+        grids.push(Grid::new((BASE_S + start_s) * NS_PER_S, NS_PER_S, 0));
+    }
+    grids
+}
+
+#[test]
+fn count_table_ranges_equal_timestamp_ranges() {
+    for (name, timestamps) in adversarial_files() {
+        let bytes = file(&timestamps, false);
+        let reader = IndexReader::open(&bytes).unwrap();
+        let expected = reader.load_timestamps().unwrap();
+        for grid in whole_second_grids() {
+            let chunks = DecodedChunks::new();
+            assert_eq!(
+                reader.bucket_positions(Some(&chunks), grid).unwrap(),
+                expected.bucket_ranges(grid),
+                "{name}: buckets of {grid:?}"
+            );
+            assert_eq!(
+                reader
+                    .window_positions(Some(&chunks), grid.range_ns())
+                    .unwrap(),
+                expected.window(grid.range_ns()),
+                "{name}: window of {grid:?}"
+            );
+            assert!(!chunks.has_timestamps(), "{name}: {grid:?} decoded TIMS");
+        }
+    }
+}
+
+#[test]
+fn edges_off_whole_seconds_take_the_timestamps() {
+    let start = (BASE_S + 9) * NS_PER_S;
+    let grids = [
+        Grid::new(start + 1, NS_PER_S, 5),
+        Grid::new(start - 1, NS_PER_S, 5),
+        Grid::new(start, NS_PER_S / 2, 5),
+        Grid::new(start, NS_PER_S * 3 / 2, 1),
+    ];
+    for (name, timestamps) in adversarial_files() {
+        let bytes = file(&timestamps, false);
+        let reader = IndexReader::open(&bytes).unwrap();
+        let expected = reader.load_timestamps().unwrap();
+        for grid in grids {
+            let chunks = DecodedChunks::new();
+            assert_eq!(
+                reader.bucket_positions(Some(&chunks), grid).unwrap(),
+                expected.bucket_ranges(grid),
+                "{name}: buckets of {grid:?}"
+            );
+            assert!(chunks.has_timestamps(), "{name}: {grid:?} skipped TIMS");
+        }
+    }
+}
+
+#[test]
+fn a_wrapped_second_takes_the_timestamps() {
+    // A negative timestamp wraps in the writer's `as u32` and lands last
+    // in the table, after the larger real seconds.
+    let timestamps = [-5 * NS_PER_S, BASE_S * NS_PER_S, (BASE_S + 1) * NS_PER_S];
+    let bytes = file(&timestamps, false);
+    let reader = IndexReader::open(&bytes).unwrap();
+    let expected = reader.load_timestamps().unwrap();
+    let grid = Grid::new(0, NS_PER_S, 3);
+    let chunks = DecodedChunks::new();
+    assert_eq!(
+        reader.bucket_positions(Some(&chunks), grid).unwrap(),
+        expected.bucket_ranges(grid)
+    );
+    assert!(chunks.has_timestamps());
+}
+
+#[test]
+fn an_unsound_count_table_is_not_used() {
+    let edges = [10 * NS_PER_S, 20 * NS_PER_S, 30 * NS_PER_S];
+    let table = |timestamps: Vec<u32>, counts: Vec<u32>| Histogram { timestamps, counts };
+    assert_eq!(
+        table_lower_bounds(&table(vec![10, 20, 25], vec![2, 5, 9]), 9, &edges),
+        Some(vec![0, 2, 9])
+    );
+
+    let unsound = [
+        ("no seconds", table(vec![], vec![]), 0),
+        ("lengths differ", table(vec![10, 20], vec![2, 5, 9]), 9),
+        (
+            "first second zero",
+            table(vec![0, 20, 25], vec![2, 5, 9]),
+            9,
+        ),
+        ("seconds repeat", table(vec![10, 20, 20], vec![2, 5, 9]), 9),
+        ("seconds fall", table(vec![10, 25, 20], vec![2, 5, 9]), 9),
+        (
+            "first count zero",
+            table(vec![10, 20, 25], vec![0, 5, 9]),
+            9,
+        ),
+        ("counts repeat", table(vec![10, 20, 25], vec![2, 5, 5]), 5),
+        ("counts fall", table(vec![10, 20, 25], vec![2, 7, 5]), 5),
+        (
+            "last count short",
+            table(vec![10, 20, 25], vec![2, 5, 9]),
+            10,
+        ),
+        ("last count long", table(vec![10, 20, 25], vec![2, 5, 9]), 8),
+    ];
+    for (name, unsound, record_count) in unsound {
+        assert_eq!(
+            table_lower_bounds(&unsound, record_count, &edges),
+            None,
+            "{name}"
+        );
     }
 }
