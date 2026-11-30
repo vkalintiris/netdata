@@ -22,12 +22,12 @@ use serde::Serialize;
 use crate::{
     ALL_COLUMNS, BitmapValue, CHUNK_DROPPED_ATTRS, CHUNK_DURATION, CHUNK_EVENTS, CHUNK_FLAGS,
     CHUNK_LINKS, CHUNK_META, CHUNK_OBSERVED_TS, CHUNK_PARENT_SPAN_IDS, CHUNK_PRIMARY,
-    CHUNK_SPAN_IDS, CHUNK_SUMMARY, CHUNK_TIMS, CHUNK_TRACE_BLOOM, CHUNK_TRACE_IDS,
-    CHUNK_TRACE_INDEX, CHUNK_TRACE_ROLLUP, CHUNK_TRACE_ROLLUP_STATS, ColumnSpec, ColumnsTable,
-    DroppedAttributeCounts, Durations, Error, Flags, HighField, MAGIC, MAX_STREAM_BATCHES,
-    Metadata, ObservedTimestamps, ParentSpanIds, SpanIds, StreamBatch, Summary, TraceIdIndex,
-    TraceIds, VERSION, ZSTD_LEVEL_DEFAULT, ZSTD_LEVEL_FST, high_field_id, high_field_index_id,
-    mid_field_id, stream_batch_id,
+    CHUNK_PRIMARY_INDEX, CHUNK_SPAN_IDS, CHUNK_SUMMARY, CHUNK_TIMS, CHUNK_TRACE_BLOOM,
+    CHUNK_TRACE_IDS, CHUNK_TRACE_INDEX, CHUNK_TRACE_ROLLUP, CHUNK_TRACE_ROLLUP_STATS, ColumnSpec,
+    ColumnsTable, DroppedAttributeCounts, Durations, Error, Flags, HighField, MAGIC,
+    MAX_STREAM_BATCHES, Metadata, ObservedTimestamps, ParentSpanIds, SpanIds, StreamBatch, Summary,
+    TraceIdIndex, TraceIds, VERSION, ZSTD_LEVEL_DEFAULT, ZSTD_LEVEL_FST, high_field_id,
+    high_field_index_id, mid_field_id, stream_batch_id,
 };
 
 /// Serialize a value with bincode, then compress with zstd at
@@ -109,11 +109,15 @@ impl ColumnsPresent {
 }
 
 /// The chunk counts an SFST file carries beyond its always-present chunks
-/// (SUMR, META, TIMS, PRIM): the optional per-row columns (cold region, after
-/// PRIM) plus the mid/high field and stream-batch sections. Declared up front
-/// because the writer reserves the TOC before the first chunk is written.
+/// (SUMR, META, TIMS, PRIM): the index of a framed PRIM (hot prefix, before
+/// PRIM), the optional per-row columns (cold region, after PRIM) plus the
+/// mid/high field and stream-batch sections. Declared up front because the
+/// writer reserves the TOC before the first chunk is written.
 #[derive(Debug, Clone, Copy)]
 pub struct ChunkCounts {
+    /// Whether the primary chunk is large enough to be framed, and so
+    /// preceded by its index (`PRIX`); see [`PackedPrimary::is_framed`].
+    pub primary_index: bool,
     /// Which per-row column chunks the file carries (independently optional).
     pub columns: ColumnsPresent,
     /// Whether the file carries the optional `trace_id` index (`TIDX`),
@@ -146,6 +150,30 @@ pub struct ChunkCounts {
     pub high_field_indexes: u16,
     /// Stream-batch chunks (`SB0{i}`), `1..=`[`MAX_STREAM_BATCHES`].
     pub stream_batches: u8,
+}
+
+/// A packed primary chunk: the `PRIM` payload and, when it is framed, its
+/// `PRIX` index (`primary_index.rs`).
+pub struct PackedPrimary {
+    payload: Vec<u8>,
+    index: Option<Vec<u8>>,
+}
+
+impl PackedPrimary {
+    /// Build the primary FST from its `key=value` entries and pack it.
+    pub fn new<K: Ord + AsRef<[u8]>>(
+        entries: impl IntoIterator<Item = (K, BitmapValue)>,
+    ) -> Result<Self, Error> {
+        let (payload, index) =
+            crate::primary_index::pack_primary(&PrefixMap::build(entries)?, ZSTD_LEVEL_FST)?;
+        Ok(Self { payload, index })
+    }
+
+    /// Whether the chunk is framed, and so written with its index: the
+    /// value for [`ChunkCounts::primary_index`].
+    pub fn is_framed(&self) -> bool {
+        self.index.is_some()
+    }
 }
 
 /// Where the writer is in the canonical chunk order. The four prefix
@@ -193,7 +221,7 @@ impl Stage {
 /// Streams an SFST file to a sink, one typed payload at a time.
 ///
 /// The writer enforces the format's canonical chunk order — SUMR →
-/// META → TIMS → PRIM, then the declared optional cold-region sections
+/// META → TIMS → PRIM (preceded by its index `PRIX` when framed), then the declared optional cold-region sections
 /// (per-row columns, `TIDX`/`TBLM`, `EVNB`/`LNKB`, `TRSU`), then
 /// mid-card fields → high-card fields (each followed by its block index
 /// when framed) → stream batches — by accepting
@@ -275,6 +303,7 @@ impl<W: Write + Seek> ChunkWriter<W> {
         // (per-row columns, TIDX/TBLM, EVNB/LNKB, TRSU/TRSS), and the
         // mid/high-field and stream-batch chunks.
         let num_chunks = 4u32
+            + u32::from(counts.primary_index)
             + counts.columns.count()
             + u32::from(counts.trace_id_index)
             + u32::from(counts.trace_id_bloom)
@@ -428,15 +457,45 @@ impl<W: Write + Seek> ChunkWriter<W> {
     }
 
     /// Write the primary (low-cardinality) FST chunk from its `key=value`
-    /// entries, completing the hot prefix. Declared optional cold-region
-    /// sections (if any) come next; `after_primary` picks the stage.
+    /// entries, completing the hot prefix; a framed chunk is preceded by
+    /// its index, which must be declared in [`ChunkCounts::primary_index`].
+    /// Declared optional cold-region sections (if any) come next;
+    /// `after_primary` picks the stage. For fixtures: the producer packs
+    /// ahead of time (`packed_primary`).
+    #[cfg(any(test, feature = "test-util"))]
     pub fn primary<K: Ord + AsRef<[u8]>>(
         &mut self,
         entries: impl IntoIterator<Item = (K, BitmapValue)>,
     ) -> Result<(), Error> {
-        let packed = pack(&PrefixMap::build(entries)?, ZSTD_LEVEL_FST)?;
+        self.packed_primary(&PackedPrimary::new(entries)?)
+    }
+
+    /// Write a primary chunk packed ahead of time, for a producer that
+    /// must know whether it is framed before it declares the counts.
+    pub(crate) fn packed_primary(&mut self, primary: &PackedPrimary) -> Result<(), Error> {
+        if self.stage != Stage::Primary {
+            return Err(Error::WriterMisuse(format!(
+                "primary chunk out of order: the writer expects {} next",
+                self.stage.expects(),
+            )));
+        }
+        if primary.is_framed() != self.counts.primary_index {
+            return Err(Error::WriterMisuse(format!(
+                "the primary chunk is {}framed but its index is {}declared",
+                if primary.is_framed() { "" } else { "not " },
+                if self.counts.primary_index {
+                    ""
+                } else {
+                    "not "
+                },
+            )));
+        }
+        // The index precedes PRIM so that PRIM still closes the hot prefix.
+        if let Some(index) = &primary.index {
+            self.inner.write_chunk(CHUNK_PRIMARY_INDEX, index)?;
+        }
         let next = self.after_primary();
-        self.prefix_chunk(Stage::Primary, next, CHUNK_PRIMARY, &packed)
+        self.prefix_chunk(Stage::Primary, next, CHUNK_PRIMARY, &primary.payload)
     }
 
     /// Write one declared per-row column chunk (cold region, after PRIM). Columns

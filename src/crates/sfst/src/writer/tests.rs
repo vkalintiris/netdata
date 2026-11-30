@@ -43,6 +43,7 @@ use crate::{
 /// optional chunks.
 fn counts(mid: u16, high: u16, batches: u8) -> ChunkCounts {
     ChunkCounts {
+        primary_index: false,
         columns: ColumnsPresent::default(),
         trace_id_index: false,
         trace_id_bloom: false,
@@ -386,6 +387,7 @@ fn columns_table() -> ColumnsTable {
 /// stream batch, the minimum that lets `new()` and `finish()` succeed.
 fn col_counts(columns: ColumnsPresent) -> ChunkCounts {
     ChunkCounts {
+        primary_index: false,
         columns,
         trace_id_index: false,
         trace_id_bloom: false,
@@ -651,6 +653,7 @@ fn per_row_columns_manifest_must_match_declared() {
 /// Chunk counts for a file carrying the trace_id column + its index.
 fn idx_counts() -> ChunkCounts {
     ChunkCounts {
+        primary_index: false,
         columns: ColumnsPresent {
             trace_id: true,
             ..Default::default()
@@ -745,6 +748,7 @@ fn trace_id_index_absent_by_default() {
 fn trace_id_index_without_its_column_is_rejected() {
     // Declaring the index without the trace_id column it indexes fails at new().
     let bad = ChunkCounts {
+        primary_index: false,
         columns: ColumnsPresent::default(),
         trace_id_index: true,
         trace_id_bloom: false,
@@ -851,6 +855,7 @@ fn all_columns_are_wired_into_columns_present_has() {
 /// Chunk counts for a file carrying the trace_id column + index + bloom.
 fn bloom_counts() -> ChunkCounts {
     ChunkCounts {
+        primary_index: false,
         trace_id_bloom: true,
         ..idx_counts()
     }
@@ -910,6 +915,7 @@ fn trace_id_bloom_absent_by_default() {
 fn trace_id_bloom_without_index_is_rejected() {
     // The bloom derives from the index; declaring it alone fails at new().
     let bad = ChunkCounts {
+        primary_index: false,
         columns: ColumnsPresent {
             trace_id: true,
             ..Default::default()

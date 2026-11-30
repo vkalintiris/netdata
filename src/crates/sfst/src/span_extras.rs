@@ -701,6 +701,7 @@ mod tests {
 
         fn write_file(index: &EventIndex) -> Vec<u8> {
             let counts = ChunkCounts {
+                primary_index: false,
                 columns: ColumnsPresent::default(),
                 trace_id_index: false,
                 trace_id_bloom: false,

@@ -1,8 +1,9 @@
 //! Rewrite SFST files with their large high-card dictionaries framed in
-//! blocks and indexed (`HF{i}` as independent zstd frames, plus `HX{i}`;
-//! `src/crates/sfst/FORMAT.md`), every other chunk copied byte for byte. A
-//! development tool: it converts existing test data without the WAL files
-//! it came from.
+//! blocks and indexed (`HF{i}` as independent zstd frames, plus `HX{i}`)
+//! and a large primary chunk framed by field and indexed (`PRIM` as
+//! independent zstd frames, plus `PRIX`; `src/crates/sfst/FORMAT.md`),
+//! every other chunk copied byte for byte. A development tool: it converts
+//! existing test data without the WAL files it came from.
 //!
 //! ```text
 //! cargo run -p sfst --features test-util --example reframe -- IN OUT
@@ -11,9 +12,10 @@
 //!
 //! With one input file and an output path, writes the output. With
 //! `--sizes-only`, writes nothing and prints, per input file, its size and
-//! the size it would have reframed (`--block-bytes` sets the block size, by
-//! default the writer's). A dictionary already framed is framed again from
-//! its decoded bytes, and an existing `HX{i}` is replaced.
+//! the size it would have reframed (`--block-bytes` and `--group-bytes`
+//! set the block and group sizes, by default the writer's). A chunk already
+//! framed is framed again from its decoded bytes, and an existing `HX{i}`
+//! or `PRIX` is replaced.
 
 use std::path::PathBuf;
 
@@ -23,12 +25,15 @@ use clap::Parser;
 #[derive(Parser)]
 #[command(
     name = "reframe",
-    about = "Frame and index the large dictionaries of SFST files"
+    about = "Frame and index the large dictionaries and primary chunks of SFST files"
 )]
 struct Cli {
     /// Key bytes per block.
     #[arg(long, default_value_t = sfst::BLOCK_KEY_BYTES)]
     block_bytes: usize,
+    /// Serialized value bytes per group of the primary chunk.
+    #[arg(long, default_value_t = sfst::GROUP_VALUE_BYTES)]
+    group_bytes: usize,
     /// Print the sizes before and after instead of writing a file.
     #[arg(long)]
     sizes_only: bool,
@@ -47,7 +52,11 @@ fn index_id(id: [u8; 4]) -> Option<[u8; 4]> {
 type Chunks = Vec<([u8; 4], Vec<u8>)>;
 
 /// The input file rewritten: (its chunks, in order, as id and payload).
-fn reframe(data: &[u8], block_bytes: usize) -> Result<Chunks, Box<dyn std::error::Error>> {
+fn reframe(
+    data: &[u8],
+    block_bytes: usize,
+    group_bytes: usize,
+) -> Result<Chunks, Box<dyn std::error::Error>> {
     let magic: [u8; 4] = data[..4].try_into()?;
     let version = u32::from_le_bytes(data[4..8].try_into()?);
     let num_chunks = u32::from_le_bytes(data[8..12].try_into()?);
@@ -55,11 +64,25 @@ fn reframe(data: &[u8], block_bytes: usize) -> Result<Chunks, Box<dyn std::error
     let toc = chunk_file::Toc::parse(data, HEADER_SIZE, num_chunks)?;
     let mut out = Vec::new();
     for meta in toc.iter() {
-        if meta.id[..2] == *b"HX" {
-            // Rebuilt from its field below.
+        if meta.id[..2] == *b"HX" || meta.id == *b"PRIX" {
+            // Rebuilt from its chunk below.
             continue;
         }
         let payload = container.chunk(meta.id)?;
+        if meta.id == *b"PRIM" {
+            match sfst::reframe_primary(payload, group_bytes)? {
+                Some((framed, index)) => {
+                    if zstd::decode_all(&framed[..])? != zstd::decode_all(payload)? {
+                        return Err("a reframed primary chunk decodes to other bytes".into());
+                    }
+                    // The index precedes PRIM, which closes the hot prefix.
+                    out.push((*b"PRIX", index));
+                    out.push((meta.id, framed));
+                }
+                None => out.push((meta.id, payload.to_vec())),
+            }
+            continue;
+        }
         match index_id(meta.id) {
             Some(hx) => match sfst::reframe_high_field(payload, block_bytes)? {
                 Some((framed, index)) => {
@@ -90,7 +113,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if cli.sizes_only {
         for path in &cli.paths {
             let data = std::fs::read(path)?;
-            let chunks = reframe(&data, cli.block_bytes)?;
+            let chunks = reframe(&data, cli.block_bytes, cli.group_bytes)?;
             println!(
                 "{}\t{}\t{}",
                 path.display(),
@@ -104,7 +127,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("expected an input file and an output path".into());
     };
     let data = std::fs::read(input)?;
-    let chunks = reframe(&data, cli.block_bytes)?;
+    let chunks = reframe(&data, cli.block_bytes, cli.group_bytes)?;
     let magic: [u8; 4] = data[..4].try_into()?;
     let version = u32::from_le_bytes(data[4..8].try_into()?);
     let tmp = output.with_extension("reframe-tmp");

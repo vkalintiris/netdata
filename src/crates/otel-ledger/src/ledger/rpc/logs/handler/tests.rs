@@ -121,6 +121,7 @@ fn write_test_sfst(path: &std::path::Path, min_s: u32) {
     ];
 
     let counts = sfst::ChunkCounts {
+        primary_index: false,
         columns: sfst::ColumnsPresent::default(),
         trace_id_index: false,
         trace_id_bloom: false,
@@ -207,6 +208,7 @@ fn write_service_only_sfst(path: &std::path::Path, min_s: u32) {
     ];
 
     let counts = sfst::ChunkCounts {
+        primary_index: false,
         columns: sfst::ColumnsPresent::default(),
         trace_id_index: false,
         trace_id_bloom: false,
@@ -277,6 +279,7 @@ fn write_same_ts_sfst(path: &std::path::Path, ts_s: u32, n: usize) {
     let stream_entries: Vec<Vec<sfst::KvId>> = (0..n).map(|_| vec![sfst::KvId(0)]).collect();
 
     let counts = sfst::ChunkCounts {
+        primary_index: false,
         columns: sfst::ColumnsPresent::default(),
         trace_id_index: false,
         trace_id_bloom: false,

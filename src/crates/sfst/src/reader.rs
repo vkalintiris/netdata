@@ -31,6 +31,7 @@ use crate::{
     TraceIds, VERSION, high_field_id, high_field_index_id, mid_field_id, num_stream_batches,
     stream_batch_id,
 };
+use crate::{CHUNK_PRIMARY_INDEX, primary_index::Primary};
 
 /// Read just the [`Summary`] of an SFST from its bytes.
 ///
@@ -241,7 +242,8 @@ impl<'a> ChunkReader<'a> {
     }
 
     /// Byte span `(offset, len)` of the **cold suffix** — everything after
-    /// the hot prefix (`SUMR`/`META`/`TIMS`/`PRIM`): the optional per-row
+    /// the hot prefix (`SUMR`/`META`/`TIMS`, `PRIX` when the primary chunk
+    /// is framed, `PRIM`): the optional per-row
     /// column chunks (`OBTS`/`TRCE`/`SPAN`/`FLAG`/`DRAC`/`PSPN`/`DURN`,
     /// when present), the optional trace signal chunks
     /// (`TIDX`/`TBLM`/`EVNB`/`LNKB`/`TRSU`), the mid/high field chunks, and
@@ -286,6 +288,39 @@ impl<'a> ChunkReader<'a> {
     /// Raw compressed bytes of the primary chunk.
     pub fn primary_raw(&self) -> Result<&'a [u8], Error> {
         self.chunk_raw_by_id(CHUNK_PRIMARY)
+    }
+
+    /// Whether the primary chunk is framed with an index (`PRIX`).
+    pub fn has_primary_index(&self) -> bool {
+        self.container.has_chunk(CHUNK_PRIMARY_INDEX)
+    }
+
+    /// Raw compressed bytes of the primary chunk's index (crc32-verified).
+    pub fn primary_index_raw(&self) -> Result<&'a [u8], Error> {
+        self.chunk_raw_by_id(CHUNK_PRIMARY_INDEX)
+    }
+
+    /// The primary chunk as a query reader holds it: with an index, the
+    /// tree decoded and the values decoded by group on first use, the
+    /// payload taken without hashing it (its frames verify themselves);
+    /// without one, decoded whole through the chunk's crc32. An index
+    /// without its primary chunk is [`Error::CorruptIndex`].
+    // Read by the query paths in the following change.
+    #[allow(dead_code)]
+    pub(crate) fn primary_view(&self) -> Result<Primary<'a>, Error> {
+        if !self.has_primary_index() {
+            return Primary::whole(self.primary_raw()?);
+        }
+        if !self.container.has_chunk(CHUNK_PRIMARY) {
+            return Err(Error::CorruptIndex(
+                "primary chunk index without its primary chunk".into(),
+            ));
+        }
+        let packed_index = self.primary_index_raw()?;
+        Primary::framed(
+            self.container.chunk_unverified(CHUNK_PRIMARY)?,
+            packed_index,
+        )
     }
 
     // ── Mid-card per-field FSTs ──────────────────────────────────────
@@ -695,8 +730,9 @@ impl<'a> ChunkReader<'a> {
     /// container errors convert with `From`. The crc32 check itself
     /// lives in `Container::chunk`, which the index-addressed accessors
     /// call directly — every read path is verified there except the block
-    /// reads of a framed high-card field, whose frames verify themselves
-    /// (`high_field_raw_unverified`).
+    /// reads of a framed high-card field and the group reads of a framed
+    /// primary chunk, whose frames verify themselves
+    /// (`high_field_raw_unverified`, `primary_view`).
     fn chunk_raw_by_id(&self, id: chunk_file::ChunkId) -> Result<&'a [u8], Error> {
         self.container.chunk(id).map_err(Error::from)
     }
