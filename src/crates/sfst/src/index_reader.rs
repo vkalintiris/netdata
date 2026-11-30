@@ -1532,7 +1532,9 @@ impl<'a> IndexReader<'a> {
     /// KvIds whose value is in `exacts` (binary search over the sorted
     /// key dictionary) or matches any of `patterns` (a linear dictionary
     /// scan), plus the OR of the matched values' per-value batch masks.
-    /// Dictionary work only — no stream batch is touched here.
+    /// Dictionary work only — no stream batch is touched here. A framed
+    /// dictionary costs one block per exact value and is scanned a block
+    /// at a time for patterns.
     fn high_targets(
         &self,
         field: &str,
@@ -1541,11 +1543,35 @@ impl<'a> IndexReader<'a> {
         patterns: &[regex::bytes::Regex],
     ) -> Result<(KvIdSet, u8), crate::Error> {
         let prefix_len = field.len() + 1;
-        let hf = self.sfst.high_field(idx)?;
         // Matched KvIds for this field fall in the contiguous range
         // [base, base + cardinality); `base` is fixed for the field, so
         // resolve it once rather than per matched value.
         let base = self.high_kv_id(idx, 0).0;
+        if let Some(dict) = self.sfst.high_field_dict(idx)? {
+            let mut targets = KvIdSet::new(base, dict.len() as u32);
+            let mut mask: u8 = 0;
+            let mut decoder = crate::high_index::BlockDecoder::new()?;
+            let mut block = crate::high_index::DictBlock::default();
+            for value in exacts {
+                let kv = format!("{field}={value}");
+                if let Some((local, m)) = dict.find(kv.as_bytes(), &mut decoder, &mut block)? {
+                    targets.insert(KvId(base + local));
+                    mask |= m;
+                }
+            }
+            if !patterns.is_empty() {
+                dict.for_each(|local, key, m| {
+                    let value = &key[prefix_len..];
+                    if patterns.iter().any(|regex| regex.is_match(value)) {
+                        targets.insert(KvId(base + local));
+                        mask |= m;
+                    }
+                    ControlFlow::Continue(())
+                })?;
+            }
+            return Ok((targets, mask));
+        }
+        let hf = self.sfst.high_field(idx)?;
         let mut targets = KvIdSet::new(base, hf.len() as u32);
         let mut mask: u8 = 0;
         for value in exacts {
