@@ -20,6 +20,8 @@ otel-bridge = { workspace = true }
 bytesize = { workspace = true }
 chrono = { workspace = true }
 ferryboat = { workspace = true }
+# `join_all`: the active WALs of a logs query resolve concurrently.
+futures = { workspace = true }
 file-cache = { workspace = true }
 file-lifecycle = { workspace = true }
 file-registry = { workspace = true }

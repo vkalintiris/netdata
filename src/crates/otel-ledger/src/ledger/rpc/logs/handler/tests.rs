@@ -11,10 +11,11 @@
 //! (grid building, wire mapping, cursor ordering — `adapter/tests.rs`
 //! and the `sfsq` crates) is not re-tested here.
 //!
-//! Not pinned here: the active-WAL query path (`resolve_wal`'s chunk
-//! indexing and tail scan — no test drives a WAL through a query),
-//! cancellation, the TooLarge/EvictionFailed fetch errors, and the
-//! free-text `query` regex path.
+//! The active WALs are resolved directly (`resolve_wals`): the order of
+//! their chunks and tails, the failure policy and cancellation. Not pinned
+//! here: a WAL driven through a whole query, cancellation of the other
+//! phases, the TooLarge/EvictionFailed fetch errors, and the free-text
+//! `query` regex path.
 use super::*;
 use file_registry::{ByteSize, FileId, TenantId, TimestampNs};
 use file_registry::{Identity, InstanceId, MachineId, test_identity};
@@ -1546,4 +1547,229 @@ async fn an_unreadable_catalog_is_skipped() {
         streams.iter().any(|o| o["name"] == "ns/svc"),
         "the readable catalog's stream is listed: {v:#}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Active WALs: concurrent chunk indexing
+// ---------------------------------------------------------------------------
+
+/// A logs WAL under `dir` with one frame per entry of `frames`, each
+/// frame holding that many records. Returns its descriptor as `seq`,
+/// durable to its end.
+fn logs_wal(dir: &std::path::Path, seq: u64, frames: &[usize]) -> WalDesc {
+    use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
+    use opentelemetry_proto::tonic::common::v1::{AnyValue, any_value::Value as Av};
+    use opentelemetry_proto::tonic::logs::v1::{LogRecord, ResourceLogs, ScopeLogs};
+
+    let mut writer = wal::Writer::new(
+        dir,
+        wal::Config::default(),
+        Arc::new(wal::SeqAllocator::ephemeral(0)),
+        wal::FileStamp {
+            pipeline_id: 0,
+            payload_format: ng_flatten::LOG_FRAME_PAYLOAD_FORMAT,
+        },
+        wal::test_identity(),
+    )
+    .unwrap();
+    for (f, &records) in frames.iter().enumerate() {
+        let log_records = (0..records)
+            .map(|i| LogRecord {
+                time_unix_nano: 1_700_000_000_000_000_000 + (f * 100 + i) as u64,
+                body: Some(AnyValue {
+                    value: Some(Av::StringValue(format!("wal {seq} frame {f} record {i}"))),
+                }),
+                ..Default::default()
+            })
+            .collect();
+        let request = ExportLogsServiceRequest {
+            resource_logs: vec![ResourceLogs {
+                scope_logs: vec![ScopeLogs {
+                    log_records,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+        };
+        let (flattened, _) = ng_flatten::flatten_log_request(request);
+        writer
+            .write_frame(
+                0,
+                &[],
+                &ng_flatten::encode_log_frame(&flattened).unwrap(),
+                wal::FrameMeta {
+                    entry_count: records,
+                    ingestion_ns: TimestampNs(1),
+                    log_ts_range: None,
+                },
+            )
+            .unwrap();
+    }
+    writer.shutdown_all().unwrap();
+    let path = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "wal"))
+        .expect("a wal file was written");
+    WalDesc {
+        id: FileId::new(test_identity(), 0, seq, 7),
+        valid_up_to: std::fs::metadata(&path).unwrap().len(),
+        path,
+    }
+}
+
+/// Three WALs of frames [2, 2, 2, 1]: with chunks of at least two records,
+/// each resolves to chunks 0..3 and a one-record tail.
+fn three_wals() -> Vec<WalDesc> {
+    (1..=3)
+        .map(|seq| {
+            logs_wal(
+                tempfile::tempdir().unwrap().keep().as_path(),
+                seq,
+                &[2, 2, 2, 1],
+            )
+        })
+        .collect()
+}
+
+/// A handler over empty registries with chunks of at least two records.
+fn wal_handler(index_range: ChunkIndexFn, permits: usize) -> OtelLogsHandler {
+    OtelLogsHandler::new(
+        Arc::new(RwLock::new(make_tenant_registries())),
+        Arc::new(file_lifecycle::chunk::ChunkCache::new(64 * 1024 * 1024)),
+        2,
+        None,
+    )
+    .with_indexing(index_range, permits)
+}
+
+/// Whether chunk `index` of WAL `seq` is in the handler's cache: an
+/// indexing that always fails succeeds only on a hit.
+async fn chunk_cached(h: &OtelLogsHandler, seq: u64, index: u32) -> bool {
+    h.chunk_cache
+        .get_or_index(seq, index, async {
+            Err::<Arc<file_lifecycle::chunk::IndexedChunk>, &str>("not indexed")
+        })
+        .await
+        .is_ok()
+}
+
+/// The `(file_seq, chunk index)` of each candidate and the `file_seq` of
+/// each tail, in order.
+fn resolved_order(resolved: &(Vec<SfstCandidate>, Vec<WalTail>)) -> (Vec<(u64, u32)>, Vec<u64>) {
+    let chunks = resolved
+        .0
+        .iter()
+        .map(|c| match c.part {
+            sfsq::logs::Part::Indexed(i) => (c.file_seq, i),
+            sfsq::logs::Part::Tail => panic!("a candidate is never a tail"),
+        })
+        .collect();
+    let tails = resolved.1.iter().map(|t| t.file_seq).collect();
+    (chunks, tails)
+}
+
+fn is_first_chunk(range: wal::FrameRange) -> bool {
+    range.start() == wal::HEADER_SIZE as u64
+}
+
+/// Indexes every WAL's first chunk last: it waits before indexing.
+fn first_chunk_slow(
+    path: &std::path::Path,
+    range: wal::FrameRange,
+) -> Result<(sfst::Summary, Vec<u8>), ng_index::Error> {
+    if is_first_chunk(range) {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+    ng_index::index_logs_range(path, range)
+}
+
+/// Fails every chunk but the first of WAL 2.
+fn wal_2_fails(
+    path: &std::path::Path,
+    range: wal::FrameRange,
+) -> Result<(sfst::Summary, Vec<u8>), ng_index::Error> {
+    let wal_2 = path.to_string_lossy().contains("wal-2-");
+    if wal_2 && !is_first_chunk(range) {
+        // A range ending before its first frame: the reader refuses it.
+        return ng_index::index_logs_range(path, wal::FrameRange::new(range.start(), 0));
+    }
+    ng_index::index_logs_range(path, range)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wal_sources_keep_their_order_when_indexing_ends_out_of_order() {
+    let wals = three_wals();
+    let ends: Vec<(std::path::PathBuf, u64)> = wals
+        .iter()
+        .map(|w| (w.path.clone(), w.valid_up_to))
+        .collect();
+    let h = wal_handler(first_chunk_slow, 8);
+    let resolved = h.resolve_wals(wals, &CancellationToken::new()).await;
+
+    let mut chunks = Vec::new();
+    for seq in 1..=3 {
+        chunks.extend((0..3).map(|i| (seq, i)));
+    }
+    assert_eq!(resolved_order(&resolved), (chunks, vec![1, 2, 3]));
+    for c in &resolved.0 {
+        assert_eq!(c.summary.record_count, 2);
+    }
+    for (tail, (path, end)) in resolved.1.iter().zip(&ends) {
+        assert_eq!((&tail.path, tail.range.end()), (path, *end));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failing_chunk_refuses_its_whole_wal_only() {
+    // Name the WALs so the failing indexing can tell WAL 2 apart.
+    let wals: Vec<WalDesc> = three_wals()
+        .into_iter()
+        .map(|mut w| {
+            let named = w.path.with_file_name(format!(
+                "wal-{}-{}",
+                w.id.seq,
+                w.path.file_name().unwrap().to_string_lossy()
+            ));
+            std::fs::rename(&w.path, &named).unwrap();
+            w.path = named;
+            w
+        })
+        .collect();
+    let h = wal_handler(wal_2_fails, 8);
+    let resolved = h.resolve_wals(wals, &CancellationToken::new()).await;
+
+    let chunks = [1, 3]
+        .into_iter()
+        .flat_map(|seq| (0..3).map(move |i| (seq, i)))
+        .collect();
+    assert_eq!(resolved_order(&resolved), (chunks, vec![1, 3]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancelled_call_returns_empty_and_lets_running_indexing_land() {
+    let wal = logs_wal(
+        tempfile::tempdir().unwrap().keep().as_path(),
+        1,
+        &[2, 2, 2, 1],
+    );
+    // One indexing at a time: the slow first chunk runs alone.
+    let h = wal_handler(first_chunk_slow, 1);
+    let cancel = CancellationToken::new();
+    let canceller = {
+        let cancel = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            cancel.cancel();
+        })
+    };
+    let resolved = h.resolve_wals(vec![wal], &cancel).await;
+    canceller.await.unwrap();
+
+    assert_eq!(resolved_order(&resolved), (Vec::new(), Vec::new()));
+    // The chunk that was indexing when the call was cancelled is cached;
+    // the ones after it never started.
+    assert!(chunk_cached(&h, 1, 0).await);
+    assert!(!chunk_cached(&h, 1, 1).await);
+    assert!(!chunk_cached(&h, 1, 2).await);
 }

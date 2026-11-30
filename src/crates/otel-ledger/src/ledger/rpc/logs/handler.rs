@@ -16,13 +16,14 @@
 //! lives in the parent `rpc` module; traces installs its own.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use file_registry::TenantId;
 use netdata_plugin_protocol::FunctionDeclaration;
 use netdata_plugin_types::HttpAccess;
 use otel_bridge::function::{FunctionCallContext, FunctionHandler};
-use tokio::sync::RwLock;
+use tokio::sync::{RwLock, Semaphore};
 use tokio_util::sync::CancellationToken;
 
 use file_lifecycle::remote_read::RemoteRead;
@@ -33,7 +34,8 @@ use super::wire::{
     CatalogFileEntry, FilesResponse, InfoResponse, OtelLogsRequest, OtelLogsResponse,
     SfstFileEntry, StreamId, TenantFiles, WalFileEntry,
 };
-use file_lifecycle::chunk::{ChunkCache, IndexedChunk};
+use crate::ledger::wal_prefix::{ChunkIndexFn, index_chunk};
+use file_lifecycle::chunk::ChunkCache;
 use file_lifecycle::registry::{TenantRegistries, WalDesc};
 use wal::prefix::{chunk_boundaries, tail_start};
 use wal::registry::FileStatus;
@@ -143,6 +145,11 @@ pub(crate) struct OtelLogsHandler {
     min_entries: u64,
     /// Remote-read capability; `None` when remote storage is disabled.
     remote: Option<RemoteRead>,
+    /// Indexes one chunk's byte range (`ng_index::index_logs_range`).
+    index_range: ChunkIndexFn,
+    /// One permit per CPU available to the process: chunk indexing is CPU-bound
+    /// work on the blocking pool, shared by every call of this handler.
+    index_permits: Semaphore,
 }
 
 impl OtelLogsHandler {
@@ -152,32 +159,71 @@ impl OtelLogsHandler {
         min_entries: u64,
         remote: Option<RemoteRead>,
     ) -> Self {
+        let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
         Self {
             registries,
             chunk_cache,
             min_entries,
             remote,
+            index_range: ng_index::index_logs_range,
+            index_permits: Semaphore::new(cpus),
         }
+    }
+
+    /// Replace the chunk indexing and its bound, so a test can delay or
+    /// fail chosen chunks.
+    #[cfg(test)]
+    fn with_indexing(mut self, index_range: ChunkIndexFn, permits: usize) -> Self {
+        self.index_range = index_range;
+        self.index_permits = Semaphore::new(permits);
+        self
+    }
+
+    /// Resolve the active WALs into in-memory chunk SFST candidates and
+    /// tails. The WALs resolve concurrently, but the result keeps the order
+    /// the engine's field-table rule depends on: WALs in `wal_descs` order,
+    /// each WAL's chunks in chunk order, then the tails in WAL order.
+    async fn resolve_wals(
+        &self,
+        wal_descs: Vec<WalDesc>,
+        cancel: &CancellationToken,
+    ) -> (Vec<SfstCandidate>, Vec<WalTail>) {
+        let resolved = futures::future::join_all(
+            wal_descs
+                .into_iter()
+                .map(|wal| self.resolve_wal(wal, cancel)),
+        )
+        .await;
+        let mut candidates = Vec::new();
+        let mut tails = Vec::new();
+        for (chunks, tail) in resolved {
+            candidates.extend(chunks);
+            tails.extend(tail);
+        }
+        (candidates, tails)
     }
 
     /// Resolve one active-WAL descriptor into in-memory chunk SFST
     /// candidates plus the byte range to row-scan as its tail. Runs off
     /// the registry lock, over the descriptor's `valid_up_to` durable
-    /// bound. Polls `cancel` between chunks (indexing each chunk is one
-    /// `spawn_blocking`); a cancelled call returns empty — the caller is
-    /// about to discard the result anyway.
+    /// bound. The chunks index concurrently; the boundary scan and each
+    /// chunk indexing take one of `index_permits`, which bounds this
+    /// blocking work across the handler's calls. A cancelled call starts no further chunk
+    /// and returns empty — the caller is about to discard the result
+    /// anyway; a chunk already indexing finishes (a blocking task cannot
+    /// be aborted) and lands in the cache.
     ///
     /// Scans the durable prefix's frame boundaries, groups them into
     /// chunks of at least `min_entries` records, and indexes each through
     /// the chunk cache (singleflight per `(seq, index)`). Failure policy:
     /// a chunk that fails to index or parse makes the **whole WAL**
     /// un-queryable for this query — no candidates and no tails — rather
-    /// than silently dropping only the broken range. The WAL's data
-    /// reappears once it rotates into a sealed SFST — or, for a transient
-    /// failure (e.g. a count mismatch on an actively-written WAL), on a
-    /// later query, since indexing errors are not cached. The same empty
-    /// result covers a WAL that can't be read at all (rotated/deleted
-    /// under us).
+    /// than silently dropping only the broken range; the WAL's chunks not
+    /// started yet are skipped. The WAL's data reappears once it rotates
+    /// into a sealed SFST — or, for a transient failure (e.g. a count
+    /// mismatch on an actively-written WAL), on a later query, since
+    /// indexing errors are not cached. The same empty result covers a WAL
+    /// that can't be read at all (rotated/deleted under us).
     ///
     /// Refusing the whole WAL also keeps the **at most one tail per
     /// `file_seq`** invariant the engine assumes: the pagination cursor
@@ -188,96 +234,86 @@ impl OtelLogsHandler {
         &self,
         wal: WalDesc,
         cancel: &CancellationToken,
-    ) -> (Vec<SfstCandidate>, Vec<WalTail>) {
+    ) -> (Vec<SfstCandidate>, Option<WalTail>) {
         let header = wal::HEADER_SIZE as u64;
+        let seq = wal.id.seq;
         let scan_path = wal.path.clone();
         let valid_up_to = wal.valid_up_to;
-        let frames = match tokio::task::spawn_blocking(move || {
-            wal::scan_frame_boundaries(&scan_path, wal::FrameRange::new(header, valid_up_to))
-        })
-        .await
-        {
+        let frames = {
+            let _permit = self.index_permits.acquire().await;
+            tokio::task::spawn_blocking(move || {
+                wal::scan_frame_boundaries(&scan_path, wal::FrameRange::new(header, valid_up_to))
+            })
+            .await
+        };
+        let frames = match frames {
             Ok(Ok(frames)) => frames,
             Ok(Err(e)) => {
-                tracing::warn!(seq = wal.id.seq, "WAL boundary scan failed: {e}");
-                return (Vec::new(), Vec::new());
+                tracing::warn!(seq, "WAL boundary scan failed: {e}");
+                return (Vec::new(), None);
             }
             Err(e) => {
-                tracing::warn!(seq = wal.id.seq, "WAL boundary scan task failed: {e}");
-                return (Vec::new(), Vec::new());
+                tracing::warn!(seq, "WAL boundary scan task failed: {e}");
+                return (Vec::new(), None);
             }
         };
 
         let chunks = chunk_boundaries(&frames, header, self.min_entries);
-        let mut candidates = Vec::new();
-        for chunk in &chunks {
-            if cancel.is_cancelled() {
-                return (Vec::new(), Vec::new());
-            }
-            let seq = wal.id.seq;
-            let path = wal.path.clone();
-            let (range, expected) = (chunk.range, chunk.entry_count);
-            // The indexing future: index the byte range on a blocking
-            // thread and cross-check the record count (the truncation
-            // check wal::Reader::open_range defers). Runs at most once
-            // per (seq, index) — singleflight; skipped on a cache hit.
-            let init = async move {
-                match tokio::task::spawn_blocking(move || ng_index::index_logs_range(&path, range))
-                    .await
-                {
-                    Ok(Ok((summary, bytes))) => {
-                        if u64::from(summary.record_count) != expected {
-                            Err(format!(
-                                "chunk record count {} != expected {expected}",
-                                summary.record_count
-                            ))
-                        } else {
-                            Ok(Arc::new(IndexedChunk {
-                                summary,
-                                bytes: Arc::new(bytes),
-                            }))
-                        }
+        // Set by the first chunk that fails: the WAL is refused, so its
+        // chunks not started yet are not worth indexing.
+        let refused = AtomicBool::new(false);
+        let indexings = chunks.iter().map(|&chunk| {
+            let (path, refused) = (wal.path.clone(), &refused);
+            async move {
+                let _permit = self.index_permits.acquire().await;
+                if cancel.is_cancelled() || refused.load(Ordering::Relaxed) {
+                    return None;
+                }
+                // Runs at most once per (seq, index) — singleflight;
+                // skipped on a cache hit.
+                let init = index_chunk(self.index_range, path, chunk);
+                match self.chunk_cache.get_or_index(seq, chunk.index, init).await {
+                    Ok(indexed) => Some(SfstCandidate {
+                        summary: indexed.summary.clone(),
+                        file_seq: seq,
+                        // Chunks and the tail of one WAL share `seq`; the
+                        // chunk index disambiguates them in the cursor order.
+                        part: sfsq::logs::Part::Indexed(chunk.index),
+                        source: Source::Memory(Arc::clone(&indexed.bytes)),
+                    }),
+                    // Indexing failure (decode error, count mismatch, panic):
+                    // refuse the whole WAL — see the failure policy above.
+                    Err(e) => {
+                        tracing::warn!(
+                            seq,
+                            index = chunk.index,
+                            "chunk indexing failed; refusing to query this WAL: {e}"
+                        );
+                        refused.store(true, Ordering::Relaxed);
+                        None
                     }
-                    Ok(Err(e)) => Err(format!("index_logs_range: {e}")),
-                    Err(e) => Err(format!("indexing task: {e}")),
-                }
-            };
-
-            match self.chunk_cache.get_or_index(seq, chunk.index, init).await {
-                Ok(indexed) => candidates.push(SfstCandidate {
-                    summary: indexed.summary.clone(),
-                    file_seq: seq,
-                    // Chunks and the tail of one WAL share `seq`; the
-                    // chunk index disambiguates them in the cursor order.
-                    part: sfsq::logs::Part::Indexed(chunk.index),
-                    source: Source::Memory(Arc::clone(&indexed.bytes)),
-                }),
-                // Indexing failure (decode error, count mismatch, panic):
-                // refuse the whole WAL — see the failure policy above.
-                Err(e) => {
-                    tracing::warn!(
-                        seq,
-                        index = chunk.index,
-                        "chunk indexing failed; refusing to query this WAL: {e}"
-                    );
-                    return (Vec::new(), Vec::new());
                 }
             }
-        }
+        });
+        // `join_all` keeps chunk order whatever order the indexings end in.
+        let candidates: Option<Vec<SfstCandidate>> = futures::future::join_all(indexings)
+            .await
+            .into_iter()
+            .collect();
+        let Some(candidates) = candidates else {
+            return (Vec::new(), None);
+        };
 
         // Every chunk indexed cleanly. The records after the last
         // complete chunk are the WAL's one row-scanned tail (skipped when
         // empty — the prefix divided evenly into chunks).
-        let mut tails = Vec::new();
         let tail_begin = tail_start(&chunks, header);
-        if tail_begin < wal.valid_up_to {
-            tails.push(WalTail {
-                file_seq: wal.id.seq,
-                path: wal.path.clone(),
-                range: wal::FrameRange::new(tail_begin, wal.valid_up_to),
-            });
-        }
-        (candidates, tails)
+        let tail = (tail_begin < wal.valid_up_to).then(|| WalTail {
+            file_seq: seq,
+            path: wal.path.clone(),
+            range: wal::FrameRange::new(tail_begin, wal.valid_up_to),
+        });
+        (candidates, tail)
     }
 }
 
@@ -386,14 +422,10 @@ impl FunctionHandler for OtelLogsHandler {
 
         // Resolve each WAL into in-memory chunk SFSTs + a tail (off the
         // lock; chunk indexing is singleflighted through the cache). The
-        // chunk-indexing phase can be the slow one, so it polls the
-        // call's cancellation token between chunks.
-        let mut wal_tails: Vec<WalTail> = Vec::new();
-        for wal in wal_descs {
-            let (chunks, tails) = self.resolve_wal(wal, &ctx.cancellation).await;
-            sfst_candidates.extend(chunks);
-            wal_tails.extend(tails);
-        }
+        // chunk-indexing phase can be the slow one, so it checks the
+        // call's cancellation token before starting each chunk.
+        let (wal_chunks, wal_tails) = self.resolve_wals(wal_descs, &ctx.cancellation).await;
+        sfst_candidates.extend(wal_chunks);
 
         // Progress spans two phases: the remote fetch (one unit per planned
         // download; cache hits don't tick) then the engine scan (one unit per
