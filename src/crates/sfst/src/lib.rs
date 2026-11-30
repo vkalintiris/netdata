@@ -80,7 +80,7 @@
 //!
 //! // Read back through the query API.
 //! let idx = IndexReader::open(buf.get_ref()).unwrap();
-//! assert!(idx.primary_lookup(b"level=info").is_some());
+//! assert!(idx.primary_lookup(b"level=info").unwrap().is_some());
 //! ```
 
 mod bitset;
@@ -90,8 +90,6 @@ mod index_reader;
 mod index_writer;
 mod kv_interner;
 mod prefix_map;
-// The reader side is read by the query paths in the following change.
-#[allow(dead_code)]
 mod primary_index;
 pub mod query;
 mod reader;
@@ -152,6 +150,7 @@ pub(crate) fn opaque_partition_key(namespace: &str, name: &str) -> u64 {
 pub fn scan_max_sequence_recursive(base: &std::path::Path) -> std::io::Result<u64> {
     file_registry::scan_max_sequence_recursive(base, registry::SFST_EXT)
 }
+pub use primary_index::BitmapRef;
 pub use schema::{
     BitmapValue, ColumnEntry, ColumnType, ColumnsTable, DEFAULT_CARDINALITY_THRESHOLD,
     DroppedAttributeCounts, Durations, FieldEntry, FieldTable, FieldTier, Flags, HighField,
