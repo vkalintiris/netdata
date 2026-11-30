@@ -388,34 +388,34 @@ fn materialize(
     retained: &HashMap<SourceKey, RowSource>,
     selected: &SelectedPage,
 ) -> Result<Vec<(Cursor, sfst::MaterializedRow)>, sfst::Error> {
-    // Batch positions per source so each source decompresses once.
-    let mut positions: HashMap<SourceKey, Vec<u32>> = HashMap::new();
+    // Batch cursors per source so each source decompresses once.
+    let mut cursors: HashMap<SourceKey, Vec<Cursor>> = HashMap::new();
     for cursor in &selected.cursors {
-        positions
+        cursors
             .entry(SourceKey::of(cursor))
             .or_default()
-            .push(cursor.position);
+            .push(*cursor);
     }
 
     let mut row_by_key: HashMap<RowKey, sfst::MaterializedRow> = HashMap::new();
-    for (source, pos) in &positions {
+    for (source, cursors) in &cursors {
         // Every page cursor's source is retained (`RunningPage::add`).
         let Some(rows) = retained.get(source) else {
             debug_assert!(false, "page cursor without a retained source: {source:?}");
             continue;
         };
         let materialized = match rows {
-            RowSource::Tail(scan) => scan.materialize_rows(pos),
-            RowSource::Sfst(opened) => materialize_sfst(opened, pos)?,
+            RowSource::Tail(scan) => {
+                let mut positions = Vec::with_capacity(cursors.len());
+                for cursor in cursors {
+                    positions.push(cursor.position);
+                }
+                scan.materialize_rows(&positions)
+            }
+            RowSource::Sfst(opened) => materialize_sfst(opened, cursors)?,
         };
-        for (p, row) in pos.iter().zip(materialized) {
-            row_by_key.insert(
-                RowKey {
-                    source: *source,
-                    position: *p,
-                },
-                row,
-            );
+        for (cursor, row) in cursors.iter().zip(materialized) {
+            row_by_key.insert(RowKey::of(cursor), row);
         }
     }
 
@@ -431,15 +431,20 @@ fn materialize(
     Ok(rows)
 }
 
-/// Read a retained SFST again and materialize `positions`.
+/// Read a retained SFST again and materialize the rows of `cursors`. Each
+/// cursor's timestamp was read from this file's timestamps when the
+/// cursor was made, so the file's timestamps are not decoded again.
 fn materialize_sfst(
     opened: &Opened,
-    positions: &[u32],
+    cursors: &[Cursor],
 ) -> Result<Vec<sfst::MaterializedRow>, sfst::Error> {
     let contents = opened.read()?;
     let reader = sfst::IndexReader::open_bytes(contents.bytes())?;
-    let chunks = sfst::DecodedChunks::new();
-    reader.with_chunks(&chunks).materialize_rows(positions)
+    let mut rows = Vec::with_capacity(cursors.len());
+    for cursor in cursors {
+        rows.push((cursor.position, cursor.timestamp_ns));
+    }
+    reader.materialize_rows_at(&rows)
 }
 
 /// A materialized page: rows newest-first plus the has-more flags.
