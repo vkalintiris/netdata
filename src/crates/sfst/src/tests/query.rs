@@ -14,14 +14,31 @@
 use crate::writer::{ChunkCounts, ChunkWriter, ColumnsPresent};
 use crate::*;
 
-/// The fixture `build` writes, twice: its high-card dictionaries as one
-/// zstd stream, and framed one key per block with their block index, so a
-/// test checks both layouts give the same answers.
+/// The fixture `build` writes, twice: its high-card dictionaries and its
+/// primary chunk as one zstd stream each, and framed (one key per block
+/// with their block index, one field per group with its index), so a test
+/// checks both layouts give the same answers.
 fn both_layouts(build: fn() -> Vec<u8>) -> [Vec<u8>; 2] {
-    [
-        crate::high_index::with_block_key_bytes(usize::MAX, build),
-        crate::high_index::with_block_key_bytes(1, build),
-    ]
+    let with = |block_key_bytes, group_value_bytes| {
+        crate::high_index::with_block_key_bytes(block_key_bytes, || {
+            crate::primary_index::with_group_value_bytes(group_value_bytes, build)
+        })
+    };
+    let framed = with(1, 0);
+    assert!(
+        crate::reader::ChunkReader::open(&framed)
+            .unwrap()
+            .has_primary_index()
+    );
+    [with(usize::MAX, usize::MAX), framed]
+}
+
+/// Whether the writer frames the primary chunk of `entries` (writes its
+/// `PRIX`).
+fn framed_primary(entries: &[(&str, BitmapValue)]) -> bool {
+    crate::writer::PackedPrimary::new(entries.to_vec())
+        .unwrap()
+        .is_framed()
 }
 
 /// How many of `fields` the writer frames (their `HX{i}` count).
@@ -145,7 +162,7 @@ fn query_fixture() -> Vec<u8> {
     ];
 
     let counts = ChunkCounts {
-        primary_index: false,
+        primary_index: framed_primary(&primary_entries),
         columns: ColumnsPresent::default(),
         trace_id_index: false,
         trace_id_bloom: false,
@@ -176,151 +193,159 @@ const FULL_WINDOW: std::ops::Range<i64> = FILE_MIN_NS..(FILE_MIN_NS + 6 * 1_000_
 
 #[test]
 fn matched_empty_filter_matches_all() {
-    let data = query_fixture();
-    let reader = IndexReader::open(&data).unwrap();
-    let count = reader
-        .matched_count(&bf(&reader, Filter::new()), FULL_WINDOW)
-        .unwrap();
-    assert_eq!(count, 6);
+    for data in both_layouts(query_fixture) {
+        let reader = IndexReader::open(&data).unwrap();
+        let count = reader
+            .matched_count(&bf(&reader, Filter::new()), FULL_WINDOW)
+            .unwrap();
+        assert_eq!(count, 6);
+    }
 }
 
 #[test]
 fn matched_single_selection() {
-    let data = query_fixture();
-    let reader = IndexReader::open(&data).unwrap();
-    let positions = reader
-        .matched_positions(
-            &bf(&reader, Filter::new().select("level", "info")),
-            FULL_WINDOW,
-        )
-        .unwrap();
-    assert_eq!(positions, vec![0, 2, 4]);
+    for data in both_layouts(query_fixture) {
+        let reader = IndexReader::open(&data).unwrap();
+        let positions = reader
+            .matched_positions(
+                &bf(&reader, Filter::new().select("level", "info")),
+                FULL_WINDOW,
+            )
+            .unwrap();
+        assert_eq!(positions, vec![0, 2, 4]);
+    }
 }
 
 #[test]
 fn matched_or_within_field() {
-    let data = query_fixture();
-    let reader = IndexReader::open(&data).unwrap();
-    // level=info OR level=error → all positions.
-    let filter = bf(
-        &reader,
-        Filter::new()
-            .select("level", "info")
-            .select("level", "error"),
-    );
-    let count = reader.matched_count(&filter, FULL_WINDOW).unwrap();
-    assert_eq!(count, 6);
+    for data in both_layouts(query_fixture) {
+        let reader = IndexReader::open(&data).unwrap();
+        // level=info OR level=error → all positions.
+        let filter = bf(
+            &reader,
+            Filter::new()
+                .select("level", "info")
+                .select("level", "error"),
+        );
+        let count = reader.matched_count(&filter, FULL_WINDOW).unwrap();
+        assert_eq!(count, 6);
+    }
 }
 
 #[test]
 fn matched_and_across_fields() {
-    let data = query_fixture();
-    let reader = IndexReader::open(&data).unwrap();
-    // level=info AND service=worker → only position 4.
-    let filter = bf(
-        &reader,
-        Filter::new()
-            .select("level", "info")
-            .select("service", "worker"),
-    );
-    let positions = reader.matched_positions(&filter, FULL_WINDOW).unwrap();
-    assert_eq!(positions, vec![4]);
+    for data in both_layouts(query_fixture) {
+        let reader = IndexReader::open(&data).unwrap();
+        // level=info AND service=worker → only position 4.
+        let filter = bf(
+            &reader,
+            Filter::new()
+                .select("level", "info")
+                .select("service", "worker"),
+        );
+        let positions = reader.matched_positions(&filter, FULL_WINDOW).unwrap();
+        assert_eq!(positions, vec![4]);
+    }
 }
 
 #[test]
 fn matched_unknown_field_yields_empty() {
-    let data = query_fixture();
-    let reader = IndexReader::open(&data).unwrap();
-    // Unknown field → empty set, not an error. The filter-side half of
-    // the absent-field asymmetry: facets errors, timeline routes to unset.
-    let positions = reader
-        .matched_positions(
-            &bf(&reader, Filter::new().select("nonexistent", "anything")),
-            FULL_WINDOW,
-        )
-        .unwrap();
-    assert!(positions.is_empty());
+    for data in both_layouts(query_fixture) {
+        let reader = IndexReader::open(&data).unwrap();
+        // Unknown field → empty set, not an error. The filter-side half of
+        // the absent-field asymmetry: facets errors, timeline routes to unset.
+        let positions = reader
+            .matched_positions(
+                &bf(&reader, Filter::new().select("nonexistent", "anything")),
+                FULL_WINDOW,
+            )
+            .unwrap();
+        assert!(positions.is_empty());
+    }
 }
 
 #[test]
 fn facets_show_all_values_with_self_exclusion() {
-    let data = query_fixture();
-    let reader = IndexReader::open(&data).unwrap();
-    // Selecting `level=info` should NOT hide `level=error` from the
-    // `level` facet — that's the whole point of self-exclusion.
-    let filter = bf(&reader, Filter::new().select("level", "info"));
-    // Window spans all 6 logs, so counts are unaffected by clipping.
-    let results = reader
-        .facets(
-            &["level", "service"],
-            &filter,
-            FILE_MIN_NS..FILE_MIN_NS + 6 * 1_000_000_000,
-        )
-        .unwrap();
+    for data in both_layouts(query_fixture) {
+        let reader = IndexReader::open(&data).unwrap();
+        // Selecting `level=info` should NOT hide `level=error` from the
+        // `level` facet — that's the whole point of self-exclusion.
+        let filter = bf(&reader, Filter::new().select("level", "info"));
+        // Window spans all 6 logs, so counts are unaffected by clipping.
+        let results = reader
+            .facets(
+                &["level", "service"],
+                &filter,
+                FILE_MIN_NS..FILE_MIN_NS + 6 * 1_000_000_000,
+            )
+            .unwrap();
 
-    // `level` facet sees both values: removing its own selection empties
-    // the filter, so the scope is the full range.
-    let level = results.iter().find(|f| f.field == "level").unwrap();
-    let level_counts: std::collections::HashMap<_, _> = level.values.iter().cloned().collect();
-    assert_eq!(level_counts.get("info"), Some(&3));
-    assert_eq!(level_counts.get("error"), Some(&3));
+        // `level` facet sees both values: removing its own selection empties
+        // the filter, so the scope is the full range.
+        let level = results.iter().find(|f| f.field == "level").unwrap();
+        let level_counts: std::collections::HashMap<_, _> = level.values.iter().cloned().collect();
+        assert_eq!(level_counts.get("info"), Some(&3));
+        assert_eq!(level_counts.get("error"), Some(&3));
 
-    // `service` facet is scoped by the rest of the filter (level=info →
-    // positions 0, 2, 4): api at 0, 2; worker at 4.
-    let service = results.iter().find(|f| f.field == "service").unwrap();
-    let svc_counts: std::collections::HashMap<_, _> = service.values.iter().cloned().collect();
-    assert_eq!(svc_counts.get("api"), Some(&2));
-    assert_eq!(svc_counts.get("worker"), Some(&1));
+        // `service` facet is scoped by the rest of the filter (level=info →
+        // positions 0, 2, 4): api at 0, 2; worker at 4.
+        let service = results.iter().find(|f| f.field == "service").unwrap();
+        let svc_counts: std::collections::HashMap<_, _> = service.values.iter().cloned().collect();
+        assert_eq!(svc_counts.get("api"), Some(&2));
+        assert_eq!(svc_counts.get("worker"), Some(&1));
+    }
 }
 
 #[test]
 fn facets_unknown_field_errors() {
-    let data = query_fixture();
-    let reader = IndexReader::open(&data).unwrap();
-    let err = reader
-        .facets(
-            &["nonexistent"],
-            &bf(&reader, Filter::new()),
-            FILE_MIN_NS..FILE_MIN_NS + 6 * 1_000_000_000,
-        )
-        .unwrap_err();
-    assert!(matches!(err, Error::UnknownField(s) if s == "nonexistent"));
+    for data in both_layouts(query_fixture) {
+        let reader = IndexReader::open(&data).unwrap();
+        let err = reader
+            .facets(
+                &["nonexistent"],
+                &bf(&reader, Filter::new()),
+                FILE_MIN_NS..FILE_MIN_NS + 6 * 1_000_000_000,
+            )
+            .unwrap_err();
+        assert!(matches!(err, Error::UnknownField(s) if s == "nonexistent"));
+    }
 }
 
 #[test]
 fn facets_clip_to_window() {
-    let data = query_fixture();
-    let reader = IndexReader::open(&data).unwrap();
-    // Window covers only positions 2 and 3 (logs at file_min + 2s and
-    // + 3s). The fixture has level=info at 2 / error at 3, and
-    // service=api at 2 / worker at 3 — so each facet value is counted
-    // exactly once, vs. 3 each over the whole file.
-    let window = (FILE_MIN_NS + 2 * 1_000_000_000)..(FILE_MIN_NS + 4 * 1_000_000_000);
-    let results = reader
-        .facets(&["level", "service"], &bf(&reader, Filter::new()), window)
-        .unwrap();
+    for data in both_layouts(query_fixture) {
+        let reader = IndexReader::open(&data).unwrap();
+        // Window covers only positions 2 and 3 (logs at file_min + 2s and
+        // + 3s). The fixture has level=info at 2 / error at 3, and
+        // service=api at 2 / worker at 3 — so each facet value is counted
+        // exactly once, vs. 3 each over the whole file.
+        let window = (FILE_MIN_NS + 2 * 1_000_000_000)..(FILE_MIN_NS + 4 * 1_000_000_000);
+        let results = reader
+            .facets(&["level", "service"], &bf(&reader, Filter::new()), window)
+            .unwrap();
 
-    let level: std::collections::HashMap<_, _> = results
-        .iter()
-        .find(|f| f.field == "level")
-        .unwrap()
-        .values
-        .iter()
-        .cloned()
-        .collect();
-    assert_eq!(level.get("info"), Some(&1));
-    assert_eq!(level.get("error"), Some(&1));
+        let level: std::collections::HashMap<_, _> = results
+            .iter()
+            .find(|f| f.field == "level")
+            .unwrap()
+            .values
+            .iter()
+            .cloned()
+            .collect();
+        assert_eq!(level.get("info"), Some(&1));
+        assert_eq!(level.get("error"), Some(&1));
 
-    let service: std::collections::HashMap<_, _> = results
-        .iter()
-        .find(|f| f.field == "service")
-        .unwrap()
-        .values
-        .iter()
-        .cloned()
-        .collect();
-    assert_eq!(service.get("api"), Some(&1));
-    assert_eq!(service.get("worker"), Some(&1));
+        let service: std::collections::HashMap<_, _> = results
+            .iter()
+            .find(|f| f.field == "service")
+            .unwrap()
+            .values
+            .iter()
+            .cloned()
+            .collect();
+        assert_eq!(service.get("api"), Some(&1));
+        assert_eq!(service.get("worker"), Some(&1));
+    }
 }
 
 /// Shared fixture time base — every fixture's first log sits here, one
@@ -329,134 +354,139 @@ const FILE_MIN_NS: i64 = 1_700_000_000 * 1_000_000_000;
 
 #[test]
 fn timeline_buckets_match_filter() {
-    let data = query_fixture();
-    let reader = IndexReader::open(&data).unwrap();
-    // 6 logs spread across 6 seconds. Bucket width = 2 seconds.
-    // Grid anchored at file_min, 3 buckets covering positions {0,1},
-    // {2,3}, {4,5}.
-    let timeline = reader
-        .timeline(
-            "level",
-            &bf(&reader, Filter::new()),
-            Grid::new(FILE_MIN_NS, 2 * 1_000_000_000, 3),
-        )
-        .unwrap();
-    assert_eq!(timeline.grid.bucket_start_ns, FILE_MIN_NS);
-    assert_eq!(timeline.grid.bucket_width_ns, 2_000_000_000);
-    assert_eq!(timeline.buckets.len(), 3);
-    // Dimensions are FST-iteration-order: "error", "info".
-    assert_eq!(timeline.dimensions, vec!["error", "info"]);
-    // Every 2s bucket holds exactly one info + one error log.
-    assert_eq!(timeline.buckets[0].counts, vec![1, 1]);
-    assert_eq!(timeline.buckets[1].counts, vec![1, 1]);
-    assert_eq!(timeline.buckets[2].counts, vec![1, 1]);
+    for data in both_layouts(query_fixture) {
+        let reader = IndexReader::open(&data).unwrap();
+        // 6 logs spread across 6 seconds. Bucket width = 2 seconds.
+        // Grid anchored at file_min, 3 buckets covering positions {0,1},
+        // {2,3}, {4,5}.
+        let timeline = reader
+            .timeline(
+                "level",
+                &bf(&reader, Filter::new()),
+                Grid::new(FILE_MIN_NS, 2 * 1_000_000_000, 3),
+            )
+            .unwrap();
+        assert_eq!(timeline.grid.bucket_start_ns, FILE_MIN_NS);
+        assert_eq!(timeline.grid.bucket_width_ns, 2_000_000_000);
+        assert_eq!(timeline.buckets.len(), 3);
+        // Dimensions are FST-iteration-order: "error", "info".
+        assert_eq!(timeline.dimensions, vec!["error", "info"]);
+        // Every 2s bucket holds exactly one info + one error log.
+        assert_eq!(timeline.buckets[0].counts, vec![1, 1]);
+        assert_eq!(timeline.buckets[1].counts, vec![1, 1]);
+        assert_eq!(timeline.buckets[2].counts, vec![1, 1]);
+    }
 }
 
 #[test]
 fn timeline_unset_counts_match_logs_missing_the_field() {
-    let data = query_fixture();
-    let reader = IndexReader::open(&data).unwrap();
-    // Every log in the fixture has `level` set, so the unset
-    // dimension should be zero across every bucket.
-    let t = reader
-        .timeline(
-            "level",
-            &bf(&reader, Filter::new()),
-            Grid::new(FILE_MIN_NS, 2 * 1_000_000_000, 3),
-        )
-        .unwrap();
-    assert!(t.buckets.iter().all(|b| b.unset == 0));
-    // And the per-bucket dim sums equal the bucket totals (no
-    // logs "fall off" the dimensions list — the partition is exact).
-    for bucket in &t.buckets {
-        let dim_sum: u64 = bucket.counts.iter().sum();
-        // 2 logs per bucket in this fixture.
-        assert_eq!(dim_sum + bucket.unset, 2);
+    for data in both_layouts(query_fixture) {
+        let reader = IndexReader::open(&data).unwrap();
+        // Every log in the fixture has `level` set, so the unset
+        // dimension should be zero across every bucket.
+        let t = reader
+            .timeline(
+                "level",
+                &bf(&reader, Filter::new()),
+                Grid::new(FILE_MIN_NS, 2 * 1_000_000_000, 3),
+            )
+            .unwrap();
+        assert!(t.buckets.iter().all(|b| b.unset == 0));
+        // And the per-bucket dim sums equal the bucket totals (no
+        // logs "fall off" the dimensions list — the partition is exact).
+        for bucket in &t.buckets {
+            let dim_sum: u64 = bucket.counts.iter().sum();
+            // 2 logs per bucket in this fixture.
+            assert_eq!(dim_sum + bucket.unset, 2);
+        }
     }
 }
 
 #[test]
 fn timeline_applies_the_full_filter_including_its_own_field() {
-    let data = query_fixture();
-    let reader = IndexReader::open(&data).unwrap();
-    // Unlike facets, the timeline honors the histogram field's own
-    // selection: the chart shows exactly the matched logs (the legacy
-    // facets.c contract). Selecting `level=info` zeroes the `error`
-    // dimension instead of showing the unfiltered breakdown.
-    let filter = bf(&reader, Filter::new().select("level", "info"));
-    let timeline = reader
-        .timeline(
-            "level",
-            &filter,
-            Grid::new(FILE_MIN_NS, 6 * 1_000_000_000, 1),
-        )
-        .unwrap();
-    // One bucket covering everything.
-    assert_eq!(timeline.buckets.len(), 1);
-    // Dimensions still enumerate every value in the file...
-    assert_eq!(timeline.dimensions, vec!["error", "info"]);
-    // ...but only the matched logs are counted.
-    assert_eq!(timeline.buckets[0].counts, vec![0, 3]);
-    assert_eq!(timeline.buckets[0].unset, 0);
+    for data in both_layouts(query_fixture) {
+        let reader = IndexReader::open(&data).unwrap();
+        // Unlike facets, the timeline honors the histogram field's own
+        // selection: the chart shows exactly the matched logs (the legacy
+        // facets.c contract). Selecting `level=info` zeroes the `error`
+        // dimension instead of showing the unfiltered breakdown.
+        let filter = bf(&reader, Filter::new().select("level", "info"));
+        let timeline = reader
+            .timeline(
+                "level",
+                &filter,
+                Grid::new(FILE_MIN_NS, 6 * 1_000_000_000, 1),
+            )
+            .unwrap();
+        // One bucket covering everything.
+        assert_eq!(timeline.buckets.len(), 1);
+        // Dimensions still enumerate every value in the file...
+        assert_eq!(timeline.dimensions, vec!["error", "info"]);
+        // ...but only the matched logs are counted.
+        assert_eq!(timeline.buckets[0].counts, vec![0, 3]);
+        assert_eq!(timeline.buckets[0].unset, 0);
+    }
 }
 
 #[test]
 fn timeline_invalid_bucket_width_errors() {
-    let data = query_fixture();
-    let reader = IndexReader::open(&data).unwrap();
-    let err = reader
-        .timeline(
-            "level",
-            &bf(&reader, Filter::new()),
-            Grid::new(FILE_MIN_NS, 0, 1),
-        )
-        .unwrap_err();
-    assert!(matches!(err, Error::InvalidBucketWidth(0)));
+    for data in both_layouts(query_fixture) {
+        let reader = IndexReader::open(&data).unwrap();
+        let err = reader
+            .timeline(
+                "level",
+                &bf(&reader, Filter::new()),
+                Grid::new(FILE_MIN_NS, 0, 1),
+            )
+            .unwrap_err();
+        assert!(matches!(err, Error::InvalidBucketWidth(0)));
+    }
 }
 
 #[test]
 fn timeline_grid_before_file_yields_leading_zero_buckets() {
-    let data = query_fixture();
-    let reader = IndexReader::open(&data).unwrap();
-    // Request grid starts 4 seconds before the file's first log and
-    // runs 10 buckets of 1 second — so buckets 0..=3 cover times the
-    // file has no data (expect zero counts), then buckets 4..=9 cover
-    // the file's 6 logs one-per-bucket.
-    let grid_start = FILE_MIN_NS - 4 * 1_000_000_000;
-    let timeline = reader
-        .timeline(
-            "level",
-            &bf(&reader, Filter::new()),
-            Grid::new(grid_start, 1_000_000_000, 10),
-        )
-        .unwrap();
-    assert_eq!(timeline.buckets.len(), 10);
-    // Leading buckets all zero.
-    for i in 0..4 {
-        assert_eq!(
-            timeline.buckets[i].counts,
-            vec![0, 0],
-            "bucket {i} should be empty"
-        );
-        assert_eq!(timeline.buckets[i].unset, 0);
-    }
-    // Each subsequent bucket holds one log; FST order puts "error"
-    // first, so info = [0, 1] and error = [1, 0] per bucket.
-    let expected = [
-        vec![0, 1], // pos 0: info
-        vec![1, 0], // pos 1: error
-        vec![0, 1], // pos 2: info
-        vec![1, 0], // pos 3: error
-        vec![0, 1], // pos 4: info
-        vec![1, 0], // pos 5: error
-    ];
-    for (i, exp) in expected.iter().enumerate() {
-        assert_eq!(
-            timeline.buckets[i + 4].counts,
-            *exp,
-            "bucket {} mismatch",
-            i + 4
-        );
+    for data in both_layouts(query_fixture) {
+        let reader = IndexReader::open(&data).unwrap();
+        // Request grid starts 4 seconds before the file's first log and
+        // runs 10 buckets of 1 second — so buckets 0..=3 cover times the
+        // file has no data (expect zero counts), then buckets 4..=9 cover
+        // the file's 6 logs one-per-bucket.
+        let grid_start = FILE_MIN_NS - 4 * 1_000_000_000;
+        let timeline = reader
+            .timeline(
+                "level",
+                &bf(&reader, Filter::new()),
+                Grid::new(grid_start, 1_000_000_000, 10),
+            )
+            .unwrap();
+        assert_eq!(timeline.buckets.len(), 10);
+        // Leading buckets all zero.
+        for i in 0..4 {
+            assert_eq!(
+                timeline.buckets[i].counts,
+                vec![0, 0],
+                "bucket {i} should be empty"
+            );
+            assert_eq!(timeline.buckets[i].unset, 0);
+        }
+        // Each subsequent bucket holds one log; FST order puts "error"
+        // first, so info = [0, 1] and error = [1, 0] per bucket.
+        let expected = [
+            vec![0, 1], // pos 0: info
+            vec![1, 0], // pos 1: error
+            vec![0, 1], // pos 2: info
+            vec![1, 0], // pos 3: error
+            vec![0, 1], // pos 4: info
+            vec![1, 0], // pos 5: error
+        ];
+        for (i, exp) in expected.iter().enumerate() {
+            assert_eq!(
+                timeline.buckets[i + 4].counts,
+                *exp,
+                "bucket {} mismatch",
+                i + 4
+            );
+        }
     }
 }
 
@@ -549,7 +579,7 @@ fn multivalued_fixture() -> Vec<u8> {
     ];
 
     let counts = ChunkCounts {
-        primary_index: false,
+        primary_index: framed_primary(&primary_entries),
         columns: ColumnsPresent::default(),
         trace_id_index: false,
         trace_id_bloom: false,
@@ -578,208 +608,217 @@ fn multivalued_fixture() -> Vec<u8> {
 /// silently eats the unset count (saturating at zero).
 #[test]
 fn timeline_unset_with_multivalued_field() {
-    let data = multivalued_fixture();
-    let reader = IndexReader::open(&data).unwrap();
-    let window_ns = 3 * 1_000_000_000;
+    for data in both_layouts(multivalued_fixture) {
+        let reader = IndexReader::open(&data).unwrap();
+        let window_ns = 3 * 1_000_000_000;
 
-    // Fast path (no filter), one bucket covering all 3 logs. Log 0 counts
-    // in both dimensions (en and fr); log 2 lacks `lang` entirely.
-    let t = reader
-        .timeline(
-            "lang",
-            &bf(&reader, Filter::new()),
-            Grid::new(FILE_MIN_NS, window_ns, 1),
-        )
-        .unwrap();
-    assert_eq!(t.dimensions, vec!["en", "fr"]);
-    assert_eq!(t.buckets.len(), 1);
-    assert_eq!(t.buckets[0].counts, vec![2, 1]); // dim_sum (3) == bucket_total (3)
-    assert_eq!(t.buckets[0].unset, 1); // ...but log 2 still lacks the field
+        // Fast path (no filter), one bucket covering all 3 logs. Log 0 counts
+        // in both dimensions (en and fr); log 2 lacks `lang` entirely.
+        let t = reader
+            .timeline(
+                "lang",
+                &bf(&reader, Filter::new()),
+                Grid::new(FILE_MIN_NS, window_ns, 1),
+            )
+            .unwrap();
+        assert_eq!(t.dimensions, vec!["en", "fr"]);
+        assert_eq!(t.buckets.len(), 1);
+        assert_eq!(t.buckets[0].counts, vec![2, 1]); // dim_sum (3) == bucket_total (3)
+        assert_eq!(t.buckets[0].unset, 1); // ...but log 2 still lacks the field
 
-    // Filtered path (svc=a → positions {0, 2}). Log 0 still counts in
-    // both dimensions; log 2 matches the filter and lacks `lang`.
-    let t = reader
-        .timeline(
-            "lang",
-            &bf(&reader, Filter::new().select("svc", "a")),
-            Grid::new(FILE_MIN_NS, window_ns, 1),
-        )
-        .unwrap();
-    assert_eq!(t.buckets[0].counts, vec![1, 1]);
-    assert_eq!(t.buckets[0].unset, 1);
+        // Filtered path (svc=a → positions {0, 2}). Log 0 still counts in
+        // both dimensions; log 2 matches the filter and lacks `lang`.
+        let t = reader
+            .timeline(
+                "lang",
+                &bf(&reader, Filter::new().select("svc", "a")),
+                Grid::new(FILE_MIN_NS, window_ns, 1),
+            )
+            .unwrap();
+        assert_eq!(t.buckets[0].counts, vec![1, 1]);
+        assert_eq!(t.buckets[0].unset, 1);
+    }
 }
 
 #[test]
 fn materialize_rows_resolves_timestamp_and_attributes() {
-    let data = query_fixture();
-    let reader = IndexReader::open(&data).unwrap();
-    // Fixture positions: 0 = (info, api), 3 = (error, worker); 1s apart
-    // starting at FILE_MIN_NS. Stream KvIds resolve per field (the KvId
-    // resolver) to "level=…"/"service=…" pairs.
-    let rows = reader.materialize_rows(&[0, 3]).unwrap();
-    assert_eq!(rows.len(), 2);
+    for data in both_layouts(query_fixture) {
+        let reader = IndexReader::open(&data).unwrap();
+        // Fixture positions: 0 = (info, api), 3 = (error, worker); 1s apart
+        // starting at FILE_MIN_NS. Stream KvIds resolve per field (the KvId
+        // resolver) to "level=…"/"service=…" pairs.
+        let rows = reader.materialize_rows(&[0, 3]).unwrap();
+        assert_eq!(rows.len(), 2);
 
-    assert_eq!(rows[0].timestamp_ns, FILE_MIN_NS);
-    assert_eq!(
-        rows[0].fields,
-        vec![
-            ("level".to_string(), "info".to_string()),
-            ("service".to_string(), "api".to_string()),
-        ]
-    );
+        assert_eq!(rows[0].timestamp_ns, FILE_MIN_NS);
+        assert_eq!(
+            rows[0].fields,
+            vec![
+                ("level".to_string(), "info".to_string()),
+                ("service".to_string(), "api".to_string()),
+            ]
+        );
 
-    assert_eq!(rows[1].timestamp_ns, FILE_MIN_NS + 3 * 1_000_000_000);
-    assert_eq!(
-        rows[1].fields,
-        vec![
-            ("level".to_string(), "error".to_string()),
-            ("service".to_string(), "worker".to_string()),
-        ]
-    );
+        assert_eq!(rows[1].timestamp_ns, FILE_MIN_NS + 3 * 1_000_000_000);
+        assert_eq!(
+            rows[1].fields,
+            vec![
+                ("level".to_string(), "error".to_string()),
+                ("service".to_string(), "worker".to_string()),
+            ]
+        );
+    }
 }
 
 #[test]
 fn materialize_field_matches_materialize_rows() {
     // Column-direct resolution must yield exactly the values the row-major
     // path extracts for the same field, across every position.
-    let data = query_fixture();
-    let reader = IndexReader::open(&data).unwrap();
-    let positions: Vec<u32> = (0..reader.summary().record_count).collect();
-    let rows = reader.materialize_rows(&positions).unwrap();
+    for data in both_layouts(query_fixture) {
+        let reader = IndexReader::open(&data).unwrap();
+        let positions: Vec<u32> = (0..reader.summary().record_count).collect();
+        let rows = reader.materialize_rows(&positions).unwrap();
 
-    for field in ["level", "service"] {
-        let direct = reader.materialize_field(field, &positions).unwrap();
-        for (i, row) in rows.iter().enumerate() {
-            let expected: Vec<String> = row
-                .fields
-                .iter()
-                .filter(|(k, _)| k == field)
-                .map(|(_, v)| v.clone())
-                .collect();
-            assert_eq!(direct[i], expected, "field {field} at position {i}");
+        for field in ["level", "service"] {
+            let direct = reader.materialize_field(field, &positions).unwrap();
+            for (i, row) in rows.iter().enumerate() {
+                let expected: Vec<String> = row
+                    .fields
+                    .iter()
+                    .filter(|(k, _)| k == field)
+                    .map(|(_, v)| v.clone())
+                    .collect();
+                assert_eq!(direct[i], expected, "field {field} at position {i}");
+            }
         }
-    }
 
-    // Absent field → all-empty (parity with materialize_rows omitting it).
-    let absent = reader.materialize_field("nope", &positions).unwrap();
-    assert!(absent.iter().all(Vec::is_empty));
+        // Absent field → all-empty (parity with materialize_rows omitting it).
+        let absent = reader.materialize_field("nope", &positions).unwrap();
+        assert!(absent.iter().all(Vec::is_empty));
+    }
 }
 
 #[test]
 fn materialize_field_multivalued() {
     // A multi-valued field returns every value at a position; absence is empty.
-    let data = multivalued_fixture();
-    let reader = IndexReader::open(&data).unwrap();
-    let got = reader.materialize_field("lang", &[0, 1, 2]).unwrap();
-    // FST iteration is sorted, so en precedes fr.
-    assert_eq!(got[0], vec!["en".to_string(), "fr".to_string()]);
-    assert_eq!(got[1], vec!["en".to_string()]);
-    assert!(got[2].is_empty(), "pos 2 has no lang");
+    for data in both_layouts(multivalued_fixture) {
+        let reader = IndexReader::open(&data).unwrap();
+        let got = reader.materialize_field("lang", &[0, 1, 2]).unwrap();
+        // FST iteration is sorted, so en precedes fr.
+        assert_eq!(got[0], vec!["en".to_string(), "fr".to_string()]);
+        assert_eq!(got[1], vec!["en".to_string()]);
+        assert!(got[2].is_empty(), "pos 2 has no lang");
+    }
 }
 
 #[test]
 fn timeline_totals_counts_per_bucket() {
     // 6 logs at FILE_MIN_NS + {0..5}s.
-    let data = query_fixture();
-    let reader = IndexReader::open(&data).unwrap();
-    let all = bf(&reader, Filter::new());
+    for data in both_layouts(query_fixture) {
+        let reader = IndexReader::open(&data).unwrap();
+        let all = bf(&reader, Filter::new());
 
-    // 2-second buckets → two logs per bucket.
-    let totals = reader
-        .timeline_totals(&all, Grid::new(FILE_MIN_NS, 2 * 1_000_000_000, 3))
-        .unwrap();
-    assert_eq!(totals, vec![2, 2, 2]);
+        // 2-second buckets → two logs per bucket.
+        let totals = reader
+            .timeline_totals(&all, Grid::new(FILE_MIN_NS, 2 * 1_000_000_000, 3))
+            .unwrap();
+        assert_eq!(totals, vec![2, 2, 2]);
 
-    // One bucket covering everything.
-    let one = reader
-        .timeline_totals(&all, Grid::new(FILE_MIN_NS, 6 * 1_000_000_000, 1))
-        .unwrap();
-    assert_eq!(one, vec![6]);
+        // One bucket covering everything.
+        let one = reader
+            .timeline_totals(&all, Grid::new(FILE_MIN_NS, 6 * 1_000_000_000, 1))
+            .unwrap();
+        assert_eq!(one, vec![6]);
 
-    // A grid entirely before the data yields empty buckets (natural clamp).
-    let before = reader
-        .timeline_totals(
-            &all,
-            Grid::new(FILE_MIN_NS - 6 * 1_000_000_000, 1_000_000_000, 3),
-        )
-        .unwrap();
-    assert_eq!(before, vec![0, 0, 0]);
+        // A grid entirely before the data yields empty buckets (natural clamp).
+        let before = reader
+            .timeline_totals(
+                &all,
+                Grid::new(FILE_MIN_NS - 6 * 1_000_000_000, 1_000_000_000, 3),
+            )
+            .unwrap();
+        assert_eq!(before, vec![0, 0, 0]);
 
-    // With a filter, the per-bucket totals still sum to the matched count.
-    let filtered = bf(&reader, Filter::new().select("service", "api"));
-    let totals = reader
-        .timeline_totals(&filtered, Grid::new(FILE_MIN_NS, 2 * 1_000_000_000, 3))
-        .unwrap();
-    let matched = reader.matched_count(&filtered, FULL_WINDOW).unwrap();
-    assert_eq!(totals.iter().sum::<u64>(), matched);
+        // With a filter, the per-bucket totals still sum to the matched count.
+        let filtered = bf(&reader, Filter::new().select("service", "api"));
+        let totals = reader
+            .timeline_totals(&filtered, Grid::new(FILE_MIN_NS, 2 * 1_000_000_000, 3))
+            .unwrap();
+        let matched = reader.matched_count(&filtered, FULL_WINDOW).unwrap();
+        assert_eq!(totals.iter().sum::<u64>(), matched);
+    }
 }
 
 #[test]
 fn materialize_rows_preserves_position_order() {
-    let data = query_fixture();
-    let reader = IndexReader::open(&data).unwrap();
-    // Requested order is honored: one row per position, in order.
-    let rows = reader.materialize_rows(&[5, 1]).unwrap();
-    assert_eq!(rows.len(), 2);
-    // pos 5 = (error, worker), pos 1 = (error, api).
-    assert_eq!(rows[0].timestamp_ns, FILE_MIN_NS + 5 * 1_000_000_000);
-    assert_eq!(
-        rows[0].fields[0],
-        ("level".to_string(), "error".to_string())
-    );
-    assert_eq!(rows[1].timestamp_ns, FILE_MIN_NS + 1_000_000_000);
-    assert_eq!(
-        rows[1].fields[1],
-        ("service".to_string(), "api".to_string())
-    );
+    for data in both_layouts(query_fixture) {
+        let reader = IndexReader::open(&data).unwrap();
+        // Requested order is honored: one row per position, in order.
+        let rows = reader.materialize_rows(&[5, 1]).unwrap();
+        assert_eq!(rows.len(), 2);
+        // pos 5 = (error, worker), pos 1 = (error, api).
+        assert_eq!(rows[0].timestamp_ns, FILE_MIN_NS + 5 * 1_000_000_000);
+        assert_eq!(
+            rows[0].fields[0],
+            ("level".to_string(), "error".to_string())
+        );
+        assert_eq!(rows[1].timestamp_ns, FILE_MIN_NS + 1_000_000_000);
+        assert_eq!(
+            rows[1].fields[1],
+            ("service".to_string(), "api".to_string())
+        );
+    }
 }
 
 #[test]
 fn materialize_rows_errors_on_out_of_range_position() {
-    let data = query_fixture();
-    let reader = IndexReader::open(&data).unwrap();
-    // An out-of-range position (99 >= 6 logs) means the index is corrupt;
-    // it must error, not silently skip — a skip would shorten the result
-    // and misalign a caller pairing positions with rows by index.
-    let err = reader.materialize_rows(&[5, 99, 1]).unwrap_err();
-    assert!(
-        matches!(err, crate::Error::CorruptIndex(_)),
-        "expected CorruptIndex, got {err:?}"
-    );
-    assert!(
-        format!("{err:?}").contains("99"),
-        "error should name the offending position: {err:?}"
-    );
+    for data in both_layouts(query_fixture) {
+        let reader = IndexReader::open(&data).unwrap();
+        // An out-of-range position (99 >= 6 logs) means the index is corrupt;
+        // it must error, not silently skip — a skip would shorten the result
+        // and misalign a caller pairing positions with rows by index.
+        let err = reader.materialize_rows(&[5, 99, 1]).unwrap_err();
+        assert!(
+            matches!(err, crate::Error::CorruptIndex(_)),
+            "expected CorruptIndex, got {err:?}"
+        );
+        assert!(
+            format!("{err:?}").contains("99"),
+            "error should name the offending position: {err:?}"
+        );
+    }
 }
 
 #[test]
 fn materialize_rows_empty_input_yields_empty() {
-    let data = query_fixture();
-    let reader = IndexReader::open(&data).unwrap();
-    assert!(reader.materialize_rows(&[]).unwrap().is_empty());
+    for data in both_layouts(query_fixture) {
+        let reader = IndexReader::open(&data).unwrap();
+        assert!(reader.materialize_rows(&[]).unwrap().is_empty());
+    }
 }
 
 #[test]
 fn timeline_absent_field_routes_all_logs_to_unset() {
-    let data = query_fixture();
-    let reader = IndexReader::open(&data).unwrap();
-    // A field not present in this file: no dimensions, and every
-    // matching log falls into `unset`. 6 logs over 3 two-second
-    // buckets → 2 per bucket, all unset.
-    let timeline = reader
-        .timeline(
-            "nonexistent",
-            &bf(&reader, Filter::new()),
-            Grid::new(FILE_MIN_NS, 2 * 1_000_000_000, 3),
-        )
-        .unwrap();
-    assert!(timeline.dimensions.is_empty());
-    // No dimensions → empty `counts`; every matching log lands in `unset`.
-    for bucket in &timeline.buckets {
-        assert!(bucket.counts.is_empty());
-        assert_eq!(bucket.unset, 2);
+    for data in both_layouts(query_fixture) {
+        let reader = IndexReader::open(&data).unwrap();
+        // A field not present in this file: no dimensions, and every
+        // matching log falls into `unset`. 6 logs over 3 two-second
+        // buckets → 2 per bucket, all unset.
+        let timeline = reader
+            .timeline(
+                "nonexistent",
+                &bf(&reader, Filter::new()),
+                Grid::new(FILE_MIN_NS, 2 * 1_000_000_000, 3),
+            )
+            .unwrap();
+        assert!(timeline.dimensions.is_empty());
+        // No dimensions → empty `counts`; every matching log lands in `unset`.
+        for bucket in &timeline.buckets {
+            assert!(bucket.counts.is_empty());
+            assert_eq!(bucket.unset, 2);
+        }
+        assert_eq!(timeline.buckets.len(), 3);
     }
-    assert_eq!(timeline.buckets.len(), 3);
 }
 
 /// Fixture with a value dense enough to be stored *complemented* (inverted
@@ -876,7 +915,7 @@ fn complemented_fixture() -> Vec<u8> {
     ];
 
     let counts = ChunkCounts {
-        primary_index: false,
+        primary_index: framed_primary(&primary_entries),
         columns: ColumnsPresent::default(),
         trace_id_index: false,
         trace_id_bloom: false,
@@ -902,62 +941,63 @@ fn complemented_fixture() -> Vec<u8> {
 
 #[test]
 fn complemented_value_bitmap_counts_correctly() {
-    let data = complemented_fixture();
-    let reader = IndexReader::open(&data).unwrap();
+    for data in both_layouts(complemented_fixture) {
+        let reader = IndexReader::open(&data).unwrap();
 
-    // `lvl=hi` is stored complemented (inverted). Exercise it through every
-    // treight path and confirm the inverted representation is transparent.
+        // `lvl=hi` is stored complemented (inverted). Exercise it through every
+        // treight path and confirm the inverted representation is transparent.
 
-    // Fast facet path: `range_cardinality` on the inverted bitmap.
-    let facets = reader
-        .facets(&["lvl"], &bf(&reader, Filter::new()), FULL_WINDOW)
-        .unwrap();
-    let lvl: std::collections::HashMap<_, _> = facets
-        .iter()
-        .find(|f| f.field == "lvl")
-        .unwrap()
-        .values
-        .iter()
-        .cloned()
-        .collect();
-    assert_eq!(lvl.get("hi"), Some(&5));
-    assert_eq!(lvl.get("lo"), Some(&1));
+        // Fast facet path: `range_cardinality` on the inverted bitmap.
+        let facets = reader
+            .facets(&["lvl"], &bf(&reader, Filter::new()), FULL_WINDOW)
+            .unwrap();
+        let lvl: std::collections::HashMap<_, _> = facets
+            .iter()
+            .find(|f| f.field == "lvl")
+            .unwrap()
+            .values
+            .iter()
+            .cloned()
+            .collect();
+        assert_eq!(lvl.get("hi"), Some(&5));
+        assert_eq!(lvl.get("lo"), Some(&1));
 
-    // matched_count / matched_positions: `from_value` on the inverted bitmap,
-    // intersected with the (full) window range, then counted / iterated.
-    let hi = bf(&reader, Filter::new().select("lvl", "hi"));
-    assert_eq!(reader.matched_count(&hi, FULL_WINDOW).unwrap(), 5);
-    assert_eq!(
-        reader.matched_positions(&hi, FULL_WINDOW).unwrap(),
-        vec![0, 1, 2, 3, 4]
-    );
+        // matched_count / matched_positions: `from_value` on the inverted bitmap,
+        // intersected with the (full) window range, then counted / iterated.
+        let hi = bf(&reader, Filter::new().select("lvl", "hi"));
+        assert_eq!(reader.matched_count(&hi, FULL_WINDOW).unwrap(), 5);
+        assert_eq!(
+            reader.matched_positions(&hi, FULL_WINDOW).unwrap(),
+            vec![0, 1, 2, 3, 4]
+        );
 
-    // Intersection of the inverted bitmap with another field's set.
-    let hi_and_a = bf(
-        &reader,
-        Filter::new().select("lvl", "hi").select("svc", "a"),
-    );
-    assert_eq!(reader.matched_count(&hi_and_a, FULL_WINDOW).unwrap(), 3);
+        // Intersection of the inverted bitmap with another field's set.
+        let hi_and_a = bf(
+            &reader,
+            Filter::new().select("lvl", "hi").select("svc", "a"),
+        );
+        assert_eq!(reader.matched_count(&hi_and_a, FULL_WINDOW).unwrap(), 3);
 
-    // Slow facet path: `value_counts_under` intersects the inverted bitmap
-    // with a scope from a *different* filter field.
-    let facets = reader
-        .facets(
-            &["lvl"],
-            &bf(&reader, Filter::new().select("svc", "a")),
-            FULL_WINDOW,
-        )
-        .unwrap();
-    let lvl: std::collections::HashMap<_, _> = facets
-        .iter()
-        .find(|f| f.field == "lvl")
-        .unwrap()
-        .values
-        .iter()
-        .cloned()
-        .collect();
-    assert_eq!(lvl.get("hi"), Some(&3));
-    assert_eq!(lvl.get("lo"), None); // lo ∩ {0,1,2} is empty → omitted
+        // Slow facet path: `value_counts_under` intersects the inverted bitmap
+        // with a scope from a *different* filter field.
+        let facets = reader
+            .facets(
+                &["lvl"],
+                &bf(&reader, Filter::new().select("svc", "a")),
+                FULL_WINDOW,
+            )
+            .unwrap();
+        let lvl: std::collections::HashMap<_, _> = facets
+            .iter()
+            .find(|f| f.field == "lvl")
+            .unwrap()
+            .values
+            .iter()
+            .cloned()
+            .collect();
+        assert_eq!(lvl.get("hi"), Some(&3));
+        assert_eq!(lvl.get("lo"), None); // lo ∩ {0,1,2} is empty → omitted
+    }
 }
 
 #[test]
@@ -1097,7 +1137,7 @@ fn tiered_fixture() -> Vec<u8> {
         .collect();
 
     let counts = ChunkCounts {
-        primary_index: false,
+        primary_index: framed_primary(&primary_entries),
         columns: ColumnsPresent::default(),
         trace_id_index: false,
         trace_id_bloom: false,
@@ -1125,64 +1165,66 @@ fn tiered_fixture() -> Vec<u8> {
 
 #[test]
 fn pattern_low_card_is_full_value_anchored() {
-    let data = query_fixture();
-    let reader = IndexReader::open(&data).unwrap();
-    // `/info/` matches the whole value "info" (3 logs).
-    assert_eq!(
-        reader
-            .matched_count(
-                &bf(&reader, Filter::new().select_pattern("level", "info")),
-                FULL_WINDOW
-            )
-            .unwrap(),
-        3
-    );
-    // `/inf/` does NOT — the match is anchored to the full value.
-    assert_eq!(
-        reader
-            .matched_count(
-                &bf(&reader, Filter::new().select_pattern("level", "inf")),
-                FULL_WINDOW
-            )
-            .unwrap(),
-        0
-    );
-    // A substring search is the explicit `.*`.
-    assert_eq!(
-        reader
-            .matched_count(
-                &bf(&reader, Filter::new().select_pattern("level", "inf.*")),
-                FULL_WINDOW
-            )
-            .unwrap(),
-        3
-    );
+    for data in both_layouts(query_fixture) {
+        let reader = IndexReader::open(&data).unwrap();
+        // `/info/` matches the whole value "info" (3 logs).
+        assert_eq!(
+            reader
+                .matched_count(
+                    &bf(&reader, Filter::new().select_pattern("level", "info")),
+                    FULL_WINDOW
+                )
+                .unwrap(),
+            3
+        );
+        // `/inf/` does NOT — the match is anchored to the full value.
+        assert_eq!(
+            reader
+                .matched_count(
+                    &bf(&reader, Filter::new().select_pattern("level", "inf")),
+                    FULL_WINDOW
+                )
+                .unwrap(),
+            0
+        );
+        // A substring search is the explicit `.*`.
+        assert_eq!(
+            reader
+                .matched_count(
+                    &bf(&reader, Filter::new().select_pattern("level", "inf.*")),
+                    FULL_WINDOW
+                )
+                .unwrap(),
+            3
+        );
+    }
 }
 
 #[test]
 fn pattern_anchored_not_substring_at_tail() {
-    let data = query_fixture();
-    let reader = IndexReader::open(&data).unwrap();
-    // `/rror/` must NOT match "error".
-    assert_eq!(
-        reader
-            .matched_count(
-                &bf(&reader, Filter::new().select_pattern("level", "rror")),
-                FULL_WINDOW
-            )
-            .unwrap(),
-        0
-    );
-    // `/err.*/` matches "error" → {1,3,5}.
-    assert_eq!(
-        reader
-            .matched_count(
-                &bf(&reader, Filter::new().select_pattern("level", "err.*")),
-                FULL_WINDOW
-            )
-            .unwrap(),
-        3
-    );
+    for data in both_layouts(query_fixture) {
+        let reader = IndexReader::open(&data).unwrap();
+        // `/rror/` must NOT match "error".
+        assert_eq!(
+            reader
+                .matched_count(
+                    &bf(&reader, Filter::new().select_pattern("level", "rror")),
+                    FULL_WINDOW
+                )
+                .unwrap(),
+            0
+        );
+        // `/err.*/` matches "error" → {1,3,5}.
+        assert_eq!(
+            reader
+                .matched_count(
+                    &bf(&reader, Filter::new().select_pattern("level", "err.*")),
+                    FULL_WINDOW
+                )
+                .unwrap(),
+            3
+        );
+    }
 }
 
 #[test]
@@ -1230,47 +1272,50 @@ fn pattern_high_card_resolves_via_stream_batches() {
 
 #[test]
 fn pattern_mixed_with_exact_ors() {
-    let data = query_fixture();
-    let reader = IndexReader::open(&data).unwrap();
-    // level = "info" OR level ~ /err.*/ → all 6 logs. Exercises the
-    // exact-lookup + pattern-enumeration paths combined on one field.
-    let filter = Filter::new()
-        .select("level", "info")
-        .select_pattern("level", "err.*");
-    assert_eq!(
-        reader
-            .matched_count(&bf(&reader, filter), FULL_WINDOW)
-            .unwrap(),
-        6
-    );
+    for data in both_layouts(query_fixture) {
+        let reader = IndexReader::open(&data).unwrap();
+        // level = "info" OR level ~ /err.*/ → all 6 logs. Exercises the
+        // exact-lookup + pattern-enumeration paths combined on one field.
+        let filter = Filter::new()
+            .select("level", "info")
+            .select_pattern("level", "err.*");
+        assert_eq!(
+            reader
+                .matched_count(&bf(&reader, filter), FULL_WINDOW)
+                .unwrap(),
+            6
+        );
+    }
 }
 
 #[test]
 fn pattern_no_match_is_empty() {
-    let data = query_fixture();
-    let reader = IndexReader::open(&data).unwrap();
-    assert_eq!(
-        reader
-            .matched_count(
-                &bf(&reader, Filter::new().select_pattern("level", "xyz")),
-                FULL_WINDOW
-            )
-            .unwrap(),
-        0
-    );
+    for data in both_layouts(query_fixture) {
+        let reader = IndexReader::open(&data).unwrap();
+        assert_eq!(
+            reader
+                .matched_count(
+                    &bf(&reader, Filter::new().select_pattern("level", "xyz")),
+                    FULL_WINDOW
+                )
+                .unwrap(),
+            0
+        );
+    }
 }
 
 #[test]
 fn invalid_pattern_is_hard_error() {
-    let data = query_fixture();
-    let reader = IndexReader::open(&data).unwrap();
-    // A malformed regex is a hard error at compile time — not a
-    // match-nothing set like pattern_no_match_is_empty.
-    let filter = Filter::new().select_pattern("level", "(unclosed");
-    assert!(matches!(
-        reader.compile_filter(&filter, None),
-        Err(Error::InvalidPattern(_))
-    ));
+    for data in both_layouts(query_fixture) {
+        let reader = IndexReader::open(&data).unwrap();
+        // A malformed regex is a hard error at compile time — not a
+        // match-nothing set like pattern_no_match_is_empty.
+        let filter = Filter::new().select_pattern("level", "(unclosed");
+        assert!(matches!(
+            reader.compile_filter(&filter, None),
+            Err(Error::InvalidPattern(_))
+        ));
+    }
 }
 
 #[test]
@@ -1488,7 +1533,7 @@ fn two_per_tier_fixture() -> Vec<u8> {
         .collect();
 
     let counts = ChunkCounts {
-        primary_index: false,
+        primary_index: framed_primary(&primary_entries),
         columns: ColumnsPresent::default(),
         trace_id_index: false,
         trace_id_bloom: false,
@@ -1607,29 +1652,30 @@ fn dictionary_fsts_decode_alone_with_the_full_decodes_keys() {
     // The FST-only decode relies on the payload's field order (FST bytes
     // first); a reorder would break it, and this pins it.
     use fst::{IntoStreamer, Streamer};
-    let data = two_per_tier_fixture();
-    let reader = crate::reader::ChunkReader::open(&data).unwrap();
-    let fst_keys = |map: fst::Map<Vec<u8>>| {
-        let mut keys = Vec::new();
-        let mut stream = map.into_stream();
-        while let Some((k, _)) = stream.next() {
-            keys.push(k.to_vec());
+    for data in both_layouts(two_per_tier_fixture) {
+        let reader = crate::reader::ChunkReader::open(&data).unwrap();
+        fn fst_keys<D: AsRef<[u8]>>(map: fst::Map<D>) -> Vec<Vec<u8>> {
+            let mut keys = Vec::new();
+            let mut stream = map.into_stream();
+            while let Some((k, _)) = stream.next() {
+                keys.push(k.to_vec());
+            }
+            keys
         }
-        keys
-    };
-    let map_keys = |map: crate::PrefixMap<BitmapValue>| {
-        let mut keys = Vec::new();
-        map.for_each(|k, _| keys.push(k.to_vec()));
-        keys
-    };
-    assert_eq!(
-        fst_keys(reader.primary_fst().unwrap()),
-        map_keys(reader.primary().unwrap())
-    );
-    for idx in 0..2 {
+        let map_keys = |map: crate::PrefixMap<BitmapValue>| {
+            let mut keys = Vec::new();
+            map.for_each(|k, _| keys.push(k.to_vec()));
+            keys
+        };
         assert_eq!(
-            fst_keys(reader.mid_field_fst(idx).unwrap()),
-            map_keys(reader.mid_field(idx).unwrap())
+            fst_keys(reader.primary_tree().unwrap()),
+            map_keys(reader.primary().unwrap())
         );
+        for idx in 0..2 {
+            assert_eq!(
+                fst_keys(reader.mid_field_fst(idx).unwrap()),
+                map_keys(reader.mid_field(idx).unwrap())
+            );
+        }
     }
 }

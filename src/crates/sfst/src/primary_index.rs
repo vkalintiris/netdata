@@ -84,6 +84,14 @@ pub(crate) struct PrimaryIndex {
     group_frames: Vec<u64>,
 }
 
+#[cfg(test)]
+impl PrimaryIndex {
+    /// Payload range of group `g`'s frame.
+    pub(crate) fn group_frame(&self, g: usize) -> Range<usize> {
+        self.group_frames[g] as usize..self.group_frames[g + 1] as usize
+    }
+}
+
 // ── The serialized layout ────────────────────────────────────────────
 
 /// Where the tree of a serialized `PrefixMap<BitmapValue>` lies.
@@ -562,10 +570,10 @@ impl<'a> Primary<'a> {
 
     /// Visit every key that starts with `prefix` with its value, in order,
     /// decoding the groups that hold them.
-    pub(crate) fn prefix_for_each(
-        &self,
+    pub(crate) fn prefix_for_each<'s>(
+        &'s self,
         prefix: &[u8],
-        mut visit: impl FnMut(&[u8], BitmapRef<'_>),
+        mut visit: impl FnMut(&[u8], BitmapRef<'s>),
     ) -> Result<(), Error> {
         self.try_for_each_key(prefix, |key, ordinal| {
             visit(key, self.value(ordinal)?);

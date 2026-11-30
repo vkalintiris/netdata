@@ -62,7 +62,9 @@ fn sample_low_card_pair(idx: &IndexReader) -> Option<(String, String)> {
         .field_table()
         .iter()
         .find(|f| matches!(f.tier, sfst::FieldTier::Low))?;
-    let pairs = idx.primary_prefix(format!("{}=", low.name).as_bytes());
+    let pairs = idx
+        .primary_prefix(format!("{}=", low.name).as_bytes())
+        .ok()?;
     let (key, _) = pairs.first()?;
     let kv = String::from_utf8_lossy(key);
     let (f, v) = kv.split_once('=')?;
