@@ -26,7 +26,7 @@ use crate::ceil_log8;
 use crate::node::{NodeReader, child_index, child_offset, skip_subtree_at, subtree_population};
 use crate::ops::{
     contains_inner, difference_subtree, intersect_subtree, range_count, ranges_subtree,
-    remove_range_subtree, symmetric_difference_subtree, union_subtree,
+    remove_range_subtree, symmetric_difference_subtree, union_many_subtree, union_subtree,
 };
 
 /// A compressed bitmap's descriptor: `universe_size`, the exclusive upper
@@ -564,6 +564,51 @@ impl RawBitmap {
         } else {
             *self
         }
+    }
+
+    /// Union of every tree in `parts`, appending the result's tree bytes to
+    /// `out`; the same bytes as folding [`union`](Self::union) over them,
+    /// read in one walk instead (ops.rs's `union_many_subtree`). The
+    /// non-empty parts must share one universe (asserted, as `union` does),
+    /// which is the result's; `universe_size` is the result's when there is
+    /// no such part, and then no bytes are appended. A single non-empty
+    /// part is copied.
+    pub fn union_many(
+        universe_size: u32,
+        parts: &[(RawBitmap, &[u8])],
+        out: &mut Vec<u8>,
+    ) -> RawBitmap {
+        let mut universe: Option<u32> = None;
+        let mut readers = Vec::with_capacity(parts.len());
+        for &(desc, data) in parts {
+            if data.is_empty() {
+                continue;
+            }
+            match universe {
+                None => universe = Some(desc.universe_size),
+                Some(u) => assert_eq!(
+                    desc.universe_size, u,
+                    "universe_size mismatch: {} vs {}",
+                    desc.universe_size, u
+                ),
+            }
+            readers.push(NodeReader::new(data));
+        }
+        let result = RawBitmap::empty(universe.unwrap_or(universe_size));
+        match readers.len() {
+            0 => return result,
+            1 => {
+                out.extend_from_slice(readers[0].nodes);
+                return result;
+            }
+            _ => {}
+        }
+
+        let members: Vec<u32> = (0..readers.len() as u32).collect();
+        let mut scratch: Vec<[Vec<u32>; 8]> = Vec::new();
+        scratch.resize_with(result.levels() as usize, Default::default);
+        union_many_subtree(&mut readers, &members, result.levels(), out, &mut scratch);
+        result
     }
 
     /// Intersection of the two trees, appending the result's tree bytes to
