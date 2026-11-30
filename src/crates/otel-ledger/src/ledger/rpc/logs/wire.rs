@@ -18,7 +18,7 @@
 //! - `items` → pagination footer counts.
 //! - `accepted_params` → which request params the UI may send.
 
-use serde::ser::SerializeSeq;
+use serde::ser::{SerializeMap, SerializeSeq};
 use serde::{Deserialize, Serialize, Serializer};
 
 use sfsq::logs::Direction;
@@ -287,7 +287,7 @@ pub struct LogsResult {
     pub facets: Vec<Facet>,
     pub available_histograms: Vec<AvailableHistogram>,
     pub histogram: Histogram,
-    pub columns: serde_json::Value,
+    pub columns: TableColumns,
     pub data: TableRows,
     pub default_charts: Vec<u32>,
     pub items: Items,
@@ -298,6 +298,126 @@ pub struct LogsResult {
     pub response_type: String,
     pub help: String,
     pub pagination: Pagination,
+}
+
+/// The table's `columns`: an object keyed by column name, in column order,
+/// each value the column's UI metadata (shaped by
+/// `super::adapter::build_columns`). Written straight from this list as it
+/// serializes rather than built as a JSON value first: a window over
+/// thousands of fields has as many columns.
+#[derive(Debug)]
+pub struct TableColumns {
+    /// One entry per distinct key: a column whose name an earlier entry
+    /// already carries took that entry's place.
+    pub(super) columns: Vec<TableColumn>,
+}
+
+/// One column of [`TableColumns`].
+#[derive(Debug)]
+pub(super) enum TableColumn {
+    Timestamp,
+    Severity,
+    Cursor,
+    Field {
+        /// Position of the column in a row of `data`.
+        index: usize,
+        name: String,
+        /// Offered by the UI's filter picker (`filter: "facet"`).
+        facet: bool,
+    },
+}
+
+impl TableColumn {
+    /// The column's key in `columns`.
+    pub(super) fn key(&self) -> &str {
+        match self {
+            TableColumn::Timestamp => "timestamp",
+            TableColumn::Severity => "severity",
+            TableColumn::Cursor => "cursor",
+            TableColumn::Field { name, .. } => name,
+        }
+    }
+}
+
+impl Serialize for TableColumns {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(self.columns.len()))?;
+        for column in &self.columns {
+            map.serialize_entry(column.key(), column)?;
+        }
+        map.end()
+    }
+}
+
+/// The `valueOptions` of the timestamp column.
+struct TimestampValueOptions;
+
+impl Serialize for TimestampValueOptions {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(2))?;
+        map.serialize_entry("transform", "datetime_usec")?;
+        map.serialize_entry("decimal_points", &0u64)?;
+        map.end()
+    }
+}
+
+impl Serialize for TableColumn {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // Each column object keeps the key order the UI contract has
+        // always carried.
+        match self {
+            // The UI formats the cell from `valueOptions.transform`, not
+            // from `type` (which only selects the cell component). Match
+            // the systemd-journal column: a `timestamp` cell carrying a µs
+            // value rendered via the `datetime_usec` transform.
+            TableColumn::Timestamp => {
+                let mut map = serializer.serialize_map(Some(8))?;
+                map.serialize_entry("index", &0u64)?;
+                map.serialize_entry("id", "timestamp")?;
+                map.serialize_entry("name", "Timestamp")?;
+                map.serialize_entry("type", "timestamp")?;
+                map.serialize_entry("visible", &true)?;
+                map.serialize_entry("sortable", &false)?;
+                map.serialize_entry("filter", "none")?;
+                map.serialize_entry("valueOptions", &TimestampValueOptions)?;
+                map.end()
+            }
+            TableColumn::Severity => {
+                let mut map = serializer.serialize_map(Some(7))?;
+                map.serialize_entry("index", &1u64)?;
+                map.serialize_entry("id", "severity")?;
+                map.serialize_entry("name", "Severity")?;
+                map.serialize_entry("type", "string")?;
+                map.serialize_entry("visible", &false)?;
+                map.serialize_entry("sortable", &false)?;
+                map.serialize_entry("filter", "none")?;
+                map.end()
+            }
+            TableColumn::Cursor => {
+                let mut map = serializer.serialize_map(Some(8))?;
+                map.serialize_entry("index", &2u64)?;
+                map.serialize_entry("id", "cursor")?;
+                map.serialize_entry("name", "cursor")?;
+                map.serialize_entry("type", "string")?;
+                map.serialize_entry("visible", &false)?;
+                map.serialize_entry("sortable", &false)?;
+                map.serialize_entry("filter", "none")?;
+                map.serialize_entry("unique_key", &true)?;
+                map.end()
+            }
+            TableColumn::Field { index, name, facet } => {
+                let mut map = serializer.serialize_map(Some(7))?;
+                map.serialize_entry("index", index)?;
+                map.serialize_entry("id", name)?;
+                map.serialize_entry("name", name)?;
+                map.serialize_entry("type", "string")?;
+                map.serialize_entry("visible", &false)?;
+                map.serialize_entry("sortable", &false)?;
+                map.serialize_entry("filter", if *facet { "facet" } else { "none" })?;
+                map.end()
+            }
+        }
+    }
 }
 
 /// The table's `data`: one array per row, `[timestamp_µs, severity, cursor,
