@@ -49,7 +49,8 @@
 //! - engine — [`run`] and the source model (the kinds above, plus
 //!   [`Source`], the bytes provenance: sealed file or in-memory chunk
 //!   image).
-//! - mmap — log-and-degrade source mapping; WAL tails are never mapped.
+//! - open — log-and-degrade source opening; a sealed SFST is read with
+//!   `pread` on demand, WAL tails are row-scanned.
 //! - wal_scan — the tail's row-scan evaluator, contract-equal to the
 //!   SFST engine.
 //! - workers — the process-wide worker threads every query's sources are
@@ -60,7 +61,7 @@ mod cursor;
 mod engine;
 mod evaluate;
 pub(crate) mod merge;
-mod mmap;
+mod open;
 mod page;
 mod query;
 mod result;

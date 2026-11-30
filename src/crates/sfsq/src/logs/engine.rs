@@ -17,15 +17,15 @@
 //! merged once every source has finished, so folding a source never waits
 //! for another worker's fold.
 //!
-//! A source's statistics and page candidates come from one open of one
-//! mapping (`evaluate.rs`), so both see the same bytes; the mapping is
-//! dropped when the evaluation ends unless the source owns a cursor of the
-//! running page, and a source that owns page rows stays mapped until they
-//! are materialized — an SFST unlinked by retention mid-query still serves
-//! its rows. A source that fails to map is logged and contributes nothing
-//! ([`mmap`](super::mmap)). What a query holds therefore does not grow with
+//! A source's statistics and page candidates come from one open of the
+//! file (`evaluate.rs`), so both see the same bytes; the file is closed
+//! when the evaluation ends unless the source owns a cursor of the running
+//! page, and a source that owns page rows stays open until they are
+//! materialized — an SFST unlinked by retention mid-query still serves its
+//! rows. A source that fails to open is logged and contributes nothing
+//! ([`open`](super::open)). What a query holds therefore does not grow with
 //! its source count beyond the statistics accumulators (one per worker)
-//! and at most `limit + 1` mappings.
+//! and at most `limit + 1` open files.
 //!
 //! # Why the result does not depend on which worker finishes first
 //!
@@ -46,7 +46,7 @@
 //!   source wholly beyond the boundary has no cursor nearer than `limit`
 //!   cursors already held and none on the opposite side, and the boundary,
 //!   read at any moment, is never nearer the anchor than the final one.
-//! - The retained mappings are exactly those of the sources owning a cursor
+//! - The retained open files are exactly those of the sources owning a cursor
 //!   in the merge, so the rows materialized are the same.
 //!
 //! Consumers: the ledger's logs Function handler (the agent's query
@@ -179,8 +179,8 @@ pub enum LogSource {
 /// cursor order `(timestamp_ns, file_seq, part, position)`, where
 /// `part` distinguishes the sub-sources of one active WAL that share a `seq`.
 ///
-/// Statistics and page candidates of a source come from one open of one
-/// mapping, and a source that owns page rows stays mapped until they are
+/// Statistics and page candidates of a source come from one open of the
+/// file, and a source that owns page rows stays open until they are
 /// materialized. The sources are evaluated on the process-wide worker
 /// pool, several at once; the result does not depend on the order they
 /// finish in (see the module docs).

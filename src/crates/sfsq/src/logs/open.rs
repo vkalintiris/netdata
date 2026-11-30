@@ -1,0 +1,130 @@
+//! How the logs engine gets a source's bytes, with its historical
+//! **log-and-degrade** failure policy: a source that fails to open or read
+//! is logged and contributes nothing, so one bad source never sinks a
+//! query. (The traces engine does not share this shape: it maps its files
+//! through `crate::source` and reports a failure as an explicit
+//! partial-result reason.)
+//!
+//! A sealed SFST is opened and read with `pread`, only the ranges the query
+//! decodes, large ones from a mapping ([`chunk_file::Image`]): mapping each
+//! file of a window took the process's memory-map lock twice per file, and
+//! the workers queued on it.
+//! An in-memory candidate (an SFST indexed from a chunk of an active WAL)
+//! shares its bytes by refcount; WAL tails are row-scanned, not read here.
+//!
+//! The evaluation of a source (`evaluate.rs`) opens it once, reads its
+//! statistics and page candidates through one image, and hands the open
+//! file to the running page only while the source owns a page cursor: an
+//! open file keeps an SFST unlinked by retention mid-query readable.
+
+use std::fs::File;
+use std::sync::Arc;
+
+use crate::source::Source;
+
+/// A source opened: a sealed file, or an in-memory chunk image.
+pub(super) enum Opened {
+    File(File),
+    Memory(Arc<Vec<u8>>),
+}
+
+/// What an [`Opened`] source reads through: an image of the file, or the
+/// in-memory bytes.
+pub(super) enum Contents<'f> {
+    Image(chunk_file::Image<'f>),
+    Memory(&'f [u8]),
+}
+
+/// Open a candidate's [`Source`], logging and returning `None` on failure:
+/// callers swap in an empty shard or skip the source.
+pub(super) fn open(source: &Source) -> Option<Opened> {
+    match source {
+        Source::File(path) => match File::open(path) {
+            Ok(file) => {
+                advise_random(&file);
+                Some(Opened::File(file))
+            }
+            Err(e) => {
+                tracing::warn!("sfsq: failed to open {}: {e}", path.display());
+                None
+            }
+        },
+        Source::Memory(bytes) => Some(Opened::Memory(Arc::clone(bytes))),
+    }
+}
+
+/// Tell the kernel not to read ahead around this file's reads: a query
+/// reads a few small ranges of most files, and from a cold disk readahead
+/// read several times what it asked for. A best-effort hint.
+fn advise_random(file: &File) {
+    use std::os::fd::AsRawFd;
+    // SAFETY: the descriptor is open for the call; the advice reads no
+    // memory and changes only the kernel's readahead for this open file.
+    let rc = unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_RANDOM) };
+    if rc != 0 {
+        tracing::debug!("sfsq: posix_fadvise(RANDOM) failed: {rc}");
+    }
+}
+
+impl Opened {
+    /// Start reading the source: for a file, its length and its front.
+    pub(super) fn read(&self) -> std::io::Result<Contents<'_>> {
+        match self {
+            Opened::File(file) => chunk_file::Image::read(file).map(Contents::Image),
+            Opened::Memory(bytes) => Ok(Contents::Memory(bytes)),
+        }
+    }
+}
+
+impl Contents<'_> {
+    pub(super) fn bytes(&self) -> chunk_file::Bytes<'_> {
+        match self {
+            Contents::Image(image) => chunk_file::Bytes::from(image),
+            Contents::Memory(bytes) => chunk_file::Bytes::Slice(bytes),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The logs contract this module keeps: a source that fails to open
+    /// degrades to `None` (logged), it does not error.
+    #[test]
+    fn failure_degrades_to_none() {
+        let missing = Source::File(std::path::PathBuf::from("/nonexistent/sfsq-logs-open-test"));
+        assert!(open(&missing).is_none());
+    }
+
+    /// The property the page rests on: a source opened during a query keeps
+    /// serving after retention unlinks its file.
+    #[test]
+    fn an_open_file_survives_unlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("victim.sfst");
+        std::fs::write(&path, b"bytes that outlive the unlink").unwrap();
+
+        let opened = open(&Source::File(path.clone())).unwrap();
+        std::fs::remove_file(&path).unwrap();
+
+        let contents = opened.read().unwrap();
+        assert_eq!(
+            contents.bytes().read().unwrap(),
+            b"bytes that outlive the unlink"
+        );
+        assert!(open(&Source::File(path)).is_none());
+    }
+
+    /// An in-memory chunk is shared, not copied.
+    #[test]
+    fn memory_source_is_shared() {
+        let bytes = Arc::new(b"chunk image".to_vec());
+        let opened = open(&Source::Memory(Arc::clone(&bytes))).unwrap();
+        assert_eq!(Arc::strong_count(&bytes), 2);
+        assert_eq!(
+            opened.read().unwrap().bytes().read().unwrap(),
+            b"chunk image"
+        );
+    }
+}
