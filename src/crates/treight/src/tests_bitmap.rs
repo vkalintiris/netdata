@@ -22,6 +22,8 @@
 //!   (a same-length tree can still miss values), up to depth 7; the
 //!   full-tree length equals `estimate_data_size` over the universe.
 //! - A double `complement()` round-trips to the original set.
+//! - `union_many` is the fold of `or` over every mix of shapes and input
+//!   counts, and over normal parts alone it writes the fold's very bytes.
 //! - `from_range` holds exactly the range, follows the half-universe
 //!   complement rule, and stores the same bytes as the direct builder
 //!   over the stored set, exhaustively in small universes, at large ones
@@ -716,4 +718,140 @@ fn test_bitmap_and_not_all_flag_combinations() {
         a.complement().complement().iter(&da).collect::<Vec<_>>(),
         a.iter(&da).collect::<Vec<_>>()
     );
+}
+
+// ── union_many ────────────────────────────────────────────────────
+
+/// Bitmaps of every shape over `universe`: empty, full, inverted, sparse,
+/// dense, a single value and a range, drawn from a fixed-seed generator so
+/// the shapes overlap in varied ways. `normal_only` keeps to the directly
+/// stored shapes.
+fn union_inputs(universe: u32, count: usize, normal_only: bool) -> Vec<(Bitmap, Vec<u8>)> {
+    let mut state = 0x9e37_79b9_7f4a_7c15u64 ^ count as u64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let shapes: &[u8] = if normal_only {
+        &[0, 3, 4, 5]
+    } else {
+        &[0, 1, 2, 3, 4, 5, 6]
+    };
+    let mut inputs = Vec::with_capacity(count);
+    for i in 0..count {
+        let mut data = Vec::new();
+        let bitmap = match shapes[i % shapes.len()] {
+            0 => Bitmap::empty(universe),
+            1 => Bitmap::full(universe),
+            2 => {
+                let missing = (0..universe).filter(|_| next() % 4 == 0);
+                Bitmap::from_sorted_iter_complemented(missing, universe, &mut data)
+            }
+            3 => {
+                let sparse = (0..universe).filter(|_| next() % 97 == 0);
+                Bitmap::from_sorted_iter(sparse, universe, &mut data)
+            }
+            4 => {
+                let dense = (0..universe).filter(|_| next() % 3 != 0);
+                Bitmap::from_sorted_iter(dense, universe, &mut data)
+            }
+            5 => {
+                let one = (next() % universe as u64) as u32;
+                Bitmap::from_sorted_iter(std::iter::once(one), universe, &mut data)
+            }
+            _ => {
+                let lo = (next() % universe as u64) as u32;
+                let hi = lo + (next() % (universe - lo) as u64) as u32;
+                Bitmap::from_range(lo..hi, universe, &mut data)
+            }
+        };
+        inputs.push((bitmap, data));
+    }
+    inputs
+}
+
+/// The fold of `or` over `inputs`, the reference `union_many` must match.
+fn fold_or(universe: u32, inputs: &[(Bitmap, Vec<u8>)]) -> (Bitmap, Vec<u8>) {
+    let mut acc = (Bitmap::empty(universe), Vec::new());
+    for (bitmap, data) in inputs {
+        let mut out = Vec::new();
+        let desc = acc.0.or(&acc.1, bitmap, data, &mut out);
+        acc = (desc, out);
+    }
+    acc
+}
+
+#[test]
+fn test_union_many_is_the_fold_of_or() {
+    // A single leaf, a single full leaf, a tree short of a power of eight,
+    // and a deep one.
+    for universe in [1u32, 8, 500, 5_000] {
+        for count in [0usize, 1, 2, 3, 8, 9, 64, 65] {
+            for normal_only in [false, true] {
+                let inputs = union_inputs(universe, count, normal_only);
+                let parts: Vec<(Bitmap, &[u8])> =
+                    inputs.iter().map(|(b, d)| (*b, d.as_slice())).collect();
+                let mut out = Vec::new();
+                let union = Bitmap::union_many(universe, &parts, &mut out);
+                let (fold, fold_data) = fold_or(universe, &inputs);
+                let case =
+                    format!("universe {universe}, {count} inputs, normal only: {normal_only}");
+                assert_eq!(union.len(&out), fold.len(&fold_data), "{case}");
+                assert_eq!(
+                    union.iter(&out).collect::<Vec<_>>(),
+                    fold.iter(&fold_data).collect::<Vec<_>>(),
+                    "{case}"
+                );
+                if normal_only {
+                    assert!(!union.is_inverted(), "{case}");
+                    assert_eq!(out, fold_data, "{case}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn test_union_many_with_one_inverted_part_is_its_set() {
+    let universe = 300;
+    let mut data = Vec::new();
+    let holes =
+        Bitmap::from_sorted_iter_complemented([3, 70, 299].into_iter(), universe, &mut data);
+    let mut out = Vec::new();
+    let union = Bitmap::union_many(universe, &[(holes, &data)], &mut out);
+    assert!(union.is_inverted());
+    assert_eq!(out, data);
+    assert_eq!(union.len(&out), u64::from(universe) - 3);
+}
+
+proptest! {
+    #[test]
+    fn prop_union_many_is_the_fold_of_or(
+        sets in prop::collection::vec(
+            (prop::collection::btree_set(0u32..2_000, 0..200), any::<bool>()),
+            0..20,
+        ),
+    ) {
+        let universe = 2_000;
+        let mut inputs = Vec::new();
+        for (values, invert) in &sets {
+            let mut data = Vec::new();
+            let bitmap = if *invert {
+                Bitmap::from_sorted_iter_complemented(values.iter().copied(), universe, &mut data)
+            } else {
+                Bitmap::from_sorted_iter(values.iter().copied(), universe, &mut data)
+            };
+            inputs.push((bitmap, data));
+        }
+        let parts: Vec<(Bitmap, &[u8])> = inputs.iter().map(|(b, d)| (*b, d.as_slice())).collect();
+        let mut out = Vec::new();
+        let union = Bitmap::union_many(universe, &parts, &mut out);
+        let (fold, fold_data) = fold_or(universe, &inputs);
+        prop_assert_eq!(
+            union.iter(&out).collect::<Vec<_>>(),
+            fold.iter(&fold_data).collect::<Vec<_>>()
+        );
+    }
 }

@@ -962,7 +962,7 @@ impl<'a> IndexReader<'a> {
                     let chunk = self.sfst.mid_field(idx)?;
                     chunk.for_each(|kv_bytes, bv| {
                         let value = String::from_utf8_lossy(&kv_bytes[prefix_len..]).into_owned();
-                        for p in PosSet::from_value(bv).iter() {
+                        for p in bv.desc.iter(&bv.data) {
                             if let Some(&i) = slot.get(&p) {
                                 out[fp][i].push(value.clone());
                             }
@@ -1280,30 +1280,34 @@ impl<'a> IndexReader<'a> {
         let prefix_len = prefix.len();
         let mut dimensions: Vec<String> = Vec::new();
         let mut dim_counts: Vec<Vec<u64>> = Vec::new();
-        let mut has_field = PosSet::empty(self.summary.record_count);
-        match self.locate_field(field) {
-            None => {}
+        let total = self.summary.record_count;
+        let mut has_field = match self.locate_field(field) {
+            None => PosSet::empty(total),
             Some(FieldLocation::Low) => {
+                let mut union = Union::new(total);
                 self.primary
                     .prefix_for_each(prefix.as_bytes(), |kv_bytes, bv| {
                         dimensions
                             .push(String::from_utf8_lossy(&kv_bytes[prefix_len..]).into_owned());
                         dim_counts.push(bucket_counts(bv, fast, filter_set, &bucket_ranges));
-                        has_field.or_assign(&PosSet::from_value(bv));
+                        union.add_value(bv);
                     })?;
+                union.finish()
             }
             Some(FieldLocation::Mid(idx)) => {
                 let chunk = self.mid_field_in(chunks, idx)?;
+                let mut union = Union::new(total);
                 chunk.for_each(|kv_bytes, bv| {
                     dimensions.push(String::from_utf8_lossy(&kv_bytes[prefix_len..]).into_owned());
                     dim_counts.push(bucket_counts(bv, fast, filter_set, &bucket_ranges));
-                    has_field.or_assign(&PosSet::from_value(bv));
+                    union.add_value(bv);
                 });
+                union.finish()
             }
             Some(FieldLocation::High(_)) => {
                 return Err(crate::Error::HighCardFacet(field.to_string()));
             }
-        }
+        };
         if !fast {
             has_field.and_assign(filter_set);
         }
@@ -1427,11 +1431,11 @@ impl<'a> IndexReader<'a> {
 
         match location {
             FieldLocation::Low => {
-                let mut result = PosSet::empty(total);
+                let mut result = Union::new(total);
                 for value in &exacts {
                     let kv = format!("{field}={value}");
                     if let Some(bv) = self.primary.get(kv.as_bytes())? {
-                        result.or_assign(&PosSet::from_value(bv));
+                        result.add_value(bv);
                     }
                 }
                 if !patterns.is_empty() {
@@ -1439,30 +1443,30 @@ impl<'a> IndexReader<'a> {
                     self.primary
                         .try_for_each_key(prefix.as_bytes(), |kv_bytes, ordinal| {
                             if value_matches(kv_bytes) {
-                                result.or_assign(&PosSet::from_value(self.primary.value(ordinal)?));
+                                result.add_value(self.primary.value(ordinal)?);
                             }
                             Ok(())
                         })?;
                 }
-                Ok(result)
+                Ok(result.finish())
             }
             FieldLocation::Mid(idx) => {
                 let chunk = self.mid_field_in(chunks, idx)?;
-                let mut result = PosSet::empty(total);
+                let mut result = Union::new(total);
                 for value in &exacts {
                     let kv = format!("{field}={value}");
                     if let Some(bv) = chunk.get(kv.as_bytes()) {
-                        result.or_assign(&PosSet::from_value(bv));
+                        result.add_value(bv);
                     }
                 }
                 if !patterns.is_empty() {
                     chunk.for_each(|kv_bytes, bv| {
                         if value_matches(kv_bytes) {
-                            result.or_assign(&PosSet::from_value(bv));
+                            result.add_value(bv);
                         }
                     });
                 }
-                Ok(result)
+                Ok(result.finish())
             }
             FieldLocation::High(idx) => {
                 // High-card values are addressed by KvId; the set is built by
@@ -1493,7 +1497,7 @@ impl<'a> IndexReader<'a> {
         query: &regex::bytes::Regex,
     ) -> Result<PosSet, crate::Error> {
         let total = self.summary.record_count;
-        let mut result = PosSet::empty(total);
+        let mut result = Union::new(total);
 
         // Low-card: the primary FST holds every low-card field's keys. The
         // query matches the raw `key=value` bytes directly — keys are UTF-8 by
@@ -1502,7 +1506,7 @@ impl<'a> IndexReader<'a> {
         // the groups that hold them and no other.
         self.primary.try_for_each_key(b"", |kv_bytes, ordinal| {
             if query.is_match(kv_bytes) {
-                result.or_assign(&PosSet::from_value(self.primary.value(ordinal)?));
+                result.add_value(self.primary.value(ordinal)?);
             }
             Ok(())
         })?;
@@ -1521,12 +1525,16 @@ impl<'a> IndexReader<'a> {
             match field.tier {
                 FieldTier::Low => {}
                 FieldTier::Mid => {
+                    // The chunk is dropped with this field, so its values
+                    // are united here and only their union is kept.
                     let chunk = self.mid_field_in(chunks, ti)?;
+                    let mut field_union = Union::new(total);
                     chunk.for_each(|kv_bytes, bv| {
                         if query.is_match(kv_bytes) {
-                            result.or_assign(&PosSet::from_value(bv));
+                            field_union.add_value(bv);
                         }
                     });
+                    result.add_set(field_union.finish());
                 }
                 FieldTier::High => {
                     let base = self.high_kv_id(ti, 0).0;
@@ -1554,10 +1562,10 @@ impl<'a> IndexReader<'a> {
         }
 
         if !targets.is_empty() {
-            result.or_assign(&self.scan_high_positions(&targets, combined_mask, total)?);
+            result.add_set(self.scan_high_positions(&targets, combined_mask, total)?);
         }
 
-        Ok(result)
+        Ok(result.finish())
     }
 
     /// One high-card field's matched-value targets: the [`KvIdSet`] of
@@ -1717,9 +1725,7 @@ impl<'a> IndexReader<'a> {
                 self.primary
                     .prefix_for_each(prefix.as_bytes(), |kv_bytes, bv| {
                         let value = String::from_utf8_lossy(&kv_bytes[prefix_len..]).into_owned();
-                        let mut set = PosSet::from_value(bv);
-                        set.and_assign(scope);
-                        let count = set.len() as u32;
+                        let count = PosSet::value_and(bv, scope).len() as u32;
                         if count > 0 {
                             results.push((value, count));
                         }
@@ -1729,9 +1735,7 @@ impl<'a> IndexReader<'a> {
                 let chunk = self.mid_field_in(chunks, idx)?;
                 chunk.for_each(|kv_bytes, bv| {
                     let value = String::from_utf8_lossy(&kv_bytes[prefix_len..]).into_owned();
-                    let mut set = PosSet::from_value(bv);
-                    set.and_assign(scope);
-                    let count = set.len() as u32;
+                    let count = PosSet::value_and(bv, scope).len() as u32;
                     if count > 0 {
                         results.push((value, count));
                     }
@@ -1822,8 +1826,7 @@ fn bucket_counts<'b>(
             .map(|&(lo, hi)| bv.desc.range_cardinality(bv.data, lo..hi))
             .collect()
     } else {
-        let mut set = PosSet::from_value(bv);
-        set.and_assign(scope);
+        let set = PosSet::value_and(bv, scope);
         bucket_ranges
             .iter()
             .map(|&(lo, hi)| set.range_cardinality(lo, hi))
@@ -1964,25 +1967,24 @@ impl PosSet {
         Self { bitmap, data }
     }
 
-    /// The positions set in an on-disk value bitmap. The descriptor is
-    /// `Copy`; only the tree bytes are cloned.
-    ///
-    /// Invariant: the writer builds every value bitmap at the same
-    /// `universe_size` (`== record_count`; index_writer.rs remaps insertion-order
-    /// rows to chronological positions), which is what lets the resulting
-    /// set combine with `range`/`full`/other values via `and`/`or`. Treight
-    /// enforces the match: a `debug_assert` on the `Bitmap` wrapper
-    /// (treight/src/bitmap.rs) plus an UNCONDITIONAL `assert_eq!` in the raw
-    /// tree ops once dispatched (treight/src/raw.rs) — so a violating file
-    /// panics in release too, it cannot silently mis-answer; the only
-    /// unchecked paths are the empty/full short-circuits, and those return
-    /// value-correct results regardless of universe.
+    /// The positions set in an on-disk value bitmap, copied: the reference
+    /// the union tests fold against.
+    #[cfg(test)]
     fn from_value<'b>(bv: impl Into<BitmapRef<'b>>) -> Self {
         let bv = bv.into();
         Self {
             bitmap: bv.desc,
             data: bv.data.to_vec(),
         }
+    }
+
+    /// The intersection of an on-disk value bitmap with `other`, read from
+    /// the value's bytes in place rather than from a copy of them.
+    fn value_and<'b>(bv: impl Into<BitmapRef<'b>>, other: &Self) -> Self {
+        let bv = bv.into();
+        let mut data = Vec::new();
+        let bitmap = bv.desc.and(bv.data, &other.bitmap, &other.data, &mut data);
+        Self { bitmap, data }
     }
 
     /// A set built from positions in **ascending** order (high-card scan).
@@ -2043,6 +2045,63 @@ impl PosSet {
     /// Set positions in ascending order.
     fn iter(&self) -> impl Iterator<Item = u32> + '_ {
         self.bitmap.iter(&self.data)
+    }
+}
+
+/// The union of many sets, built in one walk over all of them
+/// ([`treight::Bitmap::union_many`]) rather than by OR-ing each into one
+/// accumulator: an accumulator is rewritten whole on every OR, so a long
+/// fold costs the number of inputs times the union's size, while the walk
+/// reads each input once.
+///
+/// Value bitmaps are held borrowed from the chunk that stores them, so
+/// none is copied on the way in.
+struct Union<'a> {
+    universe: u32,
+    values: Vec<(treight::Bitmap, &'a [u8])>,
+    /// Sets built elsewhere, such as another tier's union or a high-card scan.
+    sets: Vec<PosSet>,
+}
+
+impl<'a> Union<'a> {
+    fn new(universe: u32) -> Self {
+        Self {
+            universe,
+            values: Vec::new(),
+            sets: Vec::new(),
+        }
+    }
+
+    /// Add an on-disk value bitmap.
+    ///
+    /// Invariant: the writer builds every value bitmap at the same
+    /// `universe_size` (`== record_count`; index_writer.rs remaps insertion-order
+    /// rows to chronological positions), which is what lets values combine
+    /// with each other and with `range`/`full` sets. Treight enforces the
+    /// match: an UNCONDITIONAL `assert_eq!` in `RawBitmap::union_many` and in
+    /// the raw tree ops (treight/src/raw.rs) — so a violating file panics in
+    /// release too, it cannot silently mis-answer; the only unchecked paths
+    /// are the empty/full short-circuits, and those return value-correct
+    /// results regardless of universe.
+    fn add_value(&mut self, bv: impl Into<BitmapRef<'a>>) {
+        let bv = bv.into();
+        self.values.push((bv.desc, bv.data));
+    }
+
+    /// Add a set already built.
+    fn add_set(&mut self, set: PosSet) {
+        self.sets.push(set);
+    }
+
+    /// The union of every input; the empty set when there was none.
+    fn finish(self) -> PosSet {
+        let mut parts = self.values;
+        for set in &self.sets {
+            parts.push((set.bitmap, &set.data));
+        }
+        let mut data = Vec::new();
+        let bitmap = treight::Bitmap::union_many(self.universe, &parts, &mut data);
+        PosSet { bitmap, data }
     }
 }
 
