@@ -1,12 +1,12 @@
 //! One evaluation of one source: its statistics and its page candidates.
 //!
-//! An SFST is mapped and opened once, its filter compiled once, and the
-//! statistics and the page candidates read through one
-//! [`sfst::DecodedChunks`]; then the reader and the decoded chunks are
-//! dropped and the file's cold suffix is released. A WAL tail is row-scanned
-//! once and the same scan gives both. The mapping (or the scan) leaves with
-//! the candidates, and the running page ([`RunningPage`](super::page::RunningPage))
-//! keeps it only while one of the source's cursors is in the page.
+//! An SFST is opened and read once (see [`open`](super::open)), its filter
+//! compiled once, and the statistics and the page candidates read through
+//! one [`sfst::DecodedChunks`]; then the reader, the decoded chunks and what
+//! was read are dropped. A WAL tail is row-scanned once and the same scan
+//! gives both. The open file (or the scan) leaves with the candidates, and
+//! the running page ([`RunningPage`](super::page::RunningPage)) keeps it
+//! only while one of the source's cursors is in the page.
 //!
 //! The page work is skipped where it cannot change the page:
 //!
@@ -28,7 +28,7 @@
 use super::aggregate::{LogsShard, eligible_facet_fields};
 use super::cursor::{Cursor, Part};
 use super::engine::{LogSource, SfstCandidate, WalTail};
-use super::mmap;
+use super::open;
 use super::page::{PageShard, RowSource, SourceKey, beyond_anchor, beyond_boundary};
 use super::query::LogsQuery;
 use super::wal_scan::WalScan;
@@ -77,7 +77,7 @@ pub(super) fn source(source: &LogSource, query: &LogsQuery, page: Option<&PageWo
     }
 }
 
-/// Evaluate an SFST. A source that fails to map or parse contributes
+/// Evaluate an SFST. A source that fails to open, read or parse contributes
 /// nothing; a filter that fails to compile leaves the field table and no
 /// counts or candidates; a failed matched count is 0, failed facets are
 /// empty, a failed timeline is `None`, and a failure while computing page
@@ -87,10 +87,17 @@ pub(super) fn sfst(
     query: &LogsQuery,
     page: Option<&PageWork>,
 ) -> Evaluated {
-    let Some(mapped) = mmap::map_source(&candidate.source) else {
+    let Some(opened) = open::open(&candidate.source) else {
         return Evaluated::empty();
     };
-    let reader = match sfst::IndexReader::open(mapped.bytes()) {
+    let contents = match opened.read() {
+        Ok(contents) => contents,
+        Err(e) => {
+            tracing::warn!("sfsq: failed to read {}: {e}", candidate.source.describe());
+            return Evaluated::empty();
+        }
+    };
+    let reader = match sfst::IndexReader::open_bytes(contents.bytes()) {
         Ok(reader) => reader,
         Err(e) => {
             tracing::warn!("sfsq: failed to parse {}: {e}", candidate.source.describe());
@@ -170,14 +177,8 @@ pub(super) fn sfst(
         }
     };
 
-    // Release the file's cold suffix from the page cache (see
-    // `sfst::IndexReader::cold_region`) so it doesn't evict the hot
-    // prefix (summary / metadata / timestamps / primary) across queries,
-    // when this evaluation read any of it. Release the reader's borrows of
-    // the mapping before advising it: the shard takes the reader's field
-    // table rather than a copy of it. Only a file mapping has page-cache
-    // pages to drop; an in-memory chunk has none.
-    let cold_region = reader.cold_region_read();
+    // The shard takes the reader's field table rather than a copy of it;
+    // what was read is freed before the open file moves to the page.
     drop(chunks);
     let (matched, facets, timeline) = stats;
     let shard = LogsShard {
@@ -186,9 +187,7 @@ pub(super) fn sfst(
         timeline,
         fields: reader.into_field_table(),
     };
-    if let (Some(region), mmap::Mapped::File(mmap)) = (cold_region, &mapped) {
-        mmap::release_cold_region(mmap, region);
-    }
+    drop(contents);
 
     Evaluated {
         shard,
@@ -198,7 +197,7 @@ pub(super) fn sfst(
                 file_seq: candidate.file_seq,
                 part: candidate.part,
             },
-            rows: RowSource::Sfst(mapped),
+            rows: RowSource::Sfst(opened),
         }),
     }
 }

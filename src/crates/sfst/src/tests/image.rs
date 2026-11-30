@@ -41,7 +41,8 @@ fn logs_file() -> Vec<u8> {
 /// layouts, and a traces file.
 fn fixtures() -> Vec<(String, Vec<u8>)> {
     let mut out = vec![("logs".to_string(), logs_file())];
-    let builders: [(&str, fn() -> Vec<u8>); 4] = [
+    type Build = fn() -> Vec<u8>;
+    let builders: [(&str, Build); 4] = [
         ("query", super::query::query_fixture),
         ("multivalued", super::query::multivalued_fixture),
         ("complemented", super::query::complemented_fixture),

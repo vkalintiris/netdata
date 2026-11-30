@@ -3,19 +3,26 @@
 //!
 //! Readers hold a [`Bytes`] and ask it for the range they are about to
 //! verify or decode. A slice answers with a sub-slice, exactly as slicing
-//! did before; an image answers from the file's front, read once when it
-//! opens, or from a buffer it fills from the file and keeps until it is
-//! dropped, so every byte a reader borrows lives as long as the image.
+//! did before. An image answers from the file's front, read once when it
+//! opens; from a buffer it fills with `pread` and keeps; or, for a large
+//! range, from a mapping of the file it makes on the first such read.
+//! Every byte a reader borrows lives as long as the image.
 
 use std::fs::File;
 use std::ops::Range;
 use std::os::unix::fs::FileExt;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 /// How much of a file an [`Image`] reads when it opens: in the sealed
 /// layout the header, the table of contents and the small chunks at the
 /// front of most files fit, so a cheap query's first reads cost no call.
 pub const FRONT_BYTES: usize = 4096;
+
+/// Reads of at least this many bytes are served from a mapping of the
+/// file. Copying them costs more than mapping once: requests that read
+/// many row blocks and whole dictionaries got slower and larger when every
+/// read was a copy, and as fast as a mapping from this size on.
+pub const LARGE_READ_BYTES: usize = 64 << 10;
 
 /// An open file read on demand. The bytes it hands out stay valid, and
 /// unchanged, until the image is dropped.
@@ -26,7 +33,11 @@ pub struct Image<'f> {
     /// Buffers filled by reads past the front, kept so that every slice
     /// handed out stays valid. Behind a lock so that a reader holding an
     /// image stays `Send`.
-    reads: Mutex<Vec<Box<[u8]>>>,
+    reads: Mutex<Vec<Kept>>,
+    /// The mapping large reads come from, made on the first one; `None`
+    /// when mapping failed, and the reads are copied instead. Dropped with
+    /// the image, which takes its pages out of the process.
+    map: OnceLock<Option<memmap2::Mmap>>,
 }
 
 impl<'f> Image<'f> {
@@ -41,6 +52,7 @@ impl<'f> Image<'f> {
             len,
             front,
             reads: Mutex::new(Vec::new()),
+            map: OnceLock::new(),
         })
     }
 
@@ -59,20 +71,51 @@ impl<'f> Image<'f> {
         if let Some(bytes) = self.front.get(range.clone()) {
             return Ok(bytes);
         }
+        if range.len() >= LARGE_READ_BYTES
+            && let Some(bytes) = self.mapped().and_then(|map| map.get(range.clone()))
+        {
+            return Ok(bytes);
+        }
         let mut buf = vec![0u8; range.len()].into_boxed_slice();
         self.file.read_exact_at(&mut buf, range.start as u64)?;
-        let ptr = buf.as_ptr();
-        let len = buf.len();
+        let kept = Kept(std::ptr::NonNull::from(Box::leak(buf)));
+        let bytes = kept.0;
         self.reads
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push(buf);
-        // SAFETY: the buffer's heap allocation was moved into `reads`, not
-        // copied: moving a `Box` (or growing the vector that holds it) does
-        // not move what it points to. Nothing removes, replaces or mutates
-        // an entry of `reads` before the image is dropped, and the returned
-        // slice borrows `self`, so it cannot outlive the allocation.
-        Ok(unsafe { std::slice::from_raw_parts(ptr, len) })
+            .push(kept);
+        // SAFETY: `reads` owns the allocation through this pointer and
+        // frees it only when the image is dropped; nothing writes to it
+        // after the read above, and the returned slice borrows `self`.
+        Ok(unsafe { bytes.as_ref() })
+    }
+
+    fn mapped(&self) -> Option<&memmap2::Mmap> {
+        self.map
+            .get_or_init(|| {
+                // SAFETY: sealed container files are immutable once written
+                // (producers roll a new file rather than change one), so a
+                // read-only mapping cannot observe a change while it lives.
+                unsafe { memmap2::Mmap::map(self.file) }.ok()
+            })
+            .as_ref()
+    }
+}
+
+/// A buffer an [`Image`] keeps until it is dropped. It is owned through a
+/// raw pointer rather than a `Box`, so that keeping it (moving it into the
+/// image's list, growing that list) asserts nothing about the slices
+/// already handed out over the same bytes.
+struct Kept(std::ptr::NonNull<[u8]>);
+
+// SAFETY: a `Kept` owns its heap bytes exactly as the `Box` it was made
+// from did; they are only read until it is dropped.
+unsafe impl Send for Kept {}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        // SAFETY: the pointer came from `Box::leak` and is freed only here.
+        drop(unsafe { Box::from_raw(self.0.as_ptr()) });
     }
 }
 
@@ -156,7 +199,7 @@ mod tests {
 
     #[test]
     fn an_image_reads_what_a_slice_holds() {
-        let data: Vec<u8> = (0..3 * FRONT_BYTES as u32)
+        let data: Vec<u8> = (0..(2 * LARGE_READ_BYTES + 3) as u32)
             .map(|i| (i % 251) as u8)
             .collect();
         let file = file_of(&data);
@@ -171,6 +214,9 @@ mod tests {
             FRONT_BYTES - 1,
             FRONT_BYTES,
             FRONT_BYTES + 1,
+            LARGE_READ_BYTES - 1,
+            LARGE_READ_BYTES + FRONT_BYTES + 1,
+            data.len() - 1,
             data.len(),
         ];
         for &start in &ends {

@@ -13,8 +13,8 @@
 //! Locally, [`run`](super::engine::run) computes each source's candidates
 //! in the same evaluation as its statistics (`evaluate.rs`) and folds them
 //! into a [`RunningPage`] as each source finishes; the running page keeps
-//! the bounded merge, the page boundary the skip rules read, and the
-//! mappings of the sources that still own a cursor, then finalizes and
+//! the bounded merge, the page boundary the skip rules read, and the open
+//! files of the sources that still own a cursor, then finalizes and
 //! materializes. A distributed parent would run `merge`/`finalize_page` on
 //! candidate sets received from children and route `materialize` back to
 //! the file's owning node by `file_seq`. otel-ledger's logs adapter turns
@@ -32,7 +32,7 @@ use std::collections::{HashMap, HashSet};
 use super::cursor::{Cursor, NS_PER_S, Part};
 use super::engine::LogSource;
 use super::evaluate::Candidates;
-use super::mmap::{self, Mapped};
+use super::open::Opened;
 use super::query::{Direction, LogsQuery};
 use super::wal_scan::WalScan;
 
@@ -370,9 +370,9 @@ impl RowKey {
 }
 
 /// What serves the rows of a source that owns a cursor in the running
-/// page: an SFST's mapping (opened again at materialize) or a tail's scan.
+/// page: an open SFST (read again at materialize) or a tail's scan.
 pub(super) enum RowSource {
-    Sfst(Mapped),
+    Sfst(Opened),
     Tail(WalScan),
 }
 
@@ -381,9 +381,9 @@ pub(super) enum RowSource {
 /// Routes each cursor to its owning source by [`SourceKey`], batches
 /// positions per source so each one decompresses once, and reassembles the
 /// rows in the page's newest-first order. Locally the sources are the
-/// retained mappings, each opened again here (they are at most `limit + 1`)
-/// and its cold suffix released after; a cross-node fetch would route each
-/// cursor to its owning node.
+/// retained open files, each read again here (they are at most
+/// `limit + 1`); a cross-node fetch would route each cursor to its owning
+/// node.
 fn materialize(
     retained: &HashMap<SourceKey, RowSource>,
     selected: &SelectedPage,
@@ -406,7 +406,7 @@ fn materialize(
         };
         let materialized = match rows {
             RowSource::Tail(scan) => scan.materialize_rows(pos),
-            RowSource::Sfst(mapped) => materialize_sfst(mapped, pos)?,
+            RowSource::Sfst(opened) => materialize_sfst(opened, pos)?,
         };
         for (p, row) in pos.iter().zip(materialized) {
             row_by_key.insert(
@@ -431,22 +431,15 @@ fn materialize(
     Ok(rows)
 }
 
-/// Open a retained SFST again and materialize `positions`, then release
-/// its cold suffix (the row blocks this just read) from the page cache.
+/// Read a retained SFST again and materialize `positions`.
 fn materialize_sfst(
-    mapped: &Mapped,
+    opened: &Opened,
     positions: &[u32],
 ) -> Result<Vec<sfst::MaterializedRow>, sfst::Error> {
-    let reader = sfst::IndexReader::open(mapped.bytes())?;
+    let contents = opened.read()?;
+    let reader = sfst::IndexReader::open_bytes(contents.bytes())?;
     let chunks = sfst::DecodedChunks::new();
-    let rows = reader.with_chunks(&chunks).materialize_rows(positions)?;
-    let cold_region = reader.cold_region_read();
-    drop(chunks);
-    drop(reader);
-    if let (Some(region), Mapped::File(mmap)) = (cold_region, mapped) {
-        mmap::release_cold_region(mmap, region);
-    }
-    Ok(rows)
+    reader.with_chunks(&chunks).materialize_rows(positions)
 }
 
 /// A materialized page: rows newest-first plus the has-more flags.
@@ -461,10 +454,10 @@ pub(super) struct Page {
 /// candidates, and the row sources of exactly those sources that own a
 /// cursor in it.
 ///
-/// Holding a source's mapping until its rows are materialized keeps an
+/// Holding a source's open file until its rows are materialized keeps an
 /// SFST unlinked by retention mid-query readable; dropping it as soon as
 /// its last cursor is pushed out of the merge keeps at most `limit + 1`
-/// mappings alive, however many sources the query has.
+/// files open, however many sources the query has.
 #[derive(Default)]
 pub(super) struct RunningPage {
     merged: PageShard,

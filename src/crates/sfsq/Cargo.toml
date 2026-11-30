@@ -14,6 +14,8 @@ path = "src/lib.rs"
 
 [dependencies]
 sfst = { workspace = true }
+# The logs engine reads sealed SFSTs through `chunk_file::Image`.
+chunk-file = { workspace = true }
 wal = { workspace = true }
 file-registry = { workspace = true }
 # Active-WAL tail scan of ng-flatten frames (`WalScan::scan_flattened`,
@@ -40,9 +42,6 @@ clap = { workspace = true }
 # test-util exposes the chunk-level writer: the overview suite hand-builds a
 # pre-rollup ("legacy") traces SFST to pin the D10 exclusion partial.
 sfst = { workspace = true, features = ["test-util"] }
-# The gate suite corrupts sealed chunks in place (CRC flips located via
-# the container TOC) to pin the skip-and-surface behavior.
-chunk-file = { workspace = true }
 treight = { workspace = true }
 opentelemetry-proto = { workspace = true }
 tempfile = { workspace = true }

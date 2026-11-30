@@ -16,7 +16,7 @@
 //! under `test-util` for fixtures, the `inspect` example, and
 //! `benches/decode.rs`.
 
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::{OnceCell, RefCell};
 
 use crate::PrefixMap;
 use chunk_file::container::{self, Container};
@@ -220,11 +220,8 @@ pub struct ChunkReader<'a> {
     /// the tree; the tier machinery and legacy consumers read this derived
     /// view. Same lazy-decode rationale as `metadata`.
     fields: OnceCell<FieldTable>,
-    /// The [`cold_region`](Self::cold_region), resolved once at open: every
-    /// chunk read is checked against it.
+    /// The [`cold_region`](Self::cold_region), resolved once at open.
     cold: Option<(usize, usize)>,
-    /// Whether a chunk read through this reader reached into `cold`.
-    cold_read: Cell<bool>,
 }
 
 // The accessor surface is intentionally wider than what the lib alone calls:
@@ -256,7 +253,6 @@ impl<'a> ChunkReader<'a> {
             metadata: OnceCell::new(),
             fields: OnceCell::new(),
             cold,
-            cold_read: Cell::new(false),
         })
     }
 
@@ -370,16 +366,6 @@ impl<'a> ChunkReader<'a> {
     /// to avoid touching the primary's edge page.
     pub fn cold_region(&self) -> Option<(usize, usize)> {
         self.cold
-    }
-
-    /// [`cold_region`](Self::cold_region) when a chunk in it was read
-    /// through this reader, `None` otherwise.
-    pub fn cold_region_read(&self) -> Option<(usize, usize)> {
-        if self.cold_read.get() {
-            self.cold
-        } else {
-            None
-        }
     }
 
     // ── PRIM ─────────────────────────────────────────────────────────
@@ -857,9 +843,7 @@ impl<'a> ChunkReader<'a> {
 
     /// Every verified chunk read resolves its span here.
     fn chunk(&self, id: chunk_file::ChunkId) -> Result<&'a [u8], container::Error> {
-        let payload = self.container.chunk(id);
-        self.note_read(id, payload.is_ok());
-        payload
+        self.container.chunk(id)
     }
 
     /// Every unverified chunk read resolves its span here.
@@ -867,24 +851,7 @@ impl<'a> ChunkReader<'a> {
         &self,
         id: chunk_file::ChunkId,
     ) -> Result<chunk_file::Bytes<'a>, container::Error> {
-        let payload = self.container.chunk_unverified(id);
-        self.note_read(id, payload.is_ok());
-        payload
-    }
-
-    /// Record a chunk read that reaches into the cold suffix. A failed one
-    /// counts as such: a crc check may have read its pages first.
-    fn note_read(&self, id: chunk_file::ChunkId, ok: bool) {
-        let Some(cold) = self.cold else {
-            return;
-        };
-        let cold_payload = match self.container.chunk_meta(id) {
-            Some(meta) if ok => meta.offset as usize >= cold.0,
-            _ => true,
-        };
-        if cold_payload {
-            self.cold_read.set(true);
-        }
+        self.container.chunk_unverified(id)
     }
 }
 

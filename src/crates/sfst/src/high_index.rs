@@ -548,11 +548,15 @@ impl<'a> FramedDict<'a> {
         self.index.first_ordinals[b]..end
     }
 
-    fn frame(&self, frames: &[u64], b: usize) -> Result<&'a [u8], Error> {
+    fn frame<'p>(
+        payload: chunk_file::Bytes<'p>,
+        frames: &[u64],
+        b: usize,
+    ) -> Result<&'p [u8], Error> {
         let frame = usize::try_from(frames[b])
             .ok()
             .zip(usize::try_from(frames[b + 1]).ok())
-            .and_then(|(start, end)| self.payload.get(start..end))
+            .and_then(|(start, end)| payload.get(start..end))
             .ok_or_else(|| corrupt("frame outside the payload".into()))?;
         Ok(frame.read()?)
     }
@@ -560,6 +564,18 @@ impl<'a> FramedDict<'a> {
     /// Decode block `b` into `out` (nothing to do when `out` holds it).
     pub(crate) fn decode_block(
         &self,
+        b: usize,
+        dec: &mut BlockDecoder,
+        out: &mut DictBlock,
+    ) -> Result<(), Error> {
+        self.decode_block_in(self.payload, b, dec, out)
+    }
+
+    /// [`decode_block`](Self::decode_block) with the frames read from
+    /// `payload`, this dictionary's payload or its bytes already read.
+    fn decode_block_in(
+        &self,
+        payload: chunk_file::Bytes<'_>,
         b: usize,
         dec: &mut BlockDecoder,
         out: &mut DictBlock,
@@ -575,7 +591,7 @@ impl<'a> FramedDict<'a> {
                 .map_err(|_| corrupt("block key bytes".into()))?;
 
         dec.frame(
-            self.frame(&self.index.keys_frames, b)?,
+            Self::frame(payload, &self.index.keys_frames, b)?,
             &mut out.keys,
             key_bytes,
             "keys",
@@ -585,7 +601,7 @@ impl<'a> FramedDict<'a> {
         }
         let mut lens_bytes = std::mem::take(&mut dec.lens_bytes);
         let lens = dec.frame(
-            self.frame(&self.index.lens_frames, b)?,
+            Self::frame(payload, &self.index.lens_frames, b)?,
             &mut lens_bytes,
             count * 5,
             "key lengths",
@@ -613,7 +629,7 @@ impl<'a> FramedDict<'a> {
             ));
         }
         dec.frame(
-            self.frame(&self.index.masks_frames, b)?,
+            Self::frame(payload, &self.index.masks_frames, b)?,
             &mut out.masks,
             count,
             "masks",
@@ -681,10 +697,13 @@ impl<'a> FramedDict<'a> {
         &self,
         mut visit: impl FnMut(u32, &[u8], u8) -> ControlFlow<()>,
     ) -> Result<(), Error> {
+        // A walk reads every frame: the payload is read at once rather than
+        // a frame at a time.
+        let payload = chunk_file::Bytes::Slice(self.payload.read()?);
         let mut dec = BlockDecoder::new()?;
         let mut block = DictBlock::default();
         for b in 0..self.num_blocks() {
-            self.decode_block(b, &mut dec, &mut block)?;
+            self.decode_block_in(payload, b, &mut dec, &mut block)?;
             for i in 0..block.len() {
                 if visit(block.first + i as u32, block.key(i), block.masks[i]).is_break() {
                     return Ok(());
