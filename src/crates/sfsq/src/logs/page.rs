@@ -10,22 +10,30 @@
 //! - [`finalize_page`] (root: pick the page + the has-more flags),
 //! - [`materialize`] (fetch: chosen cursors -> row bodies).
 //!
-//! [`paginate`] is the local orchestration of all four; a distributed
-//! parent would run `merge`/`finalize_page` on candidate sets received
-//! from children and route `materialize` back to the file's owning node by
-//! `file_seq`. Locally the only caller is [`run`](super::engine::run),
-//! which folds the returned [`Page`] into `LogsData`; otel-ledger's logs
-//! adapter turns its has-more flags into the wire's `before`/`after`
+//! Locally, [`run`](super::engine::run) computes each source's candidates
+//! in the same evaluation as its statistics (`evaluate.rs`) and folds them
+//! into a [`RunningPage`] as each source finishes; the running page keeps
+//! the bounded merge, the page boundary the skip rules read, and the
+//! mappings of the sources that still own a cursor, then finalizes and
+//! materializes. A distributed parent would run `merge`/`finalize_page` on
+//! candidate sets received from children and route `materialize` back to
+//! the file's owning node by `file_seq`. otel-ledger's logs adapter turns
+//! the has-more flags into the wire's `before`/`after`
 //! (`src/crates/otel-ledger/src/ledger/rpc/logs/adapter.rs`).
+//!
+//! The page is the same whatever order the sources are folded in: the
+//! merge keeps the `limit + 1` cursors nearest the anchor of all those
+//! folded (a cursor dropped at one fold is beaten by that many nearer ones
+//! the final merge also holds), `has_opposite` is an OR, and the skip
+//! rules only drop sources that cannot change either (see `evaluate.rs`).
 
 use std::collections::{HashMap, HashSet};
 
-use super::mmap::Mapped;
-
 use super::cursor::{Cursor, NS_PER_S, Part};
-use super::engine::{LogSource, SfstCandidate, WalTail};
-use super::mmap;
-use super::query::{Anchor, Direction, LogsQuery};
+use super::engine::LogSource;
+use super::evaluate::Candidates;
+use super::mmap::{self, Mapped};
+use super::query::{Direction, LogsQuery};
 use super::wal_scan::WalScan;
 
 /// One file's (or one node's) page candidates: the window-matching
@@ -101,7 +109,22 @@ impl PageShard {
         bound: Option<usize>,
     ) -> Result<PageShard, sfst::Error> {
         let filter = file.compile_filter(&query.filter, query.query())?;
-        let matched = file.matched_positions(&filter, query.grid.range_ns())?;
+        Self::evaluate_compiled(file, &filter, seq, part, query, anchor, bound)
+    }
+
+    /// [`evaluate`](Self::evaluate) with the query's filter already
+    /// compiled against this file, as the statistics of the same
+    /// evaluation compiled it.
+    pub(super) fn evaluate_compiled(
+        file: sfst::FileQuery<'_, '_, '_>,
+        filter: &sfst::BitmapFilter,
+        seq: u64,
+        part: Part,
+        query: &LogsQuery,
+        anchor: Option<Cursor>,
+        bound: Option<usize>,
+    ) -> Result<PageShard, sfst::Error> {
+        let matched = file.matched_positions(filter, query.grid.range_ns())?;
         let timestamps = file.timestamps()?;
 
         // Cursors for every match, ascending — within a file, position order
@@ -241,9 +264,9 @@ fn finalize_page(merged: PageShard, direction: Direction, limit: usize) -> Selec
 /// indexed part and the tail of the same `file_seq` route to different
 /// evaluators (SFST reader vs WAL row scanner).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct SourceKey {
-    file_seq: u64,
-    part: Part,
+pub(super) struct SourceKey {
+    pub(super) file_seq: u64,
+    pub(super) part: Part,
 }
 
 /// Identifies one materialized row: its [`SourceKey`] plus the row's
@@ -272,25 +295,25 @@ impl RowKey {
     }
 }
 
+/// What serves the rows of a source that owns a cursor in the running
+/// page: an SFST's mapping (opened again at materialize) or a tail's scan.
+pub(super) enum RowSource {
+    Sfst(Mapped),
+    Tail(WalScan),
+}
+
 /// Fetch: materialize the chosen cursors into rows.
 ///
 /// Routes each cursor to its owning source by [`SourceKey`], batches
 /// positions per source so each one decompresses once, and reassembles the
-/// rows in the page's newest-first order. Locally the sources are the open
-/// readers; a cross-node fetch would route each cursor to its owning node.
+/// rows in the page's newest-first order. Locally the sources are the
+/// retained mappings, each opened again here (they are at most `limit + 1`)
+/// and its cold suffix released after; a cross-node fetch would route each
+/// cursor to its owning node.
 fn materialize(
-    sfst_readers: &[OpenSfst<'_>],
-    tail_scans: &[(u64, WalScan)],
+    retained: &HashMap<SourceKey, RowSource>,
     selected: &SelectedPage,
 ) -> Result<Vec<(Cursor, sfst::MaterializedRow)>, sfst::Error> {
-    // Route by `SourceKey`: an SFST reader (on-disk or chunk) for
-    // `Part::Indexed`, the WAL row scanner (keyed by `file_seq`, one tail
-    // per WAL) for `Part::Tail`.
-    let sfst_by_key: HashMap<SourceKey, &OpenSfst<'_>> =
-        sfst_readers.iter().map(|open| (open.key, open)).collect();
-    let tail_by_seq: HashMap<u64, &WalScan> =
-        tail_scans.iter().map(|(seq, scan)| (*seq, scan)).collect();
-
     // Batch positions per source so each source decompresses once.
     let mut positions: HashMap<SourceKey, Vec<u32>> = HashMap::new();
     for cursor in &selected.cursors {
@@ -302,29 +325,23 @@ fn materialize(
 
     let mut row_by_key: HashMap<RowKey, sfst::MaterializedRow> = HashMap::new();
     for (source, pos) in &positions {
-        if source.part == Part::Tail {
-            if let Some(scan) = tail_by_seq.get(&source.file_seq) {
-                for (p, row) in pos.iter().zip(scan.materialize_rows(pos)) {
-                    row_by_key.insert(
-                        RowKey {
-                            source: *source,
-                            position: *p,
-                        },
-                        row,
-                    );
-                }
-            }
-        } else if let Some(open) = sfst_by_key.get(source) {
-            let file = open.reader.with_chunks(&open.chunks);
-            for (p, row) in pos.iter().zip(file.materialize_rows(pos)?) {
-                row_by_key.insert(
-                    RowKey {
-                        source: *source,
-                        position: *p,
-                    },
-                    row,
-                );
-            }
+        // Every page cursor's source is retained (`RunningPage::add`).
+        let Some(rows) = retained.get(source) else {
+            debug_assert!(false, "page cursor without a retained source: {source:?}");
+            continue;
+        };
+        let materialized = match rows {
+            RowSource::Tail(scan) => scan.materialize_rows(pos),
+            RowSource::Sfst(mapped) => materialize_sfst(mapped, pos)?,
+        };
+        for (p, row) in pos.iter().zip(materialized) {
+            row_by_key.insert(
+                RowKey {
+                    source: *source,
+                    position: *p,
+                },
+                row,
+            );
         }
     }
 
@@ -340,13 +357,22 @@ fn materialize(
     Ok(rows)
 }
 
-/// An SFST the page pass opened, with the timestamps and mid-card chunks
-/// its page evaluation decoded: kept for materialize while the file has a
-/// cursor in the running page.
-struct OpenSfst<'a> {
-    reader: sfst::IndexReader<'a>,
-    chunks: sfst::DecodedChunks,
-    key: SourceKey,
+/// Open a retained SFST again and materialize `positions`, then release
+/// its cold suffix (the row blocks this just read) from the page cache.
+fn materialize_sfst(
+    mapped: &Mapped,
+    positions: &[u32],
+) -> Result<Vec<sfst::MaterializedRow>, sfst::Error> {
+    let reader = sfst::IndexReader::open(mapped.bytes())?;
+    let chunks = sfst::DecodedChunks::new();
+    let rows = reader.with_chunks(&chunks).materialize_rows(positions)?;
+    let cold_region = reader.cold_region();
+    drop(chunks);
+    drop(reader);
+    if let (Some(region), Mapped::File(mmap)) = (cold_region, mapped) {
+        mmap::release_cold_region(mmap, region);
+    }
+    Ok(rows)
 }
 
 /// A materialized page: rows newest-first plus the has-more flags.
@@ -357,308 +383,110 @@ pub(super) struct Page {
     pub(super) has_older: bool,
 }
 
-/// Open the candidate files in time-priority order and materialize one
-/// page, stopping as soon as the remaining files can't contribute.
+/// The page as sources fold into it: the bounded merge of their
+/// candidates, and the row sources of exactly those sources that own a
+/// cursor in it.
 ///
-/// Candidates are processed closest-to-anchor first (backward: newest
-/// file first; forward: oldest first). Each file's bounded candidates fold
-/// into a running merge; once the page is full *and* the next file is
-/// entirely beyond the page boundary, the rest are skipped — never opened
-/// or decoded.
-///
-/// `mapped` carries each source's bytes, resolved once per query by
-/// [`run`](super::engine::run) (parallel to `sources`; `None` = tail or
-/// failed map) — the same mappings the stats pass read, so an SFST
-/// unlinked by retention between the passes is still served here. Files
-/// that fail to parse/evaluate are logged and skipped, and each opened
-/// file's cold suffix is released from the page cache once the page is
-/// materialized. `cancel` is polled before each SFST is opened (see
-/// [`open_and_evaluate_sfsts`]); the WAL-tail scans don't poll.
-///
-/// The `anchor` (a prior page's cursor, or a timestamp resolved to a
-/// synthetic boundary cursor) is only an exclusive comparison boundary — it
-/// is never itself materialized. So the source it once came from need not
-/// be in `sources`; only the *page rows'* sources must be, and they always
-/// are, since every page cursor is produced by a source evaluated in this
-/// same call. A stale anchor pointing at a now-absent source (e.g. a WAL
-/// since sealed) is therefore harmless here; the only cross-request
-/// artifact is the WAL→SFST cursor seam — a tail cursor's `position` is an
-/// insertion index that stays meaningful only while the row remains in the
-/// tail.
-pub(super) fn paginate(
-    sources: &[LogSource],
-    mapped: &[Option<Mapped>],
-    query: &LogsQuery,
-    cancel: &tokio_util::sync::CancellationToken,
-) -> Page {
-    let (wal_tails, sfst_candidates) = partition_sources(sources, mapped);
-
-    // limit + 1: one extra candidate past the page so finalize can set the
-    // has-more flags.
-    let page_bound = Some(query.limit.saturating_add(1));
-    let anchor = query.anchor.map(Anchor::to_cursor);
-    let mut merged = PageShard::default();
-
-    // Seed the merge with the WAL tails *before* the SFSTs: the early-
-    // termination below samples `merged.cursors[limit - 1]` as its
-    // boundary, and the tails usually hold the cursors closest to the
-    // anchor, so folding them in first lets `beyond_boundary` skip later
-    // files as early as it validly can. (Skipping is safe in any fold
-    // order — the sampled boundary is never nearer the anchor than the
-    // final page boundary — so the ordering only decides how many files
-    // get opened.)
-    let tail_scans = scan_tails(&wal_tails, query, anchor, page_bound, &mut merged);
-
-    // SFSTs (on-disk + in-memory chunks): order the pre-resolved
-    // mappings into a stable `Vec` the readers can borrow, then open +
-    // evaluate + fold them closest-to-anchor first with early termination.
-    let mappings = sort_mapped_sfsts(sfst_candidates, query.direction);
-    let (readers, reader_mapping) =
-        open_and_evaluate_sfsts(&mappings, query, anchor, page_bound, &mut merged, cancel);
-
-    let page = build_page(merged, &readers, &tail_scans, query);
-    release_cold(readers, &reader_mapping, &mappings);
-    page
+/// Holding a source's mapping until its rows are materialized keeps an
+/// SFST unlinked by retention mid-query readable; dropping it as soon as
+/// its last cursor is pushed out of the merge keeps at most `limit + 1`
+/// mappings alive, however many sources the query has.
+#[derive(Default)]
+pub(super) struct RunningPage {
+    merged: PageShard,
+    retained: HashMap<SourceKey, RowSource>,
 }
 
-/// Split sources by kind, pairing each SFST with its pre-resolved
-/// mapping (an `Arc` bump). A candidate whose map failed (`None`) is
-/// dropped here — it contributed nothing to the stats pass either.
-/// Order *within* each kind is irrelevant — the
-/// merge re-sorts by cursor; the ordering that matters (tails before
-/// SFSTs) is enforced by [`paginate`]'s call order, not here.
-fn partition_sources<'a>(
-    sources: &'a [LogSource],
-    mapped: &[Option<Mapped>],
-) -> (Vec<&'a WalTail>, Vec<(&'a SfstCandidate, Mapped)>) {
-    debug_assert_eq!(sources.len(), mapped.len());
-    let mut wal_tails = Vec::new();
-    let mut sfst_candidates = Vec::new();
-    for (source, mapping) in sources.iter().zip(mapped) {
+impl RunningPage {
+    /// The farthest-from-anchor cursor of the page so far — the `limit`-th
+    /// nearest — once the merge holds more than `limit` cursors; `None`
+    /// before that, or when `limit` is 0. A source wholly beyond it can't
+    /// contribute (see [`beyond_boundary`]). It only moves toward the
+    /// anchor as sources fold in, so a boundary read at any moment is never
+    /// nearer the anchor than the final one.
+    pub(super) fn boundary(&self, limit: usize) -> Option<Cursor> {
+        if limit > 0 && self.merged.cursors.len() > limit {
+            Some(self.merged.cursors[limit - 1])
+        } else {
+            None
+        }
+    }
+
+    /// Fold one source's candidates, keep its row source if one of its
+    /// cursors made the merge, and drop the row sources of every source
+    /// left with none.
+    pub(super) fn add(&mut self, candidates: Candidates, direction: Direction, bound: usize) {
+        self.merged
+            .merge_into(candidates.shard, direction, Some(bound));
+        let placed: HashSet<SourceKey> = self.merged.cursors.iter().map(SourceKey::of).collect();
+        if placed.contains(&candidates.key) {
+            self.retained.insert(candidates.key, candidates.rows);
+        }
+        self.retained.retain(|key, _| placed.contains(key));
+    }
+
+    /// Finalize the merge into a page and materialize its rows. A
+    /// materialize failure collapses to an empty page rather than
+    /// reporting has-more flags with no rows behind them.
+    pub(super) fn finish(self, query: &LogsQuery) -> Page {
+        let selected = finalize_page(self.merged, query.direction, query.limit);
+        match materialize(&self.retained, &selected) {
+            Ok(rows) => Page {
+                rows,
+                has_newer: selected.has_newer,
+                has_older: selected.has_older,
+            },
+            Err(e) => {
+                tracing::warn!("sfsq: materialize failed: {e}");
+                Page::default()
+            }
+        }
+    }
+}
+
+/// The order a query evaluates its sources in, as indexes into `sources`:
+/// the WAL tails first (they usually hold the cursors nearest the
+/// anchor), then the SFSTs nearest the page's starting edge first
+/// (backward: newest `max` first; forward: oldest `min` first; ties keep
+/// source order). Folding near sources first tightens the page boundary
+/// early, so later sources skip their page work; the result does not
+/// depend on this order.
+pub(super) fn evaluation_order(sources: &[LogSource], direction: Direction) -> Vec<usize> {
+    let mut tails = Vec::new();
+    let mut sfsts = Vec::new();
+    for (index, source) in sources.iter().enumerate() {
         match source {
-            LogSource::Tail(t) => wal_tails.push(t),
-            LogSource::Sfst(c) => {
-                if let Some(m) = mapping {
-                    sfst_candidates.push((c, m.clone()));
-                }
-            }
+            LogSource::Tail(_) => tails.push(index),
+            LogSource::Sfst(candidate) => sfsts.push((index, &candidate.summary)),
         }
     }
-    (wal_tails, sfst_candidates)
-}
-
-/// Scan each WAL tail, fold its page shard into `merged`, and keep the
-/// scans for the materialize step. A tail that fails to scan or evaluate
-/// is logged and skipped.
-fn scan_tails(
-    wal_tails: &[&WalTail],
-    query: &LogsQuery,
-    anchor: Option<Cursor>,
-    bound: Option<usize>,
-    merged: &mut PageShard,
-) -> Vec<(u64, WalScan)> {
-    // `materialize` routes tail cursors by `file_seq` alone (`tail_by_seq`),
-    // and tail cursors share one `(file_seq, Part::Tail, position)` space —
-    // so each WAL must contribute at most one tail. Enforced at the `run`
-    // entry (duplicates are dropped there, loudly), so the by-seq routing
-    // below is unambiguous.
-    let mut tail_scans: Vec<(u64, WalScan)> = Vec::new();
-    for &tail in wal_tails {
-        let scan = match WalScan::scan_flattened_range(&tail.path, tail.range) {
-            Ok(scan) => scan,
-            Err(e) => {
-                tracing::warn!(
-                    "sfsq: tail scan failed for {} [{}..{}]: {e}",
-                    tail.path.display(),
-                    tail.range.start(),
-                    tail.range.end()
-                );
-                continue;
-            }
-        };
-        match scan.page_shard(tail.file_seq, query, anchor, bound) {
-            Ok(shard) => merged.merge_into(shard, query.direction, bound),
-            Err(e) => {
-                tracing::warn!(
-                    "sfsq: tail page candidates failed (file_seq={}): {e}",
-                    tail.file_seq
-                );
-                continue;
-            }
-        }
-        tail_scans.push((tail.file_seq, scan));
-    }
-    tail_scans
-}
-
-/// Sort pre-mapped candidates closest-to-anchor first (backward: newest
-/// file first; forward: oldest first) into the stable `Vec` the readers
-/// borrow. The bytes were mapped once by [`run`](super::engine::run);
-/// this only orders them.
-fn sort_mapped_sfsts<'a>(
-    mut candidates: Vec<(&'a SfstCandidate, Mapped)>,
-    direction: Direction,
-) -> Vec<(Mapped, &'a SfstCandidate)> {
     match direction {
         Direction::Backward => {
-            candidates.sort_by_key(|(c, _)| std::cmp::Reverse(c.summary.max_timestamp_s));
+            sfsts.sort_by_key(|(_, summary)| std::cmp::Reverse(summary.max_timestamp_s));
         }
-        Direction::Forward => candidates.sort_by_key(|(c, _)| c.summary.min_timestamp_s),
+        Direction::Forward => sfsts.sort_by_key(|(_, summary)| summary.min_timestamp_s),
     }
-    candidates
-        .into_iter()
-        .map(|(candidate, mapping)| (mapping, candidate))
-        .collect()
-}
-
-/// Open and evaluate each mapped SFST closest-to-anchor first, folding its
-/// page shard into `merged`. Stops once the page is full *and* the next
-/// file is entirely beyond the page boundary — later files (time-sorted)
-/// can't contribute, so they're never opened. Returns the opened readers
-/// (which borrow `mappings`) and their mapping indices, for materialize and
-/// cold-release. A file that fails to parse/evaluate is logged and skipped.
-///
-/// Polls `cancel` before each source: page work is bounded, so this is
-/// belt-and-suspenders, but it keeps a cancelled query from opening
-/// more files. The cancelled caller discards the partial page.
-fn open_and_evaluate_sfsts<'a>(
-    mappings: &'a [(Mapped, &SfstCandidate)],
-    query: &LogsQuery,
-    anchor: Option<Cursor>,
-    bound: Option<usize>,
-    merged: &mut PageShard,
-    cancel: &tokio_util::sync::CancellationToken,
-) -> (Vec<OpenSfst<'a>>, Vec<usize>) {
-    let mut readers: Vec<OpenSfst<'a>> = Vec::new();
-    let mut reader_mapping: Vec<usize> = Vec::new();
-    for (index, (mapping, candidate)) in mappings.iter().enumerate() {
-        if cancel.is_cancelled() {
-            break;
-        }
-        let reader = match sfst::IndexReader::open(mapping.bytes()) {
-            Ok(reader) => reader,
-            Err(e) => {
-                tracing::warn!("sfsq: failed to parse {}: {e}", candidate.source.describe());
-                continue;
-            }
-        };
-        let chunks = sfst::DecodedChunks::new();
-        match PageShard::evaluate(
-            reader.with_chunks(&chunks),
-            candidate.file_seq,
-            candidate.part,
-            query,
-            anchor,
-            bound,
-        ) {
-            Ok(shard) => merged.merge_into(shard, query.direction, bound),
-            Err(e) => {
-                tracing::warn!(
-                    "sfsq: page candidates failed for {}: {e}",
-                    candidate.source.describe()
-                );
-                continue;
-            }
-        }
-        readers.push(OpenSfst {
-            reader,
-            chunks,
-            key: SourceKey {
-                file_seq: candidate.file_seq,
-                part: candidate.part,
-            },
-        });
-        reader_mapping.push(index);
-        release_unplaced(&mut readers, merged);
-
-        if query.limit > 0 && merged.cursors.len() > query.limit {
-            let boundary = merged.cursors[query.limit - 1];
-            if mappings.get(index + 1).is_some_and(|(_, next)| {
-                let summary = &next.summary;
-                beyond_boundary(
-                    query.direction,
-                    boundary,
-                    summary.min_timestamp_s,
-                    summary.max_timestamp_s,
-                )
-            }) {
-                break;
-            }
-        }
+    let mut order = tails;
+    for (index, _) in sfsts {
+        order.push(index);
     }
-    (readers, reader_mapping)
-}
-
-/// Free the kept timestamps and mid-card chunks of every opened file with
-/// no cursor left in `merged`: the merge only drops cursors from earlier
-/// files, so such a file is never materialized, and holding its chunks
-/// until the page is built would keep every opened file's chunks at once.
-fn release_unplaced(readers: &mut [OpenSfst<'_>], merged: &PageShard) {
-    let placed: HashSet<SourceKey> = merged.cursors.iter().map(SourceKey::of).collect();
-    for open in readers {
-        if !placed.contains(&open.key) {
-            open.chunks = sfst::DecodedChunks::new();
-        }
-    }
-}
-
-/// Finalize the merged shard into a page and materialize its rows. A
-/// materialize failure collapses to an empty page rather than reporting
-/// has-more flags with no rows behind them.
-fn build_page(
-    merged: PageShard,
-    readers: &[OpenSfst<'_>],
-    tail_scans: &[(u64, WalScan)],
-    query: &LogsQuery,
-) -> Page {
-    let selected = finalize_page(merged, query.direction, query.limit);
-    match materialize(readers, tail_scans, &selected) {
-        Ok(rows) => Page {
-            rows,
-            has_newer: selected.has_newer,
-            has_older: selected.has_older,
-        },
-        Err(e) => {
-            tracing::warn!("sfsq: materialize failed: {e}");
-            Page::default()
-        }
-    }
-}
-
-/// Release each opened file's cold suffix — the span
-/// [`IndexReader::cold_region`](sfst::IndexReader::cold_region) reports —
-/// from the page cache. In-memory chunks have no file pages to drop.
-fn release_cold(
-    readers: Vec<OpenSfst<'_>>,
-    reader_mapping: &[usize],
-    mappings: &[(Mapped, &SfstCandidate)],
-) {
-    let cold: Vec<(usize, (usize, usize))> = readers
-        .iter()
-        .zip(reader_mapping)
-        .filter_map(|(open, &index)| open.reader.cold_region().map(|region| (index, region)))
-        .collect();
-    // Free the readers before the advise loop. Not load-bearing — the
-    // borrows of `mappings` are shared, and `release_cold_region` re-faults
-    // identical bytes — but it keeps the lifetime story tidy.
-    drop(readers);
-    for (index, region) in cold {
-        if let Mapped::File(m) = &mappings[index].0 {
-            mmap::release_cold_region(m, region);
-        }
-    }
+    order
 }
 
 /// Whether a candidate with second-granular range `[min_ts_s, max_ts_s]`
-/// lies entirely beyond the page boundary — so it (and, since candidates
-/// are processed in time-priority order, every one after it) cannot
-/// contribute a cursor nearer the anchor. `boundary` is the page's
-/// farthest-from-anchor cursor (the L-th).
+/// lies entirely beyond the page boundary — so it cannot contribute a
+/// cursor nearer the anchor. `boundary` is the page's farthest-from-anchor
+/// cursor (the L-th, [`RunningPage::boundary`]).
 ///
 /// Conservative across the second→nanosecond gap: a file is skipped only
 /// when its *entire* second-range is past the boundary, so a file that
 /// could still hold a contributing cursor is never skipped.
-fn beyond_boundary(direction: Direction, boundary: Cursor, min_ts_s: u32, max_ts_s: u32) -> bool {
+pub(super) fn beyond_boundary(
+    direction: Direction,
+    boundary: Cursor,
+    min_ts_s: u32,
+    max_ts_s: u32,
+) -> bool {
     match direction {
         // Backward: the file's newest possible cursor is `< (max_ts_s + 1)·s`.
         // If that's at or below the boundary, no cursor can sit nearer the
@@ -668,6 +496,30 @@ fn beyond_boundary(direction: Direction, boundary: Cursor, min_ts_s: u32, max_ts
         // that's beyond the boundary, no cursor can sit nearer the anchor (a
         // smaller cursor) than the boundary.
         Direction::Forward => i64::from(min_ts_s) * NS_PER_S > boundary.timestamp_ns,
+    }
+}
+
+/// Whether a candidate with second-granular range `[min_ts_s, max_ts_s]`
+/// lies entirely on the far side of the anchor: every cursor it could hold
+/// is on the side away from the page direction, so it has no candidate and
+/// any match it has is an opposite-side match.
+///
+/// Conservative across the second→nanosecond gap like [`beyond_boundary`].
+pub(super) fn beyond_anchor(
+    direction: Direction,
+    anchor: Cursor,
+    min_ts_s: u32,
+    max_ts_s: u32,
+) -> bool {
+    match direction {
+        // Backward's far side is `>= anchor`. The file's oldest possible
+        // cursor is `>= min_ts_s·s`; strictly past the anchor's instant, it
+        // is above the anchor whatever the anchor's tie-break keys.
+        Direction::Backward => i64::from(min_ts_s) * NS_PER_S > anchor.timestamp_ns,
+        // Forward's far side is `<= anchor`. The file's newest possible
+        // cursor is `< (max_ts_s + 1)·s`; at or below the anchor's instant,
+        // it is below the anchor whatever the anchor's tie-break keys.
+        Direction::Forward => (i64::from(max_ts_s) + 1) * NS_PER_S <= anchor.timestamp_ns,
     }
 }
 

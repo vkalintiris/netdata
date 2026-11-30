@@ -8,12 +8,12 @@
 //! *tail* of an active WAL file, bounded to less than one chunk by
 //! construction, which is what makes re-scanning it per query affordable.
 //!
-//! Consumers: [`run`](super::run) evaluates a `LogSource::Tail` with
-//! [`scan_flattened_range`](WalScan::scan_flattened_range) +
-//! [`evaluate`](WalScan::evaluate) (the statistics pass); the page pass
-//! (`paginate` via its `scan_tails` helper) runs its own scan of the same
-//! range and drives [`page_shard`](WalScan::page_shard) +
-//! [`materialize_rows`](WalScan::materialize_rows). The whole-file
+//! Consumers: [`run`](super::run) scans a `LogSource::Tail` once with
+//! [`scan_flattened_range`](WalScan::scan_flattened_range), takes its
+//! statistics with [`evaluate`](WalScan::evaluate) and its page candidates
+//! with [`page_shard`](WalScan::page_shard) from that scan, and keeps the
+//! scan for [`materialize_rows`](WalScan::materialize_rows) while one of
+//! its cursors is in the page. The whole-file
 //! [`scan_flattened`](WalScan::scan_flattened) is the equivalence
 //! harness's entry point (tests/ng_wal_equivalence.rs).
 //!

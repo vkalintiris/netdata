@@ -798,7 +798,7 @@ fn ng_run_stats_equal_whole_file_index() {
     // tie-break — pinned separately by ng_run_rows_match_whole_file_index
     // with a strictly-monotonic fixture. Field tables are not compared
     // either: chunk-vs-whole cardinality can legitimately differ under the
-    // conservative merge (per-field max across chunks, `merge_field_tables`).
+    // conservative merge (per-field max across chunks, `FieldTableAcc`).
     let header = wal::HEADER_SIZE as u64;
     let mut any_matched = false;
 

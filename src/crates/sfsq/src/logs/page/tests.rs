@@ -15,18 +15,19 @@
 //!   `has_opposite` -> more on the other side.
 //! - `merge_into` matches `merge`: folding shards one at a time
 //!   (pairwise and across three) equals the all-at-once merge, in both
-//!   directions, bounded or not — what lets `paginate` fold sources
-//!   sequentially instead of pooling them.
+//!   directions, bounded or not — what lets the running page fold sources
+//!   one at a time, in any order, instead of pooling them.
 //! - `beyond_boundary` skips a candidate file only when its entire
 //!   second-granular range lies strictly beyond the page boundary
 //!   (backward: strictly older; forward: strictly newer) — the
 //!   second→nanosecond gap can never skip a file that could contribute.
+//! - `beyond_anchor` holds only when a file's entire second-granular range
+//!   is strictly on the far side of the anchor's instant.
 //!
-//! Not pinned here: `PageShard::evaluate` (needs a real SFST reader),
-//! the anchor split in `from_cursors` (value-testable, untested),
-//! `materialize`, and `paginate` itself (WAL-before-SFST seeding, early
-//! termination over real files). Whole queries over real files run in
-//! `tests/ng_wal_equivalence.rs`, which does not page from an anchor.
+//! Not pinned here: `PageShard::evaluate` (needs a real SFST reader), the
+//! anchor split in `from_cursors`, `materialize` and the running page;
+//! whole queries over real files, anchored in both directions, are
+//! checked against a full evaluation in `engine/tests.rs`.
 use super::*;
 // Explicit (not via the `use super::*` glob) so the tests don't depend on
 // `page.rs` happening to import these.
@@ -230,4 +231,31 @@ fn beyond_boundary_forward_skips_strictly_newer_files() {
     ));
     // Starts at 99s → clearly overlaps → keep.
     assert!(!beyond_boundary(Direction::Forward, boundary, 99, u32::MAX));
+}
+
+#[test]
+fn beyond_anchor_holds_only_for_files_wholly_on_the_far_side() {
+    // Anchor at t = 100s with the smallest tie-break keys, so only its
+    // timestamp can place a file wholly on one side.
+    let anchor = Cursor {
+        timestamp_ns: 100 * NS_PER_S,
+        file_seq: 0,
+        part: Part::Indexed(0),
+        position: 0,
+    };
+    // Backward's far side is the newer one. Starting at 101s, every
+    // cursor is above the anchor.
+    assert!(beyond_anchor(Direction::Backward, anchor, 101, 120));
+    // Starting at 100s, a row at the anchor's instant is placed by its
+    // tie-break keys, which the summary doesn't tell: keep.
+    assert!(!beyond_anchor(Direction::Backward, anchor, 100, 120));
+    // Straddling the anchor: keep.
+    assert!(!beyond_anchor(Direction::Backward, anchor, 90, 120));
+
+    // Forward's far side is the older one. Ending at 99s, every cursor is
+    // below 100s.
+    assert!(beyond_anchor(Direction::Forward, anchor, 80, 99));
+    // Ending at 100s, a row inside second 100 can be above the anchor.
+    assert!(!beyond_anchor(Direction::Forward, anchor, 80, 100));
+    assert!(!beyond_anchor(Direction::Forward, anchor, 80, 120));
 }
