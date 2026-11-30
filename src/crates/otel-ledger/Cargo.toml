@@ -48,6 +48,9 @@ wal = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+# The logs_judge example: argument parsing and stderr logging.
+clap = { workspace = true }
+tracing-subscriber = { workspace = true }
 # test-support: the readable form of the chart text in the chart tests.
 netdata-plugin-protocol = { workspace = true, features = ["test-support"] }
 # test-util exposes the chunk-level writer for the hand-built SFST fixtures in
