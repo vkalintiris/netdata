@@ -27,7 +27,7 @@ use super::wire::{
     ACCEPTED_PARAMS, AnchorParam, AvailableHistogram, Chart, ChartDimensions, ChartPoint,
     ChartResult, ChartView, DataPoint, Facet, FacetOption, Histogram, Items, LogsResult,
     MultiSelection, MultiSelectionOption, OtelLogsRequest, Pagination, RequiredParam,
-    STREAM_SELECTION_PARAM, Version,
+    STREAM_SELECTION_PARAM, TableRow, TableRows, Version,
 };
 use file_lifecycle::registry::PartitionStat;
 use otel_logs_identity::ServiceStream;
@@ -500,70 +500,113 @@ fn build_columns(fields: &[String], facetable: &BTreeSet<&str>) -> serde_json::V
     serde_json::Value::Object(columns)
 }
 
-/// Group a materialized row's `(key, value)` pairs by field name,
-/// preserving the row's pair order and skipping exact-duplicate values —
-/// a multi-valued field (e.g. a flattened scalar array) legitimately
-/// carries several values on one row.
-fn group_row_fields(row: &sfst::MaterializedRow) -> HashMap<&str, Vec<&str>> {
-    let mut lookup: HashMap<&str, Vec<&str>> = HashMap::new();
-    for (k, v) in &row.fields {
-        let vals = lookup.entry(k.as_str()).or_default();
-        if !vals.contains(&v.as_str()) {
-            vals.push(v.as_str());
-        }
-    }
-    lookup
+/// Where each field name's cells go: its first column, and the later
+/// columns that carry the same name (each holds the same cell). Built once
+/// per answer so a row is shaped from its own pairs, not by looking up
+/// every column in it.
+struct ColumnIndex<'a> {
+    first: HashMap<&'a str, usize>,
+    /// (first column, repeat column) for every column whose name an
+    /// earlier column already carries; ascending by repeat column.
+    repeats: Vec<(usize, usize)>,
 }
 
-/// Build one row's positional cells — `[timestamp_µs, severity, cursor,
-/// field_0, …]`, aligned to [`build_columns`]'s schema.
-///
-/// A generic field cell joins the field's values with `", "` (the wire is
-/// one string per column; filters/search run on the index, never on
-/// cells). The dedicated severity cell takes the **last** `severity_text`
-/// value in row order. Row pairs are interned resource → scope → record,
-/// and a record's top-level scalars (incl. `severity_text`) come before
-/// its `attributes.*` (ng-flatten/src/common.rs, ng-index/src/indexing.rs),
-/// so the last value is the projected LogRecord severity unless an
-/// attribute also carries the name — in that clash the attribute wins.
-fn build_row_cells(
-    cursor: &Cursor,
-    row: &sfst::MaterializedRow,
-    fields: &[String],
-) -> Vec<serde_json::Value> {
-    use serde_json::{Value, json};
+impl<'a> ColumnIndex<'a> {
+    fn new(fields: &'a [String]) -> Self {
+        let mut first = HashMap::with_capacity(fields.len());
+        let mut repeats = Vec::new();
+        for (index, name) in fields.iter().enumerate() {
+            if let Some(&earlier) = first.get(name.as_str()) {
+                repeats.push((earlier, index));
+            } else {
+                first.insert(name.as_str(), index);
+            }
+        }
+        Self { first, repeats }
+    }
+}
 
-    let lookup = group_row_fields(row);
-    let cell = |name: &str| match lookup.get(name) {
-        Some(vals) if vals.len() == 1 => json!(vals[0]),
-        Some(vals) => json!(vals.join(", ")),
-        None => Value::Null,
-    };
-    let severity = match lookup.get("severity_text").and_then(|v| v.last()) {
-        Some(v) => json!(v),
-        None => Value::Null,
-    };
-    let mut cells: Vec<Value> = Vec::with_capacity(3 + fields.len());
-    cells.push(json!(cursor.timestamp_ns / 1_000)); // ns → µs (JS-safe)
-    cells.push(severity);
-    cells.push(json!(cursor.encode()));
-    cells.extend(fields.iter().map(|f| cell(f)));
-    cells
+/// Build one row: its fixed cells and the field cells it has a value for,
+/// aligned to [`build_columns`]'s schema.
+///
+/// A field cell holds the field's distinct values in the row's pair order
+/// (exact duplicates skipped; a multi-valued field, e.g. a flattened
+/// scalar array, carries several) joined with `", "` — the wire is one
+/// string per column; filters/search run on the index, never on cells. A
+/// field with no pair is `null`. The dedicated severity cell takes the
+/// **last** of the distinct `severity_text` values. Row pairs are interned
+/// resource → scope → record, and a record's top-level scalars (incl.
+/// `severity_text`) come before its `attributes.*`
+/// (ng-flatten/src/common.rs, ng-index/src/indexing.rs), so the last value
+/// is the projected LogRecord severity unless an attribute also carries
+/// the name — in that clash the attribute wins.
+fn build_row(cursor: &Cursor, row: &sfst::MaterializedRow, columns: &ColumnIndex<'_>) -> TableRow {
+    // The pairs that name a column, grouped by column; the sort is stable,
+    // so each group keeps the row's pair order.
+    let mut named: Vec<(usize, &str)> = Vec::with_capacity(row.fields.len());
+    let mut severity: Vec<&str> = Vec::new();
+    for (key, value) in &row.fields {
+        if let Some(&column) = columns.first.get(key.as_str()) {
+            named.push((column, value.as_str()));
+        }
+        if key == "severity_text" && !severity.contains(&value.as_str()) {
+            severity.push(value.as_str());
+        }
+    }
+    named.sort_by_key(|&(column, _)| column);
+
+    let mut cells: Vec<(usize, String)> = Vec::new();
+    let mut distinct: Vec<&str> = Vec::new();
+    for group in named.chunk_by(|a, b| a.0 == b.0) {
+        distinct.clear();
+        for &(_, value) in group {
+            if !distinct.contains(&value) {
+                distinct.push(value);
+            }
+        }
+        cells.push((group[0].0, distinct.join(", ")));
+    }
+
+    let held = cells.len();
+    for &(first, repeat) in &columns.repeats {
+        if let Ok(at) = cells[..held].binary_search_by_key(&first, |cell| cell.0) {
+            let value = cells[at].1.clone();
+            cells.push((repeat, value));
+        }
+    }
+    if cells.len() > held {
+        cells.sort_by_key(|cell| cell.0);
+    }
+
+    TableRow {
+        // ns → µs (JS-safe)
+        timestamp_us: cursor.timestamp_ns / 1_000,
+        severity: severity.last().map(|value| value.to_string()),
+        cursor: cursor.encode(),
+        cells,
+    }
 }
 
 /// Build the wire `columns` schema and `data` rows from a materialized
-/// page — a thin orchestrator over [`build_columns`] and [`build_row_cells`].
+/// page — a thin orchestrator over [`build_columns`] and [`build_row`].
 fn build_table(
     rows: &[(Cursor, sfst::MaterializedRow)],
     fields: &[String],
     facetable: &BTreeSet<&str>,
-) -> (serde_json::Value, serde_json::Value) {
+) -> (serde_json::Value, TableRows) {
     let columns = build_columns(fields, facetable);
-    let data = rows
+    let index = ColumnIndex::new(fields);
+    let rows = rows
         .iter()
-        .map(|(cursor, row)| serde_json::Value::Array(build_row_cells(cursor, row, fields)))
+        .map(|(cursor, row)| build_row(cursor, row, &index))
         .collect();
-    (columns, serde_json::Value::Array(data))
+    (
+        columns,
+        TableRows {
+            width: fields.len(),
+            rows,
+        },
+    )
 }
 
 #[cfg(test)]

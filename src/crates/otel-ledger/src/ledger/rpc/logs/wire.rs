@@ -18,7 +18,8 @@
 //! - `items` → pagination footer counts.
 //! - `accepted_params` → which request params the UI may send.
 
-use serde::{Deserialize, Serialize};
+use serde::ser::SerializeSeq;
+use serde::{Deserialize, Serialize, Serializer};
 
 use sfsq::logs::Direction;
 
@@ -287,7 +288,7 @@ pub struct LogsResult {
     pub available_histograms: Vec<AvailableHistogram>,
     pub histogram: Histogram,
     pub columns: serde_json::Value,
-    pub data: serde_json::Value,
+    pub data: TableRows,
     pub default_charts: Vec<u32>,
     pub items: Items,
     pub show_ids: bool,
@@ -297,6 +298,68 @@ pub struct LogsResult {
     pub response_type: String,
     pub help: String,
     pub pagination: Pagination,
+}
+
+/// The table's `data`: one array per row, `[timestamp_µs, severity, cursor,
+/// field_0, …]`, aligned to the `columns` schema (shaped by
+/// `super::adapter::build_table`). A row holds only the field cells that
+/// have a value and writes `null` for every other column as it
+/// serializes, so a page over thousands of columns allocates in
+/// proportion to the values its rows carry.
+#[derive(Debug, Default)]
+pub struct TableRows {
+    /// Number of field columns after the three fixed ones.
+    pub(super) width: usize,
+    pub(super) rows: Vec<TableRow>,
+}
+
+/// One row of [`TableRows`].
+#[derive(Debug)]
+pub(super) struct TableRow {
+    pub(super) timestamp_us: i64,
+    pub(super) severity: Option<String>,
+    pub(super) cursor: String,
+    /// The field cells that have a value, as (field column index, cell),
+    /// ascending by index with no index twice.
+    pub(super) cells: Vec<(usize, String)>,
+}
+
+impl Serialize for TableRows {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut seq = serializer.serialize_seq(Some(self.rows.len()))?;
+        for row in &self.rows {
+            seq.serialize_element(&RowCells {
+                width: self.width,
+                row,
+            })?;
+        }
+        seq.end()
+    }
+}
+
+/// A [`TableRow`] with the width it is written at.
+struct RowCells<'a> {
+    width: usize,
+    row: &'a TableRow,
+}
+
+impl Serialize for RowCells<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let row = self.row;
+        let mut seq = serializer.serialize_seq(Some(3 + self.width))?;
+        seq.serialize_element(&row.timestamp_us)?;
+        seq.serialize_element(&row.severity)?;
+        seq.serialize_element(&row.cursor)?;
+        let mut cells = row.cells.iter().peekable();
+        for column in 0..self.width {
+            match cells.next_if(|(index, _)| *index == column) {
+                Some((_, value)) => seq.serialize_element(value)?,
+                None => seq.serialize_element(&())?,
+            }
+        }
+        debug_assert!(cells.next().is_none(), "a cell beyond the table's width");
+        seq.end()
+    }
 }
 
 /// Envelope schema version; always `3` via [`Default`].
