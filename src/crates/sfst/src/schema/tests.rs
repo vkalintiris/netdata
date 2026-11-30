@@ -567,6 +567,56 @@ fn inconsistent_arenas_fail_the_offset_rebuild() {
     assert!(!decoded.rebuild_offsets(), "overflow is corruption");
 }
 
+/// The stream batch's wire form is the one its earlier derive wrote:
+/// `kv_bytes` as bytes, then `row_lens`. The read path decodes it with the
+/// row ids left in place in the decompressed bytes, and reads the same rows
+/// as the owned decode; a chunk cut short or with lying row lengths is
+/// still refused.
+#[test]
+fn stream_batch_wire_and_in_place_decode() {
+    use crate::KvId;
+
+    #[derive(serde::Serialize)]
+    struct Earlier {
+        #[serde(with = "serde_bytes")]
+        kv_bytes: Vec<u8>,
+        row_lens: Vec<u32>,
+    }
+
+    let rows = vec![vec![KvId(0), KvId(1), KvId(70_000)], vec![], vec![KvId(5)]];
+    let batch = crate::StreamBatch::for_write(&rows);
+    let bytes = bincode::serde::encode_to_vec(&batch, bincode::config::standard()).unwrap();
+    let mut kv_bytes = Vec::new();
+    for kv in rows.iter().flatten() {
+        kv_bytes.extend_from_slice(&kv.0.to_le_bytes());
+    }
+    let earlier = Earlier {
+        kv_bytes,
+        row_lens: vec![3, 0, 1],
+    };
+    let earlier_bytes =
+        bincode::serde::encode_to_vec(&earlier, bincode::config::standard()).unwrap();
+    assert_eq!(bytes, earlier_bytes);
+
+    let mut decoded = crate::StreamBatch::decode(bytes.clone()).unwrap();
+    assert!(decoded.rebuild_offsets());
+    assert_eq!(decoded, batch);
+    for (i, row) in rows.iter().enumerate() {
+        assert_eq!(&decoded.row(i).collect::<Vec<_>>(), row);
+    }
+    // Re-serialized, the in-place batch writes the same bytes.
+    let again = bincode::serde::encode_to_vec(&decoded, bincode::config::standard()).unwrap();
+    assert_eq!(again, bytes);
+
+    assert!(crate::StreamBatch::decode(bytes[..bytes.len() - 2].to_vec()).is_err());
+    let lying = Earlier {
+        kv_bytes: vec![0; 8],
+        row_lens: vec![3],
+    };
+    let lying = bincode::serde::encode_to_vec(&lying, bincode::config::standard()).unwrap();
+    assert!(!crate::StreamBatch::decode(lying).unwrap().rebuild_offsets());
+}
+
 #[test]
 fn tiers_from_cardinality_follow_the_threshold_and_its_tenfold() {
     let t = crate::DEFAULT_CARDINALITY_THRESHOLD;
