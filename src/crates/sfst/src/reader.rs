@@ -22,6 +22,8 @@ use crate::PrefixMap;
 use chunk_file::container::{self, Container};
 use serde::de::DeserializeOwned;
 
+use crate::CHUNK_PRIMARY_INDEX;
+use crate::primary_index::{Primary, Tree, TreeBytes};
 use crate::{
     BitmapValue, CHUNK_DROPPED_ATTRS, CHUNK_DURATION, CHUNK_FLAGS, CHUNK_META, CHUNK_OBSERVED_TS,
     CHUNK_PARENT_SPAN_IDS, CHUNK_PRIMARY, CHUNK_SPAN_IDS, CHUNK_SUMMARY, CHUNK_TIMS,
@@ -31,7 +33,6 @@ use crate::{
     TraceIds, VERSION, high_field_id, high_field_index_id, mid_field_id, num_stream_batches,
     stream_batch_id,
 };
-use crate::{CHUNK_PRIMARY_INDEX, primary_index::Primary};
 
 /// Read just the [`Summary`] of an SFST from its bytes.
 ///
@@ -272,17 +273,24 @@ impl<'a> ChunkReader<'a> {
 
     // ── PRIM ─────────────────────────────────────────────────────────
 
-    /// Decompress and deserialize the primary FST. Crate-internal:
-    /// [`IndexReader`](crate::IndexReader)::open is the only non-test
-    /// caller, and it caches the decode.
+    /// Decompress and deserialize the whole primary FST, as readers did
+    /// before [`primary_view`](Self::primary_view): tests compare against
+    /// it.
+    #[cfg(test)]
     pub(crate) fn primary(&self) -> Result<PrefixMap<BitmapValue>, Error> {
         unpack(self.primary_raw()?)
     }
 
-    /// The primary chunk's FST alone, without the position bitmaps
-    /// that follow it in the payload (see [`unpack_fst`]).
-    pub(crate) fn primary_fst(&self) -> Result<fst::Map<Vec<u8>>, Error> {
-        unpack_fst(self.primary_raw()?)
+    /// The primary chunk's FST alone, without the position bitmaps that
+    /// follow it in the payload: the tree's frame of a framed chunk, or the
+    /// stream decoded up to the FST's end (see [`unpack_fst`]).
+    pub(crate) fn primary_tree(&self) -> Result<Tree, Error> {
+        if self.has_primary_index() {
+            return Ok(self.primary_view()?.into_tree());
+        }
+        let bytes = unpack_fst(self.primary_raw()?)?.into_fst().into_inner();
+        fst::Map::new(TreeBytes::fst_only(bytes))
+            .map_err(|e| Error::CorruptIndex(format!("dictionary FST: {e}")))
     }
 
     /// Raw compressed bytes of the primary chunk.
@@ -305,8 +313,6 @@ impl<'a> ChunkReader<'a> {
     /// payload taken without hashing it (its frames verify themselves);
     /// without one, decoded whole through the chunk's crc32. An index
     /// without its primary chunk is [`Error::CorruptIndex`].
-    // Read by the query paths in the following change.
-    #[allow(dead_code)]
     pub(crate) fn primary_view(&self) -> Result<Primary<'a>, Error> {
         if !self.has_primary_index() {
             return Primary::whole(self.primary_raw()?);

@@ -1142,16 +1142,23 @@ impl IndexReader<'_> {
                 let mut matched = PosSet::empty(total);
                 let mut presence = want_presence.then(|| PosSet::empty(total));
                 let mut walked = 0u64;
+                // A value's bitmap is read only when a hit or the presence
+                // needs it.
                 self.primary
-                    .prefix_for_each(prefix.as_bytes(), |kv_bytes, bv| {
+                    .try_for_each_key(prefix.as_bytes(), |kv_bytes, ordinal| {
                         walked += kv_bytes.len() as u64;
-                        if test.hits(&kv_bytes[prefix_len..]) {
-                            matched.or_assign(&PosSet::from_value(bv));
+                        let hit = test.hits(&kv_bytes[prefix_len..]);
+                        if hit || presence.is_some() {
+                            let bv = self.primary.value(ordinal)?;
+                            if hit {
+                                matched.or_assign(&PosSet::from_value(bv));
+                            }
+                            if let Some(p) = presence.as_mut() {
+                                p.or_assign(&PosSet::from_value(bv));
+                            }
                         }
-                        if let Some(p) = presence.as_mut() {
-                            p.or_assign(&PosSet::from_value(bv));
-                        }
-                    });
+                        Ok(())
+                    })?;
                 work.dict_bytes += walked;
                 Ok((Part::Ready(matched), presence.map(Part::Ready)))
             }
@@ -1260,13 +1267,12 @@ impl IndexReader<'_> {
             Some(FieldLocation::Low) => {
                 let prefix = format!("{field}=");
                 let mut off = 0u32;
-                self.primary
-                    .prefix_for_each(prefix.as_bytes(), |kv_bytes, _| {
-                        if hits(kv_bytes) {
-                            out.insert(start + off);
-                        }
-                        off += 1;
-                    });
+                self.primary.for_each_key(prefix.as_bytes(), |kv_bytes| {
+                    if hits(kv_bytes) {
+                        out.insert(start + off);
+                    }
+                    off += 1;
+                });
             }
             Some(FieldLocation::Mid(idx)) => {
                 let chunk = self.sfst.mid_field(idx)?;
