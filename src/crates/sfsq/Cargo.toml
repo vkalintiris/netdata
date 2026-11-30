@@ -29,6 +29,9 @@ memmap2 = { workspace = true }
 tokio-util = { workspace = true }
 libc = { workspace = true }
 regex = { workspace = true }
+# The WAL tail scan's pair interning: one string per pair, a fast hash.
+hashbrown = { workspace = true }
+rustc-hash = { workspace = true }
 
 [dev-dependencies]
 # The logs engine's unit tests write SFST fixtures with `sfst::RowIndex`.
