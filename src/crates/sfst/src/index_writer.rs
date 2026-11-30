@@ -16,7 +16,9 @@
 //!    structures (`EVNB`/`LNKB`), and trace rollup (`TRSU`).
 //! 4. **Secondary chunks** — one FST chunk per mid-card field
 //!    (`MF{hi}{lo}`), one bincode + zstd chunk per high-card field
-//!    (`HF{hi}{lo}`), then the time-sorted stream batches (`SB...`).
+//!    (`HF{hi}{lo}`, framed in blocks and followed by its block index
+//!    `HX{hi}{lo}` when large), then the time-sorted stream batches
+//!    (`SB...`).
 //!
 //! The low/mid/high tiering is the interner's cardinality classification
 //! (`RowIndex::low_fields` and friends). Beyond the `RowIndex` itself, the
@@ -512,6 +514,16 @@ fn write_into<W: Write + Seek>(
             .expect("mid-card field count exceeds u16::MAX"),
         high_fields: u16::try_from(row_index.high_fields().len())
             .expect("high-card field count exceeds u16::MAX"),
+        // The writer frames a large dictionary and indexes it; which ones
+        // are large depends only on their key count and key bytes.
+        high_field_indexes: row_index
+            .high_fields()
+            .iter()
+            .filter(|(_, slots)| {
+                let key_bytes = slots.iter().map(|&s| row_index.resolve(s).len()).sum();
+                crate::high_index::is_framed(slots.len(), key_bytes)
+            })
+            .count() as u16,
         stream_batches: crate::num_stream_batches(total_rows),
     };
     let mut w = ChunkWriter::new(sink, counts)?;

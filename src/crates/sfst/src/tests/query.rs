@@ -136,6 +136,7 @@ fn query_fixture() -> Vec<u8> {
         trace_rollup_stats: false,
         mid_fields: 0,
         high_fields: 0,
+        high_field_indexes: 0,
         stream_batches: 1,
     };
     let mut writer = ChunkWriter::new(std::io::Cursor::new(Vec::new()), counts).unwrap();
@@ -538,6 +539,7 @@ fn multivalued_fixture() -> Vec<u8> {
         trace_rollup_stats: false,
         mid_fields: 0,
         high_fields: 0,
+        high_field_indexes: 0,
         stream_batches: 1,
     };
     let mut writer = ChunkWriter::new(std::io::Cursor::new(Vec::new()), counts).unwrap();
@@ -863,6 +865,7 @@ fn complemented_fixture() -> Vec<u8> {
         trace_rollup_stats: false,
         mid_fields: 0,
         high_fields: 0,
+        high_field_indexes: 0,
         stream_batches: 1,
     };
     let mut writer = ChunkWriter::new(std::io::Cursor::new(Vec::new()), counts).unwrap();
@@ -1082,6 +1085,7 @@ fn tiered_fixture() -> Vec<u8> {
         trace_rollup_stats: false,
         mid_fields: 1,
         high_fields: 1,
+        high_field_indexes: 0,
         stream_batches: 1,
     };
     let mut writer = ChunkWriter::new(std::io::Cursor::new(Vec::new()), counts).unwrap();
@@ -1410,6 +1414,7 @@ fn two_per_tier_fixture() -> Vec<u8> {
         trace_rollup_stats: false,
         mid_fields: 2,
         high_fields: 2,
+        high_field_indexes: 0,
         stream_batches: 1,
     };
     let mut w = ChunkWriter::new(std::io::Cursor::new(Vec::new()), counts).unwrap();

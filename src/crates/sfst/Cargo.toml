@@ -56,6 +56,12 @@ path = "examples/inspect.rs"
 # Raw-chunk introspection (byte sizes per chunk) is chunk-level surface.
 required-features = ["test-util"]
 
+[[example]]
+name = "reframe"
+path = "examples/reframe.rs"
+# Copies raw chunks and repacks dictionaries through chunk-level surface.
+required-features = ["test-util"]
+
 [[bench]]
 name = "decode"
 harness = false

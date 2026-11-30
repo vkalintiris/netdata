@@ -85,6 +85,7 @@
 
 mod bitset;
 mod error;
+mod high_index;
 mod index_reader;
 mod index_writer;
 mod kv_interner;
@@ -160,6 +161,8 @@ pub(crate) use schema::{ALL_COLUMNS, ColumnSpec};
 
 // The chunk-level reader/writer surface, exposed only for test fixtures and
 // raw-format introspection (the `inspect` example).
+#[cfg(feature = "test-util")]
+pub use high_index::{BLOCK_KEY_BYTES, Reframed, reframe_high_field};
 #[cfg(feature = "test-util")]
 pub use reader::ChunkReader;
 #[cfg(feature = "test-util")]
@@ -281,6 +284,13 @@ fn mid_field_id(index: u16) -> chunk_file::ChunkId {
 /// as [`mid_field_id`] but with prefix `b"HF"`.
 fn high_field_id(index: u16) -> chunk_file::ChunkId {
     [b'H', b'F', (index >> 8) as u8, (index & 0xff) as u8]
+}
+
+/// Chunk id for the block index of the framed high-card field at `index`
+/// (`HX{i}`, optional). Same shape as [`high_field_id`] with prefix `b"HX"`,
+/// so it shares its field's index bytes.
+fn high_field_index_id(index: u16) -> chunk_file::ChunkId {
+    [b'H', b'X', (index >> 8) as u8, (index & 0xff) as u8]
 }
 
 /// Chunk id for the stream-batch chunk at `index` (0..[`MAX_STREAM_BATCHES`]).

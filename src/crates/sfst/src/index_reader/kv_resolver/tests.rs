@@ -287,6 +287,7 @@ fn short_low_field_file() -> Vec<u8> {
         trace_rollup_stats: false,
         mid_fields: 0,
         high_fields: 0,
+        high_field_indexes: 0,
         stream_batches: 1,
     };
     let mut writer = ChunkWriter::new(Cursor::new(Vec::new()), counts).unwrap();

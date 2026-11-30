@@ -719,6 +719,16 @@ impl HighField {
         self.keys_blob.len() == acc as usize
     }
 
+    /// All keys concatenated, in sorted order.
+    pub(crate) fn keys_blob(&self) -> &[u8] {
+        &self.keys_blob
+    }
+
+    /// Per-key byte lengths, parallel to the keys.
+    pub(crate) fn key_lens(&self) -> &[u32] {
+        &self.key_lens
+    }
+
     /// Number of keys.
     pub fn len(&self) -> usize {
         self.key_lens.len()

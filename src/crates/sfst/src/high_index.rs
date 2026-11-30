@@ -1,0 +1,676 @@
+//! Framed high-card dictionaries: the `HF{i}` payload written as several
+//! independent zstd frames, and the `HX{i}` block index that lets a reader
+//! decode one block of keys alone (`FORMAT.md`, `HF{i}` framing and
+//! `HX{i}`).
+//!
+//! The decoded bytes of a framed `HF{i}` are exactly the bincode of its
+//! [`HighField`]: the writer serializes the field as before and only cuts
+//! the serialized bytes into frames, so a reader that decodes the whole
+//! payload (the zstd stream API reads concatenated frames as one stream)
+//! sees no difference. The cuts fall at block boundaries in each of the
+//! three sections (keys, key lengths, masks), and each section's bincode
+//! length prefix is a tiny frame of its own, so a block's three frames hold
+//! that block's data and nothing else.
+
+// Read only by tests until the query paths use the index (later changes).
+#![cfg_attr(not(test), allow(dead_code))]
+
+use std::ops::ControlFlow;
+
+use serde::{Deserialize, Serialize};
+
+use crate::{Error, HighField};
+
+/// Key bytes per block. A block is a run of consecutive keys whose bytes
+/// fit in this many (a single longer key is a block of its own).
+pub const BLOCK_KEY_BYTES: usize = 64 * 1024;
+
+#[cfg(test)]
+thread_local! {
+    // Tests write the same fixtures in both layouts by shrinking the block.
+    static TEST_BLOCK_KEY_BYTES: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(BLOCK_KEY_BYTES) };
+}
+
+/// The block size the writer uses (tests may override it per thread).
+fn block_key_bytes() -> usize {
+    #[cfg(test)]
+    {
+        TEST_BLOCK_KEY_BYTES.with(std::cell::Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        BLOCK_KEY_BYTES
+    }
+}
+
+/// Run `f` with the writer's block size set to `bytes` on this thread.
+#[cfg(test)]
+pub(crate) fn with_block_key_bytes<T>(bytes: usize, f: impl FnOnce() -> T) -> T {
+    let previous = TEST_BLOCK_KEY_BYTES.with(|c| c.replace(bytes));
+    let out = f();
+    TEST_BLOCK_KEY_BYTES.with(|c| c.set(previous));
+    out
+}
+
+/// Whether a dictionary of `key_count` keys holding `key_bytes` bytes is
+/// written framed, with an index. Blocks are cut greedily (a key joins the
+/// block unless it would take it past [`BLOCK_KEY_BYTES`]), so there are at
+/// least two blocks exactly when there are two keys and the bytes do not
+/// fit in one block; key order does not matter.
+pub(crate) fn is_framed(key_count: usize, key_bytes: usize) -> bool {
+    is_framed_at(key_count, key_bytes, block_key_bytes())
+}
+
+fn is_framed_at(key_count: usize, key_bytes: usize, limit: usize) -> bool {
+    key_count >= 2 && key_bytes > limit
+}
+
+/// The `HX{i}` payload: one entry per block of a framed `HF{i}`.
+///
+/// Field order is the bincode layout (positional): changing it is a format
+/// change.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct HighFieldIndex {
+    /// Keys in the whole dictionary.
+    key_count: u32,
+    /// Ordinal of each block's first key.
+    first_ordinals: Vec<u32>,
+    /// Offset of each block's first key byte in the decoded keys blob, then
+    /// the blob's length.
+    key_byte_starts: Vec<u64>,
+    /// Payload offset of each block's keys frame, then the end of the last.
+    keys_frames: Vec<u64>,
+    /// Payload offset of each block's key-lengths frame, then the end of the
+    /// last.
+    lens_frames: Vec<u64>,
+    /// Payload offset of each block's masks frame, then the end of the last
+    /// (the payload's length).
+    masks_frames: Vec<u64>,
+    /// Length of each block's separator in `separators`.
+    separator_lens: Vec<u32>,
+    /// Each block's separator, concatenated: empty for block 0, else the
+    /// shortest prefix of the block's first key that is greater than the
+    /// previous block's last key.
+    #[serde(with = "serde_bytes")]
+    separators: Vec<u8>,
+}
+
+/// Bytes bincode's varint encoding (the standard config) uses for `v`.
+fn varint_len(v: u64) -> usize {
+    if v < 251 {
+        1
+    } else if v <= u64::from(u16::MAX) {
+        3
+    } else if v <= u64::from(u32::MAX) {
+        5
+    } else {
+        9
+    }
+}
+
+/// Decode the bincode varints of `bytes` as `u32`s into `out`, consuming
+/// every byte. `None` for a truncated or out-of-range varint.
+fn decode_lens(bytes: &[u8], out: &mut Vec<u32>) -> Option<()> {
+    let mut i = 0;
+    while i < bytes.len() {
+        let tag = bytes[i];
+        let (value, width) = match tag {
+            0..=250 => (u32::from(tag), 1),
+            251 => {
+                let b: [u8; 2] = bytes.get(i + 1..i + 3)?.try_into().ok()?;
+                (u32::from(u16::from_le_bytes(b)), 3)
+            }
+            252 => {
+                let b: [u8; 4] = bytes.get(i + 1..i + 5)?.try_into().ok()?;
+                (u32::from_le_bytes(b), 5)
+            }
+            _ => return None,
+        };
+        out.push(value);
+        i += width;
+    }
+    Some(())
+}
+
+/// Pack a high-card field for its `HF{i}` chunk at `level`: the payload,
+/// and the `HX{i}` payload when the field is framed. A field too small to
+/// frame packs exactly as every other chunk (one zstd stream).
+pub(crate) fn pack_high_field(
+    field: &HighField,
+    level: i32,
+) -> Result<(Vec<u8>, Option<Vec<u8>>), Error> {
+    pack_high_field_at(field, level, block_key_bytes())
+}
+
+/// The `HF{i}` and `HX{i}` payloads of a reframed dictionary.
+#[cfg(feature = "test-util")]
+pub type Reframed = (Vec<u8>, Vec<u8>);
+
+/// Repack a `HF{i}` payload `raw` framed in blocks of `block_key_bytes`
+/// key bytes, at the level the writer uses: the new `HF{i}` and `HX{i}`
+/// payloads, or `None` when the field is too small to frame. For the
+/// `reframe` development tool, which rewrites existing files.
+#[cfg(feature = "test-util")]
+pub fn reframe_high_field(raw: &[u8], block_key_bytes: usize) -> Result<Option<Reframed>, Error> {
+    let field = crate::reader::decode_high_field(raw)?;
+    let (payload, index) =
+        pack_high_field_at(&field, crate::ZSTD_LEVEL_DEFAULT, block_key_bytes.max(1))?;
+    Ok(index.map(|index| (payload, index)))
+}
+
+fn pack_high_field_at(
+    field: &HighField,
+    level: i32,
+    limit: usize,
+) -> Result<(Vec<u8>, Option<Vec<u8>>), Error> {
+    if !is_framed_at(field.len(), field.keys_blob().len(), limit) {
+        return Ok((crate::writer::pack(field, level)?, None));
+    }
+    let (payload, index) = frame_high_field(field, level, limit)?;
+    Ok((payload, Some(crate::writer::pack(&index, level)?)))
+}
+
+/// Frame a non-empty `field` in blocks of at most `limit` key bytes: the
+/// `HF{i}` payload and its index (one block when everything fits).
+fn frame_high_field(
+    field: &HighField,
+    level: i32,
+    limit: usize,
+) -> Result<(Vec<u8>, HighFieldIndex), Error> {
+    let keys_blob = field.keys_blob();
+    let key_lens = field.key_lens();
+    let serialized = bincode::serde::encode_to_vec(field, bincode::config::standard())?;
+
+    // Greedy blocks over the keys, as `is_framed` assumes: a key starts a
+    // new block when the current one holds a key and would grow past the
+    // limit. Alongside, each block's first key byte and the bytes its key
+    // lengths take in the serialized field.
+    let n = key_lens.len();
+    let mut starts: Vec<usize> = vec![0];
+    let mut key_byte_starts: Vec<usize> = vec![0];
+    let mut lens_byte_sizes: Vec<usize> = vec![0];
+    let mut block_bytes = 0usize;
+    let mut key_bytes = 0usize;
+    for (i, &len) in key_lens.iter().enumerate() {
+        let len = len as usize;
+        if i > *starts.last().expect("starts at 0") && block_bytes + len > limit {
+            starts.push(i);
+            key_byte_starts.push(key_bytes);
+            lens_byte_sizes.push(0);
+            block_bytes = 0;
+        }
+        block_bytes += len;
+        key_bytes += len;
+        *lens_byte_sizes.last_mut().expect("one per block") += varint_len(len as u64);
+    }
+    starts.push(n);
+    key_byte_starts.push(key_bytes);
+    let blocks = starts.len() - 1;
+
+    // Where each piece of the serialized field lies: the three sections'
+    // length prefixes and each block's slice of every section.
+    let keys_prefix = varint_len(keys_blob.len() as u64);
+    let count_prefix = varint_len(n as u64);
+    let lens_bytes: usize = lens_byte_sizes.iter().sum();
+    if keys_prefix + keys_blob.len() + count_prefix + lens_bytes + count_prefix + n
+        != serialized.len()
+    {
+        return Err(Error::WriterMisuse(
+            "high-card field does not serialize as the framing expects".into(),
+        ));
+    }
+
+    let mut pieces: Vec<&[u8]> = Vec::with_capacity(3 * blocks + 3);
+    let mut at = 0usize;
+    let mut take = |len: usize| {
+        let piece = &serialized[at..at + len];
+        at += len;
+        piece
+    };
+    pieces.push(take(keys_prefix));
+    for b in 0..blocks {
+        pieces.push(take(key_byte_starts[b + 1] - key_byte_starts[b]));
+    }
+    pieces.push(take(count_prefix));
+    for size in &lens_byte_sizes {
+        pieces.push(take(*size));
+    }
+    pieces.push(take(count_prefix));
+    for b in 0..blocks {
+        pieces.push(take(starts[b + 1] - starts[b]));
+    }
+
+    let zstd_err = |e: std::io::Error| Error::Zstd(e.to_string());
+    let mut compressor = zstd::bulk::Compressor::new(level).map_err(zstd_err)?;
+    // Each frame checks itself on decode, so a reader of one block need
+    // not hash the whole chunk.
+    compressor.include_checksum(true).map_err(zstd_err)?;
+    let mut payload = Vec::new();
+    let mut offsets = Vec::with_capacity(pieces.len() + 1);
+    for piece in &pieces {
+        offsets.push(payload.len() as u64);
+        payload.extend_from_slice(&compressor.compress(piece).map_err(zstd_err)?);
+    }
+    offsets.push(payload.len() as u64);
+
+    // pieces: [keys prefix][keys × blocks][count][lens × blocks][count][masks × blocks]
+    let keys_frames = offsets[1..blocks + 2].to_vec();
+    let lens_frames = offsets[blocks + 2..2 * blocks + 3].to_vec();
+    let masks_frames = offsets[2 * blocks + 3..].to_vec();
+
+    let mut separator_lens = Vec::with_capacity(blocks);
+    let mut separators = Vec::new();
+    for b in 0..blocks {
+        if b == 0 {
+            separator_lens.push(0);
+            continue;
+        }
+        let first_start = key_byte_starts[b];
+        let prev_len = key_lens[starts[b] - 1] as usize;
+        let prev = &keys_blob[first_start - prev_len..first_start];
+        let first = &keys_blob[first_start..first_start + key_lens[starts[b]] as usize];
+        let common = prev.iter().zip(first).take_while(|(a, c)| a == c).count();
+        // `first > prev`, so `first` is longer than the common prefix and
+        // its next byte makes the prefix greater than `prev`.
+        let sep = &first[..(common + 1).min(first.len())];
+        separator_lens.push(sep.len() as u32);
+        separators.extend_from_slice(sep);
+    }
+
+    let index = HighFieldIndex {
+        key_count: n as u32,
+        first_ordinals: starts[..blocks].iter().map(|&s| s as u32).collect(),
+        key_byte_starts: key_byte_starts.iter().map(|&s| s as u64).collect(),
+        keys_frames,
+        lens_frames,
+        masks_frames,
+        separator_lens,
+        separators,
+    };
+    Ok((payload, index))
+}
+
+/// A framed `HF{i}` payload with its validated `HX{i}` index: the keys can
+/// be read one block at a time. The payload is not hashed as a chunk (that
+/// would read every page of it); each frame verifies its own checksum when
+/// its block is decoded, and opening reads only the payload's length.
+pub(crate) struct FramedDict<'a> {
+    payload: &'a [u8],
+    index: HighFieldIndex,
+    /// Start of each block's separator in `index.separators`, then its end.
+    separator_starts: Vec<usize>,
+}
+
+/// The decoded keys, lengths and masks of one block.
+#[derive(Default)]
+pub(crate) struct DictBlock {
+    /// The block's number, `None` before the first decode.
+    block: Option<usize>,
+    /// Ordinal of the block's first key.
+    first: u32,
+    keys: Vec<u8>,
+    /// Prefix sums of the key lengths (`len() + 1` entries).
+    offsets: Vec<u32>,
+    masks: Vec<u8>,
+}
+
+impl DictBlock {
+    /// Keys in the block.
+    pub(crate) fn len(&self) -> usize {
+        self.masks.len()
+    }
+
+    /// The `i`-th key of the block.
+    pub(crate) fn key(&self, i: usize) -> &[u8] {
+        &self.keys[self.offsets[i] as usize..self.offsets[i + 1] as usize]
+    }
+
+    /// Binary search the block's keys, as [`slice::binary_search`].
+    fn binary_search(&self, key: &[u8]) -> Result<usize, usize> {
+        let mut lo = 0usize;
+        let mut hi = self.len();
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            match self.key(mid).cmp(key) {
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+                std::cmp::Ordering::Equal => return Ok(mid),
+            }
+        }
+        Err(lo)
+    }
+}
+
+/// The zstd context and scratch space block decodes reuse.
+pub(crate) struct BlockDecoder {
+    zstd: zstd::bulk::Decompressor<'static>,
+    lens_bytes: Vec<u8>,
+    lens: Vec<u32>,
+}
+
+impl BlockDecoder {
+    pub(crate) fn new() -> Result<Self, Error> {
+        Ok(Self {
+            zstd: zstd::bulk::Decompressor::new().map_err(|e| Error::Zstd(e.to_string()))?,
+            lens_bytes: Vec::new(),
+            lens: Vec::new(),
+        })
+    }
+
+    /// Decode `frame` into `out`, verifying the frame's content checksum.
+    /// The decoder writes into `out`'s capacity only, reserved here for
+    /// `at_most` bytes, so a frame that claims more fails instead of
+    /// allocating what it claims; callers check the length.
+    fn frame(
+        &mut self,
+        frame: &[u8],
+        out: &mut Vec<u8>,
+        at_most: usize,
+        what: &str,
+    ) -> Result<(), Error> {
+        // The payload was not hashed as a chunk: a frame without its own
+        // checksum would be read unverified. The frame header descriptor
+        // follows the 4-byte magic; bit 2 is the content checksum flag.
+        if frame.get(4).is_none_or(|fhd| fhd & 0x04 == 0) {
+            return Err(corrupt(format!("{what} frame has no content checksum")));
+        }
+        out.clear();
+        out.reserve_exact(at_most);
+        self.zstd
+            .decompress_to_buffer(frame, out)
+            .map_err(|e| corrupt(format!("{what} frame: {e}")))?;
+        Ok(())
+    }
+}
+
+fn corrupt(what: String) -> Error {
+    Error::CorruptIndex(format!("high-card dictionary index: {what}"))
+}
+
+impl<'a> FramedDict<'a> {
+    /// Validate the `HX{i}` payload `packed_index` against the `HF{i}`
+    /// payload it indexes.
+    pub(crate) fn open(payload: &'a [u8], packed_index: &[u8]) -> Result<Self, Error> {
+        let index: HighFieldIndex = crate::reader::unpack(packed_index)?;
+        let blocks = index.first_ordinals.len();
+        if blocks == 0 {
+            return Err(corrupt("no blocks".into()));
+        }
+        if index.key_byte_starts.len() != blocks + 1
+            || index.keys_frames.len() != blocks + 1
+            || index.lens_frames.len() != blocks + 1
+            || index.masks_frames.len() != blocks + 1
+            || index.separator_lens.len() != blocks
+        {
+            return Err(corrupt("arrays disagree with the block count".into()));
+        }
+        // Every block holds at least one key.
+        if index.first_ordinals[0] != 0
+            || index.first_ordinals.windows(2).any(|w| w[0] >= w[1])
+            || index.first_ordinals[blocks - 1] >= index.key_count
+        {
+            return Err(corrupt("block ordinals are not increasing".into()));
+        }
+        if index.key_byte_starts[0] != 0 || index.key_byte_starts.windows(2).any(|w| w[0] > w[1]) {
+            return Err(corrupt("block key bytes are not increasing".into()));
+        }
+        // The frames of each section follow each other, the sections follow
+        // each other, and the last frame ends the payload.
+        let frames = || {
+            index
+                .keys_frames
+                .iter()
+                .chain(&index.lens_frames)
+                .chain(&index.masks_frames)
+        };
+        let mut prev: Option<u64> = None;
+        for (i, &offset) in frames().enumerate() {
+            // A section's end may equal the next section's prefix frame start
+            // only if the prefix frame were empty, which zstd never writes;
+            // between sections only order is required.
+            let section_start = i % (blocks + 1) == 0;
+            if let Some(p) = prev
+                && (offset < p || !section_start && offset == p)
+            {
+                return Err(corrupt("frame offsets are not increasing".into()));
+            }
+            prev = Some(offset);
+        }
+        if index.masks_frames[blocks] != payload.len() as u64 {
+            return Err(corrupt("frames do not end at the payload's end".into()));
+        }
+        let mut separator_starts = Vec::with_capacity(blocks + 1);
+        let mut at = 0usize;
+        for &len in &index.separator_lens {
+            separator_starts.push(at);
+            at = at
+                .checked_add(len as usize)
+                .ok_or_else(|| corrupt("separator lengths overflow".into()))?;
+        }
+        separator_starts.push(at);
+        if at != index.separators.len() {
+            return Err(corrupt(
+                "separator lengths disagree with their bytes".into(),
+            ));
+        }
+        let dict = Self {
+            payload,
+            index,
+            separator_starts,
+        };
+        if dict.separator(0).is_some_and(|s| !s.is_empty()) {
+            return Err(corrupt("the first block has a separator".into()));
+        }
+        for b in 2..blocks {
+            if dict.separator(b - 1) >= dict.separator(b) {
+                return Err(corrupt("separators are not increasing".into()));
+            }
+        }
+        Ok(dict)
+    }
+
+    /// Keys in the whole dictionary.
+    pub(crate) fn len(&self) -> usize {
+        self.index.key_count as usize
+    }
+
+    /// Number of blocks.
+    pub(crate) fn num_blocks(&self) -> usize {
+        self.index.first_ordinals.len()
+    }
+
+    fn separator(&self, b: usize) -> Option<&[u8]> {
+        let range = self.separator_starts[b]..*self.separator_starts.get(b + 1)?;
+        Some(&self.index.separators[range])
+    }
+
+    /// The block that would hold `key`.
+    fn block_for_key(&self, key: &[u8]) -> usize {
+        // Blocks 1.. start at their separators; block 0 takes everything
+        // below block 1's.
+        let mut lo = 1usize;
+        let mut hi = self.num_blocks();
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if self.separator(mid).is_some_and(|s| s <= key) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        lo - 1
+    }
+
+    /// The block holding `ordinal`, `None` past the last key.
+    pub(crate) fn block_of(&self, ordinal: u32) -> Option<usize> {
+        if ordinal >= self.index.key_count {
+            return None;
+        }
+        Some(
+            self.index
+                .first_ordinals
+                .partition_point(|&first| first <= ordinal)
+                - 1,
+        )
+    }
+
+    /// Ordinals of block `b`.
+    fn block_ordinals(&self, b: usize) -> std::ops::Range<u32> {
+        let end = self
+            .index
+            .first_ordinals
+            .get(b + 1)
+            .copied()
+            .unwrap_or(self.index.key_count);
+        self.index.first_ordinals[b]..end
+    }
+
+    fn frame(&self, frames: &[u64], b: usize) -> Result<&'a [u8], Error> {
+        usize::try_from(frames[b])
+            .ok()
+            .zip(usize::try_from(frames[b + 1]).ok())
+            .and_then(|(start, end)| self.payload.get(start..end))
+            .ok_or_else(|| corrupt("frame outside the payload".into()))
+    }
+
+    /// Decode block `b` into `out` (nothing to do when `out` holds it).
+    pub(crate) fn decode_block(
+        &self,
+        b: usize,
+        dec: &mut BlockDecoder,
+        out: &mut DictBlock,
+    ) -> Result<(), Error> {
+        if out.block == Some(b) {
+            return Ok(());
+        }
+        out.block = None;
+        let ordinals = self.block_ordinals(b);
+        let count = (ordinals.end - ordinals.start) as usize;
+        let key_bytes =
+            usize::try_from(self.index.key_byte_starts[b + 1] - self.index.key_byte_starts[b])
+                .map_err(|_| corrupt("block key bytes".into()))?;
+
+        dec.frame(
+            self.frame(&self.index.keys_frames, b)?,
+            &mut out.keys,
+            key_bytes,
+            "keys",
+        )?;
+        if out.keys.len() != key_bytes {
+            return Err(corrupt("a block's keys disagree with the index".into()));
+        }
+        let mut lens_bytes = std::mem::take(&mut dec.lens_bytes);
+        let lens = dec.frame(
+            self.frame(&self.index.lens_frames, b)?,
+            &mut lens_bytes,
+            count * 5,
+            "key lengths",
+        );
+        dec.lens_bytes = lens_bytes;
+        lens?;
+        dec.lens.clear();
+        if decode_lens(&dec.lens_bytes, &mut dec.lens).is_none() || dec.lens.len() != count {
+            return Err(corrupt(
+                "a block's key lengths disagree with its key count".into(),
+            ));
+        }
+        out.offsets.clear();
+        out.offsets.push(0);
+        let mut acc = 0u32;
+        for &len in &dec.lens {
+            acc = acc
+                .checked_add(len)
+                .ok_or_else(|| corrupt("a block's key lengths overflow".into()))?;
+            out.offsets.push(acc);
+        }
+        if acc as usize != key_bytes {
+            return Err(corrupt(
+                "a block's key lengths do not sum to its key bytes".into(),
+            ));
+        }
+        dec.frame(
+            self.frame(&self.index.masks_frames, b)?,
+            &mut out.masks,
+            count,
+            "masks",
+        )?;
+        if out.masks.len() != count {
+            return Err(corrupt(
+                "a block's masks disagree with its key count".into(),
+            ));
+        }
+        out.first = ordinals.start;
+        // The separators route lookups: the block's keys must lie between
+        // its own and the next block's.
+        if let Some(sep) = self.separator(b)
+            && out.key(0) < sep
+        {
+            return Err(corrupt("a block's first key is below its separator".into()));
+        }
+        if b + 1 < self.num_blocks()
+            && let Some(next) = self.separator(b + 1)
+            && out.key(count - 1) >= next
+        {
+            return Err(corrupt(
+                "a block's last key is not below the next separator".into(),
+            ));
+        }
+        out.block = Some(b);
+        Ok(())
+    }
+
+    /// Find `key` exactly: its ordinal and mask, decoding at most one block
+    /// into `block`.
+    pub(crate) fn find(
+        &self,
+        key: &[u8],
+        dec: &mut BlockDecoder,
+        block: &mut DictBlock,
+    ) -> Result<Option<(u32, u8)>, Error> {
+        let b = self.block_for_key(key);
+        self.decode_block(b, dec, block)?;
+        Ok(block
+            .binary_search(key)
+            .ok()
+            .map(|i| (block.first + i as u32, block.masks[i])))
+    }
+
+    /// The key and mask at `ordinal`, decoding at most one block into
+    /// `block`; `None` past the last key.
+    pub(crate) fn key_at<'b>(
+        &self,
+        ordinal: u32,
+        dec: &mut BlockDecoder,
+        block: &'b mut DictBlock,
+    ) -> Result<Option<(&'b [u8], u8)>, Error> {
+        let Some(b) = self.block_of(ordinal) else {
+            return Ok(None);
+        };
+        self.decode_block(b, dec, block)?;
+        let i = (ordinal - block.first) as usize;
+        Ok(Some((block.key(i), block.masks[i])))
+    }
+
+    /// Visit every key with its ordinal and mask, in order, one block at a
+    /// time. `visit` breaks to stop early.
+    pub(crate) fn for_each(
+        &self,
+        mut visit: impl FnMut(u32, &[u8], u8) -> ControlFlow<()>,
+    ) -> Result<(), Error> {
+        let mut dec = BlockDecoder::new()?;
+        let mut block = DictBlock::default();
+        for b in 0..self.num_blocks() {
+            self.decode_block(b, &mut dec, &mut block)?;
+            for i in 0..block.len() {
+                if visit(block.first + i as u32, block.key(i), block.masks[i]).is_break() {
+                    return Ok(());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

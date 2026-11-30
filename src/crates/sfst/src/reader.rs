@@ -28,7 +28,8 @@ use crate::{
     CHUNK_TRACE_IDS, CHUNK_TRACE_INDEX, ColumnType, ColumnsTable, DroppedAttributeCounts,
     Durations, Error, FieldTable, FieldTier, Flags, HighField, MAGIC, MAX_STREAM_BATCHES, Metadata,
     ObservedTimestamps, ParentSpanIds, SchemaTree, SpanIds, StreamBatch, Summary, TraceIdIndex,
-    TraceIds, VERSION, high_field_id, mid_field_id, num_stream_batches, stream_batch_id,
+    TraceIds, VERSION, high_field_id, high_field_index_id, mid_field_id, num_stream_batches,
+    stream_batch_id,
 };
 
 /// Read just the [`Summary`] of an SFST from its bytes.
@@ -70,6 +71,21 @@ pub(crate) fn unpack<T: DeserializeOwned>(data: &[u8]) -> Result<T, Error> {
     let (val, _len) =
         bincode::serde::decode_from_slice(&decompressed, bincode::config::standard())?;
     Ok(val)
+}
+
+/// Decode a whole `HF{i}` payload, framed or not: the zstd stream decoder
+/// reads concatenated frames as one stream.
+pub(crate) fn decode_high_field(raw: &[u8]) -> Result<HighField, Error> {
+    let mut high: HighField = unpack(raw)?;
+    // `offsets` is `#[serde(skip)]`, so it deserializes empty — derive it
+    // from the decoded `key_lens` before the chunk is used. A length
+    // mismatch is corruption the CRC cannot catch alone.
+    if !high.rebuild_offsets() {
+        return Err(Error::CorruptIndex(
+            "high-card field chunk key lengths disagree with its key blob".into(),
+        ));
+    }
+    Ok(high)
 }
 
 /// The FST of a packed [`PrefixMap`](crate::PrefixMap) payload. The
@@ -303,16 +319,7 @@ impl<'a> ChunkReader<'a> {
     /// bits to decide which [`stream_batch`](Self::stream_batch)
     /// chunks to decompress when materialising matching log positions.
     pub(crate) fn high_field(&self, index: u16) -> Result<HighField, Error> {
-        let mut high: HighField = unpack(self.high_field_raw(index)?)?;
-        // `offsets` is `#[serde(skip)]`, so it deserializes empty — derive it
-        // from the decoded `key_lens` before the chunk is used. A length
-        // mismatch is corruption the CRC cannot catch alone.
-        if !high.rebuild_offsets() {
-            return Err(Error::CorruptIndex(
-                "high-card field chunk key lengths disagree with its key blob".into(),
-            ));
-        }
-        Ok(high)
+        decode_high_field(self.high_field_raw(index)?)
     }
 
     /// Raw compressed bytes of a high-card field chunk (crc32-verified).
@@ -320,6 +327,55 @@ impl<'a> ChunkReader<'a> {
         self.container
             .chunk(high_field_id(index))
             .map_err(|e| chunk_err(e, index))
+    }
+
+    /// Raw compressed bytes of a high-card field chunk WITHOUT its crc32
+    /// check: only the span's bounds are checked, so no payload page is
+    /// read. For a framed field read block by block, whose frames carry
+    /// their own checksums and are verified as they are decoded; every
+    /// other read uses [`high_field_raw`](Self::high_field_raw).
+    pub(crate) fn high_field_raw_unverified(&self, index: u16) -> Result<&'a [u8], Error> {
+        self.container
+            .chunk_unverified(high_field_id(index))
+            .map_err(|e| chunk_err(e, index))
+    }
+
+    /// Whether high-card field `index` is framed with a block index
+    /// (`HX{i}`).
+    pub fn has_high_field_index(&self, index: u16) -> bool {
+        self.container.has_chunk(high_field_index_id(index))
+    }
+
+    /// Raw compressed bytes of a high-card field's block index
+    /// (crc32-verified).
+    pub fn high_field_index_raw(&self, index: u16) -> Result<&'a [u8], Error> {
+        self.container
+            .chunk(high_field_index_id(index))
+            .map_err(|e| chunk_err(e, index))
+    }
+
+    /// High-card field `index` as a framed dictionary whose blocks decode
+    /// one at a time, or `None` when the file has no block index for it
+    /// (read it whole with [`high_field`](Self::high_field)). The index is
+    /// validated against the `HF{i}` payload; an index without its field is
+    /// [`Error::CorruptIndex`].
+    // Read by the query paths in the following changes.
+    #[allow(dead_code)]
+    pub(crate) fn high_field_dict(
+        &self,
+        index: u16,
+    ) -> Result<Option<crate::high_index::FramedDict<'a>>, Error> {
+        if !self.has_high_field_index(index) {
+            return Ok(None);
+        }
+        if !self.container.has_chunk(high_field_id(index)) {
+            return Err(Error::CorruptIndex(format!(
+                "high-card dictionary index {index} without its field chunk"
+            )));
+        }
+        let packed_index = self.high_field_index_raw(index)?;
+        crate::high_index::FramedDict::open(self.high_field_raw_unverified(index)?, packed_index)
+            .map(Some)
     }
 
     // ── Per-log timestamps ───────────────────────────────────────────
@@ -640,7 +696,9 @@ impl<'a> ChunkReader<'a> {
     /// Resolve a chunk's payload through the shared container, letting
     /// container errors convert with `From`. The crc32 check itself
     /// lives in `Container::chunk`, which the index-addressed accessors
-    /// call directly — every read path stays verified.
+    /// call directly — every read path is verified there except the block
+    /// reads of a framed high-card field, whose frames verify themselves
+    /// (`high_field_raw_unverified`).
     fn chunk_raw_by_id(&self, id: chunk_file::ChunkId) -> Result<&'a [u8], Error> {
         self.container.chunk(id).map_err(Error::from)
     }
