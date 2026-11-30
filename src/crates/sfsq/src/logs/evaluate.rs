@@ -101,7 +101,6 @@ pub(super) fn sfst(
     let grid = query.grid;
     // `matched`/`facets` clip to the window; the timeline needs the grid.
     let window = grid.range_ns();
-    let fields = reader.field_table().clone();
 
     // The statistics and the page work read the timestamps and the mid-card
     // field chunks again and again; each decodes once and is freed when
@@ -112,19 +111,13 @@ pub(super) fn sfst(
     // Resolve the filter to per-field bitmaps once; everything below
     // reuses it. A failure here means the filter can't be resolved against
     // this file, so the shard keeps its field table but no counts.
-    let (shard, candidates) = match file.compile_filter(&query.filter, query.query()) {
+    let (stats, candidates) = match file.compile_filter(&query.filter, query.query()) {
         Err(e) => {
             tracing::warn!(
                 "sfsq: compile filter failed for {}: {e}",
                 candidate.source.describe()
             );
-            let shard = LogsShard {
-                matched: 0,
-                facets: Vec::new(),
-                timeline: None,
-                fields,
-            };
-            (shard, None)
+            ((0, Vec::new(), None), None)
         }
         Ok(filter) => {
             let matched = match file.matched_count(&filter, window.clone()) {
@@ -142,7 +135,7 @@ pub(super) fn sfst(
             // in *this* file — present and not high-card here (an unknown
             // field would make `facets()` error and cost the whole file; a
             // high-card one is dropped across files later, in the merge).
-            let facet_fields = eligible_facet_fields(&query.facet_fields, &fields);
+            let facet_fields = eligible_facet_fields(&query.facet_fields, reader.field_table());
             let facets = match file.facets(&facet_fields, &filter, window) {
                 Ok(facets) => facets,
                 Err(e) => {
@@ -173,25 +166,26 @@ pub(super) fn sfst(
                 Some(work) => sfst_candidates(file, &filter, candidate, matched, query, work),
                 None => None,
             };
-            let shard = LogsShard {
-                matched: matched.unwrap_or(0),
-                facets,
-                timeline,
-                fields,
-            };
-            (shard, candidates)
+            ((matched.unwrap_or(0), facets, timeline), candidates)
         }
     };
 
     // Release the file's cold suffix from the page cache (see
     // `sfst::IndexReader::cold_region`) so it doesn't evict the hot
     // prefix (summary / metadata / timestamps / primary) across queries.
-    // Release the reader's borrows of the mapping before advising it. Only
+    // Release the reader's borrows of the mapping before advising it: the
+    // shard takes the reader's field table rather than a copy of it. Only
     // a file mapping has page-cache pages to drop; an in-memory chunk has
     // none.
     let cold_region = reader.cold_region();
     drop(chunks);
-    drop(reader);
+    let (matched, facets, timeline) = stats;
+    let shard = LogsShard {
+        matched,
+        facets,
+        timeline,
+        fields: reader.into_field_table(),
+    };
     if let (Some(region), mmap::Mapped::File(mmap)) = (cold_region, &mapped) {
         mmap::release_cold_region(mmap, region);
     }

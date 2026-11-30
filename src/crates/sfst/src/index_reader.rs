@@ -410,6 +410,14 @@ impl<'a> IndexReader<'a> {
             .expect("field table derived + cached at IndexReader::open")
     }
 
+    /// The field table, taken out of the reader for a caller that keeps it
+    /// once it is done with the file.
+    pub fn into_field_table(self) -> crate::FieldTable {
+        self.sfst
+            .into_fields()
+            .expect("field table derived + cached at IndexReader::open")
+    }
+
     /// The typed schema tree (the on-disk field descriptor).
     pub fn tree(&self) -> &crate::SchemaTree {
         &self.metadata().tree
