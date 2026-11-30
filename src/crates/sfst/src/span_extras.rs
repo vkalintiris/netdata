@@ -710,6 +710,7 @@ mod tests {
                 trace_rollup_stats: false,
                 mid_fields: 0,
                 high_fields: 0,
+                high_field_indexes: 0,
                 stream_batches: 1,
             };
             let mut w = ChunkWriter::new(Cursor::new(Vec::new()), counts).unwrap();

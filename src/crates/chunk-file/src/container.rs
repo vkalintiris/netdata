@@ -27,6 +27,12 @@
 //! that still parses resolves the wrong span, whose CRC then fails —
 //! pinned by the TOC-flip property test below.
 //!
+//! Every read through [`Container::chunk`] verifies the crc32. A
+//! consumer whose payload carries its own integrity checks, piece by
+//! piece, may instead resolve the span with
+//! [`Container::chunk_unverified`] and verify only the pieces it reads;
+//! that consumer then owns the integrity of what it reads.
+//!
 //! Two writers produce identical bytes:
 //!
 //! - [`ContainerBuilder`] buffers borrowed payloads and writes
@@ -185,9 +191,36 @@ impl<'a> Container<'a> {
     }
 
     /// Resolve a chunk's payload bytes, verifying its crc32 trailer.
-    /// This is the single verified chokepoint — every consumer read
-    /// goes through here, so corruption can't reach a deserializer.
+    /// The verified read: every consumer read goes through here, except
+    /// those of payloads that verify their own pieces
+    /// ([`chunk_unverified`](Self::chunk_unverified)), so corruption
+    /// can't reach a deserializer.
     pub fn chunk(&self, id: ChunkId) -> Result<&'a [u8], Error> {
+        let (payload, crc_bytes) = self.span(id)?;
+        let expected = u32::from_le_bytes(crc_bytes.try_into().unwrap());
+        let actual = crc32fast::hash(payload);
+        if actual != expected {
+            return Err(Error::CrcMismatch {
+                id,
+                expected,
+                actual,
+            });
+        }
+        Ok(payload)
+    }
+
+    /// Resolve a chunk's payload bytes from the TOC without hashing them:
+    /// the span's bounds and the presence of its crc32 trailer are
+    /// checked, no payload byte is read. For payloads whose reader
+    /// verifies integrity itself, piece by piece (for example a payload
+    /// of independently checksummed frames read one frame at a time),
+    /// where hashing the whole payload would read every page of it.
+    pub fn chunk_unverified(&self, id: ChunkId) -> Result<&'a [u8], Error> {
+        Ok(self.span(id)?.0)
+    }
+
+    /// A chunk's payload and crc32 trailer, bounds-checked.
+    fn span(&self, id: ChunkId) -> Result<(&'a [u8], &'a [u8]), Error> {
         let meta = self.toc.get(id).ok_or(Error::ChunkNotFound { id })?;
         // `Toc::parse` validated bounds and monotonicity, so the span is
         // in-bounds; the checked slicing keeps this panic-free
@@ -204,17 +237,7 @@ impl<'a> Container<'a> {
                 id_str(id)
             )));
         }
-        let (payload, crc_bytes) = span.split_at(span.len() - CRC_LEN);
-        let expected = u32::from_le_bytes(crc_bytes.try_into().unwrap());
-        let actual = crc32fast::hash(payload);
-        if actual != expected {
-            return Err(Error::CrcMismatch {
-                id,
-                expected,
-                actual,
-            });
-        }
-        Ok(payload)
+        Ok(span.split_at(span.len() - CRC_LEN))
     }
 
     /// Whether a chunk with `id` exists in the TOC (no CRC check).
@@ -728,6 +751,24 @@ mod tests {
             // The untouched chunk still verifies.
             assert_eq!(cc.chunk(*b"BBBB").unwrap(), b"other");
         }
+    }
+
+    #[test]
+    fn chunk_unverified_resolves_the_payload_without_its_crc() {
+        let clean = build(&[(*b"AAAA", b"some payload bytes"), (*b"BBBB", b"other")]);
+        let c = Container::open(&clean, &MAGIC, VERSION).unwrap();
+        assert_eq!(c.chunk_unverified(*b"AAAA").unwrap(), b"some payload bytes");
+        // A flipped payload byte comes back as stored: the caller verifies.
+        let at = clean.windows(5).position(|w| w == b"other").unwrap();
+        let mut corrupt = clean.clone();
+        corrupt[at] ^= 0x01;
+        let cc = Container::open(&corrupt, &MAGIC, VERSION).unwrap();
+        assert!(matches!(cc.chunk(*b"BBBB"), Err(Error::CrcMismatch { .. })));
+        assert_eq!(cc.chunk_unverified(*b"BBBB").unwrap(), b"nther");
+        assert!(matches!(
+            c.chunk_unverified(*b"NOPE"),
+            Err(Error::ChunkNotFound { .. })
+        ));
     }
 
     #[test]

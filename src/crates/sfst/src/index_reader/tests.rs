@@ -81,6 +81,7 @@ fn trace_file_with_bloom(
         trace_rollup_stats: false,
         mid_fields: 0,
         high_fields: 0,
+        high_field_indexes: 0,
         stream_batches: 1,
     };
     let summary = Summary {

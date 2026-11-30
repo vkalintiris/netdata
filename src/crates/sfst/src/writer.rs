@@ -26,8 +26,8 @@ use crate::{
     CHUNK_TRACE_INDEX, CHUNK_TRACE_ROLLUP, CHUNK_TRACE_ROLLUP_STATS, ColumnSpec, ColumnsTable,
     DroppedAttributeCounts, Durations, Error, Flags, HighField, MAGIC, MAX_STREAM_BATCHES,
     Metadata, ObservedTimestamps, ParentSpanIds, SpanIds, StreamBatch, Summary, TraceIdIndex,
-    TraceIds, VERSION, ZSTD_LEVEL_DEFAULT, ZSTD_LEVEL_FST, high_field_id, mid_field_id,
-    stream_batch_id,
+    TraceIds, VERSION, ZSTD_LEVEL_DEFAULT, ZSTD_LEVEL_FST, high_field_id, high_field_index_id,
+    mid_field_id, stream_batch_id,
 };
 
 /// Serialize a value with bincode, then compress with zstd at
@@ -141,6 +141,9 @@ pub struct ChunkCounts {
     pub mid_fields: u16,
     /// High-cardinality per-field sorted-list chunks (`HF{i}`).
     pub high_fields: u16,
+    /// Block indexes (`HX{i}`) of the high-cardinality fields large enough
+    /// to be framed in blocks, each written right after its `HF{i}`.
+    pub high_field_indexes: u16,
     /// Stream-batch chunks (`SB0{i}`), `1..=`[`MAX_STREAM_BATCHES`].
     pub stream_batches: u8,
 }
@@ -192,7 +195,8 @@ impl Stage {
 /// The writer enforces the format's canonical chunk order — SUMR →
 /// META → TIMS → PRIM, then the declared optional cold-region sections
 /// (per-row columns, `TIDX`/`TBLM`, `EVNB`/`LNKB`, `TRSU`), then
-/// mid-card fields → high-card fields → stream batches — by accepting
+/// mid-card fields → high-card fields (each followed by its block index
+/// when framed) → stream batches — by accepting
 /// chunks only through typed methods called in that order; a call out
 /// of order, beyond a declared count, or before the previous section is
 /// complete returns [`Error::WriterMisuse`], and
@@ -218,6 +222,7 @@ pub struct ChunkWriter<W: Write + Seek> {
     cols_written: u8,
     mids: u16,
     highs: u16,
+    high_indexes: u16,
     batches: u8,
 }
 
@@ -256,6 +261,11 @@ impl<W: Write + Seek> ChunkWriter<W> {
                 "trace rollup declared without the trace_id column it derives from".into(),
             ));
         }
+        if counts.high_field_indexes > counts.high_fields {
+            return Err(Error::WriterMisuse(
+                "more high-field indexes declared than high fields".into(),
+            ));
+        }
         if counts.trace_rollup_stats && !counts.trace_rollup {
             return Err(Error::WriterMisuse(
                 "trace rollup stats declared without the trace rollup they extend".into(),
@@ -274,6 +284,7 @@ impl<W: Write + Seek> ChunkWriter<W> {
             + u32::from(counts.trace_rollup_stats)
             + u32::from(counts.mid_fields)
             + u32::from(counts.high_fields)
+            + u32::from(counts.high_field_indexes)
             + u32::from(counts.stream_batches);
         let inner = StreamingWriter::new(sink, *MAGIC, VERSION, num_chunks)?;
         Ok(Self {
@@ -283,6 +294,7 @@ impl<W: Write + Seek> ChunkWriter<W> {
             cols_written: 0,
             mids: 0,
             highs: 0,
+            high_indexes: 0,
             batches: 0,
         })
     }
@@ -656,7 +668,9 @@ impl<W: Write + Seek> ChunkWriter<W> {
 
     /// Write the next high-cardinality field chunk and return its
     /// index. High-field chunks follow the declared mid-field chunks
-    /// and precede every stream batch.
+    /// and precede every stream batch. A field large enough to be framed
+    /// in blocks is followed by its block index (`HX{i}`), which must be
+    /// declared in [`ChunkCounts::high_field_indexes`].
     pub fn add_high_field(&mut self, field: &HighField) -> Result<u16, Error> {
         self.check_secondary("high-field")?;
         if self.batches > 0 {
@@ -676,9 +690,19 @@ impl<W: Write + Seek> ChunkWriter<W> {
                 self.counts.high_fields,
             )));
         }
-        let packed = pack(field, ZSTD_LEVEL_DEFAULT)?;
+        let (packed, index) = crate::high_index::pack_high_field(field, ZSTD_LEVEL_DEFAULT)?;
+        if index.is_some() && self.high_indexes == self.counts.high_field_indexes {
+            return Err(Error::WriterMisuse(format!(
+                "high-field index beyond the declared count ({})",
+                self.counts.high_field_indexes,
+            )));
+        }
         let idx = self.highs;
         self.inner.write_chunk(high_field_id(idx), &packed)?;
+        if let Some(index) = index {
+            self.inner.write_chunk(high_field_index_id(idx), &index)?;
+            self.high_indexes += 1;
+        }
         self.highs += 1;
         Ok(idx)
     }
@@ -688,11 +712,19 @@ impl<W: Write + Seek> ChunkWriter<W> {
     /// the declared mid- and high-field chunks.
     pub fn add_stream_batch(&mut self, batch: &StreamBatch) -> Result<u8, Error> {
         self.check_secondary("stream-batch")?;
-        if self.mids != self.counts.mid_fields || self.highs != self.counts.high_fields {
+        if self.mids != self.counts.mid_fields
+            || self.highs != self.counts.high_fields
+            || self.high_indexes != self.counts.high_field_indexes
+        {
             return Err(Error::WriterMisuse(format!(
                 "stream-batch chunk before all declared field chunks \
-                 (mid {}/{}, high {}/{} written)",
-                self.mids, self.counts.mid_fields, self.highs, self.counts.high_fields,
+                 (mid {}/{}, high {}/{}, high indexes {}/{} written)",
+                self.mids,
+                self.counts.mid_fields,
+                self.highs,
+                self.counts.high_fields,
+                self.high_indexes,
+                self.counts.high_field_indexes,
             )));
         }
         if self.batches == self.counts.stream_batches {
@@ -714,16 +746,19 @@ impl<W: Write + Seek> ChunkWriter<W> {
         if self.stage != Stage::Secondary
             || self.mids != self.counts.mid_fields
             || self.highs != self.counts.high_fields
+            || self.high_indexes != self.counts.high_field_indexes
             || self.batches != self.counts.stream_batches
         {
             return Err(Error::WriterMisuse(format!(
                 "finish before the file is complete: the writer expects {} next \
-                 (mid {}/{}, high {}/{}, batches {}/{} written)",
+                 (mid {}/{}, high {}/{}, high indexes {}/{}, batches {}/{} written)",
                 self.stage.expects(),
                 self.mids,
                 self.counts.mid_fields,
                 self.highs,
                 self.counts.high_fields,
+                self.high_indexes,
+                self.counts.high_field_indexes,
                 self.batches,
                 self.counts.stream_batches,
             )));
