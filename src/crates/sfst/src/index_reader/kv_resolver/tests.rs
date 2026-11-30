@@ -245,6 +245,89 @@ fn every_id_of_single_tier_files() {
     assert_equivalent(&bytes, &rows);
 }
 
+/// Every tier fixture again with each high-card dictionary framed in small
+/// blocks: the resolver answers the same through the whole-dictionary path
+/// (`key_into`, and `strings` over every id, which needs every block).
+#[test]
+fn every_id_of_framed_high_fields() {
+    let mut rows = Vec::new();
+    for (base, n) in [("l", 3), ("m", 20), ("h", 120), ("h.x", 150)] {
+        single_pairs(base, n, &mut rows);
+    }
+    let bytes = crate::high_index::with_block_key_bytes(256, || file_of(10, &rows));
+    let idx = IndexReader::open(&bytes).unwrap();
+    for chunk in 0..2 {
+        assert!(
+            idx.sfst.has_high_field_index(chunk),
+            "high field {chunk} is framed"
+        );
+    }
+    assert_equivalent(&bytes, &rows);
+}
+
+/// `strings` reads a framed dictionary by block when its ids fall in at most
+/// half of its blocks: only those blocks decode, each once, and sorted ids
+/// hold one at a time. Past half, it decodes the dictionary whole.
+#[test]
+fn strings_read_a_framed_dictionary_by_block() {
+    let mut rows = Vec::new();
+    single_pairs("h", 1_000, &mut rows);
+    let bytes = crate::high_index::with_block_key_bytes(4_096, || file_of(10, &rows));
+    let idx = IndexReader::open(&bytes).unwrap();
+    assert_eq!(
+        tiers(&bytes),
+        vec![("h".to_string(), FieldTier::High, 1_000)]
+    );
+    let dict = idx.sfst.high_field_dict(0).unwrap().unwrap();
+    let blocks = dict.num_blocks();
+    assert!(blocks > 20, "{blocks} blocks");
+    let table = idx.build_string_table(idx.field_table()).unwrap();
+    // The field's ids are its ordinals (it is the file's only field).
+    let first_of = |b: usize| {
+        (0..1_000u32)
+            .find(|&o| dict.block_of(o) == Some(b))
+            .unwrap()
+    };
+    let last_of = |b: usize| {
+        (0..1_000u32)
+            .rev()
+            .find(|&o| dict.block_of(o) == Some(b))
+            .unwrap()
+    };
+
+    // A page's ids in three blocks, the first and last key of a block among them.
+    let mut ids = vec![first_of(1), last_of(1), first_of(5) + 1, 999, 1_000, 5_000];
+    ids.sort_unstable();
+    let check = |kv: &mut KvResolver, ids: &[u32]| {
+        let strings = kv.strings(&idx, ids).unwrap();
+        for &id in ids {
+            assert_eq!(strings.get(&id), table.get(id as usize), "id {id}");
+        }
+    };
+    let mut kv = KvResolver::new();
+    check(&mut kv, &ids);
+    assert_eq!(kv.loads, 0, "the dictionary is not decoded whole");
+    assert_eq!(kv.block_loads, 3, "one decode per block the ids need");
+    assert_eq!(kv.peak_resident_blocks, 1, "sorted ids hold one block");
+    assert_eq!(kv.resident_blocks, 0, "every block is freed");
+
+    let mut kv = KvResolver::new();
+    let reversed: Vec<u32> = ids.iter().rev().copied().collect();
+    check(&mut kv, &reversed);
+    assert_eq!((kv.loads, kv.block_loads), (0, 3));
+    assert_eq!(kv.resident_blocks, 0);
+
+    // Half of the blocks still read by block; one more reads it whole.
+    let one_per_block = |n: usize| (0..n).map(first_of).collect::<Vec<u32>>();
+    let mut kv = KvResolver::new();
+    check(&mut kv, &one_per_block(blocks / 2));
+    assert_eq!((kv.loads, kv.block_loads), (0, blocks / 2));
+    let mut kv = KvResolver::new();
+    check(&mut kv, &one_per_block(blocks / 2 + 1));
+    assert_eq!((kv.loads, kv.block_loads), (1, 0));
+    assert_eq!(kv.peak_resident, 1);
+}
+
 /// A file whose metadata claims more values for a low-card field than the
 /// primary FST holds (corruption a CRC cannot catch). KvIds by the
 /// metadata: `a` 0..2, `b` 2..3, `c` 3..4; `PRIM` holds `a=x`, `b=y`.
