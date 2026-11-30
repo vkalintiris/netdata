@@ -4,7 +4,9 @@
 //! see `src/crates/file-lifecycle/src/chunk.rs`) and provides query methods
 //! that follow the access pattern described in `sfst/FORMAT.md`:
 //!
-//! 1. Decode `SUMR` + `META` + `PRIM` eagerly on open (always needed).
+//! 1. Decode `SUMR` + `META` + `PRIM` on open (always needed): a framed
+//!    `PRIM` with its index `PRIX` opens with its key tree alone and decodes
+//!    a group of position bitmaps when a query first needs one.
 //!    [`MetaReader`] stops after `SUMR` and decodes `META` lazily, for
 //!    callers that need only the summary, metadata, field table or one
 //!    field's values (dictionary keys only, no position bitmaps).
@@ -22,7 +24,7 @@
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 
-use crate::PrefixMap;
+use crate::primary_index::Primary;
 use crate::reader::ChunkReader;
 
 mod evaluation;
@@ -43,8 +45,8 @@ pub use trace_plan::{
 };
 
 use crate::{
-    BitmapValue, Bucket, FacetResult, FieldEntry, FieldTier, Filter, Grid, Histogram, IdRanges,
-    KvId, Matcher, Metadata, SpanId, Summary, Timeline, Timestamps, TraceId,
+    BitmapRef, Bucket, FacetResult, FieldEntry, FieldTier, Filter, Grid, Histogram, IdRanges, KvId,
+    Matcher, Metadata, SpanId, Summary, Timeline, Timestamps, TraceId,
 };
 
 /// The metadata view of an `.sfst` file: `SUMR` on open, `META` and the
@@ -106,7 +108,7 @@ impl<'a> MetaReader<'a> {
             FieldTier::Low => {
                 // Field names hold no '=' (flattener invariant), so the
                 // field's keys are exactly the range [`field=`, `field>`).
-                let map = self.sfst.primary_fst()?;
+                let map = self.sfst.primary_tree()?;
                 let mut end = prefix.clone().into_bytes();
                 *end.last_mut().expect("non-empty") += 1;
                 let mut keys = map.range().ge(prefix.as_bytes()).lt(&end).into_stream();
@@ -163,14 +165,14 @@ impl<'a> MetaReader<'a> {
         self.sfst.trace_rollup()
     }
 
-    /// The full reader: decodes `PRIM`, reusing the cached `META` and
-    /// field table.
+    /// The full reader: decodes `PRIM` (its tree alone when it is framed),
+    /// reusing the cached `META` and field table.
     pub fn into_index_reader(self) -> Result<IndexReader<'a>, crate::Error> {
         // Force the metadata + derived-field-table caches so the full
         // reader's accessors are infallible.
         self.sfst.metadata()?;
         self.sfst.fields()?;
-        let primary = self.sfst.primary()?;
+        let primary = self.sfst.primary_view()?;
         Ok(IndexReader {
             sfst: self.sfst,
             summary: self.summary,
@@ -182,13 +184,15 @@ impl<'a> MetaReader<'a> {
 /// A successfully opened split-FST index.
 ///
 /// Holds the mmap'd data, the deserialized summary, and the primary
-/// FST (both eagerly loaded on open since every query needs them).
+/// FST (both loaded on open since every query needs them; the position
+/// bitmaps of a framed primary chunk decode by group on first use, so a
+/// lookup in the primary FST can fail on a damaged group).
 /// [`Metadata`] is cached on the underlying chunk reader and
 /// surfaced via [`metadata`](Self::metadata).
 pub struct IndexReader<'a> {
     sfst: ChunkReader<'a>,
     summary: Summary,
-    primary: PrefixMap<BitmapValue>,
+    primary: Primary<'a>,
 }
 
 /// One materialized span of a reconstructed trace: its ids, timing, per-row
@@ -339,8 +343,9 @@ fn kv_attr(strings: &HashMap<u32, String>, id: crate::KvId, prefix: &str) -> (St
 impl<'a> IndexReader<'a> {
     /// Open a split-FST index from a byte slice (typically an mmap).
     ///
-    /// Immediately deserializes the summary, metadata, and primary FST —
-    /// a summary-only file (no queryable chunks) is rejected here.
+    /// Immediately deserializes the summary, metadata, and primary FST (a
+    /// framed primary chunk's key tree alone) — a summary-only file (no
+    /// queryable chunks) is rejected here.
     /// Everything else (timestamps, per-row columns, trace structures,
     /// stream batches) decodes lazily, on the accessor that needs it.
     pub fn open(data: &'a [u8]) -> Result<Self, crate::Error> {
@@ -421,18 +426,27 @@ impl<'a> IndexReader<'a> {
     // ── Primary FST lookups ─────────────────────────────────────────
 
     /// Look up a low-card `key=value` pair in the primary FST.
-    pub fn primary_lookup(&self, key_value: &[u8]) -> Option<&BitmapValue> {
+    pub fn primary_lookup(&self, key_value: &[u8]) -> Result<Option<BitmapRef<'_>>, crate::Error> {
         self.primary.get(key_value)
     }
 
     /// Iterate over all entries in the primary FST.
-    pub fn primary_for_each(&self, f: impl FnMut(&[u8], &BitmapValue)) {
-        self.primary.for_each(f);
+    pub fn primary_for_each<'s>(
+        &'s self,
+        f: impl FnMut(&[u8], BitmapRef<'s>),
+    ) -> Result<(), crate::Error> {
+        self.primary.prefix_for_each(b"", f)
     }
 
     /// Prefix search on the primary FST.
-    pub fn primary_prefix(&self, prefix: &[u8]) -> Vec<(Vec<u8>, &BitmapValue)> {
-        self.primary.prefix_pairs(prefix)
+    pub fn primary_prefix(
+        &self,
+        prefix: &[u8],
+    ) -> Result<Vec<(Vec<u8>, BitmapRef<'_>)>, crate::Error> {
+        let mut out = Vec::new();
+        self.primary
+            .prefix_for_each(prefix, |key, value| out.push((key.to_vec(), value)))?;
+        Ok(out)
     }
 
     // ── Per-log timestamps ──────────────────────────────────────────
@@ -632,15 +646,13 @@ impl<'a> IndexReader<'a> {
             .iter()
             .filter(|f| matches!(f.tier, FieldTier::Low))
         {
-            for (key, _) in self
-                .primary
-                .prefix_pairs(format!("{}=", field.name).as_bytes())
-            {
-                if kv_id < table.len() {
-                    table[kv_id] = String::from_utf8_lossy(&key).into_owned();
-                }
-                kv_id += 1;
-            }
+            self.primary
+                .for_each_key(format!("{}=", field.name).as_bytes(), |key| {
+                    if kv_id < table.len() {
+                        table[kv_id] = String::from_utf8_lossy(key).into_owned();
+                    }
+                    kv_id += 1;
+                });
         }
 
         // Mid/high-card: iterate secondary chunks in field_table order, each at
@@ -703,9 +715,9 @@ impl<'a> IndexReader<'a> {
             None => return Err(crate::Error::UnknownField(field_name.to_string())),
             Some(FieldLocation::Low) => {
                 let prefix = format!("{field_name}=");
-                for (kv_bytes, _) in self.primary.prefix_pairs(prefix.as_bytes()) {
+                self.primary.for_each_key(prefix.as_bytes(), |kv_bytes| {
                     out.push(String::from_utf8_lossy(&kv_bytes[prefix_len..]).into_owned());
-                }
+                });
             }
             // Every key in a mid/high chunk belongs to this one field.
             Some(FieldLocation::Mid(idx)) => {
@@ -934,14 +946,16 @@ impl<'a> IndexReader<'a> {
                 None => {}
                 Some(FieldLocation::Low) => {
                     let prefix = format!("{field}=");
-                    for (kv_bytes, bv) in self.primary.prefix_pairs(prefix.as_bytes()) {
-                        let value = String::from_utf8_lossy(&kv_bytes[prefix_len..]).into_owned();
-                        for p in PosSet::from_value(bv).iter() {
-                            if let Some(&i) = slot.get(&p) {
-                                out[fp][i].push(value.clone());
+                    self.primary
+                        .prefix_for_each(prefix.as_bytes(), |kv_bytes, bv| {
+                            let value =
+                                String::from_utf8_lossy(&kv_bytes[prefix_len..]).into_owned();
+                            for p in bv.desc.iter(bv.data) {
+                                if let Some(&i) = slot.get(&p) {
+                                    out[fp][i].push(value.clone());
+                                }
                             }
-                        }
-                    }
+                        })?;
                 }
                 Some(FieldLocation::Mid(idx)) => {
                     // Every key in a mid chunk belongs to this one field.
@@ -1270,11 +1284,13 @@ impl<'a> IndexReader<'a> {
         match self.locate_field(field) {
             None => {}
             Some(FieldLocation::Low) => {
-                for (kv_bytes, bv) in self.primary.prefix_pairs(prefix.as_bytes()) {
-                    dimensions.push(String::from_utf8_lossy(&kv_bytes[prefix_len..]).into_owned());
-                    dim_counts.push(bucket_counts(bv, fast, filter_set, &bucket_ranges));
-                    has_field.or_assign(&PosSet::from_value(bv));
-                }
+                self.primary
+                    .prefix_for_each(prefix.as_bytes(), |kv_bytes, bv| {
+                        dimensions
+                            .push(String::from_utf8_lossy(&kv_bytes[prefix_len..]).into_owned());
+                        dim_counts.push(bucket_counts(bv, fast, filter_set, &bucket_ranges));
+                        has_field.or_assign(&PosSet::from_value(bv));
+                    })?;
             }
             Some(FieldLocation::Mid(idx)) => {
                 let chunk = self.mid_field_in(chunks, idx)?;
@@ -1414,18 +1430,19 @@ impl<'a> IndexReader<'a> {
                 let mut result = PosSet::empty(total);
                 for value in &exacts {
                     let kv = format!("{field}={value}");
-                    if let Some(bv) = self.primary.get(kv.as_bytes()) {
+                    if let Some(bv) = self.primary.get(kv.as_bytes())? {
                         result.or_assign(&PosSet::from_value(bv));
                     }
                 }
                 if !patterns.is_empty() {
                     let prefix = format!("{field}=");
                     self.primary
-                        .prefix_for_each(prefix.as_bytes(), |kv_bytes, bv| {
+                        .try_for_each_key(prefix.as_bytes(), |kv_bytes, ordinal| {
                             if value_matches(kv_bytes) {
-                                result.or_assign(&PosSet::from_value(bv));
+                                result.or_assign(&PosSet::from_value(self.primary.value(ordinal)?));
                             }
-                        });
+                            Ok(())
+                        })?;
                 }
                 Ok(result)
             }
@@ -1481,11 +1498,14 @@ impl<'a> IndexReader<'a> {
         // Low-card: the primary FST holds every low-card field's keys. The
         // query matches the raw `key=value` bytes directly — keys are UTF-8 by
         // construction, so there's no `str::from_utf8` validation to pay.
-        self.primary.for_each(|kv_bytes, bv| {
+        // Only the matched keys' bitmaps are read, so a framed chunk decodes
+        // the groups that hold them and no other.
+        self.primary.try_for_each_key(b"", |kv_bytes, ordinal| {
             if query.is_match(kv_bytes) {
-                result.or_assign(&PosSet::from_value(bv));
+                result.or_assign(&PosSet::from_value(self.primary.value(ordinal)?));
             }
-        });
+            Ok(())
+        })?;
 
         // Mid-card chunks (OR bitmaps) and high-card dictionaries (gather
         // KvId targets for one stream-batch pass).
@@ -1694,15 +1714,16 @@ impl<'a> IndexReader<'a> {
 
         match location {
             FieldLocation::Low => {
-                for (kv_bytes, bv) in self.primary.prefix_pairs(prefix.as_bytes()) {
-                    let value = String::from_utf8_lossy(&kv_bytes[prefix_len..]).into_owned();
-                    let mut set = PosSet::from_value(bv);
-                    set.and_assign(scope);
-                    let count = set.len() as u32;
-                    if count > 0 {
-                        results.push((value, count));
-                    }
-                }
+                self.primary
+                    .prefix_for_each(prefix.as_bytes(), |kv_bytes, bv| {
+                        let value = String::from_utf8_lossy(&kv_bytes[prefix_len..]).into_owned();
+                        let mut set = PosSet::from_value(bv);
+                        set.and_assign(scope);
+                        let count = set.len() as u32;
+                        if count > 0 {
+                            results.push((value, count));
+                        }
+                    })?;
             }
             FieldLocation::Mid(idx) => {
                 let chunk = self.mid_field_in(chunks, idx)?;
@@ -1745,13 +1766,15 @@ impl<'a> IndexReader<'a> {
 
         match location {
             FieldLocation::Low => {
-                for (kv_bytes, bv) in self.primary.prefix_pairs(prefix.as_bytes()) {
-                    let count = bv.desc.range_cardinality(&bv.data, lo..hi) as u32;
-                    if count > 0 {
-                        let value = String::from_utf8_lossy(&kv_bytes[prefix_len..]).into_owned();
-                        results.push((value, count));
-                    }
-                }
+                self.primary
+                    .prefix_for_each(prefix.as_bytes(), |kv_bytes, bv| {
+                        let count = bv.desc.range_cardinality(bv.data, lo..hi) as u32;
+                        if count > 0 {
+                            let value =
+                                String::from_utf8_lossy(&kv_bytes[prefix_len..]).into_owned();
+                            results.push((value, count));
+                        }
+                    })?;
             }
             FieldLocation::Mid(idx) => {
                 let chunk = self.mid_field_in(chunks, idx)?;
@@ -1786,16 +1809,17 @@ impl<'a> IndexReader<'a> {
 /// dominant `skip_subtree` cost (≈40% on a wide-OR + faceted query) from
 /// `(dims+1) × buckets` walks to `dims+1`. Helps `timeline` only — facets'
 /// per-value `len()` is already a single walk. Needs a treight addition.
-fn bucket_counts(
-    bv: &crate::BitmapValue,
+fn bucket_counts<'b>(
+    bv: impl Into<BitmapRef<'b>>,
     fast: bool,
     scope: &PosSet,
     bucket_ranges: &[(u32, u32)],
 ) -> Vec<u64> {
+    let bv = bv.into();
     if fast {
         bucket_ranges
             .iter()
-            .map(|&(lo, hi)| bv.desc.range_cardinality(&bv.data, lo..hi))
+            .map(|&(lo, hi)| bv.desc.range_cardinality(bv.data, lo..hi))
             .collect()
     } else {
         let mut set = PosSet::from_value(bv);
@@ -1953,10 +1977,11 @@ impl PosSet {
     /// panics in release too, it cannot silently mis-answer; the only
     /// unchecked paths are the empty/full short-circuits, and those return
     /// value-correct results regardless of universe.
-    fn from_value(bv: &BitmapValue) -> Self {
+    fn from_value<'b>(bv: impl Into<BitmapRef<'b>>) -> Self {
+        let bv = bv.into();
         Self {
             bitmap: bv.desc,
-            data: bv.data.clone(),
+            data: bv.data.to_vec(),
         }
     }
 

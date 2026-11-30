@@ -636,3 +636,145 @@ fn rollup_rows_stream_from_the_session() {
     let plain = trace_file(&[(sid(1), SpanId::UNSET)]);
     assert_eq!(owned(&plain).for_each_rollup_row(|_, _| {}).unwrap(), None);
 }
+
+// ── The primary chunk read by group ─────────────────────────────────
+
+/// A logs-shaped file of 300 rows over five low-card fields of a few values
+/// each, its primary chunk framed in groups of `group_value_bytes` (with 0,
+/// one field per group: fields `f00`..`f04` in key order, so field `i` is
+/// group `i`).
+fn primary_file(group_value_bytes: usize) -> Vec<u8> {
+    let arena = bumpalo::Bump::new();
+    let mut ri = crate::RowIndex::new(&arena, 64);
+    for i in 0..300usize {
+        let tokens: Vec<_> = (0..5)
+            .map(|f| ri.intern(None, &format!("f{f:02}=v{}", (i * (f + 1)) % 7)))
+            .collect();
+        ri.row(1_000_000_000 + i as i64, &tokens);
+    }
+    crate::primary_index::with_group_value_bytes(group_value_bytes, || {
+        let (buf, _, _) =
+            crate::IndexWriter::write_into(&ri, std::io::Cursor::new(Vec::new()), Vec::new())
+                .unwrap();
+        buf.into_inner()
+    })
+}
+
+/// Decoded groups of `reader`'s primary chunk (five in all).
+fn decoded_groups(reader: &IndexReader<'_>) -> usize {
+    let (groups, decoded) = reader.primary.groups();
+    assert_eq!(groups, 5);
+    decoded
+}
+
+#[test]
+fn the_reader_opens_a_framed_primary_with_its_tree_alone() {
+    let bytes = primary_file(0);
+    let full = crate::Filter::new();
+    let window = i64::MIN..i64::MAX;
+
+    // Keys alone decode no group: listing values, the string table, rows.
+    let reader = IndexReader::open(&bytes).unwrap();
+    assert_eq!(decoded_groups(&reader), 0);
+    assert_eq!(reader.field_values("f03").unwrap().len(), 7);
+    reader
+        .build_string_table(&reader.field_table()[..])
+        .unwrap();
+    let rows = reader.materialize_rows(&[0, 150, 299]).unwrap();
+    assert_eq!(rows[1].fields.len(), 5);
+    assert_eq!(decoded_groups(&reader), 0);
+
+    // A filter on one field, a facet and a histogram of one field each
+    // decode that field's group.
+    let reader = IndexReader::open(&bytes).unwrap();
+    let filter = reader
+        .compile_filter(&full.clone().select("f02", "v3"), None)
+        .unwrap();
+    assert_eq!(decoded_groups(&reader), 1);
+    reader.facets(&["f02"], &filter, window.clone()).unwrap();
+    assert_eq!(decoded_groups(&reader), 1);
+    reader
+        .timeline("f04", &filter, crate::Grid::new(0, 1_000_000_000, 4))
+        .unwrap();
+    assert_eq!(decoded_groups(&reader), 2);
+
+    // Free text reads the bitmaps of the keys it matches only.
+    let reader = IndexReader::open(&bytes).unwrap();
+    let filter = reader.compile_filter(&full, Some("f01=v[25]")).unwrap();
+    assert_eq!(decoded_groups(&reader), 1);
+    assert!(reader.matched_count(&filter, window.clone()).unwrap() > 0);
+    let reader = IndexReader::open(&bytes).unwrap();
+    reader.compile_filter(&full, Some("nothing")).unwrap();
+    assert_eq!(decoded_groups(&reader), 0);
+
+    // The answers are the ones the whole decode gives.
+    let whole = primary_file(usize::MAX);
+    assert!(
+        !crate::reader::ChunkReader::open(&whole)
+            .unwrap()
+            .has_primary_index()
+    );
+    let answers = |data: &[u8]| {
+        let reader = IndexReader::open(data).unwrap();
+        let filter = reader
+            .compile_filter(&full.clone().select("f02", "v3"), Some("f01=v[25]"))
+            .unwrap();
+        let facets = reader
+            .facets(&["f00", "f01", "f02"], &filter, window.clone())
+            .unwrap();
+        let timeline = reader
+            .timeline("f04", &filter, crate::Grid::new(0, 1_000_000_000, 4))
+            .unwrap();
+        (
+            facets.into_iter().map(|f| f.values).collect::<Vec<_>>(),
+            timeline.dimensions,
+            reader.matched_positions(&filter, window.clone()).unwrap(),
+        )
+    };
+    assert_eq!(answers(&bytes), answers(&whole));
+}
+
+/// A damaged group fails the lookups that need it, not the open and not
+/// the lookups of other fields.
+#[test]
+fn a_damaged_group_fails_only_what_needs_it() {
+    let mut bytes = primary_file(0);
+    let (prim_at, index) = {
+        let chunks = crate::reader::ChunkReader::open(&bytes).unwrap();
+        let container =
+            chunk_file::container::Container::open(&bytes, crate::MAGIC, crate::VERSION).unwrap();
+        let at = container.chunk_meta(crate::CHUNK_PRIMARY).unwrap().offset as usize;
+        let index: crate::primary_index::PrimaryIndex =
+            crate::reader::unpack(chunks.primary_index_raw().unwrap()).unwrap();
+        (at, index)
+    };
+    // The last content byte of group 2's frame (field f02).
+    bytes[prim_at + index.group_frame(2).end - 5] ^= 0x01;
+    let reader = IndexReader::open(&bytes).unwrap();
+    let full = crate::Filter::new();
+    let window = i64::MIN..i64::MAX;
+    let ok = reader
+        .compile_filter(&full.clone().select("f01", "v1"), None)
+        .unwrap();
+    reader.facets(&["f03"], &ok, window.clone()).unwrap();
+    assert_eq!(reader.field_values("f02").unwrap().len(), 7);
+    let corrupt = |r: Result<_, crate::Error>| matches!(r, Err(crate::Error::CorruptIndex(_)));
+    assert!(corrupt(
+        reader
+            .compile_filter(&full.clone().select("f02", "v1"), None)
+            .map(|_| ())
+    ));
+    assert!(corrupt(
+        reader.facets(&["f02"], &ok, window.clone()).map(|_| ())
+    ));
+    assert!(corrupt(
+        reader.compile_filter(&full, Some("f02=")).map(|_| ())
+    ));
+    assert!(corrupt(reader.primary_lookup(b"f02=v1").map(|_| ())));
+}
+
+#[test]
+fn the_reader_stays_send() {
+    fn send<T: Send>() {}
+    send::<IndexReader<'static>>();
+}
