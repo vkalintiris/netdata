@@ -16,6 +16,11 @@
 //! - a summary-only file — the format's minimal valid shape — serves
 //!   `read_summary` but is refused by `IndexReader::open`.
 //!
+//! - `decompress` returns what `zstd::decode_all` returns, frames with and
+//!   without a declared size, concatenated frames, outputs larger than
+//!   any first reservation, and fails where it fails: no input, a frame
+//!   cut short, bytes after the last frame that are not a frame.
+//!
 //! Not pinned here: chunk addressing, per-chunk decode, CRC-on-access and
 //! full writer↔reader round-trips (`src/tests/round_trip.rs`), and the
 //! same header checks one layer down on the container itself
@@ -83,4 +88,50 @@ fn read_summary_serves_summary_only_files() {
         .into_inner();
     assert!(crate::IndexReader::open(&buf).is_err());
     assert_eq!(crate::read_summary(&buf).unwrap(), summary);
+}
+
+#[test]
+fn decompress_matches_decode_all() {
+    // Bytes that compress well but not to nothing.
+    let mut payload = Vec::new();
+    for i in 0u32..300_000 {
+        payload.extend_from_slice(&(i / 7).to_le_bytes());
+    }
+    let unsized_frame = zstd::encode_all(&payload[..], 3).unwrap();
+    let sized_frame = zstd::bulk::compress(&payload, 3).unwrap();
+    let small = zstd::bulk::compress(b"a few bytes", 3).unwrap();
+    let mut concatenated = sized_frame.clone();
+    concatenated.extend_from_slice(&small);
+    concatenated.extend_from_slice(&unsized_frame);
+
+    let cases: [(&str, &[u8], Option<usize>); 6] = [
+        ("frame without a size", &unsized_frame, None),
+        ("frame with its size", &sized_frame, None),
+        ("concatenated frames", &concatenated, None),
+        ("hint too small", &unsized_frame, Some(1)),
+        ("hint too large", &unsized_frame, Some(payload.len() * 3)),
+        ("small frame", &small, None),
+    ];
+    for (case, data, hint) in cases {
+        let expected = zstd::decode_all(data).unwrap();
+        assert_eq!(decompress(data, hint).unwrap(), expected, "{case}");
+    }
+
+    let mut trailing = small.clone();
+    trailing.extend_from_slice(b"not a frame");
+    let failing: [(&str, &[u8]); 3] = [
+        ("no input", &[]),
+        (
+            "frame cut short",
+            &unsized_frame[..unsized_frame.len() - 10],
+        ),
+        ("bytes after the last frame", &trailing),
+    ];
+    for (case, data) in failing {
+        assert!(zstd::decode_all(data).is_err(), "{case}: decode_all fails");
+        assert!(
+            matches!(decompress(data, None), Err(Error::Zstd(_))),
+            "{case}"
+        );
+    }
 }
