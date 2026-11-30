@@ -72,6 +72,7 @@ fn trace_file_with_bloom(
         duration: true,
     };
     let counts = ChunkCounts {
+        primary_index: false,
         columns,
         trace_id_index: true,
         trace_id_bloom: bloom.is_some(),

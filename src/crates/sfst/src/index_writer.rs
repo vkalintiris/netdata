@@ -10,7 +10,8 @@
 //! 1. **Time order + ID translation** — the insertion→chronological
 //!    remap and the tier-aligned `key=value` → [`KvId`] table.
 //! 2. **Hot prefix** — `SUMR`, `META`, `TIMS`, then `PRIM` (all low-card
-//!    `key=value` entries with bitmaps, one FST chunk).
+//!    `key=value` entries with bitmaps, one FST chunk; framed by field
+//!    and preceded by its index `PRIX` when large).
 //! 3. **Cold region** — the optional per-row column chunks, then the
 //!    optional trace index/bloom (`TIDX`/`TBLM`), span event/link
 //!    structures (`EVNB`/`LNKB`), and trace rollup (`TRSU`).
@@ -42,7 +43,7 @@ use treight::Bitmap;
 use crate::bitset::Bitset;
 use crate::kv_interner::KvSlot;
 use crate::row_index::{RowIndex, TimeOrder};
-use crate::writer::{ChunkCounts, ChunkWriter, ColumnsPresent};
+use crate::writer::{ChunkCounts, ChunkWriter, ColumnsPresent, PackedPrimary};
 use crate::{
     BitmapValue, ColumnEntry, ColumnsTable, DroppedAttributeCounts, Durations, Error, FieldEntry,
     FieldTier, Flags, IdRanges, KvId, Metadata, ObservedTimestamps, ParentSpanIds, SpanIds,
@@ -184,13 +185,14 @@ fn write_stream_batches<W: Write + Seek>(
     Ok(())
 }
 
-/// Pack and stream the primary FST: every low-card `key=value` entry with
-/// its remapped bitmap, into the single `PRIM` chunk.
-fn write_primary_chunk<W: Write + Seek>(
+/// Pack the primary FST: every low-card `key=value` entry with its
+/// remapped bitmap, into the single `PRIM` chunk. Packed before the writer
+/// starts, because whether the chunk is framed (and has an index) is part
+/// of the declared counts.
+fn pack_primary_chunk(
     row_index: &RowIndex,
     time_order: &TimeOrder,
-    w: &mut ChunkWriter<W>,
-) -> Result<(), Error> {
+) -> Result<PackedPrimary, Error> {
     let t = Instant::now();
     let mut entries: Vec<(&str, BitmapValue)> = Vec::new();
 
@@ -205,13 +207,13 @@ fn write_primary_chunk<W: Write + Seek>(
         }
     }
 
-    w.primary(entries)?;
+    let packed = PackedPrimary::new(entries)?;
     tracing::debug!(
-        "primary chunk written: {} fields, {}ms",
+        "primary chunk packed: {} fields, {}ms",
         low.len(),
         t.elapsed().as_millis(),
     );
-    Ok(())
+    Ok(packed)
 }
 
 /// Pack and stream the secondary FST chunks: one per mid-cardinality
@@ -482,7 +484,9 @@ fn write_into<W: Write + Seek>(
     // per present per-row column and optional trace structure, per
     // mid/high field, and per stream batch — which is what lets the
     // writer reserve the TOC up front.
+    let primary = pack_primary_chunk(row_index, &time_order)?;
     let counts = ChunkCounts {
+        primary_index: primary.is_framed(),
         columns: columns_present,
         // Built from the chronological `trace_id` column when the producer asks
         // (traces indexing). Logs indexing leaves `write_trace_id_index` false.
@@ -543,7 +547,8 @@ fn write_into<W: Write + Seek>(
 
     // PRIM completes the hot prefix; the per-row columns and the field/batch
     // sections follow in the cold region.
-    write_primary_chunk(row_index, &time_order, &mut w)?;
+    w.packed_primary(&primary)?;
+    drop(primary);
 
     // Optional per-row columns (cold region, after PRIM), each reordered to the
     // same chronological order as the timestamps and stream batches and written as

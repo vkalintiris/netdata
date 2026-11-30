@@ -372,19 +372,33 @@ impl BlockDecoder {
         at_most: usize,
         what: &str,
     ) -> Result<(), Error> {
-        // The payload was not hashed as a chunk: a frame without its own
-        // checksum would be read unverified. The frame header descriptor
-        // follows the 4-byte magic; bit 2 is the content checksum flag.
-        if frame.get(4).is_none_or(|fhd| fhd & 0x04 == 0) {
-            return Err(corrupt(format!("{what} frame has no content checksum")));
-        }
-        out.clear();
-        out.reserve_exact(at_most);
-        self.zstd
-            .decompress_to_buffer(frame, out)
-            .map_err(|e| corrupt(format!("{what} frame: {e}")))?;
-        Ok(())
+        decode_checked_frame(&mut self.zstd, frame, out, at_most)
+            .map_err(|e| corrupt(format!("{what} frame {e}")))
     }
+}
+
+/// Decode one zstd `frame` that must carry its content checksum into
+/// `out`, verifying the checksum. The decoder writes into `out`'s capacity
+/// only, reserved here for `at_most` bytes, so a frame that claims more
+/// fails instead of allocating what it claims; callers check the length.
+/// The error completes a sentence that starts with the frame's name.
+pub(crate) fn decode_checked_frame(
+    zstd: &mut zstd::bulk::Decompressor<'static>,
+    frame: &[u8],
+    out: &mut Vec<u8>,
+    at_most: usize,
+) -> Result<(), String> {
+    // The payload was not hashed as a chunk: a frame without its own
+    // checksum would be read unverified. The frame header descriptor
+    // follows the 4-byte magic; bit 2 is the content checksum flag.
+    if frame.get(4).is_none_or(|fhd| fhd & 0x04 == 0) {
+        return Err("has no content checksum".into());
+    }
+    out.clear();
+    out.reserve_exact(at_most);
+    zstd.decompress_to_buffer(frame, out)
+        .map_err(|e| format!("does not decode: {e}"))?;
+    Ok(())
 }
 
 fn corrupt(what: String) -> Error {

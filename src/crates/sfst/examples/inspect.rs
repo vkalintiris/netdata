@@ -227,6 +227,11 @@ fn sections(path: &PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         print_section("PRIM", prim_size, file_size);
         total_sections += prim_size;
     }
+    if let Ok(raw) = sfst.primary_index_raw() {
+        print_section("PRIX primary index", raw.len(), file_size);
+        prim_size += raw.len();
+        total_sections += raw.len();
+    }
 
     let mut mid_total = 0usize;
     let mut high_total = 0usize;
@@ -290,7 +295,7 @@ fn sections(path: &PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     total_sections += mid_total + high_total + stream_total;
 
     println!();
-    print_section("low tier (PRIM)", prim_size, file_size);
+    print_section("low tier (PRIM + PRIX)", prim_size, file_size);
     print_section("mid tier chunks", mid_total, file_size);
     print_section("high tier chunks", high_total, file_size);
     println!();

@@ -254,7 +254,7 @@ impl<T> PrefixMap<T> {
 /// an FST read on its own, without the values (`reader.rs::mid_field_fst`):
 /// the reverse lookup is only defined because [`PrefixMap::build`] makes
 /// each output the key's sorted position.
-pub(crate) fn key_at(map: &fst::Map<Vec<u8>>, index: u64, key: &mut Vec<u8>) -> bool {
+pub(crate) fn key_at<D: AsRef<[u8]>>(map: &fst::Map<D>, index: u64, key: &mut Vec<u8>) -> bool {
     key.clear();
     index < map.len() as u64 && map.as_fst().get_key_into(index, key)
 }
