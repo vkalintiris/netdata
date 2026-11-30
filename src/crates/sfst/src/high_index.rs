@@ -12,9 +12,6 @@
 //! length prefix is a tiny frame of its own, so a block's three frames hold
 //! that block's data and nothing else.
 
-// Read only by tests until the query paths use the index (later changes).
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::ops::ControlFlow;
 
 use serde::{Deserialize, Serialize};
@@ -316,6 +313,12 @@ pub(crate) struct DictBlock {
 }
 
 impl DictBlock {
+    /// The block's number, `None` before the first decode.
+    #[cfg(test)]
+    pub(crate) fn number(&self) -> Option<usize> {
+        self.block
+    }
+
     /// Keys in the block.
     pub(crate) fn len(&self) -> usize {
         self.masks.len()
