@@ -394,6 +394,7 @@ pub fn missing_source(dir: &Path, id: &str, min_s: u32, max_s: u32) -> TraceSour
 pub fn legacy_sfst_source(dir: &Path, name: &str) -> TraceSource {
     let legacy_path = dir.join(format!("{name}.sfst"));
     let counts = sfst::ChunkCounts {
+        primary_index: false,
         columns: sfst::ColumnsPresent::default(),
         trace_id_index: false,
         trace_id_bloom: false,

@@ -90,6 +90,9 @@ mod index_reader;
 mod index_writer;
 mod kv_interner;
 mod prefix_map;
+// The reader side is read by the query paths in the following change.
+#[allow(dead_code)]
+mod primary_index;
 pub mod query;
 mod reader;
 mod row_index;
@@ -164,9 +167,11 @@ pub(crate) use schema::{ALL_COLUMNS, ColumnSpec};
 #[cfg(feature = "test-util")]
 pub use high_index::{BLOCK_KEY_BYTES, Reframed, reframe_high_field};
 #[cfg(feature = "test-util")]
+pub use primary_index::{GROUP_VALUE_BYTES, ReframedPrimary, reframe_primary};
+#[cfg(feature = "test-util")]
 pub use reader::ChunkReader;
 #[cfg(feature = "test-util")]
-pub use writer::{ChunkCounts, ChunkWriter, ColumnsPresent};
+pub use writer::{ChunkCounts, ChunkWriter, ColumnsPresent, PackedPrimary};
 
 // ── Format constants ─────────────────────────────────────────────
 //
@@ -184,6 +189,11 @@ const VERSION: u32 = 1;
 const CHUNK_SUMMARY: chunk_file::ChunkId = *b"SUMR";
 const CHUNK_META: chunk_file::ChunkId = *b"META";
 const CHUNK_PRIMARY: chunk_file::ChunkId = *b"PRIM";
+// Optional index of a framed PRIM (hot prefix, right before PRIM): where its
+// tree and its groups of values lie, so a reader decodes the tree alone on
+// open and a group on first use (see `primary_index`). Additive and
+// TOC-indexed, like TIDX.
+const CHUNK_PRIMARY_INDEX: chunk_file::ChunkId = *b"PRIX";
 const CHUNK_TIMS: chunk_file::ChunkId = *b"TIMS";
 // Optional per-row column chunks (one per column), written in the COLD region
 // (after PRIM) so a query decodes a column only on demand. Each present column is
