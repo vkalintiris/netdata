@@ -380,6 +380,67 @@ impl Bitmap {
 
         Bitmap { inner, inverted }
     }
+
+    /// Union of every bitmap in `parts` over `universe_size`, the same set
+    /// as folding [`or`](Self::or) over them at the cost of reading each
+    /// part once. Normal parts are united in one walk
+    /// ([`RawBitmap::union_many`]); when some parts are inverted the result
+    /// is inverted, and its stored tree is the intersection of their
+    /// stored trees minus that union (De Morgan, as in `or`). Same `out`
+    /// convention and universe checks as [`or`](Self::or): the parts must
+    /// share a universe, and `universe_size` is the result's when no part
+    /// fixes it.
+    pub fn union_many(universe_size: u32, parts: &[(Bitmap, &[u8])], out: &mut Vec<u8>) -> Bitmap {
+        let mut normal = Vec::with_capacity(parts.len());
+        let mut inverted = Vec::new();
+        for &(bitmap, data) in parts {
+            if bitmap.is_empty(data) {
+                continue;
+            }
+            if bitmap.inverted {
+                // A full part decides the union.
+                if bitmap.inner.is_empty(data) {
+                    return Bitmap::full(bitmap.inner.universe_size());
+                }
+                inverted.push((bitmap.inner, data));
+            } else {
+                normal.push((bitmap.inner, data));
+            }
+        }
+
+        let Some((&(first, first_data), rest)) = inverted.split_first() else {
+            return Bitmap {
+                inner: RawBitmap::union_many(universe_size, &normal, out),
+                inverted: false,
+            };
+        };
+
+        // The holes of the union: positions every inverted part lacks.
+        let mut holes: Option<(RawBitmap, Vec<u8>)> = None;
+        for &(desc, data) in rest {
+            let (held, held_data) = match &holes {
+                Some((held, held_data)) => (*held, held_data.as_slice()),
+                None => (first, first_data),
+            };
+            let mut next = Vec::new();
+            let held = held.intersect(held_data, &desc, data, &mut next);
+            holes = Some((held, next));
+        }
+        let (holes, holes_data) = match &holes {
+            Some((held, held_data)) => (*held, held_data.as_slice()),
+            None => (first, first_data),
+        };
+        if holes_data.is_empty() {
+            return Bitmap::full(holes.universe_size());
+        }
+
+        let mut united = Vec::new();
+        let united_desc = RawBitmap::union_many(holes.universe_size(), &normal, &mut united);
+        Bitmap {
+            inner: holes.difference(holes_data, &united_desc, &united, out),
+            inverted: true,
+        }
+    }
 }
 
 /// Iterator over set bits of a [`Bitmap`].

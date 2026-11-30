@@ -104,7 +104,7 @@
 //! each side re-deriving the same file-vs-bounds agreement. Budget
 //! exhaustion is not an error: it is the `Ok(None)` above.
 
-use super::{BitmapFilter, FieldLocation, IndexReader, KvId, KvIdSet, PosSet};
+use super::{BitmapFilter, FieldLocation, IndexReader, KvId, KvIdSet, PosSet, Union};
 
 /// How a [`PlanTerm::Fields`] term selects dictionary tokens.
 #[derive(Debug, Clone, PartialEq)]
@@ -1139,8 +1139,8 @@ impl IndexReader<'_> {
         match location {
             FieldLocation::Low => {
                 let prefix = format!("{field}=");
-                let mut matched = PosSet::empty(total);
-                let mut presence = want_presence.then(|| PosSet::empty(total));
+                let mut matched = Union::new(total);
+                let mut presence = want_presence.then(|| Union::new(total));
                 let mut walked = 0u64;
                 // A value's bitmap is read only when a hit or the presence
                 // needs it.
@@ -1151,33 +1151,39 @@ impl IndexReader<'_> {
                         if hit || presence.is_some() {
                             let bv = self.primary.value(ordinal)?;
                             if hit {
-                                matched.or_assign(&PosSet::from_value(bv));
+                                matched.add_value(bv);
                             }
                             if let Some(p) = presence.as_mut() {
-                                p.or_assign(&PosSet::from_value(bv));
+                                p.add_value(bv);
                             }
                         }
                         Ok(())
                     })?;
                 work.dict_bytes += walked;
-                Ok((Part::Ready(matched), presence.map(Part::Ready)))
+                Ok((
+                    Part::Ready(matched.finish()),
+                    presence.map(|p| Part::Ready(p.finish())),
+                ))
             }
             FieldLocation::Mid(idx) => {
                 let chunk = self.sfst.mid_field(idx)?;
-                let mut matched = PosSet::empty(total);
-                let mut presence = want_presence.then(|| PosSet::empty(total));
+                let mut matched = Union::new(total);
+                let mut presence = want_presence.then(|| Union::new(total));
                 let mut walked = 0u64;
                 chunk.for_each(|kv_bytes, bv| {
                     walked += kv_bytes.len() as u64;
                     if test.hits(&kv_bytes[prefix_len..]) {
-                        matched.or_assign(&PosSet::from_value(bv));
+                        matched.add_value(bv);
                     }
                     if let Some(p) = presence.as_mut() {
-                        p.or_assign(&PosSet::from_value(bv));
+                        p.add_value(bv);
                     }
                 });
                 work.dict_bytes += walked;
-                Ok((Part::Ready(matched), presence.map(Part::Ready)))
+                Ok((
+                    Part::Ready(matched.finish()),
+                    presence.map(|p| Part::Ready(p.finish())),
+                ))
             }
             FieldLocation::High(idx) => {
                 let hf = self.sfst.high_field(idx)?;

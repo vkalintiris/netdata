@@ -226,8 +226,9 @@ impl<T> PrefixMap<T> {
     /// Call `f` for each `(key, value)` pair whose key starts with `prefix`.
     ///
     /// This avoids allocating a temporary `Vec` when you only need to process
-    /// each value once. Values are visited in key-sorted order.
-    pub fn prefix_for_each(&self, prefix: &[u8], mut f: impl FnMut(&[u8], &T)) {
+    /// each value once. Values are visited in key-sorted order, borrowed for
+    /// as long as the map, so a caller may keep them past the visit.
+    pub fn prefix_for_each<'s>(&'s self, prefix: &[u8], mut f: impl FnMut(&[u8], &'s T)) {
         let automaton = Prefix(prefix);
         let mut stream = self.map.search(&automaton).into_stream();
         while let Some((key, idx)) = stream.next() {
@@ -239,7 +240,7 @@ impl<T> PrefixMap<T> {
     ///
     /// Equivalent to `prefix_for_each(b"", f)` but with clearer intent.
     /// Values are visited in key-sorted order.
-    pub fn for_each(&self, f: impl FnMut(&[u8], &T)) {
+    pub fn for_each<'s>(&'s self, f: impl FnMut(&[u8], &'s T)) {
         self.prefix_for_each(b"", f);
     }
 

@@ -375,6 +375,57 @@ fn copy_tail(a: &mut NodeReader, b: &mut NodeReader, out: &mut Vec<u8>) -> bool 
     true
 }
 
+/// Union of any number of subtrees in one walk: `members` index the
+/// `readers` whose cursor is at this subtree's root. The node byte is the
+/// OR of theirs, and each child is the union of the members that have it,
+/// copied verbatim when only one does. Every input byte is read once, so
+/// the cost is the inputs' size, where a fold of pairwise unions rewrites
+/// its accumulator once per input. `scratch` holds one set of per-child
+/// member lists per level, reused across nodes; `scratch[level - 1]`
+/// belongs to this call and the levels below it to the recursion.
+pub(crate) fn union_many_subtree(
+    readers: &mut [NodeReader],
+    members: &[u32],
+    level: u32,
+    out: &mut Vec<u8>,
+    scratch: &mut [[Vec<u32>; 8]],
+) {
+    let (below, here) = scratch.split_at_mut(level as usize - 1);
+    let children = &mut here[0];
+    let mut node = 0u8;
+    for &m in members {
+        let bits = readers[m as usize].next().bits();
+        node |= bits;
+        if level > 1 {
+            let mut rest = bits;
+            while rest != 0 {
+                children[rest.trailing_zeros() as usize].push(m);
+                rest &= rest - 1;
+            }
+        }
+    }
+    out.push(node);
+    if level == 1 {
+        return;
+    }
+
+    let mut rest = node;
+    while rest != 0 {
+        let child = rest.trailing_zeros() as usize;
+        rest &= rest - 1;
+        let sub = std::mem::take(&mut children[child]);
+        if let [only] = sub[..] {
+            copy_subtree(&mut readers[only as usize], level - 1, out);
+        } else {
+            union_many_subtree(readers, &sub, level - 1, out, below);
+        }
+        // Hand the list back cleared, keeping its capacity for the next node.
+        let mut sub = sub;
+        sub.clear();
+        children[child] = sub;
+    }
+}
+
 /// Intersection of two subtrees (see the table above): leaves AND
 /// byte-wise, children unique to one side are skipped past, and subtrees
 /// that intersect to nothing are pruned. Only children up to the last one

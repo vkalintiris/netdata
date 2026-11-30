@@ -19,6 +19,7 @@
 //! Not pinned here: attribute facets, events, and links materialization —
 //! fixture files carry empty attribute fields on purpose.
 
+use super::{PosSet, Union};
 use crate::writer::{ChunkCounts, ChunkWriter, ColumnsPresent};
 use crate::{
     BitmapValue, ColumnEntry, ColumnsTable, DroppedAttributeCounts, Durations, Flags, Histogram,
@@ -777,4 +778,111 @@ fn a_damaged_group_fails_only_what_needs_it() {
 fn the_reader_stays_send() {
     fn send<T: Send>() {}
     send::<IndexReader<'static>>();
+}
+
+/// Bitmaps of every shape a value can have on disk, over `universe`: empty,
+/// full, inverted (a stored complement), sparse, dense, a single position
+/// and a range, with positions drawn from a fixed-seed generator so the
+/// shapes overlap in varied ways.
+fn union_inputs(universe: u32, count: usize) -> Vec<(treight::Bitmap, Vec<u8>)> {
+    let mut state = 0x9e37_79b9_7f4a_7c15u64 ^ count as u64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let mut inputs = Vec::with_capacity(count);
+    for i in 0..count {
+        let mut data = Vec::new();
+        let bitmap = match i % 7 {
+            0 => treight::Bitmap::empty(universe),
+            1 => treight::Bitmap::full(universe),
+            2 => {
+                let missing = (0..universe).filter(|_| next() % 4 == 0);
+                treight::Bitmap::from_sorted_iter_complemented(missing, universe, &mut data)
+            }
+            3 => {
+                let sparse = (0..universe).filter(|_| next() % 97 == 0);
+                treight::Bitmap::from_sorted_iter(sparse, universe, &mut data)
+            }
+            4 => {
+                let dense = (0..universe).filter(|_| next() % 3 != 0);
+                treight::Bitmap::from_sorted_iter(dense, universe, &mut data)
+            }
+            5 => {
+                let one = (next() % universe as u64) as u32;
+                treight::Bitmap::from_sorted_iter(std::iter::once(one), universe, &mut data)
+            }
+            _ => {
+                let lo = (next() % universe as u64) as u32;
+                let hi = lo + (next() % (universe - lo) as u64) as u32;
+                treight::Bitmap::from_range(lo..hi, universe, &mut data)
+            }
+        };
+        inputs.push((bitmap, data));
+    }
+    inputs
+}
+
+#[test]
+fn a_union_equals_the_fold_of_or() {
+    let universe = 5_000;
+    let counts = [0usize, 1, 2, 3, 8, 9, 64, 65];
+    // Each count with the inputs as generated, and with the empty and full
+    // shapes left out, so that neither short-circuit decides every result.
+    for count in counts {
+        for skip_trivial in [false, true] {
+            let mut inputs = union_inputs(universe, count);
+            if skip_trivial {
+                inputs.retain(|(bitmap, data)| {
+                    let full = bitmap.is_inverted() && data.is_empty();
+                    !bitmap.is_empty(data) && !full
+                });
+            }
+            let mut fold = PosSet::empty(universe);
+            let mut union = Union::new(universe);
+            for (bitmap, data) in &inputs {
+                let value = crate::BitmapRef {
+                    desc: *bitmap,
+                    data,
+                };
+                fold.or_assign(&PosSet::from_value(value));
+                union.add_value(value);
+            }
+            let union = union.finish();
+            let case = format!("{count} inputs, trivial shapes skipped: {skip_trivial}");
+            assert_eq!(union.len(), fold.len(), "{case}");
+            assert_eq!(
+                union.iter().collect::<Vec<_>>(),
+                fold.iter().collect::<Vec<_>>(),
+                "{case}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_union_takes_built_sets_beside_values() {
+    let universe = 5_000;
+    let inputs = union_inputs(universe, 9);
+    let mut fold = PosSet::empty(universe);
+    let mut union = Union::new(universe);
+    for (i, (bitmap, data)) in inputs.iter().enumerate() {
+        let value = crate::BitmapRef {
+            desc: *bitmap,
+            data,
+        };
+        fold.or_assign(&PosSet::from_value(value));
+        if i % 2 == 0 {
+            union.add_set(PosSet::from_value(value));
+        } else {
+            union.add_value(value);
+        }
+    }
+    let union = union.finish();
+    assert_eq!(
+        union.iter().collect::<Vec<_>>(),
+        fold.iter().collect::<Vec<_>>()
+    );
 }
