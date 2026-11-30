@@ -159,18 +159,16 @@ fn block_primitives_agree_with_the_whole_dictionary() {
 
         // Every key found and every ordinal resolved, the first and last of
         // each block among them.
+        // The lookup by ordinal comes first: it leaves the block without
+        // its masks, which `find` must then decode.
         for i in 0..whole.len() {
             let ord = i as u32;
+            let key = dict.key_at(ord, &mut dec, &mut block).unwrap().unwrap();
+            assert_eq!(key, whole.key(i), "{name}: key {i}");
             assert_eq!(
                 dict.find(whole.key(i), &mut dec, &mut block).unwrap(),
                 Some((ord, whole.masks[i])),
                 "{name}: find key {i}"
-            );
-            let (key, mask) = dict.key_at(ord, &mut dec, &mut block).unwrap().unwrap();
-            assert_eq!(
-                (key, mask),
-                (whole.key(i), whole.masks[i]),
-                "{name}: key {i}"
             );
         }
         for (b, &first) in index.first_ordinals.iter().enumerate() {
@@ -525,7 +523,7 @@ fn a_flipped_frame_byte_fails_only_its_block() {
                 Some((i as u32, whole.masks[i])),
                 "section {section}: key {i}"
             );
-            let (key, _) = dict
+            let key = dict
                 .key_at(i as u32, &mut dec, &mut block)
                 .unwrap()
                 .unwrap();
@@ -574,9 +572,20 @@ fn a_flipped_byte_in_a_file_is_caught_on_both_paths() {
             "section {section}: block 0 is intact"
         );
         assert_corrupt(
-            dict.key_at(first_of_block_1 as u32, &mut dec, &mut block),
+            dict.find(whole.key(first_of_block_1), &mut dec, &mut block),
             &format!("section {section}: block 1"),
         );
+        // A key lookup by ordinal reads the keys and their lengths, not the
+        // masks.
+        let by_ordinal = dict.key_at(first_of_block_1 as u32, &mut dec, &mut block);
+        if section == 2 {
+            assert_eq!(by_ordinal.unwrap(), Some(whole.key(first_of_block_1)));
+        } else {
+            assert_corrupt(
+                by_ordinal,
+                &format!("section {section}: block 1 by ordinal"),
+            );
+        }
     }
     let mut bad = bytes.clone();
     bad[hx_at + 3] ^= 0x01;

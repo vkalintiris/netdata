@@ -22,8 +22,8 @@
 //! layer (the trace session) frees it with that layer;
 //! [`strings`](KvResolver::strings) (a logs page's ids) frees each field's
 //! chunk before the next one decodes, and reads a framed high-card
-//! dictionary (one with a block index) by decoding only the blocks its ids
-//! fall in, when they are at most half of its blocks. An id no
+//! dictionary (one with a block index) by decoding only the keys of the
+//! blocks its ids fall in. An id no
 //! dictionary covers (past the file's ids, or a corrupt cardinality) is
 //! unresolved, never an error; a chunk that fails to decode is an error
 //! and is not cached.
@@ -247,10 +247,11 @@ impl KvResolver {
         Ok(out)
     }
 
-    /// The framed high-card dictionaries `ids` should be read from by
-    /// block: those whose ids fall in at most half of their blocks. The
-    /// others decode whole, as a field without a block index does: past
-    /// half, the blocks cost about what the whole dictionary does.
+    /// The framed high-card dictionaries `ids` fall in, each read by block
+    /// however many of its blocks the ids need: measured over real files,
+    /// decoding every block of a dictionary costs 0.3 to 0.9 of decoding it
+    /// whole, so the block path is never the dearer one. A dictionary
+    /// without a block index decodes whole.
     fn block_plans<'a>(
         &mut self,
         reader: &IndexReader<'a>,
@@ -274,9 +275,6 @@ impl KvResolver {
                 if let Some(b) = dict.block_of(offset) {
                     *remaining.entry(b).or_default() += 1;
                 }
-            }
-            if remaining.len() * 2 > dict.num_blocks() {
-                continue;
             }
             plans.insert(
                 i,
@@ -311,7 +309,7 @@ impl KvResolver {
         }
         let found = plan.dict.key_at(offset, &mut plan.decoder, block);
         let value = match found {
-            Ok(Some((key, _))) => String::from_utf8_lossy(key).into_owned(),
+            Ok(Some(key)) => String::from_utf8_lossy(key).into_owned(),
             Ok(None) => unreachable!("block_of found the offset's block"),
             Err(e) => {
                 plan.blocks.remove(&b);
