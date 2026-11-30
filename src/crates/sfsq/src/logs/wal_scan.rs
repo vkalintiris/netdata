@@ -43,7 +43,10 @@
 //! [`LogsShard::evaluate`]: super::aggregate::LogsShard::evaluate
 
 use std::collections::HashMap;
+use std::hash::BuildHasher;
 use std::path::Path;
+
+use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use sfst::{FacetResult, FieldEntry, FieldTable, FieldTier, Grid, Matcher, Timeline};
 
@@ -104,10 +107,12 @@ impl Pair {
 }
 
 /// One decoded log row: timestamp plus its pair tokens in stream order
-/// (duplicates preserved, exactly as the indexer stores them).
+/// (duplicates preserved, exactly as the indexer stores them). The tokens
+/// are `tokens[start..end]` of the scan's one token buffer.
 struct Row {
     ts_ns: i64,
-    tokens: Vec<u32>,
+    start: u32,
+    end: u32,
 }
 
 /// The decoded rows of one WAL file, ready to evaluate queries against.
@@ -124,11 +129,13 @@ pub struct WalScan {
     pairs: Vec<Pair>,
     /// Full `key=value` string → token. Retained for exact-matcher
     /// resolution at evaluation time.
-    dedup: HashMap<String, u32>,
+    dedup: PairIndex,
+    /// Every row's tokens, back to back; a [`Row`] holds its range.
+    tokens: Vec<u32>,
     rows: Vec<Row>,
     /// Field name → tokens of its distinct values. Insertion order is
     /// scan order; evaluation sorts where ordering matters.
-    field_tokens: HashMap<String, Vec<u32>>,
+    field_tokens: FxHashMap<String, Vec<u32>>,
     /// The field table, built with the same cardinality rule the
     /// indexer applies (distinct pairs per field vs. the threshold).
     fields: FieldTable,
@@ -179,6 +186,8 @@ impl WalScan {
         }
         let mut sink = ScanSink::default();
         let mut kv = String::new();
+        let mut resource_tokens: Vec<u32> = Vec::new();
+        let mut scope_tokens: Vec<u32> = Vec::new();
         let mut frame_no = 0u64;
         while let Some(frame) = reader.next_frame()? {
             frame_no += 1;
@@ -194,24 +203,33 @@ impl WalScan {
                 .map(|id| tree.path(id))
                 .collect();
 
-            let mut tokens: Vec<u32> = Vec::new();
+            // Interned in stream order (resource, scope, then each record),
+            // which is what numbers the tokens in first-seen order.
             for rg in &flattened.resources {
-                let resource_tokens = intern_flattened(&mut sink, &rg.resource, &paths, &mut kv);
-                tokens.clear();
-                tokens.extend_from_slice(&resource_tokens);
+                resource_tokens.clear();
+                intern_flattened(
+                    &mut sink,
+                    &rg.resource,
+                    &paths,
+                    &mut kv,
+                    &mut resource_tokens,
+                );
                 for sg in &rg.scopes {
-                    let scope_tokens = intern_flattened(&mut sink, &sg.scope, &paths, &mut kv);
-                    tokens.extend_from_slice(&scope_tokens);
+                    scope_tokens.clear();
+                    intern_flattened(&mut sink, &sg.scope, &paths, &mut kv, &mut scope_tokens);
                     for record in &sg.records {
-                        let record_tokens =
-                            intern_flattened(&mut sink, &record.entries, &paths, &mut kv);
-                        tokens.truncate(resource_tokens.len() + scope_tokens.len());
-                        tokens.extend_from_slice(&record_tokens);
+                        let start = sink.tokens.len();
+                        sink.tokens.extend_from_slice(&resource_tokens);
+                        sink.tokens.extend_from_slice(&scope_tokens);
+                        for e in &record.entries {
+                            ng_flatten::build_kv(&paths[e.node as usize], &e.value, &mut kv);
+                            let t = sink.intern(&kv);
+                            sink.tokens.push(t);
+                        }
                         // `ts` was normalized at ingest (time → observed →
                         // clock); a concrete value here, used as-is.
-                        sink.row(record.ts, &tokens);
+                        sink.end_row(record.ts, start);
                     }
-                    tokens.truncate(resource_tokens.len());
                 }
             }
         }
@@ -221,6 +239,10 @@ impl WalScan {
     /// Number of decoded log rows.
     pub fn num_rows(&self) -> usize {
         self.rows.len()
+    }
+
+    fn row_tokens(&self, row: &Row) -> &[u32] {
+        &self.tokens[row.start as usize..row.end as usize]
     }
 
     /// Page candidates for the tail — the row-scan counterpart of
@@ -243,7 +265,7 @@ impl WalScan {
         let mut conjuncts = RowMatch::default();
         let mut cursors: Vec<Cursor> = Vec::new();
         for (i, row) in self.rows.iter().enumerate() {
-            compiled.match_row_into(row, &mut conjuncts);
+            compiled.match_row_into(self.row_tokens(row), &mut conjuncts);
             if conjuncts.full && window.contains(&row.ts_ns) {
                 cursors.push(Cursor {
                     timestamp_ns: row.ts_ns,
@@ -278,8 +300,8 @@ impl WalScan {
                 let row = &self.rows[pos as usize];
                 sfst::MaterializedRow {
                     timestamp_ns: row.ts_ns,
-                    fields: row
-                        .tokens
+                    fields: self
+                        .row_tokens(row)
                         .iter()
                         .map(|&t| {
                             let pair = &self.pairs[t as usize];
@@ -330,12 +352,16 @@ impl WalScan {
 
         let mut matched: u64 = 0;
         let mut scratch: Vec<u32> = Vec::new();
+        // Per token, the last row (numbered from 1) that carried it: dedups
+        // a row's tokens in one pass, where rows carry tens of tokens.
+        let mut last_row: Vec<u32> = vec![0; self.pairs.len()];
         let mut conjuncts = RowMatch::default();
-        for row in &self.rows {
+        for (row_no, row) in (1u32..).zip(&self.rows) {
+            let tokens = self.row_tokens(row);
             // Which filter conjuncts this row satisfies, plus the
             // full-text query term. `full` is their AND — identical to
             // the bitmap path's `filter.full()` membership.
-            compiled.match_row_into(row, &mut conjuncts);
+            compiled.match_row_into(tokens, &mut conjuncts);
             let in_window = window.contains(&row.ts_ns);
 
             if in_window && conjuncts.full {
@@ -345,8 +371,10 @@ impl WalScan {
             // Distinct tokens of this row (bitmap semantics: a row
             // carrying the same pair twice counts once per value).
             scratch.clear();
-            for &t in &row.tokens {
-                if !scratch.contains(&t) {
+            for &t in tokens {
+                let last = &mut last_row[t as usize];
+                if *last != row_no {
+                    *last = row_no;
                     scratch.push(t);
                 }
             }
@@ -424,7 +452,7 @@ impl WalScan {
             match matcher {
                 Matcher::Exact(value) => {
                     let kv = format!("{field}={value}");
-                    if let Some(&t) = self.dedup.get(&kv) {
+                    if let Some(t) = self.dedup.get(&self.pairs, &kv) {
                         set.insert(t);
                     }
                 }
@@ -458,7 +486,8 @@ impl WalScan {
 #[derive(Default)]
 struct ScanSink {
     pairs: Vec<Pair>,
-    dedup: HashMap<String, u32>,
+    dedup: PairIndex,
+    tokens: Vec<u32>,
     rows: Vec<Row>,
 }
 
@@ -466,23 +495,58 @@ impl ScanSink {
     /// Intern a rendered `key=value` pair to a dense token, deduplicating by
     /// the full string.
     fn intern(&mut self, kv: &str) -> u32 {
-        if let Some(&t) = self.dedup.get(kv) {
+        self.dedup.intern(&mut self.pairs, kv)
+    }
+
+    /// Close the row whose tokens were pushed since `start`.
+    fn end_row(&mut self, ts_ns: i64, start: usize) {
+        let offset = |at: usize| u32::try_from(at).expect("a scan holds under 2^32 tokens");
+        self.rows.push(Row {
+            ts_ns,
+            start: offset(start),
+            end: offset(self.tokens.len()),
+        });
+    }
+
+    #[cfg(test)]
+    fn row(&mut self, ts_ns: i64, tokens: &[u32]) {
+        let start = self.tokens.len();
+        self.tokens.extend_from_slice(tokens);
+        self.end_row(ts_ns, start);
+    }
+}
+
+/// The string → token map over a pair table. Each string is stored once, in
+/// the pair table; the index holds only tokens, compared by their full string.
+#[derive(Default)]
+struct PairIndex {
+    tokens: hashbrown::HashTable<u32>,
+    hasher: FxBuildHasher,
+}
+
+impl PairIndex {
+    fn get(&self, pairs: &[Pair], kv: &str) -> Option<u32> {
+        let hash = self.hasher.hash_one(kv);
+        self.tokens
+            .find(hash, |&t| pairs[t as usize].kv == kv)
+            .copied()
+    }
+
+    /// The token of `kv`, appending it to `pairs` when new.
+    fn intern(&mut self, pairs: &mut Vec<Pair>, kv: &str) -> u32 {
+        let hash = self.hasher.hash_one(kv);
+        if let Some(&t) = self.tokens.find(hash, |&t| pairs[t as usize].kv == kv) {
             return t;
         }
-        let t = self.pairs.len() as u32;
-        self.pairs.push(Pair {
+        let t = pairs.len() as u32;
+        pairs.push(Pair {
             kv: kv.to_string(),
             eq: kv.find('=').unwrap_or(kv.len()),
         });
-        self.dedup.insert(kv.to_string(), t);
+        let hasher = &self.hasher;
+        self.tokens
+            .insert_unique(hash, t, |&t| hasher.hash_one(pairs[t as usize].kv.as_str()));
         t
-    }
-
-    fn row(&mut self, ts_ns: i64, tokens: &[u32]) {
-        self.rows.push(Row {
-            ts_ns,
-            tokens: tokens.to_vec(),
-        });
     }
 }
 
@@ -493,12 +557,14 @@ impl ScanSink {
     /// `KeyValueInterner` applies, so an SFST indexed from these frames
     /// carries an identical table.
     fn finish(self) -> WalScan {
-        let mut field_tokens: HashMap<String, Vec<u32>> = HashMap::new();
+        let mut field_tokens: FxHashMap<String, Vec<u32>> = FxHashMap::default();
         for (t, pair) in self.pairs.iter().enumerate() {
-            field_tokens
-                .entry(pair.field().to_string())
-                .or_default()
-                .push(t as u32);
+            match field_tokens.get_mut(pair.field()) {
+                Some(tokens) => tokens.push(t as u32),
+                None => {
+                    field_tokens.insert(pair.field().to_string(), vec![t as u32]);
+                }
+            }
         }
 
         let threshold = sfst::DEFAULT_CARDINALITY_THRESHOLD as usize;
@@ -536,6 +602,7 @@ impl ScanSink {
         WalScan {
             pairs: self.pairs,
             dedup: self.dedup,
+            tokens: self.tokens,
             rows: self.rows,
             field_tokens,
             fields,
@@ -543,24 +610,23 @@ impl ScanSink {
     }
 }
 
-/// Intern a flattened-frame entry slice into [`ScanSink`] tokens, rendering each
-/// entry's `key=value` via `ng_flatten::build_kv` — the same renderer `ng-index`
-/// indexing uses, which is what makes the pair strings (and thus the query
-/// results) match. [`ScanSink`] dedups by full string, so the entry's pre-computed
-/// hash is not needed here (unlike the builder's `lookup_hash` fast path).
+/// Intern a flattened-frame entry slice into [`ScanSink`] tokens appended to
+/// `out`, rendering each entry's `key=value` via `ng_flatten::build_kv` — the
+/// same renderer `ng-index` indexing uses, which is what makes the pair strings
+/// (and thus the query results) match. [`ScanSink`] dedups by full string, so
+/// the entry's pre-computed hash is not needed here (unlike the builder's
+/// `lookup_hash` fast path).
 fn intern_flattened(
     sink: &mut ScanSink,
     entries: &[ng_flatten::Entry],
     paths: &[String],
     kv: &mut String,
-) -> Vec<u32> {
-    entries
-        .iter()
-        .map(|e| {
-            ng_flatten::build_kv(&paths[e.node as usize], &e.value, kv);
-            sink.intern(kv)
-        })
-        .collect()
+    out: &mut Vec<u32>,
+) {
+    for e in entries {
+        ng_flatten::build_kv(&paths[e.node as usize], &e.value, kv);
+        out.push(sink.intern(kv));
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -610,15 +676,15 @@ struct RowMatch {
 }
 
 impl CompiledFilter {
-    fn match_row_into(&self, row: &Row, m: &mut RowMatch) {
+    fn match_row_into(&self, tokens: &[u32], m: &mut RowMatch) {
         m.fields.clear();
         m.fields.extend(
             self.per_field
                 .iter()
-                .map(|(_, set)| row.tokens.iter().any(|&t| set.contains(t))),
+                .map(|(_, set)| tokens.iter().any(|&t| set.contains(t))),
         );
         m.query = match &self.query {
-            Some(set) => row.tokens.iter().any(|&t| set.contains(t)),
+            Some(set) => tokens.iter().any(|&t| set.contains(t)),
             None => true,
         };
         m.full = m.query && m.fields.iter().all(|&ok| ok);
@@ -723,8 +789,8 @@ struct TimelineState {
     /// Dimension labels: every distinct value of the field in the file
     /// (not just matching rows), lexicographic — FST enumeration order.
     dimensions: Vec<String>,
-    /// token → dimension index.
-    dim_of: HashMap<u32, usize>,
+    /// token → dimension index, `None` for the other fields' tokens.
+    dim_of: Vec<Option<usize>>,
     /// `counts[dim][bucket]`, transposed at finish.
     dim_counts: Vec<Vec<u64>>,
     /// Rows matching the full filter, per bucket.
@@ -760,7 +826,10 @@ impl TimelineAcc {
             .iter()
             .map(|&t| scan.pairs[t as usize].value().to_string())
             .collect();
-        let dim_of: HashMap<u32, usize> = tokens.iter().enumerate().map(|(i, &t)| (t, i)).collect();
+        let mut dim_of: Vec<Option<usize>> = vec![None; scan.pairs.len()];
+        for (i, &t) in tokens.iter().enumerate() {
+            dim_of[t as usize] = Some(i);
+        }
 
         Self {
             state: Some(TimelineState {
@@ -794,7 +863,7 @@ impl TimelineAcc {
         state.bucket_total[bucket] += 1;
         let mut has_field = false;
         for &t in distinct_tokens {
-            if let Some(&dim) = state.dim_of.get(&t) {
+            if let Some(dim) = state.dim_of[t as usize] {
                 state.dim_counts[dim][bucket] += 1;
                 has_field = true;
             }
