@@ -1253,9 +1253,9 @@ impl<'a> IndexReader<'a> {
             } else if filter.contains_field(field) {
                 let mut scope = filter.without(field);
                 scope.and_assign(&range_set);
-                self.value_counts_under(chunks, field, &scope)?
+                self.value_counts_under(chunks, field, &scope, lo, hi)?
             } else {
-                self.value_counts_under(chunks, field, &full_set)?
+                self.value_counts_under(chunks, field, &full_set, lo, hi)?
             };
             results.push(FacetResult {
                 field: field.to_string(),
@@ -1325,38 +1325,49 @@ impl<'a> IndexReader<'a> {
         let prefix = format!("{field}=");
         let prefix_len = prefix.len();
         let mut dimensions: Vec<String> = Vec::new();
-        let mut dim_counts: Vec<Vec<u64>> = Vec::new();
         let total = self.summary.record_count;
-        let mut has_field = match self.locate_field(field) {
-            None => PosSet::empty(total),
+        let (dim_counts, has_field) = match self.locate_field(field) {
+            None => (Vec::new(), PosSet::empty(total)),
             Some(FieldLocation::Low) => {
                 let mut union = Union::new(total);
                 self.primary
                     .prefix_for_each(prefix.as_bytes(), |kv_bytes, bv| {
                         dimensions
                             .push(String::from_utf8_lossy(&kv_bytes[prefix_len..]).into_owned());
-                        dim_counts.push(bucket_counts(bv, fast, filter_set, &bucket_ranges));
                         union.add_value(bv);
                     })?;
-                union.finish()
+                (
+                    union.bucket_counts(fast, filter_set, &bucket_ranges),
+                    union.finish(),
+                )
             }
             Some(FieldLocation::Mid(idx)) => {
                 let chunk = self.mid_field_in(chunks, idx)?;
                 let mut union = Union::new(total);
                 chunk.for_each(|kv_bytes, bv| {
                     dimensions.push(String::from_utf8_lossy(&kv_bytes[prefix_len..]).into_owned());
-                    dim_counts.push(bucket_counts(bv, fast, filter_set, &bucket_ranges));
                     union.add_value(bv);
                 });
-                union.finish()
+                (
+                    union.bucket_counts(fast, filter_set, &bucket_ranges),
+                    union.finish(),
+                )
             }
             Some(FieldLocation::High(_)) => {
                 return Err(crate::Error::HighCardFacet(field.to_string()));
             }
         };
-        if !fast {
-            has_field.and_assign(filter_set);
-        }
+        // `|has_field ∩ filter|` per bucket; without a filter it is
+        // `has_field`'s own count.
+        let with_field = if fast {
+            None
+        } else {
+            Some(filter_set.bitmap.and_range_counts(
+                &filter_set.data,
+                &[(has_field.bitmap, &has_field.data)],
+                &bucket_ranges,
+            ))
+        };
 
         // Transpose dimension-major counts into bucket-major and derive
         // `unset`. `bucket_total` comes from `filter_set` — in the fast path
@@ -1370,7 +1381,10 @@ impl<'a> IndexReader<'a> {
         for (bucket_i, &(pos_lo, pos_hi)) in bucket_ranges.iter().enumerate() {
             let counts: Vec<u64> = dim_counts.iter().map(|dc| dc[bucket_i]).collect();
             let bucket_total = filter_set.range_cardinality(pos_lo, pos_hi);
-            let with_field = has_field.range_cardinality(pos_lo, pos_hi);
+            let with_field = match &with_field {
+                Some(counts) => counts[bucket_i],
+                None => has_field.range_cardinality(pos_lo, pos_hi),
+            };
             debug_assert!(with_field <= bucket_total);
             buckets.push(Bucket {
                 counts,
@@ -1749,49 +1763,62 @@ impl<'a> IndexReader<'a> {
         ))
     }
 
-    /// Per-value `(value, count)` pairs for `field` restricted to `scope`.
-    /// Walks the field's chunk once, intersecting each value's set with
-    /// `scope`. Errors with [`crate::Error::UnknownField`] /
-    /// [`crate::Error::HighCardFacet`] as appropriate.
+    /// Per-value `(value, count)` pairs for `field` restricted to `scope`,
+    /// which lies inside the window `[lo, hi)`. Collects the field's values
+    /// and counts them all against `scope` in one walk
+    /// ([`treight::Bitmap::and_range_counts`]), where an intersection per
+    /// value would read `scope` once per value. Errors with
+    /// [`crate::Error::UnknownField`] / [`crate::Error::HighCardFacet`] as
+    /// appropriate.
     fn value_counts_under(
         &self,
         chunks: Option<&DecodedChunks>,
         field: &str,
         scope: &PosSet,
+        lo: u32,
+        hi: u32,
     ) -> Result<Vec<(String, u32)>, crate::Error> {
         let location = self
             .locate_field(field)
             .ok_or_else(|| crate::Error::UnknownField(field.to_string()))?;
         let prefix = format!("{field}=");
         let prefix_len = prefix.len();
-        let mut results = Vec::new();
+        let mut names = Vec::new();
 
-        match location {
+        // The scope holds no position outside the window, so counting in the
+        // window is counting everywhere; the window lets the walk stop early.
+        let window = [(lo, hi)];
+        let counts = match location {
             FieldLocation::Low => {
+                let mut values = Vec::new();
                 self.primary
                     .prefix_for_each(prefix.as_bytes(), |kv_bytes, bv| {
-                        let value = String::from_utf8_lossy(&kv_bytes[prefix_len..]).into_owned();
-                        let count = PosSet::value_and(bv, scope).len() as u32;
-                        if count > 0 {
-                            results.push((value, count));
-                        }
+                        names.push(String::from_utf8_lossy(&kv_bytes[prefix_len..]).into_owned());
+                        values.push((bv.desc, bv.data));
                     })?;
+                scope.bitmap.and_range_counts(&scope.data, &values, &window)
             }
             FieldLocation::Mid(idx) => {
                 let chunk = self.mid_field_in(chunks, idx)?;
+                let mut values = Vec::new();
                 chunk.for_each(|kv_bytes, bv| {
-                    let value = String::from_utf8_lossy(&kv_bytes[prefix_len..]).into_owned();
-                    let count = PosSet::value_and(bv, scope).len() as u32;
-                    if count > 0 {
-                        results.push((value, count));
-                    }
+                    names.push(String::from_utf8_lossy(&kv_bytes[prefix_len..]).into_owned());
+                    let bv = BitmapRef::from(bv);
+                    values.push((bv.desc, bv.data));
                 });
+                scope.bitmap.and_range_counts(&scope.data, &values, &window)
             }
             FieldLocation::High(_) => {
                 return Err(crate::Error::HighCardFacet(field.to_string()));
             }
-        }
+        };
 
+        let mut results = Vec::new();
+        for (value, count) in names.into_iter().zip(counts) {
+            if count > 0 {
+                results.push((value, count as u32));
+            }
+        }
         Ok(results)
     }
 
@@ -1842,41 +1869,6 @@ impl<'a> IndexReader<'a> {
         }
 
         Ok(results)
-    }
-}
-
-/// Per-bucket set-position counts for one value's on-disk bitmap.
-///
-/// Fast path (`fast` — nothing else constrains the scope): count directly
-/// on `treight::Bitmap` via `range_cardinality`. Slow path: intersect
-/// the value with `scope`, then count each bucket on the result.
-///
-/// TODO(perf): this calls `range_cardinality` once per bucket, re-walking the
-/// tree from the root ~num_buckets times. The buckets are a contiguous sorted
-/// partition, so a single-pass `treight::Bitmap::range_counts(data, &edges)`
-/// that tallies all buckets in one traversal (skip full sub-trees into their
-/// bucket, descend only at the ~N boundaries) would collapse the histogram's
-/// dominant `skip_subtree` cost (≈40% on a wide-OR + faceted query) from
-/// `(dims+1) × buckets` walks to `dims+1`. Helps `timeline` only — facets'
-/// per-value `len()` is already a single walk. Needs a treight addition.
-fn bucket_counts<'b>(
-    bv: impl Into<BitmapRef<'b>>,
-    fast: bool,
-    scope: &PosSet,
-    bucket_ranges: &[(u32, u32)],
-) -> Vec<u64> {
-    let bv = bv.into();
-    if fast {
-        bucket_ranges
-            .iter()
-            .map(|&(lo, hi)| bv.desc.range_cardinality(bv.data, lo..hi))
-            .collect()
-    } else {
-        let set = PosSet::value_and(bv, scope);
-        bucket_ranges
-            .iter()
-            .map(|&(lo, hi)| set.range_cardinality(lo, hi))
-            .collect()
     }
 }
 
@@ -2024,15 +2016,6 @@ impl PosSet {
         }
     }
 
-    /// The intersection of an on-disk value bitmap with `other`, read from
-    /// the value's bytes in place rather than from a copy of them.
-    fn value_and<'b>(bv: impl Into<BitmapRef<'b>>, other: &Self) -> Self {
-        let bv = bv.into();
-        let mut data = Vec::new();
-        let bitmap = bv.desc.and(bv.data, &other.bitmap, &other.data, &mut data);
-        Self { bitmap, data }
-    }
-
     /// A set built from positions in **ascending** order (high-card scan).
     fn from_sorted(positions: Vec<u32>, universe: u32) -> Self {
         let mut data = Vec::new();
@@ -2137,6 +2120,44 @@ impl<'a> Union<'a> {
     /// Add a set already built.
     fn add_set(&mut self, set: PosSet) {
         self.sets.push(set);
+    }
+
+    /// Per-bucket counts of each value added so far, in the order added.
+    ///
+    /// Fast path (`fast` — nothing constrains the scope): count directly on
+    /// each value's bitmap via `range_cardinality`. Otherwise every value is
+    /// counted under `scope` in one walk
+    /// ([`treight::Bitmap::and_range_counts`]), with no intersection built.
+    ///
+    /// TODO(perf): the fast path calls `range_cardinality` once per bucket,
+    /// re-walking the tree from the root ~num_buckets times; one multi-range
+    /// walk per value would tally all buckets at once.
+    fn bucket_counts(
+        &self,
+        fast: bool,
+        scope: &PosSet,
+        bucket_ranges: &[(u32, u32)],
+    ) -> Vec<Vec<u64>> {
+        let mut dims = Vec::with_capacity(self.values.len());
+        if fast {
+            for &(desc, data) in &self.values {
+                dims.push(
+                    bucket_ranges
+                        .iter()
+                        .map(|&(lo, hi)| desc.range_cardinality(data, lo..hi))
+                        .collect(),
+                );
+            }
+            return dims;
+        }
+        let counts = scope
+            .bitmap
+            .and_range_counts(&scope.data, &self.values, bucket_ranges);
+        let n = bucket_ranges.len();
+        for k in 0..self.values.len() {
+            dims.push(counts[k * n..(k + 1) * n].to_vec());
+        }
+        dims
     }
 
     /// The union of every input; the empty set when there was none.
