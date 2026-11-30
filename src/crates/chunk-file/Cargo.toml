@@ -11,3 +11,6 @@ workspace = true
 zerocopy = { workspace = true, features = ["derive"] }
 crc32fast = { workspace = true }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

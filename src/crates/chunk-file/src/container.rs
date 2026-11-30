@@ -56,7 +56,7 @@
 use std::collections::HashSet;
 use std::io::{Seek, SeekFrom, Write};
 
-use crate::{ChunkId, END_MARKER_ID, Toc, TocEntry, TocWriter};
+use crate::{Bytes, ChunkId, END_MARKER_ID, Toc, TocEntry, TocWriter};
 use zerocopy::IntoBytes;
 
 /// Fixed header size: magic(4) + version(4) + num_chunks(4).
@@ -118,7 +118,8 @@ pub enum Error {
         actual: u32,
     },
 
-    /// Underlying I/O failed (streaming writer).
+    /// Underlying I/O failed: the streaming writer's sink, or a read of
+    /// an [`Image`](crate::Image), including one that came back short.
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
@@ -137,14 +138,15 @@ fn encode_header(magic: [u8; 4], version: u32, num_chunks: u32) -> [u8; HEADER_S
 
 // ── Reader ──────────────────────────────────────────────────────
 
-/// Zero-copy view over a container file (typically an mmap).
+/// Zero-copy view over a container file: a slice (typically an mmap) or
+/// an [`Image`](crate::Image) read on demand.
 ///
 /// [`open`](Container::open) parses only the header and TOC, borrowing
 /// the TOC in place instead of materializing it; payloads are resolved
-/// and CRC-verified lazily, per chunk, so an mmap'd file is only paged
-/// in where it is actually read.
+/// and CRC-verified lazily, per chunk, so a file is only read (or, for a
+/// mapping, paged in) where it is actually read.
 pub struct Container<'a> {
-    data: &'a [u8],
+    data: Bytes<'a>,
     toc: Toc<'a>,
 }
 
@@ -156,18 +158,26 @@ impl<'a> Container<'a> {
     /// starting there (the coordinate space [`StreamingWriter`]
     /// established at write time).
     pub fn open(data: &'a [u8], magic: &[u8; 4], version: u32) -> Result<Self, Error> {
-        if data.len() < HEADER_SIZE {
-            return Err(Error::TooShort(data.len(), HEADER_SIZE));
+        Self::open_bytes(Bytes::Slice(data), magic, version)
+    }
+
+    /// [`open`](Container::open) over any [`Bytes`]: reads the header and
+    /// the TOC only.
+    pub fn open_bytes(data: Bytes<'a>, magic: &[u8; 4], version: u32) -> Result<Self, Error> {
+        let len = data.len();
+        if len < HEADER_SIZE {
+            return Err(Error::TooShort(len, HEADER_SIZE));
         }
-        if &data[0..4] != magic {
+        let header = read(data, 0..HEADER_SIZE)?;
+        if &header[0..4] != magic {
             return Err(Error::BadMagic);
         }
-        let file_version = u32::from_le_bytes(data[4..8].try_into().unwrap());
+        let file_version = u32::from_le_bytes(header[4..8].try_into().unwrap());
         if file_version != version {
             return Err(Error::UnsupportedVersion(file_version));
         }
 
-        let num_chunks = u32::from_le_bytes(data[8..12].try_into().unwrap());
+        let num_chunks = u32::from_le_bytes(header[8..12].try_into().unwrap());
         // Both writers refuse to produce a chunkless container, so a
         // zero here is corruption (or a foreign file), not a valid
         // degenerate case.
@@ -179,13 +189,16 @@ impl<'a> Container<'a> {
         // Defense in depth: a corrupted header claiming u32::MAX chunks
         // would otherwise demand a ≈48 GiB TOC. Each TOC entry is 12
         // bytes, so the on-disk body bounds the legal value.
-        let max_chunks = data.len().saturating_sub(HEADER_SIZE) / size_of::<TocEntry>();
+        let max_chunks = len.saturating_sub(HEADER_SIZE) / size_of::<TocEntry>();
         if num_chunks as usize > max_chunks {
             return Err(Error::Malformed(format!(
                 "num_chunks ({num_chunks}) exceeds plausible maximum ({max_chunks})"
             )));
         }
-        let toc = Toc::parse(data, HEADER_SIZE, num_chunks)?;
+        // Bounded by the check above; past the end of the file the TOC
+        // parse reports it.
+        let toc_end = (HEADER_SIZE + Toc::byte_size(num_chunks as usize)).min(len);
+        let toc = Toc::parse_within(read(data, 0..toc_end)?, len, HEADER_SIZE, num_chunks)?;
 
         Ok(Self { data, toc })
     }
@@ -196,7 +209,8 @@ impl<'a> Container<'a> {
     /// ([`chunk_unverified`](Self::chunk_unverified)), so corruption
     /// can't reach a deserializer.
     pub fn chunk(&self, id: ChunkId) -> Result<&'a [u8], Error> {
-        let (payload, crc_bytes) = self.span(id)?;
+        let span = self.span(id)?.read()?;
+        let (payload, crc_bytes) = span.split_at(span.len() - CRC_LEN);
         let expected = u32::from_le_bytes(crc_bytes.try_into().unwrap());
         let actual = crc32fast::hash(payload);
         if actual != expected {
@@ -209,18 +223,19 @@ impl<'a> Container<'a> {
         Ok(payload)
     }
 
-    /// Resolve a chunk's payload bytes from the TOC without hashing them:
-    /// the span's bounds and the presence of its crc32 trailer are
+    /// Resolve a chunk's payload from the TOC without reading or hashing
+    /// it: the span's bounds and the presence of its crc32 trailer are
     /// checked, no payload byte is read. For payloads whose reader
     /// verifies integrity itself, piece by piece (for example a payload
     /// of independently checksummed frames read one frame at a time),
     /// where hashing the whole payload would read every page of it.
-    pub fn chunk_unverified(&self, id: ChunkId) -> Result<&'a [u8], Error> {
-        Ok(self.span(id)?.0)
+    pub fn chunk_unverified(&self, id: ChunkId) -> Result<Bytes<'a>, Error> {
+        let span = self.span(id)?;
+        Ok(span.get(0..span.len() - CRC_LEN).expect("within the span"))
     }
 
-    /// A chunk's payload and crc32 trailer, bounds-checked.
-    fn span(&self, id: ChunkId) -> Result<(&'a [u8], &'a [u8]), Error> {
+    /// A chunk's span, payload and crc32 trailer, bounds-checked.
+    fn span(&self, id: ChunkId) -> Result<Bytes<'a>, Error> {
         let meta = self.toc.get(id).ok_or(Error::ChunkNotFound { id })?;
         // `Toc::parse` validated bounds and monotonicity, so the span is
         // in-bounds; the checked slicing keeps this panic-free
@@ -237,7 +252,7 @@ impl<'a> Container<'a> {
                 id_str(id)
             )));
         }
-        Ok(span.split_at(span.len() - CRC_LEN))
+        Ok(span)
     }
 
     /// Whether a chunk with `id` exists in the TOC (no CRC check).
@@ -254,6 +269,20 @@ impl<'a> Container<'a> {
     pub fn chunk_meta(&self, id: ChunkId) -> Option<crate::ChunkMeta> {
         self.toc.get(id)
     }
+
+    /// The container's length in bytes.
+    pub fn len(&self) -> usize {
+        self.data.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.data.is_empty()
+    }
+}
+
+/// The bytes of `range` of `data`, which the caller bounds.
+fn read(data: Bytes<'_>, range: std::ops::Range<usize>) -> Result<&[u8], Error> {
+    Ok(data.get(range).expect("bounded by the caller").read()?)
 }
 
 impl std::fmt::Debug for Container<'_> {
@@ -757,14 +786,20 @@ mod tests {
     fn chunk_unverified_resolves_the_payload_without_its_crc() {
         let clean = build(&[(*b"AAAA", b"some payload bytes"), (*b"BBBB", b"other")]);
         let c = Container::open(&clean, &MAGIC, VERSION).unwrap();
-        assert_eq!(c.chunk_unverified(*b"AAAA").unwrap(), b"some payload bytes");
+        assert_eq!(
+            c.chunk_unverified(*b"AAAA").unwrap().read().unwrap(),
+            b"some payload bytes"
+        );
         // A flipped payload byte comes back as stored: the caller verifies.
         let at = clean.windows(5).position(|w| w == b"other").unwrap();
         let mut corrupt = clean.clone();
         corrupt[at] ^= 0x01;
         let cc = Container::open(&corrupt, &MAGIC, VERSION).unwrap();
         assert!(matches!(cc.chunk(*b"BBBB"), Err(Error::CrcMismatch { .. })));
-        assert_eq!(cc.chunk_unverified(*b"BBBB").unwrap(), b"nther");
+        assert_eq!(
+            cc.chunk_unverified(*b"BBBB").unwrap().read().unwrap(),
+            b"nther"
+        );
         assert!(matches!(
             c.chunk_unverified(*b"NOPE"),
             Err(Error::ChunkNotFound { .. })

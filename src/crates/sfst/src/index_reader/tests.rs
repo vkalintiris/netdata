@@ -29,7 +29,7 @@ use crate::{
 
 const TRACE: [u8; 16] = [7u8; 16];
 
-fn sid(b: u8) -> SpanId {
+pub(crate) fn sid(b: u8) -> SpanId {
     SpanId::from([b; 8])
 }
 
@@ -38,7 +38,7 @@ fn sid(b: u8) -> SpanId {
 /// timestamps are assigned, so row order == start order). Attribute
 /// fields stay empty — the tests exercise ids, parents, and row scalars,
 /// not facets.
-fn trace_file(rows: &[(SpanId, SpanId)]) -> Vec<u8> {
+pub(crate) fn trace_file(rows: &[(SpanId, SpanId)]) -> Vec<u8> {
     trace_file_with_bloom(rows, None)
 }
 

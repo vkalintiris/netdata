@@ -18,7 +18,7 @@ use crate::*;
 /// primary chunk as one zstd stream each, and framed (one key per block
 /// with their block index, one field per group with its index), so a test
 /// checks both layouts give the same answers.
-fn both_layouts(build: fn() -> Vec<u8>) -> [Vec<u8>; 2] {
+pub(super) fn both_layouts(build: fn() -> Vec<u8>) -> [Vec<u8>; 2] {
     let with = |block_key_bytes, group_value_bytes| {
         crate::high_index::with_block_key_bytes(block_key_bytes, || {
             crate::primary_index::with_group_value_bytes(group_value_bytes, build)
@@ -73,7 +73,7 @@ fn one_per_second(n: u32) -> Histogram {
 ///
 /// `level` (low-card): `info` at positions 0, 2, 4; `error` at 1, 3, 5.
 /// `service` (low-card): `api` at 0, 1, 2; `worker` at 3, 4, 5.
-fn query_fixture() -> Vec<u8> {
+pub(super) fn query_fixture() -> Vec<u8> {
     let mut data = Vec::new();
     let lvl_info = treight::Bitmap::from_sorted_iter([0, 2, 4].into_iter(), 6, &mut data);
     let lvl_info_data = std::mem::take(&mut data);
@@ -495,7 +495,7 @@ fn timeline_grid_before_file_yields_leading_zero_buckets() {
 /// `lang` (low-card, multi-valued): log 0 carries BOTH `en` and `fr`,
 /// log 1 carries `en`, log 2 has no `lang` at all.
 /// `svc` (low-card): `a` at positions 0, 2; `b` at 1.
-fn multivalued_fixture() -> Vec<u8> {
+pub(super) fn multivalued_fixture() -> Vec<u8> {
     let mut data = Vec::new();
     let lang_en = treight::Bitmap::from_sorted_iter([0, 1].into_iter(), 3, &mut data);
     let lang_en_data = std::mem::take(&mut data);
@@ -828,7 +828,7 @@ fn timeline_absent_field_routes_all_logs_to_unset() {
 /// `lvl` (low-card): `hi` at positions 0..=4 (5/6 → stored as the
 /// complement `{5}`, inverted), `lo` at position 5.
 /// `svc` (low-card): `a` at 0,1,2; `b` at 3,4,5.
-fn complemented_fixture() -> Vec<u8> {
+pub(super) fn complemented_fixture() -> Vec<u8> {
     let mut data = Vec::new();
     // `lvl=hi` covers 5 of 6 → store the complement {5} as an inverted bitmap.
     let lvl_hi = treight::Bitmap::from_sorted_iter_complemented([5].into_iter(), 6, &mut data);
@@ -1065,7 +1065,7 @@ fn bitmap_value(positions: &[u32], universe: u32) -> BitmapValue {
 /// - `level` (Low):  info @ {0,2,4}, error @ {1,3,5}.
 /// - `host`  (Mid):  web1 @ {0,1}, web2 @ {2,3}, db1 @ {4,5}.
 /// - `trace` (High): aaa @ {0,1}, bbb @ {2,3}, ccc @ {4,5} (via stream batch).
-fn tiered_fixture() -> Vec<u8> {
+pub(super) fn tiered_fixture() -> Vec<u8> {
     const N: u32 = 6;
 
     let primary_entries = vec![

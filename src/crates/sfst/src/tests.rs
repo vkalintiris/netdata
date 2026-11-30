@@ -8,6 +8,8 @@
 //!   outside this tree import it (`registry/tests.rs` —
 //!   `crate::tests::fixture::FixtureWriter`), which a private `mod`
 //!   could not serve.
+//! - `image` — a file read on demand answers every accessor as the same
+//!   bytes in memory do, corrupted files included (tests/image.rs).
 //! - `materialize` — materialized-row label correctness
 //!   (tests/materialize.rs).
 //! - `query` — the `IndexReader` query API: `matched_count`,
@@ -19,6 +21,7 @@
 //!   conjunction, duration bounds, work counting, and the
 //!   rank-bounded-extraction proof (tests/trace_plan.rs).
 pub mod fixture;
+mod image;
 mod materialize;
 mod query;
 mod round_trip;
