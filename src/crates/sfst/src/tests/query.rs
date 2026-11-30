@@ -25,6 +25,15 @@ fn bfq(reader: &IndexReader<'_>, filter: Filter, query: &str) -> BitmapFilter {
     reader.compile_filter(&filter, Some(query)).unwrap()
 }
 
+/// The per-second count table of `n` logs one second apart from
+/// `1_700_000_000` s, as the writer derives it from their timestamps.
+fn one_per_second(n: u32) -> Histogram {
+    Histogram {
+        timestamps: (0..n).map(|i| 1_700_000_000 + i).collect(),
+        counts: (1..=n).collect(),
+    }
+}
+
 /// Synthetic SFST for query tests. 6 logs, 1 second apart.
 ///
 /// `level` (low-card): `info` at positions 0, 2, 4; `error` at 1, 3, 5.
@@ -81,10 +90,7 @@ fn query_fixture() -> Vec<u8> {
         content_meta: Vec::new(),
     };
     let metadata = Metadata {
-        histogram: Histogram {
-            timestamps: vec![1_700_000_000],
-            counts: vec![6],
-        },
+        histogram: one_per_second(6),
         id_ranges: IdRanges {
             low_end: KvId(4),
             mid_end: KvId(4),
@@ -490,10 +496,7 @@ fn multivalued_fixture() -> Vec<u8> {
         content_meta: Vec::new(),
     };
     let metadata = Metadata {
-        histogram: Histogram {
-            timestamps: vec![1_700_000_000],
-            counts: vec![3],
-        },
+        histogram: one_per_second(3),
         id_ranges: IdRanges {
             low_end: KvId(4),
             mid_end: KvId(4),
@@ -815,10 +818,7 @@ fn complemented_fixture() -> Vec<u8> {
         content_meta: Vec::new(),
     };
     let metadata = Metadata {
-        histogram: Histogram {
-            timestamps: vec![1_700_000_000],
-            counts: vec![6],
-        },
+        histogram: one_per_second(6),
         id_ranges: IdRanges {
             low_end: KvId(4),
             mid_end: KvId(4),
@@ -1040,10 +1040,7 @@ fn tiered_fixture() -> Vec<u8> {
         content_meta: Vec::new(),
     };
     let metadata = Metadata {
-        histogram: Histogram {
-            timestamps: vec![1_700_000_000],
-            counts: vec![6],
-        },
+        histogram: one_per_second(6),
         id_ranges: IdRanges {
             low_end: KvId(2),
             mid_end: KvId(5),
@@ -1381,10 +1378,7 @@ fn two_per_tier_fixture() -> Vec<u8> {
         content_meta: Vec::new(),
     };
     let metadata = Metadata {
-        histogram: Histogram {
-            timestamps: vec![1_700_000_000],
-            counts: vec![N],
-        },
+        histogram: one_per_second(N),
         id_ranges: IdRanges {
             low_end: KvId(2),
             mid_end: KvId(6),
