@@ -1,0 +1,123 @@
+//! Rewrite SFST files with their large high-card dictionaries framed in
+//! blocks and indexed (`HF{i}` as independent zstd frames, plus `HX{i}`;
+//! `src/crates/sfst/FORMAT.md`), every other chunk copied byte for byte. A
+//! development tool: it converts existing test data without the WAL files
+//! it came from.
+//!
+//! ```text
+//! cargo run -p sfst --features test-util --example reframe -- IN OUT
+//! cargo run -p sfst --features test-util --example reframe -- --block-bytes 16384 --sizes-only IN...
+//! ```
+//!
+//! With one input file and an output path, writes the output. With
+//! `--sizes-only`, writes nothing and prints, per input file, its size and
+//! the size it would have reframed (`--block-bytes` sets the block size, by
+//! default the writer's). A dictionary already framed is framed again from
+//! its decoded bytes, and an existing `HX{i}` is replaced.
+
+use std::path::PathBuf;
+
+use chunk_file::container::{Container, HEADER_SIZE, StreamingWriter};
+use clap::Parser;
+
+#[derive(Parser)]
+#[command(
+    name = "reframe",
+    about = "Frame and index the large dictionaries of SFST files"
+)]
+struct Cli {
+    /// Key bytes per block.
+    #[arg(long, default_value_t = sfst::BLOCK_KEY_BYTES)]
+    block_bytes: usize,
+    /// Print the sizes before and after instead of writing a file.
+    #[arg(long)]
+    sizes_only: bool,
+    /// The input file, then the output path; with `--sizes-only`, input
+    /// files only.
+    #[arg(required = true)]
+    paths: Vec<PathBuf>,
+}
+
+/// The id of `HF{i}`'s index chunk (`HX` and the same index bytes).
+fn index_id(id: [u8; 4]) -> Option<[u8; 4]> {
+    (id[..2] == *b"HF").then_some([b'H', b'X', id[2], id[3]])
+}
+
+/// A file's chunks, in order, as id and payload.
+type Chunks = Vec<([u8; 4], Vec<u8>)>;
+
+/// The input file rewritten: (its chunks, in order, as id and payload).
+fn reframe(data: &[u8], block_bytes: usize) -> Result<Chunks, Box<dyn std::error::Error>> {
+    let magic: [u8; 4] = data[..4].try_into()?;
+    let version = u32::from_le_bytes(data[4..8].try_into()?);
+    let num_chunks = u32::from_le_bytes(data[8..12].try_into()?);
+    let container = Container::open(data, &magic, version)?;
+    let toc = chunk_file::Toc::parse(data, HEADER_SIZE, num_chunks)?;
+    let mut out = Vec::new();
+    for meta in toc.iter() {
+        if meta.id[..2] == *b"HX" {
+            // Rebuilt from its field below.
+            continue;
+        }
+        let payload = container.chunk(meta.id)?;
+        match index_id(meta.id) {
+            Some(hx) => match sfst::reframe_high_field(payload, block_bytes)? {
+                Some((framed, index)) => {
+                    // Old readers decode the whole payload: it must stay the
+                    // same bytes.
+                    if zstd::decode_all(&framed[..])? != zstd::decode_all(payload)? {
+                        return Err("a reframed dictionary decodes to other bytes".into());
+                    }
+                    out.push((meta.id, framed));
+                    out.push((hx, index));
+                }
+                None => out.push((meta.id, payload.to_vec())),
+            },
+            None => out.push((meta.id, payload.to_vec())),
+        }
+    }
+    Ok(out)
+}
+
+/// Bytes of a container holding `chunks`: header, TOC with its end entry,
+/// and each payload with its CRC.
+fn container_size(chunks: &[([u8; 4], Vec<u8>)]) -> usize {
+    HEADER_SIZE + 12 * (chunks.len() + 1) + chunks.iter().map(|(_, p)| p.len() + 4).sum::<usize>()
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let cli = Cli::parse();
+    if cli.sizes_only {
+        for path in &cli.paths {
+            let data = std::fs::read(path)?;
+            let chunks = reframe(&data, cli.block_bytes)?;
+            println!(
+                "{}\t{}\t{}",
+                path.display(),
+                data.len(),
+                container_size(&chunks)
+            );
+        }
+        return Ok(());
+    }
+    let [input, output] = cli.paths.as_slice() else {
+        return Err("expected an input file and an output path".into());
+    };
+    let data = std::fs::read(input)?;
+    let chunks = reframe(&data, cli.block_bytes)?;
+    let magic: [u8; 4] = data[..4].try_into()?;
+    let version = u32::from_le_bytes(data[4..8].try_into()?);
+    let tmp = output.with_extension("reframe-tmp");
+    let file = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
+    let mut writer = StreamingWriter::new(file, magic, version, chunks.len() as u32)?;
+    for (id, payload) in &chunks {
+        writer.write_chunk(*id, payload)?;
+    }
+    let file = writer.finish()?;
+    file.into_inner().map_err(|e| e.into_error())?.sync_all()?;
+    std::fs::rename(&tmp, output)?;
+
+    // The output must open as a query reader does.
+    sfst::IndexReader::open(&std::fs::read(output)?)?;
+    Ok(())
+}

@@ -17,7 +17,8 @@ Normative sources (the code this document restates): the container
 and chunk ids `src/crates/sfst/src/lib.rs`; the writer
 `src/crates/sfst/src/{writer.rs,index_writer.rs}`; the readers
 `src/crates/sfst/src/{reader.rs,index_reader.rs,index_reader/session.rs}`;
-payload types `src/crates/sfst/src/schema.rs`; the trace chunks
+payload types `src/crates/sfst/src/schema.rs`; the dictionary framing
+and its block index `src/crates/sfst/src/high_index.rs`; the trace chunks
 `src/crates/sfst/src/{trace_index.rs,trace_bloom.rs,span_extras.rs,trace_rollup.rs}`;
 the in-tree producer `src/crates/ng-index/src/indexing.rs`.
 
@@ -44,7 +45,14 @@ Every chunk body carries a trailing crc32 (`crc32fast`,
 i.e. IEEE) computed over the payload bytes — the stored (compressed)
 form, excluding the 4-byte CRC itself. The TOC's per-chunk span covers
 `payload_len + 4`. Readers verify the CRC on every chunk access and
-reject a mismatching chunk with `Error::CorruptIndex`. This framing
+reject a mismatching chunk with `Error::CorruptIndex`, with one
+exception: a reader that decodes single blocks of a framed `HF{i}`
+through its `HX{i}` index does not hash the `HF{i}` payload (that would
+read every page of it); it relies on the content checksum each frame
+carries, verified as the frame is decoded (see
+[§ `HF{i}`](#hfi--high-card-field-columnar)). Every other read of
+`HF{i}`, and every read of every other chunk, `HX{i}` included,
+verifies the CRC. This framing
 (header + TOC + per-chunk CRC) is the shared
 `chunk_file::container` format, also used by the otel catalog
 (magic `NCAT`).
@@ -126,6 +134,7 @@ within its tier in the trailing bytes.
     "TRSS"      TraceRollupStats  (per-row rollup stats)      No (optional)
     "MF{hi}{lo}" PrefixMap<BitmapValue>  (mid-card field)     No (one per mid field)
     "HF{hi}{lo}" HighField  (high-card field, columnar SoA)   No (one per high field)
+    "HX{hi}{lo}" HighFieldIndex  (block index of HF{i})       No (one per framed HF{i})
     "SB0{N}"    StreamBatch  (stream-batch N, fixed-width arena)  Yes (at least 1)
 
 The per-row column chunks (`OBTS`/`TRCE`/`SPAN`/`FLAG`/`DRAC`/`PSPN`/`DURN`) are
@@ -297,14 +306,16 @@ traces indexing (log trace ids are correlation ids, not a grouping key);
 logs indexing emits none of them.
 
 The rows are listed in the order the canonical producer emits chunk
-bodies. This order is **not** part of the format contract — readers
+bodies (`HX{i}`, when present, directly after its `HF{i}`). This
+order is **not** part of the format contract — readers
 resolve chunks through the TOC and must not assume positions (see
 above) — but the producer puts `SUMR`, `META`, `TIMS`, `PRIM` (the
 chunks a query open always needs: `SUMR` first so a recovery-only
 reader can stop after the summary; `IndexReader::open` decodes
 `SUMR`+`META`+`PRIM` eagerly) into a hot prefix, ahead of the cold
 region — the per-row columns and trace chunks, then the mid/high field
-chunks (read only when a field is filtered or faceted) and the stream
+chunks and the high fields' block indexes (read only when a field is
+filtered, faceted, searched or its values printed) and the stream
 batches (read only when materializing rows). `PRIM` closes the prefix;
 everything after it, fields and batches included, is one contiguous
 cold suffix (`ChunkReader::cold_region` = end of `PRIM`'s span to EOF)
@@ -322,6 +333,9 @@ Indexed ids:
   struct-of-arrays — *not* an FST, because FSTs compress poorly at
   high cardinality. See [§ `HF{i}`](#hfi--high-card-field-columnar)
   for the schema.
+- `"HX{hi}{lo}"` is `[b'H', b'X', hi, lo]`, the same index bytes as
+  the `HF{i}` it indexes. Present only for a framed `HF{i}`. See
+  [§ `HX{i}`](#hxi--block-index-of-a-framed-high-card-field).
 - `"SB0{N}"` is the 4 bytes `[b'S', b'B', b'0', b'0' + N]` for
   `N` in `0..MAX_STREAM_BATCHES` (currently 8). The trailing byte is
   an ASCII digit so the ids are human-readable when dumping the TOC.
@@ -575,6 +589,97 @@ as `CorruptIndex`. The write
 side (`HighField::for_write`) leaves it unbuilt — that value exists only
 to be packed, not read.
 
+#### Framing
+
+The payload is always `zstd(bincode(HighField))`: decompressed as one
+zstd stream, it is the standard bincode of the field. A writer may
+compress those bytes as several independent zstd frames, concatenated
+in order. The zstd stream decoder reads concatenated frames as one
+stream, so a reader that decodes the whole payload (`ChunkReader::high_field`,
+and every reader written before framing existed) sees the same bytes
+either way.
+
+The canonical writer frames a dictionary when it has at least two
+blocks, and writes it as one stream otherwise. A **block** is a run of
+consecutive keys: keys are added to the current block in order, and a
+key that would take a non-empty block past `BLOCK_KEY_BYTES` (64 KiB of
+key bytes, `src/crates/sfst/src/high_index.rs`) starts the next one. A
+single key longer than that is a block of its own. With this rule a
+dictionary has at least two blocks exactly when it has at least two
+keys and more than 64 KiB of key bytes, whatever its key order.
+
+A framed payload has `3 × blocks + 3` frames, each over one piece of
+the serialized bytes, in this order:
+
+    [keys_blob length]  [keys of block 0] … [keys of block B−1]
+    [key count]         [key_lens of block 0] … [key_lens of block B−1]
+    [key count]         [masks of block 0] … [masks of block B−1]
+
+The three bincode length prefixes (one varint each) are tiny frames of
+their own, so each block's three frames hold that block's keys, key
+lengths (bincode varints) and masks and nothing else. Every frame is
+compressed at the level the chunk is (1) and carries its content size
+and zstd's content checksum (the frame's XXH64 trailer, 4 bytes). A
+decoder verifies the checksum, so a reader that decodes one block's
+frames verifies exactly the bytes it reads; a reader of the whole
+payload verifies the chunk's CRC and, through the zstd decoder, every
+frame's checksum too.
+
+### `HX{i}` — Block index of a framed high-card field
+
+Optional; present only for a framed `HF{i}`, and written directly after
+it. A reader that does not know it reads `HF{i}` whole, as above. It
+lets a reader decode one block alone: find a key, turn a key ordinal
+(a `KvId`'s offset within the field) into its key, or walk all keys
+holding one block at a time.
+
+    pub struct HighFieldIndex {
+        key_count:       u32,       // keys in the dictionary
+        first_ordinals:  Vec<u32>,  // per block: ordinal of its first key
+        key_byte_starts: Vec<u64>,  // per block: offset of its first key byte
+                                    //   in keys_blob; then keys_blob's length
+        keys_frames:     Vec<u64>,  // per block: payload offset of its keys
+                                    //   frame; then the end of the last one
+        lens_frames:     Vec<u64>,  // the same for the key_lens frames
+        masks_frames:    Vec<u64>,  // the same for the masks frames; the last
+                                    //   entry is the payload's length
+        separator_lens:  Vec<u32>,  // per block: length of its separator
+        separators:      Vec<u8>,   // the separators, concatenated
+    }
+
+Offsets are relative to the start of the `HF{i}` payload (the chunk's
+bytes before its CRC trailer). A block reader resolves that payload from
+the TOC without hashing it and opens the index using only its length;
+it reads a frame's bytes only to decode that frame. Block `b`'s frames are
+`payload[keys_frames[b]..keys_frames[b+1]]` and likewise for the other
+two sections; its ordinals run from `first_ordinals[b]` to the next
+block's first ordinal (or `key_count`). Block 0's separator is empty;
+block `b > 0`'s is the shortest prefix of its first key that is greater
+than the previous block's last key. A key can only be in the last block
+whose separator is not greater than it.
+
+A reader validates the index when it opens it and every block it
+decodes, and rejects a mismatch with `Error::CorruptIndex`:
+
+- an `HX{i}` without its `HF{i}`;
+- no blocks, or arrays whose lengths disagree with the block count;
+- ordinals not starting at 0, not strictly increasing, or reaching
+  `key_count` (every block holds a key); key byte offsets not starting
+  at 0 or decreasing;
+- frame offsets not strictly increasing within a section, a section
+  starting before the previous one ends, or the last offset other than
+  the payload's length;
+- separator lengths that disagree with the separator bytes, a non-empty
+  first separator, or separators not strictly increasing;
+- a block frame without a content checksum, or whose checksum does not
+  match;
+- a block frame that does not decode, or decodes to other than the
+  index says: keys whose length is not the block's key bytes, key
+  lengths that are not exactly the block's key count of `u32` varints or
+  do not sum to its key bytes, masks other than one per key;
+- a block whose first key is below its separator, or whose last key is
+  not below the next block's separator.
+
 ### `TIMS` — Per-log timestamps
 
 `Vec<i64>` of nanosecond timestamps in chronological order,
@@ -680,6 +785,10 @@ All chunk payloads go through:
     serialized = bincode::serde::encode_to_vec(value, bincode::config::standard())
     payload    = zstd::encode_all(serialized, level)
 
+A framed `HF{i}` is the one exception to the single zstd stream: the
+same serialized bytes, compressed as several frames (see
+[§ `HF{i}`](#hfi--high-card-field-columnar)).
+
 The packing is internal to the crate: the writer hands typed payloads
 to `ChunkWriter`, which packs FST chunks (PRIM, `MF{i}`) at an
 elevated zstd level (3) and everything else at the default level (1).
@@ -688,7 +797,8 @@ self-describing, so readers decode any level.
 
 Container-level integrity is the per-chunk crc32 trailer (see
 [§ File Layout](#file-layout)): every chunk access verifies the
-stored bytes before they reach the zstd decoder. TOC corruption is
+stored bytes before they reach the zstd decoder, except the block reads
+of a framed `HF{i}`, where each frame's content checksum does it. TOC corruption is
 caught at parse (see [§ Table of Contents](#table-of-contents)); a
 flip that still parses resolves the wrong span, whose CRC then fails
 to match.
@@ -712,9 +822,13 @@ existing chunk's bincode layout, a file without it simply omits it,
 and a reader that does not know it reads the rest unchanged. Adding
 one therefore needs **no version bump**. The optional per-row columns,
 the `TIDX` trace_id index, the `TBLM` trace-id bloom, the
-`EVNB`/`LNKB` span event/link structures, and the `TRSU`/`TRSS` trace
-rollup and its stats (see [§ Chunk Ids](#chunk-ids)) follow exactly this
-rule.
+`EVNB`/`LNKB` span event/link structures, the `TRSU`/`TRSS` trace
+rollup and its stats, and the `HX{i}` dictionary block indexes (see
+[§ Chunk Ids](#chunk-ids)) follow exactly this rule.
+
+The framing of `HF{i}` is not a payload change: the decompressed bytes
+are the same, only how they are compressed differs, and a zstd stream
+decoder reads both (see [§ `HF{i}`](#hfi--high-card-field-columnar)).
 
 ### When to bump the version
 
