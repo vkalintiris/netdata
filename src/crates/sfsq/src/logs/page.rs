@@ -94,8 +94,8 @@ impl PageShard {
 
     /// Map: evaluate one file's page candidates against the query.
     ///
-    /// Intersects the filter with the window, tags each matching position
-    /// with its [`Cursor`], and splits at `anchor` (exclusive): the candidates
+    /// Intersects the filter with the window and splits the matches at
+    /// `anchor` (exclusive), as [`Cursor`]s: the candidates
     /// are the matches on `query.direction`'s side, ordered closest-to-anchor
     /// first and optionally truncated to `bound`; `has_opposite` records
     /// whether any match falls on the other side. `anchor == None` starts at
@@ -127,49 +127,103 @@ impl PageShard {
         let matched = file.matched_positions(filter, query.grid.range_ns())?;
         let timestamps = file.timestamps()?;
 
-        // Cursors for every match, ascending — within a file, position order
-        // is cursor order (timestamps are chronological and `seq`/`part`
-        // are constant). A matched position with no timestamp would mean the
-        // file's chunks disagree (corrupt SFST); fail so the caller skips
-        // this source rather than emitting a bogus epoch-0 cursor.
+        // A matched position with no timestamp would mean the file's chunks
+        // disagree (corrupt SFST); fail so the caller skips this source
+        // rather than emitting a bogus epoch-0 cursor. Only the positions
+        // read are checked: with a bound, those the anchor search probes and
+        // the candidates kept.
         //
         // Defensive — unreachable today: `matched_positions` clamps the match
         // set to `[lo, hi)` with `hi <= timestamps.len()` (the window is
         // resolved against this same timestamps chunk via `range_positions`),
         // so every matched position is in range. Kept as a guard against a
         // future `matched_positions` that stops clamping.
-        let ascending: Vec<Cursor> = matched
-            .into_iter()
-            .map(|position| {
-                let timestamp_ns = timestamps.at(position).ok_or_else(|| {
-                    sfst::Error::CorruptIndex(format!(
-                        "matched position {position} has no timestamp \
-                         (file_seq={seq}, part={part:?})"
-                    ))
-                })?;
-                Ok(Cursor {
-                    timestamp_ns,
-                    file_seq: seq,
-                    part,
-                    position,
-                })
+        let cursor_at = |position: u32| {
+            let timestamp_ns = timestamps.at(position).ok_or_else(|| {
+                sfst::Error::CorruptIndex(format!(
+                    "matched position {position} has no timestamp \
+                     (file_seq={seq}, part={part:?})"
+                ))
+            })?;
+            Ok(Cursor {
+                timestamp_ns,
+                file_seq: seq,
+                part,
+                position,
             })
-            .collect::<Result<Vec<_>, sfst::Error>>()?;
+        };
 
-        Ok(Self::from_cursors(
-            ascending,
-            query.direction,
-            anchor,
-            bound,
-        ))
+        Self::from_ascending_positions(&matched, cursor_at, query.direction, anchor, bound)
+    }
+
+    /// [`from_cursors`](Self::from_cursors) over the cursors of `matched`,
+    /// building only those the result holds. `matched` must be ascending and
+    /// `cursor_at` must map it to ascending cursors: within one SFST position
+    /// order is cursor order (timestamps are chronological and `seq`/`part`
+    /// are constant). The anchor is found by binary search over the
+    /// positions with the predicate `from_cursors` partitions by, and only
+    /// the `bound` matches nearest it on the page side become cursors, so
+    /// the cost follows the page size rather than the file's matches.
+    /// Without a bound every match is a candidate and all are built.
+    fn from_ascending_positions(
+        matched: &[u32],
+        cursor_at: impl Fn(u32) -> Result<Cursor, sfst::Error>,
+        direction: Direction,
+        anchor: Option<Cursor>,
+        bound: Option<usize>,
+    ) -> Result<PageShard, sfst::Error> {
+        let Some(bound) = bound else {
+            let ascending = matched
+                .iter()
+                .map(|&position| cursor_at(position))
+                .collect::<Result<Vec<_>, _>>()?;
+            return Ok(Self::from_cursors(ascending, direction, anchor, None));
+        };
+
+        // The page side as the index range `[lo, hi)` of `matched`, split as
+        // in `from_cursors`: backward keeps `< anchor`, forward `> anchor`.
+        let (lo, hi, has_opposite) = match (anchor, direction) {
+            (None, _) => (0, matched.len(), false),
+            (Some(a), Direction::Backward) => {
+                let split = try_partition_point(matched, &cursor_at, |c| *c < a)?;
+                (0, split, split < matched.len())
+            }
+            (Some(a), Direction::Forward) => {
+                let split = try_partition_point(matched, &cursor_at, |c| *c <= a)?;
+                (split, matched.len(), split > 0)
+            }
+        };
+
+        // Closest to the anchor first: backward from the top of the range
+        // down, forward from its bottom up.
+        let kept = bound.min(hi - lo);
+        let mut cursors = Vec::with_capacity(kept);
+        match direction {
+            Direction::Backward => {
+                for &position in matched[hi - kept..hi].iter().rev() {
+                    cursors.push(cursor_at(position)?);
+                }
+            }
+            Direction::Forward => {
+                for &position in &matched[lo..lo + kept] {
+                    cursors.push(cursor_at(position)?);
+                }
+            }
+        }
+
+        Ok(PageShard {
+            cursors,
+            has_opposite,
+        })
     }
 
     /// Build a shard from this source's cursors, already sorted ascending
     /// by [`Cursor`] order. Splits at `anchor` (exclusive), keeps the
-    /// page side ordered closest-to-anchor first, and bounds it. Shared
-    /// by the SFST path ([`evaluate`](Self::evaluate), whose cursors are
-    /// ascending by position) and the WAL-tail row scan (whose cursors
-    /// must be sorted first, since the tail isn't time-ordered).
+    /// page side ordered closest-to-anchor first, and bounds it. Used by
+    /// the WAL-tail row scan (whose cursors must be sorted first, since the
+    /// tail isn't time-ordered) and by the SFST path without a bound; with
+    /// a bound the SFST path computes the same shard without building every
+    /// cursor (`from_ascending_positions`).
     pub fn from_cursors(
         mut ascending: Vec<Cursor>,
         direction: Direction,
@@ -207,6 +261,26 @@ impl PageShard {
             has_opposite,
         }
     }
+}
+
+/// `partition_point` over the cursors of `matched` with a cursor lookup that
+/// can fail: the number of leading positions whose cursor satisfies `pred`,
+/// which must hold for a prefix and fail for the rest.
+fn try_partition_point(
+    matched: &[u32],
+    cursor_at: &impl Fn(u32) -> Result<Cursor, sfst::Error>,
+    pred: impl Fn(&Cursor) -> bool,
+) -> Result<usize, sfst::Error> {
+    let (mut lo, mut hi) = (0, matched.len());
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if pred(&cursor_at(matched[mid])?) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    Ok(lo)
 }
 
 /// Order cursors closest-to-anchor first for `direction`: backward walks

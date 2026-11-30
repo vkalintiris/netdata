@@ -24,8 +24,12 @@
 //! - `beyond_anchor` holds only when a file's entire second-granular range
 //!   is strictly on the far side of the anchor's instant.
 //!
-//! Not pinned here: `PageShard::evaluate` (needs a real SFST reader), the
-//! anchor split in `from_cursors`, `materialize` and the running page;
+//! - `from_ascending_positions` (the SFST path) gives the same shard as
+//!   `from_cursors` over every cursor of the file, for any anchor,
+//!   direction and bound.
+//!
+//! Not pinned here: `PageShard::evaluate` (needs a real SFST reader),
+//! `materialize` and the running page;
 //! whole queries over real files, anchored in both directions, are
 //! checked against a full evaluation in `engine/tests.rs`.
 use super::*;
@@ -258,4 +262,140 @@ fn beyond_anchor_holds_only_for_files_wholly_on_the_far_side() {
     // Ending at 100s, a row inside second 100 can be above the anchor.
     assert!(!beyond_anchor(Direction::Forward, anchor, 80, 100));
     assert!(!beyond_anchor(Direction::Forward, anchor, 80, 120));
+}
+
+/// Deterministic pseudo-random sequence for generated fixtures (an LCG; the
+/// crate has no random-number dependency and the cases must be
+/// reproducible).
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self, below: u64) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (self.0 >> 33) % below
+    }
+}
+
+#[test]
+fn from_ascending_positions_matches_from_cursors() {
+    // The SFST path builds only the cursors its result holds; it must
+    // give the shard `from_cursors` gives over every cursor of the file.
+    const SEQ: u64 = 5;
+    const PART: Part = Part::Indexed(2);
+    let mut rng = Lcg(7);
+    let mut cases = 0;
+
+    for file in 0..60 {
+        // Non-decreasing timestamps with runs of ties, as an SFST holds.
+        let records = [0, 1, 2, 5, 17, 64][file % 6];
+        let mut timestamps = Vec::with_capacity(records);
+        let mut ts = 1_000i64;
+        for _ in 0..records {
+            ts += rng.next(3) as i64;
+            timestamps.push(ts);
+        }
+        // A subset of the positions matches, from none to all.
+        let keep = rng.next(4);
+        let matched: Vec<u32> = (0..records as u32)
+            .filter(|_| keep == 3 || rng.next(4) < keep + 1)
+            .collect();
+        let cursor_of = |position: u32| Cursor {
+            timestamp_ns: timestamps[position as usize],
+            file_seq: SEQ,
+            part: PART,
+            position,
+        };
+
+        // Below, inside, equal to and above the file's cursors, and
+        // anchors tying on the timestamp but differing on `file_seq`,
+        // `part` or `position`.
+        let mut anchors = vec![
+            None,
+            Some(Cursor {
+                timestamp_ns: 0,
+                file_seq: SEQ,
+                part: PART,
+                position: 0,
+            }),
+            Some(Cursor {
+                timestamp_ns: i64::MAX,
+                file_seq: SEQ,
+                part: PART,
+                position: 0,
+            }),
+        ];
+        for position in 0..records as u32 {
+            let c = cursor_of(position);
+            anchors.push(Some(c));
+            anchors.push(Some(Cursor {
+                timestamp_ns: c.timestamp_ns - 1,
+                ..c
+            }));
+            anchors.push(Some(Cursor {
+                timestamp_ns: c.timestamp_ns + 1,
+                ..c
+            }));
+            for file_seq in [SEQ - 1, SEQ + 1] {
+                anchors.push(Some(Cursor { file_seq, ..c }));
+            }
+            for part in [Part::Indexed(1), Part::Indexed(3), Part::Tail] {
+                anchors.push(Some(Cursor { part, ..c }));
+            }
+            for position in [c.position.wrapping_sub(1), c.position + 1, u32::MAX] {
+                anchors.push(Some(Cursor { position, ..c }));
+            }
+        }
+
+        let all = matched.len();
+        let bounds = [
+            None,
+            Some(0),
+            Some(1),
+            Some(2),
+            Some(3),
+            Some(all),
+            Some(all + 7),
+        ];
+        for anchor in &anchors {
+            for direction in [Direction::Backward, Direction::Forward] {
+                for bound in bounds {
+                    let ascending: Vec<Cursor> = matched.iter().map(|&p| cursor_of(p)).collect();
+                    let old = PageShard::from_cursors(ascending, direction, *anchor, bound);
+                    let new = PageShard::from_ascending_positions(
+                        &matched,
+                        |p| Ok(cursor_of(p)),
+                        direction,
+                        *anchor,
+                        bound,
+                    )
+                    .expect("every matched position has a timestamp");
+
+                    let ctx =
+                        format!("{matched:?} {timestamps:?} {anchor:?} {direction:?} {bound:?}");
+                    assert_eq!(new.cursors, old.cursors, "{ctx}");
+                    assert_eq!(new.has_opposite, old.has_opposite, "{ctx}");
+                    cases += 1;
+                }
+            }
+        }
+    }
+    // Guards against a generator change that leaves the loops empty.
+    assert!(cases > 10_000, "{cases} cases");
+}
+
+#[test]
+fn from_ascending_positions_reports_a_missing_timestamp_it_reads() {
+    // A corrupt file whose matched position has no timestamp fails the
+    // shard rather than producing a bogus cursor.
+    let err = PageShard::from_ascending_positions(
+        &[0, 1, 2],
+        |position| Err(sfst::Error::CorruptIndex(format!("position {position}"))),
+        Direction::Backward,
+        None,
+        Some(1),
+    );
+    assert!(matches!(err, Err(sfst::Error::CorruptIndex(_))));
 }
