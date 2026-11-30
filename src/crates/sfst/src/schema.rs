@@ -28,6 +28,8 @@
 //! ([`SchemaTree::validate`], the `rebuild_offsets` guards) and degrade
 //! to [`Error::CorruptIndex`] instead of panicking.
 
+use std::ops::Range;
+
 use serde::{Deserialize, Serialize};
 use treight::Bitmap;
 
@@ -816,18 +818,69 @@ impl KvId {
 /// is the prefix-sum of `row_lens` (held in `row_offsets`, in `KvId`
 /// units, rebuilt on load). The fixed 4-byte stride lets the high-card scan
 /// read ids straight from the buffer with no per-id deserialization.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+///
+/// Serialized as `kv_bytes` (bytes) then `row_lens`. A batch read from a
+/// file keeps the decompressed chunk and reads `kv_bytes` in place there.
+#[derive(Clone)]
 pub struct StreamBatch {
+    /// The bytes `kv` lies in: the decompressed chunk on the read path,
+    /// `kv_bytes` alone otherwise.
+    bytes: Vec<u8>,
+    /// Where `kv_bytes` lies in `bytes`.
+    kv: Range<usize>,
+    row_lens: Vec<u32>,
+    /// Prefix-sum of `row_lens` (`rows + 1` entries, in `KvId` units);
+    /// rebuilt on load via [`rebuild_offsets`](Self::rebuild_offsets), never
+    /// serialized.
+    row_offsets: Vec<u32>,
+}
+
+/// The serialized fields of [`StreamBatch`], owned.
+#[derive(Deserialize)]
+#[serde(rename = "StreamBatch")]
+struct StreamBatchWire {
     /// `serde_bytes` decodes this in one bulk copy instead of serde's
     /// per-byte `Vec<u8>` seq path; wire-identical under bincode.
     #[serde(with = "serde_bytes")]
     kv_bytes: Vec<u8>,
     row_lens: Vec<u32>,
-    /// Prefix-sum of `row_lens` (`rows + 1` entries, in `KvId` units);
-    /// rebuilt on load via [`rebuild_offsets`](Self::rebuild_offsets), never
-    /// serialized.
-    #[serde(skip)]
-    row_offsets: Vec<u32>,
+}
+
+/// The serialized fields of [`StreamBatch`], `kv_bytes` borrowed from the
+/// bytes they are decoded from.
+#[derive(Deserialize)]
+#[serde(rename = "StreamBatch")]
+struct StreamBatchFields<'a> {
+    kv_bytes: &'a [u8],
+    row_lens: Vec<u32>,
+}
+
+impl Serialize for StreamBatch {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut s = serializer.serialize_struct("StreamBatch", 2)?;
+        s.serialize_field("kv_bytes", serde_bytes::Bytes::new(self.kv_bytes()))?;
+        s.serialize_field("row_lens", &self.row_lens)?;
+        s.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for StreamBatch {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = StreamBatchWire::deserialize(deserializer)?;
+        let kv = 0..wire.kv_bytes.len();
+        Ok(Self::from_decoded(wire.kv_bytes, kv, wire.row_lens))
+    }
+}
+
+impl std::fmt::Debug for StreamBatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StreamBatch")
+            .field("kv_bytes", &self.kv_bytes())
+            .field("row_lens", &self.row_lens)
+            .field("row_offsets", &self.row_offsets)
+            .finish()
+    }
 }
 
 impl StreamBatch {
@@ -844,11 +897,42 @@ impl StreamBatch {
                 kv_bytes.extend_from_slice(&kv.0.to_le_bytes());
             }
         }
+        let kv = 0..kv_bytes.len();
+        Self::from_decoded(kv_bytes, kv, row_lens)
+    }
+
+    /// Decode a batch from its decompressed chunk (bincode, the standard
+    /// config), keeping `bytes` and reading `kv_bytes` in place there rather
+    /// than copying them out. `row_offsets` is left unbuilt.
+    pub(crate) fn decode(bytes: Vec<u8>) -> Result<Self, Error> {
+        let (fields, _len): (StreamBatchFields<'_>, usize) =
+            bincode::serde::borrow_decode_from_slice(&bytes, bincode::config::standard())?;
+        // `kv_bytes` borrows from `bytes`: its offset there is the address
+        // difference.
+        let start = (fields.kv_bytes.as_ptr() as usize)
+            .checked_sub(bytes.as_ptr() as usize)
+            .filter(|start| start + fields.kv_bytes.len() <= bytes.len())
+            .ok_or_else(|| Error::CorruptIndex("stream batch kv bytes lie outside it".into()))?;
+        let kv = start..start + fields.kv_bytes.len();
+        let row_lens = fields.row_lens;
+        Ok(Self::from_decoded(bytes, kv, row_lens))
+    }
+
+    /// A batch whose `kv_bytes` are `bytes[kv]`; `row_offsets` is left
+    /// unbuilt. `kv` must lie in `bytes`.
+    fn from_decoded(bytes: Vec<u8>, kv: Range<usize>, row_lens: Vec<u32>) -> Self {
+        debug_assert!(kv.start <= kv.end && kv.end <= bytes.len());
         Self {
-            kv_bytes,
+            bytes,
+            kv,
             row_lens,
             row_offsets: Vec::new(),
         }
+    }
+
+    /// Every row's `KvId` bytes, concatenated.
+    fn kv_bytes(&self) -> &[u8] {
+        &self.bytes[self.kv.clone()]
     }
 
     /// Recompute `row_offsets` from `row_lens`. Called after deserialize.
@@ -873,7 +957,7 @@ impl StreamBatch {
         // `total_ids * 4` — compared in u64 so a 32-bit `usize` (the
         // armv6/armv7 static builds) cannot wrap the multiply; a check
         // that passes also proves every `row()` slice bound fits usize.
-        self.kv_bytes.len() as u64 == u64::from(acc) * 4
+        self.kv.len() as u64 == u64::from(acc) * 4
     }
 
     /// Number of log rows in this batch.
@@ -894,9 +978,9 @@ impl StreamBatch {
             self.row_lens.len() + 1,
             "StreamBatch row_offsets not built — call rebuild_offsets() after deserialize",
         );
-        let start = self.row_offsets[i] as usize * 4;
-        let end = self.row_offsets[i + 1] as usize * 4;
-        self.kv_bytes[start..end]
+        let start = self.kv.start + self.row_offsets[i] as usize * 4;
+        let end = self.kv.start + self.row_offsets[i + 1] as usize * 4;
+        self.bytes[start..end]
             .chunks_exact(4)
             .map(|bytes| KvId(u32::from_le_bytes(bytes.try_into().unwrap())))
     }
@@ -905,7 +989,7 @@ impl StreamBatch {
 impl PartialEq for StreamBatch {
     /// Compares the persisted columns; `row_offsets` is a derived cache.
     fn eq(&self, other: &Self) -> bool {
-        self.kv_bytes == other.kv_bytes && self.row_lens == other.row_lens
+        self.kv_bytes() == other.kv_bytes() && self.row_lens == other.row_lens
     }
 }
 

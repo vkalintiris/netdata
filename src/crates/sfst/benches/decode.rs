@@ -47,7 +47,7 @@ fn corpus() -> Option<Vec<u8>> {
 /// Decode a chunk payload exactly the way the crate's reader does
 /// (zstd → bincode with the standard config).
 fn unpack<T: serde::de::DeserializeOwned>(raw: &[u8]) -> T {
-    let decompressed = zstd::decode_all(raw).expect("zstd");
+    let decompressed = sfst::decompress(raw, None).expect("zstd");
     bincode::serde::decode_from_slice(&decompressed, bincode::config::standard())
         .expect("bincode")
         .0
@@ -106,7 +106,7 @@ fn bench_decode(c: &mut Criterion) {
 
     g.bench_function("tims_full", |b| b.iter(|| raw.timestamps().unwrap()));
     g.bench_function("tims_zstd_only", |b| {
-        b.iter(|| zstd::decode_all(raw.timestamps_raw().unwrap()).unwrap())
+        b.iter(|| sfst::decompress(raw.timestamps_raw().unwrap(), None).unwrap())
     });
 
     g.bench_function("stream_batches_full_all", |b| {
@@ -119,7 +119,7 @@ fn bench_decode(c: &mut Criterion) {
     g.bench_function("stream_batches_zstd_only_all", |b| {
         b.iter(|| {
             for i in 0..num_batches {
-                black_box(zstd::decode_all(raw.stream_batch_raw(i).unwrap()).unwrap());
+                black_box(sfst::decompress(raw.stream_batch_raw(i).unwrap(), None).unwrap());
             }
         })
     });
@@ -146,7 +146,7 @@ fn bench_decode(c: &mut Criterion) {
         g.bench_function("high_fields_zstd_only_all", |b| {
             b.iter(|| {
                 for i in 0..num_high {
-                    black_box(zstd::decode_all(raw.high_field_raw(i).unwrap()).unwrap());
+                    black_box(sfst::decompress(raw.high_field_raw(i).unwrap(), None).unwrap());
                 }
             })
         });
@@ -155,7 +155,7 @@ fn bench_decode(c: &mut Criterion) {
         g.bench_function("mid_fields_zstd_only_all", |b| {
             b.iter(|| {
                 for i in 0..num_mid {
-                    black_box(zstd::decode_all(raw.mid_field_raw(i).unwrap()).unwrap());
+                    black_box(sfst::decompress(raw.mid_field_raw(i).unwrap(), None).unwrap());
                 }
             })
         });
@@ -163,7 +163,7 @@ fn bench_decode(c: &mut Criterion) {
     // PRIM's full decode (bincode → PrefixMap) already runs inside
     // open_index_reader, so this isolates its decompression alone.
     g.bench_function("primary_zstd_only", |b| {
-        b.iter(|| zstd::decode_all(raw.primary_raw().unwrap()).unwrap())
+        b.iter(|| sfst::decompress(raw.primary_raw().unwrap(), None).unwrap())
     });
     g.finish();
 

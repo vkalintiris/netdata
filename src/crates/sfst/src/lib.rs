@@ -168,7 +168,7 @@ pub use high_index::{BLOCK_KEY_BYTES, Reframed, reframe_high_field};
 #[cfg(feature = "test-util")]
 pub use primary_index::{GROUP_VALUE_BYTES, ReframedPrimary, reframe_primary};
 #[cfg(feature = "test-util")]
-pub use reader::ChunkReader;
+pub use reader::{ChunkReader, decompress};
 #[cfg(feature = "test-util")]
 pub use writer::{ChunkCounts, ChunkWriter, ColumnsPresent, PackedPrimary};
 
