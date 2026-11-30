@@ -108,6 +108,13 @@ fn shared_chunks_answer_as_the_reader_does() {
             );
         }
         assert_eq!(page.materialize_rows(&positions).unwrap(), rows);
+
+        // The same rows from the timestamps the page read.
+        let mut timed = Vec::new();
+        for &position in &positions {
+            timed.push((position, page_timestamps.at(position).unwrap()));
+        }
+        assert_eq!(reader.materialize_rows_at(&timed).unwrap(), rows);
     }
 }
 
