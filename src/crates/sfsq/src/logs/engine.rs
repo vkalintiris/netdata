@@ -10,9 +10,12 @@
 //! ([`workers`](super::workers)), one source per worker at a time, taking
 //! turns with the other running queries; the calling thread waits. The
 //! workers of one query share a [`QueryJob`]: the next-source counter, the
-//! accumulators behind one lock (taken only to read the page boundary and
-//! to fold a finished source), the progress counter and the cancellation
-//! token.
+//! running page behind its own lock (taken to read the page boundary and to
+//! fold a source's page candidates), the progress counter and the
+//! cancellation token. The statistics are not shared: each worker folds its
+//! sources into its own accumulator of the query, and the accumulators are
+//! merged once every source has finished, so folding a source never waits
+//! for another worker's fold.
 //!
 //! A source's statistics and page candidates come from one open of one
 //! mapping (`evaluate.rs`), so both see the same bytes; the mapping is
@@ -21,13 +24,14 @@
 //! are materialized — an SFST unlinked by retention mid-query still serves
 //! its rows. A source that fails to map is logged and contributes nothing
 //! ([`mmap`](super::mmap)). What a query holds therefore does not grow with
-//! its source count beyond the statistics accumulator and at most
-//! `limit + 1` mappings.
+//! its source count beyond the statistics accumulators (one per worker)
+//! and at most `limit + 1` mappings.
 //!
 //! # Why the result does not depend on which worker finishes first
 //!
 //! - Counts, facet values and timeline buckets are sums, and the facet cap
-//!   applies once, to the complete sums.
+//!   applies once, to the complete sums. Which worker folded which source
+//!   changes only how the sums are grouped.
 //! - The field table unions names, takes the max cardinality and ORs
 //!   high-card; the one choice that depends on order, the tier of a field
 //!   high-card nowhere, is the tier in the lowest *source index* that has
@@ -250,7 +254,8 @@ pub(super) fn run_on(
         query,
         cancel,
         progress,
-        fold: Mutex::new(Fold::default()),
+        stats: partials(pool.threads()),
+        page: Mutex::new(RunningPage::default()),
         counters: Mutex::new(Counters::default()),
         done: Condvar::new(),
     });
@@ -266,10 +271,14 @@ pub(super) fn run_on(
         }
     }
 
-    // Every source has finished, so no worker touches the fold again.
-    let fold = std::mem::take(&mut *lock(&job.fold));
+    // Every source has finished, so no worker touches the accumulators
+    // again.
+    let mut stats = StatsAcc::default();
+    for partial in &job.stats {
+        stats.merge(std::mem::take(&mut *lock(&partial.0)));
+    }
+    let stats = stats.finish();
     let query = &job.query;
-    let stats = fold.stats.finish();
 
     // `available_fields` is the merged table with high-card fields
     // dropped — the offerable facet / histogram set — while `columns`
@@ -286,7 +295,7 @@ pub(super) fn run_on(
         .timeline
         .unwrap_or_else(|| sfst::Timeline::empty(query.grid));
 
-    let page = fold.page.finish(query);
+    let page = std::mem::take(&mut *lock(&job.page)).finish(query);
 
     LogsData {
         matched: stats.matched,
@@ -312,17 +321,30 @@ struct QueryJob {
     bound: usize,
     cancel: CancellationToken,
     progress: Arc<AtomicUsize>,
-    fold: Mutex<Fold>,
+    // One statistics accumulator per worker of the pool, indexed by the
+    // worker: only that worker folds into it while the query runs.
+    stats: Vec<Partial>,
+    // Shared, because the skip rules read its boundary.
+    page: Mutex<RunningPage>,
     counters: Mutex<Counters>,
     // Signalled when the last source finishes.
     done: Condvar,
 }
 
-/// What the sources of a query fold into.
+/// One worker's statistics accumulator of a query. The lock is only ever
+/// taken by its worker, and by the calling thread once every source has
+/// finished, so it is never contended; the alignment keeps the
+/// accumulators of different workers off each other's cache lines.
 #[derive(Default)]
-struct Fold {
-    stats: StatsAcc,
-    page: RunningPage,
+#[repr(align(128))]
+struct Partial(Mutex<StatsAcc>);
+
+fn partials(workers: usize) -> Vec<Partial> {
+    let mut partials = Vec::with_capacity(workers);
+    for _ in 0..workers {
+        partials.push(Partial::default());
+    }
+    partials
 }
 
 #[derive(Default)]
@@ -357,14 +379,14 @@ impl Job for QueryJob {
         })
     }
 
-    fn run(&self, unit: usize) {
+    fn run(&self, unit: usize, worker: usize) {
         let index = self.order[unit];
         if !self.cancel.is_cancelled() {
             // A panic is this source's failure, not the query's or the
             // worker's: the source contributes what it folded before the
             // panic (nothing, unless the fold itself panicked), and the query
             // still finishes.
-            let evaluated = catch_unwind(AssertUnwindSafe(|| self.evaluate(index)));
+            let evaluated = catch_unwind(AssertUnwindSafe(|| self.evaluate(index, worker)));
             if let Err(payload) = evaluated {
                 tracing::error!(
                     "sfsq: evaluating logs source {index} panicked ({}); skipping it",
@@ -382,9 +404,10 @@ impl Job for QueryJob {
 }
 
 impl QueryJob {
-    /// Evaluate source `index` without holding the query's lock, then take
-    /// the lock to fold the result.
-    fn evaluate(&self, index: usize) {
+    /// Evaluate source `index` without holding a lock, then fold its
+    /// statistics into the accumulator of `worker` and its page candidates
+    /// into the running page.
+    fn evaluate(&self, index: usize, worker: usize) {
         let source = &self.sources[index];
         #[cfg(test)]
         if let LogSource::Sfst(candidate) = source
@@ -393,7 +416,7 @@ impl QueryJob {
             panic!("injected panic");
         }
 
-        let boundary = || lock(&self.fold).page.boundary(self.query.limit);
+        let boundary = || lock(&self.page).boundary(self.query.limit);
         let work = PageWork {
             anchor: self.anchor,
             bound: self.bound,
@@ -401,12 +424,11 @@ impl QueryJob {
         };
         let evaluated = evaluate::source(source, &self.query, Some(&work));
 
-        let mut fold = lock(&self.fold);
         // The source's index, not its place in the evaluation order: the
         // field table's tier rule is defined over source order.
-        fold.stats.add(index, evaluated.shard);
+        lock(&self.stats[worker].0).add(index, evaluated.shard);
         if let Some(candidates) = evaluated.page {
-            fold.page.add(candidates, self.query.direction, self.bound);
+            lock(&self.page).add(candidates, self.query.direction, self.bound);
         }
     }
 }

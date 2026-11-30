@@ -96,7 +96,9 @@ impl LogsShard {
 /// time, each with its source's index in the query's source order, and
 /// [`finish`](Self::finish) gives what `merge` gives for the same shards
 /// in index order, whatever order they were added in (see the `merge`
-/// module for why each part is order-independent).
+/// module for why each part is order-independent). Accumulators fed
+/// disjoint sets of sources [`merge`](Self::merge) into the accumulator fed
+/// all of them, so a query's workers each fold into their own.
 #[derive(Debug, Default)]
 pub(super) struct StatsAcc {
     matched: u64,
@@ -113,6 +115,16 @@ impl StatsAcc {
         if let Some(timeline) = shard.timeline {
             self.timeline.add(timeline);
         }
+    }
+
+    /// Fold another accumulator in, as if its shards had been added here.
+    /// The two must hold disjoint sources (the field table's tier rule
+    /// compares their indexes).
+    pub(super) fn merge(&mut self, other: StatsAcc) {
+        self.matched += other.matched;
+        self.fields.merge(other.fields);
+        self.facets.merge(other.facets);
+        self.timeline.merge(other.timeline);
     }
 
     /// The merged shard. Facets for a field that is high-card in the final
