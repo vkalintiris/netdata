@@ -1121,8 +1121,9 @@ impl<'a> IndexReader<'a> {
     }
 
     /// Position range `[lo, hi)` whose timestamps fall in `window_ns`
-    /// (`[start, end)`), as [`Timestamps::window`] gives it. Clamps
-    /// naturally when the window extends past the file's range; the
+    /// (`[start, end)`), as [`Timestamps::window`] gives it; whole-second
+    /// bounds read the per-second count table instead of the timestamps.
+    /// Clamps naturally when the window extends past the file's range; the
     /// windowed query paths use it to count directly on the on-disk bitmaps
     /// via `treight::Bitmap::range_cardinality`.
     pub fn range_positions(

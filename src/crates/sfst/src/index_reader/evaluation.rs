@@ -16,9 +16,11 @@ use std::cell::OnceCell;
 use std::ops::{Deref, Range};
 
 use crate::{
-    BitmapFilter, BitmapValue, FacetResult, FieldTier, Filter, Grid, IndexReader, MaterializedRow,
-    PrefixMap, Timeline, Timestamps,
+    BitmapFilter, BitmapValue, FacetResult, FieldTier, Filter, Grid, Histogram, IndexReader,
+    MaterializedRow, PrefixMap, Timeline, Timestamps,
 };
+
+const NS_PER_S: i64 = 1_000_000_000;
 
 /// The chunks one evaluation of one file decoded and may read again:
 /// `TIMS` and the mid-card field chunks, each decoded on first use and freed
@@ -158,11 +160,24 @@ impl<'a> IndexReader<'a> {
 
     /// For each edge, the number of records with a timestamp below it
     /// ([`Timestamps`]' lower bound).
+    ///
+    /// When every edge is a whole second `S`, the file's per-second count
+    /// table (`META` histogram) answers without `TIMS`: a record is below
+    /// `S` seconds exactly when its second is below `S`, and the table
+    /// holds, for each second that has records, the count up to and
+    /// including that second. So the answer is the count of the last table
+    /// second below `S`, or zero. Any other edge, or a table that fails
+    /// [`table_lower_bounds`]' checks, decodes `TIMS` instead.
     fn lower_bounds(
         &self,
         chunks: Option<&DecodedChunks>,
         edges_ns: &[i64],
     ) -> Result<Vec<u32>, crate::Error> {
+        if let Some(bounds) =
+            table_lower_bounds(self.histogram(), self.summary.record_count, edges_ns)
+        {
+            return Ok(bounds);
+        }
         let timestamps = self.timestamps_in(chunks)?;
         let mut bounds = Vec::with_capacity(edges_ns.len());
         for &edge in edges_ns {
@@ -170,6 +185,55 @@ impl<'a> IndexReader<'a> {
         }
         Ok(bounds)
     }
+}
+
+/// The count table's answer for `edges_ns` (see `lower_bounds`), or `None`
+/// when it would not be exact: an edge that is not a whole second, or a
+/// table that does not describe the file's records in order.
+///
+/// The writer stores each second `as u32`, so a negative or far-future
+/// timestamp wraps and breaks the ordering among the other seconds; the
+/// increasing-seconds and first-second-above-zero checks catch that. A
+/// file whose every record wraps the same way would still pass: ingest
+/// never writes a negative timestamp, so only a file wholly past 2106.
+pub(super) fn table_lower_bounds(
+    table: &Histogram,
+    record_count: u32,
+    edges_ns: &[i64],
+) -> Option<Vec<u32>> {
+    for &edge in edges_ns {
+        if edge % NS_PER_S != 0 {
+            return None;
+        }
+    }
+
+    let seconds = &table.timestamps;
+    let counts = &table.counts;
+    if seconds.len() != counts.len() || seconds.first().is_none_or(|&first| first == 0) {
+        return None;
+    }
+    let mut previous: Option<(u32, u32)> = None;
+    for (&second, &count) in seconds.iter().zip(counts) {
+        let increasing = match previous {
+            Some((last_second, last_count)) => second > last_second && count > last_count,
+            None => count > 0,
+        };
+        if !increasing {
+            return None;
+        }
+        previous = Some((second, count));
+    }
+    if counts.last() != Some(&record_count) {
+        return None;
+    }
+
+    let mut bounds = Vec::with_capacity(edges_ns.len());
+    for &edge in edges_ns {
+        let second = edge / NS_PER_S;
+        let after = seconds.partition_point(|&s| i64::from(s) < second);
+        bounds.push(if after == 0 { 0 } else { counts[after - 1] });
+    }
+    Some(bounds)
 }
 
 /// The query methods of one reader for one evaluation: the `TIMS` and
