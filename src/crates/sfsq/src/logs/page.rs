@@ -440,7 +440,7 @@ fn materialize_sfst(
     let reader = sfst::IndexReader::open(mapped.bytes())?;
     let chunks = sfst::DecodedChunks::new();
     let rows = reader.with_chunks(&chunks).materialize_rows(positions)?;
-    let cold_region = reader.cold_region();
+    let cold_region = reader.cold_region_read();
     drop(chunks);
     drop(reader);
     if let (Some(region), Mapped::File(mmap)) = (cold_region, mapped) {

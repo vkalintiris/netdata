@@ -16,7 +16,7 @@
 //! under `test-util` for fixtures, the `inspect` example, and
 //! `benches/decode.rs`.
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 
 use crate::PrefixMap;
 use chunk_file::container::{self, Container};
@@ -220,6 +220,11 @@ pub struct ChunkReader<'a> {
     /// the tree; the tier machinery and legacy consumers read this derived
     /// view. Same lazy-decode rationale as `metadata`.
     fields: OnceCell<FieldTable>,
+    /// The [`cold_region`](Self::cold_region), resolved once at open: every
+    /// chunk read is checked against it.
+    cold: Option<(usize, usize)>,
+    /// Whether a chunk read through this reader reached into `cold`.
+    cold_read: Cell<bool>,
 }
 
 // The accessor surface is intentionally wider than what the lib alone calls:
@@ -236,11 +241,17 @@ impl<'a> ChunkReader<'a> {
     /// crc32-verified lazily on access.
     pub fn open(data: &'a [u8]) -> Result<Self, Error> {
         let container = Container::open(data, MAGIC, VERSION)?;
+        let cold = container.chunk_meta(CHUNK_PRIMARY).and_then(|meta| {
+            let start = (meta.offset + meta.size) as usize;
+            (data.len() > start).then(|| (start, data.len() - start))
+        });
         Ok(Self {
             data,
             container,
             metadata: OnceCell::new(),
             fields: OnceCell::new(),
+            cold,
+            cold_read: Cell::new(false),
         })
     }
 
@@ -353,11 +364,14 @@ impl<'a> ChunkReader<'a> {
     /// page-aligned — a caller advising the kernel should align it inward
     /// to avoid touching the primary's edge page.
     pub fn cold_region(&self) -> Option<(usize, usize)> {
-        let meta = self.container.chunk_meta(CHUNK_PRIMARY)?;
-        let start = (meta.offset + meta.size) as usize;
-        let end = self.data.len();
-        if end > start {
-            Some((start, end - start))
+        self.cold
+    }
+
+    /// [`cold_region`](Self::cold_region) when a chunk in it was read
+    /// through this reader, `None` otherwise.
+    pub fn cold_region_read(&self) -> Option<(usize, usize)> {
+        if self.cold_read.get() {
+            self.cold
         } else {
             None
         }
@@ -415,10 +429,7 @@ impl<'a> ChunkReader<'a> {
             ));
         }
         let packed_index = self.primary_index_raw()?;
-        Primary::framed(
-            self.container.chunk_unverified(CHUNK_PRIMARY)?,
-            packed_index,
-        )
+        Primary::framed(self.chunk_unverified(CHUNK_PRIMARY)?, packed_index)
     }
 
     // ── Mid-card per-field FSTs ──────────────────────────────────────
@@ -436,8 +447,7 @@ impl<'a> ChunkReader<'a> {
 
     /// Raw compressed bytes of a mid-card field chunk (crc32-verified).
     pub fn mid_field_raw(&self, index: u16) -> Result<&'a [u8], Error> {
-        self.container
-            .chunk(mid_field_id(index))
+        self.chunk(mid_field_id(index))
             .map_err(|e| chunk_err(e, index))
     }
 
@@ -457,8 +467,7 @@ impl<'a> ChunkReader<'a> {
 
     /// Raw compressed bytes of a high-card field chunk (crc32-verified).
     pub fn high_field_raw(&self, index: u16) -> Result<&'a [u8], Error> {
-        self.container
-            .chunk(high_field_id(index))
+        self.chunk(high_field_id(index))
             .map_err(|e| chunk_err(e, index))
     }
 
@@ -468,8 +477,7 @@ impl<'a> ChunkReader<'a> {
     /// their own checksums and are verified as they are decoded; every
     /// other read uses [`high_field_raw`](Self::high_field_raw).
     pub(crate) fn high_field_raw_unverified(&self, index: u16) -> Result<&'a [u8], Error> {
-        self.container
-            .chunk_unverified(high_field_id(index))
+        self.chunk_unverified(high_field_id(index))
             .map_err(|e| chunk_err(e, index))
     }
 
@@ -482,8 +490,7 @@ impl<'a> ChunkReader<'a> {
     /// Raw compressed bytes of a high-card field's block index
     /// (crc32-verified).
     pub fn high_field_index_raw(&self, index: u16) -> Result<&'a [u8], Error> {
-        self.container
-            .chunk(high_field_index_id(index))
+        self.chunk(high_field_index_id(index))
             .map_err(|e| chunk_err(e, index))
     }
 
@@ -816,8 +823,7 @@ impl<'a> ChunkReader<'a> {
         if index >= MAX_STREAM_BATCHES {
             return Err(Error::ChunkNotFound(index as u16));
         }
-        self.container
-            .chunk(stream_batch_id(index))
+        self.chunk(stream_batch_id(index))
             .map_err(|e| chunk_err(e, index as u16))
     }
 
@@ -838,7 +844,36 @@ impl<'a> ChunkReader<'a> {
     /// primary chunk, whose frames verify themselves
     /// (`high_field_raw_unverified`, `primary_view`).
     fn chunk_raw_by_id(&self, id: chunk_file::ChunkId) -> Result<&'a [u8], Error> {
-        self.container.chunk(id).map_err(Error::from)
+        self.chunk(id).map_err(Error::from)
+    }
+
+    /// Every verified chunk read resolves its span here.
+    fn chunk(&self, id: chunk_file::ChunkId) -> Result<&'a [u8], container::Error> {
+        let payload = self.container.chunk(id);
+        self.note_read(payload.as_deref().ok());
+        payload
+    }
+
+    /// Every unverified chunk read resolves its span here.
+    fn chunk_unverified(&self, id: chunk_file::ChunkId) -> Result<&'a [u8], container::Error> {
+        let payload = self.container.chunk_unverified(id);
+        self.note_read(payload.as_deref().ok());
+        payload
+    }
+
+    /// Record a chunk read that reaches into the cold suffix. A failed one
+    /// (`None`) counts as such: a crc check may have read its pages first.
+    fn note_read(&self, payload: Option<&[u8]>) {
+        let Some(cold) = self.cold else {
+            return;
+        };
+        let cold_payload = match payload {
+            Some(payload) => payload.as_ptr() as usize - self.data.as_ptr() as usize >= cold.0,
+            None => true,
+        };
+        if cold_payload {
+            self.cold_read.set(true);
+        }
     }
 }
 
