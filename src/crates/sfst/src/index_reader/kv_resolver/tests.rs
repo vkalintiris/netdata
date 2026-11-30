@@ -361,6 +361,7 @@ fn short_low_field_file() -> Vec<u8> {
         columns: ColumnsTable::default(),
     };
     let counts = ChunkCounts {
+        primary_index: false,
         columns: ColumnsPresent::default(),
         trace_id_index: false,
         trace_id_bloom: false,

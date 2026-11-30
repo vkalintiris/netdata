@@ -145,6 +145,7 @@ fn query_fixture() -> Vec<u8> {
     ];
 
     let counts = ChunkCounts {
+        primary_index: false,
         columns: ColumnsPresent::default(),
         trace_id_index: false,
         trace_id_bloom: false,
@@ -548,6 +549,7 @@ fn multivalued_fixture() -> Vec<u8> {
     ];
 
     let counts = ChunkCounts {
+        primary_index: false,
         columns: ColumnsPresent::default(),
         trace_id_index: false,
         trace_id_bloom: false,
@@ -874,6 +876,7 @@ fn complemented_fixture() -> Vec<u8> {
     ];
 
     let counts = ChunkCounts {
+        primary_index: false,
         columns: ColumnsPresent::default(),
         trace_id_index: false,
         trace_id_bloom: false,
@@ -1094,6 +1097,7 @@ fn tiered_fixture() -> Vec<u8> {
         .collect();
 
     let counts = ChunkCounts {
+        primary_index: false,
         columns: ColumnsPresent::default(),
         trace_id_index: false,
         trace_id_bloom: false,
@@ -1484,6 +1488,7 @@ fn two_per_tier_fixture() -> Vec<u8> {
         .collect();
 
     let counts = ChunkCounts {
+        primary_index: false,
         columns: ColumnsPresent::default(),
         trace_id_index: false,
         trace_id_bloom: false,

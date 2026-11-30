@@ -674,6 +674,7 @@ fn the_writer_enforces_the_declared_index_count() {
     let small = field(&[b"f=a".to_vec(), b"f=b".to_vec()]);
     let write = |declared: u16, fields: &[&HighField]| -> Result<(), Error> {
         let counts = ChunkCounts {
+            primary_index: false,
             columns: ColumnsPresent::default(),
             trace_id_index: false,
             trace_id_bloom: false,
