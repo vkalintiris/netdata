@@ -15,6 +15,10 @@
 //!   the monoid identity: an empty fold stays empty and defaults
 //!   interspersed among real shards change nothing (`engine::run` folds
 //!   a failed source's default shard into the merge).
+//! - `StatsAcc` — adding the shards in any order, each with its source
+//!   index, gives `LogsShard::merge` of them in source order, including
+//!   the field table's lowest-index tier rule and a facet cap applied to
+//!   the complete sums only.
 use super::*;
 
 #[test]
@@ -137,4 +141,207 @@ fn merge_ignores_interspersed_default_shards() {
         with_defaults.fields.get("level").map(|e| e.cardinality),
         alone.fields.get("level").map(|e| e.cardinality),
     );
+}
+
+/// Every ordering of `0..n`, as index lists (Heap's algorithm).
+fn permutations(n: usize) -> Vec<Vec<usize>> {
+    fn heap(k: usize, items: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) {
+        if k <= 1 {
+            out.push(items.clone());
+            return;
+        }
+        for i in 0..k {
+            heap(k - 1, items, out);
+            let j = if k.is_multiple_of(2) { i } else { 0 };
+            items.swap(j, k - 1);
+        }
+    }
+    let mut items: Vec<usize> = (0..n).collect();
+    let mut out = Vec::new();
+    heap(n, &mut items, &mut out);
+    out
+}
+
+fn field(name: &str, cardinality: u32, tier: sfst::FieldTier) -> sfst::FieldEntry {
+    sfst::FieldEntry {
+        name: name.into(),
+        cardinality,
+        tier,
+    }
+}
+
+/// A timeline on a 3-bucket grid with the given dimensions and per-bucket
+/// counts (`unset` = bucket index).
+fn timeline(dimensions: &[&str], counts: [Vec<u64>; 3]) -> sfst::Timeline {
+    let grid = sfst::Grid::new(0, 10, 3);
+    let mut buckets = Vec::new();
+    for (i, counts) in counts.into_iter().enumerate() {
+        buckets.push(sfst::Bucket {
+            counts,
+            unset: i as u64,
+        });
+    }
+    sfst::Timeline {
+        grid,
+        dimensions: dimensions.iter().map(|d| d.to_string()).collect(),
+        buckets,
+    }
+}
+
+/// Four shards that exercise every part of the fold: `host` has a
+/// different non-high tier in each source that has it (the tier of the
+/// lowest-indexed one wins), `trace` is high-card in one source only (its
+/// facet is dropped against the final table), `seq` unions past
+/// `MAX_FACET_VALUES` only across shards (each shard alone is under the
+/// cap, so a cap applied to an intermediate state would keep different
+/// values), and one shard has no timeline.
+fn shards() -> Vec<LogsShard> {
+    use sfst::FieldTier::{High, Low, Mid};
+    // `seq` values: shard k carries 400 values, v{k*300 + i}; the windows
+    // overlap, so overlapping values sum and the union is 1300 values.
+    let seq = |k: usize, count: u32| sfst::FacetResult {
+        field: "seq".into(),
+        values: (0..400)
+            .map(|i| (format!("v{:05}", k * 300 + i), count))
+            .collect(),
+    };
+    vec![
+        LogsShard {
+            matched: 10,
+            facets: vec![
+                seq(0, 1),
+                sfst::FacetResult {
+                    field: "level".into(),
+                    values: vec![("info".into(), 7), ("warn".into(), 3)],
+                },
+            ],
+            timeline: Some(timeline(
+                &["info", "warn"],
+                [vec![1, 2], vec![3, 0], vec![0, 4]],
+            )),
+            fields: vec![
+                field("level", 2, Low),
+                field("seq", 400, Mid),
+                field("trace", 5, Low),
+            ]
+            .into(),
+        },
+        LogsShard {
+            matched: 5,
+            facets: vec![
+                seq(1, 2),
+                sfst::FacetResult {
+                    field: "trace".into(),
+                    values: vec![("t1".into(), 5)],
+                },
+            ],
+            timeline: None,
+            fields: vec![
+                field("host", 30, Mid),
+                field("seq", 400, Mid),
+                field("trace", 5, Low),
+            ]
+            .into(),
+        },
+        LogsShard {
+            matched: 7,
+            facets: vec![seq(2, 3)],
+            timeline: Some(timeline(&["error"], [vec![5], vec![0], vec![2]])),
+            fields: vec![
+                field("host", 3, Low),
+                field("seq", 400, Mid),
+                field("trace", 9000, High),
+            ]
+            .into(),
+        },
+        LogsShard {
+            matched: 1,
+            facets: vec![
+                seq(3, 1),
+                sfst::FacetResult {
+                    field: "level".into(),
+                    values: vec![("error".into(), 1)],
+                },
+            ],
+            timeline: Some(timeline(
+                &["warn", "error"],
+                [vec![0, 1], vec![0, 0], vec![1, 0]],
+            )),
+            fields: vec![
+                field("host", 2, Low),
+                field("level", 3, Low),
+                field("seq", 400, Mid),
+            ]
+            .into(),
+        },
+    ]
+}
+
+#[test]
+fn accumulator_is_independent_of_the_order_shards_are_added_in() {
+    // `run` adds each source's shard, with its source index, as the source
+    // finishes; any completion order must give the merge of the shards in
+    // source order.
+    let expected = LogsShard::merge(shards());
+    for order in permutations(4) {
+        let mut slots: Vec<Option<LogsShard>> = shards().into_iter().map(Some).collect();
+        let mut acc = StatsAcc::default();
+        for &index in &order {
+            acc.add(index, slots[index].take().unwrap());
+        }
+        let got = acc.finish();
+        assert_eq!(got.matched, expected.matched, "{order:?}");
+        assert_eq!(got.facets, expected.facets, "{order:?}");
+        assert_eq!(got.timeline, expected.timeline, "{order:?}");
+        assert_eq!(got.fields, expected.fields, "{order:?}");
+    }
+}
+
+#[test]
+fn merge_applies_the_tier_rule_and_the_facet_cap_to_the_complete_fold() {
+    use sfst::FieldTier::{High, Low, Mid};
+    let merged = LogsShard::merge(shards());
+    assert_eq!(merged.matched, 23);
+
+    // `host` is Mid in source 1, Low in 2 and 3: source 1 is the lowest
+    // index that has it. `trace` is high-card in source 2 only.
+    let fields: sfst::FieldTable = vec![
+        field("host", 30, Mid),
+        field("level", 3, Low),
+        field("seq", 400, Mid),
+        field("trace", 9000, High),
+    ]
+    .into();
+    assert_eq!(merged.fields, fields);
+
+    // `trace` is dropped and `level` sums. `seq` unions 1300 values whose
+    // summed counts differ from any one shard's, and keeps the top 1000 of
+    // the complete sums (ranked here from the sums themselves).
+    let names: Vec<&str> = merged.facets.iter().map(|f| f.field.as_str()).collect();
+    assert_eq!(names, vec!["level", "seq"]);
+    assert_eq!(
+        merged.facets[0].values,
+        vec![("error".into(), 1), ("info".into(), 7), ("warn".into(), 3)]
+    );
+
+    let mut sums: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
+    for (k, count) in [(0usize, 1u32), (1, 2), (2, 3), (3, 1)] {
+        for i in 0..400 {
+            *sums.entry(format!("v{:05}", k * 300 + i)).or_insert(0) += count;
+        }
+    }
+    let mut ranked: Vec<(String, u32)> = sums.into_iter().collect();
+    ranked.sort_by_key(|value| std::cmp::Reverse(value.1));
+    ranked.truncate(crate::logs::merge::MAX_FACET_VALUES);
+    ranked.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(merged.facets[1].values, ranked);
+
+    // The timeline unions dimensions by name and sums by bucket; the
+    // shard without one adds nothing.
+    let timeline = merged.timeline.expect("three shards have one");
+    assert_eq!(timeline.dimensions, vec!["error", "info", "warn"]);
+    let counts: Vec<Vec<u64>> = timeline.buckets.iter().map(|b| b.counts.clone()).collect();
+    assert_eq!(counts, vec![vec![6, 1, 2], vec![0, 3, 0], vec![2, 0, 5]]);
+    let unset: Vec<u64> = timeline.buckets.iter().map(|b| b.unset).collect();
+    assert_eq!(unset, vec![0, 3, 6]);
 }

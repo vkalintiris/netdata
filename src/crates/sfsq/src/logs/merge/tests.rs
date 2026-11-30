@@ -5,7 +5,7 @@
 //!
 //! Pins:
 //!
-//! - `merge_facet_results` — fields union by name and per-value counts
+//! - `FacetAcc` — fields union by name and per-value counts
 //!   sum across files; fields and values come out lexicographic
 //!   (BTreeMap order, matching each file's FST iteration order) whatever
 //!   the input order; empty input stays empty; a union over
@@ -16,12 +16,30 @@
 //!   bucket-wise sum (`unset` sums too); the merged grid is the inputs'
 //!   shared grid; empty input yields `None`. Mismatched grids are never
 //!   fed in — that precondition remains a runtime `assert` in the merge.
-//! - `merge_field_tables` — every field is kept: a field high-card in
+//! - `FieldTableAcc` — every field is kept: a field high-card in
 //!   any input is marked `High` instead of dropped (nested merges and
 //!   the root `available_fields` drop must still see it), and the
 //!   merged cardinality is the max across inputs.
 use super::*;
 use crate::logs::cursor::NS_PER_S;
+
+/// `FacetAcc` fed `per_file` in order.
+fn merge_facet_results(per_file: Vec<Vec<sfst::FacetResult>>) -> Vec<sfst::FacetResult> {
+    let mut acc = FacetAcc::default();
+    for facets in per_file {
+        acc.add(facets);
+    }
+    acc.finish()
+}
+
+/// `FieldTableAcc` fed `per_file` in order, each with its index.
+fn merge_field_tables(per_file: &[sfst::FieldTable]) -> sfst::FieldTable {
+    let mut acc = FieldTableAcc::default();
+    for (index, table) in per_file.iter().enumerate() {
+        acc.add(index, table);
+    }
+    acc.finish()
+}
 
 /// Terse `sfst::Bucket` constructor for the timeline tests.
 fn bucket(counts: Vec<u64>, unset: u64) -> sfst::Bucket {
