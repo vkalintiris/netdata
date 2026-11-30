@@ -41,7 +41,7 @@ impl Job for Recorder {
         })
     }
 
-    fn run(&self, unit: usize) {
+    fn run(&self, unit: usize, _worker: usize) {
         if unit == 0 {
             if let Some(started) = &self.started {
                 lock(started).send(()).unwrap();

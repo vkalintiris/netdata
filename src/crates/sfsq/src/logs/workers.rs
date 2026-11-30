@@ -28,8 +28,10 @@ pub(super) trait Job: Send + Sync {
     /// must be quick and must not call into the pool.
     fn take(&self) -> Option<Taken>;
 
-    /// Run one unit taken with [`take`](Self::take), on a worker thread.
-    fn run(&self, unit: usize);
+    /// Run one unit taken with [`take`](Self::take), on the worker thread
+    /// numbered `worker` (below [`Pool::threads`]; one unit at a time per
+    /// worker).
+    fn run(&self, unit: usize, worker: usize);
 }
 
 pub(super) struct Taken {
@@ -40,6 +42,7 @@ pub(super) struct Taken {
 /// A fixed set of worker threads serving [`Job`]s in turn.
 pub(super) struct Pool {
     shared: Arc<Shared>,
+    threads: usize,
 }
 
 struct Shared {
@@ -91,10 +94,15 @@ impl Pool {
             // fail loudly rather than leave queries waiting forever.
             std::thread::Builder::new()
                 .name(format!("sfsq-logs-{index}"))
-                .spawn(move || work(&shared))
+                .spawn(move || work(&shared, index))
                 .expect("sfsq: failed to start a logs query worker");
         }
-        Pool { shared }
+        Pool { shared, threads }
+    }
+
+    /// The number of workers: the bound on the `worker` a job is run with.
+    pub(super) fn threads(&self) -> usize {
+        self.threads
     }
 
     /// Put `job` at the back of the line.
@@ -113,7 +121,7 @@ impl Drop for Pool {
 
 /// A worker: take one unit from the job at the head of the line, run it,
 /// repeat; exit once the pool is closed and the line is empty.
-fn work(shared: &Shared) {
+fn work(shared: &Shared, index: usize) {
     loop {
         let (job, unit) = {
             let mut line = lock(&shared.line);
@@ -138,7 +146,7 @@ fn work(shared: &Shared) {
                     .unwrap_or_else(PoisonError::into_inner);
             }
         };
-        if catch_unwind(AssertUnwindSafe(|| job.run(unit))).is_err() {
+        if catch_unwind(AssertUnwindSafe(|| job.run(unit, index))).is_err() {
             tracing::error!(
                 "sfsq: a logs query worker caught a panic outside a source's evaluation"
             );
