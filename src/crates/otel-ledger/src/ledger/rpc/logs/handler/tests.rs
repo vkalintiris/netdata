@@ -130,6 +130,7 @@ fn write_test_sfst(path: &std::path::Path, min_s: u32) {
         trace_rollup_stats: false,
         mid_fields: 0,
         high_fields: 0,
+        high_field_indexes: 0,
         stream_batches: 1,
     };
     let mut writer = sfst::ChunkWriter::new(std::io::Cursor::new(Vec::new()), counts).unwrap();
@@ -215,6 +216,7 @@ fn write_service_only_sfst(path: &std::path::Path, min_s: u32) {
         trace_rollup_stats: false,
         mid_fields: 0,
         high_fields: 0,
+        high_field_indexes: 0,
         stream_batches: 1,
     };
     let mut writer = sfst::ChunkWriter::new(std::io::Cursor::new(Vec::new()), counts).unwrap();
@@ -284,6 +286,7 @@ fn write_same_ts_sfst(path: &std::path::Path, ts_s: u32, n: usize) {
         trace_rollup_stats: false,
         mid_fields: 0,
         high_fields: 0,
+        high_field_indexes: 0,
         stream_batches: 1,
     };
     let mut writer = sfst::ChunkWriter::new(std::io::Cursor::new(Vec::new()), counts).unwrap();

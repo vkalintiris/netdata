@@ -258,6 +258,14 @@ fn sections(path: &PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     );
                     high_total += raw.len();
                 }
+                if let Ok(raw) = sfst.high_field_index_raw(high_idx) {
+                    print_section(
+                        &format!("HX[{high_idx}] block index: {}", field.name),
+                        raw.len(),
+                        file_size,
+                    );
+                    high_total += raw.len();
+                }
                 high_idx += 1;
             }
         }

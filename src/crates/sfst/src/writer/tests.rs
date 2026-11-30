@@ -52,6 +52,7 @@ fn counts(mid: u16, high: u16, batches: u8) -> ChunkCounts {
         trace_rollup_stats: false,
         mid_fields: mid,
         high_fields: high,
+        high_field_indexes: 0,
         stream_batches: batches,
     }
 }
@@ -394,6 +395,7 @@ fn col_counts(columns: ColumnsPresent) -> ChunkCounts {
         trace_rollup_stats: false,
         mid_fields: 0,
         high_fields: 0,
+        high_field_indexes: 0,
         stream_batches: 1,
     }
 }
@@ -661,6 +663,7 @@ fn idx_counts() -> ChunkCounts {
         trace_rollup_stats: false,
         mid_fields: 0,
         high_fields: 0,
+        high_field_indexes: 0,
         stream_batches: 1,
     }
 }
@@ -751,6 +754,7 @@ fn trace_id_index_without_its_column_is_rejected() {
         trace_rollup_stats: false,
         mid_fields: 0,
         high_fields: 0,
+        high_field_indexes: 0,
         stream_batches: 1,
     };
     assert!(matches!(
@@ -918,6 +922,7 @@ fn trace_id_bloom_without_index_is_rejected() {
         trace_rollup_stats: false,
         mid_fields: 0,
         high_fields: 0,
+        high_field_indexes: 0,
         stream_batches: 1,
     };
     assert!(matches!(
