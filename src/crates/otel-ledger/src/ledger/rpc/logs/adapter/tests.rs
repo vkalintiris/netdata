@@ -452,6 +452,45 @@ fn build_table_single_value_is_bare_and_no_severity_is_null() {
     assert_eq!(cells[3], serde_json::json!("api-1")); // single value, not joined
 }
 
+/// The column schema `build_columns` replaced: a JSON object built by
+/// keyed insertion (a repeated key keeps its first position and takes the
+/// later value). Kept as the reference the new shaping must match byte for
+/// byte.
+fn dense_columns(fields: &[String], facetable: &BTreeSet<&str>) -> serde_json::Value {
+    use serde_json::json;
+
+    let mut columns = serde_json::Map::new();
+    columns.insert(
+        "timestamp".into(),
+        json!({ "index": 0, "id": "timestamp", "name": "Timestamp", "type": "timestamp",
+                "visible": true, "sortable": false, "filter": "none",
+                "valueOptions": { "transform": "datetime_usec", "decimal_points": 0 } }),
+    );
+    columns.insert(
+        "severity".into(),
+        json!({ "index": 1, "id": "severity", "name": "Severity",
+                "type": "string", "visible": false, "sortable": false, "filter": "none" }),
+    );
+    columns.insert(
+        "cursor".into(),
+        json!({ "index": 2, "id": "cursor", "name": "cursor", "type": "string",
+                "visible": false, "sortable": false, "filter": "none", "unique_key": true }),
+    );
+    for (i, name) in fields.iter().enumerate() {
+        let filter = if facetable.contains(name.as_str()) {
+            "facet"
+        } else {
+            "none"
+        };
+        columns.insert(
+            name.clone(),
+            json!({ "index": 3 + i, "id": name, "name": name, "type": "string",
+                    "visible": false, "sortable": false, "filter": filter }),
+        );
+    }
+    serde_json::Value::Object(columns)
+}
+
 /// The table shaping `build_table` replaced: a lookup of every column in
 /// each row and a dense `Value` per cell. Kept as the reference the new
 /// shaping must match byte for byte.
@@ -462,7 +501,7 @@ fn dense_table(
 ) -> (serde_json::Value, serde_json::Value) {
     use serde_json::{Value, json};
 
-    let columns = build_columns(fields, facetable);
+    let columns = dense_columns(fields, facetable);
     let mut data = Vec::new();
     for (cursor, row) in rows {
         let mut lookup: HashMap<&str, Vec<&str>> = HashMap::new();
