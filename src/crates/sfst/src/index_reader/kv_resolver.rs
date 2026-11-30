@@ -21,13 +21,16 @@
 //! stays until the resolver is dropped, so a caller with a bounded loaded
 //! layer (the trace session) frees it with that layer;
 //! [`strings`](KvResolver::strings) (a logs page's ids) frees each field's
-//! chunk before the next one decodes. An id no
+//! chunk before the next one decodes, and reads a framed high-card
+//! dictionary (one with a block index) by decoding only the blocks its ids
+//! fall in, when they are at most half of its blocks. An id no
 //! dictionary covers (past the file's ids, or a corrupt cardinality) is
 //! unresolved, never an error; a chunk that fails to decode is an error
 //! and is not cached.
 
 use std::collections::HashMap;
 
+use crate::high_index::{BlockDecoder, DictBlock, FramedDict};
 use crate::index_reader::{IndexReader, field_table_tiered};
 use crate::schema::{FieldTier, HighField};
 
@@ -68,6 +71,25 @@ pub(crate) struct KvResolver {
     resident: usize,
     #[cfg(test)]
     pub(crate) peak_resident: usize,
+    /// Dictionary blocks decoded by `strings`, for the same tests.
+    #[cfg(test)]
+    pub(crate) block_loads: usize,
+    /// Blocks held now, and the most held at once, for the same tests.
+    #[cfg(test)]
+    resident_blocks: usize,
+    #[cfg(test)]
+    pub(crate) peak_resident_blocks: usize,
+}
+
+/// How `strings` reads one framed high-card dictionary: the blocks its ids
+/// fall in, each decoded when first needed and freed after its last id.
+struct BlockPlan<'a> {
+    dict: FramedDict<'a>,
+    decoder: BlockDecoder,
+    /// Ids still to resolve, per block.
+    remaining: HashMap<usize, usize>,
+    /// The decoded blocks of the field being resolved.
+    blocks: HashMap<usize, DictBlock>,
 }
 
 impl KvResolver {
@@ -193,21 +215,127 @@ impl KvResolver {
         reader: &IndexReader<'_>,
         ids: &[u32],
     ) -> Result<HashMap<u32, String>, crate::Error> {
+        let mut plans = self.block_plans(reader, ids)?;
         let mut out = HashMap::with_capacity(ids.len());
         let mut key = Vec::new();
         let mut current = None;
         for &id in ids {
-            if let Some(i) = self.field_of(reader, id)
+            let field = self.field_of(reader, id);
+            if let Some(i) = field
                 && let Some(prev) = current.replace(i)
                 && prev != i
             {
                 self.unload(prev);
+                if let Some(plan) = plans.get_mut(&prev) {
+                    self.free_blocks(plan.blocks.len());
+                    plan.blocks.clear();
+                }
+            }
+            if let Some(i) = field
+                && let Some(plan) = plans.get_mut(&i)
+            {
+                let offset = id - self.starts[i];
+                if let Some(value) = self.resolve_in_block(plan, offset)? {
+                    out.insert(id, value);
+                }
+                continue;
             }
             if self.key_into(reader, id, &mut key)? {
                 out.insert(id, String::from_utf8_lossy(&key).into_owned());
             }
         }
         Ok(out)
+    }
+
+    /// The framed high-card dictionaries `ids` should be read from by
+    /// block: those whose ids fall in at most half of their blocks. The
+    /// others decode whole, as a field without a block index does: past
+    /// half, the blocks cost about what the whole dictionary does.
+    fn block_plans<'a>(
+        &mut self,
+        reader: &IndexReader<'a>,
+        ids: &[u32],
+    ) -> Result<HashMap<usize, BlockPlan<'a>>, crate::Error> {
+        let mut offsets: HashMap<usize, Vec<u32>> = HashMap::new();
+        for &id in ids {
+            if let Some(i) = self.field_of(reader, id)
+                && self.fields[i].tier == FieldTier::High
+            {
+                offsets.entry(i).or_default().push(id - self.starts[i]);
+            }
+        }
+        let mut plans = HashMap::new();
+        for (i, offsets) in offsets {
+            let Some(dict) = reader.sfst.high_field_dict(self.fields[i].chunk)? else {
+                continue;
+            };
+            let mut remaining: HashMap<usize, usize> = HashMap::new();
+            for offset in offsets {
+                if let Some(b) = dict.block_of(offset) {
+                    *remaining.entry(b).or_default() += 1;
+                }
+            }
+            if remaining.len() * 2 > dict.num_blocks() {
+                continue;
+            }
+            plans.insert(
+                i,
+                BlockPlan {
+                    dict,
+                    decoder: BlockDecoder::new()?,
+                    remaining,
+                    blocks: HashMap::new(),
+                },
+            );
+        }
+        Ok(plans)
+    }
+
+    /// The key at `offset` of `plan`'s dictionary, decoding its block if it
+    /// is not held, and freeing the block after its last id. `None` past
+    /// the dictionary's keys.
+    fn resolve_in_block(
+        &mut self,
+        plan: &mut BlockPlan<'_>,
+        offset: u32,
+    ) -> Result<Option<String>, crate::Error> {
+        let Some(b) = plan.dict.block_of(offset) else {
+            return Ok(None);
+        };
+        let block = plan.blocks.entry(b).or_default();
+        #[cfg(test)]
+        if block.number().is_none() {
+            self.block_loads += 1;
+            self.resident_blocks += 1;
+            self.peak_resident_blocks = self.peak_resident_blocks.max(self.resident_blocks);
+        }
+        let found = plan.dict.key_at(offset, &mut plan.decoder, block);
+        let value = match found {
+            Ok(Some((key, _))) => String::from_utf8_lossy(key).into_owned(),
+            Ok(None) => unreachable!("block_of found the offset's block"),
+            Err(e) => {
+                plan.blocks.remove(&b);
+                self.free_blocks(1);
+                return Err(e);
+            }
+        };
+        if let Some(left) = plan.remaining.get_mut(&b) {
+            *left = left.saturating_sub(1);
+            if *left == 0 {
+                plan.blocks.remove(&b);
+                self.free_blocks(1);
+            }
+        }
+        Ok(Some(value))
+    }
+
+    /// Count `n` freed blocks (the counters exist in tests only).
+    fn free_blocks(&mut self, n: usize) {
+        #[cfg(test)]
+        {
+            self.resident_blocks -= n;
+        }
+        let _ = (self, n);
     }
 
     /// Free field `i`'s dictionary.
