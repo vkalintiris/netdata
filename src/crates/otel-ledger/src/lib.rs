@@ -18,7 +18,8 @@
 //! `event`/`indexer` are reached only via `crate::` from `ledger/`, and
 //! `Ledger` has no external importer either (grep-verified): the crate's
 //! external surface is [`run_worker`] and [`index_child`], the body of
-//! `otel-plugin index`.
+//! `otel-plugin index`, plus the hidden `offline` module that only the
+//! `logs_judge` development example uses.
 
 pub mod event;
 pub mod index_child;
@@ -30,6 +31,10 @@ mod storage_charts;
 pub(crate) mod test_helpers;
 
 pub use ledger::Ledger;
+/// Development tools only: the offline `otel-logs` driver behind the
+/// `logs_judge` example. Not used by the plugin.
+#[doc(hidden)]
+pub use ledger::offline;
 
 use otel_bridge::signals::Signal;
 
