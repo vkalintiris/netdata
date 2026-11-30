@@ -8,18 +8,19 @@
 //! - [`PageShard::evaluate`] (map: one file -> its page candidates),
 //! - [`PageShard::merge`] (reduce: combine candidate sets — associative),
 //! - [`finalize_page`] (root: pick the page + the has-more flags),
-//! - [`materialize`] (fetch: chosen cursors -> row bodies).
+//! - [`PageFetch`] (fetch: chosen cursors -> row bodies, one source at a
+//!   time).
 //!
 //! Locally, [`run`](super::engine::run) computes each source's candidates
 //! in the same evaluation as its statistics (`evaluate.rs`) and folds them
 //! into a [`RunningPage`] as each source finishes; the running page keeps
 //! the bounded merge, the page boundary the skip rules read, and the open
-//! files of the sources that still own a cursor, then finalizes and
-//! materializes. A distributed parent would run `merge`/`finalize_page` on
-//! candidate sets received from children and route `materialize` back to
-//! the file's owning node by `file_seq`. otel-ledger's logs adapter turns
-//! the has-more flags into the wire's `before`/`after`
-//! (`src/crates/otel-ledger/src/ledger/rpc/logs/adapter.rs`).
+//! files of the sources that still own a cursor, then finalizes; `run`
+//! materializes the page's sources on the worker pool. A distributed parent
+//! would run `merge`/`finalize_page` on candidate sets received from
+//! children and route each source's fetch back to the file's owning node by
+//! `file_seq`. otel-ledger's logs adapter turns the has-more flags into the
+//! wire's `before`/`after` (`src/crates/otel-ledger/src/ledger/rpc/logs/adapter.rs`).
 //!
 //! The page is the same whatever order the sources are folded in: the
 //! merge keeps the `limit + 1` cursors nearest the anchor of all those
@@ -376,59 +377,78 @@ pub(super) enum RowSource {
     Tail(WalScan),
 }
 
-/// Fetch: materialize the chosen cursors into rows.
-///
-/// Routes each cursor to its owning source by [`SourceKey`], batches
-/// positions per source so each one decompresses once, and reassembles the
-/// rows in the page's newest-first order. Locally the sources are the
-/// retained open files, each read again here (they are at most
-/// `limit + 1`); a cross-node fetch would route each cursor to its owning
-/// node.
-fn materialize(
-    retained: &HashMap<SourceKey, RowSource>,
-    selected: &SelectedPage,
-) -> Result<Vec<(Cursor, sfst::MaterializedRow)>, sfst::Error> {
-    // Batch cursors per source so each source decompresses once.
-    let mut cursors: HashMap<SourceKey, Vec<Cursor>> = HashMap::new();
-    for cursor in &selected.cursors {
-        cursors
-            .entry(SourceKey::of(cursor))
-            .or_default()
-            .push(*cursor);
+/// Fetch: the chosen cursors, grouped by their owning source, and what
+/// serves each source's rows. Each source is one unit of work,
+/// materialized on its own ([`materialize`](Self::materialize): one read of
+/// the source for all its cursors), so the sources can be read at once;
+/// [`assemble`](Self::assemble) puts the rows back in the page's
+/// newest-first order. Locally the sources are the retained open files,
+/// each read again here (at most `limit` of them); a cross-node fetch would
+/// route each source's cursors to its owning node.
+pub(super) struct PageFetch {
+    selected: SelectedPage,
+    // In the order of their first cursor in the page.
+    sources: Vec<SourceRows>,
+}
+
+/// One source's cursors of the page, in page order, and what serves their
+/// rows.
+struct SourceRows {
+    cursors: Vec<Cursor>,
+    rows: RowSource,
+}
+
+impl PageFetch {
+    /// The number of sources the page's rows come from.
+    pub(super) fn sources(&self) -> usize {
+        self.sources.len()
     }
 
-    let mut row_by_key: HashMap<RowKey, sfst::MaterializedRow> = HashMap::new();
-    for (source, cursors) in &cursors {
-        // Every page cursor's source is retained (`RunningPage::add`).
-        let Some(rows) = retained.get(source) else {
-            debug_assert!(false, "page cursor without a retained source: {source:?}");
-            continue;
-        };
-        let materialized = match rows {
+    /// The `file_seq` of source `unit` (tests only).
+    #[cfg(test)]
+    pub(super) fn file_seq(&self, unit: usize) -> u64 {
+        self.sources[unit].cursors[0].file_seq
+    }
+
+    /// The rows of source `unit`'s cursors, in their order.
+    pub(super) fn materialize(
+        &self,
+        unit: usize,
+    ) -> Result<Vec<sfst::MaterializedRow>, sfst::Error> {
+        let source = &self.sources[unit];
+        match &source.rows {
             RowSource::Tail(scan) => {
-                let mut positions = Vec::with_capacity(cursors.len());
-                for cursor in cursors {
+                let mut positions = Vec::with_capacity(source.cursors.len());
+                for cursor in &source.cursors {
                     positions.push(cursor.position);
                 }
-                scan.materialize_rows(&positions)
+                Ok(scan.materialize_rows(&positions))
             }
-            RowSource::Sfst(opened) => materialize_sfst(opened, cursors)?,
-        };
-        for (cursor, row) in cursors.iter().zip(materialized) {
-            row_by_key.insert(RowKey::of(cursor), row);
+            RowSource::Sfst(opened) => materialize_sfst(opened, &source.cursors),
         }
     }
 
-    let rows = selected
-        .cursors
-        .iter()
-        .filter_map(|cursor| {
-            row_by_key
-                .remove(&RowKey::of(cursor))
-                .map(|row| (*cursor, row))
-        })
-        .collect();
-    Ok(rows)
+    /// The page from every source's rows, `rows[unit]` being what
+    /// [`materialize`](Self::materialize) returned for `unit`.
+    pub(super) fn assemble(&self, rows: Vec<Vec<sfst::MaterializedRow>>) -> Page {
+        let mut row_by_key: HashMap<RowKey, sfst::MaterializedRow> = HashMap::new();
+        for (source, rows) in self.sources.iter().zip(rows) {
+            for (cursor, row) in source.cursors.iter().zip(rows) {
+                row_by_key.insert(RowKey::of(cursor), row);
+            }
+        }
+        let mut page = Vec::with_capacity(self.selected.cursors.len());
+        for cursor in &self.selected.cursors {
+            if let Some(row) = row_by_key.remove(&RowKey::of(cursor)) {
+                page.push((*cursor, row));
+            }
+        }
+        Page {
+            rows: page,
+            has_newer: self.selected.has_newer,
+            has_older: self.selected.has_older,
+        }
+    }
 }
 
 /// Read a retained SFST again and materialize the rows of `cursors`. Each
@@ -497,22 +517,35 @@ impl RunningPage {
         self.retained.retain(|key, _| placed.contains(key));
     }
 
-    /// Finalize the merge into a page and materialize its rows. A
-    /// materialize failure collapses to an empty page rather than
-    /// reporting has-more flags with no rows behind them.
-    pub(super) fn finish(self, query: &LogsQuery) -> Page {
+    /// Finalize the merge into a page and group its cursors by source for
+    /// the fetch. The row sources of sources with no cursor in the page
+    /// (the one past it, which only sets a has-more flag) are dropped here.
+    pub(super) fn fetch(self, query: &LogsQuery) -> PageFetch {
         let selected = finalize_page(self.merged, query.direction, query.limit);
-        match materialize(&self.retained, &selected) {
-            Ok(rows) => Page {
-                rows,
-                has_newer: selected.has_newer,
-                has_older: selected.has_older,
-            },
-            Err(e) => {
-                tracing::warn!("sfsq: materialize failed: {e}");
-                Page::default()
-            }
+        let mut retained = self.retained;
+        let mut unit_of: HashMap<SourceKey, usize> = HashMap::new();
+        let mut sources: Vec<SourceRows> = Vec::new();
+        for cursor in &selected.cursors {
+            let key = SourceKey::of(cursor);
+            let unit = match unit_of.get(&key) {
+                Some(&unit) => unit,
+                None => {
+                    // Every page cursor's source is retained (`add`).
+                    let Some(rows) = retained.remove(&key) else {
+                        debug_assert!(false, "page cursor without a retained source: {key:?}");
+                        continue;
+                    };
+                    unit_of.insert(key, sources.len());
+                    sources.push(SourceRows {
+                        cursors: Vec::new(),
+                        rows,
+                    });
+                    sources.len() - 1
+                }
+            };
+            sources[unit].cursors.push(*cursor);
         }
+        PageFetch { selected, sources }
     }
 }
 

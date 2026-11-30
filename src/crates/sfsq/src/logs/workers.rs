@@ -1,4 +1,5 @@
-//! The worker threads that evaluate the sources of every logs query.
+//! The worker threads that evaluate the sources of every logs query and
+//! read the rows of its page.
 //!
 //! One process-wide [`Pool`] of N threads, created on first use and kept
 //! for the life of the process (N is
@@ -16,10 +17,14 @@
 //! A job finishes its units however they end: [`Job::run`] is expected to
 //! catch a panic of its own unit and account for it. The worker also
 //! catches whatever escapes, so a panic never ends a worker thread.
+//! [`Units`] is the bookkeeping a job keeps for that: the units handed
+//! out, those finished, and the caller waiting for the last.
 
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+
+use tokio_util::sync::CancellationToken;
 
 /// Work a query hands the pool: a number of units, taken one at a time.
 pub(super) trait Job: Send + Sync {
@@ -37,6 +42,77 @@ pub(super) trait Job: Send + Sync {
 pub(super) struct Taken {
     pub(super) unit: usize,
     pub(super) more: bool,
+}
+
+/// A job's `total` units, handed out in order with [`take`](Self::take);
+/// the job reports each one with [`finish`](Self::finish) however it ends,
+/// and its caller blocks in [`wait`](Self::wait) until the last one has.
+pub(super) struct Units {
+    total: usize,
+    counters: Mutex<Counters>,
+    // Signalled when the last unit finishes.
+    done: Condvar,
+}
+
+#[derive(Default)]
+struct Counters {
+    // The next unit to hand out.
+    next: usize,
+    // Units run, or never started because of cancellation.
+    finished: usize,
+}
+
+impl Units {
+    pub(super) fn new(total: usize) -> Units {
+        Units {
+            total,
+            counters: Mutex::new(Counters::default()),
+            done: Condvar::new(),
+        }
+    }
+
+    /// The next unit, as [`Job::take`] returns it. Cancellation is polled
+    /// here, before each unit: once `cancel` fires nothing more is handed
+    /// out, and the units never started count as finished.
+    pub(super) fn take(&self, cancel: &CancellationToken) -> Option<Taken> {
+        let mut counters = lock(&self.counters);
+        if cancel.is_cancelled() && counters.next < self.total {
+            counters.finished += self.total - counters.next;
+            counters.next = self.total;
+            if counters.finished == self.total {
+                self.done.notify_all();
+            }
+        }
+        if counters.next == self.total {
+            return None;
+        }
+        let unit = counters.next;
+        counters.next += 1;
+        Some(Taken {
+            unit,
+            more: counters.next < self.total,
+        })
+    }
+
+    /// Count one unit as finished.
+    pub(super) fn finish(&self) {
+        let mut counters = lock(&self.counters);
+        counters.finished += 1;
+        if counters.finished == self.total {
+            self.done.notify_all();
+        }
+    }
+
+    /// Block until every unit has finished.
+    pub(super) fn wait(&self) {
+        let mut counters = lock(&self.counters);
+        while counters.finished < self.total {
+            counters = self
+                .done
+                .wait(counters)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
 }
 
 /// A fixed set of worker threads serving [`Job`]s in turn.

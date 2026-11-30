@@ -15,7 +15,10 @@
 //! cancellation token. The statistics are not shared: each worker folds its
 //! sources into its own accumulator of the query, and the accumulators are
 //! merged once every source has finished, so folding a source never waits
-//! for another worker's fold.
+//! for another worker's fold. The page's rows are then read on the same
+//! pool, one page source per unit (a [`PageJob`]), while the calling thread
+//! merges the accumulators; it then reads any page source no worker has
+//! taken and puts the rows in page order.
 //!
 //! A source's statistics and page candidates come from one open of the
 //! file (`evaluate.rs`), so both see the same bytes; the file is closed
@@ -59,20 +62,21 @@
 //! synchronous and I/O-bound; [`run`]'s doc holds the thread-placement,
 //! cancellation, and progress contract.
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::any::Any;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use tokio_util::sync::CancellationToken;
 
 use super::aggregate::StatsAcc;
 use super::cursor::{Cursor, Part};
 use super::evaluate::{self, PageWork};
-use super::page::{RunningPage, evaluation_order};
+use super::page::{Page, PageFetch, RunningPage, evaluation_order};
 use super::query::{Anchor, LogsQuery};
 use super::result::LogsData;
-use super::workers::{Job, Pool, Taken, lock, panic_message};
+use super::workers::{Job, Pool, Taken, Units, lock, panic_message};
 
 // The bytes-provenance type is signal-neutral and shared with the traces
 // engine; re-exported here so `sfsq::logs::Source` stays a valid path for
@@ -185,17 +189,19 @@ pub enum LogSource {
 /// pool, several at once; the result does not depend on the order they
 /// finish in (see the module docs).
 ///
-/// A blocking call — the calling thread waits for the pool's workers and
-/// then materializes the page — so the caller is expected to invoke it off
-/// any async runtime thread. The pool is what limits how much query work
-/// runs at once; callers need no admission limit of their own. A panic
-/// while evaluating a source is caught and logged, and that source is
-/// skipped like a failed one.
+/// A blocking call — the calling thread waits for the pool's workers to
+/// evaluate the sources, then reads the page's rows with them — so the
+/// caller is expected to invoke it off any async runtime thread. The pool
+/// is what limits how much query work runs at once; callers need no
+/// admission limit of their own. A panic while evaluating a source is
+/// caught and logged, and that source is skipped like a failed one; a
+/// panic while reading a page source's rows is raised again from `run`.
 ///
-/// **Cancellation** is cooperative, polled before each source (a single
-/// in-flight source still runs to completion). Once `cancel` fires, no
-/// further source is evaluated and `run` returns whatever was assembled so
-/// far. The caller racing the call against the token (the bridge's cancel
+/// **Cancellation** is cooperative, polled before each source and before
+/// each page source's rows are read (a single in-flight source still runs
+/// to completion). Once `cancel` fires, no further source is evaluated or
+/// read and `run` returns whatever statistics were assembled so far, with
+/// no rows. The caller racing the call against the token (the bridge's cancel
 /// `select!`) discards that partial result — its only purpose is to stop
 /// burning CPU/IO promptly. Callers that don't cancel pass
 /// `CancellationToken::new()`.
@@ -256,20 +262,19 @@ pub(super) fn run_on(
         progress,
         stats: partials(pool.threads()),
         page: Mutex::new(RunningPage::default()),
-        counters: Mutex::new(Counters::default()),
-        done: Condvar::new(),
+        units: Units::new(total),
     });
 
     if total > 0 {
         pool.submit(Arc::clone(&job) as Arc<dyn Job>);
-        let mut counters = lock(&job.counters);
-        while counters.finished < total {
-            counters = job
-                .done
-                .wait(counters)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-        }
+        job.units.wait();
     }
+
+    // The page's rows are read on the pool while this thread merges the
+    // statistics, which the page does not depend on.
+    let query = &job.query;
+    let fetch = std::mem::take(&mut *lock(&job.page)).fetch(query);
+    let page = PageRead::start(pool, fetch, &job.cancel);
 
     // Every source has finished, so no worker touches the accumulators
     // again.
@@ -278,7 +283,6 @@ pub(super) fn run_on(
         stats.merge(std::mem::take(&mut *lock(&partial.0)));
     }
     let stats = stats.finish();
-    let query = &job.query;
 
     // `available_fields` is the merged table with high-card fields
     // dropped — the offerable facet / histogram set — while `columns`
@@ -295,7 +299,7 @@ pub(super) fn run_on(
         .timeline
         .unwrap_or_else(|| sfst::Timeline::empty(query.grid));
 
-    let page = std::mem::take(&mut *lock(&job.page)).finish(query);
+    let page = page.finish();
 
     LogsData {
         matched: stats.matched,
@@ -326,9 +330,7 @@ struct QueryJob {
     stats: Vec<Partial>,
     // Shared, because the skip rules read its boundary.
     page: Mutex<RunningPage>,
-    counters: Mutex<Counters>,
-    // Signalled when the last source finishes.
-    done: Condvar,
+    units: Units,
 }
 
 /// One worker's statistics accumulator of a query. The lock is only ever
@@ -347,36 +349,10 @@ fn partials(workers: usize) -> Vec<Partial> {
     partials
 }
 
-#[derive(Default)]
-struct Counters {
-    // The next position of `order` to hand out.
-    next: usize,
-    // Sources evaluated, failed, or never started because of cancellation.
-    finished: usize,
-}
-
 impl Job for QueryJob {
+    // A unit is a position of `order`.
     fn take(&self) -> Option<Taken> {
-        let total = self.order.len();
-        let mut counters = lock(&self.counters);
-        // Cancellation is polled before each source: a cancelled query
-        // hands out nothing more, and what it never started is finished.
-        if self.cancel.is_cancelled() && counters.next < total {
-            counters.finished += total - counters.next;
-            counters.next = total;
-            if counters.finished == total {
-                self.done.notify_all();
-            }
-        }
-        if counters.next == total {
-            return None;
-        }
-        let unit = counters.next;
-        counters.next += 1;
-        Some(Taken {
-            unit,
-            more: counters.next < total,
-        })
+        self.units.take(&self.cancel)
     }
 
     fn run(&self, unit: usize, worker: usize) {
@@ -395,11 +371,7 @@ impl Job for QueryJob {
             }
             self.progress.fetch_add(1, Ordering::Relaxed);
         }
-        let mut counters = lock(&self.counters);
-        counters.finished += 1;
-        if counters.finished == self.order.len() {
-            self.done.notify_all();
-        }
+        self.units.finish();
     }
 }
 
@@ -433,9 +405,168 @@ impl QueryJob {
     }
 }
 
+/// The page's rows being read, one source per unit: on the pool's
+/// workers, taking turns with the other running queries as the evaluation
+/// does, and on the calling thread once it has merged the statistics;
+/// then the calling thread puts the rows in page order.
+///
+/// Most pages have one source (the rows nearest the anchor are usually in
+/// one file), so the gain is the overlap with the merge; a page of several
+/// sources is also read several at once. Measured, a source read on a
+/// worker cost about a tenth more than on the calling thread, with more
+/// page faults (the worker's allocator had returned the memory); the
+/// overlap with the merge outweighs that. The pool still bounds the query
+/// work that runs at once: before, the calling thread read every page
+/// source itself.
+///
+/// What a failure does is what it did when the sources were read one after
+/// another on the calling thread: a source that fails to read collapses
+/// the page to no rows (and no has-more flags with no rows behind them),
+/// and the sources not yet started are not read; a panic while reading a
+/// source is raised again on the calling thread, once every unit has
+/// finished. A query cancelled before its page is read returns no rows:
+/// cancellation is polled before each source, and the caller discards a
+/// cancelled query's result.
+struct PageRead {
+    job: Arc<PageJob>,
+}
+
+impl PageRead {
+    /// Give the pool the page's sources, if it has any.
+    fn start(pool: &Pool, fetch: PageFetch, cancel: &CancellationToken) -> PageRead {
+        let total = fetch.sources();
+        let mut slots = Vec::with_capacity(total);
+        for _ in 0..total {
+            slots.push(Mutex::new(None));
+        }
+        let job = Arc::new(PageJob {
+            fetch,
+            cancel: cancel.clone(),
+            slots,
+            failed: AtomicBool::new(false),
+            units: Units::new(total),
+        });
+        if total > 0 {
+            pool.submit(Arc::clone(&job) as Arc<dyn Job>);
+        }
+        PageRead { job }
+    }
+
+    /// Read the sources no worker has taken yet, wait for the others, and
+    /// assemble the page.
+    fn finish(self) -> Page {
+        let job = self.job;
+        while let Some(taken) = job.take() {
+            job.read(taken.unit);
+        }
+        job.units.wait();
+
+        // Every unit has finished: the workers may still hold the job, but
+        // touch it no more.
+        let total = job.slots.len();
+        let mut rows = Vec::with_capacity(total);
+        let mut failure = None;
+        for slot in &job.slots {
+            match lock(slot).take() {
+                Some(Fetched::Rows(source_rows)) => rows.push(source_rows),
+                Some(Fetched::Panicked(payload)) => resume_unwind(payload),
+                Some(Fetched::Failed(e)) => failure = failure.or(Some(e)),
+                None => {}
+            }
+        }
+        if let Some(e) = failure {
+            tracing::warn!("sfsq: materialize failed: {e}");
+            return Page::default();
+        }
+        if job.cancel.is_cancelled() || rows.len() < total {
+            return Page::default();
+        }
+        job.fetch.assemble(rows)
+    }
+}
+
+/// One query's page on the pool: a unit per source of the page.
+struct PageJob {
+    fetch: PageFetch,
+    cancel: CancellationToken,
+    // What each unit gave, by unit; `None` for a unit not read.
+    slots: Vec<Mutex<Option<Fetched>>>,
+    // Set by the first unit that fails: the page has no rows then, so the
+    // units after it are not read.
+    failed: AtomicBool,
+    units: Units,
+}
+
+/// What reading one source of the page gave.
+enum Fetched {
+    Rows(Vec<sfst::MaterializedRow>),
+    Failed(sfst::Error),
+    Panicked(Box<dyn Any + Send>),
+}
+
+impl Job for PageJob {
+    fn take(&self) -> Option<Taken> {
+        self.units.take(&self.cancel)
+    }
+
+    fn run(&self, unit: usize, _worker: usize) {
+        self.read(unit);
+    }
+}
+
+impl PageJob {
+    /// Read source `unit` into its slot, unless the query is cancelled or
+    /// another source failed, and count it as finished.
+    fn read(&self, unit: usize) {
+        if !self.cancel.is_cancelled() && !self.failed.load(Ordering::Relaxed) {
+            let fetched = match catch_unwind(AssertUnwindSafe(|| self.materialize(unit))) {
+                Ok(Ok(rows)) => Fetched::Rows(rows),
+                Ok(Err(e)) => {
+                    self.failed.store(true, Ordering::Relaxed);
+                    Fetched::Failed(e)
+                }
+                Err(payload) => {
+                    self.failed.store(true, Ordering::Relaxed);
+                    Fetched::Panicked(payload)
+                }
+            };
+            *lock(&self.slots[unit]) = Some(fetched);
+        }
+        self.units.finish();
+    }
+
+    fn materialize(&self, unit: usize) -> Result<Vec<sfst::MaterializedRow>, sfst::Error> {
+        #[cfg(test)]
+        match self.fetch.file_seq(unit) {
+            MATERIALIZE_FAILING_FILE_SEQ => {
+                return Err(sfst::Error::CorruptIndex("injected failure".into()));
+            }
+            MATERIALIZE_PANICKING_FILE_SEQ => panic!("injected panic"),
+            MATERIALIZE_CANCELLING_FILE_SEQ => self.cancel.cancel(),
+            _ => {}
+        }
+        self.fetch.materialize(unit)
+    }
+}
+
 /// An SFST with this `file_seq` panics when evaluated (tests only).
 #[cfg(test)]
 pub(super) const PANICKING_FILE_SEQ: u64 = u64::MAX - 1;
+
+/// A page source with this `file_seq` fails when its rows are read (tests
+/// only).
+#[cfg(test)]
+pub(super) const MATERIALIZE_FAILING_FILE_SEQ: u64 = u64::MAX - 2;
+
+/// A page source with this `file_seq` panics when its rows are read (tests
+/// only).
+#[cfg(test)]
+pub(super) const MATERIALIZE_PANICKING_FILE_SEQ: u64 = u64::MAX - 3;
+
+/// A page source with this `file_seq` cancels its query when its rows are
+/// read (tests only).
+#[cfg(test)]
+pub(super) const MATERIALIZE_CANCELLING_FILE_SEQ: u64 = u64::MAX - 4;
 
 #[cfg(test)]
 mod tests;
