@@ -284,6 +284,129 @@ impl Bitmap {
         }
     }
 
+    /// Write to `counts[r]` the number of set bits in `ranges[r]`, for
+    /// sorted, disjoint `(start, end)` pairs (empty ones count nothing):
+    /// [`range_cardinality`](Self::range_cardinality) of every range, in one
+    /// walk of the stored tree.
+    fn range_counts(&self, data: &[u8], ranges: &[(u32, u32)], counts: &mut [u64]) {
+        counts.fill(0);
+        self.inner.range_counts(data, ranges, counts);
+        if self.inverted {
+            let universe = self.inner.universe_size();
+            for (count, &(start, end)) in counts.iter_mut().zip(ranges) {
+                *count = end.min(universe).saturating_sub(start) as u64 - *count;
+            }
+        }
+    }
+
+    /// For every bitmap of `values`, the number of its set bits that are
+    /// also set here, inside each of `ranges` (sorted, disjoint `(start,
+    /// end)` pairs; empty ones count nothing). `counts[v * ranges.len() + r]`
+    /// is what `values[v].and(self)` followed by
+    /// [`range_cardinality`](Self::range_cardinality) over `ranges[r]` gives,
+    /// but no intersection is built: one walk reads this tree and every
+    /// value's once, where one `and` per value reads this tree once per
+    /// value. Under an inverted scope each value's own counts are needed too
+    /// and are read from its bytes, whole subtrees at a time.
+    ///
+    /// Inverted operands use the identities behind `and`'s dispatch, per
+    /// range `r`, with `S` and `V` the stored trees and `|X|` their counts in
+    /// `r`: `S ∩ ¬V` is `|S| − |S ∩ V|`, `¬S ∩ V` is `|V| − |S ∩ V|`, and
+    /// `¬S ∩ ¬V` is `|r| − |S| − |V| + |S ∩ V|`. The empty and full
+    /// short-circuits and the universe checks are those of `and`: an empty
+    /// operand counts nothing, a full one leaves the other's counts, and
+    /// otherwise universe sizes must match (asserted).
+    pub fn and_range_counts(
+        &self,
+        data: &[u8],
+        values: &[(Bitmap, &[u8])],
+        ranges: &[(u32, u32)],
+    ) -> Vec<u64> {
+        let nranges = ranges.len();
+        let mut counts = vec![0u64; values.len() * nranges];
+        if self.is_empty(data) {
+            return counts;
+        }
+
+        if self.inverted && self.inner.is_empty(data) {
+            // A full scope leaves every value as it is.
+            for (k, &(value, value_data)) in values.iter().enumerate() {
+                if !value.is_empty(value_data) {
+                    let row = &mut counts[k * nranges..(k + 1) * nranges];
+                    value.range_counts(value_data, ranges, row);
+                }
+            }
+            return counts;
+        }
+
+        // Each walked value's slot in `counts` and whether it is inverted.
+        let mut walked = Vec::with_capacity(values.len());
+        let mut parts = Vec::with_capacity(values.len());
+        let mut scope_counts: Option<Vec<u64>> = None;
+        for (k, &(value, value_data)) in values.iter().enumerate() {
+            if value.is_empty(value_data) {
+                continue;
+            }
+            let row = &mut counts[k * nranges..(k + 1) * nranges];
+            if value.inverted && value.inner.is_empty(value_data) {
+                // A full value leaves the scope as it is.
+                let scope = scope_counts.get_or_insert_with(|| {
+                    let mut scope = vec![0u64; nranges];
+                    self.range_counts(data, ranges, &mut scope);
+                    scope
+                });
+                row.copy_from_slice(scope);
+                continue;
+            }
+            assert_eq!(
+                self.inner.universe_size(),
+                value.inner.universe_size(),
+                "universe_size mismatch: {} vs {}",
+                self.inner.universe_size(),
+                value.inner.universe_size()
+            );
+            walked.push((k, value.inverted));
+            parts.push((value.inner, value_data));
+        }
+        if parts.is_empty() {
+            return counts;
+        }
+
+        let mut joint = vec![0u64; parts.len() * nranges];
+        self.inner
+            .intersection_range_counts(data, &parts, ranges, &mut joint);
+        let mut own = Vec::new();
+        if self.inverted {
+            own.resize(parts.len() * nranges, 0);
+            for (w, &(value, value_data)) in parts.iter().enumerate() {
+                value.range_counts(value_data, ranges, &mut own[w * nranges..(w + 1) * nranges]);
+            }
+        }
+
+        // The stored scope's counts, for inverted values.
+        let mut stored = vec![0u64; nranges];
+        if walked.iter().any(|&(_, inverted)| inverted) {
+            self.inner.range_counts(data, ranges, &mut stored);
+        }
+        let universe = self.inner.universe_size();
+        for (w, &(k, inverted)) in walked.iter().enumerate() {
+            for (r, &(start, end)) in ranges.iter().enumerate() {
+                let both = joint[w * nranges + r];
+                counts[k * nranges + r] = match (self.inverted, inverted) {
+                    (false, false) => both,
+                    (false, true) => stored[r] - both,
+                    (true, false) => own[w * nranges + r] - both,
+                    (true, true) => {
+                        let len = end.min(universe).saturating_sub(start) as u64;
+                        // Grouped so no step goes below zero: `V − S` fits in `¬S`.
+                        len - stored[r] - (own[w * nranges + r] - both)
+                    }
+                };
+            }
+        }
+        counts
+    }
+
     /// Intersection using De Morgan's dispatch:
     ///
     /// - N & N -> A intersect B (normal)
