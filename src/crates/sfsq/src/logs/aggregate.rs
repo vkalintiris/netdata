@@ -135,11 +135,17 @@ impl LogsShard {
         let window = grid.range_ns();
         let fields = reader.field_table().clone();
 
+        // The four parts below read the timestamps and the mid-card field
+        // chunks again and again; each decodes once and is freed when this
+        // file's evaluation ends.
+        let chunks = sfst::DecodedChunks::new();
+        let file = reader.with_chunks(&chunks);
+
         // Resolve the filter to per-field bitmaps once; the stats methods
         // below reuse it. A failure here means the filter can't be resolved
         // against this file, so the shard keeps its field table but no
         // counts.
-        let filter = match reader.compile_filter(&query.filter, query.query()) {
+        let filter = match file.compile_filter(&query.filter, query.query()) {
             Ok(filter) => filter,
             Err(e) => {
                 tracing::warn!(
@@ -155,7 +161,7 @@ impl LogsShard {
             }
         };
 
-        let matched = match reader.matched_count(&filter, window.clone()) {
+        let matched = match file.matched_count(&filter, window.clone()) {
             Ok(count) => count,
             Err(e) => {
                 tracing::warn!(
@@ -171,7 +177,7 @@ impl LogsShard {
         // would make `facets()` error and cost the whole file; a high-card
         // one is dropped across files later, in `merge`).
         let facet_fields = eligible_facet_fields(&query.facet_fields, &fields);
-        let facets = match reader.facets(&facet_fields, &filter, window) {
+        let facets = match file.facets(&facet_fields, &filter, window) {
             Ok(facets) => facets,
             Err(e) => {
                 tracing::warn!(
@@ -185,7 +191,7 @@ impl LogsShard {
         // Histogram: a file lacking the field yields a dimensionless timeline
         // whose matching logs all land in `unset`; only a high-card field
         // errors, in which case the file contributes no timeline.
-        let timeline = match reader.timeline(&query.histogram_field, &filter, grid) {
+        let timeline = match file.timeline(&query.histogram_field, &filter, grid) {
             Ok(timeline) => Some(timeline),
             Err(e) => {
                 tracing::warn!(
@@ -203,6 +209,7 @@ impl LogsShard {
         // advising it. Only a file mapping has page-cache pages to drop;
         // an in-memory chunk has none.
         let cold_region = reader.cold_region();
+        drop(chunks);
         drop(reader);
         if let (Some(region), mmap::Mapped::File(mmap)) = (cold_region, mapped) {
             mmap::release_cold_region(mmap, region);
