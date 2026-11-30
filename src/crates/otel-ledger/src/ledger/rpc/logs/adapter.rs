@@ -27,7 +27,7 @@ use super::wire::{
     ACCEPTED_PARAMS, AnchorParam, AvailableHistogram, Chart, ChartDimensions, ChartPoint,
     ChartResult, ChartView, DataPoint, Facet, FacetOption, Histogram, Items, LogsResult,
     MultiSelection, MultiSelectionOption, OtelLogsRequest, Pagination, RequiredParam,
-    STREAM_SELECTION_PARAM, TableRow, TableRows, Version,
+    STREAM_SELECTION_PARAM, TableColumn, TableColumns, TableRow, TableRows, Version,
 };
 use file_lifecycle::registry::PartitionStat;
 use otel_logs_identity::ServiceStream;
@@ -461,43 +461,34 @@ fn available_histograms_from_fields(fields: &sfst::FieldTable) -> Vec<AvailableH
 /// is a UI-specific metadata blob; a field present in `facetable` gets
 /// `filter: "facet"` so the UI's "+ Add Filter Field" picker offers it,
 /// everything else is `"none"`.
-fn build_columns(fields: &[String], facetable: &BTreeSet<&str>) -> serde_json::Value {
-    use serde_json::json;
-
-    let mut columns = serde_json::Map::new();
-    // The UI formats the cell from `valueOptions.transform`, not from
-    // `type` (which only selects the cell component). Match the
-    // systemd-journal column: a `timestamp` cell carrying a µs value rendered via the
-    // `datetime_usec` transform.
-    columns.insert(
-        "timestamp".into(),
-        json!({ "index": 0, "id": "timestamp", "name": "Timestamp", "type": "timestamp",
-                "visible": true, "sortable": false, "filter": "none",
-                "valueOptions": { "transform": "datetime_usec", "decimal_points": 0 } }),
-    );
-    columns.insert(
-        "severity".into(),
-        json!({ "index": 1, "id": "severity", "name": "Severity",
-                "type": "string", "visible": false, "sortable": false, "filter": "none" }),
-    );
-    columns.insert(
-        "cursor".into(),
-        json!({ "index": 2, "id": "cursor", "name": "cursor", "type": "string",
-                "visible": false, "sortable": false, "filter": "none", "unique_key": true }),
-    );
+fn build_columns(fields: &[String], facetable: &BTreeSet<&str>) -> TableColumns {
+    let mut columns = vec![
+        TableColumn::Timestamp,
+        TableColumn::Severity,
+        TableColumn::Cursor,
+    ];
+    // The object has one entry per key, so a field named like an earlier
+    // column (a fixed one included) takes that column's place, keeping its
+    // position: the object's rows still carry a cell for every column.
+    let mut slots: HashMap<&str, usize> = HashMap::with_capacity(3 + fields.len());
+    slots.insert("timestamp", 0);
+    slots.insert("severity", 1);
+    slots.insert("cursor", 2);
     for (i, name) in fields.iter().enumerate() {
-        let filter = if facetable.contains(name.as_str()) {
-            "facet"
-        } else {
-            "none"
+        let column = TableColumn::Field {
+            index: 3 + i,
+            name: name.clone(),
+            facet: facetable.contains(name.as_str()),
         };
-        columns.insert(
-            name.clone(),
-            json!({ "index": 3 + i, "id": name, "name": name, "type": "string",
-                    "visible": false, "sortable": false, "filter": filter }),
-        );
+        match slots.get(name.as_str()) {
+            Some(&slot) => columns[slot] = column,
+            None => {
+                slots.insert(name.as_str(), columns.len());
+                columns.push(column);
+            }
+        }
     }
-    serde_json::Value::Object(columns)
+    TableColumns { columns }
 }
 
 /// Where each field name's cells go: its first column, and the later
@@ -593,7 +584,7 @@ fn build_table(
     rows: &[(Cursor, sfst::MaterializedRow)],
     fields: &[String],
     facetable: &BTreeSet<&str>,
-) -> (serde_json::Value, TableRows) {
+) -> (TableColumns, TableRows) {
     let columns = build_columns(fields, facetable);
     let index = ColumnIndex::new(fields);
     let rows = rows
