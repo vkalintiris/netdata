@@ -18,7 +18,7 @@
 //! adapter turns its has-more flags into the wire's `before`/`after`
 //! (`src/crates/otel-ledger/src/ledger/rpc/logs/adapter.rs`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::mmap::Mapped;
 
@@ -93,16 +93,16 @@ impl PageShard {
     /// whether any match falls on the other side. `anchor == None` starts at
     /// the edge — every match is a candidate and there is no opposite side.
     pub fn evaluate(
-        reader: &sfst::IndexReader<'_>,
+        file: sfst::FileQuery<'_, '_, '_>,
         seq: u64,
         part: Part,
         query: &LogsQuery,
         anchor: Option<Cursor>,
         bound: Option<usize>,
     ) -> Result<PageShard, sfst::Error> {
-        let filter = reader.compile_filter(&query.filter, query.query())?;
-        let matched = reader.matched_positions(&filter, query.grid.range_ns())?;
-        let timestamps = reader.load_timestamps()?;
+        let filter = file.compile_filter(&query.filter, query.query())?;
+        let matched = file.matched_positions(&filter, query.grid.range_ns())?;
+        let timestamps = file.timestamps()?;
 
         // Cursors for every match, ascending — within a file, position order
         // is cursor order (timestamps are chronological and `seq`/`part`
@@ -279,17 +279,15 @@ impl RowKey {
 /// rows in the page's newest-first order. Locally the sources are the open
 /// readers; a cross-node fetch would route each cursor to its owning node.
 fn materialize(
-    sfst_readers: &[(sfst::IndexReader<'_>, SourceKey)],
+    sfst_readers: &[OpenSfst<'_>],
     tail_scans: &[(u64, WalScan)],
     selected: &SelectedPage,
 ) -> Result<Vec<(Cursor, sfst::MaterializedRow)>, sfst::Error> {
     // Route by `SourceKey`: an SFST reader (on-disk or chunk) for
     // `Part::Indexed`, the WAL row scanner (keyed by `file_seq`, one tail
     // per WAL) for `Part::Tail`.
-    let sfst_by_key: HashMap<SourceKey, &sfst::IndexReader<'_>> = sfst_readers
-        .iter()
-        .map(|(reader, key)| (*key, reader))
-        .collect();
+    let sfst_by_key: HashMap<SourceKey, &OpenSfst<'_>> =
+        sfst_readers.iter().map(|open| (open.key, open)).collect();
     let tail_by_seq: HashMap<u64, &WalScan> =
         tail_scans.iter().map(|(seq, scan)| (*seq, scan)).collect();
 
@@ -316,8 +314,9 @@ fn materialize(
                     );
                 }
             }
-        } else if let Some(reader) = sfst_by_key.get(source) {
-            for (p, row) in pos.iter().zip(reader.materialize_rows(pos)?) {
+        } else if let Some(open) = sfst_by_key.get(source) {
+            let file = open.reader.with_chunks(&open.chunks);
+            for (p, row) in pos.iter().zip(file.materialize_rows(pos)?) {
                 row_by_key.insert(
                     RowKey {
                         source: *source,
@@ -339,6 +338,15 @@ fn materialize(
         })
         .collect();
     Ok(rows)
+}
+
+/// An SFST the page pass opened, with the timestamps and mid-card chunks
+/// its page evaluation decoded: kept for materialize while the file has a
+/// cursor in the running page.
+struct OpenSfst<'a> {
+    reader: sfst::IndexReader<'a>,
+    chunks: sfst::DecodedChunks,
+    key: SourceKey,
 }
 
 /// A materialized page: rows newest-first plus the has-more flags.
@@ -520,8 +528,8 @@ fn open_and_evaluate_sfsts<'a>(
     bound: Option<usize>,
     merged: &mut PageShard,
     cancel: &tokio_util::sync::CancellationToken,
-) -> (Vec<(sfst::IndexReader<'a>, SourceKey)>, Vec<usize>) {
-    let mut readers: Vec<(sfst::IndexReader<'a>, SourceKey)> = Vec::new();
+) -> (Vec<OpenSfst<'a>>, Vec<usize>) {
+    let mut readers: Vec<OpenSfst<'a>> = Vec::new();
     let mut reader_mapping: Vec<usize> = Vec::new();
     for (index, (mapping, candidate)) in mappings.iter().enumerate() {
         if cancel.is_cancelled() {
@@ -534,8 +542,9 @@ fn open_and_evaluate_sfsts<'a>(
                 continue;
             }
         };
+        let chunks = sfst::DecodedChunks::new();
         match PageShard::evaluate(
-            &reader,
+            reader.with_chunks(&chunks),
             candidate.file_seq,
             candidate.part,
             query,
@@ -551,14 +560,16 @@ fn open_and_evaluate_sfsts<'a>(
                 continue;
             }
         }
-        readers.push((
+        readers.push(OpenSfst {
             reader,
-            SourceKey {
+            chunks,
+            key: SourceKey {
                 file_seq: candidate.file_seq,
                 part: candidate.part,
             },
-        ));
+        });
         reader_mapping.push(index);
+        release_unplaced(&mut readers, merged);
 
         if query.limit > 0 && merged.cursors.len() > query.limit {
             let boundary = merged.cursors[query.limit - 1];
@@ -578,12 +589,25 @@ fn open_and_evaluate_sfsts<'a>(
     (readers, reader_mapping)
 }
 
+/// Free the kept timestamps and mid-card chunks of every opened file with
+/// no cursor left in `merged`: the merge only drops cursors from earlier
+/// files, so such a file is never materialized, and holding its chunks
+/// until the page is built would keep every opened file's chunks at once.
+fn release_unplaced(readers: &mut [OpenSfst<'_>], merged: &PageShard) {
+    let placed: HashSet<SourceKey> = merged.cursors.iter().map(SourceKey::of).collect();
+    for open in readers {
+        if !placed.contains(&open.key) {
+            open.chunks = sfst::DecodedChunks::new();
+        }
+    }
+}
+
 /// Finalize the merged shard into a page and materialize its rows. A
 /// materialize failure collapses to an empty page rather than reporting
 /// has-more flags with no rows behind them.
 fn build_page(
     merged: PageShard,
-    readers: &[(sfst::IndexReader<'_>, SourceKey)],
+    readers: &[OpenSfst<'_>],
     tail_scans: &[(u64, WalScan)],
     query: &LogsQuery,
 ) -> Page {
@@ -605,14 +629,14 @@ fn build_page(
 /// [`IndexReader::cold_region`](sfst::IndexReader::cold_region) reports —
 /// from the page cache. In-memory chunks have no file pages to drop.
 fn release_cold(
-    readers: Vec<(sfst::IndexReader<'_>, SourceKey)>,
+    readers: Vec<OpenSfst<'_>>,
     reader_mapping: &[usize],
     mappings: &[(Mapped, &SfstCandidate)],
 ) {
     let cold: Vec<(usize, (usize, usize))> = readers
         .iter()
         .zip(reader_mapping)
-        .filter_map(|((reader, _), &index)| reader.cold_region().map(|region| (index, region)))
+        .filter_map(|(open, &index)| open.reader.cold_region().map(|region| (index, region)))
         .collect();
     // Free the readers before the advise loop. Not load-bearing — the
     // borrows of `mappings` are shared, and `release_cold_region` re-faults
