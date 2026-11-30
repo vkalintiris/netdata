@@ -131,7 +131,7 @@ fn small_fields_pack_as_before_without_an_index() {
         format!("f=b{}", "x".repeat(BLOCK_KEY_BYTES)).into_bytes(),
     ]);
     let (payload, index) = pack_high_field(&two, ZSTD_LEVEL_DEFAULT).unwrap();
-    let dict = FramedDict::open(&payload, &index.unwrap()).unwrap();
+    let dict = FramedDict::open(&payload[..], &index.unwrap()).unwrap();
     assert_eq!(dict.num_blocks(), 2);
 }
 

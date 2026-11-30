@@ -201,7 +201,8 @@ fn unpack_fst(data: &[u8]) -> Result<fst::Map<Vec<u8>>, Error> {
     fst::Map::new(fst_bytes).map_err(|e| Error::CorruptIndex(format!("dictionary FST: {e}")))
 }
 
-/// Zero-copy reader over a memory-mapped (or in-memory) SFST file.
+/// Zero-copy reader over a memory-mapped (or in-memory) SFST file, or one
+/// read on demand ([`chunk_file::Image`]).
 ///
 /// `open` parses only the header and TOC. Typed accessors decode their
 /// chunks on demand. The [`Metadata`] chunk (histogram, id ranges,
@@ -209,7 +210,6 @@ fn unpack_fst(data: &[u8]) -> Result<fst::Map<Vec<u8>>, Error> {
 /// so the bucketing of secondary chunks doesn't repeatedly decompress
 /// META.
 pub struct ChunkReader<'a> {
-    data: &'a [u8],
     container: Container<'a>,
     /// Lazily-decoded META payload. Populated on first call to any
     /// method that needs it (e.g. `metadata`, `fields`, `num_mid`,
@@ -240,13 +240,18 @@ impl<'a> ChunkReader<'a> {
     /// [`chunk_file::container`] helper; chunk payloads are
     /// crc32-verified lazily on access.
     pub fn open(data: &'a [u8]) -> Result<Self, Error> {
-        let container = Container::open(data, MAGIC, VERSION)?;
+        Self::open_bytes(chunk_file::Bytes::Slice(data))
+    }
+
+    /// [`open`](Self::open) over any [`chunk_file::Bytes`].
+    pub fn open_bytes(data: chunk_file::Bytes<'a>) -> Result<Self, Error> {
+        let container = Container::open_bytes(data, MAGIC, VERSION)?;
+        let len = container.len();
         let cold = container.chunk_meta(CHUNK_PRIMARY).and_then(|meta| {
             let start = (meta.offset + meta.size) as usize;
-            (data.len() > start).then(|| (start, data.len() - start))
+            (len > start).then(|| (start, len - start))
         });
         Ok(Self {
-            data,
             container,
             metadata: OnceCell::new(),
             fields: OnceCell::new(),
@@ -476,7 +481,10 @@ impl<'a> ChunkReader<'a> {
     /// read. For a framed field read block by block, whose frames carry
     /// their own checksums and are verified as they are decoded; every
     /// other read uses [`high_field_raw`](Self::high_field_raw).
-    pub(crate) fn high_field_raw_unverified(&self, index: u16) -> Result<&'a [u8], Error> {
+    pub(crate) fn high_field_raw_unverified(
+        &self,
+        index: u16,
+    ) -> Result<chunk_file::Bytes<'a>, Error> {
         self.chunk_unverified(high_field_id(index))
             .map_err(|e| chunk_err(e, index))
     }
@@ -850,26 +858,29 @@ impl<'a> ChunkReader<'a> {
     /// Every verified chunk read resolves its span here.
     fn chunk(&self, id: chunk_file::ChunkId) -> Result<&'a [u8], container::Error> {
         let payload = self.container.chunk(id);
-        self.note_read(payload.as_deref().ok());
+        self.note_read(id, payload.is_ok());
         payload
     }
 
     /// Every unverified chunk read resolves its span here.
-    fn chunk_unverified(&self, id: chunk_file::ChunkId) -> Result<&'a [u8], container::Error> {
+    fn chunk_unverified(
+        &self,
+        id: chunk_file::ChunkId,
+    ) -> Result<chunk_file::Bytes<'a>, container::Error> {
         let payload = self.container.chunk_unverified(id);
-        self.note_read(payload.as_deref().ok());
+        self.note_read(id, payload.is_ok());
         payload
     }
 
     /// Record a chunk read that reaches into the cold suffix. A failed one
-    /// (`None`) counts as such: a crc check may have read its pages first.
-    fn note_read(&self, payload: Option<&[u8]>) {
+    /// counts as such: a crc check may have read its pages first.
+    fn note_read(&self, id: chunk_file::ChunkId, ok: bool) {
         let Some(cold) = self.cold else {
             return;
         };
-        let cold_payload = match payload {
-            Some(payload) => payload.as_ptr() as usize - self.data.as_ptr() as usize >= cold.0,
-            None => true,
+        let cold_payload = match self.container.chunk_meta(id) {
+            Some(meta) if ok => meta.offset as usize >= cold.0,
+            _ => true,
         };
         if cold_payload {
             self.cold_read.set(true);
