@@ -123,8 +123,21 @@ fn assert_equivalent(bytes: &[u8], rows: &[Vec<String>]) {
     let mut kv = KvResolver::new();
     let strings = kv.strings(&idx, &all).unwrap();
     assert_eq!(strings.len(), total as usize);
+    // A framed high-card dictionary is read by block, not decoded whole.
+    let high = idx
+        .field_table()
+        .iter()
+        .filter(|f| f.tier == FieldTier::High)
+        .count();
+    let mut framed = 0;
+    for chunk in 0..high as u16 {
+        if idx.sfst.has_high_field_index(chunk) {
+            framed += 1;
+        }
+    }
     assert_eq!(
-        kv.loads, chunks,
+        kv.loads,
+        chunks - framed,
         "`strings`, as `materialize_rows` calls it"
     );
     assert!(
@@ -265,9 +278,9 @@ fn every_id_of_framed_high_fields() {
     assert_equivalent(&bytes, &rows);
 }
 
-/// `strings` reads a framed dictionary by block when its ids fall in at most
-/// half of its blocks: only those blocks decode, each once, and sorted ids
-/// hold one at a time. Past half, it decodes the dictionary whole.
+/// `strings` reads a framed dictionary by block however many blocks its ids
+/// fall in: only those blocks decode, each once, and sorted ids hold one at
+/// a time.
 #[test]
 fn strings_read_a_framed_dictionary_by_block() {
     let mut rows = Vec::new();
@@ -317,15 +330,12 @@ fn strings_read_a_framed_dictionary_by_block() {
     assert_eq!((kv.loads, kv.block_loads), (0, 3));
     assert_eq!(kv.resident_blocks, 0);
 
-    // Half of the blocks still read by block; one more reads it whole.
-    let one_per_block = |n: usize| (0..n).map(first_of).collect::<Vec<u32>>();
+    // Every block still read by block, one at a time.
+    let one_per_block: Vec<u32> = (0..blocks).map(first_of).collect();
     let mut kv = KvResolver::new();
-    check(&mut kv, &one_per_block(blocks / 2));
-    assert_eq!((kv.loads, kv.block_loads), (0, blocks / 2));
-    let mut kv = KvResolver::new();
-    check(&mut kv, &one_per_block(blocks / 2 + 1));
-    assert_eq!((kv.loads, kv.block_loads), (1, 0));
-    assert_eq!(kv.peak_resident, 1);
+    check(&mut kv, &one_per_block);
+    assert_eq!((kv.loads, kv.block_loads), (0, blocks));
+    assert_eq!(kv.peak_resident_blocks, 1);
 }
 
 /// A file whose metadata claims more values for a low-card field than the

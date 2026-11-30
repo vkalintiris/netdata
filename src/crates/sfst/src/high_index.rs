@@ -305,6 +305,9 @@ pub(crate) struct FramedDict<'a> {
 pub(crate) struct DictBlock {
     /// The block's number, `None` before the first decode.
     block: Option<usize>,
+    /// Whether `masks` belongs to `block`: a key lookup decodes the keys
+    /// alone.
+    has_masks: bool,
     /// Ordinal of the block's first key.
     first: u32,
     keys: Vec<u8>,
@@ -568,22 +571,25 @@ impl<'a> FramedDict<'a> {
         dec: &mut BlockDecoder,
         out: &mut DictBlock,
     ) -> Result<(), Error> {
-        self.decode_block_in(self.payload, b, dec, out)
+        self.decode_block_in(self.payload, b, dec, out, true)
     }
 
     /// [`decode_block`](Self::decode_block) with the frames read from
-    /// `payload`, this dictionary's payload or its bytes already read.
+    /// `payload`, this dictionary's payload or its bytes already read, and
+    /// the masks only `with_masks`.
     fn decode_block_in(
         &self,
         payload: chunk_file::Bytes<'_>,
         b: usize,
         dec: &mut BlockDecoder,
         out: &mut DictBlock,
+        with_masks: bool,
     ) -> Result<(), Error> {
-        if out.block == Some(b) {
+        if out.block == Some(b) && (out.has_masks || !with_masks) {
             return Ok(());
         }
         out.block = None;
+        out.has_masks = false;
         let ordinals = self.block_ordinals(b);
         let count = (ordinals.end - ordinals.start) as usize;
         let key_bytes =
@@ -628,16 +634,18 @@ impl<'a> FramedDict<'a> {
                 "a block's key lengths do not sum to its key bytes".into(),
             ));
         }
-        dec.frame(
-            Self::frame(payload, &self.index.masks_frames, b)?,
-            &mut out.masks,
-            count,
-            "masks",
-        )?;
-        if out.masks.len() != count {
-            return Err(corrupt(
-                "a block's masks disagree with its key count".into(),
-            ));
+        if with_masks {
+            dec.frame(
+                Self::frame(payload, &self.index.masks_frames, b)?,
+                &mut out.masks,
+                count,
+                "masks",
+            )?;
+            if out.masks.len() != count {
+                return Err(corrupt(
+                    "a block's masks disagree with its key count".into(),
+                ));
+            }
         }
         out.first = ordinals.start;
         // The separators route lookups: the block's keys must lie between
@@ -656,6 +664,7 @@ impl<'a> FramedDict<'a> {
             ));
         }
         out.block = Some(b);
+        out.has_masks = with_masks;
         Ok(())
     }
 
@@ -675,20 +684,21 @@ impl<'a> FramedDict<'a> {
             .map(|i| (block.first + i as u32, block.masks[i])))
     }
 
-    /// The key and mask at `ordinal`, decoding at most one block into
-    /// `block`; `None` past the last key.
+    /// The key at `ordinal`, decoding at most one block's keys into
+    /// `block` (not its masks: a lookup by ordinal wants the string alone);
+    /// `None` past the last key.
     pub(crate) fn key_at<'b>(
         &self,
         ordinal: u32,
         dec: &mut BlockDecoder,
         block: &'b mut DictBlock,
-    ) -> Result<Option<(&'b [u8], u8)>, Error> {
+    ) -> Result<Option<&'b [u8]>, Error> {
         let Some(b) = self.block_of(ordinal) else {
             return Ok(None);
         };
-        self.decode_block(b, dec, block)?;
+        self.decode_block_in(self.payload, b, dec, block, false)?;
         let i = (ordinal - block.first) as usize;
-        Ok(Some((block.key(i), block.masks[i])))
+        Ok(Some(block.key(i)))
     }
 
     /// Visit every key with its ordinal and mask, in order, one block at a
@@ -703,7 +713,7 @@ impl<'a> FramedDict<'a> {
         let mut dec = BlockDecoder::new()?;
         let mut block = DictBlock::default();
         for b in 0..self.num_blocks() {
-            self.decode_block_in(payload, b, &mut dec, &mut block)?;
+            self.decode_block_in(payload, b, &mut dec, &mut block, true)?;
             for i in 0..block.len() {
                 if visit(block.first + i as u32, block.key(i), block.masks[i]).is_break() {
                     return Ok(());
