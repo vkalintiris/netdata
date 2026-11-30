@@ -172,12 +172,12 @@ pub(super) fn sfst(
 
     // Release the file's cold suffix from the page cache (see
     // `sfst::IndexReader::cold_region`) so it doesn't evict the hot
-    // prefix (summary / metadata / timestamps / primary) across queries.
-    // Release the reader's borrows of the mapping before advising it: the
-    // shard takes the reader's field table rather than a copy of it. Only
-    // a file mapping has page-cache pages to drop; an in-memory chunk has
-    // none.
-    let cold_region = reader.cold_region();
+    // prefix (summary / metadata / timestamps / primary) across queries,
+    // when this evaluation read any of it. Release the reader's borrows of
+    // the mapping before advising it: the shard takes the reader's field
+    // table rather than a copy of it. Only a file mapping has page-cache
+    // pages to drop; an in-memory chunk has none.
+    let cold_region = reader.cold_region_read();
     drop(chunks);
     let (matched, facets, timeline) = stats;
     let shard = LogsShard {
