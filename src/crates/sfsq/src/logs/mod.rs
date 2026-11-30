@@ -29,10 +29,10 @@
 //! This is the query *mechanism*: it evaluates the sources it is
 //! handed; which bytes become a sealed SFST, an in-memory chunk, or a
 //! tail — and why the durable prefix is indexed while the tail is
-//! scanned — is *policy*, resolved by the caller (the ledger). Pure and
-//! synchronous: opening and decompressing sources is its only I/O,
-//! which the caller schedules off any async runtime thread; plain Rust
-//! data in, plain Rust data out.
+//! scanned — is *policy*, resolved by the caller (the ledger). `run` is a
+//! blocking call: opening and decompressing sources is its only I/O,
+//! done on the engine's own worker threads while the caller (off any
+//! async runtime thread) waits; plain Rust data in, plain Rust data out.
 //!
 //! # Module map
 //!
@@ -52,6 +52,8 @@
 //! - mmap — log-and-degrade source mapping; WAL tails are never mapped.
 //! - wal_scan — the tail's row-scan evaluator, contract-equal to the
 //!   SFST engine.
+//! - workers — the process-wide worker threads every query's sources are
+//!   evaluated on, taking turns between the running queries.
 
 mod aggregate;
 mod cursor;
@@ -63,6 +65,7 @@ mod page;
 mod query;
 mod result;
 mod wal_scan;
+mod workers;
 
 pub use aggregate::LogsShard;
 pub use cursor::{Cursor, Part};

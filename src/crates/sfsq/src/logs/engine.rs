@@ -6,6 +6,14 @@
 //! [`page`](super::page)) into running accumulators as the source finishes,
 //! then materializes the page and assembles a single [`LogsData`].
 //!
+//! The sources are evaluated on the process-wide worker pool
+//! ([`workers`](super::workers)), one source per worker at a time, taking
+//! turns with the other running queries; the calling thread waits. The
+//! workers of one query share a [`QueryJob`]: the next-source counter, the
+//! accumulators behind one lock (taken only to read the page boundary and
+//! to fold a finished source), the progress counter and the cancellation
+//! token.
+//!
 //! A source's statistics and page candidates come from one open of one
 //! mapping (`evaluate.rs`), so both see the same bytes; the mapping is
 //! dropped when the evaluation ends unless the source owns a cursor of the
@@ -15,6 +23,27 @@
 //! ([`mmap`](super::mmap)). What a query holds therefore does not grow with
 //! its source count beyond the statistics accumulator and at most
 //! `limit + 1` mappings.
+//!
+//! # Why the result does not depend on which worker finishes first
+//!
+//! - Counts, facet values and timeline buckets are sums, and the facet cap
+//!   applies once, to the complete sums.
+//! - The field table unions names, takes the max cardinality and ORs
+//!   high-card; the one choice that depends on order, the tier of a field
+//!   high-card nowhere, is the tier in the lowest *source index* that has
+//!   it, not the first source to finish ([`StatsAcc`]).
+//! - The running page keeps the `limit + 1` cursors nearest the anchor of
+//!   all those folded and ORs `has_opposite`; a cursor dropped at one fold
+//!   is beaten by that many nearer cursors the final merge also holds, so
+//!   the final merge is the same for any fold order.
+//! - The skip rules drop only page work that cannot change it: a source
+//!   with no match has no candidate; a source wholly on the far side of the
+//!   anchor has only an opposite match, reported from its matched count; a
+//!   source wholly beyond the boundary has no cursor nearer than `limit`
+//!   cursors already held and none on the opposite side, and the boundary,
+//!   read at any moment, is never nearer the anchor than the final one.
+//! - The retained mappings are exactly those of the sources owning a cursor
+//!   in the merge, so the rows materialized are the same.
 //!
 //! Consumers: the ledger's logs Function handler (the agent's query
 //! surface) and sfsq-cli discovery (offline scans). The traces engine has
@@ -26,18 +55,20 @@
 //! synchronous and I/O-bound; [`run`]'s doc holds the thread-placement,
 //! cancellation, and progress contract.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 
 use tokio_util::sync::CancellationToken;
 
 use super::aggregate::StatsAcc;
-use super::cursor::Part;
+use super::cursor::{Cursor, Part};
 use super::evaluate::{self, PageWork};
 use super::page::{RunningPage, evaluation_order};
 use super::query::{Anchor, LogsQuery};
 use super::result::LogsData;
+use super::workers::{Job, Pool, Taken, lock, panic_message};
 
 // The bytes-provenance type is signal-neutral and shared with the traces
 // engine; re-exported here so `sfsq::logs::Source` stays a valid path for
@@ -146,12 +177,16 @@ pub enum LogSource {
 ///
 /// Statistics and page candidates of a source come from one open of one
 /// mapping, and a source that owns page rows stays mapped until they are
-/// materialized. The result does not depend on the order the sources are
-/// evaluated in (see the `merge` and `page` modules).
+/// materialized. The sources are evaluated on the process-wide worker
+/// pool, several at once; the result does not depend on the order they
+/// finish in (see the module docs).
 ///
-/// Pure sync — no I/O scheduling, no locks, no geometry policy — but
-/// since it reads and decompresses files the caller is expected to invoke
-/// it off any async runtime thread.
+/// A blocking call — the calling thread waits for the pool's workers and
+/// then materializes the page — so the caller is expected to invoke it off
+/// any async runtime thread. The pool is what limits how much query work
+/// runs at once; callers need no admission limit of their own. A panic
+/// while evaluating a source is caught and logged, and that source is
+/// skipped like a failed one.
 ///
 /// **Cancellation** is cooperative, polled before each source (a single
 /// in-flight source still runs to completion). Once `cancel` fires, no
@@ -162,17 +197,26 @@ pub enum LogSource {
 /// `CancellationToken::new()`.
 ///
 /// **Progress**: `progress` is incremented by one as each source's
-/// evaluation completes; the caller advertises the total
+/// evaluation completes (or fails); the caller advertises the total
 /// (`sources.len()`) out of band. Callers that don't report pass a
 /// fresh `Arc::new(AtomicUsize::new(0))`.
 pub fn run(
+    sources: Vec<LogSource>,
+    query: LogsQuery,
+    cancel: CancellationToken,
+    progress: Arc<AtomicUsize>,
+) -> LogsData {
+    run_on(Pool::shared(), sources, query, cancel, progress)
+}
+
+/// [`run`] on a given pool.
+pub(super) fn run_on(
+    pool: &Pool,
     mut sources: Vec<LogSource>,
     query: LogsQuery,
     cancel: CancellationToken,
     progress: Arc<AtomicUsize>,
 ) -> LogsData {
-    let grid = query.grid;
-
     // Each WAL must contribute at most one tail: tail cursors are routed by
     // `file_seq` alone, so a duplicate would double-count the statistics
     // and misroute rows at materialize. The caller guarantees uniqueness (a
@@ -194,36 +238,38 @@ pub fn run(
         LogSource::Sfst(_) => true,
     });
 
-    let anchor = query.anchor.map(Anchor::to_cursor);
-    // limit + 1: one extra candidate past the page so finalize can set the
-    // has-more flags.
-    let bound = query.limit.saturating_add(1);
-    let mut stats = StatsAcc::default();
-    let mut page = RunningPage::default();
+    let order = evaluation_order(&sources, query.direction);
+    let total = order.len();
+    let job = Arc::new(QueryJob {
+        anchor: query.anchor.map(Anchor::to_cursor),
+        // limit + 1: one extra candidate past the page so finalize can set
+        // the has-more flags.
+        bound: query.limit.saturating_add(1),
+        sources,
+        order,
+        query,
+        cancel,
+        progress,
+        fold: Mutex::new(Fold::default()),
+        counters: Mutex::new(Counters::default()),
+        done: Condvar::new(),
+    });
 
-    for index in evaluation_order(&sources, query.direction) {
-        if cancel.is_cancelled() {
-            break;
-        }
-        let evaluated = {
-            let boundary = || page.boundary(query.limit);
-            let work = PageWork {
-                anchor,
-                bound,
-                boundary: &boundary,
-            };
-            evaluate::source(&sources[index], &query, Some(&work))
-        };
-        progress.fetch_add(1, Ordering::Relaxed);
-        // The source's index, not its place in the evaluation order: the
-        // field table's tier rule is defined over source order.
-        stats.add(index, evaluated.shard);
-        if let Some(candidates) = evaluated.page {
-            page.add(candidates, query.direction, bound);
+    if total > 0 {
+        pool.submit(Arc::clone(&job) as Arc<dyn Job>);
+        let mut counters = lock(&job.counters);
+        while counters.finished < total {
+            counters = job
+                .done
+                .wait(counters)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
     }
 
-    let stats = stats.finish();
+    // Every source has finished, so no worker touches the fold again.
+    let fold = std::mem::take(&mut *lock(&job.fold));
+    let query = &job.query;
+    let stats = fold.stats.finish();
 
     // `available_fields` is the merged table with high-card fields
     // dropped — the offerable facet / histogram set — while `columns`
@@ -238,14 +284,14 @@ pub fn run(
     let columns: Vec<String> = stats.fields.names().map(str::to_owned).collect();
     let histogram = stats
         .timeline
-        .unwrap_or_else(|| sfst::Timeline::empty(grid));
+        .unwrap_or_else(|| sfst::Timeline::empty(query.grid));
 
-    let page = page.finish(&query);
+    let page = fold.page.finish(query);
 
     LogsData {
         matched: stats.matched,
         facets: stats.facets,
-        histogram_field: query.histogram_field,
+        histogram_field: query.histogram_field.clone(),
         histogram,
         available_fields,
         columns,
@@ -254,6 +300,120 @@ pub fn run(
         has_older: page.has_older,
     }
 }
+
+/// One query's work on the pool: its sources, taken one at a time in
+/// evaluation order, and the state its workers share.
+struct QueryJob {
+    sources: Vec<LogSource>,
+    // Indexes into `sources`, in the order they are handed out.
+    order: Vec<usize>,
+    query: LogsQuery,
+    anchor: Option<Cursor>,
+    bound: usize,
+    cancel: CancellationToken,
+    progress: Arc<AtomicUsize>,
+    fold: Mutex<Fold>,
+    counters: Mutex<Counters>,
+    // Signalled when the last source finishes.
+    done: Condvar,
+}
+
+/// What the sources of a query fold into.
+#[derive(Default)]
+struct Fold {
+    stats: StatsAcc,
+    page: RunningPage,
+}
+
+#[derive(Default)]
+struct Counters {
+    // The next position of `order` to hand out.
+    next: usize,
+    // Sources evaluated, failed, or never started because of cancellation.
+    finished: usize,
+}
+
+impl Job for QueryJob {
+    fn take(&self) -> Option<Taken> {
+        let total = self.order.len();
+        let mut counters = lock(&self.counters);
+        // Cancellation is polled before each source: a cancelled query
+        // hands out nothing more, and what it never started is finished.
+        if self.cancel.is_cancelled() && counters.next < total {
+            counters.finished += total - counters.next;
+            counters.next = total;
+            if counters.finished == total {
+                self.done.notify_all();
+            }
+        }
+        if counters.next == total {
+            return None;
+        }
+        let unit = counters.next;
+        counters.next += 1;
+        Some(Taken {
+            unit,
+            more: counters.next < total,
+        })
+    }
+
+    fn run(&self, unit: usize) {
+        let index = self.order[unit];
+        if !self.cancel.is_cancelled() {
+            // A panic is this source's failure, not the query's or the
+            // worker's: the source contributes what it folded before the
+            // panic (nothing, unless the fold itself panicked), and the query
+            // still finishes.
+            let evaluated = catch_unwind(AssertUnwindSafe(|| self.evaluate(index)));
+            if let Err(payload) = evaluated {
+                tracing::error!(
+                    "sfsq: evaluating logs source {index} panicked ({}); skipping it",
+                    panic_message(&*payload)
+                );
+            }
+            self.progress.fetch_add(1, Ordering::Relaxed);
+        }
+        let mut counters = lock(&self.counters);
+        counters.finished += 1;
+        if counters.finished == self.order.len() {
+            self.done.notify_all();
+        }
+    }
+}
+
+impl QueryJob {
+    /// Evaluate source `index` without holding the query's lock, then take
+    /// the lock to fold the result.
+    fn evaluate(&self, index: usize) {
+        let source = &self.sources[index];
+        #[cfg(test)]
+        if let LogSource::Sfst(candidate) = source
+            && candidate.file_seq == PANICKING_FILE_SEQ
+        {
+            panic!("injected panic");
+        }
+
+        let boundary = || lock(&self.fold).page.boundary(self.query.limit);
+        let work = PageWork {
+            anchor: self.anchor,
+            bound: self.bound,
+            boundary: &boundary,
+        };
+        let evaluated = evaluate::source(source, &self.query, Some(&work));
+
+        let mut fold = lock(&self.fold);
+        // The source's index, not its place in the evaluation order: the
+        // field table's tier rule is defined over source order.
+        fold.stats.add(index, evaluated.shard);
+        if let Some(candidates) = evaluated.page {
+            fold.page.add(candidates, self.query.direction, self.bound);
+        }
+    }
+}
+
+/// An SFST with this `file_seq` panics when evaluated (tests only).
+#[cfg(test)]
+pub(super) const PANICKING_FILE_SEQ: u64 = u64::MAX - 1;
 
 #[cfg(test)]
 mod tests;
