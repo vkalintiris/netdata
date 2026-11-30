@@ -782,12 +782,38 @@ impl<'a> IndexReader<'a> {
         self.materialize_rows_in(None, positions)
     }
 
+    /// [`materialize_rows`](Self::materialize_rows) for `(position,
+    /// timestamp_ns)` pairs whose timestamps the caller read from this
+    /// file's own timestamps when it selected the positions (a logs page's
+    /// cursors): the timestamps chunk, as large as the file's row count, is
+    /// then not decoded again for a page's few rows.
+    pub fn materialize_rows_at(
+        &self,
+        rows: &[(u32, i64)],
+    ) -> Result<Vec<crate::MaterializedRow>, crate::Error> {
+        let mut positions = Vec::with_capacity(rows.len());
+        for &(position, _) in rows {
+            positions.push(position);
+        }
+        self.materialize_rows_with(&positions, |i| Some(rows[i].1))
+    }
+
     fn materialize_rows_in(
         &self,
         chunks: Option<&DecodedChunks>,
         positions: &[u32],
     ) -> Result<Vec<crate::MaterializedRow>, crate::Error> {
         let timestamps = self.timestamps_in(chunks)?;
+        self.materialize_rows_with(positions, |i| timestamps.at(positions[i]))
+    }
+
+    /// The rows of `positions`, the `i`-th one's timestamp from
+    /// `timestamp_of(i)` (`None` when the file has none for it).
+    fn materialize_rows_with(
+        &self,
+        positions: &[u32],
+        timestamp_of: impl Fn(usize) -> Option<i64>,
+    ) -> Result<Vec<crate::MaterializedRow>, crate::Error> {
         let total = self.summary.record_count;
         let batch_size = crate::stream_batch_size(total);
 
@@ -820,7 +846,7 @@ impl<'a> IndexReader<'a> {
         let strings = KvResolver::new().strings(self, &ids)?;
 
         let mut rows = Vec::with_capacity(positions.len());
-        for &pos in positions {
+        for (i, &pos) in positions.iter().enumerate() {
             // The caller selected these positions from this file's own
             // index, so each must resolve to a real row. A miss means the
             // file's chunks disagree (corrupt SFST); fail rather than skip —
@@ -844,7 +870,7 @@ impl<'a> IndexReader<'a> {
                     batch.num_rows()
                 )));
             }
-            let timestamp_ns = timestamps.at(pos).ok_or_else(|| {
+            let timestamp_ns = timestamp_of(i).ok_or_else(|| {
                 crate::Error::CorruptIndex(format!("materialize: position {pos} has no timestamp"))
             })?;
             let fields = batch
