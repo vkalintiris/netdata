@@ -10,10 +10,12 @@
 //! "Mapping" is an mmap only for file-backed sources — a sealed SFST,
 //! mapped read-only. An in-memory candidate (an SFST indexed from a
 //! chunk of an active WAL) shares its bytes by refcount and cannot
-//! fail, and WAL tails are never mapped at all — engine.rs row-scans
-//! them. Callers: `engine::run`, which maps every SFST source once per
-//! query and shares each mapping with the stats and page passes, and
-//! `LogsShard::evaluate` (aggregate.rs), the standalone path.
+//! fail, and WAL tails are never mapped at all — they are row-scanned.
+//! The one caller is the per-source evaluation (`evaluate.rs`), behind
+//! both `engine::run` and `LogsShard::evaluate`: it maps a source once,
+//! reads its statistics and page candidates from that mapping, and hands
+//! the mapping to the running page only while the source owns a page
+//! cursor.
 
 // The shared plumbing, re-exported so the logs modules import these two
 // via `super::mmap` rather than `crate::source` directly.

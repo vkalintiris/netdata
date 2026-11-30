@@ -9,10 +9,16 @@
 //! the same function — the result is identical to merging every file at
 //! once. That's the basis for fanning the query out across nodes without
 //! opening every file in one place.
+//!
+//! [`StatsAcc`] is the running form of the same fold: [`run`](super::run)
+//! adds each source's shard as soon as the source is evaluated, so no
+//! query holds more than one shard per source in flight, and the result
+//! does not depend on the order the shards arrive in. `LogsShard::merge`
+//! is that accumulator fed a `Vec`.
 
 use super::engine::SfstCandidate;
-use super::merge::{merge_facet_results, merge_field_tables, merge_timelines};
-use super::mmap;
+use super::evaluate;
+use super::merge::{FacetAcc, FieldTableAcc, TimelineAcc};
 use super::query::LogsQuery;
 
 /// One file's (or one node's) contribution to a query's statistics:
@@ -37,14 +43,14 @@ pub struct LogsShard {
     pub timeline: Option<sfst::Timeline>,
     /// This file's field table, all tiers kept. Merging unions tables and
     /// marks a field `High` if high-card in *any* shard (see
-    /// `merge_field_tables`); the offerable-set drop happens at the root.
+    /// `FieldTableAcc`); the offerable-set drop happens at the root.
     pub fields: sfst::FieldTable,
 }
 
 impl LogsShard {
     /// Fold per-file (or per-node) shards into one: `matched` sums;
     /// facets and timelines combine via the cross-file merge helpers;
-    /// field tables merge via `merge_field_tables`. The fold keeps the
+    /// field tables merge via `FieldTableAcc`. The fold keeps the
     /// module's monoid property, so it is safe at every fan-out level.
     ///
     /// Facets for a field that is high-card in *any* shard are dropped
@@ -52,46 +58,22 @@ impl LogsShard {
     /// high-card in its own file, and this completes the rule across
     /// shards so the facet set stays consistent with the offerable
     /// `available_fields`. The merged `timeline` is `None` only when no
-    /// shard contributed one.
+    /// shard contributed one. The shards are taken to be in source order
+    /// (the field table's tier rule reads it); this is `StatsAcc` fed
+    /// them in that order.
     pub fn merge(shards: Vec<LogsShard>) -> LogsShard {
-        let mut matched: u64 = 0;
-        let mut field_tables: Vec<sfst::FieldTable> = Vec::with_capacity(shards.len());
-        let mut per_shard_facets: Vec<Vec<sfst::FacetResult>> = Vec::with_capacity(shards.len());
-        let mut timelines: Vec<sfst::Timeline> = Vec::new();
-
-        for shard in shards {
-            matched += shard.matched;
-            field_tables.push(shard.fields);
-            per_shard_facets.push(shard.facets);
-            if let Some(timeline) = shard.timeline {
-                timelines.push(timeline);
-            }
+        let mut acc = StatsAcc::default();
+        for (index, shard) in shards.into_iter().enumerate() {
+            acc.add(index, shard);
         }
-
-        let fields = merge_field_tables(&field_tables);
-        let facets = merge_facet_results(per_shard_facets)
-            .into_iter()
-            .filter(|facet| {
-                !fields
-                    .get(facet.field.as_str())
-                    .is_some_and(|entry| entry.is_high_card())
-            })
-            .collect();
-        let timeline = merge_timelines(timelines);
-
-        LogsShard {
-            matched,
-            facets,
-            timeline,
-            fields,
-        }
+        acc.finish()
     }
 
     /// Evaluate one candidate into a [`LogsShard`] — step 1 for a single
     /// source. Maps the source, computes the matched count, facets,
     /// histogram, and field table against the query's
     /// [`grid`](LogsQuery::grid), and returns a fully-owned shard (the
-    /// reader is dropped before returning).
+    /// reader and the mapping are dropped before returning).
     ///
     /// Any failure — unmappable/corrupt file, a per-computation error — is
     /// logged and degrades that part to empty (an empty shard if the file
@@ -102,123 +84,54 @@ impl LogsShard {
     /// `eligible_facet_fields` for the rule; a field high-card in some
     /// *other* file is dropped later, in [`LogsShard::merge`].
     ///
-    /// Standalone entry point for callers holding only a candidate.
-    /// [`run`](super::engine::run) instead maps every source once and
-    /// goes through `evaluate_mapped` (module-internal) so the page pass
-    /// reads the same mapping.
+    /// Standalone entry point for callers holding only a candidate; it is
+    /// the statistics half of the evaluation [`run`](super::engine::run)
+    /// makes of each source.
     pub fn evaluate(candidate: &SfstCandidate, query: &LogsQuery) -> LogsShard {
-        let Some(mapped) = mmap::map_source(&candidate.source) else {
-            return LogsShard::default();
-        };
-        Self::evaluate_mapped(candidate, &mapped, query)
+        evaluate::sfst(candidate, query, None).shard
+    }
+}
+
+/// The running form of [`LogsShard::merge`]: shards are added one at a
+/// time, each with its source's index in the query's source order, and
+/// [`finish`](Self::finish) gives what `merge` gives for the same shards
+/// in index order, whatever order they were added in (see the `merge`
+/// module for why each part is order-independent).
+#[derive(Debug, Default)]
+pub(super) struct StatsAcc {
+    matched: u64,
+    facets: FacetAcc,
+    timeline: TimelineAcc,
+    fields: FieldTableAcc,
+}
+
+impl StatsAcc {
+    pub(super) fn add(&mut self, index: usize, shard: LogsShard) {
+        self.matched += shard.matched;
+        self.fields.add(index, &shard.fields);
+        self.facets.add(shard.facets);
+        if let Some(timeline) = shard.timeline {
+            self.timeline.add(timeline);
+        }
     }
 
-    /// [`evaluate`](LogsShard::evaluate) over pre-mapped bytes —
-    /// resolved once per query in [`run`](super::engine::run) and shared
-    /// with the page pass, so a file unlinked by retention mid-query
-    /// stays readable for both.
-    pub(super) fn evaluate_mapped(
-        candidate: &SfstCandidate,
-        mapped: &mmap::Mapped,
-        query: &LogsQuery,
-    ) -> LogsShard {
-        let reader = match sfst::IndexReader::open(mapped.bytes()) {
-            Ok(reader) => reader,
-            Err(e) => {
-                tracing::warn!("sfsq: failed to parse {}: {e}", candidate.source.describe());
-                return LogsShard::default();
+    /// The merged shard. Facets for a field that is high-card in the final
+    /// field table are dropped here, against the complete table.
+    pub(super) fn finish(self) -> LogsShard {
+        let fields = self.fields.finish();
+        let mut facets = Vec::new();
+        for facet in self.facets.finish() {
+            let high_card = fields
+                .get(facet.field.as_str())
+                .is_some_and(|entry| entry.is_high_card());
+            if !high_card {
+                facets.push(facet);
             }
-        };
-
-        let grid = query.grid;
-        // `matched`/`facets` clip to the window; the timeline needs the grid.
-        let window = grid.range_ns();
-        let fields = reader.field_table().clone();
-
-        // The four parts below read the timestamps and the mid-card field
-        // chunks again and again; each decodes once and is freed when this
-        // file's evaluation ends.
-        let chunks = sfst::DecodedChunks::new();
-        let file = reader.with_chunks(&chunks);
-
-        // Resolve the filter to per-field bitmaps once; the stats methods
-        // below reuse it. A failure here means the filter can't be resolved
-        // against this file, so the shard keeps its field table but no
-        // counts.
-        let filter = match file.compile_filter(&query.filter, query.query()) {
-            Ok(filter) => filter,
-            Err(e) => {
-                tracing::warn!(
-                    "sfsq: compile filter failed for {}: {e}",
-                    candidate.source.describe()
-                );
-                return LogsShard {
-                    matched: 0,
-                    facets: Vec::new(),
-                    timeline: None,
-                    fields,
-                };
-            }
-        };
-
-        let matched = match file.matched_count(&filter, window.clone()) {
-            Ok(count) => count,
-            Err(e) => {
-                tracing::warn!(
-                    "sfsq: matched count failed for {}: {e}",
-                    candidate.source.describe()
-                );
-                0
-            }
-        };
-
-        // Facets: of the query's facet fields, keep only those usable in
-        // *this* file — present and not high-card here (an unknown field
-        // would make `facets()` error and cost the whole file; a high-card
-        // one is dropped across files later, in `merge`).
-        let facet_fields = eligible_facet_fields(&query.facet_fields, &fields);
-        let facets = match file.facets(&facet_fields, &filter, window) {
-            Ok(facets) => facets,
-            Err(e) => {
-                tracing::warn!(
-                    "sfsq: facets failed for {}: {e}",
-                    candidate.source.describe()
-                );
-                Vec::new()
-            }
-        };
-
-        // Histogram: a file lacking the field yields a dimensionless timeline
-        // whose matching logs all land in `unset`; only a high-card field
-        // errors, in which case the file contributes no timeline.
-        let timeline = match file.timeline(&query.histogram_field, &filter, grid) {
-            Ok(timeline) => Some(timeline),
-            Err(e) => {
-                tracing::warn!(
-                    "sfsq: timeline failed for {}: {e}",
-                    candidate.source.describe()
-                );
-                None
-            }
-        };
-
-        // Release the file's cold suffix from the page cache (see
-        // `sfst::IndexReader::cold_region`) so it doesn't evict the hot
-        // prefix (summary / metadata / timestamps / primary) across
-        // queries. Release the reader's borrows of the mapping before
-        // advising it. Only a file mapping has page-cache pages to drop;
-        // an in-memory chunk has none.
-        let cold_region = reader.cold_region();
-        drop(chunks);
-        drop(reader);
-        if let (Some(region), mmap::Mapped::File(mmap)) = (cold_region, mapped) {
-            mmap::release_cold_region(mmap, region);
         }
-
         LogsShard {
-            matched,
+            matched: self.matched,
             facets,
-            timeline,
+            timeline: self.timeline.finish(),
             fields,
         }
     }

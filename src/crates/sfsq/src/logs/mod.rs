@@ -12,16 +12,19 @@
 //! - [`WalTail`] — an active WAL's most-recent records, not yet in any
 //!   SFST; evaluated by a bounded row scan ([`WalScan`]) instead of an
 //!   index.
+//!
 //! All sources interleave under one cursor order `(timestamp_ns,
 //! file_seq, part, position)` ([`Cursor`]), so the statistics and the
 //! row table reflect every source as if it were a single index.
 //!
-//! `run` composes two steps: step 1, statistics (matched, facets,
-//! histogram, fields), is an aggregatable monoid —
-//! [`LogsShard::evaluate`] produces a [`LogsShard`] per source,
+//! `run` composes two steps over one evaluation per source: step 1,
+//! statistics (matched, facets, histogram, fields), is an aggregatable
+//! monoid — [`LogsShard::evaluate`] produces a [`LogsShard`] per source,
 //! [`LogsShard::merge`] folds them, so the query can fan out across
-//! nodes; step 2, row materialization, needs that global order and
-//! lives in the pagination path.
+//! nodes; step 2, row materialization, needs that global order and folds
+//! each source's page candidates ([`PageShard`]) into a bounded running
+//! merge. `run` folds both as each source finishes, so what a query holds
+//! does not grow with its source count.
 //!
 //! This is the query *mechanism*: it evaluates the sources it is
 //! handed; which bytes become a sealed SFST, an in-memory chunk, or a
@@ -33,10 +36,12 @@
 //!
 //! # Module map
 //!
-//! - aggregate / merge — step 1: per-source evaluation and the pure
-//!   cross-file folds.
-//! - page — step 2: per-source page candidates ([`PageShard`]), merged
-//!   and materialized; `paginate` is the local orchestration.
+//! - aggregate / merge — step 1: per-source statistics and the pure,
+//!   order-independent cross-source folds.
+//! - page — step 2: per-source page candidates ([`PageShard`]), the
+//!   running page, and materialization.
+//! - evaluate — one evaluation of one source: statistics and page
+//!   candidates from one open (an SFST) or one row scan (a WAL tail).
 //! - cursor — [`Cursor`] / [`Part`]: the order above, encoded as the
 //!   opaque pagination string.
 //! - query / result — the neutral input ([`Anchor`], [`Direction`],
@@ -44,14 +49,14 @@
 //! - engine — [`run`] and the source model (the kinds above, plus
 //!   [`Source`], the bytes provenance: sealed file or in-memory chunk
 //!   image).
-//! - mmap — log-and-degrade source mapping shared by both passes; WAL
-//!   tails are never mapped.
+//! - mmap — log-and-degrade source mapping; WAL tails are never mapped.
 //! - wal_scan — the tail's row-scan evaluator, contract-equal to the
 //!   SFST engine.
 
 mod aggregate;
 mod cursor;
 mod engine;
+mod evaluate;
 pub(crate) mod merge;
 mod mmap;
 mod page;

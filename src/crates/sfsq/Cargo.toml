@@ -31,6 +31,8 @@ libc = { workspace = true }
 regex = { workspace = true }
 
 [dev-dependencies]
+# The logs engine's unit tests write SFST fixtures with `sfst::RowIndex`.
+bumpalo = { workspace = true }
 clap = { workspace = true }
 # test-util exposes the chunk-level writer: the overview suite hand-builds a
 # pre-rollup ("legacy") traces SFST to pin the D10 exclusion partial.

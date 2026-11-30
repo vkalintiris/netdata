@@ -1,15 +1,20 @@
 //! Composition: the all-in-one local query.
 //!
 //! [`run`] ties the two steps together for the local case: it evaluates
-//! every source into a [`LogsShard`](super::LogsShard) (step 1, see
-//! [`aggregate`](super::aggregate)), merges the shards, then paginates and
-//! materializes a page (step 2, see [`page`](super::page)), and assembles
-//! a single [`LogsData`].
+//! each source once, folding its statistics (step 1, see
+//! [`aggregate`](super::aggregate)) and its page candidates (step 2, see
+//! [`page`](super::page)) into running accumulators as the source finishes,
+//! then materializes the page and assembles a single [`LogsData`].
 //!
-//! Each SFST's bytes are mapped once, up front, and the same mapping feeds
-//! both passes — so statistics and page see one identical source set, and
-//! an SFST unlinked by retention mid-query stays readable. A source that
-//! fails to map is logged and degrades to empty in both ([`mmap`]).
+//! A source's statistics and page candidates come from one open of one
+//! mapping (`evaluate.rs`), so both see the same bytes; the mapping is
+//! dropped when the evaluation ends unless the source owns a cursor of the
+//! running page, and a source that owns page rows stays mapped until they
+//! are materialized — an SFST unlinked by retention mid-query still serves
+//! its rows. A source that fails to map is logged and contributes nothing
+//! ([`mmap`](super::mmap)). What a query holds therefore does not grow with
+//! its source count beyond the statistics accumulator and at most
+//! `limit + 1` mappings.
 //!
 //! Consumers: the ledger's logs Function handler (the agent's query
 //! surface) and sfsq-cli discovery (offline scans). The traces engine has
@@ -27,13 +32,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tokio_util::sync::CancellationToken;
 
-use super::aggregate::LogsShard;
+use super::aggregate::StatsAcc;
 use super::cursor::Part;
-use super::mmap::{self, Mapped};
-use super::page::paginate;
-use super::query::LogsQuery;
+use super::evaluate::{self, PageWork};
+use super::page::{RunningPage, evaluation_order};
+use super::query::{Anchor, LogsQuery};
 use super::result::LogsData;
-use super::wal_scan::WalScan;
 
 // The bytes-provenance type is signal-neutral and shared with the traces
 // engine; re-exported here so `sfsq::logs::Source` stays a valid path for
@@ -87,7 +91,7 @@ impl From<file_registry::SelectedFile> for SfstCandidate {
 
 /// A byte range of an active WAL whose log records have not been indexed
 /// into an SFST — the sub-chunk *tail*. Evaluated by a row scan
-/// ([`WalScan`]) rather than the SFST engine. Bounded (< one chunk) by
+/// ([`WalScan`](super::WalScan)) rather than the SFST engine. Bounded (< one chunk) by
 /// construction, so re-scanning it per query is affordable.
 pub struct WalTail {
     /// The active WAL's sequence — the same globally-unique id the
@@ -120,49 +124,19 @@ pub enum LogSource {
     Tail(WalTail),
 }
 
-impl LogSource {
-    /// Evaluate this source into a statistics shard (step 1): the indexed
-    /// engine for an SFST (sealed file or in-memory chunk), a row scan for
-    /// a WAL tail. An SFST reads the bytes `run` mapped once up front
-    /// (`mapped`; `None` means the map failed — already logged — and
-    /// degrades to empty). A per-source failure is logged and degrades to
-    /// an empty shard — the monoid identity under [`LogsShard::merge`] —
-    /// so one bad source never sinks the merged result.
-    pub(super) fn to_shard(&self, query: &LogsQuery, mapped: Option<&Mapped>) -> LogsShard {
-        match self {
-            LogSource::Sfst(c) => match mapped {
-                Some(m) => LogsShard::evaluate_mapped(c, m, query),
-                None => LogsShard::default(),
-            },
-            LogSource::Tail(tail) => match WalScan::scan_flattened_range(&tail.path, tail.range) {
-                Ok(scan) => scan.evaluate(query),
-                Err(e) => {
-                    tracing::warn!(
-                        "sfsq: WAL tail scan failed for {} [{}..{}]: {e}",
-                        tail.path.display(),
-                        tail.range.start(),
-                        tail.range.end()
-                    );
-                    LogsShard::default()
-                }
-            },
-        }
-    }
-}
-
 /// Run the merged query over the query's log sources.
 ///
-/// Evaluates every source into a [`LogsShard`] (step 1), merges them,
-/// then paginates and materializes a page (step 2), and assembles the
-/// [`LogsData`]. The grid's span is the window every count and the
-/// materialized page clip to.
+/// Evaluates each source once into its statistics and its page
+/// candidates, folding both into running accumulators as it finishes,
+/// then materializes the page and assembles the [`LogsData`]. The grid's
+/// span is the window every count and the materialized page clip to.
 ///
 /// Per-source errors (corrupt file, missing field, unreadable WAL tail,
-/// etc.) are logged and that source is skipped — others still
-/// contribute. An empty source set (or one where everything fails)
-/// yields an empty `LogsData` aligned to the grid (the monoid identity) —
-/// and an empty set does no I/O at all: nothing is mapped, scanned, or
-/// opened.
+/// etc.) are logged and that source (or the part of it the error hit) is
+/// skipped — others still contribute. An empty source set (or one where
+/// everything fails) yields an empty `LogsData` aligned to the grid (the
+/// monoid identity) — and an empty set does no I/O at all: nothing is
+/// mapped, scanned, or opened.
 ///
 /// Statistics (matched, facets, histogram, field table) and the row
 /// table both reflect **every** source — sealed SFSTs, in-memory chunks
@@ -170,22 +144,25 @@ impl LogSource {
 /// cursor order `(timestamp_ns, file_seq, part, position)`, where
 /// `part` distinguishes the sub-sources of one active WAL that share a `seq`.
 ///
+/// Statistics and page candidates of a source come from one open of one
+/// mapping, and a source that owns page rows stays mapped until they are
+/// materialized. The result does not depend on the order the sources are
+/// evaluated in (see the `merge` and `page` modules).
+///
 /// Pure sync — no I/O scheduling, no locks, no geometry policy — but
 /// since it reads and decompresses files the caller is expected to invoke
 /// it off any async runtime thread.
 ///
-/// **Cancellation** is cooperative, polled before each source in the
-/// step-1 fold and before each SFST reader is opened in step 2 (a single
-/// in-flight source still runs to completion; the up-front mapping and
-/// the WAL-tail scans don't poll). Once `cancel` fires, the polls stop
-/// letting further sources in and `run` returns whatever was assembled so
+/// **Cancellation** is cooperative, polled before each source (a single
+/// in-flight source still runs to completion). Once `cancel` fires, no
+/// further source is evaluated and `run` returns whatever was assembled so
 /// far. The caller racing the call against the token (the bridge's cancel
 /// `select!`) discards that partial result — its only purpose is to stop
 /// burning CPU/IO promptly. Callers that don't cancel pass
 /// `CancellationToken::new()`.
 ///
 /// **Progress**: `progress` is incremented by one as each source's
-/// step-1 shard completes; the caller advertises the total
+/// evaluation completes; the caller advertises the total
 /// (`sources.len()`) out of band. Callers that don't report pass a
 /// fresh `Arc::new(AtomicUsize::new(0))`.
 pub fn run(
@@ -198,10 +175,10 @@ pub fn run(
 
     // Each WAL must contribute at most one tail: tail cursors are routed by
     // `file_seq` alone, so a duplicate would double-count the statistics
-    // pass and misroute rows at materialize. The caller guarantees
-    // uniqueness (a WAL with an un-indexable chunk is refused whole rather
-    // than split into per-range tails); a violation is dropped loudly here,
-    // at the single entry, so both passes see the same clean source set.
+    // and misroute rows at materialize. The caller guarantees uniqueness (a
+    // WAL with an un-indexable chunk is refused whole rather than split
+    // into per-range tails); a violation is dropped loudly here, at the
+    // single entry.
     let mut tail_seqs = std::collections::HashSet::new();
     sources.retain(|source| match source {
         LogSource::Tail(tail) => {
@@ -217,34 +194,36 @@ pub fn run(
         LogSource::Sfst(_) => true,
     });
 
-    // Map every SFST source once, up front, and share each mapping with
-    // both passes. An open mapping pins the file's inode, so an SFST
-    // unlinked by retention mid-query stays readable and the stats and
-    // page passes always see the same source set — `matched` can no
-    // longer count rows the page pass fails to re-open. A source that
-    // fails to map (logged in `map_source`) is `None` and contributes
-    // nothing to either pass. Tails are row-scanned, not mapped.
-    let mapped: Vec<Option<Mapped>> = sources
-        .iter()
-        .map(|source| match source {
-            LogSource::Sfst(c) => mmap::map_source(&c.source),
-            LogSource::Tail(_) => None,
-        })
-        .collect();
+    let anchor = query.anchor.map(Anchor::to_cursor);
+    // limit + 1: one extra candidate past the page so finalize can set the
+    // has-more flags.
+    let bound = query.limit.saturating_add(1);
+    let mut stats = StatsAcc::default();
+    let mut page = RunningPage::default();
 
-    // Step 1: evaluate every source into a shard (see `LogSource::to_shard`)
-    // and merge them. The merge is a monoid, so source order is irrelevant
-    // and a failed source's empty shard is its identity — which also makes
-    // a cancelled partial merge well-formed.
-    let mut shards = Vec::with_capacity(sources.len());
-    for (source, mapping) in sources.iter().zip(&mapped) {
+    for index in evaluation_order(&sources, query.direction) {
         if cancel.is_cancelled() {
             break;
         }
-        shards.push(source.to_shard(&query, mapping.as_ref()));
+        let evaluated = {
+            let boundary = || page.boundary(query.limit);
+            let work = PageWork {
+                anchor,
+                bound,
+                boundary: &boundary,
+            };
+            evaluate::source(&sources[index], &query, Some(&work))
+        };
         progress.fetch_add(1, Ordering::Relaxed);
+        // The source's index, not its place in the evaluation order: the
+        // field table's tier rule is defined over source order.
+        stats.add(index, evaluated.shard);
+        if let Some(candidates) = evaluated.page {
+            page.add(candidates, query.direction, bound);
+        }
     }
-    let stats = LogsShard::merge(shards);
+
+    let stats = stats.finish();
 
     // `available_fields` is the merged table with high-card fields
     // dropped — the offerable facet / histogram set — while `columns`
@@ -261,10 +240,7 @@ pub fn run(
         .timeline
         .unwrap_or_else(|| sfst::Timeline::empty(grid));
 
-    // Step 2: paginate across every source under the unified cursor
-    // order — on-disk SFSTs and in-memory chunks (`Part::Indexed`), and
-    // the WAL tails (`Part::Tail`) — reading the same mappings as step 1.
-    let page = paginate(&sources, &mapped, &query, &cancel);
+    let page = page.finish(&query);
 
     LogsData {
         matched: stats.matched,
@@ -280,60 +256,4 @@ pub fn run(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::logs::LogsQueryBuilder;
-
-    /// Sources whose bytes are garbage: each one degrades to an empty
-    /// shard, but `run` still walks it — which is exactly what the
-    /// progress/cancel contract is about (one tick per source visited).
-    fn garbage_sources(n: usize) -> Vec<LogSource> {
-        (0..n)
-            .map(|i| {
-                LogSource::Sfst(SfstCandidate {
-                    summary: sfst::Summary {
-                        min_timestamp_s: 0,
-                        max_timestamp_s: 10,
-                        record_count: 0,
-                        content_meta: Vec::new(),
-                    },
-                    file_seq: i as u64 + 1,
-                    part: Part::Indexed(0),
-                    source: Source::Memory(Arc::new(vec![0u8; 4])),
-                })
-            })
-            .collect()
-    }
-
-    fn query() -> LogsQuery {
-        LogsQueryBuilder::new(sfst::Grid::new(0, 10_000_000_000, 1)).build()
-    }
-
-    #[test]
-    fn progress_reaches_total_on_normal_run() {
-        let progress = Arc::new(AtomicUsize::new(0));
-        let data = run(
-            garbage_sources(5),
-            query(),
-            CancellationToken::new(),
-            Arc::clone(&progress),
-        );
-        assert_eq!(progress.load(Ordering::Relaxed), 5);
-        assert_eq!(data.matched, 0);
-    }
-
-    #[test]
-    fn pre_cancelled_token_evaluates_no_source_and_still_returns() {
-        let progress = Arc::new(AtomicUsize::new(0));
-        let cancel = CancellationToken::new();
-        cancel.cancel();
-        // Returns a well-formed (empty, grid-aligned) LogsData without
-        // evaluating any source (only the up-front mapping ran) — the
-        // caller discards it.
-        let data = run(garbage_sources(5), query(), cancel, Arc::clone(&progress));
-        assert_eq!(progress.load(Ordering::Relaxed), 0);
-        assert_eq!(data.matched, 0);
-        assert_eq!(data.rows.len(), 0);
-        assert_eq!(data.histogram.buckets.len(), 1);
-    }
-}
+mod tests;
