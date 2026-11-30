@@ -25,8 +25,9 @@ use std::io;
 use crate::ceil_log8;
 use crate::node::{NodeReader, child_index, child_offset, skip_subtree_at, subtree_population};
 use crate::ops::{
-    contains_inner, difference_subtree, intersect_subtree, range_count, ranges_subtree,
-    remove_range_subtree, symmetric_difference_subtree, union_many_subtree, union_subtree,
+    CountLevel, CountWalk, contains_inner, difference_subtree, intersect_subtree, range_count,
+    range_counts_subtree, ranges_subtree, remove_range_subtree, spans_of,
+    symmetric_difference_subtree, union_many_subtree, union_subtree,
 };
 
 /// A compressed bitmap's descriptor: `universe_size`, the exclusive upper
@@ -313,6 +314,80 @@ impl RawBitmap {
         }
 
         range_count(&mut NodeReader::new(data), self.levels(), 0, start, end)
+    }
+
+    /// Add to `counts[r]` the number of set values in `ranges[r]`, for
+    /// sorted, disjoint `(start, end)` pairs (empty ones count nothing):
+    /// [`range_cardinality`](Self::range_cardinality) of every range, in one
+    /// walk (ops.rs's `range_counts_subtree`).
+    pub(crate) fn range_counts(&self, data: &[u8], ranges: &[(u32, u32)], counts: &mut [u64]) {
+        let spans = spans_of(self.universe_size, ranges);
+        if data.is_empty() || spans.is_empty() {
+            return;
+        }
+        if let [span] = spans[..]
+            && span.start == 0
+            && span.end == self.universe_size as u64
+        {
+            // The whole universe: counted from the bytes, as `len` does.
+            counts[span.index] += subtree_population(data);
+            return;
+        }
+        range_counts_subtree(&mut NodeReader::new(data), self.levels(), 0, &spans, counts);
+    }
+
+    /// For each of `values`, add to `counts` the number of its values also
+    /// in this tree inside each of `ranges` (sorted, disjoint `(start, end)`
+    /// pairs), value-major with `ranges.len()` counts per value. No
+    /// intersection is built: one walk reads this tree and every value once
+    /// (ops.rs's `CountWalk`). Universe sizes of non-empty values must match
+    /// this one when this tree is not empty (asserted, as the set ops do).
+    pub(crate) fn intersection_range_counts(
+        &self,
+        data: &[u8],
+        values: &[(RawBitmap, &[u8])],
+        ranges: &[(u32, u32)],
+        counts: &mut [u64],
+    ) {
+        let spans = spans_of(self.universe_size, ranges);
+        if data.is_empty() || spans.is_empty() {
+            return;
+        }
+
+        let mut readers = Vec::with_capacity(values.len());
+        let mut members = Vec::with_capacity(values.len());
+        for (k, &(desc, value)) in values.iter().enumerate() {
+            readers.push(NodeReader::new(value));
+            if value.is_empty() {
+                continue;
+            }
+            assert_eq!(
+                self.universe_size, desc.universe_size,
+                "universe_size mismatch: {} vs {}",
+                self.universe_size, desc.universe_size
+            );
+            members.push((k as u32, false));
+        }
+        if members.is_empty() {
+            return;
+        }
+
+        let mut scratch = CountLevel::levels(self.levels());
+        let mut walk = CountWalk {
+            values: readers,
+            nranges: ranges.len(),
+            counts,
+        };
+        walk.walk(
+            &mut NodeReader::new(data),
+            false,
+            &members,
+            self.levels(),
+            0,
+            &spans,
+            true,
+            &mut scratch,
+        );
     }
 
     /// Serialize to a writer: `[universe: u32 LE][blob len: u32 LE][tree

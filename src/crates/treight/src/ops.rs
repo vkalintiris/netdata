@@ -113,6 +113,400 @@ pub(crate) fn range_count(
     count
 }
 
+/// A non-empty half-open position range of a counting walk, clamped to the
+/// universe, with the index of the caller's range it counts for (empty
+/// ranges have no span, so the indexes can skip).
+#[derive(Clone, Copy)]
+pub(crate) struct Span {
+    pub(crate) start: u64,
+    pub(crate) end: u64,
+    pub(crate) index: usize,
+}
+
+/// The spans of `ranges` (sorted, disjoint `(start, end)` pairs) inside
+/// `0..universe`: clamped, the empty ones dropped.
+pub(crate) fn spans_of(universe: u32, ranges: &[(u32, u32)]) -> Vec<Span> {
+    let mut spans = Vec::with_capacity(ranges.len());
+    for (index, &(start, end)) in ranges.iter().enumerate() {
+        let end = end.min(universe);
+        if start < end {
+            spans.push(Span {
+                start: start as u64,
+                end: end as u64,
+                index,
+            });
+        }
+    }
+    debug_assert!(spans.windows(2).all(|w| w[0].end <= w[1].start));
+    spans
+}
+
+/// The bits of a leaf at `base` that lie in `span`, which must intersect it.
+#[inline]
+fn leaf_mask(base: u64, span: &Span) -> u8 {
+    let lo = span.start.saturating_sub(base).min(8) as u8;
+    let hi = span.end.saturating_sub(base).min(8) as u8;
+    ((1u16 << hi) - (1u16 << lo)) as u8
+}
+
+/// The run `spans[i..j]` of the spans that intersect `[start, end)`,
+/// searched from `from`; spans before `from` must all end by `start`.
+#[inline]
+fn spans_within(spans: &[Span], from: usize, start: u64, end: u64) -> (usize, usize) {
+    let mut i = from;
+    while i < spans.len() && spans[i].end <= start {
+        i += 1;
+    }
+    let mut j = i;
+    while j < spans.len() && spans[j].start < end {
+        j += 1;
+    }
+    (i, j)
+}
+
+/// Add to `counts[span.index]` the values of the subtree at `level` (based
+/// at `base`) that fall in each of `spans`, which intersect the subtree.
+/// `range_count` for many ranges in one walk: a child inside one span is
+/// counted from its bytes, a child in no span is skipped, others recurse.
+/// It consumes the whole subtree.
+pub(crate) fn range_counts_subtree(
+    reader: &mut NodeReader,
+    level: u32,
+    base: u64,
+    spans: &[Span],
+    counts: &mut [u64],
+) {
+    let node = reader.next().bits();
+    if level == 1 {
+        for span in spans {
+            counts[span.index] += (node & leaf_mask(base, span)).count_ones() as u64;
+        }
+        return;
+    }
+
+    let child_level = level - 1;
+    let stride: u64 = 1u64 << (3 * child_level);
+    let mut from = 0;
+    let mut children = node;
+    while children != 0 {
+        let child = children.trailing_zeros() as u64;
+        children &= children - 1;
+        let child_base = base + child * stride;
+        let child_end = child_base + stride;
+        let (i, j) = spans_within(spans, from, child_base, child_end);
+        from = i;
+        match spans[i..j] {
+            [] => reader.skip(child_level),
+            [span] if span.start <= child_base && span.end >= child_end => {
+                counts[span.index] += reader.skip_subtree(child_level);
+            }
+            _ => range_counts_subtree(reader, child_level, child_base, &spans[i..j], counts),
+        }
+    }
+}
+
+/// Per-level member lists of the counting walk, reused across nodes.
+#[derive(Default)]
+pub(crate) struct CountLevel {
+    /// Per child: the values that descend into it with the scope, each with
+    /// whether it is read after that child (the set-op walkers' `need` rule
+    /// below).
+    down: [Vec<(u32, bool)>; 8],
+    /// Per child: the values that hold it where the scope does not and must
+    /// pass it to reach a later read.
+    pass: [Vec<u32>; 8],
+}
+
+impl CountLevel {
+    pub(crate) fn levels(levels: u32) -> Vec<CountLevel> {
+        let mut scratch = Vec::new();
+        scratch.resize_with(levels as usize, Default::default);
+        scratch
+    }
+}
+
+/// The counting walk: for many value trees against one scope tree, the
+/// positions each value shares with the scope inside each span, without
+/// building any intersection. The scope descends together with the values
+/// that hold the same child, as `union_many_subtree` does for unions, so the
+/// scope and every value are read once, where intersecting value by value
+/// reads the scope once per value. Counts are value-major: `nranges` per
+/// value.
+pub(crate) struct CountWalk<'a, 'c> {
+    pub(crate) values: Vec<NodeReader<'a>>,
+    pub(crate) nranges: usize,
+    pub(crate) counts: &'c mut [u64],
+}
+
+impl CountWalk<'_, '_> {
+    /// Walk the subtree at `level` (based at `base`) where the scope and
+    /// every value in `members` have their cursor; `spans` are the spans
+    /// that intersect it. `need_scope` and each member's flag say whether
+    /// that cursor is read after this subtree (the set-op walkers' `need`
+    /// rule): a cursor that is not stops at its last useful child, so a value
+    /// that shares nothing more with the scope is not read further. `tail`
+    /// says that `spans` ends with the last span of the whole walk; then a
+    /// child past it ends the walk, as in `range_count`, and `true` is
+    /// returned: every later child of every ancestor lies past it too, and
+    /// the cursors are left mid-tree. `scratch[level - 1]` belongs to this
+    /// call.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn walk(
+        &mut self,
+        scope: &mut NodeReader,
+        need_scope: bool,
+        members: &[(u32, bool)],
+        level: u32,
+        base: u64,
+        spans: &[Span],
+        tail: bool,
+        scratch: &mut [CountLevel],
+    ) -> bool {
+        let s = scope.next().bits();
+        if level == 1 {
+            for &(m, _) in members {
+                let v = self.values[m as usize].next().bits();
+                let row = m as usize * self.nranges;
+                for span in spans {
+                    let hit = s & v & leaf_mask(base, span);
+                    self.counts[row + span.index] += hit.count_ones() as u64;
+                }
+            }
+            return false;
+        }
+        if level == 2 {
+            self.leaves(scope, s, members, base, spans);
+            return false;
+        }
+        if level == 3 {
+            self.block(scope, s, members, base, spans);
+            return false;
+        }
+
+        let child_level = level - 1;
+        let stride: u64 = 1u64 << (3 * child_level);
+
+        // The spans of each child the scope holds; only those children can
+        // count anything.
+        let mut child_spans = [(0usize, 0usize); 8];
+        let mut relevant = 0u8;
+        let mut from = 0;
+        let mut rest = s;
+        while rest != 0 {
+            let child = rest.trailing_zeros() as usize;
+            rest &= rest - 1;
+            let child_base = base + child as u64 * stride;
+            let (i, j) = spans_within(spans, from, child_base, child_base + stride);
+            from = i;
+            child_spans[child] = (i, j);
+            if i < j {
+                relevant |= 1 << child;
+            }
+        }
+
+        let (below, here) = scratch.split_at_mut(level as usize - 1);
+        let lists = &mut here[0];
+        let mut held = 0u8;
+        let mut shared_any = 0u8;
+        for &(m, need) in members {
+            let v = self.values[m as usize].next().bits();
+            let shared = v & s & relevant;
+            shared_any |= shared;
+            let last = if shared == 0 {
+                0
+            } else {
+                0x80u8 >> shared.leading_zeros()
+            };
+            let mut rest = v;
+            while rest != 0 {
+                let bit = rest & rest.wrapping_neg();
+                rest &= rest - 1;
+                let child = bit.trailing_zeros() as usize;
+                if shared & bit != 0 {
+                    lists.down[child].push((m, need || bit != last));
+                    held |= bit;
+                } else if need || bit < last {
+                    lists.pass[child].push(m);
+                    held |= bit;
+                }
+            }
+        }
+        let last_scope = if shared_any == 0 {
+            0
+        } else {
+            0x80u8 >> shared_any.leading_zeros()
+        };
+        let last_end = spans[spans.len() - 1].end;
+
+        let mut rest = s | held;
+        while rest != 0 {
+            let bit = rest & rest.wrapping_neg();
+            rest &= rest - 1;
+            let child = bit.trailing_zeros() as usize;
+            if tail && base + child as u64 * stride >= last_end {
+                return true;
+            }
+
+            let pass = std::mem::take(&mut lists.pass[child]);
+            for &m in &pass {
+                self.values[m as usize].skip(child_level);
+            }
+            let mut pass = pass;
+            pass.clear();
+            lists.pass[child] = pass;
+
+            if s & bit == 0 {
+                continue;
+            }
+            let down = std::mem::take(&mut lists.down[child]);
+            if down.is_empty() {
+                if need_scope || bit < last_scope {
+                    scope.skip(child_level);
+                }
+            } else {
+                let (i, j) = child_spans[child];
+                let stop = self.walk(
+                    scope,
+                    need_scope || bit != last_scope,
+                    &down,
+                    child_level,
+                    base + child as u64 * stride,
+                    &spans[i..j],
+                    tail && j == spans.len(),
+                    below,
+                );
+                if stop {
+                    return true;
+                }
+            }
+            let mut down = down;
+            down.clear();
+            lists.down[child] = down;
+        }
+        false
+    }
+
+    /// A height-3 node of the walk, whose node byte `s` the scope has just
+    /// read: the scope's 512 positions below it are read into a table of
+    /// leaves, and each member's subtree is then walked whole against it,
+    /// one member after the other, with no member lists and no calls below.
+    /// A member's height-2 node that shares no leaf with the scope's is
+    /// passed without reading its leaves. Every cursor ends past its
+    /// subtree.
+    fn block(
+        &mut self,
+        scope: &mut NodeReader,
+        s: u8,
+        members: &[(u32, bool)],
+        base: u64,
+        spans: &[Span],
+    ) {
+        let mut scope_nodes = [0u8; 8];
+        let mut scope_leaves = [0u8; 64];
+        let mut rest = s;
+        while rest != 0 {
+            let child = rest.trailing_zeros() as usize;
+            rest &= rest - 1;
+            let node = scope.next().bits();
+            scope_nodes[child] = node;
+            let mut leaves = node;
+            while leaves != 0 {
+                let leaf = leaves.trailing_zeros() as usize;
+                leaves &= leaves - 1;
+                scope_leaves[child * 8 + leaf] = scope.next().bits();
+            }
+        }
+
+        // A block inside one span needs no masks.
+        let whole = match spans {
+            [span] if span.start <= base && span.end >= base + 512 => Some(span.index),
+            _ => None,
+        };
+        for &(m, _) in members {
+            let reader = &mut self.values[m as usize];
+            let row = m as usize * self.nranges;
+            let mut rest = reader.next().bits();
+            while rest != 0 {
+                let child = rest.trailing_zeros() as usize;
+                rest &= rest - 1;
+                let node = reader.next().bits();
+                if node & scope_nodes[child] == 0 {
+                    reader.pos += node.count_ones() as usize;
+                    continue;
+                }
+                let mut leaves = node;
+                while leaves != 0 {
+                    let leaf = child * 8 + leaves.trailing_zeros() as usize;
+                    leaves &= leaves - 1;
+                    let hit = reader.next().bits() & scope_leaves[leaf];
+                    if hit == 0 {
+                        continue;
+                    }
+                    if let Some(index) = whole {
+                        self.counts[row + index] += hit.count_ones() as u64;
+                        continue;
+                    }
+                    let leaf_base = base + leaf as u64 * 8;
+                    for span in spans {
+                        if span.end > leaf_base && span.start < leaf_base + 8 {
+                            let hit = hit & leaf_mask(leaf_base, span);
+                            self.counts[row + span.index] += hit.count_ones() as u64;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The height-2 node of the walk, whose node byte `s` the scope has just
+    /// read: its children are leaves, so the scope's leaves are read into a
+    /// table and each member's leaves are matched against it as they come,
+    /// with no member lists and no call per leaf. Every cursor reads its
+    /// whole subtree, which costs no more than skipping it would.
+    fn leaves(
+        &mut self,
+        scope: &mut NodeReader,
+        s: u8,
+        members: &[(u32, bool)],
+        base: u64,
+        spans: &[Span],
+    ) {
+        let mut scope_leaves = [0u8; 8];
+        let mut child_spans = [(0usize, 0usize); 8];
+        let mut from = 0;
+        let mut rest = s;
+        while rest != 0 {
+            let child = rest.trailing_zeros() as usize;
+            rest &= rest - 1;
+            scope_leaves[child] = scope.next().bits();
+            let child_base = base + child as u64 * 8;
+            let (i, j) = spans_within(spans, from, child_base, child_base + 8);
+            from = i;
+            child_spans[child] = (i, j);
+        }
+
+        for &(m, _) in members {
+            let reader = &mut self.values[m as usize];
+            let row = m as usize * self.nranges;
+            let mut rest = reader.next().bits();
+            while rest != 0 {
+                let child = rest.trailing_zeros() as usize;
+                rest &= rest - 1;
+                let hit = reader.next().bits() & scope_leaves[child];
+                if hit == 0 {
+                    continue;
+                }
+                let (i, j) = child_spans[child];
+                let child_base = base + child as u64 * 8;
+                for span in &spans[i..j] {
+                    let hit = hit & leaf_mask(child_base, span);
+                    self.counts[row + span.index] += hit.count_ones() as u64;
+                }
+            }
+        }
+    }
+}
+
 /// Remove the values in `[start, end)` from the subtree at `level`,
 /// appending the surviving subtree to `out`. Returns `true` if anything
 /// survived. Children fully outside the range are copied verbatim, fully
