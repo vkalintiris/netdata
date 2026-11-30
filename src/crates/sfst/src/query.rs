@@ -216,6 +216,14 @@ impl Grid {
     pub fn range_ns(&self) -> Range<i64> {
         self.bucket_start_ns..self.bucket_start_ns + self.bucket_width_ns * self.num_buckets as i64
     }
+
+    /// The `num_buckets + 1` bucket edges, ascending: bucket `i` is
+    /// `[edge i, edge i + 1)`.
+    pub(crate) fn edges(&self) -> impl Iterator<Item = i64> {
+        let grid = *self;
+        (0..=grid.num_buckets)
+            .map(move |b| grid.bucket_start_ns + (b as i64) * grid.bucket_width_ns)
+    }
 }
 
 /// Per-log timestamps for one file: ascending nanoseconds, parallel-indexed
@@ -256,7 +264,7 @@ impl Timestamps {
 
     /// First position whose timestamp is `>= t_ns` — i.e. the number of
     /// logs strictly before `t_ns`. Clamps to `len()` past the last log.
-    fn lower_bound(&self, t_ns: i64) -> u32 {
+    pub(crate) fn lower_bound(&self, t_ns: i64) -> u32 {
         self.0.partition_point(|&t| t < t_ns) as u32
     }
 
@@ -271,12 +279,7 @@ impl Timestamps {
     /// resolved once — a bucket's `hi` is the next bucket's `lo` — and a
     /// grid extending past the file's range yields empty outer buckets.
     pub fn bucket_ranges(&self, grid: Grid) -> Vec<(u32, u32)> {
-        let edges: Vec<u32> = (0..=grid.num_buckets)
-            .map(|b| {
-                let edge_ns = grid.bucket_start_ns + (b as i64) * grid.bucket_width_ns;
-                self.lower_bound(edge_ns)
-            })
-            .collect();
+        let edges: Vec<u32> = grid.edges().map(|edge| self.lower_bound(edge)).collect();
         edges.windows(2).map(|w| (w[0], w[1])).collect()
     }
 }
