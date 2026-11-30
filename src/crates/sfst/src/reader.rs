@@ -359,8 +359,6 @@ impl<'a> ChunkReader<'a> {
     /// (read it whole with [`high_field`](Self::high_field)). The index is
     /// validated against the `HF{i}` payload; an index without its field is
     /// [`Error::CorruptIndex`].
-    // Read by the query paths in the following changes.
-    #[allow(dead_code)]
     pub(crate) fn high_field_dict(
         &self,
         index: u16,

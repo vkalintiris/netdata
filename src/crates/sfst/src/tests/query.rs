@@ -14,6 +14,24 @@
 use crate::writer::{ChunkCounts, ChunkWriter, ColumnsPresent};
 use crate::*;
 
+/// The fixture `build` writes, twice: its high-card dictionaries as one
+/// zstd stream, and framed one key per block with their block index, so a
+/// test checks both layouts give the same answers.
+fn both_layouts(build: fn() -> Vec<u8>) -> [Vec<u8>; 2] {
+    [
+        crate::high_index::with_block_key_bytes(usize::MAX, build),
+        crate::high_index::with_block_key_bytes(1, build),
+    ]
+}
+
+/// How many of `fields` the writer frames (their `HX{i}` count).
+fn framed(fields: &[&HighField]) -> u16 {
+    fields
+        .iter()
+        .filter(|f| crate::high_index::is_framed(f.len(), f.keys_blob().len()))
+        .count() as u16
+}
+
 /// Compile `filter` against `reader` — test convenience for the
 /// `BitmapFilter`-taking query methods.
 fn bf(reader: &IndexReader<'_>, filter: Filter) -> BitmapFilter {
@@ -1085,7 +1103,7 @@ fn tiered_fixture() -> Vec<u8> {
         trace_rollup_stats: false,
         mid_fields: 1,
         high_fields: 1,
-        high_field_indexes: 0,
+        high_field_indexes: framed(&[&high_trace]),
         stream_batches: 1,
     };
     let mut writer = ChunkWriter::new(std::io::Cursor::new(Vec::new()), counts).unwrap();
@@ -1165,43 +1183,45 @@ fn pattern_anchored_not_substring_at_tail() {
 
 #[test]
 fn pattern_mid_card_resolves_via_chunk() {
-    let data = tiered_fixture();
-    let reader = IndexReader::open(&data).unwrap();
-    // host ~ /web.*/ → web1{0,1} ∪ web2{2,3}.
-    let positions = reader
-        .matched_positions(
-            &bf(&reader, Filter::new().select_pattern("host", "web.*")),
-            FULL_WINDOW,
-        )
-        .unwrap();
-    assert_eq!(positions, vec![0, 1, 2, 3]);
+    for data in both_layouts(tiered_fixture) {
+        let reader = IndexReader::open(&data).unwrap();
+        // host ~ /web.*/ → web1{0,1} ∪ web2{2,3}.
+        let positions = reader
+            .matched_positions(
+                &bf(&reader, Filter::new().select_pattern("host", "web.*")),
+                FULL_WINDOW,
+            )
+            .unwrap();
+        assert_eq!(positions, vec![0, 1, 2, 3]);
+    }
 }
 
 #[test]
 fn pattern_high_card_resolves_via_stream_batches() {
-    let data = tiered_fixture();
-    let reader = IndexReader::open(&data).unwrap();
-    // trace ~ /a.*/ → aaa{0,1}.
-    assert_eq!(
-        reader
-            .matched_positions(
-                &bf(&reader, Filter::new().select_pattern("trace", "a.*")),
-                FULL_WINDOW
-            )
-            .unwrap(),
-        vec![0, 1]
-    );
-    // trace ~ /[ab].*/ → aaa{0,1} ∪ bbb{2,3} — multiple matched values,
-    // exercising the unioned mask + the bitset target scan.
-    assert_eq!(
-        reader
-            .matched_positions(
-                &bf(&reader, Filter::new().select_pattern("trace", "[ab].*")),
-                FULL_WINDOW
-            )
-            .unwrap(),
-        vec![0, 1, 2, 3]
-    );
+    for data in both_layouts(tiered_fixture) {
+        let reader = IndexReader::open(&data).unwrap();
+        // trace ~ /a.*/ → aaa{0,1}.
+        assert_eq!(
+            reader
+                .matched_positions(
+                    &bf(&reader, Filter::new().select_pattern("trace", "a.*")),
+                    FULL_WINDOW
+                )
+                .unwrap(),
+            vec![0, 1]
+        );
+        // trace ~ /[ab].*/ → aaa{0,1} ∪ bbb{2,3} — multiple matched values,
+        // exercising the unioned mask + the bitset target scan.
+        assert_eq!(
+            reader
+                .matched_positions(
+                    &bf(&reader, Filter::new().select_pattern("trace", "[ab].*")),
+                    FULL_WINDOW
+                )
+                .unwrap(),
+            vec![0, 1, 2, 3]
+        );
+    }
 }
 
 #[test]
@@ -1271,60 +1291,119 @@ fn validate_catches_bad_pattern_without_a_file() {
 
 #[test]
 fn query_full_text_matches_key_value_across_tiers() {
-    let data = tiered_fixture();
-    let reader = IndexReader::open(&data).unwrap();
-    // Unanchored over whole `key=value`: "web" lives only in the mid-card
-    // host values (host=web1 @ {0,1}, host=web2 @ {2,3}).
-    assert_eq!(
-        reader
-            .matched_positions(&bfq(&reader, Filter::new(), "web"), FULL_WINDOW)
-            .unwrap(),
-        vec![0, 1, 2, 3]
-    );
-    // High-card key match (trace=aaa @ {0,1}) — resolved via stream batches.
-    assert_eq!(
-        reader
-            .matched_positions(&bfq(&reader, Filter::new(), "trace=aaa"), FULL_WINDOW)
-            .unwrap(),
-        vec![0, 1]
-    );
-    // The key part scopes to a field: "level=info" matches the low-card key.
-    assert_eq!(
-        reader
-            .matched_positions(&bfq(&reader, Filter::new(), "level=info"), FULL_WINDOW)
-            .unwrap(),
-        vec![0, 2, 4]
-    );
+    for data in both_layouts(tiered_fixture) {
+        let reader = IndexReader::open(&data).unwrap();
+        // Unanchored over whole `key=value`: "web" lives only in the mid-card
+        // host values (host=web1 @ {0,1}, host=web2 @ {2,3}).
+        assert_eq!(
+            reader
+                .matched_positions(&bfq(&reader, Filter::new(), "web"), FULL_WINDOW)
+                .unwrap(),
+            vec![0, 1, 2, 3]
+        );
+        // High-card key match (trace=aaa @ {0,1}) — resolved via stream batches.
+        assert_eq!(
+            reader
+                .matched_positions(&bfq(&reader, Filter::new(), "trace=aaa"), FULL_WINDOW)
+                .unwrap(),
+            vec![0, 1]
+        );
+        // The key part scopes to a field: "level=info" matches the low-card key.
+        assert_eq!(
+            reader
+                .matched_positions(&bfq(&reader, Filter::new(), "level=info"), FULL_WINDOW)
+                .unwrap(),
+            vec![0, 2, 4]
+        );
+    }
 }
 
 #[test]
 fn query_ands_with_the_field_filter() {
-    let data = tiered_fixture();
-    let reader = IndexReader::open(&data).unwrap();
-    // level=info {0,2,4} AND query "web" {0,1,2,3} = {0,2}.
-    let bf = bfq(&reader, Filter::new().select("level", "info"), "web");
-    assert_eq!(reader.matched_count(&bf, FULL_WINDOW).unwrap(), 2);
-    assert_eq!(
-        reader.matched_positions(&bf, FULL_WINDOW).unwrap(),
-        vec![0, 2]
-    );
+    for data in both_layouts(tiered_fixture) {
+        let reader = IndexReader::open(&data).unwrap();
+        // level=info {0,2,4} AND query "web" {0,1,2,3} = {0,2}.
+        let bf = bfq(&reader, Filter::new().select("level", "info"), "web");
+        assert_eq!(reader.matched_count(&bf, FULL_WINDOW).unwrap(), 2);
+        assert_eq!(
+            reader.matched_positions(&bf, FULL_WINDOW).unwrap(),
+            vec![0, 2]
+        );
+    }
 }
 
 #[test]
 fn query_narrows_facet_counts() {
-    let data = tiered_fixture();
-    let reader = IndexReader::open(&data).unwrap();
-    // Query "web" restricts the scope to host=web* logs {0,1,2,3}; the
-    // `level` facet over that scope is error:2 (pos 1,3), info:2 (pos 0,2).
-    // Confirms the query folds into the aggregate, not just the page.
-    let bf = bfq(&reader, Filter::new(), "web");
-    let facets = reader.facets(&["level"], &bf, FULL_WINDOW).unwrap();
-    assert_eq!(facets.len(), 1);
-    assert_eq!(facets[0].field, "level");
-    assert_eq!(
-        facets[0].values,
-        vec![("error".to_string(), 2), ("info".to_string(), 2)]
-    );
+    for data in both_layouts(tiered_fixture) {
+        let reader = IndexReader::open(&data).unwrap();
+        // Query "web" restricts the scope to host=web* logs {0,1,2,3}; the
+        // `level` facet over that scope is error:2 (pos 1,3), info:2 (pos 0,2).
+        // Confirms the query folds into the aggregate, not just the page.
+        let bf = bfq(&reader, Filter::new(), "web");
+        let facets = reader.facets(&["level"], &bf, FULL_WINDOW).unwrap();
+        assert_eq!(facets.len(), 1);
+        assert_eq!(facets[0].field, "level");
+        assert_eq!(
+            facets[0].values,
+            vec![("error".to_string(), 2), ("info".to_string(), 2)]
+        );
+    }
+}
+
+#[test]
+fn high_card_exact_values_match_in_both_layouts() {
+    let [whole, framed] = both_layouts(tiered_fixture);
+    let chunks = crate::reader::ChunkReader::open(&framed).unwrap();
+    assert_eq!(chunks.high_field_dict(0).unwrap().unwrap().num_blocks(), 3);
+    let chunks = crate::reader::ChunkReader::open(&whole).unwrap();
+    assert!(!chunks.has_high_field_index(0));
+    for data in [whole, framed] {
+        let reader = IndexReader::open(&data).unwrap();
+        let positions = |filter: Filter| {
+            reader
+                .matched_positions(&bf(&reader, filter), FULL_WINDOW)
+                .unwrap()
+        };
+        let exact = |values: &[&str]| {
+            let mut filter = Filter::new();
+            for value in values {
+                filter = filter.select("trace", *value);
+            }
+            positions(filter)
+        };
+        assert_eq!(exact(&["aaa"]), vec![0, 1]);
+        assert_eq!(exact(&["bbb"]), vec![2, 3]);
+        assert_eq!(exact(&["ccc"]), vec![4, 5]);
+        assert_eq!(exact(&["ccc", "aaa"]), vec![0, 1, 4, 5]);
+        // Absent values: below the first key, between keys, above the last.
+        for absent in ["", "a", "aa", "aab", "bbc", "cc", "zzz"] {
+            assert_eq!(exact(&[absent]), Vec::<u32>::new(), "{absent:?}");
+        }
+        assert_eq!(
+            positions(
+                Filter::new()
+                    .select("trace", "aaa")
+                    .select_pattern("trace", "c.*")
+            ),
+            vec![0, 1, 4, 5]
+        );
+    }
+}
+
+#[test]
+fn rows_resolve_alike_in_both_layouts() {
+    let [whole, framed] = both_layouts(tiered_fixture);
+    let whole = IndexReader::open(&whole).unwrap();
+    let framed = IndexReader::open(&framed).unwrap();
+    // One row needs one of the three blocks (read by block); two rows need
+    // two (read whole).
+    for positions in [&[2][..], &[0, 5], &[5, 0, 3], &[0, 1, 2, 3, 4, 5]] {
+        assert_eq!(
+            format!("{:?}", framed.materialize_rows(positions).unwrap()),
+            format!("{:?}", whole.materialize_rows(positions).unwrap()),
+            "{positions:?}"
+        );
+    }
 }
 
 /// SFST with **two fields per mid/high tier**, so the tier-relative chunk index
@@ -1414,7 +1493,7 @@ fn two_per_tier_fixture() -> Vec<u8> {
         trace_rollup_stats: false,
         mid_fields: 2,
         high_fields: 2,
-        high_field_indexes: 0,
+        high_field_indexes: framed(&[&high_req, &high_trace]),
         stream_batches: 1,
     };
     let mut w = ChunkWriter::new(std::io::Cursor::new(Vec::new()), counts).unwrap();
@@ -1434,86 +1513,88 @@ fn two_per_tier_fixture() -> Vec<u8> {
 
 #[test]
 fn second_chunk_per_tier_resolves() {
-    let data = two_per_tier_fixture();
-    let reader = IndexReader::open(&data).unwrap();
+    for data in both_layouts(two_per_tier_fixture) {
+        let reader = IndexReader::open(&data).unwrap();
 
-    // Second MID field (region): locate_field must return Mid(1) → loads mid_field(1).
-    assert_eq!(
-        reader
-            .matched_positions(
-                &bf(&reader, Filter::new().select("region", "r2")),
-                FULL_WINDOW
-            )
-            .unwrap(),
-        vec![1, 3]
-    );
+        // Second MID field (region): locate_field must return Mid(1) → loads mid_field(1).
+        assert_eq!(
+            reader
+                .matched_positions(
+                    &bf(&reader, Filter::new().select("region", "r2")),
+                    FULL_WINDOW
+                )
+                .unwrap(),
+            vec![1, 3]
+        );
 
-    // Second HIGH field (trace): locate_field High(1); field_values_or's base is
-    // high_kv_id(1, 0) = 8 (mid_end + req's cardinality), then scan_high_positions.
-    assert_eq!(
-        reader
-            .matched_positions(
-                &bf(&reader, Filter::new().select("trace", "t2")),
-                FULL_WINDOW
-            )
-            .unwrap(),
-        vec![1, 3]
-    );
+        // Second HIGH field (trace): locate_field High(1); field_values_or's base is
+        // high_kv_id(1, 0) = 8 (mid_end + req's cardinality), then scan_high_positions.
+        assert_eq!(
+            reader
+                .matched_positions(
+                    &bf(&reader, Filter::new().select("trace", "t2")),
+                    FULL_WINDOW
+                )
+                .unwrap(),
+            vec![1, 3]
+        );
 
-    // Cross-tier AND spanning both second-of-tier chunks.
-    assert_eq!(
-        reader
-            .matched_positions(
-                &bf(
-                    &reader,
-                    Filter::new().select("region", "r1").select("trace", "t1")
-                ),
-                FULL_WINDOW
-            )
-            .unwrap(),
-        vec![0, 2]
-    );
+        // Cross-tier AND spanning both second-of-tier chunks.
+        assert_eq!(
+            reader
+                .matched_positions(
+                    &bf(
+                        &reader,
+                        Filter::new().select("region", "r1").select("trace", "t1")
+                    ),
+                    FULL_WINDOW
+                )
+                .unwrap(),
+            vec![0, 2]
+        );
 
-    // materialize_rows resolves through every tier, decoding all four
-    // secondary chunks; row 3 carries the second value of every field
-    // (tier index 1 for region and trace).
-    let rows = reader.materialize_rows(&[3]).unwrap();
-    let fields: std::collections::HashMap<String, String> =
-        rows[0].fields.iter().cloned().collect();
-    assert_eq!(fields.get("host").map(String::as_str), Some("h2"));
-    assert_eq!(fields.get("region").map(String::as_str), Some("r2"));
-    assert_eq!(fields.get("req").map(String::as_str), Some("q2"));
-    assert_eq!(fields.get("trace").map(String::as_str), Some("t2"));
+        // materialize_rows resolves through every tier, decoding all four
+        // secondary chunks; row 3 carries the second value of every field
+        // (tier index 1 for region and trace).
+        let rows = reader.materialize_rows(&[3]).unwrap();
+        let fields: std::collections::HashMap<String, String> =
+            rows[0].fields.iter().cloned().collect();
+        assert_eq!(fields.get("host").map(String::as_str), Some("h2"));
+        assert_eq!(fields.get("region").map(String::as_str), Some("r2"));
+        assert_eq!(fields.get("req").map(String::as_str), Some("q2"));
+        assert_eq!(fields.get("trace").map(String::as_str), Some("t2"));
+    }
 }
 
 #[test]
 fn field_values_stream_from_the_dictionaries_alone() {
-    let data = two_per_tier_fixture();
-    let full = IndexReader::open(&data).unwrap();
-    let meta = MetaReader::open(&data).unwrap();
-    for field in ["level", "host", "region", "req", "trace"] {
-        let mut got = Vec::new();
-        let present = meta
-            .for_each_field_value(field, |v| {
-                got.push(String::from_utf8(v.to_vec()).unwrap());
-                std::ops::ControlFlow::Continue(())
-            })
-            .unwrap();
-        assert!(present, "{field}");
-        assert_eq!(got, full.field_values(field).unwrap(), "{field}");
+    for data in both_layouts(two_per_tier_fixture) {
+        let full = IndexReader::open(&data).unwrap();
+        let meta = MetaReader::open(&data).unwrap();
+        for field in ["level", "host", "region", "req", "trace"] {
+            let mut got = Vec::new();
+            let present = meta
+                .for_each_field_value(field, |v| {
+                    got.push(String::from_utf8(v.to_vec()).unwrap());
+                    std::ops::ControlFlow::Continue(())
+                })
+                .unwrap();
+            assert!(present, "{field}");
+            assert_eq!(got, full.field_values(field).unwrap(), "{field}");
+        }
+        assert!(
+            !meta
+                .for_each_field_value("absent", |_| std::ops::ControlFlow::Continue(()))
+                .unwrap()
+        );
+        let mut seen = 0;
+        meta.for_each_field_value("host", |_| {
+            seen += 1;
+            std::ops::ControlFlow::Break(())
+        })
+        .unwrap();
+        assert_eq!(seen, 1, "a break stops the walk");
     }
-    assert!(
-        !meta
-            .for_each_field_value("absent", |_| std::ops::ControlFlow::Continue(()))
-            .unwrap()
-    );
-    let mut seen = 0;
-    meta.for_each_field_value("host", |_| {
-        seen += 1;
-        std::ops::ControlFlow::Break(())
-    })
-    .unwrap();
-    assert_eq!(seen, 1, "a break stops the walk");
 }
 
 #[test]
