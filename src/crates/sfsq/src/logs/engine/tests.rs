@@ -15,7 +15,12 @@
 //!   matrix has no-match and rare filters, small and large limits, and
 //!   timestamp and cursor anchors inside a file, between files and on a
 //!   file's edge in both directions, so that the zero-match, far-side and
-//!   beyond-boundary skips all occur.
+//!   beyond-boundary skips all occur;
+//! - the same queries give the same complete result with one worker and
+//!   with several, run many times, and when several queries share a pool;
+//! - a panic while evaluating a source skips that source (the result is
+//!   the one without it, progress still reaches the total) and the pool
+//!   keeps serving.
 
 use std::path::Path;
 
@@ -29,6 +34,7 @@ use crate::logs::cursor::Cursor;
 use crate::logs::page::PageShard;
 use crate::logs::query::Direction;
 use crate::logs::wal_scan::WalScan;
+use crate::logs::workers::Pool;
 use crate::logs::{LogsQueryBuilder, LogsShard};
 
 /// Sources whose bytes are garbage: each one degrades to an empty
@@ -536,4 +542,90 @@ fn run_answers_as_the_full_evaluation_does() {
         }
     }
     assert!(nonempty > 30, "the matrix pages real rows ({nonempty})");
+}
+
+// ---------------------------------------------------------------------------
+// The worker pool
+// ---------------------------------------------------------------------------
+
+fn run_on_pool(pool: &Pool, sources: Vec<LogSource>, query: LogsQuery) -> LogsData {
+    run_on(
+        pool,
+        sources,
+        query,
+        CancellationToken::new(),
+        Arc::new(AtomicUsize::new(0)),
+    )
+}
+
+#[test]
+fn the_result_does_not_depend_on_the_number_of_workers() {
+    // With one worker the sources finish in evaluation order; with several
+    // they finish in whatever order the workers get to them. Every result
+    // must be the same value.
+    let fixture = Fixture::new();
+    let one = Pool::new(1);
+    let several = Pool::new(4);
+    for (name, query) in fixture.queries() {
+        let want = run_on_pool(&one, fixture.sources(), query.clone());
+        for round in 0..15 {
+            let got = run_on_pool(&several, fixture.sources(), query.clone());
+            assert_same(&got, &want, &format!("{name}, round {round}"));
+        }
+    }
+}
+
+#[test]
+fn concurrent_queries_on_one_pool_answer_as_alone() {
+    // Queries running at once share the workers; each must still get its
+    // own answer.
+    let fixture = Fixture::new();
+    let pool = Pool::new(3);
+    let queries = fixture.queries();
+    let mut wants = Vec::new();
+    for (_, query) in &queries {
+        wants.push(reference(&fixture.sources(), query));
+    }
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                for ((name, query), want) in queries.iter().zip(&wants) {
+                    let got = run_on_pool(&pool, fixture.sources(), query.clone());
+                    assert_same(&got, want, name);
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn a_panic_in_one_source_skips_that_source_and_the_pool_keeps_serving() {
+    // The panicking source contributes nothing, like a source that fails;
+    // the query returns and the worker that caught the panic keeps serving
+    // (more panicking queries than workers, then a normal one).
+    let fixture = Fixture::new();
+    let pool = Pool::new(2);
+    let (_, query) = fixture.queries().swap_remove(0);
+    let want = reference(&fixture.sources(), &query);
+    for round in 0..5 {
+        let mut sources = fixture.sources();
+        let mut panicking = garbage_sources(1).pop().unwrap();
+        if let LogSource::Sfst(candidate) = &mut panicking {
+            candidate.file_seq = PANICKING_FILE_SEQ;
+        }
+        sources.insert(2, panicking);
+        let progress = Arc::new(AtomicUsize::new(0));
+        let total = sources.len();
+        let got = run_on(
+            &pool,
+            sources,
+            query.clone(),
+            CancellationToken::new(),
+            Arc::clone(&progress),
+        );
+        assert_same(&got, &want, &format!("round {round}"));
+        assert_eq!(progress.load(Ordering::Relaxed), total, "round {round}");
+    }
+    let got = run_on_pool(&pool, fixture.sources(), query);
+    assert_same(&got, &want, "after the panics");
 }
