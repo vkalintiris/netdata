@@ -29,7 +29,7 @@
 //!   direction and bound.
 //!
 //! Not pinned here: `PageShard::evaluate` (needs a real SFST reader),
-//! `materialize` and the running page;
+//! the fetch (`PageFetch`) and the running page;
 //! whole queries over real files, anchored in both directions, are
 //! checked against a full evaluation in `engine/tests.rs`.
 use super::*;

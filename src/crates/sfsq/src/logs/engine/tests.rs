@@ -20,7 +20,11 @@
 //!   with several, run many times, and when several queries share a pool;
 //! - a panic while evaluating a source skips that source (the result is
 //!   the one without it, progress still reaches the total) and the pool
-//!   keeps serving.
+//!   keeps serving;
+//! - the page's sources are read on the pool: one that fails empties the
+//!   page and keeps the statistics, a panic in one is raised from `run`
+//!   and the pool keeps serving, and a query cancelled while its page is
+//!   read returns its statistics with no rows.
 
 use std::path::Path;
 
@@ -628,4 +632,85 @@ fn a_panic_in_one_source_skips_that_source_and_the_pool_keeps_serving() {
     }
     let got = run_on_pool(&pool, fixture.sources(), query);
     assert_same(&got, &want, "after the panics");
+}
+
+/// The fixture's sources with sealed file `d` (seq 4, among the newest
+/// sealed rows) renumbered to `file_seq`, and the query whose page has
+/// rows of every source.
+fn with_page_hook(fixture: &Fixture, file_seq: u64) -> (Vec<LogSource>, LogsQuery) {
+    let mut sources = fixture.sources();
+    for source in &mut sources {
+        if let LogSource::Sfst(candidate) = source
+            && candidate.file_seq == 4
+        {
+            candidate.file_seq = file_seq;
+        }
+    }
+    let (_, query) = fixture
+        .queries()
+        .into_iter()
+        .find(|(name, _)| name == "all rows")
+        .unwrap();
+    (sources, query)
+}
+
+/// What `run` returns when the page's rows are not read: the complete
+/// statistics, no rows and no has-more flags.
+fn without_rows(mut data: LogsData) -> LogsData {
+    data.rows = Vec::new();
+    data.has_newer = false;
+    data.has_older = false;
+    data
+}
+
+#[test]
+fn a_page_source_that_fails_empties_the_page() {
+    let fixture = Fixture::new();
+    for workers in [1, 4] {
+        let pool = Pool::new(workers);
+        let (sources, query) = with_page_hook(&fixture, MATERIALIZE_FAILING_FILE_SEQ);
+        let want = reference(&sources, &query);
+        assert!(want.rows.len() > 100, "the page has rows of every source");
+        let got = run_on_pool(&pool, sources, query);
+        assert_same(&got, &without_rows(want), &format!("{workers} workers"));
+    }
+}
+
+#[test]
+fn a_panic_in_a_page_source_is_raised_and_the_pool_keeps_serving() {
+    let fixture = Fixture::new();
+    let pool = Pool::new(2);
+    for round in 0..3 {
+        let (sources, query) = with_page_hook(&fixture, MATERIALIZE_PANICKING_FILE_SEQ);
+        let raised = catch_unwind(AssertUnwindSafe(|| run_on_pool(&pool, sources, query)));
+        assert!(raised.is_err(), "round {round}");
+    }
+    let (sources, query) = with_page_hook(&fixture, 4);
+    let want = reference(&sources, &query);
+    assert_same(
+        &run_on_pool(&pool, sources, query),
+        &want,
+        "after the panics",
+    );
+}
+
+#[test]
+fn a_query_cancelled_while_its_page_is_read_returns_no_rows() {
+    let fixture = Fixture::new();
+    for workers in [1, 4] {
+        let pool = Pool::new(workers);
+        let (sources, query) = with_page_hook(&fixture, MATERIALIZE_CANCELLING_FILE_SEQ);
+        let want = reference(&sources, &query);
+        let total = sources.len();
+        let progress = Arc::new(AtomicUsize::new(0));
+        let cancel = CancellationToken::new();
+        let got = run_on(&pool, sources, query, cancel.clone(), Arc::clone(&progress));
+        assert!(cancel.is_cancelled());
+        assert_eq!(
+            progress.load(Ordering::Relaxed),
+            total,
+            "every source evaluated"
+        );
+        assert_same(&got, &without_rows(want), &format!("{workers} workers"));
+    }
 }
