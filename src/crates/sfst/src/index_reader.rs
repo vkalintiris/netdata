@@ -443,13 +443,6 @@ impl<'a> IndexReader<'a> {
         self.sfst.cold_region()
     }
 
-    /// [`cold_region`](Self::cold_region) when this reader read a chunk in
-    /// it, `None` when the suffix was left untouched and there is nothing
-    /// of it to release.
-    pub fn cold_region_read(&self) -> Option<(usize, usize)> {
-        self.sfst.cold_region_read()
-    }
-
     // ── Primary FST lookups ─────────────────────────────────────────
 
     /// Look up a low-card `key=value` pair in the primary FST.

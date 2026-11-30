@@ -70,12 +70,12 @@ impl LogsShard {
     }
 
     /// Evaluate one candidate into a [`LogsShard`] — step 1 for a single
-    /// source. Maps the source, computes the matched count, facets,
+    /// source. Opens the source, computes the matched count, facets,
     /// histogram, and field table against the query's
     /// [`grid`](LogsQuery::grid), and returns a fully-owned shard (the
-    /// reader and the mapping are dropped before returning).
+    /// reader and the open file are dropped before returning).
     ///
-    /// Any failure — unmappable/corrupt file, a per-computation error — is
+    /// Any failure — unreadable/corrupt file, a per-computation error — is
     /// logged and degrades that part to empty (an empty shard if the file
     /// can't be opened), so one bad file never sinks the others when its
     /// shard is merged.
