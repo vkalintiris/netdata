@@ -268,7 +268,7 @@ fn build_table_joins_multivalued_fields_and_keeps_last_severity() {
     let fields = vec!["tags".to_string(), "plain".to_string()];
     let (_, data) = build_table(&[(cursor, row)], &fields, &BTreeSet::new());
 
-    let rows = data.as_array().unwrap();
+    let rows = serde_json::to_value(&data).unwrap();
     let cells = rows[0].as_array().unwrap();
     // [timestamp, severity, cursor, tags, plain]
     assert_eq!(cells[1], serde_json::json!("ERROR"));
@@ -287,8 +287,24 @@ fn dummy_cursor(timestamp_ns: i64) -> sfsq::logs::Cursor {
     }
 }
 
+/// The cells of one row as `build_table` puts them on the wire.
+fn row_cells(
+    cursor: &sfsq::logs::Cursor,
+    row: sfst::MaterializedRow,
+    fields: &[String],
+) -> Vec<serde_json::Value> {
+    let (_, data) = build_table(&[(*cursor, row)], fields, &BTreeSet::new());
+    match serde_json::to_value(&data).unwrap() {
+        serde_json::Value::Array(mut rows) => match rows.remove(0) {
+            serde_json::Value::Array(cells) => cells,
+            other => panic!("a row is not an array: {other}"),
+        },
+        other => panic!("data is not an array: {other}"),
+    }
+}
+
 #[test]
-fn group_row_fields_dedups_and_preserves_stream_order() {
+fn build_table_dedups_and_preserves_stream_order() {
     let row = sfst::MaterializedRow {
         timestamp_ns: 0,
         fields: vec![
@@ -298,13 +314,13 @@ fn group_row_fields_dedups_and_preserves_stream_order() {
             ("a".into(), "3".into()), // new value — appended after "1"
         ],
     };
-    let grouped = group_row_fields(&row);
-    assert_eq!(grouped["a"], vec!["1", "3"]);
-    assert_eq!(grouped["b"], vec!["2"]);
+    let cells = row_cells(&dummy_cursor(0), row, &["a".to_string(), "b".to_string()]);
+    assert_eq!(cells[3], serde_json::json!("1, 3"));
+    assert_eq!(cells[4], serde_json::json!("2"));
 }
 
 #[test]
-fn build_row_cells_layout_join_severity_and_missing() {
+fn build_table_row_layout_join_severity_and_missing() {
     let cursor = dummy_cursor(5_000); // 5 µs
     let row = sfst::MaterializedRow {
         timestamp_ns: 5_000,
@@ -316,7 +332,7 @@ fn build_row_cells_layout_join_severity_and_missing() {
         ],
     };
     let fields = vec!["tags".to_string(), "absent".to_string()];
-    let cells = build_row_cells(&cursor, &row, &fields);
+    let cells = row_cells(&cursor, row, &fields);
     // [timestamp_µs, severity, cursor, tags, absent]
     assert_eq!(cells.len(), 5);
     assert_eq!(cells[0], serde_json::json!(5)); // 5_000 ns / 1_000
@@ -425,13 +441,144 @@ fn humanize_bytes_uses_binary_units() {
 }
 
 #[test]
-fn build_row_cells_single_value_is_bare_and_no_severity_is_null() {
+fn build_table_single_value_is_bare_and_no_severity_is_null() {
     let cursor = dummy_cursor(0);
     let row = sfst::MaterializedRow {
         timestamp_ns: 0,
         fields: vec![("host".into(), "api-1".into())],
     };
-    let cells = build_row_cells(&cursor, &row, &["host".to_string()]);
+    let cells = row_cells(&cursor, row, &["host".to_string()]);
     assert_eq!(cells[1], serde_json::Value::Null); // no severity_text
     assert_eq!(cells[3], serde_json::json!("api-1")); // single value, not joined
+}
+
+/// The table shaping `build_table` replaced: a lookup of every column in
+/// each row and a dense `Value` per cell. Kept as the reference the new
+/// shaping must match byte for byte.
+fn dense_table(
+    rows: &[(Cursor, sfst::MaterializedRow)],
+    fields: &[String],
+    facetable: &BTreeSet<&str>,
+) -> (serde_json::Value, serde_json::Value) {
+    use serde_json::{Value, json};
+
+    let columns = build_columns(fields, facetable);
+    let mut data = Vec::new();
+    for (cursor, row) in rows {
+        let mut lookup: HashMap<&str, Vec<&str>> = HashMap::new();
+        for (k, v) in &row.fields {
+            let vals = lookup.entry(k.as_str()).or_default();
+            if !vals.contains(&v.as_str()) {
+                vals.push(v.as_str());
+            }
+        }
+        let cell = |name: &str| match lookup.get(name) {
+            Some(vals) if vals.len() == 1 => json!(vals[0]),
+            Some(vals) => json!(vals.join(", ")),
+            None => Value::Null,
+        };
+        let severity = match lookup.get("severity_text").and_then(|v| v.last()) {
+            Some(v) => json!(v),
+            None => Value::Null,
+        };
+        let mut cells: Vec<Value> = Vec::with_capacity(3 + fields.len());
+        cells.push(json!(cursor.timestamp_ns / 1_000));
+        cells.push(severity);
+        cells.push(json!(cursor.encode()));
+        cells.extend(fields.iter().map(|f| cell(f)));
+        data.push(Value::Array(cells));
+    }
+    (columns, Value::Array(data))
+}
+
+#[test]
+fn build_table_matches_dense_shaping() {
+    // Generated pages: multi-valued fields with repeated values, fields
+    // missing from rows, pairs naming no column, rows with no pairs,
+    // repeated column names, and the fixed names (`timestamp`,
+    // `severity`, `cursor`) and `severity_text` used as field names.
+    let names = [
+        "a",
+        "b",
+        "c",
+        "d",
+        "timestamp",
+        "severity",
+        "cursor",
+        "severity_text",
+        "x.y",
+        "q\"uote",
+    ];
+    let values = ["1", "2", "3", "ERROR", "", "a, b", "é\n"];
+    // A deterministic LCG: reproducible cases without a random-number
+    // dependency.
+    let mut state = 11u64;
+    let mut next = |below: usize| {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((state >> 33) % below as u64) as usize
+    };
+
+    for case in 0..400 {
+        let fields: Vec<String> = (0..next(9))
+            .map(|_| names[next(names.len())].to_string())
+            .collect();
+        let rows: Vec<(Cursor, sfst::MaterializedRow)> = (0..next(5))
+            .map(|r| {
+                let pairs = if next(5) == 0 { 0 } else { next(12) };
+                let fields = (0..pairs)
+                    .map(|_| {
+                        (
+                            names[next(names.len())].to_string(),
+                            values[next(values.len())].to_string(),
+                        )
+                    })
+                    .collect();
+                let cursor = Cursor {
+                    timestamp_ns: 1_700_000_000_123_456_789 + r as i64 * 1_001,
+                    file_seq: case,
+                    part: sfsq::logs::Part::Indexed(r as u32),
+                    position: r as u32,
+                };
+                (
+                    cursor,
+                    sfst::MaterializedRow {
+                        timestamp_ns: cursor.timestamp_ns,
+                        fields,
+                    },
+                )
+            })
+            .collect();
+        let facetable: BTreeSet<&str> = names.iter().copied().filter(|_| next(2) == 0).collect();
+
+        let expected = serde_json::to_vec(&dense_table(&rows, &fields, &facetable)).unwrap();
+        let got = serde_json::to_vec(&build_table(&rows, &fields, &facetable)).unwrap();
+        assert_eq!(
+            String::from_utf8(got).unwrap(),
+            String::from_utf8(expected).unwrap(),
+            "case {case}: fields {fields:?}, rows {rows:?}"
+        );
+    }
+}
+
+#[test]
+fn build_table_repeated_column_name_fills_every_such_column() {
+    // A name carried by two columns gets the same cell in both.
+    let row = sfst::MaterializedRow {
+        timestamp_ns: 0,
+        fields: vec![("b".into(), "2".into()), ("a".into(), "1".into())],
+    };
+    let fields = ["a", "b", "a", "c", "a"].map(String::from);
+    let cells = row_cells(&dummy_cursor(0), row, &fields);
+    assert_eq!(
+        cells[3..],
+        [
+            serde_json::json!("1"),
+            serde_json::json!("2"),
+            serde_json::json!("1"),
+            serde_json::Value::Null,
+            serde_json::json!("1"),
+        ]
+    );
 }
