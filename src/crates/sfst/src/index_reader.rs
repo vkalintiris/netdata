@@ -1509,8 +1509,20 @@ impl<'a> IndexReader<'a> {
                     });
                 }
                 FieldTier::High => {
-                    let hf = self.sfst.high_field(ti)?;
                     let base = self.high_kv_id(ti, 0).0;
+                    // A framed dictionary is matched a block at a time, so
+                    // the search never holds a whole one.
+                    if let Some(dict) = self.sfst.high_field_dict(ti)? {
+                        dict.for_each(|local, key, mask| {
+                            if query.is_match(key) {
+                                targets.insert(KvId(base + local));
+                                combined_mask |= mask;
+                            }
+                            ControlFlow::Continue(())
+                        })?;
+                        continue;
+                    }
+                    let hf = self.sfst.high_field(ti)?;
                     for (local, key) in hf.keys().enumerate() {
                         if query.is_match(key) {
                             targets.insert(KvId(base + local as u32));
