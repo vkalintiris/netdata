@@ -3019,6 +3019,7 @@ dependencies = [
  "file-cache",
  "file-lifecycle",
  "file-registry",
+ "futures",
  "libc",
  "netdata-plugin-error",
  "netdata-plugin-metrics",
