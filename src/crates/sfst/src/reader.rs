@@ -305,6 +305,12 @@ impl<'a> ChunkReader<'a> {
         Ok(self.fields.get_or_init(|| derived))
     }
 
+    /// The derived field table, taken out of the reader; `None` when it
+    /// was never derived.
+    pub(crate) fn into_fields(self) -> Option<FieldTable> {
+        self.fields.into_inner()
+    }
+
     /// Number of mid-cardinality fields (one secondary chunk per mid
     /// field, at tier-relative chunk indices `0..num_mid`).
     pub fn num_mid(&self) -> Result<u16, Error> {
