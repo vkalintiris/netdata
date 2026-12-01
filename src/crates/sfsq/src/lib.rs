@@ -42,6 +42,9 @@
 //!   engines: [`Source`] (bytes provenance: sealed file or in-memory
 //!   chunk image) and its mapping to shared bytes. Also re-exported as
 //!   `logs::Source`, a path kept valid for existing consumers.
+//! - `suggest` (private) — the signal-neutral parts of a suggestion walk
+//!   shared by both engines: the bounded set of suggestions, the deadline,
+//!   and the walk of one field's distinct values.
 //! - `logs/` — the two steps of [`logs::run`]: step 1, per-source
 //!   statistics (`aggregate`, folded cross-source by `merge`); step 2,
 //!   row materialization (`page`) under the `cursor` total order.
@@ -62,5 +65,6 @@ pub mod logs;
 pub mod traces;
 
 mod source;
+mod suggest;
 
 pub use source::Source;

@@ -53,7 +53,7 @@ impl FileDesc {
     /// The second of its newest record inside `window`: what the rule
     /// orders by, so that a file reaching past the window does not push the
     /// edge beyond the window's end.
-    fn newest_in(&self, window: &Range<u32>) -> u32 {
+    pub(super) fn newest_in(&self, window: &Range<u32>) -> u32 {
         self.max_s.min(window.end - 1)
     }
 }
