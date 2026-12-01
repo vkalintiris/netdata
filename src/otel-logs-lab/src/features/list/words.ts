@@ -11,7 +11,7 @@ export type EdgeAction = 'stop' | 'continue' | 'retry';
 export interface EdgeWords {
   words: string;
   action: EdgeAction | null;
-  /** Read out politely when it changes. */
+  /** Shown as a warning, and said once to screen readers. */
   failed: boolean;
 }
 
@@ -31,6 +31,8 @@ export interface EdgeInput {
   zone: Zone;
   /** The list holds no rows yet. */
   empty?: boolean;
+  /** The time of the row held at this end (nanoseconds as text), for an end that live mode moved on. */
+  edgeT?: string | null;
 }
 
 /** A second of the window in the zone of display, with the date when the window is longer than a day. */
@@ -43,6 +45,11 @@ export function edgeWords(p: EdgeInput): EdgeWords | null {
   const s = p.state;
   const back = p.direction === 'backward';
   if (p.ends) {
+    // Live mode adds rows newer than the question's end: the end then is the newest row held.
+    if (!back && p.edgeT && BigInt(p.edgeT) >= BigInt(p.window.before) * 1_000_000_000n) {
+      const s = Number(BigInt(p.edgeT) / 1_000_000_000n);
+      return { words: `Newest lines loaded: up to ${instant(s, p.window, p.zone)}`, action: null, failed: false };
+    }
     const at = back ? p.window.after : p.window.before;
     return { words: `${back ? 'Oldest' : 'Newest'} end of the range (${instant(at, p.window, p.zone)})`, action: null, failed: false };
   }

@@ -94,6 +94,18 @@ class FakeList implements LiveList {
     if (this.topLetGo) return 0;
     return this.win.merge(rows, true, 'bottom').added;
   };
+  /** Every call to `replaceHead`, as given. */
+  replaced: LoadedRow[][] = [];
+  /** As the list: the page becomes the newest end and the view goes to it. */
+  replaceHead = (rows: readonly LoadedRow[]) => {
+    if (rows.length === 0) return false;
+    this.replaced.push([...rows]);
+    this.win.replace(rows);
+    this.topLetGo = false;
+    this.atHead = true;
+    this.notify();
+    return true;
+  };
   goToHead = () => {
     this.goToHeadCalls++;
     this.atHead = true;
@@ -391,41 +403,141 @@ describe('the heartbeat and reading away from the head', () => {
   });
 });
 
+/** The records arrived by now (or by the clock's `at`), newest first, as the scripted plugin orders them. */
+function arrivedNewestFirst(s: Script, clock: ManualClock, at = clock.now()): string[] {
+  const wall = T0 + at;
+  return s.records
+    .filter((r) => r.arrivalMs <= wall)
+    .sort((a, b) => b.tMs - a.tMs || (a.id < b.id ? 1 : -1))
+    .map((r) => r.id);
+}
+
+/** The rows are a run of the records, newest first, with no gap and no repeat. */
+function expectRun(rows: readonly LoadedRow[], truth: string[]) {
+  const got = ids(rows);
+  const at = truth.indexOf(got[0]!);
+  expect(at).toBeGreaterThanOrEqual(0);
+  const want = truth.slice(at, at + got.length);
+  expect(got).toEqual(want);
+}
+
 describe('the high-rate rule (Q-D25)', () => {
-  it('shows the newest page at each poll above the rate, keeps polling, and switches back when it fits', async () => {
+  it('at the head, each poll’s newest page replaces the head: no gap, no pile-up; back to every line when it fits', async () => {
     // 300 lines a second for 30 s, then one a second.
     const s = script({ records: [...steady(T0 + 1, T0 + 30_000, 3, 0, 'h'), ...steady(T0 + 30_000, T0 + 200_000, 1000, 0, 'l')] });
     const list = new FakeList([toLoaded({ id: 'old', tMs: T0 - 5000, arrivalMs: T0 - 5000 })]);
     const { clock, poller, heads } = setup({ s, list });
     poller.setEnabled(true);
     await clock.advance(MIN_INTERVAL_MS + 1);
-    // The second poll found 600 new lines: more than a page.
+    // The second poll found 600 new lines: more than a page. Its newest page is the head, not merged.
     let snap = poller.getSnapshot();
     expect(snap.mode).toBe('head');
     expect(snap.rate).toBeGreaterThan(200);
     expect(topLineWords(snap, asOf)?.text).toMatch(/^about 3\d0 lines a second: showing the newest 500 at each update; add a filter to follow every line$/);
+    expect(list.replaced).toHaveLength(1);
+    expect(list.rows).toHaveLength(PAGE_ROWS);
+    expectRun(list.rows, arrivedNewestFirst(s, clock));
+    const adds = list.added.length;
     const calls = s.calls.length;
-    await clock.advance(10_000);
+    for (let k = 0; k < 5; k++) {
+      await clock.advance(MIN_INTERVAL_MS);
+      // Every update: one page in place of the head, never more than a page held, never a gap.
+      expect(list.rows.length).toBeLessThanOrEqual(PAGE_ROWS);
+      expectRun(list.rows, arrivedNewestFirst(s, clock));
+      // The newest row at the last poll's moment, a millisecond ago.
+      expect(ids(list.rows)[0]).toBe(arrivedNewestFirst(s, clock, clock.now() - 1)[0]);
+    }
     snap = poller.getSnapshot();
     expect(snap.mode).toBe('head');
-    // Each poll: one page, from the last poll's end (no margin), at most 500 rows added.
+    expect(list.added.length).toBe(adds);
+    expect(list.replaced.length).toBeGreaterThanOrEqual(6);
+    // Each poll: one page, from the last poll's end (no margin).
     const headCalls = s.calls.slice(calls);
-    expect(headCalls.length).toBeGreaterThanOrEqual(4);
+    expect(headCalls.length).toBeGreaterThanOrEqual(5);
     for (const c of headCalls) {
       expect(c.request.limit).toBe(PAGE_ROWS);
       expect(c.request.next).toBeUndefined();
       expect(c.request.query.before - c.request.query.after).toBeLessThanOrEqual(3);
     }
-    expect(list.added.slice(-4).every((b) => b.length <= PAGE_ROWS)).toBe(true);
     // The chart's head still follows, over the margin.
     expect(heads.slice(-1)[0]![1] - heads.slice(-1)[0]![0]).toBeGreaterThanOrEqual(MARGIN_S);
-    // The rate falls: back to every line, by itself.
+    // The rate falls: back to every line, by itself; new rows are merged again and follow the last page.
     await clock.advance(30_000);
     snap = poller.getSnapshot();
     expect(snap.mode).toBe('all');
     expect(topLineWords(snap, asOf)?.text).toMatch(/^Up to date as of/);
-    expect(inTimeOrder(list.rows)).toBe(true);
+    expect(list.added.length).toBeGreaterThan(adds);
+    const replaced = list.replaced.length;
+    await clock.advance(10_000);
+    expect(list.replaced.length).toBe(replaced);
+    expectRun(list.rows, arrivedNewestFirst(s, clock));
+    expect(ids(list.rows)[0]).toBe(arrivedNewestFirst(s, clock)[0]);
     expect(new Set(ids(list.allAdded())).size).toBe(list.allAdded().length);
+    poller.dispose();
+  });
+
+  it('while the user reads further down, leaves the list alone, keeps the latest page aside, and Show puts it at the head', async () => {
+    const s = script({ records: [...steady(T0 + 1, T0 + 30_000, 3, 0, 'h'), ...steady(T0 + 30_000, T0 + 200_000, 1000, 0, 'l')] });
+    const list = new FakeList([toLoaded({ id: 'old', tMs: T0 - 5000, arrivalMs: T0 - 5000 })]);
+    const { clock, poller } = setup({ s, list });
+    poller.setEnabled(true);
+    await clock.advance(MIN_INTERVAL_MS + 1);
+    expect(poller.getSnapshot().mode).toBe('head');
+    const shown = ids(list.rows);
+    list.atHead = false;
+    const [adds, replaced] = [list.added.length, list.replaced.length];
+    await clock.advance(3 * MIN_INTERVAL_MS);
+    // Nothing reaches the list; the line counts the new lines and offers Show.
+    expect(ids(list.rows)).toEqual(shown);
+    expect([list.added.length, list.replaced.length]).toEqual([adds, replaced]);
+    const snap = poller.getSnapshot();
+    expect(snap.waiting).toBeGreaterThan(1000);
+    expect(topLineWords(snap, asOf)).toEqual({
+      text: expect.stringMatching(/^[\d,]+ new lines · about \d+ lines a second: showing the newest 500 at each update; add a filter to follow every line$/),
+      action: 'show',
+    });
+    // Show: the latest page replaces the head, then the list goes to its head.
+    poller.showNew();
+    expect(list.replaced.length).toBe(replaced + 1);
+    expect(list.goToHeadCalls).toBe(1);
+    expect(poller.getSnapshot().waiting).toBe(0);
+    const truth = arrivedNewestFirst(s, clock);
+    expectRun(list.rows, truth);
+    // The latest page: the newest rows as of the last poll, not an earlier one.
+    const lastBefore = s.calls[s.calls.length - 1]!.request.query.before;
+    expect(BigInt(list.rows[0]!.row.t)).toBeGreaterThanOrEqual(BigInt(lastBefore - 2) * 1_000_000_000n);
+    expect(list.rows).toHaveLength(PAGE_ROWS);
+    poller.dispose();
+  });
+
+  it('a page kept aside across the switch back to every line, then shown by scrolling to the head: no gap', async () => {
+    // 300 lines a second for 6 s, then one a second.
+    const s = script({ records: [...steady(T0 + 1, T0 + 6000, 3, 0, 'h'), ...steady(T0 + 6000, T0 + 200_000, 1000, 0, 'l')] });
+    const list = new FakeList([toLoaded({ id: 'old', tMs: T0 - 5000, arrivalMs: T0 - 5000 })]);
+    const { clock, poller } = setup({ s, list });
+    poller.setEnabled(true);
+    await clock.advance(MIN_INTERVAL_MS + 1);
+    expect(poller.getSnapshot().mode).toBe('head');
+    list.atHead = false;
+    const shown = ids(list.rows);
+    await clock.advance(30_000);
+    // Every line again, but the list still waits: the rows since go to the page aside, not into the list.
+    expect(poller.getSnapshot().mode).toBe('all');
+    expect(ids(list.rows)).toEqual(shown);
+    // The user scrolls back to the head: the page aside is shown at once.
+    list.atHead = true;
+    const replaced = list.replaced.length;
+    list.notify();
+    expect(list.replaced.length).toBe(replaced + 1);
+    expect(poller.getSnapshot().waiting).toBe(0);
+    expectRun(list.rows, arrivedNewestFirst(s, clock));
+    expect(ids(list.rows)[0]).toBe(arrivedNewestFirst(s, clock)[0]);
+    // From then on, every line is merged into the list.
+    const adds = list.added.length;
+    await clock.advance(5000);
+    expect(list.added.length).toBeGreaterThan(adds);
+    expect(list.replaced.length).toBe(replaced + 1);
+    expectRun(list.rows, arrivedNewestFirst(s, clock));
     poller.dispose();
   });
 
@@ -437,7 +549,11 @@ describe('the high-rate rule (Q-D25)', () => {
     await b.clock.advance(1000);
     expect(b.poller.getSnapshot().mode).toBe('head');
     expect(many.calls.length).toBe(10);
-    expect(b.list.allAdded().length).toBe(PAGE_ROWS);
+    // The newest page replaces the head; nothing is merged.
+    expect(b.list.allAdded()).toEqual([]);
+    expect(b.list.replaced).toHaveLength(1);
+    expectRun(b.list.rows, arrivedNewestFirst(many, b.clock));
+    expect(b.list.rows).toHaveLength(PAGE_ROWS);
     await b.clock.advance(MIN_INTERVAL_MS);
     expect(many.calls.length).toBe(11);
     b.poller.dispose();

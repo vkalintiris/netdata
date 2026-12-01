@@ -218,13 +218,31 @@ describe('the list opens at an anchor in the middle', () => {
     const q = query(1);
     const scanned = await scan(q, 'newest');
     const truth = scanned.map((r) => r.row.id);
-    const gone = scanned[500]!.row.id.replace(/\.(\d+)$/, '.999');
+    // The fake's files of a service it does not have are gone: the plugin answers `anchor_gone`.
+    const gone = scanned[500]!.row.id.replace(/\.\d+\.(\d+)$/, '.999.$1');
     const s = session(q, 'newest', { kind: 'id', id: gone });
     const d = new Driver(s);
     await d.settle();
     expectContiguous(d, truth);
     expect(d.ids()).not.toContain(gone);
     expect(s.anchorGone).toBe(true);
+    // Rows at the place in time of the gone row: the newest held below it are older, the oldest above newer.
+    const t = BigInt(gone.split('.')[0]!);
+    const pivot = d.ids().indexOf(s.pivot!);
+    expect(BigInt(scanned.find((r) => r.row.id === s.pivot)!.row.t) <= t).toBe(true);
+    if (pivot > 0) expect(BigInt(scanned.find((r) => r.row.id === d.ids()[pivot - 1])!.row.t) >= t).toBe(true);
+  });
+
+  it('at a row that does not match the conditions: not said to be gone', async () => {
+    const q = query(1);
+    const scanned = await scan(q, 'newest');
+    const other = scanned.find((r) => r.row.level !== 'error')!;
+    const s = session({ ...q, where: [{ key: 'level', op: 'in', values: ['error'] }] }, 'newest', { kind: 'id', id: other.row.id });
+    const d = new Driver(s);
+    await d.settle();
+    expect(d.ids().length).toBeGreaterThan(0);
+    expect(d.ids()).not.toContain(other.row.id);
+    expect(s.anchorGone).toBe(false);
   });
 
   it('kept rows of a zoom: nothing asked until the view nears an end, then from those rows', async () => {
@@ -281,5 +299,55 @@ describe('live mode adds rows at their place by time', () => {
     expect(s.window.size).toBe(100);
     expect(s.window.trimmed.bottom).toBe(true);
     expect(s.request('bottom')).toBeNull();
+  });
+});
+
+describe('live mode replaces the head at a high rate', () => {
+  it('lets go of the rows held, shows the page as the newest end, and continues below it without a gap', async () => {
+    const q = query(1);
+    const scanned = await scan(q, 'newest');
+    const truth = scanned.map((r) => r.row.id);
+    const s = session(q, 'newest', END, { max: 300, limit: 50 });
+    const d = new Driver(s);
+    await d.settle();
+    await d.scroll('bottom');
+    expect(s.window.size).toBe(100);
+    const like = (k: number, id: string, t: bigint): LoadedRow => ({ ...scanned[k]!, row: { ...scanned[k]!.row, id, t: t.toString() } });
+    const head = BigInt(scanned[0]!.row.t);
+    // A row live added earlier keeps its mark; rows held before are not new; rows not held before are.
+    expect(s.add([like(0, 'new-a', head + 1n)])).toBe(1);
+    const page = [like(0, 'new-c', head + 3n), like(0, 'new-b', head + 2n), like(0, 'new-a', head + 1n), ...scanned.slice(0, 30)];
+    const version = s.version;
+    expect(s.replaceHead(page)).toBe(true);
+    expect(s.version).toBeGreaterThan(version);
+    expect(d.ids()).toEqual(page.map((r) => r.row.id));
+    expect(new Set(s.fresh)).toEqual(new Set(['new-a', 'new-b', 'new-c']));
+    expect(s.window.ends).toEqual({ top: true, bottom: false });
+    expect(s.window.trimmed).toEqual({ top: false, bottom: false });
+    expect([s.request('top'), s.request('bottom')]).toEqual([null, null]);
+    // Scrolling down asks from the oldest row of the page, by id, and the rows below follow it with no gap.
+    await d.scroll('bottom');
+    expect(s.request('bottom')!.anchor).toEqual({ id: truth[29] });
+    expect(d.ids().slice(3)).toEqual(truth.slice(0, d.ids().length - 3));
+    expect(d.ids().length).toBe(33 + 50);
+    await d.scroll('bottom');
+    expect(d.ids().slice(3)).toEqual(truth.slice(0, d.ids().length - 3));
+    // Nothing is asked at the top: the page is the end of the range.
+    expect(s.demand('top', d.runners.top.getSnapshot())).toBe('none');
+  });
+
+  it('holds at most the bound, and refuses oldest first or no rows', async () => {
+    const q = query(1);
+    const scanned = await scan(q, 'newest');
+    const s = session(q, 'newest', END, { max: 20, limit: 10 });
+    expect(s.replaceHead([])).toBe(false);
+    expect(s.replaceHead(scanned.slice(0, 50))).toBe(true);
+    expect(s.window.rows.map((r) => r.row.id)).toEqual(scanned.slice(0, 20).map((r) => r.row.id));
+    const old = session(q, 'oldest', END, { max: 20, limit: 10 });
+    const d = new Driver(old);
+    await d.settle();
+    const before = d.ids();
+    expect(old.replaceHead(scanned.slice(0, 5))).toBe(false);
+    expect(d.ids()).toEqual(before);
   });
 });
