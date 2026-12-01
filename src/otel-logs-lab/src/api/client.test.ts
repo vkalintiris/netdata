@@ -31,7 +31,7 @@ describe('the client maps failures to types', () => {
     ],
     'a 400 without it': [respond(400, 'bad'), { kind: 'http', status: 400, message: 'bad' }],
     'not JSON': [respond(200, '<html>'), { kind: 'not_json', message: '<html>' }],
-    drift: [respond(200, JSON.stringify({ fields: [], status: { complete: true } })), { kind: 'drift', problems: ['.services: missing', '.status.settled_before: missing'] }],
+    drift: [respond(200, JSON.stringify({ fields: [], status: { complete: true } })), { kind: 'drift', problems: ['.services: missing', '.matched: missing', '.truncated: missing', '.status.settled_before: missing'] }],
   };
   for (const [name, [f, want]] of Object.entries(cases)) it(name, async () => expect(await failureOf(f)).toEqual(want));
 

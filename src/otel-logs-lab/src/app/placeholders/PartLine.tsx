@@ -1,13 +1,25 @@
 // The state of a part in words, with stop, continue and retry: enough to see the foundation work.
 // The real wording and layout of these states belong to the features (inventory U36 to U39).
 
-import type { PartsView } from '../../api/useParts';
+import type { PartState } from '../../api/parts';
+
+/** What the line needs; both `useParts` and the stats coordinator's views have it. */
+export interface LineView {
+  state: PartState;
+  coveredFraction: number;
+  estimateMs: number | null;
+  parts: number;
+  cachedParts?: number;
+  stop(): void;
+  continue(): void;
+  retry(): void;
+}
 
 function seconds(ms: number) {
   return ms < 1000 ? '<1 s' : `${Math.round(ms / 1000)} s`;
 }
 
-export function PartLine({ view, name }: { view: PartsView<unknown>; name: string }) {
+export function PartLine({ view, name }: { view: LineView; name: string }) {
   const s = view.state;
   const covered = `${Math.round(view.coveredFraction * 100)}%`;
   let words: string;
@@ -46,7 +58,7 @@ export function PartLine({ view, name }: { view: PartsView<unknown>; name: strin
       <span>{words}</span>
       <span>
         · {view.parts} part{view.parts === 1 ? '' : 's'}
-        {view.cachedParts > 0 ? ` (${view.cachedParts} from cache)` : ''}
+        {view.cachedParts ? ` (${view.cachedParts} from cache)` : ''}
       </span>
       {loading ? (
         <button type="button" className="rounded border border-line px-1" onClick={view.stop}>

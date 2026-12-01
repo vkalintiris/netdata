@@ -93,7 +93,7 @@ export function operatorsFor(key: string, kinds: readonly ValueKind[]): Op[] {
   if (key === 'trace_id' || key === 'span_id') return ['in'];
   if (key === 'level') return ['in', 'not_in', 'gte', 'gt', 'lte', 'lt'];
   const ops = new Set<Op>(['in', 'not_in']);
-  if (kinds.length === 0 || kinds.includes('string') || kinds.includes('bytes')) {
+  if (kinds.length === 0 || kinds.includes('str') || kinds.includes('bytes')) {
     ops.add('contains');
     ops.add('regex');
   }

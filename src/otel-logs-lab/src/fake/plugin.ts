@@ -1,7 +1,6 @@
 // The fake plugin: answers every operation of design section 2 from generated data, in parts, the way
 // the design says the real plugin will. It knows nothing of HTTP; `middleware.ts` serves it.
 
-import { matchesTerm } from '../lib/fieldpath';
 import { LEVEL_VALUES } from '../lib/level';
 import type {
   Bucket,
@@ -47,6 +46,8 @@ export interface FakeReply {
 
 /** Above this many distinct values in a file, a field has "many" values (the real plugin: 1,000). */
 export const MANY = 32;
+/** Value keys one `stats` request may ask (the plugin's limit). */
+export const MAX_VALUE_KEYS = 32;
 /** Values per key in one part (2.4). */
 export const VALUES_CAP = 1000;
 /** The ingest's acceptance age: records may still arrive this long after their time. */
@@ -106,7 +107,7 @@ function keysOf(ds: Dataset, block: Block): Map<string, KeyInfo> {
   const add = (k: string, v: string | number | boolean) => {
     let info = m!.get(k);
     if (!info) m!.set(k, (info = { kinds: new Set(), distinct: new Set() }));
-    info.kinds.add(typeof v === 'boolean' ? 'bool' : typeof v === 'number' ? (Number.isInteger(v) ? 'int' : 'double') : 'string');
+    info.kinds.add(typeof v === 'boolean' ? 'bool' : typeof v === 'number' ? (Number.isInteger(v) ? 'int' : 'double') : 'str');
     info.distinct.add(String(v));
   };
   for (const r of block.records) {
@@ -328,6 +329,9 @@ function computeStats(
 function stats(ds: Dataset, ctx: FakeContext, body: StatsBody): StatsAnswer {
   const c = compileQuery(body.query);
   const { after, before } = c.query;
+  if (!body.timeline && !body.values) throw new BadRequest('invalid_request', 'stats asks a timeline, values or both', '');
+  if (body.values && body.values.length > MAX_VALUE_KEYS)
+    throw new BadRequest('out_of_range', `at most ${MAX_VALUE_KEYS} value keys`, '/values');
   if (body.timeline) {
     const { step, origin } = body.timeline;
     if (!Number.isInteger(step) || step <= 0) throw new BadRequest('invalid', 'step must be a positive whole number of seconds', '/timeline/step');
@@ -626,37 +630,55 @@ function servicesOf(ds: Dataset, where: unknown[] | undefined): Set<number> | un
 
 function fieldsOp(ds: Dataset, ctx: FakeContext, body: FieldsBody): FieldsAnswer {
   const { after, before } = windowOf(body);
-  if (!Number.isInteger(body.limit) || body.limit < 1) throw new BadRequest('invalid', 'limit must be a positive number', '/limit');
+  const limit = body.limit ?? 1000;
+  if (!Number.isInteger(limit) || limit < 1 || limit > 50_000) throw new BadRequest('out_of_range', 'limit is 1 to 50,000', '/limit');
+  body = { ...body, limit };
+  // As the plugin: only `in`/`not_in` on the service name and namespace.
+  (body.where ?? []).forEach((w, i) => {
+    const c = w as { key?: unknown; op?: unknown };
+    const serviceKey = c.key === 'resource.attributes.service.name' || c.key === 'resource.attributes.service.namespace';
+    if (!serviceKey || (c.op !== 'in' && c.op !== 'not_in'))
+      throw new BadRequest('condition_not_allowed', 'fields takes only in/not_in on the service name and namespace', `/where/${i}`);
+  });
   let fs = files(ds, ctx.nowMs, after, before, servicesOf(ds, body.where));
   const issues: Issue[] = [];
   if (fs.length > FIELDS_FILES) {
     fs = fs.sort((a, b) => b.block.hour - a.block.hour).slice(0, FIELDS_FILES);
     issues.push({ kind: 'budget', detail: `read the metadata of the newest ${FIELDS_FILES} files only` });
   }
-  const per = new Map<string, { kinds: Set<ValueKind>; many: boolean; services: Set<number> }>();
+  const per = new Map<string, { kinds: Set<ValueKind>; distinct: number; services: Set<number> }>();
   const services = new Set<number>();
   for (const f of fs) {
     if (f.block.remote) continue;
     services.add(f.block.svc);
     for (const [k, info] of keysOf(ds, f.block)) {
       let p = per.get(k);
-      if (!p) per.set(k, (p = { kinds: new Set(), many: false, services: new Set() }));
+      if (!p) per.set(k, (p = { kinds: new Set(), distinct: 0, services: new Set() }));
       for (const kind of info.kinds) p.kinds.add(kind);
-      p.many ||= info.distinct.size > MANY;
+      p.distinct = Math.max(p.distinct, info.distinct.size);
       p.services.add(f.block.svc);
     }
   }
   const remote = fs.filter((f) => f.block.remote).length;
-  if (remote > 0) issues.push({ kind: 'remote_unavailable', files: remote });
+  if (remote > 0) issues.push({ kind: 'remote_unavailable', files: remote, detail: 'files in remote storage are not fetched for this operation' });
+  // The plugin matches `term` as a case-insensitive substring of the path.
+  const term = body.term?.toLowerCase();
   const all: FieldInfo[] = [...per.entries()]
-    .filter(([k]) => body.term === undefined || matchesTerm(k, body.term))
-    .map(([path, p]) => ({ path, kinds: [...p.kinds].sort(), class: p.many ? 'many' : 'few', services: p.services.size }) satisfies FieldInfo)
-    .sort((a, b) => b.services - a.services || (a.path < b.path ? -1 : 1));
+    .filter(([k]) => term === undefined || k.toLowerCase().includes(term))
+    .map(([key, p]) => ({ key, kinds: [...p.kinds].sort(), class: classOf(p.distinct), services: p.services.size }) satisfies FieldInfo)
+    .sort((a, b) => b.services - a.services || (a.key < b.key ? -1 : 1));
   return {
     fields: all.slice(0, body.limit),
     services: services.size,
+    matched: all.length,
+    truncated: all.length > body.limit,
     status: { complete: true, covered: { after, before }, settled_before: settledBefore(ctx.nowMs), issues },
   };
+}
+
+/** The fake's scale for the plugin's classes: "many" values (above MANY) is high. */
+function classOf(distinct: number): FieldInfo['class'] {
+  return distinct > MANY ? 'high' : distinct > MANY / 2 ? 'mid' : 'low';
 }
 
 interface SuggestBody {
@@ -673,7 +695,8 @@ function suggest(ds: Dataset, ctx: FakeContext, body: SuggestBody): SuggestAnswe
   const { after, before } = windowOf(body);
   if (typeof body.key !== 'string') throw new BadRequest('invalid', 'key is required', '/key');
   if (typeof body.term !== 'string') throw new BadRequest('invalid', 'term is required', '/term');
-  const limit = Number.isInteger(body.limit) && body.limit > 0 ? body.limit : 20;
+  const limit = body.limit ?? 50;
+  if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw new BadRequest('out_of_range', 'limit is 1 to 200', '/limit');
   const term = body.term.toLowerCase();
   const settled = settledBefore(ctx.nowMs);
   if (body.key === 'level') {

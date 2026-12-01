@@ -36,10 +36,28 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 type Next = (err?: unknown) => void;
 
+/** Requests the fake received, per operation: first requests of a question apart from continuations. */
+const counts: Record<string, { first: number; continued: number }> = {};
+
+function count(body: unknown): void {
+  if (typeof body !== 'object' || body === null) return;
+  const { op, next } = body as { op?: unknown; next?: unknown };
+  const c = (counts[String(op)] ??= { first: 0, continued: 0 });
+  if (next === undefined) c.first++;
+  else c.continued++;
+}
+
 /** Connect middleware: `/api/v3/function?function=otel-logs` and the test-only `/__fake/truth`. */
 export function fakeMiddleware() {
   return async (req: IncomingMessage, res: ServerResponse, next: Next) => {
     const url = new URL(req.url ?? '/', 'http://lab');
+    // For the check lists: GET /__fake/counts reads the counters, ?reset=1 zeroes them.
+    if (url.pathname === '/__fake/counts') {
+      const out = JSON.stringify(counts);
+      if (url.searchParams.get('reset') === '1') for (const k of Object.keys(counts)) delete counts[k];
+      res.setHeader('content-type', 'application/json');
+      return res.end(out);
+    }
     const isFunction = url.pathname === '/api/v3/function';
     const isTruth = url.pathname === '/__fake/truth';
     if (!isFunction && !isTruth) return next();
@@ -66,6 +84,7 @@ export function fakeMiddleware() {
         res.setHeader('content-type', 'application/json');
         return res.end(JSON.stringify(truth(ctx, body as StatsBody)));
       }
+      count(body);
       const reply = handle(body, ctx);
       await sleep(reply.delayMs);
       // The page aborted the call meanwhile.

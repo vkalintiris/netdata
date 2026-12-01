@@ -236,17 +236,25 @@ describe('rows', () => {
 });
 
 describe('the other operations and the failures', () => {
-  it('fields: sorted by services, with kinds and classes', () => {
-    const r = JSON.parse(handle({ op: 'fields', ...W(24), limit: 1000 }, ctx()).body);
+  it('fields: sorted by services, with kinds, classes, matched and truncated', () => {
+    const r = JSON.parse(handle({ op: 'fields', ...W(24), limit: 20_000 }, ctx()).body);
     expect(validateAnswer('fields', r)).toEqual([]);
     expect(r.fields[0].services).toBe(r.services);
-    const byPath = new Map(r.fields.map((f: { path: string }) => [f.path, f]));
-    expect(byPath.get('attributes.http.response.status_code')).toMatchObject({ kinds: ['int'] });
-    expect(byPath.get('attributes.request.id')).toMatchObject({ class: 'many', services: 2 });
-    const some = JSON.parse(handle({ op: 'fields', ...W(24), limit: 1000, term: 'pod' }, ctx()).body);
-    expect(some.fields.map((f: { path: string }) => f.path)).toEqual(['resource.attributes.k8s.pod.name']);
+    expect(r).toMatchObject({ matched: r.fields.length, truncated: false });
+    const byKey = new Map(r.fields.map((f: { key: string }) => [f.key, f]));
+    expect(byKey.get('attributes.http.response.status_code')).toMatchObject({ kinds: ['int'] });
+    expect(byKey.get('attributes.request.id')).toMatchObject({ class: 'high', services: 2 });
+    expect(byKey.get('level')).toMatchObject({ class: 'low', kinds: ['str'] });
+    const cut = JSON.parse(handle({ op: 'fields', ...W(24), limit: 5 }, ctx()).body);
+    expect(cut).toMatchObject({ matched: r.fields.length, truncated: true });
+    expect(cut.fields).toHaveLength(5);
+    const some = JSON.parse(handle({ op: 'fields', ...W(24), limit: 1000, term: 'POD' }, ctx()).body);
+    expect(some.fields.map((f: { key: string }) => f.key)).toEqual(['resource.attributes.k8s.pod.name']);
     const one = JSON.parse(handle({ op: 'fields', ...W(24), limit: 1000, where: [{ key: 'resource.attributes.service.name', op: 'in', values: ['checkout'] }] }, ctx()).body);
     expect(one.services).toBe(1);
+    // As the plugin, `fields` refuses any other condition.
+    const refused = handle({ op: 'fields', ...W(24), limit: 10, where: [{ key: 'level', op: 'in', values: ['error'] }] }, ctx());
+    expect([refused.status, JSON.parse(refused.body).error.at]).toEqual([400, '/where/0']);
   });
 
   it('suggest: values of a key containing the term; the fixed list for level', () => {

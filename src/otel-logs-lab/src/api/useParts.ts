@@ -22,6 +22,11 @@ export function PartsEnvProvider({ env, children }: { env: Partial<PartsEnv>; ch
   return createElement(PartsEnvContext.Provider, { value }, children);
 }
 
+/** The page's transport, cache and clock (the stats coordinator builds its runners with them). */
+export function usePartsEnv(): PartsEnv {
+  return useContext(PartsEnvContext);
+}
+
 /** The transport of the page, for single calls (`record`) that do not go through a runner. */
 export function useTransport(): Transport {
   return useContext(PartsEnvContext).transport;
