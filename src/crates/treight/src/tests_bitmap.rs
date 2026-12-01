@@ -1041,3 +1041,102 @@ proptest! {
         );
     }
 }
+
+// ── union_range_counts ────────────────────────────────────────────
+
+/// Per range, the positions of the fold of `or` over `inputs`: the
+/// reference `union_range_counts` must match.
+fn union_counts_reference(
+    universe: u32,
+    inputs: &[(Bitmap, Vec<u8>)],
+    ranges: &[(u32, u32)],
+) -> Vec<u64> {
+    let (fold, fold_data) = fold_or(universe, inputs);
+    let mut counts = vec![0u64; ranges.len()];
+    for value in fold.iter(&fold_data) {
+        for (r, &(start, end)) in ranges.iter().enumerate() {
+            if (start..end).contains(&value) {
+                counts[r] += 1;
+            }
+        }
+    }
+    counts
+}
+
+#[test]
+fn test_union_range_counts_is_union_then_count() {
+    for universe in [1u32, 8, 500, 5_000] {
+        for count in [0usize, 1, 2, 3, 8, 9, 64, 65] {
+            for normal_only in [false, true] {
+                let inputs = union_inputs(universe, count, normal_only);
+                let parts: Vec<(Bitmap, &[u8])> =
+                    inputs.iter().map(|(b, d)| (*b, d.as_slice())).collect();
+                for ranges in count_ranges(universe) {
+                    let case = format!(
+                        "universe {universe}, {count} inputs, normal only: {normal_only}, ranges {ranges:?}"
+                    );
+                    let expected = union_counts_reference(universe, &inputs, &ranges);
+                    assert_eq!(
+                        Bitmap::union_range_counts(&parts, &ranges),
+                        expected,
+                        "{case}"
+                    );
+                    if normal_only {
+                        // Both ways of counting the normal parts' union: the
+                        // dense leaves and, with no universe small enough
+                        // for them, the union built and counted.
+                        let raw: Vec<(crate::RawBitmap, &[u8])> = inputs
+                            .iter()
+                            .map(|(b, d)| (b.inner(), d.as_slice()))
+                            .collect();
+                        for dense_max in [0, u32::MAX] {
+                            assert_eq!(
+                                crate::RawBitmap::union_range_counts_within(
+                                    &raw, &ranges, dense_max
+                                ),
+                                expected,
+                                "{case}, dense up to {dense_max}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+proptest! {
+    #[test]
+    fn prop_union_range_counts_is_union_then_count(
+        sets in prop::collection::vec(
+            (prop::collection::btree_set(0u32..2_000, 0..200), any::<bool>()),
+            0..20,
+        ),
+        cuts in prop::collection::btree_set(0u32..2_100, 0..12),
+    ) {
+        let universe = 2_000;
+        let mut inputs = Vec::new();
+        for (values, invert) in &sets {
+            let mut data = Vec::new();
+            let bitmap = if *invert {
+                Bitmap::from_sorted_iter_complemented(values.iter().copied(), universe, &mut data)
+            } else {
+                Bitmap::from_sorted_iter(values.iter().copied(), universe, &mut data)
+            };
+            inputs.push((bitmap, data));
+        }
+        let parts: Vec<(Bitmap, &[u8])> = inputs.iter().map(|(b, d)| (*b, d.as_slice())).collect();
+        // Consecutive cuts are the ranges, every other one a gap.
+        let cuts: Vec<u32> = cuts.into_iter().collect();
+        let mut ranges = Vec::new();
+        for pair in cuts.chunks(2) {
+            if let [start, end] = pair {
+                ranges.push((*start, *end));
+            }
+        }
+        prop_assert_eq!(
+            Bitmap::union_range_counts(&parts, &ranges),
+            union_counts_reference(universe, &inputs, &ranges)
+        );
+    }
+}

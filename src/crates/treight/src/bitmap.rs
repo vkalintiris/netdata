@@ -566,6 +566,61 @@ impl Bitmap {
     }
 }
 
+impl Bitmap {
+    /// The number of positions of the union of `parts` in each of `ranges`
+    /// (sorted, disjoint `(start, end)` pairs): what
+    /// [`union_many`](Self::union_many) followed by a count per range gives,
+    /// without building the union. With inverted parts the union is
+    /// everything but their holes (the intersection of their stored trees)
+    /// that no normal part covers. Universe checks as in `union_many`.
+    pub fn union_range_counts(parts: &[(Bitmap, &[u8])], ranges: &[(u32, u32)]) -> Vec<u64> {
+        let mut normal = Vec::with_capacity(parts.len());
+        let mut inverted = Vec::new();
+        for &(bitmap, data) in parts {
+            if bitmap.is_empty(data) {
+                continue;
+            }
+            if bitmap.inverted {
+                inverted.push((bitmap.inner, data));
+            } else {
+                normal.push((bitmap.inner, data));
+            }
+        }
+        let Some(&(first, _)) = inverted.first() else {
+            return RawBitmap::union_range_counts(&normal, ranges);
+        };
+
+        let universe = first.universe_size();
+        if universe <= crate::raw::DENSE_UNION_MAX_UNIVERSE {
+            // The union is everything but the holes the normal parts leave
+            // uncovered: both as dense leaves, counted a word at a time.
+            let holes = crate::raw::dense_leaves_of_intersection(universe, &inverted);
+            let covered = crate::raw::dense_leaves(universe, &normal);
+            let mut counts = Vec::with_capacity(ranges.len());
+            for &(start, end) in ranges {
+                let end = end.min(universe);
+                if start >= end {
+                    counts.push(0);
+                    continue;
+                }
+                let open = crate::raw::count_bits(
+                    &holes,
+                    Some(&covered),
+                    u64::from(start),
+                    u64::from(end),
+                );
+                counts.push(u64::from(end - start) - open);
+            }
+            return counts;
+        }
+        // Too large for dense leaves: build the union and count it.
+        let mut data = Vec::new();
+        let union = Bitmap::union_many(universe, parts, &mut data);
+        let full = Bitmap::full(universe);
+        full.and_range_counts(&[], &[(union, &data)], ranges)
+    }
+}
+
 /// Iterator over set bits of a [`Bitmap`].
 pub enum BitmapIter<'a> {
     /// Normal: yields values present in the raw bitmap.
