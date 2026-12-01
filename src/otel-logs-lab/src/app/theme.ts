@@ -71,15 +71,4 @@ export function useTheme(): [Theme, (t: Theme) => void] {
   return [theme, setThemeChoice];
 }
 
-/** Narrow windows fold the fields into a drawer and open the record over the list (3.10). */
-export function useNarrow(query = '(max-width: 1023px)'): boolean {
-  const [narrow, setNarrow] = useState(() => window.matchMedia?.(query).matches ?? false);
-  useEffect(() => {
-    const m = window.matchMedia?.(query);
-    if (!m) return;
-    const on = () => setNarrow(m.matches);
-    m.addEventListener('change', on);
-    return () => m.removeEventListener('change', on);
-  }, [query]);
-  return narrow;
-}
+export { useNarrow } from '../state/frame';

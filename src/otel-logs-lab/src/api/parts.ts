@@ -566,9 +566,10 @@ export async function singleCall<Op extends OpName>(
   }
 }
 
-interface Sample {
+export interface Sample {
   usedMs: number;
-  bytes: number | null;
+  /** `status.remaining.files`, when the answer has it. */
+  files: number | null;
   coveredSeconds: number;
 }
 
@@ -818,7 +819,7 @@ export class PartsRunner<O extends PartOp, Acc> {
     }
     q.parts++;
     this.noteStatus(q, a.status);
-    q.samples.push({ usedMs: q.usedMs, bytes: a.status.remaining?.bytes ?? null, coveredSeconds: span(q.covered) });
+    q.samples.push({ usedMs: q.usedMs, files: a.status.remaining?.files ?? null, coveredSeconds: span(q.covered) });
 
     if (q.caching && this.opts.cache) {
       const kept = this.opts.cache.offer(q.key, a);
@@ -973,14 +974,21 @@ function span(w: Window | null): number {
   return w ? Math.max(0, w.before - w.after) : 0;
 }
 
-/** From the bytes the registry still lists once two answers show a rate; else from the seconds covered. */
-function estimate(samples: Sample[], windowSeconds: number): number | null {
+/**
+ * The time left: the files still to read (`status.remaining.files`) over the files read per millisecond of
+ * server time between the first answer and the last. Later calls read more files each, so the time per
+ * covered range would overstate it. With one answer there is no rate yet (`null`). Only answers without
+ * `remaining` fall back to the seconds covered.
+ */
+export function estimate(samples: readonly Sample[], windowSeconds: number): number | null {
   const last = samples[samples.length - 1];
   if (!last || last.usedMs <= 0) return null;
-  const first = samples[0]!;
-  if (samples.length >= 2 && first.bytes !== null && last.bytes !== null && first.bytes > last.bytes) {
-    const rate = (first.bytes - last.bytes) / Math.max(1, last.usedMs - first.usedMs);
-    return last.bytes / rate;
+  if (last.files !== null) {
+    if (last.files === 0) return 0;
+    const first = samples[0]!;
+    if (samples.length < 2 || first.files === null || first.files <= last.files || last.usedMs <= first.usedMs) return null;
+    const rate = (first.files - last.files) / (last.usedMs - first.usedMs);
+    return last.files / rate;
   }
   if (last.coveredSeconds <= 0) return null;
   const rate = last.coveredSeconds / last.usedMs;

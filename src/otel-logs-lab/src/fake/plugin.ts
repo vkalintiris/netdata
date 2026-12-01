@@ -65,7 +65,7 @@ const SUGGEST_FILES = 300;
 const FIELDS_FILES = 3000;
 
 export function dataOf(scenario: Scenario): DataName {
-  return scenario === 'small' || scenario === 'wide' || scenario === 'empty' ? scenario : 'default';
+  return scenario === 'small' || scenario === 'wide' || scenario === 'empty' || scenario === 'long' || scenario === 'live' ? scenario : 'default';
 }
 
 // ---------------------------------------------------------------------------
@@ -383,6 +383,7 @@ function stats(ds: Dataset, ctx: FakeContext, body: StatsBody): StatsAnswer {
   }
   const part = fs.slice(0, taken);
   const rest = fs.slice(taken);
+  filesRead = part.length;
 
   const result = computeStats(ds, ctx.nowMs, part, edge, top, c, body, VALUES_CAP);
   const complete = edge <= after;
@@ -544,6 +545,7 @@ function rows(ds: Dataset, ctx: FakeContext, body: RowsBody): RowsAnswer {
   if (status.covered!.after > status.covered!.before) status.covered = { after: status.covered!.before, before: status.covered!.before };
   const issues = fileIssues(fs.slice(0, scanned).map((f) => f.block), ctx.nowMs, c.query, status.covered!, back);
   if (issues.length > 0) status.issues = issues;
+  filesRead = scanned;
   const remainingFiles = fs.slice(scanned);
   status.remaining = { files: remainingFiles.length, bytes: remainingFiles.reduce((s, f) => s + f.block.bytes, 0) };
   return { ...out, status };
@@ -790,8 +792,11 @@ const json = (status: number, body: unknown, delayMs: number): FakeReply => ({
 });
 
 /** The time the call "works" is the delay the middleware waits; the answer says so, as the plugin will. */
-function timed<A extends { status: Status }>(answer: A, ms: number): A {
-  answer.status.took_ms = ms;
+/** Files the last `stats` or `rows` call read, for the server time of data sets that cost per file. */
+let filesRead = 0;
+
+function timed<A extends { status: Status }>(answer: A, ms: number, perFileMs = 0): A {
+  answer.status.took_ms = ms + filesRead * perFileMs;
   return answer;
 }
 
@@ -842,9 +847,13 @@ function answer(raw: unknown, op: unknown, ctx: FakeContext, delayMs: number): F
   try {
     switch (op) {
       case 'rows':
-        return json(200, timed(rows(ds, ctx, raw as RowsBody), delayMs), delayMs);
-      case 'stats':
-        return json(200, timed(stats(ds, ctx, raw as StatsBody), delayMs), delayMs);
+      case 'stats': {
+        filesRead = 0;
+        const perFile = ds.spec.perFileMs ?? 0;
+        const a = timed(op === 'rows' ? rows(ds, ctx, raw as RowsBody) : stats(ds, ctx, raw as StatsBody), delayMs, perFile);
+        // The page waits part of the reported time, so that a long count is seen to take time.
+        return json(200, a, perFile > 0 ? Math.min(a.status.took_ms!, 1500) : delayMs);
+      }
       case 'fields':
         return json(200, timed(fieldsOp(ds, ctx, raw as FieldsBody), delayMs), delayMs);
       case 'suggest':

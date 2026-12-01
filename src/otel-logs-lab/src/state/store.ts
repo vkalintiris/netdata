@@ -25,21 +25,40 @@ export interface AddressState extends Decoded {
   resolvedAt: number;
 }
 
+/**
+ * Parameters that open something the user navigates to (a record, the "around" view, a view over the
+ * list). Opening one from none adds a history step tagged with it; changing it while open replaces; closing
+ * goes back when the step on top is the one that opened it, else replaces.
+ */
+export const OPENING_PARAMS = ['rec', 'around', 'lv'] as const satisfies readonly ParamName[];
+type Opening = (typeof OPENING_PARAMS)[number];
+
 /** The browser bits the store needs; tests pass their own. */
 export interface AddressHost {
   search(): string;
-  write(search: string, mode: 'push' | 'replace'): void;
+  /** `opener`: the opening parameter that added this step, kept on the entry (replaces keep it). */
+  write(search: string, mode: 'push' | 'replace', opener?: string | null): void;
   onPop(listener: () => void): () => void;
   now(): number;
+  /** The opening parameter that added the current step, if any. */
+  opener?(): string | null;
+  /** Goes one step back (the browser's Back). */
+  back?(): void;
 }
+
+const openerOfState = (st: unknown): string | null =>
+  typeof st === 'object' && st !== null && typeof (st as { opener?: unknown }).opener === 'string' ? (st as { opener: string }).opener : null;
 
 const browserHost: AddressHost = {
   search: () => window.location.search,
-  write: (search, mode) => {
+  write: (search, mode, opener = null) => {
     const url = `${window.location.pathname}${search}${window.location.hash}`;
-    if (mode === 'push') window.history.pushState(null, '', url);
-    else window.history.replaceState(null, '', url);
+    const state = opener ? { opener } : null;
+    if (mode === 'push') window.history.pushState(state, '', url);
+    else window.history.replaceState(state, '', url);
   },
+  opener: () => openerOfState(window.history.state),
+  back: () => window.history.back(),
   onPop: (l) => {
     window.addEventListener('popstate', l);
     return () => window.removeEventListener('popstate', l);
@@ -51,9 +70,19 @@ export class AddressStore {
   private state: AddressState;
   private listeners = new Set<() => void>();
 
+  /** Set while going back to close something: the address to keep once the step below is shown. */
+  private afterBack: { address: Address; unknown: [string, string][] } | null = null;
+
   constructor(private readonly host: AddressHost = browserHost) {
     this.state = this.read();
     host.onPop(() => {
+      if (this.afterBack) {
+        // Closing by Back: the step below is the one before the opening; the changes made since the opening
+        // (all of them replaced the top step) are kept on it.
+        const keep = this.afterBack;
+        this.afterBack = null;
+        this.host.write(encodeAddress(keep.address, keep.unknown), 'replace', this.host.opener?.() ?? null);
+      }
       // Back and forward restore the address; a relative range means "now" again.
       this.state = this.read();
       this.emit();
@@ -96,8 +125,15 @@ export class AddressStore {
         if (PARAMS[k].owner !== owner) throw new Error(`${owner} may not write ${k}: it belongs to ${PARAMS[k].owner}`);
       next = { ...next, ...patch };
     }
-    const { changed, mode } = changeOf(this.state.address, next);
-    if (!mode) return;
+    const prev = this.state.address;
+    const { changed, mode: paramMode } = changeOf(prev, next);
+    if (!paramMode) return;
+    const opened = OPENING_PARAMS.find((k) => changed.includes(k) && prev[k] === null && next[k] !== null) ?? null;
+    const closed = OPENING_PARAMS.filter((k) => changed.includes(k) && prev[k] !== null && next[k] === null);
+    const top = this.host.opener?.() ?? null;
+    const mode = paramMode === 'push' || opened ? 'push' : 'replace';
+    // Close by going back only when nothing else asks a step and the step on top opened what is closed.
+    const goBack = mode === 'replace' && !!this.host.back && top !== null && (closed as string[]).includes(top);
     // Unchanged parameters keep their values' identity, so that readers of them alone do not re-render.
     const kept: Record<string, unknown> = { ...this.state.address };
     for (const k of changed) kept[k] = next[k];
@@ -111,7 +147,10 @@ export class AddressStore {
       // read another address.
       ...(rangeChanged ? { window: resolveRange(next.range, now), resolvedAt: now } : {}),
     };
-    this.host.write(encodeAddress(next, this.state.unknown), mode);
+    if (goBack) {
+      this.afterBack = { address: next, unknown: this.state.unknown };
+      this.host.back!();
+    } else this.host.write(encodeAddress(next, this.state.unknown), mode, mode === 'push' ? (opened as Opening | null) : top);
     this.emit();
   }
 

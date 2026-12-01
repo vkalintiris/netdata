@@ -47,3 +47,16 @@ describe('the value menu', () => {
     el.remove();
   });
 });
+
+describe('a level value', () => {
+  it('offers "This level and above", which writes level gte', async () => {
+    const { atLeastLevel } = await import('../state/query');
+    const items = await openMenu(<ValueMenu fieldKey="level" value="warn"><button type="button">w</button></ValueMenu>);
+    expect(items.slice(0, 5)).toEqual(['Include', 'Exclude', 'Only this', 'This level and above', 'Copy value']);
+    expect(atLeastLevel([{ key: 'level', op: 'in', values: ['error'] }], 'warn')).toEqual([{ key: 'level', op: 'gte', value: 'warn' }]);
+    expect(atLeastLevel([{ key: 'level', op: 'not_in', values: [null] }], 'warn')).toEqual([
+      { key: 'level', op: 'not_in', values: [null] },
+      { key: 'level', op: 'gte', value: 'warn' },
+    ]);
+  });
+});
