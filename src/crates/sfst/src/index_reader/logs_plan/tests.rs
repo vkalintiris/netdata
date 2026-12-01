@@ -216,6 +216,32 @@ fn values_are_counted_per_range_under_a_callers_set() {
         );
     }
 
+    // A scope holding every position of the ranges: the values are counted
+    // from their own bitmaps and the rows with a value from their union's
+    // count, without building it.
+    let window: Vec<u32> = (100..2990).collect();
+    let window_set = crate::PositionSet::range(100, 2990, ROWS);
+    let inside = [(100, 100), (100, 1000), (1000, 2990)];
+    for field in ["low", "mid", "absent"] {
+        let crate::FieldCounts::Counted(got) =
+            reader.count_values(field, &window_set, &inside).unwrap()
+        else {
+            panic!("{field} is counted");
+        };
+        let mut values = BTreeMap::new();
+        for (v, value) in got.values.iter().enumerate() {
+            values.insert(
+                value.clone(),
+                got.counts[v * inside.len()..(v + 1) * inside.len()].to_vec(),
+            );
+        }
+        assert_eq!(
+            (values, got.with_field),
+            expected_counts(field, &window, &inside),
+            "field {field} under the whole window"
+        );
+    }
+
     // One value per row but every fifth: 2,400 distinct values.
     assert_eq!(
         reader.count_values("high", &set, &ranges).unwrap(),
