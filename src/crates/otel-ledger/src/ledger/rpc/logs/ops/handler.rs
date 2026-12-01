@@ -4,8 +4,6 @@
 //! Every request is parsed and validated whole before anything runs, so a
 //! refusal (HTTP 400 with `{"error": {"code", "message", "at"}}`) never
 //! follows work. Then a call is admitted (`super::admission`) and runs.
-//! `fields`, `rows` and `stats` are complete; `suggest` and `record` answer
-//! "not implemented" after their validation, until their steps fill them.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -21,9 +19,10 @@ use super::admission::{Admission, RETRY_AFTER_MS};
 use super::fileset::{FileSets, Opened, RemotePolicy, StreamFilter, UnreadReason, WindowFiles};
 use super::wire::{
     Anchor, BusyAnswer, BusyStatus, Covered, Direction, FieldInfo, FieldsAnswer, FieldsRequest,
-    Issue, NEXT_VERSION, Next, Op, OpRequest, OpResponse, RemainingWire, RowsAnswer, RowsRequest,
-    STATS_BY_VALUES_MAX, STATS_VALUES_MAX, StatsAnswer, StatsRequest, Status, class_word,
-    kind_word, parse_request, tenant_id,
+    Issue, NEXT_VERSION, Next, Op, OpRequest, OpResponse, RecordAnswer, RecordRequest,
+    RemainingWire, RowsAnswer, RowsRequest, STATS_BY_VALUES_MAX, STATS_VALUES_MAX, StatsAnswer,
+    StatsRequest, Status, SuggestAnswer, SuggestRequest, class_word, kind_word, parse_request,
+    tenant_id,
 };
 
 /// The wall time a bounded call aims at (design 2.2): what a continuation's
@@ -37,6 +36,17 @@ const FIELDS_FIRST_FILES: usize = 1_024;
 /// The most files a continuation asks one call to take.
 pub(crate) const MAX_FILES_PER_CALL: usize = 65_536;
 
+/// The wall time of a `suggest` call (design 2.6): completion answers while
+/// the user types.
+const SUGGEST_DEADLINE: Duration = Duration::from_millis(250);
+
+/// The files a `suggest` call makes readable at a time: reading a file's
+/// dictionary of one field costs little, and a batch is not opened once the
+/// deadline has passed.
+const SUGGEST_BATCH: usize = 16;
+
+const NS_PER_S: i64 = 1_000_000_000;
+
 pub(crate) struct LogsOpsHandler {
     file_sets: FileSets,
     admission: Admission,
@@ -45,6 +55,11 @@ pub(crate) struct LogsOpsHandler {
     /// The files the first `stats` call of a question takes
     /// ([`sfsq::logs::first_call_files`]).
     stats_first_files: usize,
+    /// The wall time of a `suggest` call: [`SUGGEST_DEADLINE`].
+    suggest_deadline: Duration,
+    /// Tests: a `suggest` deadline that passes inside a file once this many
+    /// values were scanned in it.
+    suggest_after_values: Option<usize>,
     /// The ingest's acceptance age: records may still arrive for times up
     /// to this long ago.
     ingest_max_age: Duration,
@@ -57,6 +72,8 @@ impl LogsOpsHandler {
             admission: Admission::new(),
             budget: CALL_BUDGET,
             stats_first_files: sfsq::logs::first_call_files(),
+            suggest_deadline: SUGGEST_DEADLINE,
+            suggest_after_values: None,
             ingest_max_age,
         }
     }
@@ -70,6 +87,18 @@ impl LogsOpsHandler {
     #[cfg(test)]
     pub(crate) fn with_stats_first_files(mut self, files: usize) -> Self {
         self.stats_first_files = files;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_suggest_deadline(mut self, deadline: Duration) -> Self {
+        self.suggest_deadline = deadline;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_suggest_after_values(mut self, values: usize) -> Self {
+        self.suggest_after_values = Some(values);
         self
     }
 
@@ -513,6 +542,236 @@ impl LogsOpsHandler {
     }
 }
 
+impl LogsOpsHandler {
+    /// The values of one key that contain a term, for completion (design
+    /// 2.6): files newest first, a batch at a time, until the list is full,
+    /// the window is read, or the deadline passes.
+    async fn suggest(
+        &self,
+        ctx: &FunctionCallContext,
+        request: SuggestRequest,
+    ) -> netdata_plugin_error::Result<OpResponse> {
+        let started = Instant::now();
+        let Some(_permit) = self.admission.admit(Op::Suggest).await else {
+            return Ok(busy());
+        };
+
+        let window = match &request.next {
+            Some(next) => next.window(&request.window),
+            None => request.window.clone(),
+        };
+        let status = |selection: &sfsq::logs::Selection, issues: Vec<Issue>| {
+            CallStatus {
+                op: Op::Suggest,
+                fingerprint: request.fingerprint(),
+                window: &request.window,
+                selection,
+                next_files: sfsq::logs::files_for_budget(
+                    selection.taken.len(),
+                    started.elapsed(),
+                    self.suggest_deadline,
+                    MAX_FILES_PER_CALL,
+                ),
+                settled_before: self.settled_before(),
+                searched: Vec::new(),
+                issues,
+                took: started.elapsed(),
+            }
+            .build()
+        };
+
+        // `level` is derived: its values are a fixed list, no file is read.
+        if sfsq::logs::key_kind(&request.key) == Some(sfsq::logs::KeyKind::Level) {
+            let mut values = Vec::new();
+            for name in sfsq::logs::suggest_levels(&request.term) {
+                values.push(name.to_string());
+            }
+            let selection = sfsq::logs::Selection {
+                taken: Vec::new(),
+                covered: window,
+                remaining: sfsq::logs::Remaining::default(),
+            };
+            return Ok(OpResponse::Suggest(SuggestAnswer {
+                values,
+                cut: Vec::new(),
+                truncated: false,
+                status: status(&selection, Vec::new()),
+            }));
+        }
+
+        let tenant = tenant_id(request.tenant.as_deref());
+        let set = Arc::new(
+            self.file_sets
+                .describe(&tenant, window.clone(), &StreamFilter::default())
+                .await
+                .map_err(handler_error)?,
+        );
+        let mut walk = sfsq::logs::SuggestWalk::new(
+            &set.files,
+            window,
+            &request.key,
+            &request.term,
+            request.limit,
+        )
+        .map_err(handler_error)?;
+        if let Some(values) = self.suggest_after_values {
+            walk = walk.deadline_after_values(values);
+        }
+        ctx.progress.set_total(walk.len());
+        let done = ctx.progress.done_counter();
+
+        let deadline = started + self.suggest_deadline;
+        let mut unread_all = Vec::new();
+        loop {
+            let batch = walk.next_batch(SUGGEST_BATCH, deadline);
+            if batch.is_empty() {
+                break;
+            }
+            // Nothing in remote storage is fetched within the deadline.
+            let Opened {
+                files,
+                unread,
+                pins: _pins,
+            } = self
+                .file_sets
+                .open(&set, &batch, RemotePolicy::Skip, &ctx.cancellation)
+                .await
+                .map_err(handler_error)?;
+            let mut unread_files = Vec::with_capacity(unread.len());
+            for u in &unread {
+                unread_files.push(u.file);
+            }
+            unread_all.extend(unread);
+
+            let cancel = ctx.cancellation.clone();
+            let read = tokio::task::spawn_blocking(move || {
+                let read = walk.read_batch(&files, &unread_files, deadline, &cancel);
+                (walk, read)
+            })
+            .await
+            .map_err(|e| handler_error(format!("the suggest task failed: {e}")))?;
+            walk = read.0;
+            read.1.map_err(handler_error)?;
+            done.fetch_add(batch.len(), std::sync::atomic::Ordering::Relaxed);
+        }
+
+        let found = walk.finish(&set.files);
+        let mut issues = file_issues(
+            &set,
+            &found.selection,
+            &request.window,
+            &unread_all,
+            &found.failed,
+        );
+        if found.deadline_stopped {
+            issues.push(Issue::Budget {
+                detail: "the walk stopped at its deadline; `next` continues it".to_string(),
+            });
+        }
+        let mut values = Vec::with_capacity(found.values.len());
+        let mut cut = Vec::new();
+        for (i, value) in found.values.into_iter().enumerate() {
+            if value.cut {
+                cut.push(i);
+            }
+            values.push(value.text);
+        }
+        Ok(OpResponse::Suggest(SuggestAnswer {
+            values,
+            cut,
+            truncated: found.truncated,
+            status: status(&found.selection, issues),
+        }))
+    }
+
+    /// One record by its identity, every value whole (design 2.7): its file
+    /// found by the identity's file at whatever stage it is in now, fetched
+    /// from remote storage when only there.
+    async fn record(
+        &self,
+        ctx: &FunctionCallContext,
+        request: RecordRequest,
+    ) -> netdata_plugin_error::Result<OpResponse> {
+        let Some(_permit) = self.admission.admit(Op::Record).await else {
+            return Ok(busy());
+        };
+        let gone = || Ok(OpResponse::Record(RecordAnswer::Gone { gone: true }));
+
+        // A file holding the record holds a record in its second, so the
+        // registries are asked for that second alone.
+        let id = request.id;
+        let Ok(second) = u32::try_from(id.timestamp_ns.div_euclid(NS_PER_S)) else {
+            return gone();
+        };
+        let Some(end) = second.checked_add(1) else {
+            return gone();
+        };
+        let tenant = tenant_id(request.tenant.as_deref());
+        let set = self
+            .file_sets
+            .describe(&tenant, second..end, &StreamFilter::default())
+            .await
+            .map_err(handler_error)?;
+        let Some(index) = set.files.iter().position(|f| f.id == id.file) else {
+            return gone();
+        };
+
+        let Opened {
+            files,
+            unread,
+            pins,
+        } = self
+            .file_sets
+            .open(&set, &[index], RemotePolicy::Fetch, &ctx.cancellation)
+            .await
+            .map_err(handler_error)?;
+        if let Some(u) = unread.first() {
+            let issue = match &u.reason {
+                UnreadReason::Failed(reason) => Issue::SourceFailed {
+                    files: 1,
+                    detail: reason.clone(),
+                },
+                UnreadReason::RemoteUnavailable(reason) => Issue::RemoteUnavailable {
+                    files: 1,
+                    detail: reason.clone(),
+                },
+            };
+            return Ok(OpResponse::Record(RecordAnswer::Unreadable {
+                issues: vec![issue],
+            }));
+        }
+        let Some((_, source)) = files.into_iter().next() else {
+            return Err(handler_error("the call was cancelled"));
+        };
+
+        let read = tokio::task::spawn_blocking(move || {
+            // A fetched remote file stays in the cache while read.
+            let _pins = pins;
+            sfsq::logs::read_record(&source, &id)
+        })
+        .await
+        .map_err(|e| handler_error(format!("the record task failed: {e}")))?;
+        let answer = match read {
+            Ok(Some(row)) => {
+                let (record, resource, scope) = super::rows::whole_row(row);
+                RecordAnswer::Found {
+                    record: Box::new(record),
+                    resource,
+                    scope,
+                }
+            }
+            Ok(None) => RecordAnswer::Gone { gone: true },
+            Err(e) => RecordAnswer::Unreadable {
+                issues: vec![Issue::SourceFailed {
+                    files: 1,
+                    detail: e.to_string(),
+                }],
+            },
+        };
+        Ok(OpResponse::Record(answer))
+    }
+}
+
 /// The names `status.searched` gives the conditions and the text a call
 /// read rows for: the condition's key, or `text`; each once.
 fn searched_names(plan: &sfsq::logs::FilterPlan, ats: &[sfsq::logs::At]) -> Vec<String> {
@@ -545,13 +804,6 @@ fn handler_error(e: impl std::fmt::Display) -> netdata_plugin_error::NetdataPlug
     netdata_plugin_error::NetdataPluginError::FunctionHandler {
         message: format!("otel-logs: {e}"),
     }
-}
-
-fn not_implemented(op: Op) -> netdata_plugin_error::NetdataPluginError {
-    handler_error(format!(
-        "the `{}` operation is not implemented yet; the request is valid",
-        op.name()
-    ))
 }
 
 /// What the `status` of a bounded call is built from; the later operations
@@ -766,8 +1018,8 @@ impl FunctionHandler for LogsOpsHandler {
             OpRequest::Fields(request) => self.fields(&ctx, request).await,
             OpRequest::Rows(request) => self.rows(&ctx, request).await,
             OpRequest::Stats(request) => self.stats(&ctx, request).await,
-            OpRequest::Suggest(_) => Err(not_implemented(Op::Suggest)),
-            OpRequest::Record(_) => Err(not_implemented(Op::Record)),
+            OpRequest::Suggest(request) => self.suggest(&ctx, request).await,
+            OpRequest::Record(request) => self.record(&ctx, request).await,
         }
     }
 

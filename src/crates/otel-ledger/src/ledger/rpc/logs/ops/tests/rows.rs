@@ -520,6 +520,7 @@ fn crowded() -> TenantRegistries {
                 at: 51,
                 ns: (k as u64 % 4) * 250_000_000,
                 attributes: vec![("n", Av::IntValue(file * 100 + 50 + k))],
+                body: None,
             });
         }
         out
@@ -534,6 +535,7 @@ fn crowded() -> TenantRegistries {
                 at: r.at,
                 ns: r.ns,
                 attributes: vec![("n", r.attributes[0].1.clone())],
+                body: None,
             });
         }
         frames.push(frame);
