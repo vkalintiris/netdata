@@ -2,9 +2,10 @@
 // field shows its values, the grouping of the range's names by level, and the words the panel reads.
 // Pins, coverage and issue words, and plurals are shared (`state/pins.ts`, `lib/coverage.ts`).
 
-import type { Condition } from '../../api/wire';
+import type { Condition, Level } from '../../api/wire';
 import { num, plural } from '../../lib/coverage';
 import type { FieldLevel } from '../../lib/fieldpath';
+import { lookOf } from '../../lib/level';
 import { rowPaths } from '../../state/pins';
 import { setConditionOf } from '../../state/query';
 import type { LoadedRow, LoadedRows } from '../../state/rows';
@@ -215,6 +216,16 @@ export const FIELD_NOTES: Readonly<Record<string, string>> = {
   severity_number: 'as sent (1 to 24); level is derived from it first',
 };
 
+/**
+ * A counted value as the panel shows it. `level` uses the chart's names ("no severity", "unknown
+ * severity"), so the field and the chart's legend read the same.
+ */
+export function valueLabel(key: string, value: string | null): string {
+  if (key === 'level' && (value === null || value === 'unknown')) return lookOf(value as Level).name;
+  if (value === null) return 'no value';
+  return value === '' ? '(empty)' : value;
+}
+
 /** A share as a whole percent, never 0 % or 100 % unless it is exactly that. */
 export function percent(part: number, whole: number): string {
   if (whole <= 0) return '–';
@@ -226,11 +237,15 @@ export function percent(part: number, whole: number): string {
 
 /**
  * The share of records that carry an opened field. Its own total (`matches`) is said as "matching records"
- * only when it is the page's total; otherwise the sentence says why the two differ.
+ * only when it is the page's total; otherwise the sentence says why the two differ. Records whose values
+ * could not be counted (`unknown`) are in `matches` but not in `carrying`: for them it is not known.
  */
 export function presenceWords(o: {
+  /** Records known to carry the field: `matches − null − uncounted`. */
   carrying: number;
   matches: number;
+  /** Records whose values could not be counted (`uncounted`). */
+  unknown: number;
   /** The query has a condition on this field: its counts leave it out. */
   ownFilter: boolean;
   /** The field's count covers the whole range. */
@@ -239,14 +254,33 @@ export function presenceWords(o: {
   pageTotal: number | null;
   /** Held in live mode: the page's total has moved on. */
   held: boolean;
+  /** When held, the time of the counts ("14:03:10"): the field may sit far from the panel's frozen line. */
+  heldAt?: string;
 }): string {
-  const share = `${num(o.carrying)} of ${num(o.matches)}`;
-  const p = percent(o.carrying, o.matches);
-  if (o.ownFilter) return `In ${share} records that match the other conditions (${p}).`;
-  if (!o.done) return `In ${share} records counted so far (${p}).`;
-  if (o.held || o.pageTotal === null || o.pageTotal === o.matches) return `In ${share} matching records (${p}).`;
-  const when = o.matches > o.pageTotal ? 'later' : 'earlier';
-  return `In ${share} records (${p}); counted ${when} than the chart, which shows ${num(o.pageTotal)}.`;
+  let noun = 'matching records';
+  let why = '';
+  if (o.held && o.heldAt !== undefined) noun = o.ownFilter ? `records that matched the other conditions at ${o.heldAt}` : `records that matched at ${o.heldAt}`;
+  else if (o.ownFilter) noun = 'records that match the other conditions';
+  else if (!o.done) noun = 'records counted so far';
+  else if (!o.held && o.pageTotal !== null && o.pageTotal !== o.matches) {
+    noun = 'records';
+    why = `; counted ${o.matches > o.pageTotal ? 'later' : 'earlier'} than the chart, which shows ${num(o.pageTotal)}`;
+  }
+  // Only uncounted records may carry it: "at least 0 of" would say nothing.
+  if (o.carrying === 0 && o.unknown > 0) return `None of the counted records has it; for ${num(o.unknown)} of the ${num(o.matches)} ${noun} it is not known${why}.`;
+  const share = `${o.unknown > 0 ? 'at least ' : ''}${num(o.carrying)} of ${num(o.matches)}`;
+  const rest = o.unknown > 0 ? `; for ${num(o.unknown)} of them it is not known.` : '.';
+  return `In ${share} ${noun} (${percent(o.carrying, o.matches)})${why}${rest}`;
+}
+
+/**
+ * Why an opened field's counts are incomplete: records whose values could not be counted (`uncounted > 0`).
+ * `null` when every record was counted.
+ */
+export function uncountedWords(uncounted: number, matches: number, distinctAtLeast: number): string | null {
+  if (uncounted <= 0) return null;
+  const many = distinctAtLeast > 0 ? ` (at least ${plural(distinctAtLeast, 'distinct value')})` : '';
+  return `Incomplete: ${num(uncounted)} of ${plural(matches, 'record')} could not be counted by value: the field has too many values in some files${many}.`;
 }
 
 /**

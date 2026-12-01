@@ -4,7 +4,7 @@
 
 import type { PartState } from '../../api/parts';
 import type { Issue, Window } from '../../api/wire';
-import { coverageWords, issueWords, leftWords } from '../../lib/coverage';
+import { pauseWords, progressWords, scopedIssueWords, type IssueScope } from '../../lib/coverage';
 
 export interface StatusView {
   state: PartState;
@@ -25,6 +25,8 @@ export function PartStatus({
   verb = 'counted',
   shared,
   controls = true,
+  ownUncounted = true,
+  scope = 'counted',
   testid,
 }: {
   view: StatusView;
@@ -35,31 +37,35 @@ export function PartStatus({
   shared?: string | null;
   /** False for counts held in live mode: their request is gone. */
   controls?: boolean;
+  /** False where the caller words the uncounted records of `issueKey` itself (an opened field). */
+  ownUncounted?: boolean;
+  /** What the issues are about, said in front of each: the counted range, or the files read for names. */
+  scope?: IssueScope;
   testid: string;
 }) {
   const s = view.state;
-  const issues = view.issues.map((i) => issueWords(i, issueKey)).filter((w): w is string => w !== null);
-  const coverage = view.window ? coverageWords(view.window, view.covered, verb) : null;
+  const issues: string[] = [];
+  for (const i of view.issues) {
+    if (!ownUncounted && i.kind === 'uncounted') continue;
+    const w = scopedIssueWords(i, scope, issueKey);
+    if (w !== null) issues.push(w);
+  }
+  // The page's one wording of a walk in parts (the chart says the same), when the window is known.
+  const progress = view.window
+    ? progressWords({ state: s, window: view.window, covered: view.covered, estimateMs: view.estimateMs, hasData: view.covered !== null, verb })
+    : null;
   let words: string | null = null;
   let action: { label: string; run: () => void } | null = null;
   switch (s.kind) {
     case 'idle':
       break;
     case 'loading':
-      words = 'loading…';
+      words = verb === 'counted' && progress ? progress : 'loading…';
       action = { label: 'Stop', run: view.stop };
       break;
     case 'counting':
-      if (s.waiting === 'budget') {
-        words = `${coverage ?? verb}; paused after 20 s of server time`;
-        action = { label: 'Continue', run: view.continue };
-      } else if (s.waiting === 'stopped') {
-        words = `${coverage ?? verb}; stopped`;
-        action = { label: 'Continue', run: view.continue };
-      } else {
-        words = `${coverage ?? verb}${view.estimateMs !== null ? `; ${leftWords(view.estimateMs)}` : ''}`;
-        action = { label: 'Stop', run: view.stop };
-      }
+      words = progress ?? (s.waiting === 'budget' ? pauseWords(verb) : s.waiting === 'stopped' ? 'stopped' : verb);
+      action = s.waiting !== null ? { label: 'Continue', run: view.continue } : { label: 'Stop', run: view.stop };
       break;
     case 'complete':
       words = 'complete';
@@ -68,11 +74,11 @@ export function PartStatus({
       words = 'incomplete';
       break;
     case 'failed':
-      words = `failed: ${s.message}`;
+      words = progress ?? `failed: ${s.message}`;
       action = { label: 'Retry', run: view.retry };
       break;
     case 'busy':
-      words = `waiting: the plugin is busy; asking again (attempt ${s.attempt})`;
+      words = progress ?? `waiting: the plugin is busy (attempt ${s.attempt})`;
       action = { label: 'Stop', run: view.stop };
       break;
   }

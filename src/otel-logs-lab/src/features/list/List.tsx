@@ -387,38 +387,19 @@ export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
     const box = el.getBoundingClientRect();
     setMenu({ key, value, x: box.left, y: box.bottom });
   };
-  // The list keeps the keyboard when the menu closes. Radix gives the focus back a task after the menu
-  // closes, so a key pressed right after Escape (Enter) would reach nothing: until the list has the focus
-  // again, such a key is handed to the list.
-  const menuClosing = useRef(false);
+  // The list keeps the keyboard when the menu closes: Escape gives the scroller the focus at once (the menu
+  // opened at a point has no trigger), and any other close gives it back when Radix would.
   const onMenuOpenChange = useCallback((open: boolean) => {
-    if (open) return;
-    menuClosing.current = true;
-    setMenu(null);
+    if (!open) setMenu(null);
   }, []);
   const onMenuCloseFocus = useCallback(
     (e: Event) => {
       e.preventDefault();
-      menuClosing.current = false;
       scroller?.focus({ preventScroll: true });
     },
     [scroller],
   );
-  useEffect(() => {
-    if (!scroller) return;
-    const onKey = (e: globalThis.KeyboardEvent) => {
-      if (!menuClosing.current || document.querySelector('[role="menu"]')) return;
-      menuClosing.current = false;
-      const at = document.activeElement;
-      if (at === scroller || (at instanceof HTMLElement && at.closest('input, textarea, select, [contenteditable="true"]'))) return;
-      e.preventDefault();
-      e.stopPropagation();
-      scroller.focus({ preventScroll: true });
-      scroller.dispatchEvent(new KeyboardEvent('keydown', { key: e.key, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey, bubbles: true, cancelable: true }));
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [scroller]);
+  const menuFocus = useCallback(() => scroller, [scroller]);
 
   // The row under the pointer, for the chart's mark of its instant.
   const onPointerOver = (e: MouseEvent<HTMLDivElement>) => {
@@ -677,7 +658,7 @@ export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
           ))}
         </div>
       ) : null}
-      {menu ? <ValueMenu key={`${menu.x},${menu.y}`} fieldKey={menu.key} value={menu.value} open onOpenChange={onMenuOpenChange} onCloseAutoFocus={onMenuCloseFocus} at={{ x: menu.x, y: menu.y }} /> : null}
+      {menu ? <ValueMenu key={`${menu.x},${menu.y}`} fieldKey={menu.key} value={menu.value} open onOpenChange={onMenuOpenChange} onCloseAutoFocus={onMenuCloseFocus} returnFocusTo={menuFocus} at={{ x: menu.x, y: menu.y }} /> : null}
     </div>
   );
 }

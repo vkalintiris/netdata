@@ -6,6 +6,7 @@ import { ApiError, type Transport } from '../api/client';
 import { PartsRunner, rowsSpec, statsSpec, type MergedValues, type PartOp, type PartSpec, type PartsSnapshot } from '../api/parts';
 import { StatsCoordinator } from '../state/stats';
 import { validateAnswer, validateErrorBody } from '../api/validate';
+import { issueWords } from '../lib/coverage';
 import { parseNanos, type Condition, type OpName, type Query, type StatsAnswer, type StatsRequest, type TextQuery, type TimelineRequest } from '../api/wire';
 import { dataset, NS_PER_S } from './data';
 import { fakeNext, handle, truth, type FakeContext } from './plugin';
@@ -177,10 +178,12 @@ describe('stats parts add up to the truth', () => {
       new Set(['source_failed', 'remote_unavailable', 'uncounted:timeline:attributes.user.id', 'uncounted:values:attributes.user.id', 'uncounted:values:attributes.request.id']),
     );
     expect(s.state.kind).toBe('incomplete');
-    // Only the busy services carry `request.id`, and they hold too many values of it to count.
+    // Only the busy services carry `request.id`, and they hold too many values of it to count. As the plugin
+    // does, the files without it count their records as "no value", so over all services it is countable.
     const id = s.data!.values.find((v) => v.key === 'attributes.request.id')!;
     const idIssue = s.issues.find((i) => i.kind === 'uncounted' && i.section === 'values' && i.key === 'attributes.request.id');
-    expect(id).toMatchObject({ countable: false, uncounted: idIssue && 'records' in idIssue ? idIssue.records : -1 });
+    expect(id).toMatchObject({ countable: true, values: [], uncounted: idIssue && 'records' in idIssue ? idIssue.records : -1 });
+    expect(id.countable && id.null + id.uncounted).toBe(id.countable && id.matches);
     // `user.id` is counted in some files and not in others: its uncounted records are in its matches.
     const user = s.data!.values.find((v) => v.key === 'attributes.user.id')!;
     expect(user.countable && user.uncounted).toBeGreaterThan(0);
@@ -258,7 +261,10 @@ describe('stats parts add up to the truth', () => {
     expect(s.parts).toBeGreaterThan(3);
     const fileIssues = (xs: { kind: string }[]) => xs.filter((i) => i.kind !== 'uncounted');
     expect(fileIssues(s.issues)).toEqual(fileIssues(truth(ctx(), request).status.issues ?? []));
-    expect(s.issues.find((i) => i.kind === 'source_failed')).toMatchObject({ files: expect.any(Number) });
+    const failed = s.issues.find((i) => i.kind === 'source_failed')!;
+    expect(failed).toMatchObject({ files: expect.any(Number) });
+    // The detail is the cause alone: the page's words already say the file could not be read.
+    expect(issueWords(failed)).toMatch(/^[\d,]+ files? could not be read \(simulated corruption\)$/);
 
     // The same for a walk of rows, page by page, in both directions.
     for (const direction of ['backward', 'forward'] as const) {
@@ -301,9 +307,7 @@ describe('stats parts add up to the truth', () => {
   it("the coordinator's merged result over any split into calls equals one call's", async () => {
     const query: Query = { ...W(4), where: [{ key: 'attributes.http.request.method', op: 'not_in', values: ['PUT'] }] };
     const timeline = { step: 1800, origin: 0, by: 'resource.attributes.service.name' };
-    // Not `attributes.request.id`: the fake judges "not countable" over the files that hold the key, which
-    // depends on the split (see `computeStats`); the plugin's rule does not.
-    const keys = ['level', 'resource.attributes.service.name', 'attributes.http.request.method', 'attributes.thread.name'];
+    const keys = ['level', 'resource.attributes.service.name', 'attributes.http.request.method', 'attributes.thread.name', 'attributes.request.id'];
     const one = await coordinated(query, timeline, keys, 100_000);
     expect(one.calls).toBe(1);
     for (const files of [1, 3, 10]) {
