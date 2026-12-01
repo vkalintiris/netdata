@@ -1,24 +1,25 @@
 // One question of the list: the rows it holds and the two feeders that load them (design 3.5, 3.9).
 //
 // A feeder is one `rows` question of `parts`, walking away from the list at one end: at the bottom it walks
-// in the list's order, at the top against it. It starts at an anchor (the instant or row the list opens at,
-// or the row at its end of the list) and continues with `more()`. When the far end of the list was let go,
-// or when a feeder has handed over many rows, it is asked again, anchored at the row now at its end: the
-// runner's accumulation would otherwise keep every row it ever loaded.
+// in the list's order, at the top against it. It starts at the list's anchor (inclusive at the bottom,
+// exclusive at the top, so that the anchor's rows come once) or at the row now at its end of the list, and
+// continues with `more()`. Each part is handed over (`take(forgetRows)`), so the window is the only copy of
+// the rows. When the far end of the list is let go, that end's feeder is dropped and asked again, from the
+// row then at that end, when the view returns.
 //
-// The session is plain data with no React in it; `useListSession` drives it with `useParts`, and the tests
-// drive it with `PartsRunner`.
+// The session is plain data with no React in it; `useListSession` drives it, and the tests drive it with
+// `PartsRunner`.
 
 import type { PartState, RowsAcc } from '../../api/parts';
 import { questionKey } from '../../api/parts';
-import { type Direction, type Query, type RowsRequest } from '../../api/wire';
+import type { Anchor, Direction, Query, RowsRequest } from '../../api/wire';
 import type { LoadedRow } from '../../state/rows';
-import { wireAnchor, type Start } from './anchor';
+import type { Start } from './anchor';
 import { MAX_ROWS, RowWindow, otherSide, type Side } from './window';
 
 export type Order = 'newest' | 'oldest';
 
-/** What a feeder view must carry; `useParts` and `PartsRunner` snapshots both do. */
+/** What a feeder view must carry; `PartsRunner` snapshots do. */
 export interface FeederView {
   key: string | null;
   state: PartState;
@@ -26,34 +27,34 @@ export interface FeederView {
   hasMore: boolean;
 }
 
+/** Hands a feeder's rows over and forgets them in the runner (`PartsRunner.take(forgetRows)`). */
+export type Take = () => { key: string; data: RowsAcc } | null;
+
 export interface SessionOptions {
   max?: number;
   /** Rows per page (the plugin takes at most 500). */
   limit?: number;
   maxBytes?: number;
-  /** A feeder that has handed over this many rows is asked again from the list's end instead of `more()`. */
-  reanchorAfter?: number;
+  /**
+   * Opens with these rows already held (a zoom keeps the rows that fall in the new range); nothing is asked
+   * until the view nears an end, and `pivot` is the row the view keeps at its top.
+   */
+  keep?: { rows: readonly LoadedRow[]; pivot: string | null };
 }
 
 export const PAGE_ROWS = 200;
 export const PAGE_BYTES = 2 * 1024 * 1024;
-export const REANCHOR_AFTER = 1000;
 
 interface Feeder {
   request: RowsRequest | null;
   key: string | null;
-  /** Rows of the current question's accumulation already handed to the window. */
+  /** Rows of the current question handed to the window. */
   consumed: number;
   /** Rows found before the current search began (for "37 found"). */
   base: number;
-  /** `consumed` when `more()` was last asked: the page renders may ask again before its answer moves on. */
+  /** `consumed` when `more()` was last asked: renders may ask again before its answer moves on. */
   moreAt: number | null;
-  /** An instant anchor is inclusive both ways: the top leaves the rows of that instant to the bottom. */
-  skipAt: string | null;
 }
-
-/** How the record of an id anchor came back. */
-export type AnchorRecord = { kind: 'found'; row: LoadedRow } | { kind: 'gone' } | { kind: 'failed'; message: string };
 
 export type Demand = 'more' | 'asked' | 'none';
 
@@ -67,17 +68,19 @@ export function isAtRest(state: PartState): boolean {
   return state.kind === 'complete' || state.kind === 'incomplete';
 }
 
+const idle = (): Feeder => ({ request: null, key: null, consumed: 0, base: 0, moreAt: null });
+
 export class ListSession {
   readonly window: RowWindow;
   readonly limit: number;
   private readonly maxBytes: number;
-  private readonly reanchorAfter: number;
-  private readonly feeders: Record<Side, Feeder>;
-  /** Rows at the top wait until the middle is placed, so that the list opens at its anchor. */
+  private readonly feeders: Record<Side, Feeder> = { top: idle(), bottom: idle() };
+  /** Rows at the top wait until the bottom has placed its first part, so that the list opens at its anchor. */
   private seeded: boolean;
-  anchorRecord: AnchorRecord | null = null;
-  /** The first row placed below the anchor: the row the view opens at. */
+  /** The row the view opens at: the first row placed below the anchor, or the row kept at the top by a zoom. */
   pivot: string | null = null;
+  /** A list opened at a row whose record is gone opens where it was, and says so. */
+  anchorGone = false;
   /** Ids added by live mode, shown as new. */
   readonly fresh = new Set<string>();
   /** Grows on every change the page must render. */
@@ -94,19 +97,21 @@ export class ListSession {
     this.window = new RowWindow(opts.max ?? MAX_ROWS);
     this.limit = opts.limit ?? PAGE_ROWS;
     this.maxBytes = opts.maxBytes ?? PAGE_BYTES;
-    this.reanchorAfter = opts.reanchorAfter ?? REANCHOR_AFTER;
-    const idle = (): Feeder => ({ request: null, key: null, consumed: 0, base: 0, moreAt: null, skipAt: null });
-    this.feeders = { top: idle(), bottom: idle() };
+    if (opts.keep && opts.keep.rows.length > 0) {
+      this.window.add('bottom', opts.keep.rows);
+      this.pivot = opts.keep.pivot;
+      this.seeded = true;
+      return;
+    }
     this.seeded = start.kind === 'end';
     if (start.kind === 'end') {
       // The list opens at the end its order starts from: nothing above it but what live mode adds.
       this.window.reachEnd('top');
       this.ask('bottom');
-    } else {
-      this.ask('bottom');
-      this.ask('top');
-      if (start.kind === 'time') this.feeders.top.skipAt = start.ns;
+      return;
     }
+    this.ask('bottom', { ...this.startAnchor(), inclusive: true });
+    this.ask('top', { ...this.startAnchor(), inclusive: false });
   }
 
   subscribe = (l: () => void): (() => void) => {
@@ -132,8 +137,8 @@ export class ListSession {
   /** Rows found by the side's current search, for the line of a rare search. */
   found(side: Side, view: FeederView): number {
     const f = this.feeders[side];
-    if (view.key !== f.key || !view.data) return 0;
-    return view.data.rows.length - f.base;
+    if (view.key !== f.key) return 0;
+    return f.consumed - f.base;
   }
 
   /** Whether the view belongs to the side's current question. */
@@ -141,39 +146,32 @@ export class ListSession {
     return view.key !== null && view.key === this.feeders[side].key;
   }
 
-  /** The record of an id anchor arrived (or is gone, or failed): the middle of the list is placed. */
-  seedRecord(r: AnchorRecord): void {
-    if (this.start.kind !== 'id' || this.anchorRecord) return;
-    this.anchorRecord = r;
-    if (r.kind === 'found') this.place('bottom', [r.row]);
-    this.seeded = true;
-    this.changed();
-  }
-
-  /** Hands the new rows of a feeder to the window. Returns whether anything changed. */
-  consume(side: Side, view: FeederView): boolean {
+  /** Takes the new rows of a feeder into the window. Returns whether anything changed. */
+  consume(side: Side, view: FeederView, take: Take): boolean {
     const f = this.feeders[side];
     if (!f.request || view.key !== f.key) return false;
     let changed = false;
     if (!this.seeded) {
-      // An instant anchor is placed by the bottom's first part, or by its failure.
-      const placed = side === 'bottom' && this.start.kind === 'time' && (view.data !== null || view.state.kind === 'failed' || isAtRest(view.state));
+      const placed = side === 'bottom' && (view.data !== null || view.state.kind === 'failed' || isAtRest(view.state));
       if (!placed) return false;
       this.seeded = true;
       changed = true;
     }
-    const rows = view.data?.rows ?? [];
-    if (rows.length > f.consumed) {
-      const acc = view.data!;
-      const walk: LoadedRow[] = [];
-      for (let i = f.consumed; i < rows.length; i++) {
-        const row = rows[i]!;
-        if (f.skipAt !== null && row.t === f.skipAt) continue;
-        walk.push({ row, resource: acc.resources[row.resource] ?? [], scope: acc.scopes[row.scope] ?? { name: '', version: '', attributes: [] } });
+    if (view.data && view.data.rows.length > 0) {
+      const got = take();
+      if (got && got.key === f.key && got.data.rows.length > 0) {
+        const acc = got.data;
+        const walk: LoadedRow[] = acc.rows.map((row) => ({
+          row,
+          resource: acc.resources[row.resource] ?? [],
+          scope: acc.scopes[row.scope] ?? { name: '', version: '', attributes: [] },
+        }));
+        if (side === 'bottom' && f.consumed === 0 && this.start.kind === 'id' && this.pivot === null)
+          this.anchorGone = walk[0]!.row.id !== this.start.id;
+        f.consumed += walk.length;
+        this.place(side, walk);
+        changed = true;
       }
-      f.consumed = rows.length;
-      this.place(side, walk);
-      changed = true;
     }
     if (isAtRest(view.state) && !view.hasMore && !this.window.ends[side]) {
       this.window.reachEnd(side);
@@ -192,17 +190,13 @@ export class ListSession {
     if (this.window.ends[side] || !this.seeded) return 'none';
     const f = this.feeders[side];
     if (!f.request) {
-      if (!this.window.edge(side)) return 'none';
-      this.ask(side);
+      const edge = this.window.edge(side);
+      if (!edge) return 'none';
+      this.ask(side, { id: edge.row.id });
       this.changed();
       return 'asked';
     }
     if (view.key !== f.key || !isAtRest(view.state) || !view.hasMore || f.moreAt === f.consumed) return 'none';
-    if (f.consumed >= this.reanchorAfter && this.window.edge(side)) {
-      this.ask(side);
-      this.changed();
-      return 'asked';
-    }
     f.base = f.consumed;
     f.moreAt = f.consumed;
     return 'more';
@@ -216,26 +210,24 @@ export class ListSession {
     const walk = rows.filter((lr) => !this.window.has(lr.row.id)).reverse();
     const r = this.window.add('top', walk);
     for (const lr of walk) if (this.window.has(lr.row.id)) this.fresh.add(lr.row.id);
-    if (r.dropped > 0) this.reset('bottom');
+    if (r.dropped > 0) this.feeders.bottom = idle();
     if (r.added > 0) this.changed();
     return r.added;
   }
 
   private place(side: Side, walk: LoadedRow[]): void {
     const r = this.window.add(side, walk);
-    if (this.pivot === null && side === 'bottom' && this.start.kind !== 'end' && r.added > 0) this.pivot = walk.find((lr) => this.window.has(lr.row.id))!.row.id;
-    if (r.dropped > 0) this.reset(otherSide(side));
+    if (this.pivot === null && side === 'bottom' && this.start.kind !== 'end' && r.added > 0)
+      this.pivot = walk.find((lr) => this.window.has(lr.row.id))!.row.id;
+    // The far end's feeder starts afresh from the row then at that end, when the view returns there.
+    if (r.dropped > 0) this.feeders[otherSide(side)] = idle();
   }
 
-  /** A side whose rows were let go starts afresh, from the row now at that end, when the view returns. */
-  private reset(side: Side): void {
-    this.feeders[side] = { request: null, key: null, consumed: 0, base: 0, moreAt: null, skipAt: null };
+  private startAnchor(): Anchor {
+    return this.start.kind === 'time' ? { time: this.start.ns } : { id: this.start.kind === 'id' ? this.start.id : '' };
   }
 
-  /** Asks a side's question: from the session's start the first time, then from the row at its end. */
-  private ask(side: Side): void {
-    const edge = this.window.edge(side);
-    const anchor = edge ? { id: edge.row.id } : wireAnchor(this.start);
+  private ask(side: Side, anchor?: Anchor): void {
     const request: RowsRequest = {
       op: 'rows',
       query: this.query,
@@ -244,6 +236,6 @@ export class ListSession {
       max_bytes: this.maxBytes,
     };
     if (anchor) request.anchor = anchor;
-    this.feeders[side] = { request, key: questionKey('rows', request), consumed: 0, base: 0, moreAt: null, skipAt: null };
+    this.feeders[side] = { ...idle(), request, key: questionKey('rows', request) };
   }
 }

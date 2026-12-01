@@ -57,7 +57,7 @@ function TimeCell({ lr, zone, precision }: { lr: LoadedRow; zone: Zone; precisio
   const ms = Number(ns / 1_000_000n);
   return (
     <span className="inline-flex shrink-0 items-baseline gap-0.5 tabular-nums text-muted" title={`${formatNanos(ns, zone, { precision: 'ns' })} ${zoneLabel(zone, ms)}`}>
-      <span className="min-w-[23ch]">{formatNanos(ns, zone, { precision })}</span>
+      <span className="w-[29ch] shrink-0" data-time>{formatNanos(ns, zone, { precision })}</span>
       {mark ? (
         <span className="rounded-sm border border-line px-0.5 text-[10px] leading-none" title={`Ordered by ${mark.name}`} data-tsource={lr.row.t_source}>
           {mark.letter}

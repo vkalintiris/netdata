@@ -3,6 +3,7 @@
 
 import type { PartState } from '../../api/parts';
 import type { Direction, Issue, Window } from '../../api/wire';
+import { issueWords as issueText, leftWords, num } from '../../lib/coverage';
 import { formatSeconds, zoneLabel, type Zone } from '../../lib/time';
 
 export type EdgeAction = 'stop' | 'continue' | 'retry';
@@ -28,15 +29,8 @@ export interface EdgeInput {
   ends: boolean;
   trimmed: boolean;
   zone: Zone;
-}
-
-const n = (x: number) => x.toLocaleString('en-US');
-
-export function duration(ms: number): string {
-  if (ms < 1500) return '1 s';
-  if (ms < 90_000) return `${Math.round(ms / 1000)} s`;
-  if (ms < 90 * 60_000) return `${Math.round(ms / 60_000)} min`;
-  return `${Math.round(ms / 3_600_000)} h`;
+  /** The list holds no rows yet. */
+  empty?: boolean;
 }
 
 /** A second of the window in the zone of display, with the date when the window is longer than a day. */
@@ -54,8 +48,10 @@ export function edgeWords(p: EdgeInput): EdgeWords | null {
   }
   if (!p.requested) return p.trimmed ? { words: 'Rows here were let go; they load again as you scroll.', action: null, failed: false } : null;
   const reached = p.covered ? instant(back ? p.covered.after : p.covered.before, p.window, p.zone) : null;
-  const searched = reached ? `searched ${back ? 'back' : 'forward'} to ${reached}, ${n(p.found)} found` : null;
-  const left = p.estimateMs !== null ? `; about ${duration(p.estimateMs)} left` : '';
+  const searched = reached ? `searched ${back ? 'back' : 'forward'} to ${reached}, ${num(p.found)} found` : null;
+  // The list's walk may start in the middle of the range, so it says how far back it got rather than
+  // "the newest 12 of 90 days"; the time left is the page's one wording.
+  const left = p.estimateMs !== null ? `; ${leftWords(p.estimateMs)}` : '';
   switch (s.kind) {
     case 'idle':
       return null;
@@ -64,7 +60,7 @@ export function edgeWords(p: EdgeInput): EdgeWords | null {
     case 'busy':
       return { words: `Waiting: the plugin is busy (attempt ${s.attempt})`, action: 'stop', failed: false };
     case 'failed':
-      return { words: `Could not load more rows: ${s.message}`, action: 'retry', failed: true };
+      return { words: `Could not load ${p.empty ? 'rows' : 'more rows'}: ${s.message}`, action: 'retry', failed: true };
     case 'counting':
       if (s.waiting === 'budget')
         return { words: `Paused after 20 s of server time: ${searched ?? 'searched'}${left}`, action: 'continue', failed: false };
@@ -77,24 +73,12 @@ export function edgeWords(p: EdgeInput): EdgeWords | null {
   }
 }
 
-/** The issues of the loaded parts in words (rule 5: nothing is silent). */
+/** The issues of the loaded parts in words (rule 5: nothing is silent), in the page's one wording. */
 export function issueWords(issues: readonly Issue[]): string | null {
   const out: string[] = [];
   for (const i of issues) {
-    switch (i.kind) {
-      case 'source_failed':
-        out.push(`${n(i.files)} file${i.files === 1 ? '' : 's'} could not be read${i.detail ? ` (${i.detail})` : ''}`);
-        break;
-      case 'remote_unavailable':
-        out.push(`${n(i.files)} file${i.files === 1 ? '' : 's'} in remote storage could not be fetched`);
-        break;
-      case 'uncounted':
-        out.push(`${n(i.records)} records of ${i.key} could not be counted`);
-        break;
-      case 'budget':
-        out.push(`a walk ended early${i.detail ? ` (${i.detail})` : ''}`);
-        break;
-    }
+    const w = issueText(i);
+    if (w) out.push(w);
   }
   return out.length > 0 ? `Rows may be missing: ${out.join('; ')}.` : null;
 }
