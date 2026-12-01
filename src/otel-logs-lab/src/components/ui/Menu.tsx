@@ -1,0 +1,42 @@
+// A menu on Radix's dropdown, styled once for the whole page.
+
+import * as DM from '@radix-ui/react-dropdown-menu';
+import type { ReactNode } from 'react';
+
+export const Menu = DM.Root;
+export const MenuTrigger = DM.Trigger;
+
+export function MenuContent({ children, label }: { children: ReactNode; label?: string }) {
+  return (
+    <DM.Portal>
+      <DM.Content
+        aria-label={label}
+        sideOffset={4}
+        align="start"
+        className="z-50 min-w-44 rounded-md border border-line bg-panel p-1 text-sm text-fg shadow-lg"
+      >
+        {children}
+      </DM.Content>
+    </DM.Portal>
+  );
+}
+
+export function MenuItem({ children, onSelect, disabled }: { children: ReactNode; onSelect: () => void; disabled?: boolean }) {
+  return (
+    <DM.Item
+      disabled={disabled}
+      onSelect={onSelect}
+      className="cursor-default select-none rounded px-2 py-1 outline-none data-[disabled]:opacity-50 data-[highlighted]:bg-accent data-[highlighted]:text-accent-fg"
+    >
+      {children}
+    </DM.Item>
+  );
+}
+
+export function MenuSeparator() {
+  return <DM.Separator className="my-1 h-px bg-line" />;
+}
+
+export function MenuLabel({ children }: { children: ReactNode }) {
+  return <DM.Label className="truncate px-2 py-1 text-xs text-muted">{children}</DM.Label>;
+}
