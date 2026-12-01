@@ -225,3 +225,79 @@ describe('round 6', () => {
     c.dispose();
   });
 });
+
+describe('counting one values section again over the slid window', () => {
+  const VA = sectionKey({ values: 'attributes.a' });
+  const VB = sectionKey({ values: 'attributes.b' });
+  const vals = (key: string, n: number) => ({ key, countable: true as const, matches: n, null: 0, values: [['x', n]] as [string, number][], truncated: false });
+
+  it('asks that key alone over the window live slid to; the others and the question stay; then the view says the new window', async () => {
+    const { c, calls } = scripted();
+    c.setQuery({ after: 1000, before: 1500, where: [{ key: 'level', op: 'in', values: ['error'] }] });
+    c.register(TL);
+    c.register({ values: 'attributes.a' });
+    c.register({ values: 'attributes.b' });
+    await settle();
+    await calls[0]!.answer({ status: { ...done(), covered: { after: 1000, before: 1500 } }, timeline: tl([[1400, 5]]), values: [vals('attributes.a', 5), vals('attributes.b', 4)] });
+    c.refreshHead(1400, 1700, 500);
+    await calls[1]!.answer({ status: done(), timeline: tl([[1400, 6], [1600, 2]]) });
+    const timelineBefore = c.view<TimelineAnswer>(KEY);
+    const bBefore = c.view(VB);
+
+    c.refreshValues('attributes.a');
+    const r = calls[2]!;
+    expect(r.request).toEqual({ op: 'stats', query: { after: 1200, before: 1700, where: [{ key: 'level', op: 'in', values: ['error'] }] }, values: [{ key: 'attributes.a' }] });
+    // Until the new count completes, the earlier counts stay, and the view says a count is running.
+    const running = c.view(VA);
+    expect(running.data).toMatchObject({ matches: 5 });
+    expect(running.window).toEqual({ after: 1000, before: 1500 });
+    expect(running.refresh).toEqual({ window: { after: 1200, before: 1700 }, at: null, state: { kind: 'loading' } });
+    expect(c.view(VA)).toBe(running);
+
+    await r.answer({ status: { ...done(), covered: { after: 1200, before: 1700 } }, values: [vals('attributes.a', 9)] });
+    const v = c.view(VA);
+    expect(v.data).toMatchObject({ matches: 9 });
+    expect(v.window).toEqual({ after: 1200, before: 1700 });
+    expect(v.covered).toEqual({ after: 1200, before: 1700 });
+    expect(v.refresh).toEqual({ window: { after: 1200, before: 1700 }, at: 42, state: { kind: 'complete' } });
+    expect(c.view(VA)).toBe(v);
+    // Nobody else moved: the timeline and the other field are the same objects, and nothing else was asked.
+    expect(c.view(KEY)).toBe(timelineBefore);
+    expect(c.view(VB)).toBe(bBefore);
+    expect(calls).toHaveLength(3);
+  });
+
+  it('without a slid window it counts the question’s window; an explicit window wins', async () => {
+    const { c, calls } = scripted();
+    c.setQuery({ after: 1000, before: 1500, where: [] });
+    c.register({ values: 'attributes.a' });
+    await settle();
+    c.refreshValues(['attributes.a', 'attributes.nope']);
+    expect(calls[1]!.request.query).toMatchObject({ after: 1000, before: 1500 });
+    expect(calls[1]!.request.values).toEqual([{ key: 'attributes.a' }]);
+    c.refreshValues('attributes.a', { after: 1100, before: 1600 });
+    expect(calls[1]!.signal.aborted).toBe(true);
+    expect(calls[2]!.request.query).toMatchObject({ after: 1100, before: 1600 });
+  });
+
+  it('a failed count keeps the earlier counts; retry asks it again; a change of question or a closed field drops it', async () => {
+    const { c, calls } = scripted();
+    c.setQuery({ after: 1000, before: 1500, where: [] });
+    const off = c.register({ values: 'attributes.a' });
+    await settle();
+    await calls[0]!.answer({ status: done(), values: [vals('attributes.a', 5)] });
+    c.refreshValues('attributes.a');
+    await calls[1]!.answer({ status: { busy: true, retry_after_ms: 1000 } } as never);
+    expect(c.view(VA).data).toMatchObject({ matches: 5 });
+    expect(c.view(VA).refresh!.state.kind).toBe('busy');
+    off();
+    await settle();
+    c.register({ values: 'attributes.a' });
+    expect(c.view(VA).refresh).toBeNull();
+    c.refreshValues('attributes.a');
+    const again = calls.at(-1)!;
+    c.setQuery({ after: 1000, before: 1500, where: [{ key: 'level', op: 'in', values: ['warn'] }] });
+    expect(again.signal.aborted).toBe(true);
+    expect(c.view(VA).refresh).toBeNull();
+  });
+});

@@ -21,6 +21,8 @@
 //   shows in `sharedWith`.
 // - Live mode refreshes the head of the timelines (`refreshHead`): the buckets it overlaps are replaced,
 //   buckets that left the sliding range are dropped whole, and values are not asked again.
+// - A values section may be counted again over another window (`refreshValues`, the fields panel's
+//   "Refresh counts" while live): its own request; the question and every other section stay as they are.
 
 import { createContext, createElement, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { Transport } from '../api/client';
@@ -116,6 +118,12 @@ export interface SectionView<T> {
   sharedWith: string[];
   /** Live: when the head was last replaced (page clock, ms) and the state of the head request; else `null`. */
   head: { at: number | null; state: PartState } | null;
+  /**
+   * Values counted again (`refreshValues`): the window asked, when that count completed (page clock, ms;
+   * `null` while it runs) and its state; else `null`. Until it completes the view shows the earlier counts;
+   * then `data`, `window`, `covered`, `issues` and `state` are the new count's.
+   */
+  refresh: { window: Window; at: number | null; state: PartState } | null;
   stop(): void;
   continue(): void;
   retry(): void;
@@ -142,6 +150,7 @@ function pendingView<T>(question: string | null): SectionView<T> {
     hasMore: false,
     sharedWith: [],
     head: null,
+    refresh: null,
     stop: noop,
     continue: noop,
     retry: noop,
@@ -160,6 +169,17 @@ interface Group {
   head: { runner: PartsRunner<'stats', StatsAcc>; from: number; to: number; range: number; unsubscribe: () => void } | null;
   /** Live: the replaced head and the sliding window, once a head request completed. */
   slide: { from: number; overlay: TimelineAnswer; window: Window; at: number } | null;
+}
+
+/** Values sections counted again over `window` (`refreshValues`): one request for the keys of one call. */
+interface Refresh {
+  /** Section keys it still serves; a newer refresh of a key takes it over. */
+  sections: string[];
+  window: Window;
+  runner: PartsRunner<'stats', StatsAcc>;
+  unsubscribe: () => void;
+  /** When it completed (page clock, ms). */
+  at: number | null;
 }
 
 /** What `useQuestionTotal` gives: the matches of the current question and how far the count got. */
@@ -216,8 +236,21 @@ export class StatsCoordinator {
   private listeners = new Set<() => void>();
   private views = new Map<
     string,
-    { snap: PartsSnapshot<StatsAcc> | null; group: Group | null; question: string | null; view: SectionView<unknown>; headSnap: PartsSnapshot<StatsAcc> | null; slide: Group['slide'] }
+    {
+      snap: PartsSnapshot<StatsAcc> | null;
+      group: Group | null;
+      question: string | null;
+      view: SectionView<unknown>;
+      headSnap: PartsSnapshot<StatsAcc> | null;
+      slide: Group['slide'];
+      refresh: Refresh | null;
+      refreshSnap: PartsSnapshot<StatsAcc> | null;
+      refreshAt: number | null;
+    }
   >();
+  private refreshes: Refresh[] = [];
+  /** Live: the range the last `refreshHead` slid to, `[to − rangeSeconds, to)`; `null` before. */
+  private slid: Window | null = null;
   private readonly now: () => number;
   private readonly schedule: (fn: () => void) => void;
   private readonly publishes: boolean;
@@ -243,6 +276,8 @@ export class StatsCoordinator {
     this.question = key;
     for (const g of this.groups) this.drop(g);
     this.groups = [];
+    this.dropRefreshes();
+    this.slid = null;
     this.requestFlush();
   }
 
@@ -274,11 +309,24 @@ export class StatsCoordinator {
     const snap = group ? group.runner.getSnapshot() : null;
     const headSnap = group?.head ? group.head.runner.getSnapshot() : null;
     const slide = group?.slide ?? null;
+    const refresh = this.refreshOf(key);
+    const refreshSnap = refresh ? refresh.runner.getSnapshot() : null;
+    const refreshAt = refresh?.at ?? null;
     const cached = this.views.get(key);
-    if (cached && cached.snap === snap && cached.group === group && cached.question === this.question && cached.headSnap === headSnap && cached.slide === slide)
+    if (
+      cached &&
+      cached.snap === snap &&
+      cached.group === group &&
+      cached.question === this.question &&
+      cached.headSnap === headSnap &&
+      cached.slide === slide &&
+      cached.refresh === refresh &&
+      cached.refreshSnap === refreshSnap &&
+      cached.refreshAt === refreshAt
+    )
       return cached.view as SectionView<T>;
-    const view = group && snap ? this.makeView(key, group, snap) : pendingView(this.registered.has(key) ? this.question : null);
-    this.views.set(key, { snap, group, question: this.question, view, headSnap, slide });
+    const view = group && snap ? this.makeView(key, group, snap, refresh) : pendingView(this.registered.has(key) ? this.question : null);
+    this.views.set(key, { snap, group, question: this.question, view, headSnap, slide, refresh, refreshSnap, refreshAt });
     return view as SectionView<T>;
   }
 
@@ -297,6 +345,7 @@ export class StatsCoordinator {
    */
   refreshHead(from: Seconds, to: Seconds, rangeSeconds: Seconds): void {
     if (!this.query) return;
+    this.slid = { after: to - rangeSeconds, before: to };
     for (const g of this.groups) {
       if (g.timeline === null || g.also !== '') continue;
       const tl = this.timelineOf(g.timeline);
@@ -308,6 +357,38 @@ export class StatsCoordinator {
       g.head = head;
       runner.ask({ op: 'stats', query: { ...this.query, after: aligned, before: to }, timeline: tl });
     }
+    this.emit();
+  }
+
+  /**
+   * Counts the values of registered `keys` again over `window`: by default the range live mode slid to
+   * (`[to − rangeSeconds, to)` of the last `refreshHead`), else the question's window. One request for the
+   * keys of one call, under the question's conditions; the question, the timelines and every other section
+   * are not touched. Each section keeps its counts until that request completes, then shows the new ones
+   * with `window` set to the window asked (`SectionView.refresh` says so). A newer refresh of a key replaces
+   * the older; a change of question, or the section's unregistration, drops it. Keys not registered are
+   * ignored.
+   */
+  refreshValues(keys: string | readonly string[], window?: Window): void {
+    const q = this.query;
+    if (!q) return;
+    const w = window ?? this.slid ?? { after: q.after, before: q.before };
+    const sections: string[] = [];
+    for (const k of typeof keys === 'string' ? [keys] : keys) {
+      const sk = sectionKey({ values: k });
+      if (this.registered.has(sk) && !sections.includes(sk)) sections.push(sk);
+    }
+    if (sections.length === 0 || w.after >= w.before) return;
+    for (const r of this.refreshes) r.sections = r.sections.filter((sk) => !sections.includes(sk));
+    this.pruneRefreshes();
+    const runner = new PartsRunner(statsSpec, { transport: this.opts.transport, ...(this.opts.clock ? { clock: this.opts.clock } : {}) });
+    const refresh: Refresh = { sections, window: { ...w }, runner, unsubscribe: () => {}, at: null };
+    refresh.unsubscribe = runner.subscribe(() => this.onRefresh(refresh));
+    this.refreshes.push(refresh);
+    const values: { key: string }[] = [];
+    for (const sk of sections) values.push({ key: (sectionOf(sk) as { values: string }).values });
+    values.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    runner.ask({ op: 'stats', query: { ...q, after: w.after, before: w.before }, values });
     this.emit();
   }
 
@@ -344,6 +425,8 @@ export class StatsCoordinator {
   dispose(): void {
     for (const g of this.groups) this.drop(g);
     this.groups = [];
+    this.dropRefreshes();
+    this.slid = null;
     this.query = null;
     this.question = null;
     this.emit();
@@ -385,6 +468,8 @@ export class StatsCoordinator {
     // A request serving nobody any more is aborted.
     for (const g of this.groups.filter((g) => !g.sections.some(needed))) this.drop(g);
     this.groups = this.groups.filter((g) => g.sections.some(needed));
+    for (const r of this.refreshes) r.sections = r.sections.filter((sk) => this.registered.has(sk));
+    this.pruneRefreshes();
 
     const served = new Set(this.groups.flatMap((g) => g.sections));
     const waiting = [...this.registered.keys()].filter((k) => needed(k) && !served.has(k)).sort();
@@ -488,6 +573,36 @@ export class StatsCoordinator {
     g.head = null;
   }
 
+  private refreshOf(key: string): Refresh | null {
+    for (let i = this.refreshes.length - 1; i >= 0; i--) if (this.refreshes[i]!.sections.includes(key)) return this.refreshes[i]!;
+    return null;
+  }
+
+  /** Aborts the refreshes that serve no section any more. */
+  private pruneRefreshes(): void {
+    const kept: Refresh[] = [];
+    for (const r of this.refreshes) {
+      if (r.sections.length > 0) kept.push(r);
+      else {
+        r.unsubscribe();
+        r.runner.dispose();
+      }
+    }
+    this.refreshes = kept;
+  }
+
+  private dropRefreshes(): void {
+    for (const r of this.refreshes) r.sections = [];
+    this.pruneRefreshes();
+  }
+
+  private onRefresh(r: Refresh): void {
+    if (!this.refreshes.includes(r)) return;
+    const snap = r.runner.getSnapshot();
+    if (r.at === null && !snap.hasMore && (snap.state.kind === 'complete' || snap.state.kind === 'incomplete')) r.at = this.pageNow();
+    this.emit();
+  }
+
   private pageNow(): number {
     return this.opts.pageNow ? this.opts.pageNow() : addressStore().now();
   }
@@ -510,8 +625,23 @@ export class StatsCoordinator {
     this.emit();
   }
 
-  private makeView(key: string, group: Group, snap: PartsSnapshot<StatsAcc>): SectionView<unknown> {
+  private makeView(key: string, group: Group, snap: PartsSnapshot<StatsAcc>, refresh: Refresh | null): SectionView<unknown> {
     const timeline = isTimelineKey(key);
+    if (refresh && !timeline) {
+      const rsnap = refresh.runner.getSnapshot();
+      const runner = refresh.runner;
+      const info = { window: refresh.window, at: refresh.at, state: rsnap.state };
+      // Until the new count completes, the earlier counts stay; stop, continue and retry act on the new one.
+      const base = refresh.at !== null ? this.makeView(key, { ...group, sections: refresh.sections, runner }, rsnap, null) : this.makeView(key, group, snap, null);
+      return {
+        ...base,
+        ...(refresh.at !== null ? { window: refresh.window } : {}),
+        refresh: info,
+        stop: () => runner.stop(),
+        continue: () => runner.continue(),
+        retry: () => runner.retry(),
+      };
+    }
     let data: TimelineAnswer | MergedValues | null = !snap.data
       ? null
       : timeline
@@ -547,6 +677,7 @@ export class StatsCoordinator {
       hasMore: snap.hasMore,
       sharedWith: group.sections.filter((s) => s !== TOTAL),
       head,
+      refresh: null,
       stop: () => runner.stop(),
       continue: () => runner.continue(),
       retry: () => runner.retry(),

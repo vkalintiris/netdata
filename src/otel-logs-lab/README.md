@@ -25,7 +25,7 @@ You can also set these address parameters:
 
 | Parameter | Values | Effect |
 |---|---|---|
-| `fake` | `default`, `small`, `wide`, `slow`, `failing`, `busy`, `empty`, `drift` | The data and the behaviour. `slow`: each part takes one second. `failing`: continuations fail. `busy`: each request is busy twice. `empty`: a node that never received logs. `drift`: every answer has an unknown member and `status.complete` as text. `long`: 95 days in which each file costs 2 ms of server time, so a 90-day count passes the 20-second rule. `live`: 6 hours of 4 services; `checkout` writes every 2 s, half of it warnings and errors. |
+| `fake` | `default`, `small`, `wide`, `slow`, `failing`, `busy`, `empty`, `drift`, `long`, `live` | The data and the behaviour. `slow`: each part takes one second. `failing`: continuations fail. `busy`: each request is busy twice. `empty`: a node that never received logs. `drift`: every answer has an unknown member and `status.complete` as text. `long`: 95 days in which each file costs 2 ms of server time, so a 90-day count passes the 20-second rule. `live`: 6 hours of 4 services; `checkout` writes every 2 s, half of it warnings and errors. |
 | `fail` | `http500`, `unreachable`, `unauthorized`, `forbidden`, `timeout`, `not_json`, `bad_request` | With `fake=failing`: every call fails this way. |
 | `seed` | a number | Other data. |
 | `fakenow` | milliseconds since the epoch | Freezes the fake's clock. The check lists use it. |
@@ -33,6 +33,16 @@ You can also set these address parameters:
 
 Data sets: `default` has 36 services over 72 hours; `small` has 3 services over 6 hours; `wide` has 6 services
 whose records have hundreds of attributes.
+
+Records for walking `suggest` and `record` (every data set):
+
+- `attributes.url.full`: some values are longer than 256 bytes, and many of them have the same first 256
+  bytes, so `suggest` lists them cut.
+- `attributes.geo.city`: names with upper-case and non-ASCII letters (`ÅLESUND`, `Ünïcode-Größe`, `OSLO`).
+- `attributes.lab.case`: the first two records of each hour of the first service. `megabyte-body` has a
+  body of about 1.5 MB (whole in the record panel, cut in the list). `unreadable` is listed, but its record
+  cannot be read: `record` answers with a `source_failed` issue.
+- In `default`, a value completion over the whole range arrives in about 9 parts of 250 ms each.
 
 ### Against an agent
 
@@ -63,7 +73,7 @@ lab in a frame of a given width, for the narrow layout.
 
 | Directory | Contents |
 |---|---|
-| `src/api/` | `wire.ts` (the types of the operations and the nanosecond helpers), `validate.ts` (checks answers against the types), `client.ts` (one function per operation, typed failures), `parts.ts` and `useParts.ts` (answers that arrive in parts). |
+| `src/api/` | `wire.ts` (the types of the operations and the nanosecond helpers), `validate.ts` (checks answers against the types), `client.ts` (one function per operation, typed failures), `parts.ts` and `useParts.ts` (answers that arrive in parts), `suggest.ts` (`useSuggest`), `record.ts` (`useRecord`, `readRecord`). |
 | `src/state/` | `address.ts` (the schema of the address), `store.ts` (the address as the page's state, and its hooks), `query.ts` (the query model), `actions.ts` (writes across owners). |
 | `src/lib/` | `level.ts` (the derived level), `fieldpath.ts` (short names and levels of fields), `time.ts` (formatting, zones, calendar days). |
 | `src/components/` | Shared pieces: `ValueMenu`, `Chip`, `LevelMark`, `FieldMark`, `TimeText`, and Radix wrappers in `ui/`. |
@@ -148,6 +158,36 @@ list).
   `<t>:<file stem>:<rank>`; the page treats ids as opaque, so this does not matter. Its "file gone" is an
   id naming a service it does not have, or an hour with no records.
 
+### The `suggest` and `record` operations as the plugin answers them (R6)
+
+- `useSuggest(request)` (`src/api/suggest.ts`) completes a field's values; `null` asks nothing. A changed
+  request (another term) is a new question. It gives a `SuggestView`:
+  - `values`: `{ value, cut }[]`, each value once, values of newer files first, at most `limit`;
+  - `cut: true`: the entry is only the first 256 bytes of longer values. Never put it in an `in`
+    condition; offer it as text for `contains`, or not at all;
+  - `searching`: more parts are being asked now (older files are still searched); `hasMore`: there is a
+    continuation (`searching`, or waiting for `continue()`);
+  - `completeFrom`: the list holds every value of the files from this time on (seconds); the window's start
+    when complete; `null` before the first part;
+  - `full`: more values match than the list holds, for the whole window; asking further changes nothing:
+    say "more values match; type more";
+  - `refused: 'no_completion'` for `trace_id` and `span_id`: nothing is asked (the plugin refuses them);
+  - `state`, `issues`, `stop`, `continue`, `retry`. A part stopped by the plugin's deadline (250 ms) has a
+    `budget` issue: this is the normal walk, so it is never in `issues`. `remote_unavailable` is.
+- A suggested value may come from a record just outside the window: the plugin reads whole files. `level` is
+  the fixed list (with `unknown`), answered without reading files.
+- `useRecord(id)` (`src/api/record.ts`) gives `idle`, `loading`, `busy`, `retrying`, `found` (`row`,
+  `resource`, `scope`), `gone`, `unreadable` (`issues`, `retry()`) or `failed` (`message`, `retry()`).
+  `readRecord(transport, request, opts)` is the same call outside React; it resolves to `found`, `gone`,
+  `unreadable` or `failed`.
+  - `unreadable` is not `gone`: the file exists and cannot be read now. Say why (`unreadableWords(issues)`,
+    `src/lib/coverage.ts`) and offer Retry.
+  - The row is whole (no `cut`; its `resource` and `scope` are 0). A body can be megabytes: do not copy,
+    stringify or lay out all of it at once.
+- The fake follows all of this. Its `suggest` reads 300 files per call before its "deadline"; its "file
+  gone" for `record` is an id of a service it does not have, an hour without records, or a rank its hour
+  does not hold. A corrupt or remote-only file, and a record marked `unreadable`, answer with issues.
+
 ### The address parameters and their owners
 
 A feature writes only its own parameters, with `useOwnParams(owner)`. It reads any parameter with
@@ -179,8 +219,8 @@ example `openRecord(id)`. The value menu writes `pin`, `open` and `cols` for the
 
 ### The shared pieces every feature uses
 
-- `useParts(spec, request)` for `rows` and `suggest`; the stats coordinator for `stats`; the shared field
-  names for `fields`. Do not call these operations another way. The 20-second rule counts `status.took_ms`, or the call's duration when an answer
+- `useParts(spec, request)` for `rows`; `useSuggest(request)` for `suggest`; `useRecord(id)` for `record`;
+  the stats coordinator for `stats`; the shared field names for `fields`. Do not call these operations another way. The 20-second rule counts `status.took_ms`, or the call's duration when an answer
   lacks it.
 - `useQuery()` for the query of the current question. Its window is fixed per question. With `fakenow` set,
   relative ranges end at that frozen moment.
@@ -241,6 +281,18 @@ one request.
     the head request's state. A busy or failed head request keeps the old buckets.
   - One head request per timeline: a newer call aborts the older one. A change of question drops it and
     forgets the slid window.
+- Values are counted again, for one field or a few, with `coordinator.refreshValues(keys, window?)`:
+  - `window` defaults to the range live mode slid to (`[to − rangeSeconds, to)` of the last `refreshHead`),
+    else the question's window. Keys that are not registered are ignored.
+  - One request carries the keys of one call, under the question's conditions. The question, the timelines
+    and the other fields do not move.
+  - The section keeps its counts until that request completes. Then its `data`, `window`, `covered`,
+    `issues` and `state` are the new count's. `refresh` on the `SectionView` gives `{ window, at, state }`
+    (`at`: when it completed, page clock; `null` while it runs). Stop, continue and retry act on it.
+  - A newer refresh of a key replaces the older. A change of question, or closing the field, drops it.
+  - The fields panel's "Refresh counts" while live: keep each opened field's `useStatsValues(key)`
+    registered, call `refreshValues(openedKeys)`, and word the counts from `view.window` ("counts from 14:02
+    to 14:08"). It needs no `addressStore().refresh()`, so the chart and the list do not jump.
 - The development server counts the requests the fake receives: `GET /__fake/counts` (`?reset=1` zeroes
   the counters).
 

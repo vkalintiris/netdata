@@ -160,6 +160,18 @@ export function issueWords(issue: Issue, key: string | null = null): string | nu
   }
 }
 
+/**
+ * Why one record cannot be shown (`record` answered with issues): its file exists but cannot be read now.
+ * Not "gone": the words invite a retry.
+ */
+export function unreadableWords(issues: readonly Issue[]): string {
+  const details: string[] = [];
+  for (const i of issues) if ((i.kind === 'source_failed' || i.kind === 'remote_unavailable') && i.detail) details.push(i.detail);
+  const remote = issues.some((i) => i.kind === 'remote_unavailable');
+  const what = remote ? 'The file that holds this record is in remote storage and could not be fetched' : 'The file that holds this record could not be read';
+  return `${what}${details.length > 0 ? ` (${details.join('; ')})` : ''}. It still exists: try again in a moment.`;
+}
+
 /** What a set of issues is about: the files of the counted range, or the files the list has read so far. */
 export type IssueScope = 'counted' | 'listed' | 'names';
 

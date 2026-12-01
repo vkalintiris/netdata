@@ -82,6 +82,8 @@ export interface PartSpec<O extends PartOp, Acc> {
   satisfied?(acc: Acc, request: Requests[O], target: number): boolean;
   /** The same question over a part of its window; present when settled parts may be cached. */
   narrow?(request: Requests[O], w: Window): Requests[O];
+  /** Issues that are normal progress for this operation: not kept, so never shown (suggest's `budget`). */
+  quiet?(issue: Issue): boolean;
 }
 
 // rows: rows append in page order; resources and scopes are interned and rows re-indexed.
@@ -372,24 +374,68 @@ export const fieldsSpec: PartSpec<'fields', FieldsAcc> = {
   window: (r) => ({ after: r.after, before: r.before }),
 };
 
+/** A value of `suggest`. */
+export interface SuggestedValue {
+  value: string;
+  /**
+   * Only the first 256 bytes of longer values (the answer's `cut`): it is not a value of any record, so it
+   * must never go into an `in` condition. Offer it as text for `contains`, or not at all.
+   */
+  cut: boolean;
+}
+
+/**
+ * The parts of a `suggest` question added in order, each value once: the first part holds the newest files'
+ * values, so the order is the plugin's. At most `limit` values, as one call over the whole window would give.
+ */
 export interface SuggestAcc {
+  items: SuggestedValue[];
+  /** More values match than `limit` (the one call's `truncated`): the list is final for the whole window. */
+  full: boolean;
+  /**
+   * Deprecated: the whole values of `items` only (cut ones left out, so that they cannot reach an `in`), for
+   * features that still read `useParts(suggestSpec, …)`; `useSuggest` replaces it.
+   */
   values: string[];
+  /** The request's `limit`. */
+  limit: number;
 }
 
 export const suggestSpec: PartSpec<'suggest', SuggestAcc> = {
   op: 'suggest',
-  empty: () => ({ values: [] }),
+  empty: (r) => ({ items: [], full: false, values: [], limit: r.limit }),
   add(acc, answer) {
-    const seen = new Set(acc.values);
-    const values = acc.values.slice();
-    for (const v of answer.values) {
-      if (seen.has(v)) continue;
-      seen.add(v);
-      values.push(v);
+    const limit = acc.limit;
+    const at = new Map<string, number>();
+    const items = acc.items.slice();
+    for (let i = 0; i < items.length; i++) at.set(items[i]!.value, i);
+    const cut = new Set(answer.cut ?? []);
+    let full = acc.full || answer.truncated === true;
+    for (let i = 0; i < answer.values.length; i++) {
+      const value = answer.values[i]!;
+      const isCut = cut.has(i);
+      const seen = at.get(value);
+      if (seen !== undefined) {
+        // The same first 256 bytes as an entry already listed: one entry, cut if either is.
+        if (isCut && !items[seen]!.cut) items[seen] = { value, cut: true };
+        continue;
+      }
+      if (items.length >= limit) {
+        full = true;
+        break;
+      }
+      at.set(value, items.length);
+      items.push({ value, cut: isCut });
     }
-    return { values };
+    const values: string[] = [];
+    for (const item of items) if (!item.cut) values.push(item.value);
+    return { items, full, values, limit };
   },
   window: (r) => ({ after: r.after, before: r.before }),
+  // A full list is final: continuing could not change it.
+  satisfied: (acc) => acc.full,
+  // The `budget` issue of a part stopped by its deadline is the normal walk, said by `next`.
+  quiet: (issue) => issue.kind === 'budget',
 };
 
 // ---------------------------------------------------------------------------
@@ -933,7 +979,11 @@ export class PartsRunner<O extends PartOp, Acc> {
     q.remaining = s.remaining ?? null;
     q.settledBefore = s.settled_before;
     if (s.searched) q.searched = [...new Set([...q.searched, ...s.searched])];
-    if (s.issues) q.issues = mergeIssues(q.issues, s.issues);
+    if (s.issues) {
+      const quiet = this.spec.quiet;
+      const kept = quiet ? s.issues.filter((i) => !quiet(i)) : s.issues;
+      if (kept.length > 0) q.issues = mergeIssues(q.issues, kept);
+    }
   }
 
   private isSatisfied(q: QuestionState<O, Acc>): boolean {

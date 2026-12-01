@@ -347,7 +347,15 @@ export interface FieldsAnswer {
   status: Status;
 }
 
-/** `limit` 1 to 200 (default 50); `trace_id` and `span_id` have no completion. */
+/** Keys the plugin refuses to complete (400 `key_not_allowed`): the page never asks `suggest` for them. */
+export const NO_COMPLETION_KEYS: readonly string[] = ['trace_id', 'span_id'];
+
+/**
+ * A stored field or `level`; `limit` 1 to 200 (default 50); `term` matches values that contain it, case
+ * ignored (empty lists every value; the plugin also takes it absent, the page always sends it). The plugin
+ * answers `level` from the fixed list without reading files. To continue, send the same request with the
+ * answer's `next`.
+ */
 export interface SuggestRequest {
   op: 'suggest';
   after: Seconds;
@@ -359,14 +367,26 @@ export interface SuggestRequest {
   next?: Next;
 }
 
+/**
+ * One call's values (R6): values of newer files first, then by bytes, each once. Values come from whole
+ * files, so a value may belong to a record just outside the window.
+ */
 export interface SuggestAnswer {
   values: string[];
+  /**
+   * The list is full for the whole window (`limit` values held and more match): asking further changes
+   * nothing. It comes with `complete: true` and no `next`. Always on the wire (the validator requires it);
+   * optional in the type only for a hand-built answer in `features/query/QueryBar.test.tsx`.
+   */
+  truncated?: boolean;
+  /** Indices into `values` of entries that are only the first 256 bytes of longer values. Present when not empty. */
+  cut?: number[];
+  /** `searched` is always empty; a part stopped by the call's deadline carries a `budget` issue and `next`. */
   status: Status;
 }
 
 // ---------------------------------------------------------------------------
-// record (2.7)
-// Shape proposed by the lab: the row with its resource and scope inline.
+// record (2.7), as the plugin built it (R6)
 
 export interface RecordRequest {
   op: 'record';
@@ -374,17 +394,27 @@ export interface RecordRequest {
   tenant?: string;
 }
 
+/**
+ * The row whole (no `cut`; a body can be megabytes) with its resource and scope; the row's `resource` and
+ * `scope` indices are 0. No `status`: the answer is about one record.
+ */
 export interface RecordFound {
   record: Row;
   resource: Resource;
   scope: Scope;
 }
 
+/** The file is not held any more (retention, another tenant), or holds no row of that time and rank. */
 export interface RecordGone {
   gone: true;
 }
 
-export type RecordAnswer = RecordFound | RecordGone;
+/** The file exists and cannot be read now (`source_failed`, `remote_unavailable`): not gone; a retry makes sense. */
+export interface RecordUnreadable {
+  issues: Issue[];
+}
+
+export type RecordAnswer = RecordFound | RecordGone | RecordUnreadable;
 
 // ---------------------------------------------------------------------------
 // Operations
@@ -414,8 +444,17 @@ export function isBusy(answer: unknown): answer is BusyAnswer {
   return typeof status === 'object' && status !== null && (status as { busy?: unknown }).busy === true;
 }
 
-export function isGone(answer: RecordAnswer): answer is RecordGone {
-  return 'gone' in answer && answer.gone;
+export function isUnreadable(answer: RecordAnswer): answer is RecordUnreadable {
+  return 'issues' in answer && !('record' in answer);
+}
+
+/**
+ * Not found: gone, and (for now) also unreadable. The breadth is an accommodation: it keeps the record
+ * feature's narrowing (`features/record/useRecord.ts`) type-correct and shows "gone" rather than failing
+ * until that feature uses `useRecord` (`api/record.ts`). Test `isUnreadable` first to tell them apart.
+ */
+export function isGone(answer: RecordAnswer): answer is RecordGone | RecordUnreadable {
+  return ('gone' in answer && answer.gone) || isUnreadable(answer);
 }
 
 // ---------------------------------------------------------------------------

@@ -212,11 +212,33 @@ const fieldsAnswer = obj({
   status,
 });
 
-const suggestAnswer = obj({ values: arr(str), status });
+/** R6: `cut` holds indices into `values`, present only when not empty; a full list is complete. */
+const suggestAnswer: Check = (v, p, o) => {
+  obj({ values: arr(str), truncated: bool, 'cut?': arr(count), status: windowStatus })(v, p, o);
+  if (!isObject(v)) return;
+  const n = Array.isArray(v.values) ? v.values.length : 0;
+  if (Array.isArray(v.cut)) {
+    if (v.cut.length === 0) o.push(`${p}.cut: present while empty`);
+    v.cut.forEach((i: unknown, k) => {
+      if (typeof i === 'number' && i >= n) o.push(`${p}.cut[${k}]: no such value`);
+    });
+  }
+  if (v.truncated === true && isObject(v.status) && v.status.complete !== true) o.push(`${p}.truncated: true while status.complete is not true`);
+};
 
+/** R6: found, gone, or the file cannot be read; the found row's indices are 0 and it has no `cut`. */
 const recordAnswer: Check = (v, p, o) => {
   if (isObject(v) && 'gone' in v) return obj({ gone: literal(true) })(v, p, o);
+  if (isObject(v) && 'issues' in v && !('record' in v)) {
+    obj({ issues: arr(issue) })(v, p, o);
+    if (Array.isArray(v.issues) && v.issues.length === 0) o.push(`${p}.issues: empty`);
+    return;
+  }
   obj({ record: row, resource, scope })(v, p, o);
+  if (!isObject(v) || !isObject(v.record)) return;
+  if (v.record.resource !== 0) o.push(`${p}.record.resource: expected 0`);
+  if (v.record.scope !== 0) o.push(`${p}.record.scope: expected 0`);
+  if ('cut' in v.record) o.push(`${p}.record.cut: a record is whole`);
 };
 
 const answers: Record<OpName, Check> = {

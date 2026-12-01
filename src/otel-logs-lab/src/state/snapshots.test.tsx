@@ -2,7 +2,7 @@
 // Every hook of the shared pieces that feeds `useSyncExternalStore` must return the same snapshot until its
 // data changes: otherwise React warns "the result of getSnapshot should be cached" and may loop until the
 // page goes blank (a new total object on each read did, when switching to the services view).
-import { act, StrictMode, useSyncExternalStore, type ReactNode } from 'react';
+import { act, StrictMode, useEffect, useSyncExternalStore, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useThemeChoice } from '../app/theme';
@@ -18,7 +18,9 @@ import { useRegisteredShortcuts } from './keys';
 import { useFrozenAt } from './live';
 import { useFailures, useMarks } from './outcome';
 import { useCurrentRow, useHovered, useHoveredRow, useLoadedCount, useLoadedRows } from './rows';
-import { StatsProvider, useCountedValues, useQuestionTotal, useReadQuestionTotal, useStatsTimeline, useStatsValues } from './stats';
+import { StatsProvider, useCountedValues, useQuestionTotal, useReadQuestionTotal, useStatsCoordinator, useStatsTimeline, useStatsValues, type StatsCoordinator } from './stats';
+import { useSuggest } from '../api/suggest';
+import { useRecord } from '../api/record';
 import { addressStore, useAddress, useAddressParams, useAddressState, useOwnParams } from './store';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -52,6 +54,8 @@ async function errorsOf(node: ReactNode, steps: () => Promise<void> = async () =
 const status = { complete: true, covered: { after: 0, before: 1 }, settled_before: 0 };
 const transport = (async (op: string, req: StatsRequest) => {
   if (op === 'fields') return { fields: [], services: 0, matched: 0, truncated: false, status };
+  if (op === 'suggest') return { values: ['a'], truncated: false, status };
+  if (op === 'record') return { gone: true };
   return {
     status,
     ...(req.timeline ? { timeline: { ...req.timeline, buckets: [{ start: req.query.after, end: req.query.after + 60, count: 3 }] } } : {}),
@@ -93,8 +97,12 @@ function EveryHook() {
   useQuestionTotal();
   useReadQuestionTotal();
   useCountedValues('level');
+  useSuggest(SUGGEST);
+  useRecord('1.0.0');
   return null;
 }
+
+const SUGGEST = { op: 'suggest' as const, after: 0, before: 1, key: 'attributes.a', term: '', limit: 5 };
 
 /** As the fields panel and the services view use them: a total in each opened field, and the main view switched. */
 function Page() {
@@ -125,6 +133,18 @@ afterEach(() => {
   window.history.replaceState(null, '', '/');
   window.dispatchEvent(new PopStateEvent('popstate'));
 });
+
+let coordinator: StatsCoordinator | null = null;
+function Refreshed() {
+  const c = useStatsCoordinator();
+  useEffect(() => {
+    coordinator = c;
+  }, [c]);
+  useStatsTimeline({ step: 60, origin: 0 });
+  useStatsValues('attributes.a');
+  useStatsValues('level');
+  return null;
+}
 
 describe('snapshots of the shared hooks', () => {
   it('the detector sees an uncached snapshot', async () => {
@@ -167,5 +187,23 @@ describe('snapshots of the shared hooks', () => {
       );
       expect(errors).toEqual([]);
     }
+  });
+
+  it('a values section counted again over the slid window neither warns nor loops', async () => {
+    window.history.replaceState(null, '', '/?v=1&range=1795761296-1796020497');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    const errors = await errorsOf(
+      <Env>
+        <Refreshed />
+      </Env>,
+      async () => {
+        for (let i = 0; i < 3; i++) {
+          await act(async () => coordinator!.refreshHead(1796020000 + i * 60, 1796020500 + i * 60, 259201));
+          await act(async () => coordinator!.refreshValues('attributes.a'));
+          await act(async () => new Promise((r) => setTimeout(r, 10)));
+        }
+      },
+    );
+    expect(errors).toEqual([]);
   });
 });

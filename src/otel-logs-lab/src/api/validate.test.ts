@@ -53,3 +53,20 @@ describe('the stats answer as the plugin built it (R5)', () => {
     expect(validateAnswer('stats', answer)).toEqual([]);
   });
 });
+
+describe('the suggest and record answers as the plugin built them (R6)', () => {
+  const st = { complete: true, covered: { after: 0, before: 10 }, settled_before: 0, searched: [], issues: [] };
+  it('suggest: `truncated` always, `cut` only when not empty and within `values`, a full list complete', () => {
+    expect(validateAnswer('suggest', { values: ['a', 'b'], truncated: false, cut: [1], status: st })).toEqual([]);
+    expect(validateAnswer('suggest', { values: ['a'], status: st })).toEqual(['.truncated: missing']);
+    expect(validateAnswer('suggest', { values: ['a'], truncated: false, cut: [], status: st })).toEqual(['.cut: present while empty']);
+    expect(validateAnswer('suggest', { values: ['a'], truncated: false, cut: [1], status: st })).toEqual(['.cut[0]: no such value']);
+    const part = { ...st, complete: false, next: { v: 1 } };
+    expect(validateAnswer('suggest', { values: ['a'], truncated: true, status: part })).toEqual(['.truncated: true while status.complete is not true']);
+  });
+
+  it('record: found, gone, or the issues of a file that cannot be read', () => {
+    expect(validateAnswer('record', { gone: true })).toEqual([]);
+    expect(validateAnswer('record', { issues: [{ kind: 'remote_unavailable', files: 1, detail: 'the download failed' }] })).toEqual([]);
+  });
+});
