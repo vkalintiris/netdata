@@ -2,7 +2,10 @@
 // from a field name to an operator to values, and is placed into the conditions keeping one condition per
 // key and family.
 
-import { LEVELS, type Condition, type FieldInfo, type Op, type ValueKind } from '../../api/wire';
+import type { SuggestedValue } from '../../api/parts';
+import { hasNoCompletion } from '../../api/suggest';
+import { LEVELS, type Condition, type FieldInfo, type Issue, type Op, type ValueKind } from '../../api/wire';
+import { plural } from '../../lib/coverage';
 import { fieldLevel, isQueryKey, type FieldLevel } from '../../lib/fieldpath';
 import { family, operatorsFor, removeCondition, sameSlot } from '../../state/query';
 
@@ -34,7 +37,7 @@ export type Option =
   | { kind: 'heading'; label: string }
   | { kind: 'field'; path: string; info: FieldInfo | null }
   | { kind: 'op'; op: Op }
-  | { kind: 'value'; value: string | null; selected: boolean; typed: boolean; count?: number };
+  | { kind: 'value'; value: string | null; selected: boolean; typed: boolean; count?: number; cut?: boolean };
 
 export const isPickable = (o: Option) => o.kind !== 'heading';
 
@@ -70,11 +73,12 @@ export function fieldOptions(names: Names, text: string): Option[] {
   return out;
 }
 
-/** The kinds of a key's values: from `fields`, else what the key itself says. */
+/**
+ * The kinds of a key's values as `fields` reports them; none for a key it does not list. Values are text on
+ * the wire, so only the reported kinds say whether comparing as numbers makes sense.
+ */
 export function kindsOf(key: string, fields: readonly FieldInfo[]): ValueKind[] {
-  const f = fields.find((x) => x.key === key);
-  if (f) return f.kinds;
-  return key === 'severity_number' ? ['int'] : [];
+  return fields.find((x) => x.key === key)?.kinds ?? [];
 }
 
 export function opOptions(key: string, kinds: readonly ValueKind[], text: string): Option[] {
@@ -86,7 +90,7 @@ export function opOptions(key: string, kinds: readonly ValueKind[], text: string
 
 /** Keys whose values are completed from a fixed list or not at all, so that no `suggest` is asked. */
 export function suggestsFor(key: string, op: Op): boolean {
-  if (key === 'level' || key === 'trace_id' || key === 'span_id') return false;
+  if (key === 'level' || hasNoCompletion(key)) return false;
   return isSetOp(op) || op === 'contains';
 }
 
@@ -96,40 +100,89 @@ const LEVEL_NAMES: string[] = [...LEVELS, 'unknown'];
 export interface Counted {
   values: readonly [string | null, number][];
   null: number;
+  /** Some values were not counted (`truncated`, or `uncounted > 0`): the suggestions complete the list. */
+  partial?: boolean;
+}
+
+/** Counted values offered at most, the most frequent first: a field can have thousands. */
+export const COUNTED_OPTIONS_LIMIT = 50;
+
+/** More counted values contain the text than are offered: "type more". */
+export function countedOverflow(counted: Counted, text: string): boolean {
+  const t = text.toLowerCase();
+  let n = 0;
+  for (const [v] of counted.values) if (v !== null && v.toLowerCase().includes(t) && ++n > COUNTED_OPTIONS_LIMIT) return true;
+  return false;
+}
+
+/** The counted values of an open field in the builder's terms. */
+export function countedOf(c: { values: readonly [string | null, number][]; null: number; truncated: boolean; uncounted: number }): Counted {
+  return { values: c.values, null: c.null, partial: c.truncated || c.uncounted > 0 };
 }
 
 /**
  * Values to offer: the typed text first when it is not offered otherwise; then the counted values when the
- * field is open, else the suggestions (or the levels); then "no value" for the list operators.
+ * field is open, and the suggestions when it is not or its counts are partial (or the levels); then "no
+ * value" for the list operators. A suggestion that is only the start of longer values (`cut`) is never
+ * offered for a list operator: no record has it as its value; `contains` takes it as text.
  */
-export function valueOptions(d: Extract<Draft, { stage: 'value' }>, suggestions: readonly string[], counted: Counted | null = null): Option[] {
+export function valueOptions(d: Extract<Draft, { stage: 'value' }>, suggestions: readonly SuggestedValue[], counted: Counted | null = null): Option[] {
   const typed = d.text;
   const t = typed.toLowerCase();
   const counts = new Map<string | null, number>();
-  let pool: string[];
+  const pool: SuggestedValue[] = [];
+  const seen = new Set<string>();
+  const add = (value: string, cut: boolean) => {
+    if (seen.has(value)) return;
+    seen.add(value);
+    pool.push({ value, cut });
+  };
+  const completes = isSetOp(d.op) || d.op === 'contains';
   if (d.key === 'level') {
     // `unknown` and "no value" only in the lists (2.1, R2).
-    pool = (isSetOp(d.op) ? LEVEL_NAMES : [...LEVELS]).filter((l) => l.includes(t));
-  } else if (counted && (isSetOp(d.op) || d.op === 'contains')) {
-    pool = [];
-    for (const [v, n] of counted.values) {
-      if (v === null) continue;
-      counts.set(v, n);
-      if (v.toLowerCase().includes(t)) pool.push(v);
+    for (const l of isSetOp(d.op) ? LEVEL_NAMES : LEVELS) if (l.includes(t)) add(l, false);
+  } else {
+    if (counted && completes) {
+      let offered = 0;
+      for (const [v, n] of counted.values) {
+        if (v === null) continue;
+        counts.set(v, n);
+        if (offered < COUNTED_OPTIONS_LIMIT && v.toLowerCase().includes(t)) {
+          add(v, false);
+          offered++;
+        }
+      }
+      counts.set(null, counted.null);
     }
-    counts.set(null, counted.null);
-  } else pool = suggestsFor(d.key, d.op) ? suggestions.slice() : [];
+    if ((!counted || counted.partial) && suggestsFor(d.key, d.op))
+      for (const s of suggestions) if (!s.cut || d.op === 'contains') add(s.value, s.cut);
+  }
   const out: Option[] = [];
-  const opt = (value: string | null, isTyped: boolean): Option => {
+  const opt = (value: string | null, isTyped: boolean, cut = false): Option => {
     const o: Option = { kind: 'value', value, selected: d.values.includes(value), typed: isTyped };
     const n = counts.get(value);
     if (n !== undefined) o.count = n;
+    if (cut) o.cut = true;
     return o;
   };
-  if (typed !== '' && !pool.includes(typed)) out.push(opt(typed, true));
-  for (const v of pool) out.push(opt(v, false));
+  if (typed !== '' && !seen.has(typed)) out.push(opt(typed, true));
+  for (const v of pool) out.push(opt(v.value, false, v.cut));
   if (isSetOp(d.op)) out.push(opt(null, false));
   return out;
+}
+
+/** What the issues of a value search leave out, in one line; `null` when nothing. */
+export function missingWords(issues: readonly Issue[]): string | null {
+  let remote = 0;
+  let failed = 0;
+  for (const i of issues) {
+    if (i.kind === 'remote_unavailable') remote += i.files;
+    else if (i.kind === 'source_failed') failed += i.files;
+  }
+  const parts: string[] = [];
+  if (remote > 0) parts.push(`${plural(remote, 'file')} in remote storage ${remote === 1 ? 'was' : 'were'} not searched`);
+  if (failed > 0) parts.push(`${plural(failed, 'file')} could not be read`);
+  return parts.length > 0 ? `Some values may be missing: ${parts.join('; ')}.` : null;
 }
 
 // ---------------------------------------------------------------------------

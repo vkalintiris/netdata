@@ -2,16 +2,15 @@
 // `suggest`, and its distribution among the loaded rows, labelled as such (rule 4).
 
 import { useEffect, useMemo, useState } from 'react';
-import { suggestSpec } from '../../api/parts';
-import { useParts } from '../../api/useParts';
+import { useSuggest } from '../../api/suggest';
 import type { SuggestRequest } from '../../api/wire';
 import { ValueMenu } from '../../components/ValueMenu';
-import { formatSeconds } from '../../lib/time';
+import { formatSeconds, zoneLabel } from '../../lib/time';
 import { useQuery } from '../../state/query';
 import { useLoadedRowsSelector, type LoadedRow, type LoadedRows } from '../../state/rows';
 import { useAddress } from '../../state/store';
 import { num } from '../../lib/coverage';
-import { loadedValues, percent, sameLoadedValues, type LoadedValues } from './model';
+import { loadedValues, missingWords, percent, sameLoadedValues, type LoadedValues } from './model';
 
 export const SUGGEST_DEBOUNCE_MS = 250;
 const SUGGEST_LIMIT = 50;
@@ -26,7 +25,7 @@ function useDebounced<T>(value: T, ms: number): T {
   return v;
 }
 
-/** Values of the key containing a term, newest files first; answers to an older term are dropped by the runner. */
+/** Values of the key containing a term, newest files first; answers to an older term are dropped. */
 export function ValueSearch({ fieldKey }: { fieldKey: string }) {
   const [term, setTerm] = useState('');
   const asked = useDebounced(term.trim(), SUGGEST_DEBOUNCE_MS);
@@ -47,9 +46,23 @@ export function ValueSearch({ fieldKey }: { fieldKey: string }) {
           },
     [asked, query.after, query.before, query.tenant, fieldKey],
   );
-  const v = useParts(suggestSpec, request);
+  const v = useSuggest(request);
   const typing = term.trim() !== asked;
   const s = v.state;
+  const from = v.completeFrom !== null ? `${formatSeconds(v.completeFrom, zone)} ${zoneLabel(zone, v.completeFrom * 1000)}` : null;
+  const lines: string[] = [];
+  let action: { label: string; run: () => void } | null = null;
+  if (s.kind === 'failed' && !v.searching) {
+    lines.push(`search failed: ${s.message}`);
+    action = { label: 'Try again', run: v.retry };
+  } else if (v.searching) lines.push(from ? `still searching older files (complete from ${from})` : 'searching…');
+  else if (v.hasMore && from) {
+    lines.push(`searched the files from ${from} on`);
+    action = { label: 'Search older files', run: v.continue };
+  } else if (v.completeFrom !== null && v.values.length === 0) lines.push(`no value contains “${asked}”`);
+  if (v.full) lines.push('more values match: type more');
+  const missing = missingWords(v.issues);
+  if (missing) lines.push(missing);
   return (
     <div className="flex flex-col gap-1" data-testid="value-search">
       <input
@@ -62,27 +75,35 @@ export function ValueSearch({ fieldKey }: { fieldKey: string }) {
       />
       {request && !typing ? (
         <div className="text-xs text-muted" data-testid="suggest-state" data-state={s.kind}>
-          {s.kind === 'loading' || s.kind === 'busy'
-            ? 'searching…'
-            : s.kind === 'failed'
-              ? `search failed: ${s.message}`
-              : v.data && v.data.values.length === 0
-                ? `no value contains “${asked}”`
-                : null}
-          {v.data && v.hasMore && v.covered
-            ? ` Values seen from ${formatSeconds(v.covered.after, zone)} on; older files were not searched.`
-            : null}
+          {lines.map((l, i) => (
+            <p key={i}>{l}</p>
+          ))}
+          {action ? (
+            <button type="button" className="rounded border border-line px-1.5" onClick={action.run}>
+              {action.label}
+            </button>
+          ) : null}
         </div>
       ) : null}
-      {request && !typing && v.data && v.data.values.length > 0 ? (
+      {request && !typing && v.values.length > 0 ? (
         <ul className="flex flex-col text-xs" aria-label={`Values of ${fieldKey} containing ${asked}`}>
-          {v.data.values.map((value) => (
+          {v.values.map(({ value, cut }) => (
             <li key={value} className="min-w-0">
-              <ValueMenu fieldKey={fieldKey} value={value} fieldActions={false}>
-                <button type="button" className="w-full truncate text-left focus-visible:outline-2 focus-visible:outline-accent" title={value}>
-                  {value === '' ? '(empty)' : value}
-                </button>
-              </ValueMenu>
+              {cut ? (
+                // Only the start of longer values: no record has it as its value, so it can only be copied.
+                <ValueMenu fieldKey={fieldKey} value={value} actions="copy">
+                  <button type="button" className="flex w-full min-w-0 gap-1 text-left focus-visible:outline-2 focus-visible:outline-accent" title={`${value}…`}>
+                    <span className="min-w-0 flex-1 truncate">{value}…</span>
+                    <span className="shrink-0 text-muted">start of longer values</span>
+                  </button>
+                </ValueMenu>
+              ) : (
+                <ValueMenu fieldKey={fieldKey} value={value} fieldActions={false}>
+                  <button type="button" className="w-full truncate text-left focus-visible:outline-2 focus-visible:outline-accent" title={value}>
+                    {value === '' ? '(empty)' : value}
+                  </button>
+                </ValueMenu>
+              )}
             </li>
           ))}
         </ul>

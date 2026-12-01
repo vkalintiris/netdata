@@ -5,7 +5,7 @@ import { useState } from 'react';
 import type { Window } from '../../api/wire';
 import { formatSeconds, zoneLabel, type Zone } from '../../lib/time';
 import { PRESETS, parseSpan, type Range } from '../../state/address';
-import { humanSpan, INSTANT_HINT, parseAbsolute } from './parse';
+import { humanSpan, INSTANT_HINT, parseAbsolute, parseTypedSpan } from './parse';
 
 const field = 'w-full rounded border border-line bg-bg px-1.5 py-0.5 font-mono text-sm';
 
@@ -20,8 +20,8 @@ export function RangePanel({ range, window: w, zone, onPick }: { range: Range; w
   const toLabel = zoneLabel(zone, w.before * 1000);
 
   const applySpan = () => {
-    const s = parseSpan(span);
-    if (s === null) return setSpanError('Write a number and a unit: 90m, 3h, 2d.');
+    const s = parseTypedSpan(span);
+    if (s === null) return setSpanError('Write a number and a unit: 90m, 3h, 2d, or 45 minutes.');
     onPick({ kind: 'relative', seconds: s });
   };
   const applyAbsolute = () => {

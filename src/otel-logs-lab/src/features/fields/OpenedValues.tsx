@@ -6,11 +6,12 @@
 
 import { useMemo, useState } from 'react';
 import type { MergedValues } from '../../api/parts';
+import type { Window } from '../../api/wire';
 import { ValueMenu } from '../../components/ValueMenu';
 import { useAddress } from '../../state/store';
 import { num, plural } from '../../lib/coverage';
 import { useFrozenAt } from '../../state/live';
-import { formatSeconds } from '../../lib/time';
+import { formatSeconds, type Zone } from '../../lib/time';
 import { useQuestionTotal, useStatsValues, type SectionView } from '../../state/stats';
 import { filterValues, hasConditionOn, percent, presenceWords, selectionOf, sharedWords, uncountedWords, valueLabel, type Selection } from './model';
 import { PartStatus } from './PartStatus';
@@ -26,38 +27,22 @@ function isDone(v: View): boolean {
   return v.state.kind === 'complete' || v.state.kind === 'incomplete';
 }
 
-function settled(v: View): boolean {
-  const k = v.state.kind;
-  return k === 'complete' || k === 'incomplete' || k === 'failed' || (k === 'counting' && v.state.waiting !== null);
-}
-
-/**
- * The field's section of the shared request, or in live mode the counts held at the time of freezing
- * (design 3.8). While frozen the section is not registered, so live polls do not re-count it; a refresh
- * (a new frozen time) registers it until its answer settles, then holds that.
- */
-function useValuesView(fieldKey: string): { view: View; held: boolean; refreshing: boolean } {
-  const frozen = useFrozenAt();
-  const [hold, setHold] = useState<{ at: number; view: View } | null>(null);
-  const fresh = frozen === null || hold?.at !== frozen;
-  const live = useStatsValues(fresh ? fieldKey : null);
-  if (frozen === null) {
-    if (hold !== null) setHold(null);
-    return { view: live, held: false, refreshing: false };
-  }
-  if (fresh && settled(live)) {
-    setHold({ at: frozen, view: live });
-    return { view: live, held: true, refreshing: false };
-  }
-  if (fresh) return { view: hold && !live.data ? hold.view : live, held: false, refreshing: true };
-  return { view: hold!.view, held: true, refreshing: false };
+/** The window of held counts in words: "from 14:02:10 to 14:08:10", with dates when it spans a day or more. */
+export function heldWindowWords(w: Window, zone: Zone): string {
+  const date = w.before - w.after >= 86_400;
+  return `from ${formatSeconds(w.after, zone, { date })} to ${formatSeconds(w.before, zone, { date })}`;
 }
 
 export function OpenedValues({ fieldKey }: { fieldKey: string }) {
-  const { view, held, refreshing } = useValuesView(fieldKey);
+  // Registered while live too: live polls ask only the timelines, so the counts hold until "Refresh counts"
+  // counts them again over the slid window (`refreshValues`), and the section keeps its earlier counts until
+  // then.
+  const view = useStatsValues(fieldKey);
+  const held = useFrozenAt() !== null;
+  const refreshing = view.refresh !== null && view.refresh.at === null;
   const { zone } = useAddress();
-  // The end of the window the held counts cover, not the moment of freezing: live rows since are not in them.
-  const heldAt = held && view.window ? formatSeconds(view.window.before, zone, { date: false }) : undefined;
+  // The window the held counts cover, not the moment of freezing: live rows since are not in them.
+  const heldIn = held && view.window ? heldWindowWords(view.window, zone) : undefined;
   // Registered with the values, so that without a chart the total travels in the same request.
   const page = useQuestionTotal();
   const d = view.data;
@@ -68,7 +53,7 @@ export function OpenedValues({ fieldKey }: { fieldKey: string }) {
     <div className="flex flex-col gap-1 border-l-2 border-line py-1 pl-2" data-testid="opened-values" data-key={fieldKey}>
       {refreshing ? <div className="text-xs text-muted">refreshing…</div> : null}
       {d?.countable ? (
-        <Counted fieldKey={fieldKey} data={d} done={isDone(view)} held={held} heldAt={heldAt} pageTotal={page.done ? page.total : null} />
+        <Counted fieldKey={fieldKey} data={d} done={isDone(view)} held={held} heldIn={heldIn} pageTotal={page.done ? page.total : null} />
       ) : null}
       {d && !d.countable ? (
         <div className="text-xs" data-testid="distinct-at-least">
@@ -96,14 +81,14 @@ function Counted({
   data,
   done,
   held,
-  heldAt,
+  heldIn,
   pageTotal,
 }: {
   fieldKey: string;
   data: Extract<MergedValues, { countable: true }>;
   done: boolean;
   held: boolean;
-  heldAt: string | undefined;
+  heldIn: string | undefined;
   /** The page's total of matches when complete, else `null`. */
   pageTotal: number | null;
 }) {
@@ -130,7 +115,7 @@ function Counted({
   return (
     <div className="flex flex-col gap-1">
       <div className="text-xs" data-testid="presence">
-        {presenceWords({ carrying, matches: data.matches, unknown: data.uncounted, ownFilter, done, pageTotal, held, ...(heldAt !== undefined ? { heldAt } : {}) })}
+        {presenceWords({ carrying, matches: data.matches, unknown: data.uncounted, ownFilter, done, pageTotal, held, ...(heldIn !== undefined ? { heldIn } : {}) })}
       </div>
       {ownFilter ? (
         <div className="text-xs text-muted" data-testid="own-filter-note">

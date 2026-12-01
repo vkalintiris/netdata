@@ -158,7 +158,7 @@ describe('words', () => {
       'In at least 23,097 of 94,438 records (24%); counted later than the chart, which shows 94,000; for 36,171 of them it is not known.',
     );
     // Held in live mode, the sentence carries the time of its counts.
-    expect(presenceWords({ ...base, held: true, heldAt: '14:03:10', pageTotal: 40_000 })).toBe('In 31,000 of 31,395 records that matched at 14:03:10 (99%).');
+    expect(presenceWords({ ...base, held: true, heldIn: 'from 14:02:10 to 14:03:10', pageTotal: 40_000 })).toBe('In 31,000 of 31,395 records that matched from 14:02:10 to 14:03:10 (99%).');
     expect(presenceWords({ ...user, carrying: 0, unknown: 33_206 })).toBe(
       'None of the counted records has it; for 33,206 of the 94,438 matching records it is not known.',
     );

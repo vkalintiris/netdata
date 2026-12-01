@@ -2,7 +2,7 @@
 // field shows its values, the grouping of the range's names by level, and the words the panel reads.
 // Pins, coverage and issue words, and plurals are shared (`state/pins.ts`, `lib/coverage.ts`).
 
-import type { Condition, Level } from '../../api/wire';
+import type { Condition, Issue, Level } from '../../api/wire';
 import { num, plural } from '../../lib/coverage';
 import type { FieldLevel } from '../../lib/fieldpath';
 import { lookOf } from '../../lib/level';
@@ -254,12 +254,12 @@ export function presenceWords(o: {
   pageTotal: number | null;
   /** Held in live mode: the page's total has moved on. */
   held: boolean;
-  /** When held, the time of the counts ("14:03:10"): the field may sit far from the panel's frozen line. */
-  heldAt?: string;
+  /** When held, the window of the counts ("from 14:02:10 to 14:08:10"), which a refresh moves. */
+  heldIn?: string;
 }): string {
   let noun = 'matching records';
   let why = '';
-  if (o.held && o.heldAt !== undefined) noun = o.ownFilter ? `records that matched the other conditions at ${o.heldAt}` : `records that matched at ${o.heldAt}`;
+  if (o.held && o.heldIn !== undefined) noun = o.ownFilter ? `records that matched the other conditions ${o.heldIn}` : `records that matched ${o.heldIn}`;
   else if (o.ownFilter) noun = 'records that match the other conditions';
   else if (!o.done) noun = 'records counted so far';
   else if (!o.held && o.pageTotal !== null && o.pageTotal !== o.matches) {
@@ -327,4 +327,18 @@ export function filterValues<T extends readonly [string | null, number]>(values:
   const t = term.trim().toLowerCase();
   if (t === '') return values.slice();
   return values.filter(([v]) => (v === null ? 'no value' : v).toLowerCase().includes(t));
+}
+
+/** What the issues of a value search leave out, in one line; `null` when nothing. */
+export function missingWords(issues: readonly Issue[]): string | null {
+  let remote = 0;
+  let failed = 0;
+  for (const i of issues) {
+    if (i.kind === 'remote_unavailable') remote += i.files;
+    else if (i.kind === 'source_failed') failed += i.files;
+  }
+  const parts: string[] = [];
+  if (remote > 0) parts.push(`${plural(remote, 'file')} in remote storage ${remote === 1 ? 'was' : 'were'} not searched`);
+  if (failed > 0) parts.push(`${plural(failed, 'file')} could not be read`);
+  return parts.length > 0 ? `Some values may be missing: ${parts.join('; ')}.` : null;
 }

@@ -16,8 +16,8 @@ Everything in sections 1 to 3 is done with the keyboard only: no mouse click aft
    - One `fields` request was sent (network panel: one call with `"op":"fields"`, no `term`). Typing more
      sends no other `fields` call.
 2. Type `route`.
-   - "http.route" (Record attributes) and the body's "request.path"-like names that contain "route" are
-     listed; the first is highlighted. Arrow Down and Up move the highlight, wrapping at the ends.
+   - "http.route" (Record attributes) and any other name that contains "route" are listed; the first is
+     highlighted. Arrow Down and Up move the highlight, wrapping at the ends.
 3. Press Enter on "http.route".
    - A dashed draft shows "A http.route"; the list shows "is one of", "is not (or is missing)", "contains",
      "matches the regular expression".
@@ -26,6 +26,10 @@ Everything in sections 1 to 3 is done with the keyboard only: no mouse click aft
      is highlighted.
    - The note under it says "Enter adds the condition with what is typed. To choose values, move with the
      arrows and press Enter."
+   - While parts arrive (about two seconds over three days) the note says "Still searching older files
+     (complete from <time> <zone>)", the time moving back; then it goes. Files the search could not read are
+     said in one line: "Some values may be missing: N files in remote storage were not searched; M files could
+     not be read." Nothing is said about parts stopped by their time limit.
 5. Type `pa`.
    - After a short pause one `suggest` call with `"term":"pa"` is sent (not one per key), and the list shows
      "“pa”" first, then the values that contain "pa". Still nothing is highlighted.
@@ -58,7 +62,25 @@ Everything in sections 1 to 3 is done with the keyboard only: no mouse click aft
    - The values are the six levels; no request is sent for them. Choose "warn": the chip reads
      "level is at least warn".
 4. Add `level`, "is one of": the values are the six levels, "unknown" and "no value".
-5. Add `trace_id`: the only operator is "is one of" and no values are offered (type an id).
+5. Add `trace_id`: the only operator is "is one of" and no values are offered; the note says "Values of this
+   field are not offered: paste or type the whole value." Paste an id and press Enter: the chip reads
+   "trace_id is <id>" and no `suggest` call is sent.
+6. Add `severity_number`: its operators follow the kinds the `fields` answer reports for it (the fake reports
+   numbers, so "is greater than" … are offered); no table of names decides it.
+
+## 2b. Long, non-ASCII and many values
+
+1. Add `url.full`, "is one of" (wait for the parts).
+   - Values longer than 256 bytes are not offered (no record has their first 256 bytes as its value); the
+     note says "Some values are longer than can be shown; to find them, use “contains”." and "More values
+     match: type more."
+2. Escape, add `url.full`, "contains".
+   - The long ones are offered, cut with "…" and "start of longer values: as text" beside them; choosing one
+     makes "url.full contains <that text>".
+3. Add `geo.city`, "is one of", type `åle`, then `oslo`.
+   - "ÅLESUND" and "OSLO" are offered: the search ignores case and takes non-ASCII letters.
+4. Add `user.id`, "is one of".
+   - 50 values and "More values match: type more."; the list scrolls inside its box.
 
 ## 3. Editing and removing from the keyboard
 
@@ -79,12 +101,16 @@ Everything in sections 1 to 3 is done with the keyboard only: no mouse click aft
 7. Open `host.name`'s values in the fields panel, then add a condition on `host.name` with "is one of".
    - The values offered are the panel's, with their counts, and the note says "Values with their counts,
      from the fields panel, where this field is open." No `suggest` call is sent.
+8. Open `user.id`'s values in the fields panel (its counts are partial: some files cannot count it), then add
+   "user.id is one of".
+   - One list: at most 50 counted values with their counts, then values found by a search without a count,
+     then "no value". The note says that not every value could be counted. One `suggest` call is sent.
 
 ## 4. Free text
 
 1. Open `BASE/?v=1&F`. Under the free text box one short line reads "Searches the body for text, ignoring
-   case: slower over long ranges." Hovering it shows the rest (names are not searched; JSON bodies).
-   (Item 17: the paragraph is gone; it moves behind the shared info mark when the page has one.)
+   case: slower over long ranges." The "i" beside it (Tab reaches it; Enter opens it) explains the rest
+   (names are not searched; JSON bodies). Pressing Enter in the empty box adds no history step.
    - "Search" and "Clear" are there, disabled; they stay in place as text is typed, so nothing moves.
 2. (Item: switches with no text.) With the box empty, press "All fields", then "Whole value".
    - Both show as pressed; the address does not change and the browser's Back button has no new step.
@@ -95,6 +121,9 @@ Everything in sections 1 to 3 is done with the keyboard only: no mouse click aft
      case: slower over long ranges."
 5. Type something else and press Escape.
    - The box returns to `timeout`; nothing is asked.
+6. Search for `say "hi" Ünïcode-Größe`, then press Back twice and Forward once.
+   - The quotes and letters arrive whole in the address and the line; Back and Forward step through the
+     three texts and switch settings in order.
 
 ## 5. Marks from the answers
 
@@ -106,8 +135,11 @@ The list and the statistics publish what their answers say into the shared `stat
 2. Open `BASE/?v=1&F&fake=failing&fail=bad_request&w=in,level,error`.
    - The chip has a red border and reads "simulated refusal of the first condition" beside it. The colour is
      not the only sign: the message is text.
-3. Edit that chip (any change).
-   - The refusal mark goes at once (it belonged to the old query).
+   - Editing it sends a new query, which this scenario refuses again: the mark comes back with the new chip.
+     That the old mark goes at once is checked by `QueryBar.test.tsx`.
+3. Open `BASE/?v=1&F&w=in,level,error&w=regex,attributes.user.id,(` (a real invalid value).
+   - Only the second chip is marked, with the plugin's message ("the regular expression does not compile:
+     …"); the first stays plain.
 
 ## 6. Narrow windows
 
@@ -116,3 +148,8 @@ The list and the statistics publish what their answers say into the shared `stat
    - The free text box, its two switches and "Clear" wrap without running off the right edge.
    - (Item 21.) The query bar takes at most three lines at this width with one chip: chips and input, the
      text box with its buttons, and the one-line description.
+2. The same with ten conditions (`level`, `service.name` with three values, `status_code`, `url.full`,
+   `geo.city`, `host.name`, `http.route`, `user.id`, `k8s.namespace.name`, `scope.name`) and `q=timeout`.
+   - The chips wrap onto five rows at 700 px (two at full width) and push the chart down by as much; nothing
+     runs off the right edge. The shared address (`addressStore().link()`) holds the same conditions in the
+     same order.

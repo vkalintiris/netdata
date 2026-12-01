@@ -12,6 +12,13 @@ import { FIELD_NOTES } from './model';
 
 const iconButton =
   'shrink-0 rounded px-0.5 leading-5 text-muted hover:bg-bg hover:text-fg focus-visible:outline-2 focus-visible:outline-accent';
+// Pin and "add a condition" take no room until the row is hovered or holds the focus, so that names keep
+// theirs in a narrow panel. They stay in the Tab order and keep their names for screen readers.
+// The group clips, so the focus ring is drawn inside the button.
+const inGroup = `${iconButton} focus-visible:-outline-offset-2`;
+// The gap before the group is taken back while it is closed.
+const onDemand =
+  '-ml-1 flex max-w-0 shrink-0 items-center gap-1 overflow-hidden group-hover/row:ml-0 group-hover/row:max-w-12 group-focus-within/row:ml-0 group-focus-within/row:max-w-12';
 
 export function FieldRow({
   path,
@@ -39,7 +46,7 @@ export function FieldRow({
   const note = FIELD_NOTES[path];
   return (
     <div className="flex min-w-0 flex-col" data-testid="field-row" data-path={path}>
-      <div className="flex min-w-0 items-center gap-1">
+      <div className="group/row flex min-w-0 items-center gap-1">
         <Tooltip content={path}>
           <button
             type="button"
@@ -62,12 +69,14 @@ export function FieldRow({
             {infoTitle ? <span className="sr-only">{infoTitle}</span> : null}
           </span>
         ) : null}
-        <button type="button" className={iconButton} aria-pressed={pinned} aria-label={`${pinned ? 'Unpin' : 'Pin'} ${short}`} onClick={onTogglePin}>
-          <span aria-hidden>{pinned ? '★' : '☆'}</span>
-        </button>
-        <button type="button" className={iconButton} aria-label={`Add a condition on ${short}`} title="Add a condition" onClick={() => openConditionBuilder(path)}>
-          <span aria-hidden>+</span>
-        </button>
+        <span className={onDemand} data-testid="row-actions">
+          <button type="button" className={inGroup} aria-pressed={pinned} aria-label={`${pinned ? 'Unpin' : 'Pin'} ${short}`} onClick={onTogglePin}>
+            <span aria-hidden>{pinned ? '★' : '☆'}</span>
+          </button>
+          <button type="button" className={inGroup} aria-label={`Add a condition on ${short}`} title="Add a condition" onClick={() => openConditionBuilder(path)}>
+            <span aria-hidden>+</span>
+          </button>
+        </span>
         <ValueMenu fieldKey={path}>
           <button type="button" className={iconButton} aria-label={`More actions for ${short}`}>
             <span aria-hidden>⋯</span>

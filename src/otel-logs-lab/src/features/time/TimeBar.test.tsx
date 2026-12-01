@@ -70,7 +70,7 @@ describe('RangePanel', () => {
     const span = el.querySelector('#range-span') as HTMLInputElement;
     await type(span, '3x');
     await submit(span);
-    expect(el.querySelector('[role=alert]')?.textContent).toBe('Write a number and a unit: 90m, 3h, 2d.');
+    expect(el.querySelector('[role=alert]')?.textContent).toBe('Write a number and a unit: 90m, 3h, 2d, or 45 minutes.');
     await type(span, '90m');
     await submit(span);
     expect(onPick).toHaveBeenLastCalledWith({ kind: 'relative', seconds: 5400 });
@@ -178,6 +178,8 @@ describe('TimeBar', () => {
     expect(byText('Refresh', el).disabled).toBe(false);
     await act(async () => addressStore().set('time', { range: { kind: 'absolute', after: T - 60, before: T } }));
     expect(byText('Refresh', el).disabled).toBe(true);
-    expect(el.querySelector('[data-testid=range-button]')?.getAttribute('title')).toBe('2026-11-30 06:33:56 to 06:34:56 UTC');
+    const box = el.querySelector('[data-testid=range-button]')!;
+    // The whole range is said to screen readers always, and shown on hover only when the box cuts it.
+    expect([box.getAttribute('aria-label'), box.getAttribute('title')]).toEqual(['Range: 2026-11-30 06:33:56 to 06:34:56 UTC. Change the range', null]);
   });
 });
