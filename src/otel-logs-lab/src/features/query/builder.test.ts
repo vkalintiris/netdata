@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Condition, FieldInfo } from '../../api/wire';
 import { chooseOp, conditionOf, fieldOptions, opOptions, placeCondition, stepBack, valueOptions, type Draft } from './builder';
 import { describeText } from './TextBox';
-import { marksFor, type Outcome } from './outcome';
+import { servicesWords } from './ConditionBuilder';
 
 const f = (key: string, services: number, kinds: FieldInfo['kinds'] = ['str']): FieldInfo => ({ key, kinds, class: 'low', services });
 
@@ -50,6 +50,17 @@ describe('operators and values', () => {
     expect(valueOptions({ ...d, op: 'contains', values: [], text: '' }, ['/pay'])).toEqual([{ kind: 'value', value: '/pay', selected: false, typed: false }]);
   });
 
+  it('offers the counted values of an open field with their counts, instead of the suggestions', () => {
+    const d: Extract<Draft, { stage: 'value' }> = { stage: 'value', key: 'attributes.http.route', op: 'in', values: [], text: 'a' };
+    const counted = { values: [['/pay', 40], ['/cart', 12], ['/home', 3]] as [string, number][], null: 7 };
+    expect(valueOptions(d, ['/ignored'], counted)).toEqual([
+      { kind: 'value', value: 'a', selected: false, typed: true },
+      { kind: 'value', value: '/pay', selected: false, typed: false, count: 40 },
+      { kind: 'value', value: '/cart', selected: false, typed: false, count: 12 },
+      { kind: 'value', value: null, selected: false, typed: false, count: 7 },
+    ]);
+  });
+
   it('completes level from its fixed list, with unknown and no value only in the lists', () => {
     const vals = (op: 'in' | 'gte') => valueOptions({ stage: 'value', key: 'level', op, values: [], text: '' }, []).map((o) => (o.kind === 'value' ? o.value : 'x'));
     expect(vals('in')).toEqual(['trace', 'debug', 'info', 'warn', 'error', 'fatal', 'unknown', null]);
@@ -74,6 +85,8 @@ describe('making and placing a condition', () => {
   it.each([
     ['set with picked values', { stage: 'value', key: 'k', op: 'in', values: ['a', null], text: '' }, undefined, { condition: { key: 'k', op: 'in', values: ['a', null] } }],
     ['set from the typed text', { stage: 'value', key: 'k', op: 'not_in', values: [], text: 'b' }, undefined, { condition: { key: 'k', op: 'not_in', values: ['b'] } }],
+    ['set: chosen values and the typed text', { stage: 'value', key: 'k', op: 'in', values: ['a'], text: 'b' }, undefined, { condition: { key: 'k', op: 'in', values: ['a', 'b'] } }],
+    ['set: a picked option leaves the typed text', { stage: 'value', key: 'k', op: 'in', values: [], text: 'b' }, 'bb', { condition: { key: 'k', op: 'in', values: ['bb'] } }],
     ['set with nothing', { stage: 'value', key: 'k', op: 'in', values: [], text: '' }, undefined, { error: 'Choose or type a value.' }],
     ['number', { stage: 'value', key: 'attributes.code', op: 'gte', values: [], text: '500' }, undefined, { condition: { key: 'attributes.code', op: 'gte', value: '500' } }],
     ['not a number', { stage: 'value', key: 'attributes.code', op: 'gte', values: [], text: 'x' }, undefined, { error: 'A number.' }],
@@ -108,34 +121,21 @@ describe('making and placing a condition', () => {
   });
 });
 
-describe('marks from the answers', () => {
-  const where: Condition[] = [
-    { key: 'resource.attributes.service.name', op: 'in', values: ['checkout'] },
-    { key: 'attributes.user.id', op: 'regex', value: '(' },
-  ];
-  const text = { value: 'timeout', match: 'contains', scope: 'body' } as const;
-  const o = (patch: Partial<Outcome>): Outcome => ({ query: { after: 0, before: 1, where, text }, searched: [], refusal: null, ...patch });
-
-  it('marks searched keys and the refused condition by the pointer', () => {
-    const m = marksFor(where, text, [
-      o({ searched: ['text', 'attributes.user.id'] }),
-      o({ refusal: { message: 'the regular expression does not compile', at: '/query/where/1/value' } }),
-    ]);
-    expect([...m.searched]).toEqual(['text', 'attributes.user.id']);
-    expect([...m.refused]).toEqual([['regex,attributes.user.id,(', 'the regular expression does not compile']]);
-    expect([m.textRefused, m.other]).toEqual([null, null]);
-  });
-
-  it('ignores answers to another query and tells text and other refusals apart', () => {
-    expect(marksFor(where.slice(0, 1), text, [o({ searched: ['text'] })]).searched.size).toBe(0);
-    const m = marksFor(where, text, [o({ refusal: { message: 'bad', at: '/query/text/value' } }), o({ refusal: { message: 'odd', at: '/limit' } })]);
-    expect([m.textRefused, m.other]).toEqual(['bad', 'odd']);
+describe('free text', () => {
+  it.each([
+    ['timeout', 'body', 'contains', 'Searches the body for “timeout”, ignoring case: slower over long ranges.'],
+    ['abc', 'all', 'equals', 'Searches every field for a value that is exactly “abc”: fast.'],
+    ['', 'all', 'contains', 'Searches every field for text, ignoring case: slower over long ranges.'],
+  ] as const)('says what is searched for %s, %s, %s', (v, scope, match, want) => {
+    expect(describeText(v, scope, match)).toBe(want);
   });
 });
 
-describe('free text', () => {
-  it('says what is searched', () => {
-    expect(describeText('timeout', 'body', 'contains')).toMatch(/^Looks for “timeout” inside the body .* ignoring case\. .*slower over long ranges\. Field names are not searched\./);
-    expect(describeText('abc', 'all', 'equals')).toMatch(/^Looks for a value of any field that is exactly “abc”\. .*fast\./);
-  });
+describe('services words', () => {
+  it.each([
+    ['resource.attributes.service.name', 35, 36, '35 named; 1 without a name'],
+    ['resource.attributes.service.name', 36, 36, 'all 36 services'],
+    ['attributes.http.route', 20, 36, 'in 20 of 36 services'],
+    ['attributes.http.route', 36, 36, 'in all 36 services'],
+  ])('%s in %i of %i', (key, n, total, want) => expect(servicesWords(key, n, total)).toBe(want));
 });

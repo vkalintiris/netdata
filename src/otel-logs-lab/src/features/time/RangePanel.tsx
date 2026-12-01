@@ -15,7 +15,9 @@ export function RangePanel({ range, window: w, zone, onPick }: { range: Range; w
   const [from, setFrom] = useState(() => formatSeconds(w.after, zone));
   const [to, setTo] = useState(() => formatSeconds(w.before, zone));
   const [absError, setAbsError] = useState<string | null>(null);
-  const label = zoneLabel(zone, w.before * 1000);
+  // Each end with its own offset: a daylight-saving change may lie between them.
+  const fromLabel = zoneLabel(zone, w.after * 1000);
+  const toLabel = zoneLabel(zone, w.before * 1000);
 
   const applySpan = () => {
     const s = parseSpan(span);
@@ -90,26 +92,32 @@ export function RangePanel({ range, window: w, zone, onPick }: { range: Range; w
         }}
       >
         <span className="text-xs text-muted">
-          From and to ({INSTANT_HINT}, {label}; the end is not included)
+          From and to ({INSTANT_HINT}, {zone === 'utc' ? 'UTC' : 'local time'}; the end is not included)
         </span>
-        <input
-          aria-label={`From (${label})`}
-          className={field}
-          value={from}
-          onChange={(e) => {
-            setFrom(e.target.value);
-            setAbsError(null);
-          }}
-        />
-        <input
-          aria-label={`To (${label})`}
-          className={field}
-          value={to}
-          onChange={(e) => {
-            setTo(e.target.value);
-            setAbsError(null);
-          }}
-        />
+        <div className="flex items-center gap-1">
+          <input
+            aria-label={`From (${fromLabel})`}
+            className={field}
+            value={from}
+            onChange={(e) => {
+              setFrom(e.target.value);
+              setAbsError(null);
+            }}
+          />
+          <span className="shrink-0 text-xs text-muted">{fromLabel}</span>
+        </div>
+        <div className="flex items-center gap-1">
+          <input
+            aria-label={`To (${toLabel})`}
+            className={field}
+            value={to}
+            onChange={(e) => {
+              setTo(e.target.value);
+              setAbsError(null);
+            }}
+          />
+          <span className="shrink-0 text-xs text-muted">{toLabel}</span>
+        </div>
         <div className="flex items-center gap-2">
           <button type="submit" className="rounded border border-line px-2">
             Apply

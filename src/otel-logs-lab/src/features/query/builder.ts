@@ -34,7 +34,7 @@ export type Option =
   | { kind: 'heading'; label: string }
   | { kind: 'field'; path: string; info: FieldInfo | null }
   | { kind: 'op'; op: Op }
-  | { kind: 'value'; value: string | null; selected: boolean; typed: boolean };
+  | { kind: 'value'; value: string | null; selected: boolean; typed: boolean; count?: number };
 
 export const isPickable = (o: Option) => o.kind !== 'heading';
 
@@ -92,23 +92,43 @@ export function suggestsFor(key: string, op: Op): boolean {
 
 const LEVEL_NAMES: string[] = [...LEVELS, 'unknown'];
 
+/** The values of a field that is open in the fields panel, with their exact counts (`useCountedValues`). */
+export interface Counted {
+  values: readonly [string | null, number][];
+  null: number;
+}
+
 /**
- * Values to offer: the typed text first when it is not offered otherwise, then the suggestions (or the
- * levels), then "no value" for the list operators.
+ * Values to offer: the typed text first when it is not offered otherwise; then the counted values when the
+ * field is open, else the suggestions (or the levels); then "no value" for the list operators.
  */
-export function valueOptions(d: Extract<Draft, { stage: 'value' }>, suggestions: readonly string[]): Option[] {
+export function valueOptions(d: Extract<Draft, { stage: 'value' }>, suggestions: readonly string[], counted: Counted | null = null): Option[] {
   const typed = d.text;
-  const pool =
-    d.key === 'level'
-      ? // `unknown` and "no value" only in the lists (2.1, R2).
-        (isSetOp(d.op) ? LEVEL_NAMES : [...LEVELS]).filter((l) => l.includes(typed.toLowerCase()))
-      : suggestsFor(d.key, d.op)
-        ? suggestions
-        : [];
+  const t = typed.toLowerCase();
+  const counts = new Map<string | null, number>();
+  let pool: string[];
+  if (d.key === 'level') {
+    // `unknown` and "no value" only in the lists (2.1, R2).
+    pool = (isSetOp(d.op) ? LEVEL_NAMES : [...LEVELS]).filter((l) => l.includes(t));
+  } else if (counted && (isSetOp(d.op) || d.op === 'contains')) {
+    pool = [];
+    for (const [v, n] of counted.values) {
+      if (v === null) continue;
+      counts.set(v, n);
+      if (v.toLowerCase().includes(t)) pool.push(v);
+    }
+    counts.set(null, counted.null);
+  } else pool = suggestsFor(d.key, d.op) ? suggestions.slice() : [];
   const out: Option[] = [];
-  if (typed !== '' && !pool.includes(typed)) out.push({ kind: 'value', value: typed, selected: d.values.includes(typed), typed: true });
-  for (const v of pool) out.push({ kind: 'value', value: v, selected: d.values.includes(v), typed: false });
-  if (isSetOp(d.op)) out.push({ kind: 'value', value: null, selected: d.values.includes(null), typed: false });
+  const opt = (value: string | null, isTyped: boolean): Option => {
+    const o: Option = { kind: 'value', value, selected: d.values.includes(value), typed: isTyped };
+    const n = counts.get(value);
+    if (n !== undefined) o.count = n;
+    return o;
+  };
+  if (typed !== '' && !pool.includes(typed)) out.push(opt(typed, true));
+  for (const v of pool) out.push(opt(v, false));
+  if (isSetOp(d.op)) out.push(opt(null, false));
   return out;
 }
 
@@ -157,7 +177,8 @@ export function conditionOf(d: Extract<Draft, { stage: 'value' }>, extra?: strin
   if (isSetOp(d.op)) {
     const values = d.values.slice();
     if (extra !== undefined && !values.includes(extra)) values.push(extra);
-    if (values.length === 0 && d.text !== '') values.push(d.text);
+    // Enter with typed text takes that text along with the values already chosen.
+    if (extra === undefined && d.text !== '' && !values.includes(d.text)) values.push(d.text);
     if (values.length === 0) return { error: 'Choose or type a value.' };
     return { condition: { key: d.key, op: d.op, values } };
   }

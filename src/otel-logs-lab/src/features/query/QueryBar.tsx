@@ -4,7 +4,7 @@
 import { useAddressState } from '../../state/store';
 import { useQueryModel } from '../../state/query';
 import { ConditionBuilder } from './ConditionBuilder';
-import { useMarks } from './outcome';
+import { useMarks } from '../../state/outcome';
 import { TextBox } from './TextBox';
 
 export function QueryBar() {

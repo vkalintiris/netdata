@@ -12,7 +12,9 @@ import type { FieldsAnswer, OpName, Requests, SuggestAnswer } from '../../api/wi
 import { TooltipProvider } from '../../components/ui/Tooltip';
 import { addressStore } from '../../state/store';
 import { FieldNamesProvider } from '../../state/fieldnames';
-import { outcomeStore } from './outcome';
+import { openConditionBuilder } from '../../state/actions';
+import { outcomeStore } from '../../state/outcome';
+import { StatsProvider } from '../../state/stats';
 import { QueryBar } from './QueryBar';
 import { SUGGEST_DEBOUNCE_MS } from './ConditionBuilder';
 
@@ -68,11 +70,13 @@ async function open(search: string) {
   await act(async () =>
     root!.render(
       <PartsEnvProvider env={env}>
-        <FieldNamesProvider>
-          <TooltipProvider>
-            <QueryBar />
-          </TooltipProvider>
-        </FieldNamesProvider>
+        <StatsProvider>
+          <FieldNamesProvider>
+            <TooltipProvider>
+              <QueryBar />
+            </TooltipProvider>
+          </FieldNamesProvider>
+        </StatsProvider>
       </PartsEnvProvider>,
     ),
   );
@@ -126,13 +130,16 @@ describe('QueryBar', () => {
     // Values are offered on entering the stage; then, debounced, one `suggest` for the last term only.
     expect(calls.filter((c) => c.op === 'suggest').map((c) => (c.request as Requests['suggest']).term)).toEqual(['', '/p']);
     expect(options()).toEqual(['“/p”', '/pay', '/play', 'no value']);
+    // Nothing is highlighted until the arrows move.
+    expect(active()).toBeUndefined();
+    await key(input(), 'ArrowDown');
     await key(input(), 'ArrowDown');
     expect(active()).toBe('/pay');
     await key(input(), 'Enter');
     await type(input(), 'cart');
     await settle(SUGGEST_DEBOUNCE_MS + 20);
-    // The typed text comes first, so that Enter takes exactly what was typed; a suggestion is one arrow away.
-    expect([active(), options()]).toEqual(['“cart”', ['“cart”', '/cart', 'no value']]);
+    expect([active(), options()]).toEqual([undefined, ['“cart”', '/cart', 'no value']]);
+    await key(input(), 'ArrowDown');
     await key(input(), 'ArrowDown');
     await key(input(), 'Enter');
     expect(el.querySelector('[data-testid=draft]')?.textContent).toContain('/pay×/cart×');
@@ -180,7 +187,7 @@ describe('QueryBar', () => {
     await type(input(), 'level');
     await key(input(), 'Enter');
     await key(input(), 'Enter');
-    expect(options()).toEqual(['“level”', 'trace', 'debug', 'info', 'warn', 'error', 'fatal', 'unknown', 'no value'].slice(1));
+    expect(options()).toEqual(['trace', 'debug', 'info', 'warn', 'error', 'fatal', 'unknown', 'no value']);
     await key(input(), 'ArrowUp');
     await key(input(), 'Enter');
     await key(input(), 'Enter');
@@ -197,7 +204,7 @@ describe('QueryBar', () => {
     const query = { after: q.window.after, before: q.window.before, where: q.address.w, text: { value: 'timeout', match: 'contains', scope: 'body' } as const };
     await act(async () => {
       outcomeStore.publish('chart', { query, searched: ['text', 'attributes.user.id'], refusal: null });
-      outcomeStore.publish('list', { query, searched: [], refusal: { message: 'the regular expression does not compile', at: '/query/where/1/value' } });
+      outcomeStore.publish('list', { query, searched: [], refusal: { code: 'invalid_regex', message: 'the regular expression does not compile', at: '/query/where/1/value' } });
     });
     const states = [...el.querySelectorAll('[data-chip]')].map((c) => (c as HTMLElement).dataset.state);
     expect(states).toEqual(['ok', 'error']);
@@ -219,19 +226,69 @@ describe('QueryBar', () => {
   it('writes the free text and its switches, and says what is searched', async () => {
     await open('');
     const text = el.querySelector('[data-testid=query-text]') as HTMLInputElement;
-    await type(text, 'timeout');
-    expect(el.querySelector('[data-testid=text-says]')?.textContent).toContain('“timeout” inside the body');
-    expect(new URLSearchParams(location.search).get('q')).toBeNull();
-    await key(text, 'Enter');
-    expect(new URLSearchParams(location.search).get('q')).toBe('timeout');
+    const says = () => el.querySelector('[data-testid=text-says]')?.textContent;
+    const pressed = (group: string) => el.querySelector(`[aria-label="${group}"] [aria-pressed=true]`)?.textContent;
     const steps = window.history.length;
+    // With no text the switches change no question: no history step, nothing in the address yet.
     await act(async () => (el.querySelector('[aria-label="Search in"] button:last-child') as HTMLElement).click());
     await act(async () => (el.querySelector('[aria-label="Match"] button:last-child') as HTMLElement).click());
-    const sp = new URLSearchParams(location.search);
-    expect([sp.get('qs'), sp.get('qm')]).toEqual(['all', 'equals']);
-    expect(window.history.length).toBe(steps + 2);
-    expect(el.querySelector('[data-testid=text-says]')?.textContent).toContain('a value of any field that is exactly “timeout”');
+    expect([pressed('Search in'), pressed('Match'), window.history.length, location.search.includes('qs=')]).toEqual(['All fields', 'Whole value', steps, false]);
+    await type(text, 'timeout');
+    expect(says()).toBe('Searches every field for a value that is exactly “timeout”: fast.');
+    expect(new URLSearchParams(location.search).get('q')).toBeNull();
+    await key(text, 'Enter');
+    let sp = new URLSearchParams(location.search);
+    expect([sp.get('q'), sp.get('qs'), sp.get('qm'), window.history.length]).toEqual(['timeout', 'all', 'equals', steps + 1]);
+    // With text, a switch changes the question: a history step.
+    await act(async () => (el.querySelector('[aria-label="Match"] button:first-child') as HTMLElement).click());
+    sp = new URLSearchParams(location.search);
+    expect([sp.get('qm'), window.history.length]).toEqual([null, steps + 2]);
+    expect(says()).toBe('Searches every field for “timeout”, ignoring case: slower over long ranges.');
     // The bar asked nothing by itself.
     expect(calls).toEqual([]);
+  });
+
+  it('keeps fast typing after the operator and takes the typed text on Enter', async () => {
+    await open('');
+    await act(async () => input().focus());
+    await settle();
+    // Every key in one batch: no render between them, as with a tool that types faster than React renders.
+    await act(async () => {
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      const typeNow = (v: string) => {
+        set.call(input(), v);
+        input().dispatchEvent(new Event('input', { bubbles: true }));
+      };
+      const keyNow = (k: string) => input().dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+      typeNow('service.name');
+      keyNow('Enter');
+      keyNow('Enter');
+      for (let i = 1; i <= 'gateway'.length; i++) typeNow('gateway'.slice(0, i));
+      keyNow('Enter');
+    });
+    expect(w()).toEqual(['in,resource.attributes.service.name,gateway']);
+  });
+
+  it('focuses the input when an operator is chosen by click, and keeps what is typed', async () => {
+    await open('');
+    await act(async () => input().focus());
+    await type(input(), 'route');
+    await key(input(), 'Enter');
+    await act(async () => input().blur());
+    await act(async () => input().focus());
+    const op = [...el.querySelectorAll('[role=option]')].find((o) => o.textContent === 'is one of') as HTMLElement;
+    await act(async () => op.click());
+    expect(document.activeElement).toBe(input());
+    await type(input(), 'gateway');
+    await key(input(), 'Enter');
+    expect(w()).toEqual(['in,attributes.http.route,gateway']);
+  });
+
+  it('opens the builder for a field when another part of the page asks', async () => {
+    await open('');
+    await act(async () => openConditionBuilder('attributes.http.route'));
+    expect(document.activeElement).toBe(input());
+    expect(el.querySelector('[data-testid=draft]')?.textContent).toContain('http.route');
+    expect(options()).toEqual(['is one of', 'is not (or is missing)', 'contains', 'matches the regular expression']);
   });
 });
