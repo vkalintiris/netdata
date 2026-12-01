@@ -8,9 +8,10 @@ import { ValueMenu } from '../../components/ValueMenu';
 import { Tooltip } from '../../components/ui/Tooltip';
 import { shortName } from '../../lib/fieldpath';
 import { openConditionBuilder } from '../../state/actions';
+import { FIELD_NOTES } from './model';
 
 const iconButton =
-  'shrink-0 rounded px-1 leading-5 text-muted hover:bg-bg hover:text-fg focus-visible:outline-2 focus-visible:outline-accent';
+  'shrink-0 rounded px-0.5 leading-5 text-muted hover:bg-bg hover:text-fg focus-visible:outline-2 focus-visible:outline-accent';
 
 export function FieldRow({
   path,
@@ -34,40 +35,48 @@ export function FieldRow({
   index?: number;
 }) {
   const short = shortName(path);
+  const note = FIELD_NOTES[path];
   return (
-    <div className="flex min-w-0 items-center gap-1" data-testid="field-row" data-path={path}>
-      <Tooltip content={path}>
-        <button
-          type="button"
-          aria-expanded={open}
-          aria-label={`${open ? 'Close' : 'Open'} the values of ${short}`}
-          data-row-index={index}
-          onClick={onToggleOpen}
-          className="flex min-w-0 flex-1 items-center gap-1 rounded px-0.5 text-left hover:bg-bg focus-visible:outline-2 focus-visible:outline-accent"
-        >
-          <span aria-hidden className="w-3 shrink-0 text-center text-muted">
-            {open ? '▾' : '▸'}
+    <div className="flex min-w-0 flex-col" data-testid="field-row" data-path={path}>
+      <div className="flex min-w-0 items-center gap-1">
+        <Tooltip content={path}>
+          <button
+            type="button"
+            aria-expanded={open}
+            aria-label={`${open ? 'Close' : 'Open'} the values of ${short}`}
+            data-row-index={index}
+            onClick={onToggleOpen}
+            className="flex min-w-0 flex-1 items-center gap-1 rounded px-0.5 text-left hover:bg-bg focus-visible:outline-2 focus-visible:outline-accent"
+          >
+            <span aria-hidden className="w-3 shrink-0 text-center text-muted">
+              {open ? '▾' : '▸'}
+            </span>
+            <FieldMark path={path} />
+            <span className="min-w-0 truncate">{short}</span>
+          </button>
+        </Tooltip>
+        {info !== undefined ? (
+          <span className="shrink-0 text-xs tabular-nums text-muted" title={infoTitle}>
+            {info}
           </span>
-          <FieldMark path={path} />
-          <span className="min-w-0 truncate">{short}</span>
+        ) : null}
+        <button type="button" className={iconButton} aria-pressed={pinned} aria-label={`${pinned ? 'Unpin' : 'Pin'} ${short}`} onClick={onTogglePin}>
+          <span aria-hidden>{pinned ? '★' : '☆'}</span>
         </button>
-      </Tooltip>
-      {info !== undefined ? (
-        <span className="shrink-0 text-xs tabular-nums text-muted" title={infoTitle}>
-          {info}
-        </span>
+        <button type="button" className={iconButton} aria-label={`Add a condition on ${short}`} title="Add a condition" onClick={() => openConditionBuilder(path)}>
+          <span aria-hidden>+</span>
+        </button>
+        <ValueMenu fieldKey={path}>
+          <button type="button" className={iconButton} aria-label={`More actions for ${short}`}>
+            <span aria-hidden>⋯</span>
+          </button>
+        </ValueMenu>
+      </div>
+      {note ? (
+        <div className="pl-4 text-xs text-muted" data-testid="field-note">
+          {note}
+        </div>
       ) : null}
-      <button type="button" className={iconButton} aria-pressed={pinned} aria-label={`${pinned ? 'Unpin' : 'Pin'} ${short}`} onClick={onTogglePin}>
-        <span aria-hidden>{pinned ? '★' : '☆'}</span>
-      </button>
-      <button type="button" className={iconButton} aria-label={`Add a condition on ${short}`} title="Add a condition" onClick={() => openConditionBuilder(path)}>
-        <span aria-hidden>+</span>
-      </button>
-      <ValueMenu fieldKey={path}>
-        <button type="button" className={iconButton} aria-label={`More actions for ${short}`}>
-          <span aria-hidden>⋯</span>
-        </button>
-      </ValueMenu>
     </div>
   );
 }

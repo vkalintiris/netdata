@@ -10,10 +10,14 @@ Read the browser console at every step: an error there fails the step.
 ## 1. The default panel
 
 1. Open `BASE/?v=1&H` and wait for the list.
-   - The panel shows three sections: "Pinned and opened", "Fields of the N loaded rows" (N is the number of rows
+   - The panel shows three sections: "Pinned", "Fields of the N loaded rows" (N is the number of rows
      the list holds), and a folded "All fields in the files of the range".
    - Pinned shows, in order: `level`, `service.name`, then `host.name`, `k8s.namespace.name`, `k8s.pod.name`,
      `k8s.container.name` (the fake has them). Each has its level mark (R, ·) and a share such as "100%".
+   - Under `level` one line reads "derived: from the severity number, else the severity text".
+   - None of the pinned fields is listed again in "Fields of the N loaded rows"; that section says "Pinned fields
+     are listed above". In the loaded rows, `severity_text` and `severity_number` each have one line saying they
+     are as sent and how `level` uses them.
    - Hovering a name shows its full path (`resource.attributes.service.name`).
    - "Fields of the N loaded rows" says "Share of the N loaded rows that carry each field; not the whole range"
      and lists fields with a share, most common first. At most 30 show, then "Show all M".
@@ -26,7 +30,9 @@ Read the browser console at every step: an error there fails the step.
 ## 2. Opened fields
 
 1. Click `level` in Pinned.
-   - Its row shows ▾; under it: "In X of Y matching records (P%)", values with counts and a bar each,
+   - Its row shows ▾; under it: "In X of Y matching records (P%)" where Y is the chart's total exactly (compare
+     with the chart's header). If Y differs from the chart's total, the sentence says why ("counted later than
+     the chart, which shows T"): never two numbers side by side without a reason, values with counts and a bar each,
      `error`, `warn`, `info`… and "no value" when some records have no level; then "complete".
    - The address has `open=level`.
 2. Open the value menu of `error` (click it, or focus it and press Enter).
@@ -57,6 +63,26 @@ Read the browser console at every step: an error there fails the step.
    the loaded rows) is not produced by the fake's data; the unit test
    `FieldsPanel.test.tsx` ("countable only in some parts") covers it.
 
+## 3b. Opened where it is, one scroll area, whole names
+
+1. Open `BASE/?v=1&H`, scroll the panel down to a field near the end of "Fields of the N loaded rows" and click
+   it.
+   - Its values open right under it, where you clicked; nothing moves to the top; the panel does not jump.
+2. Show "All fields", scroll down to the Body group and open a field there.
+   - Its values open under its row inside the long list; rows below it move down; scrolling on keeps every
+     row in place.
+3. Scroll with the mouse wheel over the panel from the top to the end of "All fields".
+   - There is one scroll bar, the panel's. No list scrolls inside it.
+4. Open `BASE/?v=1&H&open=attributes.nope`.
+   - Under Pinned: "Opened, not in the lists below:" with `nope` and its state.
+5. Widen the panel (when the frame lets it) and look at long names such as `k8s.container.name` and
+   `app.config.k123`.
+   - With room, names are whole. In a narrow panel a cut name ends with "…", and hovering it shows the whole
+     path.
+6. Open `BASE/?v=1&H&pin=level` and show All fields; find `service.name` in Resource.
+   - It reads "1 unnamed" (tooltip: "one service sends records without a service name") or "all", never
+     "35/36".
+
 ## 4. One `stats` request for the chart and the opened fields
 
 1. Open `BASE/__fake/counts?reset=1`, then `BASE/?v=1&F&open=level&open=resource.attributes.host.name` and wait
@@ -64,7 +90,7 @@ Read the browser console at every step: an error there fails the step.
    - `BASE/__fake/counts`: `stats.first` is 1.
 2. Open a third field: click `service.name` in Pinned.
    - `stats.first` is 2: the field opened later asked alone (network: its body has only that key and no
-     `timeline`).
+     `timeline`). Its values open under its row in Pinned.
 3. Close `level` (click it again).
    - No new request; its block goes away.
 
@@ -105,14 +131,13 @@ Read the browser console at every step: an error there fails the step.
 5. Add a condition on the service (`service.name is one of` two services through the query bar).
    - A new `fields` request with that `where`; the summary adds "(only the files of service a, b)".
 6. Keyboard: Tab into the list, then Arrow Down and Up, Home and End move between rows and scroll; Enter on a
-   group folds it; Enter on a field opens it (its values show under "Pinned and opened", and a screen reader
-   hears "… opened: its values are shown under Pinned and opened").
+   group folds it; Enter on a field opens it, with its values under its row in the list.
 
 ## 8. Row actions
 
 1. On `http.route` in the loaded rows' section, press the ☆ button.
-   - It becomes ★; the field shows under Pinned after the defaults; the address `pin` lists the shown
-     defaults and `attributes.http.route` (not the defaults the range lacks).
+   - It becomes ★; the field moves to Pinned after the defaults and leaves the list below; the address `pin`
+     lists the shown defaults and `attributes.http.route` (not the defaults the range lacks).
 2. Its ⋯ menu: "Show as column" adds `cols=attributes.http.route` (the list's table shows it); "Copy name" copies
    the full path.
 3. Press its + button ("Add a condition on http.route").
