@@ -57,6 +57,11 @@
 //! - stats — the statistics of the new `stats` operation ([`count`]): the
 //!   matches over time and the values of keys, in one pass over a call's
 //!   files. Not used by [`run`].
+//! - suggest — the completion of one key's values for the new `suggest`
+//!   operation ([`SuggestWalk`]): the traces engine's suggestion mechanism
+//!   with the logs rule for matching and order. Not used by [`run`].
+//! - record — one record by its identity, whole ([`read_record`]), for the
+//!   new `record` operation. Not used by [`run`].
 //! - identity — [`RecordId`]: a record's identity, stable from a WAL's tail
 //!   through its chunks to its sealed file, and [`FileRows`], which gives
 //!   and finds it at each stage. Not used by [`run`].
@@ -83,9 +88,11 @@ pub(crate) mod merge;
 mod open;
 mod page;
 mod query;
+mod record;
 mod result;
 mod rows;
 mod stats;
+mod suggest;
 mod wal_scan;
 mod workers;
 
@@ -104,6 +111,7 @@ pub use filter::{
 pub use identity::{FileRows, PartTimes, RecordId, RowAt};
 pub use page::PageShard;
 pub use query::{Anchor, Direction, LogsQuery, LogsQueryBuilder};
+pub use record::{RecordError, read_record};
 pub use result::LogsData;
 pub use rows::{
     LogRow, RowLevel, RowScope, RowsAnchor, RowsError, RowsPage, RowsQuery, RowsWalk, TimeSource,
@@ -112,4 +120,5 @@ pub use stats::{
     BucketCounts, KeyValues, Stats, StatsError, StatsQuery, TimelineAsk, TimelineCounts, Uncounted,
     count, first_call_files,
 };
+pub use suggest::{SuggestError, SuggestWalk, SuggestedValue, Suggestions, suggest_levels};
 pub use wal_scan::{FlattenedScanError, RowColumns, WalScan};

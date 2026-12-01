@@ -302,6 +302,17 @@ impl WalScan {
         &self.fields
     }
 
+    /// The distinct values of `field` in the scanned rows, in scan order;
+    /// `None` when no row carries it.
+    pub fn field_values(&self, field: &str) -> Option<Vec<&str>> {
+        let tokens = self.field_tokens.get(field)?;
+        let mut values = Vec::with_capacity(tokens.len());
+        for &t in tokens {
+            values.push(self.pairs[t as usize].value());
+        }
+        Some(values)
+    }
+
     /// The trace and span id of row `position`, or `None` when the scan did
     /// not keep them or the row does not exist.
     pub fn row_ids(&self, position: u32) -> Option<(sfst::TraceId, sfst::SpanId)> {
