@@ -10,6 +10,7 @@ import type { Window } from '../../api/wire';
 import type { Zone } from '../../lib/time';
 import { edgeAt } from './grid';
 import { useMarkedInstant } from './marker';
+import { axisLabels } from './words';
 import type { ChartModel } from './model';
 
 export interface PlotProps {
@@ -52,6 +53,22 @@ function compact(n: number): string {
   return String(n);
 }
 
+/** Words on the plot, on a backing of the page's colour so that bars and hatching under them do not hide them. */
+function label(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, baseline: 'top' | 'bottom', font: string, color: string): void {
+  ctx.font = font;
+  ctx.textBaseline = baseline;
+  // uPlot leaves the alignment of its last axis label on the context.
+  ctx.textAlign = 'left';
+  const w = ctx.measureText(text).width;
+  const h = parseFloat(font) * 1.3;
+  ctx.globalAlpha = 0.85;
+  ctx.fillStyle = css('--lab-bg');
+  ctx.fillRect(x - 2, baseline === 'top' ? y - 1 : y - h + 1, w + 4, h);
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = color;
+  ctx.fillText(text, x, y);
+}
+
 function draw(u: uPlot, p: Live): void {
   const { ctx } = u;
   const { left, top, width, height } = u.bbox;
@@ -84,12 +101,6 @@ function draw(u: uPlot, p: Live): void {
     ctx.lineTo(x0, bottom);
     ctx.stroke();
     ctx.setLineDash([]);
-    if (x1 - x0 > 80 * dpr) {
-      ctx.fillStyle = muted;
-      ctx.font = font;
-      ctx.textBaseline = 'top';
-      ctx.fillText('may still grow', x0 + 4 * dpr, top + 2 * dpr);
-    }
   }
 
   const m = p.model;
@@ -149,6 +160,12 @@ function draw(u: uPlot, p: Live): void {
     });
   }
 
+  // The band's words go over the bars, on the page's colour, so that tall bars do not hide them.
+  if (p.settledBefore !== null && p.settledBefore < p.window.before) {
+    const x0 = x(Math.max(p.settledBefore, p.window.after));
+    if (x(p.window.before) - x0 > 80 * dpr) label(ctx, 'may still grow', x0 + 4 * dpr, top + 2 * dpr, 'top', font, muted);
+  }
+
   // The part of the range not yet counted: hatched.
   const edge = p.countedAfter ?? p.window.before;
   if (edge > p.window.after) {
@@ -169,12 +186,7 @@ function draw(u: uPlot, p: Live): void {
     }
     ctx.stroke();
     ctx.restore();
-    if (x1 - x0 > 90 * dpr) {
-      ctx.fillStyle = muted;
-      ctx.font = font;
-      ctx.textBaseline = 'bottom';
-      ctx.fillText('not counted yet', x0 + 4 * dpr, bottom - 2 * dpr);
-    }
+    if (x1 - x0 > 90 * dpr) label(ctx, 'not counted yet', x0 + 4 * dpr, bottom - 2 * dpr, 'bottom', font, muted);
   }
 
   if (p.marked !== null && p.marked >= p.window.after && p.marked < p.window.before) {
@@ -238,7 +250,7 @@ export function Plot(props: PlotProps) {
         x: { time: true, range: () => [live.current.window.after, live.current.window.before] },
         y: { range: () => [0, Math.max(1, yMax(live.current.model) * 1.08)] },
       },
-      axes: [axis({}), axis({ size: 44, values: (_u, splits) => splits.map(compact) })],
+      axes: [axis({ values: (_u, splits, _i, _space, incr) => axisLabels(splits, incr, zone) }), axis({ size: 44, values: (_u, splits) => splits.map(compact) })],
       series: [{}, { paths: () => null, points: { show: false } }],
       hooks: {
         draw: [(u) => draw(u, live.current)],

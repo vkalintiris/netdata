@@ -159,7 +159,7 @@ describe('the chart', () => {
     const ids = legend().map((x) => x.id);
     expect(ids.filter((id) => id.startsWith('value='))).toHaveLength(8);
     expect(ids.slice(-4)).toEqual(['other', 'none', 'unlisted', 'uncounted']);
-    expect(text('chart-issues')).toMatch(/^incomplete, in the counted range \(all 3 days\): .*could not be counted by user\.id/);
+    expect(text('chart-issues')).toMatch(/^In the counted range: .*in at least .*could not be counted by user\.id/);
     // The values beyond the 200 listed are a series of their own: the bars stay a partition.
     expect(q('chart-overlap')).toBeNull();
     expect(q('chart-short')).toBeNull();
@@ -184,6 +184,8 @@ describe('the chart', () => {
     expect(counts.some((c) => Number(c) >= 1000)).toBe(true);
     expect(counts.every((c) => /^\d*$/.test(c))).toBe(true);
     expect(document.body.textContent).toContain('blank cells: not counted yet');
+    // Each row's button says which bar it opens, for a screen reader.
+    expect(table.querySelector('tbody tr button')!.getAttribute('aria-label')).toMatch(/^Open the list at \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC to /);
   });
 
   it('follows the live head: the slid window, the dropped buckets, and when it was counted', async () => {

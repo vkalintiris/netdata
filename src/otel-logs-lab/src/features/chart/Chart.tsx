@@ -17,13 +17,13 @@ import { Legend, Swatch } from './Legend';
 import { buildModel, shown, TOP_CHOICES, TOP_VALUES } from './model';
 import { Plot } from './Plot';
 import { TableView } from './TableView';
-import { barNotes, issueLines, liveWords, spanText } from './words';
+import { barNotes, issueLines, liveWords, sharedWords, spanText } from './words';
 
 const HEIGHT = 140;
 
 export function Chart() {
   const query = useQuery();
-  const { zone, order } = useAddress();
+  const { zone, order, paused } = useAddress();
   const [own, setOwn] = useOwnParams('chart');
   const by = own.by === '' ? undefined : own.by;
   // Not in the address yet (no parameter for it): kept while the page is open.
@@ -75,19 +75,22 @@ export function Chart() {
   const running = s.kind === 'loading' || s.kind === 'busy' || (s.kind === 'counting' && s.waiting === null);
   const waiting = s.kind === 'counting' && s.waiting !== null;
   const done = s.kind === 'complete' || s.kind === 'incomplete';
-  const issues = issueLines(v.issues, by, win, covered, done);
+  const issues = issueLines(v.issues, by);
+  const shared = sharedWords(v.sharedWith);
   const countedAfter = done ? win.after : (covered?.after ?? null);
   const hovered = hover && model ? model.bars[hover.index] : undefined;
+  // While live the slid window's length drifts by seconds ("15.1 minutes"); the line names the range asked.
+  const lineWindow = v.head ? query : win;
 
   return (
     <div className="flex flex-col gap-1" data-testid="chart" data-state={s.kind} data-total={total ?? ''}>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <span className="text-xs text-muted">Matches</span>
-        <span className="text-lg font-semibold tabular-nums" data-testid="chart-total" aria-live="polite">
+        <span className="text-lg font-semibold tabular-nums" data-testid="chart-total">
           {totalWords(total, s, win, covered)}
         </span>
         <ByPicker by={own.by === '' ? 'level' : own.by} onPick={(key) => setOwn({ by: key })} />
-        {by !== undefined && by !== 'level' ? (
+        {by !== undefined && by !== 'level' && model?.series.some((sr) => sr.kind === 'value') ? (
           <div className="flex overflow-hidden rounded border border-line text-xs" role="group" aria-label="Values shown">
             {TOP_CHOICES.map((n) => (
               <button key={n} type="button" aria-pressed={top === n} className={`px-1.5 ${top === n ? 'bg-accent text-accent-fg' : ''}`} onClick={() => setTop(n)}>
@@ -157,7 +160,7 @@ export function Chart() {
       </div>
 
       <div className="flex flex-wrap items-center gap-2 text-xs text-muted" data-testid="chart-line" data-waiting={s.kind === 'counting' ? (s.waiting ?? '') : ''}>
-        <span>{progressWords({ state: s, window: win, covered, estimateMs: v.estimateMs, hasData })}</span>
+        <span>{progressWords({ state: s, window: lineWindow, covered, estimateMs: v.estimateMs, hasData })}</span>
         {running ? (
           <button type="button" className="rounded border border-line px-1 text-fg" onClick={v.stop}>
             Stop
@@ -173,11 +176,12 @@ export function Chart() {
             Retry
           </button>
         ) : null}
-        {v.sharedWith.length > 1 && (running || waiting) ? <span>(also the counts of the open fields)</span> : null}
+        {shared !== null && (running || waiting) ? <span>{shared}</span> : null}
       </div>
-      {v.head ? (
+      {/* Until the whole range is counted, the line above says what the chart covers. */}
+      {v.head && done ? (
         <p className="text-xs text-muted" data-testid="chart-live">
-          {liveWords(v.head, win, zone)}
+          {liveWords(v.head, win, zone, paused)}
         </p>
       ) : null}
       {issues.length > 0 ? (
