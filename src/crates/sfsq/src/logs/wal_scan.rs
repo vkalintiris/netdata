@@ -11,9 +11,9 @@
 //! Consumers: [`run`](super::run) scans a `LogSource::Tail` once with
 //! [`scan_flattened_range`](WalScan::scan_flattened_range), takes its
 //! statistics with [`evaluate`](WalScan::evaluate) and its page candidates
-//! with [`page_shard`](WalScan::page_shard) from that scan, and keeps the
-//! scan for [`materialize_rows`](WalScan::materialize_rows) while one of
-//! its cursors is in the page. The whole-file
+//! with [`page_shard`](WalScan::page_shard) from that scan, and keeps only
+//! the rows of those candidates ([`keep_rows`](WalScan::keep_rows)) while
+//! one of its cursors is in the page. The whole-file
 //! [`scan_flattened`](WalScan::scan_flattened) is the equivalence
 //! harness's entry point (tests/ng_wal_equivalence.rs).
 //!
@@ -298,19 +298,51 @@ impl WalScan {
                 // caller's `zip(positions, rows)` and corrupt the page —
                 // fail fast instead.
                 let row = &self.rows[pos as usize];
-                sfst::MaterializedRow {
-                    timestamp_ns: row.ts_ns,
-                    fields: self
-                        .row_tokens(row)
-                        .iter()
-                        .map(|&t| {
-                            let pair = &self.pairs[t as usize];
-                            (pair.field().to_string(), pair.value().to_string())
-                        })
-                        .collect(),
-                }
+                materialize_row(&self.pairs, &self.tokens, row)
             })
             .collect()
+    }
+
+    /// Keep the rows at `positions` (insertion indices of this scan) with
+    /// only the pairs they carry, so that the scan can be dropped and the
+    /// rows still materialized ([`TailRows::materialize_rows`]). What is
+    /// kept follows the number of positions, not the length of the tail.
+    pub(super) fn keep_rows(&self, positions: &[u32]) -> TailRows {
+        let mut kept_positions = positions.to_vec();
+        kept_positions.sort_unstable();
+        kept_positions.dedup();
+
+        let mut pairs: Vec<Pair> = Vec::new();
+        let mut tokens: Vec<u32> = Vec::new();
+        let mut rows: Vec<Row> = Vec::with_capacity(kept_positions.len());
+        // Scan token -> token of the kept pairs.
+        let mut renumbered: FxHashMap<u32, u32> = FxHashMap::default();
+        for &pos in &kept_positions {
+            let row = &self.rows[pos as usize];
+            let start = tokens.len() as u32;
+            for &t in self.row_tokens(row) {
+                let kept = *renumbered.entry(t).or_insert_with(|| {
+                    let pair = &self.pairs[t as usize];
+                    pairs.push(Pair {
+                        kv: pair.kv.clone(),
+                        eq: pair.eq,
+                    });
+                    (pairs.len() - 1) as u32
+                });
+                tokens.push(kept);
+            }
+            rows.push(Row {
+                ts_ns: row.ts_ns,
+                start,
+                end: tokens.len() as u32,
+            });
+        }
+        TailRows {
+            positions: kept_positions,
+            pairs,
+            tokens,
+            rows,
+        }
     }
 
     /// Evaluate `query` into a [`LogsShard`] — the row-scan counterpart
@@ -472,6 +504,49 @@ impl WalScan {
         }
 
         Ok(set)
+    }
+}
+
+/// Some rows of a [`WalScan`] and the pairs they carry, addressed by their
+/// insertion index in the scan ([`WalScan::keep_rows`]).
+pub(super) struct TailRows {
+    /// The kept rows' insertion indices in the scan, ascending; `rows[i]`
+    /// is the row at `positions[i]`.
+    positions: Vec<u32>,
+    pairs: Vec<Pair>,
+    tokens: Vec<u32>,
+    rows: Vec<Row>,
+}
+
+impl TailRows {
+    /// Materialize kept rows by their insertion index in the scan, exactly
+    /// as [`WalScan::materialize_rows`] does over the whole scan.
+    pub(super) fn materialize_rows(&self, positions: &[u32]) -> Vec<sfst::MaterializedRow> {
+        let mut rows = Vec::with_capacity(positions.len());
+        for &pos in positions {
+            // Fail fast like `WalScan::materialize_rows`: skipping a row
+            // would misalign the caller's `zip(positions, rows)`.
+            let Ok(at) = self.positions.binary_search(&pos) else {
+                panic!("tail row {pos} was not kept for the page");
+            };
+            rows.push(materialize_row(&self.pairs, &self.tokens, &self.rows[at]));
+        }
+        rows
+    }
+}
+
+/// A row's pairs in stored (stream) order, duplicates kept, to match the
+/// SFST path.
+fn materialize_row(pairs: &[Pair], tokens: &[u32], row: &Row) -> sfst::MaterializedRow {
+    let row_tokens = &tokens[row.start as usize..row.end as usize];
+    let mut fields = Vec::with_capacity(row_tokens.len());
+    for &t in row_tokens {
+        let pair = &pairs[t as usize];
+        fields.push((pair.field().to_string(), pair.value().to_string()));
+    }
+    sfst::MaterializedRow {
+        timestamp_ns: row.ts_ns,
+        fields,
     }
 }
 

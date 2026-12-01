@@ -4,9 +4,10 @@
 //! compiled once, and the statistics and the page candidates read through
 //! one [`sfst::DecodedChunks`]; then the reader, the decoded chunks and what
 //! was read are dropped. A WAL tail is row-scanned once and the same scan
-//! gives both. The open file (or the scan) leaves with the candidates, and
-//! the running page ([`RunningPage`](super::page::RunningPage)) keeps it
-//! only while one of the source's cursors is in the page.
+//! gives both. The open file (or the candidates' rows, kept from the scan)
+//! leaves with the candidates, and the running page
+//! ([`RunningPage`](super::page::RunningPage)) keeps it only while one of
+//! the source's cursors is in the page.
 //!
 //! The page work is skipped where it cannot change the page:
 //!
@@ -30,7 +31,7 @@ use super::cursor::{Cursor, Part};
 use super::engine::{LogSource, SfstCandidate, WalTail};
 use super::open;
 use super::page::{PageShard, RowSource, SourceKey, beyond_anchor, beyond_boundary};
-use super::query::LogsQuery;
+use super::query::{Direction, LogsQuery};
 use super::wal_scan::WalScan;
 
 /// What a source's page work needs besides the query.
@@ -264,10 +265,10 @@ fn sfst_candidates(
 }
 
 /// Evaluate a WAL tail: one row scan gives its statistics and its page
-/// candidates, and the scan serves its rows if one makes the page. A scan
-/// that fails contributes nothing; a failure computing the candidates skips
-/// them. A tail has no summary to place it in time, so only the
-/// no-match rule applies to it.
+/// candidates, and the rows of those candidates, kept from the scan, serve
+/// the page if one makes it. A scan that fails contributes nothing; a
+/// failure computing the candidates skips them. A tail has no summary to
+/// place it in time, so only the no-match rule applies to it.
 fn tail(tail: &WalTail, query: &LogsQuery, page: Option<&PageWork>) -> Evaluated {
     let scan = match WalScan::scan_flattened_range(&tail.path, tail.range) {
         Ok(scan) => scan,
@@ -299,6 +300,28 @@ fn tail(tail: &WalTail, query: &LogsQuery, page: Option<&PageWork>) -> Evaluated
             return Evaluated { shard, page: None };
         }
     };
+    // The page can take only rows of these candidates: keep those and
+    // drop the scan here, so a query does not hold whole tails while its
+    // page fills. A candidate farther from the anchor than the running
+    // page's boundary has `limit` nearer cursors already, and the boundary
+    // only moves nearer, so it can never be a row of the page: its row is
+    // not kept. The candidates themselves are all folded, as they may still
+    // set the has-more flag.
+    let boundary = (work.boundary)();
+    let mut positions = Vec::with_capacity(candidates.cursors.len());
+    for cursor in &candidates.cursors {
+        let beyond = match (boundary, query.direction) {
+            (None, _) => false,
+            (Some(b), Direction::Backward) => *cursor < b,
+            (Some(b), Direction::Forward) => *cursor > b,
+        };
+        // Closest to the anchor first: the rest are beyond too.
+        if beyond {
+            break;
+        }
+        positions.push(cursor.position);
+    }
+    let rows = scan.keep_rows(&positions);
     Evaluated {
         shard,
         page: Some(Candidates {
@@ -307,7 +330,7 @@ fn tail(tail: &WalTail, query: &LogsQuery, page: Option<&PageWork>) -> Evaluated
                 file_seq: tail.file_seq,
                 part: Part::Tail,
             },
-            rows: RowSource::Tail(scan),
+            rows: RowSource::Tail(rows),
         }),
     }
 }

@@ -9,8 +9,9 @@
 //! gate only; header/CRC/decode-error paths are not pinned anywhere) and
 //! the tail-vs-SFST
 //! equivalence over identical frames — both live in the property harness
-//! `sfsq/tests/ng_wal_equivalence.rs`. `page_shard` / `materialize_rows`
-//! have no unit coverage in this file either.
+//! `sfsq/tests/ng_wal_equivalence.rs`. `page_shard` has no unit coverage
+//! in this file either; `materialize_rows` is pinned only as the reference
+//! the kept rows of `keep_rows` must equal.
 //!
 //! Pins:
 //!
@@ -414,4 +415,33 @@ fn field_table_tiers_and_order_match_the_indexer_rule() {
             ("high", 1000, FieldTier::High),
         ]
     );
+}
+
+#[test]
+fn kept_rows_materialize_as_the_whole_scan_does() {
+    // Rows with a duplicate pair, pairs shared across rows, and positions
+    // asked unsorted and repeated: the kept rows give the same fields in
+    // the same order as the scan.
+    let scan = scan_from(&[
+        (5, &["level=info", "host=a", "level=info"]),
+        (3, &["level=warn", "host=b"]),
+        (9, &["level=info", "host=a", "msg=x=y"]),
+        (1, &["host=c"]),
+        (7, &["level=error", "host=b", "msg="]),
+    ]);
+    let kept = scan.keep_rows(&[4, 0, 2, 4]);
+    for positions in [&[0u32, 2, 4][..], &[4, 0], &[2], &[4, 4, 0]] {
+        assert_eq!(
+            kept.materialize_rows(positions),
+            scan.materialize_rows(positions),
+            "{positions:?}"
+        );
+    }
+}
+
+#[test]
+#[should_panic(expected = "was not kept")]
+fn a_row_not_kept_is_not_materialized() {
+    let scan = scan_from(&[(5, &["level=info"]), (3, &["level=warn"])]);
+    scan.keep_rows(&[0]).materialize_rows(&[1]);
 }
