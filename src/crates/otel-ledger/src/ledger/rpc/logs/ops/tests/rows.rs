@@ -64,7 +64,7 @@ async fn rows_answers_a_page_with_shared_resources_and_scopes() {
             "complete": false,
             "covered": {"after": T + 43, "before": T + 100},
             "next": {"v": 1, "op": "rows", "query": rows_fingerprint("backward"),
-                     "before": T + 43, "files": 0},
+                     "at": id(&payments(), 3, 42, 0), "before": T + 43, "files": 0},
             "remaining": {"files": 4, "bytes": 0},
             "settled_before": 0,
             "searched": [],
@@ -89,7 +89,8 @@ async fn rows_answers_a_page_with_shared_resources_and_scopes() {
 }
 
 // The existing request is the oracle: walked page by page to the end of the
-// window, both give the same records (see `offline::rows_check`).
+// window, both give the same records (see `offline::rows_check`, which
+// continues with the answer's `next` alone).
 #[tokio::test]
 async fn rows_walked_page_by_page_return_what_the_existing_request_returns() {
     let (old, ops) = both(generated().0);
@@ -209,7 +210,10 @@ type Part = (u64, u64, Vec<u64>, bool);
 /// The parts of a question asked with `body` until complete: per call the
 /// covered part (from `T`), the rows' times (from `T`), and `complete`; and
 /// every row's id in order.
-async fn parts(handler: &LogsOpsHandler, body: Value) -> (Vec<Part>, Vec<String>) {
+///
+/// With `by_anchor` each call also carries the last row's id as its anchor;
+/// without, the answer's `next` alone continues.
+async fn parts(handler: &LogsOpsHandler, body: Value, by_anchor: bool) -> (Vec<Part>, Vec<String>) {
     let mut parts = Vec::new();
     let mut ids = Vec::new();
     let mut anchor: Option<Value> = None;
@@ -231,7 +235,9 @@ async fn parts(handler: &LogsOpsHandler, body: Value) -> (Vec<Part>, Vec<String>
             let t: u64 = row["t"].as_str().unwrap().parse().unwrap();
             times.push(t / NS - T);
             ids.push(row["id"].as_str().unwrap().to_string());
-            anchor = Some(json!({"id": row["id"]}));
+            if by_anchor {
+                anchor = Some(json!({"id": row["id"]}));
+            }
         }
         let status = &v["status"];
         let complete = status["complete"] == true;
@@ -296,14 +302,15 @@ async fn under_a_tiny_budget_a_question_is_answered_in_parts() {
     for (name, (direction, expected)) in cases {
         let body = json!({"op": "rows", "query": {"after": T, "before": T + 100},
                           "limit": 500, "direction": direction});
-        let tiny = ops_handler(generated().0, None).with_budget(Duration::ZERO);
-        let (got, ids) = parts(&tiny, body.clone()).await;
-        assert_eq!(got, expected, "{name}");
-
         let whole = ops_handler(generated().0, None);
-        let (one, whole_ids) = parts(&whole, body).await;
+        let (one, whole_ids) = parts(&whole, body.clone(), false).await;
         assert_eq!(one.len(), 1, "{name}: one call with a budget");
-        assert_eq!(ids, whole_ids, "{name}");
+        for by_anchor in [false, true] {
+            let tiny = ops_handler(generated().0, None).with_budget(Duration::ZERO);
+            let (got, ids) = parts(&tiny, body.clone(), by_anchor).await;
+            assert_eq!(got, expected, "{name}, by anchor: {by_anchor}");
+            assert_eq!(ids, whole_ids, "{name}, by anchor: {by_anchor}");
+        }
     }
 }
 
@@ -332,15 +339,13 @@ async fn a_page_ends_at_its_byte_budget_and_cuts_long_values() {
                           "max_bytes": max_bytes});
         let handler = &handler;
         async move {
+            // The answer's `next` alone continues.
             let mut out = Vec::new();
-            let mut anchor: Option<Value> = None;
+            let anchor: Option<Value> = None;
             let mut next: Option<Value> = None;
             let mut walk = Walk::new();
             loop {
                 let mut call = body.clone();
-                if let Some(a) = &anchor {
-                    call["anchor"] = a.clone();
-                }
                 if let Some(n) = &next {
                     call["next"] = n.clone();
                 }
@@ -357,7 +362,6 @@ async fn a_page_ends_at_its_byte_budget_and_cuts_long_values() {
                         }
                     }
                     page.push((t / NS - T, len, row["cut"].clone()));
-                    anchor = Some(json!({"id": row["id"]}));
                 }
                 out.push(page);
                 if v["status"]["complete"] == true {
@@ -501,4 +505,109 @@ async fn pages_both_ways_from_one_anchor_partition_the_rows() {
         backward.extend(forward);
         assert_eq!(backward, all, "{name}");
     }
+}
+
+/// Three files (two sealed, one write-ahead with chunks and a tail) whose
+/// records crowd one nanosecond (second 50) and one second (51, at
+/// nanoseconds that repeat across the files).
+fn crowded() -> TenantRegistries {
+    let mut tr = registries();
+    let records = |file: i64| -> Vec<Rec> {
+        let mut out = Vec::new();
+        for k in 0..12 {
+            out.push(rec(50, vec![("n", Av::IntValue(file * 100 + k))]));
+            out.push(Rec {
+                at: 51,
+                ns: (k as u64 % 4) * 250_000_000,
+                attributes: vec![("n", Av::IntValue(file * 100 + 50 + k))],
+            });
+        }
+        out
+    };
+    install_sealed(&mut tr, &checkout(), 1, vec![records(1)]);
+    install_sealed(&mut tr, &cart(), 2, vec![records(2)]);
+    let mut frames = Vec::new();
+    for chunk in records(3).chunks(5) {
+        let mut frame = Vec::new();
+        for r in chunk {
+            frame.push(Rec {
+                at: r.at,
+                ns: r.ns,
+                attributes: vec![("n", r.attributes[0].1.clone())],
+            });
+        }
+        frames.push(frame);
+    }
+    install_wal(&mut tr, &payments(), 3, frames);
+    tr
+}
+
+// Pages of two over records crowding one nanosecond and one second across
+// three files, continued with `next` alone: the same records as the
+// existing request, both ways.
+#[tokio::test]
+async fn next_alone_continues_through_a_crowded_second() {
+    let (old, ops) = both(crowded());
+    for forward in [false, true] {
+        let case = crate::ledger::offline::rows_check::Case {
+            after: T as u32,
+            before: (T + 100) as u32,
+            selection: None,
+            forward,
+            anchor_us: None,
+            limit: 2,
+        };
+        let outcome = crate::ledger::offline::rows_check::check(&old, &ops, &case)
+            .await
+            .unwrap();
+        assert_eq!(
+            (outcome.old_rows, outcome.new_rows, outcome.difference),
+            (72, 72, None),
+            "forward: {forward}"
+        );
+    }
+}
+
+// `at` is checked like an anchor's id: a malformed one, one outside the
+// window, and one in a continuation of another operation are refused.
+#[tokio::test]
+async fn a_continuation_with_a_bad_at_is_refused() {
+    let handler = ops_handler(registries(), None);
+    let next = |at: Value| {
+        json!({"v": 1, "op": "rows", "query": rows_fingerprint("backward"), "at": at,
+               "before": T + 50, "files": 4})
+    };
+    let rows = |at: Value| json!({"op": "rows", "query": {"after": T, "before": T + 100}, "next": next(at)});
+    let fields_fingerprint = super::super::wire::fingerprint(&json!([T, T + 100, "default", []]));
+    let cases: HashMap<&str, (Value, &str)> = HashMap::from([
+        (
+            "not an identity",
+            (rows(json!("nope")), "`at` is not the identity of a record"),
+        ),
+        (
+            "outside the window",
+            (
+                rows(json!(id(&checkout(), 1, 200, 0))),
+                "`at` is outside the window of the query",
+            ),
+        ),
+        (
+            "another operation",
+            (
+                json!({"op": "fields", "after": T, "before": T + 100,
+                       "next": {"v": 1, "op": "fields", "query": fields_fingerprint,
+                                "at": id(&checkout(), 1, 5, 0), "before": T + 50, "files": 4}}),
+                "`at` continues a page of rows only",
+            ),
+        ),
+    ]);
+    for (name, (body, message)) in cases {
+        assert_eq!(
+            answer(&handler, body).await,
+            Err(refusal("invalid_next", "/next/at", message)),
+            "{name}"
+        );
+    }
+    let accepted = rows(json!(id(&checkout(), 1, 5, 0)));
+    assert!(answer(&handler, accepted).await.is_ok());
 }

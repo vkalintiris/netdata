@@ -222,6 +222,7 @@ impl LogsOpsHandler {
                 window: window.clone(),
                 direction,
                 anchor,
+                after: request.next.as_ref().and_then(Next::at_id),
                 limit: request.limit,
             },
         );
@@ -370,6 +371,9 @@ impl LogsOpsHandler {
                 v: NEXT_VERSION,
                 op: Op::Rows.name().to_string(),
                 query: request.fingerprint.clone(),
+                // A page that ends on a row continues after it: the
+                // continuation alone is the way to go on.
+                at: page.rows.last().map(|row| row.id.encode()),
                 after,
                 before,
                 files: sfsq::logs::files_for_budget(
@@ -447,6 +451,7 @@ impl CallStatus<'_> {
             v: NEXT_VERSION,
             op: self.op.name().to_string(),
             query: self.fingerprint,
+            at: None,
             after: None,
             before: self.selection.covered.start,
             files: self.next_files,
