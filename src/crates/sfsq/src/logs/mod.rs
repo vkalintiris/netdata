@@ -51,6 +51,9 @@
 //!   files of a window and the part of it they make exact
 //!   ([`select_newest`]), and a taken file's parts ([`FileSource`]). Not used
 //!   by [`run`].
+//! - rows — the page-only walk of the new `rows` operation ([`RowsWalk`]):
+//!   files in the page's direction, each tested against the page's boundary
+//!   before it is read, rows by identity. Not used by [`run`].
 //! - identity — [`RecordId`]: a record's identity, stable from a WAL's tail
 //!   through its chunks to its sealed file, and [`FileRows`], which gives
 //!   and finds it at each stage. Not used by [`run`].
@@ -78,6 +81,7 @@ mod open;
 mod page;
 mod query;
 mod result;
+mod rows;
 mod wal_scan;
 mod workers;
 
@@ -97,4 +101,7 @@ pub use identity::{FileRows, PartTimes, RecordId, RowAt};
 pub use page::PageShard;
 pub use query::{Anchor, Direction, LogsQuery, LogsQueryBuilder};
 pub use result::LogsData;
-pub use wal_scan::{FlattenedScanError, WalScan};
+pub use rows::{
+    LogRow, RowLevel, RowScope, RowsAnchor, RowsError, RowsPage, RowsQuery, RowsWalk, TimeSource,
+};
+pub use wal_scan::{FlattenedScanError, RowColumns, WalScan};

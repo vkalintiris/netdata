@@ -1,0 +1,608 @@
+//! The page-only walk of `rows` ([`sfsq::logs::RowsWalk`]) over real files:
+//! WALs written with the production writer and frame encoding, read at a
+//! stage as the ledger reads them (complete chunks indexed in memory, the
+//! rest a tail) or indexed into sealed files.
+//!
+//! - Paging by identity while the files change stage between pages, in both
+//!   directions, returns every record once, in identity order.
+//! - A full page opens only the files that can hold its rows; a page that
+//!   does not reach the present never reads a write-ahead file's tail.
+//! - Under a budget that lets each call read one wave, the calls' parts join
+//!   without gap or overlap and their rows are the rows of one call.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use file_registry::{FileId, Identity, InstanceId, MachineId, TimestampNs};
+use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
+use opentelemetry_proto::tonic::common::v1::{AnyValue, KeyValue, any_value::Value};
+use opentelemetry_proto::tonic::logs::v1::{LogRecord, ResourceLogs, ScopeLogs};
+use opentelemetry_proto::tonic::resource::v1::Resource;
+use sfsq::logs::{
+    Direction, FileDesc, FileKind, FileSource, IndexedPart, LogsFilter, RecordId, RowsAnchor,
+    RowsPage, RowsQuery, RowsWalk, TailPart,
+};
+use tokio_util::sync::CancellationToken;
+
+const NS: i64 = 1_000_000_000;
+const T0: i64 = 1_700_000_000 * NS + 123_456_789;
+const MIN_ENTRIES: u64 = 40;
+const HEADER: u64 = wal::HEADER_SIZE as u64;
+
+fn kv(key: &str, value: &str) -> KeyValue {
+    KeyValue {
+        key: key.to_owned(),
+        value: Some(AnyValue {
+            value: Some(Value::StringValue(value.to_owned())),
+        }),
+        key_strindex: 0,
+    }
+}
+
+fn identity(instance: u128) -> Identity {
+    Identity::new(
+        MachineId::new(uuid::Uuid::from_u128(0x5151)).unwrap(),
+        InstanceId::new(uuid::Uuid::from_u128(instance)).unwrap(),
+    )
+}
+
+/// One written WAL: its path, identity, its records' times by number, and
+/// its frames' end offsets.
+struct Wal {
+    path: PathBuf,
+    file: FileId,
+    times: Vec<i64>,
+    frame_ends: Vec<u64>,
+}
+
+/// Write `frames` (the times of each frame's records) as a flattened logs
+/// WAL under `dir`. Each record carries its number in `attributes.n` and,
+/// when `marked(n)`, `attributes.rare`.
+fn write_wal(
+    dir: &Path,
+    instance: u128,
+    frames: &[Vec<i64>],
+    marked: &dyn Fn(usize) -> bool,
+) -> Wal {
+    let mut writer = wal::Writer::new(
+        dir,
+        wal::Config::default(),
+        Arc::new(wal::SeqAllocator::ephemeral(0)),
+        wal::FileStamp {
+            pipeline_id: 0,
+            payload_format: ng_flatten::LOG_FRAME_PAYLOAD_FORMAT,
+        },
+        identity(instance),
+    )
+    .unwrap();
+
+    let mut times = Vec::new();
+    for frame in frames {
+        let mut log_records = Vec::new();
+        for &ts in frame {
+            let n = times.len();
+            let mut attributes = vec![kv("n", &n.to_string())];
+            if marked(n) {
+                attributes.push(kv("rare", "yes"));
+            }
+            log_records.push(LogRecord {
+                time_unix_nano: ts as u64,
+                body: Some(AnyValue {
+                    value: Some(Value::StringValue("x".to_owned())),
+                }),
+                attributes,
+                ..LogRecord::default()
+            });
+            times.push(ts);
+        }
+        let request = ExportLogsServiceRequest {
+            resource_logs: vec![ResourceLogs {
+                resource: Some(Resource {
+                    attributes: vec![kv("service.name", "svc")],
+                    ..Resource::default()
+                }),
+                scope_logs: vec![ScopeLogs {
+                    log_records,
+                    ..ScopeLogs::default()
+                }],
+                ..ResourceLogs::default()
+            }],
+        };
+        let (flattened, _) = ng_flatten::flatten_log_request(request);
+        writer
+            .write_frame(
+                0,
+                &[],
+                &ng_flatten::encode_log_frame(&flattened).unwrap(),
+                wal::FrameMeta {
+                    entry_count: frame.len(),
+                    ingestion_ns: TimestampNs(1),
+                    log_ts_range: None,
+                },
+            )
+            .unwrap();
+    }
+    writer.shutdown_all().unwrap();
+
+    let mut paths = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|x| x == "wal") {
+            paths.push(path);
+        }
+    }
+    assert_eq!(paths.len(), 1, "one WAL file");
+    let path = paths.pop().unwrap();
+    let file = FileId::parse(&path).unwrap();
+    let len = std::fs::metadata(&path).unwrap().len();
+    let mut frame_ends = Vec::new();
+    for frame in wal::scan_frame_boundaries(&path, wal::FrameRange::new(HEADER, len)).unwrap() {
+        frame_ends.push(frame.end_offset);
+    }
+    Wal {
+        path,
+        file,
+        times,
+        frame_ends,
+    }
+}
+
+impl Wal {
+    /// Every record's identity, with its number, in identity order.
+    fn expected(&self) -> Vec<(RecordId, u32)> {
+        let mut seen: BTreeMap<i64, u32> = BTreeMap::new();
+        let mut out = Vec::new();
+        for (n, &ts) in self.times.iter().enumerate() {
+            let rank = seen.entry(ts).or_insert(0);
+            out.push((
+                RecordId {
+                    timestamp_ns: ts,
+                    file: self.file,
+                    rank: *rank,
+                },
+                n as u32,
+            ));
+            *rank += 1;
+        }
+        out.sort();
+        out
+    }
+
+    /// The description of the file: its whole time range in seconds.
+    fn desc(&self, sealed: bool) -> FileDesc {
+        let min = *self.times.iter().min().unwrap();
+        let max = *self.times.iter().max().unwrap();
+        FileDesc {
+            id: self.file,
+            min_s: (min / NS) as u32,
+            max_s: (max / NS) as u32,
+            bytes: 1,
+            kind: if sealed {
+                FileKind::Sealed
+            } else {
+                FileKind::Wal {
+                    min_ns: min as u64,
+                    max_ns: max as u64,
+                }
+            },
+        }
+    }
+
+    /// The file at a stage: with all frames durable, its first `chunks`
+    /// complete chunks indexed and the rest a tail; or sealed (`None`) into
+    /// `sealed_dir`.
+    fn source(&self, chunks: Option<usize>, sealed_dir: &Path) -> FileSource {
+        let end = *self.frame_ends.last().unwrap();
+        let Some(chunks) = chunks else {
+            let path = sealed_dir.join(self.file.to_filename("sfst"));
+            if !path.exists() {
+                ng_index::index_logs_file(&self.path, &path, &ng_index::Metrics::new()).unwrap();
+            }
+            let summary = sfst::IndexReader::open(&std::fs::read(&path).unwrap())
+                .unwrap()
+                .summary()
+                .clone();
+            return FileSource {
+                file: self.desc(true),
+                indexed: vec![IndexedPart {
+                    summary,
+                    source: sfsq::Source::File(path),
+                }],
+                tail: None,
+            };
+        };
+        let boundaries =
+            wal::scan_frame_boundaries(&self.path, wal::FrameRange::new(HEADER, end)).unwrap();
+        let mut complete = wal::prefix::chunk_boundaries(&boundaries, HEADER, MIN_ENTRIES);
+        complete.truncate(chunks);
+        let mut indexed = Vec::new();
+        for chunk in &complete {
+            let (summary, bytes) = ng_index::index_logs_range(&self.path, chunk.range).unwrap();
+            indexed.push(IndexedPart {
+                summary,
+                source: sfsq::Source::Memory(Arc::new(bytes)),
+            });
+        }
+        let tail_begin = wal::prefix::tail_start(&complete, HEADER);
+        FileSource {
+            file: self.desc(false),
+            indexed,
+            tail: (tail_begin < end).then(|| TailPart {
+                path: self.path.clone(),
+                range: wal::FrameRange::new(tail_begin, end),
+            }),
+        }
+    }
+}
+
+/// The plan of a window, with `rare` as the one condition when asked.
+fn plan(window: &std::ops::Range<u32>, rare: bool) -> sfsq::logs::FilterPlan {
+    let mut conditions = Vec::new();
+    if rare {
+        conditions.push(sfsq::logs::Condition {
+            key: "attributes.rare".to_string(),
+            operator: sfsq::logs::Operator::In(vec![Some("yes".to_string())]),
+        });
+    }
+    LogsFilter {
+        after: i64::from(window.start),
+        before: i64::from(window.end),
+        conditions,
+        text: None,
+    }
+    .plan()
+    .unwrap()
+}
+
+/// One call: the walk over `files`, each read as `source` gives it, wave by
+/// wave; with `one_wave`, only the first wave (a budget that is used at
+/// once). Returns the page and every file handed out.
+fn call(
+    files: &[FileDesc],
+    source: &dyn Fn(usize) -> FileSource,
+    query: RowsQuery,
+    one_wave: bool,
+) -> (RowsPage, Vec<usize>) {
+    let mut walk = RowsWalk::new(files, query);
+    let mut handed = Vec::new();
+    loop {
+        let wave = walk.next_wave(4);
+        if wave.is_empty() {
+            break;
+        }
+        handed.extend(wave.iter().copied());
+        let mut sources = Vec::new();
+        for &i in &wave {
+            sources.push((i, source(i)));
+        }
+        walk.read_wave(sources, &[], None, &CancellationToken::new())
+            .unwrap();
+        if one_wave {
+            break;
+        }
+    }
+    (walk.finish(files).unwrap(), handed)
+}
+
+/// The times of the frames of a WAL: most records at `T0`, others a
+/// nanosecond later, a second earlier (late), a second later, or unique.
+fn busy_frames(seed: u64) -> Vec<Vec<i64>> {
+    let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut next = move || {
+        state ^= state >> 12;
+        state ^= state << 25;
+        state ^= state >> 27;
+        state.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    };
+    let mut frames = Vec::new();
+    let mut i = 0;
+    for _ in 0..30 {
+        let len = 7 + next() % 17;
+        let mut frame = Vec::new();
+        for _ in 0..len {
+            frame.push(match next() % 20 {
+                0..=10 => T0,
+                11..=13 => T0 + 1,
+                14..=15 => T0 - NS,
+                16..=17 => T0 + NS,
+                _ => T0 + 2 * NS + i,
+            });
+            i += 1;
+        }
+        frames.push(frame);
+    }
+    frames
+}
+
+fn number(row: &sfsq::logs::LogRow) -> u32 {
+    for (key, value) in &row.fields {
+        if key == "attributes.n" {
+            return value.parse().unwrap();
+        }
+    }
+    panic!("every record carries its number");
+}
+
+#[test]
+fn pages_return_every_row_once_while_files_change_stage() {
+    let dir = tempfile::tempdir().unwrap();
+    let never = |_: usize| false;
+    let a = write_wal(&dir.path().join("a"), 0xa1, &busy_frames(4), &never);
+    let b = write_wal(&dir.path().join("b"), 0xb2, &busy_frames(5), &never);
+    assert_eq!(a.file.seq, b.file.seq, "the fixture repeats the sequence");
+    let sealed_dir = dir.path().join("sealed");
+    std::fs::create_dir_all(&sealed_dir).unwrap();
+    let window = (T0 / NS - 5) as u32..(T0 / NS + 200) as u32;
+
+    let mut expected = a.expected();
+    expected.extend(b.expected());
+    expected.sort();
+    let mut backward = expected.clone();
+    backward.reverse();
+    let expected = BTreeMap::from([("forward", expected), ("backward", backward)]);
+
+    // A stage per page: all tail, one more chunk indexed at a time, sealed;
+    // the two files at different paces.
+    let stage = |page: usize, pace: usize| -> Option<usize> {
+        let chunks = page / pace;
+        (chunks <= 12).then_some(chunks)
+    };
+
+    let mut walked = BTreeMap::new();
+    for (name, direction) in [
+        ("forward", Direction::Forward),
+        ("backward", Direction::Backward),
+    ] {
+        let mut rows: Vec<(RecordId, u32)> = Vec::new();
+        let mut anchor = None;
+        // A record per page at least: more pages than records is a walk
+        // that stopped moving.
+        for page in 0..1_000 {
+            let (stage_a, stage_b) = (stage(page, 2), stage(page, 3));
+            let files = vec![a.desc(stage_a.is_none()), b.desc(stage_b.is_none())];
+            let source = |i: usize| match i {
+                0 => a.source(stage_a, &sealed_dir),
+                _ => b.source(stage_b, &sealed_dir),
+            };
+            let query = RowsQuery {
+                plan: plan(&window, false),
+                window: window.clone(),
+                direction,
+                anchor,
+                limit: 9,
+            };
+            let (got, _) = call(&files, &source, query, false);
+            for row in &got.rows {
+                rows.push((row.id, number(row)));
+            }
+            if let Some(last) = got.rows.last() {
+                anchor = Some(RowsAnchor::Id {
+                    id: last.id,
+                    inclusive: false,
+                });
+            }
+            if got.complete {
+                break;
+            }
+            assert!(
+                !got.rows.is_empty(),
+                "{name}: a page without rows did not end the walk"
+            );
+        }
+        walked.insert(name, rows);
+    }
+    assert_eq!(walked, expected);
+}
+
+/// Twenty sealed files of one minute each, in sequence, 50 records each at
+/// whole seconds; and a write-ahead file at the present whose bytes do not
+/// exist, so that reading it fails.
+struct Minutes {
+    files: Vec<FileDesc>,
+    wals: Vec<Wal>,
+    dir: tempfile::TempDir,
+}
+
+const MINUTE0: i64 = 1_700_000_000;
+
+fn minutes() -> Minutes {
+    let dir = tempfile::tempdir().unwrap();
+    let mut files = Vec::new();
+    let mut wals = Vec::new();
+    for k in 0..20 {
+        let mut frame = Vec::new();
+        for s in 0..50 {
+            frame.push((MINUTE0 + 60 * k + s) * NS);
+        }
+        // One record in ten carries the rare value.
+        let wal = write_wal(
+            &dir.path().join(format!("m{k}")),
+            0x100 + k as u128,
+            &[frame],
+            &|n| n % 10 == 3,
+        );
+        files.push(wal.desc(true));
+        wals.push(wal);
+    }
+    let present = (MINUTE0 + 60 * 30) * NS;
+    files.push(FileDesc {
+        id: FileId::new(identity(0x999), 0, 1, 0),
+        min_s: (present / NS) as u32,
+        max_s: (present / NS) as u32 + 30,
+        bytes: 1,
+        kind: FileKind::Wal {
+            min_ns: present as u64,
+            max_ns: present as u64 + 30 * NS as u64,
+        },
+    });
+    Minutes { files, wals, dir }
+}
+
+impl Minutes {
+    fn source(&self, i: usize) -> FileSource {
+        match self.wals.get(i) {
+            Some(wal) => wal.source(None, self.dir.path()),
+            None => FileSource {
+                file: self.files[i].clone(),
+                indexed: Vec::new(),
+                tail: Some(TailPart {
+                    path: self.dir.path().join("missing.wal"),
+                    range: wal::FrameRange::new(HEADER, HEADER + 100),
+                }),
+            },
+        }
+    }
+}
+
+#[test]
+fn a_full_page_opens_only_the_files_that_can_hold_its_rows() {
+    let m = minutes();
+    let window = MINUTE0 as u32..(MINUTE0 + 60 * 31) as u32;
+    let at = |minute: i64, second: i64| {
+        Some(RowsAnchor::Time {
+            ns: (MINUTE0 + 60 * minute + second) * NS,
+            inclusive: false,
+        })
+    };
+
+    // Per case: the direction, the anchor, the limit; and the files opened,
+    // the rows, the failures, and whether the present was handed out.
+    type Opened = (usize, usize, usize, bool);
+    let cases: BTreeMap<&str, (Direction, Option<RowsAnchor>, usize, Opened)> = BTreeMap::from([
+        (
+            "backward from minute 10, one file fills the page",
+            (Direction::Backward, at(10, 40), 10, (1, 10, 0, false)),
+        ),
+        (
+            "backward from minute 10, the page needs two files",
+            (Direction::Backward, at(10, 40), 60, (2, 60, 0, false)),
+        ),
+        (
+            "forward from minute 5",
+            (Direction::Forward, at(5, 0), 10, (1, 10, 0, false)),
+        ),
+        (
+            "forward from the window's start",
+            (Direction::Forward, None, 10, (1, 10, 0, false)),
+        ),
+    ]);
+    for (name, (direction, anchor, limit, expected)) in cases {
+        let query = RowsQuery {
+            plan: plan(&window, false),
+            window: window.clone(),
+            direction,
+            anchor,
+            limit,
+        };
+        let (page, handed) = call(&m.files, &|i| m.source(i), query, false);
+        let present = m.files.len() - 1;
+        assert_eq!(
+            (
+                page.opened,
+                page.rows.len(),
+                page.failed.len(),
+                handed.contains(&present)
+            ),
+            expected,
+            "{name}"
+        );
+    }
+
+    // A page that reaches the present reads the write-ahead file there.
+    let query = RowsQuery {
+        plan: plan(&window, false),
+        window: window.clone(),
+        direction: Direction::Backward,
+        anchor: None,
+        limit: 10,
+    };
+    let (page, _) = call(&m.files, &|i| m.source(i), query, false);
+    assert_eq!(page.failed.len(), 1, "the present's file was read");
+}
+
+#[test]
+fn under_a_tiny_budget_the_parts_of_a_question_join() {
+    let m = minutes();
+    // The present's file is outside this window.
+    let window = MINUTE0 as u32..(MINUTE0 + 60 * 20) as u32;
+    for direction in [Direction::Backward, Direction::Forward] {
+        let query = |window: std::ops::Range<u32>, anchor| RowsQuery {
+            plan: plan(&window, true),
+            window,
+            direction,
+            anchor,
+            limit: 500,
+        };
+        let (whole, _) = call(
+            &m.files,
+            &|i| m.source(i),
+            query(window.clone(), None),
+            false,
+        );
+        assert!(whole.complete);
+        assert_eq!(whole.rows.len(), 100, "five rare records per file");
+
+        let mut rows = Vec::new();
+        let mut parts = Vec::new();
+        let mut call_window = window.clone();
+        let mut anchor = None;
+        for _ in 0..100 {
+            let (page, _) = call(
+                &m.files,
+                &|i| m.source(i),
+                query(call_window.clone(), anchor),
+                true,
+            );
+            for row in &page.rows {
+                rows.push(row.id);
+                anchor = Some(RowsAnchor::Id {
+                    id: row.id,
+                    inclusive: false,
+                });
+            }
+            parts.push((page.covered.clone(), page.complete));
+            if page.complete {
+                break;
+            }
+            let narrower = match direction {
+                Direction::Backward => window.start..page.covered.start,
+                Direction::Forward => page.covered.end..window.end,
+            };
+            assert!(
+                narrower.end - narrower.start < call_window.end - call_window.start,
+                "{direction:?}: a call did not cover anything"
+            );
+            call_window = narrower;
+        }
+
+        // One file per call: the parts are the minutes, in the page's
+        // direction, and only the last is complete.
+        let mut expected = Vec::new();
+        for k in 0..20u32 {
+            let start = MINUTE0 as u32 + 60 * k;
+            // A file holds seconds 0 to 49 of its minute: backward, a part
+            // ends past its file's newest second; forward, at the next
+            // file's oldest.
+            let covered = match direction {
+                Direction::Backward if k == 0 => window.start..start + 50,
+                Direction::Backward if k == 19 => start - 10..window.end,
+                Direction::Backward => start - 10..start + 50,
+                Direction::Forward if k == 19 => start..window.end,
+                Direction::Forward => start..start + 60,
+            };
+            expected.push((covered, false));
+        }
+        if direction == Direction::Backward {
+            expected.reverse();
+        }
+        expected.last_mut().unwrap().1 = true;
+        assert_eq!(parts, expected, "{direction:?}");
+
+        let mut whole_ids = Vec::new();
+        for row in &whole.rows {
+            whole_ids.push(row.id);
+        }
+        assert_eq!(rows, whole_ids, "{direction:?}");
+    }
+}
