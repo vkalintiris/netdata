@@ -3,7 +3,7 @@
 // parts arrive, stop and continue, a field breakdown with "not counted", and series that overlap. uPlot
 // needs a canvas, which the DOM emulation lacks, so the plot itself is replaced; its logic is tested apart.
 
-import { act } from 'react';
+import { act, useEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { configureClient, transportWith } from '../../api/client';
@@ -14,7 +14,7 @@ import { TooltipProvider } from '../../components/ui/Tooltip';
 import { FAKE_HEADERS, type Scenario } from '../../fake/headers';
 import { handle, truth } from '../../fake/plugin';
 import { FieldNamesProvider } from '../../state/fieldnames';
-import { StatsProvider } from '../../state/stats';
+import { StatsProvider, useStatsCoordinator, type StatsCoordinator } from '../../state/stats';
 import { addressStore } from '../../state/store';
 import { Chart } from './Chart';
 
@@ -54,6 +54,15 @@ afterAll(() => {
 });
 
 let root: Root | null = null;
+let coordinator: StatsCoordinator | null = null;
+
+function Grab() {
+  const c = useStatsCoordinator();
+  useEffect(() => {
+    coordinator = c;
+  }, [c]);
+  return null;
+}
 let el: HTMLElement;
 
 async function open(params: Record<string, string>) {
@@ -70,6 +79,7 @@ async function open(params: Record<string, string>) {
         <PartsEnvProvider env={env}>
           <StatsProvider>
             <FieldNamesProvider>
+              <Grab />
               <Chart />
             </FieldNamesProvider>
           </StatsProvider>
@@ -148,17 +158,54 @@ describe('the chart', () => {
     expect(calls.slice(before).every((c) => c.timeline?.by === 'attributes.user.id' && c.values === undefined)).toBe(true);
     const ids = legend().map((x) => x.id);
     expect(ids.filter((id) => id.startsWith('value='))).toHaveLength(8);
-    expect(ids.slice(-3)).toEqual(['other', 'none', 'uncounted']);
-    expect(text('chart-issues')).toMatch(/could not be counted by user\.id/);
-    // The fake lists at most 200 users per bucket, like the plugin: the series are not drawn as shares.
+    expect(ids.slice(-4)).toEqual(['other', 'none', 'unlisted', 'uncounted']);
+    expect(text('chart-issues')).toMatch(/^incomplete, in the counted range \(all 3 days\): .*could not be counted by user\.id/);
+    // The values beyond the 200 listed are a series of their own: the bars stay a partition.
     expect(q('chart-overlap')).toBeNull();
-    expect(text('chart-unlisted')).toMatch(/at most 200 values of user\.id/);
+    expect(q('chart-short')).toBeNull();
+    const total = Number(q('chart').dataset.total);
+    expect(legend().reduce((s, x) => s + x.total, 0)).toBe(total);
+
+    // 16 values instead of 8: "other" shrinks by what the eight more hold.
+    const other = legend().find((x) => x.id === 'other')!.total;
+    const sixteen = [...el.querySelectorAll('[aria-label="Values shown"] button')].find((b) => b.textContent === '16')!;
+    await act(async () => (sixteen as HTMLButtonElement).click());
+    expect(legend().filter((x) => x.id.startsWith('value='))).toHaveLength(16);
+    expect(legend().find((x) => x.id === 'other')!.total).toBeLessThan(other);
+  });
+
+  it('shows the table with plain digits', async () => {
+    await open({ range: days(3), zone: 'utc' });
+    await until(done, 'the count');
+    const button = [...el.querySelectorAll('button')].find((b) => b.textContent === 'Table')!;
+    await act(async () => button.click());
+    const table = document.querySelector('[data-testid="chart-table"]')!;
+    const counts = [...table.querySelectorAll('tbody tr')].map((tr) => tr.children[2]!.textContent!);
+    expect(counts.some((c) => Number(c) >= 1000)).toBe(true);
+    expect(counts.every((c) => /^\d*$/.test(c))).toBe(true);
+    expect(document.body.textContent).toContain('blank cells: not counted yet');
+  });
+
+  it('follows the live head: the slid window, the dropped buckets, and when it was counted', async () => {
+    await open({ range: days(1), zone: 'utc' });
+    await until(done, 'the count');
+    expect(q('chart-live')).toBeNull();
+    await act(async () => coordinator!.refreshHead(NOW_S - 600, NOW_S + 3601, 86_400));
+    await until(() => q('chart-live') !== null && /as of/.test(text('chart-live')), 'the head');
+    // The range slid an hour: it starts an hour later, and the buckets of that hour are gone from the total.
+    expect(text('chart-live')).toBe('following live: the chart covers 2026-11-29 13:30:00 – 2026-11-30 13:34:57 UTC; as of 12:34:56');
+    const button = [...el.querySelectorAll('button')].find((x) => x.textContent === 'Table')!;
+    await act(async () => button.click());
+    const rows = [...document.querySelectorAll('[data-testid="chart-table"] tbody tr')].map((tr) => [tr.children[0]!.textContent, tr.children[1]!.textContent]);
+    expect(rows[0]).toEqual(['2026-11-29 13:30:00 UTC', '2026-11-29 13:40:00 UTC']);
+    expect(rows.at(-1)).toEqual(['2026-11-30 13:30:00 UTC', '2026-11-30 13:34:57 UTC']);
+    expect(text('chart-total')).toMatch(/^[\d,]+$/);
   });
 
   it('says so when the series overlap instead of stacking them', async () => {
     await open({ range: days(1), by: 'body.tags' });
     await until(done, 'the count');
     expect(text('chart-overlap')).toMatch(/several values of tags/);
-    expect(q('chart-unlisted')).toBeNull();
+    expect(q('chart-short')).toBeNull();
   });
 });

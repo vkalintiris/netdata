@@ -10,7 +10,7 @@ describe('calendar days in a zone with a half-hour change', () => {
   it('asks half-hour buckets so that every local day starts on the grid', () => {
     const w = { after: Date.UTC(2026, 2, 20) / 1000, before: Date.UTC(2026, 3, 20) / 1000 };
     const g = freshGrid(w, 'local', 20);
-    expect(g.byDay).toBe(true);
+    expect(g.hours).toBe(24);
     expect(g.step).toBe(1800);
     for (const e of g.edges.slice(1)) expect((e.start - g.origin) % g.step).toBe(0);
     // One day of 24.5 hours, the day of the change.
