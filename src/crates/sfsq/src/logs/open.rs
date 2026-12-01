@@ -53,6 +53,19 @@ pub(super) fn open(source: &Source) -> Option<Opened> {
     }
 }
 
+/// Open a [`Source`] for the new operations, which report a failure in their
+/// answer instead of logging it.
+pub(super) fn try_open(source: &Source) -> std::io::Result<Opened> {
+    match source {
+        Source::File(path) => {
+            let file = File::open(path)?;
+            advise_random(&file);
+            Ok(Opened::File(file))
+        }
+        Source::Memory(bytes) => Ok(Opened::Memory(Arc::clone(bytes))),
+    }
+}
+
 /// Tell the kernel not to read ahead around this file's reads: a query
 /// reads a few small ranges of most files, and from a cold disk readahead
 /// read several times what it asked for. A best-effort hint.
