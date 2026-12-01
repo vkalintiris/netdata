@@ -95,16 +95,19 @@ const valueCount = tuple(nullable(str), count);
 
 const issue = by('kind', {
   source_failed: obj({ kind: literal('source_failed'), files: count, 'detail?': str }),
-  uncounted: obj({ kind: literal('uncounted'), key: str, records: count, files: count }),
+  uncounted: obj({ kind: literal('uncounted'), key: str, records: count, files: count, 'section?': literal('timeline', 'values') }),
   remote_unavailable: obj({ kind: literal('remote_unavailable'), files: count, 'detail?': str }),
   budget: obj({ kind: literal('budget'), 'detail?': str }),
+  anchor_gone: obj({ kind: literal('anchor_gone'), 'detail?': str }),
 });
 
 const statusShape = obj({
   complete: bool,
   'covered?': window,
+  // Opaque to the page: only its version is checked.
   'next?': (v, p, o) => {
-    if (!isObject(v)) fail(o, p, 'object', v);
+    if (!isObject(v)) return fail(o, p, 'object', v);
+    if (typeof v.v !== 'number') o.push(`${p}.v: missing`);
   },
   'remaining?': obj({ files: count, bytes: count }),
   'took_ms?': num,
@@ -132,11 +135,11 @@ const level = nullable(literal(...LEVELS, 'unknown'));
 const row = obj({
   id: str,
   t: nanos,
-  t_source: literal('record', 'observed', 'ingest'),
+  t_source: literal('record', 'observed'),
   resource: count,
   scope: count,
   'severity_text?': str,
-  'severity_number?': num,
+  'severity_number?': str,
   level,
   'trace_id?': str,
   'span_id?': str,
@@ -148,7 +151,7 @@ const row = obj({
   'cut?': arr(tuple(str, count)),
 });
 
-const scope = obj({ name: str, version: str, attributes: arr(pair) });
+const scope = obj({ name: nullable(str), version: nullable(str), attributes: arr(pair) });
 const resource = arr(pair);
 
 const rowsAnswer: Check = (v, p, o) => {

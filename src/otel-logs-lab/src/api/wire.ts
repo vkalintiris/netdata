@@ -56,19 +56,25 @@ export interface Query extends Window {
   text?: TextQuery;
 }
 
-/** Opaque: the page echoes it unchanged to continue. */
-export type Next = { readonly [key: string]: unknown };
+/**
+ * Opaque: to continue any operation, send the same request with the answer's `next` and change nothing
+ * else. It holds `v` and whatever the plugin needs (`op`, `query`, `at`, `after`, `before`, `files`); the
+ * page never reads or builds those.
+ */
+export type Next = { readonly v?: number; readonly [key: string]: unknown };
 
 // ---------------------------------------------------------------------------
 // What every answer carries (2.2)
 
 export type Issue =
   | { kind: 'source_failed'; files: number; detail?: string }
-  | { kind: 'uncounted'; key: string; records: number; files: number }
+  | { kind: 'uncounted'; key: string; records: number; files: number; section?: 'timeline' | 'values' }
   | { kind: 'remote_unavailable'; files: number; detail?: string }
-  | { kind: 'budget'; detail?: string };
+  | { kind: 'budget'; detail?: string }
+  /** `rows`: the anchor's file is gone (retention); the page continued from the anchor's place. */
+  | { kind: 'anchor_gone'; detail?: string };
 
-export const ISSUE_KINDS = ['source_failed', 'uncounted', 'remote_unavailable', 'budget'] as const;
+export const ISSUE_KINDS = ['source_failed', 'uncounted', 'remote_unavailable', 'budget', 'anchor_gone'] as const;
 export type IssueKind = Issue['kind'];
 
 export interface Remaining {
@@ -113,9 +119,13 @@ export type Level = RecognisedLevel | 'unknown' | null;
 export type Direction = 'backward' | 'forward';
 
 /**
- * Where a page starts. `inclusive` says whether the anchor row (or the rows of the instant) are part of this
- * page, in the asked direction only; absent, an `id` anchor is exclusive and a `time` anchor inclusive. So
- * two pages either side of one anchor take its rows once by setting `inclusive` on one side.
+ * A place in the order of rows (`inclusive` defaults to false):
+ * - `id`: the place of that identity (even when its record is gone); the anchor row is on the page only with
+ *   `inclusive`.
+ * - `time: t`: the place before the rows of instant `t`: backward takes `< t`, forward `>= t`. With
+ *   `inclusive` the place is after them: backward `<= t`, forward `> t`.
+ * A backward and a forward page from one time anchor with the same `inclusive` split the rows exactly; from
+ * one id anchor they do with `inclusive` on one of the two.
  */
 export type Anchor = ({ id: string } | { time: NanosText }) & { inclusive?: boolean };
 
@@ -129,6 +139,11 @@ export interface RowsRequest {
   next?: Next;
 }
 
+/**
+ * `observed` when the time is the observed time; `record` otherwise. The plugin never sends `ingest` (it
+ * cannot be told apart from the stored data); the member remains, deprecated, only so that features' tables
+ * keyed by it still type-check until they drop it. The validator refuses it.
+ */
 export type TimeSource = 'record' | 'observed' | 'ingest';
 
 export interface Row {
@@ -140,12 +155,19 @@ export interface Row {
   /** Index into the answer's `scopes`. */
   scope: number;
   severity_text?: string;
-  severity_number?: number;
+  /**
+   * As stored: text (`"17"`). The `number` form is deprecated: it remains only so that feature tests written
+   * before R4 still type-check; nothing on the wire sends it.
+   */
+  severity_number?: string | number;
   level: Level;
+  /** Lower-case hex; left out when unset. */
   trace_id?: string;
   span_id?: string;
+  /** Left out when unset. */
   observed?: NanosText;
   event_name?: string;
+  /** Left out when 0. */
   flags?: number;
   /** Present when the body is text; a map body arrives as `body.<path>` pairs in `fields`. */
   body?: string;
@@ -157,12 +179,29 @@ export interface Row {
 /** Resource attributes as pairs with their own keys (`service.name`, not the full path). */
 export type Resource = Pair[];
 
+/** A scope as resolved for the page: a missing name or version is `''` (the wire's `null`). */
 export interface Scope {
   name: string;
   version: string;
   attributes: Pair[];
 }
 
+/** A scope on the wire: a missing name or version is `null`. */
+export interface ScopeWire {
+  name: string | null;
+  version: string | null;
+  attributes: Pair[];
+}
+
+/** The scope the page holds for one on the wire. */
+export function scopeOf(s: ScopeWire | Scope): Scope {
+  return { name: s.name ?? '', version: s.version ?? '', attributes: s.attributes };
+}
+
+/**
+ * Rows are in page order: newest first for a backward page, oldest first for a forward page. `scopes` are
+ * as the client hands them on: the wire's `null` name or version is already `''` (`scopeOf`).
+ */
 export interface RowsAnswer {
   rows: Row[];
   resources: Resource[];

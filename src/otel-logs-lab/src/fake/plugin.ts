@@ -13,6 +13,7 @@ import type {
   Row,
   RowsAnswer,
   Scope,
+  ScopeWire,
   StatsAnswer,
   Status,
   SuggestAnswer,
@@ -201,6 +202,36 @@ function byCount(x: Count, y: Count): number {
 }
 
 // ---------------------------------------------------------------------------
+// `next`: opaque to the page, as the plugin's. It names its operation and the query it continues, and holds
+// what the call needs: `before` (backward) or `after` (forward) in whole seconds, `at` (the last row's id),
+// `files` (the next part's size).
+
+type NextFields = { [k: string]: unknown };
+
+function fingerprint(q: unknown): string {
+  let h = 2166136261;
+  for (const ch of stableStringify(q)) h = Math.imul(h ^ ch.charCodeAt(0), 16777619);
+  return (h >>> 0).toString(16).padStart(8, '0');
+}
+
+/** Tests may build a continuation as the fake would; the page never does. */
+export function fakeNext(op: string, q: unknown, fields: NextFields): NextFields {
+  return makeNext(op, q, fields);
+}
+
+function makeNext(op: string, q: unknown, fields: NextFields): NextFields {
+  return { v: 1, op, query: fingerprint(q), ...fields };
+}
+
+/** The continuation's fields, after checking that it continues this operation and query. */
+function readNext(raw: unknown, op: string, q: unknown): NextFields | null {
+  if (raw === undefined) return null;
+  if (typeof raw !== 'object' || raw === null) throw new BadRequest('invalid_next', 'next is not a continuation of this query', '/next');
+  const n = raw as NextFields;
+  if (n.v !== 1 || n.op !== op || n.query !== fingerprint(q)) throw new BadRequest('invalid_next', 'next is not a continuation of this query', '/next');
+  return n;
+}
+
 // stats
 
 export interface StatsBody {
@@ -208,7 +239,7 @@ export interface StatsBody {
   query: unknown;
   timeline?: { step: number; origin: number; by?: string };
   values?: { key: string }[];
-  next?: { edge: number; n: number };
+  next?: unknown;
 }
 
 /** The statistics of `fs` over `[pa, pb)`; with `cap` the values per key are cut as a part's are. */
@@ -362,12 +393,14 @@ function stats(ds: Dataset, ctx: FakeContext, body: StatsBody): StatsAnswer {
   }
   let top = before;
   let n = FIRST_FILES;
-  if (body.next !== undefined) {
-    const nx = body.next;
-    if (typeof nx !== 'object' || nx === null || !Number.isInteger(nx.edge) || nx.edge <= after || nx.edge > before || !Number.isInteger(nx.n) || nx.n < 1)
+  const nx = readNext(body.next, 'stats', body.query);
+  if (nx) {
+    const b = nx.before as number;
+    const f = nx.files as number;
+    if (!Number.isInteger(b) || b <= after || b > before || !Number.isInteger(f) || f < 1)
       throw new BadRequest('invalid_next', 'next is not a continuation of this query', '/next');
-    top = nx.edge;
-    n = nx.n;
+    top = b;
+    n = f;
   }
 
   // Order the part's files by their newest record; take the first n; the edge is one second past the
@@ -395,7 +428,7 @@ function stats(ds: Dataset, ctx: FakeContext, body: StatsBody): StatsAnswer {
     searched: searchedOf(ds, part, c.where, c.text),
     issues: result.issues,
   };
-  if (!complete) status.next = { edge, n: Math.min(MAX_FILES, n * 2) };
+  if (!complete) status.next = makeNext('stats', body.query, { before: edge, files: Math.min(MAX_FILES, n * 2) });
   const answer: StatsAnswer = { status };
   if (result.timeline) answer.timeline = result.timeline;
   if (result.values) answer.values = result.values;
@@ -426,7 +459,7 @@ interface RowsBody {
   direction: 'backward' | 'forward';
   anchor?: { id?: string; time?: string; inclusive?: boolean };
   max_bytes?: number;
-  next?: { edge?: number; after_id?: string; cover: number };
+  next?: unknown;
 }
 
 /** A position in the order of rows: time, then file (service), then rank. */
@@ -438,7 +471,21 @@ interface Pos {
 
 const cmpT = (a: bigint, b: bigint) => (a < b ? -1 : a > b ? 1 : 0);
 const cmpPos = (a: Pos, b: Pos) => cmpT(a.t, b.t) || a.svc - b.svc || a.rank - b.rank;
+const ceilSec = (t: bigint) => Number((t + NS_PER_S - 1n) / NS_PER_S);
 
+/** The fake's files are gone (retention) for a service it does not have, or an hour with no records. */
+function fileGone(ds: Dataset, ctx: FakeContext, p: Pos): boolean {
+  if (p.svc < 0 || p.svc >= ds.services.length) return true;
+  const recs = ds.block(p.svc, Math.floor(tSecOf(p.t) / 3600)).records;
+  return recs.length === 0 || recs[0]!.arrivalMs > ctx.nowMs;
+}
+
+/**
+ * As the plugin's `rows` (R4): rows in page order; an anchor is a place in the order (`time`: backward `< t`,
+ * forward `>= t`; with `inclusive` `<= t`, `> t`; `id`: past it, or with it under `inclusive`); `next` holds
+ * the last row's id (`at`) and the whole-second edge; a continuation is the same request with `next`, and a
+ * row must be past both the anchor and `at`.
+ */
 function rows(ds: Dataset, ctx: FakeContext, body: RowsBody): RowsAnswer {
   const c = compileQuery(body.query);
   const { after, before } = c.query;
@@ -446,65 +493,75 @@ function rows(ds: Dataset, ctx: FakeContext, body: RowsBody): RowsAnswer {
   if (body.direction !== 'backward' && body.direction !== 'forward') throw new BadRequest('invalid', 'direction is backward or forward', '/direction');
   const back = body.direction === 'backward';
   const maxBytes = body.max_bytes ?? 2 * 1024 * 1024;
-
-  // The bound rows must be past (exclusive), in the direction of the page, and where coverage starts.
   const lo: Pos = { t: BigInt(after) * NS_PER_S, svc: -1, rank: -1 };
   const hi: Pos = { t: BigInt(before) * NS_PER_S, svc: -1, rank: -1 };
-  let bound: Pos = back ? hi : lo;
+  const inWindow = (t: bigint) => t >= lo.t && t < hi.t;
+
+  // Places a row must be past (exclusive), in the page's direction; the furthest along wins.
+  const bounds: Pos[] = [back ? hi : lo];
+  // Where the covered part starts, in whole seconds.
   let cover = back ? before : after;
-  if (body.next !== undefined) {
-    const nx = body.next;
-    if (typeof nx !== 'object' || nx === null || !Number.isInteger(nx.cover)) throw new BadRequest('invalid_next', 'next is not a continuation of this query', '/next');
-    cover = nx.cover;
-    if (nx.after_id !== undefined) {
-      const p = parseId(nx.after_id);
-      if (!p) throw new BadRequest('invalid_next', 'next is not a continuation of this query', '/next/after_id');
-      bound = p;
-    } else if (Number.isInteger(nx.edge)) {
-      bound = { t: BigInt(nx.edge!) * NS_PER_S, svc: -1, rank: -1 };
-    } else throw new BadRequest('invalid_next', 'next is not a continuation of this query', '/next');
-  } else if (body.anchor !== undefined) {
-    const inclusive = body.anchor.inclusive;
-    if (inclusive !== undefined && typeof inclusive !== 'boolean') throw new BadRequest('invalid_anchor', 'inclusive is true or false', '/anchor/inclusive');
-    // The bound is exclusive; an inclusive anchor moves it just past the anchor's rows, against the direction.
-    const past = (t: bigint, svc: number, rank: number, before: boolean): Pos => (before ? { t, svc, rank: rank + 1 } : { t, svc, rank: rank - 1 });
-    if (body.anchor.id !== undefined) {
-      const p = parseId(body.anchor.id);
+  let anchorGone = false;
+  const a = body.anchor;
+  if (a !== undefined) {
+    if (typeof a !== 'object' || a === null) throw new BadRequest('invalid_anchor', 'anchor is an object', '/anchor');
+    const inclusive = a.inclusive ?? false;
+    if (typeof inclusive !== 'boolean') throw new BadRequest('invalid_anchor', 'inclusive is true or false', '/anchor/inclusive');
+    if (a.id !== undefined) {
+      const p = parseId(a.id);
       if (!p) throw new BadRequest('invalid_anchor', 'no such row id', '/anchor/id');
-      // Exclusive unless asked.
-      bound = inclusive ? past(p.t, p.svc, p.rank, back) : p;
+      if (!inWindow(p.t)) throw new BadRequest('invalid_anchor', 'the anchor is outside the window', '/anchor/id');
+      anchorGone = fileGone(ds, ctx, p);
+      // With `inclusive` the place is just before the anchor row, in the page's direction.
+      bounds.push(inclusive ? { ...p, rank: p.rank + (back ? 1 : -1) } : p);
       cover = back ? tSecOf(p.t) + 1 : tSecOf(p.t);
-    } else if (body.anchor.time !== undefined) {
-      if (!/^\d{1,25}$/.test(body.anchor.time)) throw new BadRequest('invalid_anchor', 'time is nanoseconds as a decimal string', '/anchor/time');
-      const t = BigInt(body.anchor.time);
-      // Inclusive unless asked otherwise: the page starts at the instant, or just past its rows.
-      const high = { t, svc: Number.MAX_SAFE_INTEGER, rank: Number.MAX_SAFE_INTEGER };
-      const low = { t, svc: -1, rank: -1 };
-      bound = (inclusive ?? true) === back ? high : low;
-      cover = back ? tSecOf(t) + 1 : tSecOf(t);
+    } else if (a.time !== undefined) {
+      if (!/^\d{1,25}$/.test(a.time)) throw new BadRequest('invalid_anchor', 'time is nanoseconds as a decimal string', '/anchor/time');
+      const t = BigInt(a.time);
+      if (t < lo.t || t > hi.t) throw new BadRequest('invalid_anchor', 'the anchor is outside the window', '/anchor/time');
+      // Before the instant's rows (`< t` backward, `>= t` forward), or after them with `inclusive`.
+      bounds.push(inclusive ? { t, svc: Number.MAX_SAFE_INTEGER, rank: Number.MAX_SAFE_INTEGER } : { t, svc: -1, rank: -1 });
+      cover = back ? (inclusive ? tSecOf(t) + 1 : ceilSec(t)) : tSecOf(t);
+    } else throw new BadRequest('invalid_anchor', 'anchor is {id} or {time}', '/anchor');
+  }
+  const nx = readNext(body.next, 'rows', body.query);
+  if (nx) {
+    if (nx.at !== undefined) {
+      const p = typeof nx.at === 'string' ? parseId(nx.at) : null;
+      if (!p || !inWindow(p.t)) throw new BadRequest('invalid_next', 'next.at is not a row of this window', '/next/at');
+      if (fileGone(ds, ctx, p)) anchorGone = true;
+      bounds.push(p);
+      cover = back ? tSecOf(p.t) + 1 : tSecOf(p.t);
+    } else {
+      const edge = (back ? nx.before : nx.after) as number;
+      if (!Number.isInteger(edge) || edge < after || edge > before) throw new BadRequest('invalid_next', 'next is not a continuation of this query', '/next');
+      bounds.push({ t: BigInt(edge) * NS_PER_S, svc: -1, rank: -1 });
+      cover = edge;
     }
   }
-  const inside = (p: Pos) => (back ? cmpPos(p, bound) < 0 : cmpPos(p, bound) > 0) && cmpPos(p, lo) > 0 && cmpPos(p, hi) < 0;
+  const pastAll = (p: Pos) => bounds.every((b) => (back ? cmpPos(p, b) < 0 : cmpPos(p, b) > 0));
+  const inside = (p: Pos) => pastAll(p) && cmpPos(p, lo) > 0 && cmpPos(p, hi) < 0;
+  // The tightest bound decides which files can hold rows.
+  const start = bounds.reduce((x, b) => (back ? (cmpPos(b, x) < 0 ? b : x) : cmpPos(b, x) > 0 ? b : x));
 
-  const span = back ? [after, Math.min(before, tSecOf(bound.t) + 1)] : [Math.max(after, tSecOf(bound.t)), before];
+  const span = back ? [after, Math.min(before, tSecOf(start.t) + 1)] : [Math.max(after, tSecOf(start.t)), before];
   const fs = files(ds, ctx.nowMs, span[0]!, span[1]!)
     .map((f) => ({ block: f.block, recs: f.recs.filter(inside) }))
     .filter((f) => f.recs.length > 0);
   // Newest record first when walking back; oldest first when walking forward.
   const head = (f: FileView) => (back ? f.recs[f.recs.length - 1]! : f.recs[0]!);
-  fs.sort((a, b) => (back ? -1 : 1) * cmpPos(head(a), head(b)));
+  fs.sort((x, y) => (back ? -1 : 1) * cmpPos(head(x), head(y)));
 
   const collected: FakeRecord[] = [];
   let scanned = 0;
   let emitted: FakeRecord[];
   let edge = back ? after : before;
   let reachedEnd = false;
-  let budgetStop = false;
   for (let i = 0; ; i++) {
     const done = i >= fs.length;
     // Every record past `edge` (toward the page's start) is in the files read so far.
     edge = done ? (back ? after : before) : back ? Math.max(after, tSecOf(head(fs[i]!).t) + 1) : Math.min(before, tSecOf(head(fs[i]!).t));
-    collected.sort((a, b) => (back ? -1 : 1) * cmpPos(a, b));
+    collected.sort((x, y) => (back ? -1 : 1) * cmpPos(x, y));
     const ready = collected.filter((r) => (back ? r.tSec >= edge : r.tSec < edge));
     if (ready.length >= body.limit || done) {
       emitted = ready.slice(0, body.limit);
@@ -513,7 +570,6 @@ function rows(ds: Dataset, ctx: FakeContext, body: RowsBody): RowsAnswer {
     }
     if (scanned >= ROWS_FILES) {
       emitted = ready;
-      budgetStop = true;
       break;
     }
     const f = fs[i]!;
@@ -525,30 +581,34 @@ function rows(ds: Dataset, ctx: FakeContext, body: RowsBody): RowsAnswer {
 
   const out = toRows(ds, emitted, maxBytes);
   const last = emitted[out.rows.length - 1];
-  const pageFull = out.rows.length < emitted.length || (!budgetStop && !reachedEnd);
+  const complete = reachedEnd && out.rows.length === emitted.length;
   const status: Status = {
-    complete: reachedEnd && out.rows.length === emitted.length,
+    complete,
     settled_before: settledBefore(ctx.nowMs),
     searched: searchedOf(ds, fs.slice(0, scanned), c.where, c.text),
   };
-  if (pageFull && last) {
-    // Pages cover adjacent ranges that do not overlap: the last row's second belongs to the next page.
+  if (!complete && last) {
+    // A page that ended on a row: the whole seconds on the start's side of the last row's second; that
+    // second belongs to the next call, which starts after `at`.
     const lastSec = last.tSec;
     status.covered = back ? { after: lastSec + 1, before: cover } : { after: cover, before: lastSec };
-    status.next = { after_id: last.id, cover: back ? lastSec + 1 : lastSec };
-  } else if (budgetStop) {
+    status.next = makeNext('rows', body.query, { at: last.id, ...(back ? { before: lastSec + 1 } : { after: lastSec, before }), files: scanned });
+  } else if (!complete) {
+    // Stopped by the budget with no row: the whole-second edge only; the request's anchor still applies.
     status.covered = back ? { after: edge, before: cover } : { after: cover, before: edge };
-    status.next = { edge, cover: edge };
+    status.next = makeNext('rows', body.query, { ...(back ? { before: edge } : { after: edge, before }), files: scanned });
   } else {
     status.covered = back ? { after, before: cover } : { after: cover, before };
   }
   if (status.covered!.after > status.covered!.before) status.covered = { after: status.covered!.before, before: status.covered!.before };
   const issues = fileIssues(fs.slice(0, scanned).map((f) => f.block), ctx.nowMs, c.query, status.covered!, back);
+  if (anchorGone)
+    issues.push({ kind: 'anchor_gone', detail: "the anchor's record no longer exists (its file is gone); the page continues from its place in the order" });
   if (issues.length > 0) status.issues = issues;
   filesRead = scanned;
   const remainingFiles = fs.slice(scanned);
-  status.remaining = { files: remainingFiles.length, bytes: remainingFiles.reduce((s, f) => s + f.block.bytes, 0) };
-  return { ...out, status };
+  status.remaining = { files: remainingFiles.length, bytes: remainingFiles.reduce((x, f) => x + f.block.bytes, 0) };
+  return { ...out, status } as unknown as RowsAnswer;
 }
 
 const encoder = new TextEncoder();
@@ -567,10 +627,11 @@ function toRow(r: FakeRecord, resource: number, scope: number, at: number): Row 
   const row: Row = { id: r.id, t: r.t.toString(), t_source: r.t_source, resource, scope, level: r.level, fields: [] };
   const cut: [string, number][] = [];
   if (r.severity_text !== undefined) row.severity_text = r.severity_text;
-  if (r.severity_number !== undefined) row.severity_number = r.severity_number;
+  // As stored: text.
+  if (r.severity_number !== undefined) row.severity_number = String(r.severity_number);
   if (r.trace_id !== undefined) row.trace_id = r.trace_id;
   if (r.span_id !== undefined) row.span_id = r.span_id;
-  if (r.t_source === 'record') row.observed = r.observed.toString();
+  if (r.observed !== 0n) row.observed = r.observed.toString();
   if (r.event_name !== undefined) row.event_name = r.event_name;
   // The W3C "sampled" flag, on the records that carry a trace.
   if (r.trace_id !== undefined) row.flags = 1;
@@ -594,9 +655,14 @@ function toRow(r: FakeRecord, resource: number, scope: number, at: number): Row 
 }
 
 /** Rows with their shared resources and scopes, within the byte budget but always at least one. */
-function toRows(ds: Dataset, recs: FakeRecord[], maxBytes: number): Omit<RowsAnswer, 'status'> {
+/** A scope as the plugin sends it: a missing name or version is `null`. */
+function scopeWire(s: Scope): ScopeWire {
+  return { name: s.name === '' ? null : s.name, version: s.version === '' ? null : s.version, attributes: s.attributes };
+}
+
+function toRows(ds: Dataset, recs: FakeRecord[], maxBytes: number): { rows: Row[]; resources: Resource[]; scopes: ScopeWire[] } {
   const resources: Resource[] = [];
-  const scopes: Scope[] = [];
+  const scopes: ScopeWire[] = [];
   const resIdx = new Map<number, number>();
   const scopeIdx = new Map<number, number>();
   const rowsOut: Row[] = [];
@@ -609,7 +675,7 @@ function toRows(ds: Dataset, recs: FakeRecord[], maxBytes: number): Omit<RowsAns
     let row = toRow(r, ri, si, CUT_AT);
     let size = JSON.stringify(row).length;
     if (newRes) size += JSON.stringify(ds.resources[r.resource]).length;
-    if (newScope) size += JSON.stringify(ds.scopes[r.scope]).length;
+    if (newScope) size += JSON.stringify(scopeWire(ds.scopes[r.scope]!)).length;
     if (rowsOut.length > 0 && bytes + size > maxBytes) break;
     // A row larger than the whole budget has its values cut further.
     if (rowsOut.length === 0 && size > maxBytes) row = toRow(r, ri, si, 1024);
@@ -619,7 +685,7 @@ function toRows(ds: Dataset, recs: FakeRecord[], maxBytes: number): Omit<RowsAns
     }
     if (newScope) {
       scopeIdx.set(r.scope, si);
-      scopes.push(ds.scopes[r.scope]!);
+      scopes.push(scopeWire(ds.scopes[r.scope]!));
     }
     rowsOut.push(row);
     bytes += size;
@@ -721,7 +787,7 @@ interface SuggestBody {
   key: string;
   term: string;
   limit: number;
-  next?: { edge: number };
+  next?: unknown;
 }
 
 function suggest(ds: Dataset, ctx: FakeContext, body: SuggestBody): SuggestAnswer {
@@ -739,7 +805,10 @@ function suggest(ds: Dataset, ctx: FakeContext, body: SuggestBody): SuggestAnswe
   if (body.key === 'trace_id' || body.key === 'span_id')
     return { values: [], status: { complete: true, covered: { after, before }, settled_before: settled } };
 
-  const top = body.next?.edge ?? before;
+  const sq = { after, before, key: body.key, term: body.term };
+  const nx = readNext(body.next, 'suggest', sq);
+  const top = nx ? (nx.before as number) : before;
+  if (!Number.isInteger(top) || top <= after || top > before) throw new BadRequest('invalid_next', 'next is not a continuation of this query', '/next');
   const fs = files(ds, ctx.nowMs, after, top).sort((a, b) => b.block.hour - a.block.hour || a.block.svc - b.block.svc);
   const found = new Set<string>();
   // Whole hours only, so that what `covered` claims was walked was walked in full.
@@ -762,7 +831,7 @@ function suggest(ds: Dataset, ctx: FakeContext, body: SuggestBody): SuggestAnswe
   const complete = edge <= after;
   const status: Status = { complete, covered: { after: edge, before: top }, settled_before: settled };
   if (!complete) {
-    status.next = { edge };
+    status.next = makeNext('suggest', sq, { before: edge });
     if (found.size < limit) status.issues = [{ kind: 'budget', detail: `walked the newest ${SUGGEST_FILES} files` }];
   }
   return { values: [...found].sort(), status };
@@ -778,7 +847,7 @@ function record(ds: Dataset, ctx: FakeContext, body: { id?: unknown }): RecordAn
   if (hour < first || hour > last || p.svc >= ds.services.length) return { gone: true };
   const r = ds.block(p.svc, hour).records.find((x) => x.t === p.t && x.rank === p.rank);
   if (!r || r.arrivalMs > ctx.nowMs) return { gone: true };
-  return { record: toRow(r, 0, 0, Number.POSITIVE_INFINITY), resource: ds.resources[r.resource]!, scope: ds.scopes[r.scope]! };
+  return { record: toRow(r, 0, 0, Number.POSITIVE_INFINITY), resource: ds.resources[r.resource]!, scope: scopeWire(ds.scopes[r.scope]!) as unknown as Scope };
 }
 
 // ---------------------------------------------------------------------------
