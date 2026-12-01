@@ -58,6 +58,11 @@ pub(crate) const ROWS_MAX_BYTES_MIN: usize = 1024;
 /// A chart of more buckets than this is not a chart.
 pub(crate) const STATS_BUCKETS_MAX: u64 = 10_000;
 pub(crate) const STATS_VALUES_KEYS_MAX: usize = 32;
+/// The most values of `timeline.by` a `stats` answer lists; the others are
+/// summed per bucket as `unlisted`.
+pub(crate) const STATS_BY_VALUES_MAX: usize = 200;
+/// The most values a `stats` answer lists per key of `values`.
+pub(crate) const STATS_VALUES_MAX: usize = 1_000;
 pub(crate) const FIELDS_LIMIT_DEFAULT: usize = 1_000;
 pub(crate) const FIELDS_LIMIT_MAX: usize = 50_000;
 pub(crate) const SUGGEST_LIMIT_DEFAULT: usize = 50;
@@ -195,6 +200,8 @@ pub(crate) struct StatsRequest {
     pub(crate) timeline: Option<Timeline>,
     pub(crate) values: Vec<String>,
     pub(crate) next: Option<Next>,
+    /// What this request's continuation is tied to.
+    pub(crate) fingerprint: String,
 }
 
 #[derive(Debug, Clone)]
@@ -969,6 +976,7 @@ fn parse_stats(fields: &mut Fields<'_>) -> Result<StatsRequest, WireError> {
         timeline,
         values,
         next,
+        fingerprint,
     })
 }
 
@@ -1094,8 +1102,11 @@ pub(crate) enum Issue {
     /// Files that could not be read.
     SourceFailed { files: u64, detail: String },
     /// Records that matched but could not be attributed to a value of
-    /// `key`.
+    /// `key`, in the `section` of a `stats` answer (`timeline` or
+    /// `values`): the same key can be in both, counted under different
+    /// conditions.
     Uncounted {
+        section: &'static str,
         key: String,
         records: u64,
         files: u64,
@@ -1206,14 +1217,23 @@ pub(crate) struct RowsAnswer {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct BucketWire {
-    /// Seconds, clipped to the query's window.
+    /// Seconds: a slot of the grid clipped to the call's covered part, so
+    /// a slot that spans two calls comes in two pieces to add.
     pub(crate) start: u32,
     pub(crate) end: u32,
     pub(crate) count: u64,
+    /// With `timeline.by`: the listed values with a match in the bucket,
+    /// then `null` for the records without the field.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) by: Option<Vec<(WireValue, u64)>>,
+    /// Present on every bucket when some file of the call could not count
+    /// `by`: its records in the bucket.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) uncounted: Option<u64>,
+    /// Present on every bucket when `by` had more values in the call than
+    /// are listed: the summed counts of the others.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) unlisted: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1233,8 +1253,12 @@ pub(crate) enum ValuesWire {
         key: String,
         /// Always true.
         countable: bool,
+        /// The records that match the query without the conditions on the
+        /// key, those of files that could not count it included.
         matches: u64,
+        /// Those of them without the key.
         null: u64,
+        /// Most first, then by value.
         values: Vec<(String, u64)>,
         truncated: bool,
     },
@@ -1283,6 +1307,7 @@ pub(crate) enum OpResponse {
     Busy(BusyAnswer),
     Fields(FieldsAnswer),
     Rows(RowsAnswer),
+    Stats(StatsAnswer),
 }
 
 /// The wire word of a value kind: the words of `otel-traces`, so a page

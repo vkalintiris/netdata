@@ -10,12 +10,15 @@
 //! - `handler` — the operations themselves, and the `status` of a call.
 //! - `rows` — the answer of `rows` from the engine's page: the shared
 //!   tables, the cuts and the byte budget.
+//! - `stats` — the answer of `stats` from the engine's counts: buckets,
+//!   values and the `uncounted` issues.
 
 mod admission;
 mod fileset;
 mod handler;
 mod route;
 mod rows;
+mod stats;
 mod wire;
 
 pub(crate) use fileset::FileSets;
