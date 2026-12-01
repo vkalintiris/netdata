@@ -10,8 +10,15 @@
 //! type and one more resolution: the values of one field sorted into
 //! classes by a caller's function ([`IndexReader::classify_values`]), which
 //! the derived `level` of a log record is made of.
+//!
+//! For the statistics of the logs operations, the counting entry points
+//! take a caller's set instead of a [`super::BitmapFilter`]: the position
+//! ranges of time edges ([`IndexReader::positions_before`]), a set's count
+//! per range ([`PositionSet::range_counts`]) and a field's values counted
+//! per range under a set ([`IndexReader::count_values`]).
 
-use super::{FieldLocation, IndexReader, KvId, KvIdSet, PosSet, Union};
+use super::{BitmapRef, FieldLocation, IndexReader, KvId, KvIdSet, PosSet, Union};
+use crate::FieldTier;
 
 /// A set of positions of one file (or of one WAL tail, where a position is
 /// the row's place in the scan). Every set of one file has the same
@@ -72,6 +79,41 @@ impl PositionSet {
     pub fn to_vec(&self) -> Vec<u32> {
         self.0.iter().collect()
     }
+
+    /// The number of positions in each of `ranges` (sorted, disjoint
+    /// `(start, end)` pairs), in one walk of the set.
+    pub fn range_counts(&self, ranges: &[(u32, u32)]) -> Vec<u64> {
+        // A full scope leaves the set's own counts: the one-walk count of
+        // `and_range_counts`.
+        let full = PosSet::full(self.universe());
+        full.bitmap
+            .and_range_counts(&full.data, &[(self.0.bitmap, &self.0.data)], ranges)
+    }
+}
+
+/// A field's values counted under a set ([`IndexReader::count_values`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FieldCounts {
+    Counted(ValueCounts),
+    /// The field is of high class in this file: its values have no position
+    /// bitmaps, so they are not counted. `distinct` is how many values it
+    /// has in the file.
+    Uncountable {
+        distinct: u64,
+    },
+}
+
+/// Per value of a field, its positions in a set, per range.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValueCounts {
+    /// The values with a position in the set, in the field's stored order.
+    pub values: Vec<String>,
+    /// `counts[v * ranges + r]`: the positions of the set in range `r` that
+    /// hold value `v`.
+    pub counts: Vec<u64>,
+    /// Per range, the positions of the set that hold any value of the field
+    /// (a position with several values counts once).
+    pub with_field: Vec<u64>,
 }
 
 /// The values of one field of one file sorted into classes
@@ -182,6 +224,110 @@ impl IndexReader<'_> {
                 })
             }
         }
+    }
+}
+
+impl IndexReader<'_> {
+    /// For each of `edges_ns` (nanoseconds, ascending), the number of records
+    /// before it: so the positions of `[edge i, edge i + 1)` are
+    /// `bounds[i]..bounds[i + 1]`. Whole-second edges are answered from the
+    /// per-second count table without reading the timestamps.
+    pub fn positions_before(&self, edges_ns: &[i64]) -> Result<Vec<u32>, crate::Error> {
+        self.lower_bounds(None, edges_ns)
+    }
+
+    /// The values of `field` counted under `scope`, per range of `ranges`
+    /// (sorted, disjoint position ranges). A position with several values
+    /// counts under each. An absent field has no values; a field of high
+    /// class is [`FieldCounts::Uncountable`].
+    pub fn count_values(
+        &self,
+        field: &str,
+        scope: &PositionSet,
+        ranges: &[(u32, u32)],
+    ) -> Result<FieldCounts, crate::Error> {
+        let total = self.summary().record_count;
+        let n = ranges.len();
+        let Some(location) = self.locate_field(field) else {
+            return Ok(FieldCounts::Counted(ValueCounts {
+                values: Vec::new(),
+                counts: Vec::new(),
+                with_field: vec![0; n],
+            }));
+        };
+        let prefix = format!("{field}=");
+        let prefix_len = prefix.len();
+        let scope = &scope.0;
+
+        let mut names = Vec::new();
+        let (counts, presence) = match location {
+            FieldLocation::Low => {
+                let mut bitmaps = Vec::new();
+                self.primary
+                    .prefix_for_each(prefix.as_bytes(), |kv_bytes, bv| {
+                        names.push(String::from_utf8_lossy(&kv_bytes[prefix_len..]).into_owned());
+                        bitmaps.push((bv.desc, bv.data));
+                    })?;
+                let counts = scope.bitmap.and_range_counts(&scope.data, &bitmaps, ranges);
+                let mut data = Vec::new();
+                let presence = treight::Bitmap::union_many(total, &bitmaps, &mut data);
+                (
+                    counts,
+                    PosSet {
+                        bitmap: presence,
+                        data,
+                    },
+                )
+            }
+            FieldLocation::Mid(idx) => {
+                let chunk = self.sfst.mid_field(idx)?;
+                let mut bitmaps = Vec::new();
+                chunk.for_each(|kv_bytes, bv| {
+                    names.push(String::from_utf8_lossy(&kv_bytes[prefix_len..]).into_owned());
+                    let bv = BitmapRef::from(bv);
+                    bitmaps.push((bv.desc, bv.data));
+                });
+                let counts = scope.bitmap.and_range_counts(&scope.data, &bitmaps, ranges);
+                let mut data = Vec::new();
+                let presence = treight::Bitmap::union_many(total, &bitmaps, &mut data);
+                (
+                    counts,
+                    PosSet {
+                        bitmap: presence,
+                        data,
+                    },
+                )
+            }
+            FieldLocation::High(_) => {
+                let distinct = self
+                    .field_table()
+                    .get(field)
+                    .filter(|f| f.tier == FieldTier::High)
+                    .map_or(0, |f| u64::from(f.cardinality));
+                return Ok(FieldCounts::Uncountable { distinct });
+            }
+        };
+        let with_field = scope.bitmap.and_range_counts(
+            &scope.data,
+            &[(presence.bitmap, &presence.data)],
+            ranges,
+        );
+
+        // Values without a position in the set are left out.
+        let mut values = Vec::new();
+        let mut kept = Vec::new();
+        for (v, name) in names.into_iter().enumerate() {
+            let row = &counts[v * n..(v + 1) * n];
+            if row.iter().any(|&c| c > 0) {
+                values.push(name);
+                kept.extend_from_slice(row);
+            }
+        }
+        Ok(FieldCounts::Counted(ValueCounts {
+            values,
+            counts: kept,
+            with_field,
+        }))
     }
 }
 
