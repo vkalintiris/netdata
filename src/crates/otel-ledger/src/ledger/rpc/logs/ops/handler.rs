@@ -4,11 +4,12 @@
 //! Every request is parsed and validated whole before anything runs, so a
 //! refusal (HTTP 400 with `{"error": {"code", "message", "at"}}`) never
 //! follows work. Then a call is admitted (`super::admission`) and runs.
-//! `fields` is complete; `rows`, `stats`, `suggest` and `record` answer
+//! `fields` and `rows` are complete; `stats`, `suggest` and `record` answer
 //! "not implemented" after their validation, until their steps fill them.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -19,9 +20,9 @@ use otel_logs_identity::ServiceStream;
 use super::admission::{Admission, RETRY_AFTER_MS};
 use super::fileset::{FileSets, Opened, RemotePolicy, StreamFilter, UnreadReason, WindowFiles};
 use super::wire::{
-    BusyAnswer, BusyStatus, Covered, FieldInfo, FieldsAnswer, FieldsRequest, Issue, NEXT_VERSION,
-    Next, Op, OpRequest, OpResponse, RemainingWire, Status, class_word, kind_word, parse_request,
-    tenant_id,
+    Anchor, BusyAnswer, BusyStatus, Covered, Direction, FieldInfo, FieldsAnswer, FieldsRequest,
+    Issue, NEXT_VERSION, Next, Op, OpRequest, OpResponse, RemainingWire, RowsAnswer, RowsRequest,
+    Status, class_word, kind_word, parse_request, tenant_id,
 };
 
 /// The wall time a bounded call aims at (design 2.2): what a continuation's
@@ -38,6 +39,8 @@ pub(crate) const MAX_FILES_PER_CALL: usize = 65_536;
 pub(crate) struct LogsOpsHandler {
     file_sets: FileSets,
     admission: Admission,
+    /// The wall time a bounded call aims at: [`CALL_BUDGET`].
+    budget: Duration,
     /// The ingest's acceptance age: records may still arrive for times up
     /// to this long ago.
     ingest_max_age: Duration,
@@ -48,8 +51,15 @@ impl LogsOpsHandler {
         Self {
             file_sets,
             admission: Admission::new(),
+            budget: CALL_BUDGET,
             ingest_max_age,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_budget(mut self, budget: Duration) -> Self {
+        self.budget = budget;
+        self
     }
 
     #[cfg(test)]
@@ -164,6 +174,231 @@ impl LogsOpsHandler {
     }
 }
 
+impl LogsOpsHandler {
+    /// A page of records (design 2.3): the walk of the call's files in the
+    /// page's direction, a wave at a time, until the page is full, the window
+    /// is read, or the budget is used.
+    async fn rows(
+        &self,
+        ctx: &FunctionCallContext,
+        request: RowsRequest,
+    ) -> netdata_plugin_error::Result<OpResponse> {
+        let started = Instant::now();
+        let Some(_permit) = self.admission.admit(Op::Rows).await else {
+            return Ok(busy());
+        };
+
+        let tenant = tenant_id(request.query.tenant.as_deref());
+        let window = match &request.next {
+            Some(next) => next.window(&request.query.window),
+            None => request.query.window.clone(),
+        };
+        let streams = StreamFilter::from_conditions(&request.query.filter.conditions);
+        let set = Arc::new(
+            self.file_sets
+                .describe(&tenant, window.clone(), &streams)
+                .await
+                .map_err(handler_error)?,
+        );
+
+        let direction = match request.direction {
+            Direction::Backward => sfsq::logs::Direction::Backward,
+            Direction::Forward => sfsq::logs::Direction::Forward,
+        };
+        let anchor = request.anchor.as_ref().map(|anchor| match anchor {
+            Anchor::Id { id, inclusive } => sfsq::logs::RowsAnchor::Id {
+                id: *id,
+                inclusive: *inclusive,
+            },
+            Anchor::Time { ns, inclusive } => sfsq::logs::RowsAnchor::Time {
+                ns: *ns,
+                inclusive: *inclusive,
+            },
+        });
+        let mut walk = sfsq::logs::RowsWalk::new(
+            &set.files,
+            sfsq::logs::RowsQuery {
+                plan: request.query.plan.clone(),
+                window: window.clone(),
+                direction,
+                anchor,
+                limit: request.limit,
+            },
+        );
+        ctx.progress.set_total(walk.len());
+        let done = ctx.progress.done_counter();
+
+        // The first wave is always read, so that every call moves the walk
+        // on; no wave starts once the budget is used, and inside a wave no
+        // file starts after it.
+        let deadline = started + self.budget;
+        let wave_size = sfsq::logs::RowsWalk::wave_size();
+        let mut unread_all = Vec::new();
+        let mut first = true;
+        loop {
+            if !first && Instant::now() >= deadline {
+                break;
+            }
+            let wave = walk.next_wave(wave_size);
+            if wave.is_empty() {
+                break;
+            }
+            let Opened {
+                files,
+                unread,
+                pins,
+            } = self
+                .file_sets
+                .open(&set, &wave, RemotePolicy::Fetch, &ctx.cancellation)
+                .await
+                .map_err(handler_error)?;
+            let mut unread_files = Vec::with_capacity(unread.len());
+            for u in &unread {
+                unread_files.push(u.file);
+            }
+            unread_all.extend(unread);
+
+            let cancel = ctx.cancellation.clone();
+            let wave_deadline = (!first).then_some(deadline);
+            let read = tokio::task::spawn_blocking(move || {
+                // The fetched remote files stay in the cache while read.
+                let _pins = pins;
+                let read = walk.read_wave(files, &unread_files, wave_deadline, &cancel);
+                (walk, read)
+            })
+            .await
+            .map_err(|e| handler_error(format!("the rows task failed: {e}")))?;
+            walk = read.0;
+            read.1.map_err(handler_error)?;
+            done.fetch_add(wave.len(), std::sync::atomic::Ordering::Relaxed);
+            first = false;
+        }
+
+        let max_bytes = request.max_bytes;
+        let files = Arc::clone(&set);
+        let (page, built) = tokio::task::spawn_blocking(move || {
+            let mut page = walk.finish(&files.files)?;
+            let built = super::rows::build(&page.rows, max_bytes);
+            page.keep(built.rows.len(), &files.files);
+            Ok::<_, sfsq::logs::RowsError>((page, built))
+        })
+        .await
+        .map_err(|e| handler_error(format!("the rows task failed: {e}")))?
+        .map_err(handler_error)?;
+
+        let status = self.rows_status(&request, &window, &set, &page, &unread_all, started);
+        Ok(OpResponse::Rows(RowsAnswer {
+            rows: built.rows,
+            resources: built.resources,
+            scopes: built.scopes,
+            status,
+        }))
+    }
+
+    /// The `status` of a `rows` call.
+    fn rows_status(
+        &self,
+        request: &RowsRequest,
+        window: &Range<u32>,
+        set: &WindowFiles,
+        page: &sfsq::logs::RowsPage,
+        unread: &[super::fileset::Unread],
+        started: Instant,
+    ) -> Status {
+        let question = &request.query.window;
+        let forward = request.direction == Direction::Forward;
+
+        // A file is reported by the call whose covered part holds its record
+        // nearest the start of the question in the page's direction.
+        let mut homes = HashSet::new();
+        let mut consider = |i: usize| {
+            let file = &set.files[i];
+            let first = if forward {
+                file.min_s.max(question.start)
+            } else {
+                file.max_s.min(question.end - 1)
+            };
+            if page.covered.contains(&first) {
+                homes.insert(i);
+            }
+        };
+        for u in unread {
+            consider(u.file);
+        }
+        for (i, _) in &page.failed {
+            consider(*i);
+        }
+        let starts_question = if forward {
+            window.start == question.start && page.covered.start == window.start
+        } else {
+            window.end == question.end && page.covered.end == window.end
+        };
+        let mut issues = issues_of_files(set, &homes, starts_question, unread, &page.failed);
+        if page.budget_stopped {
+            issues.push(Issue::Budget {
+                detail: "the walk stopped at its budget; `next` continues it".to_string(),
+            });
+        }
+        if page.anchor_gone {
+            issues.push(Issue::AnchorGone {
+                detail: "the anchor's record no longer exists (its file is gone); the page \
+                         continues from its place in the order"
+                    .to_string(),
+            });
+        }
+
+        let keys: Vec<&str> = request.query.plan.keys().collect();
+        let mut searched: Vec<String> = Vec::new();
+        for at in &page.searched {
+            let name = match at {
+                sfsq::logs::At::Condition(i) => keys[*i].to_string(),
+                sfsq::logs::At::Text => "text".to_string(),
+                sfsq::logs::At::Window => continue,
+            };
+            if !searched.contains(&name) {
+                searched.push(name);
+            }
+        }
+
+        let next = (!page.complete).then(|| {
+            let (after, before) = if forward {
+                (Some(page.covered.end), question.end)
+            } else {
+                (None, page.covered.start)
+            };
+            Next {
+                v: NEXT_VERSION,
+                op: Op::Rows.name().to_string(),
+                query: request.fingerprint.clone(),
+                after,
+                before,
+                files: sfsq::logs::files_for_budget(
+                    page.opened,
+                    started.elapsed(),
+                    self.budget,
+                    MAX_FILES_PER_CALL,
+                ),
+            }
+        });
+        Status {
+            complete: page.complete,
+            covered: Covered {
+                after: page.covered.start,
+                before: page.covered.end,
+            },
+            next,
+            remaining: RemainingWire {
+                files: page.remaining.files,
+                bytes: page.remaining.bytes,
+            },
+            settled_before: self.settled_before(),
+            searched,
+            issues,
+            took_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        }
+    }
+}
+
 /// The answer to a call that was not admitted.
 fn busy() -> OpResponse {
     OpResponse::Busy(BusyAnswer {
@@ -212,6 +447,7 @@ impl CallStatus<'_> {
             v: NEXT_VERSION,
             op: self.op.name().to_string(),
             query: self.fingerprint,
+            after: None,
             before: self.selection.covered.start,
             files: self.next_files,
         });
@@ -251,7 +487,19 @@ pub(crate) fn file_issues(
         .zip(selection.home(&set.files, window))
         .filter_map(|(&i, home)| home.then_some(i))
         .collect();
+    let starts_question = selection.covered.end == window.end;
+    issues_of_files(set, &homes, starts_question, unread, failed)
+}
 
+/// The issues about the files a call read, reported for the files of
+/// `homes` only; the unreadable catalogs when the call starts the question.
+fn issues_of_files(
+    set: &WindowFiles,
+    homes: &HashSet<usize>,
+    starts_question: bool,
+    unread: &[super::fileset::Unread],
+    failed: &[(usize, String)],
+) -> Vec<Issue> {
     let mut source_failed: Vec<&str> = Vec::new();
     let mut remote_unavailable: Vec<&str> = Vec::new();
     for u in unread {
@@ -276,7 +524,6 @@ pub(crate) fn file_issues(
             detail: summary(first, source_failed.len()),
         });
     }
-    let starts_question = selection.covered.end == window.end;
     let catalogs = if starts_question {
         set.unreadable_catalogs
     } else {
@@ -384,7 +631,7 @@ impl FunctionHandler for LogsOpsHandler {
         let request = parse_request(&request).map_err(|e| e.into_plugin_error())?;
         match request {
             OpRequest::Fields(request) => self.fields(&ctx, request).await,
-            OpRequest::Rows(_) => Err(not_implemented(Op::Rows)),
+            OpRequest::Rows(request) => self.rows(&ctx, request).await,
             OpRequest::Stats(_) => Err(not_implemented(Op::Stats)),
             OpRequest::Suggest(_) => Err(not_implemented(Op::Suggest)),
             OpRequest::Record(_) => Err(not_implemented(Op::Record)),
