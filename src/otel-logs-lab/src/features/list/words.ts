@@ -1,9 +1,9 @@
 // What the list says at each end while rows load (design 3.5, 3.9): a rare search's progress with stop and
-// continue, busy, failed, the end of the range, rows let go. And the issues of what was loaded.
+// continue, busy, failed, the end of the range, rows let go.
 
 import type { PartState } from '../../api/parts';
-import type { Direction, Issue, Window } from '../../api/wire';
-import { issueWords as issueText, leftWords, num } from '../../lib/coverage';
+import type { Direction, Window } from '../../api/wire';
+import { leftWords, num } from '../../lib/coverage';
 import { formatSeconds, zoneLabel, type Zone } from '../../lib/time';
 
 export type EdgeAction = 'stop' | 'continue' | 'retry';
@@ -71,14 +71,4 @@ export function edgeWords(p: EdgeInput): EdgeWords | null {
       // More loads as the view nears this end; the end of the range is `ends`.
       return null;
   }
-}
-
-/** The issues of the loaded parts in words (rule 5: nothing is silent), in the page's one wording. */
-export function issueWords(issues: readonly Issue[]): string | null {
-  const out: string[] = [];
-  for (const i of issues) {
-    const w = issueText(i);
-    if (w) out.push(w);
-  }
-  return out.length > 0 ? `Rows may be missing: ${out.join('; ')}.` : null;
 }
