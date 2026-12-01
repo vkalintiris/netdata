@@ -7,7 +7,7 @@ import { PartsRunner, rowsSpec, statsSpec, type PartOp, type PartSpec, type Part
 import { validateAnswer, validateErrorBody } from '../api/validate';
 import { parseNanos, type Condition, type OpName, type Query, type StatsAnswer, type TextQuery } from '../api/wire';
 import { dataset, NS_PER_S } from './data';
-import { handle, truth, type FakeContext } from './plugin';
+import { fakeNext, handle, truth, type FakeContext } from './plugin';
 import { fieldMap, compileQuery, matches } from './match';
 
 // A fixed clock: the data the fake shows depends on it.
@@ -151,7 +151,7 @@ describe('stats parts add up to the truth', () => {
   it('lists at most 200 values of the timeline field per call; the rest is unlisted, and parts add it', async () => {
     const request = { op: 'stats' as const, query: { ...W(24), where: [] }, timeline: { step: 3600, origin: 0, by: 'attributes.shard' } };
     const c = ctx({ scenario: 'wide' });
-    const one = JSON.parse(handle({ ...request, next: { edge: NOW_S + 1, n: 640 } }, c).body) as StatsAnswer;
+    const one = JSON.parse(handle({ ...request, next: fakeNext('stats', request.query, { before: NOW_S + 1, files: 640 }) }, c).body) as StatsAnswer;
     const values = new Set(one.timeline!.buckets.flatMap((b) => (b.by ?? []).map(([v]) => v)));
     expect(values.size).toBe(200);
     const unlisted = one.timeline!.buckets.reduce((s, b) => s + (b.unlisted ?? 0), 0);
@@ -165,7 +165,7 @@ describe('stats parts add up to the truth', () => {
 
   it('marks a long range of hourly values as truncated', async () => {
     const request = { op: 'stats' as const, query: { ...W(72), where: [] }, values: [{ key: 'attributes.session.bucket' }] };
-    const r = handle({ ...request, next: { edge: NOW_S - 3600, n: 640 } }, ctx());
+    const r = handle({ ...request, next: fakeNext('stats', request.query, { before: NOW_S - 3600, files: 640 }) }, ctx());
     const part = JSON.parse(r.body) as StatsAnswer;
     expect(part.values![0]).toMatchObject({ countable: true, truncated: true });
   });
@@ -215,7 +215,7 @@ describe('rows', () => {
     });
   }
 
-  it('walks forward from an instant, oldest first', async () => {
+  it('walks forward from an instant, oldest first, from its first row (>= t)', async () => {
     const query: Query = { ...W(2), where: [] };
     const all = scan(query).reverse();
     const mid = all[Math.floor(all.length / 2)]!;
@@ -256,24 +256,115 @@ describe('rows', () => {
     expect(problems.some((p) => p.includes('complete'))).toBe(true);
   });
 
-  it('takes the anchor row or the instant\'s rows into the page when asked, in that direction only', () => {
+  it("takes the anchor row into the page only with inclusive, in that direction", () => {
     const query: Query = { ...W(2), where: [] };
     const all = scan(query);
     const page = (direction: 'backward' | 'forward', anchor: object, limit = 3) =>
       JSON.parse(handle({ op: 'rows', query, limit, direction, anchor }, ctx()).body).rows.map((x: { id: string }) => x.id) as string[];
     expect(page('backward', { id: all[10]!, inclusive: true })).toEqual(all.slice(10, 13));
+    // A forward page is in page order: oldest first.
     expect(page('forward', { id: all[10]!, inclusive: true })).toEqual([all[10], all[9], all[8]]);
     expect(page('forward', { id: all[10]! })).toEqual([all[9], all[8], all[7]]);
-    // An instant: inclusive by default; with `inclusive: false` on one side the two sides meet without overlap.
-    const t = all[10]!.split('.')[0]!;
-    const atT = all.filter((id) => id.split('.')[0] === t);
-    expect(atT.length).toBeGreaterThan(0);
-    const back = page('backward', { time: t }, 50);
-    expect(back.slice(0, atT.length)).toEqual(atT);
-    const fwd = page('forward', { time: t, inclusive: false }, 50);
-    expect(fwd.some((id) => atT.includes(id))).toBe(false);
-    expect(new Set([...back, ...fwd]).size).toBe(back.length + fwd.length);
-    expect(page('backward', { time: t, inclusive: false }, 50).some((id) => atT.includes(id))).toBe(false);
+  });
+
+  it('splits the rows around an instant exactly, with either value of inclusive on both sides', () => {
+    const query: Query = { ...W(2), where: [] };
+    const all = scan(query);
+    const ask = (direction: 'backward' | 'forward', anchor: object) =>
+      JSON.parse(handle({ op: 'rows', query, limit: 500, direction, anchor }, ctx()).body).rows.map((x: { id: string }) => x.id) as string[];
+    // An instant several rows share.
+    const tOf = (id: string) => id.split('.')[0]!;
+    const shared = all.find((id, i) => i > 0 && tOf(all[i - 1]!) === tOf(id))!;
+    const t = tOf(shared);
+    const atT = all.filter((id) => tOf(id) === t);
+    expect(atT.length).toBeGreaterThan(1);
+    const i = all.indexOf(atT[0]!);
+    const j = all.indexOf(atT[atT.length - 1]!);
+    // Default: backward `< t`, forward `>= t`. Inclusive: backward `<= t`, forward `> t`.
+    const cases = { false: { back: all.slice(j + 1), fwd: all.slice(0, j + 1).reverse() }, true: { back: all.slice(i), fwd: all.slice(0, i).reverse() } };
+    for (const inclusive of [false, true]) {
+      const back = ask('backward', { time: t, inclusive });
+      const fwd = ask('forward', { time: t, inclusive });
+      const want = cases[String(inclusive) as 'false' | 'true'];
+      expect(back.slice(0, 20)).toEqual(want.back.slice(0, 20));
+      expect(fwd.slice(0, 20)).toEqual(want.fwd.slice(0, 20));
+      expect(fwd.slice(-20)).toEqual(want.fwd.slice(-20));
+      // Without `inclusive` the instant's rows are on the forward side; with it, on the backward side.
+      expect(atT.every((id) => (inclusive ? back : fwd).includes(id))).toBe(true);
+      expect(atT.some((id) => (inclusive ? fwd : back).includes(id))).toBe(false);
+    }
+  });
+
+  it('continues with next alone over crowded seconds, both ways, never repeating or skipping a row', () => {
+    const query: Query = { ...W(1), where: [] };
+    const all = scan(query);
+    const tOf = (id: string) => id.split('.')[0]!;
+    expect(all.some((id, i) => i > 0 && tOf(all[i - 1]!) === tOf(id))).toBe(true);
+    for (const direction of ['backward', 'forward'] as const) {
+      const request = { op: 'rows', query, limit: 2, direction, max_bytes: 4096 };
+      const got: string[] = [];
+      let next: unknown;
+      let lastCovered: { after: number; before: number } | null = null;
+      for (let call = 0; call < 5000; call++) {
+        const a = JSON.parse(handle(next ? { ...request, next } : request, ctx()).body);
+        expect(validateAnswer('rows', a)).toEqual([]);
+        got.push(...a.rows.map((r: { id: string }) => r.id));
+        // Covered parts are whole seconds that join without overlap.
+        if (lastCovered) expect(direction === 'backward' ? a.status.covered.before : a.status.covered.after).toBe(direction === 'backward' ? lastCovered.after : lastCovered.before);
+        lastCovered = a.status.covered;
+        if (a.status.complete) break;
+        next = a.status.next;
+        expect(next).toMatchObject({ v: 1, op: 'rows' });
+      }
+      expect(got).toEqual(direction === 'backward' ? all : [...all].reverse());
+    }
+  });
+
+  it('continues a page cut by max_bytes with next alone', () => {
+    const query: Query = { ...W(1), where: [] };
+    const all = scan(query).slice(0, 40);
+    const request = { op: 'rows', query, limit: 40, direction: 'backward', max_bytes: 1024 };
+    const got: string[] = [];
+    let next: unknown;
+    while (got.length < 40) {
+      const a = JSON.parse(handle(next ? { ...request, next } : request, ctx()).body);
+      expect(a.rows.length).toBeGreaterThan(0);
+      expect(a.rows.length).toBeLessThan(40);
+      got.push(...a.rows.map((r: { id: string }) => r.id));
+      next = a.status.next;
+    }
+    expect(got.slice(0, 40)).toEqual(all);
+  });
+
+  it('reports anchor_gone for an anchor whose file is gone, and continues from its place', () => {
+    const query: Query = { ...W(2), where: [] };
+    const all = scan(query);
+    const [t] = all[10]!.split('.');
+    // The fake has no service 999: its file is gone.
+    const a = JSON.parse(handle({ op: 'rows', query, limit: 3, direction: 'backward', anchor: { id: `${t}.999.0` } }, ctx()).body);
+    expect(a.status.issues).toContainEqual(expect.objectContaining({ kind: 'anchor_gone' }));
+    expect(a.rows.map((r: { id: string }) => r.id)).toEqual(all.slice(10, 13));
+    expect(validateAnswer('rows', a)).toEqual([]);
+  });
+
+  it('refuses an anchor outside the window and a next of another operation or query', () => {
+    const query: Query = { ...W(2), where: [] };
+    const out = handle({ op: 'rows', query, limit: 3, direction: 'backward', anchor: { time: String(BigInt(NOW_S - 10 * 3600) * 1_000_000_000n) } }, ctx());
+    expect(out.status).toBe(400);
+    const other = handle({ op: 'rows', query, limit: 3, direction: 'backward', next: fakeNext('stats', query, { before: NOW_S }) }, ctx());
+    expect(JSON.parse(other.body).error.code).toBe('invalid_next');
+  });
+
+  it('sends rows as the plugin does: severity_number as text, no ingested time, scopes with null', () => {
+    const query: Query = { ...W(3), where: [] };
+    const a = JSON.parse(handle({ op: 'rows', query, limit: 500, direction: 'backward' }, ctx()).body);
+    expect(validateAnswer('rows', a)).toEqual([]);
+    const sev = a.rows.find((r: { severity_number?: unknown }) => r.severity_number !== undefined);
+    expect(typeof sev.severity_number).toBe('string');
+    expect(a.rows.every((r: { t_source: string }) => r.t_source === 'record' || r.t_source === 'observed')).toBe(true);
+    const observed = a.rows.find((r: { t_source: string }) => r.t_source === 'observed');
+    expect(observed.observed).toBe(observed.t);
+    expect(a.scopes.some((s: { version: unknown }) => s.version === null)).toBe(true);
   });
 
   it('cuts long values and keeps a page within its byte budget, with at least one row', () => {

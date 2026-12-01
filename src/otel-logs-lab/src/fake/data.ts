@@ -257,8 +257,12 @@ export class Dataset {
     const delayMs =
       lateRoll < 1 / VERY_LATE ? int(rng, 70_000, 600_000) : lateRoll < 1 / LATE ? int(rng, 2_000, 55_000) : int(rng, 0, 1_500);
     const srcRoll = rng();
-    const t_source: TimeSource = srcRoll < 0.93 ? 'record' : srcRoll < 0.99 ? 'observed' : 'ingest';
-    const observed = t + BigInt(int(rng, 0, 900)) * NS_PER_MS;
+    // As the plugin tells them: `observed` when the time is the observed time; a record stamped by the
+    // clock (no time, no observed time) has its observed time unset (0) and reads `record`.
+    const t_source: TimeSource = srcRoll < 0.93 || srcRoll >= 0.99 ? 'record' : 'observed';
+    // The delay is drawn for every record, so that the data that follows stays the same for a seed.
+    const delay = BigInt(int(rng, 0, 900)) * NS_PER_MS;
+    const observed = srcRoll >= 0.99 ? 0n : t_source === 'observed' ? t : t + delay;
 
     // A steady service: half of its records are warnings and errors.
     const lroll = steady ? 0.5 + rng() * 0.48 : rng();

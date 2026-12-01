@@ -12,6 +12,7 @@ import { callOutcomes } from './calls';
 import { ApiError, isTransient, type ApiFailure, type Transport } from './client';
 import {
   isBusy,
+  scopeOf,
   type Anchor,
   type Answers,
   type BusyAnswer,
@@ -124,7 +125,8 @@ export const rowsSpec: PartSpec<'rows', RowsAcc> = {
       return i;
     };
     const resMap = answer.resources.map((r) => intern(r, resources, resourceIndex));
-    const scopeMap = answer.scopes.map((s) => intern(s, scopes, scopeIndex));
+    // `scopeOf` again here: a transport other than the client (a test's, the fake in-process) hands on the wire's form.
+    const scopeMap = answer.scopes.map((s) => intern(scopeOf(s), scopes, scopeIndex));
     const rows = acc.rows.slice();
     for (const row of answer.rows) {
       const resource = resMap[row.resource];

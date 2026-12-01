@@ -61,6 +61,13 @@ export interface PartsView<Acc> extends PartsSnapshot<Acc> {
   retry(): void;
   /** Rows: load `n` more (a page by default). */
   more(n?: number): void;
+  /**
+   * Hands the current question's data over and keeps `rest(data)` in its place (rows: `take(forgetRows)`
+   * after each part, so that the caller keeps its own bounded window and the runner one part). It does not
+   * notify: call it from an effect or a subscription; the next snapshot shows what is kept. `useParts` always
+   * sets it; it is optional only so that views a feature builds by hand still type-check.
+   */
+  take?(rest: (acc: Acc) => Acc): { key: string; data: Acc } | null;
 }
 
 /**
@@ -101,6 +108,7 @@ export function useParts<O extends PartOp, Acc>(
       continue: () => runner.continue(),
       retry: () => runner.retry(),
       more: (n?: number) => runner.more(n),
+      take: (rest: (acc: Acc) => Acc) => runner.take(rest),
     }),
     [snap, runner],
   );

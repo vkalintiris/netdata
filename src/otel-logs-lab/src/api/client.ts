@@ -3,7 +3,7 @@
 
 import { callOutcomes } from './calls';
 import { validateAnswer, validateErrorBody } from './validate';
-import type { Answers, BusyAnswer, ErrorBody, OpName, Requests } from './wire';
+import { scopeOf, type Answers, type BusyAnswer, type ErrorBody, type OpName, type Requests, type ScopeWire } from './wire';
 
 export type ApiFailure =
   /** The agent (or the dev server's forward to it) cannot be reached. */
@@ -157,7 +157,16 @@ async function callOnce<O extends OpName>(
       drift = { kind: 'drift', problems };
     }
   }
-  return { body: body as Answers[O] | BusyAnswer, drift };
+  return { body: pageShape(op, body) as Answers[O] | BusyAnswer, drift };
+}
+
+/** The wire's `null` scope name or version becomes `''`, the page's form (`scopeOf`), in one place. */
+function pageShape(op: OpName, body: unknown): unknown {
+  if (typeof body !== 'object' || body === null) return body;
+  const b = body as { scopes?: unknown; scope?: unknown };
+  if (op === 'rows' && Array.isArray(b.scopes)) return { ...b, scopes: b.scopes.map((s) => scopeOf(s as ScopeWire)) };
+  if (op === 'record' && typeof b.scope === 'object' && b.scope !== null) return { ...b, scope: scopeOf(b.scope as ScopeWire) };
+  return body;
 }
 
 function failureOf(response: Response, text: string): ApiFailure {

@@ -110,6 +110,14 @@ export class ListSession {
       this.ask('bottom');
       return;
     }
+    if (start.kind === 'time') {
+      // A time anchor is a place before or after the rows of its instant, the same place for both
+      // walks: `inclusive` puts those rows on the backward side. They belong to the bottom.
+      const inclusive = this.direction('bottom') === 'backward';
+      this.ask('bottom', { ...this.startAnchor(), inclusive });
+      this.ask('top', { ...this.startAnchor(), inclusive });
+      return;
+    }
     this.ask('bottom', { ...this.startAnchor(), inclusive: true });
     this.ask('top', { ...this.startAnchor(), inclusive: false });
   }

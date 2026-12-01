@@ -199,6 +199,15 @@ describe('adding parts', () => {
     expect(d.scopes).toHaveLength(1);
   });
 
+  it('continues with the same request plus the answer\'s next, the anchor kept, nothing else changed', async () => {
+    const { runner, calls, last } = setup(rowsSpec);
+    const request = { op: 'rows' as const, query: QUERY, limit: 2, direction: 'forward' as const, anchor: { time: '1500000000000', inclusive: true }, max_bytes: 4096 };
+    runner.ask(request, { target: 10 });
+    const next = { v: 1, op: 'rows', query: 'fp', at: 'x', after: 1600, before: 2000, files: 40 };
+    await last().answer({ rows: [], resources: [], scopes: [], status: { complete: false, covered: { after: 1500, before: 1600 }, next, settled_before: 0 } });
+    expect(calls[1]!.request).toEqual({ ...request, next });
+  });
+
   it('hands rows over and forgets them; the page still counts them', async () => {
     const { runner, calls, last } = setup(rowsSpec);
     const rows = (ids: string[]) => ids.map((id) => ({ id, t: '1', t_source: 'record' as const, resource: 0, scope: 0, level: null, fields: [] }));

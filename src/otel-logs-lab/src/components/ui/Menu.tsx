@@ -6,11 +6,21 @@ import type { ReactNode } from 'react';
 export const Menu = DM.Root;
 export const MenuTrigger = DM.Trigger;
 
-export function MenuContent({ children, label }: { children: ReactNode; label?: string }) {
+export function MenuContent({
+  children,
+  label,
+  onCloseAutoFocus,
+}: {
+  children: ReactNode;
+  label?: string;
+  /** Where the focus goes when the menu closes; `event.preventDefault()` keeps it where the caller puts it. */
+  onCloseAutoFocus?: (event: Event) => void;
+}) {
   return (
     <DM.Portal>
       <DM.Content
         aria-label={label}
+        onCloseAutoFocus={onCloseAutoFocus}
         sideOffset={4}
         align="start"
         className="z-50 min-w-44 rounded-md border border-line bg-panel p-1 text-sm text-fg shadow-lg"
