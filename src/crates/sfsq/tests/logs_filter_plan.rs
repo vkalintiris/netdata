@@ -1717,6 +1717,8 @@ fn stats_cases() -> BTreeMap<&'static str, StatsCase> {
                     "level",
                     "attributes.tags[]",
                     "attributes.code",
+                    "scope.name",
+                    "event_name",
                 ],
             ),
         ),

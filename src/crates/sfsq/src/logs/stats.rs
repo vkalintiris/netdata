@@ -591,20 +591,26 @@ impl Part<'_, '_> {
         }
     }
 
-    /// One slot holding every position: what the values of a key are
-    /// counted in.
-    fn whole(&self) -> Grid {
-        let universe = self.universe();
+    /// One slot holding every position of `window_ns`: what the values of a
+    /// key are counted in. An indexed part counts over the window's position
+    /// range, so that a scope holding all of it is seen to be unconstrained
+    /// ([`sfst::IndexReader::count_values`]).
+    fn whole(&self, window_ns: Range<i64>) -> Result<Grid, String> {
         match self {
-            Part::Indexed(_) => Grid::Ranges {
-                first: 0,
-                ranges: vec![(0, universe)],
-            },
-            Part::Tail(_) => Grid::Rows {
+            Part::Indexed(reader) => {
+                let (lo, hi) = reader
+                    .range_positions(window_ns)
+                    .map_err(|e| e.to_string())?;
+                Ok(Grid::Ranges {
+                    first: 0,
+                    ranges: vec![(lo, hi)],
+                })
+            }
+            Part::Tail(_) => Ok(Grid::Rows {
                 first: 0,
                 len: 1,
-                slot_of: vec![Some(0); universe as usize],
-            },
+                slot_of: vec![Some(0); self.universe() as usize],
+            }),
         }
     }
 
@@ -718,6 +724,7 @@ fn count_part(
 ) -> Result<(), String> {
     let matched = found.matched();
     let mut level_cache = None;
+    let mut whole = None;
 
     if let Some(slots) = &shared.slots
         && !matched.is_empty()
@@ -795,7 +802,11 @@ fn count_part(
             }
             continue;
         }
-        let counted = part.field_counts(key, &scope, &part.whole())?;
+        if whole.is_none() {
+            whole = Some(part.whole(shared.plan.window_ns())?);
+        }
+        let grid = whole.as_ref().expect("filled above");
+        let counted = part.field_counts(key, &scope, grid)?;
         let values = &mut acc.values[k];
         values.matches += n;
         match counted {
