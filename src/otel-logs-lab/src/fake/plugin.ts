@@ -148,14 +148,38 @@ function searchedOf(ds: Dataset, fs: FileView[], where: Compiled[], text: { matc
   return out;
 }
 
-/** Splits off failed files and reports them. */
-function readable(fs: FileView[], issues: Issue[]): FileView[] {
-  const ok = fs.filter((f) => !f.block.corrupt && !f.block.remote);
-  const failed = fs.filter((f) => f.block.corrupt).length;
-  const remote = fs.filter((f) => f.block.remote).length;
-  if (failed > 0) issues.push({ kind: 'source_failed', files: failed, detail: 'the file could not be read (simulated corruption)' });
-  if (remote > 0) issues.push({ kind: 'remote_unavailable', files: remote });
-  return ok;
+function readable(fs: FileView[]): FileView[] {
+  return fs.filter((f) => !f.block.corrupt && !f.block.remote);
+}
+
+/** The time (seconds) of a file's newest, or oldest, record that has arrived and lies in `[after, before)`. */
+function endOf(block: Block, nowMs: number, after: number, before: number, newest: boolean): number | null {
+  let out: number | null = null;
+  for (const r of block.records) {
+    if (r.arrivalMs > nowMs || r.tSec < after || r.tSec >= before) continue;
+    if (out === null || (newest ? r.tSec > out : r.tSec < out)) out = r.tSec;
+  }
+  return out;
+}
+
+/**
+ * Failed files of a call, each reported once over all parts of a question: by the part whose covered range
+ * holds the file's newest record in the window (its oldest, when walking forward), so summed numbers are true.
+ */
+function fileIssues(blocks: Block[], nowMs: number, window: { after: number; before: number }, covered: { after: number; before: number }, newest = true): Issue[] {
+  let failed = 0;
+  let remote = 0;
+  for (const b of new Set(blocks)) {
+    if (!b.corrupt && !b.remote) continue;
+    const t = endOf(b, nowMs, window.after, window.before, newest);
+    if (t === null || t < covered.after || t >= covered.before) continue;
+    if (b.corrupt) failed++;
+    else remote++;
+  }
+  const out: Issue[] = [];
+  if (failed > 0) out.push({ kind: 'source_failed', files: failed, detail: 'the file could not be read (simulated corruption)' });
+  if (remote > 0) out.push({ kind: 'remote_unavailable', files: remote });
+  return out;
 }
 
 function settledBefore(nowMs: number): number {
@@ -187,6 +211,7 @@ export interface StatsBody {
 /** The statistics of `fs` over `[pa, pb)`; with `cap` the values per key are cut as a part's are. */
 function computeStats(
   ds: Dataset,
+  nowMs: number,
   fs: FileView[],
   pa: number,
   pb: number,
@@ -194,8 +219,13 @@ function computeStats(
   body: StatsBody,
   cap: number,
 ): { timeline?: StatsAnswer['timeline']; values?: ValuesAnswer[]; issues: Issue[] } {
-  const issues: Issue[] = [];
-  const ok = readable(fs, issues);
+  const issues: Issue[] = fileIssues(
+    fs.map((f) => f.block),
+    nowMs,
+    c.query,
+    { after: pa, before: pb },
+  );
+  const ok = readable(fs);
   const { after, before } = c.query;
   const tl = body.timeline;
   const buckets = new Map<number, { count: number; by: Map<string, Count>; uncounted: number }>();
@@ -328,7 +358,7 @@ function stats(ds: Dataset, ctx: FakeContext, body: StatsBody): StatsAnswer {
   const part = fs.slice(0, taken);
   const rest = fs.slice(taken);
 
-  const result = computeStats(ds, part, edge, top, c, body, VALUES_CAP);
+  const result = computeStats(ds, ctx.nowMs, part, edge, top, c, body, VALUES_CAP);
   const complete = edge <= after;
   const status: Status = {
     complete,
@@ -350,7 +380,7 @@ export function truth(ctx: FakeContext, body: StatsBody): StatsAnswer {
   const ds = dataset(dataOf(ctx.scenario), ctx.seed);
   const c = compileQuery(body.query);
   const fs = files(ds, ctx.nowMs, c.query.after, c.query.before);
-  const r = computeStats(ds, fs, c.query.after, c.query.before, c, body, Number.POSITIVE_INFINITY);
+  const r = computeStats(ds, ctx.nowMs, fs, c.query.after, c.query.before, c, body, Number.POSITIVE_INFINITY);
   const answer: StatsAnswer = {
     status: { complete: true, covered: { after: c.query.after, before: c.query.before }, settled_before: settledBefore(ctx.nowMs), issues: r.issues },
   };
@@ -428,7 +458,6 @@ function rows(ds: Dataset, ctx: FakeContext, body: RowsBody): RowsAnswer {
   const head = (f: FileView) => (back ? f.recs[f.recs.length - 1]! : f.recs[0]!);
   fs.sort((a, b) => (back ? -1 : 1) * cmpPos(head(a), head(b)));
 
-  const issues: Issue[] = [];
   const collected: FakeRecord[] = [];
   let scanned = 0;
   let emitted: FakeRecord[];
@@ -453,14 +482,8 @@ function rows(ds: Dataset, ctx: FakeContext, body: RowsBody): RowsAnswer {
     }
     const f = fs[i]!;
     scanned++;
-    if (f.block.corrupt) {
-      issues.push({ kind: 'source_failed', files: 1, detail: 'the file could not be read (simulated corruption)' });
-      continue;
-    }
-    if (f.block.remote) {
-      issues.push({ kind: 'remote_unavailable', files: 1 });
-      continue;
-    }
+    // Failed files are skipped here and reported below, once, by the call that covers their end.
+    if (f.block.corrupt || f.block.remote) continue;
     for (const r of f.recs) if (matches(ds, r, c.where, c.text)) collected.push(r);
   }
 
@@ -471,11 +494,11 @@ function rows(ds: Dataset, ctx: FakeContext, body: RowsBody): RowsAnswer {
     complete: reachedEnd && out.rows.length === emitted.length,
     settled_before: settledBefore(ctx.nowMs),
     searched: searchedOf(ds, fs.slice(0, scanned), c.where, c.text),
-    issues: mergeSame(issues),
   };
   if (pageFull && last) {
+    // Pages cover adjacent ranges that do not overlap: the last row's second belongs to the next page.
     const lastSec = last.tSec;
-    status.covered = back ? { after: lastSec, before: cover } : { after: cover, before: lastSec + 1 };
+    status.covered = back ? { after: lastSec + 1, before: cover } : { after: cover, before: lastSec };
     status.next = { after_id: last.id, cover: back ? lastSec + 1 : lastSec };
   } else if (budgetStop) {
     status.covered = back ? { after: edge, before: cover } : { after: cover, before: edge };
@@ -484,19 +507,11 @@ function rows(ds: Dataset, ctx: FakeContext, body: RowsBody): RowsAnswer {
     status.covered = back ? { after, before: cover } : { after: cover, before };
   }
   if (status.covered!.after > status.covered!.before) status.covered = { after: status.covered!.before, before: status.covered!.before };
+  const issues = fileIssues(fs.slice(0, scanned).map((f) => f.block), ctx.nowMs, c.query, status.covered!, back);
+  if (issues.length > 0) status.issues = issues;
   const remainingFiles = fs.slice(scanned);
   status.remaining = { files: remainingFiles.length, bytes: remainingFiles.reduce((s, f) => s + f.block.bytes, 0) };
   return { ...out, status };
-}
-
-function mergeSame(issues: Issue[]): Issue[] {
-  const out: Issue[] = [];
-  for (const i of issues) {
-    const same = out.find((o) => o.kind === i.kind);
-    if (same && 'files' in same && 'files' in i) same.files += i.files;
-    else out.push({ ...i });
-  }
-  return out;
 }
 
 const encoder = new TextEncoder();
@@ -520,14 +535,17 @@ function toRow(r: FakeRecord, resource: number, scope: number, at: number): Row 
   if (r.span_id !== undefined) row.span_id = r.span_id;
   if (r.t_source === 'record') row.observed = r.observed.toString();
   if (r.event_name !== undefined) row.event_name = r.event_name;
+  // The W3C "sampled" flag, on the records that carry a trace.
+  if (r.trace_id !== undefined) row.flags = 1;
   if (r.body !== undefined) {
     const [v, full] = cutValue(r.body, at);
     row.body = v;
     if (full !== null) cut.push(['body', full]);
   }
   for (const [k, v] of r.fields) {
+    // Values are strings on the wire, whatever their OTLP type.
     if (typeof v !== 'string') {
-      row.fields.push([k, v]);
+      row.fields.push([k, String(v)]);
       continue;
     }
     const [s, full] = cutValue(v, at);
@@ -717,6 +735,12 @@ const json = (status: number, body: unknown, delayMs: number): FakeReply => ({
   delayMs,
 });
 
+/** The time the call "works" is the delay the middleware waits; the answer says so, as the plugin will. */
+function timed<A extends { status: Status }>(answer: A, ms: number): A {
+  answer.status.took_ms = ms;
+  return answer;
+}
+
 const busyAttempts = new Map<string, number>();
 
 export function handle(raw: unknown, ctx: FakeContext): FakeReply {
@@ -745,13 +769,13 @@ export function handle(raw: unknown, ctx: FakeContext): FakeReply {
   try {
     switch (body.op) {
       case 'rows':
-        return json(200, rows(ds, ctx, raw as RowsBody), delayMs);
+        return json(200, timed(rows(ds, ctx, raw as RowsBody), delayMs), delayMs);
       case 'stats':
-        return json(200, stats(ds, ctx, raw as StatsBody), delayMs);
+        return json(200, timed(stats(ds, ctx, raw as StatsBody), delayMs), delayMs);
       case 'fields':
-        return json(200, fieldsOp(ds, ctx, raw as FieldsBody), delayMs);
+        return json(200, timed(fieldsOp(ds, ctx, raw as FieldsBody), delayMs), delayMs);
       case 'suggest':
-        return json(200, suggest(ds, ctx, raw as SuggestBody), Math.min(delayMs, 250));
+        return json(200, timed(suggest(ds, ctx, raw as SuggestBody), Math.min(delayMs, 250)), Math.min(delayMs, 250));
       case 'record':
         return json(200, record(ds, ctx, raw as { id?: unknown }), delayMs);
       default:

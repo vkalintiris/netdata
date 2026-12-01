@@ -35,6 +35,14 @@ describe('the value menu edits', () => {
         { key: K, op: 'contains', value: 'api' },
       ],
     },
+    'contains and regex are different families': {
+      from: [{ key: K, op: 'contains', value: 'api' }],
+      act: (w) => setCondition(w, { key: K, op: 'regex', value: '/api/.*' }),
+      to: [
+        { key: K, op: 'contains', value: 'api' },
+        { key: K, op: 'regex', value: '/api/.*' },
+      ],
+    },
     'a range is two conditions': {
       from: [{ key: 'attributes.n', op: 'gte', value: '1' }],
       act: (w) => setCondition(setCondition(w, { key: 'attributes.n', op: 'lt', value: '9' }), { key: 'attributes.n', op: 'gt', value: '2' }),
