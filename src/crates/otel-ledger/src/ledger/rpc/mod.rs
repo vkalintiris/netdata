@@ -36,6 +36,7 @@ mod traces;
 pub(crate) use traces::fixtures as traces_fixtures;
 
 pub(crate) use logs::OtelLogsHandler;
+pub(crate) use logs::{FileSets, LogsFunction, LogsOpsHandler};
 pub(crate) use traces::OtelTracesHandler;
 
 /// The logs pipeline's GET shim (its `arg_shim`, installed by
