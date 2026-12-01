@@ -3,7 +3,7 @@
 
 import { secondsToNanos, type Seconds, type Window } from '../../api/wire';
 import { formatSeconds, offsetSeconds, zoneLabel, type Zone } from '../../lib/time';
-import type { Range } from '../../state/address';
+import { parseSpan, type Range } from '../../state/address';
 
 export type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
 
@@ -57,6 +57,26 @@ const SPAN_UNITS: [number, string][] = [
   [60, 'minute'],
   [1, 'second'],
 ];
+
+const UNIT_WORDS: [RegExp, string][] = [
+  [/^(s|secs?|seconds?)$/, 's'],
+  [/^(m|mins?|minutes?)$/, 'm'],
+  [/^(h|hrs?|hours?)$/, 'h'],
+  [/^(d|days?)$/, 'd'],
+  [/^(w|wks?|weeks?)$/, 'w'],
+];
+
+/**
+ * A typed relative range in seconds, or `null`: "90m", "3h", and the words people type into a box named
+ * "Last …" ("last 45 minutes", "2 days", "1 week") read as the address's short form.
+ */
+export function parseTypedSpan(text: string): number | null {
+  const m = /^\s*(?:last\s+)?(\d+)\s*([a-z]+)\s*$/i.exec(text);
+  if (!m) return null;
+  const word = m[2]!.toLowerCase();
+  const unit = UNIT_WORDS.find(([re]) => re.test(word));
+  return unit ? parseSpan(`${m[1]}${unit[1]}`) : null;
+}
 
 /** "5 minutes", "24 hours", "7 days": days only from two days on, so that 24h reads as hours. */
 export function humanSpan(seconds: number): string {

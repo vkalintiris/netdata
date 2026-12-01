@@ -3,7 +3,7 @@ process.env.TZ = 'Europe/Athens';
 
 import { describe, expect, it } from 'vitest';
 import { formatNanos } from '../../lib/time';
-import { anchorOf, humanSpan, parseAbsolute, parseInstant, placeOf, rangeLabel, widenedRange, windowWords } from './parse';
+import { anchorOf, humanSpan, parseAbsolute, parseInstant, parseTypedSpan, placeOf, rangeLabel, widenedRange, windowWords } from './parse';
 
 const T = Date.UTC(2026, 10, 30, 6, 34, 56) / 1000;
 const ns = (s: number, frac = 0n) => BigInt(s) * 1_000_000_000n + frac;
@@ -46,6 +46,23 @@ describe('parseAbsolute', () => {
   ])('refuses %s to %s', (from, to, error) => {
     expect(parseAbsolute(from, to, 'utc')).toEqual({ ok: false, error });
   });
+});
+
+describe('parseTypedSpan', () => {
+  it.each([
+    ['90m', 5400],
+    ['3h', 10_800],
+    ['last 45 minutes', 2700],
+    ['Last 1 hour', 3600],
+    ['2 days', 172_800],
+    ['1 week', 604_800],
+    ['30 sec', 30],
+    ['3x', null],
+    ['0m', null],
+    ['minutes', null],
+    ['1.5h', null],
+    ['yesterday', null],
+  ])('%s', (text, want) => expect(parseTypedSpan(text)).toBe(want));
 });
 
 describe('words', () => {

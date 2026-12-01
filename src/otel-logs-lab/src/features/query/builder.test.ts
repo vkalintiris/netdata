@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { Condition, FieldInfo } from '../../api/wire';
-import { chooseOp, conditionOf, fieldOptions, opOptions, placeCondition, stepBack, valueOptions, type Draft } from './builder';
+import { chooseOp, conditionOf, COUNTED_OPTIONS_LIMIT, countedOverflow, fieldOptions, kindsOf, missingWords, opOptions, placeCondition, stepBack, valueOptions, type Draft } from './builder';
 import { describeText } from './TextBox';
 import { servicesWords } from './ConditionBuilder';
 
+const sv = (...values: string[]) => values.map((value) => ({ value, cut: false }));
 const f = (key: string, services: number, kinds: FieldInfo['kinds'] = ['str']): FieldInfo => ({ key, kinds, class: 'low', services });
 
 const FIELDS = [
@@ -41,24 +42,82 @@ describe('operators and values', () => {
 
   it('offers the typed text, the suggestions and "no value" for the list operators', () => {
     const d: Extract<Draft, { stage: 'value' }> = { stage: 'value', key: 'attributes.http.route', op: 'in', values: ['/pay'], text: '/p' };
-    expect(valueOptions(d, ['/pay', '/play'])).toEqual([
+    expect(valueOptions(d, sv('/pay', '/play'))).toEqual([
       { kind: 'value', value: '/p', selected: false, typed: true },
       { kind: 'value', value: '/pay', selected: true, typed: false },
       { kind: 'value', value: '/play', selected: false, typed: false },
       { kind: 'value', value: null, selected: false, typed: false },
     ]);
-    expect(valueOptions({ ...d, op: 'contains', values: [], text: '' }, ['/pay'])).toEqual([{ kind: 'value', value: '/pay', selected: false, typed: false }]);
+    expect(valueOptions({ ...d, op: 'contains', values: [], text: '' }, sv('/pay'))).toEqual([{ kind: 'value', value: '/pay', selected: false, typed: false }]);
   });
 
   it('offers the counted values of an open field with their counts, instead of the suggestions', () => {
     const d: Extract<Draft, { stage: 'value' }> = { stage: 'value', key: 'attributes.http.route', op: 'in', values: [], text: 'a' };
     const counted = { values: [['/pay', 40], ['/cart', 12], ['/home', 3]] as [string, number][], null: 7 };
-    expect(valueOptions(d, ['/ignored'], counted)).toEqual([
+    expect(valueOptions(d, sv('/ignored'), counted)).toEqual([
       { kind: 'value', value: 'a', selected: false, typed: true },
       { kind: 'value', value: '/pay', selected: false, typed: false, count: 40 },
       { kind: 'value', value: '/cart', selected: false, typed: false, count: 12 },
       { kind: 'value', value: null, selected: false, typed: false, count: 7 },
     ]);
+  });
+
+  it('completes partial counts with the suggestions they lack, as one list', () => {
+    const d: Extract<Draft, { stage: 'value' }> = { stage: 'value', key: 'attributes.user.id', op: 'in', values: [], text: '' };
+    const counted = { values: [['u1', 5], ['u2', 3]] as [string, number][], null: 2, partial: true };
+    expect(valueOptions(d, sv('u2', 'u9'), counted)).toEqual([
+      { kind: 'value', value: 'u1', selected: false, typed: false, count: 5 },
+      { kind: 'value', value: 'u2', selected: false, typed: false, count: 3 },
+      { kind: 'value', value: 'u9', selected: false, typed: false },
+      { kind: 'value', value: null, selected: false, typed: false, count: 2 },
+    ]);
+  });
+
+  it('never offers the start of longer values for a list operator; contains takes it as text', () => {
+    const suggestions = [
+      { value: 'https://a/', cut: true },
+      { value: 'https://b', cut: false },
+    ];
+    const d: Extract<Draft, { stage: 'value' }> = { stage: 'value', key: 'attributes.url.full', op: 'in', values: [], text: '' };
+    expect(valueOptions(d, suggestions).map((o) => (o.kind === 'value' ? o.value : 'x'))).toEqual(['https://b', null]);
+    expect(valueOptions({ ...d, op: 'contains' }, suggestions)).toEqual([
+      { kind: 'value', value: 'https://a/', selected: false, typed: false, cut: true },
+      { kind: 'value', value: 'https://b', selected: false, typed: false },
+    ]);
+    expect(conditionOf({ ...d, op: 'contains' }, 'https://a/')).toEqual({ condition: { key: 'attributes.url.full', op: 'contains', value: 'https://a/' } });
+  });
+
+  it('offers no values for the id fields, which have no completion', () => {
+    expect(valueOptions({ stage: 'value', key: 'trace_id', op: 'in', values: [], text: '' }, sv('ignored'))).toEqual([{ kind: 'value', value: null, selected: false, typed: false }]);
+  });
+
+  it('takes the kinds that fields reports, not a table of names', () => {
+    const ops = (key: string, fields: FieldInfo[]) => opOptions(key, kindsOf(key, fields), '').map((o) => (o.kind === 'op' ? o.op : null));
+    expect(ops('severity_number', [f('severity_number', 3, ['str'])])).toEqual(['in', 'not_in', 'contains', 'regex']);
+    expect(ops('severity_number', [f('severity_number', 3, ['int'])])).toEqual(['in', 'not_in', 'gt', 'gte', 'lt', 'lte']);
+    // Not listed (yet): nothing says it is a number.
+    expect(ops('severity_number', [])).toEqual(['in', 'not_in', 'contains', 'regex']);
+  });
+
+  it('offers at most a page of counted values and says when more match', () => {
+    const values: [string, number][] = [];
+    for (let i = 0; i < COUNTED_OPTIONS_LIMIT + 5; i++) values.push([`v${i}`, 100 - i]);
+    const counted = { values, null: 0 };
+    const d: Extract<Draft, { stage: 'value' }> = { stage: 'value', key: 'k', op: 'in', values: [], text: '' };
+    // The counted values, then "no value".
+    expect(valueOptions(d, [], counted)).toHaveLength(COUNTED_OPTIONS_LIMIT + 1);
+    expect([countedOverflow(counted, ''), countedOverflow(counted, 'v5')]).toEqual([true, false]);
+  });
+
+  it('says in one line which files a value search left out', () => {
+    expect(
+      missingWords([
+        { kind: 'remote_unavailable', files: 4 },
+        { kind: 'source_failed', files: 1, detail: 'corrupt' },
+        { kind: 'remote_unavailable', files: 1 },
+      ]),
+    ).toBe('Some values may be missing: 5 files in remote storage were not searched; 1 file could not be read.');
+    expect(missingWords([])).toBeNull();
   });
 
   it('completes level from its fixed list, with unknown and no value only in the lists', () => {

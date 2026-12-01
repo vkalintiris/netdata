@@ -42,8 +42,21 @@ const transport: Transport = async (op, request) => {
     return a as never;
   }
   if (op === 'suggest') {
-    const term = (request as Requests['suggest']).term;
-    const a: SuggestAnswer = { values: ['/pay', '/play', '/cart'].filter((v) => v.includes(term)), status };
+    const r = request as Requests['suggest'];
+    const term = r.term;
+    // `slow`: the first part covers the newest hour and leaves a continuation that never answers, so the
+    // walk is still searching; `many`: more values match than the list holds.
+    if (term === 'slow') {
+      if (r.next) return new Promise(() => {}) as never;
+      const a: SuggestAnswer = {
+        values: ['slow-1'],
+        truncated: false,
+        status: { complete: false, covered: { after: r.before - 3600, before: r.before }, next: { v: 1 }, settled_before: 0, issues: [{ kind: 'remote_unavailable', files: 2 }] },
+      };
+      return a as never;
+    }
+    if (term === 'many') return { values: ['many-1', 'many-2'], truncated: true, status } as never;
+    const a: SuggestAnswer = { values: ['/pay', '/play', '/cart'].filter((v) => v.includes(term)), truncated: false, status };
     return a as never;
   }
   throw new Error(`unexpected ${op}`);
@@ -290,5 +303,36 @@ describe('QueryBar', () => {
     expect(document.activeElement).toBe(input());
     expect(el.querySelector('[data-testid=draft]')?.textContent).toContain('http.route');
     expect(options()).toEqual(['is one of', 'is not (or is missing)', 'contains', 'matches the regular expression']);
+  });
+
+  it('says while older files are searched, when more values match, and what was not searched', async () => {
+    await open('&zone=utc');
+    await act(async () => input().focus());
+    await type(input(), 'rou');
+    await key(input(), 'Enter');
+    await key(input(), 'Enter');
+    const note = () => el.querySelector('[data-testid=builder-note]')?.textContent ?? '';
+    await type(input(), 'slow');
+    await settle(SUGGEST_DEBOUNCE_MS + 20);
+    expect(note()).toContain('Still searching older files (complete from 2026-11-30 05:34:57 UTC).');
+    expect(note()).toContain('Some values may be missing: 2 files in remote storage were not searched.');
+    await type(input(), 'many');
+    await settle(SUGGEST_DEBOUNCE_MS + 20);
+    expect(note()).toContain('More values match: type more.');
+    expect(note()).not.toContain('Still searching');
+  });
+
+  it('asks nothing for an id field and takes a pasted value', async () => {
+    await open('');
+    await act(async () => input().focus());
+    await type(input(), 'trace_id');
+    await key(input(), 'Enter');
+    await key(input(), 'Enter');
+    await settle(SUGGEST_DEBOUNCE_MS + 20);
+    expect(el.querySelector('[data-testid=builder-note]')?.textContent).toContain('Values of this field are not offered: paste or type the whole value.');
+    await type(input(), '4bf92f3577b34da6a3ce929d0e0e4736');
+    await key(input(), 'Enter');
+    expect(w()).toEqual(['in,trace_id,4bf92f3577b34da6a3ce929d0e0e4736']);
+    expect(calls.filter((c) => c.op === 'suggest')).toEqual([]);
   });
 });

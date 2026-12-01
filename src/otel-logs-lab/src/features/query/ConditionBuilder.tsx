@@ -3,11 +3,11 @@
 // Escape cancels, Backspace in an empty input steps back (and from an empty draft edits the last chip).
 
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { suggestSpec, type SuggestAcc } from '../../api/parts';
-import { useParts, type PartsView } from '../../api/useParts';
+import { hasNoCompletion, useSuggest, type SuggestView } from '../../api/suggest';
 import type { Condition, SuggestRequest, Window } from '../../api/wire';
 import { Chip } from '../../components/Chip';
 import { FieldMark } from '../../components/FieldMark';
+import { Truncate } from '../../components/Truncate';
 import { shortName } from '../../lib/fieldpath';
 import { formatSeconds, zoneLabel, type Zone } from '../../lib/time';
 import { encodeCondition } from '../../state/address';
@@ -15,12 +15,15 @@ import {
   chooseField,
   chooseOp,
   conditionOf,
+  countedOf,
+  countedOverflow,
   editDraft,
   EMPTY_DRAFT,
   fieldOptions,
   isPickable,
   isSetOp,
   kindsOf,
+  missingWords,
   OP_WORDS,
   opOptions,
   placeCondition,
@@ -101,21 +104,23 @@ export function ConditionBuilder({
   const names = useFieldNames(open || draft.stage !== 'field');
 
   const valueKey = draft.stage === 'value' ? draft.key : null;
-  // The fields panel's exact counts when that field is open there; they replace `suggest`.
-  const counted = useCountedValues(valueKey);
-  const suggestKey = draft.stage === 'value' && suggestsFor(draft.key, draft.op) && !counted ? draft.key : null;
+  // The fields panel's exact counts when that field is open there. They replace `suggest` only when they
+  // hold every value; otherwise the suggestions complete them in the same list.
+  const countedValues = useCountedValues(valueKey);
+  const counted = useMemo(() => (countedValues ? countedOf(countedValues) : null), [countedValues]);
+  const suggestKey = draft.stage === 'value' && suggestsFor(draft.key, draft.op) && (!counted || counted.partial) ? draft.key : null;
   const term = useDebounced(draft.stage === 'value' ? draft.text : '', SUGGEST_DEBOUNCE_MS);
   const suggestRequest = useMemo<SuggestRequest | null>(
     () => (suggestKey !== null ? { op: 'suggest', after: w.after, before: w.before, key: suggestKey, term, limit: SUGGEST_LIMIT } : null),
     [suggestKey, term, w.after, w.before],
   );
   // A new term is a new question: the hook drops answers to an older one.
-  const suggestions = useParts(suggestSpec, suggestRequest);
+  const suggestions = useSuggest(suggestRequest);
 
   const optionsOf = (d: Draft): Option[] => {
     if (d.stage === 'field') return fieldOptions(names, d.text);
     if (d.stage === 'op') return opOptions(d.key, kindsOf(d.key, names.names), d.text);
-    return valueOptions(d, suggestions.data?.values ?? [], counted);
+    return valueOptions(d, suggestRequest ? suggestions.values : [], counted);
   };
   const options = optionsOf(draft);
   const pickableOf = (opts: Option[]) => opts.map((o, i) => (isPickable(o) ? i : -1)).filter((i) => i >= 0);
@@ -255,8 +260,8 @@ export function ConditionBuilder({
           {draft.stage === 'value' ? <span className="text-muted">{OP_WORDS[draft.op]}</span> : null}
           {draft.stage === 'value'
             ? draft.values.map((v, i) => (
-                <span key={i} className="inline-flex items-center rounded bg-panel px-1">
-                  <span className={v === null ? 'italic text-muted' : ''}>{v === null ? 'no value' : v}</span>
+                <span key={i} className="inline-flex min-w-0 max-w-[16rem] items-center rounded bg-panel px-1">
+                  {v === null ? <span className="italic text-muted">no value</span> : <Truncate text={v} />}
                   <button
                     type="button"
                     className="px-0.5 text-muted"
@@ -325,7 +330,15 @@ export function ConditionBuilder({
               ),
             )}
           </ul>
-          <BuilderNote draft={draft} names={names} suggestions={suggestions} zone={zone} empty={options.length === 0} counted={counted !== null} />
+          <BuilderNote
+            draft={draft}
+            names={names}
+            suggestions={suggestions}
+            zone={zone}
+            empty={options.length === 0}
+            counted={counted !== null}
+            countedMore={counted !== null && draft.stage === 'value' && countedOverflow(counted, draft.text)}
+          />
         </div>
       ) : null}
     </div>
@@ -357,7 +370,14 @@ function OptionContent({ option: o, services }: { option: Option; services: numb
         <span aria-hidden className="w-3">
           {o.selected ? '✓' : ''}
         </span>
-        <span className={o.value === null ? 'italic' : 'truncate'}>{o.value === null ? 'no value' : o.typed ? `“${o.value}”` : o.value}</span>
+        {o.value === null ? (
+          <span className="italic">no value</span>
+        ) : (
+          <Truncate text={o.cut ? `${o.value}…` : o.value} className="flex-1">
+            {o.typed ? `“${o.value}”` : o.cut ? `${o.value}…` : o.value}
+          </Truncate>
+        )}
+        {o.cut ? <span className="ml-auto shrink-0 text-xs opacity-75">start of longer values: as text</span> : null}
         {o.count !== undefined ? <span className="ml-auto shrink-0 text-xs tabular-nums opacity-75">{o.count.toLocaleString('en-US')}</span> : null}
         {o.selected ? <span className="sr-only">(chosen)</span> : null}
       </>
@@ -372,15 +392,19 @@ function BuilderNote({
   zone,
   empty,
   counted,
+  countedMore,
 }: {
   draft: Draft;
   names: FieldNamesView;
-  suggestions: PartsView<SuggestAcc>;
+  suggestions: SuggestView;
   zone: Zone;
   empty: boolean;
   counted: boolean;
+  /** More counted values match than are offered. */
+  countedMore: boolean;
 }) {
   const lines: string[] = [];
+  let action: { label: string; run: () => void } | null = null;
   if (draft.stage === 'field') {
     const s = names.state;
     if (s.kind === 'loading' || s.kind === 'busy' || (s.kind === 'counting' && names.names.length === 0)) lines.push('Reading the field names of the range…');
@@ -388,13 +412,26 @@ function BuilderNote({
     else if (empty) lines.push('No field of the range has this name. Type a full path (attributes.…) to use it anyway.');
     if (names.truncated || names.issues.some((i) => i.kind === 'budget')) lines.push('The list of names may be incomplete.');
   }
-  if (draft.stage === 'value' && counted) lines.push('Values with their counts, from the fields panel, where this field is open.');
+  if (draft.stage === 'value' && hasNoCompletion(draft.key)) lines.push('Values of this field are not offered: paste or type the whole value.');
   else if (draft.stage === 'value' && suggestsFor(draft.key, draft.op)) {
-    const s = suggestions.state;
-    if (s.kind === 'loading' || s.kind === 'busy') lines.push('Looking for values…');
-    else if (s.kind === 'failed') lines.push(`Values could not be read: ${s.message}`);
-    else if (suggestions.covered && suggestions.hasMore)
-      lines.push(`Values seen from ${formatSeconds(suggestions.covered.after, zone)} ${zoneLabel(zone, suggestions.covered.after * 1000)} on.`);
+    const asked = suggestions.key !== null;
+    if (counted) lines.push(asked ? 'Values with a count are from the fields panel, where this field is open. Not every value could be counted, so values found by a search follow, without a count.' : 'Values with their counts, from the fields panel, where this field is open.');
+    if (asked) {
+      const s = suggestions.state;
+      const from = suggestions.completeFrom !== null ? `${formatSeconds(suggestions.completeFrom, zone)} ${zoneLabel(zone, suggestions.completeFrom * 1000)}` : null;
+      if (s.kind === 'failed' && !suggestions.searching) {
+        lines.push(`Values could not be read: ${s.message}`);
+        action = { label: 'Try again', run: suggestions.retry };
+      } else if (suggestions.searching) lines.push(from ? `Still searching older files (complete from ${from}).` : 'Looking for values…');
+      else if (suggestions.hasMore && from) {
+        lines.push(`Searched the files from ${from} on.`);
+        action = { label: 'Search older files', run: suggestions.continue };
+      }
+      if (isSetOp(draft.op) && suggestions.values.some((v) => v.cut)) lines.push('Some values are longer than can be shown; to find them, use “contains”.');
+      const missing = missingWords(suggestions.issues);
+      if (missing) lines.push(missing);
+    }
+    if ((asked && suggestions.full) || countedMore) lines.push('More values match: type more.');
   }
   if (draft.stage === 'value' && isSetOp(draft.op)) lines.push('Enter adds the condition with what is typed. To choose values, move with the arrows and press Enter.');
   if (lines.length === 0) return null;
@@ -403,6 +440,11 @@ function BuilderNote({
       {lines.map((l, i) => (
         <p key={i}>{l}</p>
       ))}
+      {action ? (
+        <button type="button" className="mt-0.5 rounded border border-line px-1.5" onMouseDown={(e) => e.preventDefault()} onClick={action.run}>
+          {action.label}
+        </button>
+      ) : null}
     </div>
   );
 }

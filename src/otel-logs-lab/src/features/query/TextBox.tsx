@@ -3,6 +3,8 @@
 
 import { useState } from 'react';
 import type { TextQuery } from '../../api/wire';
+import { Info } from '../../components/Info';
+import { Truncate } from '../../components/Truncate';
 
 type Scope = TextQuery['scope'];
 type Match = TextQuery['match'];
@@ -16,7 +18,7 @@ export function describeText(value: string, scope: Scope, match: Match): string 
     : `Searches ${where} for a value that is exactly ${shown}: fast.`;
 }
 
-/** What the line leaves out; behind an info mark once the page has one. */
+/** What the line leaves out, behind the info mark beside it. */
 export const TEXT_DETAILS =
   'Only values are searched, never field names. A body sent as JSON text is stored as its fields, so a piece of that text is not found. "Contains" reads the records themselves; "Whole value" looks each value up.';
 
@@ -121,9 +123,12 @@ export function TextBox({
           The plugin refused the free text: {refused}
         </span>
       ) : null}
-      <p id="query-text-says" className="truncate text-xs text-muted" data-testid="text-says" title={TEXT_DETAILS}>
-        {describeText(value.trim(), shownScope, shownMatch)}
-      </p>
+      <div className="flex min-w-0 items-center gap-1.5">
+        <p id="query-text-says" className="min-w-0 text-xs text-muted" data-testid="text-says">
+          <Truncate text={describeText(value.trim(), shownScope, shownMatch)} />
+        </p>
+        <Info label="About the free text">{TEXT_DETAILS}</Info>
+      </div>
     </div>
   );
 }
