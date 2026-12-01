@@ -26,10 +26,12 @@
 //!
 //! The operations handler (a body with `op`, `super::rpc::LogsOpsHandler`)
 //! reads the same registries and chunk cache: [`LogsJudge::answer_op`]
-//! answers one operation, and [`rows_check`] compares the `rows` operation
-//! with the existing request (the `logs_rows_check` example).
+//! answers one operation, [`rows_check`] compares the `rows` operation with
+//! the existing request (the `logs_rows_check` example), and [`stats_check`]
+//! compares the `stats` operation with it (the `logs_stats_check` example).
 
 pub mod rows_check;
+pub mod stats_check;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -131,6 +133,15 @@ impl LogsJudge {
     /// page by page, and compare the records ([`rows_check`]).
     pub async fn check_rows(&self, case: &rows_check::Case) -> anyhow::Result<rows_check::Outcome> {
         rows_check::check(&self.handler, &self.ops, case).await
+    }
+
+    /// Walk one `stats` question and the existing request that asks the
+    /// same, and compare the counts ([`stats_check`]).
+    pub async fn check_stats(
+        &self,
+        case: &stats_check::Case,
+    ) -> anyhow::Result<stats_check::Outcome> {
+        stats_check::check(&self.handler, &self.ops, case).await
     }
 
     /// Answer one `otel-logs` request payload. An `Err` is a request the

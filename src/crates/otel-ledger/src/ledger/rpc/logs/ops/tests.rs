@@ -890,12 +890,6 @@ async fn valid_requests_of_the_later_operations_are_not_implemented_yet() {
     }));
     let cases: HashMap<&str, Value> = HashMap::from([
         (
-            "stats",
-            json!({"op": "stats", "query": query,
-                   "timeline": {"step": 3600, "origin": 0, "by": "level"},
-                   "values": [{"key": "attributes.http.route"}]}),
-        ),
-        (
             "suggest",
             json!({"op": "suggest", "after": T, "before": T + 100, "key": "level", "term": "w"}),
         ),
@@ -911,10 +905,14 @@ async fn valid_requests_of_the_later_operations_are_not_implemented_yet() {
         assert_eq!(answer(&handler, body).await, Err(expected), "{op}");
     }
 
-    // `rows` is answered.
+    // `rows` and `stats` are answered.
     let rows = json!({"op": "rows", "query": query, "limit": 500, "direction": "forward",
                       "anchor": {"id": id}, "max_bytes": 1024});
     assert!(answer(&handler, rows).await.is_ok());
+    let stats = json!({"op": "stats", "query": query,
+                       "timeline": {"step": 3600, "origin": 0, "by": "level"},
+                       "values": [{"key": "attributes.http.route"}]});
+    assert!(answer(&handler, stats).await.is_ok());
 }
 
 // ── The file set ────────────────────────────────────────────────────
@@ -1391,3 +1389,4 @@ async fn a_continuation_of_another_question_is_refused() {
 }
 
 mod rows;
+mod stats;
