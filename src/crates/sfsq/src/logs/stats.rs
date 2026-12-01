@@ -455,7 +455,8 @@ fn read_file(
     }
     if let Some(tail) = &source.tail {
         let describe = || format!("{}: the write-ahead tail", tail.path.display());
-        let scan = WalScan::scan_flattened_range_with_ids(&tail.path, tail.range)
+        let scan = tail
+            .scan(true)
             .map_err(|e| format!("{}: {e}", describe()))?;
         let found = shared
             .plan

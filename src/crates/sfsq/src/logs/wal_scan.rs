@@ -196,6 +196,18 @@ impl WalScan {
         Self::drain_flattened(wal::Reader::open_range(path, range)?, true)
     }
 
+    /// [`scan_flattened_range`](Self::scan_flattened_range) over a file
+    /// already open (read from its start, whatever its cursor), keeping the
+    /// per-row columns when `keep_ids`: the scan of a tail whose file was
+    /// opened while it was still registered, which an unlink cannot fail.
+    pub fn scan_flattened_range_file(
+        file: std::fs::File,
+        range: wal::FrameRange,
+        keep_ids: bool,
+    ) -> Result<WalScan, FlattenedScanError> {
+        Self::drain_flattened(wal::Reader::open_range_file(file, range)?, keep_ids)
+    }
+
     /// Drive the shared [`ScanSink`] from a flattened-frame WAL reader.
     /// Mirrors `ng_index::index_logs_dir`'s row construction — per record, the
     /// resource ++ scope ++ record token assembly with `Record.ts` as the

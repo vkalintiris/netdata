@@ -180,6 +180,26 @@ pub struct IndexedPart {
 pub struct TailPart {
     pub path: PathBuf,
     pub range: wal::FrameRange,
+    /// The file, opened while it was registered: when set, the tail is read
+    /// through it, so a file sealed and unlinked during the call still reads
+    /// (its frames never change). `None`: opened by `path` when scanned.
+    pub file: Option<std::sync::Arc<std::fs::File>>,
+}
+
+impl TailPart {
+    /// Scan the tail, keeping the per-row columns when `keep_ids`.
+    pub fn scan(&self, keep_ids: bool) -> Result<super::WalScan, super::FlattenedScanError> {
+        match &self.file {
+            Some(file) => {
+                let file = file.try_clone().map_err(wal::Error::from)?;
+                super::WalScan::scan_flattened_range_file(file, self.range, keep_ids)
+            }
+            None if keep_ids => {
+                super::WalScan::scan_flattened_range_with_ids(&self.path, self.range)
+            }
+            None => super::WalScan::scan_flattened_range(&self.path, self.range),
+        }
+    }
 }
 
 /// A taken file, opened for reading: its description (with the full
@@ -260,7 +280,7 @@ pub fn read_fields(file: &FileSource) -> Result<Vec<FileField>, ReadFieldsError>
         }
     }
     if let Some(tail) = &file.tail {
-        let scan = super::WalScan::scan_flattened_range(&tail.path, tail.range)?;
+        let scan = tail.scan(false)?;
         for field in scan.field_table().iter() {
             add(&field.name, field.tier, sfst::ValueKinds::default());
         }

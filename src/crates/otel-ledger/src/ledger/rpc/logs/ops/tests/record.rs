@@ -45,19 +45,6 @@ fn handler_over(registries: &Arc<RwLock<TenantRegistries>>, min_entries: u64) ->
     )
 }
 
-/// The sealed file of the write-ahead file of `stream` at `seq`, made by the
-/// indexing from its bytes and tracked: it wins over the write-ahead file.
-fn seal_installed(tr: &mut TenantRegistries, stream: &ServiceStream, seq: u64) {
-    let id = file_id(stream, seq);
-    let reg = tr.get_or_create(&TenantId::from("default"));
-    let wal = reg.wal.file_path(id);
-    let len = std::fs::metadata(&wal).unwrap().len();
-    let (summary, bytes) = seal(&wal, len);
-    let path = reg.sfst.file_path(id);
-    std::fs::write(&path, &bytes).unwrap();
-    reg.sfst.track(id, ByteSize(bytes.len() as u64), summary);
-}
-
 /// One row of a `rows` page, with the resource and scope it references.
 #[derive(Debug, Clone)]
 struct PageRow {

@@ -103,6 +103,11 @@ impl LogsOpsHandler {
     }
 
     #[cfg(test)]
+    pub(crate) fn file_sets(&self) -> &FileSets {
+        &self.file_sets
+    }
+
+    #[cfg(test)]
     pub(crate) fn with_admission(mut self, admission: Admission) -> Self {
         self.admission = admission;
         self
@@ -157,13 +162,14 @@ impl LogsOpsHandler {
         let Opened {
             files: readable,
             unread,
+            gone: _,
             pins: _pins,
         } = opened;
         let file_streams: Vec<ServiceStream> = readable
             .iter()
             .map(|(i, _)| set.streams[*i].clone())
             .collect();
-        let read = tokio::task::spawn_blocking(move || {
+        let mut read = tokio::task::spawn_blocking(move || {
             let mut tally = Tally::default();
             for ((i, source), stream) in readable.iter().zip(file_streams) {
                 match sfsq::logs::read_fields(source) {
@@ -177,7 +183,14 @@ impl LogsOpsHandler {
         .await
         .map_err(|e| handler_error(format!("the fields task failed: {e}")))?;
 
-        let mut issues = file_issues(&set, &selection, &request.window, &unread, &read.failed);
+        let (failed, moved) = self
+            .file_sets
+            .settle_failures(&set, std::mem::take(&mut read.failed))
+            .await
+            .map_err(handler_error)?;
+        let mut unread = unread;
+        unread.extend(moved);
+        let mut issues = file_issues(&set, &selection, &request.window, &unread, &failed);
         let complete = selection.complete(&request.window);
         if !complete {
             issues.push(Issue::Budget {
@@ -287,13 +300,15 @@ impl LogsOpsHandler {
             let Opened {
                 files,
                 unread,
+                gone,
                 pins,
             } = self
                 .file_sets
                 .open(&set, &wave, RemotePolicy::Fetch, &ctx.cancellation)
                 .await
                 .map_err(handler_error)?;
-            let mut unread_files = Vec::with_capacity(unread.len());
+            // A file gone since it was described holds no rows: done.
+            let mut unread_files = gone;
             for u in &unread {
                 unread_files.push(u.file);
             }
@@ -317,7 +332,7 @@ impl LogsOpsHandler {
 
         let max_bytes = request.max_bytes;
         let files = Arc::clone(&set);
-        let (page, built) = tokio::task::spawn_blocking(move || {
+        let (mut page, built) = tokio::task::spawn_blocking(move || {
             let mut page = walk.finish(&files.files)?;
             let built = super::rows::build(&page.rows, max_bytes);
             page.keep(built.rows.len(), &files.files);
@@ -327,6 +342,13 @@ impl LogsOpsHandler {
         .map_err(|e| handler_error(format!("the rows task failed: {e}")))?
         .map_err(handler_error)?;
 
+        let (failed, moved) = self
+            .file_sets
+            .settle_failures(&set, std::mem::take(&mut page.failed))
+            .await
+            .map_err(handler_error)?;
+        page.failed = failed;
+        unread_all.extend(moved);
         let status = self.rows_status(&request, &window, &set, &page, &unread_all, started);
         Ok(OpResponse::Rows(RowsAnswer {
             rows: built.rows,
@@ -468,7 +490,8 @@ impl LogsOpsHandler {
         let selection = sfsq::logs::select_newest(&set.files, window, files);
         let Opened {
             files: readable,
-            unread,
+            mut unread,
+            gone: _,
             pins,
         } = self
             .file_sets
@@ -497,7 +520,7 @@ impl LogsOpsHandler {
         ctx.progress.set_total(read);
         let done = ctx.progress.done_counter();
         let cancel = ctx.cancellation.clone();
-        let stats = tokio::task::spawn_blocking(move || {
+        let mut stats = tokio::task::spawn_blocking(move || {
             // The fetched remote files stay in the cache while read.
             let _pins = pins;
             sfsq::logs::count(readable, &query, &cancel)
@@ -507,13 +530,13 @@ impl LogsOpsHandler {
         .map_err(handler_error)?;
         done.fetch_add(read, std::sync::atomic::Ordering::Relaxed);
 
-        let mut issues = file_issues(
-            &set,
-            &selection,
-            &request.query.window,
-            &unread,
-            &stats.failed,
-        );
+        let (failed, moved) = self
+            .file_sets
+            .settle_failures(&set, std::mem::take(&mut stats.failed))
+            .await
+            .map_err(handler_error)?;
+        unread.extend(moved);
+        let mut issues = file_issues(&set, &selection, &request.query.window, &unread, &failed);
         let searched = searched_names(&request.query.plan, &stats.searched);
         let built = super::stats::build(&request, stats);
         issues.extend(built.issues);
@@ -631,13 +654,15 @@ impl LogsOpsHandler {
             let Opened {
                 files,
                 unread,
+                gone,
                 pins: _pins,
             } = self
                 .file_sets
                 .open(&set, &batch, RemotePolicy::Skip, &ctx.cancellation)
                 .await
                 .map_err(handler_error)?;
-            let mut unread_files = Vec::with_capacity(unread.len());
+            // A file gone since it was described holds no values: skipped.
+            let mut unread_files = gone;
             for u in &unread {
                 unread_files.push(u.file);
             }
@@ -655,13 +680,19 @@ impl LogsOpsHandler {
             done.fetch_add(batch.len(), std::sync::atomic::Ordering::Relaxed);
         }
 
-        let found = walk.finish(&set.files);
+        let mut found = walk.finish(&set.files);
+        let (failed, moved) = self
+            .file_sets
+            .settle_failures(&set, std::mem::take(&mut found.failed))
+            .await
+            .map_err(handler_error)?;
+        unread_all.extend(moved);
         let mut issues = file_issues(
             &set,
             &found.selection,
             &request.window,
             &unread_all,
-            &found.failed,
+            &failed,
         );
         if found.deadline_stopped {
             issues.push(Issue::Budget {
@@ -719,12 +750,16 @@ impl LogsOpsHandler {
         let Opened {
             files,
             unread,
+            gone: retired,
             pins,
         } = self
             .file_sets
             .open(&set, &[index], RemotePolicy::Fetch, &ctx.cancellation)
             .await
             .map_err(handler_error)?;
+        if !retired.is_empty() {
+            return gone();
+        }
         if let Some(u) = unread.first() {
             let issue = match &u.reason {
                 UnreadReason::Failed(reason) => Issue::SourceFailed {
@@ -761,12 +796,27 @@ impl LogsOpsHandler {
                 }
             }
             Ok(None) => RecordAnswer::Gone { gone: true },
-            Err(e) => RecordAnswer::Unreadable {
-                issues: vec![Issue::SourceFailed {
-                    files: 1,
-                    detail: e.to_string(),
-                }],
-            },
+            Err(e) => {
+                // The file may have been removed or evicted after `open`.
+                let (failed, moved) = self
+                    .file_sets
+                    .settle_failures(&set, vec![(index, e.to_string())])
+                    .await
+                    .map_err(handler_error)?;
+                let mut issues = Vec::new();
+                for (_, detail) in failed {
+                    issues.push(Issue::SourceFailed { files: 1, detail });
+                }
+                for u in moved {
+                    if let UnreadReason::RemoteUnavailable(detail) = u.reason {
+                        issues.push(Issue::RemoteUnavailable { files: 1, detail });
+                    }
+                }
+                match issues.is_empty() {
+                    true => RecordAnswer::Gone { gone: true },
+                    false => RecordAnswer::Unreadable { issues },
+                }
+            }
         };
         Ok(OpResponse::Record(answer))
     }

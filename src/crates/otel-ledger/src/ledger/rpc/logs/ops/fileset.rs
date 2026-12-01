@@ -112,6 +112,9 @@ enum Origin {
 /// The files of a window, described.
 #[derive(Debug)]
 pub(crate) struct WindowFiles {
+    /// The tenant they were described for: a file that changed stage is
+    /// looked up again under it.
+    tenant: file_registry::TenantId,
     /// What [`sfsq::logs::select_newest`] chooses from.
     pub(crate) files: Vec<sfsq::logs::FileDesc>,
     /// The stream of each file, parallel to `files`.
@@ -145,9 +148,20 @@ pub(crate) struct Opened {
     /// description.
     pub(crate) files: Vec<(usize, sfsq::logs::FileSource)>,
     pub(crate) unread: Vec<Unread>,
+    /// Files that left the registries since they were described (retention):
+    /// their records no longer exist, so they are no issue.
+    pub(crate) gone: Vec<usize>,
     /// Keep the fetched remote files in the download cache: hold them
     /// until the files are read.
     pub(crate) pins: Vec<file_cache::CachedFile>,
+}
+
+/// One attempt of [`FileSets::open`].
+struct OpenOnce {
+    files: Vec<(usize, sfsq::logs::FileSource)>,
+    unread: Vec<Unread>,
+    retry: Vec<Unread>,
+    pins: Vec<file_cache::CachedFile>,
 }
 
 /// What [`FileSets::open`] does with the remote files a call took.
@@ -177,6 +191,11 @@ impl std::fmt::Display for FileSetError {
     }
 }
 
+/// Tests: a change made to the registries between a call's `describe` and
+/// its `open`.
+#[cfg(test)]
+pub(crate) type BetweenHook = Box<dyn FnOnce(&mut TenantRegistries) + Send>;
+
 /// The registries and caches the file sets are built from; one per handler.
 pub(crate) struct FileSets {
     registries: Arc<RwLock<TenantRegistries>>,
@@ -189,6 +208,8 @@ pub(crate) struct FileSets {
     /// Chunk indexing is CPU-bound work on the blocking pool: one permit per
     /// CPU, shared by every call of the operations.
     index_permits: Semaphore,
+    #[cfg(test)]
+    between: std::sync::Mutex<Option<BetweenHook>>,
 }
 
 impl FileSets {
@@ -206,7 +227,15 @@ impl FileSets {
             remote,
             index_range: ng_index::index_logs_range,
             index_permits: Semaphore::new(cpus),
+            #[cfg(test)]
+            between: std::sync::Mutex::new(None),
         }
+    }
+
+    /// Tests: run `hook` on the registries at the start of the next `open`.
+    #[cfg(test)]
+    pub(crate) fn between_describe_and_open(&self, hook: BetweenHook) {
+        *self.between.lock().unwrap() = Some(hook);
     }
 
     /// Every file of `tenant` overlapping `window` that `streams` admits.
@@ -223,6 +252,7 @@ impl FileSets {
             partition_keys: Vec::new(),
         };
         let mut set = WindowFiles {
+            tenant: tenant.clone(),
             files: Vec::new(),
             streams: Vec::new(),
             origins: Vec::new(),
@@ -317,6 +347,16 @@ impl FileSets {
     /// Make the files at `taken` (indices into `set.files`) readable, in
     /// that order. A cancelled call returns what it had made readable; the
     /// caller is about to discard it.
+    ///
+    /// A file that cannot be opened as it was described (a write-ahead file
+    /// sealed and unlinked since, a sealed file removed by retention or
+    /// evicted to remote storage, a remote file no longer stored) is looked
+    /// up again by its identity, once, and opened in its current form: its
+    /// records and their identities are the same at every stage, so the call
+    /// reads each of them once, under the file's description. A file no
+    /// longer registered is `gone`; one still registered that cannot be
+    /// read is `unread`. A write-ahead file's tail is opened here, so an
+    /// unlink after `open` cannot fail its read.
     pub(crate) async fn open(
         &self,
         set: &WindowFiles,
@@ -324,7 +364,134 @@ impl FileSets {
         remote: RemotePolicy,
         cancel: &CancellationToken,
     ) -> Result<Opened, FileSetError> {
+        #[cfg(test)]
+        {
+            let hook = self.between.lock().unwrap().take();
+            if let Some(hook) = hook {
+                hook(&mut *self.registries.write().await);
+            }
+        }
+
+        let first = self.open_once(set, taken, remote, cancel).await?;
+        let mut files = first.files;
+        let mut unread = first.unread;
+        let mut pins = first.pins;
+        if first.retry.is_empty() || cancel.is_cancelled() {
+            unread.extend(first.retry);
+            unread.sort_by_key(|u| u.file);
+            return Ok(Opened {
+                files,
+                unread,
+                gone: Vec::new(),
+                pins,
+            });
+        }
+
+        // Look the files up again, as they are now, over the seconds they
+        // span; then open each current form once.
+        let mut start = u32::MAX;
+        let mut end = 0;
+        for u in &first.retry {
+            start = start.min(set.files[u.file].min_s);
+            end = end.max(set.files[u.file].max_s.saturating_add(1));
+        }
+        let now = self
+            .describe(&set.tenant, start..end, &StreamFilter::default())
+            .await?;
+        let mut gone = Vec::new();
+        let mut again = Vec::new();
+        let mut original_of = HashMap::new();
+        for u in first.retry {
+            match now.files.iter().position(|f| f.id == set.files[u.file].id) {
+                Some(j) => {
+                    again.push(j);
+                    original_of.insert(j, u);
+                }
+                None => gone.push(u.file),
+            }
+        }
+        let second = self.open_once(&now, &again, remote, cancel).await?;
+        for (j, mut source) in second.files {
+            let u = &original_of[&j];
+            source.file = set.files[u.file].clone();
+            files.push((u.file, source));
+        }
+        for failed in second.unread.into_iter().chain(second.retry) {
+            unread.push(Unread {
+                file: original_of[&failed.file].file,
+                reason: failed.reason,
+            });
+        }
+        pins.extend(second.pins);
+
+        // In the order taken, as a first open gives them.
+        let mut position = HashMap::new();
+        for (k, &i) in taken.iter().enumerate() {
+            position.insert(i, k);
+        }
+        files.sort_by_key(|(i, _)| position.get(i).copied().unwrap_or(usize::MAX));
+        unread.sort_by_key(|u| u.file);
+        gone.sort_unstable();
+        Ok(Opened {
+            files,
+            unread,
+            gone,
+            pins,
+        })
+    }
+
+    /// The failures of reading files made readable by [`Self::open`] (a
+    /// sealed file removed or evicted after `open`, whose path no longer
+    /// opens), settled by looking each up again: one no longer registered
+    /// is gone and dropped; one now only in remote storage was not read and
+    /// is `remote_unavailable`; any other stays a failure.
+    pub(crate) async fn settle_failures(
+        &self,
+        set: &WindowFiles,
+        failed: Vec<(usize, String)>,
+    ) -> Result<(Vec<(usize, String)>, Vec<Unread>), FileSetError> {
+        if failed.is_empty() {
+            return Ok((failed, Vec::new()));
+        }
+        let mut start = u32::MAX;
+        let mut end = 0;
+        for (i, _) in &failed {
+            start = start.min(set.files[*i].min_s);
+            end = end.max(set.files[*i].max_s.saturating_add(1));
+        }
+        let now = self
+            .describe(&set.tenant, start..end, &StreamFilter::default())
+            .await?;
+        let mut kept = Vec::new();
+        let mut moved = Vec::new();
+        for (i, reason) in failed {
+            let current = now.files.iter().find(|f| f.id == set.files[i].id);
+            match current.map(|f| f.kind) {
+                None => {}
+                Some(sfsq::logs::FileKind::Remote) => moved.push(Unread {
+                    file: i,
+                    reason: UnreadReason::RemoteUnavailable(
+                        "moved to remote storage during the call; not read".to_string(),
+                    ),
+                }),
+                Some(_) => kept.push((i, reason)),
+            }
+        }
+        Ok((kept, moved))
+    }
+
+    /// One attempt of [`Self::open`]: the readable files, those that cannot
+    /// be read for a reason that holds whatever their stage (`unread`), and
+    /// those that could not be opened as described (`retry`).
+    async fn open_once(
+        &self,
+        set: &WindowFiles,
+        taken: &[usize],
+        remote: RemotePolicy,
+        cancel: &CancellationToken,
+    ) -> Result<OpenOnce, FileSetError> {
         let mut unread = Vec::new();
+        let mut retry = Vec::new();
 
         let mut wals = Vec::new();
         let mut remote_entries = Vec::new();
@@ -350,7 +517,7 @@ impl FileSets {
                 Ok(parts) => {
                     wal_parts.insert(i, parts);
                 }
-                Err(reason) => unread.push(Unread {
+                Err(reason) => retry.push(Unread {
                     file: i,
                     reason: UnreadReason::Failed(reason),
                 }),
@@ -373,7 +540,7 @@ impl FileSets {
                                 Some(file) => {
                                     fetched.insert(*i, (file.path.clone(), file.summary.clone()));
                                 }
-                                None => unread.push(Unread {
+                                None => retry.push(Unread {
                                     file: *i,
                                     reason: UnreadReason::RemoteUnavailable(
                                         "the download failed".to_string(),
@@ -420,14 +587,27 @@ impl FileSets {
         for &i in taken {
             let desc = set.files[i].clone();
             let source = match &set.origins[i] {
-                Origin::Sealed { path, summary } => sfsq::logs::FileSource {
-                    file: desc,
-                    indexed: vec![sfsq::logs::IndexedPart {
-                        summary: summary.clone(),
-                        source: sfsq::Source::File(path.clone()),
-                    }],
-                    tail: None,
-                },
+                Origin::Sealed { path, summary } => {
+                    // Retention may have removed it since it was described.
+                    if let Err(e) = std::fs::metadata(path) {
+                        retry.push(Unread {
+                            file: i,
+                            reason: UnreadReason::Failed(format!(
+                                "cannot open {}: {e}",
+                                path.display()
+                            )),
+                        });
+                        continue;
+                    }
+                    sfsq::logs::FileSource {
+                        file: desc,
+                        indexed: vec![sfsq::logs::IndexedPart {
+                            summary: summary.clone(),
+                            source: sfsq::Source::File(path.clone()),
+                        }],
+                        tail: None,
+                    }
+                }
                 Origin::Wal(_) => match wal_parts.remove(&i) {
                     Some((indexed, tail)) => sfsq::logs::FileSource {
                         file: desc,
@@ -450,10 +630,10 @@ impl FileSets {
             };
             files.push((i, source));
         }
-        unread.sort_by_key(|u| u.file);
-        Ok(Opened {
+        Ok(OpenOnce {
             files,
             unread,
+            retry,
             pins,
         })
     }
@@ -501,11 +681,19 @@ impl FileSets {
             }
         }
         let tail_begin = wal::prefix::tail_start(&chunks, header);
-        let tail = (tail_begin < wal.valid_up_to).then(|| sfsq::logs::TailPart {
+        if tail_begin >= wal.valid_up_to {
+            return Ok((indexed, None));
+        }
+        // Held for the call: the file may be sealed and unlinked before its
+        // tail is read, and its durable frames never change.
+        let file = std::fs::File::open(&wal.path)
+            .map_err(|e| format!("cannot open {}: {e}", wal.path.display()))?;
+        let tail = sfsq::logs::TailPart {
             path: wal.path.clone(),
             range: wal::FrameRange::new(tail_begin, wal.valid_up_to),
-        });
-        Ok((indexed, tail))
+            file: Some(Arc::new(file)),
+        };
+        Ok((indexed, Some(tail)))
     }
 }
 
