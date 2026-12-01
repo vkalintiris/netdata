@@ -22,7 +22,7 @@
 // - Live mode refreshes the head of the timelines (`refreshHead`): the buckets it overlaps are replaced,
 //   buckets that left the sliding range are dropped whole, and values are not asked again.
 
-import { createContext, createElement, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { createContext, createElement, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { Transport } from '../api/client';
 import {
   PartsRunner,
@@ -41,7 +41,7 @@ import type { Condition, Issue, Query, Seconds, StatsRequest, TimelineAnswer, Ti
 import { encodeCondition } from './address';
 import { useQuery } from './query';
 import { addressStore } from './store';
-import { outcomeOf, outcomeStore } from './outcome';
+import { outcomeOf, outcomeStore, type Outcome } from './outcome';
 
 /** A key's merged values when they could be counted. */
 export type CountedValues = Extract<MergedValues, { countable: true }>;
@@ -54,6 +54,8 @@ export type StatsSection = ({ timeline: TimelineRequest } | { values: string }) 
 
 /** The hidden section of the question's total (`useQuestionTotal`). */
 const TOTAL = JSON.stringify(['T']);
+/** Its key, for `registerKey` outside the hooks; features use `useQuestionTotal` or `useReadQuestionTotal`. */
+export const TOTAL_SECTION_KEY = TOTAL;
 /** The total's own timeline, when no timeline is registered: few buckets over the window. */
 const TOTAL_BUCKETS = 48;
 
@@ -171,6 +173,25 @@ export interface QuestionTotal {
   covered: Window | null;
   /** The count covers the whole window (complete or incomplete). */
   done: boolean;
+  /**
+   * The issues of the answers the total comes from (why it is incomplete). Always set by the coordinator;
+   * optional only so that a stand-in built before it existed still type-checks.
+   */
+  issues?: Issue[];
+}
+
+const NO_ISSUES: Issue[] = [];
+const pendingTotals = new Map<string | null, QuestionTotal>();
+
+/** The total before anything is counted: one object per question. */
+function pendingTotal(question: string | null): QuestionTotal {
+  let t = pendingTotals.get(question);
+  if (!t) {
+    if (pendingTotals.size > 16) pendingTotals.clear();
+    t = { question, state: { kind: question ? 'loading' : 'idle' }, total: null, window: null, covered: null, done: false, issues: NO_ISSUES };
+    pendingTotals.set(question, t);
+  }
+  return t;
 }
 
 export interface CoordinatorOptions {
@@ -290,14 +311,30 @@ export class StatsCoordinator {
   }
 
   /** The question's total, from a registered timeline when there is one, else from the hidden section. */
+  /**
+   * The question's total. The same object is returned until the view it comes from changes, so that it can be
+   * a `useSyncExternalStore` snapshot.
+   */
   total(): QuestionTotal {
     const key = this.totalKey();
     const view = key ? this.view<TimelineAnswer>(key) : null;
-    if (!view || view.question === null) return { question: this.question, state: { kind: this.question ? 'loading' : 'idle' }, total: null, window: null, covered: null, done: false };
-    const done = view.state.kind === 'complete' || view.state.kind === 'incomplete';
-    const total = view.data && (view.parts > 0 || view.head?.at) ? view.data.buckets.reduce((n, b) => n + b.count, 0) : null;
-    return { question: view.question, state: view.state, total, window: view.window, covered: view.covered, done };
+    const c = this.totalCache;
+    if (c && c.view === view && c.question === this.question) return c.total;
+    let total: QuestionTotal;
+    if (!view || view.question === null) total = pendingTotal(this.question);
+    else {
+      const done = view.state.kind === 'complete' || view.state.kind === 'incomplete';
+      const sum = view.data && (view.parts > 0 || view.head?.at) ? view.data.buckets.reduce((n, b) => n + b.count, 0) : null;
+      total = { question: view.question, state: view.state, total: sum, window: view.window, covered: view.covered, done, issues: view.issues };
+    }
+    this.totalCache = { view, question: this.question, total };
+    return total;
   }
+
+  private totalCache: { view: SectionView<TimelineAnswer> | null; question: string | null; total: QuestionTotal } | null = null;
+
+  /** `total()` bound, for `useSyncExternalStore`. */
+  totalSnapshot = (): QuestionTotal => this.total();
 
   /** Aborts everything; registrations stay (their owners remove them). */
   dispose(): void {
@@ -522,15 +559,20 @@ export class StatsCoordinator {
     if (!this.query) return outcomeStore.publish(OUTCOME_SOURCE, null);
     const searched = new Set<string>();
     let refused: ReturnType<typeof outcomeOf>['refusal'] = null;
+    let failure: Outcome['failure'];
     for (const g of this.groups) {
-      // Requests with extra conditions answer another query than the bar's.
-      if (g.also !== '') continue;
       const snap = g.runner.getSnapshot();
       const o = outcomeOf(this.query, snap);
+      // Any request that fails is a part that still fails, whatever its query.
+      failure ??= o.failure;
+      // Requests with extra conditions answer another query than the bar's.
+      if (g.also !== '') continue;
       for (const s of o.searched) searched.add(s);
       refused ??= o.refusal;
     }
-    outcomeStore.publish(OUTCOME_SOURCE, { query: this.query, searched: [...searched].sort(), refusal: refused });
+    const out: Outcome = { query: this.query, searched: [...searched].sort(), refusal: refused };
+    if (failure) out.failure = failure;
+    outcomeStore.publish(OUTCOME_SOURCE, out);
   }
 }
 
@@ -610,18 +652,19 @@ export function useStatsTimeline(timeline: TimelineRequest | null, also?: Condit
 export function useQuestionTotal(): QuestionTotal {
   const c = useCoordinator();
   useEffect(() => c.registerKey(TOTAL), [c]);
+  return useReadQuestionTotal();
+}
+
+/**
+ * The question's total, read-only: it registers nothing. It gives the total while some consumer asks it
+ * (`useQuestionTotal`) or a timeline of the page's question is registered; else the pending total.
+ */
+export function useReadQuestionTotal(): QuestionTotal {
+  const c = useCoordinator();
   const question = questionKeyOf(useQuery());
-  // `total()` builds a new object each time; the previous one is kept while nothing in it changed.
-  const cache = useRef<QuestionTotal | null>(null);
-  const read = () => {
-    const t = c.total();
-    const prev = cache.current;
-    if (prev && prev.question === t.question && prev.total === t.total && prev.state === t.state && prev.window === t.window && prev.covered === t.covered && prev.done === t.done) return prev;
-    cache.current = t;
-    return t;
-  };
-  const t = useSyncExternalStore(c.subscribe, read, read);
-  return t.question === question ? t : { question, state: { kind: 'loading' }, total: null, window: null, covered: null, done: false };
+  const t = useSyncExternalStore(c.subscribe, c.totalSnapshot, c.totalSnapshot);
+  // Between a change of question and the coordinator's next flush, the old total is not shown.
+  return t.question === question ? t : pendingTotal(question);
 }
 
 /**

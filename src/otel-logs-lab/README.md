@@ -195,8 +195,14 @@ one request.
   `useStatsTimeline(timeline, also)` with `also` the extra conditions. Such sections go only in requests
   with the same extra conditions, under the same rules. Their answers are not published to the query bar.
 - The question's total without a visible section: `useQuestionTotal()` gives `{ question, state, total,
-  window, covered, done }`. It rides on a registered timeline (the chart's); when none is registered, it adds
-  a timeline of 48 buckets to the page's request. It never shows in `sharedWith`.
+  window, covered, done, issues }`. It rides on a registered timeline (the chart's); when none is registered,
+  it adds a timeline of 48 buckets to the page's request. It never shows in `sharedWith`.
+  - `issues` are those of the answers the total comes from, so a reader can say why it is incomplete.
+  - `useReadQuestionTotal()` reads the same total and registers nothing.
+  - The same object is returned until the total changes. Every hook of the shared pieces keeps this rule
+    for `useSyncExternalStore`, and `src/state/snapshots.test.tsx` checks it under strict mode.
+- The coordinator publishes its failures to the outcome store under `stats` (`Outcome.failure`), so a failing
+  chart counts as a failing part page-wide.
 - Live mode refreshes the head: `coordinator.refreshHead(from, to, rangeSeconds)` (the coordinator is
   `useStatsCoordinator()`).
   - It asks every timeline of the page's question again over `[from, to)`, `from` moved down to the start of
