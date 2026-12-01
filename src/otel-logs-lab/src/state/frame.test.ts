@@ -21,3 +21,14 @@ describe('the frame, operated from outside', () => {
     expect(localStorage.getItem('otel-logs-lab.theme')).toBeNull();
   });
 });
+
+describe('panel widths', () => {
+  it('keeps a width within bounds and in this browser', async () => {
+    const { PANEL_BOUNDS, panelWidth, setPanelWidth } = await import('./frame');
+    setPanelWidth('fields', 10_000);
+    expect(panelWidth('fields')).toBe(PANEL_BOUNDS.fields.max);
+    setPanelWidth('record', 1);
+    expect(panelWidth('record')).toBe(PANEL_BOUNDS.record.min);
+    expect(localStorage.getItem('otel-logs-lab.width.fields')).toBe(String(PANEL_BOUNDS.fields.max));
+  });
+});

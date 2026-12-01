@@ -7,11 +7,15 @@ import { PARAM_NAMES, PARAMS, type Address, type Owner, type Range } from './add
 import { onlyThis } from './query';
 import { addressStore, type ManyPatch } from './store';
 
-/** The list (or a link) opens a record; the record panel owns `rec`. */
+/**
+ * The list (or a link) opens a record; the record panel owns `rec`. Opening one when none is open adds a
+ * history step; moving to another record replaces it.
+ */
 export function openRecord(id: string): void {
   addressStore().set('record', { rec: id });
 }
 
+/** Closes the record (and "around"): goes back when the step on top is the one that opened it, else replaces. */
 export function closeRecord(): void {
   addressStore().set('record', { rec: null, around: null });
 }
@@ -90,7 +94,10 @@ export function showView(main: Address['main']): void {
   addressStore().set('frame', { main });
 }
 
-/** Opens a view over the list (a `listview` contribution's `view`), or closes it with `null`. */
+/**
+ * Opens a view over the list (a `listview` contribution's `view`), or closes it with `null`. Opening adds a
+ * history step; closing goes back when that step is still on top (the store's rule for opening parameters).
+ */
 export function openListView(view: string | null): void {
   addressStore().set('frame', { lv: view });
 }

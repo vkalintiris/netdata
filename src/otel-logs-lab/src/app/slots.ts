@@ -6,11 +6,12 @@ import type { ComponentType } from 'react';
 /**
  * The regions of the page (design 3), top to bottom; `services` replaces chart, fields, list and record when
  * `main=services`.
- * - `tools`: actions at the end of the bar (buttons that open dialogs or views).
+ * - `bar`: the time controls; `live`: the live control and its status; `tools`: actions (buttons that open
+ *   dialogs or views). Each is a fixed area of the one-row bar; on narrow windows the tools go into a menu.
  * - `notice`: page-level lines under the query bar (the connection, the empty state).
  * - `listview`: views over the list; the one whose `view` equals the address's `lv` replaces the list.
  */
-export const SLOT_NAMES = ['bar', 'tools', 'query', 'notice', 'chart', 'fields', 'list', 'listview', 'record', 'services'] as const;
+export const SLOT_NAMES = ['bar', 'live', 'tools', 'query', 'notice', 'chart', 'fields', 'list', 'listview', 'record', 'services'] as const;
 export type SlotName = (typeof SLOT_NAMES)[number];
 
 export interface SlotContribution {
