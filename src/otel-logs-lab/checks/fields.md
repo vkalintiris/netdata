@@ -68,7 +68,11 @@ Read the browser console at every step: an error there fails the step.
    - "Among the N loaded rows (not the whole range)" lists the field's values among the loaded rows with
      counts and shares, then "no value".
 2. Type `zzzz`.
-   - "no value contains “zzzz”".
+   - "no value contains “zzzz”", and one line on the files the search could not read ("Some values may be
+     missing: …").
+2b. Values longer than 256 bytes (`attributes.url.full`) show in this search as "…" with "start of longer
+   values", and their menu offers only Copy; a full list says "more values match: type more". The default
+   data has no uncountable field with such values: `Uncountable.test.tsx` covers it.
 3. A field countable only in some files is `attributes.user.id` (2.4); the unit test `FieldsPanel.test.tsx`
    ("countable only in some parts") covers a part that cannot count it at all.
 
@@ -144,7 +148,7 @@ Read the browser console at every step: an error there fails the step.
 
 ## 8. Row actions
 
-1. On `http.route` in the loaded rows' section, press the ☆ button.
+1. On `http.route` in the loaded rows' section, hover the row (or Tab to it) and press the ☆ button.
    - It becomes ★; the field moves to Pinned after the defaults and leaves the list below; the address `pin`
      lists the shown defaults and `attributes.http.route` (not the defaults the range lacks).
 2. Its ⋯ menu: "Show as column" adds `cols=attributes.http.route` (the list's table shows it); "Copy name" copies
@@ -157,12 +161,12 @@ Read the browser console at every step: an error there fails the step.
 ## 9. Live mode
 
 1. Open `BASE/?v=1&fake=live&range=15m&open=level` (live).
-   - Under Pinned: "Counts up to 14:03:10; live rows keep arriving." with "Refresh counts". The `level` block
-     reads "In X of Y records that matched at 14:03:10": the end of the window it counted. Its counts do not
-     change while rows arrive and the chart's total grows.
+   - Under Pinned: "Counts held while live; rows keep arriving." with "Refresh counts". The `level` block
+     reads "In X of Y records that matched from 14:02:10 to 14:17:10": the window it counted. Its counts do
+     not change while rows arrive and the chart's total grows.
 2. Click "Refresh counts".
-   - The range is resolved to now (the chart and the list jump to now, as live mode's own jump does), the time
-     changes, and the field counts the new window.
+   - Only the opened fields are counted again, over the window live mode slid to: the window in the `level`
+     block moves on and its counts change. The chart, the list and the range in the bar do not jump.
 
 ## 9b. A long count
 
@@ -174,7 +178,10 @@ Read the browser console at every step: an error there fails the step.
 ## 10. Narrow window
 
 1. Open `BASE/checks/narrow.html?width=700&url=/?v=1%26H%26open=level` and click "Fields".
-   - The drawer shows the panel without a horizontal scroll bar: names are cut with an ellipsis, the share, ☆, +
-     and ⋯ stay visible; the `level` values and their counts fit.
+   - The drawer shows the panel without a horizontal scroll bar: names are cut with an ellipsis, the share and
+     ⋯ stay visible, ☆ and + show when the row is hovered or holds the focus; the `level` values and their
+     counts fit.
 2. On a wide window, drag the panel's handle (or focus it: Home, End) to its narrowest and widest.
-   - Nothing overflows; at the narrowest, names are cut short and whole in the tooltip.
+   - Nothing overflows. At the narrowest (200 px) a name such as `service.name` is whole: ☆ and + take no room
+     until the row is hovered or a Tab reaches them (they stay in the Tab order, named "Pin …" and "Add a
+     condition on …").
