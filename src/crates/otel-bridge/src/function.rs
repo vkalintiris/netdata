@@ -280,10 +280,12 @@ pub trait RawFunctionHandler: Send + Sync {
 /// the 250ms progress ticker and the cancellation select, and maps the outcome
 /// to a `FunctionResult`: 200 `application/json`; 400 `application/json`
 /// `{"status": 400, "errorMessage": …}` for a payload that fails to
-/// deserialize and for [`NetdataPluginError::BadRequest`]; 500 for any other
-/// handler error.
+/// deserialize and for [`NetdataPluginError::BadRequest`]; 400 with the
+/// handler's own body for [`NetdataPluginError::BadRequestJson`]; 500 for any
+/// other handler error.
 ///
 /// [`NetdataPluginError::BadRequest`]: netdata_plugin_error::NetdataPluginError::BadRequest
+/// [`NetdataPluginError::BadRequestJson`]: netdata_plugin_error::NetdataPluginError::BadRequestJson
 pub struct HandlerAdapter<H: FunctionHandler> {
     /// The wrapped handler, shared by every concurrent call.
     pub handler: Arc<H>,
@@ -417,6 +419,16 @@ impl<H: FunctionHandler> RawFunctionHandler for HandlerAdapter<H> {
                 // deserialization rejections above.
                 info!("function handler rejected the request: {}", message);
                 bad_request(transaction, &message)
+            }
+            Err(netdata_plugin_error::NetdataPluginError::BadRequestJson { body }) => {
+                info!("function handler rejected the request: {}", body);
+                FunctionResult {
+                    transaction,
+                    status: 400,
+                    expires: 0,
+                    format: "application/json".to_string(),
+                    payload: body.into_bytes(),
+                }
             }
             Err(e) => {
                 // A cancellation is the driver's normal teardown (e.g. the
@@ -646,6 +658,11 @@ mod tests {
                     message: "rejected".to_string(),
                 });
             }
+            if let Some(body) = request.get("reject_with") {
+                return Err(netdata_plugin_error::NetdataPluginError::BadRequestJson {
+                    body: body.to_string(),
+                });
+            }
             Ok(request)
         }
 
@@ -692,8 +709,9 @@ mod tests {
         assert_eq!(body["status"], 500);
     }
 
-    // Every 400 carries the published `error_response` shape: a rejected
-    // request and a payload that fails to deserialize alike.
+    // Every 400 carries the published `error_response` shape (a rejected
+    // request and a payload that fails to deserialize alike), except a
+    // rejection with a body of the handler's own, which is sent as given.
     #[tokio::test]
     async fn bad_requests_answer_400_with_an_error_message() {
         let body = |result: &FunctionResult| -> serde_json::Value {
@@ -707,6 +725,12 @@ mod tests {
             body(&rejected),
             serde_json::json!({"status": 400, "errorMessage": "rejected"})
         );
+
+        let error = serde_json::json!({"error": {"code": "c", "message": "m", "at": "x"}});
+        let structured = echo(serde_json::json!({"reject_with": error})).await;
+        assert_eq!(structured.status, 400);
+        assert_eq!(structured.format, "application/json");
+        assert_eq!(body(&structured), error);
 
         let malformed = echo_raw(Some(b"{".to_vec())).await;
         assert_eq!(malformed.status, 400);
