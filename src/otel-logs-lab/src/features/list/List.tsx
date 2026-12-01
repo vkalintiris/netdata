@@ -11,8 +11,9 @@ import { parseNanos } from '../../api/wire';
 import { ValueMenu } from '../../components/ValueMenu';
 import { precisionAmong, zoneLabel } from '../../lib/time';
 import { mergeIssues } from '../../api/parts';
-import { openRecord } from '../../state/actions';
-import { useAddress } from '../../state/store';
+import { openListAt, openRecord } from '../../state/actions';
+import { rowsStore } from '../../state/rows';
+import { useAddressParams } from '../../state/store';
 import { listHandle } from './controller';
 import { LineRow, TableHeader, TableRow } from './Rows';
 import { isAtRest } from './session';
@@ -28,7 +29,7 @@ export const DEFAULT_COLS = ['level', SERVICE_KEY, 'body'];
 const ROW_PX = 24;
 const HEADER_PX = 28;
 /** Rows from an end at which the next page is asked. */
-const PREFETCH = 60;
+const PREFETCH = 120;
 /** A rough width of a character of the list's font, for how much of a message to draw. */
 const CHAR_PX = 7.2;
 /** Time, level and service before the message. */
@@ -74,48 +75,26 @@ interface MenuTarget {
   y: number;
 }
 
-/** One value menu for the whole list, opened at a value: a menu per value would cost every row. */
-function MenuHost({ target, onClosed }: { target: MenuTarget; onClosed: () => void }) {
-  const ref = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    const b = ref.current;
-    if (!b) return;
-    // The shared menu opens from its trigger only; this one is a point at the value.
-    b.focus();
-    b.dispatchEvent(new globalThis.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
-    const mo = new MutationObserver(() => {
-      if (b.getAttribute('data-state') === 'closed') onClosed();
-    });
-    mo.observe(b, { attributes: true, attributeFilter: ['data-state'] });
-    return () => mo.disconnect();
-  }, [target, onClosed]);
-  return (
-    <ValueMenu fieldKey={target.key} value={target.value}>
-      <button ref={ref} type="button" tabIndex={-1} className="absolute h-px w-px opacity-0" style={{ left: target.x, top: target.y }} data-testid="list-menu-anchor">
-        <span className="sr-only">Actions for this value</span>
-      </button>
-    </ValueMenu>
-  );
-}
-
 function rowIdOf(node: Node | null): string | null {
   const el = node instanceof Element ? node : node?.parentElement;
   return el?.closest<HTMLElement>('[data-row-id]')?.dataset.rowId ?? null;
 }
 
 function EdgeLine({ side, view, words }: { side: Side; view: PartsView<RowsAcc>; words: ReturnType<typeof edgeWords> }) {
-  if (!words) return null;
-  const act = words.action === 'stop' ? view.stop : words.action === 'continue' ? view.continue : words.action === 'retry' ? view.retry : null;
+  const act = !words ? null : words.action === 'stop' ? view.stop : words.action === 'continue' ? view.continue : words.action === 'retry' ? view.retry : null;
+  // Always there and of one height: a line that came and went, or grew a button, would move the rows in view.
   return (
     <div
-      className={`flex flex-wrap items-center gap-2 border-line px-3 py-1 text-xs ${side === 'top' ? 'border-b' : 'border-t'} ${words.failed ? 'text-red-700 dark:text-red-300' : 'text-muted'}`}
+      className={`flex h-7 shrink-0 items-center gap-2 overflow-hidden whitespace-nowrap border-line px-3 text-xs ${side === 'top' ? 'border-b' : 'border-t'} ${words?.failed ? 'text-red-700 dark:text-red-300' : 'text-muted'}`}
       data-testid={`list-edge-${side}`}
       data-state={view.state.kind}
       role="status"
     >
-      <span>{words.words}</span>
-      {act ? (
-        <button type="button" className="rounded border border-line px-1.5 text-fg" onClick={act}>
+      <span className="min-w-0 truncate" title={words?.words}>
+        {words?.words ?? ''}
+      </span>
+      {act && words ? (
+        <button type="button" className="shrink-0 rounded border border-line px-1.5 leading-4 text-fg" onClick={act}>
           {words.action === 'stop' ? 'Stop' : words.action === 'continue' ? 'Continue' : 'Retry'}
         </button>
       ) : null}
@@ -126,7 +105,7 @@ function EdgeLine({ side, view, words }: { side: Side; view: PartsView<RowsAcc>;
 export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
   const ls = useListSession();
   const { session, top, bottom } = ls;
-  const { zone, rec } = useAddress();
+  const { zone, rec } = useAddressParams('zone', 'rec');
   const rows = session.window.rows;
   const table = ls.view === 'table';
   const defaults = ls.cols.length === 0;
@@ -212,14 +191,19 @@ export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
     virtualizer.scrollToOffset(0);
   });
 
-  // A list opened at an anchor shows that row at the top, whatever arrived above it first.
+  // A list opened at an anchor shows that row at the top, whatever arrived above it first. A scroll command
+  // aims at an index, so nothing loads (and moves the indexes) until the row is in view.
   const revealed = useRef<unknown>(null);
   useLayoutEffect(() => {
     if (revealed.current === session || session.pivot === null) return;
     const i = session.window.indexOf(session.pivot);
     if (i === null) return;
-    revealed.current = session;
-    if (i > 0) virtualizer.scrollToIndex(i, { align: 'start' });
+    const r = virtualizer.range;
+    if (i === 0 || (r && i >= r.startIndex && i <= r.endIndex)) {
+      revealed.current = session;
+      return;
+    }
+    virtualizer.scrollToIndex(i, { align: 'start' });
   });
 
   // Loads where the view nears an end. Never goes on by itself after the 20-second rule, a stop or a failure.
@@ -232,6 +216,8 @@ export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
     // Before the view is measured there is nothing to be near; rows added since this render move the
     // indexes, and the render they cause looks again.
     if (first === null || last === null || rows !== session.window.rows) return;
+    // Until the view has moved to the row it opens at, the range is that of the top of the list.
+    if (session.pivot !== null && revealed.current !== session) return;
     const nearTop = first < PREFETCH;
     const nearBottom = last >= n - PREFETCH;
     // A view that spans both ends of a full list would load and let go forever.
@@ -262,7 +248,11 @@ export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
           if (session.window.ends.top) virtualizer.scrollToOffset(0);
           else restart({ kind: 'end' });
         },
-        goTo: (anchor) => restart(parseAnchor(anchor) ?? { kind: 'end' }),
+        // The same as `openListAt`; also when the address already holds that place, the list goes there again.
+        goTo: (anchor) => {
+          openListAt(anchor);
+          restart(parseAnchor(anchor) ?? { kind: 'end' });
+        },
       }),
     [session, virtualizer, restart],
   );
@@ -289,13 +279,24 @@ export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
     if (i === null || !key || !outerRef.current) return;
     const value = valuesAt(rows[i]!, key)[Number(el.dataset.nth ?? 0)] ?? null;
     const box = el.getBoundingClientRect();
-    const host = outerRef.current.getBoundingClientRect();
-    setMenu({ key, value, x: box.left - host.left, y: box.bottom - host.top });
+    setMenu({ key, value, x: box.left, y: box.bottom });
   };
-  const closeMenu = useCallback(() => {
-    setMenu(null);
-    setTimeout(() => scroller?.focus({ preventScroll: true }), 0);
-  }, [scroller]);
+  const onMenuOpenChange = useCallback(
+    (open: boolean) => {
+      if (open) return;
+      setMenu(null);
+      // The list keeps the keyboard when the menu closes.
+      setTimeout(() => scroller?.focus({ preventScroll: true }), 0);
+    },
+    [scroller],
+  );
+
+  // The row under the pointer, for the chart's mark of its instant.
+  const onPointerOver = (e: MouseEvent<HTMLDivElement>) => {
+    const id = rowIdOf(e.target as Node);
+    const i = id ? session.window.indexOf(id) : null;
+    rowsStore().setHovered(id, i !== null ? rows[i]!.row.t : undefined);
+  };
 
   const moveTo = (i: number) => {
     const lr = rows[i];
@@ -412,15 +413,10 @@ export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
       ends: session.window.ends[side] && rows.length > 0,
       trimmed: session.window.trimmed[side],
       zone,
+      empty: rows.length === 0,
     });
   const empty = rows.length === 0 && session.window.ends.bottom && isAtRest(bottom.state) && session.window.ends.top;
-  const record = session.anchorRecord;
-  const anchorNote =
-    record?.kind === 'gone'
-      ? 'The record of this link no longer exists; the list opens where it was.'
-      : record?.kind === 'failed'
-        ? `The record of this link could not be loaded (${record.message}); the list opens where it was.`
-        : ls.note;
+  const anchorNote = session.anchorGone ? 'The record of this link no longer exists; the list opens where it was.' : ls.note;
   const firstMs = rows[0] ? Number(parseNanos(rows[0].row.t) / 1_000_000n) : session.query.before * 1000;
 
   return (
@@ -468,11 +464,6 @@ export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
           {anchorNote}
         </div>
       ) : null}
-      {issues ? (
-        <div role="status" className="border-b border-line px-3 py-1 text-xs text-amber-800 dark:text-amber-200" data-testid="list-issues">
-          {issues}
-        </div>
-      ) : null}
       <EdgeLine side="top" view={top} words={edge('top', top)} />
       <div
         ref={setScroller}
@@ -485,6 +476,8 @@ export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
         onClick={onClick}
         onContextMenu={onContextMenu}
         onCopy={onCopy}
+        onMouseOver={onPointerOver}
+        onMouseLeave={() => rowsStore().setHovered(null)}
         data-testid="list-scroller"
       >
         {table ? <TableHeader cols={cols} defaults={defaults} onRemove={(c) => ls.setOwn({ cols: ls.cols.filter((x) => x !== c) })} /> : null}
@@ -526,7 +519,13 @@ export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
         </div>
       </div>
       <EdgeLine side="bottom" view={bottom} words={edge('bottom', bottom)} />
-      {menu ? <MenuHost target={menu} onClosed={closeMenu} /> : null}
+      {/* Below the list: issues arrive with parts while the user scrolls, and a line above would move the rows. */}
+      {issues ? (
+        <div role="status" className="border-t border-line px-3 py-1 text-xs text-amber-800 dark:text-amber-200" data-testid="list-issues">
+          {issues}
+        </div>
+      ) : null}
+      {menu ? <ValueMenu key={`${menu.x},${menu.y}`} fieldKey={menu.key} value={menu.value} open onOpenChange={onMenuOpenChange} at={{ x: menu.x, y: menu.y }} /> : null}
     </div>
   );
 }

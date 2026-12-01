@@ -12,6 +12,8 @@ import { validateAnswer } from '../../api/validate';
 import { TooltipProvider } from '../../components/ui/Tooltip';
 import { handle, type FakeContext } from '../../fake/plugin';
 import { rowsStore } from '../../state/rows';
+import { openListAt } from '../../state/actions';
+import { outcomeStore } from '../../state/outcome';
 import { addressStore } from '../../state/store';
 import { List } from './List';
 import { listHandle } from './controller';
@@ -156,7 +158,7 @@ describe('the lines', () => {
     const ms = (k: number) => rows[k] && BigInt(rows[k].row.t) / 1_000_000n;
     for (let k = 0; k < drawn.length; k++) {
       const shared = ms(k) === ms(k - 1) || ms(k) === ms(k + 1);
-      const text = drawn[k]!.querySelector('.min-w-\\[23ch\\]')!.textContent!;
+      const text = drawn[k]!.querySelector('[data-time]')!.textContent!;
       expect(text, `row ${k}`).toMatch(shared ? /\.\d{9}$/ : /\.\d{3}$/);
     }
   });
@@ -254,7 +256,7 @@ describe('loading', () => {
     ctx = { ...ctx, scenario: 'failing', fail: 'http500' };
     await open({ range: '1h' });
     await until(() => $('[data-testid="list-edge-bottom"]')?.dataset.state === 'failed', 'the failure');
-    expect($('[data-testid="list-edge-bottom"]')!.textContent).toMatch(/Could not load more rows: The agent answered HTTP 500.*Retry/);
+    expect($('[data-testid="list-edge-bottom"]')!.textContent).toMatch(/Could not load rows: The agent answered HTTP 500.*Retry/);
     expect(loaded()).toEqual([]);
   });
 });
@@ -281,12 +283,61 @@ describe('the place in the address', () => {
     await until(() => loaded().length === 200, 'rows');
     const target = loaded()[150]!;
     await act(async () => listHandle.goTo(target.row.id));
-    await until(() => sent.some((s) => s.op === 'record'), 'the record asked');
+    // The row itself comes with the walk below it (an inclusive anchor), with no call of its own.
+    await until(() => sent.some((s) => s.op === 'rows' && (s.body.anchor as { inclusive?: boolean } | undefined)?.inclusive === true), 'the walk below');
     await until(() => loaded().length > 300 && loaded().some((r) => r.row.id === target.row.id), 'both sides');
     expect(addressStore().get().address.anchor).toBe(target.row.id);
     const at = loaded().findIndex((r) => r.row.id === target.row.id);
     expect(at).toBeGreaterThan(50);
+    expect(sent.some((s) => s.op === 'record')).toBe(false);
     expect(scrolledTo.at(-1)).toBe(at * ROW);
+  });
+
+  it('follows openListAt after it has opened, as the chart and "go to time" use it', async () => {
+    await open({ range: '1h' });
+    await until(() => loaded().length === 200, 'rows');
+    const target = loaded()[180]!;
+    await act(async () => openListAt(`t:${target.row.t}`));
+    await until(() => loaded().length > 250 && sent.some((s) => (s.body.anchor as { time?: string } | undefined)?.time === target.row.t), 'the list at the instant');
+    const at = loaded().findIndex((r) => r.row.t === target.row.t);
+    await until(() => scrolledTo.at(-1) === at * ROW, 'the instant at the top');
+  });
+
+  it('a zoom keeps the rows in the new range and the row at the top', async () => {
+    await open({ range: '1h' });
+    await until(() => loaded().length === 200, 'rows');
+    await act(async () => {
+      setOffset!(40 * ROW, true);
+      setOffset!(40 * ROW, false);
+    });
+    const top = loaded()[40]!;
+    await until(() => addressStore().get().address.anchor === top.row.id, 'the anchor');
+    const s = (k: number) => Number(BigInt(loaded()[k]!.row.t) / 1_000_000_000n);
+    const after = s(150) + 1;
+    const before = s(10);
+    const asked = sent.length;
+    await act(async () => addressStore().set('time', { range: { kind: 'absolute', after, before } }));
+    await until(() => (rowsStore().get().key ?? '').includes(`"before":${before}`), 'the new question');
+    const kept = loaded();
+    expect(kept.length).toBeGreaterThan(100);
+    const lo = BigInt(after) * 1_000_000_000n;
+    const hi = BigInt(before) * 1_000_000_000n;
+    expect(kept.every((r) => BigInt(r.row.t) >= lo && BigInt(r.row.t) < hi)).toBe(true);
+    expect(kept.some((r) => r.row.id === top.row.id)).toBe(true);
+    expect(addressStore().get().address.anchor).toBe(top.row.id);
+    // Nothing was asked again from an end of the range for the rows kept.
+    expect(sent.slice(asked).filter((x) => x.op === 'rows' && !x.body.anchor)).toEqual([]);
+    const at = kept.findIndex((r) => r.row.id === top.row.id);
+    await until(() => scrolledTo.at(-1) === at * ROW, 'the same row at the top');
+  });
+
+  it('publishes the hovered row and what the answers say about the query', async () => {
+    await open({ range: '6h', q: 'timeout' });
+    await until(() => loaded().length > 0, 'rows');
+    const row = $$('[data-row-id]')[2]!;
+    await act(async () => void row.querySelector('[data-path="level"]')!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })));
+    expect(rowsStore().getHoveredRow()).toEqual({ id: loaded()[2]!.row.id, t: loaded()[2]!.row.t });
+    await until(() => outcomeStore.entries().some(([src, o]) => src === 'list' && o.searched.includes('text')), 'the outcome');
   });
 });
 
