@@ -1,10 +1,8 @@
 process.env.TZ = 'Europe/Athens';
 
 import { describe, expect, it } from 'vitest';
-import { barNotes, issueLines, liveWords, spanText } from './words';
-
-const D = 86_400;
-const window = { after: 0, before: 90 * D };
+import { sectionKey } from '../../state/stats';
+import { axisLabels, barNotes, issueLines, liveWords, sharedWords, spanText, unlistedWords } from './words';
 
 describe('a bar in words', () => {
   it('gives its span in the zone of display, naming both offsets across a change', () => {
@@ -26,16 +24,30 @@ describe('a bar in words', () => {
 describe('the issues line', () => {
   const issues = [
     { kind: 'source_failed' as const, files: 2 },
-    { kind: 'uncounted' as const, key: 'attributes.user.id', records: 3, files: 1 },
-    { kind: 'uncounted' as const, key: 'attributes.other', records: 1, files: 1 },
+    { kind: 'uncounted' as const, key: 'attributes.user.id', records: 3, files: 1, section: 'timeline' as const },
   ];
-  it('names the part of the range it covers: the counted part, or all of it when done', () => {
-    expect(issueLines(issues, 'attributes.user.id', window, { after: 78 * D, before: 90 * D }, false)).toEqual([
-      'incomplete, in the counted range (the newest 12 of 90 days): 2 files could not be read',
-      'incomplete, in the counted range (the newest 12 of 90 days): 3 records in 1 file could not be counted by user.id: the field has too many values there',
+  it('names the counted range, through the shared words', () => {
+    expect(issueLines(issues, 'attributes.user.id')).toEqual([
+      'In the counted range: 2 files could not be read',
+      'In the counted range: 3 records in at least 1 file could not be counted by user.id: the field has too many values there',
     ]);
-    expect(issueLines(issues, 'level', window, window, true)).toEqual(['incomplete, in the counted range (all 90 days): 2 files could not be read']);
-    expect(issueLines(issues, undefined, window, window, true)).toHaveLength(1);
+    expect(issueLines(issues.slice(0, 1), 'level')).toEqual(['In the counted range: 2 files could not be read']);
+    expect(issueLines(issues.slice(0, 1), undefined)).toHaveLength(1);
+  });
+});
+
+describe('the legend and the line in words', () => {
+  it('says the values beyond the 200 most frequent are counted together', () => {
+    expect(unlistedWords('attributes.shard')).toBe('the values of shard not among the 200 most frequent are counted together; they are in the total');
+  });
+
+  it('says what Stop also acts on only when open fields share the request', () => {
+    const chart = sectionKey({ timeline: { step: 1800, origin: 0, by: 'level' } });
+    const field = (k: string) => sectionKey({ values: k });
+    expect(sharedWords([chart])).toBeNull();
+    expect(sharedWords([])).toBeNull();
+    expect(sharedWords([chart, field('a')])).toBe('(also the count of the open field)');
+    expect(sharedWords([chart, field('a'), field('b')])).toBe('(also the counts of the 2 open fields)');
   });
 });
 
@@ -48,5 +60,18 @@ describe('live', () => {
     expect(liveWords({ at: null, state: { kind: 'busy', attempt: 1, retryAt: 0 } }, w, 'utc')).toBe(
       'following live: the chart covers 2026-11-30 04:00:00 – 04:15:00 UTC; the plugin is busy, the newest part waits',
     );
+    expect(liveWords({ at: Date.UTC(2026, 10, 30, 4, 15, 2), state: { kind: 'complete' } }, w, 'utc', true)).toBe(
+      'live paused: the chart covers 2026-11-30 04:00:00 – 04:15:00 UTC; as of 04:15:02',
+    );
+  });
+});
+
+describe('the time axis', () => {
+  const t = Date.UTC(2026, 10, 28, 21) / 1000;
+  it('reads 24-hour times, with the date under the first label and at each new day', () => {
+    expect(axisLabels([t, t + 3 * 3600, t + 6 * 3600], 3 * 3600, 'utc')).toEqual(['21:00\n11-28', '00:00\n11-29', '03:00']);
+    expect(axisLabels([t, t + 3 * 3600], 3 * 3600, 'local')).toEqual(['23:00\n11-28', '02:00\n11-29']);
+    expect(axisLabels([t, t + 30], 30, 'utc')).toEqual(['21:00:00\n11-28', '21:00:30']);
+    expect(axisLabels([t, t + 86_400], 86_400, 'utc')).toEqual(['11-28', '11-29']);
   });
 });

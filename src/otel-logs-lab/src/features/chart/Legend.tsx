@@ -1,10 +1,13 @@
 // The legend: each series with its colour, its sign and its name, and the count so far. A level or a value
-// opens the shared value menu (include, exclude, only this); "other" and "not counted" are not values.
+// opens the shared value menu (include, exclude, only this); "other", "values not listed" and "not counted"
+// are not values: an info mark says what each holds, reachable from the keyboard.
 
+import { Info } from '../../components/Info';
 import { ValueMenu } from '../../components/ValueMenu';
 import { shortName } from '../../lib/fieldpath';
 import type { ChartModel, Series } from './model';
 import { num } from '../../lib/coverage';
+import { unlistedWords } from './words';
 
 export function Swatch({ series }: { series: Series }) {
   return (
@@ -20,7 +23,7 @@ export function Swatch({ series }: { series: Series }) {
 
 function why(s: Series, by: string, top: number): string | undefined {
   if (s.kind === 'other') return `the values of ${shortName(by)} beyond the top ${top}, added together`;
-  if (s.kind === 'unlisted') return `records whose value of ${shortName(by)} the answer does not list (it lists at most 200 values per bar); they are in the total`;
+  if (s.kind === 'unlisted') return unlistedWords(by);
   if (s.kind === 'uncounted') return `records in files where ${shortName(by)} has too many values to count; they are in the total`;
   return undefined;
 }
@@ -47,8 +50,9 @@ export function Legend({ model, by, top }: { model: ChartModel; by: string | und
                 </button>
               </ValueMenu>
             ) : (
-              <span className="inline-flex items-center gap-1" title={why(s, by, top)}>
+              <span className="inline-flex items-center gap-1">
                 {body}
+                <Info label={`About ${s.name}`}>{why(s, by, top)}</Info>
               </span>
             )}
           </li>
