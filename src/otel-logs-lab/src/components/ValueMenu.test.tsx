@@ -60,3 +60,21 @@ describe('a level value', () => {
     ]);
   });
 });
+
+describe('closing', () => {
+  it('passes onCloseAutoFocus through, so the caller can keep the focus', async () => {
+    const el = document.createElement('div');
+    document.body.append(el);
+    const root = createRoot(el);
+    const onCloseAutoFocus = vi.fn((e: Event) => e.preventDefault());
+    let open = true;
+    const render = () => root.render(<ValueMenu fieldKey="attributes.a" value="x" open={open} at={{ x: 1, y: 1 }} onOpenChange={(o) => (open = o)} onCloseAutoFocus={onCloseAutoFocus} />);
+    await act(async () => render());
+    open = false;
+    await act(async () => render());
+    await act(async () => new Promise((r) => setTimeout(r, 0)));
+    expect(onCloseAutoFocus).toHaveBeenCalled();
+    await act(async () => root.unmount());
+    el.remove();
+  });
+});

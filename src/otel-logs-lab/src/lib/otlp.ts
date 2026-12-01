@@ -75,7 +75,8 @@ export function otlpOf(row: Row, resource: Resource, scope: Scope): unknown {
   if (row.t_source === 'record') record.timeUnixNano = row.t;
   const observed = row.t_source === 'observed' ? row.t : row.observed;
   if (observed !== undefined) record.observedTimeUnixNano = observed;
-  if (row.severity_number !== undefined) record.severityNumber = row.severity_number;
+  // The wire sends it as stored text; OTLP JSON has a number.
+  if (row.severity_number !== undefined) record.severityNumber = Number(row.severity_number);
   if (row.severity_text !== undefined) record.severityText = row.severity_text;
   if (row.event_name !== undefined) record.eventName = row.event_name;
   const bodyPairs = row.fields.filter(([k]) => k.startsWith('body.'));

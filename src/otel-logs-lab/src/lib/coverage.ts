@@ -144,6 +144,8 @@ export function issueWords(issue: Issue, key: string | null = null): string | nu
       return `${plural(issue.records, 'record')} in ${files(issue.files)} could not be counted by ${shortName(issue.key)}: the field has too many values there`;
     case 'budget':
       return `the walk ended at its time budget${issue.detail ? ` (${issue.detail})` : ''}`;
+    case 'anchor_gone':
+      return 'the record the list started from no longer exists; the list continues from its place';
   }
 }
 

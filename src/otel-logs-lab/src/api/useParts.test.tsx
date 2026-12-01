@@ -95,3 +95,35 @@ describe('useSingleCall', () => {
     expect(seen).toEqual({ kind: 'done', data: { gone: true } });
   });
 });
+
+describe('take on a parts view', () => {
+  it('hands the rows over and keeps the rest', async () => {
+    const { forgetRows, rowsSpec } = await import('./parts');
+    type View = ReturnType<typeof useParts<'rows', import('./parts').RowsAcc>>;
+    const transport = (async () => ({
+      rows: [{ id: 'a', t: '1', t_source: 'record', resource: 0, scope: 0, level: null, fields: [] }],
+      resources: [[]],
+      scopes: [{ name: null, version: null, attributes: [] }],
+      status: { complete: true, covered: { after: 1000, before: 1100 }, settled_before: 0 },
+    })) as unknown as Transport;
+    let view: View | null = null;
+    function Probe() {
+      view = useParts(rowsSpec, { op: 'rows', query: { after: 1000, before: 1100, where: [] }, limit: 10, direction: 'backward' });
+      return null;
+    }
+    await act(async () =>
+      root.render(
+        <PartsEnvProvider env={{ transport, cache: new SettledCache() }}>
+          <Probe />
+        </PartsEnvProvider>,
+      ),
+    );
+    await act(async () => new Promise((r) => setTimeout(r, 0)));
+    const got = view!.take!(forgetRows)!;
+    expect(got.data.rows.map((r) => r.id)).toEqual(['a']);
+    // The wire's null scope name is the page's ''.
+    expect(got.data.scopes).toEqual([{ name: '', version: '', attributes: [] }]);
+    // Taken rows are forgotten: a second take hands nothing over.
+    expect(view!.take!(forgetRows)!.data.rows).toEqual([]);
+  });
+});
