@@ -102,3 +102,123 @@ fn classes_and_presence_equal_the_rows_for_every_field_class() {
         );
     }
 }
+
+/// The first second of the spread file.
+const T_S: i64 = 1_700_000_000;
+
+/// The time of row `i` of the spread file: a hundred rows a second, ten
+/// milliseconds apart.
+fn spread_time(i: u32) -> i64 {
+    (T_S + i64::from(i / 100)) * 1_000_000_000 + i64::from(i % 100) * 10_000_000
+}
+
+/// The rows of [`pairs`] over thirty seconds.
+fn spread_file() -> Vec<u8> {
+    let arena = bumpalo::Bump::new();
+    let mut rows = RowIndex::new(&arena, crate::DEFAULT_CARDINALITY_THRESHOLD);
+    for i in 0..ROWS {
+        let mut tokens = Vec::new();
+        for kv in pairs(i) {
+            tokens.push(rows.intern(None, &kv));
+        }
+        rows.row(spread_time(i), &tokens);
+    }
+    let (buf, _, _) =
+        IndexWriter::write_into(&rows, std::io::Cursor::new(Vec::new()), Vec::new()).unwrap();
+    buf.into_inner()
+}
+
+#[test]
+fn positions_before_edges_count_the_records_before_each() {
+    let bytes = spread_file();
+    let reader = IndexReader::open(&bytes).unwrap();
+    let s = |seconds: i64| seconds * 1_000_000_000;
+    let edges = [
+        s(T_S - 1),
+        s(T_S),
+        s(T_S + 1),
+        s(T_S + 1) + 500_000_000,
+        s(T_S + 5),
+        s(T_S + 30),
+        s(T_S + 31),
+    ];
+    assert_eq!(
+        reader.positions_before(&edges).unwrap(),
+        vec![0, 0, 100, 150, 500, 3000, 3000]
+    );
+}
+
+/// Per value of `field`, its count among the rows of `scope` in each range,
+/// and per range the rows of `scope` with any value; values without a row
+/// are left out.
+fn expected_counts(
+    field: &str,
+    scope: &[u32],
+    ranges: &[(u32, u32)],
+) -> (BTreeMap<String, Vec<u64>>, Vec<u64>) {
+    let mut values: BTreeMap<String, Vec<u64>> = BTreeMap::new();
+    let mut with_field = vec![0; ranges.len()];
+    for &i in scope {
+        let Some(r) = ranges.iter().position(|&(lo, hi)| (lo..hi).contains(&i)) else {
+            continue;
+        };
+        let mut seen = Vec::new();
+        for kv in pairs(i) {
+            if let Some(value) = kv.strip_prefix(&format!("{field}="))
+                && !seen.contains(&value.to_string())
+            {
+                seen.push(value.to_string());
+                values
+                    .entry(value.to_string())
+                    .or_insert(vec![0; ranges.len()])[r] += 1;
+            }
+        }
+        if !seen.is_empty() {
+            with_field[r] += 1;
+        }
+    }
+    (values, with_field)
+}
+
+#[test]
+fn values_are_counted_per_range_under_a_callers_set() {
+    let bytes = spread_file();
+    let reader = IndexReader::open(&bytes).unwrap();
+    let scope: Vec<u32> = (0..ROWS).filter(|i| i.is_multiple_of(3)).collect();
+    let set = crate::PositionSet::from_sorted(scope.clone(), ROWS);
+    let ranges = [(0, 100), (100, 100), (100, 1000), (1000, 2990)];
+
+    // The set's own count per range.
+    let mut own = vec![0; ranges.len()];
+    for &i in &scope {
+        if let Some(r) = ranges.iter().position(|&(lo, hi)| (lo..hi).contains(&i)) {
+            own[r] += 1;
+        }
+    }
+    assert_eq!(set.range_counts(&ranges), own);
+
+    for field in ["low", "mid", "absent"] {
+        let crate::FieldCounts::Counted(got) = reader.count_values(field, &set, &ranges).unwrap()
+        else {
+            panic!("{field} is counted");
+        };
+        let mut values = BTreeMap::new();
+        for (v, value) in got.values.iter().enumerate() {
+            values.insert(
+                value.clone(),
+                got.counts[v * ranges.len()..(v + 1) * ranges.len()].to_vec(),
+            );
+        }
+        assert_eq!(
+            (values, got.with_field),
+            expected_counts(field, &scope, &ranges),
+            "field {field}"
+        );
+    }
+
+    // One value per row but every fifth: 2,400 distinct values.
+    assert_eq!(
+        reader.count_values("high", &set, &ranges).unwrap(),
+        crate::FieldCounts::Uncountable { distinct: 2400 }
+    );
+}

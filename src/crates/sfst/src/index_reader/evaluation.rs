@@ -168,7 +168,7 @@ impl<'a> IndexReader<'a> {
     /// including that second. So the answer is the count of the last table
     /// second below `S`, or zero. Any other edge, or a table that fails
     /// [`table_lower_bounds`]' checks, decodes `TIMS` instead.
-    fn lower_bounds(
+    pub(super) fn lower_bounds(
         &self,
         chunks: Option<&DecodedChunks>,
         edges_ns: &[i64],
