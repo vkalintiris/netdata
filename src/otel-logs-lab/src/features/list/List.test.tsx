@@ -60,7 +60,8 @@ const virtual = {
   },
   scrollToFn: (offset: number) => {
     scrolledTo.push(offset);
-    setOffset?.(offset, false);
+    if (snap) scroller().scrollTop = offset;
+    else setOffset?.(offset, false);
   },
   measureElement: () => ROW,
 };
@@ -73,6 +74,32 @@ Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
     if (this.dataset.testid !== 'list-scroller') return 0;
     const sizer = this.querySelector<HTMLElement>(':scope > div[style]');
     return sizer ? parseFloat(sizer.style.height) || 0 : 0;
+  },
+});
+/**
+ * A browser at a fractional device pixel ratio: a write to the scroller's `scrollTop` lands on a whole device
+ * pixel. As in Chrome, the scroll is reported later, as a `scroll` event while scrolling and again once it
+ * rests (which the virtualizer takes as the element's own position). Off (`null`) by default.
+ */
+let snap: { dpr: number; st: number } | null = null;
+Object.defineProperty(HTMLElement.prototype, 'scrollTop', {
+  configurable: true,
+  get(this: HTMLElement) {
+    return snap && this.dataset.testid === 'list-scroller' ? snap.st : 0;
+  },
+  set(this: HTMLElement, v: number) {
+    if (!snap || this.dataset.testid !== 'list-scroller') return;
+    const max = Math.max(0, this.scrollHeight - this.clientHeight);
+    const st = Math.round(Math.min(max, Math.max(0, v)) * snap.dpr) / snap.dpr;
+    snap.st = st;
+    setTimeout(() => {
+      if (snap?.st !== st) return;
+      setOffset?.(st, true);
+      this.dispatchEvent(new Event('scroll'));
+      setTimeout(() => {
+        if (snap?.st === st) setOffset?.(st, false);
+      }, 2);
+    }, 0);
   },
 });
 Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
@@ -105,6 +132,7 @@ async function open(params: Record<string, string>) {
 }
 
 beforeEach(() => {
+  snap = null;
   ctx = { scenario: 'default', seed: 1, nowMs: NOW };
   delayMs = 0;
   sent.length = 0;
@@ -173,7 +201,7 @@ describe('the lines', () => {
     expect(k).toBeGreaterThanOrEqual(0);
     await act(async () => setOffset!(Math.max(0, k - 2) * ROW, false));
     const row = $(`[data-row-id="${loaded()[k]!.row.id}"]`)!;
-    expect(row.querySelector('[data-tsource]')!.textContent).toMatch(/^[oi]/);
+    expect(row.querySelector('[data-tsource]')!.textContent).toMatch(/^o/);
   });
 
   it('of wide records draw only what fits, not hundreds of values', async () => {
@@ -467,5 +495,167 @@ describe('the second visit', () => {
     await act(async () => addressStore().set('record', { rec: 'not-held' }));
     expect($('[data-cursor]')).toBeNull();
     expect($('[data-testid="list-count"]')!.textContent).toBe('200 rows loaded');
+  });
+});
+
+/** Where a drawn row sits in the view: its place in the list less the scroll position. */
+function placeInView(id: string): number {
+  const row = $(`[data-row-id="${id}"]`)!;
+  return Number(/translateY\((-?[\d.]+)px\)/.exec(row.style.transform)![1]) - scroller().scrollTop;
+}
+
+describe('the third visit', () => {
+  it('the row under the reader stays on its pixel while rows are inserted above it many times', async () => {
+    const dpr = 2.03125;
+    snap = { dpr, st: 0 };
+    Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: dpr });
+    try {
+      await open({ range: '1h' });
+      await until(() => loaded().length === 200, 'rows');
+      const settle = () => act(async () => new Promise((r) => setTimeout(r, 15)));
+      await act(async () => void (scroller().scrollTop = 40 * ROW + 7));
+      await settle();
+      const reader = loaded()[40]!;
+      const first = placeInView(reader.row.id);
+      const head = loaded()[0]!;
+      const places: number[] = [];
+      for (let k = 1; k <= 40; k++) {
+        const row = { ...head, row: { ...head.row, id: `live-${k}`, t: (BigInt(head.row.t) + BigInt(k)).toString() } };
+        await act(async () => void listHandle.add([row]));
+        await settle();
+        places.push(placeInView(reader.row.id));
+      }
+      // Each write lands on a device pixel, so the place may differ by less than half a device pixel; it
+      // never adds up (relative moves drift by 0.12 px a row here, 5 px over these 40 rows).
+      for (const p of places) expect(Math.abs(p - first)).toBeLessThanOrEqual(0.5 / dpr + 1e-9);
+      expect(loaded()[0]!.row.id).toBe('live-40');
+    } finally {
+      Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: 1 });
+    }
+  });
+
+  it('replaceHead: the page becomes the newest end, the view and the place go to the head, the cursor and the mark follow the rows', async () => {
+    await open({ range: '1h' });
+    await until(() => loaded().length === 200, 'rows');
+    await act(async () => {
+      setOffset!(40 * ROW, true);
+      setOffset!(40 * ROW, false);
+    });
+    await until(() => addressStore().get().address.anchor === loaded()[40]!.row.id, 'the anchor');
+    const held = loaded();
+    // A click puts the cursor on a row and opens its record.
+    await act(async () => $(`[data-row-id="${held[45]!.row.id}"] [data-path="level"]`)!.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    const like = (id: string, dt: bigint) => ({ ...held[0]!, row: { ...held[0]!.row, id, t: (BigInt(held[0]!.row.t) + dt).toString() } });
+    const page = [like('new-2', 2n), like('new-1', 1n), ...held.slice(0, 60)];
+    const asked = sent.length;
+    let ok = false;
+    await act(async () => void (ok = listHandle.replaceHead(page)));
+    expect(ok).toBe(true);
+    expect(loaded().slice(0, page.length).map((r) => r.row.id)).toEqual(page.map((r) => r.row.id));
+    expect(scrolledTo.at(-1)).toBe(0);
+    expect(addressStore().get().address.anchor).toBeNull();
+    expect(listHandle.current()).toMatchObject({ atHead: true, topLetGo: false, head: page[0] });
+    // The page holds that row: the cursor and the open record's mark stay on it.
+    expect($('[data-cursor]')!.closest<HTMLElement>('[data-row-id]')!.dataset.rowId).toBe(held[45]!.row.id);
+    expect($('[data-open]')!.closest<HTMLElement>('[data-row-id]')!.dataset.rowId).toBe(held[45]!.row.id);
+    // Marked new: the two rows the list did not hold.
+    expect($$('[data-row-id]').filter((r) => r.querySelector('[title="Added by live mode"]')).map((r) => r.dataset.rowId)).toEqual(['new-2', 'new-1']);
+    // The view is near the bottom of 62 rows: the bottom is asked from the page's last row, by id, and the
+    // rows below follow the page with no gap.
+    await until(() => sent.slice(asked).some((x) => x.op === 'rows'), 'the walk below');
+    expect(sent.slice(asked).find((x) => x.op === 'rows')!.body).toMatchObject({ direction: 'backward', anchor: { id: held[59]!.row.id } });
+    await until(() => loaded().length > 62, 'the rows below');
+    expect(loaded().slice(2, 2 + held.length).map((r) => r.row.id)).toEqual(held.map((r) => r.row.id));
+    // A page without that row: the cursor is cleared, the mark goes, the record stays open.
+    await act(async () => void listHandle.replaceHead([like('new-3', 3n), ...page.slice(0, 10)]));
+    expect($('[data-cursor]')).toBeNull();
+    expect($('[data-open]')).toBeNull();
+    expect(addressStore().get().address.rec).toBe(held[45]!.row.id);
+    expect(listHandle.replaceHead([])).toBe(false);
+  });
+
+  it('replaceHead refuses a list oldest first', async () => {
+    await open({ range: '1h', order: 'oldest' });
+    await until(() => loaded().length === 200, 'rows');
+    const before = loaded();
+    let ok = true;
+    await act(async () => void (ok = listHandle.replaceHead(before.slice(0, 5))));
+    expect(ok).toBe(false);
+    expect(loaded()).toBe(before);
+  });
+
+  it('the top line is not a live region, and says when rows newer than the end of the range are held', async () => {
+    await open({ range: '1h', zone: 'utc' });
+    await until(() => loaded().length === 200, 'rows');
+    const top = $('[data-testid="list-edge-top"]')!;
+    expect(top.getAttribute('role')).toBeNull();
+    expect(top.closest('[aria-live]')).toBeNull();
+    expect(top.textContent).toMatch(/^Newest end of the range/);
+    const head = loaded()[0]!;
+    const later = { ...head, row: { ...head.row, id: 'later', t: ((BigInt(NOW_S) + 75n) * 1_000_000_000n).toString() } };
+    await act(async () => void listHandle.add([later]));
+    const when = new Date((NOW_S + 75) * 1000).toISOString().slice(11, 19);
+    expect($('[data-testid="list-edge-top"]')!.textContent).toBe(`Newest lines loaded: up to ${when} UTC`);
+  });
+
+  it('a refresh that moved only the window keeps the rows until its first answer; a changed text never shows them', async () => {
+    await open({ range: `${NOW_S - 3600}-${NOW_S + 1}` });
+    await until(() => loaded().length === 200, 'rows');
+    const held = loaded().map((r) => r.row.id);
+    delayMs = 60;
+    await act(async () => addressStore().set('time', { range: { kind: 'absolute', after: NOW_S - 3500, before: NOW_S + 101 } }));
+    // While the new question waits for its first answer, the rows held before stay.
+    expect($('[data-testid="list-edge-bottom"]')!.dataset.state).toBe('loading');
+    expect(loaded().map((r) => r.row.id)).toEqual(held);
+    let blank = false;
+    await until(() => {
+      if (loaded().length === 0) blank = true;
+      return $('[data-testid="list-edge-bottom"]')!.dataset.state === 'complete';
+    }, 'the first answer');
+    expect(blank).toBe(false);
+    expect(rowsStore().get().key).toContain(`"before":${NOW_S + 101}`);
+    expect(loaded().length).toBe(200);
+    await act(async () => addressStore().set('query', { q: 'cart' }));
+    expect(loaded()).toEqual([]);
+    await until(() => loaded().length > 0, 'the rows of the changed text');
+  });
+
+  it('Escape in the value menu gives the keyboard back to the list at once, so Enter opens the record', async () => {
+    await open({ range: '1h' });
+    await until(() => loaded().length > 0, 'rows');
+    const row = $$('[data-row-id]')[2]!;
+    await act(async () => row.querySelector('[data-path="level"]')!.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    const service = row.querySelector<HTMLElement>('[data-path="resource.attributes.service.name"]')!;
+    await act(async () => void service.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })));
+    await until(() => document.querySelector('[role="menu"]') !== null, 'the menu');
+    const menu = document.querySelector<HTMLElement>('[role="menu"]')!;
+    await act(async () => void menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+    // Right after Escape the menu is gone but the focus has not come back yet (Radix returns it a task
+    // later): a key pressed now still reaches the list.
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+    expect(document.activeElement).not.toBe(scroller());
+    await act(async () => void (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })));
+    expect(document.activeElement).toBe(scroller());
+    await act(async () => void scroller().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+    expect(addressStore().get().address.rec).toBe(loaded()[3]!.row.id);
+    // And once Radix gives the focus back, the list keeps it.
+    await act(async () => new Promise((r) => setTimeout(r, 20)));
+    expect(document.activeElement).toBe(scroller());
+  });
+
+  it('a link to a row that no longer exists says so in plain words and opens at its place in time', async () => {
+    await open({ range: '1h' });
+    await until(() => loaded().length === 200, 'rows');
+    const target = loaded()[120]!;
+    // The fake has no service 999: that record's file is gone, and the plugin says `anchor_gone`.
+    const gone = target.row.id.replace(/\.\d+\.(\d+)$/, '.999.$1');
+    await act(async () => listHandle.goTo(gone));
+    await until(() => $('[data-testid="list-note"]') !== null, 'the note');
+    expect($('[data-testid="list-note"]')!.textContent).toBe('The record of this link no longer exists; the list opens where it was.');
+    await until(() => loaded().length > 250, 'both sides');
+    expect(($('[data-testid="list-issues"]')?.textContent ?? '').includes('no longer exists')).toBe(false);
+    // The rows of the view's top are those at the gone record's time.
+    const at = loaded().findIndex((r) => BigInt(r.row.t) <= BigInt(target.row.t));
+    await until(() => scrolledTo.at(-1) === at * ROW, 'the place in time at the top');
   });
 });
