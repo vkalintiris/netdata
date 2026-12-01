@@ -107,10 +107,18 @@ export class AddressStore {
     this.state = {
       ...this.state,
       address: next,
-      problems: [],
+      // The notice about a broken or newer link stays until the user dismisses it, or Back and Forward
+      // read another address.
       ...(rangeChanged ? { window: resolveRange(next.range, now), resolvedAt: now } : {}),
     };
     this.host.write(encodeAddress(next, this.state.unknown), mode);
+    this.emit();
+  }
+
+  /** The user dismissed the notice about the parts of the address that could not be read. */
+  dismissProblems(): void {
+    if (this.state.problems.length === 0) return;
+    this.state = { ...this.state, problems: [] };
     this.emit();
   }
 

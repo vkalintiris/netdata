@@ -9,10 +9,11 @@
 import { createContext, createElement, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { Transport } from '../api/client';
 import { PartsRunner, fieldsSpec, questionKey, type Clock, type FieldsAcc, type PartState, type PartsSnapshot } from '../api/parts';
-import { usePartsEnv } from '../api/useParts';
+import { usePartsEnv, useSingleCall } from '../api/useParts';
 import type { Condition, FieldInfo, FieldsRequest, Issue, Query } from '../api/wire';
 import { fieldLevel, shortName, type FieldLevel } from '../lib/fieldpath';
 import { useQuery } from './query';
+import { useAddressState } from './store';
 
 /** Names one answer may hold (the plugin allows 50,000). */
 export const NAMES_LIMIT = 20_000;
@@ -234,4 +235,28 @@ export function useFieldNames(active = true): FieldNamesView {
     pendings.set(question, (p = { ...PENDING, question, state: active && store ? { kind: 'loading' } : { kind: 'idle' } }));
   }
   return p;
+}
+
+// ---------------------------------------------------------------------------
+// Has this node ever received logs
+
+/** `received`: some field name exists over all time; `never`: none and nothing failed; else unknown. */
+export type EverReceived = { state: 'unknown' } | { state: 'received' } | { state: 'never' } | { state: 'failed' };
+
+/**
+ * Whether this node ever received logs: one `fields` call over all time (from 1 s to now) with limit 1, asked
+ * only while `active` (the empty-state explanation asks it when the range holds no logs). "Now" is when the
+ * question was resolved, so the call does not change from one render to the next. An answer with no names
+ * but with issues is not taken as proof of "never".
+ */
+export function useEverReceived(active: boolean): EverReceived {
+  const { window, resolvedAt } = useAddressState();
+  const tenant = useQuery().tenant;
+  const before = Math.max(window.before, Math.floor(resolvedAt / 1000) + 1);
+  const request: FieldsRequest | null = active ? { op: 'fields', after: 1, before, limit: 1, ...(tenant !== undefined ? { tenant } : {}) } : null;
+  const call = useSingleCall('fields', request);
+  if (call.kind === 'failed') return { state: 'failed' };
+  if (call.kind !== 'done') return { state: 'unknown' };
+  if (call.data.fields.length > 0) return { state: 'received' };
+  return (call.data.status.issues ?? []).length > 0 ? { state: 'failed' } : { state: 'never' };
 }

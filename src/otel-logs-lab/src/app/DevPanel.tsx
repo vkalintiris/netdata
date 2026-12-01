@@ -1,7 +1,25 @@
-// The fake plugin's switches, in development builds only. With a real agent they change nothing.
+// The fake plugin's switches, in development builds only. With a real agent they change nothing. It also
+// shows drift (answers that do not match `wire.ts`, checked in development only) as a notice.
 
 import { FAIL_KINDS, SCENARIOS } from '../fake/headers';
+import { useConnection } from '../state/connection';
 import { useOwnParams } from '../state/store';
+
+/** Drift per operation, from the page-wide call outcomes. */
+function DriftNotice() {
+  const drift = useConnection().understanding.filter((u) => u.failure.kind === 'drift');
+  if (drift.length === 0) return null;
+  return (
+    <div role="status" className="w-full text-amber-800 dark:text-amber-200" data-testid="drift-notice">
+      {drift.map((d) => (
+        <div key={d.op ?? ''}>
+          Drift in {d.op ?? 'an answer'} ({d.calls} {d.calls === 1 ? 'answer' : 'answers'}):{' '}
+          {d.failure.kind === 'drift' ? d.failure.problems.slice(0, 3).join('; ') : ''}
+        </div>
+      ))}
+    </div>
+  );
+}
 
 export function DevPanel() {
   const [lab, setLab] = useOwnParams('lab');
@@ -32,6 +50,7 @@ export function DevPanel() {
         <input className="w-14 rounded border border-line bg-panel px-1" defaultValue={lab.seed} onBlur={(e) => setLab({ seed: e.target.value || '1' })} />
       </label>
       {lab.fakenow ? <span>clock frozen at {new Date(Number(lab.fakenow)).toISOString()}</span> : null}
+      <DriftNotice />
     </div>
   );
 }

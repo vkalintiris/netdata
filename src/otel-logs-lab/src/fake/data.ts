@@ -9,7 +9,7 @@ import type { Level, Pair, Resource, Scope, TimeSource } from '../api/wire';
 export type FakePair = [key: string, value: string | number | boolean];
 import { hash, hex, int, mulberry32, pick, type Rng } from './rng';
 
-export type DataName = 'small' | 'default' | 'wide';
+export type DataName = 'small' | 'default' | 'wide' | 'empty';
 
 export interface DataSpec {
   name: DataName;
@@ -25,6 +25,7 @@ export const DATA_SPECS: Record<DataName, DataSpec> = {
   small: { name: 'small', services: 3, historyHours: 6, ratePerHour: 40, wide: false },
   default: { name: 'default', services: 36, historyHours: 72, ratePerHour: 30, wide: false },
   wide: { name: 'wide', services: 6, historyHours: 24, ratePerHour: 12, wide: true },
+  empty: { name: 'empty', services: 0, historyHours: 0, ratePerHour: 0, wide: false },
 };
 
 export const NS_PER_S = 1_000_000_000n;
