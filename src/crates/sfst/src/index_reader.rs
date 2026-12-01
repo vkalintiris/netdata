@@ -37,7 +37,7 @@ mod trace_plan;
 use kv_resolver::KvResolver;
 
 pub use evaluation::{DecodedChunks, FileQuery};
-pub use logs_plan::{PositionSet, ValueClasses};
+pub use logs_plan::{FieldCounts, PositionSet, ValueClasses, ValueCounts};
 use rollup_resolver::RollupRefMemo;
 pub use rollup_resolver::{RollupRefOutcome, RollupRefResolver};
 pub use session::{PartEvidence, RollupEvidence, TraceFileSession};
