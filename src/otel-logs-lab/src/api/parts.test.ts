@@ -1,0 +1,430 @@
+import { describe, expect, it } from 'vitest';
+import { ApiError, type Transport } from './client';
+import {
+  PartsRunner,
+  SettledCache,
+  questionKey,
+  rowsSpec,
+  statsSpec,
+  type Clock,
+  type PartOp,
+  type PartSpec,
+} from './parts';
+import type { Answers, BusyAnswer, Query, Requests, RowsAnswer, StatsAnswer, Status } from './wire';
+
+// ---------------------------------------------------------------------------
+// A clock that moves only when told, and a transport whose answers the test gives.
+
+class ManualClock implements Clock {
+  t = 0;
+  private timers: { at: number; fn: () => void; id: number }[] = [];
+  private nextId = 1;
+  now = () => this.t;
+  setTimeout = (fn: () => void, ms: number) => {
+    const id = this.nextId++;
+    this.timers.push({ at: this.t + ms, fn, id });
+    return id;
+  };
+  clearTimeout = (id: unknown) => {
+    this.timers = this.timers.filter((x) => x.id !== id);
+  };
+  pending() {
+    return this.timers.length;
+  }
+  /** Moves time on, firing due timers in order. */
+  advance(ms: number) {
+    const end = this.t + ms;
+    for (;;) {
+      this.timers.sort((a, b) => a.at - b.at);
+      const due = this.timers[0];
+      if (!due || due.at > end) break;
+      this.timers.shift();
+      this.t = due.at;
+      due.fn();
+    }
+    this.t = end;
+  }
+}
+
+interface Call {
+  op: string;
+  request: Record<string, unknown>;
+  signal: AbortSignal;
+  answer(a: unknown, tookMs?: number): Promise<void>;
+  fail(e: unknown, tookMs?: number): Promise<void>;
+}
+
+function scripted(clock: ManualClock) {
+  const calls: Call[] = [];
+  const transport: Transport = (op, request, signal) =>
+    new Promise((resolve, reject) => {
+      calls.push({
+        op,
+        request: request as unknown as Record<string, unknown>,
+        signal,
+        answer: async (a, tookMs = 0) => {
+          clock.t += tookMs;
+          resolve(a as Answers[typeof op] | BusyAnswer);
+          await settle();
+        },
+        fail: async (e, tookMs = 0) => {
+          clock.t += tookMs;
+          reject(e);
+          await settle();
+        },
+      });
+    });
+  return { calls, transport };
+}
+
+const settle = () => new Promise<void>((r) => setTimeout(r, 0));
+
+function setup<O extends PartOp, Acc>(spec: PartSpec<O, Acc>, opts: { cache?: SettledCache; random?: () => number } = {}) {
+  const clock = new ManualClock();
+  const { calls, transport } = scripted(clock);
+  const runner = new PartsRunner(spec, { transport, clock, random: opts.random ?? (() => 0.5), cache: opts.cache });
+  return { clock, calls, runner, last: () => calls[calls.length - 1]! };
+}
+
+// ---------------------------------------------------------------------------
+// Answers
+
+const QUERY: Query = { after: 1000, before: 2000, where: [] };
+const SETTLED = 1500;
+
+const statsRequest = (q: Partial<Query> = {}): Requests['stats'] => ({
+  op: 'stats',
+  query: { ...QUERY, ...q },
+  timeline: { step: 100, origin: 0, by: 'level' },
+  values: [{ key: 'k' }],
+});
+
+function status(after: number, before: number, complete: boolean, extra: Partial<Status> = {}): Status {
+  return {
+    complete,
+    covered: { after, before },
+    ...(complete ? {} : { next: { edge: after } }),
+    settled_before: SETTLED,
+    ...extra,
+  };
+}
+
+/** One part of stats: per bucket, `info` and `error` counts; values of `k`. */
+function statsPart(after: number, before: number, complete: boolean, extra: Partial<Status> = {}): StatsAnswer {
+  const buckets = [];
+  for (let s = Math.floor(after / 100) * 100; s < before; s += 100)
+    buckets.push({ start: s, end: s + 100, count: 3, by: [['info', 2], ['error', 1]] as [string, number][] });
+  return {
+    timeline: { step: 100, origin: 0, by: 'level', buckets },
+    values: [{ key: 'k', countable: true, matches: 3, null: 1, values: [['a', 1], ['b', 1]], truncated: false }],
+    status: status(after, before, complete, extra),
+  };
+}
+
+const busy = (ms = 200): BusyAnswer => ({ status: { busy: true, retry_after_ms: ms } });
+
+// ---------------------------------------------------------------------------
+
+describe('question identity', () => {
+  it('is the request without its continuation, whatever the order of keys', () => {
+    const a = statsRequest();
+    const b = { ...statsRequest(), next: { edge: 5 } };
+    const c = { values: a.values, timeline: a.timeline, query: a.query, op: 'stats' as const };
+    expect(questionKey('stats', a)).toBe(questionKey('stats', b));
+    expect(questionKey('stats', a)).toBe(questionKey('stats', c));
+    expect(questionKey('stats', a)).not.toBe(questionKey('stats', statsRequest({ before: 2001 })));
+  });
+});
+
+describe('adding parts', () => {
+  it('adds stats buckets per bucket and series, and values per key and value', async () => {
+    const { runner, last } = setup(statsSpec);
+    runner.ask(statsRequest());
+    // Two parts sharing the bucket at 1500: its counts add.
+    await last().answer(statsPart(1550, 2000, false));
+    await last().answer(statsPart(1000, 1550, true));
+    const s = runner.getSnapshot();
+    expect(s.state).toEqual({ kind: 'complete' });
+    expect(s.data!.timeline!.buckets.find((b) => b.start === 1500)).toEqual({
+      start: 1500,
+      end: 1600,
+      count: 6,
+      by: [['info', 4], ['error', 2]],
+    });
+    expect(s.data!.timeline!.buckets.reduce((n, b) => n + b.count, 0)).toBe(11 * 3);
+    expect(s.data!.values).toEqual([
+      { key: 'k', countable: true, matches: 6, null: 2, values: [['a', 2], ['b', 2]], truncated: false, uncountableParts: 0, distinctAtLeast: 0 },
+    ]);
+    expect(s.coveredFraction).toBe(1);
+  });
+
+  it('merges truncated, countable and issues', () => {
+    let acc = statsSpec.empty(statsRequest());
+    acc = statsSpec.add(acc, { values: [{ key: 'k', countable: true, matches: 2, null: 0, values: [['a', 2]], truncated: false }], status: status(1500, 2000, false) });
+    acc = statsSpec.add(acc, { values: [{ key: 'k', countable: false, distinct_at_least: 1200 }], status: status(1200, 1500, false) });
+    acc = statsSpec.add(acc, { values: [{ key: 'k', countable: true, matches: 1, null: 1, values: [], truncated: true }], status: status(1000, 1200, true) });
+    expect(acc.values).toEqual([
+      { key: 'k', countable: true, matches: 3, null: 1, values: [['a', 2]], truncated: true, uncountableParts: 1, distinctAtLeast: 1200 },
+    ]);
+  });
+
+  it('appends rows in page order and re-indexes resources and scopes', async () => {
+    const { runner, last } = setup(rowsSpec);
+    const resA = [['service.name', 'a']] as [string, string][];
+    const resB = [['service.name', 'b']] as [string, string][];
+    const scope = { name: 's', version: '', attributes: [] };
+    const row = (id: string, resource: number) => ({ id, t: '1', t_source: 'record' as const, resource, scope: 0, level: 'info' as const, fields: [] });
+    runner.ask({ op: 'rows', query: QUERY, limit: 4, direction: 'backward' });
+    const p1: RowsAnswer = { rows: [row('1', 0), row('2', 1)], resources: [resA, resB], scopes: [scope], status: status(1900, 2000, false) };
+    // The second part lists the resources in another order.
+    const p2: RowsAnswer = { rows: [row('3', 0), row('4', 1)], resources: [resB, resA], scopes: [scope], status: status(1000, 1900, true) };
+    await last().answer(p1);
+    await last().answer(p2);
+    const d = runner.getSnapshot().data!;
+    expect(d.rows.map((r) => [r.id, d.resources[r.resource]![0]![1]])).toEqual([['1', 'a'], ['2', 'b'], ['3', 'b'], ['4', 'a']]);
+    expect(d.resources).toHaveLength(2);
+    expect(d.scopes).toHaveLength(1);
+  });
+
+  it('continues by echoing next, and merges issues and searched', async () => {
+    const { runner, calls, last } = setup(statsSpec);
+    runner.ask(statsRequest());
+    await last().answer(statsPart(1800, 2000, false, { searched: ['text'], issues: [{ kind: 'source_failed', files: 1 }] }));
+    expect(calls[1]!.request.next).toEqual({ edge: 1800 });
+    await last().answer(statsPart(1000, 1800, true, { searched: ['text', 'k'], issues: [{ kind: 'source_failed', files: 2 }] }));
+    const s = runner.getSnapshot();
+    expect(s.searched).toEqual(['text', 'k']);
+    expect(s.issues).toEqual([{ kind: 'source_failed', files: 3 }]);
+    expect(s.state).toEqual({ kind: 'incomplete', issues: [{ kind: 'source_failed', files: 3 }] });
+  });
+
+  it('stops a rows question when the page is full, and loads more on demand', async () => {
+    const { runner, calls, last } = setup(rowsSpec);
+    const rows = (ids: string[]) => ids.map((id) => ({ id, t: '1', t_source: 'record' as const, resource: 0, scope: 0, level: null, fields: [] }));
+    const part = (ids: string[], complete: boolean): RowsAnswer => ({
+      rows: rows(ids),
+      resources: [[]],
+      scopes: [{ name: '', version: '', attributes: [] }],
+      status: status(1000, 2000, complete),
+    });
+    runner.ask({ op: 'rows', query: QUERY, limit: 2, direction: 'backward' });
+    await last().answer(part(['1', '2'], false));
+    expect(runner.getSnapshot().state).toEqual({ kind: 'complete' });
+    expect(runner.getSnapshot().hasMore).toBe(true);
+    expect(calls).toHaveLength(1);
+    runner.more();
+    expect(calls).toHaveLength(2);
+    await last().answer(part(['3', '4'], true));
+    expect(runner.getSnapshot().data!.rows.map((r) => r.id)).toEqual(['1', '2', '3', '4']);
+    expect(runner.getSnapshot().hasMore).toBe(false);
+  });
+});
+
+describe('late answers', () => {
+  it('drops the answer to an older question', async () => {
+    const { runner, calls } = setup(statsSpec);
+    runner.ask(statsRequest());
+    runner.ask(statsRequest({ where: [{ key: 'k', op: 'in', values: ['a'] }] }));
+    expect(calls[0]!.signal.aborted).toBe(true);
+    await calls[0]!.answer(statsPart(1000, 2000, true));
+    let s = runner.getSnapshot();
+    expect(s.data).toBeNull();
+    expect(s.state).toEqual({ kind: 'loading' });
+    expect(s.dropped).toBe(1);
+    await calls[1]!.answer(statsPart(1000, 2000, true));
+    s = runner.getSnapshot();
+    expect(s.key).toBe(questionKey('stats', statsRequest({ where: [{ key: 'k', op: 'in', values: ['a'] }] })));
+    expect(s.state).toEqual({ kind: 'complete' });
+  });
+
+  it('drops a continuation that is no longer expected (after stop)', async () => {
+    const { runner, calls } = setup(statsSpec);
+    runner.ask(statsRequest());
+    await calls[0]!.answer(statsPart(1800, 2000, false));
+    runner.stop();
+    expect(calls[1]!.signal.aborted).toBe(true);
+    await calls[1]!.answer(statsPart(1000, 1800, true));
+    const s = runner.getSnapshot();
+    expect(s.state).toEqual({ kind: 'counting', waiting: 'stopped' });
+    expect(s.parts).toBe(1);
+    expect(s.dropped).toBe(1);
+    runner.continue();
+    expect(calls[2]!.request.next).toEqual({ edge: 1800 });
+  });
+
+  it('never shows an older question after a failure of the new one', async () => {
+    const { runner, calls } = setup(statsSpec);
+    runner.ask(statsRequest());
+    await calls[0]!.answer(statsPart(1000, 2000, true));
+    runner.ask(statsRequest({ before: 1999 }));
+    expect(runner.getSnapshot().data).toBeNull();
+    await calls[1]!.fail(new ApiError({ kind: 'rejected', error: { code: 'x', message: 'bad', at: '/query/where/0' } }));
+    const s = runner.getSnapshot();
+    expect(s.state.kind).toBe('failed');
+    expect(s.data).toBeNull();
+  });
+});
+
+describe('the 20-second rule', () => {
+  it('continues by itself until 20 s of server time, then waits for continue', async () => {
+    const { runner, calls, last } = setup(statsSpec);
+    runner.ask(statsRequest());
+    // Each call works 6 s: after four calls (24 s) the question waits.
+    for (let i = 0; i < 4; i++) await last().answer(statsPart(2000 - (i + 1) * 100, 2000 - i * 100, false), 6000);
+    expect(calls).toHaveLength(4);
+    expect(runner.getSnapshot().state).toEqual({ kind: 'counting', waiting: 'budget' });
+    expect(runner.getSnapshot().usedMs).toBe(24_000);
+    expect(runner.getSnapshot().estimateMs).not.toBeNull();
+    runner.continue();
+    expect(calls).toHaveLength(5);
+    // Continue grants another 20 s.
+    for (let i = 4; i < 7; i++) await last().answer(statsPart(2000 - (i + 1) * 100, 2000 - i * 100, false), 6000);
+    expect(calls).toHaveLength(8);
+    await last().answer(statsPart(2000 - 8 * 100, 2000 - 7 * 100, false), 6000);
+    expect(runner.getSnapshot().state).toEqual({ kind: 'counting', waiting: 'budget' });
+  });
+
+  it('estimates the time left from the first answer', async () => {
+    const { runner, last } = setup(statsSpec);
+    runner.ask(statsRequest());
+    // A tenth of the window in 2 s: about 18 s left.
+    await last().answer(statsPart(1900, 2000, false), 2000);
+    expect(runner.getSnapshot().estimateMs).toBe(18_000);
+  });
+});
+
+describe('busy and failures', () => {
+  it('retries busy answers with a growing, spread delay and shows the state', async () => {
+    const delays: number[] = [];
+    for (const r of [0, 0.99]) {
+      const { runner, clock, calls } = setup(statsSpec, { random: () => r });
+      runner.ask(statsRequest());
+      await calls[0]!.answer(busy(400));
+      const s = runner.getSnapshot().state;
+      expect(s.kind).toBe('busy');
+      if (s.kind !== 'busy') return;
+      expect(s.attempt).toBe(1);
+      delays.push(s.retryAt - clock.t);
+      clock.advance(s.retryAt - clock.t);
+      expect(calls).toHaveLength(2);
+      await calls[1]!.answer(busy(400));
+      const s2 = runner.getSnapshot().state;
+      if (s2.kind !== 'busy') throw new Error('expected busy');
+      expect(s2.attempt).toBe(2);
+      expect(s2.retryAt - clock.t).toBeGreaterThan(delays[delays.length - 1]!);
+      clock.advance(s2.retryAt - clock.t);
+      await calls[2]!.answer(statsPart(1000, 2000, true));
+      expect(runner.getSnapshot().state).toEqual({ kind: 'complete' });
+    }
+    expect(delays[0]).not.toBe(delays[1]);
+  });
+
+  it('retries transient failures by itself and not a refusal', async () => {
+    const { runner, clock, calls } = setup(statsSpec);
+    runner.ask(statsRequest());
+    await calls[0]!.fail(new ApiError({ kind: 'unreachable', message: 'down' }));
+    let s = runner.getSnapshot().state;
+    expect(s.kind === 'failed' && s.retryAt !== null).toBe(true);
+    clock.advance(1000);
+    expect(calls).toHaveLength(2);
+    await calls[1]!.fail(new ApiError({ kind: 'rejected', error: { code: 'invalid', message: 'no', at: '/query' } }));
+    s = runner.getSnapshot().state;
+    expect(s).toMatchObject({ kind: 'failed', retryAt: null, message: 'no (at /query)' });
+    expect(clock.pending()).toBe(0);
+    runner.retry();
+    expect(calls).toHaveLength(3);
+  });
+
+  it('aborts the request in flight on a new question and on clear', () => {
+    const { runner, calls } = setup(statsSpec);
+    runner.ask(statsRequest());
+    runner.clear();
+    expect(calls[0]!.signal.aborted).toBe(true);
+    expect(runner.getSnapshot().state).toEqual({ kind: 'idle' });
+  });
+
+  it('asks nothing when the same question is asked again', () => {
+    const { runner, calls } = setup(statsSpec);
+    runner.ask(statsRequest());
+    runner.ask({ ...statsRequest() });
+    expect(calls).toHaveLength(1);
+  });
+});
+
+describe('the cache of settled parts', () => {
+  it('keeps only parts wholly before settled_before, and asks only for the rest', async () => {
+    const cache = new SettledCache();
+    const first = setup(statsSpec, { cache });
+    first.runner.ask(statsRequest());
+    // [1600, 2000) is not settled (settled_before is 1500); [1400, 1600) straddles it; the rest is settled.
+    await first.last().answer(statsPart(1600, 2000, false));
+    await first.last().answer(statsPart(1400, 1600, false));
+    await first.last().answer(statsPart(1200, 1400, false));
+    await first.last().answer(statsPart(1000, 1200, true));
+    const whole = first.runner.getSnapshot().data;
+    expect(cache.get(questionKey('stats', statsRequest()))?.hull).toEqual({ after: 1000, before: 1400 });
+
+    const again = setup(statsSpec, { cache });
+    again.runner.ask(statsRequest());
+    const s = again.runner.getSnapshot();
+    expect(s.cachedParts).toBe(2);
+    expect(s.covered).toEqual({ after: 1000, before: 1400 });
+    // Only the unsettled head is asked, as a narrower window of the same question.
+    expect(again.calls).toHaveLength(1);
+    expect((again.calls[0]!.request.query as Query).after).toBe(1400);
+    expect((again.calls[0]!.request.query as Query).before).toBe(2000);
+    await again.last().answer(statsPart(1600, 2000, false));
+    await again.last().answer(statsPart(1400, 1600, true));
+    expect(again.runner.getSnapshot().state).toEqual({ kind: 'complete' });
+    expect(again.runner.getSnapshot().data).toEqual(whole);
+  });
+
+  it('adds a bucket split between a cached part and the head asked over a narrower window', async () => {
+    const cache = new SettledCache();
+    const timeline = (buckets: { start: number; end: number; count: number }[]) => ({ step: 100, origin: 0, by: 'level', buckets });
+    // Not settled (it ends after 1500): asked again later as the head [1420, 1600).
+    const head: StatsAnswer = {
+      timeline: timeline([{ start: 1420, end: 1500, count: 80 }, { start: 1500, end: 1600, count: 100 }]),
+      status: status(1420, 1600, false),
+    };
+    const first = setup(statsSpec, { cache });
+    first.runner.ask(statsRequest({ before: 1600 }));
+    await first.last().answer({ ...head, timeline: timeline([{ start: 1400, end: 1500, count: 80 }, { start: 1500, end: 1600, count: 100 }]) });
+    // Settled, and shares the bucket at 1400 with the part above.
+    await first.last().answer({ timeline: timeline([{ start: 1350, end: 1400, count: 50 }, { start: 1400, end: 1420, count: 20 }]), status: status(1350, 1420, true) });
+
+    const again = setup(statsSpec, { cache });
+    again.runner.ask(statsRequest({ before: 1600 }));
+    expect((again.calls[0]!.request.query as Query).after).toBe(1420);
+    await again.last().answer({ ...head, status: status(1420, 1600, true) });
+    expect(again.runner.getSnapshot().data!.timeline!.buckets).toEqual([
+      { start: 1350, end: 1400, count: 50 },
+      { start: 1400, end: 1500, count: 100 },
+      { start: 1500, end: 1600, count: 100 },
+    ]);
+  });
+
+  it('goes on after the cached run with its continuation', async () => {
+    const cache = new SettledCache();
+    const first = setup(statsSpec, { cache });
+    first.runner.ask(statsRequest());
+    await first.last().answer(statsPart(1400, 2000, false));
+    await first.last().answer(statsPart(1200, 1400, false));
+    first.runner.stop();
+
+    const again = setup(statsSpec, { cache });
+    again.runner.ask(statsRequest());
+    await again.last().answer(statsPart(1400, 2000, true));
+    // The head is done; the rest continues from the cached part's next.
+    expect(again.calls[1]!.request.next).toEqual({ edge: 1200 });
+    expect((again.calls[1]!.request.query as Query).after).toBe(1000);
+  });
+
+  it('keeps nothing of a question that never settles', async () => {
+    const cache = new SettledCache();
+    const { runner, last } = setup(statsSpec, { cache });
+    runner.ask(statsRequest({ after: 1600 }));
+    await last().answer(statsPart(1600, 2000, true));
+    expect(cache.size).toBe(0);
+  });
+});
