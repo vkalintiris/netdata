@@ -126,7 +126,7 @@ describe('TimeBar', () => {
     expect(new URLSearchParams(location.search).get('range')).toBe('6h');
     expect(window.history.length).toBe(steps + 1);
     expect(el.querySelector('[data-testid=range-button]')?.textContent).toContain('Last 6 hours');
-    expect(el.querySelector('[data-testid=window]')?.textContent).toBe('2026-11-30 00:34:57 to 2026-11-30 06:34:57 UTC');
+    expect(el.querySelector('[data-testid=window]')?.textContent).toBe('2026-11-30 00:34:57 to 06:34:57 UTC');
 
     await act(async () => {
       const popped = new Promise((r) => window.addEventListener('popstate', r, { once: true }));
@@ -147,5 +147,37 @@ describe('TimeBar', () => {
     await submit(input);
     expect(addressStore().get().address.anchor).toBe(`t:${Date.UTC(2026, 10, 30, 6, 30) / 1000}000000000`);
     expect(document.querySelector('[data-testid=goto-panel]')).toBeNull();
+  });
+
+  it('widens the range for an instant before it, as one history step with the anchor', async () => {
+    window.history.replaceState(null, '', `/?v=1&fakenow=${NOW}&zone=utc`);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    await render(<TimeBar />);
+    const push = vi.spyOn(window.history, 'pushState');
+    await click(byText('Go to time'));
+    const input = document.querySelector('#goto-time') as HTMLInputElement;
+    await type(input, '2026-11-30 03:00:00');
+    await submit(input);
+    await click(byText('Widen the range to include it'));
+    const a = addressStore().get().address;
+    expect([a.range, a.anchor, push.mock.calls.length]).toEqual([
+      { kind: 'relative', seconds: 12960 },
+      `t:${Date.UTC(2026, 10, 30, 3) / 1000}000000000`,
+      1,
+    ]);
+    push.mockRestore();
+  });
+
+  it('offers the presets in the bar and keeps Refresh in place, disabled for an absolute range', async () => {
+    window.history.replaceState(null, '', `/?v=1&fakenow=${NOW}&zone=utc`);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    await render(<TimeBar />);
+    const presets = el.querySelector('[data-testid=inline-presets]')!;
+    await click(presets.querySelector('[aria-label="Last 2 hours"]') as HTMLElement);
+    expect(addressStore().get().address.range).toEqual({ kind: 'relative', seconds: 7200 });
+    expect(byText('Refresh', el).disabled).toBe(false);
+    await act(async () => addressStore().set('time', { range: { kind: 'absolute', after: T - 60, before: T } }));
+    expect(byText('Refresh', el).disabled).toBe(true);
+    expect(el.querySelector('[data-testid=range-button]')?.getAttribute('title')).toBe('2026-11-30 06:33:56 to 06:34:56 UTC');
   });
 });

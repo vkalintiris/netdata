@@ -1,6 +1,9 @@
+// A zone with daylight saving, so that the local cases do not depend on the machine.
+process.env.TZ = 'Europe/Athens';
+
 import { describe, expect, it } from 'vitest';
 import { formatNanos } from '../../lib/time';
-import { anchorOf, humanSpan, parseAbsolute, parseInstant, placeOf, rangeLabel, widenedRange } from './parse';
+import { anchorOf, humanSpan, parseAbsolute, parseInstant, placeOf, rangeLabel, widenedRange, windowWords } from './parse';
 
 const T = Date.UTC(2026, 10, 30, 6, 34, 56) / 1000;
 const ns = (s: number, frac = 0n) => BigInt(s) * 1_000_000_000n + frac;
@@ -57,8 +60,16 @@ describe('words', () => {
 
   it('labels ranges', () => {
     expect(rangeLabel({ kind: 'relative', seconds: 7200 }, 'utc')).toBe('Last 2 hours');
-    expect(rangeLabel({ kind: 'absolute', after: T - 3600, before: T }, 'utc')).toBe('2026-11-30 05:34:56 to 06:34:56');
-    expect(rangeLabel({ kind: 'absolute', after: T - 86400, before: T }, 'utc')).toBe('2026-11-29 06:34:56 to 2026-11-30 06:34:56');
+    expect(rangeLabel({ kind: 'absolute', after: T - 3600, before: T }, 'utc')).toBe('2026-11-30 05:34:56 to 06:34:56 UTC');
+    expect(rangeLabel({ kind: 'absolute', after: T - 86400, before: T }, 'utc')).toBe('2026-11-29 06:34:56 to 2026-11-30 06:34:56 UTC');
+    expect(rangeLabel({ kind: 'absolute', after: T - 3600, before: T }, 'local')).toBe('2026-11-30 07:34:56 to 08:34:56 UTC+02:00');
+  });
+
+  it('gives each end its own offset across a daylight-saving change', () => {
+    const after = Date.UTC(2026, 2, 28, 10) / 1000;
+    const before = Date.UTC(2026, 2, 30, 10) / 1000;
+    expect(windowWords(after, before, 'local')).toBe('2026-03-28 12:00:00 UTC+02:00 to 2026-03-30 13:00:00 UTC+03:00');
+    expect(windowWords(after, before, 'utc')).toBe('2026-03-28 10:00:00 to 2026-03-30 10:00:00 UTC');
   });
 });
 
