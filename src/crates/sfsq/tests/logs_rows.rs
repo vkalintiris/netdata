@@ -340,7 +340,12 @@ fn pages_return_every_row_once_while_files_change_stage() {
     expected.sort();
     let mut backward = expected.clone();
     backward.reverse();
-    let expected = BTreeMap::from([("forward", expected), ("backward", backward)]);
+    let expected = BTreeMap::from([
+        (("forward", true), expected.clone()),
+        (("forward", false), expected),
+        (("backward", true), backward.clone()),
+        (("backward", false), backward),
+    ]);
 
     // A stage per page: all tail, one more chunk indexed at a time, sealed;
     // the two files at different paces.
@@ -349,48 +354,63 @@ fn pages_return_every_row_once_while_files_change_stage() {
         (chunks <= 12).then_some(chunks)
     };
 
+    // Each way of continuing: by the last row's id as the anchor, and as the
+    // ledger continues with `next` alone (the identity the call starts after,
+    // over the window still to read).
     let mut walked = BTreeMap::new();
     for (name, direction) in [
         ("forward", Direction::Forward),
         ("backward", Direction::Backward),
     ] {
-        let mut rows: Vec<(RecordId, u32)> = Vec::new();
-        let mut anchor = None;
-        // A record per page at least: more pages than records is a walk
-        // that stopped moving.
-        for page in 0..1_000 {
-            let (stage_a, stage_b) = (stage(page, 2), stage(page, 3));
-            let files = vec![a.desc(stage_a.is_none()), b.desc(stage_b.is_none())];
-            let source = |i: usize| match i {
-                0 => a.source(stage_a, &sealed_dir),
-                _ => b.source(stage_b, &sealed_dir),
-            };
-            let query = RowsQuery {
-                plan: plan(&window, false),
-                window: window.clone(),
-                direction,
-                anchor,
-                limit: 9,
-            };
-            let (got, _) = call(&files, &source, query, false);
-            for row in &got.rows {
-                rows.push((row.id, number(row)));
+        for by_anchor in [true, false] {
+            let mut rows: Vec<(RecordId, u32)> = Vec::new();
+            let mut anchor = None;
+            let mut after = None;
+            let mut call_window = window.clone();
+            // A record per page at least: more pages than records is a walk
+            // that stopped moving.
+            for page in 0..1_000 {
+                let (stage_a, stage_b) = (stage(page, 2), stage(page, 3));
+                let files = vec![a.desc(stage_a.is_none()), b.desc(stage_b.is_none())];
+                let source = |i: usize| match i {
+                    0 => a.source(stage_a, &sealed_dir),
+                    _ => b.source(stage_b, &sealed_dir),
+                };
+                let query = RowsQuery {
+                    plan: plan(&window, false),
+                    window: call_window.clone(),
+                    direction,
+                    anchor,
+                    after,
+                    limit: 9,
+                };
+                let (got, _) = call(&files, &source, query, false);
+                for row in &got.rows {
+                    rows.push((row.id, number(row)));
+                }
+                if got.complete {
+                    break;
+                }
+                assert!(
+                    !got.rows.is_empty(),
+                    "{name}: a page without rows did not end the walk"
+                );
+                let last = got.rows.last().unwrap().id;
+                if by_anchor {
+                    anchor = Some(RowsAnchor::Id {
+                        id: last,
+                        inclusive: false,
+                    });
+                } else {
+                    after = Some(last);
+                    call_window = match direction {
+                        Direction::Backward => window.start..got.covered.start,
+                        Direction::Forward => got.covered.end..window.end,
+                    };
+                }
             }
-            if let Some(last) = got.rows.last() {
-                anchor = Some(RowsAnchor::Id {
-                    id: last.id,
-                    inclusive: false,
-                });
-            }
-            if got.complete {
-                break;
-            }
-            assert!(
-                !got.rows.is_empty(),
-                "{name}: a page without rows did not end the walk"
-            );
+            walked.insert((name, by_anchor), rows);
         }
-        walked.insert(name, rows);
     }
     assert_eq!(walked, expected);
 }
@@ -493,6 +513,7 @@ fn a_full_page_opens_only_the_files_that_can_hold_its_rows() {
             window: window.clone(),
             direction,
             anchor,
+            after: None,
             limit,
         };
         let (page, handed) = call(&m.files, &|i| m.source(i), query, false);
@@ -515,6 +536,7 @@ fn a_full_page_opens_only_the_files_that_can_hold_its_rows() {
         window: window.clone(),
         direction: Direction::Backward,
         anchor: None,
+        after: None,
         limit: 10,
     };
     let (page, _) = call(&m.files, &|i| m.source(i), query, false);
@@ -532,6 +554,7 @@ fn under_a_tiny_budget_the_parts_of_a_question_join() {
             window,
             direction,
             anchor,
+            after: None,
             limit: 500,
         };
         let (whole, _) = call(
