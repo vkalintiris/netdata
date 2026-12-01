@@ -1,33 +1,23 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
-import { clashes, FEATURE_SHORTCUTS, isTypingTarget, PAGE_SHORTCUTS, pageShortcutOf, registered, registerShortcut, type KeyPress } from './shortcuts';
+import { clashes } from '../../state/keys';
+import { FEATURE_SHORTCUTS, isTypingTarget, PAGE_SHORTCUTS, pageShortcutOf, uncovered, type KeyPress } from './shortcuts';
 
 function press(key: string, target: EventTarget | null = document.body, extra: Partial<KeyPress> = {}): KeyPress {
   return { key, ctrlKey: false, metaKey: false, altKey: false, defaultPrevented: false, target, ...extra };
 }
 
-describe('the shortcut registry', () => {
-  it('has no key used twice where both would act', () => {
+describe('the page keys and the collected keys', () => {
+  it('use no key twice where both would act', () => {
     expect(clashes([...PAGE_SHORTCUTS, ...FEATURE_SHORTCUTS])).toEqual([]);
   });
 
-  it('finds a clash in one scope, and between a page key and any region', () => {
-    const a = { keys: ['x'], label: 'a', scope: 'list' as const };
-    const b = { keys: ['x', 'y'], label: 'b', scope: 'list' as const };
-    const c = { keys: ['x'], label: 'c', scope: 'record' as const };
-    const p = { keys: ['y'], label: 'p', scope: 'page' as const };
-    expect(clashes([a, b, c, p]).map((x) => [x.key, x.a.label, x.b.label])).toEqual([
-      ['x', 'a', 'b'],
-      ['y', 'b', 'p'],
-    ]);
-  });
-
-  it('lists what a feature registers, until it unregisters', () => {
-    const s = { keys: ['Space'], label: 'Pause', scope: 'list' as const };
-    const off = registerShortcut(s);
-    expect(registered()).toContain(s);
-    off();
-    expect(registered()).not.toContain(s);
+  it('a collected entry gives way to a registered one of the same scope and key', () => {
+    const registered = [{ keys: ['↑', '↓'], label: 'Move', scope: 'list' as const }];
+    const left = uncovered(registered);
+    expect(left.some((s) => s.scope === 'list' && s.keys.includes('↑'))).toBe(false);
+    expect(left.some((s) => s.scope === 'list' && s.keys.includes('Enter'))).toBe(true);
+    expect(left.some((s) => s.scope === 'record' && s.keys.includes('↑'))).toBe(true);
   });
 });
 

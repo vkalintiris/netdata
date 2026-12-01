@@ -1,43 +1,38 @@
 // @vitest-environment jsdom
-// The page's part of the bar in a DOM emulation, with the fake plugin answering in-process through the page's
-// client. Stand-ins for the query and list regions give the keyboard something to move the focus to.
+// The page's tools and notices in a DOM emulation, with the fake plugin answering in-process through the
+// page's client. Stand-ins for the frame's regions give the keyboard somewhere to move the focus.
 
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { callOutcomes } from '../../api/calls';
 import { configureClient, transportWith } from '../../api/client';
-import { SettledCache } from '../../api/parts';
-import { PartsEnvProvider } from '../../api/useParts';
+import { rowsSpec, SettledCache } from '../../api/parts';
+import { PartsEnvProvider, useParts } from '../../api/useParts';
+import { usePublishOutcome } from '../../state/outcome';
+import { useQuery } from '../../state/query';
 import type { Seconds } from '../../api/wire';
+import { LiveRegion } from '../../components/LiveRegion';
 import { TooltipProvider } from '../../components/ui/Tooltip';
-import { FAKE_HEADERS } from '../../fake/headers';
+import { FAKE_HEADERS, type Scenario } from '../../fake/headers';
 import { handle } from '../../fake/plugin';
 import { decodeAddress, encodeAddress, defaults, type Address } from '../../state/address';
 import { FieldNamesProvider } from '../../state/fieldnames';
 import { StatsProvider } from '../../state/stats';
 import { addressStore } from '../../state/store';
-import { connectionMonitor } from './connection';
-import { retryEverything } from './ConnectionBanner';
 import { densityStore } from './density';
-import { PageBar } from './PageBar';
+import { PageNotices, PageTools } from './PageBar';
 import { SAVED_KEY } from './saved';
+import { openDialog } from './ui';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const NOW = Date.UTC(2026, 10, 30, 12, 34, 56, 789);
 const NOW_S: Seconds = Math.floor(NOW / 1000);
 
-/** The node has never received logs: every answer is empty. */
-let emptyNode = false;
 const calls: Record<string, unknown>[] = [];
-
-function emptyAnswer(body: Record<string, unknown>): string {
-  const q = (body.query ?? body) as { after: number; before: number };
-  const status = { complete: true, covered: { after: q.after, before: q.before }, settled_before: NOW_S - 86400 };
-  if (body.op === 'fields') return JSON.stringify({ fields: [], services: 0, matched: 0, truncated: false, status });
-  const values = ((body.values as { key: string }[] | undefined) ?? []).map((v) => ({ key: v.key, countable: true, matches: 0, null: 0, values: [], truncated: false }));
-  return JSON.stringify({ values, status });
-}
+/** When set, answers to this operation are HTML, as from something in front of the agent. */
+let htmlFor: string | null = null;
 
 beforeAll(() => {
   configureClient({
@@ -48,8 +43,8 @@ beforeAll(() => {
       calls.push(body);
       await new Promise((r) => setTimeout(r, 2));
       if (init?.signal?.aborted) throw new DOMException('aborted', 'AbortError');
-      if (emptyNode) return new Response(emptyAnswer(body), { status: 200 });
-      const reply = handle(body, { scenario: (h.get(FAKE_HEADERS.scenario) ?? 'small') as 'small', seed: 1, nowMs: NOW });
+      if (htmlFor === body.op) return new Response('<html>login</html>', { status: 200, headers: { 'content-type': 'text/html' } });
+      const reply = handle(body, { scenario: (h.get(FAKE_HEADERS.scenario) ?? 'small') as Scenario, seed: 1, nowMs: NOW });
       return new Response(reply.body, { status: reply.status, headers: reply.headers });
     },
   });
@@ -67,13 +62,21 @@ function setAddress(a: Partial<Address>) {
   window.dispatchEvent(new PopStateEvent('popstate'));
 }
 
-async function mount(a: Partial<Address> = {}) {
+/** The list's part as far as the page sees it: one `rows` question that publishes its outcome. */
+function ListStandIn() {
+  const query = useQuery();
+  const view = useParts(rowsSpec, { op: 'rows', query, limit: 50, direction: 'backward' });
+  usePublishOutcome('list', query, view);
+  return null;
+}
+
+async function mount(a: Partial<Address> = {}, scenario: Scenario = 'small', withList = false) {
   setAddress(a);
   addressStore();
   el = document.createElement('div');
   document.body.appendChild(el);
   root = createRoot(el);
-  const env = { transport: transportWith({ [FAKE_HEADERS.scenario]: 'small' }), cache: new SettledCache() };
+  const env = { transport: transportWith({ [FAKE_HEADERS.scenario]: scenario }), cache: new SettledCache() };
   await act(async () => {
     root!.render(
       <TooltipProvider>
@@ -81,17 +84,24 @@ async function mount(a: Partial<Address> = {}) {
           <StatsProvider>
             <FieldNamesProvider>
               <header>
-                <div data-slot="bar">
+                <div data-region="bar" tabIndex={-1}>
                   <button type="button">Last 1 hour</button>
-                  <PageBar />
+                </div>
+                <div data-slot="tools">
+                  <PageTools />
                 </div>
               </header>
-              <div data-slot="query">
+              <div data-region="query" tabIndex={-1}>
                 <input data-testid="query-text" aria-label="Free text" />
               </div>
-              <div data-slot="list">
+              <div data-region="notice" tabIndex={-1}>
+                <PageNotices />
+              </div>
+              <div data-region="list" tabIndex={-1}>
                 <div role="listbox" tabIndex={0} aria-label="Log records" />
               </div>
+              {withList ? <ListStandIn /> : null}
+              <LiveRegion />
             </FieldNamesProvider>
           </StatsProvider>
         </PartsEnvProvider>
@@ -102,9 +112,11 @@ async function mount(a: Partial<Address> = {}) {
 
 beforeEach(() => {
   calls.length = 0;
-  emptyNode = false;
+  htmlFor = null;
   localStorage.clear();
   clipboard.writeText.mockClear();
+  callOutcomes().reset();
+  openDialog(null);
 });
 
 afterEach(async () => {
@@ -140,22 +152,21 @@ async function type(input: HTMLInputElement, value: string) {
 }
 
 describe('copy link', () => {
-  it('copies the exact view (absolute range, the list anchor) and confirms it; `y` does the same', async () => {
+  it('copies the exact view (absolute range, the list anchor) and confirms it in a toast; `y` does the same', async () => {
     await mount({ range: { kind: 'relative', seconds: 900 }, anchor: 'row-1', q: 'timeout' });
     await act(async () => byText('Copy link').click());
-    await until(() => q('copy-link-done') !== null, 'the confirmation');
+    await until(() => q('toasts')!.textContent!.includes('Link copied'), 'the confirmation');
     const url = new URL(clipboard.writeText.mock.calls[0]![0]);
     const { address } = decodeAddress(url.search);
     expect(address.range).toEqual({ kind: 'absolute', after: NOW_S + 1 - 900, before: NOW_S + 1 });
     expect([address.anchor, address.q]).toEqual(['row-1', 'timeout']);
-    expect(q('copy-link-done')!.textContent).toContain('the range is fixed');
 
     await key('y', document.body);
     await until(() => clipboard.writeText.mock.calls.length === 2, 'the second copy');
     expect(clipboard.writeText.mock.calls[1]![0]).toBe(clipboard.writeText.mock.calls[0]![0]);
   });
 
-  it('shows the link to copy by hand when the browser refuses', async () => {
+  it('offers the link to copy by hand when the browser refuses', async () => {
     clipboard.writeText.mockRejectedValueOnce(new Error('denied'));
     await mount();
     await act(async () => byText('Copy link').click());
@@ -165,40 +176,43 @@ describe('copy link', () => {
 });
 
 describe('saved searches', () => {
-  it('saves from the keyboard, survives a new page, opens as one history step, renames and deletes', async () => {
-    await mount({ w: [{ key: 'level', op: 'gte', value: 'warn' }], q: 'timeout' });
+  it('saves from the keyboard under the chips’ words, opens as one history step, renames and deletes', async () => {
+    await mount({ w: [{ key: 'level', op: 'gte', value: 'warn' }, { key: 'resource.attributes.service.name', op: 'in', values: ['frontend'] }], q: 'timeout' });
     await key('s', document.body);
     const name = q('saved-name') as HTMLInputElement;
     expect(document.activeElement).toBe(name);
-    expect(name.value).toBe('level gte warn, "timeout"');
+    expect(name.value).toBe('level is at least warn, service.name is frontend, "timeout"');
     await type(name, 'Warnings with timeout');
     await act(async () => name.form!.requestSubmit());
     expect(q('saved-notice')!.textContent).toContain('Saved “Warnings with timeout”');
     expect(JSON.parse(localStorage.getItem(SAVED_KEY)!).items[0]).toMatchObject({ name: 'Warnings with timeout', withRange: false });
+    expect(q('saved-trigger')!.textContent).toBe('Saved (1)');
 
     // Another question, then open the saved one: one history step.
     await act(async () => addressStore().set('query', { w: [], q: 'other' }));
     const steps = window.history.length;
-    const item = document.querySelector<HTMLButtonElement>('[data-saved-open]')!;
-    await act(async () => item.click());
-    expect(addressStore().get().address.w).toEqual([{ key: 'level', op: 'gte', value: 'warn' }]);
+    await act(async () => document.querySelector<HTMLButtonElement>('[data-saved-open]')!.click());
     expect(addressStore().get().address.q).toBe('timeout');
+    expect(addressStore().get().address.w).toHaveLength(2);
     expect(addressStore().get().address.fakenow).toBe(String(NOW));
     expect(window.history.length).toBe(steps + 1);
     expect(q('saved-panel')).toBeNull();
 
-    // Rename with F2, then delete with Delete, then undo.
+    // Rename with F2; Escape while renaming ends the renaming, not the dialog; then delete and undo.
     await key('s', document.body);
-    const open = document.querySelector<HTMLButtonElement>('[data-saved-open]')!;
+    let open = document.querySelector<HTMLButtonElement>('[data-saved-open]')!;
     open.focus();
+    await key('F2', open);
+    await key('Escape', document.querySelector('input[aria-label^="New name"]')!);
+    expect(q('saved-panel')).not.toBeNull();
+    expect(document.querySelector('input[aria-label^="New name"]')).toBeNull();
+    open = document.querySelector<HTMLButtonElement>('[data-saved-open]')!;
     await key('F2', open);
     const rename = document.querySelector<HTMLInputElement>('input[aria-label^="New name"]')!;
     await type(rename, 'Warn+');
     await key('Enter', rename);
     expect(document.querySelector('[data-saved-open]')!.textContent).toContain('Warn+');
-    const again = document.querySelector<HTMLButtonElement>('[data-saved-open]')!;
-    await key('Delete', again);
-    expect(document.querySelector('[data-saved-open]')).toBeNull();
+    await key('Delete', document.querySelector<HTMLButtonElement>('[data-saved-open]')!);
     expect(JSON.parse(localStorage.getItem(SAVED_KEY)!).items).toEqual([]);
     await act(async () => byText('Undo').click());
     expect(JSON.parse(localStorage.getItem(SAVED_KEY)!).items.map((i: { name: string }) => i.name)).toEqual(['Warn+']);
@@ -215,12 +229,20 @@ describe('the keyboard', () => {
     await key('l');
     expect(document.activeElement).toBe(q('query-text'));
     await key('b', document.body);
-    expect(document.activeElement?.textContent).toBe('Last 1 hour');
+    expect(document.activeElement?.getAttribute('data-region')).toBe('bar');
     await key('r', document.body);
-    await until(() => q('page-announce')!.textContent === 'No record is open.', 'the announcement');
+    await until(() => q('live-region')!.textContent!.startsWith('No record is open.'), 'the announcement');
   });
 
-  it('shows the shortcut sheet under ? and closes it with ? again', async () => {
+  it('switches the view with `v`', async () => {
+    await mount();
+    await key('v', document.body);
+    expect(addressStore().get().address.main).toBe('services');
+    await key('v', document.body);
+    expect(addressStore().get().address.main).toBe('logs');
+  });
+
+  it('shows the shortcut sheet under ? from the shared registry, and closes it with ? again', async () => {
     await mount();
     await key('?', document.body);
     expect(q('shortcut-sheet')!.textContent).toContain('Go to the list');
@@ -230,32 +252,54 @@ describe('the keyboard', () => {
     await until(() => q('shortcut-sheet') === null, 'the sheet to close');
   });
 
-  it('keeps the density in this browser', async () => {
+  it('keeps the density in this browser and shows when it is on', async () => {
     await mount();
     expect(densityStore().get()).toBe('comfortable');
     await act(async () => q('density')!.click());
     expect([densityStore().get(), localStorage.getItem('otel-logs-lab.density'), document.documentElement.dataset.density]).toEqual(['compact', 'compact', 'compact']);
+    expect(q('density')!.getAttribute('aria-pressed')).toBe('true');
+    expect(q('density')!.textContent).toBe('✓ Compact');
     await act(async () => q('density')!.click());
   });
 });
 
 describe('the connection', () => {
-  it('shows one message for the page and clears it when an answer arrives', async () => {
+  it('shows one line for the page and clears it when an answer arrives', async () => {
     await mount();
-    await act(async () => connectionMonitor().report({ op: 'rows', failure: { kind: 'unauthorized', status: 401, token: 'missing' } }));
-    await act(async () => connectionMonitor().report({ op: 'stats', failure: { kind: 'unauthorized', status: 401, token: 'missing' } }));
+    // The page's own first answers come first, so that they do not clear the troubles reported below.
+    await until(() => calls.some((c) => c.op === 'stats'), 'the statistics');
+    await act(async () => new Promise((r) => setTimeout(r, 50)));
+    await act(async () => {
+      callOutcomes().report({ op: 'rows', failure: { kind: 'unauthorized', status: 401, token: 'missing' } });
+      callOutcomes().report({ op: 'stats', failure: { kind: 'unauthorized', status: 401, token: 'missing' } });
+    });
     expect(document.querySelectorAll('[data-testid="connection"]')).toHaveLength(1);
-    expect(q('connection')!.textContent).toContain('no token is configured');
-    expect(q('connection')!.textContent).toContain('(2 calls)');
-    await act(async () => connectionMonitor().report({ op: 'stats', failure: null }));
+    expect(q('connection')!.textContent).toContain('this page has no token');
+    expect(q('connection')!.textContent).toContain('2 requests');
+    await act(async () => callOutcomes().report({ op: 'stats', failure: null }));
     expect(q('connection')).toBeNull();
   });
 
-  it('retry asks everything again: a relative range anew, else a reload', () => {
-    setAddress({ range: { kind: 'absolute', after: 10, before: 20 } });
-    const reload = vi.fn();
-    expect(retryEverything(reload)).toBe('reloaded');
-    expect(reload).toHaveBeenCalledOnce();
+  it('an answer that is not JSON: shown while a part fails; Retry everything clears it and the parts answer', async () => {
+    htmlFor = 'rows';
+    await mount({}, 'small', true);
+    await until(() => q('connection')?.dataset.kind === 'not_json', 'the line');
+    htmlFor = null;
+    await act(async () => q('connection-retry')!.click());
+    expect(q('connection')).toBeNull();
+    await until(() => calls.filter((c) => c.op === 'rows').length >= 2, 'the retry');
+    await act(async () => new Promise((r) => setTimeout(r, 50)));
+    expect(q('connection')).toBeNull();
+  });
+
+  it('an aborted request (a question that changed) never shows a line', async () => {
+    await mount({ range: { kind: 'relative', seconds: 3600 } });
+    // Each change aborts the requests in flight.
+    for (const s of [7200, 10800, 14400]) await act(async () => addressStore().set('time', { range: { kind: 'relative', seconds: s } }));
+    await until(() => calls.length > 3, 'the requests');
+    await act(async () => new Promise((r) => setTimeout(r, 50)));
+    expect(q('connection')).toBeNull();
+    expect(callOutcomes().get()).toEqual({ reach: null, understanding: [] });
   });
 });
 
@@ -264,7 +308,7 @@ describe('empty answers', () => {
     await mount({ w: [{ key: 'level', op: 'gte', value: 'warn' }, { key: 'resource.attributes.service.name', op: 'in', values: ['no-such-service'] }] });
     await until(() => q('empty-state') !== null, 'the explanation');
     expect(q('empty-state')!.dataset.kind).toBe('no-match');
-    expect(calls.filter((c) => c.op === 'fields')).toHaveLength(1);
+    expect(q('empty-remove-last')!.textContent).toBe('Remove “service.name is no-such-service”');
     await act(async () => q('empty-remove-last')!.click());
     expect(addressStore().get().address.w).toEqual([{ key: 'level', op: 'gte', value: 'warn' }]);
     await until(() => q('empty-state') === null, 'the explanation to go');
@@ -272,20 +316,18 @@ describe('empty answers', () => {
 
   it('no logs in a range of the past, the node has logs at other times', async () => {
     await mount({ range: { kind: 'absolute', after: NOW_S - 400 * 86400, before: NOW_S - 399 * 86400 } });
-    await until(() => q('empty-state')?.dataset.kind === 'no-logs' && calls.some((c) => c.op === 'fields'), 'the explanation');
+    await until(() => q('empty-state')?.dataset.kind === 'no-logs', 'the explanation');
     expect(q('empty-widen')!.textContent).toBe('Widen the range to 7d');
   });
 
   it('never received: says how to send logs', async () => {
-    emptyNode = true;
-    await mount();
+    await mount({ fake: 'empty' }, 'empty');
     await until(() => q('empty-never') !== null, 'the explanation');
     expect(q('empty-never')!.textContent).toContain('OTEL_EXPORTER_OTLP_ENDPOINT');
-    const probe = calls.find((c) => c.op === 'fields')!;
-    expect(probe).toMatchObject({ after: 1, limit: 1 });
+    expect(calls.find((c) => c.op === 'fields')).toMatchObject({ after: 1, limit: 1 });
   });
 
-  it('says nothing while something matches', async () => {
+  it('says nothing while something matches, and asks no field names', async () => {
     await mount();
     await until(() => calls.some((c) => c.op === 'stats'), 'the statistics');
     await act(async () => new Promise((r) => setTimeout(r, 100)));

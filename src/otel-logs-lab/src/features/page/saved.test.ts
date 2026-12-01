@@ -139,7 +139,8 @@ describe('what is saved and what opening restores', () => {
   });
 
   it('offers a name made of the conditions and text', () => {
-    expect(suggestName(saved)).toBe('level gte warn, "timeout"');
+    expect(suggestName(saved)).toBe('level is at least warn, "timeout"');
+    expect(suggestName({ ...defaults(), w: [{ key: 'resource.attributes.service.name', op: 'not_in', values: ['a', 'b'] }] })).toBe('service.name is none of a, b (or is missing)');
     expect(suggestName(defaults())).toBe('All logs');
   });
 });
