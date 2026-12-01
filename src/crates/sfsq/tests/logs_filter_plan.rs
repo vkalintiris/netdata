@@ -1,0 +1,1336 @@
+//! The logs filter plan ([`sfsq::logs::FilterPlan`]) against a reference: a
+//! plain scan of the materialised records that decides every condition on
+//! its own, written apart from the engine's comparator and level code.
+//!
+//! The fixture writes one logs WAL with the production writer and frame
+//! preparation, and reads it the way the ledger does at three stages: all
+//! tail (`WalScan`), indexed chunks plus a tail (`ng_index::index_logs_range`),
+//! and the sealed file (`ng_index::index_logs_file`). Its records carry fields
+//! of low, mid and high class in every indexed part, several values per key
+//! (arrays), records without each key, numbers stored as text in every
+//! spelling (integers, decimals, exponents, non-numbers, out-of-range), every
+//! spelling of the severity table with numbers outside 1 to 24, string, JSON
+//! and map bodies, trace and span ids set and unset, and records outside the
+//! window.
+//!
+//! Pins, for every case and every part: each condition's positions, the free
+//! text's, the AND of all, and the AND without each key equal the reference;
+//! and in the sealed file, which conditions read rows.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use file_registry::{Identity, InstanceId, MachineId, TimestampNs};
+use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
+use opentelemetry_proto::tonic::common::v1::{
+    AnyValue, ArrayValue, InstrumentationScope, KeyValue, KeyValueList, any_value::Value,
+};
+use opentelemetry_proto::tonic::logs::v1::{LogRecord, ResourceLogs, ScopeLogs};
+use opentelemetry_proto::tonic::resource::v1::Resource;
+use sfsq::logs::{
+    Answered, At, Condition, LogsFilter, Operator, PartMatch, Text, TextMatch, TextScope, WalScan,
+};
+use sfst::{FieldTier, IndexReader};
+
+const NS: i64 = 1_000_000_000;
+const T0_S: i64 = 1_700_000_000;
+const RECORDS: usize = 3000;
+const FRAME: usize = 250;
+/// Records per indexed chunk at least: five frames, so a chunk holds more
+/// than 1,000 distinct values of a field that has one per record.
+const MIN_ENTRIES: u64 = 1100;
+const HEADER: u64 = wal::HEADER_SIZE as u64;
+/// The window: records before its first and from its last second are out.
+const AFTER: i64 = T0_S + 5;
+const BEFORE: i64 = T0_S + 55;
+
+const TRACE_IDS: [&str; 3] = [
+    "0102030405060708090a0b0c0d0e0f10",
+    "a1a2a3a4a5a6a7a8a9aaabacadaeafb0",
+    "ffeeddccbbaa99887766554433221100",
+];
+const SPAN_IDS: [&str; 3] = ["0102030405060708", "1112131415161718", "f1f2f3f4f5f6f7f8"];
+
+const SEVERITY_NUMBERS: [Option<i32>; 16] = [
+    None,
+    Some(1),
+    Some(4),
+    Some(5),
+    Some(9),
+    Some(12),
+    Some(13),
+    Some(16),
+    Some(17),
+    Some(20),
+    Some(21),
+    Some(24),
+    Some(25),
+    Some(30),
+    Some(-2),
+    None,
+];
+
+const SEVERITY_TEXTS: [Option<&str>; 26] = [
+    None,
+    Some("trace"),
+    Some("VERBOSE"),
+    Some("dbg"),
+    Some("Debug"),
+    Some("notice"),
+    Some("INFO"),
+    Some("information"),
+    Some("Informational"),
+    Some("warn"),
+    Some("WARNING"),
+    Some("Err"),
+    Some("error"),
+    Some("crit"),
+    Some("CRITICAL"),
+    Some("alert"),
+    Some("emerg"),
+    Some("fatal"),
+    Some("Panic"),
+    Some("severe"),
+    Some("foo"),
+    Some("warn "),
+    None,
+    None,
+    Some("WARN"),
+    Some("ERROR"),
+];
+
+/// Numbers as text, and values that are not numbers.
+const CODES: [&str; 18] = [
+    "200",
+    "404",
+    "500",
+    "503",
+    "5e2",
+    "5E2",
+    "1.5",
+    "-3",
+    "abc",
+    "",
+    "0x10",
+    "1e400",
+    "NaN",
+    "inf",
+    "12345678901234567890",
+    " 7",
+    "+8",
+    "500.0",
+];
+
+/// A small deterministic generator.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+}
+
+fn s(v: &str) -> AnyValue {
+    AnyValue {
+        value: Some(Value::StringValue(v.to_owned())),
+    }
+}
+
+fn kv(key: &str, value: AnyValue) -> KeyValue {
+    KeyValue {
+        key: key.to_owned(),
+        value: Some(value),
+        key_strindex: 0,
+    }
+}
+
+fn hex<const N: usize>(text: &str) -> [u8; N] {
+    let mut out = [0u8; N];
+    for (i, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap();
+    }
+    out
+}
+
+/// One generated record and the ids the reference reads (the materialised
+/// rows carry only the time and the pairs).
+struct Generated {
+    request: ResourceLogs,
+    trace_id: Option<[u8; 16]>,
+    span_id: Option<[u8; 8]>,
+}
+
+fn record(n: usize, rng: &mut Rng) -> Generated {
+    // Mostly in time order, every 13th a late record ten seconds back.
+    let mut ts = T0_S * NS + n as i64 * 20_000_000;
+    if n.is_multiple_of(13) {
+        ts -= 10 * NS;
+    }
+
+    let mut attributes = vec![kv("n", s(&n.to_string()))];
+    if !n.is_multiple_of(10) {
+        attributes.push(kv("req.id", s(&format!("r{n}"))));
+    }
+    let user = rng.below(400);
+    if !n.is_multiple_of(17) {
+        attributes.push(kv("user", s(&format!("u{user}"))));
+    }
+    attributes.push(kv(
+        "latency",
+        AnyValue {
+            value: Some(Value::IntValue((n % 500) as i64)),
+        },
+    ));
+    attributes.push(kv(
+        "bytes",
+        AnyValue {
+            value: Some(Value::IntValue((n * 7) as i64)),
+        },
+    ));
+    match rng.below(4) {
+        0 => {}
+        1 => attributes.push(kv(
+            "code",
+            AnyValue {
+                value: Some(Value::IntValue(500)),
+            },
+        )),
+        2 => attributes.push(kv(
+            "code",
+            AnyValue {
+                value: Some(Value::DoubleValue(1.5)),
+            },
+        )),
+        _ => attributes.push(kv("code", s(CODES[rng.below(CODES.len())]))),
+    }
+    let tags = ["a", "b", "c", "Alpha"];
+    let count = rng.below(4);
+    if count > 0 {
+        let mut values = Vec::new();
+        for _ in 0..count {
+            values.push(s(tags[rng.below(tags.len())]));
+        }
+        attributes.push(kv(
+            "tags",
+            AnyValue {
+                value: Some(Value::ArrayValue(ArrayValue { values })),
+            },
+        ));
+    }
+
+    let body = match rng.below(5) {
+        0 => None,
+        1 => Some(s(&format!("payment failed: Timeout #{n}"))),
+        2 => Some(s(&format!(
+            "{{\"user\":{{\"name\":\"x{}\"}},\"msg\":\"timeout here\"}}",
+            n % 3
+        ))),
+        3 => Some(AnyValue {
+            value: Some(Value::KvlistValue(KeyValueList {
+                values: vec![
+                    kv(
+                        "user",
+                        AnyValue {
+                            value: Some(Value::KvlistValue(KeyValueList {
+                                values: vec![kv("name", s("x"))],
+                            })),
+                        },
+                    ),
+                    kv("status", s("ok")),
+                ],
+            })),
+        }),
+        _ => Some(s(&format!("r{}", n + 1))),
+    };
+
+    let trace_id = match rng.below(4) {
+        0 => None,
+        i => Some(hex::<16>(TRACE_IDS[i - 1])),
+    };
+    let span_id = match rng.below(4) {
+        0 => None,
+        i => Some(hex::<8>(SPAN_IDS[i - 1])),
+    };
+
+    let log = LogRecord {
+        time_unix_nano: ts as u64,
+        severity_number: SEVERITY_NUMBERS[rng.below(SEVERITY_NUMBERS.len())].unwrap_or(0),
+        severity_text: SEVERITY_TEXTS[rng.below(SEVERITY_TEXTS.len())]
+            .unwrap_or("")
+            .to_string(),
+        body,
+        attributes,
+        event_name: if n.is_multiple_of(7) {
+            "evt.login".to_string()
+        } else {
+            String::new()
+        },
+        trace_id: trace_id.map(|id| id.to_vec()).unwrap_or_default(),
+        span_id: span_id.map(|id| id.to_vec()).unwrap_or_default(),
+        ..LogRecord::default()
+    };
+
+    let mut resource = vec![kv(
+        "service.name",
+        s(if rng.below(3) == 0 {
+            "cart"
+        } else {
+            "checkout"
+        }),
+    )];
+    resource.push(kv("host.name", s(&format!("h{}", n % 150))));
+    let scope = (!n.is_multiple_of(3)).then(|| InstrumentationScope {
+        name: "lib".to_string(),
+        ..InstrumentationScope::default()
+    });
+    Generated {
+        request: ResourceLogs {
+            resource: Some(Resource {
+                attributes: resource,
+                ..Resource::default()
+            }),
+            scope_logs: vec![ScopeLogs {
+                scope,
+                log_records: vec![log],
+                ..ScopeLogs::default()
+            }],
+            ..ResourceLogs::default()
+        },
+        trace_id,
+        span_id,
+    }
+}
+
+/// A record's trace and span id, when set.
+type RecordIds = (Option<[u8; 16]>, Option<[u8; 8]>);
+
+/// The written WAL, and every record's ids by its number.
+struct Fixture {
+    _dir: tempfile::TempDir,
+    path: PathBuf,
+    scratch: PathBuf,
+    ids: Vec<RecordIds>,
+}
+
+fn write_fixture() -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let wal_dir = dir.path().join("wal");
+    std::fs::create_dir_all(&wal_dir).unwrap();
+    let mut writer = wal::Writer::new(
+        &wal_dir,
+        wal::Config::default(),
+        Arc::new(wal::SeqAllocator::ephemeral(0)),
+        wal::FileStamp {
+            pipeline_id: 0,
+            payload_format: ng_flatten::LOG_FRAME_PAYLOAD_FORMAT,
+        },
+        Identity::new(
+            MachineId::new(uuid::Uuid::from_u128(0x5151)).unwrap(),
+            InstanceId::new(uuid::Uuid::from_u128(7)).unwrap(),
+        ),
+    )
+    .unwrap();
+
+    let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+    let mut ids = Vec::with_capacity(RECORDS);
+    for (f, start) in (0..RECORDS).step_by(FRAME).enumerate() {
+        let mut resource_logs = Vec::new();
+        for n in start..start + FRAME {
+            let generated = record(n, &mut rng);
+            ids.push((generated.trace_id, generated.span_id));
+            resource_logs.push(generated.request);
+        }
+        let prepared = ng_flatten::prepare_log_frame(
+            ExportLogsServiceRequest { resource_logs },
+            1_700_000_000 * NS as u64,
+            None,
+        )
+        .unwrap();
+        assert_eq!(prepared.records, FRAME);
+        writer
+            .write_frame(
+                0,
+                &[],
+                &prepared.data,
+                wal::FrameMeta {
+                    entry_count: FRAME,
+                    ingestion_ns: TimestampNs((1_700_000_100 + f as u64) * NS as u64),
+                    log_ts_range: None,
+                },
+            )
+            .unwrap();
+    }
+    writer.shutdown_all().unwrap();
+
+    let mut paths = Vec::new();
+    for entry in std::fs::read_dir(&wal_dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|x| x == "wal") {
+            paths.push(path);
+        }
+    }
+    assert_eq!(paths.len(), 1, "one WAL file");
+    let scratch = dir.path().join("sealed");
+    std::fs::create_dir_all(&scratch).unwrap();
+    Fixture {
+        path: paths.pop().unwrap(),
+        scratch,
+        _dir: dir,
+        ids,
+    }
+}
+
+/// A part of the data as one stage reads it.
+enum Part {
+    Indexed(Vec<u8>),
+    Tail(WalScan),
+}
+
+/// One materialised record of a part.
+struct Row {
+    position: u32,
+    ts: i64,
+    fields: Vec<(String, String)>,
+    n: usize,
+}
+
+impl Part {
+    fn evaluate(&self, query: &LogsFilter) -> PartMatch {
+        let plan = query.plan().unwrap();
+        match self {
+            Part::Indexed(bytes) => plan
+                .evaluate_indexed(&IndexReader::open(bytes).unwrap())
+                .unwrap(),
+            Part::Tail(scan) => plan.evaluate_tail(scan).unwrap(),
+        }
+    }
+
+    fn rows(&self) -> Vec<Row> {
+        let materialized = match self {
+            Part::Indexed(bytes) => {
+                let reader = IndexReader::open(bytes).unwrap();
+                let count = reader.summary().record_count;
+                let positions: Vec<u32> = (0..count).collect();
+                reader.materialize_rows(&positions).unwrap()
+            }
+            Part::Tail(scan) => {
+                let positions: Vec<u32> = (0..scan.num_rows() as u32).collect();
+                scan.materialize_rows(&positions)
+            }
+        };
+        let mut rows = Vec::new();
+        for (position, row) in materialized.into_iter().enumerate() {
+            let mut n = None;
+            for (key, value) in &row.fields {
+                if key == "attributes.n" {
+                    n = Some(value.parse().unwrap());
+                }
+            }
+            rows.push(Row {
+                position: position as u32,
+                ts: row.timestamp_ns,
+                fields: row.fields,
+                n: n.expect("every record carries its number"),
+            });
+        }
+        rows
+    }
+
+    fn tiers(&self) -> BTreeMap<String, FieldTier> {
+        let mut tiers = BTreeMap::new();
+        if let Part::Indexed(bytes) = self {
+            for entry in IndexReader::open(bytes).unwrap().field_table().iter() {
+                tiers.insert(entry.name.clone(), entry.tier);
+            }
+        }
+        tiers
+    }
+}
+
+/// The stages: all tail; complete chunks and a tail; sealed.
+fn stages(fixture: &Fixture) -> Vec<(&'static str, Vec<Part>)> {
+    let len = std::fs::metadata(&fixture.path).unwrap().len();
+    let boundaries =
+        wal::scan_frame_boundaries(&fixture.path, wal::FrameRange::new(HEADER, len)).unwrap();
+    let chunks = wal::prefix::chunk_boundaries(&boundaries, HEADER, MIN_ENTRIES);
+    assert!(chunks.len() >= 2, "the fixture spans several chunks");
+
+    let all_tail =
+        WalScan::scan_flattened_range_with_ids(&fixture.path, wal::FrameRange::new(HEADER, len))
+            .unwrap();
+
+    let mut chunked = Vec::new();
+    for chunk in &chunks {
+        let (_, bytes) = ng_index::index_logs_range(&fixture.path, chunk.range).unwrap();
+        chunked.push(Part::Indexed(bytes));
+    }
+    let tail_begin = wal::prefix::tail_start(&chunks, HEADER);
+    assert!(tail_begin < len, "the fixture leaves a tail");
+    chunked.push(Part::Tail(
+        WalScan::scan_flattened_range_with_ids(
+            &fixture.path,
+            wal::FrameRange::new(tail_begin, len),
+        )
+        .unwrap(),
+    ));
+
+    let sealed_path = fixture.scratch.join("sealed.sfst");
+    ng_index::index_logs_file(&fixture.path, &sealed_path, &ng_index::Metrics::new()).unwrap();
+    let sealed = std::fs::read(&sealed_path).unwrap();
+
+    vec![
+        ("tail", vec![Part::Tail(all_tail)]),
+        ("chunks and tail", chunked),
+        ("sealed", vec![Part::Indexed(sealed)]),
+    ]
+}
+
+// ---------------------------------------------------------------------------
+// The reference
+// ---------------------------------------------------------------------------
+
+/// A record as the reference reads it.
+struct Record<'a> {
+    row: &'a Row,
+    trace_id: Option<[u8; 16]>,
+    span_id: Option<[u8; 8]>,
+}
+
+impl Record<'_> {
+    fn values(&self, key: &str) -> Vec<&str> {
+        let mut values = Vec::new();
+        for (k, v) in &self.row.fields {
+            if k == key {
+                values.push(v.as_str());
+            }
+        }
+        values
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum RefLevel {
+    Trace,
+    Debug,
+    Info,
+    Warn,
+    Error,
+    Fatal,
+    Unknown,
+    Null,
+}
+
+fn ref_level_name(name: &str) -> RefLevel {
+    match name {
+        "trace" => RefLevel::Trace,
+        "debug" => RefLevel::Debug,
+        "info" => RefLevel::Info,
+        "warn" => RefLevel::Warn,
+        "error" => RefLevel::Error,
+        "fatal" => RefLevel::Fatal,
+        "unknown" => RefLevel::Unknown,
+        other => panic!("level {other}"),
+    }
+}
+
+fn ref_number_level(value: &str) -> Option<RefLevel> {
+    let n: i64 = value.parse().ok()?;
+    Some(match n {
+        1..=4 => RefLevel::Trace,
+        5..=8 => RefLevel::Debug,
+        9..=12 => RefLevel::Info,
+        13..=16 => RefLevel::Warn,
+        17..=20 => RefLevel::Error,
+        21..=24 => RefLevel::Fatal,
+        _ => return None,
+    })
+}
+
+fn ref_text_level(value: &str) -> Option<RefLevel> {
+    let words: [(&str, RefLevel); 21] = [
+        ("trace", RefLevel::Trace),
+        ("verbose", RefLevel::Trace),
+        ("dbg", RefLevel::Debug),
+        ("debug", RefLevel::Debug),
+        ("notice", RefLevel::Info),
+        ("info", RefLevel::Info),
+        ("information", RefLevel::Info),
+        ("informational", RefLevel::Info),
+        ("warn", RefLevel::Warn),
+        ("warning", RefLevel::Warn),
+        ("err", RefLevel::Error),
+        ("error", RefLevel::Error),
+        ("crit", RefLevel::Fatal),
+        ("critical", RefLevel::Fatal),
+        ("alert", RefLevel::Fatal),
+        ("emerg", RefLevel::Fatal),
+        ("fatal", RefLevel::Fatal),
+        ("panic", RefLevel::Fatal),
+        ("warn", RefLevel::Warn),
+        ("err", RefLevel::Error),
+        ("info", RefLevel::Info),
+    ];
+    for (word, level) in words {
+        if value.eq_ignore_ascii_case(word) {
+            return Some(level);
+        }
+    }
+    None
+}
+
+/// The levels of a record (a set, should a field have several values).
+fn ref_levels(record: &Record) -> BTreeSet<RefLevel> {
+    let numbers = record.values("severity_number");
+    let texts = record.values("severity_text");
+    let mut levels = BTreeSet::new();
+    for v in &numbers {
+        levels.extend(ref_number_level(v));
+    }
+    if levels.is_empty() {
+        for v in &texts {
+            levels.extend(ref_text_level(v));
+        }
+    }
+    if levels.is_empty() {
+        levels.insert(if numbers.is_empty() && texts.is_empty() {
+            RefLevel::Null
+        } else {
+            RefLevel::Unknown
+        });
+    }
+    levels
+}
+
+/// A numeric comparison of a stored text with an operand, as text read as a
+/// number: an integer when both are integers, else a float; anything that
+/// does not read as a number does not match.
+fn ref_compare(value: &str, operand: &str, holds: fn(std::cmp::Ordering) -> bool) -> bool {
+    if let (Ok(v), Ok(o)) = (value.parse::<i64>(), operand.parse::<i64>()) {
+        return holds(v.cmp(&o));
+    }
+    let (Ok(v), Ok(o)) = (value.parse::<f64>(), operand.parse::<f64>()) else {
+        return false;
+    };
+    v.partial_cmp(&o).is_some_and(holds)
+}
+
+fn ref_condition(condition: &Condition, record: &Record) -> bool {
+    let key = condition.key.as_str();
+    if key == "level" {
+        let levels = ref_levels(record);
+        let in_list = |list: &[Option<String>]| {
+            list.iter().any(|v| match v {
+                None => levels.contains(&RefLevel::Null),
+                Some(name) => levels.contains(&ref_level_name(name)),
+            })
+        };
+        let bound = |name: &str, holds: fn(std::cmp::Ordering) -> bool| {
+            let bound = ref_level_name(name);
+            levels
+                .iter()
+                .any(|l| *l <= RefLevel::Fatal && holds(l.cmp(&bound)))
+        };
+        return match &condition.operator {
+            Operator::In(list) => in_list(list),
+            Operator::NotIn(list) => !in_list(list),
+            Operator::Gt(v) => bound(v, |o| o.is_gt()),
+            Operator::Gte(v) => bound(v, |o| o.is_ge()),
+            Operator::Lt(v) => bound(v, |o| o.is_lt()),
+            Operator::Lte(v) => bound(v, |o| o.is_le()),
+            other => panic!("level {other:?}"),
+        };
+    }
+    if key == "trace_id" || key == "span_id" {
+        let id: Option<Vec<u8>> = if key == "trace_id" {
+            record.trace_id.map(|id| id.to_vec())
+        } else {
+            record.span_id.map(|id| id.to_vec())
+        };
+        let Operator::In(list) = &condition.operator else {
+            panic!("ids take in");
+        };
+        return list.iter().any(|v| {
+            let v = v.as_deref().unwrap();
+            let mut bytes = Vec::new();
+            for i in 0..v.len() / 2 {
+                bytes.push(u8::from_str_radix(&v[2 * i..2 * i + 2], 16).unwrap());
+            }
+            id.as_deref() == Some(&bytes[..])
+        });
+    }
+
+    let values = record.values(key);
+    let in_list = |list: &[Option<String>]| {
+        list.iter().any(|v| match v {
+            None => values.is_empty(),
+            Some(v) => values.contains(&v.as_str()),
+        })
+    };
+    match &condition.operator {
+        Operator::In(list) => in_list(list),
+        Operator::NotIn(list) => !in_list(list),
+        Operator::Contains(term) => {
+            let term = term.to_lowercase();
+            values.iter().any(|v| v.to_lowercase().contains(&term))
+        }
+        Operator::Regex(source) => {
+            let regex = regex::Regex::new(&format!("^(?:{source})$")).unwrap();
+            values.iter().any(|v| regex.is_match(v))
+        }
+        Operator::Gt(o) => values.iter().any(|v| ref_compare(v, o, |c| c.is_gt())),
+        Operator::Gte(o) => values.iter().any(|v| ref_compare(v, o, |c| c.is_ge())),
+        Operator::Lt(o) => values.iter().any(|v| ref_compare(v, o, |c| c.is_lt())),
+        Operator::Lte(o) => values.iter().any(|v| ref_compare(v, o, |c| c.is_le())),
+    }
+}
+
+fn ref_text(text: &Text, record: &Record) -> bool {
+    let needle = text.value.to_lowercase();
+    for (key, value) in &record.row.fields {
+        let in_scope = match text.scope {
+            TextScope::All => true,
+            TextScope::Body => key == "body" || key.starts_with("body."),
+        };
+        if !in_scope {
+            continue;
+        }
+        let hit = match text.matching {
+            TextMatch::Contains => value.to_lowercase().contains(&needle),
+            TextMatch::Equals => *value == text.value,
+        };
+        if hit {
+            return true;
+        }
+    }
+    false
+}
+
+/// What the reference finds in a part, as positions.
+#[derive(Debug, PartialEq, Eq)]
+struct Found {
+    conditions: Vec<Vec<u32>>,
+    text: Option<Vec<u32>>,
+    matched: Vec<u32>,
+    without: BTreeMap<String, Vec<u32>>,
+}
+
+fn reference(query: &LogsFilter, rows: &[Row], fixture: &Fixture) -> Found {
+    let mut conditions = vec![Vec::new(); query.conditions.len()];
+    let mut text = query.text.as_ref().map(|_| Vec::new());
+    let mut matched = Vec::new();
+    let keys: BTreeSet<&str> = query.conditions.iter().map(|c| c.key.as_str()).collect();
+    let mut without: BTreeMap<String, Vec<u32>> =
+        keys.iter().map(|k| (k.to_string(), Vec::new())).collect();
+    for row in rows {
+        if !(AFTER * NS..BEFORE * NS).contains(&row.ts) {
+            continue;
+        }
+        let (trace_id, span_id) = fixture.ids[row.n];
+        let record = Record {
+            row,
+            trace_id,
+            span_id,
+        };
+        let mut holds = Vec::with_capacity(query.conditions.len());
+        for (i, condition) in query.conditions.iter().enumerate() {
+            let hit = ref_condition(condition, &record);
+            if hit {
+                conditions[i].push(row.position);
+            }
+            holds.push(hit);
+        }
+        let text_hit = match &query.text {
+            Some(t) => {
+                let hit = ref_text(t, &record);
+                if hit {
+                    text.as_mut().unwrap().push(row.position);
+                }
+                hit
+            }
+            None => true,
+        };
+        if text_hit && holds.iter().all(|h| *h) {
+            matched.push(row.position);
+        }
+        for key in &keys {
+            let mut all = text_hit;
+            for (condition, hit) in query.conditions.iter().zip(&holds) {
+                if condition.key != *key {
+                    all &= *hit;
+                }
+            }
+            if all {
+                without.get_mut(*key).unwrap().push(row.position);
+            }
+        }
+    }
+    for list in &mut conditions {
+        list.sort_unstable();
+    }
+    if let Some(list) = text.as_mut() {
+        list.sort_unstable();
+    }
+    matched.sort_unstable();
+    for list in without.values_mut() {
+        list.sort_unstable();
+    }
+    Found {
+        conditions,
+        text,
+        matched,
+        without,
+    }
+}
+
+fn found(query: &LogsFilter, m: &PartMatch) -> Found {
+    let mut conditions = Vec::new();
+    for condition in m.conditions() {
+        conditions.push(condition.positions.to_vec());
+    }
+    let mut without = BTreeMap::new();
+    for condition in &query.conditions {
+        without.insert(
+            condition.key.clone(),
+            m.matched_without(&condition.key).to_vec(),
+        );
+    }
+    Found {
+        conditions,
+        text: m.text().map(|t| t.positions.to_vec()),
+        matched: m.matched().to_vec(),
+        without,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The cases
+// ---------------------------------------------------------------------------
+
+fn c(key: &str, operator: Operator) -> Condition {
+    Condition {
+        key: key.to_string(),
+        operator,
+    }
+}
+
+fn list(values: &[Option<&str>]) -> Vec<Option<String>> {
+    values.iter().map(|v| v.map(str::to_string)).collect()
+}
+
+fn text(value: &str, matching: TextMatch, scope: TextScope) -> Option<Text> {
+    Some(Text {
+        value: value.to_string(),
+        matching,
+        scope,
+    })
+}
+
+fn query(conditions: Vec<Condition>, text: Option<Text>) -> LogsFilter {
+    LogsFilter {
+        after: AFTER,
+        before: BEFORE,
+        conditions,
+        text,
+    }
+}
+
+/// Every operator on every class of field, `null`, the ids, `level`, free
+/// text, and combinations with several conditions on one key.
+fn cases() -> BTreeMap<&'static str, LogsFilter> {
+    use Operator::*;
+    let q = |conditions| query(conditions, None);
+    BTreeMap::from([
+        (
+            "low in",
+            q(vec![c(
+                "resource.attributes.service.name",
+                In(list(&[Some("checkout")])),
+            )]),
+        ),
+        (
+            "low in absent value",
+            q(vec![c(
+                "resource.attributes.service.name",
+                In(list(&[Some("nope")])),
+            )]),
+        ),
+        (
+            "mid in",
+            q(vec![c(
+                "resource.attributes.host.name",
+                In(list(&[Some("h1"), Some("h149")])),
+            )]),
+        ),
+        (
+            "mid not_in",
+            q(vec![c(
+                "resource.attributes.host.name",
+                NotIn(list(&[Some("h1")])),
+            )]),
+        ),
+        (
+            "high in",
+            q(vec![c(
+                "attributes.req.id",
+                In(list(&[
+                    Some("r300"),
+                    Some("r1234"),
+                    Some("r2700"),
+                    Some("r99999"),
+                ])),
+            )]),
+        ),
+        (
+            "high in null",
+            q(vec![c("attributes.req.id", In(list(&[None])))]),
+        ),
+        (
+            "high in value or null",
+            q(vec![c(
+                "attributes.req.id",
+                In(list(&[Some("r1501"), None])),
+            )]),
+        ),
+        (
+            "high not_in",
+            q(vec![c(
+                "attributes.req.id",
+                NotIn(list(&[Some("r700"), Some("r1500")])),
+            )]),
+        ),
+        (
+            "high not_in null",
+            q(vec![c("attributes.req.id", NotIn(list(&[None])))]),
+        ),
+        (
+            "high not_in value and null",
+            q(vec![c(
+                "attributes.req.id",
+                NotIn(list(&[Some("r1502"), None])),
+            )]),
+        ),
+        (
+            "high contains",
+            q(vec![c("attributes.req.id", Contains("R12".into()))]),
+        ),
+        (
+            "high regex",
+            q(vec![c("attributes.req.id", Regex("r3[0-9][0-9]".into()))]),
+        ),
+        (
+            "high gt",
+            q(vec![c("attributes.bytes", Gt("20000".into()))]),
+        ),
+        (
+            "high lte",
+            q(vec![c("attributes.bytes", Lte("3000".into()))]),
+        ),
+        (
+            "mid gte",
+            q(vec![c("attributes.latency", Gte("250".into()))]),
+        ),
+        (
+            "mid regex",
+            q(vec![c("attributes.user", Regex("u1.*".into()))]),
+        ),
+        (
+            "mid contains",
+            q(vec![c("attributes.user", Contains("U39".into()))]),
+        ),
+        (
+            "mid in null",
+            q(vec![c("attributes.user", In(list(&[None])))]),
+        ),
+        (
+            "code in value or null",
+            q(vec![c("attributes.code", In(list(&[Some("500"), None])))]),
+        ),
+        (
+            "code in empty value",
+            q(vec![c("attributes.code", In(list(&[Some("")])))]),
+        ),
+        (
+            "code not_in",
+            q(vec![c("attributes.code", NotIn(list(&[Some("500")])))]),
+        ),
+        (
+            "code not_in value and null",
+            q(vec![c(
+                "attributes.code",
+                NotIn(list(&[Some("500"), None])),
+            )]),
+        ),
+        (
+            "code gt int",
+            q(vec![c("attributes.code", Gt("400".into()))]),
+        ),
+        (
+            "code gte exponent",
+            q(vec![c("attributes.code", Gte("5e2".into()))]),
+        ),
+        (
+            "code lt decimal",
+            q(vec![c("attributes.code", Lt("1.6".into()))]),
+        ),
+        (
+            "code lte negative",
+            q(vec![c("attributes.code", Lte("-3".into()))]),
+        ),
+        (
+            "code gt beyond i64",
+            q(vec![c("attributes.code", Gt("9223372036854775807".into()))]),
+        ),
+        (
+            "code range",
+            q(vec![
+                c("attributes.code", Gte("400".into())),
+                c("attributes.code", Lt("501".into())),
+            ]),
+        ),
+        (
+            "code regex",
+            q(vec![c("attributes.code", Regex("5.*".into()))]),
+        ),
+        (
+            "tags in",
+            q(vec![c("attributes.tags[]", In(list(&[Some("a")])))]),
+        ),
+        (
+            "tags not_in",
+            q(vec![c("attributes.tags[]", NotIn(list(&[Some("b")])))]),
+        ),
+        (
+            "tags contains",
+            q(vec![c("attributes.tags[]", Contains("alp".into()))]),
+        ),
+        (
+            "tags in null",
+            q(vec![c("attributes.tags[]", In(list(&[None])))]),
+        ),
+        (
+            "body contains",
+            q(vec![c("body", Contains("TIMEOUT".into()))]),
+        ),
+        (
+            "body path in",
+            q(vec![c(
+                "body.user.name",
+                In(list(&[Some("x"), Some("x1")])),
+            )]),
+        ),
+        (
+            "body path contains",
+            q(vec![c("body.msg", Contains("here".into()))]),
+        ),
+        ("event in null", q(vec![c("event_name", In(list(&[None])))])),
+        (
+            "event in",
+            q(vec![c("event_name", In(list(&[Some("evt.login")])))]),
+        ),
+        (
+            "scope not_in null",
+            q(vec![c("scope.name", NotIn(list(&[None])))]),
+        ),
+        (
+            "severity_number gt",
+            q(vec![c("severity_number", Gt("20".into()))]),
+        ),
+        (
+            "severity_text regex",
+            q(vec![c("severity_text", Regex("(?i)warn.*".into()))]),
+        ),
+        ("level in", q(vec![c("level", In(list(&[Some("warn")])))])),
+        (
+            "level in unknown",
+            q(vec![c("level", In(list(&[Some("unknown")])))]),
+        ),
+        ("level in null", q(vec![c("level", In(list(&[None])))])),
+        (
+            "level in fatal or null",
+            q(vec![c("level", In(list(&[Some("fatal"), None])))]),
+        ),
+        (
+            "level not_in",
+            q(vec![c(
+                "level",
+                NotIn(list(&[Some("debug"), Some("unknown")])),
+            )]),
+        ),
+        ("level gte", q(vec![c("level", Gte("warn".into()))])),
+        ("level gt", q(vec![c("level", Gt("error".into()))])),
+        ("level lt", q(vec![c("level", Lt("info".into()))])),
+        ("level lte", q(vec![c("level", Lte("trace".into()))])),
+        (
+            "level range",
+            q(vec![
+                c("level", Gte("debug".into())),
+                c("level", Lte("warn".into())),
+                c("level", NotIn(list(&[Some("info")]))),
+            ]),
+        ),
+        (
+            "trace id",
+            q(vec![c(
+                "trace_id",
+                In(list(&[
+                    Some(TRACE_IDS[0]),
+                    Some("A1A2A3A4A5A6A7A8A9AAABACADAEAFB0"),
+                ])),
+            )]),
+        ),
+        (
+            "span id",
+            q(vec![c("span_id", In(list(&[Some(SPAN_IDS[2])])))]),
+        ),
+        (
+            "text body contains",
+            query(
+                Vec::new(),
+                text("timeout", TextMatch::Contains, TextScope::Body),
+            ),
+        ),
+        (
+            "text all contains",
+            query(Vec::new(), text("ALP", TextMatch::Contains, TextScope::All)),
+        ),
+        (
+            "text all equals",
+            query(Vec::new(), text("r1201", TextMatch::Equals, TextScope::All)),
+        ),
+        (
+            "text body equals",
+            query(Vec::new(), text("x", TextMatch::Equals, TextScope::Body)),
+        ),
+        (
+            "text never matches names",
+            query(
+                Vec::new(),
+                text("req.id", TextMatch::Contains, TextScope::All),
+            ),
+        ),
+        (
+            "combined",
+            query(
+                vec![
+                    c(
+                        "resource.attributes.service.name",
+                        In(list(&[Some("checkout")])),
+                    ),
+                    c("level", Gte("warn".into())),
+                    c("attributes.code", NotIn(list(&[Some("abc"), None]))),
+                    c("attributes.code", Lt("600".into())),
+                    c("attributes.req.id", NotIn(list(&[Some("r12")]))),
+                    c(
+                        "trace_id",
+                        In(list(&[Some(TRACE_IDS[1]), Some(TRACE_IDS[2])])),
+                    ),
+                ],
+                text("timeout", TextMatch::Contains, TextScope::Body),
+            ),
+        ),
+        (
+            "combined without text",
+            q(vec![
+                c("attributes.tags[]", In(list(&[Some("a"), Some("c")]))),
+                c("attributes.latency", Lt("300".into())),
+                c("attributes.bytes", Gte("1000".into())),
+                c("level", NotIn(list(&[None]))),
+            ]),
+        ),
+    ])
+}
+
+#[test]
+fn the_plan_equals_a_plain_scan_at_every_stage() {
+    let fixture = write_fixture();
+    let cases = cases();
+    for (stage, parts) in stages(&fixture) {
+        for part in &parts {
+            let rows = part.rows();
+            for (name, query) in &cases {
+                let got = found(query, &part.evaluate(query));
+                let expected = reference(query, &rows, &fixture);
+                assert_eq!(got, expected, "{stage}: {name}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_parts_cover_every_field_class_and_value_kind() {
+    let fixture = write_fixture();
+    let mut indexed = 0;
+    for (stage, parts) in stages(&fixture) {
+        for part in &parts {
+            let tiers = part.tiers();
+            if tiers.is_empty() {
+                continue;
+            }
+            indexed += 1;
+            let tier = |field: &str| tiers.get(field).copied();
+            assert_eq!(
+                [
+                    tier("resource.attributes.service.name"),
+                    tier("resource.attributes.host.name"),
+                    tier("attributes.user"),
+                    tier("attributes.req.id"),
+                    tier("attributes.bytes"),
+                    tier("severity_text"),
+                ],
+                [
+                    Some(FieldTier::Low),
+                    Some(FieldTier::Mid),
+                    Some(FieldTier::Mid),
+                    Some(FieldTier::High),
+                    Some(FieldTier::High),
+                    Some(FieldTier::Low),
+                ],
+                "{stage}"
+            );
+        }
+    }
+    assert_eq!(indexed, 3, "two chunks and the sealed file");
+
+    // The window leaves records out at both ends, and the generated kinds
+    // reach the stored values.
+    let parts = stages(&fixture).pop().unwrap().1;
+    let rows = parts[0].rows();
+    let mut outside = 0;
+    let mut stored: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    for row in &rows {
+        if !(AFTER * NS..BEFORE * NS).contains(&row.ts) {
+            outside += 1;
+        }
+        for (key, value) in &row.fields {
+            for watched in [
+                "attributes.code",
+                "severity_number",
+                "body.user.name",
+                "body.status",
+            ] {
+                if key == watched {
+                    stored.entry(watched).or_default().insert(value.clone());
+                }
+            }
+        }
+    }
+    assert!(outside > 100, "{outside} records outside the window");
+    for (key, value) in [
+        ("attributes.code", "1.5"),
+        ("attributes.code", "5e2"),
+        ("attributes.code", ""),
+        ("severity_number", "30"),
+        ("severity_number", "-2"),
+        ("body.user.name", "x1"),
+        ("body.status", "ok"),
+    ] {
+        assert!(stored[key].contains(value), "{key}={value:?} is stored");
+    }
+}
+
+#[test]
+fn a_sealed_file_names_the_conditions_that_read_rows() {
+    use Operator::*;
+    let fixture = write_fixture();
+    let sealed = stages(&fixture).pop().unwrap().1.pop().unwrap();
+    let cases: Vec<(&str, Condition, Answered)> = vec![
+        (
+            "low in",
+            c(
+                "resource.attributes.service.name",
+                In(list(&[Some("cart")])),
+            ),
+            Answered::Index,
+        ),
+        (
+            "low contains",
+            c("resource.attributes.service.name", Contains("ar".into())),
+            Answered::Index,
+        ),
+        (
+            "mid regex",
+            c("attributes.user", Regex("u1.*".into())),
+            Answered::Index,
+        ),
+        (
+            "mid not_in null",
+            c("attributes.user", NotIn(list(&[None]))),
+            Answered::Index,
+        ),
+        (
+            "high in",
+            c("attributes.req.id", In(list(&[Some("r5")]))),
+            Answered::Index,
+        ),
+        (
+            "high not_in",
+            c("attributes.req.id", NotIn(list(&[Some("r5")]))),
+            Answered::Index,
+        ),
+        (
+            "high in null",
+            c("attributes.req.id", In(list(&[None]))),
+            Answered::Rows,
+        ),
+        (
+            "high contains",
+            c("attributes.req.id", Contains("r5".into())),
+            Answered::Rows,
+        ),
+        (
+            "high gt",
+            c("attributes.bytes", Gt("5".into())),
+            Answered::Rows,
+        ),
+        ("level", c("level", Gte("warn".into())), Answered::Index),
+        (
+            "trace id",
+            c("trace_id", In(list(&[Some(TRACE_IDS[0])]))),
+            Answered::Rows,
+        ),
+    ];
+    for (name, condition, answered) in cases {
+        let equals = query(
+            vec![condition.clone()],
+            text("r42", TextMatch::Equals, TextScope::All),
+        );
+        assert_eq!(
+            sealed.evaluate(&equals).answers(),
+            vec![(At::Condition(0), answered), (At::Text, Answered::Index)],
+            "{name}"
+        );
+    }
+
+    // Free text `contains` walks the values of the high class fields.
+    let contains = query(Vec::new(), text("r42", TextMatch::Contains, TextScope::All));
+    assert_eq!(
+        sealed.evaluate(&contains).answers(),
+        vec![(At::Text, Answered::Rows)]
+    );
+}
+
+/// A tail scanned without its ids refuses an id condition instead of
+/// answering it wrong.
+#[test]
+fn a_tail_without_ids_refuses_an_id_condition() {
+    let fixture = write_fixture();
+    let scan = WalScan::scan_flattened(Path::new(&fixture.path)).unwrap();
+    let plan = query(
+        vec![c("span_id", Operator::In(list(&[Some(SPAN_IDS[0])])))],
+        None,
+    )
+    .plan()
+    .unwrap();
+    assert!(matches!(
+        plan.evaluate_tail(&scan),
+        Err(sfsq::logs::FilterEvalError::NoIds)
+    ));
+}

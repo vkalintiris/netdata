@@ -44,6 +44,9 @@
 //!   candidates from one open (an SFST) or one row scan (a WAL tail).
 //! - cursor — [`Cursor`] / [`Part`]: the order above, encoded as the
 //!   opaque pagination string.
+//! - filter — the filter of the new operations: [`LogsFilter`] validated
+//!   into a [`FilterPlan`], evaluated per sealed file, indexed chunk or tail
+//!   into per-condition matches ([`PartMatch`]). Not used by [`run`].
 //! - identity — [`RecordId`]: a record's identity, stable from a WAL's tail
 //!   through its chunks to its sealed file, and [`FileRows`], which gives
 //!   and finds it at each stage. Not used by [`run`].
@@ -63,6 +66,7 @@ mod aggregate;
 mod cursor;
 mod engine;
 mod evaluate;
+mod filter;
 mod identity;
 pub(crate) mod merge;
 mod open;
@@ -75,6 +79,11 @@ mod workers;
 pub use aggregate::LogsShard;
 pub use cursor::{Cursor, Part};
 pub use engine::{LogSource, SfstCandidate, Source, WalTail, run};
+pub use filter::{
+    Answered, At, Condition, ConditionMatch, FilterError, FilterErrorCode, FilterEvalError,
+    FilterPlan, Level, LogsFilter, Operator, PartMatch, Text, TextMatch, TextScope,
+    level_of_number, level_of_text,
+};
 pub use identity::{FileRows, PartTimes, RecordId, RowAt};
 pub use page::PageShard;
 pub use query::{Anchor, Direction, LogsQuery, LogsQueryBuilder};
