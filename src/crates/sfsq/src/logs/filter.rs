@@ -15,6 +15,7 @@ mod level;
 mod model;
 
 pub use evaluate::{Answered, ConditionMatch, FilterEvalError, PartMatch};
+pub(in crate::logs) use evaluate::{level_sets_indexed, level_sets_tail, level_value_name};
 pub use level::{Level, level_of_number, level_of_text};
 pub use model::{
     At, Condition, FilterError, FilterErrorCode, FilterPlan, KeyKind, LogsFilter, Operator, Text,

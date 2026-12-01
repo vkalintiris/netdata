@@ -54,6 +54,9 @@
 //! - rows — the page-only walk of the new `rows` operation ([`RowsWalk`]):
 //!   files in the page's direction, each tested against the page's boundary
 //!   before it is read, rows by identity. Not used by [`run`].
+//! - stats — the statistics of the new `stats` operation ([`count`]): the
+//!   matches over time and the values of keys, in one pass over a call's
+//!   files. Not used by [`run`].
 //! - identity — [`RecordId`]: a record's identity, stable from a WAL's tail
 //!   through its chunks to its sealed file, and [`FileRows`], which gives
 //!   and finds it at each stage. Not used by [`run`].
@@ -82,6 +85,7 @@ mod page;
 mod query;
 mod result;
 mod rows;
+mod stats;
 mod wal_scan;
 mod workers;
 
@@ -103,5 +107,9 @@ pub use query::{Anchor, Direction, LogsQuery, LogsQueryBuilder};
 pub use result::LogsData;
 pub use rows::{
     LogRow, RowLevel, RowScope, RowsAnchor, RowsError, RowsPage, RowsQuery, RowsWalk, TimeSource,
+};
+pub use stats::{
+    BucketCounts, KeyValues, Stats, StatsError, StatsQuery, TimelineAsk, TimelineCounts, Uncounted,
+    count, first_call_files,
 };
 pub use wal_scan::{FlattenedScanError, RowColumns, WalScan};
