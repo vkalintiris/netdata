@@ -1,0 +1,196 @@
+import { describe, expect, it } from 'vitest';
+import { ApiError, type Transport } from '../api/client';
+import type { Clock } from '../api/parts';
+import { validateAnswer } from '../api/validate';
+import type { StatsAnswer, StatsRequest, TimelineAnswer } from '../api/wire';
+import { handle, truth, type FakeContext } from '../fake/plugin';
+import { StatsCoordinator, sectionKey, type SectionView } from './stats';
+
+const settle = () => new Promise<void>((r) => setTimeout(r, 0));
+
+class ManualClock implements Clock {
+  t = 1000;
+  now = () => this.t;
+  setTimeout = () => 0;
+  clearTimeout = () => {};
+}
+
+interface Call {
+  request: StatsRequest;
+  signal: AbortSignal;
+  answer(a: StatsAnswer): Promise<void>;
+}
+
+function scripted() {
+  const calls: Call[] = [];
+  const transport = ((_op: string, request: StatsRequest, signal: AbortSignal) =>
+    new Promise((resolve) => {
+      calls.push({ request, signal, answer: async (a) => (resolve(a), await settle()) });
+    })) as unknown as Transport;
+  const c = new StatsCoordinator({ transport, clock: new ManualClock(), publishOutcome: false, pageNow: () => 42 });
+  return { c, calls };
+}
+
+const TL = { timeline: { step: 100, origin: 0 } };
+const KEY = sectionKey(TL);
+const done = (complete = true) => ({ complete, covered: { after: 0, before: 0 }, settled_before: 0 });
+const tl = (buckets: [number, number][]): TimelineAnswer => ({ step: 100, origin: 0, buckets: buckets.map(([start, count]) => ({ start, end: start + 100, count })) });
+const counts = (v: SectionView<TimelineAnswer>) => v.data!.buckets.map((b) => [b.start, b.count]);
+
+describe('refreshing the head of a timeline (live)', () => {
+  it('replaces the buckets it overlaps, drops those that left the range, and says the range of the total', async () => {
+    const { c, calls } = scripted();
+    c.setQuery({ after: 1000, before: 1500, where: [] });
+    c.register(TL);
+    c.register({ values: 'attributes.a' });
+    await settle();
+    await calls[0]!.answer({ status: done(), timeline: tl([[1000, 1], [1100, 2], [1200, 3], [1300, 4], [1400, 5]]) });
+    // The head from 1350 (moved down to 1300) to 1700, over a 500 s range: buckets ending by 1200 go.
+    c.refreshHead(1350, 1700, 500);
+    const head = calls[1]!;
+    expect(head.request).toEqual({ op: 'stats', query: { after: 1300, before: 1700, where: [] }, timeline: { step: 100, origin: 0 } });
+    expect(c.view<TimelineAnswer>(KEY).head!.state.kind).toBe('loading');
+    await head.answer({ status: done(), timeline: tl([[1300, 9], [1400, 8], [1500, 7], [1600, 6]]) });
+    const v = c.view<TimelineAnswer>(KEY);
+    expect(counts(v)).toEqual([[1200, 3], [1300, 9], [1400, 8], [1500, 7], [1600, 6]]);
+    expect(v.window).toEqual({ after: 1200, before: 1700 });
+    expect(v.head).toEqual({ at: 42, state: { kind: 'complete' } });
+    // Values are not asked again.
+    expect(calls).toHaveLength(2);
+  });
+
+  it('keeps the old buckets while a head request is busy or fails, and a newer refresh aborts the older', async () => {
+    const { c, calls } = scripted();
+    c.setQuery({ after: 1000, before: 1500, where: [] });
+    c.register(TL);
+    await settle();
+    await calls[0]!.answer({ status: done(), timeline: tl([[1300, 4], [1400, 5]]) });
+    c.refreshHead(1400, 1600, 500);
+    c.refreshHead(1450, 1650, 500);
+    expect(calls[1]!.signal.aborted).toBe(true);
+    await calls[2]!.answer({ status: { busy: true, retry_after_ms: 1000 } } as never);
+    expect(counts(c.view<TimelineAnswer>(KEY))).toEqual([[1300, 4], [1400, 5]]);
+    expect(c.view<TimelineAnswer>(KEY).head!.state.kind).toBe('busy');
+  });
+
+  it('drops a head request in flight when the question changes', async () => {
+    const { c, calls } = scripted();
+    c.setQuery({ after: 1000, before: 1500, where: [] });
+    c.register(TL);
+    await settle();
+    await calls[0]!.answer({ status: done(), timeline: tl([[1400, 5]]) });
+    c.refreshHead(1400, 1600, 500);
+    c.setQuery({ after: 1000, before: 1500, where: [{ key: 'level', op: 'in', values: ['error'] }] });
+    expect(calls[1]!.signal.aborted).toBe(true);
+    expect(c.view<TimelineAnswer>(KEY).head).toBeNull();
+  });
+});
+
+describe('a head refresh against the fake plugin, whose clock moves', () => {
+  const NOW = Date.UTC(2026, 10, 30, 12, 34, 56, 789);
+  const NOW_S = Math.floor(NOW / 1000);
+
+  function fakeTransport(ctx: FakeContext): Transport {
+    return async (op, request) => {
+      const r = handle(request, ctx);
+      if (r.status !== 200) throw new ApiError({ kind: 'http', status: r.status, message: r.body });
+      const body = JSON.parse(r.body);
+      expect(validateAnswer(op, body)).toEqual([]);
+      return body;
+    };
+  }
+
+  function until(c: StatsCoordinator, ok: () => boolean): Promise<void> {
+    return new Promise((resolve) => {
+      if (ok()) return resolve();
+      const off = c.subscribe(() => {
+        if (ok()) {
+          off();
+          resolve();
+        }
+      });
+    });
+  }
+
+  it('after a refresh, the head equals the truth, late records included', async () => {
+    const ctx: FakeContext = { scenario: 'default', seed: 7, nowMs: NOW };
+    const c = new StatsCoordinator({ transport: fakeTransport(ctx), publishOutcome: false, pageNow: () => ctx.nowMs });
+    const range = 3600;
+    const timeline = { step: 60, origin: 0 };
+    c.setQuery({ after: NOW_S + 1 - range, before: NOW_S + 1, where: [] });
+    c.register({ timeline });
+    const key = sectionKey({ timeline });
+    const finished = () => ['complete', 'incomplete'].includes(c.view(key).state.kind);
+    await until(c, finished);
+
+    // Two minutes later: new records, and late ones landing in minutes already counted.
+    ctx.nowMs = NOW + 120_000;
+    const to = NOW_S + 121;
+    const before = c.view<TimelineAnswer>(key).data!.buckets.map((b) => ({ ...b }));
+    c.refreshHead(NOW_S - 600, to, range);
+    await until(c, () => c.view(key).head?.at === ctx.nowMs);
+
+    const after = to - range;
+    const want = truth(ctx, { op: 'stats', query: { after, before: to, where: [] }, timeline } as never).timeline!.buckets;
+    const got = c.view<TimelineAnswer>(key).data!.buckets;
+    const from = Math.floor((NOW_S - 600) / 60) * 60;
+    expect(got.filter((b) => b.start >= from)).toEqual(want.filter((b) => b.start >= from));
+    // Late records exist here: the same old window counts more two minutes later. The head, equal to the
+    // truth above, includes them.
+    const sum = (nowMs: number) =>
+      truth({ ...ctx, nowMs }, { op: 'stats', query: { after: from, before: NOW_S + 1, where: [] }, timeline } as never).timeline!.buckets.reduce((n, b) => n + b.count, 0);
+    expect(sum(NOW + 120_000)).toBeGreaterThan(sum(NOW));
+    expect(before.length).toBeGreaterThan(0);
+    // Buckets that left the range are gone whole.
+    expect(got.every((b) => b.end > after)).toBe(true);
+    expect(c.view<TimelineAnswer>(key).window!.before).toBe(to);
+    c.dispose();
+  });
+});
+
+describe('the question total', () => {
+  it('rides on a registered timeline, else asks a timeline of few buckets, and never shows in sharedWith', async () => {
+    const { c, calls } = scripted();
+    c.setQuery({ after: 0, before: 4800, where: [] });
+    const off = c.registerKey(JSON.stringify(['T']));
+    c.register({ values: 'attributes.a' });
+    await settle();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.request.timeline).toEqual({ step: 100, origin: 0 });
+    expect(c.view(sectionKey({ values: 'attributes.a' })).sharedWith).toEqual([sectionKey({ values: 'attributes.a' })]);
+    await calls[0]!.answer({
+      status: done(),
+      timeline: tl([[0, 2], [100, 3]]),
+      values: [{ key: 'attributes.a', countable: true, matches: 5, null: 0, values: [], truncated: false }],
+    });
+    expect(c.total()).toMatchObject({ total: 5, done: true });
+    off();
+  });
+
+  it('adds nothing while the chart has a timeline', async () => {
+    const { c, calls } = scripted();
+    c.setQuery({ after: 0, before: 4800, where: [] });
+    c.register(TL);
+    c.registerKey(JSON.stringify(['T']));
+    await settle();
+    expect(calls).toHaveLength(1);
+    await calls[0]!.answer({ status: done(false), timeline: tl([[4700, 7]]) });
+    expect(c.total()).toMatchObject({ total: 7, done: false });
+    expect(c.view(KEY).sharedWith).toEqual([KEY]);
+  });
+});
+
+describe('sections with extra conditions', () => {
+  it('travel in their own request with the conditions added', async () => {
+    const { c, calls } = scripted();
+    c.setQuery({ after: 0, before: 4800, where: [{ key: 'level', op: 'in', values: ['error'] }] });
+    c.register(TL);
+    const svc = { key: 'resource.attributes.service.name', op: 'in' as const, values: ['api'] };
+    c.register({ timeline: { step: 100, origin: 0, by: 'level' }, also: [svc] });
+    await settle();
+    const wheres = calls.map((x) => x.request.query.where);
+    expect(wheres).toHaveLength(2);
+    expect(wheres).toContainEqual([{ key: 'level', op: 'in', values: ['error'] }]);
+    expect(wheres).toContainEqual([{ key: 'level', op: 'in', values: ['error'] }, svc]);
+  });
+});

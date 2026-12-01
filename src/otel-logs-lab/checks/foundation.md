@@ -10,8 +10,9 @@ contents, also when features fill the slots.
      the fields panel on the left and the list on the right, and the fake plugin's panel at the bottom.
    - No record panel is shown.
    - The console has no errors.
-2. Click the "Dark" (or "Light") button at the top right.
+2. Click the colours button at the top right ("System", then "Light", then "Dark", then "System" again).
    - The colours change. All text stays readable. The level marks keep their colours and letters.
+   - At "System" the page follows the system's light or dark setting again, also after a reload.
 3. Open `BASE/checks/narrow.html?width=700&url=%2F%3Fv%3D1%26probe%3D1%26fakenow%3D1796020496789%26range%3D1795761296-1796020497`
    (the lab in a 700 px frame; the browser window need not be resized).
    - The fields panel is gone from the left and a "Fields" button is in the header. Clicking it opens the
@@ -128,3 +129,25 @@ contents, also when features fill the slots.
    free text and press Enter, and wait for the chart.
    - `fields.first` did not grow with the text: the names are asked once per range and service conditions.
      (In development builds React's strict mode may show 2 for the first load: the first request is aborted.)
+
+## 9. The shared pieces of round 4
+
+1. Open `BASE/?v=1&probe=1&range=nonsense&fakenow=1796020496789`.
+   - The notice says a part of the address could not be read, with a "Dismiss" button.
+   - Click a row of the list (it writes the list's anchor or the record): the notice stays.
+   - Click "Dismiss": it goes. Press Back, then Forward: it comes back, because that address is read again.
+2. Open `BASE/?v=1&fake=drift&fakenow=1796020496789&range=1795761296-1796020497`.
+   - The fake plugin's panel at the bottom shows "Drift in stats …" (and in the other operations that were
+     asked), naming `unexpected_member` and `complete`. The page still shows its data.
+   - Switch the scenario back to `default`: the drift lines go once each operation answered well.
+3. Open `BASE/?v=1&fake=empty&fakenow=1796020496789`.
+   - The chart's total reads 0 and the list has no rows. Nothing fails, and the console has no errors.
+4. Open `BASE/?v=1&lv=nonexistent&fakenow=1796020496789&range=1795761296-1796020497`.
+   - The list shows as usual: a view over the list replaces it only when a feature offers that view.
+5. Open `BASE/checks/narrow.html?width=700&url=%2F%3Fv%3D1%26fakenow%3D1796020496789%26range%3D1795761296-1796020497`.
+   - The "Fields" button opens the drawer and Escape closes it, as before (the drawer is now controlled by
+     the frame's state).
+6. On the page of step 4, press Tab from the address bar until the focus enters the page.
+   - No region container takes the focus with Tab: regions take it only from `focusRegion` (they have
+     `tabindex="-1"`), so the order of controls is unchanged.
+

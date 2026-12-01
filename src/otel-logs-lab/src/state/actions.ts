@@ -3,8 +3,9 @@
 // as one history step (`AddressStore.setMany`).
 
 import type { NanosText } from '../api/wire';
-import type { Address } from './address';
-import { addressStore } from './store';
+import { PARAM_NAMES, PARAMS, type Address, type Owner, type Range } from './address';
+import { onlyThis } from './query';
+import { addressStore, type ManyPatch } from './store';
 
 /** The list (or a link) opens a record; the record panel owns `rec`. */
 export function openRecord(id: string): void {
@@ -41,7 +42,57 @@ export function openListAt(anchor: string | null): void {
 
 /** The chart's drag: an absolute range, as a new history step (Back returns to the range before). */
 export function zoomAsHistoryStep(after: number, before: number): void {
-  addressStore().set('time', { range: { kind: 'absolute', after, before } });
+  setRangeAsHistoryStep({ kind: 'absolute', after, before });
+}
+
+/** Any range (relative or absolute), as a new history step. */
+export function setRangeAsHistoryStep(range: Range): void {
+  addressStore().set('time', { range });
+}
+
+/**
+ * "Widen the range" to `seconds`, as a new history step: a relative range stays relative (and live); an
+ * absolute one keeps its end.
+ */
+export function widenRangeAsHistoryStep(seconds: number): void {
+  const r = addressStore().get().address.range;
+  setRangeAsHistoryStep(r.kind === 'relative' ? { kind: 'relative', seconds } : { kind: 'absolute', after: r.before - seconds, before: r.before });
+}
+
+/**
+ * Opens a whole address (a saved search) as one history step. The lab's switches stay as they are: they
+ * are the environment, not the search.
+ */
+export function openAddressAsHistoryStep(address: Address): void {
+  const patches: Partial<Record<Owner, Record<string, unknown>>> = {};
+  for (const k of PARAM_NAMES) {
+    const owner = PARAMS[k].owner;
+    if (owner === 'lab') continue;
+    (patches[owner] ??= {})[k] = address[k];
+  }
+  addressStore().setMany(patches as ManyPatch);
+}
+
+/** The service's name key; `null` as a value is "no service name". */
+export const SERVICE_KEY = 'resource.attributes.service.name';
+
+/**
+ * From services at a glance to the logs of one service, as one history step: the logs view, and the
+ * service condition becomes `in [service]` (other conditions stay).
+ */
+export function showServiceLogs(service: string | null): void {
+  const s = addressStore();
+  s.setMany({ frame: { main: 'logs' }, query: { w: onlyThis(s.get().address.w, SERVICE_KEY, service) } });
+}
+
+/** Switches the main area between the logs and services at a glance (replaces the step). */
+export function showView(main: Address['main']): void {
+  addressStore().set('frame', { main });
+}
+
+/** Opens a view over the list (a `listview` contribution's `view`), or closes it with `null`. */
+export function openListView(view: string | null): void {
+  addressStore().set('frame', { lv: view });
 }
 
 /**
