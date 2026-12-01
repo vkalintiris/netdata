@@ -99,8 +99,10 @@ Notes from the walks:
    - No rows; the line reads "Could not load rows: The agent cannot be reached." with "Retry". No rows of an
      earlier question show.
 5. Open `A&range=1795761296-1796020497`.
-   - Below the list: "Rows may be missing: N files only in remote storage could not be fetched; N files
-     could not be read …" (the fake has both). It is below so that its arrival never moves the rows.
+   - Below the list, one line per issue, each naming what it covers: "Among the files the list has read: N
+     files only in remote storage could not be fetched", "Among the files the list has read: N files could
+     not be read …" (the fake has both). It is below so that its arrival never moves the rows. The chart's
+     lines say "In the counted range: …": two numbers about two different sets of files.
 
 ## 5. Wide records
 
@@ -163,3 +165,36 @@ Notes from the walks:
    - The toolbar wraps; rows keep their time, level and service and the message is cut at the edge.
 2. Switch to dark colours.
    - Text, marks, the cursor and highlighted text stay readable.
+
+## 10. Live, density, a failed refresh, the open record
+
+`L` below is `A&fake=live&range=1796019000-1796020497&w=in,resource.attributes.service.name,checkout`:
+the `live` scenario, where `checkout` writes every 2 s. Until the live feature calls `listHandle.add`, drive it
+from the console: the page exposes nothing global, so the steps take rows from the store of loaded rows
+(`rowsStore().get().rows`, reachable through the module `/src/state/rows.ts` with `await import(...)`) and
+the handle from `/src/features/list/index.ts`.
+
+1. On `L`, scroll down a little, then add three rows from the console: one with a time 1 ns newer than a row
+   below the view, one newer than the head, one older than every row held.
+   - The first lands just above that row (its place by time), not at the top; the second at the top; the
+     third is not added (`add` returns 2). Both added rows carry "new". What was in view stays in view, to
+     the pixel.
+   - `listHandle.current()` has `topLetGo: false`; after scrolling far down past 5,000 rows it is `true`,
+     and a row newer than the head is then not added.
+2. `listHandle.setTopLine({ text: '3 new lines', action: { label: 'Jump to newest', run: () => listHandle.goToHead() } })`.
+   - The line at the top of the list reads it with the button; the rows do not move. `setTopLine(null)`
+     gives back "Newest end of the range (…)". A loading or failed walk at the top has priority over it.
+3. Switch the page's density to compact (the page's control or `data-density`).
+   - Rows are visibly tighter (about 18 px instead of 24) in Lines and in Table; switching back restores them.
+4. On `A&range=6h` (relative) let rows load, then switch the fake to failing (`&fake=failing&fail=http500`
+   through the dev panel) and press Refresh.
+   - The rows stay; the top line reads "As of <time>: could not refresh. The agent answered HTTP 500 …"
+     with Retry. Changing the free text instead shows no old rows.
+5. Rows that share a millisecond with a neighbour.
+   - The six digits below the millisecond are dimmer; the times read as one aligned column.
+6. Open a record, then open another from its "Around" view.
+   - The list's highlight (cursor bar) moves to the newly opened record when it is held, and goes when it
+     is not.
+7. The `?` sheet of shortcuts lists the list's keys (arrows, Page keys, Home/End, Enter, Right/Left,
+   Shift+F10, Ctrl+C) under the list.
+

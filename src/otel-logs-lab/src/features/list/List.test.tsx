@@ -17,11 +17,14 @@ import { outcomeStore } from '../../state/outcome';
 import { addressStore } from '../../state/store';
 import { List } from './List';
 import { listHandle } from './controller';
-import { pairsOf, pairsWithin } from './text';
+import { pairsOf } from '../../lib/row';
+import { pairsWithin } from './text';
+import { densityStore } from '../page/density';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const NOW = Date.UTC(2026, 10, 30, 12, 34, 56, 789);
+const NOW_S = Math.floor(NOW / 1000);
 const ROW = 24;
 
 let ctx: FakeContext = { scenario: 'default', seed: 1, nowMs: NOW };
@@ -395,5 +398,74 @@ describe('reading', () => {
     await act(async () => include.click());
     const name = loaded()[0]!.resource.find(([k]) => k === 'service.name')?.[1] ?? null;
     expect(addressStore().get().address.w).toEqual([{ key: 'resource.attributes.service.name', op: 'in', values: [name] }]);
+  });
+});
+
+describe('the second visit', () => {
+  it('live rows go to their place by time; the view does not move; marked new', async () => {
+    await open({ range: '1h' });
+    await until(() => loaded().length === 200, 'rows');
+    await act(async () => {
+      setOffset!(40 * ROW, true);
+      setOffset!(40 * ROW, false);
+    });
+    const before = scrolledTo.length;
+    const rows = loaded();
+    const shifted = (k: number, id: string) => ({ ...rows[k]!, row: { ...rows[k]!.row, id, t: (BigInt(rows[k]!.row.t) + 1n).toString() } });
+    // One late row below the view, one above it: the view moves down by the height of the one above.
+    let added = 0;
+    await act(async () => void (added = listHandle.add([shifted(100, 'late'), shifted(10, 'above')])));
+    expect(added).toBe(2);
+    const ids = loaded().map((r) => r.row.id);
+    expect(ids.indexOf('late')).toBe(ids.indexOf(rows[100]!.row.id) - 1);
+    expect(ids.indexOf('above')).toBe(10);
+    expect(scrolledTo.slice(before).at(-1)).toBe(41 * ROW);
+    expect(listHandle.current()).toMatchObject({ topLetGo: false, atHead: false });
+  });
+
+  it('the line at the top shows what live mode says, with its action', async () => {
+    await open({ range: '1h' });
+    await until(() => loaded().length === 200, 'rows');
+    const run = { n: 0 };
+    await act(async () => listHandle.setTopLine({ text: '3 new lines', action: { label: 'Show', run: () => run.n++ } }));
+    const top = $('[data-testid="list-edge-top"]')!;
+    expect(top.textContent).toBe('3 new linesShow');
+    await act(async () => top.querySelector('button')!.click());
+    expect(run.n).toBe(1);
+    await act(async () => listHandle.setTopLine(null));
+    expect($('[data-testid="list-edge-top"]')!.textContent).toMatch(/^Newest end of the range/);
+  });
+
+  it('a refresh that moved only the window and failed keeps the rows, marked, with Retry', async () => {
+    await open({ range: `${NOW_S - 3600}-${NOW_S + 1}` });
+    await until(() => loaded().length === 200, 'rows');
+    const held = loaded().map((r) => r.row.id);
+    ctx = { ...ctx, scenario: 'failing', fail: 'http500' };
+    await act(async () => addressStore().set('time', { range: { kind: 'absolute', after: NOW_S - 3500, before: NOW_S + 101 } }));
+    await until(() => $('[data-testid="list-edge-top"]')?.dataset.state === 'stale', 'the stale line');
+    expect($('[data-testid="list-edge-top"]')!.textContent).toMatch(/^As of .+: could not refresh\. The agent answered HTTP 500.*Retry$/);
+    expect(loaded().map((r) => r.row.id)).toEqual(held);
+    // A changed question never shows the old rows.
+    await act(async () => addressStore().set('query', { q: 'cart' }));
+    await until(() => $('[data-testid="list-edge-bottom"]')?.dataset.state === 'failed', 'the failure');
+    expect(loaded()).toEqual([]);
+  });
+
+  it('compact density, dimmer nanoseconds, the open record followed, plural and scoped issues', async () => {
+    densityStore().set('compact');
+    await open({ range: `${NOW_S - 72 * 3600}-${NOW_S + 1}` });
+    await until(() => loaded().length === 200, 'rows');
+    expect($('[data-testid="list"]')!.dataset.density).toBe('compact');
+    expect($('[data-row-id] > div')!.className).toMatch(/py-0 leading-4/);
+    await act(async () => densityStore().set('comfortable'));
+    // Nine digits only where a neighbour shares the millisecond, the last six dimmer.
+    for (const t of $$('[data-time]')) expect(!!t.querySelector('[data-ns]')).toBe(/\.\d{9}$/.test(t.textContent!));
+    // The open record set from elsewhere moves the cursor; one not held clears it.
+    const id = loaded()[2]!.row.id;
+    await act(async () => addressStore().set('record', { rec: id }));
+    expect($('[data-cursor]')!.closest<HTMLElement>('[data-row-id]')!.dataset.rowId).toBe(id);
+    await act(async () => addressStore().set('record', { rec: 'not-held' }));
+    expect($('[data-cursor]')).toBeNull();
+    expect($('[data-testid="list-count"]')!.textContent).toBe('200 rows loaded');
   });
 });

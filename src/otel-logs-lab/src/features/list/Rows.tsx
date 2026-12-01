@@ -9,7 +9,8 @@ import { LevelMark } from '../../components/LevelMark';
 import { shortName } from '../../lib/fieldpath';
 import { formatNanos, zoneLabel, type Zone } from '../../lib/time';
 import type { LoadedRow } from '../../state/rows';
-import { SERVICE_KEY, clip, messageOf, pairsOf, pairsWithin, searches, segments, serviceOf, valuesAt, type Highlight } from './text';
+import { SERVICE_KEY, messageOf, pairsOf, serviceOf, valuesOrNone } from '../../lib/row';
+import { clip, pairsWithin, searches, segments, type Highlight } from './text';
 
 export interface RowLook {
   lr: LoadedRow;
@@ -26,6 +27,8 @@ export interface RowLook {
   open: boolean;
   /** Added by live mode. */
   fresh: boolean;
+  /** The page's compact density: tighter rows. */
+  compact: boolean;
 }
 
 const SOURCE_MARK: Record<Exclude<TimeSource, 'record'>, { letter: string; name: string }> = {
@@ -57,7 +60,7 @@ function TimeCell({ lr, zone, precision }: { lr: LoadedRow; zone: Zone; precisio
   const ms = Number(ns / 1_000_000n);
   return (
     <span className="inline-flex shrink-0 items-baseline gap-0.5 tabular-nums text-muted" title={`${formatNanos(ns, zone, { precision: 'ns' })} ${zoneLabel(zone, ms)}`}>
-      <span className="w-[29ch] shrink-0" data-time>{formatNanos(ns, zone, { precision })}</span>
+      <TimeDigits text={formatNanos(ns, zone, { precision })} ns={precision === 'ns'} />
       {mark ? (
         <span className="rounded-sm border border-line px-0.5 text-[10px] leading-none" title={`Ordered by ${mark.name}`} data-tsource={lr.row.t_source}>
           {mark.letter}
@@ -65,6 +68,27 @@ function TimeCell({ lr, zone, precision }: { lr: LoadedRow; zone: Zone; precisio
         </span>
       ) : (
         <span className="w-[1.1em]" aria-hidden />
+      )}
+    </span>
+  );
+}
+
+/**
+ * The time in a column of fixed width. The six digits below the millisecond, shown only where a neighbour
+ * shares the millisecond, are dimmer, so the column still reads as aligned on the milliseconds.
+ */
+function TimeDigits({ text, ns }: { text: string; ns: boolean }) {
+  return (
+    <span className="w-[29ch] shrink-0" data-time>
+      {ns ? (
+        <>
+          {text.slice(0, -6)}
+          <span className="opacity-50" data-ns>
+            {text.slice(-6)}
+          </span>
+        </>
+      ) : (
+        text
       )}
     </span>
   );
@@ -91,8 +115,9 @@ function slotter(focus: number | null) {
 
 function rowClass(p: RowLook, layout: 'flex' | 'grid'): string {
   return [
-    `${layout} w-full gap-2 border-l-2 px-2 py-0.5 font-mono text-xs leading-5 hover:bg-panel`,
-    p.cursor ? 'border-accent bg-panel' : p.open ? 'border-fg' : 'border-transparent',
+    `${layout} w-full gap-2 border-l-2 px-2 font-mono text-xs hover:bg-panel`,
+    p.compact ? 'py-0 leading-4' : 'py-0.5 leading-5',
+    p.cursor ? 'border-accent bg-panel' : p.open ? 'border-fg bg-accent/10' : 'border-transparent',
   ].join(' ');
 }
 
@@ -173,7 +198,7 @@ export const TableRow = memo(function TableRow(p: RowLook & { cols: readonly str
         <Flags p={p} />
       </span>
       {p.cols.map((c) => {
-        const values = valuesAt(p.lr, c);
+        const values = valuesOrNone(p.lr, c);
         const hl = p.hl && searches(p.hl, c) ? p.hl : null;
         return (
           <span key={c} className={`min-w-0 ${text}`}>

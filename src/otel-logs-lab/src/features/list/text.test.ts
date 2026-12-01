@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import type { Row } from '../../api/wire';
 import type { LoadedRow } from '../../state/rows';
 import { formatAnchor, parseAnchor, wireAnchor } from './anchor';
-import { highlightOf, messageOf, pairsOf, pairsWithin, rowText, segments, valuesAt } from './text';
+import { messageOf, pairsOf, rowText, valuesOrNone as valuesAt } from '../../lib/row';
+import { highlightOf, pairsWithin, segments } from './text';
 import { RowWindow } from './window';
 
 const row = (over: Partial<Row> = {}): Row => ({
@@ -167,5 +168,53 @@ describe('the rows held', () => {
     w.add('top', [lr('b')]);
     expect(ids(w)).toEqual(['b', 'c', 'd']);
     expect(w.trimmed.bottom).toBe(true);
+  });
+  describe('merging rows at their place by time', () => {
+    // Rows at whole seconds; `id` names the second and a letter.
+    const at = (sec: number, id: string): LoadedRow => ({ ...loaded(), row: row({ id, t: `${sec}000000000` }) });
+    const held = () => {
+      const w = new RowWindow(6);
+      // Newest first: 50, 40, 30.
+      w.add('bottom', [at(50, '50'), at(40, '40'), at(30, '30')]);
+      w.reachEnd('top');
+      return w;
+    };
+    const cases: Record<string, { rows: LoadedRow[]; want: string[]; added: number }> = {
+      'a late row goes to its place, not to the top': { rows: [at(45, '45')], want: ['50', '45', '40', '30'], added: 1 },
+      'newer rows at the head': { rows: [at(55, '55'), at(60, '60')], want: ['60', '55', '50', '40', '30'], added: 2 },
+      'at an instant held, after the held rows of it (it came later)': { rows: [at(40, '40b')], want: ['50', '40b', '40', '30'], added: 1 },
+      'two of one instant keep the order they came in': { rows: [at(45, '45a'), at(45, '45b')], want: ['50', '45b', '45a', '40', '30'], added: 2 },
+      'older than everything held: outside, not added': { rows: [at(20, '20')], want: ['50', '40', '30'], added: 0 },
+      'held ids are dropped': { rows: [at(40, '40'), at(42, '42'), at(42, '42')], want: ['50', '42', '40', '30'], added: 1 },
+    };
+    for (const [name, c] of Object.entries(cases))
+      it(name, () => {
+        const w = held();
+        expect(w.merge(c.rows, true, 'bottom').added).toBe(c.added);
+        expect(ids(w)).toEqual(c.want);
+      });
+
+    it('newer than a head that was let go: outside, not added', () => {
+      const w = held();
+      w.ends.top = false;
+      w.trimmed.top = true;
+      expect(w.merge([at(60, '60'), at(45, '45')], true, 'bottom').added).toBe(1);
+      expect(ids(w)).toEqual(['50', '45', '40', '30']);
+    });
+
+    it('oldest first, by the same rule', () => {
+      const w = new RowWindow(6);
+      w.add('bottom', [at(30, '30'), at(40, '40'), at(50, '50')]);
+      w.reachEnd('bottom');
+      w.merge([at(45, '45'), at(40, '40b'), at(60, '60'), at(10, '10')], false, 'top');
+      expect(ids(w)).toEqual(['30', '40', '40b', '45', '50', '60']);
+    });
+
+    it('past the bound, lets go of the side given', () => {
+      const w = held();
+      expect(w.merge([at(51, 'a'), at(52, 'b'), at(53, 'c'), at(54, 'd')], true, 'bottom')).toMatchObject({ added: 4, dropped: 1 });
+      expect(ids(w)).toEqual(['d', 'c', 'b', 'a', '50', '40']);
+      expect(w.trimmed.bottom).toBe(true);
+    });
   });
 });

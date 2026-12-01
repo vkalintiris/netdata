@@ -7,4 +7,4 @@ import { List } from './List';
 
 export const slots: SlotContribution[] = [{ slot: 'list', order: 0, Component: List }];
 
-export { listHandle, type ListState } from './controller';
+export { listHandle, useTopLine, type ListState, type TopLine } from './controller';
