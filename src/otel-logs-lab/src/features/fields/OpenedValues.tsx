@@ -1,7 +1,7 @@
 // The values of an opened field (design 3.4, 2.4): exact counts from the question's shared `stats` request,
 // "no value", the share of matching records that carry the field, the selected values marked, and the
-// note that counts leave out the field's own conditions. A field that cannot be counted, in all or some
-// parts' files, shows how many distinct values it has at least, a search of its values and its
+// note that counts leave out the field's own conditions. A field whose values could not be counted in all
+// or some files (`uncounted > 0`) says for how many records, and offers a search of its values and its
 // distribution among the loaded rows.
 
 import { useMemo, useState } from 'react';
@@ -10,8 +10,9 @@ import { ValueMenu } from '../../components/ValueMenu';
 import { useAddress } from '../../state/store';
 import { num, plural } from '../../lib/coverage';
 import { useFrozenAt } from '../../state/live';
+import { formatSeconds } from '../../lib/time';
 import { useQuestionTotal, useStatsValues, type SectionView } from '../../state/stats';
-import { filterValues, hasConditionOn, percent, presenceWords, selectionOf, sharedWords, type Selection } from './model';
+import { filterValues, hasConditionOn, percent, presenceWords, selectionOf, sharedWords, uncountedWords, valueLabel, type Selection } from './model';
 import { PartStatus } from './PartStatus';
 import { LoadedDistribution, ValueSearch } from './Uncountable';
 
@@ -54,32 +55,38 @@ function useValuesView(fieldKey: string): { view: View; held: boolean; refreshin
 
 export function OpenedValues({ fieldKey }: { fieldKey: string }) {
   const { view, held, refreshing } = useValuesView(fieldKey);
+  const { zone } = useAddress();
+  // The end of the window the held counts cover, not the moment of freezing: live rows since are not in them.
+  const heldAt = held && view.window ? formatSeconds(view.window.before, zone, { date: false }) : undefined;
   // Registered with the values, so that without a chart the total travels in the same request.
   const page = useQuestionTotal();
   const d = view.data;
-  const uncountable = d !== null && (!d.countable || d.uncountableParts > 0);
+  // Values beyond the counted ones exist: offer a search of all of them.
+  const searchable = d !== null && (!d.countable || d.uncounted > 0 || d.truncated);
+  const uncountable = d !== null && (!d.countable || d.uncounted > 0);
   return (
     <div className="flex flex-col gap-1 border-l-2 border-line py-1 pl-2" data-testid="opened-values" data-key={fieldKey}>
       {refreshing ? <div className="text-xs text-muted">refreshing…</div> : null}
-      {d?.countable ? <Counted fieldKey={fieldKey} data={d} parts={view.parts} done={isDone(view)} held={held} pageTotal={page.done ? page.total : null} /> : null}
+      {d?.countable ? (
+        <Counted fieldKey={fieldKey} data={d} done={isDone(view)} held={held} heldAt={heldAt} pageTotal={page.done ? page.total : null} />
+      ) : null}
       {d && !d.countable ? (
         <div className="text-xs" data-testid="distinct-at-least">
-          Cannot be counted: at least {plural(d.distinct_at_least, 'distinct value')}.
+          {d.uncounted > 0
+            ? `Cannot be counted: the ${plural(d.uncounted, 'matching record')} hold at least ${plural(d.distinct_at_least, 'distinct value')}.`
+            : `Cannot be counted: at least ${plural(d.distinct_at_least, 'distinct value')}.`}
         </div>
       ) : null}
       <PartStatus
         view={view}
         issueKey={fieldKey}
+        ownUncounted={false}
         shared={sharedWords(view.sharedWith, fieldKey)}
         controls={!held}
         testid="values-state"
       />
-      {uncountable ? (
-        <>
-          <ValueSearch fieldKey={fieldKey} />
-          <LoadedDistribution fieldKey={fieldKey} />
-        </>
-      ) : null}
+      {searchable ? <ValueSearch fieldKey={fieldKey} /> : null}
+      {uncountable ? <LoadedDistribution fieldKey={fieldKey} /> : null}
     </div>
   );
 }
@@ -87,16 +94,16 @@ export function OpenedValues({ fieldKey }: { fieldKey: string }) {
 function Counted({
   fieldKey,
   data,
-  parts,
   done,
   held,
+  heldAt,
   pageTotal,
 }: {
   fieldKey: string;
   data: Extract<MergedValues, { countable: true }>;
-  parts: number;
   done: boolean;
   held: boolean;
+  heldAt: string | undefined;
   /** The page's total of matches when complete, else `null`. */
   pageTotal: number | null;
 }) {
@@ -105,7 +112,8 @@ function Counted({
   const [shown, setShown] = useState(FIRST);
   const selection = useMemo(() => selectionOf(w, fieldKey), [w, fieldKey]);
   const ownFilter = hasConditionOn(w, fieldKey);
-  const carrying = data.matches - data.null;
+  // Records whose values were not counted are not known to carry the field.
+  const carrying = Math.max(0, data.matches - data.null - data.uncounted);
 
   // "No value" is a value like the others; selected values the counts do not hold are still listed.
   const all = useMemo(() => {
@@ -117,12 +125,12 @@ function Counted({
   }, [data, selection]);
   const filtered = useMemo(() => filterValues(all, term), [all, term]);
   const visible = filtered.slice(0, shown);
-  const partial = data.uncountableParts > 0;
+  const partial = uncountedWords(data.uncounted, data.matches, data.distinctAtLeast);
 
   return (
     <div className="flex flex-col gap-1">
       <div className="text-xs" data-testid="presence">
-        {presenceWords({ carrying, matches: data.matches, ownFilter, done, pageTotal, held })}
+        {presenceWords({ carrying, matches: data.matches, unknown: data.uncounted, ownFilter, done, pageTotal, held, ...(heldAt !== undefined ? { heldAt } : {}) })}
       </div>
       {ownFilter ? (
         <div className="text-xs text-muted" data-testid="own-filter-note">
@@ -131,13 +139,13 @@ function Counted({
       ) : null}
       {data.truncated ? (
         <div className="text-xs text-amber-800 dark:text-amber-200" data-testid="truncated-note">
-          May be incomplete: a part of the range has more than 1,000 values; the rarest are not listed.
+          Not every value is listed: some parts of the range have more than 1,000 values, and their rarest values are
+          left out. Search all its values below.
         </div>
       ) : null}
       {partial ? (
         <div className="text-xs text-amber-800 dark:text-amber-200" data-testid="partial-note">
-          Incomplete: counted in {num(parts - data.uncountableParts)} of {num(parts)} {parts === 1 ? "part's" : "parts'"} files; the
-          field has too many values to count in the others (at least {plural(data.distinctAtLeast, 'distinct value')}).
+          {partial}
         </div>
       ) : null}
       {all.length > FIRST ? (
@@ -148,8 +156,8 @@ function Counted({
             setTerm(e.target.value);
             setShown(FIRST);
           }}
-          placeholder="Filter values"
-          aria-label={`Filter the values of ${fieldKey}`}
+          placeholder="Filter the listed values"
+          aria-label={`Filter the listed values of ${fieldKey}`}
           className="w-full min-w-0 rounded border border-line bg-bg px-1.5 py-0.5 text-xs"
         />
       ) : null}
@@ -212,9 +220,9 @@ function ValueRow({
         <button
           type="button"
           className={`relative min-w-0 flex-1 truncate text-left focus-visible:outline-2 focus-visible:outline-accent ${value === null ? 'italic text-muted' : ''}`}
-          title={value ?? 'no value'}
+          title={valueLabel(fieldKey, value)}
         >
-          {value === null ? 'no value' : value === '' ? '(empty)' : value}
+          {valueLabel(fieldKey, value)}
         </button>
       </ValueMenu>
       <span className="relative shrink-0 tabular-nums" title={`${percent(count, whole)} of the matching records`}>

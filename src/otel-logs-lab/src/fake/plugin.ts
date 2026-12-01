@@ -181,7 +181,7 @@ function fileIssues(blocks: Block[], nowMs: number, window: { after: number; bef
     else remote++;
   }
   const out: Issue[] = [];
-  if (failed > 0) out.push({ kind: 'source_failed', files: failed, detail: 'the file could not be read (simulated corruption)' });
+  if (failed > 0) out.push({ kind: 'source_failed', files: failed, detail: 'simulated corruption' });
   if (remote > 0) out.push({ kind: 'remote_unavailable', files: remote });
   return out;
 }
@@ -252,9 +252,7 @@ export interface StatsBody {
  *   0) when `by` had more than 200 values in the call.
  * - Values: under the query without the key's own conditions. `matches` includes the records of files that
  *   could not count the key; `null` comes only from files that counted it. Not countable when no file with
- *   a match and the key could count it. The plugin also counts a file without the key (all `null`), so it
- *   says "not countable" less often; the fake keeps the narrower rule until the fields panel's test of a
- *   field that cannot be counted asks under a condition (see the README).
+ *   a match could count it; a file without the key counts all its records as `null`.
  * - `uncounted` issues per section and key, with the call's records and files.
  */
 function computeStats(
@@ -335,8 +333,7 @@ function computeStats(
       byUncountedFiles++;
     }
     keys.forEach((key, i) => {
-      // "Countable" is judged over the files with a match that hold the key (the plugin: every file with a match).
-      if (seen[i] === 0 || !keysOf(ds, f.block).has(key)) return;
+      if (seen[i] === 0) return;
       const a = acc[i]!;
       a.filesSeen++;
       if (many[i]) {

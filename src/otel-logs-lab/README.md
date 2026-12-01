@@ -167,7 +167,7 @@ other change replaces the current step, except opening:
 | `time` | `range` (`15m`, `2d`, or `<after>-<before>` in seconds), `zone` (`local` or `utc`) |
 | `live` | `paused` |
 | `query` | `w` (conditions, repeated), `q` (free text), `qs` (`body` or `all`), `qm` (`contains` or `equals`) |
-| `chart` | `by` (the chart's field) |
+| `chart` | `by` (the chart's field), `byn` (how many of its values get series: `8`, `16` or `32`) |
 | `fields` | `pin`, `open` |
 | `list` | `view`, `cols`, `order`, `anchor` (a row id, or `t:<nanoseconds>`) |
 | `record` | `rec`, `around` |
@@ -273,13 +273,10 @@ one request.
 - The fake follows all of this. `fake=wide` has `attributes.shard`, with more than 200 values in every call,
   so a chart by it shows "values not listed". `attributes.user.id` has too many values to count in the busy
   services' files (`frontend`, `gateway`) and is counted elsewhere: its values are partial, with uncounted
-  records. `attributes.request.id` is only in the busy services and cannot be counted.
-- Where the fake differs: it judges "not countable" over the files with a match that hold the key; the
-  plugin judges it over every file with a match, a file without the key counting as "no value". So the
-  plugin answers `attributes.request.id` over all services as counted (all "no value" plus uncounted
-  records), and the fake as not countable, which drops the matches of the files without the key. The fake
-  keeps its rule until the fields panel's test of a field that cannot be counted asks it under
-  `service.name in [frontend]`.
+  records. `attributes.request.id` is only in the busy services, where it cannot be counted.
+- Like the plugin, the fake judges "not countable" over every file with a match; a file without the key counts
+  all its records as "no value". So over all services `attributes.request.id` is counted (mostly "no value",
+  with the busy services' records uncounted), and only under `service.name in [frontend]` it cannot be counted.
 
 ### The field names of the range (`src/state/fieldnames.ts`)
 

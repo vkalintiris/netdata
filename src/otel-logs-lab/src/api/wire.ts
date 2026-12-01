@@ -71,11 +71,9 @@ export type Issue =
   /**
    * `stats`: records of files in which `key` has too many values to count, for one section (the timeline's
    * `by`, or a `values` key: the same key may be both, counted under different conditions). `records` add
-   * exactly over calls; `files` are the call's, so a file a walk reads in two calls counts in both. The
-   * plugin always sends `section` (the validator requires it); it is optional in the type only so that issues
-   * written by hand before R5 still type-check.
+   * exactly over calls; `files` are the call's, so a file a walk reads in two calls counts in both.
    */
-  | { kind: 'uncounted'; key: string; records: number; files: number; section?: 'timeline' | 'values' }
+  | { kind: 'uncounted'; key: string; records: number; files: number; section: 'timeline' | 'values' }
   | { kind: 'remote_unavailable'; files: number; detail?: string }
   | { kind: 'budget'; detail?: string }
   /** `rows`: the anchor's file is gone (retention); the page continued from the anchor's place. */

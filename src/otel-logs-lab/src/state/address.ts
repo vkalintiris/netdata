@@ -222,6 +222,8 @@ export const PARAMS = {
   qm: choice('query', 'push', ['contains', 'equals'] as const, 'contains'),
   // chart
   by: text('chart', 'replace', 'level'),
+  /** How many values of `by` get series of their own. */
+  byn: choice('chart', 'replace', ['8', '16', '32'] as const, '8'),
   // fields
   pin: list('fields', 'replace', PINNED_DEFAULT),
   open: list('fields', 'replace'),

@@ -12,7 +12,8 @@ import { useFieldNames } from '../../state/fieldnames';
 import { liveFreeze, useFrozenAt } from '../../state/live';
 import { pinsOf } from '../../state/pins';
 import { useLoadedRowsSelector } from '../../state/rows';
-import { useAddress } from '../../state/store';
+import { useQuery } from '../../state/query';
+import { addressStore, useAddress } from '../../state/store';
 import { AllFields } from './AllFields';
 import { usePanelActions, type PanelActions } from './actions';
 import { FieldRow } from './FieldRow';
@@ -172,11 +173,18 @@ function ListedField({
 function FrozenLine({ opened }: { opened: boolean }) {
   const frozen = useFrozenAt();
   const { zone } = useAddress();
-  const refresh = useCallback(() => liveFreeze.set(Date.now()), []);
+  const query = useQuery();
+  // Live mode slides the chart, not the question: counting again needs the range resolved to now, which
+  // also brings the chart and the list to now (as live mode's own "jump to now" does).
+  const refresh = useCallback(() => {
+    addressStore().refresh();
+    // A new token, never equal to the held one (with a frozen clock `now()` would repeat).
+    liveFreeze.set(Math.max(Date.now(), (liveFreeze.get() ?? 0) + 1));
+  }, []);
   if (frozen === null || !opened) return null;
   return (
     <div className="flex flex-wrap items-center gap-2 text-xs text-muted" data-testid="frozen-line">
-      <span>Counts as of {formatSeconds(Math.floor(frozen / 1000), zone, { date: false })}; live rows keep arriving.</span>
+      <span>Counts up to {formatSeconds(query.before, zone, { date: false })}; live rows keep arriving.</span>
       <button type="button" className="rounded border border-line px-1.5 leading-5 hover:bg-bg" onClick={refresh}>
         Refresh counts
       </button>

@@ -14,7 +14,7 @@ import { ByPicker } from './ByPicker';
 import { edgesOf } from './grid';
 import { useGrid, useWidth } from './hooks';
 import { Legend, Swatch } from './Legend';
-import { buildModel, shown, TOP_CHOICES, TOP_VALUES } from './model';
+import { buildModel, shown, TOP_CHOICES } from './model';
 import { Plot } from './Plot';
 import { TableView } from './TableView';
 import { barNotes, issueLines, liveWords, sharedWords, spanText } from './words';
@@ -27,7 +27,7 @@ export function Chart() {
   const [own, setOwn] = useOwnParams('chart');
   const by = own.by === '' ? undefined : own.by;
   // Not in the address yet (no parameter for it): kept while the page is open.
-  const [top, setTop] = useState<number>(TOP_VALUES);
+  const top = Number(own.byn);
   const [ref, rawWidth, width] = useWidth();
   const grid = useGrid(query, zone, width);
   const v = useStatsTimeline(grid ? { step: grid.step, origin: grid.origin, ...(by !== undefined ? { by } : {}) } : null);
@@ -93,7 +93,7 @@ export function Chart() {
         {by !== undefined && by !== 'level' && model?.series.some((sr) => sr.kind === 'value') ? (
           <div className="flex overflow-hidden rounded border border-line text-xs" role="group" aria-label="Values shown">
             {TOP_CHOICES.map((n) => (
-              <button key={n} type="button" aria-pressed={top === n} className={`px-1.5 ${top === n ? 'bg-accent text-accent-fg' : ''}`} onClick={() => setTop(n)}>
+              <button key={n} type="button" aria-pressed={top === n} className={`px-1.5 ${top === n ? 'bg-accent text-accent-fg' : ''}`} onClick={() => setOwn({ byn: String(n) as typeof own.byn })}>
                 {n}
               </button>
             ))}

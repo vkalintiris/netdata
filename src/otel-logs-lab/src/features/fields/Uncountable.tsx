@@ -56,8 +56,8 @@ export function ValueSearch({ fieldKey }: { fieldKey: string }) {
         type="search"
         value={term}
         onChange={(e) => setTerm(e.target.value)}
-        placeholder="Search its values"
-        aria-label={`Search the values of ${fieldKey}`}
+        placeholder="Search all its values"
+        aria-label={`Search all the values of ${fieldKey} in the range`}
         className="w-full min-w-0 rounded border border-line bg-bg px-1.5 py-0.5 text-xs"
       />
       {request && !typing ? (

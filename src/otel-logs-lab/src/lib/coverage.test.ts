@@ -39,12 +39,16 @@ describe('coverage in words', () => {
     const line = (state: PartState, verb?: string) => progressWords({ state, window, covered: newest(12 * DAY), estimateMs: 40_000, hasData: true, verb });
     expect(line({ kind: 'counting', waiting: null })).toBe('counted the newest 12 of 90 days; about 40 s left');
     expect(line({ kind: 'counting', waiting: 'stopped' })).toBe('stopped: counted the newest 12 of 90 days; about 40 s left');
-    expect(line({ kind: 'counting', waiting: 'budget' })).toBe('counted the newest 12 of 90 days; waiting after 20 s of server time; about 40 s left');
+    expect(line({ kind: 'counting', waiting: 'budget' })).toBe('counted the newest 12 of 90 days; paused after 20 s of work on the agent; Continue counts the rest, about 40 s left');
     expect(line({ kind: 'busy', attempt: 2, retryAt: 0 })).toBe('waiting: the plugin is busy (attempt 2); counted the newest 12 of 90 days');
     expect(line({ kind: 'complete' })).toBe('counted all 90 days');
     expect(line({ kind: 'incomplete', issues: [] })).toBe('counted all 90 days');
     expect(line({ kind: 'loading' })).toBe('counting the newest part of the range…');
     expect(line({ kind: 'counting', waiting: null }, 'searched')).toBe('searched the newest 12 of 90 days; about 40 s left');
+    expect(line({ kind: 'counting', waiting: 'budget' }, 'searched')).toBe(
+      'searched the newest 12 of 90 days; paused after 20 s of work on the agent; Continue searches further, about 40 s left',
+    );
+    expect(stateWord({ kind: 'counting', waiting: 'budget' })).toBe('paused');
     expect(stateWord({ kind: 'counting', waiting: null })).toBe('counting');
     expect(stateWord({ kind: 'incomplete', issues: [] })).toBe('incomplete');
   });
@@ -52,13 +56,12 @@ describe('coverage in words', () => {
   it('names each issue; an uncounted issue only for its own key', () => {
     expect(issueWords({ kind: 'source_failed', files: 2, detail: 'checksum' })).toBe('2 files could not be read (checksum)');
     expect(issueWords({ kind: 'remote_unavailable', files: 1 })).toBe('1 file only in remote storage could not be fetched');
-    const uncounted = { kind: 'uncounted' as const, key: 'attributes.user.id', records: 48211, files: 3 };
-    expect(issueWords(uncounted, 'attributes.user.id')).toBe('48,211 records in 3 files could not be counted by user.id: the field has too many values there');
-    expect(issueWords(uncounted, 'attributes.other')).toBeNull();
-    // As the plugin sends it (with a section), its files are a lower bound over calls.
-    expect(issueWords({ ...uncounted, section: 'values' }, 'attributes.user.id')).toBe(
+    const uncounted = { kind: 'uncounted' as const, section: 'values' as const, key: 'attributes.user.id', records: 48211, files: 3 };
+    // Its files are a lower bound over calls.
+    expect(issueWords(uncounted, 'attributes.user.id')).toBe(
       '48,211 records in at least 3 files could not be counted by user.id: the field has too many values there',
     );
+    expect(issueWords(uncounted, 'attributes.other')).toBeNull();
     expect(issueWords({ kind: 'budget' })).toBe('the walk ended at its time budget');
   });
 });
@@ -67,7 +70,7 @@ describe('issues that say what they cover', () => {
   it('names the scope, and uses one plural helper', async () => {
     const { plural, scopedIssueLines } = await import('./coverage');
     expect([plural(1, 'row'), plural(2, 'row'), plural(1286, 'record')]).toEqual(['1 row', '2 rows', '1,286 records']);
-    const issues = [{ kind: 'remote_unavailable' as const, files: 13 }, { kind: 'uncounted' as const, key: 'a', records: 1, files: 1 }];
+    const issues = [{ kind: 'remote_unavailable' as const, files: 13 }, { kind: 'uncounted' as const, section: 'values' as const, key: 'a', records: 1, files: 1 }];
     expect(scopedIssueLines(issues, 'counted', 'b')).toEqual(['In the counted range: 13 files only in remote storage could not be fetched']);
     expect(scopedIssueLines([{ kind: 'remote_unavailable', files: 1 }], 'listed')).toEqual([
       'Among the files the list has read: 1 file only in remote storage could not be fetched',
