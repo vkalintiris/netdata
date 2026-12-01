@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-// The live control in a DOM emulation: its states, the words, the P key, the cost line, and the wiring to
-// the address (`paused`) and to the fields' frozen time.
+// The live control in a DOM emulation: its states (also narrow), the words of the list's top line and of the
+// info mark, the P key and its entry in the registry, and the wiring to `paused`, the frozen time and the
+// list's top line.
 
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -8,12 +9,15 @@ import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { Transport } from '../../api/client';
 import { PartsEnvProvider } from '../../api/useParts';
 import { TooltipProvider } from '../../components/ui/Tooltip';
+import { registeredShortcuts } from '../../state/keys';
 import { liveFreeze } from '../../state/live';
+import { StatsProvider } from '../../state/stats';
 import { addressStore } from '../../state/store';
-import { LiveControl, LiveView, isPauseKey, type LiveViewProps } from './LiveControl';
+import { listHandle } from '../list';
+import { LiveControl, LiveView, isPauseKey, topLineOf, type LiveViewProps } from './LiveControl';
 import type { LiveSnapshot } from './poller';
-import { COST_WORDS, announceWords, controlTitle, newLinesWords, statusWords } from './words';
 import { hasServiceCondition } from './adapters';
+import { helpWords, rateWords, topLineWords } from './words';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -23,6 +27,7 @@ beforeAll(() => {
     unobserve() {}
     disconnect() {}
   } as unknown as typeof ResizeObserver;
+  window.matchMedia ??= ((q: string) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
 });
 
 let root: Root | null = null;
@@ -46,8 +51,10 @@ const q = (id: string) => el!.querySelector(`[data-testid="${id}"]`);
 
 const SNAP: LiveSnapshot = {
   phase: 'waiting',
-  buffered: 0,
-  many: false,
+  mode: 'all',
+  rate: 0.5,
+  waiting: 0,
+  upToDateAt: Date.UTC(2026, 10, 30, 20, 6, 10),
   intervalMs: 2000,
   lastTookMs: 40,
   failures: 0,
@@ -59,23 +66,47 @@ const SNAP: LiveSnapshot = {
   delivered: 0,
 };
 
+const asOf = (ms: number) => new Date(ms).toISOString().slice(11, 19);
+
 function props(p: Partial<LiveViewProps> = {}): LiveViewProps {
-  return { notLive: null, live: true, snap: SNAP, chartAsOf: '14:03:10', showCost: true, onToggle: () => {}, onShowNew: () => {}, ...p };
+  return { notLive: null, live: true, narrow: false, lastNew: 0, unfiltered: true, onToggle: () => {}, ...p };
 }
 
 describe('the words', () => {
-  it('names each state', () => {
-    expect(statusWords(SNAP, '14:03:10')).toBe('new lines every 2 s · chart as of 14:03:10');
-    expect(statusWords({ ...SNAP, intervalMs: 7500 }, '14:03:10')).toBe('new lines every 8 s (5 × the last answer) · chart as of 14:03:10');
-    expect(statusWords({ ...SNAP, phase: 'busy' }, '')).toBe('the plugin is busy; asking again');
-    expect(statusWords({ ...SNAP, phase: 'failing', message: 'HTTP 500', intervalMs: 60_000 }, '')).toBe('polls fail (HTTP 500); trying every 60 s');
-    expect(statusWords({ ...SNAP, phase: 'behind' }, '')).toBe('too many new lines to follow');
-    expect(newLinesWords({ buffered: 0, many: false })).toBe(null);
-    expect(newLinesWords({ buffered: 1, many: false })).toBe('1 new line');
-    expect(newLinesWords({ buffered: 1234, many: false })).toBe('1,234 new lines');
-    expect(newLinesWords({ buffered: 0, many: true })).toBe('many new lines: jump to newest');
-    expect(announceWords(3)).toBe('3 new lines');
-    expect(controlTitle(true)).toMatch(/more than 1 minute late show after a refresh/);
+  it('fills the top line in every state, always saying something while live', () => {
+    expect(topLineWords(SNAP, asOf)).toEqual({ text: 'Up to date as of 20:06:10' });
+    expect(topLineWords({ ...SNAP, waiting: 1 }, asOf)).toEqual({ text: '1 new line', action: 'show' });
+    expect(topLineWords({ ...SNAP, waiting: 1234 }, asOf)).toEqual({ text: '1,234 new lines', action: 'show' });
+    expect(topLineWords({ ...SNAP, mode: 'head', rate: 1234 }, asOf)).toEqual({
+      text: 'about 1,230 lines a second: showing the newest 500 at each update; add a filter to follow every line',
+    });
+    expect(topLineWords({ ...SNAP, mode: 'head', rate: 300, waiting: 900 }, asOf)?.action).toBe('show');
+    expect(topLineWords({ ...SNAP, phase: 'busy' }, asOf)).toEqual({ text: 'Live: the plugin is busy; asking again' });
+    expect(topLineWords({ ...SNAP, phase: 'failing', message: 'HTTP 500', intervalMs: 60_000 }, asOf)).toEqual({
+      text: 'Live: updates fail. HTTP 500. Trying every 60 s.',
+      failed: true,
+      action: 'retry',
+    });
+    expect(topLineWords({ ...SNAP, phase: 'polling', notice: '5 minutes without updates; showing now' }, asOf)?.text).toBe('5 minutes without updates; showing now');
+    expect(topLineWords({ ...SNAP, phase: 'starting', upToDateAt: null }, asOf)?.text).toBe('Live: waiting for the newest lines');
+    expect(topLineWords({ ...SNAP, phase: 'off' }, asOf)).toBe(null);
+    expect(rateWords(4.4)).toBe('about 4 lines a second');
+    expect(rateWords(1)).toBe('about 1 line a second');
+  });
+
+  it('binds the top line actions', () => {
+    let shown = 0;
+    let retried = 0;
+    topLineOf({ ...SNAP, waiting: 2 }, asOf, () => shown++, () => retried++)!.action!.run();
+    topLineOf({ ...SNAP, phase: 'failing', message: 'x' }, asOf, () => shown++, () => retried++)!.action!.run();
+    expect([shown, retried]).toEqual([1, 1]);
+  });
+
+  it('explains live behind the info mark, with the cost only when following every service', () => {
+    expect(helpWords(true)).toHaveLength(3);
+    expect(helpWords(false)).toHaveLength(2);
+    expect(helpWords(true).join(' ')).toMatch(/more than a minute after its own time is not added while live; "Refresh" shows it/);
+    expect(helpWords(true)[2]).toMatch(/^Following every service makes the agent read the newest lines of all services/);
   });
 
   it('knows a condition that narrows the streams read', () => {
@@ -99,37 +130,42 @@ describe('the words', () => {
 });
 
 describe('the view', () => {
-  it('shows live with its status, the cost line and a polite announcement', async () => {
-    await render(<LiveView {...props({ snap: { ...SNAP, lastNew: 2 } })} />);
-    expect(q('live-toggle')!.textContent).toBe('Live');
+  it('shows live as a dot with its word, an info mark, and a polite announcement', async () => {
+    await render(<LiveView {...props({ lastNew: 2 })} />);
     expect(q('live-toggle')!.getAttribute('aria-pressed')).toBe('true');
-    expect(q('live-status')!.textContent).toMatch(/every 2 s/);
-    expect(q('live-cost')!.textContent).toBe(COST_WORDS);
+    expect(q('live-word')!.textContent).toBe('Live');
+    expect(q('live-word')!.className).not.toMatch(/sr-only/);
+    expect(el!.querySelector('[aria-label="About live"]')).not.toBe(null);
     expect(q('live-announce')!.getAttribute('aria-live')).toBe('polite');
     expect(q('live-announce')!.textContent).toBe('2 new lines');
-    expect(q('live-new')).toBe(null);
+    // Nothing about the cost or the status is on the page itself.
+    expect(el!.textContent).not.toMatch(/services|every 2 s/);
   });
 
-  it('shows paused, why live is not possible, waiting rows and a notice', async () => {
-    let clicked = 0;
-    await render(<LiveView {...props({ live: false, showCost: false, snap: { ...SNAP, phase: 'off', buffered: 12, notice: '5 minutes without updates; showing now' }, onShowNew: () => clicked++ })} />);
-    expect(q('live-toggle')!.textContent).toBe('||Paused');
+  it('on a narrow window keeps the words for screen readers only', async () => {
+    await render(<LiveView {...props({ narrow: true, live: false })} />);
+    expect(q('live-word')!.textContent).toBe('Paused');
+    expect(q('live-word')!.className).toMatch(/sr-only/);
     expect(q('live-toggle')!.getAttribute('aria-pressed')).toBe('false');
-    expect(q('live-status')).toBe(null);
-    expect(q('live-cost')).toBe(null);
-    expect(q('live-notice')!.textContent).toBe('5 minutes without updates; showing now');
-    await act(async () => (q('live-new') as HTMLButtonElement).click());
-    expect(clicked).toBe(1);
-    await act(async () => root!.render(<TooltipProvider><LiveView {...props({ notLive: 'absolute' })} /></TooltipProvider>));
-    expect(q('live-off')!.textContent).toBe('Not live: the range is fixed');
+  });
+
+  it('says why live is not possible', async () => {
+    await render(<LiveView {...props({ notLive: 'absolute' })} />);
+    expect(q('live-off')!.textContent).toMatch(/^Not live: the range is fixed/);
     expect(q('live-toggle')).toBe(null);
-    await act(async () => root!.render(<TooltipProvider><LiveView {...props({ notLive: 'oldest' })} /></TooltipProvider>));
-    expect(q('live-off')!.textContent).toBe('Not live: oldest first');
+    await act(async () =>
+      root!.render(
+        <TooltipProvider>
+          <LiveView {...props({ notLive: 'oldest' })} />
+        </TooltipProvider>,
+      ),
+    );
+    expect(q('live-off')!.textContent).toMatch(/^Not live: oldest first/);
   });
 });
 
 describe('the control on the page', () => {
-  it('toggles `paused` by button and key, freezes the fields while live, and asks nothing without a list', async () => {
+  it('toggles `paused` by button and key, registers P, freezes the fields, gives back the top line, and asks nothing without a list', async () => {
     let calls = 0;
     const transport: Transport = () => {
       calls++;
@@ -138,21 +174,29 @@ describe('the control on the page', () => {
     window.history.replaceState(null, '', '/?range=15m');
     await render(
       <PartsEnvProvider env={{ transport }}>
-        <LiveControl />
+        <StatsProvider>
+          <LiveControl />
+        </StatsProvider>
       </PartsEnvProvider>,
     );
-    expect(q('live-toggle')!.textContent).toBe('Live');
+    expect(q('live-word')!.textContent).toBe('Live');
+    expect(registeredShortcuts().some((s) => s.keys.includes('p') && s.scope === 'page')).toBe(true);
     expect(liveFreeze.get()).not.toBe(null);
+    expect(listHandle.topLine()?.text).toBe('Live: waiting for the newest lines');
     await act(async () => (q('live-toggle') as HTMLButtonElement).click());
     expect(addressStore().get().address.paused).toBe(true);
-    expect(new URLSearchParams(window.location.search).get('paused')).not.toBe(null);
     expect(liveFreeze.get()).toBe(null);
+    expect(listHandle.topLine()).toBe(null);
     await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'p' })));
     expect(addressStore().get().address.paused).toBe(false);
     expect(liveFreeze.get()).not.toBe(null);
     await act(async () => addressStore().set('list', { order: 'oldest' }));
-    expect(q('live-off')!.textContent).toBe('Not live: oldest first');
+    expect(q('live-off')!.textContent).toMatch(/^Not live: oldest first/);
     expect(liveFreeze.get()).toBe(null);
     expect(calls).toBe(0);
+    await act(async () => root!.unmount());
+    root = null;
+    expect(registeredShortcuts().some((s) => s.keys.includes('p'))).toBe(false);
+    expect(listHandle.topLine()).toBe(null);
   });
 });

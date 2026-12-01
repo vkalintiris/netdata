@@ -1,7 +1,8 @@
-// The words of live mode (design 3.8): the control, its status, "N new lines" and the cost of the present.
+// The words of live mode (design 3.8): the control, the line at the list's top, and the explanation behind
+// the info mark.
 
 import { num } from '../../lib/coverage';
-import { MARGIN_S, type LiveSnapshot } from './poller';
+import { PAGE_ROWS, type LiveSnapshot } from './poller';
 
 /** Why live is not possible, or `null` when it is. */
 export type NotLive = 'absolute' | 'oldest' | null;
@@ -10,49 +11,79 @@ export function notLiveWords(reason: Exclude<NotLive, null>): string {
   return reason === 'absolute' ? 'Not live: the range is fixed' : 'Not live: oldest first';
 }
 
+export const NOT_LIVE_HELP = 'Live follows new lines when the range ends now (for example "Last 15 minutes") and the newest lines come first.';
+
+/** A failure's message as a sentence of its own. */
+const sentence = (m: string | null) => {
+  const t = (m ?? 'Unknown failure').trim();
+  return /[.!?]$/.test(t) ? t : `${t}.`;
+};
+
 const secs = (ms: number) => `${Math.max(1, Math.round(ms / 1000))} s`;
 
-/** The tooltip of the control. */
-export function controlTitle(live: boolean): string {
-  const late = `Lines that arrive more than ${MARGIN_S / 60} minute late show after a refresh.`;
-  return live ? `Following new lines. Click or press P to pause. ${late}` : `Paused. Click or press P to follow new lines again. ${late}`;
+/** The control's name for screen readers and its tooltip. */
+export function controlLabel(live: boolean): string {
+  return live ? 'Live: following new lines. Press to pause (P).' : 'Paused. Press to follow new lines again (P).';
 }
 
-/** The status next to the control while live; `chartAsOf` is the time the chart's range was resolved. */
-export function statusWords(s: LiveSnapshot, chartAsOf: string): string {
+/** The explanation behind the info mark next to the control, in a user's words. */
+export function helpWords(unfiltered: boolean): string[] {
+  const out = [
+    'While live, new lines appear in the list every few seconds and the chart moves with them. Reading older lines does not stop it.',
+    'A line that reaches the agent more than a minute after its own time is not added while live; "Refresh" shows it.',
+  ];
+  if (unfiltered)
+    out.push('Following every service makes the agent read the newest lines of all services at each update. A filter on one or a few services makes each update lighter.');
+  return out;
+}
+
+/** "about 1,200 lines a second" */
+export function rateWords(rate: number | null): string {
+  if (rate === null) return 'many lines a second';
+  const r = rate >= 10 ? Math.round(rate / 10) * 10 : Math.max(1, Math.round(rate));
+  return `about ${num(r)} ${r === 1 ? 'line' : 'lines'} a second`;
+}
+
+export interface TopLineWords {
+  text: string;
+  failed?: boolean;
+  action?: 'show' | 'retry';
+}
+
+/**
+ * The line at the list's top while live: it always says something, so that a reader of older lines sees the
+ * feed is alive. `asOf` formats a page-clock time.
+ */
+export function topLineWords(s: LiveSnapshot, asOf: (ms: number) => string): TopLineWords | null {
   switch (s.phase) {
     case 'off':
-      return '';
-    case 'starting':
-      return 'waiting for the newest lines';
     case 'hidden':
-      return 'stopped while the tab is hidden';
+      return null;
     case 'busy':
-      return 'the plugin is busy; asking again';
+      return { text: 'Live: the plugin is busy; asking again' };
     case 'retrying':
-      return `a poll failed (${s.message ?? 'unknown failure'}); trying again`;
+      return { text: `Live: an update failed. ${sentence(s.message)} Trying again.`, failed: true };
     case 'failing':
-      return `polls fail (${s.message ?? 'unknown failure'}); trying every ${secs(s.intervalMs)}`;
-    case 'behind':
-      return 'too many new lines to follow';
-    case 'waiting':
-    case 'polling': {
-      const slow = s.intervalMs > 2000 ? ` (5 × the last answer)` : '';
-      return `new lines every ${secs(s.intervalMs)}${slow} · chart as of ${chartAsOf}`;
-    }
+      return { text: `Live: updates fail. ${sentence(s.message)} Trying every ${secs(s.intervalMs)}.`, failed: true, action: 'retry' };
+    default:
+      break;
   }
+  if (s.notice) return { text: s.notice };
+  const lines = newLinesWords(s.waiting);
+  if (s.mode === 'head') {
+    const text = `${rateWords(s.rate)}: showing the newest ${num(PAGE_ROWS)} at each update; add a filter to follow every line`;
+    return lines ? { text: `${lines} · ${text}`, action: 'show' } : { text };
+  }
+  if (lines) return { text: lines, action: 'show' };
+  if (s.upToDateAt === null) return { text: 'Live: waiting for the newest lines' };
+  return { text: `Up to date as of ${asOf(s.upToDateAt)}` };
 }
 
-/** The button for rows that wait, or `null` when nothing waits. */
-export function newLinesWords(s: Pick<LiveSnapshot, 'buffered' | 'many'>): string | null {
-  if (s.many) return 'many new lines: jump to newest';
-  if (s.buffered === 0) return null;
-  return `${num(s.buffered)} new ${s.buffered === 1 ? 'line' : 'lines'}`;
+export function newLinesWords(n: number): string | null {
+  return n === 0 ? null : `${num(n)} new ${n === 1 ? 'line' : 'lines'}`;
 }
 
 /** The polite announcement of rows that arrived (3.10). */
 export function announceWords(n: number): string {
   return n === 0 ? '' : `${num(n)} new ${n === 1 ? 'line' : 'lines'}`;
 }
-
-export const COST_WORDS = 'Following all services reads the newest records of every stream on each poll; a condition on services makes it lighter.';
