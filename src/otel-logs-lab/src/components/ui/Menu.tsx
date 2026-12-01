@@ -10,17 +10,21 @@ export function MenuContent({
   children,
   label,
   onCloseAutoFocus,
+  onEscapeKeyDown,
 }: {
   children: ReactNode;
   label?: string;
   /** Where the focus goes when the menu closes; `event.preventDefault()` keeps it where the caller puts it. */
   onCloseAutoFocus?: (event: Event) => void;
+  /** Called on Escape, before the menu closes. */
+  onEscapeKeyDown?: (event: KeyboardEvent) => void;
 }) {
   return (
     <DM.Portal>
       <DM.Content
         aria-label={label}
         onCloseAutoFocus={onCloseAutoFocus}
+        onEscapeKeyDown={onEscapeKeyDown}
         sideOffset={4}
         align="start"
         className="z-50 min-w-44 rounded-md border border-line bg-panel p-1 text-sm text-fg shadow-lg"

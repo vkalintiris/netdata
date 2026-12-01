@@ -242,7 +242,21 @@ export interface StatsBody {
   next?: unknown;
 }
 
-/** The statistics of `fs` over `[pa, pb)`; with `cap` the values per key are cut as a part's are. */
+/**
+ * The statistics of `fs` over the call's covered part `[pa, pb)`, as the plugin counts them (R5). With a
+ * finite `cap` the listings are cut as a call's are (200 values of `by`, `cap` values per key); `truth`
+ * passes no cap.
+ * - Buckets: the slots with a match, each clipped to `[pa, pb)`, so a slot two calls share comes in two
+ *   pieces. `by` on every bucket when asked, in the call's listing order, `[null, n]` last; `uncounted` on
+ *   every bucket (even 0) when some file with a match could not count `by`; `unlisted` on every bucket (even
+ *   0) when `by` had more than 200 values in the call.
+ * - Values: under the query without the key's own conditions. `matches` includes the records of files that
+ *   could not count the key; `null` comes only from files that counted it. Not countable when no file with
+ *   a match and the key could count it. The plugin also counts a file without the key (all `null`), so it
+ *   says "not countable" less often; the fake keeps the narrower rule until the fields panel's test of a
+ *   field that cannot be counted asks under a condition (see the README).
+ * - `uncounted` issues per section and key, with the call's records and files.
+ */
 function computeStats(
   ds: Dataset,
   nowMs: number,
@@ -260,7 +274,6 @@ function computeStats(
     { after: pa, before: pb },
   );
   const ok = readable(fs);
-  const { after, before } = c.query;
   const tl = body.timeline;
   const buckets = new Map<number, { count: number; by: Map<string, Count>; uncounted: number }>();
   let byUncountedRecords = 0;
@@ -287,9 +300,9 @@ function computeStats(
       if (r.tSec < pa || r.tSec >= pb) continue;
       const m = fieldMap(ds, r);
       if (tl && matches(ds, r, c.where, c.text)) {
-        const start = tl.origin + Math.floor((r.tSec - tl.origin) / tl.step) * tl.step;
-        let b = buckets.get(start);
-        if (!b) buckets.set(start, (b = { count: 0, by: new Map(), uncounted: 0 }));
+        const slot = Math.floor((r.tSec - tl.origin) / tl.step);
+        let b = buckets.get(slot);
+        if (!b) buckets.set(slot, (b = { count: 0, by: new Map(), uncounted: 0 }));
         b.count++;
         if (tl.by) {
           if (byMany) {
@@ -322,7 +335,7 @@ function computeStats(
       byUncountedFiles++;
     }
     keys.forEach((key, i) => {
-      // "Countable" is judged over the files that hold the key.
+      // "Countable" is judged over the files with a match that hold the key (the plugin: every file with a match).
       if (seen[i] === 0 || !keysOf(ds, f.block).has(key)) return;
       const a = acc[i]!;
       a.filesSeen++;
@@ -336,42 +349,46 @@ function computeStats(
 
   const out: { timeline?: StatsAnswer['timeline']; values?: ValuesAnswer[]; issues: Issue[] } = { issues };
   if (tl) {
-    // As the plugin: at most BY_VALUES values of `by` per call, the most frequent; the rest are `unlisted`.
+    // The call's listing: values by their matches in the call, then by value; at most BY_VALUES are listed
+    // and the rest are `unlisted`. "No value" is never cut and comes last.
     const totals = new Map<string, Count>();
     for (const b of buckets.values())
-      for (const [k, c] of b.by) totals.set(k, [c[0], (totals.get(k)?.[1] ?? 0) + c[1]]);
+      for (const [k, n] of b.by) if (n[0] !== null) totals.set(k, [n[0], (totals.get(k)?.[1] ?? 0) + n[1]]);
+    const order = [...totals.entries()].sort(([, x], [, y]) => byCount(x, y)).map(([k]) => k);
     const listCap = Number.isFinite(cap) ? BY_VALUES : Number.POSITIVE_INFINITY;
-    const listed = new Set(
-      [...totals.entries()]
-        .sort(([, x], [, y]) => byCount(x, y))
-        .slice(0, listCap)
-        .map(([k]) => k),
-    );
+    const rank = new Map(order.slice(0, listCap).map((k, i) => [k, i]));
+    const withUnlisted = order.length > listCap;
+    const withUncounted = byUncountedFiles > 0;
     const list: Bucket[] = [...buckets.entries()]
       .sort(([a], [b]) => a - b)
-      .map(([start, b]) => {
-        const bucket: Bucket = { start: Math.max(start, after), end: Math.min(start + tl.step, before), count: b.count };
+      .map(([slot, b]) => {
+        const start = tl.origin + slot * tl.step;
+        const bucket: Bucket = { start: Math.max(start, pa), end: Math.min(start + tl.step, pb), count: b.count };
         if (tl.by) {
           let unlisted = 0;
           const by: Count[] = [];
-          for (const [k, c] of b.by) {
-            if (listed.has(k)) by.push(c);
-            else unlisted += c[1];
+          let none: Count | null = null;
+          for (const [k, n] of b.by) {
+            if (n[0] === null) none = n;
+            else if (rank.has(k)) by.push(n);
+            else unlisted += n[1];
           }
-          bucket.by = by.sort(byCount);
-          if (unlisted > 0) bucket.unlisted = unlisted;
+          by.sort((x, y) => rank.get(x[0]!)! - rank.get(y[0]!)!);
+          if (none) by.push(none);
+          bucket.by = by;
+          if (withUncounted) bucket.uncounted = b.uncounted;
+          if (withUnlisted) bucket.unlisted = unlisted;
         }
-        if (b.uncounted > 0) bucket.uncounted = b.uncounted;
         return bucket;
       });
     out.timeline = { step: tl.step, origin: tl.origin, ...(tl.by ? { by: tl.by } : {}), buckets: list };
-    if (tl.by && byUncountedRecords > 0) issues.push({ kind: 'uncounted', key: tl.by, records: byUncountedRecords, files: byUncountedFiles });
+    if (tl.by && withUncounted) issues.push({ kind: 'uncounted', section: 'timeline', key: tl.by, records: byUncountedRecords, files: byUncountedFiles });
   }
   if (body.values) {
     out.values = keys.map((key, i): ValuesAnswer => {
       const a = acc[i]!;
+      if (a.uncountedRecords > 0) issues.push({ kind: 'uncounted', section: 'values', key, records: a.uncountedRecords, files: a.uncountedFiles });
       if (a.filesSeen > 0 && a.manyFiles === a.filesSeen) return { key, countable: false, distinct_at_least: a.distinct };
-      if (a.uncountedRecords > 0) issues.push({ kind: 'uncounted', key, records: a.uncountedRecords, files: a.uncountedFiles });
       const values = [...a.counts.entries()].map(([v, n]): Count => [v, n]).sort(byCount);
       return { key, countable: true, matches: a.matches, null: a.none, values: values.slice(0, cap), truncated: values.length > cap };
     });

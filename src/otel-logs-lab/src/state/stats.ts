@@ -174,7 +174,8 @@ export interface QuestionTotal {
   /** The count covers the whole window (complete or incomplete). */
   done: boolean;
   /**
-   * The issues of the answers the total comes from (why it is incomplete). Always set by the coordinator;
+   * The issues of the answers the total comes from (why it is incomplete), without `uncounted`: records a
+   * breakdown could not count are still in the total. Always set by the coordinator;
    * optional only so that a stand-in built before it existed still type-checks.
    */
   issues?: Issue[];
@@ -310,9 +311,9 @@ export class StatsCoordinator {
     this.emit();
   }
 
-  /** The question's total, from a registered timeline when there is one, else from the hidden section. */
   /**
-   * The question's total. The same object is returned until the view it comes from changes, so that it can be
+   * The question's total, from a registered timeline when there is one, else from the hidden section. The
+   * same object is returned until the view it comes from changes, so that it can be
    * a `useSyncExternalStore` snapshot.
    */
   total(): QuestionTotal {
@@ -325,7 +326,10 @@ export class StatsCoordinator {
     else {
       const done = view.state.kind === 'complete' || view.state.kind === 'incomplete';
       const sum = view.data && (view.parts > 0 || view.head?.at) ? view.data.buckets.reduce((n, b) => n + b.count, 0) : null;
-      total = { question: view.question, state: view.state, total: sum, window: view.window, covered: view.covered, done, issues: view.issues };
+      // Records the breakdown could not count are still counted: they leave the total exact.
+      const issues = view.issues.filter((i) => i.kind !== 'uncounted');
+      const state = issues.length === view.issues.length ? view.state : sectionState(view.state, issues);
+      total = { question: view.question, state, total: sum, window: view.window, covered: view.covered, done, issues };
     }
     this.totalCache = { view, question: this.question, total };
     return total;
@@ -524,9 +528,10 @@ export class StatsCoordinator {
     }
     const head = timeline && (group.head || slide) ? { at: slide?.at ?? null, state: group.head ? group.head.runner.getSnapshot().state : { kind: 'complete' as const } } : null;
     const runner = group.runner;
+    const issues = sectionIssues(snap.issues, timeline ? null : (sectionOf(key) as { values: string }).values);
     return {
       question: this.question,
-      state: snap.state,
+      state: sectionState(snap.state, issues),
       data,
       window,
       covered: snap.covered,
@@ -536,7 +541,7 @@ export class StatsCoordinator {
       usedMs: snap.usedMs,
       parts: snap.parts,
       cachedParts: snap.cachedParts,
-      issues: snap.issues,
+      issues,
       searched: snap.searched,
       settledBefore: snap.settledBefore,
       hasMore: snap.hasMore,
@@ -577,6 +582,25 @@ export class StatsCoordinator {
 }
 
 const OUTCOME_SOURCE = 'stats';
+
+/**
+ * The issues of one section of a shared request: an `uncounted` issue belongs to the timeline (section
+ * `timeline`) or to the values of its key (section `values`), never to the other sections. `values` is the
+ * section's key, `null` for a timeline. Issues without a section (written before R5) go to every section.
+ */
+function sectionIssues(issues: Issue[], values: string | null): Issue[] {
+  if (!issues.some((i) => i.kind === 'uncounted' && i.section !== undefined)) return issues;
+  return issues.filter((i) => {
+    if (i.kind !== 'uncounted' || i.section === undefined) return true;
+    return values === null ? i.section === 'timeline' : i.section === 'values' && i.key === values;
+  });
+}
+
+/** A request whose issues belong only to other sections is complete for this one. */
+function sectionState(state: PartState, issues: Issue[]): PartState {
+  if (state.kind !== 'incomplete' || state.issues === issues) return state;
+  return issues.length > 0 ? { kind: 'incomplete', issues } : { kind: 'complete' };
+}
 
 // ---------------------------------------------------------------------------
 // React

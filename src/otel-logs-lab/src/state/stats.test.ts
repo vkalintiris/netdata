@@ -196,4 +196,35 @@ describe('the stats coordinator', () => {
     expect(c.view(TL).state).toEqual({ kind: 'complete' });
     expect(c.view(TL).data).toMatchObject({ buckets: [{ start: 1000 }, { start: 1500 }] });
   });
+
+  it("gives each section only its own uncounted issues; another section's issue leaves it complete", async () => {
+    const { c, calls } = setup();
+    const by = { timeline: { step: 100, origin: 0, by: 'attributes.a' } };
+    c.register(by);
+    c.register(A);
+    c.register(B);
+    c.registerKey('["T"]');
+    c.setQuery(Q());
+    await settle();
+    const a = answer(calls[0]!.request, 1000, 2000, true);
+    const u = (section: 'timeline' | 'values', key: string) => ({ kind: 'uncounted' as const, section, key, records: 3, files: 1 });
+    a.status.issues = [u('timeline', 'attributes.a'), u('values', 'attributes.a'), { kind: 'remote_unavailable', files: 2 }];
+    await calls[0]!.answer(a);
+    expect(c.view(by).issues).toEqual([u('timeline', 'attributes.a'), { kind: 'remote_unavailable', files: 2 }]);
+    expect(c.view(A).issues).toEqual([u('values', 'attributes.a'), { kind: 'remote_unavailable', files: 2 }]);
+    expect(c.view(B).issues).toEqual([{ kind: 'remote_unavailable', files: 2 }]);
+    expect(c.view(B).state).toEqual({ kind: 'incomplete', issues: [{ kind: 'remote_unavailable', files: 2 }] });
+    // The breakdown's uncounted records are still counted: the total is exact.
+    expect(c.total().issues).toEqual([{ kind: 'remote_unavailable', files: 2 }]);
+
+    a.status.issues = [u('values', 'attributes.a')];
+    const { c: c2, calls: calls2 } = setup();
+    c2.register(by);
+    c2.register(B);
+    c2.setQuery(Q());
+    await settle();
+    await calls2[0]!.answer({ ...answer(calls2[0]!.request, 1000, 2000, true), status: { ...a.status } });
+    expect(c2.view(by).state).toEqual({ kind: 'complete' });
+    expect(c2.view(B).state).toEqual({ kind: 'complete' });
+  });
 });
