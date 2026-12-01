@@ -1,109 +1,112 @@
-// The page's part of the bar: copy link, saved searches, the density of the list, the shortcut sheet; and,
-// on a line of their own, the connection's message and the explanation of an empty answer. It also holds
-// the page's key handler, the polite live region, and the fetch watcher that feeds the connection.
+// The page's two places. In the `tools` area of the bar: copy link, saved searches, the density of the list
+// and the shortcut sheet's button (on narrow windows they sit in the frame's ⋯ menu). In the `notice` slot,
+// which is always mounted: the connection's line, the explanation of an empty answer, the page's keys, and
+// the dialogs those buttons and keys open.
 
-import { useEffect, useRef, useState } from 'react';
-import { useOwnParams } from '../../state/store';
-import { announce, onAnnounce } from './announce';
+import { useEffect, useState } from 'react';
+import { Dialog, DialogContent } from '../../components/ui/Dialog';
+import { notify } from '../../state/announce';
+import { useShortcuts } from '../../state/keys';
 import { ConnectionBanner } from './ConnectionBanner';
-import { connectionMonitor } from './connection';
-import { copyLink, CopyLink, type CopyResult } from './CopyLink';
+import { copyLink, CopyLink } from './CopyLink';
 import { densityStore, useDensity } from './density';
 import { EmptyState } from './EmptyState';
-import { installFetchFeed } from './fetchFeed';
-import { SavedSearchesButton } from './SavedSearches';
+import { SavedPanel, useSaved, type Renaming } from './SavedSearches';
 import { ShortcutSheet } from './ShortcutSheet';
+import { PAGE_SHORTCUTS } from './shortcuts';
+import { currentDialog, openDialog, usePageDialog } from './ui';
 import { useKeyboard } from './useKeyboard';
 
-const btn = 'rounded border border-line px-1.5 py-0.5';
-
-/** The polite live region; empties before each message so that a repeated message is read again. */
-export function LiveRegion() {
-  const [text, setText] = useState('');
-  useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const off = onAnnounce((t) => {
-      setText('');
-      clearTimeout(timer);
-      timer = setTimeout(() => setText(t), 50);
-    });
-    return () => {
-      off();
-      clearTimeout(timer);
-    };
-  }, []);
-  return (
-    <div aria-live="polite" role="status" className="sr-only" data-testid="page-announce">
-      {text}
-    </div>
-  );
-}
+const btn = 'h-7 rounded border border-line px-1.5';
 
 function DensitySwitch() {
   const density = useDensity();
-  const next = density === 'compact' ? 'comfortable' : 'compact';
-  useEffect(() => {
-    document.documentElement.dataset.density = density;
-  }, [density]);
+  const compact = density === 'compact';
   return (
     <button
       type="button"
-      className={btn}
-      aria-pressed={density === 'compact'}
+      className={`${btn} ${compact ? 'border-accent bg-accent text-accent-fg' : ''}`}
+      aria-pressed={compact}
       onClick={() => {
-        densityStore().set(next);
-        announce(`The list is ${next}.`);
+        densityStore().set(compact ? 'comfortable' : 'compact');
+        notify(compact ? 'The list is spaced as usual.' : 'The list is compact.');
       }}
       data-testid="density"
-      title="The spacing of the list's rows"
+      title={compact ? 'Compact rows: on. Click for the usual spacing.' : 'Compact rows: off. Click for tighter rows.'}
     >
-      Compact
+      {compact ? '✓ Compact' : 'Compact'}
     </button>
   );
 }
 
-/** The page's own watcher feeds the connection until the client reports outcomes itself. */
-function useFetchFeed() {
-  useEffect(() => installFetchFeed((r) => connectionMonitor().report(r)), []);
-}
-
-export function PageBar() {
-  const [helpOpen, setHelpOpen] = useState(false);
-  const [savedOpen, setSavedOpen] = useState(false);
-  const [copied, setCopied] = useState<CopyResult | null>(null);
-  const clearTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const [{ main }] = useOwnParams('frame');
-
-  useFetchFeed();
-
-  const onCopied = (r: CopyResult | null) => {
-    setCopied(r);
-    clearTimeout(clearTimer.current);
-    // A confirmation fades; a link to copy by hand stays until closed.
-    if (r?.copied) clearTimer.current = setTimeout(() => setCopied(null), 4000);
-  };
-  useEffect(() => () => clearTimeout(clearTimer.current), []);
-
-  useKeyboard({
-    help: () => setHelpOpen((o) => !o),
-    saved: () => setSavedOpen(true),
-    link: () => void copyLink('exact').then(onCopied),
-  });
-
+export function PageTools() {
+  const { items } = useSaved();
   return (
     <>
-      <span className="inline-flex flex-wrap items-center gap-1" data-testid="page-bar">
-        <CopyLink result={copied} onResult={onCopied} />
-        <SavedSearchesButton open={savedOpen} onOpenChange={setSavedOpen} />
-        {main === 'logs' ? <DensitySwitch /> : null}
-        <button type="button" className={btn} aria-label="Keyboard shortcuts" aria-keyshortcuts="?" onClick={() => setHelpOpen(true)} data-testid="help">
-          ?
-        </button>
-      </span>
-      <ShortcutSheet open={helpOpen} onOpenChange={setHelpOpen} />
+      <CopyLink />
+      <button type="button" className={btn} onClick={() => openDialog({ kind: 'saved' })} data-testid="saved-trigger" aria-haspopup="dialog">
+        Saved{items.length > 0 ? ` (${items.length})` : ''}
+      </button>
+      <DensitySwitch />
+      <button type="button" className={`${btn} w-7`} aria-label="Keyboard shortcuts" aria-keyshortcuts="?" onClick={() => openDialog({ kind: 'help' })} data-testid="help">
+        ?
+      </button>
+    </>
+  );
+}
+
+function PageDialogs() {
+  const dialog = usePageDialog();
+  const [renaming, setRenaming] = useState<Renaming | null>(null);
+  const onOpenChange = (open: boolean) => {
+    if (open) return;
+    // Escape while renaming ends the renaming, not the dialog.
+    if (renaming) return setRenaming(null);
+    openDialog(null);
+  };
+  return (
+    <Dialog open={dialog !== null} onOpenChange={onOpenChange}>
+      {dialog?.kind === 'help' ? <ShortcutSheet /> : null}
+      {dialog?.kind === 'saved' ? (
+        <DialogContent title="Saved searches">
+          <SavedPanel onDone={() => openDialog(null)} renaming={renaming} setRenaming={setRenaming} />
+        </DialogContent>
+      ) : null}
+      {dialog?.kind === 'link' ? (
+        <DialogContent title="Copy the link">
+          <p className="mb-1 text-xs">The browser did not allow copying. Copy the link from here:</p>
+          <input
+            readOnly
+            autoFocus
+            aria-label="Link"
+            className="w-full rounded border border-line bg-panel px-1 text-xs"
+            value={dialog.url}
+            data-testid="copy-link-url"
+            onFocus={(e) => e.currentTarget.select()}
+          />
+        </DialogContent>
+      ) : null}
+    </Dialog>
+  );
+}
+
+export function PageNotices() {
+  useShortcuts(PAGE_SHORTCUTS);
+  const density = useDensity();
+  useEffect(() => {
+    document.documentElement.dataset.density = density;
+  }, [density]);
+  useKeyboard({
+    // `?` opens the sheet, and closes it when it is open.
+    help: () => openDialog(currentDialog()?.kind === 'help' ? null : { kind: 'help' }),
+    saved: () => openDialog({ kind: 'saved' }),
+    link: () => void copyLink('exact'),
+  });
+  return (
+    <>
       <ConnectionBanner />
       <EmptyState />
-      <LiveRegion />
+      <PageDialogs />
     </>
   );
 }

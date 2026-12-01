@@ -1,61 +1,121 @@
-// One message for the page when the agent cannot be reached or its answers are not understood (design 3.9).
+// One line for the page when the agent cannot be reached or its answers are not understood (design 3.9).
 // Each part still shows its own state; this says what concerns them all, once, with a retry of everything.
+//
+// What the shared store keeps (`useConnection`) is shown with two rules of the page, so that a line never
+// outlives its cause (usability pass 1, finding 9):
+// - an answer that was not JSON is shown only while some part of the page still fails: once the parts
+//   answer, it was a passing fault, whatever operation it hit;
+// - "Retry everything" hides every trouble seen before it; a retry that fails again shows it again.
 
-import { useSyncExternalStore } from 'react';
-import { addressStore, useAddress } from '../../state/store';
-import { formatSeconds } from '../../lib/time';
-import { connectionMonitor, isTroubled, troubleWords, type Trouble } from './connection';
+import { useState } from 'react';
+import type { ApiFailure } from '../../api/client';
+import { Info } from '../../components/Info';
+import { formatSeconds, zoneLabel } from '../../lib/time';
+import { retryAll, useConnection, type ConnectionState, type Trouble } from '../../state/connection';
+import { useFailures } from '../../state/outcome';
+import { useAddress } from '../../state/store';
 
-const btn = 'rounded border border-line px-1.5 py-0.5';
+const btn = 'rounded border border-current px-1.5 py-0.5';
 
-/**
- * Asks everything again. The foundation has no page-wide retry; a relative range resolved anew is a new
- * question for every part. Otherwise (a fixed range, or the same second) the page reloads: the address is
- * the whole state, so nothing the user chose is lost.
- */
-export function retryEverything(reload: () => void = () => window.location.reload()): 'refreshed' | 'reloaded' {
-  connectionMonitor().retryAll();
-  const s = addressStore();
-  const before = s.get().window;
-  if (s.get().address.range.kind === 'relative') {
-    s.refresh();
-    const after = s.get().window;
-    if (after.after !== before.after || after.before !== before.before) return 'refreshed';
+/** One sentence per trouble, written for the person reading the page. */
+export function troubleWords(f: ApiFailure): { title: string; hint: string } {
+  switch (f.kind) {
+    case 'unreachable':
+      return { title: 'The agent cannot be reached.', hint: 'Check that the Netdata Agent is running and that this page can reach it.' };
+    case 'unauthorized':
+      return f.token === 'missing'
+        ? { title: `The agent refused the request (HTTP ${f.status}): this page has no token for it.`, hint: 'Give the page a token for this agent.' }
+        : { title: `The agent refused the token (HTTP ${f.status}).`, hint: 'The token may be wrong or expired. Give the page a new token.' };
+    case 'timeout':
+      return { title: 'The agent timed out waiting for the plugin (HTTP 504).', hint: 'The plugin may be overloaded or stopped.' };
+    case 'http':
+      return { title: `The agent answered HTTP ${f.status}.`, hint: 'The agent may be restarting.' };
+    case 'not_json':
+      return { title: 'The agent answered with something that is not JSON.', hint: 'Something between the page and the agent may be answering instead of it.' };
+    case 'drift':
+      return { title: 'Some answers are not in the form this page expects.', hint: 'The plugin and the page may be of different versions; the page uses what it can read.' };
+    case 'rejected':
+    case 'aborted':
+      return { title: 'The request failed.', hint: '' };
   }
-  reload();
-  return 'reloaded';
+}
+
+/** The troubles to show now, by the rules above. */
+export function shownTroubles(state: ConnectionState, partsFailing: boolean, retriedAt: number): (Trouble & { severe: boolean })[] {
+  const out: (Trouble & { severe: boolean })[] = [];
+  if (state.reach && state.reach.last > retriedAt) out.push({ ...state.reach, severe: true });
+  // A broken connection explains failed parts better than answers seen before it.
+  if (out.length > 0) return out;
+  for (const u of state.understanding) {
+    if (u.last <= retriedAt) continue;
+    if (u.failure.kind === 'not_json' && !partsFailing) continue;
+    // One sentence per kind, whatever the number of operations it hit.
+    const i = out.findIndex((o) => o.failure.kind === u.failure.kind);
+    if (i < 0) {
+      out.push({ failure: u.failure, since: u.since, last: u.last, calls: u.calls, severe: u.failure.kind === 'not_json' });
+      continue;
+    }
+    const o = out[i]!;
+    const failure =
+      o.failure.kind === 'drift' && u.failure.kind === 'drift'
+        ? { kind: 'drift' as const, problems: [...new Set([...o.failure.problems, ...u.failure.problems])] }
+        : o.failure;
+    out[i] = { ...o, failure, since: Math.min(o.since, u.since), last: Math.max(o.last, u.last), calls: o.calls + u.calls };
+  }
+  return out;
 }
 
 function since(t: Trouble, zone: 'local' | 'utc'): string {
-  const calls = t.calls === 1 ? 'one call' : `${t.calls} calls`;
-  return `Since ${formatSeconds(Math.floor(t.since / 1000), zone)} (${calls}).`;
+  const calls = t.calls === 1 ? 'one request' : `${t.calls.toLocaleString('en-US')} requests`;
+  return `Since ${formatSeconds(Math.floor(t.since / 1000), zone)} ${zoneLabel(zone, t.since)}, ${calls}.`;
 }
 
 export function ConnectionBanner() {
-  const m = connectionMonitor();
-  const state = useSyncExternalStore(m.subscribe, m.get, m.get);
+  const state = useConnection();
+  const failing = useFailures().length > 0;
+  const [retriedAt, setRetriedAt] = useState(0);
   const { zone } = useAddress();
-  if (!isTroubled(state)) return null;
-  const troubles: Trouble[] = state.reach ? [state.reach] : [];
-  // A broken connection explains failed parts better than drift seen before it.
-  if (!state.reach) troubles.push(...state.understanding);
+  const troubles = shownTroubles(state, failing, retriedAt);
+  if (troubles.length === 0) return null;
+  const severe = troubles.some((t) => t.severe);
   return (
     <div
-      role="alert"
-      className="flex basis-full flex-wrap items-center gap-2 rounded border border-red-600 bg-red-50 px-2 py-1 text-xs text-red-900 dark:bg-red-950 dark:text-red-100"
+      role={severe ? 'alert' : 'status'}
+      className={`flex flex-wrap items-center gap-x-3 gap-y-1 border-b px-3 py-1.5 text-xs ${
+        severe
+          ? 'border-red-600 bg-red-50 text-red-900 dark:bg-red-950 dark:text-red-100'
+          : 'border-amber-400 bg-amber-50 text-amber-900 dark:bg-amber-950 dark:text-amber-100'
+      }`}
       data-testid="connection"
       data-kind={troubles[0]!.failure.kind}
     >
       {troubles.map((t, i) => {
         const w = troubleWords(t.failure);
         return (
-          <span key={i}>
+          <span key={i} className="inline-flex flex-wrap items-center gap-1">
             <strong>{w.title}</strong> {w.hint} {since(t, zone)}
+            {t.failure.kind === 'drift' ? (
+              <Info label="What differs">
+                <ul className="list-disc pl-4 font-mono" data-testid="drift-problems">
+                  {t.failure.problems.slice(0, 8).map((p) => (
+                    <li key={p}>{p}</li>
+                  ))}
+                </ul>
+              </Info>
+            ) : null}
           </span>
         );
       })}
-      <span className="text-red-800 dark:text-red-200">Parts try again by themselves a few times, waiting longer each time.</span>
-      <button type="button" className={btn} onClick={() => retryEverything()} data-testid="connection-retry">
+      {severe ? <span>Each part tries again by itself a few times.</span> : null}
+      <button
+        type="button"
+        className={btn}
+        onClick={() => {
+          setRetriedAt(Date.now());
+          retryAll();
+        }}
+        data-testid="connection-retry"
+      >
         Retry everything
       </button>
     </div>

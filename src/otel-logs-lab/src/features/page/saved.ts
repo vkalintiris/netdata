@@ -2,6 +2,7 @@
 // or import (review U18). The stored form carries a version; storage that is blocked, full or written by
 // another version of the page never breaks the page: the list then lives for this visit only and says so.
 
+import { conditionText } from './words';
 import { decodeAddress, defaults, encodeAddress, PARAM_NAMES, PARAMS, type Address } from '../../state/address';
 
 export const SAVED_KEY = 'otel-logs-lab.saved-searches';
@@ -221,14 +222,9 @@ export function addressToOpen(saved: Pick<SavedSearch, 'search' | 'withRange'>, 
   return { address: out as Address, problems };
 }
 
-/** A name to offer: the conditions and text in short, so that a save is one key away. */
+/** A name to offer, in the chips' words, so that a save is one key away. */
 export function suggestName(address: Address): string {
-  const parts: string[] = [];
-  for (const c of address.w) {
-    const short = c.key.split('.').pop() ?? c.key;
-    const values = 'values' in c ? c.values.map((v) => v ?? 'no value').join('|') : c.value;
-    parts.push(`${short} ${c.op === 'in' ? '=' : c.op === 'not_in' ? '≠' : c.op} ${values}`);
-  }
+  const parts = address.w.map(conditionText);
   if (address.q !== '') parts.push(`"${address.q}"`);
   return cleanName(parts.join(', ')) || 'All logs';
 }
