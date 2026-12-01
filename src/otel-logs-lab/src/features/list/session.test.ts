@@ -257,8 +257,8 @@ describe('a rare search', () => {
   });
 });
 
-describe('live mode adds at the head', () => {
-  it('by identity, marking the new rows, and lets go of the bottom past the bound', async () => {
+describe('live mode adds rows at their place by time', () => {
+  it('by identity, marked new, a late row among older ones, and past the bound the bottom goes', async () => {
     const q = query(1);
     const scanned = await scan(q, 'newest');
     const s = session(q, 'newest', END, { max: 100, limit: 50 });
@@ -267,11 +267,17 @@ describe('live mode adds at the head', () => {
     await d.scroll('bottom');
     expect(s.window.size).toBe(100);
     // Rows the list already holds are not added again.
-    expect(s.addAtHead(scanned.slice(0, 3))).toBe(0);
-    const newer = [0, 1, 2].map((k): LoadedRow => ({ ...scanned[0]!, row: { ...scanned[0]!.row, id: `new-${k}` } }));
-    expect(s.addAtHead(newer)).toBe(3);
-    expect(s.window.rows.slice(0, 4).map((r) => r.row.id)).toEqual(['new-0', 'new-1', 'new-2', scanned[0]!.row.id]);
-    expect([...s.fresh]).toEqual(['new-2', 'new-1', 'new-0']);
+    expect(s.add(scanned.slice(0, 3).reverse())).toBe(0);
+    const like = (k: number, id: string, t: bigint): LoadedRow => ({ ...scanned[k]!, row: { ...scanned[k]!.row, id, t: t.toString() } });
+    const head = BigInt(scanned[0]!.row.t);
+    // A late row, between the 10th and 11th held rows; two new rows at the head; one older than all.
+    const late = like(10, 'late', BigInt(scanned[10]!.row.t) + 1n);
+    expect(s.add([late, like(0, 'new-0', head + 1n), like(0, 'new-1', head + 2n), like(0, 'old', 1n)])).toBe(3);
+    const ids = s.window.rows.map((r) => r.row.id);
+    expect(ids.slice(0, 3)).toEqual(['new-1', 'new-0', scanned[0]!.row.id]);
+    expect(ids.indexOf('late')).toBe(ids.indexOf(scanned[10]!.row.id) - 1);
+    expect(ids).not.toContain('old');
+    expect(new Set(s.fresh)).toEqual(new Set(['late', 'new-0', 'new-1']));
     expect(s.window.size).toBe(100);
     expect(s.window.trimmed.bottom).toBe(true);
     expect(s.request('bottom')).toBeNull();

@@ -203,14 +203,17 @@ export class ListSession {
   }
 
   /**
-   * Live mode: rows newer than the head, in page order (newest first), added at the top by identity.
-   * Returns how many were not held yet.
+   * Live mode: rows merged at their place by time, by identity, marked new. `rows` are in the order of a
+   * forward walk (oldest first); among rows of one instant, a later one in `rows` counts as later. Rows
+   * beyond an end the list does not hold (older than everything held, or newer than a head that was let go)
+   * are not added. Past the bound the end away from the newest is let go. Returns how many were added.
    */
-  addAtHead(rows: readonly LoadedRow[]): number {
-    const walk = rows.filter((lr) => !this.window.has(lr.row.id)).reverse();
-    const r = this.window.add('top', walk);
-    for (const lr of walk) if (this.window.has(lr.row.id)) this.fresh.add(lr.row.id);
-    if (r.dropped > 0) this.feeders.bottom = idle();
+  add(rows: readonly LoadedRow[]): number {
+    const newest = this.order === 'newest';
+    const dropSide: Side = newest ? 'bottom' : 'top';
+    const r = this.window.merge(rows, newest, dropSide);
+    for (const lr of r.placed) if (this.window.has(lr.row.id)) this.fresh.add(lr.row.id);
+    if (r.dropped > 0) this.feeders[dropSide] = idle();
     if (r.added > 0) this.changed();
     return r.added;
   }
