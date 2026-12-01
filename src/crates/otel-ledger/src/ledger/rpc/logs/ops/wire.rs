@@ -239,6 +239,12 @@ pub(crate) struct Next {
     /// the meaning of a part (`stats`: the grid and the value keys; `rows`:
     /// the direction).
     pub(crate) query: String,
+    /// `rows`: the identity of the last row of the page before (its id
+    /// text). The call starts after it, exclusive, in the request's
+    /// direction, whatever anchor the request still holds; with an anchor
+    /// further along, that one. Absent when the page before ended on no row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) at: Option<String>,
     /// The start of the part still to answer, when it is not the query's
     /// own: a forward `rows` page continues upward from here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -277,6 +283,11 @@ impl Next {
         self.after.unwrap_or(query_window.start)..self.before
     }
 
+    /// The identity `at` names; validated when the request was parsed.
+    pub(crate) fn at_id(&self) -> Option<sfsq::logs::RecordId> {
+        sfsq::logs::RecordId::decode(self.at.as_deref()?)
+    }
+
     fn validate(value: &Value, at: &str, expected: Expected<'_>) -> Result<Next, WireError> {
         let next: Next = serde_json::from_value(value.clone()).map_err(|e| {
             WireError::new(
@@ -302,6 +313,35 @@ impl Next {
         }
         if next.files == 0 {
             return refuse("`next` takes no files");
+        }
+        if let Some(text) = &next.at {
+            let at_pointer = format!("{at}/at");
+            if expected.op != Op::Rows {
+                return Err(WireError::new(
+                    "invalid_next",
+                    at_pointer,
+                    "`at` continues a page of rows only",
+                ));
+            }
+            let window_ns = i64::from(expected.window.start) * 1_000_000_000
+                ..i64::from(expected.window.end) * 1_000_000_000;
+            match sfsq::logs::RecordId::decode(text) {
+                Some(id) if window_ns.contains(&id.timestamp_ns) => {}
+                Some(_) => {
+                    return Err(WireError::new(
+                        "invalid_next",
+                        at_pointer,
+                        "`at` is outside the window of the query",
+                    ));
+                }
+                None => {
+                    return Err(WireError::new(
+                        "invalid_next",
+                        at_pointer,
+                        "`at` is not the identity of a record",
+                    ));
+                }
+            }
         }
         Ok(next)
     }

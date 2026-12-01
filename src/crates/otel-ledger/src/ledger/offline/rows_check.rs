@@ -276,7 +276,9 @@ pub(crate) async fn check(
 
     // The existing request's time anchor is the place after the rows of its
     // instant: backward it takes them, forward it does not.
-    let mut anchor = case.anchor_us.map(|us| {
+    // The same request every call, its anchor as asked: the answer's `next`
+    // alone continues the walk.
+    let anchor = case.anchor_us.map(|us| {
         let ns = us as i64 * NS_PER_US;
         json!({"time": ns.to_string(), "inclusive": true})
     });
@@ -306,9 +308,6 @@ pub(crate) async fn check(
         new_pages += 1;
         let (page, long) = new_page(&v)?;
         long_values += long;
-        if let Some((_, id)) = page.last() {
-            anchor = Some(json!({"id": id}));
-        }
         for (rec, _) in page {
             new_rows.push(rec);
         }

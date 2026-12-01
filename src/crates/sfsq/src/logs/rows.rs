@@ -76,6 +76,11 @@ pub struct RowsQuery {
     pub window: Range<u32>,
     pub direction: Direction,
     pub anchor: Option<RowsAnchor>,
+    /// Continue strictly after this identity in the page's direction: the
+    /// last row of the call before (a continuation's `at`). Both it and
+    /// `anchor` hold, so the one further along in the page's direction wins
+    /// and nothing is repeated.
+    pub after: Option<RecordId>,
     /// At least one.
     pub limit: usize,
 }
@@ -254,8 +259,9 @@ pub struct RowsPage {
     pub remaining: Remaining,
     /// The walk stopped before every file it needed was read.
     pub budget_stopped: bool,
-    /// The anchor's file is not among the files of the window; the page
-    /// continued from the anchor's identity as if it existed.
+    /// The file of the id anchor, or of the identity the call continues
+    /// after, is not among the files of the window; the page continued from
+    /// that identity's place as if it existed.
     pub anchor_gone: bool,
     /// Files that could not be read, by index of description, with the
     /// reason. Their rows are missing from the page.
@@ -331,38 +337,58 @@ fn remaining(
     remaining
 }
 
-/// The rows a page can take: the call's window, narrowed by the anchor.
+/// The rows a page can take: the call's window, narrowed by the anchor and
+/// by the identity the call continues after.
 #[derive(Debug, Clone)]
 struct PageSide {
     direction: Direction,
     /// `[lo, hi)` in nanoseconds.
     lo: i64,
     hi: i64,
-    anchor: Option<RowsAnchor>,
+    /// The identities a row must be past in the page's direction, each with
+    /// whether a row equal to it is on the page: an id anchor, and the
+    /// identity a continuation starts after (exclusive).
+    places: Vec<(RecordId, bool)>,
 }
 
 impl PageSide {
     fn new(query: &RowsQuery) -> PageSide {
         let mut lo = i64::from(query.window.start) * NS_PER_S;
         let mut hi = i64::from(query.window.end) * NS_PER_S;
+        let mut places = Vec::new();
         match (query.direction, query.anchor) {
             (_, None) => {}
-            (Direction::Backward, Some(RowsAnchor::Id { id, .. })) => {
-                hi = hi.min(id.timestamp_ns.saturating_add(1));
-            }
+            (_, Some(RowsAnchor::Id { id, inclusive })) => places.push((id, inclusive)),
             (Direction::Backward, Some(RowsAnchor::Time { ns, inclusive })) => {
                 hi = hi.min(if inclusive { ns.saturating_add(1) } else { ns });
             }
-            (Direction::Forward, Some(RowsAnchor::Id { id, .. })) => lo = lo.max(id.timestamp_ns),
             (Direction::Forward, Some(RowsAnchor::Time { ns, inclusive })) => {
                 lo = lo.max(if inclusive { ns.saturating_add(1) } else { ns });
+            }
+        }
+        if let Some(after) = query.after {
+            places.push((after, false));
+        }
+        for (id, _) in &places {
+            match query.direction {
+                Direction::Backward => hi = hi.min(id.timestamp_ns.saturating_add(1)),
+                Direction::Forward => lo = lo.max(id.timestamp_ns),
             }
         }
         PageSide {
             direction: query.direction,
             lo,
             hi,
-            anchor: query.anchor,
+            places,
+        }
+    }
+
+    /// Whether `id` is past `place` in the page's direction (or equal to it,
+    /// when `inclusive`).
+    fn past(&self, id: &RecordId, place: &RecordId, inclusive: bool) -> bool {
+        match self.direction {
+            Direction::Backward => id < place || (inclusive && id == place),
+            Direction::Forward => id > place || (inclusive && id == place),
         }
     }
 
@@ -371,24 +397,13 @@ impl PageSide {
         if id.timestamp_ns < self.lo || id.timestamp_ns >= self.hi {
             return false;
         }
-        match (self.direction, self.anchor) {
-            (
-                Direction::Backward,
-                Some(RowsAnchor::Id {
-                    id: anchor,
-                    inclusive,
-                }),
-            ) => *id < anchor || (inclusive && *id == anchor),
-            (
-                Direction::Forward,
-                Some(RowsAnchor::Id {
-                    id: anchor,
-                    inclusive,
-                }),
-            ) => *id > anchor || (inclusive && *id == anchor),
-            // The window's bounds hold a time anchor.
-            _ => true,
+        // The window's bounds hold a time anchor.
+        for (place, inclusive) in &self.places {
+            if !self.past(id, place, *inclusive) {
+                return false;
+            }
         }
+        true
     }
 
     /// Whether `a` is nearer the anchor than `b`.
@@ -407,31 +422,22 @@ impl PageSide {
         if first > last {
             return None;
         }
-        // Every identity of the file at those times on the anchor's far side.
-        if let Some(RowsAnchor::Id {
-            id: anchor,
-            inclusive,
-        }) = self.anchor
-        {
-            let nearest = match self.direction {
-                Direction::Backward => RecordId {
-                    timestamp_ns: first,
-                    file: file.id,
-                    rank: 0,
-                },
-                Direction::Forward => RecordId {
-                    timestamp_ns: last,
-                    file: file.id,
-                    rank: u32::MAX,
-                },
-            };
-            let beyond = match (self.direction, inclusive) {
-                (Direction::Backward, false) => nearest >= anchor,
-                (Direction::Backward, true) => nearest > anchor,
-                (Direction::Forward, false) => nearest <= anchor,
-                (Direction::Forward, true) => nearest < anchor,
-            };
-            if beyond {
+        // The identity of the file at those times furthest along in the page's
+        // direction: when it is not past a place, no row of the file is.
+        let furthest = match self.direction {
+            Direction::Backward => RecordId {
+                timestamp_ns: first,
+                file: file.id,
+                rank: 0,
+            },
+            Direction::Forward => RecordId {
+                timestamp_ns: last,
+                file: file.id,
+                rank: u32::MAX,
+            },
+        };
+        for (place, inclusive) in &self.places {
+            if !self.past(&furthest, place, *inclusive) {
                 return None;
             }
         }
@@ -636,22 +642,28 @@ impl RowsWalk {
             keys.push(key);
         }
 
-        let anchor_gone = match query.anchor {
-            Some(RowsAnchor::Id { id: anchor, .. })
-                if anchor.timestamp_ns >= i64::from(query.window.start) * NS_PER_S
-                    && anchor.timestamp_ns < i64::from(query.window.end) * NS_PER_S =>
-            {
-                let mut found = false;
-                for file in files {
-                    if file.id == anchor.file {
-                        found = true;
-                        break;
-                    }
+        // An id anchor or a continuation's identity whose file is not among
+        // the window's files: the page continues from its place all the same.
+        let mut places = Vec::new();
+        if let Some(RowsAnchor::Id { id, .. }) = query.anchor {
+            places.push(id);
+        }
+        if let Some(after) = query.after {
+            places.push(after);
+        }
+        let mut anchor_gone = false;
+        for place in places {
+            let in_window = place.timestamp_ns >= i64::from(query.window.start) * NS_PER_S
+                && place.timestamp_ns < i64::from(query.window.end) * NS_PER_S;
+            let mut found = false;
+            for file in files {
+                if file.id == place.file {
+                    found = true;
+                    break;
                 }
-                !found
             }
-            _ => false,
-        };
+            anchor_gone |= in_window && !found;
+        }
 
         let state = vec![State::Pending; order.len()];
         RowsWalk {
