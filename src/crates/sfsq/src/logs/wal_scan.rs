@@ -139,6 +139,9 @@ pub struct WalScan {
     /// The field table, built with the same cardinality rule the
     /// indexer applies (distinct pairs per field vs. the threshold).
     fields: FieldTable,
+    /// Each row's trace and span id, parallel to `rows`, when the scan was
+    /// asked to keep them ([`scan_flattened_range_with_ids`](Self::scan_flattened_range_with_ids)).
+    ids: Option<Vec<(sfst::TraceId, sfst::SpanId)>>,
 }
 
 impl WalScan {
@@ -155,7 +158,7 @@ impl WalScan {
     /// so a scan and an SFST indexed from the same frames agree by
     /// construction.
     pub fn scan_flattened(path: &Path) -> Result<WalScan, FlattenedScanError> {
-        Self::drain_flattened(wal::Reader::open(path)?)
+        Self::drain_flattened(wal::Reader::open(path)?, false)
     }
 
     /// Range counterpart of [`scan_flattened`](Self::scan_flattened):
@@ -168,7 +171,17 @@ impl WalScan {
         path: &Path,
         range: wal::FrameRange,
     ) -> Result<WalScan, FlattenedScanError> {
-        Self::drain_flattened(wal::Reader::open_range(path, range)?)
+        Self::drain_flattened(wal::Reader::open_range(path, range)?, false)
+    }
+
+    /// [`scan_flattened_range`](Self::scan_flattened_range) that also keeps
+    /// each row's trace and span id, which the logs filter plan reads
+    /// ([`row_ids`](Self::row_ids)).
+    pub fn scan_flattened_range_with_ids(
+        path: &Path,
+        range: wal::FrameRange,
+    ) -> Result<WalScan, FlattenedScanError> {
+        Self::drain_flattened(wal::Reader::open_range(path, range)?, true)
     }
 
     /// Drive the shared [`ScanSink`] from a flattened-frame WAL reader.
@@ -176,7 +189,10 @@ impl WalScan {
     /// resource ++ scope ++ record token assembly with `Record.ts` as the
     /// timestamp — so the rows fed here are the rows the sealed builder
     /// indexes.
-    fn drain_flattened(mut reader: wal::Reader) -> Result<WalScan, FlattenedScanError> {
+    fn drain_flattened(
+        mut reader: wal::Reader,
+        keep_ids: bool,
+    ) -> Result<WalScan, FlattenedScanError> {
         let found = reader.header().payload_format;
         if found != ng_flatten::LOG_FRAME_PAYLOAD_FORMAT {
             return Err(FlattenedScanError::PayloadFormat {
@@ -185,6 +201,9 @@ impl WalScan {
             });
         }
         let mut sink = ScanSink::default();
+        if keep_ids {
+            sink.ids = Some(Vec::new());
+        }
         let mut kv = String::new();
         let mut resource_tokens: Vec<u32> = Vec::new();
         let mut scope_tokens: Vec<u32> = Vec::new();
@@ -229,6 +248,12 @@ impl WalScan {
                         // `ts` was normalized at ingest (time → observed →
                         // clock); a concrete value here, used as-is.
                         sink.end_row(record.ts, start);
+                        if let Some(ids) = sink.ids.as_mut() {
+                            ids.push((
+                                sfst::TraceId::from(*record.trace_id.as_bytes()),
+                                sfst::SpanId::from(*record.span_id.as_bytes()),
+                            ));
+                        }
                     }
                 }
             }
@@ -254,6 +279,41 @@ impl WalScan {
 
     fn row_tokens(&self, row: &Row) -> &[u32] {
         &self.tokens[row.start as usize..row.end as usize]
+    }
+
+    /// The trace and span id of row `position`, or `None` when the scan did
+    /// not keep them or the row does not exist.
+    pub fn row_ids(&self, position: u32) -> Option<(sfst::TraceId, sfst::SpanId)> {
+        self.ids.as_ref()?.get(position as usize).copied()
+    }
+
+    /// The tokens of row `position` (its pairs, in stored order).
+    pub(super) fn tokens_of_row(&self, position: usize) -> &[u32] {
+        self.row_tokens(&self.rows[position])
+    }
+
+    /// The time of row `position`.
+    pub(super) fn time_of_row(&self, position: usize) -> i64 {
+        self.rows[position].ts_ns
+    }
+
+    /// The tokens of the distinct values of `field`, empty when absent.
+    pub(super) fn tokens_of_field(&self, field: &str) -> &[u32] {
+        match self.field_tokens.get(field) {
+            Some(tokens) => tokens,
+            None => &[],
+        }
+    }
+
+    /// The number of distinct pairs (tokens are below it).
+    pub(super) fn num_pairs(&self) -> usize {
+        self.pairs.len()
+    }
+
+    /// The field and the value of pair `token`.
+    pub(super) fn pair(&self, token: u32) -> (&str, &str) {
+        let pair = &self.pairs[token as usize];
+        (pair.field(), pair.value())
     }
 
     /// Page candidates for the tail — the row-scan counterpart of
@@ -575,6 +635,7 @@ struct ScanSink {
     dedup: PairIndex,
     tokens: Vec<u32>,
     rows: Vec<Row>,
+    ids: Option<Vec<(sfst::TraceId, sfst::SpanId)>>,
 }
 
 impl ScanSink {
@@ -692,6 +753,7 @@ impl ScanSink {
             rows: self.rows,
             field_tokens,
             fields,
+            ids: self.ids,
         }
     }
 }
