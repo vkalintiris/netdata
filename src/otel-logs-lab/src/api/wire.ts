@@ -68,6 +68,13 @@ export type Next = { readonly v?: number; readonly [key: string]: unknown };
 
 export type Issue =
   | { kind: 'source_failed'; files: number; detail?: string }
+  /**
+   * `stats`: records of files in which `key` has too many values to count, for one section (the timeline's
+   * `by`, or a `values` key: the same key may be both, counted under different conditions). `records` add
+   * exactly over calls; `files` are the call's, so a file a walk reads in two calls counts in both. The
+   * plugin always sends `section` (the validator requires it); it is optional in the type only so that issues
+   * written by hand before R5 still type-check.
+   */
   | { kind: 'uncounted'; key: string; records: number; files: number; section?: 'timeline' | 'values' }
   | { kind: 'remote_unavailable'; files: number; detail?: string }
   | { kind: 'budget'; detail?: string }
@@ -210,15 +217,20 @@ export interface RowsAnswer {
 }
 
 // ---------------------------------------------------------------------------
-// stats (2.4)
-// The design fixes what is counted, not the JSON shape; the shape below is the lab's proposal.
+// stats (2.4), as the plugin built it (R5)
 
 export interface TimelineRequest {
   step: Seconds;
+  /** Defaults to 0 on the plugin; the page always sends it. */
   origin: Seconds;
+  /** A stored field or `level`. */
   by?: string;
 }
 
+/**
+ * At least one of `timeline` and `values`; at most 10,000 buckets over the window and 32 value keys. To
+ * continue, send the same request with the answer's `next`.
+ */
 export interface StatsRequest {
   op: 'stats';
   query: Query;
@@ -230,18 +242,29 @@ export interface StatsRequest {
 /** A value of a field and its count; `null` is "no value". */
 export type Count = [value: string | null, count: number];
 
+/**
+ * The matches of one slot of the grid, within one call. A slot is `floor((start − origin) / step)`: add
+ * pieces by slot, never by `start`.
+ */
 export interface Bucket {
-  /** Grid start `origin + k·step`, clipped to the query's window; the same in every part. */
+  /** The slot's start `origin + k·step`, clipped to the call's covered part: a slot two calls share arrives in two pieces. */
   start: Seconds;
-  /** Grid end, clipped to the query's window. */
+  /** The slot's end, clipped the same way. */
   end: Seconds;
-  /** Matches in the bucket, whatever the breakdown. */
+  /** Matches in the piece, whatever the breakdown. */
   count: number;
-  /** Per value of `timeline.by`, when asked. */
+  /**
+   * On every bucket when `timeline.by` is asked (it may be empty): the listed values with a match here, in
+   * the call's listing order (most matches in the call, then by value), then `[null, n]` for records without
+   * the field. A record with several values counts under each.
+   */
   by?: Count[];
-  /** Records of files in which the `by` field has too many values to count. */
+  /** On every bucket of a call (even 0) in which some file could not count `by`: those records. */
   uncounted?: number;
-  /** Records whose value of `by` is not among the values the answer lists (at most 200 per call). */
+  /**
+   * On every bucket of a call (even 0) in which `by` had more than 200 values: the counts of the values not
+   * listed. A value listed in one call may be unlisted in another.
+   */
   unlisted?: number;
 }
 
@@ -249,25 +272,32 @@ export interface TimelineAnswer {
   step: Seconds;
   origin: Seconds;
   by?: string;
-  /** Only buckets with matches. */
+  /** Only slots with matches, in time order. */
   buckets: Bucket[];
 }
 
+/** The values of a key in one call: counted under the query without the key's own conditions. */
 export interface CountedValues {
   key: string;
   countable: true;
-  /** Matches of the query without the conditions on this key. */
+  /**
+   * Matches of the query without the conditions on this key, the records of files that could not count it
+   * included (they are in the `uncounted` issue of section `values`).
+   */
   matches: number;
-  /** Of those, records without the key. */
+  /** Of those, records without the key, in files that counted it. */
   null: number;
+  /** Most matches first, then by value; at most 1,000 per call. */
   values: Count[];
-  /** More than 1,000 values in this part: the list may be incomplete. */
+  /** The call had more than 1,000 values: the rarest are not listed. */
   truncated: boolean;
 }
 
+/** No file of the call with a match could count the key. */
 export interface UncountableValues {
   key: string;
   countable: false;
+  /** The most distinct values one such file holds (over the whole file). */
   distinct_at_least: number;
 }
 

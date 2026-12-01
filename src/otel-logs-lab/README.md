@@ -203,6 +203,9 @@ one request.
 - Each call returns a `SectionView` for that section alone. It has the fields of `useParts` (`state`, `data`,
   `coveredFraction`, `estimateMs`, `issues`, `hasMore`, `stop`, `continue`, `retry` and the rest), plus
   `question` and `sharedWith`.
+  - Its `issues` are the request's, except that an `uncounted` issue goes only to its own section: the
+    timeline (`section: 'timeline'`) or the values of its key (`section: 'values'`). A request whose only
+    issues belong to other sections is `complete` for this one.
 - Sections registered in the same render commit travel in one request, which is sent a microtask after the
   commit. A section registered within 100 ms of a request that has no answer yet joins it: that request is
   asked again with the union.
@@ -220,6 +223,7 @@ one request.
   window, covered, done, issues }`. It rides on a registered timeline (the chart's); when none is registered,
   it adds a timeline of 48 buckets to the page's request. It never shows in `sharedWith`.
   - `issues` are those of the answers the total comes from, so a reader can say why it is incomplete.
+    `uncounted` issues are left out: records a breakdown could not count are still in the total.
   - `useReadQuestionTotal()` reads the same total and registers nothing.
   - The same object is returned until the total changes. Every hook of the shared pieces keeps this rule
     for `useSyncExternalStore`, and `src/state/snapshots.test.tsx` checks it under strict mode.
@@ -239,6 +243,43 @@ one request.
     forgets the slid window.
 - The development server counts the requests the fake receives: `GET /__fake/counts` (`?reset=1` zeroes
   the counters).
+
+### The `stats` operation as the plugin answers it (R5), and how it adds up
+
+- A bucket is one slot of the grid within one call: `start` and `end` are the slot clipped to the call's
+  covered part, so a slot two calls share arrives in two pieces. Slots with no match are left out.
+- The merged timeline (`StatsAcc`, `SectionView<TimelineAnswer>.data`) adds pieces by slot,
+  `floor((start − origin) / step)`, never by `start`. Each merged bucket spans its slot within the question's
+  window; `count`, each `by` value, `uncounted` and `unlisted` are added; `by` is sorted by count, then by
+  value, "no value" last; `uncounted` and `unlisted` are there only when above 0. Any split of the window into
+  calls gives the same buckets.
+- For a field of one value per record, a bucket's `by` (with `null`) plus `uncounted` plus `unlisted` make
+  `count`, merged or not. A value listed in one call and unlisted in another stays in the sum: the page's
+  "other" is `unlisted` plus the series it folds itself.
+- The merged values of a key (`MergedValues`, `SectionView<MergedValues>.data`):
+  - counted under the query without the key's own conditions; `matches` holds every such record, those of
+    files that could not count the key included, so it is the M of "in N of M records";
+  - `uncounted`: the part of `matches` whose values were not counted. For a field of one value per record,
+    the values plus `null` plus `uncounted` make `matches` (unless `truncated`). The records that carry the
+    field are `matches − null − uncounted` and at most `matches − null`;
+  - `truncated` when any call had more than 1,000 values;
+  - `countable: false` only when no call could count the key, with `distinct_at_least`;
+  - `uncountableParts` (calls in which no file could count the key) and `distinctAtLeast` depend on how the
+    window was split into calls. Say "the field has too many values in some files" from `uncounted > 0`, not
+    from these.
+- `uncounted` issues carry `section`. Their `records` add exactly over calls. Their `files` are per call (a
+  file read by two calls is in both), so the page keeps the largest and words it "at least".
+- `stats` has no `budget` issue: an incomplete answer is the normal walk, said by `complete` and `next`.
+- The fake follows all of this. `fake=wide` has `attributes.shard`, with more than 200 values in every call,
+  so a chart by it shows "values not listed". `attributes.user.id` has too many values to count in the busy
+  services' files (`frontend`, `gateway`) and is counted elsewhere: its values are partial, with uncounted
+  records. `attributes.request.id` is only in the busy services and cannot be counted.
+- Where the fake differs: it judges "not countable" over the files with a match that hold the key; the
+  plugin judges it over every file with a match, a file without the key counting as "no value". So the
+  plugin answers `attributes.request.id` over all services as counted (all "no value" plus uncounted
+  records), and the fake as not countable, which drops the matches of the files without the key. The fake
+  keeps its rule until the fields panel's test of a field that cannot be counted asks it under
+  `service.name in [frontend]`.
 
 ### The field names of the range (`src/state/fieldnames.ts`)
 
@@ -353,9 +394,10 @@ parameter pushes, and replaces otherwise.
 - A `rows` question from an anchor in the middle of the window walks one side of it. Its estimate uses that
   side only (`PartSpec.walk`), so two questions either side of an anchor each say their own time left.
   Coverage (`window`, `coveredFraction`) stays the whole window.
-- `rows` anchors take `inclusive` (`wire.ts`, `Anchor`): `true` puts the anchor row, or the rows of the
-  instant, into the page, in the asked direction only. Absent, an `id` anchor is exclusive and a `time`
-  anchor inclusive, as before. Two pages either side of one instant set `inclusive: false` on one side.
+- `rows` anchors take `inclusive` (`wire.ts`, `Anchor`), false when absent; the rule is in the R4 section
+  above. A `time` anchor: backward `< t`, forward `>= t`; with `inclusive`, backward `<= t`, forward `> t`.
+  An `id` anchor's row is on the page only with `inclusive`. Two pages either side of one instant use the
+  same `inclusive` on both sides.
 
 ### The registry of keys (`src/state/keys.ts`)
 
@@ -386,6 +428,9 @@ parameter pushes, and replaces otherwise.
   flags). `fieldKey` is then only the label.
 - `ValueMenu` opens from outside with `open` and `onOpenChange`, and at a point with `at={{ x, y }}` (a
   right-click or a keyboard command on a row): `children` are then not needed. One menu for a whole list.
+- `ValueMenu` is not modal and gives the focus back the moment Escape closes it, so a key pressed right after
+  Escape reaches the page: to its trigger by default, to `returnFocusTo()` when given (a menu opened at a
+  point has no trigger: the list passes its scroller).
 - Pinning from `ValueMenu` follows the fields panel's rule (`src/state/pins.ts`): pinning while the defaults
   stand keeps only the defaults the range has. `pinsOf`, `togglePin`, `rowPaths` and `usePinToggle` are
   there for the panel to share.
@@ -402,9 +447,6 @@ parameter pushes, and replaces otherwise.
   days"), `leftWords` ("about 40 s left"), `totalWords` ("1,286 in the newest 12 of 90 days"),
   `progressWords` (the line under a part, in every state), `stateWord`, `issueWords`. "Counting" is about
   coverage and "incomplete" about issues; the two are never mixed.
-- `stats` timeline buckets with `by` may carry `unlisted`: records whose value of `by` is not among the
-  values listed (the plugin lists at most 200 values of `by` per call). It adds over parts like `uncounted`.
-  The fake's wide data has `attributes.shard`, with more values than one call lists.
 - Lint: `react-hooks/incompatible-library` stays on. A call of `useVirtualizer` disables it on its own line
   with `// eslint-disable-next-line react-hooks/incompatible-library`: the lab does not run the React
   Compiler, which the rule is about. Turning the rule off in `eslint.config.js` would make those lines unused
@@ -435,5 +477,6 @@ only shares what is loaded.
   and the values of a field may therefore add up to more than the matches. When that can happen, the chart
   and the fields panel must not show the series as shares of a whole (no stacked percentages, no "rest"
   computed by subtraction).
-- When some parts could count a key and others could not, the merged values carry `uncountableParts`. Show
-  "counted in N of M parts' files" with the counts at hand, marked incomplete.
+- When some files could not count a key, the merged values carry `uncounted` (records). Show the counts at
+  hand, marked incomplete, with "N of M records could not be counted by value"; `uncountableParts` counts
+  calls and depends on the split, so it is not for words.

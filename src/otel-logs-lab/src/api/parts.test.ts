@@ -11,6 +11,7 @@ import {
   rowsSpec,
   statsSpec,
   forgetRows,
+  mergeIssues,
   type Clock,
   type PartOp,
   type PartSpec,
@@ -158,19 +159,34 @@ describe('adding parts', () => {
     });
     expect(s.data!.timeline!.buckets.reduce((n, b) => n + b.count, 0)).toBe(11 * 3);
     expect(s.data!.values).toEqual([
-      { key: 'k', countable: true, matches: 6, null: 2, values: [['a', 2], ['b', 2]], truncated: false, uncountableParts: 0, distinctAtLeast: 0 },
+      { key: 'k', countable: true, matches: 6, null: 2, values: [['a', 2], ['b', 2]], truncated: false, uncountableParts: 0, distinctAtLeast: 0, uncounted: 0 },
     ]);
     expect(s.coveredFraction).toBe(1);
   });
 
-  it('merges truncated, countable and issues', () => {
+  it('merges truncated and countable; the records of a call that could not count the key stay in matches', () => {
+    const uncounted = (records: number) => ({ issues: [{ kind: 'uncounted' as const, section: 'values' as const, key: 'k', records, files: 1 }] });
     let acc = statsSpec.empty(statsRequest());
     acc = statsSpec.add(acc, { values: [{ key: 'k', countable: true, matches: 2, null: 0, values: [['a', 2]], truncated: false }], status: status(1500, 2000, false) });
-    acc = statsSpec.add(acc, { values: [{ key: 'k', countable: false, distinct_at_least: 1200 }], status: status(1200, 1500, false) });
+    acc = statsSpec.add(acc, { values: [{ key: 'k', countable: false, distinct_at_least: 1200 }], status: status(1200, 1500, false, uncounted(4)) });
     acc = statsSpec.add(acc, { values: [{ key: 'k', countable: true, matches: 1, null: 1, values: [], truncated: true }], status: status(1000, 1200, true) });
     expect(acc.values).toEqual([
-      { key: 'k', countable: true, matches: 3, null: 1, values: [['a', 2]], truncated: true, uncountableParts: 1, distinctAtLeast: 1200 },
+      { key: 'k', countable: true, matches: 7, null: 1, values: [['a', 2]], truncated: true, uncountableParts: 1, distinctAtLeast: 1200, uncounted: 4 },
     ]);
+
+    // Not countable first: the merged value keeps its calls and records until one counts it.
+    let b = statsSpec.empty(statsRequest());
+    b = statsSpec.add(b, { values: [{ key: 'k', countable: false, distinct_at_least: 900 }], status: status(1600, 2000, false, uncounted(3)) });
+    b = statsSpec.add(b, { values: [{ key: 'k', countable: false, distinct_at_least: 1500 }], status: status(1500, 1600, false, uncounted(2)) });
+    expect(b.values).toEqual([{ key: 'k', countable: false, distinct_at_least: 1500, uncountableParts: 2, uncounted: 5 }]);
+    // A call that counts some files and not others: its uncounted records are already in its `matches`.
+    b = statsSpec.add(b, { values: [{ key: 'k', countable: true, matches: 6, null: 1, values: [['a', 4]], truncated: false }], status: status(1000, 1500, true, uncounted(1)) });
+    expect(b.values).toEqual([
+      { key: 'k', countable: true, matches: 11, null: 1, values: [['a', 4]], truncated: false, uncountableParts: 2, distinctAtLeast: 1500, uncounted: 6 },
+    ]);
+    // For a field of one value per record: the values, "no value" and the uncounted records make `matches`.
+    const v = b.values[0]!;
+    expect(v.countable && v.values.reduce((n, [, c]) => n + c, 0) + v.null + v.uncounted).toBe(v.countable && v.matches);
   });
 
   it('adds unlisted and uncounted per bucket, like the counts', () => {
@@ -179,6 +195,45 @@ describe('adding parts', () => {
     acc = statsSpec.add(acc, { ...tl({ count: 5, by: [['info', 3]], unlisted: 2 }), status: status(1500, 2000, false) });
     acc = statsSpec.add(acc, { ...tl({ count: 4, by: [['info', 1]], unlisted: 1, uncounted: 2 }), status: status(1000, 1500, true) });
     expect(acc.timeline!.buckets).toEqual([{ start: 1500, end: 1600, count: 9, by: [['info', 4]], unlisted: 3, uncounted: 2 }]);
+  });
+
+  it('adds the pieces of a slot by slot, not by start: a slot two calls share comes clipped in two pieces', () => {
+    const req: Requests['stats'] = { op: 'stats', query: { ...QUERY, after: -95, before: 40 }, timeline: { step: 10, origin: -5, by: 'k' } };
+    const part = (after: number, before: number, buckets: Bucket[], complete: boolean): StatsAnswer => ({
+      timeline: { step: 10, origin: -5, by: 'k', buckets },
+      status: status(after, before, complete),
+    });
+    let acc = statsSpec.empty(req);
+    // Slot [-5, 5) split at 2, slot [-45, -35) split at -42; zero-count slots are left out by the plugin.
+    acc = statsSpec.add(acc, part(2, 40, [{ start: 2, end: 5, count: 2, by: [['a', 2]] }, { start: 25, end: 35, count: 1, by: [[null, 1]] }], false));
+    acc = statsSpec.add(acc, part(-42, 2, [{ start: -42, end: -35, count: 1, by: [['b', 1]] }, { start: -5, end: 2, count: 3, by: [['b', 2], [null, 1]] }], false));
+    acc = statsSpec.add(acc, part(-95, -42, [{ start: -45, end: -42, count: 4, by: [['a', 4]] }], true));
+    expect(acc.timeline!.buckets).toEqual([
+      { start: -45, end: -35, count: 5, by: [['a', 4], ['b', 1]] },
+      { start: -5, end: 5, count: 5, by: [['a', 2], ['b', 2], [null, 1]] },
+      { start: 25, end: 35, count: 1, by: [[null, 1]] },
+    ]);
+  });
+
+  it('keeps every slot accounted for when a value is listed in one call and unlisted in another', () => {
+    const req: Requests['stats'] = { op: 'stats', query: { ...QUERY, after: 0, before: 100 }, timeline: { step: 100, origin: 0, by: 'k' } };
+    let acc = statsSpec.empty(req);
+    // The first call lists `x`; the second had more than 200 values and left `x` unlisted.
+    acc = statsSpec.add(acc, { timeline: { step: 100, origin: 0, by: 'k', buckets: [{ start: 50, end: 100, count: 6, by: [['x', 3], [null, 1]], uncounted: 2 }] }, status: status(50, 100, false) });
+    acc = statsSpec.add(acc, { timeline: { step: 100, origin: 0, by: 'k', buckets: [{ start: 0, end: 50, count: 9, by: [['y', 4]], unlisted: 5 }] }, status: status(0, 50, true) });
+    const [b] = acc.timeline!.buckets;
+    expect(b).toEqual({ start: 0, end: 100, count: 15, by: [['y', 4], ['x', 3], [null, 1]], uncounted: 2, unlisted: 5 });
+    expect(b!.by!.reduce((n, [, c]) => n + c, 0) + b!.uncounted! + b!.unlisted!).toBe(b!.count);
+  });
+
+  it('adds issues per kind, key and section: uncounted records add, its files keep the largest call', () => {
+    const u = (section: 'timeline' | 'values', records: number, files: number) => ({ kind: 'uncounted' as const, section, key: 'k', records, files });
+    expect(
+      mergeIssues(
+        [u('timeline', 10, 2), u('values', 7, 1), { kind: 'source_failed', files: 1 }],
+        [u('timeline', 5, 3), u('values', 1, 1), { kind: 'source_failed', files: 2 }],
+      ),
+    ).toEqual([u('timeline', 15, 3), u('values', 8, 1), { kind: 'source_failed', files: 3 }]);
   });
 
   it('appends rows in page order and re-indexes resources and scopes', async () => {
@@ -483,8 +538,9 @@ describe('the cache of settled parts', () => {
     again.runner.ask(statsRequest({ before: 1600 }));
     expect((again.calls[0]!.request.query as Query).after).toBe(1420);
     await again.last().answer({ ...head, status: status(1420, 1600, true) });
+    // A merged bucket spans its slot within the window, wherever its pieces were clipped.
     expect(again.runner.getSnapshot().data!.timeline!.buckets).toEqual([
-      { start: 1350, end: 1400, count: 50 },
+      { start: 1300, end: 1400, count: 50 },
       { start: 1400, end: 1500, count: 100 },
       { start: 1500, end: 1600, count: 100 },
     ]);

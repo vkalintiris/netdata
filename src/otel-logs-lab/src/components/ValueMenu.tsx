@@ -3,7 +3,7 @@
 // It edits conditions through the query model, and writes `pin`/`open` and `cols` on behalf of the
 // fields panel and the list, which own them.
 
-import type { ReactNode } from 'react';
+import { useRef, type ReactNode, type RefObject } from 'react';
 import { LEVELS } from '../api/wire';
 import { shortName } from '../lib/fieldpath';
 import { useQueryModel } from '../state/query';
@@ -26,6 +26,24 @@ export interface MenuOpening {
    * focus where the caller puts it (a menu opened at a point has no trigger to return to).
    */
   onCloseAutoFocus?: (event: Event) => void;
+  /**
+   * Where the focus goes the moment Escape closes the menu, so that a key pressed right after Escape reaches
+   * it; by default the trigger. A menu opened at a point has no trigger to return to: give the element that
+   * keeps the keyboard (the list).
+   */
+  returnFocusTo?: () => HTMLElement | null;
+}
+
+/**
+ * The menu is not modal, so that the focus can leave it at once on Escape: a modal menu holds the focus
+ * until it unmounts, and Radix gives it back only a task later, after which a key pressed right after Escape
+ * would have reached nothing.
+ */
+function useEscapeFocus(returnFocusTo: (() => HTMLElement | null) | undefined) {
+  // Radix types the trigger as a button; any element the caller gives takes the ref.
+  const trigger = useRef<HTMLButtonElement>(null);
+  const onEscapeKeyDown = () => (returnFocusTo ? returnFocusTo() : trigger.current)?.focus({ preventScroll: true });
+  return { trigger, onEscapeKeyDown };
 }
 
 export function ValueMenu(
@@ -47,22 +65,38 @@ export function ValueMenu(
 }
 
 /** The trigger: the caller's element, or an invisible point at `at`. */
-function Trigger({ children, at }: { children?: ReactNode; at?: { x: number; y: number } }) {
+function Trigger({ children, at, triggerRef }: { children?: ReactNode; at?: { x: number; y: number }; triggerRef: RefObject<HTMLButtonElement | null> }) {
   if (at)
     return (
-      <MenuTrigger asChild>
+      <MenuTrigger asChild ref={triggerRef}>
         <span aria-hidden style={{ position: 'fixed', left: at.x, top: at.y, width: 1, height: 1, pointerEvents: 'none' }} />
       </MenuTrigger>
     );
-  return <MenuTrigger asChild>{children}</MenuTrigger>;
+  return (
+    <MenuTrigger asChild ref={triggerRef}>
+      {children}
+    </MenuTrigger>
+  );
 }
 
 /** The copy-only form: no query model, no address. */
-function CopyMenu({ label, value, children, open, onOpenChange, at, onCloseAutoFocus }: { label: string; value: string | null; children?: ReactNode } & MenuOpening) {
+function CopyMenu({
+  label,
+  value,
+  children,
+  open,
+  onOpenChange,
+  at,
+  onCloseAutoFocus,
+  returnFocusTo,
+}: { label: string; value: string | null; children?: ReactNode } & MenuOpening) {
+  const { trigger, onEscapeKeyDown } = useEscapeFocus(returnFocusTo);
   return (
-    <Menu open={open} onOpenChange={onOpenChange}>
-      <Trigger at={at}>{children}</Trigger>
-      <MenuContent label={`Actions for ${label}`} onCloseAutoFocus={onCloseAutoFocus}>
+    <Menu open={open} onOpenChange={onOpenChange} modal={false}>
+      <Trigger at={at} triggerRef={trigger}>
+        {children}
+      </Trigger>
+      <MenuContent label={`Actions for ${label}`} onCloseAutoFocus={onCloseAutoFocus} onEscapeKeyDown={onEscapeKeyDown}>
         <MenuLabel>
           {label}
           {value !== null ? ` = ${value}` : ''}
@@ -84,12 +118,14 @@ function FullMenu({
   onOpenChange,
   at,
   onCloseAutoFocus,
+  returnFocusTo,
 }: {
   fieldKey: string;
   value?: string | null;
   children?: ReactNode;
   fieldActions?: boolean;
 } & MenuOpening) {
+  const { trigger, onEscapeKeyDown } = useEscapeFocus(returnFocusTo);
   const model = useQueryModel();
   const [fields, setFields] = useOwnParams('fields');
   const [list, setList] = useOwnParams('list');
@@ -99,9 +135,11 @@ function FullMenu({
   const shown = value === null ? 'no value' : value;
   const toggle = (xs: string[], x: string) => (xs.includes(x) ? xs.filter((y) => y !== x) : [...xs, x]);
   return (
-    <Menu open={open} onOpenChange={onOpenChange}>
-      <Trigger at={at}>{children}</Trigger>
-      <MenuContent label={`Actions for ${shortName(fieldKey)}`} onCloseAutoFocus={onCloseAutoFocus}>
+    <Menu open={open} onOpenChange={onOpenChange} modal={false}>
+      <Trigger at={at} triggerRef={trigger}>
+        {children}
+      </Trigger>
+      <MenuContent label={`Actions for ${shortName(fieldKey)}`} onCloseAutoFocus={onCloseAutoFocus} onEscapeKeyDown={onEscapeKeyDown}>
         <MenuLabel>
           {shortName(fieldKey)}
           {hasValue ? ` = ${shown}` : ''}

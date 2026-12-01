@@ -146,33 +146,51 @@ export const rowsSpec: PartSpec<'rows', RowsAcc> = {
   satisfied: (acc, _r, target) => acc.rows.length + (acc.taken ?? 0) >= target,
 };
 
-// stats: buckets add per bucket and per series; values add per key and value.
+// stats: pieces of a slot add (count, each series, `uncounted`, `unlisted`); values add per key and value.
 
-/** A key's values added over parts. `uncountableParts` counts parts whose section was not countable. */
+/**
+ * A key's values added over calls.
+ * - Counted: `matches` holds every matching record of the key's own-key rule, those of calls that could not
+ *   count the key included, so it is the M of "in N of M records". `uncounted` is the part of `matches`
+ *   whose values were not counted (files where the key has too many values). For a single-valued key,
+ *   the values plus `null` plus `uncounted` make `matches` (unless `truncated`).
+ * - `uncountableParts`: calls in which no file could count the key (`countable: false`); their records are
+ *   in `matches` and `uncounted`, and `distinctAtLeast` is the most distinct values one of their files had.
+ * - Not countable: no call counted the key; `uncountableParts` are those calls, `uncounted` their records.
+ */
 export type MergedValues =
-  | (CountedValues & { uncountableParts: number; distinctAtLeast: number })
-  | UncountableValues;
+  | (CountedValues & { uncountableParts: number; distinctAtLeast: number; uncounted: number })
+  | (UncountableValues & { uncountableParts: number; uncounted: number });
 
 export interface StatsAcc {
-  /** Buckets sorted by start; `by` sorted by count, largest first. */
+  /**
+   * One bucket per slot with a match, sorted by start, its `start` and `end` the slot clipped to the
+   * question's window (whichever calls its pieces came from); `by` sorted by count, largest first, then by
+   * value, "no value" last; `uncounted` and `unlisted` only when above 0.
+   */
   timeline: TimelineAnswer | null;
+  /** The question's window, which clips the slots. */
+  window: Window;
   /** In the order of the request. */
   values: MergedValues[];
 }
 
 const nullKey = (v: string | null) => (v === null ? '\u0000null' : `=${v}`);
 
+function byCount(x: Count, y: Count): number {
+  return y[1] - x[1] || compareValues(x[0], y[0]);
+}
+
 function addCounts(a: Count[] | undefined, b: Count[] | undefined): Count[] | undefined {
-  if (!a) return b?.slice();
-  if (!b) return a.slice();
+  if (!a && !b) return undefined;
   const m = new Map<string, Count>();
-  for (const [v, n] of a) m.set(nullKey(v), [v, n]);
-  for (const [v, n] of b) {
+  for (const [v, n] of a ?? []) m.set(nullKey(v), [v, n]);
+  for (const [v, n] of b ?? []) {
     const k = nullKey(v);
     const prev = m.get(k);
     m.set(k, [v, (prev?.[1] ?? 0) + n]);
   }
-  return [...m.values()].sort((x, y) => y[1] - x[1] || compareValues(x[0], y[0]));
+  return [...m.values()].sort(byCount);
 }
 
 function compareValues(a: string | null, b: string | null): number {
@@ -182,35 +200,38 @@ function compareValues(a: string | null, b: string | null): number {
   return a < b ? -1 : 1;
 }
 
+/** The slot of a bucket on its grid: `floor((start − origin) / step)`. */
+export function slotIndex(start: number, step: number, origin: number): number {
+  return Math.floor((start - origin) / step);
+}
+
 /**
- * Buckets add by their place on the grid, not by `start`: a part asked over a narrower window (the head of a
- * cached question) clips its first bucket differently.
+ * Pieces of the same slot add, whatever their `start`: the plugin clips a slot to each call's covered part,
+ * and the head of a cached question is asked over a narrower window. A merged bucket spans its slot within
+ * `w`, so that any split of the window into calls gives the same buckets.
  */
-function addBuckets(a: Bucket[], b: Bucket[], step: number, origin: number): Bucket[] {
-  const slot = (x: Bucket) => origin + Math.floor((x.start - origin) / step) * step;
+function addBuckets(a: Bucket[], b: Bucket[], step: number, origin: number, w: Window): Bucket[] {
   const m = new Map<number, Bucket>();
-  for (const x of a) m.set(slot(x), x);
+  for (const x of a) m.set(slotIndex(x.start, step, origin), x);
   for (const x of b) {
-    const prev = m.get(slot(x));
-    if (!prev) {
-      m.set(slot(x), x.by ? { ...x, by: x.by.slice() } : { ...x });
-      continue;
-    }
-    const merged: Bucket = { start: Math.min(prev.start, x.start), end: Math.max(prev.end, x.end), count: prev.count + x.count };
-    const by = addCounts(prev.by, x.by);
+    const slot = slotIndex(x.start, step, origin);
+    const prev = m.get(slot);
+    const start = origin + slot * step;
+    const merged: Bucket = { start: Math.max(start, w.after), end: Math.min(start + step, w.before), count: (prev?.count ?? 0) + x.count };
+    const by = addCounts(prev?.by, x.by);
     if (by) merged.by = by;
-    const uncounted = (prev.uncounted ?? 0) + (x.uncounted ?? 0);
+    const uncounted = (prev?.uncounted ?? 0) + (x.uncounted ?? 0);
     if (uncounted > 0) merged.uncounted = uncounted;
-    const unlisted = (prev.unlisted ?? 0) + (x.unlisted ?? 0);
+    const unlisted = (prev?.unlisted ?? 0) + (x.unlisted ?? 0);
     if (unlisted > 0) merged.unlisted = unlisted;
-    m.set(slot(x), merged);
+    m.set(slot, merged);
   }
   return [...m.values()].sort((x, y) => x.start - y.start);
 }
 
 /** The bucket's place on the timeline's grid: the start of its full step. */
 function slotOf(t: TimelineAnswer, start: number): number {
-  return t.origin + Math.floor((start - t.origin) / t.step) * t.step;
+  return t.origin + slotIndex(start, t.step, t.origin) * t.step;
 }
 
 /**
@@ -228,25 +249,53 @@ export function dropBefore(t: TimelineAnswer, after: number): TimelineAnswer {
   return { ...t, buckets: t.buckets.filter((b) => b.end > after) };
 }
 
-function addValues(a: MergedValues | undefined, b: CountedValues | UncountableValues): MergedValues {
-  if (!a) return b.countable ? { ...b, values: b.values.slice(), uncountableParts: 0, distinctAtLeast: 0 } : { ...b };
-  if (!a.countable && !b.countable)
-    return { key: a.key, countable: false, distinct_at_least: Math.max(a.distinct_at_least, b.distinct_at_least) };
-  if (!a.countable && b.countable)
-    return { ...b, values: b.values.slice(), uncountableParts: 1, distinctAtLeast: a.distinct_at_least };
-  if (a.countable && !b.countable)
-    return { ...a, uncountableParts: a.uncountableParts + 1, distinctAtLeast: Math.max(a.distinctAtLeast, b.distinct_at_least) };
-  const counted = a as Extract<MergedValues, { countable: true }>;
-  const part = b as CountedValues;
+/** The records of a call that could not be counted by `key` in its `values` section. */
+function uncountedValues(issues: readonly Issue[] | undefined, key: string): number {
+  let n = 0;
+  for (const i of issues ?? []) if (i.kind === 'uncounted' && i.section === 'values' && i.key === key) n += i.records;
+  return n;
+}
+
+/** Adds one call's values of a key; `records` are that call's uncounted records of the key. */
+function addValues(a: MergedValues | undefined, b: CountedValues | UncountableValues, records: number): MergedValues {
+  if (!b.countable) {
+    if (!a) return { key: b.key, countable: false, distinct_at_least: b.distinct_at_least, uncountableParts: 1, uncounted: records };
+    if (!a.countable)
+      return {
+        key: a.key,
+        countable: false,
+        distinct_at_least: Math.max(a.distinct_at_least, b.distinct_at_least),
+        uncountableParts: a.uncountableParts + 1,
+        uncounted: a.uncounted + records,
+      };
+    return {
+      ...a,
+      matches: a.matches + records,
+      uncounted: a.uncounted + records,
+      uncountableParts: a.uncountableParts + 1,
+      distinctAtLeast: Math.max(a.distinctAtLeast, b.distinct_at_least),
+    };
+  }
+  if (!a) return { ...b, values: b.values.slice(), uncountableParts: 0, distinctAtLeast: 0, uncounted: records };
+  if (!a.countable)
+    return {
+      ...b,
+      values: b.values.slice(),
+      matches: b.matches + a.uncounted,
+      uncounted: records + a.uncounted,
+      uncountableParts: a.uncountableParts,
+      distinctAtLeast: a.distinct_at_least,
+    };
   return {
-    key: counted.key,
+    key: a.key,
     countable: true,
-    matches: counted.matches + part.matches,
-    null: counted.null + part.null,
-    values: addCounts(counted.values, part.values) ?? [],
-    truncated: counted.truncated || part.truncated,
-    uncountableParts: counted.uncountableParts,
-    distinctAtLeast: counted.distinctAtLeast,
+    matches: a.matches + b.matches,
+    null: a.null + b.null,
+    values: addCounts(a.values, b.values) ?? [],
+    truncated: a.truncated || b.truncated,
+    uncountableParts: a.uncountableParts,
+    distinctAtLeast: a.distinctAtLeast,
+    uncounted: a.uncounted + records,
   };
 }
 
@@ -256,13 +305,14 @@ export const statsSpec: PartSpec<'stats', StatsAcc> = {
     timeline: r.timeline
       ? { step: r.timeline.step, origin: r.timeline.origin, ...(r.timeline.by ? { by: r.timeline.by } : {}), buckets: [] }
       : null,
+    window: { after: r.query.after, before: r.query.before },
     values: [],
   }),
   add(acc, answer) {
     let timeline = acc.timeline;
     if (answer.timeline) {
       const base = timeline ?? { ...answer.timeline, buckets: [] };
-      timeline = { ...base, buckets: addBuckets(base.buckets, answer.timeline.buckets, base.step, base.origin) };
+      timeline = { ...base, buckets: addBuckets(base.buckets, answer.timeline.buckets, base.step, base.origin, acc.window) };
     }
     let values = acc.values;
     if (answer.values) {
@@ -270,11 +320,11 @@ export const statsSpec: PartSpec<'stats', StatsAcc> = {
       const order = values.map((v) => v.key);
       for (const part of answer.values) {
         if (!byKey.has(part.key)) order.push(part.key);
-        byKey.set(part.key, addValues(byKey.get(part.key), part));
+        byKey.set(part.key, addValues(byKey.get(part.key), part, uncountedValues(answer.status.issues, part.key)));
       }
       values = order.map((k) => byKey.get(k)!);
     }
-    return { timeline, values };
+    return { timeline, window: acc.window, values };
   },
   window: (r) => ({ after: r.query.after, before: r.query.before }),
   narrow: (r, w) => ({ ...r, query: { ...r.query, after: w.after, before: w.before } }),
@@ -997,17 +1047,25 @@ export function estimate(samples: readonly Sample[], windowSeconds: number): num
   return Math.max(0, windowSeconds - last.coveredSeconds) / rate;
 }
 
-/** Issues of the same kind (and key) add their numbers. */
+/**
+ * Issues of the same kind (and key and section) add over calls. Failed and unavailable files add: each file
+ * is reported by one call. `uncounted` records add exactly, but its `files` are per call and a file a walk
+ * reads in two calls is in both: the largest of them is kept, a true "at least".
+ */
 export function mergeIssues(a: Issue[], b: Issue[]): Issue[] {
   const out = a.map((i) => ({ ...i }));
+  const sameAs = (x: Issue, y: Issue) =>
+    x.kind === y.kind && ('key' in x ? x.key : null) === ('key' in y ? y.key : null) && ('section' in x ? x.section : null) === ('section' in y ? y.section : null);
   for (const issue of b) {
-    const same = out.find((x) => x.kind === issue.kind && ('key' in x ? x.key : null) === ('key' in issue ? issue.key : null));
+    const same = out.find((x) => sameAs(x, issue));
     if (!same) {
       out.push({ ...issue });
       continue;
     }
-    if ('files' in same && 'files' in issue) same.files += issue.files;
-    if (same.kind === 'uncounted' && issue.kind === 'uncounted') same.records += issue.records;
+    if (same.kind === 'uncounted' && issue.kind === 'uncounted') {
+      same.records += issue.records;
+      same.files = Math.max(same.files, issue.files);
+    } else if ('files' in same && 'files' in issue) same.files += issue.files;
   }
   return out;
 }

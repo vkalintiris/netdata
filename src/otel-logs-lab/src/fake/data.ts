@@ -337,9 +337,9 @@ export class Dataset {
       fields.push(['attributes.error.type', pick(rng, ['timeout', 'connection_refused', 'NullPointerException', 'OOM'])]);
       if (rng() < 0.1) fields.push(['attributes.exception.stacktrace', stackTrace(rng, int(rng, 500, 1200))]);
     }
-    // The wide data has a field with more values than one `stats` call lists by (200): few per file, many
-    // over a day, so its timeline shows `unlisted`.
-    if (this.spec.wide) fields.push(['attributes.shard', `shard-${hour}-${int(rng, 1, 12)}`]);
+    // The wide data has a field with more values than one `stats` call lists by (200): few per file (never
+    // "many"), different per service and hour, so that every call of a day's timeline shows `unlisted`.
+    if (this.spec.wide) fields.push(['attributes.shard', `shard-${hour}-${s.idx}-${int(rng, 1, 12)}`]);
     // In the default data only some of the wide service's records are wide, to keep memory modest.
     if (s.style === 'wide' && (this.spec.wide || rng() < 0.2)) {
       const count = int(rng, 250, 400);
