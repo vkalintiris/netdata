@@ -95,7 +95,7 @@ const valueCount = tuple(nullable(str), count);
 
 const issue = by('kind', {
   source_failed: obj({ kind: literal('source_failed'), files: count, 'detail?': str }),
-  uncounted: obj({ kind: literal('uncounted'), key: str, records: count, files: count, 'section?': literal('timeline', 'values') }),
+  uncounted: obj({ kind: literal('uncounted'), section: literal('timeline', 'values'), key: str, records: count, files: count }),
   remote_unavailable: obj({ kind: literal('remote_unavailable'), files: count, 'detail?': str }),
   budget: obj({ kind: literal('budget'), 'detail?': str }),
   anchor_gone: obj({ kind: literal('anchor_gone'), 'detail?': str }),
@@ -173,11 +173,29 @@ const values = by('countable', {
   false: obj({ key: str, countable: literal(false), distinct_at_least: count }),
 });
 
-const statsAnswer = obj({
+const statsShape = obj({
   'timeline?': obj({ step: num, origin: num, 'by?': str, buckets: arr(bucket) }),
   'values?': arr(values),
   status: windowStatus,
 });
+
+/**
+ * R5's presence rules: `by` on every bucket exactly when the timeline has `by`; `uncounted` and `unlisted`
+ * each on every bucket of the answer or on none.
+ */
+const statsAnswer: Check = (v, p, o) => {
+  statsShape(v, p, o);
+  if (!isObject(v) || !isObject(v.timeline) || !Array.isArray(v.timeline.buckets)) return;
+  const buckets = v.timeline.buckets.filter(isObject);
+  const withBy = 'by' in v.timeline;
+  buckets.forEach((b, i) => {
+    if (('by' in b) !== withBy) o.push(`${p}.timeline.buckets[${i}].by: ${withBy ? 'missing while the timeline has by' : 'present while the timeline has no by'}`);
+  });
+  for (const member of ['uncounted', 'unlisted']) {
+    const n = buckets.filter((b) => member in b).length;
+    if (n > 0 && n < buckets.length) o.push(`${p}.timeline.buckets: ${member} on ${n} of ${buckets.length} buckets`);
+  }
+};
 
 const fieldsAnswer = obj({
   fields: arr(

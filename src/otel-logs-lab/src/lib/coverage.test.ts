@@ -55,6 +55,10 @@ describe('coverage in words', () => {
     const uncounted = { kind: 'uncounted' as const, key: 'attributes.user.id', records: 48211, files: 3 };
     expect(issueWords(uncounted, 'attributes.user.id')).toBe('48,211 records in 3 files could not be counted by user.id: the field has too many values there');
     expect(issueWords(uncounted, 'attributes.other')).toBeNull();
+    // As the plugin sends it (with a section), its files are a lower bound over calls.
+    expect(issueWords({ ...uncounted, section: 'values' }, 'attributes.user.id')).toBe(
+      '48,211 records in at least 3 files could not be counted by user.id: the field has too many values there',
+    );
     expect(issueWords({ kind: 'budget' })).toBe('the walk ended at its time budget');
   });
 });

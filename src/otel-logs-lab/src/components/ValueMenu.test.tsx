@@ -77,4 +77,68 @@ describe('closing', () => {
     await act(async () => root.unmount());
     el.remove();
   });
+
+  it('gives the focus back the moment Escape closes it, so Enter pressed in the same tick reaches the caller', async () => {
+    const el = document.createElement('div');
+    document.body.append(el);
+    const target = document.createElement('div');
+    target.tabIndex = -1;
+    document.body.append(target);
+    const keys: string[] = [];
+    target.addEventListener('keydown', (e) => keys.push(e.key));
+    const root = createRoot(el);
+    let open = true;
+    const render = () =>
+      root.render(
+        <ValueMenu
+          fieldKey="attributes.a"
+          value="x"
+          open={open}
+          at={{ x: 1, y: 1 }}
+          onOpenChange={(o) => {
+            open = o;
+            render();
+          }}
+          returnFocusTo={() => target}
+        />,
+      );
+    await act(async () => render());
+    const menu = document.querySelector<HTMLElement>('[role="menu"]')!;
+    expect(menu.contains(document.activeElement)).toBe(true);
+    act(() => {
+      (document.activeElement ?? menu).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    expect(keys).toEqual(['Enter']);
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+    // Radix's own return of the focus, a task later, does not take it away again.
+    await act(async () => new Promise((r) => setTimeout(r, 10)));
+    expect(document.activeElement).toBe(target);
+    await act(async () => root.unmount());
+    el.remove();
+    target.remove();
+  });
+
+  it('gives the focus back to its trigger at once by default', async () => {
+    const el = document.createElement('div');
+    document.body.append(el);
+    const root = createRoot(el);
+    await act(async () =>
+      root.render(
+        <ValueMenu fieldKey="attributes.a" value="x">
+          <button type="button">x</button>
+        </ValueMenu>,
+      ),
+    );
+    const trigger = el.querySelector('button')!;
+    await act(async () => {
+      trigger.focus();
+      trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    expect(document.querySelector('[role="menu"]')!.contains(document.activeElement)).toBe(true);
+    act(() => void document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+    expect(document.activeElement).toBe(trigger);
+    await act(async () => root.unmount());
+    el.remove();
+  });
 });
