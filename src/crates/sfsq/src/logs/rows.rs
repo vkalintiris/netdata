@@ -1,0 +1,1344 @@
+//! The page-only walk of the `rows` operation: a page of records, by
+//! identity, without the statistics the existing request computes.
+//!
+//! One call reads a part of the question's window (the call's window) in the
+//! page's direction:
+//!
+//! - the files that can hold a row on the page's side of the anchor are put
+//!   in walk order: for a backward page by the newest identity they can hold
+//!   (newest first), for a forward page by the oldest (oldest first). The
+//!   identities come from the files' second ranges, so nothing is opened to
+//!   order them;
+//! - the caller asks for the next files ([`RowsWalk::next_wave`]), makes them
+//!   readable and hands them back ([`RowsWalk::read_wave`]), which reads them
+//!   on the engine's worker pool, several at once. Each file is tested
+//!   against the page's boundary before it is read: once the page holds more
+//!   than `limit` rows, a file whose nearest possible identity is beyond the
+//!   `limit`-th row cannot change the page, and since the files are in walk
+//!   order every file after it cannot either, so the walk ends;
+//! - a part (a sealed file, an indexed chunk, a tail) is evaluated with the
+//!   filter plan over the rows it can still give, and its matches become
+//!   identities ([`FileRows`]); the page keeps the `limit + 1` identities
+//!   nearest the anchor, and the open part or the rows of a tail that serve
+//!   them;
+//! - [`RowsWalk::finish`] reads the rows of the page. When the call stopped
+//!   before every file was read (its budget), only rows that no unread file
+//!   could precede in page order are returned, cut at whole seconds so that
+//!   the next call, which covers the rest of the window, starts at a second.
+//!
+//! The existing request's page (`page.rs`, `engine.rs`) is not used: it
+//! orders by a cursor that changes as files change stage and computes the
+//! statistics of every file it opens. What is shared is below it: the worker
+//! pool, the opening of sources, the readers, the tail scan and the filter
+//! plan.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::Range;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use tokio_util::sync::CancellationToken;
+
+use super::cursor::NS_PER_S;
+use super::fileset::{FileDesc, FileSource, Remaining};
+use super::filter::{Answered, At, FilterPlan, Level, level_of_number, level_of_text};
+use super::identity::{FileRows, PartTimes, RecordId, RowAt};
+use super::open::{self, Opened};
+use super::query::Direction;
+use super::wal_scan::WalScan;
+use super::workers::{Job, Pool, Taken, Units, lock, panic_message};
+
+/// Where a page starts: a place in the order of rows.
+///
+/// A backward and a forward page from the same time anchor with the same
+/// `inclusive` partition the rows around it; from the same id anchor, those
+/// with `inclusive` on exactly one of them do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowsAnchor {
+    /// The place of this identity, which compares by time, file and rank
+    /// whether or not its record still exists. The anchor row is on the page
+    /// only when `inclusive`.
+    Id { id: RecordId, inclusive: bool },
+    /// The place before the rows of instant `ns` (after them when
+    /// `inclusive`): backward takes `< ns` and forward `>= ns`, or with
+    /// `inclusive` backward `<= ns` and forward `> ns`.
+    Time { ns: i64, inclusive: bool },
+}
+
+/// One call of `rows`.
+#[derive(Debug, Clone)]
+pub struct RowsQuery {
+    /// The question's filter.
+    pub plan: FilterPlan,
+    /// The part of the question's window this call reads, in whole seconds.
+    pub window: Range<u32>,
+    pub direction: Direction,
+    pub anchor: Option<RowsAnchor>,
+    /// At least one.
+    pub limit: usize,
+}
+
+/// What the row's `t` is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimeSource {
+    /// The record's own time, or a time the stored data cannot tell from it
+    /// (see [`LogRow::time_source`]).
+    Record,
+    /// The record had no time of its own; its observed time is used.
+    Observed,
+}
+
+/// The derived level of a row (design 2.5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowLevel {
+    Level(Level),
+    /// A severity was sent but is not recognised.
+    Unknown,
+}
+
+/// A row's instrumentation scope.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct RowScope {
+    pub name: Option<String>,
+    pub version: Option<String>,
+    /// Keys without the `scope.attributes.` prefix.
+    pub attributes: Vec<(String, String)>,
+}
+
+/// One record as a page returns it. The stored pairs are split by their
+/// paths: `resource.attributes.*` into `resource`, `scope.*` into `scope`,
+/// the first `severity_text`, `severity_number`, `event_name` and `body`
+/// into their members, and every other pair (attributes, the leaves of a map
+/// or array body, a repeated value of the named fields) into `fields`, in
+/// stored order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogRow {
+    pub id: RecordId,
+    /// Ingest resolves a record's time from `time_unix_nano`, else from
+    /// `observed_time_unix_nano`, else from the clock, and stores the
+    /// observed time as sent (0 when unset). So a row whose time equals its
+    /// set observed time is [`TimeSource::Observed`] (a sender that set both
+    /// to the same instant reads so too); every other row is
+    /// [`TimeSource::Record`], including one stamped by the clock, which the
+    /// stored data cannot tell from a record's own time.
+    pub time_source: TimeSource,
+    /// `None` when unset.
+    pub observed_ns: Option<i64>,
+    /// `None` when unset (all zero) or not stored.
+    pub trace_id: Option<sfst::TraceId>,
+    pub span_id: Option<sfst::SpanId>,
+    /// `None` when zero or not stored.
+    pub flags: Option<u32>,
+    /// `None` when the record has neither `severity_number` nor
+    /// `severity_text`.
+    pub level: Option<RowLevel>,
+    /// Keys without the `resource.attributes.` prefix.
+    pub resource: Vec<(String, String)>,
+    pub scope: RowScope,
+    pub severity_text: Option<String>,
+    /// As stored: text.
+    pub severity_number: Option<String>,
+    pub event_name: Option<String>,
+    /// A body that is one value; a map or array body is in `fields`.
+    pub body: Option<String>,
+    /// The record's other pairs, full stored paths as keys.
+    pub fields: Vec<(String, String)>,
+}
+
+/// The per-row columns of a row as read; `None` for a column the part does
+/// not store.
+#[derive(Debug, Clone, Copy, Default)]
+struct Columns {
+    observed_ns: Option<i64>,
+    trace_id: Option<sfst::TraceId>,
+    span_id: Option<sfst::SpanId>,
+    flags: Option<u32>,
+}
+
+const RESOURCE_PREFIX: &str = "resource.attributes.";
+const SCOPE_ATTRIBUTES_PREFIX: &str = "scope.attributes.";
+
+impl LogRow {
+    fn new(id: RecordId, pairs: Vec<(String, String)>, columns: Columns) -> LogRow {
+        let mut row = LogRow {
+            id,
+            time_source: TimeSource::Record,
+            observed_ns: columns.observed_ns.filter(|&ns| ns != 0),
+            trace_id: columns.trace_id.filter(|id| !id.is_unset()),
+            span_id: columns.span_id.filter(|id| !id.is_unset()),
+            flags: columns.flags.filter(|&flags| flags != 0),
+            level: None,
+            resource: Vec::new(),
+            scope: RowScope::default(),
+            severity_text: None,
+            severity_number: None,
+            event_name: None,
+            body: None,
+            fields: Vec::new(),
+        };
+        if row.observed_ns == Some(id.timestamp_ns) {
+            row.time_source = TimeSource::Observed;
+        }
+
+        for (key, value) in pairs {
+            if let Some(rest) = key.strip_prefix(RESOURCE_PREFIX) {
+                row.resource.push((rest.to_string(), value));
+                continue;
+            }
+            if let Some(rest) = key.strip_prefix(SCOPE_ATTRIBUTES_PREFIX) {
+                row.scope.attributes.push((rest.to_string(), value));
+                continue;
+            }
+            let slot = match key.as_str() {
+                "scope.name" => &mut row.scope.name,
+                "scope.version" => &mut row.scope.version,
+                "severity_text" => &mut row.severity_text,
+                "severity_number" => &mut row.severity_number,
+                "event_name" => &mut row.event_name,
+                "body" => &mut row.body,
+                _ => {
+                    row.fields.push((key, value));
+                    continue;
+                }
+            };
+            // A second value of a named field (not written by ingest) stays
+            // visible among the fields.
+            if slot.is_none() {
+                *slot = Some(value);
+            } else {
+                row.fields.push((key, value));
+            }
+        }
+
+        let by_number = row.severity_number.as_deref().and_then(level_of_number);
+        let by_text = row.severity_text.as_deref().and_then(level_of_text);
+        row.level = match by_number.or(by_text) {
+            Some(level) => Some(RowLevel::Level(level)),
+            None if row.severity_number.is_some() || row.severity_text.is_some() => {
+                Some(RowLevel::Unknown)
+            }
+            None => None,
+        };
+        row
+    }
+}
+
+/// Why a page could not be read.
+#[derive(Debug, thiserror::Error)]
+pub enum RowsError {
+    #[error("the call was cancelled")]
+    Cancelled,
+    /// A part chosen for the page could not be read again for its rows.
+    #[error("reading the rows of the page failed: {0}")]
+    Materialize(String),
+}
+
+/// A page, and what part of the call's window it is exact for.
+#[derive(Debug)]
+pub struct RowsPage {
+    /// In page order: newest first for a backward page, oldest first for a
+    /// forward one.
+    pub rows: Vec<LogRow>,
+    /// The part of the call's window every matching row of which, on the
+    /// page's side of the anchor, is in `rows` or nearer the anchor than the
+    /// first of them: for a backward page from the anchor's second (or the
+    /// window's end) down to `covered.start`, for a forward page from the
+    /// anchor's second (or the window's start) up to `covered.end`.
+    pub covered: Range<u32>,
+    /// The window's far end was reached: no row remains.
+    pub complete: bool,
+    /// The files that can hold rows in the part of the call's window not
+    /// covered.
+    pub remaining: Remaining,
+    /// The walk stopped before every file it needed was read.
+    pub budget_stopped: bool,
+    /// The anchor's file is not among the files of the window; the page
+    /// continued from the anchor's identity as if it existed.
+    pub anchor_gone: bool,
+    /// Files that could not be read, by index of description, with the
+    /// reason. Their rows are missing from the page.
+    pub failed: Vec<(usize, String)>,
+    /// The conditions and the text that read rows in an indexed part.
+    pub searched: Vec<At>,
+    /// The files read (not counting those found unable to contribute
+    /// before being read).
+    pub opened: usize,
+    direction: Direction,
+    window: Range<u32>,
+}
+
+impl RowsPage {
+    /// Keep the first `n` rows (a byte budget ended the page there): the
+    /// page then continues after the last row kept.
+    pub fn keep(&mut self, n: usize, files: &[FileDesc]) {
+        if n >= self.rows.len() {
+            return;
+        }
+        self.rows.truncate(n);
+        let Some(last) = self.rows.last() else {
+            return;
+        };
+        self.covered = covered_to_row(self.direction, &self.covered, last.id.timestamp_ns);
+        self.complete = false;
+        self.budget_stopped = false;
+        self.remaining = remaining(files, self.direction, &self.window, &self.covered);
+    }
+}
+
+/// The covered part when the page ends at a row of time `t`: the whole
+/// seconds on the anchor's side of that row's second.
+fn covered_to_row(direction: Direction, covered: &Range<u32>, t: i64) -> Range<u32> {
+    let second = seconds_floor(t);
+    match direction {
+        Direction::Backward => (second + 1).min(covered.end)..covered.end,
+        Direction::Forward => covered.start..second.max(covered.start),
+    }
+}
+
+fn seconds_floor(ns: i64) -> u32 {
+    u32::try_from(ns.div_euclid(NS_PER_S)).unwrap_or(if ns < 0 { 0 } else { u32::MAX })
+}
+
+fn seconds_ceil(ns: i64) -> u32 {
+    let floor = seconds_floor(ns);
+    if i64::from(floor) * NS_PER_S == ns {
+        floor
+    } else {
+        floor.saturating_add(1)
+    }
+}
+
+/// The files that can hold rows in the part of `window` not covered.
+fn remaining(
+    files: &[FileDesc],
+    direction: Direction,
+    window: &Range<u32>,
+    covered: &Range<u32>,
+) -> Remaining {
+    let rest = match direction {
+        Direction::Backward => window.start..covered.start,
+        Direction::Forward => covered.end..window.end,
+    };
+    let mut remaining = Remaining::default();
+    for file in files {
+        if file_registry::range_overlaps(&rest, file.min_s, file.max_s) {
+            remaining.files += 1;
+            remaining.bytes += file.bytes;
+        }
+    }
+    remaining
+}
+
+/// The rows a page can take: the call's window, narrowed by the anchor.
+#[derive(Debug, Clone)]
+struct PageSide {
+    direction: Direction,
+    /// `[lo, hi)` in nanoseconds.
+    lo: i64,
+    hi: i64,
+    anchor: Option<RowsAnchor>,
+}
+
+impl PageSide {
+    fn new(query: &RowsQuery) -> PageSide {
+        let mut lo = i64::from(query.window.start) * NS_PER_S;
+        let mut hi = i64::from(query.window.end) * NS_PER_S;
+        match (query.direction, query.anchor) {
+            (_, None) => {}
+            (Direction::Backward, Some(RowsAnchor::Id { id, .. })) => {
+                hi = hi.min(id.timestamp_ns.saturating_add(1));
+            }
+            (Direction::Backward, Some(RowsAnchor::Time { ns, inclusive })) => {
+                hi = hi.min(if inclusive { ns.saturating_add(1) } else { ns });
+            }
+            (Direction::Forward, Some(RowsAnchor::Id { id, .. })) => lo = lo.max(id.timestamp_ns),
+            (Direction::Forward, Some(RowsAnchor::Time { ns, inclusive })) => {
+                lo = lo.max(if inclusive { ns.saturating_add(1) } else { ns });
+            }
+        }
+        PageSide {
+            direction: query.direction,
+            lo,
+            hi,
+            anchor: query.anchor,
+        }
+    }
+
+    /// Whether a row of identity `id` is on the page's side.
+    fn holds(&self, id: &RecordId) -> bool {
+        if id.timestamp_ns < self.lo || id.timestamp_ns >= self.hi {
+            return false;
+        }
+        match (self.direction, self.anchor) {
+            (
+                Direction::Backward,
+                Some(RowsAnchor::Id {
+                    id: anchor,
+                    inclusive,
+                }),
+            ) => *id < anchor || (inclusive && *id == anchor),
+            (
+                Direction::Forward,
+                Some(RowsAnchor::Id {
+                    id: anchor,
+                    inclusive,
+                }),
+            ) => *id > anchor || (inclusive && *id == anchor),
+            // The window's bounds hold a time anchor.
+            _ => true,
+        }
+    }
+
+    /// Whether `a` is nearer the anchor than `b`.
+    fn nearer(&self, a: &RecordId, b: &RecordId) -> bool {
+        match self.direction {
+            Direction::Backward => a > b,
+            Direction::Forward => a < b,
+        }
+    }
+
+    /// The times `[first, last]` a file can hold on the page's side, from its
+    /// second range; `None` when it holds none there.
+    fn span(&self, file: &FileDesc) -> Option<(i64, i64)> {
+        let first = (i64::from(file.min_s) * NS_PER_S).max(self.lo);
+        let last = ((i64::from(file.max_s) + 1) * NS_PER_S - 1).min(self.hi - 1);
+        if first > last {
+            return None;
+        }
+        // Every identity of the file at those times on the anchor's far side.
+        if let Some(RowsAnchor::Id {
+            id: anchor,
+            inclusive,
+        }) = self.anchor
+        {
+            let nearest = match self.direction {
+                Direction::Backward => RecordId {
+                    timestamp_ns: first,
+                    file: file.id,
+                    rank: 0,
+                },
+                Direction::Forward => RecordId {
+                    timestamp_ns: last,
+                    file: file.id,
+                    rank: u32::MAX,
+                },
+            };
+            let beyond = match (self.direction, inclusive) {
+                (Direction::Backward, false) => nearest >= anchor,
+                (Direction::Backward, true) => nearest > anchor,
+                (Direction::Forward, false) => nearest <= anchor,
+                (Direction::Forward, true) => nearest < anchor,
+            };
+            if beyond {
+                return None;
+            }
+        }
+        Some((first, last))
+    }
+
+    /// The identity of a file nearest the anchor it can hold, from its span:
+    /// what the walk orders by and tests against the boundary.
+    fn key(&self, file: &FileDesc, (first, last): (i64, i64)) -> RecordId {
+        match self.direction {
+            Direction::Backward => RecordId {
+                timestamp_ns: last,
+                file: file.id,
+                rank: u32::MAX,
+            },
+            Direction::Forward => RecordId {
+                timestamp_ns: first,
+                file: file.id,
+                rank: 0,
+            },
+        }
+    }
+
+    /// Whether a file whose nearest identity is `key` cannot give a row
+    /// nearer the anchor than `boundary`.
+    fn beyond(&self, key: &RecordId, boundary: &RecordId) -> bool {
+        self.nearer(boundary, key)
+    }
+
+    /// The window a part is evaluated over: the page's side, narrowed to the
+    /// rows not beyond `boundary`, in whole seconds (a window of whole
+    /// seconds is answered from the per-second counts, not the timestamps).
+    fn evaluation_window(&self, boundary: Option<RecordId>) -> Range<i64> {
+        let (mut lo, mut hi) = (self.lo, self.hi);
+        if let Some(boundary) = boundary {
+            match self.direction {
+                Direction::Backward => lo = lo.max(boundary.timestamp_ns),
+                Direction::Forward => hi = hi.min(boundary.timestamp_ns + 1),
+            }
+        }
+        let lo = i64::from(seconds_floor(lo)) * NS_PER_S;
+        let hi = i64::from(seconds_ceil(hi)) * NS_PER_S;
+        lo..hi
+    }
+}
+
+/// Where a row of the page is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Slot {
+    /// The index of the file's description.
+    file: usize,
+    part: usize,
+    position: u32,
+}
+
+/// What serves the rows of a part that holds a row of the page: the open
+/// part, read again for its rows, or the rows of a tail, taken from its scan.
+enum Held {
+    Indexed(Opened),
+    Tail(HashMap<u32, LogRow>),
+}
+
+/// The page as files fold into it: the `limit + 1` identities nearest the
+/// anchor, and what serves their rows.
+struct RunningPage {
+    direction: Direction,
+    limit: usize,
+    slots: BTreeMap<RecordId, Slot>,
+    held: HashMap<(usize, usize), Held>,
+}
+
+impl RunningPage {
+    fn bound(&self) -> usize {
+        self.limit + 1
+    }
+
+    /// The `limit`-th nearest identity once the page holds more than `limit`:
+    /// no row beyond it can be on the page, and one more row is known.
+    fn boundary(&self) -> Option<RecordId> {
+        if self.slots.len() <= self.limit {
+            return None;
+        }
+        let nth = match self.direction {
+            Direction::Backward => self.slots.keys().nth_back(self.limit - 1),
+            Direction::Forward => self.slots.keys().nth(self.limit - 1),
+        };
+        nth.copied()
+    }
+
+    fn add(&mut self, read: FileRead) {
+        for (id, slot) in read.candidates {
+            self.slots.insert(id, slot);
+        }
+        while self.slots.len() > self.bound() {
+            match self.direction {
+                Direction::Backward => self.slots.pop_first(),
+                Direction::Forward => self.slots.pop_last(),
+            };
+        }
+        let mut used: HashSet<(usize, usize)> = HashSet::new();
+        for slot in self.slots.values() {
+            used.insert((slot.file, slot.part));
+        }
+        for (key, held) in read.held {
+            if used.contains(&key) {
+                self.held.insert(key, held);
+            }
+        }
+        self.held.retain(|key, _| used.contains(key));
+    }
+
+    /// The identities in page order, nearest the anchor first.
+    fn in_page_order(&self) -> Vec<(RecordId, Slot)> {
+        let mut out = Vec::with_capacity(self.slots.len());
+        match self.direction {
+            Direction::Backward => {
+                for (id, slot) in self.slots.iter().rev() {
+                    out.push((*id, *slot));
+                }
+            }
+            Direction::Forward => {
+                for (id, slot) in &self.slots {
+                    out.push((*id, *slot));
+                }
+            }
+        }
+        out
+    }
+}
+
+/// What reading one file gave.
+#[derive(Default)]
+struct FileRead {
+    candidates: Vec<(RecordId, Slot)>,
+    held: Vec<((usize, usize), Held)>,
+    searched: Vec<At>,
+}
+
+/// What the walk's workers share.
+struct WalkShared {
+    side: PageSide,
+    plan: FilterPlan,
+    limit: usize,
+    page: Mutex<RunningPage>,
+    opened: AtomicUsize,
+}
+
+/// Where a file of the walk order is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum State {
+    /// Not read: it may hold rows nearer the anchor than any unread file
+    /// after it.
+    Pending,
+    /// Read, failed, or found unable to contribute.
+    Done,
+}
+
+/// One call's walk over its files (see the module docs).
+pub struct RowsWalk {
+    shared: Arc<WalkShared>,
+    /// Indices of descriptions in walk order.
+    order: Vec<usize>,
+    /// Per position of `order`: the file's span on the page's side and its
+    /// nearest identity.
+    spans: Vec<(i64, i64)>,
+    keys: Vec<RecordId>,
+    state: Vec<State>,
+    /// The first position of `order` not yet handed out.
+    next: usize,
+    /// The positions of the files handed out by the last
+    /// [`next_wave`](Self::next_wave), by index of description.
+    wave: HashMap<usize, usize>,
+    waves: usize,
+    failed: Vec<(usize, String)>,
+    searched: Vec<At>,
+    anchor_gone: bool,
+    window: Range<u32>,
+}
+
+impl RowsWalk {
+    /// The walk over `files`, the descriptions of every file of the call's
+    /// window.
+    pub fn new(files: &[FileDesc], query: RowsQuery) -> RowsWalk {
+        let side = PageSide::new(&query);
+
+        let mut entries: Vec<(RecordId, usize, (i64, i64))> = Vec::new();
+        for (i, file) in files.iter().enumerate() {
+            if let Some(span) = side.span(file) {
+                entries.push((side.key(file, span), i, span));
+            }
+        }
+        match side.direction {
+            Direction::Backward => entries.sort_by_key(|e| std::cmp::Reverse(e.0)),
+            Direction::Forward => entries.sort_by_key(|e| e.0),
+        }
+        let mut order = Vec::with_capacity(entries.len());
+        let mut spans = Vec::with_capacity(entries.len());
+        let mut keys = Vec::with_capacity(entries.len());
+        for (key, i, span) in entries {
+            order.push(i);
+            spans.push(span);
+            keys.push(key);
+        }
+
+        let anchor_gone = match query.anchor {
+            Some(RowsAnchor::Id { id: anchor, .. })
+                if anchor.timestamp_ns >= i64::from(query.window.start) * NS_PER_S
+                    && anchor.timestamp_ns < i64::from(query.window.end) * NS_PER_S =>
+            {
+                let mut found = false;
+                for file in files {
+                    if file.id == anchor.file {
+                        found = true;
+                        break;
+                    }
+                }
+                !found
+            }
+            _ => false,
+        };
+
+        let state = vec![State::Pending; order.len()];
+        RowsWalk {
+            shared: Arc::new(WalkShared {
+                page: Mutex::new(RunningPage {
+                    direction: side.direction,
+                    limit: query.limit.max(1),
+                    slots: BTreeMap::new(),
+                    held: HashMap::new(),
+                }),
+                side,
+                plan: query.plan,
+                limit: query.limit.max(1),
+                opened: AtomicUsize::new(0),
+            }),
+            order,
+            spans,
+            keys,
+            state,
+            next: 0,
+            wave: HashMap::new(),
+            waves: 0,
+            failed: Vec::new(),
+            searched: Vec::new(),
+            anchor_gone,
+            window: query.window,
+        }
+    }
+
+    /// How many files a wave takes at most: the engine's worker count.
+    pub fn wave_size() -> usize {
+        Pool::shared().threads()
+    }
+
+    /// The files that can hold a row on the page's side, in walk order.
+    pub fn len(&self) -> usize {
+        self.order.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.order.is_empty()
+    }
+
+    /// The next files to read, at most `max`, as indices of descriptions;
+    /// empty when the walk has ended (every file handed out, or the rest
+    /// cannot change the page).
+    ///
+    /// A wave takes the files whose spans overlap the span of the files
+    /// already in it (they can all hold rows near the anchor), and files
+    /// wholly beyond them only up to an allowance: none in the first wave;
+    /// later, as many as the rows still missing need at the rate of rows per
+    /// file read so far, and `max` when no file read has given a row, so that
+    /// a filter that matches rarely is read in parallel.
+    pub fn next_wave(&mut self, max: usize) -> Vec<usize> {
+        self.wave.clear();
+        let (boundary, found, bound) = {
+            let page = lock(&self.shared.page);
+            (page.boundary(), page.slots.len(), page.bound())
+        };
+        let side = &self.shared.side;
+        let read = self.shared.opened.load(Ordering::Relaxed);
+        let allowance = if self.waves == 0 {
+            1
+        } else if found == 0 {
+            max
+        } else {
+            (bound.saturating_sub(found) * read)
+                .div_ceil(found)
+                .clamp(1, max.max(1))
+        };
+
+        let mut wave = Vec::new();
+        // Backward: the oldest time of the wave's files; forward: the newest.
+        let mut reach: Option<i64> = None;
+        while self.next < self.order.len() && wave.len() < max.max(1) {
+            let position = self.next;
+            if let Some(boundary) = &boundary
+                && side.beyond(&self.keys[position], boundary)
+            {
+                // Every file after it in walk order is beyond the boundary too.
+                for state in &mut self.state[position..] {
+                    *state = State::Done;
+                }
+                self.next = self.order.len();
+                break;
+            }
+            let (first, last) = self.spans[position];
+            if let Some(reach) = reach {
+                let disjoint = match side.direction {
+                    Direction::Backward => last < reach,
+                    Direction::Forward => first > reach,
+                };
+                if disjoint && wave.len() >= allowance {
+                    break;
+                }
+            }
+            reach = Some(match (side.direction, reach) {
+                (Direction::Backward, Some(r)) => r.min(first),
+                (Direction::Backward, None) => first,
+                (Direction::Forward, Some(r)) => r.max(last),
+                (Direction::Forward, None) => last,
+            });
+            self.wave.insert(self.order[position], position);
+            wave.push(self.order[position]);
+            self.next += 1;
+        }
+        if !wave.is_empty() {
+            self.waves += 1;
+        }
+        wave
+    }
+
+    /// Read the files of the last wave: `sources` are those made readable,
+    /// `unread` those that could not be (the caller reports them). Files are
+    /// read on the engine's worker pool; none is started once `deadline` has
+    /// passed, and those left unread keep the walk from covering what they
+    /// could hold. Returns [`RowsError::Cancelled`] when `cancel` fired.
+    pub fn read_wave(
+        &mut self,
+        sources: Vec<(usize, FileSource)>,
+        unread: &[usize],
+        deadline: Option<Instant>,
+        cancel: &CancellationToken,
+    ) -> Result<(), RowsError> {
+        for i in unread {
+            if let Some(&position) = self.wave.get(i) {
+                self.state[position] = State::Done;
+            }
+        }
+        if sources.is_empty() {
+            return Ok(());
+        }
+
+        let total = sources.len();
+        let mut done = Vec::with_capacity(total);
+        for _ in 0..total {
+            done.push(AtomicBool::new(false));
+        }
+        let job = Arc::new(WaveJob {
+            walk: Arc::clone(&self.shared),
+            sources,
+            done,
+            failed: Mutex::new(Vec::new()),
+            searched: Mutex::new(Vec::new()),
+            deadline,
+            cancel: cancel.clone(),
+            stop: cancel.child_token(),
+            units: Units::new(total),
+        });
+        Pool::shared().submit(Arc::clone(&job) as Arc<dyn Job>);
+        job.units.wait();
+        if cancel.is_cancelled() {
+            return Err(RowsError::Cancelled);
+        }
+
+        for (unit, (i, _)) in job.sources.iter().enumerate() {
+            if job.done[unit].load(Ordering::Relaxed)
+                && let Some(&position) = self.wave.get(i)
+            {
+                self.state[position] = State::Done;
+            }
+        }
+        self.failed.extend(std::mem::take(&mut *lock(&job.failed)));
+        for at in std::mem::take(&mut *lock(&job.searched)) {
+            if !self.searched.contains(&at) {
+                self.searched.push(at);
+            }
+        }
+        Ok(())
+    }
+
+    /// The page: its rows read, and what it covers. `files` are the
+    /// descriptions the walk was made from.
+    pub fn finish(self, files: &[FileDesc]) -> Result<RowsPage, RowsError> {
+        let side = self.shared.side.clone();
+        let direction = side.direction;
+        let mut first_pending = None;
+        for (position, state) in self.state.iter().enumerate() {
+            if *state == State::Pending {
+                first_pending = Some(position);
+                break;
+            }
+        }
+        // Rows nearer the anchor than every unread file's nearest identity are
+        // final; whole seconds of them are returned, so that the next call
+        // starts at a second.
+        let edge = first_pending.map(|position| self.keys[position]);
+
+        let (slots, held, limit) = {
+            let mut page = lock(&self.shared.page);
+            let held = std::mem::take(&mut page.held);
+            (page.in_page_order(), held, page.limit)
+        };
+        let opened = self.shared.opened.load(Ordering::Relaxed);
+
+        let mut kept: Vec<(RecordId, Slot)> = Vec::with_capacity(slots.len());
+        for (id, slot) in slots {
+            if let Some(edge) = &edge {
+                let edge_second = seconds_floor(edge.timestamp_ns);
+                let row_second = seconds_floor(id.timestamp_ns);
+                let whole = match direction {
+                    Direction::Backward => row_second > edge_second,
+                    Direction::Forward => row_second < edge_second,
+                };
+                if !whole {
+                    break;
+                }
+            }
+            kept.push((id, slot));
+        }
+
+        let anchor_end = match direction {
+            Direction::Backward => seconds_ceil(side.hi).max(self.window.start),
+            Direction::Forward => seconds_floor(side.lo).min(self.window.end),
+        };
+        let whole = match direction {
+            Direction::Backward => self.window.start..anchor_end,
+            Direction::Forward => anchor_end..self.window.end,
+        };
+        let (covered, complete, budget_stopped) = if kept.len() > limit {
+            kept.truncate(limit);
+            let t = kept[limit - 1].0.timestamp_ns;
+            (covered_to_row(direction, &whole, t), false, false)
+        } else if let Some(edge) = &edge {
+            let second = seconds_floor(edge.timestamp_ns);
+            let covered = match direction {
+                Direction::Backward => (second + 1).min(whole.end)..whole.end,
+                Direction::Forward => whole.start..second.max(whole.start),
+            };
+            (covered, false, true)
+        } else {
+            (whole, true, false)
+        };
+
+        let rows = materialize(kept, held)?;
+        let remaining = remaining(files, direction, &self.window, &covered);
+        let mut failed = self.failed;
+        failed.sort_by_key(|(i, _)| *i);
+        let mut searched = self.searched;
+        searched.sort_by_key(|at| match at {
+            At::Window => 0,
+            At::Condition(i) => i + 1,
+            At::Text => usize::MAX,
+        });
+        Ok(RowsPage {
+            rows,
+            covered,
+            complete,
+            remaining,
+            budget_stopped,
+            anchor_gone: self.anchor_gone,
+            failed,
+            searched,
+            opened,
+            direction,
+            window: self.window,
+        })
+    }
+}
+
+/// One wave of files on the worker pool: a unit per file.
+struct WaveJob {
+    walk: Arc<WalkShared>,
+    sources: Vec<(usize, FileSource)>,
+    /// Per unit: read, failed, or found unable to contribute.
+    done: Vec<AtomicBool>,
+    failed: Mutex<Vec<(usize, String)>>,
+    searched: Mutex<Vec<At>>,
+    deadline: Option<Instant>,
+    cancel: CancellationToken,
+    /// Fires with `cancel`, and at the deadline: no unit starts after it.
+    stop: CancellationToken,
+    units: Units,
+}
+
+impl Job for WaveJob {
+    fn take(&self) -> Option<Taken> {
+        if let Some(deadline) = self.deadline
+            && Instant::now() >= deadline
+        {
+            self.stop.cancel();
+        }
+        self.units.take(&self.stop)
+    }
+
+    fn run(&self, unit: usize, _worker: usize) {
+        if !self.cancel.is_cancelled() {
+            let (index, source) = &self.sources[unit];
+            match catch_unwind(AssertUnwindSafe(|| self.read(*index, source))) {
+                Ok(Ok(())) => {}
+                Ok(Err(reason)) => lock(&self.failed).push((*index, reason)),
+                Err(payload) => lock(&self.failed).push((
+                    *index,
+                    format!("reading it panicked: {}", panic_message(&*payload)),
+                )),
+            }
+            self.done[unit].store(true, Ordering::Relaxed);
+        }
+        self.units.finish();
+    }
+}
+
+impl WaveJob {
+    fn read(&self, index: usize, source: &FileSource) -> Result<(), String> {
+        let walk = &self.walk;
+        let boundary = lock(&walk.page).boundary();
+        if let Some(boundary) = &boundary
+            && let Some(span) = walk.side.span(&source.file)
+            && walk
+                .side
+                .beyond(&walk.side.key(&source.file, span), boundary)
+        {
+            return Ok(());
+        }
+        walk.opened.fetch_add(1, Ordering::Relaxed);
+        let read = read_file(
+            &walk.side,
+            &walk.plan,
+            walk.limit + 1,
+            index,
+            source,
+            boundary,
+        )?;
+        lock(&self.searched).extend(read.searched.iter().copied());
+        lock(&walk.page).add(read);
+        Ok(())
+    }
+}
+
+/// Read one file: its matches on the page's side, nearest the anchor first,
+/// at most `bound` per part, with their identities.
+fn read_file(
+    side: &PageSide,
+    plan: &FilterPlan,
+    bound: usize,
+    index: usize,
+    source: &FileSource,
+    boundary: Option<RecordId>,
+) -> Result<FileRead, String> {
+    let plan = plan.with_window(side.evaluation_window(boundary));
+    let mut out = FileRead::default();
+    // A chunk's rank counts the rows of its time in the chunks before it and
+    // a tail's in every chunk, so a write-ahead file needs every chunk's
+    // times; a sealed file's only when it has a match.
+    let all_times = source.indexed.len() > 1 || source.tail.is_some();
+
+    // Per indexed part: its matches, its times when read, and the open part
+    // when it has a match.
+    let mut matches: Vec<Vec<u32>> = Vec::with_capacity(source.indexed.len());
+    let mut times_of: Vec<Option<Vec<i64>>> = Vec::with_capacity(source.indexed.len());
+    let mut opens: Vec<Option<Opened>> = Vec::with_capacity(source.indexed.len());
+    for part in &source.indexed {
+        let describe = || part.source.describe();
+        let opened = open::try_open(&part.source)
+            .map_err(|e| format!("{}: cannot open: {e}", describe()))?;
+        let (matched, times) = {
+            let contents = opened
+                .read()
+                .map_err(|e| format!("{}: cannot read: {e}", describe()))?;
+            let reader = sfst::IndexReader::open_bytes(contents.bytes())
+                .map_err(|e| format!("{}: {e}", describe()))?;
+            let found = plan
+                .evaluate_indexed(&reader)
+                .map_err(|e| format!("{}: {e}", describe()))?;
+            for (at, answered) in found.answers() {
+                if answered == Answered::Rows {
+                    out.searched.push(at);
+                }
+            }
+            let matched = found.matched().to_vec();
+            let times = if all_times || !matched.is_empty() {
+                let times = reader
+                    .load_timestamps()
+                    .map_err(|e| format!("{}: {e}", describe()))?;
+                Some(times.as_slice().to_vec())
+            } else {
+                None
+            };
+            (matched, times)
+        };
+        opens.push((!matched.is_empty()).then_some(opened));
+        matches.push(matched);
+        times_of.push(times);
+    }
+
+    let tail = match &source.tail {
+        Some(tail) => {
+            let scan = WalScan::scan_flattened_range_with_ids(&tail.path, tail.range)
+                .map_err(|e| format!("{}: the write-ahead tail: {e}", tail.path.display()))?;
+            let found = plan
+                .evaluate_tail(&scan)
+                .map_err(|e| format!("{}: the write-ahead tail: {e}", tail.path.display()))?;
+            let matched = found.matched().to_vec();
+            let times = scan.timestamps();
+            Some((scan, matched, times))
+        }
+        None => None,
+    };
+
+    let mut any = false;
+    for matched in &matches {
+        any |= !matched.is_empty();
+    }
+    if let Some((_, matched, _)) = &tail {
+        any |= !matched.is_empty();
+    }
+    if !any {
+        return Ok(out);
+    }
+
+    let mut part_times = Vec::with_capacity(matches.len() + 1);
+    for times in &times_of {
+        match times {
+            Some(times) => part_times.push(PartTimes::Indexed(times)),
+            // Only a sealed file without a match lacks its times, and it has
+            // no row to rank.
+            None => return Ok(out),
+        }
+    }
+    if let Some((_, _, times)) = &tail {
+        part_times.push(PartTimes::Tail(times));
+    }
+    let rows = FileRows::new(source.file.id, part_times);
+
+    for (p, matched) in matches.iter().enumerate() {
+        // Within a part identities rise with positions: walk from the end
+        // nearest the anchor and stop at the first row beyond the boundary.
+        let n = matched.len();
+        let mut taken = 0;
+        for k in 0..n {
+            let position = match side.direction {
+                Direction::Backward => matched[n - 1 - k],
+                Direction::Forward => matched[k],
+            };
+            let id = rows.id(RowAt { part: p, position }).ok_or_else(|| {
+                format!("a matched row has no identity (part {p}, row {position})")
+            })?;
+            if !side.holds(&id) {
+                continue;
+            }
+            if let Some(boundary) = &boundary
+                && side.nearer(boundary, &id)
+            {
+                break;
+            }
+            out.candidates.push((
+                id,
+                Slot {
+                    file: index,
+                    part: p,
+                    position,
+                },
+            ));
+            taken += 1;
+            if taken == bound {
+                break;
+            }
+        }
+        if let Some(opened) = opens[p].take() {
+            out.held.push(((index, p), Held::Indexed(opened)));
+        }
+    }
+
+    if let Some((scan, matched, _)) = &tail {
+        let p = matches.len();
+        let ids = rows
+            .part_ids(p)
+            .ok_or_else(|| "the write-ahead tail has no identities".to_string())?;
+        let mut found: Vec<(RecordId, u32)> = Vec::new();
+        for &position in matched {
+            let id = ids[position as usize];
+            if !side.holds(&id) {
+                continue;
+            }
+            if let Some(boundary) = &boundary
+                && side.nearer(boundary, &id)
+            {
+                continue;
+            }
+            found.push((id, position));
+        }
+        match side.direction {
+            Direction::Backward => found.sort_by_key(|e| std::cmp::Reverse(e.0)),
+            Direction::Forward => found.sort_by_key(|e| e.0),
+        }
+        found.truncate(bound);
+
+        let mut positions = Vec::with_capacity(found.len());
+        for (_, position) in &found {
+            positions.push(*position);
+        }
+        let materialized = scan.materialize_rows(&positions);
+        let mut kept = HashMap::with_capacity(found.len());
+        for ((id, position), row) in found.into_iter().zip(materialized) {
+            let columns = match scan.row_columns(position) {
+                Some(c) => Columns {
+                    observed_ns: Some(c.observed_ns),
+                    trace_id: Some(c.trace_id),
+                    span_id: Some(c.span_id),
+                    flags: Some(c.flags),
+                },
+                None => Columns::default(),
+            };
+            kept.insert(position, LogRow::new(id, row.fields, columns));
+            out.candidates.push((
+                id,
+                Slot {
+                    file: index,
+                    part: p,
+                    position,
+                },
+            ));
+        }
+        if !kept.is_empty() {
+            out.held.push(((index, p), Held::Tail(kept)));
+        }
+    }
+    Ok(out)
+}
+
+/// The rows of `kept`, in its order, from what serves them.
+/// The rows of an indexed part to read: identity and position.
+type PartRows = Vec<(RecordId, u32)>;
+
+fn materialize(
+    kept: Vec<(RecordId, Slot)>,
+    mut held: HashMap<(usize, usize), Held>,
+) -> Result<Vec<LogRow>, RowsError> {
+    // The rows of each indexed part, read at once on the pool.
+    let mut groups: Vec<((usize, usize), PartRows)> = Vec::new();
+    let mut group_of: HashMap<(usize, usize), usize> = HashMap::new();
+    for (id, slot) in &kept {
+        let key = (slot.file, slot.part);
+        if let Some(Held::Indexed(_)) = held.get(&key) {
+            let g = *group_of.entry(key).or_insert_with(|| {
+                groups.push((key, Vec::new()));
+                groups.len() - 1
+            });
+            groups[g].1.push((*id, slot.position));
+        }
+    }
+    let mut jobs = Vec::with_capacity(groups.len());
+    for (key, rows) in groups {
+        let Some(Held::Indexed(opened)) = held.remove(&key) else {
+            continue;
+        };
+        jobs.push((opened, rows));
+    }
+    let read = ReadJob::run(jobs)?;
+
+    let mut by_id: HashMap<RecordId, LogRow> = HashMap::with_capacity(kept.len());
+    for row in read {
+        by_id.insert(row.id, row);
+    }
+    let mut rows = Vec::with_capacity(kept.len());
+    for (id, slot) in kept {
+        let row = match by_id.remove(&id) {
+            Some(row) => row,
+            None => match held.get_mut(&(slot.file, slot.part)) {
+                Some(Held::Tail(tail)) => tail.remove(&slot.position).ok_or_else(|| {
+                    RowsError::Materialize(format!("a tail row of the page was not kept: {id:?}"))
+                })?,
+                _ => {
+                    return Err(RowsError::Materialize(format!(
+                        "a row of the page has no part to read it from: {id:?}"
+                    )));
+                }
+            },
+        };
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
+/// The rows of one part, or why they could not be read.
+type PartRead = Result<Vec<LogRow>, String>;
+
+/// The rows of the page's indexed parts, read on the worker pool: a unit per
+/// part.
+struct ReadJob {
+    parts: Vec<(Opened, PartRows)>,
+    /// Per part, once read.
+    results: Vec<Mutex<Option<PartRead>>>,
+    cancel: CancellationToken,
+    units: Units,
+}
+
+impl ReadJob {
+    fn run(parts: Vec<(Opened, PartRows)>) -> Result<Vec<LogRow>, RowsError> {
+        if parts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let total = parts.len();
+        let mut results = Vec::with_capacity(total);
+        for _ in 0..total {
+            results.push(Mutex::new(None));
+        }
+        let job = Arc::new(ReadJob {
+            parts,
+            results,
+            cancel: CancellationToken::new(),
+            units: Units::new(total),
+        });
+        Pool::shared().submit(Arc::clone(&job) as Arc<dyn Job>);
+        job.units.wait();
+
+        let mut rows = Vec::new();
+        for result in &job.results {
+            match lock(result).take() {
+                Some(Ok(part)) => rows.extend(part),
+                Some(Err(e)) => return Err(RowsError::Materialize(e)),
+                None => {
+                    return Err(RowsError::Materialize(
+                        "a part of the page was not read".to_string(),
+                    ));
+                }
+            }
+        }
+        Ok(rows)
+    }
+}
+
+impl Job for ReadJob {
+    fn take(&self) -> Option<Taken> {
+        self.units.take(&self.cancel)
+    }
+
+    fn run(&self, unit: usize, _worker: usize) {
+        let (opened, rows) = &self.parts[unit];
+        let result = match catch_unwind(AssertUnwindSafe(|| read_rows(opened, rows))) {
+            Ok(result) => result.map_err(|e| e.to_string()),
+            Err(payload) => Err(format!(
+                "reading the rows panicked: {}",
+                panic_message(&*payload)
+            )),
+        };
+        *lock(&self.results[unit]) = Some(result);
+        self.units.finish();
+    }
+}
+
+/// The rows at `rows` (identity and position) of an indexed part, with their
+/// per-row columns.
+fn read_rows(opened: &Opened, rows: &[(RecordId, u32)]) -> Result<Vec<LogRow>, sfst::Error> {
+    let contents = opened.read()?;
+    let reader = sfst::IndexReader::open_bytes(contents.bytes())?;
+    let mut at = Vec::with_capacity(rows.len());
+    for (id, position) in rows {
+        at.push((*position, id.timestamp_ns));
+    }
+    let materialized = reader.materialize_rows_at(&at)?;
+
+    let table = reader.columns_table();
+    let observed = match table.contains(sfst::ObservedTimestamps::NAME) {
+        true => Some(reader.observed_timestamps()?),
+        false => None,
+    };
+    let trace_ids = match table.contains(sfst::TraceIds::NAME) {
+        true => Some(reader.trace_ids()?),
+        false => None,
+    };
+    let span_ids = match table.contains(sfst::SpanIds::NAME) {
+        true => Some(reader.span_ids()?),
+        false => None,
+    };
+    let flags = match table.contains(sfst::Flags::NAME) {
+        true => Some(reader.flags()?),
+        false => None,
+    };
+
+    let mut out = Vec::with_capacity(rows.len());
+    for ((id, position), row) in rows.iter().zip(materialized) {
+        let p = *position as usize;
+        let columns = Columns {
+            observed_ns: observed.as_ref().and_then(|c| c.0.get(p).copied()),
+            trace_id: trace_ids
+                .as_ref()
+                .and_then(|c| (p < c.len()).then(|| c.get(p))),
+            span_id: span_ids
+                .as_ref()
+                .and_then(|c| (p < c.len()).then(|| c.get(p))),
+            flags: flags.as_ref().and_then(|c| c.0.get(p).copied()),
+        };
+        out.push(LogRow::new(*id, row.fields, columns));
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests;

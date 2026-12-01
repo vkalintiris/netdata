@@ -130,6 +130,16 @@ impl FilterPlan {
         self.window_ns.clone()
     }
 
+    /// The same plan over a narrower window in nanoseconds: what a page
+    /// evaluates a part over once it knows which rows it can still take.
+    pub fn with_window(&self, window_ns: Range<i64>) -> FilterPlan {
+        FilterPlan {
+            window_ns,
+            conditions: self.conditions.clone(),
+            text: self.text.clone(),
+        }
+    }
+
     /// The key of each condition, in the order of the query.
     pub fn keys(&self) -> impl Iterator<Item = &str> {
         self.conditions.iter().map(|c| c.key.as_str())
