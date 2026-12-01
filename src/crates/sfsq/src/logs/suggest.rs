@@ -38,7 +38,6 @@ use tokio_util::sync::CancellationToken;
 use super::fileset::{FileDesc, FileSource, Selection, select_newest};
 use super::filter::Level;
 use super::open;
-use super::wal_scan::WalScan;
 use crate::suggest::{Bounded, Clock, ValueScan, scan_dictionary, scan_values};
 
 /// One suggested value.
@@ -300,7 +299,8 @@ impl SuggestWalk {
         }
         if let Some(tail) = &source.tail {
             clock.armed = may_stop && !set.truncated;
-            let scan = WalScan::scan_flattened_range(&tail.path, tail.range)
+            let scan = tail
+                .scan(false)
                 .map_err(|e| format!("{}: the write-ahead tail: {e}", tail.path.display()))?;
             if let Some(mut values) = scan.field_values(field) {
                 // In byte order, as a dictionary gives them (see above).

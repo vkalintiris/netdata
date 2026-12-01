@@ -7,7 +7,6 @@ use super::fileset::FileSource;
 use super::identity::{FileRows, PartTimes, RecordId};
 use super::open;
 use super::rows::{LogRow, read_rows, tail_columns};
-use super::wal_scan::WalScan;
 
 /// Why a record's file could not be read.
 #[derive(Debug, thiserror::Error)]
@@ -75,7 +74,7 @@ pub fn read_record(file: &FileSource, id: &RecordId) -> Result<Option<LogRow>, R
     let Some(tail) = &file.tail else {
         return Ok(None);
     };
-    let scan = WalScan::scan_flattened_range_with_ids(&tail.path, tail.range).map_err(|e| {
+    let scan = tail.scan(true).map_err(|e| {
         RecordError(format!(
             "{}: the write-ahead tail: {e}",
             tail.path.display()
