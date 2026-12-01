@@ -4,8 +4,7 @@
 import { ValueMenu } from '../../components/ValueMenu';
 import { shortName } from '../../lib/fieldpath';
 import type { ChartModel, Series } from './model';
-import { TOP_VALUES } from './model';
-import { number } from './words';
+import { num } from '../../lib/coverage';
 
 export function Swatch({ series }: { series: Series }) {
   return (
@@ -19,13 +18,14 @@ export function Swatch({ series }: { series: Series }) {
   );
 }
 
-function why(s: Series, by: string): string | undefined {
-  if (s.kind === 'other') return `the values of ${shortName(by)} beyond the top ${TOP_VALUES}, added together`;
+function why(s: Series, by: string, top: number): string | undefined {
+  if (s.kind === 'other') return `the values of ${shortName(by)} beyond the top ${top}, added together`;
+  if (s.kind === 'unlisted') return `records whose value of ${shortName(by)} the answer does not list (it lists at most 200 values per bar); they are in the total`;
   if (s.kind === 'uncounted') return `records in files where ${shortName(by)} has too many values to count; they are in the total`;
   return undefined;
 }
 
-export function Legend({ model, by }: { model: ChartModel; by: string | undefined }) {
+export function Legend({ model, by, top }: { model: ChartModel; by: string | undefined; top: number }) {
   if (by === undefined) return null;
   return (
     <ul className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs" aria-label="Series" data-testid="chart-legend">
@@ -34,7 +34,7 @@ export function Legend({ model, by }: { model: ChartModel; by: string | undefine
           <>
             <Swatch series={s} />
             <span className="max-w-48 truncate">{s.name}</span>
-            <span className="tabular-nums text-muted">{number(s.total)}</span>
+            <span className="tabular-nums text-muted">{num(s.total)}</span>
           </>
         );
         const filterable = s.kind === 'level' || s.kind === 'value' || s.kind === 'none';
@@ -47,7 +47,7 @@ export function Legend({ model, by }: { model: ChartModel; by: string | undefine
                 </button>
               </ValueMenu>
             ) : (
-              <span className="inline-flex items-center gap-1" title={why(s, by)}>
+              <span className="inline-flex items-center gap-1" title={why(s, by, top)}>
                 {body}
               </span>
             )}

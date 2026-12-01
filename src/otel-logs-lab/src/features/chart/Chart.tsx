@@ -1,20 +1,23 @@
 // The chart of matches over time (design 3.3): the total, the field it is broken down by, the legend, the
 // plot, the line of what is counted with stop and continue, and the issues. Its timeline travels in the
-// question's one `stats` request (`state/stats.ts`).
+// question's one `stats` request (`state/stats.ts`); while live, it draws the window the view slides to.
 
 import { useCallback, useMemo, useState } from 'react';
+import { num, progressWords, totalWords } from '../../lib/coverage';
 import { shortName } from '../../lib/fieldpath';
+import { openListAt, zoomAsHistoryStep } from '../../state/actions';
 import { useQuery } from '../../state/query';
 import { useStatsTimeline } from '../../state/stats';
 import { useAddress, useOwnParams } from '../../state/store';
-import { anchorFor, openListAt, setRange, zoomRange } from './actions';
+import { anchorFor, zoomRange } from './actions';
 import { ByPicker } from './ByPicker';
+import { edgesOf } from './grid';
 import { useGrid, useWidth } from './hooks';
 import { Legend, Swatch } from './Legend';
-import { buildModel } from './model';
+import { buildModel, shown, TOP_CHOICES, TOP_VALUES } from './model';
 import { Plot } from './Plot';
 import { TableView } from './TableView';
-import { barNotes, coverageWords, issueWords, number, spanText, totalWords } from './words';
+import { barNotes, issueLines, liveWords, spanText } from './words';
 
 const HEIGHT = 140;
 
@@ -23,23 +26,29 @@ export function Chart() {
   const { zone, order } = useAddress();
   const [own, setOwn] = useOwnParams('chart');
   const by = own.by === '' ? undefined : own.by;
+  // Not in the address yet (no parameter for it): kept while the page is open.
+  const [top, setTop] = useState<number>(TOP_VALUES);
   const [ref, rawWidth, width] = useWidth();
   const grid = useGrid(query, zone, width);
   const v = useStatsTimeline(grid ? { step: grid.step, origin: grid.origin, ...(by !== undefined ? { by } : {}) } : null);
   const [hover, setHover] = useState<{ index: number; left: number } | null>(null);
+  // Memoized: a new `covered` on every render would redraw the plot on every hover.
+  const { window: win, covered } = useMemo(() => shown(query, { window: v.window, covered: v.covered, head: v.head }), [query, v.window, v.covered, v.head]);
 
+  const edges = useMemo(() => (grid ? (win.after === grid.after && win.before === grid.before ? grid.edges : edgesOf(grid, win)) : null), [grid, win]);
   const model = useMemo(
     () =>
-      grid
+      edges
         ? buildModel({
-            edges: grid.edges,
+            edges,
             timeline: v.data,
             by,
-            covered: v.data ? v.covered : null,
+            covered: v.data ? covered : null,
             settledBefore: v.settledBefore,
+            top,
           })
         : null,
-    [grid, v.data, v.covered, v.settledBefore, by],
+    [edges, v.data, covered, v.settledBefore, by, top],
   );
 
   const onHover = useCallback((h: { index: number; left: number } | null) => {
@@ -54,10 +63,10 @@ export function Chart() {
   );
   const onZoom = useCallback(
     (a: number, b: number) => {
-      const r = zoomRange(a, b, query);
-      if (r) setRange(r.after, r.before);
+      const r = zoomRange(a, b, win);
+      if (r) zoomAsHistoryStep(r.after, r.before);
     },
-    [query],
+    [win],
   );
 
   const s = v.state;
@@ -65,8 +74,9 @@ export function Chart() {
   const total = hasData && model ? model.total : null;
   const running = s.kind === 'loading' || s.kind === 'busy' || (s.kind === 'counting' && s.waiting === null);
   const waiting = s.kind === 'counting' && s.waiting !== null;
-  const issues = issueWords(v.issues, by);
-  const countedAfter = s.kind === 'complete' || s.kind === 'incomplete' ? query.after : (v.covered?.after ?? null);
+  const done = s.kind === 'complete' || s.kind === 'incomplete';
+  const issues = issueLines(v.issues, by, win, covered, done);
+  const countedAfter = done ? win.after : (covered?.after ?? null);
   const hovered = hover && model ? model.bars[hover.index] : undefined;
 
   return (
@@ -74,11 +84,20 @@ export function Chart() {
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <span className="text-xs text-muted">Matches</span>
         <span className="text-lg font-semibold tabular-nums" data-testid="chart-total" aria-live="polite">
-          {totalWords(total, s, v.covered, query)}
+          {totalWords(total, s, win, covered)}
         </span>
         <ByPicker by={own.by === '' ? 'level' : own.by} onPick={(key) => setOwn({ by: key })} />
-        {model ? <TableView model={model} zone={zone} window={query} by={by} onBar={onBar} /> : null}
-        {model ? <Legend model={model} by={by} /> : null}
+        {by !== undefined && by !== 'level' ? (
+          <div className="flex overflow-hidden rounded border border-line text-xs" role="group" aria-label="Values shown">
+            {TOP_CHOICES.map((n) => (
+              <button key={n} type="button" aria-pressed={top === n} className={`px-1.5 ${top === n ? 'bg-accent text-accent-fg' : ''}`} onClick={() => setTop(n)}>
+                {n}
+              </button>
+            ))}
+          </div>
+        ) : null}
+        {model ? <TableView model={model} zone={zone} window={win} by={by} onBar={onBar} /> : null}
+        {model ? <Legend model={model} by={by} top={top} /> : null}
       </div>
       {model?.overlap && by !== undefined ? (
         <p className="text-xs text-muted" data-testid="chart-overlap">
@@ -86,10 +105,10 @@ export function Chart() {
           drawn as lines over the total, not stacked.
         </p>
       ) : null}
-      {model?.unlisted && by !== undefined ? (
-        <p className="text-xs text-muted" data-testid="chart-unlisted">
-          The answer lists at most 200 values of {shortName(by)} per bar: records of the values beyond them are in the
-          total but in no series, so the series are drawn as lines over the total, not stacked.
+      {model?.short && by !== undefined ? (
+        <p className="text-xs text-muted" data-testid="chart-short">
+          The series of {shortName(by)} add up to less than the count in some bars, so they are drawn as lines over
+          the total, not stacked.
         </p>
       ) : null}
 
@@ -97,7 +116,7 @@ export function Chart() {
         {model && rawWidth > 0 ? (
           <Plot
             model={model}
-            window={query}
+            window={win}
             zone={zone}
             width={rawWidth}
             height={HEIGHT}
@@ -117,13 +136,13 @@ export function Chart() {
           >
             <div className="font-semibold">{spanText(hovered.start, hovered.end, zone)}</div>
             <div className="tabular-nums">
-              {hovered.coverage === 'none' ? 'not counted yet' : `${number(hovered.count)} ${hovered.count === 1 ? 'match' : 'matches'}`}
+              {hovered.coverage === 'none' ? 'not counted yet' : `${num(hovered.count)} ${hovered.count === 1 ? 'match' : 'matches'}`}
             </div>
             {hovered.coverage !== 'none' && by !== undefined
               ? model.series.map((sr, i) =>
                   hovered.values[i] ? (
                     <div key={sr.id} className="flex items-center gap-1 tabular-nums">
-                      <Swatch series={sr} /> <span className="truncate">{sr.name}</span> <span className="ml-auto pl-2">{number(hovered.values[i]!)}</span>
+                      <Swatch series={sr} /> <span className="truncate">{sr.name}</span> <span className="ml-auto pl-2">{num(hovered.values[i]!)}</span>
                     </div>
                   ) : null,
                 )
@@ -138,7 +157,7 @@ export function Chart() {
       </div>
 
       <div className="flex flex-wrap items-center gap-2 text-xs text-muted" data-testid="chart-line" data-waiting={s.kind === 'counting' ? (s.waiting ?? '') : ''}>
-        <span>{coverageWords({ state: s, covered: v.covered, window: query, estimateMs: v.estimateMs, hasData })}</span>
+        <span>{progressWords({ state: s, window: win, covered, estimateMs: v.estimateMs, hasData })}</span>
         {running ? (
           <button type="button" className="rounded border border-line px-1 text-fg" onClick={v.stop}>
             Stop
@@ -156,10 +175,15 @@ export function Chart() {
         ) : null}
         {v.sharedWith.length > 1 && (running || waiting) ? <span>(also the counts of the open fields)</span> : null}
       </div>
+      {v.head ? (
+        <p className="text-xs text-muted" data-testid="chart-live">
+          {liveWords(v.head, win, zone)}
+        </p>
+      ) : null}
       {issues.length > 0 ? (
         <ul className="text-xs text-amber-800 dark:text-amber-300" data-testid="chart-issues" aria-label="Incomplete">
           {issues.map((i) => (
-            <li key={i}>incomplete: {i}</li>
+            <li key={i}>{i}</li>
           ))}
         </ul>
       ) : null}
