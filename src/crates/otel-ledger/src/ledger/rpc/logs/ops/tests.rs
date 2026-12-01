@@ -47,6 +47,8 @@ struct Rec {
     /// Nanoseconds past `at`.
     ns: u64,
     attributes: Vec<(&'static str, Av)>,
+    /// `None`: the body "a message".
+    body: Option<String>,
 }
 
 fn rec(at: u64, attributes: Vec<(&'static str, Av)>) -> Rec {
@@ -54,6 +56,7 @@ fn rec(at: u64, attributes: Vec<(&'static str, Av)>) -> Rec {
         at,
         ns: 0,
         attributes,
+        body: None,
     }
 }
 
@@ -112,7 +115,7 @@ fn write_wal(stream: &ServiceStream, frames: Vec<Vec<Rec>>) -> (PathBuf, u64, u6
             .map(|r| LogRecord {
                 time_unix_nano: (T + r.at) * NS + r.ns,
                 body: Some(AnyValue {
-                    value: Some(s("a message")),
+                    value: Some(s(r.body.as_deref().unwrap_or("a message"))),
                 }),
                 attributes: r
                     .attributes
@@ -867,10 +870,10 @@ async fn requests_that_cannot_be_understood_are_refused_with_where_and_why() {
     }
 }
 
-// The operations of the later steps take valid requests and say they are
-// not implemented yet; `rows` takes the same query and answers.
+// Every operation takes valid requests of every operator family and
+// answers.
 #[tokio::test]
-async fn valid_requests_of_the_later_operations_are_not_implemented_yet() {
+async fn valid_requests_of_every_operation_are_answered() {
     let id = sfsq::logs::RecordId {
         timestamp_ns: ((T + 5) * NS) as i64,
         file: file_id(&checkout(), 1),
@@ -888,31 +891,20 @@ async fn valid_requests_of_the_later_operations_are_not_implemented_yet() {
         ],
         "text": {"value": "timeout", "match": "contains", "scope": "body"},
     }));
-    let cases: HashMap<&str, Value> = HashMap::from([
-        (
-            "suggest",
-            json!({"op": "suggest", "after": T, "before": T + 100, "key": "level", "term": "w"}),
-        ),
-        ("record", json!({"op": "record", "id": id})),
-    ]);
+    let bodies = [
+        json!({"op": "rows", "query": query, "limit": 500, "direction": "forward",
+               "anchor": {"id": id}, "max_bytes": 1024}),
+        json!({"op": "stats", "query": query,
+               "timeline": {"step": 3600, "origin": 0, "by": "level"},
+               "values": [{"key": "attributes.http.route"}]}),
+        json!({"op": "suggest", "after": T, "before": T + 100, "key": "level", "term": "w"}),
+        json!({"op": "suggest", "after": T, "before": T + 100, "key": "attributes.http.route"}),
+        json!({"op": "record", "id": id}),
+    ];
     let handler = ops_handler(registries(), None);
-    for (op, body) in cases {
-        let expected = json!({
-            "other": format!(
-                "function handler error: otel-logs: the `{op}` operation is not implemented yet; the request is valid"
-            )
-        });
-        assert_eq!(answer(&handler, body).await, Err(expected), "{op}");
+    for body in bodies {
+        assert!(answer(&handler, body.clone()).await.is_ok(), "{body}");
     }
-
-    // `rows` and `stats` are answered.
-    let rows = json!({"op": "rows", "query": query, "limit": 500, "direction": "forward",
-                      "anchor": {"id": id}, "max_bytes": 1024});
-    assert!(answer(&handler, rows).await.is_ok());
-    let stats = json!({"op": "stats", "query": query,
-                       "timeline": {"step": 3600, "origin": 0, "by": "level"},
-                       "values": [{"key": "attributes.http.route"}]});
-    assert!(answer(&handler, stats).await.is_ok());
 }
 
 // ── The file set ────────────────────────────────────────────────────
@@ -1388,5 +1380,7 @@ async fn a_continuation_of_another_question_is_refused() {
     assert!(answer(&handler, accepted).await.is_ok());
 }
 
+mod record;
 mod rows;
 mod stats;
+mod suggest;

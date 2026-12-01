@@ -5,10 +5,6 @@
 //! derived, so that every refusal can name the part of the request at
 //! fault (`at`, a JSON pointer such as `/query/where/2`) and carry a code.
 
-// The requests of `rows`, `stats`, `suggest` and `record` and the shapes of
-// their answers are defined ahead of the steps that read and fill them.
-#![allow(dead_code)]
-
 use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
@@ -220,9 +216,12 @@ pub(crate) struct FieldsRequest {
 pub(crate) struct SuggestRequest {
     pub(crate) window: Range<u32>,
     pub(crate) tenant: Option<String>,
+    /// A stored field or `level`.
     pub(crate) key: String,
+    /// As given; empty lists every value.
     pub(crate) term: String,
     pub(crate) limit: usize,
+    pub(crate) next: Option<Next>,
 }
 
 #[derive(Debug, Clone)]
@@ -732,6 +731,21 @@ impl Query {
     }
 }
 
+impl SuggestRequest {
+    /// What a continuation of this request is tied to: everything that
+    /// changes what a part lists.
+    pub(crate) fn fingerprint(&self) -> String {
+        fingerprint(&serde_json::json!([
+            self.window.start,
+            self.window.end,
+            tenant_id(self.tenant.as_deref()).as_str(),
+            self.key,
+            self.term,
+            self.limit,
+        ]))
+    }
+}
+
 impl FieldsRequest {
     pub(crate) fn fingerprint(&self) -> String {
         fingerprint(&serde_json::json!([
@@ -1040,15 +1054,26 @@ fn parse_suggest(fields: &mut Fields<'_>) -> Result<SuggestRequest, WireError> {
         ),
         _ => e,
     })?;
+    let term_at = fields.path("term");
     let term = fields.optional_str("term")?.unwrap_or_default().to_string();
+    if !term.is_empty() && sfst::ContainsMatcher::new(&term).is_none() {
+        return Err(WireError::new(
+            "out_of_range",
+            term_at,
+            "`term` is too long to search",
+        ));
+    }
     let limit = fields.optional_count("limit", SUGGEST_LIMIT_DEFAULT, 1..=SUGGEST_LIMIT_MAX)?;
-    Ok(SuggestRequest {
+    let mut request = SuggestRequest {
         window,
         tenant,
         key,
         term,
         limit,
-    })
+        next: None,
+    };
+    request.next = next(fields, Op::Suggest, &request.fingerprint(), &request.window)?;
+    Ok(request)
 }
 
 fn parse_record(fields: &mut Fields<'_>) -> Result<RecordRequest, WireError> {
@@ -1279,10 +1304,18 @@ pub(crate) struct StatsAnswer {
     pub(crate) status: Status,
 }
 
-/// One value of `suggest`.
+/// The values of `suggest`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct SuggestAnswer {
+    /// Values of newer files first, then by bytes; each once.
     pub(crate) values: Vec<String>,
+    /// The indices in `values` of texts cut at 256 bytes: the start of at
+    /// least one longer value, which an `in` cannot name.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) cut: Vec<usize>,
+    /// More values matched than `limit`: `values` holds the first `limit`
+    /// over the whole window, and continuing would not change them.
+    pub(crate) truncated: bool,
     pub(crate) status: Status,
 }
 
@@ -1298,6 +1331,9 @@ pub(crate) enum RecordAnswer {
         /// Always true.
         gone: bool,
     },
+    /// The record's file exists but could not be read: a `source_failed`
+    /// or `remote_unavailable` issue says why.
+    Unreadable { issues: Vec<Issue> },
 }
 
 /// An answer of the operations.
@@ -1308,6 +1344,8 @@ pub(crate) enum OpResponse {
     Fields(FieldsAnswer),
     Rows(RowsAnswer),
     Stats(StatsAnswer),
+    Suggest(SuggestAnswer),
+    Record(RecordAnswer),
 }
 
 /// The wire word of a value kind: the words of `otel-traces`, so a page
