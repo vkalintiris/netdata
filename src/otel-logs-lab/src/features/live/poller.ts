@@ -6,7 +6,10 @@
 // instant fully seen) minus a margin of one minute, so that records arriving up to a minute late still
 // appear (Q-D23); rows already seen are dropped by identity and the rest are merged into the list at their
 // place by time. When a poll finds more new rows than a page, live shows the head instead (Q-D25): each poll
-// takes the newest page since the last one, and live says so; it switches back once the rate fits again.
+// takes the newest page since the last one, and live says so; it switches back once the rate fits again. In
+// that mode the newest page replaces the list's head while the list is at its head, so pages of different
+// polls never leave gaps between them nor pile up; while the user reads further down, the list is left alone
+// and only the latest page is kept aside until "Show".
 // After every successful poll the chart's head is counted again over the same margin.
 
 import { PartsRunner, rowsSpec, type Clock, type PartsSnapshot, type RowsAcc } from '../../api/parts';
@@ -37,6 +40,8 @@ export interface LiveList {
   loaded(key: string): readonly LoadedRow[] | null;
   /** Rows oldest first, merged at their place by time and identity; returns how many were added. */
   add(rows: readonly LoadedRow[]): number;
+  /** Rows newest first become the list's newest end (every row held before is let go); false if refused. */
+  replaceHead(rows: readonly LoadedRow[]): boolean;
   goToHead(): void;
   subscribe(l: () => void): () => void;
 }
@@ -125,6 +130,26 @@ export function absenceWords(ms: number): string {
   return `${Math.floor(s / 3600)} hours`;
 }
 
+/** The newest page of two pages newest first, by identity and time; among one instant `a` comes first. */
+export function newestPage(a: readonly LoadedRow[], b: readonly LoadedRow[]): LoadedRow[] {
+  const ids = new Set<string>();
+  const all: { lr: LoadedRow; t: bigint }[] = [];
+  for (const list of [a, b])
+    for (const lr of list) {
+      if (ids.has(lr.row.id)) continue;
+      ids.add(lr.row.id);
+      all.push({ lr, t: BigInt(lr.row.t) });
+    }
+  // A stable sort keeps the plugin's order among rows of one instant.
+  all.sort((x, y) => (x.t > y.t ? -1 : x.t < y.t ? 1 : 0));
+  const out: LoadedRow[] = [];
+  for (const x of all) {
+    if (out.length === PAGE_ROWS) break;
+    out.push(x.lr);
+  }
+  return out;
+}
+
 export class LivePoller {
   private snap: LiveSnapshot = INITIAL;
   private listeners = new Set<() => void>();
@@ -148,6 +173,19 @@ export class LivePoller {
   /** The list had let go of its top at the last look: when it reloads its top, live seeds again. */
   private topWasLetGo = false;
   private inflight: { request: RowsRequest; mode: Mode; from: number } | null = null;
+  /**
+   * The newest page known while the list does not hold every line (head mode, or a page still kept aside),
+   * newest first: the next page continues it when a poll covered its whole window.
+   */
+  private lastPage: LoadedRow[] | null = null;
+  /** The newest page, kept while the user reads further down; "Show" puts it at the list's head. */
+  private aside: LoadedRow[] | null = null;
+  /**
+   * Seconds: head mode did not read every row before this. Back to every line, polls start here instead of
+   * a minute back until the margin has passed it: those rows are not new, and asking for them again would
+   * find more than a page and switch back to head mode at once.
+   */
+  private headEnd: number | null = null;
 
   constructor(private readonly env: PollerEnv) {
     // Counted here so that busy answers and failed attempts count as requests too.
@@ -203,8 +241,15 @@ export class LivePoller {
     }
   }
 
-  /** "N new lines": the list goes to its head (it reloads it if it was let go; live then seeds again). */
+  /**
+   * "N new lines": the page kept aside replaces the list's head, then the list goes to its head (it reloads
+   * a head it let go; live then seeds again).
+   */
   showNew(): void {
+    const page = this.aside;
+    this.aside = null;
+    // The list's head is the page now, not a reload of its window: no seeding again.
+    if (page && this.env.list.replaceHead(page)) this.topWasLetGo = false;
     this.env.list.goToHead();
     this.set({ waiting: 0 });
   }
@@ -250,6 +295,12 @@ export class LivePoller {
       this.seededKey = null;
       if (this.inflight === null) this.schedule(0);
     } else this.topWasLetGo = cur.topLetGo;
+    // Back at the head by scrolling: the page kept aside is shown at once.
+    if (cur.atHead && this.aside && cur.key === this.seededKey) {
+      const page = this.aside;
+      this.aside = null;
+      this.env.list.replaceHead(page);
+    }
     if (cur.atHead && this.snap.waiting > 0) this.set({ waiting: 0 });
     if (this.snap.phase === 'starting' && this.inflight === null && (this.timer === null || this.seededKey === null)) this.schedule(0);
   };
@@ -286,8 +337,10 @@ export class LivePoller {
     const floor = before - q.rangeSeconds;
     const from = Math.min(Math.max(this.frontier - MARGIN_S, floor), before - 1);
     const mode = this.snap.mode;
-    // In head mode only the time since the last poll is asked, and only its newest page.
-    const after = mode === 'head' ? Math.min(Math.max(this.frontier, floor), before - 1) : from;
+    // In head mode only the time since the last poll is asked, and only its newest page. The frontier is the
+    // second after the last poll's moment, whose rows may have come after it: that second is asked again.
+    const after =
+      mode === 'head' ? Math.min(Math.max(this.frontier - 1, floor), before - 1) : this.headEnd !== null ? Math.min(Math.max(from, this.headEnd), before - 1) : from;
     const request: RowsRequest = {
       op: 'rows',
       query: { ...q.query, after, before },
@@ -342,39 +395,52 @@ export class LivePoller {
     const rows = s.data ? resolveRows(s.data) : [];
     this.abortPoll();
     const before = request.query.before;
-    const since = Math.max(1, before - (mode === 'head' ? request.query.after : this.frontier));
+    const since = Math.max(1, before - this.frontier);
     const base = Math.max(MIN_INTERVAL_MS, INTERVAL_FACTOR * took);
 
     const unseen = rows.filter((lr) => !this.seen.has(lr.row.id));
     let nextMode: Mode = mode;
     let rate: number;
-    let take = unseen;
     if (mode === 'all') {
       if (!caughtUp || unseen.length > PAGE_ROWS) {
         nextMode = 'head';
         // Not caught up: the rows found cover only the newest part of the window.
         const covered = s.covered ? Math.max(1, before - s.covered.after) : since;
         rate = caughtUp ? unseen.length / since : rows.length / covered;
-        take = unseen.slice(0, PAGE_ROWS);
       } else rate = unseen.length / since;
     } else {
       const covered = s.covered ? Math.max(1, before - s.covered.after) : since;
-      rate = caughtUp ? rows.length / since : rows.length / covered;
+      rate = caughtUp ? unseen.length / since : rows.length / covered;
       // Back to every line when a poll's new rows fit and a poll with the margin would fit its bound.
       if (caughtUp && rate * (MARGIN_S + base / 1000) <= MAX_POLL_ROWS / 2) nextMode = 'all';
     }
 
-    for (const lr of take) this.seen.set(lr.row.id, BigInt(lr.row.t));
+    for (const lr of unseen) this.seen.set(lr.row.id, BigInt(lr.row.t));
     this.frontier = before;
-    // Kept over the margin in head mode too: back to every line, the first poll asks the margin again.
+    if (mode === 'head' || nextMode === 'head') this.headEnd = before - 1;
+    else if (this.headEnd !== null && this.frontier - MARGIN_S >= this.headEnd) this.headEnd = null;
+    // Kept over the margin in head mode too: back to every line, polls reach back to the margin again once
+    // it has passed `headEnd`.
     const cutoff = BigInt(this.frontier - MARGIN_S) * NS;
     for (const [id, t] of this.seen) if (t < cutoff) this.seen.delete(id);
 
-    const forward = take.slice().reverse();
     const cur = this.env.list.current();
     const sameList = cur !== null && cur.key === this.seededKey;
-    if (sameList && forward.length > 0) this.env.list.add(forward);
-    const waiting = sameList && !cur.atHead ? this.snap.waiting + forward.length : 0;
+    if (nextMode === 'head' || this.aside) {
+      // The rows of a poll that covered its whole window join the page before it with no gap between them;
+      // otherwise the newest rows found are a page of their own (the list loads what is below it).
+      const page = caughtUp && this.lastPage ? newestPage(rows, this.lastPage) : rows.slice(0, PAGE_ROWS);
+      this.lastPage = page;
+      if (sameList && cur.atHead) {
+        this.aside = null;
+        this.env.list.replaceHead(page);
+      } else if (sameList) this.aside = page;
+    } else {
+      // Every line again: the list holds them all; the rows since the last page follow it with no gap.
+      this.lastPage = null;
+      if (sameList && unseen.length > 0) this.env.list.add(unseen.slice().reverse());
+    }
+    const waiting = sameList && !cur.atHead ? this.snap.waiting + unseen.length : 0;
     const notice = this.noticeAt !== null && this.env.wallNow() - this.noticeAt >= NOTICE_MS ? null : this.snap.notice;
     if (notice === null) this.noticeAt = null;
     this.set({
@@ -388,8 +454,8 @@ export class LivePoller {
       intervalMs: base,
       lastTookMs: took,
       notice,
-      lastNew: forward.length,
-      delivered: this.snap.delivered + forward.length,
+      lastNew: unseen.length,
+      delivered: this.snap.delivered + unseen.length,
     });
     this.env.refreshHead(from, before, this.question!.rangeSeconds);
     this.schedule(base);
@@ -409,6 +475,9 @@ export class LivePoller {
 
   private resetQuestionState(): void {
     this.seededKey = null;
+    this.lastPage = null;
+    this.aside = null;
+    this.headEnd = null;
     this.seen.clear();
     this.frontier = 0;
     this.topWasLetGo = false;

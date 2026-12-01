@@ -27,8 +27,8 @@ Notes from the walks:
      (`msg=`, `user.name=`, …), then attributes (`code.function=`, …), as many as fit; a `+N` at the end
      when some did not fit. Names are grey, values plain.
    - Rows that share a millisecond with a neighbour show nine digits after the second; others show three.
-   - Some rows carry a small boxed `o` or `i` after the time; hovering it says the record is ordered by
-     its observed or received time.
+   - Some rows carry a small boxed `o` after the time; hovering it says the record is ordered by the time
+     it was observed (it has no time of its own).
 2. Click "Wrap".
    - Long messages (error rows with stack traces; search with `&q=exception`) show at most three lines.
      The rows below move down without a jump of the view; rows above the view do not shift what you see.
@@ -77,8 +77,10 @@ Notes from the walks:
      and the list opens where you were.
 6. Click "Oldest first" while scrolled down.
    - The row that was at the top stays at the top; the rows below it are now newer ones.
-7. Open a link with a made-up row id: `A&D&zone=utc&anchor=1796010000000000000.3.999`.
-   - A note says the record of this link no longer exists and the list opens where it was.
+7. Open a link to a row whose file is gone: `A&D&zone=utc&anchor=1796010000000000000.999.0` (the fake has
+   no service 999, so the plugin answers `anchor_gone`).
+   - A note above the list reads "The record of this link no longer exists; the list opens where it was."
+     The top row is the newest row at or before 03:40:00 UTC. The issues line below does not say it again.
 
 ## 4. A rare search, slow, busy and failing
 
@@ -151,8 +153,7 @@ Notes from the walks:
      moves back. Page Down and Page Up move by a screen, Home and End to the first and last loaded row
      (End loads more).
 2. Press Enter.
-   - The record of the cursor's row opens. (Enter pressed in the same instant as Escape closes the value
-     menu can be lost while the focus returns to the list; press it again.)
+   - The record of the cursor's row opens.
 3. Press Right twice, then Shift+F10 (or the menu key).
    - An outline moves across the values of the row (level, service, then the message or pairs); the value
      menu opens at the outlined value.
@@ -162,7 +163,8 @@ Notes from the walks:
 ## 9. Narrow and dark
 
 1. Open `BASE/checks/narrow.html?width=700&url=%2F%3Fv%3D1%26fakenow%3D1796020496789%26range%3D6h`.
-   - The toolbar wraps; rows keep their time, level and service and the message is cut at the edge.
+   - The toolbar stays one row (what does not fit is cut at its end); rows keep their time, level and
+     service and the message is cut at the edge.
 2. Switch to dark colours.
    - Text, marks, the cursor and highlighted text stay readable.
 
@@ -197,4 +199,51 @@ the handle from `/src/features/list/index.ts`.
      is not.
 7. The `?` sheet of shortcuts lists the list's keys (arrows, Page keys, Home/End, Enter, Right/Left,
    Shift+F10, Ctrl+C) under the list.
+
+## 11. Replacing the head, live at a high rate, the steady view, the top line
+
+`L` is as in section 10, with a relative range for live: `BASE/?v=1&fake=live&range=6h&w=in,resource.attributes.service.name,checkout`
+(no `fakenow`: live needs the clock to move). The fake writes about one line every 2 s, far below the rate
+of head mode (about 80 to 250 lines a second), so `replaceHead` is driven from the console:
+`const { listHandle } = await import('/src/features/list/index.ts')` and
+`const { rowsStore } = await import('/src/state/rows.ts')`.
+
+1. Replacing the head. On `L` at the head, take a page of the rows held and make two newer rows from the
+   newest one (ids `new-1`, `new-2`, times 1 and 2 ns newer), then
+   `listHandle.replaceHead([new2, new1, ...rows.slice(0, 300)])`.
+   - It returns `true`. The list holds 302 rows, `new-2` on top; both new rows carry "new", the others do
+     not. The count reads "302 rows loaded".
+   - Scroll down past row 300: the next rows load from the oldest of the page, with no gap (the times keep
+     going down, no repeated row).
+   - From further down (scrolled 1,000 rows, `anchor` in the address): `replaceHead` takes the view to the
+     top, and `anchor` leaves the address. A cursor (keyboard) on a row the page holds stays; on a row it
+     does not hold it goes. The open record stays open; its bar shows only when the page holds its row.
+   - With "Oldest first" it returns `false` and nothing changes.
+2. Live in head mode uses it (unit tests in `features/live/poller.test.ts` carry it; the fake cannot reach
+   the rate). In the console, the top line's words while live are unchanged: "Up to date as of …", "N new
+   lines" with "Show".
+3. The steady view while live inserts rows above it. On `L`, scroll down to read older lines and leave it
+   for five minutes, acting on the tab at least every 20 s (an idle window is hidden and stops live).
+   Every 10 s, note the row under a fixed point of the list and its distance from the list's top edge
+   (`getBoundingClientRect`).
+   - The same row stays under the point. Its distance stays within a quarter of a pixel of where it
+     started (a device pixel at the screen's scale), and does not creep: a walk before the fix found 0.12 px
+     more per inserted row, a pixel every 20 s.
+   - The toolbar above the list never wraps to a second line, also when the count grows "(at most 5,000
+     are held)" or the list is narrow (record panel open, or `narrow.html?width=700`).
+4. The top line is not a live region. Read the page's tree (or inspect the line at the top of the list).
+   - The line has no `role="status"` and no `aria-live`. While live, a screen reader hears only "N new
+     lines" (the shared announcer), not the "Up to date as of …" heartbeat.
+5. The top line says what is true. On `L`, let live add rows for a minute, then pause (button or `p`).
+   - The top line reads "Newest lines loaded: up to <time of the newest row>", not "Newest end of the range
+     (<the range's end>)". Before live added anything newer than the range's end it still reads "Newest end
+     of the range (…)".
+6. No blank list while the same question refreshes. On `L` press "Refresh" (or on `A&range=6h&fake=slow`).
+   - The rows stay on screen until the new answer arrives, then are swapped; the list is never empty in
+     between. The bottom line says "Loading…" meanwhile.
+   - Changing the free text instead empties the list until its answer arrives: old rows never show under
+     new conditions.
+7. Escape then Enter. Put the cursor on a row with Down, open a value's menu with Shift+F10, press Escape
+   and Enter right after it.
+   - The menu closes and the record of the cursor's row opens: the Enter is not lost.
 
