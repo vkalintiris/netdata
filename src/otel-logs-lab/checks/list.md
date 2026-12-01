@@ -6,6 +6,17 @@ value menu, the keyboard. The conventions are in `README.md` (`BASE`, `fakenow`,
 
 `A` below is `BASE/?v=1&fakenow=1796020496789`. Add `&zone=utc` where a step compares times.
 
+Notes from the walks:
+
+- Use absolute ranges (`range=<after>-<before>`) for scrolling and anchor steps. A relative range is live, and
+  live mode polls beside the list. `D` below is `range=1795934097-1796020497` (24 hours up to the frozen
+  clock); `H` is `range=1795999000-1796020497` (6 hours).
+- While other agents edit shared files, a hot update can blank the page or remount the list (hook order,
+  CSS). Read the console: an error from a file outside `src/features/list/` is not this list's. Reload and
+  repeat the step.
+- The page's tools may redact row ids in what they return; compare rows by their time text
+  (`[data-time]`) or a hash of the id.
+
 ## 1. Lines
 
 1. Open `A&range=6h`.
@@ -28,15 +39,19 @@ value menu, the keyboard. The conventions are in `README.md` (`BASE`, `fakenow`,
 
 ## 2. Scrolling far in both directions, and the bound
 
-1. Open `A&range=24h`. Scroll down steadily (mouse wheel or the scrollbar), for a long way.
+1. Open `A&D`. Scroll down steadily (mouse wheel or the scrollbar), for a long way.
    - New rows appear before the end is reached; there is never a blank stretch longer than a moment.
    - The count above the list grows by 200 at a time. Past 5,000 it stays at 5,000 and reads "(at most
      5,000 are held)". The scrollbar thumb does not jump while you scroll, and the rows under the pointer
      do not move when rows far above are let go.
    - At the top of the list a line reads "Rows here were let go; they load again as you scroll."
+   - The lines at both ends of the list keep one height whatever they say: the rows never move because a
+     line above them appeared, grew a button or vanished. (A walk found a 3 px shift from this.)
 2. Scroll back up all the way.
    - Rows load again above the view as you near the top, 200 at a time, and the view does not jump when
      they arrive. At the very top "Newest end of the range (…)" returns.
+   - A precise form: stop with the scroll 40 rows below the top of a held list whose top was let go, note the
+     row under a fixed point; when the page above arrives the same row stays under that point, to the pixel.
 3. Drag the scrollbar thumb quickly to the bottom and back to the top.
    - Nothing freezes. The rows load at the end you stop at.
 4. Open `A&range=2h` and scroll to the very bottom.
@@ -44,7 +59,7 @@ value menu, the keyboard. The conventions are in `README.md` (`BASE`, `fakenow`,
 
 ## 3. The place in the address
 
-1. Open `A&range=24h`, scroll down about 1,000 rows and stop.
+1. Open `A&D`, scroll down about 1,000 rows and stop.
    - Within half a second the address gains `anchor=<id>` (the id of the row at the top). The browser's
      history does not grow (Back leaves the page or returns to the previous question).
 2. Copy the address into a new tab (or reload).
@@ -52,14 +67,17 @@ value menu, the keyboard. The conventions are in `README.md` (`BASE`, `fakenow`,
      when they arrive.
 3. Scroll back to the very top.
    - `anchor` leaves the address.
-4. Open `A&range=24h&anchor=t:1796010000000000000`.
-   - The top row is the newest row at or before that instant; scrolling up shows newer rows.
+4. Open `A&D&zone=utc&anchor=t:1796010000000000000`.
+   - The top row is the newest row at or before 03:40:00 UTC (03:39:59.124), at the very top of the view,
+     with "400 rows loaded" (one page each side). Scrolling up shows newer rows.
+   - Not a page more: a walk found the view landing 200 rows too high and 1,400 rows loaded, when pages
+     above were asked before the scroll to the row had landed.
 5. Type a free text in the query bar (or add a condition) after scrolling down.
    - The list returns to the newest end, `anchor` leaves the address. Back restores the earlier question
      and the list opens where you were.
 6. Click "Oldest first" while scrolled down.
    - The row that was at the top stays at the top; the rows below it are now newer ones.
-7. Open a link with a made-up row id: `A&range=24h&anchor=1796010000000000000.3.0`.
+7. Open a link with a made-up row id: `A&D&zone=utc&anchor=1796010000000000000.3.999`.
    - A note says the record of this link no longer exists and the list opens where it was.
 
 ## 4. A rare search, slow, busy and failing
@@ -69,22 +87,27 @@ value menu, the keyboard. The conventions are in `README.md` (`BASE`, `fakenow`,
      time moves back about once a second.
    - "Stop" turns it into "Stopped: searched back to …" with "Continue". "Continue" goes on.
    - After 20 seconds of server time it reads "Paused after 20 s of server time: …" with "Continue", and
-     it does not go on by itself, also when you scroll.
+     it does not go on by itself, also when you scroll. The fake's three days take only about 7 parts, so this
+     pause is not reached with the fake data; the unit tests cover it (`session.test.ts`, `words.test.ts`).
+   - With nothing found, the list ends with "No records match in this range." and the issues line below.
 2. Open `A&range=6h&fake=busy`.
    - The bottom line reads "Waiting: the plugin is busy (attempt 1)", then the rows arrive.
 3. Open `A&range=6h&fake=failing`.
    - The first page arrives; scrolling to the end shows "Could not load more rows: The agent answered HTTP
      500 …" with "Retry". The rows already shown stay.
 4. Open `A&range=6h&fake=failing&fail=unreachable`.
-   - No rows; the line says the agent cannot be reached, with "Retry". No rows of an earlier question show.
+   - No rows; the line reads "Could not load rows: The agent cannot be reached." with "Retry". No rows of an
+     earlier question show.
 5. Open `A&range=1795761296-1796020497`.
-   - Above the list: "Rows may be missing: N files could not be read; N files in remote storage could not
-     be fetched." (the fake has both).
+   - Below the list: "Rows may be missing: N files only in remote storage could not be fetched; N files
+     could not be read …" (the fake has both). It is below so that its arrival never moves the rows.
 
 ## 5. Wide records
 
 1. Open `A&range=6h&fake=wide` and scroll quickly for a while.
-   - Scrolling stays smooth. Rows draw at once; no row shows hundreds of values.
+   - Scrolling stays smooth. Rows draw at once; no row shows hundreds of values. Measured: frame time p50
+     17 ms, p95 19 ms while scrolling 600 px every 25 ms. Single frames of ~110 ms when a wide page arrives
+     come from the development build validating each answer (`api/client.ts`), not from drawing rows.
 2. Switch to "Table" and add a few columns from a value's menu ("Show as column"), including one of the
    `app.config.kNNN` attributes from the record panel.
    - Cells fill; a cell with several values shows each in its own box. The table scrolls sideways.
@@ -105,6 +128,8 @@ value menu, the keyboard. The conventions are in `README.md` (`BASE`, `fakenow`,
 2. Drag across three rows to select text and copy (Ctrl+C); paste into a text field.
    - Three lines, each a whole row: time with nanoseconds and zone, level, service, the whole message
      (not cut at the line's end). No record opened from the drag.
+   - Without a clipboard to paste into, a `copy` listener on `window` that reads
+     `e.clipboardData.getData('text/plain')` shows what the list put there.
 3. Select a part of one message and copy.
    - Only the selected characters are copied.
 4. In the table, select across rows and copy.
@@ -113,6 +138,9 @@ value menu, the keyboard. The conventions are in `README.md` (`BASE`, `fakenow`,
    - The shared value menu opens at the value: Include, Exclude, Only this, Copy value, Pin, Show as
      column, Open its values. "Include" adds the condition chip. Escape closes the menu and the list keeps
      the keyboard focus.
+6. Move the pointer over rows.
+   - The chart marks the instant of the row under the pointer (the list publishes it to the store of loaded
+     rows); leaving the list removes the mark.
 
 ## 8. Keyboard
 
@@ -121,7 +149,8 @@ value menu, the keyboard. The conventions are in `README.md` (`BASE`, `fakenow`,
      moves back. Page Down and Page Up move by a screen, Home and End to the first and last loaded row
      (End loads more).
 2. Press Enter.
-   - The record of the cursor's row opens.
+   - The record of the cursor's row opens. (Enter pressed in the same instant as Escape closes the value
+     menu can be lost while the focus returns to the list; press it again.)
 3. Press Right twice, then Shift+F10 (or the menu key).
    - An outline moves across the values of the row (level, service, then the message or pairs); the value
      menu opens at the outlined value.

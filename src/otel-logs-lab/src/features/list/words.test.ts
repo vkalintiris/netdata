@@ -43,6 +43,10 @@ const cases: Record<string, { over: Partial<EdgeInput>; want: ReturnType<typeof 
     over: { state: { kind: 'failed', failure: { kind: 'timeout' }, message: 'The agent timed out.', retryAt: null } as PartState },
     want: { words: 'Could not load more rows: The agent timed out.', action: 'retry', failed: true },
   },
+  'failed with nothing loaded': {
+    over: { empty: true, state: { kind: 'failed', failure: { kind: 'unreachable', message: '' }, message: 'The agent cannot be reached.', retryAt: null } as PartState },
+    want: { words: 'Could not load rows: The agent cannot be reached.', action: 'retry', failed: true },
+  },
   'a full page rests: more loads on scroll': { over: {}, want: null },
   'the end of the range': {
     over: { ends: true },
@@ -67,6 +71,6 @@ describe('the issues of the loaded rows', () => {
         { kind: 'source_failed', files: 2 },
         { kind: 'remote_unavailable', files: 1 },
       ]),
-    ).toBe('Rows may be missing: 2 files could not be read; 1 file in remote storage could not be fetched.');
+    ).toBe('Rows may be missing: 2 files could not be read; 1 file only in remote storage could not be fetched.');
   });
 });
