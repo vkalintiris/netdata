@@ -15,6 +15,7 @@ import { plural, scopedIssueLines } from '../../lib/coverage';
 import { SERVICE_KEY, rowText, valuesOrNone, type CopyShape } from '../../lib/row';
 import { openListAt, openRecord } from '../../state/actions';
 import { useShortcuts, type Shortcut } from '../../state/keys';
+import { announce } from '../../state/announce';
 import { rowsStore } from '../../state/rows';
 import { useAddressParams } from '../../state/store';
 import { useDensity } from '../page';
@@ -96,14 +97,16 @@ function rowIdOf(node: Node | null): string | null {
   return el?.closest<HTMLElement>('[data-row-id]')?.dataset.rowId ?? null;
 }
 
-/** A line at an end of the list: always there and one line high, so that what it says never moves the rows. */
+/**
+ * A line at an end of the list: always there and one line high, so that what it says never moves the rows.
+ * Not a live region: it changes every few seconds while live (README, "The page's live region").
+ */
 function EdgeLine({ side, state, line }: { side: Side; state: string; line: TopLine | null }) {
   return (
     <div
       className={`flex h-7 shrink-0 items-center gap-2 overflow-hidden whitespace-nowrap border-line px-3 text-xs ${side === 'top' ? 'border-b' : 'border-t'} ${line?.failed ? 'text-red-700 dark:text-red-300' : 'text-muted'}`}
       data-testid={`list-edge-${side}`}
       data-state={state}
-      role="status"
     >
       <span className="min-w-0 truncate" title={line?.text}>
         {line?.text ?? ''}
@@ -201,6 +204,49 @@ export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
     ...virtual,
   });
 
+  // The row under the reader's eyes stays on its pixel while rows are inserted or let go above it. The
+  // virtualizer moves the view by the height of those rows from where the view is; at a fractional device
+  // pixel ratio each write lands on a whole device pixel, so those relative moves add up their rounding
+  // (seen: 0.12 px a row at a ratio of 2.03, a pixel every 20 s while live). So the place is kept as the
+  // user left it, in device pixels from the row's start (not rounded), and the view is put back there after each change of
+  // the rows. It follows only the user's own scrolling: a change of at most a device pixel is that rounding.
+  const revealHead = useRef(false);
+  const reading = useRef<{ key: string; dev: number } | null>(null);
+  const startOf = useRef<(key: string) => number | null>(() => null);
+  startOf.current = (key) => {
+    const i = index.get(key);
+    const m = i === undefined ? undefined : virtualizer.measurementsCache[i];
+    return m && m.key === key ? m.start - scrollMargin : null;
+  };
+  useEffect(() => {
+    if (!scroller) return;
+    const onScroll = () => {
+      const dpr = window.devicePixelRatio || 1;
+      const st = Math.round(scroller.scrollTop * dpr);
+      const r = reading.current;
+      const at = r ? startOf.current(r.key) : null;
+      if (r && at !== null && Math.abs(at * dpr - st - r.dev) <= 1) return;
+      const item = virtualizer.getVirtualItemForOffset(scroller.scrollTop + scrollMargin);
+      reading.current = item ? { key: String(item.key), dev: (item.start - scrollMargin) * dpr - st } : null;
+    };
+    scroller.addEventListener('scroll', onScroll, { passive: true });
+    return () => scroller.removeEventListener('scroll', onScroll);
+  }, [scroller, virtualizer, scrollMargin]);
+  const shownRows = useRef(rows);
+  useLayoutEffect(() => {
+    // After the virtualizer's own correction (its layout effect runs first), before the paint.
+    if (shownRows.current === rows) return;
+    shownRows.current = rows;
+    const r = reading.current;
+    if (!r || !scroller || revealHead.current || wasAtHead.current) return;
+    const at = startOf.current(r.key);
+    if (at === null) return;
+    const dpr = window.devicePixelRatio || 1;
+    // The nearest device pixel to the place: the row moves by less than one, and never further.
+    const target = Math.round(at * dpr - r.dev) / dpr;
+    if (Math.round(scroller.scrollTop * dpr) !== Math.round(target * dpr)) scroller.scrollTop = target;
+  });
+
   // The place in the address, once the view rests: the row at the top, or none at the start of the range.
   // Written from the latest render, so that a session that has since started is never given an old row.
   const writeAnchorNow = useRef<() => void>(() => {});
@@ -222,9 +268,9 @@ export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
   }, []);
 
   // A new session starts at the top of the view, and forgets a place not yet written.
-  const revealHead = useRef(false);
   useLayoutEffect(() => {
     if (anchorTimer.current) clearTimeout(anchorTimer.current);
+    reading.current = null;
     if (scroller) scroller.scrollTop = 0;
   }, [session, scroller]);
   useLayoutEffect(() => {
@@ -245,6 +291,7 @@ export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
       revealed.current = session;
       return;
     }
+    reading.current = null;
     virtualizer.scrollToIndex(i, { align: 'start' });
   });
 
@@ -270,6 +317,7 @@ export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
 
   // What other features may ask of the list (live mode, "go to time").
   const { restart } = ls;
+  const writeAnchor = ls.writeAnchor;
   useEffect(
     () =>
       listHandle.register({
@@ -289,7 +337,20 @@ export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
           listHandle.notify();
           return added;
         },
+        replaceHead: (head) => {
+          if (!session.replaceHead(head)) return false;
+          // The rows the view showed are gone: the view goes to the head, the place to the start of the range.
+          revealHead.current = true;
+          reading.current = null;
+          if (anchorTimer.current) clearTimeout(anchorTimer.current);
+          writeAnchor(null);
+          setCursorId((id) => (id !== null && session.window.has(id) ? id : null));
+          setSlot(null);
+          listHandle.notify();
+          return true;
+        },
         goToHead: () => {
+          reading.current = null;
           if (session.window.ends.top) virtualizer.scrollToOffset(0);
           else restart({ kind: 'end' });
         },
@@ -299,7 +360,7 @@ export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
           restart(parseAnchor(anchor) ?? { kind: 'end' });
         },
       }),
-    [session, virtualizer, restart],
+    [session, virtualizer, restart, writeAnchor],
   );
   useEffect(() => listHandle.notify(), [ls.version]);
 
@@ -326,15 +387,38 @@ export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
     const box = el.getBoundingClientRect();
     setMenu({ key, value, x: box.left, y: box.bottom });
   };
-  const onMenuOpenChange = useCallback(
-    (open: boolean) => {
-      if (open) return;
-      setMenu(null);
-      // The list keeps the keyboard when the menu closes.
-      setTimeout(() => scroller?.focus({ preventScroll: true }), 0);
+  // The list keeps the keyboard when the menu closes. Radix gives the focus back a task after the menu
+  // closes, so a key pressed right after Escape (Enter) would reach nothing: until the list has the focus
+  // again, such a key is handed to the list.
+  const menuClosing = useRef(false);
+  const onMenuOpenChange = useCallback((open: boolean) => {
+    if (open) return;
+    menuClosing.current = true;
+    setMenu(null);
+  }, []);
+  const onMenuCloseFocus = useCallback(
+    (e: Event) => {
+      e.preventDefault();
+      menuClosing.current = false;
+      scroller?.focus({ preventScroll: true });
     },
     [scroller],
   );
+  useEffect(() => {
+    if (!scroller) return;
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (!menuClosing.current || document.querySelector('[role="menu"]')) return;
+      menuClosing.current = false;
+      const at = document.activeElement;
+      if (at === scroller || (at instanceof HTMLElement && at.closest('input, textarea, select, [contenteditable="true"]'))) return;
+      e.preventDefault();
+      e.stopPropagation();
+      scroller.focus({ preventScroll: true });
+      scroller.dispatchEvent(new KeyboardEvent('keydown', { key: e.key, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey, bubbles: true, cancelable: true }));
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [scroller]);
 
   // The row under the pointer, for the chart's mark of its instant.
   const onPointerOver = (e: MouseEvent<HTMLDivElement>) => {
@@ -444,7 +528,11 @@ export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
     e.preventDefault();
   };
 
-  const issues = scopedIssueLines(mergeIssues(top.issues, bottom.issues), 'listed');
+  // A gone start anchor is said by the note above the list, not again among the issues.
+  const issues = scopedIssueLines(
+    mergeIssues(top.issues, bottom.issues).filter((i) => !(session.anchorGone && i.kind === 'anchor_gone')),
+    'listed',
+  );
   const edge = (side: Side, view: PartsView<RowsAcc>) =>
     lineOf(edgeWords({
       requested: session.request(side) !== null && session.current(side, view),
@@ -459,6 +547,7 @@ export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
       trimmed: session.window.trimmed[side],
       zone,
       empty: rows.length === 0,
+      edgeT: (side === 'top' ? rows[0] : rows[rows.length - 1])?.row.t ?? null,
     }), view);
   const window_ = { after: session.query.after, before: session.query.before };
   const topFeeder = edge('top', top);
@@ -469,21 +558,27 @@ export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
       ? topFeeder
       : (liveLine ?? topFeeder);
   const bottomLine = stale ? null : edge('bottom', bottom);
+  // The lines are not live regions; the list's own failures are said once, politely (live says its own).
+  const ownFailure = stale ? topLine?.text : topFeeder?.failed ? topFeeder.text : bottomLine?.failed ? bottomLine.text : null;
+  useEffect(() => {
+    if (ownFailure) announce(ownFailure);
+  }, [ownFailure]);
   const empty = !stale && rows.length === 0 && session.window.ends.bottom && isAtRest(bottom.state) && session.window.ends.top;
   const anchorNote = session.anchorGone ? 'The record of this link no longer exists; the list opens where it was.' : ls.note;
   const firstMs = rows[0] ? Number(parseNanos(rows[0].row.t) / 1_000_000n) : session.query.before * 1000;
 
   return (
     <div ref={outerRef} className="relative flex h-full min-h-0 flex-col" data-testid="list" data-density={compact ? 'compact' : 'comfortable'}>
-      <div className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-1 text-xs">
-        <div className="flex overflow-hidden rounded border border-line" role="group" aria-label="Show as">
+      {/* One row that never wraps: a count that grows ("(at most 5,000 are held)") must not push the rows down. */}
+      <div className="flex items-center gap-2 overflow-hidden whitespace-nowrap border-b border-line px-3 py-1 text-xs" data-testid="list-toolbar">
+        <div className="flex shrink-0 overflow-hidden rounded border border-line" role="group" aria-label="Show as">
           {(['lines', 'table'] as const).map((v) => (
             <button key={v} type="button" aria-pressed={ls.view === v} className={`px-2 py-0.5 ${ls.view === v ? 'bg-accent text-accent-fg' : ''}`} onClick={() => ls.setOwn({ view: v })}>
               {v === 'lines' ? 'Lines' : 'Table'}
             </button>
           ))}
         </div>
-        <div className="flex overflow-hidden rounded border border-line" role="group" aria-label="Order">
+        <div className="flex shrink-0 overflow-hidden rounded border border-line" role="group" aria-label="Order">
           {(['newest', 'oldest'] as const).map((o) => (
             <button
               key={o}
@@ -503,15 +598,15 @@ export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
             </button>
           ))}
         </div>
-        <button type="button" aria-pressed={wrap} className={`rounded border border-line px-2 py-0.5 ${wrap ? 'bg-accent text-accent-fg' : ''}`} onClick={() => setWrap(!wrap)}>
+        <button type="button" aria-pressed={wrap} className={`shrink-0 rounded border border-line px-2 py-0.5 ${wrap ? 'bg-accent text-accent-fg' : ''}`} onClick={() => setWrap(!wrap)}>
           Wrap
         </button>
-        <span className="text-muted" data-testid="list-count">
+        <span className="min-w-0 truncate text-muted" data-testid="list-count">
           {`${plural(rows.length, 'row')} loaded`}
           {session.window.trimmed.top || session.window.trimmed.bottom ? ` (at most ${session.window.max.toLocaleString('en-US')} are held)` : ''}
         </span>
-        <span className="text-muted">times in {zoneLabel(zone, firstMs)}</span>
-        {table && defaults ? <span className="text-muted">Add columns with “Show as column” in a value’s menu.</span> : null}
+        <span className="min-w-0 truncate text-muted">times in {zoneLabel(zone, firstMs)}</span>
+        {table && defaults ? <span className="min-w-0 truncate text-muted">Add columns with “Show as column” in a value’s menu.</span> : null}
       </div>
       {anchorNote ? (
         <div role="status" className="border-b border-amber-400 bg-amber-50 px-3 py-1 text-xs text-amber-900 dark:bg-amber-950 dark:text-amber-100" data-testid="list-note">
@@ -582,7 +677,7 @@ export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
           ))}
         </div>
       ) : null}
-      {menu ? <ValueMenu key={`${menu.x},${menu.y}`} fieldKey={menu.key} value={menu.value} open onOpenChange={onMenuOpenChange} at={{ x: menu.x, y: menu.y }} /> : null}
+      {menu ? <ValueMenu key={`${menu.x},${menu.y}`} fieldKey={menu.key} value={menu.value} open onOpenChange={onMenuOpenChange} onCloseAutoFocus={onMenuCloseFocus} at={{ x: menu.x, y: menu.y }} /> : null}
     </div>
   );
 }

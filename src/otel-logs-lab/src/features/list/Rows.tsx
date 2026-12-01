@@ -3,7 +3,7 @@
 // one value menu can find them; `data-slot` numbers them for the keyboard.
 
 import { memo, type ReactNode } from 'react';
-import { parseNanos, type TimeSource } from '../../api/wire';
+import { parseNanos } from '../../api/wire';
 import { FieldMark } from '../../components/FieldMark';
 import { LevelMark } from '../../components/LevelMark';
 import { shortName } from '../../lib/fieldpath';
@@ -31,10 +31,8 @@ export interface RowLook {
   compact: boolean;
 }
 
-const SOURCE_MARK: Record<Exclude<TimeSource, 'record'>, { letter: string; name: string }> = {
-  observed: { letter: 'o', name: 'the time it was observed: the record has no time of its own' },
-  ingest: { letter: 'i', name: 'the time it was received: the record has no time of its own nor an observed time' },
-};
+/** The plugin orders a record by its own time or, when it has none, by the time it was observed (R4). */
+const OBSERVED_MARK = { letter: 'o', name: 'the time it was observed: the record has no time of its own' };
 
 function Marked({ value, hl }: { value: string; hl: Highlight | null }) {
   const parts = segments(value, hl);
@@ -56,7 +54,7 @@ function Marked({ value, hl }: { value: string; hl: Highlight | null }) {
 
 function TimeCell({ lr, zone, precision }: { lr: LoadedRow; zone: Zone; precision: 'ms' | 'ns' }) {
   const ns = parseNanos(lr.row.t);
-  const mark = lr.row.t_source === 'record' ? null : SOURCE_MARK[lr.row.t_source];
+  const mark = lr.row.t_source === 'observed' ? OBSERVED_MARK : null;
   const ms = Number(ns / 1_000_000n);
   return (
     <span className="inline-flex shrink-0 items-baseline gap-0.5 tabular-nums text-muted" title={`${formatNanos(ns, zone, { precision: 'ns' })} ${zoneLabel(zone, ms)}`}>

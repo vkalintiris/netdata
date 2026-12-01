@@ -7,9 +7,9 @@
 // order starts (3.9). A zoom (the same conditions and order, a range inside the old one) keeps the rows that
 // fall in the new range, and the row at the top of the view.
 
-import { useCallback, useEffect, useEffectEvent, useMemo, useState, useSyncExternalStore } from 'react';
-import { PartsRunner, forgetRows, questionKey, rowsSpec, stableStringify, type RowsAcc } from '../../api/parts';
-import { usePartsEnv, type PartsView } from '../../api/useParts';
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { forgetRows, rowsSpec, stableStringify, type RowsAcc } from '../../api/parts';
+import { useParts, type PartsView } from '../../api/useParts';
 import type { Query, RowsRequest } from '../../api/wire';
 import { usePublishOutcome } from '../../state/outcome';
 import { useQuery } from '../../state/query';
@@ -45,7 +45,7 @@ interface Opened {
   note: string | null;
   /**
    * The rows of the question before, when only its window moved (a relative range resolved anew, as Refresh
-   * and live do): shown, marked as of their time, if this question's first answer fails.
+   * and live do): shown until this question's first answer arrives, and marked as of their time if it fails.
    */
   previous?: { rows: readonly LoadedRow[]; asOf: number };
 }
@@ -87,28 +87,10 @@ function keepFor(prev: Opened, key: string, query: Query, order: Order): Opened 
   return { session, place: new Place(top, prev.place.seen), note: null };
 }
 
-/** `useParts` for one feeder, with the runner's hand-over of rows, which the hook's view does not offer. */
+/** `useParts` for one feeder, with the hand-over of its rows to the window after each part. */
 function useFeeder(request: RowsRequest | null): { view: PartsView<RowsAcc>; take: Take } {
-  const env = usePartsEnv();
-  const [runner] = useState(
-    () => new PartsRunner(rowsSpec, { transport: env.transport, cache: env.cache, ...(env.clock ? { clock: env.clock } : {}) }),
-  );
-  const key = request ? questionKey('rows', request) : null;
-  const askCurrent = useEffectEvent(() => {
-    if (request) runner.ask(request);
-    else runner.clear();
-  });
-  useEffect(() => {
-    askCurrent();
-  }, [runner, key]);
-  useEffect(() => () => runner.dispose(), [runner]);
-  const raw = useSyncExternalStore(runner.subscribe, runner.getSnapshot, runner.getSnapshot);
-  const view = useMemo<PartsView<RowsAcc>>(() => {
-    // Between a change of question and the effect that asks it, the runner still holds the old one.
-    const snap = raw.key === key ? raw : { ...raw, key, state: key === null ? ({ kind: 'idle' } as const) : ({ kind: 'loading' } as const), data: null, hasMore: false, covered: null, estimateMs: null, issues: [], searched: [] };
-    return { ...snap, stop: () => runner.stop(), continue: () => runner.continue(), retry: () => runner.retry(), more: (n?: number) => runner.more(n) };
-  }, [raw, key, runner]);
-  const take = useCallback<Take>(() => runner.take(forgetRows), [runner]);
+  const view = useParts(rowsSpec, request);
+  const take = useCallback<Take>(() => view.take?.(forgetRows) ?? null, [view]);
   return { view, take };
 }
 
@@ -171,10 +153,13 @@ export function useListSession() {
   const searched = useMemo(() => [...new Set([...bottom.view.searched, ...top.view.searched])], [bottom.view.searched, top.view.searched]);
   usePublishOutcome('list', session.query, { state: failed.state, searched });
 
-  // A refresh that moved only the window and failed at once keeps showing the rows held before, marked.
+  // A refresh that moved only the window keeps showing the rows held before until its first answer arrives,
+  // so the list never blanks; if that answer fails, they stay, marked as of their time.
   const previous = current.previous;
+  const first = bottom.view.state.kind;
+  const awaiting = !!previous && session.window.size === 0 && (first === 'idle' || first === 'loading' || first === 'busy');
   const stale = previous && session.window.size === 0 && bottom.view.state.kind === 'failed' ? { asOf: previous.asOf, message: bottom.view.state.message } : null;
-  const rows = stale && previous ? previous.rows : session.window.rows;
+  const rows = (stale || awaiting) && previous ? previous.rows : session.window.rows;
 
   // Shares what the list holds, in page order; only when the rows change, never on scroll.
   useEffect(() => {
@@ -204,7 +189,7 @@ export function useListSession() {
     top: top.view,
     bottom: bottom.view,
     note: current.note,
-    /** The rows shown: the session's, or the previous question's while a refresh failed (`stale`). */
+    /** The rows shown: the session's, or the previous question's while a refresh waits for its first answer or failed (`stale`). */
     rows,
     stale,
     order: own.order,

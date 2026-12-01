@@ -122,6 +122,30 @@ export class RowWindow {
     return { added: placed.length, dropped, placed };
   }
 
+  /**
+   * Lets go of every row held and holds `rows` (page order) as the newest end: the top is the end of the
+   * range, the bottom is open and loads from the last of them. Repeats are dropped; past the bound the rows
+   * at the bottom are not taken. Returns the rows now held.
+   */
+  replace(rows: readonly LoadedRow[]): readonly LoadedRow[] {
+    const ids = new Set<string>();
+    const next: LoadedRow[] = [];
+    for (const r of rows) {
+      if (next.length === this.max) break;
+      if (ids.has(r.row.id)) continue;
+      ids.add(r.row.id);
+      next.push(r);
+    }
+    this.rows = next;
+    this.ids = ids;
+    this.index = null;
+    this.ends.top = true;
+    this.trimmed.top = false;
+    this.ends.bottom = false;
+    this.trimmed.bottom = false;
+    return next;
+  }
+
   reachEnd(side: Side): void {
     this.ends[side] = true;
     this.trimmed[side] = false;

@@ -13,6 +13,7 @@ export const pageList: LiveList = {
     return s.key === key ? s.rows : null;
   },
   add: (rows) => listHandle.add(rows),
+  replaceHead: (rows) => listHandle.replaceHead(rows),
   goToHead: () => listHandle.goToHead(),
   subscribe: (l) => {
     // The store publishes a render after `listHandle` notifies; the poller seeds from the store.

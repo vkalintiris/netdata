@@ -52,6 +52,14 @@ const cases: Record<string, { over: Partial<EdgeInput>; want: ReturnType<typeof 
     over: { ends: true },
     want: { words: 'Oldest end of the range (10:00:00 UTC)', action: null, failed: false },
   },
+  'the newest end, nothing newer held': {
+    over: { ends: true, direction: 'forward', edgeT: `${(T - 30) * 1_000_000_000}` },
+    want: { words: 'Newest end of the range (12:00:00 UTC)', action: null, failed: false },
+  },
+  'the newest end after live added newer rows': {
+    over: { ends: true, direction: 'forward', edgeT: `${(T + 124) * 1_000_000_000 + 500}` },
+    want: { words: 'Newest lines loaded: up to 12:02:04 UTC', action: null, failed: false },
+  },
   'rows let go': { over: { requested: false, trimmed: true }, want: { words: 'Rows here were let go; they load again as you scroll.', action: null, failed: false } },
   'longer than a day: the date is shown': {
     over: { state: { kind: 'counting', waiting: null }, window: { after: T - 3 * 86400, before: T }, estimateMs: 40_000 },
