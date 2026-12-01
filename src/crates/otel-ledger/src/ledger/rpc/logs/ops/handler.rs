@@ -4,7 +4,7 @@
 //! Every request is parsed and validated whole before anything runs, so a
 //! refusal (HTTP 400 with `{"error": {"code", "message", "at"}}`) never
 //! follows work. Then a call is admitted (`super::admission`) and runs.
-//! `fields` and `rows` are complete; `stats`, `suggest` and `record` answer
+//! `fields`, `rows` and `stats` are complete; `suggest` and `record` answer
 //! "not implemented" after their validation, until their steps fill them.
 
 use std::collections::{HashMap, HashSet};
@@ -22,7 +22,8 @@ use super::fileset::{FileSets, Opened, RemotePolicy, StreamFilter, UnreadReason,
 use super::wire::{
     Anchor, BusyAnswer, BusyStatus, Covered, Direction, FieldInfo, FieldsAnswer, FieldsRequest,
     Issue, NEXT_VERSION, Next, Op, OpRequest, OpResponse, RemainingWire, RowsAnswer, RowsRequest,
-    Status, class_word, kind_word, parse_request, tenant_id,
+    STATS_BY_VALUES_MAX, STATS_VALUES_MAX, StatsAnswer, StatsRequest, Status, class_word,
+    kind_word, parse_request, tenant_id,
 };
 
 /// The wall time a bounded call aims at (design 2.2): what a continuation's
@@ -41,6 +42,9 @@ pub(crate) struct LogsOpsHandler {
     admission: Admission,
     /// The wall time a bounded call aims at: [`CALL_BUDGET`].
     budget: Duration,
+    /// The files the first `stats` call of a question takes
+    /// ([`sfsq::logs::first_call_files`]).
+    stats_first_files: usize,
     /// The ingest's acceptance age: records may still arrive for times up
     /// to this long ago.
     ingest_max_age: Duration,
@@ -52,6 +56,7 @@ impl LogsOpsHandler {
             file_sets,
             admission: Admission::new(),
             budget: CALL_BUDGET,
+            stats_first_files: sfsq::logs::first_call_files(),
             ingest_max_age,
         }
     }
@@ -59,6 +64,12 @@ impl LogsOpsHandler {
     #[cfg(test)]
     pub(crate) fn with_budget(mut self, budget: Duration) -> Self {
         self.budget = budget;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_stats_first_files(mut self, files: usize) -> Self {
+        self.stats_first_files = files;
         self
     }
 
@@ -348,18 +359,7 @@ impl LogsOpsHandler {
             });
         }
 
-        let keys: Vec<&str> = request.query.plan.keys().collect();
-        let mut searched: Vec<String> = Vec::new();
-        for at in &page.searched {
-            let name = match at {
-                sfsq::logs::At::Condition(i) => keys[*i].to_string(),
-                sfsq::logs::At::Text => "text".to_string(),
-                sfsq::logs::At::Window => continue,
-            };
-            if !searched.contains(&name) {
-                searched.push(name);
-            }
-        }
+        let searched = searched_names(&request.query.plan, &page.searched);
 
         let next = (!page.complete).then(|| {
             let (after, before) = if forward {
@@ -401,6 +401,134 @@ impl LogsOpsHandler {
             took_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
         }
     }
+}
+
+impl LogsOpsHandler {
+    /// The statistics of a part of the window (design 2.4): the newest files
+    /// of the call's window, each read once, counted over the part they
+    /// make exact.
+    async fn stats(
+        &self,
+        ctx: &FunctionCallContext,
+        request: StatsRequest,
+    ) -> netdata_plugin_error::Result<OpResponse> {
+        let started = Instant::now();
+        let Some(_permit) = self.admission.admit(Op::Stats).await else {
+            return Ok(busy());
+        };
+
+        let tenant = tenant_id(request.query.tenant.as_deref());
+        let (window, files) = match &request.next {
+            Some(next) => (next.window(&request.query.window), next.files),
+            None => (request.query.window.clone(), self.stats_first_files),
+        };
+        // The values of a key are counted without its conditions, so a
+        // service condition on a key of `values` cannot leave files out.
+        let mut choosing = Vec::with_capacity(request.query.filter.conditions.len());
+        for condition in &request.query.filter.conditions {
+            if !request.values.contains(&condition.key) {
+                choosing.push(condition.clone());
+            }
+        }
+        let streams = StreamFilter::from_conditions(&choosing);
+        let set = self
+            .file_sets
+            .describe(&tenant, window.clone(), &streams)
+            .await
+            .map_err(handler_error)?;
+        let selection = sfsq::logs::select_newest(&set.files, window, files);
+        let Opened {
+            files: readable,
+            unread,
+            pins,
+        } = self
+            .file_sets
+            .open(
+                &set,
+                &selection.taken,
+                RemotePolicy::Fetch,
+                &ctx.cancellation,
+            )
+            .await
+            .map_err(handler_error)?;
+
+        let query = sfsq::logs::StatsQuery {
+            plan: request.query.plan.clone(),
+            part: selection.covered.clone(),
+            timeline: request.timeline.as_ref().map(|t| sfsq::logs::TimelineAsk {
+                step: t.step,
+                origin: t.origin,
+                by: t.by.clone(),
+            }),
+            values: request.values.clone(),
+            by_limit: STATS_BY_VALUES_MAX,
+            values_limit: STATS_VALUES_MAX,
+        };
+        let read = readable.len();
+        ctx.progress.set_total(read);
+        let done = ctx.progress.done_counter();
+        let cancel = ctx.cancellation.clone();
+        let stats = tokio::task::spawn_blocking(move || {
+            // The fetched remote files stay in the cache while read.
+            let _pins = pins;
+            sfsq::logs::count(readable, &query, &cancel)
+        })
+        .await
+        .map_err(|e| handler_error(format!("the stats task failed: {e}")))?
+        .map_err(handler_error)?;
+        done.fetch_add(read, std::sync::atomic::Ordering::Relaxed);
+
+        let mut issues = file_issues(
+            &set,
+            &selection,
+            &request.query.window,
+            &unread,
+            &stats.failed,
+        );
+        let searched = searched_names(&request.query.plan, &stats.searched);
+        let built = super::stats::build(&request, stats);
+        issues.extend(built.issues);
+        let status = CallStatus {
+            op: Op::Stats,
+            fingerprint: request.fingerprint.clone(),
+            window: &request.query.window,
+            selection: &selection,
+            next_files: sfsq::logs::files_for_budget(
+                selection.taken.len(),
+                started.elapsed(),
+                self.budget,
+                MAX_FILES_PER_CALL,
+            ),
+            settled_before: self.settled_before(),
+            searched,
+            issues,
+            took: started.elapsed(),
+        }
+        .build();
+        Ok(OpResponse::Stats(StatsAnswer {
+            timeline: built.timeline,
+            values: built.values,
+            status,
+        }))
+    }
+}
+
+/// The names `status.searched` gives the conditions and the text a call
+/// read rows for: the condition's key, or `text`; each once.
+fn searched_names(plan: &sfsq::logs::FilterPlan, ats: &[sfsq::logs::At]) -> Vec<String> {
+    let keys: Vec<&str> = plan.keys().collect();
+    let mut searched: Vec<String> = Vec::new();
+    for at in ats {
+        let name = match at {
+            sfsq::logs::At::Condition(i) => keys[*i].to_string(),
+            sfsq::logs::At::Text => "text".to_string(),
+            sfsq::logs::At::Window => continue,
+        };
+        if !searched.contains(&name) {
+            searched.push(name);
+        }
+    }
+    searched
 }
 
 /// The answer to a call that was not admitted.
@@ -637,7 +765,7 @@ impl FunctionHandler for LogsOpsHandler {
         match request {
             OpRequest::Fields(request) => self.fields(&ctx, request).await,
             OpRequest::Rows(request) => self.rows(&ctx, request).await,
-            OpRequest::Stats(_) => Err(not_implemented(Op::Stats)),
+            OpRequest::Stats(request) => self.stats(&ctx, request).await,
             OpRequest::Suggest(_) => Err(not_implemented(Op::Suggest)),
             OpRequest::Record(_) => Err(not_implemented(Op::Record)),
         }
