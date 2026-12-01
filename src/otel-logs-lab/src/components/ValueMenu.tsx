@@ -21,6 +21,11 @@ export interface MenuOpening {
    * invisible trigger there, and `children` are not needed.
    */
   at?: { x: number; y: number };
+  /**
+   * Called when the menu closes, before the focus returns to its trigger; `event.preventDefault()` keeps the
+   * focus where the caller puts it (a menu opened at a point has no trigger to return to).
+   */
+  onCloseAutoFocus?: (event: Event) => void;
 }
 
 export function ValueMenu(
@@ -53,11 +58,11 @@ function Trigger({ children, at }: { children?: ReactNode; at?: { x: number; y: 
 }
 
 /** The copy-only form: no query model, no address. */
-function CopyMenu({ label, value, children, open, onOpenChange, at }: { label: string; value: string | null; children?: ReactNode } & MenuOpening) {
+function CopyMenu({ label, value, children, open, onOpenChange, at, onCloseAutoFocus }: { label: string; value: string | null; children?: ReactNode } & MenuOpening) {
   return (
     <Menu open={open} onOpenChange={onOpenChange}>
       <Trigger at={at}>{children}</Trigger>
-      <MenuContent label={`Actions for ${label}`}>
+      <MenuContent label={`Actions for ${label}`} onCloseAutoFocus={onCloseAutoFocus}>
         <MenuLabel>
           {label}
           {value !== null ? ` = ${value}` : ''}
@@ -78,6 +83,7 @@ function FullMenu({
   open,
   onOpenChange,
   at,
+  onCloseAutoFocus,
 }: {
   fieldKey: string;
   value?: string | null;
@@ -95,7 +101,7 @@ function FullMenu({
   return (
     <Menu open={open} onOpenChange={onOpenChange}>
       <Trigger at={at}>{children}</Trigger>
-      <MenuContent label={`Actions for ${shortName(fieldKey)}`}>
+      <MenuContent label={`Actions for ${shortName(fieldKey)}`} onCloseAutoFocus={onCloseAutoFocus}>
         <MenuLabel>
           {shortName(fieldKey)}
           {hasValue ? ` = ${shown}` : ''}

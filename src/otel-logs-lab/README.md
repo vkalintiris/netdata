@@ -126,6 +126,28 @@ list).
 - The colours control is an icon button apart from the views switch. Its words show on hover and for
   screen readers.
 
+### The `rows` operation as the plugin answers it (R4)
+
+- Rows are in page order: newest first for a backward page, oldest first for a forward page.
+- An anchor is a place in the order of rows; `inclusive` defaults to false.
+  - `{ time: t }`: backward takes `< t`, forward `>= t`. With `inclusive`, backward takes `<= t`, forward
+    `> t`.
+  - A backward and a forward page from one time anchor with the same `inclusive` split the rows exactly.
+    From one `{ id }` anchor they do when `inclusive` is set on one of the two.
+  - An `{ id }` anchor whose file is gone still holds its place; the answer carries the issue `anchor_gone`.
+- `next` is opaque. To continue any operation, send the same request with the answer's `next` and change
+  nothing else: keep the anchor, and never read or build `next`'s members. `useParts` and the stats
+  coordinator do this; `validate.ts` checks only that `next` is an object with `v`.
+- A row carries `id`, `t`, `t_source` (`record` or `observed`), `resource`, `scope`, `level` and `fields`
+  always. `severity_text`, `severity_number` (text, as stored), `event_name`, `body`, `trace_id`, `span_id`,
+  `flags` (left out when 0), `observed` and `cut` are present only when the record has them.
+- Resources are pairs with keys without the `resource.attributes.` prefix. Scopes are `{ name, version,
+  attributes }`: the wire's `null` name or version reaches the page as `''`. The client and `rowsSpec`
+  convert it (`scopeOf` in `wire.ts`).
+- The fake follows all of this. Its ids are `<t>.<service>.<rank>` where the plugin's are
+  `<t>:<file stem>:<rank>`; the page treats ids as opaque, so this does not matter. Its "file gone" is an
+  id naming a service it does not have, or an hour with no records.
+
 ### The address parameters and their owners
 
 A feature writes only its own parameters, with `useOwnParams(owner)`. It reads any parameter with
@@ -301,6 +323,10 @@ parameter pushes, and replaces otherwise.
 
 ### The page's live region (`src/state/announce.ts`)
 
+- A line that changes often without anything to announce must not be `role="status"` or `aria-live`. Two
+  examples are a heartbeat ("updated 14:03:10") and a count that ticks. Screen readers would read every
+  change; use plain text, and `announce()` only for what a person needs to hear.
+
 - `announce(message)` says a short message politely to screen readers. The page frame mounts one
   `LiveRegion`; features do not keep their own. The same message twice is said twice.
 
@@ -320,7 +346,7 @@ parameter pushes, and replaces otherwise.
 
 ### Rows handed over, and the estimate of a walk
 
-- `PartsRunner.take(forgetRows)` hands the current question's rows to the caller and forgets them; the
+- `PartsRunner.take(forgetRows)`, also `view.take(forgetRows)` on a `useParts` view, hands the current question's rows to the caller and forgets them; the
   resources and scopes stay, because rows refer to them. Called after each part, the runner holds one part
   and the caller holds its own bounded window. The page target still counts the rows handed over
   (`RowsAcc.taken`), so `more(n)` and "the page is full" work as before.
