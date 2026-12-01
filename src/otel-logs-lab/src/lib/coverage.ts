@@ -77,6 +77,15 @@ export function leftWords(ms: number): string {
 
 const done = (s: PartState) => s.kind === 'complete' || s.kind === 'incomplete';
 
+/**
+ * The 20-second rule in a user's words, beside a Continue button: "paused after 20 s of work on the agent;
+ * Continue counts the rest". `verb` is the walk's ("counted", "searched").
+ */
+export function pauseWords(verb = 'counted'): string {
+  const rest = verb === 'counted' ? 'counts the rest' : verb === 'searched' ? 'searches further' : 'goes on';
+  return `paused after 20 s of work on the agent; Continue ${rest}`;
+}
+
 /** The total: "94,089" when complete, "1,286 in the newest 12 of 90 days" while counting. */
 export function totalWords(total: number | null, state: PartState, window: Window, covered: Window | null): string {
   if (total === null) return state.kind === 'failed' ? 'no count' : 'counting…';
@@ -106,7 +115,7 @@ export function progressWords({ state, window, covered, estimateMs, hasData, ver
       return `${verb === 'counted' ? 'counting' : verb} the newest part of the range…`;
     case 'counting':
       if (state.waiting === 'stopped') return `stopped: ${so}${left}`;
-      if (state.waiting === 'budget') return `${so}; waiting after 20 s of server time${left}`;
+      if (state.waiting === 'budget') return `${so}; ${pauseWords(verb)}${estimateMs !== null ? `, ${leftWords(estimateMs)}` : ''}`;
       return `${so}${left}`;
     case 'complete':
     case 'incomplete':
@@ -122,7 +131,7 @@ export function progressWords({ state, window, covered, estimateMs, hasData, ver
 export function stateWord(state: PartState): string {
   switch (state.kind) {
     case 'counting':
-      return state.waiting === 'stopped' ? 'stopped' : state.waiting === 'budget' ? 'waiting' : 'counting';
+      return state.waiting === 'stopped' ? 'stopped' : state.waiting === 'budget' ? 'paused' : 'counting';
     default:
       return state.kind;
   }
@@ -142,8 +151,8 @@ export function issueWords(issue: Issue, key: string | null = null): string | nu
     case 'uncounted':
       if (key !== null && issue.key !== key) return null;
       // Over several calls the plugin's file numbers are per call, and the page keeps the largest: a lower
-      // bound. An issue without a section was written before the plugin's (R5) and keeps the old words.
-      return `${plural(issue.records, 'record')} in ${issue.section ? 'at least ' : ''}${files(issue.files)} could not be counted by ${shortName(issue.key)}: the field has too many values there`;
+      // bound.
+      return `${plural(issue.records, 'record')} in at least ${files(issue.files)} could not be counted by ${shortName(issue.key)}: the field has too many values there`;
     case 'budget':
       return `the walk ended at its time budget${issue.detail ? ` (${issue.detail})` : ''}`;
     case 'anchor_gone':

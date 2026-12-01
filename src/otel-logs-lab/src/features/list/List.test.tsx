@@ -629,17 +629,14 @@ describe('the third visit', () => {
     await act(async () => void service.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })));
     await until(() => document.querySelector('[role="menu"]') !== null, 'the menu');
     const menu = document.querySelector<HTMLElement>('[role="menu"]')!;
-    await act(async () => void menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
-    // Right after Escape the menu is gone but the focus has not come back yet (Radix returns it a task
-    // later): a key pressed now still reaches the list.
-    expect(document.querySelector('[role="menu"]')).toBeNull();
-    expect(document.activeElement).not.toBe(scroller());
-    await act(async () => void (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })));
+    // Escape gives the scroller the focus in the same task, so the very next key reaches the list; no
+    // timer is involved, which keeps this deterministic under load.
+    act(() => void menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
     expect(document.activeElement).toBe(scroller());
-    await act(async () => void scroller().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+    await act(async () => void document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })));
+    await act(async () => void document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+    expect(document.querySelector('[role="menu"]')).toBeNull();
     expect(addressStore().get().address.rec).toBe(loaded()[3]!.row.id);
-    // And once Radix gives the focus back, the list keeps it.
-    await act(async () => new Promise((r) => setTimeout(r, 20)));
     expect(document.activeElement).toBe(scroller());
   });
 

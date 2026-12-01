@@ -148,7 +148,7 @@ function SideLine({ view, side, days, onFurther }: { view: PartsView<RowsAcc>; s
           <span>searching {side} lines…</span>
         ) : (
           <span className="flex items-center gap-1">
-            {s.waiting === 'budget' ? 'paused after 20 s of searching' : 'stopped'}; {n} found.
+            {s.waiting === 'budget' ? 'paused after 20 s of work on the agent' : 'stopped'}; {n} found.
             <button type="button" className={btn} onClick={view.continue}>
               Continue
             </button>

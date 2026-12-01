@@ -2,6 +2,7 @@
 // The real wording and layout of these states belong to the features (inventory U36 to U39).
 
 import type { PartState } from '../../api/parts';
+import { pauseWords } from '../../lib/coverage';
 
 /** What the line needs; both `useParts` and the stats coordinator's views have it. */
 export interface LineView {
@@ -33,7 +34,7 @@ export function PartLine({ view, name }: { view: LineView; name: string }) {
     case 'counting':
       words =
         s.waiting === 'budget'
-          ? `paused after 20 s of server time; covered ${covered}`
+          ? `${pauseWords()}; covered ${covered}`
           : s.waiting === 'stopped'
             ? `stopped; covered ${covered}`
             : `counting: covered ${covered}${view.estimateMs !== null ? `, about ${seconds(view.estimateMs)} left` : ''}`;

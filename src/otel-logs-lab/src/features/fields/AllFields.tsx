@@ -73,7 +73,7 @@ export function AllFields({
           More names exist than the {num(view.names.length)} listed: the list and its search may miss some.
         </div>
       ) : null}
-      <PartStatus view={{ ...view, window, covered }} issueKey={null} verb="listed the fields of" testid="names-state" />
+      <PartStatus view={{ ...view, window, covered }} issueKey={null} verb="listed the fields of" scope="names" testid="names-state" />
       {items.length > 0 ? (
         <VirtualNames items={items} services={view.services} actions={actions} openHere={openHere} onToggleGroup={toggleGroup} />
       ) : view.parts > 0 && t !== '' ? (
@@ -223,12 +223,7 @@ function NameRow({
         pinned={actions.isPinned(field.key)}
         onToggleOpen={() => actions.toggleOpen(field.key, 'all')}
         onTogglePin={() => actions.togglePin(field.key)}
-        info={
-          <>
-            <span aria-hidden>{info.short}</span>
-            <span className="sr-only">{info.long}</span>
-          </>
-        }
+        info={info.short}
         infoTitle={info.long}
       />
       {open ? <OpenedValues fieldKey={field.key} /> : null}

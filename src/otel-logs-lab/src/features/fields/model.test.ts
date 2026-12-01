@@ -9,6 +9,8 @@ import {
   percent,
   placeOf,
   presenceWords,
+  uncountedWords,
+  valueLabel,
   sameSummary,
   selectSummary,
   selectionOf,
@@ -136,7 +138,7 @@ describe('words', () => {
   });
 
   it("says the field's own total as matching records only when it is the page's total", () => {
-    const base = { carrying: 31_000, matches: 31_395, ownFilter: false, done: true, pageTotal: 31_395, held: false };
+    const base = { carrying: 31_000, matches: 31_395, unknown: 0, ownFilter: false, done: true, pageTotal: 31_395, held: false };
     expect(presenceWords(base)).toBe('In 31,000 of 31,395 matching records (99%).');
     expect(presenceWords({ ...base, pageTotal: 31_394 })).toBe(
       'In 31,000 of 31,395 records (99%); counted later than the chart, which shows 31,394.',
@@ -148,6 +150,33 @@ describe('words', () => {
     expect(presenceWords({ ...base, done: false, pageTotal: 1 })).toBe('In 31,000 of 31,395 records counted so far (99%).');
     expect(presenceWords({ ...base, ownFilter: true, pageTotal: 5 })).toBe('In 31,000 of 31,395 records that match the other conditions (99%).');
     expect(presenceWords({ ...base, held: true, pageTotal: 40_000 })).toBe('In 31,000 of 31,395 matching records (99%).');
+    // Records whose values were never counted are not counted as carrying the field (seen: user.id read
+    // "In 59,268 of 94,438" while 36,171 of those were never counted).
+    const user = { ...base, carrying: 23_097, matches: 94_438, unknown: 36_171, pageTotal: 94_438 };
+    expect(presenceWords(user)).toBe('In at least 23,097 of 94,438 matching records (24%); for 36,171 of them it is not known.');
+    expect(presenceWords({ ...user, pageTotal: 94_000 })).toBe(
+      'In at least 23,097 of 94,438 records (24%); counted later than the chart, which shows 94,000; for 36,171 of them it is not known.',
+    );
+    // Held in live mode, the sentence carries the time of its counts.
+    expect(presenceWords({ ...base, held: true, heldAt: '14:03:10', pageTotal: 40_000 })).toBe('In 31,000 of 31,395 records that matched at 14:03:10 (99%).');
+    expect(presenceWords({ ...user, carrying: 0, unknown: 33_206 })).toBe(
+      'None of the counted records has it; for 33,206 of the 94,438 matching records it is not known.',
+    );
+  });
+
+  it("names level's values as the chart does", () => {
+    expect([valueLabel('level', null), valueLabel('level', 'unknown'), valueLabel('level', 'warn')]).toEqual(['no severity', 'unknown severity', 'warn']);
+    expect([valueLabel('attributes.a', null), valueLabel('attributes.a', ''), valueLabel('attributes.a', 'unknown')]).toEqual(['no value', '(empty)', 'unknown']);
+  });
+
+  it('says how many records could not be counted by value', () => {
+    expect(uncountedWords(0, 10, 0)).toBeNull();
+    expect(uncountedWords(36_171, 94_438, 0)).toBe(
+      'Incomplete: 36,171 of 94,438 records could not be counted by value: the field has too many values in some files.',
+    );
+    expect(uncountedWords(2, 10, 5000)).toBe(
+      'Incomplete: 2 of 10 records could not be counted by value: the field has too many values in some files (at least 5,000 distinct values).',
+    );
   });
 
   it('says what else stop and continue act on', () => {

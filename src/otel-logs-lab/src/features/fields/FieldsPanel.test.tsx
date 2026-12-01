@@ -223,11 +223,14 @@ describe('the fields panel', () => {
   });
 
   it('offers a value search and the loaded rows for a field that cannot be counted', async () => {
-    await open({ open: 'attributes.request.id' });
-    publishRows();
+    // Only the busy services carry `request.id`; over all services it is counted, mostly as "no value".
+    await open({ open: 'attributes.request.id', w: encodeCondition({ key: 'resource.attributes.service.name', op: 'in', values: ['frontend'] }) });
+    const n = publishRows();
     await until(() => !!q('[data-testid="distinct-at-least"]'), 'the uncountable answer');
-    expect(q('[data-testid="distinct-at-least"]')!.textContent).toMatch(/^Cannot be counted: at least [\d,]+ distinct values\.$/);
-    expect(q('[data-testid="loaded-distribution"]')!.textContent).toContain('Among the 200 loaded rows (not the whole range)');
+    expect(q('[data-testid="distinct-at-least"]')!.textContent).toMatch(/^Cannot be counted: the [\d,]+ matching records hold at least [\d,]+ distinct values\.$/);
+    // Said once, not again as an issue.
+    expect(opened('attributes.request.id')!.querySelector('[aria-label="Issues"]')?.textContent ?? '').not.toMatch(/request\.id/);
+    expect(q('[data-testid="loaded-distribution"]')!.textContent).toContain(`Among the ${n} loaded rows (not the whole range)`);
 
     const input = q('[data-testid="value-search"] input') as HTMLInputElement;
     await type(input, 'a');
@@ -278,7 +281,7 @@ describe('the fields panel', () => {
     await open({ open: 'level' });
     await until(settled('level'), 'the counts');
     act(() => fieldsFreeze.set(NOW));
-    expect(q('[data-testid="frozen-line"]')!.textContent).toMatch(/^Counts as of \d\d:\d\d:\d\d; live rows keep arriving\.Refresh counts$/);
+    expect(q('[data-testid="frozen-line"]')!.textContent).toMatch(/^Counts up to \d\d:\d\d:\d\d; live rows keep arriving\.Refresh counts$/);
     await act(async () => addressStore().set('query', { w: [{ key: 'level', op: 'gte', value: 'warn' }] }));
     await act(async () => new Promise((r) => setTimeout(r, 50)));
     // The page's total follows the new question; the held field does not.
@@ -297,26 +300,31 @@ describe('the fields panel', () => {
       const r = request as StatsRequest;
       const { before } = r.query;
       // The page's total, when asked, agrees with the field's own total.
-      const timeline = r.timeline ? { timeline: { ...r.timeline, buckets: r.next ? [] : [{ start: r.query.after, end: before, count: 10 }] } } : {};
+      const timeline = r.timeline ? { timeline: { ...r.timeline, buckets: r.next ? [] : [{ start: r.query.after, end: before, count: 20 }] } } : {};
+      // The first part counts 10 records and could not count 4 more; the second could count none of its 6.
+      const uncounted = (records: number) => [{ kind: 'uncounted', section: 'values', key, records, files: 1 }];
       if (!r.next)
         return {
           ...timeline,
-          values: [{ key, countable: true, matches: 10, null: 2, values: [['u1', 5], ['u2', 3]], truncated: true }],
-          status: { complete: false, covered: { after: before - 100, before }, next: { p: 2 }, settled_before: 0 },
+          values: [{ key, countable: true, matches: 14, null: 2, values: [['u1', 5], ['u2', 3]], truncated: true }],
+          status: { complete: false, covered: { after: before - 100, before }, next: { p: 2 }, settled_before: 0, issues: uncounted(4) },
         } as never;
       return {
         ...timeline,
         values: [{ key, countable: false, distinct_at_least: 5000 }],
-        status: { complete: true, covered: { after: r.query.after, before: before - 100 }, settled_before: 0 },
+        status: { complete: true, covered: { after: r.query.after, before: before - 100 }, settled_before: 0, issues: uncounted(6) },
       } as never;
     };
     await open({ open: key }, scripted);
     await until(() => !!q('[data-testid="partial-note"]') && settled(key)(), 'both parts');
-    expect(q('[data-testid="presence"]')!.textContent).toBe('In 8 of 10 matching records (80%).');
+    // 20 matching records: 2 without the field, 10 not counted, so 8 are known to carry it.
+    expect(q('[data-testid="presence"]')!.textContent).toBe('In at least 8 of 20 matching records (40%); for 10 of them it is not known.');
     expect(q('[data-testid="truncated-note"]')).not.toBeNull();
     expect(q('[data-testid="partial-note"]')!.textContent).toBe(
-      "Incomplete: counted in 1 of 2 parts' files; the field has too many values to count in the others (at least 5,000 distinct values).",
+      'Incomplete: 10 of 20 records could not be counted by value: the field has too many values in some files (at least 5,000 distinct values).',
     );
+    // The uncounted records are said once, in the note, not again as an issue.
+    expect(q('[data-testid="values-state"] [aria-label="Issues"]')).toBeNull();
     expect(q('[data-testid="value-search"]')).not.toBeNull();
     expect(all('[data-testid="value-row"]').map((r) => r.textContent)).toEqual(['u15', 'u23', 'no value2']);
   });
