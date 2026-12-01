@@ -1,27 +1,29 @@
-// The live loop with a manual clock: late records against the fake plugin's moving clock, no duplicates,
-// the bounds, the hidden tab, the adaptive interval, pause and resume, a question changed mid-poll, busy
-// and failures, and nothing left running after it stops.
+// The live loop with a manual clock: late records against the fake plugin's moving clock (at their place in
+// the list), no duplicates, the chart's head counted on each poll, no restart of the list, the heartbeat,
+// the high-rate rule both ways, the hidden tab, the adaptive interval, pause and resume, a question changed
+// mid-poll, busy and failures, and nothing left running after it stops.
 
 import { describe, expect, it } from 'vitest';
 import { ApiError, type Transport } from '../../api/client';
-import type { Clock } from '../../api/parts';
+import { rowsSpec, type Clock } from '../../api/parts';
 import { validateAnswer } from '../../api/validate';
 import type { Query, RowsAnswer, RowsRequest } from '../../api/wire';
 import { dataset } from '../../fake/data';
 import { handle, type FakeContext } from '../../fake/plugin';
 import { resolveRows, type LoadedRow } from '../../state/rows';
-import { rowsSpec } from '../../api/parts';
+import { RowWindow } from '../list/window';
 import {
   HIDDEN_JUMP_MS,
   LivePoller,
-  MAX_BUFFER,
+  MARGIN_S,
   MAX_FAIL_INTERVAL_MS,
-  MAX_POLL_ROWS,
   MIN_INTERVAL_MS,
   NOTICE_MS,
+  PAGE_ROWS,
   type LiveList,
   type LiveQuestion,
 } from './poller';
+import { topLineWords } from './words';
 
 const T0 = Date.UTC(2026, 10, 30, 12, 0, 0, 0);
 const T0S = Math.floor(T0 / 1000);
@@ -64,29 +66,33 @@ async function flush(): Promise<void> {
   for (let i = 0; i < 4; i++) await new Promise((r) => setTimeout(r, 0));
 }
 
+/** The list's merge (its own `RowWindow`), newest first, with the head state set by the test. */
 class FakeList implements LiveList {
   key = 'k1';
-  rows: LoadedRow[] = [];
+  win = new RowWindow();
   atHead = true;
+  topLetGo = false;
+  /** Every call to `add`, as given. */
   added: LoadedRow[][] = [];
   goToHeadCalls = 0;
-  private ids = new Set<string>();
   readonly listeners = new Set<() => void>();
   constructor(rows: LoadedRow[] = []) {
     this.set(rows);
   }
-  set(rows: LoadedRow[]): void {
-    this.rows = rows;
-    this.ids = new Set(rows.map((r) => r.row.id));
+  set(rowsNewestFirst: LoadedRow[]): void {
+    this.win = new RowWindow();
+    this.win.add('bottom', rowsNewestFirst);
+    this.win.reachEnd('top');
   }
-  current = () => ({ key: this.key, head: this.rows[0] ?? null, atHead: this.atHead });
-  loaded = (key: string) => (key === this.key ? this.rows : null);
-  holds = (id: string) => this.ids.has(id);
-  addAtHead = (rows: readonly LoadedRow[]) => {
-    // No dedupe here, unlike the real list: a duplicate from live must show in the test.
+  get rows(): readonly LoadedRow[] {
+    return this.win.rows;
+  }
+  current = () => ({ key: this.key, head: this.win.edge('top') ?? null, atHead: this.atHead, topLetGo: this.topLetGo });
+  loaded = (key: string) => (key === this.key ? this.win.rows : null);
+  add = (rows: readonly LoadedRow[]) => {
     this.added.push([...rows]);
-    this.set([...rows, ...this.rows]);
-    return rows.length;
+    if (this.topLetGo) return 0;
+    return this.win.merge(rows, true, 'bottom').added;
   };
   goToHead = () => {
     this.goToHeadCalls++;
@@ -179,25 +185,27 @@ function script(patch: Partial<Script> = {}): Script {
   return { records: [], tookMs: 50, busy: 0, failing: false, hold: false, calls: [], held: [], ...patch };
 }
 
-const query = (before: number, extra: Partial<Query> = {}): Query => ({ after: before - 90 * DAY, before, where: [], ...extra });
+const query = (before: number, rangeSeconds: number, extra: Partial<Query> = {}): Query => ({ after: before - rangeSeconds, before, where: [], ...extra });
 
 function setup(opts: { transport?: (c: ManualClock) => Transport; s?: Script; list?: FakeList; rangeSeconds?: number } = {}) {
   const clock = new ManualClock();
   const s = opts.s ?? script();
   const list = opts.list ?? new FakeList();
   const jumps: number[] = [];
-  const rangeSeconds = opts.rangeSeconds ?? 90 * DAY;
-  const q: LiveQuestion = { query: { ...query(T0S + 1), after: T0S + 1 - rangeSeconds }, rangeSeconds, resolvedAt: T0 };
+  const heads: [number, number, number][] = [];
+  const rangeSeconds = opts.rangeSeconds ?? 3600;
+  const q: LiveQuestion = { query: query(T0S + 1, rangeSeconds), rangeSeconds };
   const poller = new LivePoller({
     transport: opts.transport ? opts.transport(clock) : scripted(clock, s),
     clock,
     wallNow: () => T0 + clock.now(),
     list,
+    refreshHead: (from, to, range) => heads.push([from, to, range]),
     jumpToNow: () => jumps.push(clock.now()),
     random: () => 0.5,
   });
   poller.setQuestion(q);
-  return { clock, s, list, jumps, poller, q };
+  return { clock, s, list, jumps, heads, poller, q };
 }
 
 /** One record per `everyMs` between two wall times, arriving `delayMs` after its time. */
@@ -207,12 +215,27 @@ function steady(fromMs: number, toMs: number, everyMs: number, delayMs = 0, pref
   return out;
 }
 
+function toLoaded(r: Rec): LoadedRow {
+  return {
+    row: { id: r.id, t: String(BigInt(r.tMs) * 1_000_000n), t_source: 'record', resource: 0, scope: 0, level: 'info', fields: [] },
+    resource: [['service.name', 'svc']],
+    scope: { name: 'x', version: '', attributes: [] },
+  };
+}
+
 const ids = (rows: readonly LoadedRow[]) => rows.map((r) => r.row.id);
+
+function inTimeOrder(rows: readonly LoadedRow[]): boolean {
+  for (let i = 1; i < rows.length; i++) if (BigInt(rows[i - 1]!.row.t) < BigInt(rows[i]!.row.t)) return false;
+  return true;
+}
+
+const asOf = (ms: number) => new Date(ms).toISOString().slice(11, 19);
 
 // ---------------------------------------------------------------------------
 
 describe('late records against the fake plugin', () => {
-  it('shows every record up to a minute late once, and leaves later ones to a refresh', async () => {
+  it('shows every record up to a minute late once, at its place by time, and leaves later ones to a refresh', async () => {
     const MINUTES = 20;
     const ctx: FakeContext = { scenario: 'default', seed: 7, nowMs: T0 };
     const fake: (c: ManualClock) => Transport = (c) => async (op, request) => {
@@ -227,36 +250,43 @@ describe('late records against the fake plugin', () => {
     const first = handle({ op: 'rows', query: { after: T0S + 1 - 3600, before: T0S + 1, where: [] }, limit: 500, direction: 'backward' }, ctx);
     const initial = resolveRows(rowsSpec.add(rowsSpec.empty({} as RowsRequest), JSON.parse(first.body)));
     const list = new FakeList(initial);
-    const { clock, poller } = setup({ transport: fake, list });
+    const { clock, poller, jumps, heads } = setup({ transport: fake, list });
 
     poller.setEnabled(true);
     await clock.advance(MINUTES * 60_000);
     const endMs = T0 + clock.now();
 
-    const added = list.allAdded();
-    const addedIds = ids(added);
+    const addedIds = ids(list.allAdded());
     expect(new Set(addedIds).size).toBe(addedIds.length);
     const initialIds = new Set(ids(initial));
     expect(addedIds.filter((id) => initialIds.has(id))).toEqual([]);
 
-    // The truth: every record of every service that arrived while live ran (but for the last poll's span).
+    // The truth: every record of every readable file that arrived while live ran (but for the last poll's span).
     const ds = dataset('default', 7);
     const arrived: { id: string; delayMs: number }[] = [];
     for (let svc = 0; svc < ds.spec.services; svc++)
-      for (let h = Math.floor(T0 / 3_600_000) - 1; h <= Math.floor(endMs / 3_600_000); h++)
+      for (let h = Math.floor(T0 / 3_600_000) - 1; h <= Math.floor(endMs / 3_600_000); h++) {
+        const b = ds.block(svc, h);
         // Files that cannot be read (corrupt, remote) are the answers' issues, not live mode's business.
-        for (const r of ds.block(svc, h).corrupt || ds.block(svc, h).remote ? [] : ds.block(svc, h).records)
+        if (b.corrupt || b.remote) continue;
+        for (const r of b.records)
           if (r.arrivalMs > T0 && r.arrivalMs <= endMs - 3000) arrived.push({ id: r.id, delayMs: r.arrivalMs - Number(r.t / 1_000_000n) });
+      }
     const shown = new Set(addedIds);
     const late = arrived.filter((r) => r.delayMs >= 2000 && r.delayMs <= 55_000);
     const veryLate = arrived.filter((r) => r.delayMs > 60_000);
     expect(late.length).toBeGreaterThan(5);
     expect(veryLate.length).toBeGreaterThan(0);
-    // Every record up to a minute late appears, the late ones included.
     expect(arrived.filter((r) => r.delayMs <= 55_000 && !shown.has(r.id))).toEqual([]);
-    // Later than the margin: not shown by live mode...
     expect(veryLate.filter((r) => shown.has(r.id))).toEqual([]);
-    // ...but a refresh (a fresh question over the range) finds them.
+
+    // Late rows went to their place: the list (its own merge) is in time order, and late rows are not at the top.
+    expect(inTimeOrder(list.rows)).toBe(true);
+    const lateIds = new Set(late.map((r) => r.id));
+    const positions = list.rows.map((r, i) => (lateIds.has(r.row.id) ? i : -1)).filter((i) => i >= 0);
+    expect(positions.some((i) => i > 0)).toBe(true);
+
+    // A refresh (a fresh question over the range) finds the records more than a minute late.
     const fresh = new Set<string>();
     let next: unknown;
     ctx.nowMs = endMs;
@@ -269,112 +299,147 @@ describe('late records against the fake plugin', () => {
     }
     expect(veryLate.filter((r) => !fresh.has(r.id))).toEqual([]);
 
-    // Rows only at the head, newest first within each delivery.
-    for (const batch of list.added)
-      for (let i = 1; i < batch.length; i++) expect(BigInt(batch[i - 1]!.row.t) >= BigInt(batch[i]!.row.t)).toBe(true);
+    // The list was never restarted, and the chart's head was counted once per poll over the poll's margin.
+    expect(jumps).toEqual([]);
+    const snap = poller.getSnapshot();
+    expect(snap.mode).toBe('all');
+    expect(heads.length).toBe(snap.polls);
+    expect(heads.every(([from, to, range]) => range === 3600 && to - from >= MARGIN_S)).toBe(true);
     poller.dispose();
     expect(clock.pending()).toBe(0);
   }, 60_000);
 });
 
-describe('the margin and duplicates', () => {
-  it('asks a minute before the frontier and drops the rows already held', async () => {
+describe('the margin, duplicates and the chart', () => {
+  it('asks a minute before the frontier, drops the rows already held, and counts the head after each poll', async () => {
     const s = script({ records: steady(T0 - 120_000, T0 + 30_000, 1000) });
-    // The list holds what had arrived at T0.
     const held = s.records.filter((r) => r.arrivalMs <= T0).reverse();
     const list = new FakeList(held.map(toLoaded));
-    const { clock, poller } = setup({ s, list });
+    const { clock, poller, heads } = setup({ s, list });
     poller.setEnabled(true);
     await flush();
     expect(s.calls[0]!.request.query.after).toBe(T0S + 1 - 60);
     expect(s.calls[0]!.request.direction).toBe('backward');
+    expect(heads[0]).toEqual([T0S + 1 - 60, T0S + 1, 3600]);
     await clock.advance(20_000);
     const added = ids(list.allAdded());
     expect(new Set(added).size).toBe(added.length);
     expect(added.length).toBeGreaterThan(15);
     expect(added.every((id) => !held.some((h) => h.id === id))).toBe(true);
+    // Rows go to `add` oldest first.
+    for (const batch of list.added) expect(inTimeOrder([...batch].reverse())).toBe(true);
+    expect(heads).toHaveLength(poller.getSnapshot().polls);
+    expect(heads[heads.length - 1]![1]).toBe(s.calls[s.calls.length - 1]!.request.query.before);
     poller.dispose();
   });
 });
 
-function toLoaded(r: Rec): LoadedRow {
-  return {
-    row: { id: r.id, t: String(BigInt(r.tMs) * 1_000_000n), t_source: 'record', resource: 0, scope: 0, level: 'info', fields: [] },
-    resource: [['service.name', 'svc']],
-    scope: { name: 'x', version: '', attributes: [] },
-  };
-}
-
-describe('reading away from the head', () => {
-  it('keeps new rows behind "N new lines" and adds them, newest first, on click', async () => {
+describe('the heartbeat and reading away from the head', () => {
+  it('says "up to date as of" at each poll, counts new lines while away, and goes to the head on Show', async () => {
     const s = script({ records: steady(T0 + 1000, T0 + 60_000, 1000) });
-    const list = new FakeList();
-    list.atHead = false;
-    list.set([toLoaded({ id: 'old', tMs: T0 - 5000, arrivalMs: T0 - 5000 })]);
-    const { clock, poller } = setup({ s, list });
-    poller.setEnabled(true);
-    await clock.advance(30_000);
-    expect(list.added).toEqual([]);
-    const n = poller.getSnapshot().buffered;
-    expect(n).toBeGreaterThan(20);
-    poller.showNew();
-    expect(list.added).toHaveLength(1);
-    expect(list.added[0]).toHaveLength(n);
-    expect(BigInt(list.added[0]![0]!.row.t) > BigInt(list.added[0]![n - 1]!.row.t)).toBe(true);
-    expect(list.goToHeadCalls).toBe(1);
-    expect(poller.getSnapshot().buffered).toBe(0);
-    // Back at the head, the next rows go straight in.
-    await clock.advance(5000);
-    expect(list.added.length).toBeGreaterThan(1);
-    expect(poller.getSnapshot().buffered).toBe(0);
-    poller.dispose();
-  });
-
-  it('drops the buffer beyond its bound and offers a jump instead', async () => {
-    // 50 new rows a second: each poll (a minute's margin and the time since) stays under its own bound of
-    // 5,000 rows, while the buffer passes 5,000 after about 100 seconds.
-    const s = script({ records: steady(T0 + 1, T0 + 300_000, 20) });
     const list = new FakeList([toLoaded({ id: 'old', tMs: T0 - 5000, arrivalMs: T0 - 5000 })]);
-    list.atHead = false;
     const { clock, poller, jumps } = setup({ s, list });
     poller.setEnabled(true);
-    await clock.advance(90_000);
-    expect(poller.getSnapshot().buffered).toBeGreaterThan(4000);
-    expect(poller.getSnapshot().many).toBe(false);
+    expect(topLineWords(poller.getSnapshot(), asOf)?.text).toBe('Live: waiting for the newest lines');
+    await clock.advance(1000);
+    expect(topLineWords(poller.getSnapshot(), asOf)).toEqual({ text: 'Up to date as of 12:00:00' });
+    await clock.advance(MIN_INTERVAL_MS);
+    expect(topLineWords(poller.getSnapshot(), asOf)).toEqual({ text: 'Up to date as of 12:00:02' });
+
+    // Reading older lines: rows keep coming into the list (above the view), and the line counts them.
+    list.atHead = false;
+    const before = list.rows.length;
     await clock.advance(20_000);
-    const snap = poller.getSnapshot();
-    expect(snap.many).toBe(true);
-    expect(snap.buffered).toBe(0);
-    expect(snap.phase).toBe('behind');
-    const calls = s.calls.length;
-    await clock.advance(20_000);
-    expect(s.calls.length).toBe(calls);
-    expect(MAX_BUFFER).toBe(5000);
+    expect(list.rows.length).toBeGreaterThan(before + 15);
+    const n = poller.getSnapshot().waiting;
+    expect(n).toBeGreaterThan(15);
+    expect(topLineWords(poller.getSnapshot(), asOf)).toEqual({ text: `${n} new lines`, action: 'show' });
     poller.showNew();
-    expect(jumps).toHaveLength(1);
-    expect(poller.getSnapshot().many).toBe(false);
+    expect(list.goToHeadCalls).toBe(1);
+    expect(poller.getSnapshot().waiting).toBe(0);
+    await clock.advance(5000);
+    expect(poller.getSnapshot().waiting).toBe(0);
+    expect(inTimeOrder(list.rows)).toBe(true);
+    expect(jumps).toEqual([]);
     poller.dispose();
   });
 
-  it('pages a full poll until caught up, and stops at the bound instead of leaving a hole', async () => {
-    // 1,200 new rows: three pages in one poll.
-    const s = script({ records: steady(T0 - 1200, T0 + 1, 1, 1200) });
-    const { clock, poller, list } = setup({ s });
+  it('seeds again when the list reloads a top it had let go, so the rows beyond its window come back', async () => {
+    const s = script({ records: steady(T0 + 500, T0 + 40_000, 1000) });
+    const list = new FakeList([toLoaded({ id: 'old', tMs: T0 - 5000, arrivalMs: T0 - 5000 })]);
+    const { clock, poller } = setup({ s, list });
+    poller.setEnabled(true);
+    await clock.advance(6000);
+    const firstAdded = ids(list.allAdded());
+    expect(firstAdded.length).toBeGreaterThan(4);
+    // The user scrolled far down: the list let go of its top; live's rows are not added meanwhile.
+    list.atHead = false;
+    list.topLetGo = true;
+    list.notify();
+    await clock.advance(6000);
+    expect(poller.getSnapshot().waiting).toBeGreaterThan(0);
+    // Back up: the list reloads its top from its own window, without live's rows.
+    list.set([toLoaded({ id: 'old', tMs: T0 - 5000, arrivalMs: T0 - 5000 })]);
+    list.topLetGo = false;
+    list.atHead = true;
+    list.notify();
+    await clock.advance(1);
+    const held = new Set(ids(list.rows));
+    expect(firstAdded.every((id) => held.has(id))).toBe(true);
+    expect(inTimeOrder(list.rows)).toBe(true);
+    poller.dispose();
+  });
+});
+
+describe('the high-rate rule (Q-D25)', () => {
+  it('shows the newest page at each poll above the rate, keeps polling, and switches back when it fits', async () => {
+    // 300 lines a second for 30 s, then one a second.
+    const s = script({ records: [...steady(T0 + 1, T0 + 30_000, 3, 0, 'h'), ...steady(T0 + 30_000, T0 + 200_000, 1000, 0, 'l')] });
+    const list = new FakeList([toLoaded({ id: 'old', tMs: T0 - 5000, arrivalMs: T0 - 5000 })]);
+    const { clock, poller, heads } = setup({ s, list });
     poller.setEnabled(true);
     await clock.advance(MIN_INTERVAL_MS + 1);
-    expect(list.allAdded().length).toBe(1201);
-    expect(s.calls.length).toBe(3 + 1);
-    expect(s.calls[1]!.request.next).toBeUndefined();
-    expect(s.calls[2]!.request.next).toEqual({ offset: 500 });
+    // The second poll found 600 new lines: more than a page.
+    let snap = poller.getSnapshot();
+    expect(snap.mode).toBe('head');
+    expect(snap.rate).toBeGreaterThan(200);
+    expect(topLineWords(snap, asOf)?.text).toMatch(/^about 3\d0 lines a second: showing the newest 500 at each update; add a filter to follow every line$/);
+    const calls = s.calls.length;
+    await clock.advance(10_000);
+    snap = poller.getSnapshot();
+    expect(snap.mode).toBe('head');
+    // Each poll: one page, from the last poll's end (no margin), at most 500 rows added.
+    const headCalls = s.calls.slice(calls);
+    expect(headCalls.length).toBeGreaterThanOrEqual(4);
+    for (const c of headCalls) {
+      expect(c.request.limit).toBe(PAGE_ROWS);
+      expect(c.request.next).toBeUndefined();
+      expect(c.request.query.before - c.request.query.after).toBeLessThanOrEqual(3);
+    }
+    expect(list.added.slice(-4).every((b) => b.length <= PAGE_ROWS)).toBe(true);
+    // The chart's head still follows, over the margin.
+    expect(heads.slice(-1)[0]![1] - heads.slice(-1)[0]![0]).toBeGreaterThanOrEqual(MARGIN_S);
+    // The rate falls: back to every line, by itself.
+    await clock.advance(30_000);
+    snap = poller.getSnapshot();
+    expect(snap.mode).toBe('all');
+    expect(topLineWords(snap, asOf)?.text).toMatch(/^Up to date as of/);
+    expect(inTimeOrder(list.rows)).toBe(true);
+    expect(new Set(ids(list.allAdded())).size).toBe(list.allAdded().length);
     poller.dispose();
+  });
 
+  it('switches when a poll cannot catch up within its bound', async () => {
+    // 6,250 rows in the first poll's margin.
     const many = script({ records: steady(T0 - 50_000, T0 + 1, 8) });
     const b = setup({ s: many });
     b.poller.setEnabled(true);
     await b.clock.advance(1000);
-    expect(b.list.added).toEqual([]);
-    expect(b.poller.getSnapshot()).toMatchObject({ phase: 'behind', many: true });
-    expect(many.calls.length).toBe(MAX_POLL_ROWS / 500);
+    expect(b.poller.getSnapshot().mode).toBe('head');
+    expect(many.calls.length).toBe(10);
+    expect(b.list.allAdded().length).toBe(PAGE_ROWS);
+    await b.clock.advance(MIN_INTERVAL_MS);
+    expect(many.calls.length).toBe(11);
     b.poller.dispose();
   });
 });
@@ -426,10 +491,10 @@ describe('a hidden tab', () => {
     expect(clock.pending()).toBe(0);
     await clock.advance(5 * 60_000);
     expect(s.calls.length).toBe(before);
-    expect(poller.getSnapshot().phase).toBe('hidden');
+    expect(topLineWords(poller.getSnapshot(), asOf)).toBe(null);
     poller.setHidden(false);
     expect(jumps).toHaveLength(1);
-    expect(poller.getSnapshot().notice).toBe('5 minutes without updates; showing now');
+    expect(topLineWords(poller.getSnapshot(), asOf)?.text).toBe('5 minutes without updates; showing now');
     await clock.advance(NOTICE_MS + MIN_INTERVAL_MS * 2);
     expect(s.calls.length).toBeGreaterThan(before);
     expect(poller.getSnapshot().notice).toBe(null);
@@ -465,11 +530,11 @@ describe('pause and resume, and a question changed mid-poll', () => {
     poller.setEnabled(false);
     expect(inflight.signal.aborted).toBe(true);
     expect(clock.pending()).toBe(0);
+    expect(topLineWords(poller.getSnapshot(), asOf)).toBe(null);
     s.hold = false;
     for (const go of s.held.splice(0)) go();
     await clock.advance(20_000);
     expect(list.allAdded().length).toBe(shown);
-    expect(poller.getSnapshot().phase).toBe('off');
     poller.setEnabled(true);
     await flush();
     const added = ids(list.allAdded());
@@ -485,22 +550,22 @@ describe('pause and resume, and a question changed mid-poll', () => {
     const { clock, poller } = setup({ s, list });
     poller.setEnabled(true);
     await clock.advance(6000);
-    expect(poller.getSnapshot().buffered).toBeGreaterThan(0);
+    expect(poller.getSnapshot().waiting).toBeGreaterThan(0);
     s.hold = true;
     await clock.advance(MIN_INTERVAL_MS);
     const inflight = s.calls[s.calls.length - 1]!;
+    const addsBefore = list.added.length;
     list.key = 'k2';
     list.atHead = true;
     list.notify();
     expect(inflight.signal.aborted).toBe(true);
-    expect(poller.getSnapshot().buffered).toBe(0);
+    expect(poller.getSnapshot().waiting).toBe(0);
     for (const go of s.held.splice(0)) go();
     await flush();
-    expect(list.added).toEqual([]);
-    // The new question is seeded from its own list, and its rows follow.
+    expect(list.added.length).toBe(addsBefore);
     s.hold = false;
     await clock.advance(3000);
-    expect(list.added.length).toBeGreaterThan(0);
+    expect(list.added.length).toBeGreaterThan(addsBefore);
     poller.dispose();
   });
 });
@@ -511,74 +576,44 @@ describe('busy and failures during live', () => {
     const { clock, poller, list } = setup({ s });
     poller.setEnabled(true);
     await flush();
-    expect(poller.getSnapshot().phase).toBe('busy');
+    expect(topLineWords(poller.getSnapshot(), asOf)).toEqual({ text: 'Live: the plugin is busy; asking again' });
     await clock.advance(5000);
     expect(poller.getSnapshot().phase).toBe('waiting');
     expect(list.allAdded().length).toBeGreaterThan(0);
     poller.dispose();
   });
 
-  it('keeps trying at a slower pace, says so, and recovers', async () => {
+  it('keeps trying at a slower pace, says so in the top line, and recovers', async () => {
     const s = script({ failing: true });
-    const { clock, poller } = setup({ s });
+    const { clock, poller, heads } = setup({ s });
     poller.setEnabled(true);
     await flush();
-    expect(poller.getSnapshot().phase).toBe('retrying');
-    // The runner's own attempts, then live's slower polls.
+    expect(topLineWords(poller.getSnapshot(), asOf)).toMatchObject({ failed: true, text: expect.stringMatching(/^Live: an update failed\. .*500.* Trying again\.$/) });
     await clock.advance(5 * 60_000);
     const snap = poller.getSnapshot();
     expect(snap.phase).toBe('failing');
     expect(snap.failures).toBeGreaterThan(1);
     expect(snap.intervalMs).toBe(MAX_FAIL_INTERVAL_MS);
-    expect(snap.message).toMatch(/500/);
+    expect(topLineWords(snap, asOf)).toMatchObject({ failed: true, action: 'retry', text: expect.stringMatching(/Trying every 60 s\.$/) });
+    expect(heads).toEqual([]);
     s.failing = false;
-    await clock.advance(MAX_FAIL_INTERVAL_MS + 1000);
+    poller.retryNow();
+    await flush();
     expect(poller.getSnapshot()).toMatchObject({ phase: 'waiting', failures: 0, intervalMs: MIN_INTERVAL_MS });
-    poller.dispose();
-  });
-});
-
-describe('the sliding range and the list letting go of its top', () => {
-  it('resolves a short range again once a minute while at the head, and not while reading below it', async () => {
-    const { clock, poller, jumps, list } = setup({ rangeSeconds: 3600 });
-    poller.setEnabled(true);
-    await clock.advance(59_000);
-    expect(jumps).toHaveLength(0);
-    await clock.advance(3000);
-    expect(jumps).toHaveLength(1);
-    // The question's new `resolvedAt` arrives a render later; no second jump meanwhile.
-    await clock.advance(10_000);
-    expect(jumps).toHaveLength(1);
-    list.atHead = false;
-    await clock.advance(120_000);
-    expect(jumps).toHaveLength(1);
-    poller.dispose();
-  });
-
-  it('starts from now when the list no longer holds the rows live added at its top', async () => {
-    const s = script({ records: steady(T0 + 500, T0 + 40_000, 1000) });
-    const { clock, poller, list, jumps } = setup({ s });
-    poller.setEnabled(true);
-    await clock.advance(4000);
-    expect(list.added.length).toBeGreaterThan(0);
-    // The user scrolled far down, the list let go of its top and loaded the window's top again.
-    list.set([toLoaded({ id: 'x', tMs: T0 - 1000, arrivalMs: T0 - 1000 })]);
-    await clock.advance(MIN_INTERVAL_MS);
-    expect(jumps).toHaveLength(1);
+    expect(heads).toHaveLength(1);
     poller.dispose();
   });
 });
 
 describe('a tab left open', () => {
-  it('leaves no timer or listener behind, and holds nothing after it stops', async () => {
+  it('leaves no timer or listener behind, and never restarts the list', async () => {
     const s = script({ records: steady(T0, T0 + 3600_000, 500) });
-    const list = new FakeList();
-    list.atHead = false;
-    const { clock, poller } = setup({ s, list });
+    const list = new FakeList([toLoaded({ id: 'old', tMs: T0 - 5000, arrivalMs: T0 - 5000 })]);
+    const { clock, poller, jumps } = setup({ s, list, rangeSeconds: 900 });
     poller.setEnabled(true);
     await clock.advance(10 * 60_000);
-    // The buffer is bounded: past 5,000 it is dropped.
-    expect(poller.getSnapshot().buffered).toBeLessThanOrEqual(MAX_BUFFER);
+    expect(jumps).toEqual([]);
+    expect(list.rows.length).toBe(1 + 1201);
     expect(clock.pending()).toBeLessThanOrEqual(1);
     poller.setEnabled(false);
     expect(clock.pending()).toBe(0);

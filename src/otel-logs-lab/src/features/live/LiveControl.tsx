@@ -1,18 +1,27 @@
-// The live control in the bar (design 3.8): the state (live, paused, or why live is not possible), the
-// "N new lines" button, notices, and the cost of following every service. The loop is `poller.ts`.
+// The live control in the frame's `live` area (design 3.8): the state (live, paused, or why live is not
+// possible) and an info mark with what live does and costs. What live says while it runs ("up to date as of
+// …", "N new lines", the high-rate rule, failures) is the list's top line. The loop is `poller.ts`.
 
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { realClock } from '../../api/parts';
 import { usePartsEnv } from '../../api/useParts';
+import { Info } from '../../components/Info';
 import { Tooltip } from '../../components/ui/Tooltip';
 import { formatSeconds } from '../../lib/time';
+import { useNarrow } from '../../state/frame';
+import { useShortcuts, type Shortcut } from '../../state/keys';
+import { liveFreeze } from '../../state/live';
 import { useQuery } from '../../state/query';
+import { useStatsCoordinator } from '../../state/stats';
 import { addressStore, useAddressState, useOwnParams } from '../../state/store';
-import { freezeFields, hasServiceCondition, pageList } from './adapters';
+import { listHandle, type TopLine } from '../list';
+import { hasServiceCondition, pageList } from './adapters';
 import { LivePoller, type LiveSnapshot } from './poller';
-import { announceWords, controlTitle, COST_WORDS, newLinesWords, notLiveWords, statusWords, type NotLive } from './words';
+import { announceWords, controlLabel, helpWords, NOT_LIVE_HELP, notLiveWords, topLineWords, type NotLive } from './words';
 
-const button = 'rounded border border-line px-2 py-0.5 whitespace-nowrap';
+const button = 'inline-flex items-center gap-1 rounded border border-line px-2 py-0.5 whitespace-nowrap';
+
+const LIVE_KEYS: readonly Shortcut[] = [{ keys: ['p'], label: 'Pause or follow live', scope: 'page' }];
 
 /** P toggles pause, except while typing or with a modifier held. */
 export function isPauseKey(e: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'altKey' | 'defaultPrevented' | 'target'>): boolean {
@@ -23,14 +32,28 @@ export function isPauseKey(e: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' 
   return !t.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"], [role="combobox"], [role="menu"], [role="dialog"]');
 }
 
+/** The list's top line from live's state; the actions are bound by the caller. */
+export function topLineOf(s: LiveSnapshot, asOf: (ms: number) => string, show: () => void, retry: () => void): TopLine | null {
+  const w = topLineWords(s, asOf);
+  if (!w) return null;
+  const line: TopLine = { text: w.text };
+  if (w.failed) line.failed = true;
+  if (w.action === 'show') line.action = { label: 'Show', run: show };
+  if (w.action === 'retry') line.action = { label: 'Retry now', run: retry };
+  return line;
+}
+
 export function LiveControl() {
-  const { address, window: w, resolvedAt } = useAddressState();
+  const { address, window: w } = useAddressState();
   const [own, setOwn] = useOwnParams('live');
   const query = useQuery();
   const env = usePartsEnv();
+  const coordinator = useStatsCoordinator();
+  const narrow = useNarrow();
   const notLive: NotLive = address.range.kind !== 'relative' ? 'absolute' : address.order !== 'newest' ? 'oldest' : null;
   const live = notLive === null && !own.paused;
   const rangeSeconds = w.before - w.after;
+  const zone = address.zone;
 
   const [poller] = useState(
     () =>
@@ -39,20 +62,21 @@ export function LiveControl() {
         clock: env.clock ?? realClock,
         wallNow: () => addressStore().now(),
         list: pageList,
+        refreshHead: (from, to, range) => coordinator.refreshHead(from, to, range),
         jumpToNow: () => addressStore().refresh(),
       }),
   );
   const snap = useSyncExternalStore(poller.subscribe, poller.getSnapshot, poller.getSnapshot);
 
   // Declared before the switch below, so the poller has its question when it starts.
-  useEffect(() => poller.setQuestion({ query, rangeSeconds, resolvedAt }), [poller, query, rangeSeconds, resolvedAt]);
+  useEffect(() => poller.setQuestion({ query, rangeSeconds }), [poller, query, rangeSeconds]);
   useEffect(() => {
     if (!live) return;
     poller.setEnabled(true);
-    freezeFields(addressStore().now());
+    liveFreeze.set(addressStore().now());
     return () => {
       poller.setEnabled(false);
-      freezeFields(null);
+      liveFreeze.set(null);
     };
   }, [poller, live]);
   useEffect(() => {
@@ -63,27 +87,36 @@ export function LiveControl() {
   }, [poller]);
   useEffect(() => () => poller.dispose(), [poller]);
 
-  const toggle = () => setOwn({ paused: !own.paused });
+  // The list's top line follows live's state while live, and is given back when live stops.
+  const line = live ? topLineOf(snap, (ms) => formatSeconds(Math.floor(ms / 1000), zone, { date: false }), () => poller.showNew(), () => poller.retryNow()) : null;
+  const lineKey = line ? `${line.text}|${line.failed ? 1 : 0}|${line.action?.label ?? ''}` : '';
+  useEffect(() => {
+    listHandle.setTopLine(line);
+    // Only when what it says changes; the actions are bound to the same poller.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lineKey]);
+  useEffect(() => () => listHandle.setTopLine(null), []);
+
+  useShortcuts(LIVE_KEYS);
   useEffect(() => {
     if (notLive !== null) return;
     const onKey = (e: KeyboardEvent) => {
       if (!isPauseKey(e)) return;
       e.preventDefault();
-      setOwn({ paused: !own.paused });
+      setOwn({ paused: !addressStore().get().address.paused });
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [notLive, own.paused, setOwn]);
+  }, [notLive, setOwn]);
 
   return (
     <LiveView
       notLive={notLive}
       live={live}
-      snap={snap}
-      chartAsOf={formatSeconds(Math.floor(resolvedAt / 1000), address.zone, { date: false })}
-      showCost={live && !hasServiceCondition(address.w)}
-      onToggle={toggle}
-      onShowNew={() => poller.showNew()}
+      narrow={narrow}
+      lastNew={snap.lastNew}
+      unfiltered={!hasServiceCondition(address.w)}
+      onToggle={() => setOwn({ paused: !own.paused })}
     />
   );
 }
@@ -91,66 +124,42 @@ export function LiveControl() {
 export interface LiveViewProps {
   notLive: NotLive;
   live: boolean;
-  snap: LiveSnapshot;
-  chartAsOf: string;
-  showCost: boolean;
+  narrow: boolean;
+  lastNew: number;
+  unfiltered: boolean;
   onToggle(): void;
-  onShowNew(): void;
 }
 
-/** What is drawn, from plain inputs. */
-export function LiveView({ notLive, live, snap, chartAsOf, showCost, onToggle, onShowNew }: LiveViewProps) {
-  const newLines = newLinesWords(snap);
+/** What is drawn, from plain inputs. On a narrow window the state is a mark with its words for screen readers. */
+export function LiveView({ notLive, live, narrow, lastNew, unfiltered, onToggle }: LiveViewProps) {
   if (notLive !== null)
     return (
-      <span className="text-xs text-muted" data-testid="live-off">
-        {notLiveWords(notLive)}
+      <span className="inline-flex items-center gap-1 text-xs text-muted" data-testid="live-off">
+        <span aria-hidden className="inline-block h-2 w-2 rounded-full border border-current" />
+        <span className={narrow ? 'sr-only' : ''}>{notLiveWords(notLive)}</span>
+        <Info label="About live">{NOT_LIVE_HELP}</Info>
       </span>
     );
-  const status = live ? statusWords(snap, chartAsOf) : '';
-  const trouble = snap.phase === 'failing' || snap.phase === 'retrying' || snap.phase === 'busy' || snap.phase === 'behind';
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-2" role="group" aria-label="Live" data-testid="live">
-      <Tooltip content={controlTitle(live)}>
-        <button type="button" className={button} aria-pressed={live} aria-keyshortcuts="P" onClick={onToggle} data-testid="live-toggle">
-          {live ? (
-            <>
-              <span aria-hidden className="mr-1 inline-block h-2 w-2 rounded-full bg-accent" />
-              Live
-            </>
-          ) : (
-            <>
-              <span aria-hidden className="mr-1">
-                ||
-              </span>
-              Paused
-            </>
-          )}
+    <span className="inline-flex items-center gap-1.5" role="group" aria-label="Live" data-testid="live">
+      <Tooltip content={controlLabel(live)}>
+        <button type="button" className={button} aria-pressed={live} aria-label={controlLabel(live)} aria-keyshortcuts="P" onClick={onToggle} data-testid="live-toggle">
+          {live ? <span aria-hidden className="inline-block h-2 w-2 rounded-full bg-accent" /> : <span aria-hidden>||</span>}
+          <span className={narrow ? 'sr-only' : ''} data-testid="live-word">
+            {live ? 'Live' : 'Paused'}
+          </span>
         </button>
       </Tooltip>
-      {status ? (
-        <span className={`text-xs ${trouble ? 'font-medium' : 'text-muted'}`} data-testid="live-status" data-phase={snap.phase}>
-          {status}
-        </span>
-      ) : null}
-      {newLines ? (
-        <button type="button" className={`${button} font-medium`} onClick={onShowNew} data-testid="live-new">
-          {newLines}
-        </button>
-      ) : null}
-      {snap.notice ? (
-        <span className="text-xs" role="status" data-testid="live-notice">
-          {snap.notice}
-        </span>
-      ) : null}
-      {showCost ? (
-        <span className="text-xs text-muted" data-testid="live-cost">
-          {COST_WORDS}
-        </span>
-      ) : null}
+      <Info label="About live">
+        {helpWords(unfiltered).map((p) => (
+          <p key={p} className="mb-1 last:mb-0">
+            {p}
+          </p>
+        ))}
+      </Info>
       <span className="sr-only" aria-live="polite" data-testid="live-announce">
-        {live ? announceWords(snap.lastNew) : ''}
+        {live ? announceWords(lastNew) : ''}
       </span>
-    </div>
+    </span>
   );
 }
