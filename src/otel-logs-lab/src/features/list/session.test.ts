@@ -1,0 +1,263 @@
+// The list's loading against the fake plugin through the real runner, without React: scrolling far in
+// both directions by identity, the bound on rows held, anchors in the middle, and the 20-second rule.
+
+import { describe, expect, it } from 'vitest';
+import { ApiError, type Transport } from '../../api/client';
+import { PartsRunner, rowsSpec, type RowsAcc } from '../../api/parts';
+import { validateAnswer } from '../../api/validate';
+import type { Query, RowsRequest } from '../../api/wire';
+import { handle, type FakeContext } from '../../fake/plugin';
+import type { LoadedRow } from '../../state/rows';
+import { END, type Start } from './anchor';
+import { ListSession, type Order, type SessionOptions } from './session';
+import type { Side } from './window';
+
+const NOW = Date.UTC(2026, 10, 30, 12, 34, 56, 789);
+const NOW_S = Math.floor(NOW / 1000);
+const CTX: FakeContext = { scenario: 'default', seed: 7, nowMs: NOW };
+
+function fakeTransport(c: FakeContext): Transport {
+  return async (op, request) => {
+    const r = handle(request, c);
+    if (r.status === 400) throw new ApiError({ kind: 'rejected', error: JSON.parse(r.body).error });
+    if (r.status !== 200) throw new ApiError({ kind: 'http', status: r.status, message: r.body });
+    const body = JSON.parse(r.body);
+    const problems = validateAnswer(op, body);
+    if (problems.length > 0) throw new ApiError({ kind: 'drift', problems });
+    return body;
+  };
+}
+
+const query = (hours: number, extra: Partial<Query> = {}): Query => ({ after: NOW_S - hours * 3600, before: NOW_S + 1, where: [], ...extra });
+
+type Runner = PartsRunner<'rows', RowsAcc>;
+
+/** Waits until the runner is not sending: at rest, waiting for "continue", failed or idle. */
+function rest(r: Runner): Promise<void> {
+  const settled = () => {
+    const s = r.getSnapshot().state;
+    return !(s.kind === 'loading' || s.kind === 'busy' || (s.kind === 'counting' && s.waiting === null));
+  };
+  if (settled()) return Promise.resolve();
+  return new Promise((resolve) => {
+    const off = r.subscribe(() => {
+      if (!settled()) return;
+      off();
+      resolve();
+    });
+  });
+}
+
+/** Plays the part of `useListSession`: one runner per side, asked whatever the session asks. */
+class Driver {
+  readonly runners: Record<Side, Runner>;
+  constructor(
+    readonly session: ListSession,
+    budgetMs = Number.POSITIVE_INFINITY,
+  ) {
+    const opts = { transport: fakeTransport(CTX), budgetMs };
+    this.runners = { top: new PartsRunner(rowsSpec, opts), bottom: new PartsRunner(rowsSpec, opts) };
+  }
+
+  private sync(): void {
+    for (const side of ['top', 'bottom'] as const) {
+      const req = this.session.request(side);
+      if (req) this.runners[side].ask(req);
+      else if (this.runners[side].getSnapshot().key !== null) this.runners[side].clear();
+    }
+  }
+
+  async settle(): Promise<void> {
+    this.sync();
+    await Promise.all([rest(this.runners.top), rest(this.runners.bottom)]);
+    this.consume();
+  }
+
+  consume(): void {
+    // Twice: the top waits for the bottom to place the middle.
+    for (let i = 0; i < 2; i++) for (const side of ['bottom', 'top'] as const) this.session.consume(side, this.runners[side].getSnapshot());
+  }
+
+  /** The view reaches one end: loads there once. */
+  async scroll(side: Side): Promise<void> {
+    const d = this.session.demand(side, this.runners[side].getSnapshot());
+    if (d === 'more') this.runners[side].more();
+    await this.settle();
+  }
+
+  ids(): string[] {
+    return this.session.window.rows.map((r) => r.row.id);
+  }
+}
+
+/** Every matching row of the window, in the order given, by a plain walk to the end. */
+async function scan(q: Query, order: Order): Promise<LoadedRow[]> {
+  const runner = new PartsRunner(rowsSpec, { transport: fakeTransport(CTX), budgetMs: Number.POSITIVE_INFINITY });
+  runner.ask({ op: 'rows', query: q, limit: 500, direction: order === 'newest' ? 'backward' : 'forward' } satisfies RowsRequest, {
+    target: Number.POSITIVE_INFINITY,
+  });
+  await rest(runner);
+  const acc = runner.getSnapshot().data!;
+  return acc.rows.map((row) => ({ row, resource: acc.resources[row.resource]!, scope: acc.scopes[row.scope]! }));
+}
+
+/** The window is a run of the scan without gaps or repeats. */
+function expectContiguous(d: Driver, truth: string[]) {
+  const ids = d.ids();
+  if (ids.length === 0) return;
+  const at = truth.indexOf(ids[0]!);
+  expect(at).toBeGreaterThanOrEqual(0);
+  expect(ids).toEqual(truth.slice(at, at + ids.length));
+}
+
+const SMALL: SessionOptions = { max: 300, limit: 50, reanchorAfter: 120 };
+
+function session(q: Query, order: Order, start: Start = END, opts: SessionOptions = SMALL) {
+  return new ListSession('k', q, order, start, opts);
+}
+
+describe('the list loads by identity in both directions', () => {
+  for (const order of ['newest', 'oldest'] as const) {
+    it(`walks to the far end and back, holding at most the bound (${order} first)`, async () => {
+      const q = query(1);
+      const truth = (await scan(q, order)).map((r) => r.row.id);
+      expect(truth.length).toBeGreaterThan(1000);
+      const d = new Driver(session(q, order));
+      await d.settle();
+      expect(d.ids()).toEqual(truth.slice(0, 50));
+      expect(d.session.window.ends.top).toBe(true);
+
+      let sawTrim = false;
+      for (let i = 0; i < 200 && !d.session.window.ends.bottom; i++) {
+        await d.scroll('bottom');
+        expect(d.session.window.size).toBeLessThanOrEqual(300);
+        expectContiguous(d, truth);
+        sawTrim ||= d.session.window.trimmed.top;
+      }
+      expect(sawTrim).toBe(true);
+      expect(d.session.window.ends.bottom).toBe(true);
+      expect(d.ids().at(-1)).toBe(truth.at(-1));
+      expect(d.session.window.ends.top).toBe(false);
+      // A feeder that handed over many rows was asked again from the list's end, not continued.
+      expect(d.session.request('bottom')?.anchor).toEqual({ id: expect.any(String) });
+
+      for (let i = 0; i < 200 && !d.session.window.ends.top; i++) {
+        await d.scroll('top');
+        expect(d.session.window.size).toBeLessThanOrEqual(300);
+        expectContiguous(d, truth);
+      }
+      expect(d.session.window.ends.top).toBe(true);
+      expect(d.ids()).toEqual(truth.slice(0, 300));
+      expect(d.session.window.trimmed.bottom).toBe(true);
+    });
+  }
+
+  it('holds at most 5,000 rows at the real page size', async () => {
+    const q = query(6);
+    const truth = (await scan(q, 'newest')).map((r) => r.row.id);
+    expect(truth.length).toBeGreaterThan(7000);
+    const d = new Driver(session(q, 'newest', END, {}));
+    await d.settle();
+    while (d.session.window.size < 5000 || !d.session.window.trimmed.top) await d.scroll('bottom');
+    expect(d.session.window.size).toBe(5000);
+    expectContiguous(d, truth);
+    await d.scroll('bottom');
+    expect(d.session.window.size).toBe(5000);
+    expectContiguous(d, truth);
+  });
+});
+
+describe('the list opens at an anchor in the middle', () => {
+  for (const order of ['newest', 'oldest'] as const) {
+    it(`at an instant, with the rows of that instant once (${order} first)`, async () => {
+      const q = query(1);
+      const scanned = await scan(q, order);
+      const truth = scanned.map((r) => r.row.id);
+      // An instant that several rows share, so that both inclusive walks return them.
+      const i = scanned.findIndex((r, k) => k > 400 && scanned[k + 1]?.row.t === r.row.t);
+      expect(i).toBeGreaterThan(0);
+      const t = scanned[i]!.row.t;
+      const firstAtT = scanned.findIndex((r) => r.row.t === t);
+      const d = new Driver(session(q, order, { kind: 'time', ns: t }));
+      await d.settle();
+      expectContiguous(d, truth);
+      // The rows of the bottom start with the first row of that instant in the list's order.
+      const ids = d.ids();
+      expect(ids).toContain(truth[firstAtT]);
+      // Above it only rows past that instant in the list's order; the rows at it once, below.
+      const above = ids.slice(0, ids.indexOf(truth[firstAtT]!)).map((id) => scanned.find((r) => r.row.id === id)!.row.t);
+      expect(above.length).toBeGreaterThan(40);
+      for (const at of above) expect(order === 'newest' ? BigInt(at) > BigInt(t) : BigInt(at) < BigInt(t)).toBe(true);
+      expect(new Set(ids).size).toBe(ids.length);
+      await d.scroll('top');
+      await d.scroll('bottom');
+      expectContiguous(d, truth);
+    });
+  }
+
+  it('at a row, which the record places between the two walks', async () => {
+    const q = query(1);
+    const scanned = await scan(q, 'newest');
+    const truth = scanned.map((r) => r.row.id);
+    const anchor = scanned[500]!;
+    const s = session(q, 'newest', { kind: 'id', id: anchor.row.id });
+    const d = new Driver(s);
+    await d.settle();
+    // Nothing is placed before the record has come back.
+    expect(d.ids()).toEqual([]);
+    s.seedRecord({ kind: 'found', row: anchor });
+    d.consume();
+    expect(d.ids()).toEqual(truth.slice(450, 551));
+    expect(d.ids().indexOf(anchor.row.id)).toBe(50);
+  });
+
+  it('at a row that no longer exists, from where it was', async () => {
+    const q = query(1);
+    const scanned = await scan(q, 'newest');
+    const truth = scanned.map((r) => r.row.id);
+    const s = session(q, 'newest', { kind: 'id', id: scanned[500]!.row.id });
+    const d = new Driver(s);
+    await d.settle();
+    s.seedRecord({ kind: 'gone' });
+    d.consume();
+    expect(d.ids()).toEqual([...truth.slice(450, 500), ...truth.slice(501, 551)]);
+    expect(s.anchorRecord).toEqual({ kind: 'gone' });
+  });
+});
+
+describe('a rare search', () => {
+  it('waits for "continue" after its budget, and loading more does not go on by itself', async () => {
+    // Text that few records carry, over three days: the walk ends its calls before the page is full.
+    const q = query(72, { text: { value: 'deadlock', match: 'contains', scope: 'body' } });
+    const d = new Driver(session(q, 'newest'), 1);
+    await d.settle();
+    const view = d.runners.bottom.getSnapshot();
+    expect(view.state).toEqual({ kind: 'counting', waiting: 'budget' });
+    expect(d.session.demand('bottom', view)).toBe('none');
+    expect(d.session.found('bottom', view)).toBe(d.session.window.size);
+    d.runners.bottom.continue();
+    await d.settle();
+    expect(d.runners.bottom.getSnapshot().parts).toBeGreaterThan(view.parts);
+  });
+});
+
+describe('live mode adds at the head', () => {
+  it('by identity, marking the new rows, and lets go of the bottom past the bound', async () => {
+    const q = query(1);
+    const scanned = await scan(q, 'newest');
+    const s = session(q, 'newest', END, { max: 100, limit: 50 });
+    const d = new Driver(s);
+    await d.settle();
+    await d.scroll('bottom');
+    expect(s.window.size).toBe(100);
+    // Rows the list already holds are not added again.
+    expect(s.addAtHead(scanned.slice(0, 3))).toBe(0);
+    const newer = [0, 1, 2].map((k): LoadedRow => ({ ...scanned[0]!, row: { ...scanned[0]!.row, id: `new-${k}` } }));
+    expect(s.addAtHead(newer)).toBe(3);
+    expect(s.window.rows.slice(0, 4).map((r) => r.row.id)).toEqual(['new-0', 'new-1', 'new-2', scanned[0]!.row.id]);
+    expect([...s.fresh]).toEqual(['new-2', 'new-1', 'new-0']);
+    expect(s.window.size).toBe(100);
+    expect(s.window.trimmed.bottom).toBe(true);
+    expect(s.request('bottom')).toBeNull();
+  });
+});
