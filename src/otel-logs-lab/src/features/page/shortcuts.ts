@@ -1,15 +1,8 @@
-// The page's shortcuts (design 3.10): the keys the page itself handles, the keys each feature handles while
-// it has the focus (collected from their code, for the sheet under `?`), and a registry where a feature can
-// add its own. Page keys are single characters without modifiers and never act while the user types.
+// The page's shortcuts (design 3.10): the keys the page itself handles (registered in `state/keys.ts` like
+// every feature's), and the keys of the features that do not register theirs yet, collected from their code.
+// Page keys are single characters without modifiers and never act while the user types.
 
-/** Where a key acts: `page` anywhere outside text inputs; the others while that region has the focus. */
-export type Scope = 'page' | 'list' | 'record' | 'fields' | 'query' | 'text' | 'chart' | 'menu' | 'dialog' | 'saved';
-
-export interface Shortcut {
-  keys: readonly string[];
-  label: string;
-  scope: Scope;
-}
+import type { Scope, Shortcut } from '../../state/keys';
 
 export type PageAction =
   | 'help'
@@ -43,9 +36,11 @@ export const PAGE_SHORTCUTS: readonly PageShortcut[] = [
   { keys: ['y'], label: 'Copy a link to this view', scope: 'page', action: 'link' },
 ];
 
-/** What the features handle while they have the focus, from their code (see the page's report). */
+/**
+ * What the features handle while they have the focus, from their code. The sheet shows an entry only while no
+ * registered shortcut of the same scope shares one of its keys, so a feature that registers replaces it.
+ */
 export const FEATURE_SHORTCUTS: readonly Shortcut[] = [
-  { keys: ['p'], label: 'Pause or resume following live (live mode)', scope: 'page' },
   { keys: ['↑', '↓'], label: 'Move the cursor by a row', scope: 'list' },
   { keys: ['Page Up', 'Page Down'], label: 'Move the cursor by a screen', scope: 'list' },
   { keys: ['Home', 'End'], label: 'First or last loaded row', scope: 'list' },
@@ -80,49 +75,12 @@ export const SCOPE_WORDS: Record<Scope, string> = {
   menu: 'In a menu',
   dialog: 'In a panel or dialog',
   saved: 'In the saved searches',
+  services: 'In the services view',
 };
 
-// ---------------------------------------------------------------------------
-// The registry: features may add the keys they handle, so that the sheet lists them.
-
-const extra = new Set<Shortcut>();
-const listeners = new Set<() => void>();
-let snapshot: readonly Shortcut[] = [];
-
-export function registerShortcut(s: Shortcut): () => void {
-  extra.add(s);
-  snapshot = [...extra];
-  for (const l of [...listeners]) l();
-  return () => {
-    if (!extra.delete(s)) return;
-    snapshot = [...extra];
-    for (const l of [...listeners]) l();
-  };
-}
-
-export function registered(): readonly Shortcut[] {
-  return snapshot;
-}
-
-export function subscribeShortcuts(l: () => void): () => void {
-  listeners.add(l);
-  return () => listeners.delete(l);
-}
-
-/**
- * Two entries that would both act on one key press: the same key in the same scope, or a page key that a
- * region also uses (a page key acts everywhere outside text inputs).
- */
-export function clashes(all: readonly Shortcut[]): { key: string; a: Shortcut; b: Shortcut }[] {
-  const out: { key: string; a: Shortcut; b: Shortcut }[] = [];
-  for (let i = 0; i < all.length; i++)
-    for (let j = i + 1; j < all.length; j++) {
-      const a = all[i]!;
-      const b = all[j]!;
-      if (a.scope !== b.scope && a.scope !== 'page' && b.scope !== 'page') continue;
-      for (const k of a.keys) if (b.keys.includes(k)) out.push({ key: k, a, b });
-    }
-  return out;
+/** The collected entries that no registered shortcut covers yet. */
+export function uncovered(registered: readonly Shortcut[], collected: readonly Shortcut[] = FEATURE_SHORTCUTS): Shortcut[] {
+  return collected.filter((c) => !registered.some((r) => r.scope === c.scope && r.keys.some((k) => c.keys.includes(k))));
 }
 
 // ---------------------------------------------------------------------------

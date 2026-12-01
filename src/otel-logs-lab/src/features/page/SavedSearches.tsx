@@ -1,50 +1,39 @@
-// The saved searches' popover in the bar (design 3.7): save the current address under a name, with or
+// The saved searches' dialog (design 3.7): save the current address under a name, with or
 // without its range; list, open, rename and delete, all from the keyboard.
 
 import { useId, useState, useSyncExternalStore, type KeyboardEvent } from 'react';
-import { Popover, PopoverContent, PopoverTrigger } from '../../components/ui/Popover';
+import { openAddressAsHistoryStep } from '../../state/actions';
 import { formatSpan, type Range } from '../../state/address';
+import { notify } from '../../state/announce';
 import { useAddressState } from '../../state/store';
 import { formatSeconds, zoneLabel, type Zone } from '../../lib/time';
-import { announce } from './announce';
-import { openAddress } from './applyAddress';
 import { addressToOpen, problemWords, savedSearches, searchToSave, suggestName, type SavedSearch } from './saved';
 
 const btn = 'rounded border border-line px-1.5 py-0.5';
+
+/** A saved search being renamed. Escape ends the renaming only: the dialog owner asks before closing. */
+export interface Renaming {
+  id: string;
+  text: string;
+  error: string | null;
+}
 
 export function rangeWords(r: Range, zone: Zone): string {
   if (r.kind === 'relative') return `the last ${formatSpan(r.seconds)}`;
   return `${formatSeconds(r.after, zone)} to ${formatSeconds(r.before, zone)} ${zoneLabel(zone, r.after * 1000)}`;
 }
 
-function useSaved() {
+export function useSaved() {
   const s = savedSearches();
   return useSyncExternalStore(s.subscribe, s.get, s.get);
 }
 
-export function SavedSearchesButton({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
-  const { items } = useSaved();
-  return (
-    <Popover open={open} onOpenChange={onOpenChange}>
-      <PopoverTrigger className={btn} data-testid="saved-trigger">
-        Saved{items.length > 0 ? ` (${items.length})` : ''}
-      </PopoverTrigger>
-      {open ? (
-        <PopoverContent label="Saved searches">
-          <SavedPanel onDone={() => onOpenChange(false)} />
-        </PopoverContent>
-      ) : null}
-    </Popover>
-  );
-}
-
-export function SavedPanel({ onDone }: { onDone: () => void }) {
+export function SavedPanel({ onDone, renaming, setRenaming }: { onDone: () => void; renaming: Renaming | null; setRenaming: (r: Renaming | null) => void }) {
   const { address } = useAddressState();
   const { items, problem } = useSaved();
   const store = savedSearches();
   const [name, setName] = useState(() => suggestName(address));
   const [withRange, setWithRange] = useState(false);
-  const [renaming, setRenaming] = useState<{ id: string; text: string; error: string | null } | null>(null);
   const [notice, setNotice] = useState<{ text: string; undo?: SavedSearch } | null>(null);
   const [opened, setOpened] = useState<string[] | null>(null);
   const rangeId = useId();
@@ -58,12 +47,12 @@ export function SavedPanel({ onDone }: { onDone: () => void }) {
 
   const open = (s: SavedSearch) => {
     const { address: next, problems } = addressToOpen(s, address);
-    openAddress(next);
+    openAddressAsHistoryStep(next);
     if (problems.length > 0) {
       setOpened(problems);
       return;
     }
-    announce(`Opened the saved search “${s.name}”.`);
+    notify(`Opened the saved search “${s.name}”.`);
     onDone();
   };
 
@@ -97,8 +86,7 @@ export function SavedPanel({ onDone }: { onDone: () => void }) {
   };
 
   return (
-    <div className="flex w-[min(90vw,26rem)] flex-col gap-2" data-testid="saved-panel">
-      <div className="text-sm font-semibold">Saved searches</div>
+    <div className="flex flex-col gap-2" data-testid="saved-panel">
       {problem ? (
         <p role="status" className="text-xs text-amber-800 dark:text-amber-300" data-testid="saved-problem">
           {problemWords(problem)}
@@ -182,11 +170,6 @@ export function SavedPanel({ onDone }: { onDone: () => void }) {
                       if (e.key === 'Enter') {
                         e.preventDefault();
                         commitRename();
-                      } else if (e.key === 'Escape') {
-                        // Ends the renaming only; the popover stays open.
-                        e.preventDefault();
-                        e.stopPropagation();
-                        setRenaming(null);
                       }
                     }}
                   />
