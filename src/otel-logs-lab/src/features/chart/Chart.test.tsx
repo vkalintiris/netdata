@@ -1,0 +1,164 @@
+// @vitest-environment jsdom
+// The chart with the stats coordinator and the fake plugin in-process: what it asks, its total and line as
+// parts arrive, stop and continue, a field breakdown with "not counted", and series that overlap. uPlot
+// needs a canvas, which the DOM emulation lacks, so the plot itself is replaced; its logic is tested apart.
+
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { configureClient, transportWith } from '../../api/client';
+import { SettledCache } from '../../api/parts';
+import { PartsEnvProvider } from '../../api/useParts';
+import type { StatsRequest } from '../../api/wire';
+import { TooltipProvider } from '../../components/ui/Tooltip';
+import { FAKE_HEADERS, type Scenario } from '../../fake/headers';
+import { handle, truth } from '../../fake/plugin';
+import { FieldNamesProvider } from '../../state/fieldnames';
+import { StatsProvider } from '../../state/stats';
+import { addressStore } from '../../state/store';
+import { Chart } from './Chart';
+
+vi.mock('./Plot', () => ({ Plot: () => null }));
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
+const NOW = Date.UTC(2026, 10, 30, 12, 34, 56, 789);
+const NOW_S = Math.floor(NOW / 1000);
+const days = (n: number) => `${NOW_S - n * 86400}-${NOW_S + 1}`;
+
+const calls: StatsRequest[] = [];
+let holdParts = false;
+const held: (() => void)[] = [];
+
+beforeAll(() => {
+  // The DOM emulation has no layout: the chart measures 800 px.
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ width: 800, height: 140, x: 0, y: 0, top: 0, left: 0, right: 800, bottom: 140, toJSON: () => ({}) });
+  configureClient({
+    drift: 'throw',
+    fetch: async (_url, init) => {
+      const h = new Headers(init?.headers);
+      const body = JSON.parse(String(init?.body));
+      if (body.op === 'stats') calls.push(body);
+      if (holdParts && body.op === 'stats' && body.next !== undefined) await new Promise<void>((r) => held.push(r));
+      const reply = handle(body, { scenario: (h.get(FAKE_HEADERS.scenario) ?? 'default') as Scenario, seed: 1, nowMs: NOW });
+      await new Promise((r) => setTimeout(r, 1));
+      if (init?.signal?.aborted) throw new DOMException('aborted', 'AbortError');
+      return new Response(reply.body, { status: reply.status, headers: reply.headers });
+    },
+  });
+});
+afterAll(() => {
+  vi.restoreAllMocks();
+  configureClient({ fetch: (...a) => globalThis.fetch(...a), drift: 'off' });
+});
+
+let root: Root | null = null;
+let el: HTMLElement;
+
+async function open(params: Record<string, string>) {
+  const sp = new URLSearchParams({ v: '1', fakenow: String(NOW), ...params });
+  window.history.replaceState(null, '', `/?${sp}`);
+  window.dispatchEvent(new PopStateEvent('popstate'));
+  el = document.createElement('div');
+  document.body.append(el);
+  root = createRoot(el);
+  const env = { transport: transportWith({ [FAKE_HEADERS.scenario]: params.fake ?? 'default' }), cache: new SettledCache() };
+  await act(async () =>
+    root!.render(
+      <TooltipProvider>
+        <PartsEnvProvider env={env}>
+          <StatsProvider>
+            <FieldNamesProvider>
+              <Chart />
+            </FieldNamesProvider>
+          </StatsProvider>
+        </PartsEnvProvider>
+      </TooltipProvider>,
+    ),
+  );
+}
+
+afterEach(async () => {
+  holdParts = false;
+  for (const r of held.splice(0)) r();
+  await act(async () => root?.unmount());
+  el.remove();
+  calls.length = 0;
+});
+
+const q = (id: string) => el.querySelector(`[data-testid="${id}"]`) as HTMLElement;
+const text = (id: string) => q(id)?.textContent ?? '';
+const done = () => ['complete', 'incomplete'].includes(q('chart')?.dataset.state ?? '');
+
+async function until(cond: () => boolean, what: string, ms = 30_000) {
+  const end = Date.now() + ms;
+  while (!cond()) {
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    await act(async () => new Promise((r) => setTimeout(r, 10)));
+  }
+}
+
+const legend = () =>
+  [...el.querySelectorAll('[data-testid="chart-legend"] li')].map((li) => ({
+    id: (li as HTMLElement).dataset.series!,
+    total: Number(li.querySelector('.text-muted')!.textContent!.replace(/,/g, '')),
+  }));
+
+describe('the chart', () => {
+  it('asks one timeline by level on a grid for its width, and its total is the truth', async () => {
+    await open({ range: days(3), zone: 'utc' });
+    await until(done, 'the count');
+    const first = calls.find((c) => c.next === undefined)!;
+    // 3 days at 800 px: 200 bars allowed, so half-hour buckets.
+    expect(first.timeline).toEqual({ step: 1800, origin: 0, by: 'level' });
+    const t = truth({ scenario: 'default', seed: 1, nowMs: NOW }, first as never);
+    const sum = t.timeline!.buckets.reduce((s, b) => s + b.count, 0);
+    expect(text('chart-total')).toBe(sum.toLocaleString('en-US'));
+    expect(legend().reduce((s, x) => s + x.total, 0)).toBe(sum);
+    expect(text('chart-line')).toBe('counted all 3 days');
+    // The fake has failed and remote-only files: incomplete, in words.
+    expect(text('chart-issues')).toMatch(/could not be read/);
+  });
+
+  it('reads "N in the newest part" while counting, and stops and continues', async () => {
+    holdParts = true;
+    await open({ range: days(3) });
+    await until(() => held.length > 0, 'a first part');
+    expect(text('chart-total')).toMatch(/^[\d,]+ in the newest \d+ (\w+ )?of 3 days$/);
+    expect(text('chart-line')).toMatch(/^counted the newest .* of 3 days/);
+    const stop = [...q('chart-line').querySelectorAll('button')].find((b) => b.textContent === 'Stop')!;
+    await act(async () => stop.click());
+    await until(() => q('chart-line').dataset.waiting === 'stopped', 'stopped');
+    expect(text('chart-line')).toMatch(/^stopped: counted the newest/);
+    holdParts = false;
+    for (const r of held.splice(0)) r();
+    const cont = [...q('chart-line').querySelectorAll('button')].find((b) => b.textContent === 'Continue')!;
+    await act(async () => cont.click());
+    await until(done, 'the count');
+    expect(text('chart-total')).toMatch(/^[\d,]+$/);
+  });
+
+  it('by a field: top values, "no value" and "not counted" as series, and a new timeline-only request', async () => {
+    await open({ range: days(3) });
+    await until(done, 'the count');
+    const before = calls.length;
+    await act(async () => addressStore().set('chart', { by: 'attributes.user.id' }));
+    await until(() => done() && calls.length > before, 'the count by user.id');
+    expect(calls.slice(before).every((c) => c.timeline?.by === 'attributes.user.id' && c.values === undefined)).toBe(true);
+    const ids = legend().map((x) => x.id);
+    expect(ids.filter((id) => id.startsWith('value='))).toHaveLength(8);
+    expect(ids.slice(-3)).toEqual(['other', 'none', 'uncounted']);
+    expect(text('chart-issues')).toMatch(/could not be counted by user\.id/);
+    // The fake lists at most 200 users per bucket, like the plugin: the series are not drawn as shares.
+    expect(q('chart-overlap')).toBeNull();
+    expect(text('chart-unlisted')).toMatch(/at most 200 values of user\.id/);
+  });
+
+  it('says so when the series overlap instead of stacking them', async () => {
+    await open({ range: days(1), by: 'body.tags' });
+    await until(done, 'the count');
+    expect(text('chart-overlap')).toMatch(/several values of tags/);
+    expect(q('chart-unlisted')).toBeNull();
+  });
+});
