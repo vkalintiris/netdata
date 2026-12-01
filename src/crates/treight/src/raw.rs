@@ -686,6 +686,58 @@ impl RawBitmap {
         result
     }
 
+    /// The number of positions of the union of `parts` in each of `ranges`
+    /// (sorted, disjoint `(start, end)` pairs; empty ones count nothing):
+    /// what [`union_many`](Self::union_many) followed by a range count gives,
+    /// without building the union. Universe sizes must match (asserted);
+    /// empty parts are ignored.
+    pub fn union_range_counts(parts: &[(RawBitmap, &[u8])], ranges: &[(u32, u32)]) -> Vec<u64> {
+        Self::union_range_counts_within(parts, ranges, DENSE_UNION_MAX_UNIVERSE)
+    }
+
+    /// [`union_range_counts`](Self::union_range_counts) with the largest
+    /// universe it ORs into a dense array of leaf bytes; a larger one has its
+    /// union built and counted.
+    pub(crate) fn union_range_counts_within(
+        parts: &[(RawBitmap, &[u8])],
+        ranges: &[(u32, u32)],
+        dense_max: u32,
+    ) -> Vec<u64> {
+        let mut counts = vec![0u64; ranges.len()];
+        let mut universe: Option<u32> = None;
+        for &(desc, data) in parts {
+            if data.is_empty() {
+                continue;
+            }
+            match universe {
+                None => universe = Some(desc.universe_size),
+                Some(u) => assert_eq!(
+                    desc.universe_size, u,
+                    "universe_size mismatch: {} vs {}",
+                    desc.universe_size, u
+                ),
+            }
+        }
+        let Some(universe) = universe else {
+            return counts;
+        };
+        if universe <= dense_max {
+            // Each part's leaves are OR'd into one byte per eight positions,
+            // read once and in order, then counted a word at a time.
+            let leaves = dense_leaves(universe, parts);
+            for span in spans_of(universe, ranges) {
+                counts[span.index] = count_bits(&leaves, None, span.start, span.end);
+            }
+            return counts;
+        }
+        let mut data = Vec::new();
+        let union = RawBitmap::union_many(universe, parts, &mut data);
+        if !data.is_empty() {
+            union.range_counts(&data, ranges, &mut counts);
+        }
+        counts
+    }
+
     /// Intersection of the two trees, appending the result's tree bytes to
     /// `out`. Universe sizes must match (asserted). Either blob empty
     /// short-circuits to the empty descriptor with no bytes; ops.rs's
@@ -910,4 +962,118 @@ impl Iterator for Iter<'_> {
             }
         }
     }
+}
+
+/// The largest universe [`RawBitmap::union_range_counts`] counts through a
+/// dense array of leaf bytes: 2^27 positions, a 16 MiB array.
+pub(crate) const DENSE_UNION_MAX_UNIVERSE: u32 = 1 << 27;
+
+/// The union of the non-empty `parts` (all of `universe`) as one byte per
+/// eight positions.
+pub(crate) fn dense_leaves(universe: u32, parts: &[(RawBitmap, &[u8])]) -> Vec<u8> {
+    let levels = RawBitmap::empty(universe).levels();
+    let mut leaves = vec![0u8; universe.div_ceil(8) as usize];
+    for &(_, data) in parts {
+        if !data.is_empty() {
+            or_leaves(data, &mut 0, levels, 0, &mut leaves);
+        }
+    }
+    leaves
+}
+
+/// The intersection of the non-empty `parts` (all of `universe`, at least
+/// one) as one byte per eight positions.
+pub(crate) fn dense_leaves_of_intersection(universe: u32, parts: &[(RawBitmap, &[u8])]) -> Vec<u8> {
+    let mut held: Option<Vec<u8>> = None;
+    for part in parts {
+        let leaves = dense_leaves(universe, std::slice::from_ref(part));
+        held = Some(match held {
+            None => leaves,
+            Some(mut acc) => {
+                for (a, b) in acc.iter_mut().zip(&leaves) {
+                    *a &= b;
+                }
+                acc
+            }
+        });
+    }
+    held.expect("at least one part")
+}
+
+/// OR the leaf bytes of the subtree at `level` that starts at `data[*pos]`
+/// (its first leaf is leaf `first`, counting eight positions per leaf) into
+/// `leaves`, and move `*pos` past it. A node's leaves follow it in order, so
+/// at the leaves' parent they are one contiguous run.
+fn or_leaves(data: &[u8], pos: &mut usize, level: u32, first: usize, leaves: &mut [u8]) {
+    let node = data[*pos];
+    *pos += 1;
+    if level == 1 {
+        leaves[first] |= node;
+        return;
+    }
+    let mut children = node;
+    if level == 2 {
+        let run = &data[*pos..*pos + node.count_ones() as usize];
+        *pos += run.len();
+        if node == 0xff {
+            // All eight leaves, as in a dense value: one word.
+            let target = &mut leaves[first..first + 8];
+            let word = u64::from_le_bytes(target.try_into().expect("eight leaves"))
+                | u64::from_le_bytes(run.try_into().expect("eight leaves"));
+            target.copy_from_slice(&word.to_le_bytes());
+            return;
+        }
+        for &leaf in run {
+            leaves[first + children.trailing_zeros() as usize] |= leaf;
+            children &= children - 1;
+        }
+        return;
+    }
+    let stride = 1usize << (3 * (level - 2));
+    while children != 0 {
+        let child = children.trailing_zeros() as usize;
+        children &= children - 1;
+        or_leaves(data, pos, level - 1, first + child * stride, leaves);
+    }
+}
+
+/// The set bits of `leaves` (eight positions per byte) in `[start, end)`;
+/// with `without`, only those not set there.
+pub(crate) fn count_bits(leaves: &[u8], without: Option<&[u8]>, start: u64, end: u64) -> u64 {
+    let byte_at = |i: usize| match without {
+        Some(other) => leaves[i] & !other[i],
+        None => leaves[i],
+    };
+    let mut count = 0u64;
+    let mut pos = start;
+    // Up to a byte boundary.
+    while pos < end && !pos.is_multiple_of(8) {
+        count += u64::from((byte_at((pos / 8) as usize) >> (pos % 8)) & 1);
+        pos += 1;
+    }
+    // Whole bytes, a word at a time where possible.
+    let mut byte = (pos / 8) as usize;
+    let whole_end = (end / 8) as usize;
+    while byte + 8 <= whole_end {
+        let word = u64::from_le_bytes(leaves[byte..byte + 8].try_into().expect("eight bytes"));
+        let word = match without {
+            Some(other) => {
+                word & !u64::from_le_bytes(other[byte..byte + 8].try_into().expect("eight bytes"))
+            }
+            None => word,
+        };
+        count += u64::from(word.count_ones());
+        byte += 8;
+    }
+    while byte < whole_end {
+        count += u64::from(byte_at(byte).count_ones());
+        byte += 1;
+    }
+    // The rest of the last byte.
+    let mut pos = (whole_end as u64 * 8).max(pos);
+    while pos < end {
+        count += u64::from((byte_at((pos / 8) as usize) >> (pos % 8)) & 1);
+        pos += 1;
+    }
+    count
 }
