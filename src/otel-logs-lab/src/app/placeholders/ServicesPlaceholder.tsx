@@ -1,20 +1,14 @@
 // The placeholder of "services at a glance" (design 3.11): the services of the range with their counts.
-// The services feature replaces it (inventory U43).
+// The services feature replaces it (inventory U43). It asks through the stats coordinator like the chart.
 
-import { useMemo } from 'react';
-import { statsSpec } from '../../api/parts';
-import { useParts } from '../../api/useParts';
-import type { StatsRequest } from '../../api/wire';
-import { useQuery } from '../../state/query';
+import { useStatsValues } from '../../state/stats';
 import { PartLine } from './PartLine';
 
 const KEY = 'resource.attributes.service.name';
 
 export function ServicesPlaceholder() {
-  const query = useQuery();
-  const request = useMemo<StatsRequest>(() => ({ op: 'stats', query, values: [{ key: KEY }] }), [query]);
-  const v = useParts(statsSpec, request);
-  const section = v.data?.values.find((x) => x.key === KEY);
+  const v = useStatsValues(KEY);
+  const section = v.data;
   return (
     <div className="p-3" data-testid="services-probe">
       <div className="mb-1 font-semibold">Services</div>

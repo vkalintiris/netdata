@@ -65,7 +65,7 @@ export type Next = { readonly [key: string]: unknown };
 export type Issue =
   | { kind: 'source_failed'; files: number; detail?: string }
   | { kind: 'uncounted'; key: string; records: number; files: number }
-  | { kind: 'remote_unavailable'; files: number }
+  | { kind: 'remote_unavailable'; files: number; detail?: string }
   | { kind: 'budget'; detail?: string };
 
 export const ISSUE_KINDS = ['source_failed', 'uncounted', 'remote_unavailable', 'budget'] as const;
@@ -236,13 +236,17 @@ export interface StatsAnswer {
 // ---------------------------------------------------------------------------
 // fields and suggest (2.6)
 
-export type ValueKind = 'string' | 'int' | 'double' | 'bool' | 'bytes';
-export type Cardinality = 'few' | 'many';
+/** The words of `otel-traces`; a field seen only in a write-ahead tail has no kinds yet. */
+export type ValueKind = 'null' | 'bool' | 'int' | 'double' | 'str' | 'bytes' | 'empty_kvlist' | 'empty_array';
+/** The highest class of the field among the files read. */
+export type Cardinality = 'low' | 'mid' | 'high';
 
+/** `where` takes only `in`/`not_in` on the service name and namespace; `limit` 1 to 50,000 (default 1,000). */
 export interface FieldsRequest {
   op: 'fields';
   after: Seconds;
   before: Seconds;
+  tenant?: string;
   where?: Condition[];
   term?: string;
   limit: number;
@@ -250,7 +254,7 @@ export interface FieldsRequest {
 }
 
 export interface FieldInfo {
-  path: string;
+  key: string;
   kinds: ValueKind[];
   class: Cardinality;
   /** In how many services' files the field appears. */
@@ -258,16 +262,23 @@ export interface FieldInfo {
 }
 
 export interface FieldsAnswer {
+  /** Sorted by `services` (descending), then `key`. */
   fields: FieldInfo[];
-  /** Services in the window. */
+  /** Services in the files read. */
   services: number;
+  /** Names matching `term` before `limit`. */
+  matched: number;
+  /** The list was cut at `limit`. */
+  truncated: boolean;
   status: Status;
 }
 
+/** `limit` 1 to 200 (default 50); `trace_id` and `span_id` have no completion. */
 export interface SuggestRequest {
   op: 'suggest';
   after: Seconds;
   before: Seconds;
+  tenant?: string;
   key: string;
   term: string;
   limit: number;
@@ -286,6 +297,7 @@ export interface SuggestAnswer {
 export interface RecordRequest {
   op: 'record';
   id: string;
+  tenant?: string;
 }
 
 export interface RecordFound {
