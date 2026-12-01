@@ -7,11 +7,13 @@ plugin's clock at `fakenow=1796020496789` (2026-11-30 06:34:56.789 UTC).
 ## 1. Presets and the zone
 
 1. Open `BASE/?v=1&fakenow=1796020496789`.
-   - The bar starts with a button "Last 1 hour ▾". On a wide window, beside it: "2026-11-30 … to … UTC+hh:mm"
-     (the local offset), then "Local | UTC" with "Local" pressed, "Go to time" and "Refresh".
+   - On a window 1280 px wide or more, the bar starts with the presets `5m 15m 1h 2h 6h 24h 7d 30d 90d`
+     (`1h` pressed; hovering one says "Last 5 minutes" and so on). Then a box "Last 1 hour 2026-11-30 … to
+     … UTC+hh:mm ▾" (the local offset), then "Local | UTC" with "Local" pressed, "Go to time" and "Refresh".
+   - Narrower than 1280 px the presets are not in the bar; the range box opens them.
    - The console has no errors.
 2. Click "UTC".
-   - "UTC" is pressed. The window text now ends in "UTC" and reads `2026-11-30 05:34:57 to 2026-11-30 06:34:57`.
+   - "UTC" is pressed. The window text in the range box reads `2026-11-30 05:34:57 to 06:34:57 UTC`.
    - The times in the list and in the chart change to UTC too (their features read `zone`).
    - The address has `zone=utc`. The browser's Back button does not undo the zone (it is not a history step):
      Back leaves the page or goes to the step before it was opened.
@@ -21,6 +23,12 @@ plugin's clock at `fakenow=1796020496789` (2026-11-30 06:34:56.789 UTC).
 4. Click "Last 6 hours".
    - The panel closes; the button reads "Last 6 hours"; the address has `range=6h`.
    - The chart and the list ask again (their loading states show) and then show six hours.
+5. Click `24h` among the presets in the bar (wide window).
+   - One click: the range is "Last 24 hours", a history step.
+6. (Usability pass, item 6.) Note the left edge of "Local | UTC". Switch between `1h`, an absolute range
+   (section 2) and `7d`, and between Local and UTC.
+   - "Local | UTC", "Go to time" and "Refresh" do not move: the range box keeps its width, and a long range
+     is cut with an ellipsis; hovering the box shows the whole range. Nothing below the bar moves.
 
 ## 2. Typed and absolute ranges
 
@@ -33,12 +41,18 @@ plugin's clock at `fakenow=1796020496789` (2026-11-30 06:34:56.789 UTC).
 4. Set From to `2026-11-29 22:00:00` and To to `2026-11-30 01:30:15`, press Enter in "To".
    - The button reads "2026-11-29 22:00:00 to 2026-11-30 01:30:15 UTC"; the address has
      `range=1795989600-1796002215` (in seconds; from to to, to not included).
-   - "Refresh" is gone (the range is absolute).
+   - "Refresh" stays in place but is disabled; hovering it says "An absolute range does not move".
 5. Click "Local", then open the panel.
    - From and To show the same instants in the local zone, and the label and the button name the local
      offset.
 6. Type an end before the start, press Apply.
    - "The end must be after the start." shows; the range does not change.
+
+7. (Item 8.) Open `BASE/?v=1&fakenow=1796020496789&range=1774692000-1774864800` with "Local" pressed, on a
+   machine whose zone has daylight saving (the walk's machine: Europe/Athens).
+   - The range reads `2026-03-28 12:00:00 UTC+02:00 to 2026-03-30 13:00:00 UTC+03:00`: each end with its own
+     offset. In the range panel, From shows `UTC+02:00` beside it and To `UTC+03:00`.
+   - With "UTC" pressed it reads `2026-03-28 10:00:00 to 2026-03-30 10:00:00 UTC`.
 
 ## 3. History
 
@@ -78,11 +92,11 @@ plugin's clock at `fakenow=1796020496789` (2026-11-30 06:34:56.789 UTC).
 ## 6. Narrow windows
 
 1. Open `BASE/checks/narrow.html?width=700&url=%2F%3Fv%3D1%26fakenow%3D1796020496789`.
-   - The bar is one line: the range button, "Local | UTC", "Go to time", "Refresh", then the frame's own
-     buttons. The window text is hidden at this width (the button says the range).
+   - (Item 21.) The time part is one line: the range box (fixed width, cut with an ellipsis), "Local | UTC",
+     "Go to time", "Refresh". The presets are behind the range box.
    - The range panel and the go-to panel fit inside the frame (at most 90% of its width).
 2. Choose an absolute range there.
-   - The button shows it, cut with an ellipsis if it does not fit, and the zone stays visible beside it or
-     in its accessible name; the bar wraps to at most two lines.
+   - The box shows it cut with an ellipsis; hovering it shows the whole range with its zone; the box keeps
+     its width.
 3. Open the same page with `width=400`.
    - The bar wraps to two lines; nothing runs off the right edge.

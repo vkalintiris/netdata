@@ -2,7 +2,7 @@
 // unless it names its own offset; ranges are whole seconds, instants keep nanoseconds.
 
 import { secondsToNanos, type Seconds, type Window } from '../../api/wire';
-import { formatSeconds, offsetSeconds, type Zone } from '../../lib/time';
+import { formatSeconds, offsetSeconds, zoneLabel, type Zone } from '../../lib/time';
 import type { Range } from '../../state/address';
 
 export type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
@@ -69,13 +69,22 @@ export function humanSpan(seconds: number): string {
   return `${seconds} seconds`;
 }
 
-/** The words of the range button. The zone is shown beside it. */
+/**
+ * A window in words with its zone: "2026-03-28 10:00:00 to 2026-03-29 10:00:00 UTC+01:00". The date of the
+ * end is said only when it differs; each end has its own offset when a daylight-saving change lies between.
+ */
+export function windowWords(after: Seconds, before: Seconds, zone: Zone): string {
+  const from = formatSeconds(after, zone);
+  const to = formatSeconds(before, zone);
+  const end = from.slice(0, 10) === to.slice(0, 10) ? to.slice(11) : to;
+  const a = zoneLabel(zone, after * 1000);
+  const b = zoneLabel(zone, before * 1000);
+  return a === b ? `${from} to ${end} ${a}` : `${from} ${a} to ${end} ${b}`;
+}
+
+/** The words of the range button, the zone included. */
 export function rangeLabel(r: Range, zone: Zone): string {
-  if (r.kind === 'relative') return `Last ${humanSpan(r.seconds)}`;
-  const from = formatSeconds(r.after, zone);
-  const to = formatSeconds(r.before, zone);
-  // The date is said once when both ends fall on the same day.
-  return from.slice(0, 10) === to.slice(0, 10) ? `${from} to ${to.slice(11)}` : `${from} to ${to}`;
+  return r.kind === 'relative' ? `Last ${humanSpan(r.seconds)}` : windowWords(r.after, r.before, zone);
 }
 
 /** Where an instant falls against the window. */
