@@ -139,9 +139,20 @@ pub struct WalScan {
     /// The field table, built with the same cardinality rule the
     /// indexer applies (distinct pairs per field vs. the threshold).
     fields: FieldTable,
-    /// Each row's trace and span id, parallel to `rows`, when the scan was
+    /// Each row's per-row columns, parallel to `rows`, when the scan was
     /// asked to keep them ([`scan_flattened_range_with_ids`](Self::scan_flattened_range_with_ids)).
-    ids: Option<Vec<(sfst::TraceId, sfst::SpanId)>>,
+    columns: Option<Vec<RowColumns>>,
+}
+
+/// The per-row columns of one tail row, as the frame stores them: what a
+/// sealed file keeps in `TRCE`, `SPAN`, `OBTS` and `FLAG`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RowColumns {
+    pub trace_id: sfst::TraceId,
+    pub span_id: sfst::SpanId,
+    /// The raw `observed_time_unix_nano`, 0 when the sender left it unset.
+    pub observed_ns: i64,
+    pub flags: u32,
 }
 
 impl WalScan {
@@ -175,8 +186,9 @@ impl WalScan {
     }
 
     /// [`scan_flattened_range`](Self::scan_flattened_range) that also keeps
-    /// each row's trace and span id, which the logs filter plan reads
-    /// ([`row_ids`](Self::row_ids)).
+    /// each row's per-row columns: the trace and span id, which the logs
+    /// filter plan reads ([`row_ids`](Self::row_ids)), and the observed time
+    /// and flags a returned row carries ([`row_columns`](Self::row_columns)).
     pub fn scan_flattened_range_with_ids(
         path: &Path,
         range: wal::FrameRange,
@@ -202,7 +214,7 @@ impl WalScan {
         }
         let mut sink = ScanSink::default();
         if keep_ids {
-            sink.ids = Some(Vec::new());
+            sink.columns = Some(Vec::new());
         }
         let mut kv = String::new();
         let mut resource_tokens: Vec<u32> = Vec::new();
@@ -248,11 +260,13 @@ impl WalScan {
                         // `ts` was normalized at ingest (time → observed →
                         // clock); a concrete value here, used as-is.
                         sink.end_row(record.ts, start);
-                        if let Some(ids) = sink.ids.as_mut() {
-                            ids.push((
-                                sfst::TraceId::from(*record.trace_id.as_bytes()),
-                                sfst::SpanId::from(*record.span_id.as_bytes()),
-                            ));
+                        if let Some(columns) = sink.columns.as_mut() {
+                            columns.push(RowColumns {
+                                trace_id: sfst::TraceId::from(*record.trace_id.as_bytes()),
+                                span_id: sfst::SpanId::from(*record.span_id.as_bytes()),
+                                observed_ns: record.observed_ts,
+                                flags: record.flags,
+                            });
                         }
                     }
                 }
@@ -291,7 +305,14 @@ impl WalScan {
     /// The trace and span id of row `position`, or `None` when the scan did
     /// not keep them or the row does not exist.
     pub fn row_ids(&self, position: u32) -> Option<(sfst::TraceId, sfst::SpanId)> {
-        self.ids.as_ref()?.get(position as usize).copied()
+        let columns = self.row_columns(position)?;
+        Some((columns.trace_id, columns.span_id))
+    }
+
+    /// The per-row columns of row `position`, or `None` when the scan did not
+    /// keep them or the row does not exist.
+    pub fn row_columns(&self, position: u32) -> Option<RowColumns> {
+        self.columns.as_ref()?.get(position as usize).copied()
     }
 
     /// The tokens of row `position` (its pairs, in stored order).
@@ -642,7 +663,7 @@ struct ScanSink {
     dedup: PairIndex,
     tokens: Vec<u32>,
     rows: Vec<Row>,
-    ids: Option<Vec<(sfst::TraceId, sfst::SpanId)>>,
+    columns: Option<Vec<RowColumns>>,
 }
 
 impl ScanSink {
@@ -760,7 +781,7 @@ impl ScanSink {
             rows: self.rows,
             field_tokens,
             fields,
-            ids: self.ids,
+            columns: self.columns,
         }
     }
 }
