@@ -1,13 +1,20 @@
-// A local stand-in for a shared action the foundation lacks (reported in L1-record.md): "logs of this
-// trace" writes the query and the range, which the query bar and the time feature own. It belongs in
-// `src/state/actions.ts`, written as one history step; the store writes one owner per call, so here it
-// takes two steps.
+// A local stand-in for a shared action the foundation lacks (reported in the turn's report): opening the view
+// around a record writes `lv` (the frame's) and `around` (ours) together, and must be one history step so
+// that Back returns to the list as it was. `openListView` and `useOwnParams` write one owner each, and each
+// write of an opening parameter from none adds a step, so here the two go through `setMany`.
 
-import type { Condition, Window } from '../../api/wire';
 import { addressStore } from '../../state/store';
+import { AROUND_VIEW, aroundValue } from './around';
 
-export function showTraceLogs(where: Condition[], window: Window): void {
-  const s = addressStore();
-  s.set('query', { w: where, q: '' });
-  s.set('time', { range: { kind: 'absolute', after: window.after, before: window.before } });
+/**
+ * Opens the view around `centre` with `source`. `closePanel` (narrow windows, where the panel would cover
+ * the view) closes the record in the same step.
+ */
+export function openAroundView(source: string, centre: string, closePanel = false): void {
+  addressStore().setMany({ frame: { lv: AROUND_VIEW }, record: { around: aroundValue(source, centre), ...(closePanel ? { rec: null } : {}) } });
+}
+
+/** Back to the list: goes back when the step on top is the one that opened the view (the store's rule). */
+export function closeAroundView(): void {
+  addressStore().setMany({ frame: { lv: null }, record: { around: null } });
 }

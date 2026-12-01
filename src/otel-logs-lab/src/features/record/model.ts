@@ -1,10 +1,10 @@
 // The record panel's logic, free of React (design 3.6): the record's fields in groups, the body as a tree,
-// the filter of the panel's search box, the source of "around this record", the OTLP JSON view, and the
-// addresses the panel writes (a link to the record, the logs of its trace).
+// the filter of the panel's search box, the facts in words, and the link to the record.
 
 import { linkAddress, type Address } from '../../state/address';
 import { shortName } from '../../lib/fieldpath';
-import { nanosToSeconds, parseNanos, type Condition, type Pair, type Resource, type Row, type RowsRequest, type Scope, type TimeSource, type Window } from '../../api/wire';
+import { nanosToSeconds, parseNanos, type Pair, type Resource, type Row, type Scope, type TimeSource } from '../../api/wire';
+import { levelOfNumber, levelOfText } from '../../lib/level';
 
 // ---------------------------------------------------------------------------
 // Fields and groups
@@ -167,11 +167,19 @@ export function countLeaves(nodes: readonly BodyNode[]): number {
 // ---------------------------------------------------------------------------
 // The record's own facts in words
 
-export const TIME_SOURCE_WORDS: Record<TimeSource, string> = {
-  record: 'record time',
-  observed: 'observed time: the record has no time of its own',
-  ingest: 'time of ingestion: the record has no record or observed time',
-};
+/** Where the row's time comes from, in words (the plugin sends `record` or `observed`). */
+export function timeSourceWords(source: TimeSource): string {
+  return source === 'observed' ? 'observed time: the record has no time of its own' : 'record time';
+}
+
+/** What the derived level was taken from (design 2.5): the number when it is 1 to 24, else the text. */
+export function levelSourceWords(row: Row): string {
+  const n = row.severity_number === undefined ? undefined : Number(row.severity_number);
+  if (n !== undefined && levelOfNumber(n) !== null) return `from the severity number ${row.severity_number}`;
+  if (row.severity_text !== undefined && levelOfText(row.severity_text) !== null) return `from the severity text “${row.severity_text}”`;
+  if (n === undefined && row.severity_text === undefined) return 'no severity was sent';
+  return 'the severity sent is not one of the known levels';
+}
 
 /** W3C trace flags: the low byte; bit 0 is "sampled". */
 export function flagsText(flags: number): string {
@@ -185,195 +193,22 @@ export function bytesText(n: number): string {
   return `${(n / 1024 / 1024).toFixed(1)} MiB`;
 }
 
-/** One line of text for a record: its text body, else its body's leaves and then its attributes. */
-export function lineText(row: Row, max = 300): string {
-  if (row.body !== undefined) return row.body.length > max ? row.body.slice(0, max) : row.body;
-  const parts: string[] = [];
-  let len = 0;
-  const pairs = [...row.fields.filter(([k]) => k.startsWith('body.')), ...row.fields.filter(([k]) => !k.startsWith('body.'))];
-  for (const [k, v] of pairs) {
-    const s = `${shortName(k)}=${v}`;
-    parts.push(s);
-    len += s.length + 1;
-    if (len >= max) break;
-  }
-  return parts.join(' ').slice(0, max);
-}
-
-// ---------------------------------------------------------------------------
-// Around this record: the source of the lines before and after (design 3.6)
-
-/** The resource keys that name a source, in the order the design fixes. */
-export const SOURCE_KEYS = ['k8s.pod.name', 'container.id', 'service.instance.id', 'host.name'] as const;
-export type SourceKey = (typeof SOURCE_KEYS)[number] | 'service';
-
-const SOURCE_WORDS: Record<SourceKey, string> = {
-  'k8s.pod.name': 'same pod',
-  'container.id': 'same container',
-  'service.instance.id': 'same instance',
-  'host.name': 'same host',
-  service: 'same service',
-};
-
-export interface Source {
-  key: SourceKey;
-  /** The source's own value; for `service`, the service name (`null`: records without one). */
-  value: string | null;
-  service: string | null;
-  /** "same pod: checkout-7f9". */
-  label: string;
-  where: Condition[];
-}
-
-function first(resource: Resource, key: string): string | null {
-  for (const [k, v] of resource) if (k === key) return v;
-  return null;
-}
-
-/**
- * Every source the record has, in the fixed order, each together with the service, and last the service
- * alone. The first is the default; the others narrow or widen it.
- */
-export function sourcesOf(resource: Resource): Source[] {
-  const service = first(resource, 'service.name');
-  // "No service name" is a stream of its own, so it is matched as the field being absent.
-  const serviceCond: Condition = { key: 'resource.attributes.service.name', op: 'in', values: [service] };
-  const out: Source[] = [];
-  for (const key of SOURCE_KEYS) {
-    const value = first(resource, key);
-    if (value === null) continue;
-    out.push({
-      key,
-      value,
-      service,
-      label: `${SOURCE_WORDS[key]}: ${value}`,
-      where: [serviceCond, { key: `resource.attributes.${key}`, op: 'in', values: [value] }],
-    });
-  }
-  out.push({ key: 'service', value: service, service, label: `${SOURCE_WORDS.service}: ${service ?? 'no service name'}`, where: [serviceCond] });
-  return out;
-}
-
-/** The source the address names, or the default when it names none this record has. */
-export function pickSource(sources: readonly Source[], wanted: string | null): Source {
-  return sources.find((s) => s.key === wanted) ?? sources[0]!;
-}
-
-export const DAY = 86_400;
-
-/**
- * The two questions of the around view: older lines (backward from the record) and newer lines (forward),
- * each in its own window of `days` days on its side of the record, whatever the page's range.
- */
-export function aroundRequests(
-  row: Row,
-  where: Condition[],
-  days: { older: number; newer: number },
-  limit: number,
-): { older: RowsRequest; newer: RowsRequest } {
-  const s = nanosToSeconds(parseNanos(row.t));
-  return {
-    older: { op: 'rows', query: { after: s - DAY * days.older, before: s + 1, where }, limit, direction: 'backward', anchor: { id: row.id } },
-    newer: { op: 'rows', query: { after: s, before: s + DAY * days.newer + 1, where }, limit, direction: 'forward', anchor: { id: row.id } },
-  };
-}
-
-// ---------------------------------------------------------------------------
-// The logs of the record's trace: a condition on the trace id, an hour on each side of the record
-
-export const TRACE_MARGIN = 3600;
-
-export function traceLogs(row: Row): { where: Condition[]; window: Window } | null {
-  if (!row.trace_id) return null;
-  const s = nanosToSeconds(parseNanos(row.t));
-  return { where: [{ key: 'trace_id', op: 'in', values: [row.trace_id] }], window: { after: s - TRACE_MARGIN, before: s + TRACE_MARGIN + 1 } };
-}
-
 // ---------------------------------------------------------------------------
 // A link to this record
 
+/** The range a link gives a record outside the page's window: an hour on each side of it. */
+export const LINK_MARGIN = 3600;
+
 /**
- * The address to share: the range made absolute and the list anchored at the record. When the record is
- * outside the page's window (opened from a link or from the around view), the range becomes an hour on
- * each side of it, so that the receiver's list holds it.
+ * The address to share: the range made absolute and the list anchored at the record's time (so the list
+ * opens around it, also when the record is gone; design 3.7). When the record is outside the page's window
+ * (opened from a link or from the view around a record), the range becomes an hour on each side of it.
  */
 export function recordLinkAddress(a: Address, resolvedAtMs: number, row: Row): Address {
-  const linked = linkAddress({ ...a, rec: row.id }, resolvedAtMs, row.id);
+  const linked = linkAddress({ ...a, rec: row.id }, resolvedAtMs, `t:${row.t}`);
   const s = nanosToSeconds(parseNanos(row.t));
   const r = linked.range;
   if (r.kind === 'absolute' && (s < r.after || s >= r.before))
-    return { ...linked, range: { kind: 'absolute', after: s - TRACE_MARGIN, before: s + TRACE_MARGIN + 1 } };
+    return { ...linked, range: { kind: 'absolute', after: s - LINK_MARGIN, before: s + LINK_MARGIN + 1 } };
   return linked;
-}
-
-// ---------------------------------------------------------------------------
-// The record as OTLP JSON: one LogRecord with its resource and scope, in the OTLP/JSON encoding. Values are
-// as the wire gives them: strings (the stored kinds are not on a row).
-
-type AnyValue = { stringValue: string } | { arrayValue: { values: AnyValue[] } } | { kvlistValue: { values: KeyValue[] } };
-interface KeyValue {
-  key: string;
-  value: AnyValue;
-}
-
-function valueOf(values: readonly string[]): AnyValue {
-  return values.length === 1 ? { stringValue: values[0]! } : { arrayValue: { values: values.map((v) => ({ stringValue: v })) } };
-}
-
-function attributesOf(pairs: readonly Pair[]): KeyValue[] {
-  const out: KeyValue[] = [];
-  const byKey = new Map<string, string[]>();
-  for (const [k, v] of pairs) {
-    const list = byKey.get(k);
-    if (list) list.push(v);
-    else byKey.set(k, [v]);
-  }
-  for (const [key, values] of byKey) out.push({ key, value: valueOf(values) });
-  return out;
-}
-
-/** A node with values and children cannot be one OTLP value: its children follow it under dotted keys. */
-function kvlistOf(nodes: readonly BodyNode[], prefix = ''): KeyValue[] {
-  const out: KeyValue[] = [];
-  for (const n of nodes) {
-    const key = prefix + n.name;
-    if (n.values.length > 0) {
-      out.push({ key, value: valueOf(n.values) });
-      if (n.children.length > 0) out.push(...kvlistOf(n.children, `${key}.`));
-    } else out.push({ key, value: { kvlistValue: { values: kvlistOf(n.children) } } });
-  }
-  return out;
-}
-
-export function otlpOf(row: Row, resource: Resource, scope: Scope): unknown {
-  const record: Record<string, unknown> = {};
-  // `t` is the record's time only when its source says so; otherwise that time was not sent.
-  if (row.t_source === 'record') record.timeUnixNano = row.t;
-  const observed = row.t_source === 'observed' ? row.t : row.observed;
-  if (observed !== undefined) record.observedTimeUnixNano = observed;
-  if (row.severity_number !== undefined) record.severityNumber = row.severity_number;
-  if (row.severity_text !== undefined) record.severityText = row.severity_text;
-  if (row.event_name !== undefined) record.eventName = row.event_name;
-  const bodyPairs = row.fields.filter(([k]) => k.startsWith('body.'));
-  if (row.body !== undefined) record.body = { stringValue: row.body };
-  else if (bodyPairs.length > 0) record.body = { kvlistValue: { values: kvlistOf(bodyTree(bodyPairs)) } };
-  const attrs = attributesOf(row.fields.filter(([k]) => k.startsWith('attributes.')).map(([k, v]) => [k.slice('attributes.'.length), v] as Pair));
-  if (attrs.length > 0) record.attributes = attrs;
-  if (row.flags !== undefined) record.flags = row.flags;
-  if (row.trace_id !== undefined) record.traceId = row.trace_id;
-  if (row.span_id !== undefined) record.spanId = row.span_id;
-
-  const scopeOut: Record<string, unknown> = {};
-  if (scope.name !== '') scopeOut.name = scope.name;
-  if (scope.version !== '') scopeOut.version = scope.version;
-  if (scope.attributes.length > 0) scopeOut.attributes = attributesOf(scope.attributes);
-
-  return {
-    resourceLogs: [
-      {
-        resource: { attributes: attributesOf(resource) },
-        scopeLogs: [{ scope: scopeOut, logRecords: [record] }],
-      },
-    ],
-  };
 }

@@ -1,23 +1,26 @@
 # Record
 
-The record panel (design 3.6): the record's facts, body, groups and search; the OTLP JSON; cut values;
-"around this record"; "logs of this trace"; the link to a record. `BASE` and the frozen clock are as in
-`README.md`. `R3` stands for `range=1795761296-1796020497&fakenow=1796020496789`.
+The record panel (design 3.6): the record's facts, body, groups and search; the OTLP JSON; cut values and a
+body of megabytes; "around this record", a view over the list; "logs of this trace"; the link to a record.
+`BASE` and the frozen clock are as in `README.md`. `R3` stands for
+`range=1795761296-1796020497&fakenow=1796020496789`.
 
-Read the console at every step: an error there is a failure of the step.
+Read the console at every step: an error there is a failure of the step. The window never scrolls as a
+whole (`document.scrollingElement.scrollTop` stays 0).
 
 ## 1. The panel and its facts
 
 1. Open `BASE/?v=1&R3` and click a row of the list.
    - The record panel opens beside the list, and `rec=<id>` is in the address.
-   - At the top: "↑ Previous", "↓ Next", "Close"; then "Copy link to this record" (and "Logs of this
-     trace" when the record has a trace id); then the tabs "Fields", "OTLP JSON", "Around this record".
+   - At the top: "↑ Previous", "↓ Next", "Close"; then "Copy link to this record", "Logs of this trace"
+     (when the record has a trace id) and "Around this record"; then the tabs "Fields" and "OTLP JSON".
    - The facts: the time with nine digits after the second, its zone, and its source in words ("record
-     time", or why another time is used); "observed"; the level as a mark with its letter and name, and
-     "sent as" with the severity text and number as sent (or "no severity was sent"); event, trace id,
-     span id and flags ("0x01 sampled") when the record has them.
+     time", or why another time is used); "observed"; the level as a mark with its letter and name, what it
+     is taken from ("from the severity number 18", "from the severity text …", or "no severity was sent"),
+     and "sent as" with the severity text and number; the service; event, trace id, span id and flags
+     ("0x01 sampled") when the record has them.
 2. Find a row whose time is not the record's own (the list marks it) and open it.
-   - The time's source reads "observed time: the record has no time of its own" (or "time of ingestion").
+   - The time's source reads "observed time: the record has no time of its own".
 3. Open a record of a service with a map body (a record whose line shows `key=value` pairs).
    - "Body" is a tree: inner nodes fold and unfold with their ▾/▸ button; a field with several values
      (`tags`) shows each value on its own line. Hovering a name shows its full path (`body.user.name`).
@@ -30,6 +33,8 @@ Read the console at every step: an error there is a failure of the step.
      adds a chip to the query bar; the record stays open.
 6. Click the level mark and the "sent as" text and number.
    - Each opens the value menu, for `level`, `severity_text` and `severity_number`.
+7. Click the time, the observed time and the flags.
+   - Each opens a menu with only "Copy": they are not keys of the query.
 
 ## 2. Moving through the loaded rows
 
@@ -47,10 +52,19 @@ Read the console at every step: an error there is a failure of the step.
 1. Open a record and type a value you see in "Resource" (for example the host name `n0…`) in the search
    box.
    - Only matching fields remain. "Resource" reads "(1 of N)". Groups without a match are hidden.
+   - Each match is marked; the current one in a stronger colour. Beside the box: "1 of N matches", with ↑
+     and ↓.
 2. Type part of a field name (for example `pod`).
    - The fields whose name contains it remain, in every group, and in the body tree with their parents.
-3. Type `zzz`.
-   - "No field of this record matches “zzz”." Clearing the box brings everything back.
+3. Type `e`, press Enter, then Shift+Enter twice.
+   - The count moves to "2 of N", then back to "N of N": the steps wrap. The panel scrolls the current
+     match into view; the search box stays at the top.
+4. Fold "Resource", then type the host name.
+   - "Resource" opens for its match, the current one. With a term that matches elsewhere first, a folded
+     group says "· K matches inside" on its header.
+5. Type `zzz`.
+   - "Nothing in this record matches “zzz”." and "no match". Escape clears the box and brings everything
+     back.
 
 ## 4. Wide records and long values
 
@@ -68,78 +82,127 @@ Read the console at every step: an error there is a failure of the step.
 5. Click "show all", then "fold".
    - The value unfolds and folds again.
 
-## 5. OTLP JSON
+## 5. A body of megabytes
+
+1. Open `BASE/?v=1&R3&w=in,attributes.lab.case,megabyte-body` and open the first row.
+   - The body shows its first lines and "Cut by the plugin; 1.4 MiB in full. Load whole".
+2. Click "Load whole".
+   - In about 0.2 s the note goes; the body still shows its first lines, with "show all (28,566 lines,
+     1.4 MiB)" and "copy the whole value". The page stays responsive.
+3. Click "show all".
+   - The whole body opens in a box of its own that scrolls; only the lines in view are drawn (about 45 rows
+     in the page). Scrolling it is smooth.
+4. Type `frame28000.` in the search box.
+   - "1 of 1 match" at once; the box scrolls to the line of `Frame28000.`, marked. `frame1` gives "1 of
+     10,000+ matches" without a freeze.
+5. Click "copy the whole value" and paste into a text editor.
+   - "Copied the body (1.4 MiB)." shows; the paste is the whole body, to its last frame.
+6. Choose "OTLP JSON".
+   - The JSON shows in a box that draws only the lines in view; "Copy JSON" copies all of it.
+
+## 6. OTLP JSON
 
 1. Open a record without cut values and choose "OTLP JSON".
    - The JSON has `resourceLogs[0].resource.attributes`, `scopeLogs[0].scope` and one `logRecords` entry with
-     `timeUnixNano` (when the record has its own time), `observedTimeUnixNano`, `severityNumber`,
-     `severityText`, `body`, `attributes`, `traceId`, `spanId`, `flags`. Every value is a `stringValue`; a map
-     body is a `kvlistValue`; a field with several values is an `arrayValue`.
+     `timeUnixNano` (when the record has its own time), `observedTimeUnixNano`, `severityNumber` (a number),
+     `severityText`, `body`, `attributes`, `traceId`, `spanId`, `flags`. Other values are `stringValue`; a
+     map body is a `kvlistValue`; a field with several values is an `arrayValue`.
    - No `record` request was made.
 2. Click "Copy JSON" and paste it into a text editor.
-   - It is the same JSON, and it is valid JSON.
+   - It is the same JSON, and it is valid JSON. "Copied the record as OTLP JSON (N KiB)." shows.
 3. Do steps 4.3 and then choose "OTLP JSON" on that record (before "Load whole").
    - "Some values were cut; loading them whole…" shows briefly, then the JSON holds the whole stack trace.
 
-## 6. Around this record
+## 7. Around this record
 
-1. Open `BASE/?v=1&R3&w=in,level,error` and open a record of a service in Kubernetes (its resource has
-   `k8s.pod.name`). Choose "Around this record".
-   - The address has `around=k8s.pod.name`. The view is named "same pod: <pod name>".
-   - The lines show oldest at the top and newest at the bottom; the record is marked "this record" and is in
-     the middle of the view. Lines of every level appear, not only errors: the page's conditions do not
-     apply.
-   - The source buttons list the sources this record has ("same pod", "same container", "same instance",
-     "same host", "whole service").
+1. Open `BASE/?v=1&R3&w=in,level,error`, open a record of a service in Kubernetes (its resource has
+   `k8s.pod.name`) and click "Around this record".
+   - The list gives way to a view of the full width: "Lines of pod <pod> around <time with zone>, whatever
+     the filters", with "← Back to the list" and the panel beside it. The address has `lv=around` and
+     `around=k8s.pod.name:<id>`; one history step was added.
+   - Oldest lines at the top, newest at the bottom; the record is marked "the view is around this" and "open"
+     and sits in the middle (or at the end when there are no lines past it). Lines of every level appear.
+   - "Same source, narrowest first:" lists the sources the record has (pod, container, instance, host,
+     service), the shown one pressed; the line count at the right.
 2. Scroll up to the top, then down to the bottom.
    - More lines load at each end; the lines in view do not jump when older ones are added above.
-3. Keep loading older lines until the top reads "No older lines within a day of this record. Look a day
-   further" (in `fake=small` this comes quickly). Click "Look a day further".
-   - More older lines load. The newer side is unchanged.
-4. Click "whole service".
-   - `around=service` in the address; the name reads "same service: <name>"; lines of other pods of the
-     service appear.
-5. Click "Copy link to this record", open the link in the same tab.
-   - The panel opens on the around view of the same record and source. The network panel shows one
-     `record` request, then the `rows` requests of both sides.
+3. Keep scrolling up until the top reads "No older lines within a day of the record. Look a day further"
+   (in `fake=small` this comes quickly). Click "Look a day further".
+   - The lines stay; more older lines load when there are any ("… within 2 days …" otherwise).
+4. Choose "service <name>".
+   - `around=service:<id>`; the title reads "Lines of service <name> …"; each line shows its own pod in a
+     column. Choose the pod again: back to the pod's lines. The record stays in the middle each time.
+5. In `fake=default`, with the service source of `frontend`, keep scrolling up.
+   - It stops at "5,000 lines held, the most this view keeps. To read further, open a line near this end and
+     choose “Lines around it”."
 6. Click a line.
-   - That record opens in the "Fields" tab, and `around` leaves the address.
-7. Open the record of the service without a name (its resource has no `service.name`) and choose "Around
-   this record".
-   - The name reads "same …" for its first source, and "whole service" reads "same service: no service
-     name" in its tooltip. Lines appear.
+   - That record opens in the panel (no `record` request); the line is marked "open"; the view stays around
+     the first record. A line reads "The record panel shows another line." with "Lines around it" and "Back
+     to the record of <time>".
+7. Click "↓ Next" and "↑ Previous" in the panel.
+   - They walk the view's lines (down is newer), and the view keeps the open line in sight.
+8. Click "Lines around it".
+   - The title's time changes; the clicked record is the new centre, in the middle.
+9. Click a line, then "Back to the record of <time>".
+   - The centre opens in the panel again and comes to the middle.
+10. Reload.
+    - The same view, source, centre and open record come back.
+11. Press Back.
+    - The list returns as it was (its rows, the open record of step 1). Forward reopens the view.
+12. Click "Close" in the panel while the view is open.
+    - The panel closes; the view stays. "← Back to the list" then goes back to the list.
+13. Focus the lines (Tab) and use Arrow Up and Down, Page Up and Down, Home, End, then Enter.
+    - A cursor line moves; Enter opens it in the panel.
+14. Open the record of the service without a name (its resource has no `service.name`) and click "Around
+    this record".
+    - The title reads "Lines of <its first source> …"; the last source reads "no service name". Lines
+      appear.
 
-## 7. Logs of this trace
+## 8. Logs of this trace
 
 1. Open a record with a trace id, with a free text and a condition on the page. Click "Logs of this trace".
    - The query bar holds one condition: `trace_id is one of <id>`; the free text is empty.
    - The range is absolute, from an hour before the record to an hour after it.
    - The list shows the records of that trace; the record stays open.
-2. Press the browser's Back button.
-   - The query and range come back. (Today this takes two Back steps: see the report.)
+2. Press the browser's Back button once.
+   - The query and range come back.
 
-## 8. The link to a record, and records that are gone
+## 9. The link to a record, records that are gone, and records that cannot be read
 
-1. With a record open and a relative range (`range=24h`), click "Copy link to this record" and open the link
-   in a new tab.
-   - The range is absolute and holds the record; `rec` and `anchor` are the record's id; the same record is
-     shown.
+1. With a record open, click "Copy link to this record" and open the link in a new tab.
+   - "Link to this record copied." shows. The link has an absolute range holding the record, `rec` the
+     record's id and `anchor=t:<its time>`; the new tab shows the same record, and the list opens at it.
 2. Open `BASE/?v=1&R3&rec=1788244496000000000.0.0`.
-   - "This record no longer exists. Its file may have passed the retention."
+   - "This record no longer exists: its file may have passed the retention."
+3. Open `BASE/?v=1&fake=small&R3&lv=around&around=service:1796019103611609004.32.0` (a service `small`
+   does not have).
+   - The view says "The record this view was around no longer exists …" with "← Back to the list".
+4. Find an `unreadable` record (`w=in,attributes.lab.case,unreadable`), note its id, and open
+   `BASE/?v=1&R3&w=in,level,fatal&rec=<id>` (the list does not hold it).
+   - "The file that holds this record could not be read (…). It still exists: try again in a moment." with
+     "Retry". It is not called gone.
 
-## 9. Busy and failing
+## 10. Busy and failing
 
 1. Open `BASE/?v=1&fake=busy&R3&rec=<an id from step 1.1>` (the record is not in the loaded rows until the
    list loads it; if it shows at once, close it, reload, and open the link before the list answers).
-   - "waiting: the plugin is busy (attempt 1)", then the record.
-2. Open `BASE/?v=1&fake=failing&fail=http500&R3&rec=<the same id>`.
-   - "Could not load the record: … HTTP 500 …" with "Retry". No earlier record's fields show.
-3. In the around view with `fake=slow`, each side reads "loading older lines…" for a second, then the lines.
+   - "The agent is busy; asking again (attempt 1)…", then the record.
+2. Open `BASE/?v=1&fake=failing&fail=http500&R3&rec=<the same id>&lv=around&around=service:<the same id>`.
+   - The panel reads "Could not load the record (… HTTP 500 …); trying again (attempt N)…", then "Could not
+     load the record: … HTTP 500 …" with "Retry"; the view says the same of the record it is around. No
+     earlier record's fields show.
+3. In the view with `fake=slow`, each side reads "loading older lines…" for a second, then the lines.
 
-## 10. Narrow windows and themes
+## 11. Narrow windows and themes
 
-1. Open `BASE/checks/narrow.html?width=700&url=` with the address of step 6.1 (URL-encoded).
-   - The record opens over the list and fills it; the tabs and buttons wrap and stay usable; the around view
-     scrolls inside the panel.
-2. Switch to dark colours.
-   - The marked record in the around view, the cut notes and the JSON stay readable.
+1. Open `BASE/checks/narrow.html?width=700&url=` with the address of step 1.1 and a record open
+   (URL-encoded), and click "Around this record".
+   - The panel steps aside and the view fills the list's place; its title is cut with an ellipsis and the
+     source buttons wrap.
+2. Click a line.
+   - The record opens over the view. "Close" returns to the view; "↑ Previous" and "↓ Next" walk its lines.
+3. Switch to light and to dark colours.
+   - The marked record and the open line in the view, the matches of a search, the cut notes and the JSON
+     stay readable.
+4. Drag the panel's handle, or focus it and use the arrow keys.
+   - The panel widens and narrows; the view and the panel share the width.
