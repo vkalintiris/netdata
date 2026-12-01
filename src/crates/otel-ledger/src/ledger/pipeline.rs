@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use file_registry::TenantId;
 use otel_bridge::config::LifecycleConfig;
-use otel_bridge::function::{HandlerAdapter, RawFunctionHandler};
+use otel_bridge::function::RawFunctionHandler;
 use otel_bridge::signals::Signal;
 use tokio::sync::{RwLock, mpsc};
 use tokio_util::sync::CancellationToken;
@@ -378,6 +378,9 @@ pub(crate) async fn build_logs_pipeline(
     // read cache). Both are cheap Arc-backed clones.
     let remote_storage = storage.cloned();
     let remote_cache = read_cache.cloned();
+    // `status.settled_before` of the operations: records may still arrive
+    // for times up to this long ago.
+    let ingest_max_age = config.ingest.max_age;
 
     build_pipeline(
         signal,
@@ -400,9 +403,20 @@ pub(crate) async fn build_logs_pipeline(
                 (Some(s), Some(c)) => Some(RemoteRead::new(s, c)),
                 _ => None,
             };
+            // The operations (a body with `op`) read the same registries and
+            // chunk cache; every other body reaches the existing handler as
+            // before.
+            let file_sets = super::rpc::FileSets::new(
+                Arc::clone(&registries),
+                Arc::clone(&chunk_cache),
+                CHUNK_MIN_ENTRIES,
+                remote.clone(),
+            );
+            let ops = super::rpc::LogsOpsHandler::new(file_sets, ingest_max_age);
             let otel_handler =
                 OtelLogsHandler::new(registries, chunk_cache, CHUNK_MIN_ENTRIES, remote);
-            let handler: Arc<dyn RawFunctionHandler> = Arc::new(HandlerAdapter::new(otel_handler));
+            let handler: Arc<dyn RawFunctionHandler> =
+                Arc::new(super::rpc::LogsFunction::new(otel_handler, ops));
             (handler, super::rpc::patch_args_into_payload as ArgShim)
         },
     )
