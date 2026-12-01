@@ -194,3 +194,34 @@ describe('sections with extra conditions', () => {
     expect(wheres).toContainEqual([{ key: 'level', op: 'in', values: ['error'] }, svc]);
   });
 });
+
+describe('round 6', () => {
+  it('the total is one object while nothing changes, and carries the issues', async () => {
+    const { c, calls } = scripted();
+    c.setQuery({ after: 0, before: 4800, where: [] });
+    c.registerKey(JSON.stringify(['T']));
+    expect(c.total()).toBe(c.total());
+    await settle();
+    expect(c.total()).toBe(c.total());
+    await calls[0]!.answer({ status: { ...done(), issues: [{ kind: 'source_failed', files: 2 }] }, timeline: tl([[0, 4]]) });
+    const t = c.total();
+    expect(t).toBe(c.total());
+    expect(t).toMatchObject({ total: 4, done: true, issues: [{ kind: 'source_failed', files: 2 }] });
+  });
+
+  it('publishes its own failures to the outcomes', async () => {
+    const { outcomeStore } = await import('./outcome');
+    const { ApiError } = await import('../api/client');
+    const transport = (async () => {
+      throw new ApiError({ kind: 'http', status: 400, message: 'no' });
+    }) as unknown as Transport;
+    const c = new StatsCoordinator({ transport, clock: new ManualClock() });
+    c.setQuery({ after: 0, before: 4800, where: [] });
+    c.register(TL);
+    await settle();
+    await settle();
+    const o = outcomeStore.entries().find(([s]) => s === 'stats')![1];
+    expect(o.failure).toMatchObject({ transient: false });
+    c.dispose();
+  });
+});
