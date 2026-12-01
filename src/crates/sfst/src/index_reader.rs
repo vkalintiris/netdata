@@ -29,6 +29,7 @@ use crate::reader::ChunkReader;
 
 mod evaluation;
 mod kv_resolver;
+mod logs_plan;
 mod rollup_resolver;
 mod session;
 mod trace_plan;
@@ -36,12 +37,13 @@ mod trace_plan;
 use kv_resolver::KvResolver;
 
 pub use evaluation::{DecodedChunks, FileQuery};
+pub use logs_plan::{PositionSet, ValueClasses};
 use rollup_resolver::RollupRefMemo;
 pub use rollup_resolver::{RollupRefOutcome, RollupRefResolver};
 pub use session::{PartEvidence, RollupEvidence, TraceFileSession};
 pub use trace_plan::{
     CompiledTracePlan, GroupCondition, IdColumnKind, NumberCmp, NumberValue, PlanMatcher, PlanTerm,
-    ScanLimits, ScanWork, TracePlan, numeric_token_matches,
+    PlanValueTest, ScanLimits, ScanWork, TracePlan, numeric_token_matches,
 };
 
 use crate::{
