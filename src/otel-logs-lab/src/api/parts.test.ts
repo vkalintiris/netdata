@@ -1,16 +1,21 @@
 import { describe, expect, it } from 'vitest';
 import { ApiError, type Transport } from './client';
 import {
+  MAX_ATTEMPTS,
+  busyDelay,
+  retryDelay,
+  singleCall,
   PartsRunner,
   SettledCache,
   questionKey,
   rowsSpec,
   statsSpec,
+  forgetRows,
   type Clock,
   type PartOp,
   type PartSpec,
 } from './parts';
-import type { Answers, BusyAnswer, Query, Requests, RowsAnswer, StatsAnswer, Status } from './wire';
+import type { Answers, Bucket, BusyAnswer, Query, Requests, RowsAnswer, StatsAnswer, Status } from './wire';
 
 // ---------------------------------------------------------------------------
 // A clock that moves only when told, and a transport whose answers the test gives.
@@ -168,6 +173,14 @@ describe('adding parts', () => {
     ]);
   });
 
+  it('adds unlisted and uncounted per bucket, like the counts', () => {
+    const tl = (b: Omit<Bucket, 'start' | 'end'>) => ({ timeline: { step: 100, origin: 0, by: 'level', buckets: [{ start: 1500, end: 1600, ...b }] } });
+    let acc = statsSpec.empty(statsRequest());
+    acc = statsSpec.add(acc, { ...tl({ count: 5, by: [['info', 3]], unlisted: 2 }), status: status(1500, 2000, false) });
+    acc = statsSpec.add(acc, { ...tl({ count: 4, by: [['info', 1]], unlisted: 1, uncounted: 2 }), status: status(1000, 1500, true) });
+    expect(acc.timeline!.buckets).toEqual([{ start: 1500, end: 1600, count: 9, by: [['info', 4]], unlisted: 3, uncounted: 2 }]);
+  });
+
   it('appends rows in page order and re-indexes resources and scopes', async () => {
     const { runner, last } = setup(rowsSpec);
     const resA = [['service.name', 'a']] as [string, string][];
@@ -184,6 +197,25 @@ describe('adding parts', () => {
     expect(d.rows.map((r) => [r.id, d.resources[r.resource]![0]![1]])).toEqual([['1', 'a'], ['2', 'b'], ['3', 'b'], ['4', 'a']]);
     expect(d.resources).toHaveLength(2);
     expect(d.scopes).toHaveLength(1);
+  });
+
+  it('hands rows over and forgets them; the page still counts them', async () => {
+    const { runner, calls, last } = setup(rowsSpec);
+    const rows = (ids: string[]) => ids.map((id) => ({ id, t: '1', t_source: 'record' as const, resource: 0, scope: 0, level: null, fields: [] }));
+    const res = [['service.name', 'a']] as [string, string][];
+    const scope = { name: 's', version: '', attributes: [] };
+    runner.ask({ op: 'rows', query: QUERY, limit: 4, direction: 'backward' });
+    await last().answer({ rows: rows(['1', '2']), resources: [res], scopes: [scope], status: status(1900, 2000, false) });
+    const first = runner.take(forgetRows)!;
+    expect(first.data.rows.map((r) => r.id)).toEqual(['1', '2']);
+    expect(runner.getSnapshot().data!.rows).toEqual([]);
+    expect(runner.getSnapshot().data!.resources).toHaveLength(1);
+    await last().answer({ rows: rows(['3', '4']), resources: [res], scopes: [scope], status: status(1800, 1900, false) });
+    // Four rows in all: the page is full, so no third call.
+    expect(calls).toHaveLength(2);
+    expect(runner.take(forgetRows)!.data.rows.map((r) => r.id)).toEqual(['3', '4']);
+    runner.more(2);
+    expect(calls).toHaveLength(3);
   });
 
   it('continues by echoing next, and merges issues and searched', async () => {
@@ -302,6 +334,20 @@ describe('the 20-second rule', () => {
     await last().answer(statsPart(1900, 2000, false), 2000);
     expect(runner.getSnapshot().estimateMs).toBe(18_000);
   });
+
+  it('estimates a walk from an anchor in the middle over its side of the window only', async () => {
+    const rowsPart = (after: number, before: number): RowsAnswer => ({ rows: [], resources: [], scopes: [], status: status(after, before, false) });
+    // Backward from 1499: the walk covers [1000, 1500); a tenth of it in 2 s leaves about 18 s.
+    const back = setup(rowsSpec);
+    back.runner.ask({ op: 'rows', query: QUERY, limit: 10, direction: 'backward', anchor: { time: '1499000000000' } });
+    await back.last().answer(rowsPart(1450, 1500), 2000);
+    expect(back.runner.getSnapshot().estimateMs).toBe(18_000);
+    // Forward from the same instant: [1499, 2000).
+    const fwd = setup(rowsSpec);
+    fwd.runner.ask({ op: 'rows', query: QUERY, limit: 10, direction: 'forward', anchor: { id: '1499000000000:s:0' } });
+    await fwd.last().answer(rowsPart(1499, 1549.1), 2000);
+    expect(fwd.runner.getSnapshot().estimateMs).toBeCloseTo(18_000, -2);
+  });
 });
 
 describe('busy and failures', () => {
@@ -344,6 +390,26 @@ describe('busy and failures', () => {
     expect(clock.pending()).toBe(0);
     runner.retry();
     expect(calls).toHaveLength(3);
+  });
+
+  it('stops retrying a transient failure after five attempts; retry starts a new series', async () => {
+    const { runner, clock, calls } = setup(statsSpec);
+    runner.ask(statsRequest());
+    for (let i = 0; i < 5; i++) {
+      await calls[i]!.fail(new ApiError({ kind: 'http', status: 500, message: 'boom' }));
+      const s = runner.getSnapshot().state;
+      if (s.kind !== 'failed') throw new Error('expected failed');
+      if (i < 4) {
+        expect(s.retryAt).not.toBeNull();
+        clock.advance(s.retryAt! - clock.t);
+      } else expect(s.retryAt).toBeNull();
+    }
+    expect(calls).toHaveLength(5);
+    expect(clock.pending()).toBe(0);
+    runner.retry();
+    expect(calls).toHaveLength(6);
+    await calls[5]!.fail(new ApiError({ kind: 'timeout' }));
+    expect(runner.getSnapshot().state).toMatchObject({ kind: 'failed', retryAt: expect.any(Number) });
   });
 
   it('aborts the request in flight on a new question and on clear', () => {
@@ -437,5 +503,62 @@ describe('the cache of settled parts', () => {
     runner.ask(statsRequest({ after: 1600 }));
     await last().answer(statsPart(1600, 2000, true));
     expect(cache.size).toBe(0);
+  });
+});
+
+describe('single calls', () => {
+  /** A transport answering from a list, one entry per call; a function entry throws. */
+  function scriptedOnce(script: (unknown | (() => never))[]) {
+    let n = 0;
+    const transport = (async () => {
+      const next = script[n++];
+      if (typeof next === 'function') (next as () => never)();
+      return next;
+    }) as unknown as Transport;
+    return { transport, calls: () => n };
+  }
+  /** A clock whose timers fire at once, recording the waits. */
+  const waits: number[] = [];
+  const instant: Clock = {
+    now: () => 0,
+    setTimeout: (fn, ms) => {
+      waits.push(ms);
+      queueMicrotask(fn);
+      return 0;
+    },
+    clearTimeout: () => {},
+  };
+  const record = { gone: true };
+  const fail = (kind: 'timeout' | 'rejected') => () => {
+    throw new ApiError(kind === 'timeout' ? { kind } : { kind, error: { code: 'invalid_id', message: 'no', at: '/id' } });
+  };
+
+  it('waits out busy answers with the runner\'s delay, then answers', async () => {
+    waits.length = 0;
+    const { transport, calls } = scriptedOnce([busy(300), busy(300), record]);
+    const states: string[] = [];
+    const a = await singleCall(transport, 'record', { op: 'record', id: 'x' }, { clock: instant, random: () => 0.5, onState: (s) => states.push(`${s.kind}${s.attempt}`) });
+    expect(a).toEqual(record);
+    expect(calls()).toBe(3);
+    expect(states).toEqual(['busy1', 'busy2']);
+    expect(waits).toEqual([busyDelay(300, 1, () => 0.5), busyDelay(300, 2, () => 0.5)]);
+  });
+
+  it('retries transient failures up to the cap, and not a refusal', async () => {
+    waits.length = 0;
+    const many = scriptedOnce(Array.from({ length: 10 }, () => fail('timeout')));
+    await expect(singleCall(many.transport, 'record', { op: 'record', id: 'x' }, { clock: instant, random: () => 0.5 })).rejects.toMatchObject({ detail: { kind: 'timeout' } });
+    expect(many.calls()).toBe(MAX_ATTEMPTS);
+    expect(waits).toEqual([1, 2, 3, 4].map((n) => retryDelay(n, () => 0.5)));
+    const refused = scriptedOnce([fail('rejected'), record]);
+    await expect(singleCall(refused.transport, 'record', { op: 'record', id: 'x' }, { clock: instant })).rejects.toMatchObject({ detail: { kind: 'rejected' } });
+    expect(refused.calls()).toBe(1);
+  });
+
+  it('stops when aborted', async () => {
+    const ctrl = new AbortController();
+    ctrl.abort();
+    const { transport } = scriptedOnce([record]);
+    await expect(singleCall(transport, 'record', { op: 'record', id: 'x' }, { signal: ctrl.signal })).rejects.toMatchObject({ detail: { kind: 'aborted' } });
   });
 });

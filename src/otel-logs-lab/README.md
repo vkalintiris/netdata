@@ -175,6 +175,103 @@ records of every stream being written.
   each rank it keeps the plugin's order (most services first). When `truncated` is true, the search may
   miss names.
 
+### Named actions across owners (`src/state/actions.ts`)
+
+A feature writes another feature's parameters only through these. An action that writes several owners is
+one history step: `addressStore().setMany({ query: {...}, time: {...} })` pushes once when any changed
+parameter pushes, and replaces otherwise.
+
+- `openRecord(id)` and `closeRecord()`.
+- `showTraceLogs(traceId, t)`: the conditions become `trace_id in [id]`, the text is cleared, and the range
+  is an hour on each side of `t` (nanoseconds). One step.
+- `openListAt(anchor)`: the list's anchor (a row id, `t:<ns>`, or `null`). It replaces the step.
+- `zoomAsHistoryStep(after, before)`: the chart's drag, an absolute range. It adds a history step, so Back
+  returns to the range before.
+- `recordLink(id, t)`: the shared address with `rec` and `anchor=t:<ns>`, so the list still opens at the
+  record's time when the record is gone. `addressStore().linkWith(patch)` is the general form.
+- `openConditionBuilder(key)`: a signal, not a parameter. The fields panel's "add a condition" asks the
+  query bar to open its condition builder for `key` (a field path such as `attributes.http.method`).
+- The query bar listens with `onOpenConditionBuilder((key) => …)` in an effect, and returns the
+  unsubscription the call gives. Only the newest request waits while nobody listens; it is delivered at once
+  when the bar subscribes. The bar then opens its builder with `key` chosen and the operator and value empty.
+- `addressStore().now()`: the page's clock in milliseconds. It is `fakenow` when set, else the real time.
+  Use it instead of `Date.now()`.
+
+### What the answers say about the query (`src/state/outcome.ts`)
+
+- The list publishes from its `rows` view with one line: `usePublishOutcome('list', query, view)`. The stats
+  coordinator publishes by itself under `stats`.
+- The query bar reads `useMarks(where, text)`, which returns:
+  - `searched`: the keys from `status.searched`, and `text` for the free text;
+  - `refused`: the server's message per condition, keyed by the condition's encoding;
+  - `textRefused`, and `other` for a refusal that names no condition or text.
+- An `Outcome` is `{ query, searched, refusal: { code, message, at } | null, failure? }`. It applies only
+  while the bar shows the same conditions and text.
+- The failures of the current parts, page-wide: `useFailures()` gives `{ source, message, transient }` for
+  every publishing source whose answers fail now (`list`, `stats`). `transient` failures retry by themselves
+  up to the cap; the others wait for the user.
+
+### The page's live region (`src/state/announce.ts`)
+
+- `announce(message)` says a short message politely to screen readers. The page frame mounts one
+  `LiveRegion`; features do not keep their own. The same message twice is said twice.
+
+### Single calls and retries (`src/api/parts.ts`, `src/api/useParts.ts`)
+
+- A call that is not a question in parts, such as `record`, uses `useSingleCall(op, request)`. Its view is
+  `idle`, `loading`, `busy`, `retrying`, `failed` (with `retry()`) or `done` (with `data`); a new request
+  aborts the old one. Outside React, use `singleCall(transport, op, request, { signal, onState })`.
+- Busy answers wait `busyDelay(retry_after_ms, attempt)` and transient failures wait
+  `retryDelay(attempt)`, the same formulas as the runner's.
+- Transient failures (unreachable, 504, 5xx) are retried by themselves at most `MAX_ATTEMPTS` (5) times in
+  all, in the runner and in single calls. After that the state stays `failed` with no `retryAt`, and the
+  user's `retry()` starts a new series.
+
+### Rows handed over, and the estimate of a walk
+
+- `PartsRunner.take(forgetRows)` hands the current question's rows to the caller and forgets them; the
+  resources and scopes stay, because rows refer to them. Called after each part, the runner holds one part
+  and the caller holds its own bounded window. The page target still counts the rows handed over
+  (`RowsAcc.taken`), so `more(n)` and "the page is full" work as before.
+- A `rows` question from an anchor in the middle of the window walks one side of it. Its estimate uses that
+  side only (`PartSpec.walk`), so two questions either side of an anchor each say their own time left.
+  Coverage (`window`, `coveredFraction`) stays the whole window.
+- `rows` anchors take `inclusive` (`wire.ts`, `Anchor`): `true` puts the anchor row, or the rows of the
+  instant, into the page, in the asked direction only. Absent, an `id` anchor is exclusive and a `time`
+  anchor inclusive, as before. Two pages either side of one instant set `inclusive: false` on one side.
+
+### Smaller pieces
+
+- `ValueMenu` with `actions="copy"` offers only "Copy", for values that are not query keys (times,
+  flags). `fieldKey` is then only the label.
+- `ValueMenu` opens from outside with `open` and `onOpenChange`, and at a point with `at={{ x, y }}` (a
+  right-click or a keyboard command on a row): `children` are then not needed. One menu for a whole list.
+- Pinning from `ValueMenu` follows the fields panel's rule (`src/state/pins.ts`): pinning while the defaults
+  stand keeps only the defaults the range has. `pinsOf`, `togglePin`, `rowPaths` and `usePinToggle` are
+  there for the panel to share.
+- `useFieldNames` works without a `FieldNamesProvider` (a shared piece mounted alone in a test): it asks
+  nothing and gives no names.
+- The address store has per-parameter reading: `useAddressParam(name)` and `useAddressParams(...names)`
+  re-render only when those parameters change (a write of `anchor` does not re-render a reader of `rec`).
+  `useOwnParams(owner)` works the same way for its owner's parameters. `useAddress()` still reads everything.
+- The frozen time of live mode is `src/state/live.ts`: `liveFreeze.set(ms | null)` (live mode, and the
+  fields panel's refresh) and `useFrozenAt()`. `fieldsFreeze` and `useFieldsFrozen` are the same, under the
+  names the panel uses now.
+- The words of coverage are `src/lib/coverage.ts`, one version for the chart, the fields panel and the
+  list's search line: `newestWords`, `coverageWords(window, covered, verb)` ("counted the newest 12 of 90
+  days"), `leftWords` ("about 40 s left"), `totalWords` ("1,286 in the newest 12 of 90 days"),
+  `progressWords` (the line under a part, in every state), `stateWord`, `issueWords`. "Counting" is about
+  coverage and "incomplete" about issues; the two are never mixed.
+- `stats` timeline buckets with `by` may carry `unlisted`: records whose value of `by` is not among the
+  values listed (the plugin lists at most 200 values of `by` per call). It adds over parts like `uncounted`.
+  The fake's wide data has `attributes.shard`, with more values than one call lists.
+- Lint: `react-hooks/incompatible-library` stays on. A call of `useVirtualizer` disables it on its own line
+  with `// eslint-disable-next-line react-hooks/incompatible-library`: the lab does not run the React
+  Compiler, which the rule is about. Turning the rule off in `eslint.config.js` would make those lines unused
+  directives, which fail the lint.
+- `useCountedValues(key)` (`src/state/stats.ts`) gives the counted values of a key when some consumer has
+  the field open, else `null`. It registers nothing, so it never causes a request.
+
 ### The loaded rows (`src/state/rows.ts`)
 
 The list publishes the rows it holds; other features read them. The list decides how rows load; the store
@@ -185,6 +282,9 @@ only shares what is loaded.
 - Each row is `{ row, resource, scope }`, in page order, with resource and scope resolved.
 - Readers use `useLoadedRows()` (re-renders on every publish), `useLoadedCount()` (only when N changes), or
   `useLoadedRowsSelector(select, equals)` for a derived summary (`select` must be stable).
+- The pointer: the list calls `rowsStore().setHovered(id | null, t?)`. `useHovered()` gives `{ id, t }` (what
+  the chart marks); the list passes `t` for rows the store does not hold. `useHoveredRow()` gives the loaded
+  row under the pointer. Both re-render only their own readers, not the readers of the rows.
 - The record panel calls `rowsStore().setCurrent(id)` for the row it shows. `useCurrentRow()` gives
   `{ id, previous, next }` among the loaded rows; moving calls `openRecord(id)`, because the address owns
   `rec`.

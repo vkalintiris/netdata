@@ -164,6 +164,21 @@ describe('the stats coordinator', () => {
     ]);
   });
 
+  it('gives the counted values of an open key without registering anything', async () => {
+    const { c, calls } = setup();
+    expect(c.countedValues('attributes.a')).toBeNull();
+    const off = c.register(A);
+    c.setQuery(Q());
+    await settle();
+    await calls[0]!.answer(answer(calls[0]!.request, 1000, 2000, true));
+    expect(c.countedValues('attributes.a')).toMatchObject({ key: 'attributes.a', values: [['x', 1]] });
+    expect(c.countedValues('attributes.b')).toBeNull();
+    expect(calls).toHaveLength(1);
+    off();
+    await settle();
+    expect(c.countedValues('attributes.a')).toBeNull();
+  });
+
   it('stops and continues the shared request for every section on it', async () => {
     const { c, calls } = setup();
     c.register(TL);

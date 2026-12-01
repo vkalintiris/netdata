@@ -5,7 +5,13 @@
 
 import { useMemo, useSyncExternalStore } from 'react';
 import type { RowsAcc } from '../api/parts';
-import type { Resource, Row, Scope } from '../api/wire';
+import type { NanosText, Resource, Row, Scope } from '../api/wire';
+
+/** The row under the pointer: its id and its time (what the chart marks). */
+export interface Hovered {
+  id: string;
+  t: NanosText;
+}
 
 export interface LoadedRow {
   row: Row;
@@ -68,6 +74,41 @@ export class RowsStore {
 
   indexOf(id: string): number | null {
     return this.index.get(id) ?? null;
+  }
+
+  // The row under the pointer has listeners of its own, so that moving the pointer re-renders only its
+  // readers (the chart's mark), never the readers of the rows.
+  private hovered: Hovered | null = null;
+  private hoverListeners = new Set<() => void>();
+
+  /**
+   * The list says which row the pointer is over (or `null`), with its time; the time is looked up among
+   * the loaded rows when not given.
+   */
+  setHovered(id: string | null, t?: NanosText): void {
+    if (id === (this.hovered?.id ?? null) && (t === undefined || t === this.hovered?.t)) return;
+    if (id === null) this.hovered = null;
+    else {
+      const time = t ?? this.rowById(id)?.row.t ?? null;
+      this.hovered = time === null ? null : { id, t: time };
+    }
+    for (const l of [...this.hoverListeners]) l();
+  }
+
+  /** The hovered row's id and time, or `null`. */
+  getHoveredRow = (): Hovered | null => this.hovered;
+
+  getHovered = (): string | null => this.hovered?.id ?? null;
+
+  subscribeHovered = (l: () => void) => {
+    this.hoverListeners.add(l);
+    return () => this.hoverListeners.delete(l);
+  };
+
+  /** The loaded row with an id, if it is loaded. */
+  rowById(id: string): LoadedRow | null {
+    const i = this.index.get(id);
+    return i === undefined ? null : (this.state.rows[i] ?? null);
   }
 
   private set(patch: Partial<LoadedRows>): void {
@@ -137,3 +178,16 @@ export function useCurrentRow(): { id: string | null; previous: string | null; n
   return { id, previous: id ? s.neighbour(id, -1) : null, next: id ? s.neighbour(id, 1) : null };
 }
 
+
+/** The loaded row the pointer is over, for the chart to mark its instant; `null` when none or not loaded. */
+export function useHoveredRow(): LoadedRow | null {
+  const s = rowsStore();
+  const id = useSyncExternalStore(s.subscribeHovered, s.getHovered, s.getHovered);
+  return id === null ? null : s.rowById(id);
+}
+
+/** The hovered row's id and time, even when the row is let go from the list; re-renders only its readers. */
+export function useHovered(): Hovered | null {
+  const s = rowsStore();
+  return useSyncExternalStore(s.subscribeHovered, s.getHoveredRow, s.getHoveredRow);
+}

@@ -5,6 +5,7 @@ import { useMemo } from 'react';
 import { transportWith } from '../api/client';
 import { PartsEnvProvider } from '../api/useParts';
 import { SettledCache } from '../api/parts';
+import { LiveRegion } from '../components/LiveRegion';
 import { TooltipProvider } from '../components/ui/Tooltip';
 import { FAKE_HEADERS } from '../fake/headers';
 import { useOwnParams } from '../state/store';
@@ -30,6 +31,7 @@ export function App() {
           </FieldNamesProvider>
         </StatsProvider>
       </PartsEnvProvider>
+      <LiveRegion />
     </TooltipProvider>
   );
 }
