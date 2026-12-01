@@ -1,87 +1,87 @@
-// The record the panel shows: taken from the loaded rows at once when it is there, and asked with `record`
-// only when it must be: the record is not among the loaded rows (a link, the around view), or its cut
-// values are wanted whole (design 3.6).
+// The record the panel shows: taken at once from the rows the page holds (the list's, or the lines of the
+// view around a record), and asked with the shared `useRecord` only when it must be: the record is held by
+// neither (a link), or its cut values are wanted whole (design 3.6).
 
-import { useCallback, useEffect, useState } from 'react';
-import { ApiError } from '../../api/client';
-import { useTransport } from '../../api/useParts';
-import { isBusy, isGone, type RecordAnswer } from '../../api/wire';
+import { useCallback, useMemo, useState } from 'react';
+import { useRecord, type RecordView } from '../../api/record';
+import type { Issue } from '../../api/wire';
+import { unreadableWords } from '../../lib/coverage';
 import { useLoadedRowsSelector, type LoadedRow, type LoadedRows } from '../../state/rows';
+import { useAroundLines } from './aroundStore';
 
 export type Shown =
   | { kind: 'loading' }
+  | { kind: 'busy'; attempt: number }
+  | { kind: 'retrying'; message: string; attempt: number }
   | { kind: 'found'; rec: LoadedRow; whole: boolean; fetchingWhole: boolean; wholeError: string | null }
   | { kind: 'gone' }
-  | { kind: 'failed'; message: string }
-  | { kind: 'busy'; attempt: number };
-
-type Fetched = { id: string; answer: RecordAnswer } | { id: string; error: string } | { id: string; busy: number };
+  | { kind: 'unreadable'; issues: Issue[]; words: string; retry(): void }
+  | { kind: 'failed'; message: string; retry(): void };
 
 const sameRow = (a: LoadedRow | null, b: LoadedRow | null) => a?.row === b?.row && a?.resource === b?.resource;
 
-export function useRecord(id: string, wantWhole: boolean): { shown: Shown; retry: () => void } {
+/** `wantWhole`: the record's cut values are wanted whole (on demand, or for the OTLP JSON). */
+export function useShownRecord(id: string, wantWhole: boolean): { shown: Shown; retryWhole: () => void } {
   const select = useCallback((s: LoadedRows) => {
     for (const r of s.rows) if (r.row.id === id) return r;
     return null;
   }, [id]);
-  const loaded = useLoadedRowsSelector(select, sameRow);
+  const listed = useLoadedRowsSelector(select, sameRow);
+  const around = useAroundLines();
+  const inView = useMemo(() => {
+    for (const r of around.rows) if (r.row.id === id) return r;
+    return null;
+  }, [around.rows, id]);
+  const held = listed ?? inView;
 
   // The list may let go of the row while it is shown; the panel keeps what it had.
   const [kept, setKept] = useState<LoadedRow | null>(null);
-  if (loaded && !sameRow(kept, loaded)) setKept(loaded);
-  const base = loaded ?? (kept?.row.id === id ? kept : null);
+  if (held && !sameRow(kept, held)) setKept(held);
+  const base = held ?? (kept?.row.id === id ? kept : null);
 
-  const [fetched, setFetched] = useState<Fetched | null>(null);
-  const [attempt, setAttempt] = useState(0);
-  const transport = useTransport();
-  const current = fetched?.id === id ? fetched : null;
-  const haveWhole = current !== null && 'answer' in current;
-  const needsWhole = base !== null && wantWhole && (base.row.cut?.length ?? 0) > 0;
-  const mustAsk = (base === null || needsWhole) && !haveWhole;
-  const busyAttempt = current && 'busy' in current ? current.busy : 0;
-
-  useEffect(() => {
-    if (!mustAsk) return;
-    const ctrl = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    transport('record', { op: 'record', id }, ctrl.signal).then(
-      (a) => {
-        if (ctrl.signal.aborted) return;
-        if (isBusy(a)) {
-          const n = busyAttempt + 1;
-          setFetched({ id, busy: n });
-          // The same spread, growing delay as the parts runner uses for busy answers.
-          const delay = Math.min(10_000, Math.max(a.status.retry_after_ms, 250) * 2 ** (n - 1)) * (0.5 + Math.random());
-          timer = setTimeout(() => setAttempt((x) => x + 1), delay);
-        } else setFetched({ id, answer: a });
-      },
-      (e: unknown) => {
-        if (!ctrl.signal.aborted) setFetched({ id, error: e instanceof ApiError ? e.message : String(e) });
-      },
-    );
-    return () => {
-      ctrl.abort();
-      if (timer !== null) clearTimeout(timer);
-    };
-    // `busyAttempt` is read for the delay only; `attempt` re-asks.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, mustAsk, attempt, transport]);
-
-  const retry = useCallback(() => {
-    setFetched(null);
-    setAttempt((x) => x + 1);
-  }, []);
+  const hasCut = (base?.row.cut?.length ?? 0) > 0;
+  const ask = base === null || (wantWhole && hasCut);
+  const view = useRecord(ask ? id : null);
+  // The found row is handed on as it arrived; one object per answer, so that what depends on it holds.
+  const asked = useMemo<LoadedRow | null>(() => (view.kind === 'found' ? { row: view.row, resource: view.resource, scope: view.scope } : null), [view]);
 
   let shown: Shown;
-  if (current && 'answer' in current) {
-    const a = current.answer;
-    if (isGone(a)) shown = base ? { kind: 'found', rec: base, whole: false, fetchingWhole: false, wholeError: 'the record no longer exists' } : { kind: 'gone' };
-    else shown = { kind: 'found', rec: { row: a.record, resource: a.resource, scope: a.scope }, whole: true, fetchingWhole: false, wholeError: null };
-  } else if (base) {
-    const error = current && 'error' in current ? current.error : null;
-    shown = { kind: 'found', rec: base, whole: (base.row.cut?.length ?? 0) === 0, fetchingWhole: needsWhole && error === null, wholeError: error };
-  } else if (current && 'error' in current) shown = { kind: 'failed', message: current.error };
-  else if (current && 'busy' in current) shown = { kind: 'busy', attempt: current.busy };
-  else shown = { kind: 'loading' };
-  return { shown, retry };
+  if (asked) shown = { kind: 'found', rec: asked, whole: true, fetchingWhole: false, wholeError: null };
+  else if (base) shown = { kind: 'found', rec: base, whole: !hasCut, fetchingWhole: ask && pending(view), wholeError: ask ? wholeError(view) : null };
+  else shown = alone(view);
+  const retryWhole = useCallback(() => {
+    if (view.kind === 'failed' || view.kind === 'unreadable') view.retry();
+  }, [view]);
+  return { shown, retryWhole };
+}
+
+function pending(v: RecordView): boolean {
+  return v.kind === 'loading' || v.kind === 'busy' || v.kind === 'retrying';
+}
+
+function wholeError(v: RecordView): string | null {
+  if (v.kind === 'gone') return 'the record no longer exists';
+  if (v.kind === 'unreadable') return unreadableWords(v.issues);
+  if (v.kind === 'failed') return v.message;
+  return null;
+}
+
+/** The state of a record the page does not hold. */
+function alone(v: RecordView): Shown {
+  switch (v.kind) {
+    case 'idle':
+    case 'loading':
+    case 'found':
+      return { kind: 'loading' };
+    case 'busy':
+      return { kind: 'busy', attempt: v.attempt };
+    case 'retrying':
+      return { kind: 'retrying', message: v.message, attempt: v.attempt };
+    case 'gone':
+      return { kind: 'gone' };
+    case 'unreadable':
+      return { kind: 'unreadable', issues: v.issues, words: unreadableWords(v.issues), retry: v.retry };
+    case 'failed':
+      return { kind: 'failed', message: v.message, retry: v.retry };
+  }
 }

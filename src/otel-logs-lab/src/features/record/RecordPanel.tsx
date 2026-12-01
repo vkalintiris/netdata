@@ -1,56 +1,67 @@
-// The record panel (design 3.6): beside the list, or over it on narrow windows (the frame places it).
-// It owns `rec` (the record shown) and `around` (the source of the around view, when that view is open).
+// The record panel (design 3.6): beside the list, or over it on narrow windows (the frame places it). It owns
+// `rec` (the record shown); "Around this record" opens a view over the list (`AroundView`), whose lines the
+// panel's Previous and Next walk while it is open.
 
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { encodeAddress } from '../../state/address';
-import { closeRecord, openRecord } from '../../state/actions';
+import { closeRecord, openRecord, showTraceLogs } from '../../state/actions';
+import { notify } from '../../state/announce';
+import { useNarrow } from '../../state/frame';
 import { rowsStore, useCurrentRow } from '../../state/rows';
-import { addressStore, useAddressState, useOwnParams } from '../../state/store';
-import { showTraceLogs } from './actions';
-import { AroundView } from './AroundView';
-import { pickSource, recordLinkAddress, sourcesOf, traceLogs, type GroupId } from './model';
+import { addressStore, useAddressParams, useOwnParams } from '../../state/store';
+import { openAroundView } from './actions';
+import { AROUND_VIEW, aroundValue, parseAround, sourcesOf } from './around';
+import { aroundStore, useAroundLines } from './aroundStore';
+import { recordLinkAddress, type GroupId } from './model';
 import { OtlpView } from './OtlpView';
 import { RecordFields, type WholeState } from './RecordFields';
-import { useRecord } from './useRecord';
+import { useShownRecord } from './useRecord';
 
 export function RecordPanel() {
   const [own] = useOwnParams('record');
-  return own.rec === null ? null : <Panel id={own.rec} around={own.around} />;
+  return own.rec === null ? null : <Panel id={own.rec} />;
 }
 
-type Tab = 'record' | 'json' | 'around';
+type Tab = 'record' | 'json';
 
-function Panel({ id, around }: { id: string; around: string | null }) {
-  const [, setOwn] = useOwnParams('record');
-  const { address } = useAddressState();
-  const zone = address.zone;
-  const nav = useCurrentRow();
-  const [view, setView] = useState<'record' | 'json'>('record');
-  const tab: Tab = around !== null ? 'around' : view;
+/** Previous and next: the view's lines while the view around a record is open, else the list's rows. */
+function neighbours(id: string, inView: boolean, list: { previous: string | null; next: string | null }): { previous: string | null; next: string | null; where: 'list' | 'view' } {
+  if (!inView) return { previous: list.previous, next: list.next, where: 'list' };
+  const s = aroundStore();
+  return { previous: s.neighbour(id, -1), next: s.neighbour(id, 1), where: 'view' };
+}
+
+function Panel({ id }: { id: string }) {
+  const [own, setOwn] = useOwnParams('record');
+  const { zone, lv, anchor } = useAddressParams('zone', 'lv', 'anchor');
+  const narrow = useNarrow();
+  const viewOpen = lv === AROUND_VIEW;
+  const list = useCurrentRow();
+  // Read so that the panel follows the view's lines as they load.
+  const lines = useAroundLines();
+  const nav = neighbours(id, viewOpen, list);
+  const [tab, setTab] = useState<Tab>('record');
   // Asked whole for one record at a time: on demand, or because the JSON tab shows it.
   const [wholeFor, setWholeFor] = useState<string | null>(null);
-  const { shown, retry } = useRecord(id, wholeFor === id || tab === 'json');
+  const { shown, retryWhole } = useShownRecord(id, wholeFor === id || tab === 'json');
   const [folded, setFolded] = useState<ReadonlySet<GroupId>>(new Set());
-  const [notice, setNotice] = useState('');
   const root = useRef<HTMLDivElement>(null);
 
-  // Tells the rest of the page which loaded row is shown, so that previous and next work.
+  // Tells the rest of the page which loaded row is shown, so that the list marks it.
   useEffect(() => {
     rowsStore().setCurrent(id);
     return () => rowsStore().setCurrent(null);
   }, [id]);
 
   const found = shown.kind === 'found' ? shown.rec : null;
-  const sources = useMemo(() => (found ? sourcesOf(found.resource) : []), [found]);
-  const source = sources.length > 0 ? pickSource(sources, around) : null;
-  const trace = found ? traceLogs(found.row) : null;
+  const centre = viewOpen ? (parseAround(own.around, id)?.centre ?? null) : null;
 
   const whole: WholeState = {
     whole: shown.kind === 'found' && shown.whole,
     fetching: shown.kind === 'found' && shown.fetchingWhole,
     error: shown.kind === 'found' ? shown.wholeError : null,
     load: () => {
-      if (wholeFor === id && shown.kind === 'found' && shown.wholeError) retry();
+      if (wholeFor === id && shown.kind === 'found' && shown.wholeError) retryWhole();
       setWholeFor(id);
     },
   };
@@ -63,19 +74,17 @@ function Panel({ id, around }: { id: string; around: string | null }) {
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (tab === 'around' || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
+    if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
     const t = e.target as HTMLElement;
-    if (t.closest('input, textarea, select, [contenteditable="true"], [role="menu"]')) return;
+    if (t.closest('input, textarea, select, [contenteditable="true"], [role="menu"], [data-testid="big-text"]')) return;
     if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
       e.preventDefault();
       move(e.key === 'ArrowUp' ? nav.previous : nav.next);
     }
   };
 
-  const say = (text: string) => {
-    setNotice(text);
-    setTimeout(() => setNotice((n) => (n === text ? '' : n)), 2500);
-  };
+  // While the view is open, closing the panel leaves the view (it is around its own record).
+  const close = () => (viewOpen ? setOwn({ rec: null }) : closeRecord());
 
   const copyLink = () => {
     if (!found) return;
@@ -83,26 +92,34 @@ function Panel({ id, around }: { id: string; around: string | null }) {
     const search = encodeAddress(recordLinkAddress(s.address, s.resolvedAt, found.row), s.unknown);
     const url = `${window.location.origin}${window.location.pathname}${search}`;
     const done = navigator.clipboard?.writeText(url);
-    if (!done) return say('The browser did not allow copying.');
+    if (!done) return notify('The browser did not allow copying.');
     done.then(
-      () => say('Link copied.'),
-      () => say('The browser did not allow copying.'),
+      () => notify('Link to this record copied.'),
+      () => notify('The browser did not allow copying.'),
     );
   };
 
+  const openAround = () => {
+    if (!found) return;
+    const sources = sourcesOf(found.resource);
+    aroundStore().publish(found.row.id, null, [found]);
+    // On narrow windows the panel would cover the view: the view shows, and a line opens the panel again.
+    openAroundView(sources[0]!.key, found.row.id, narrow);
+  };
+
   const btn = 'rounded border border-line px-1.5 py-0.5 disabled:opacity-40';
-  const tabBtn = (t: Tab, label: string, onSelect: () => void, disabled = false) => (
+  const tabBtn = (t: Tab, label: string) => (
     <button
       type="button"
       role="tab"
       aria-selected={tab === t}
-      disabled={disabled}
-      onClick={onSelect}
-      className={`rounded-t border-b-2 px-2 py-0.5 disabled:opacity-40 ${tab === t ? 'border-accent font-semibold' : 'border-transparent text-muted'}`}
+      onClick={() => setTab(t)}
+      className={`rounded-t border-b-2 px-2 py-0.5 ${tab === t ? 'border-accent font-semibold' : 'border-transparent text-muted'}`}
     >
       {label}
     </button>
   );
+  const walking = nav.where === 'view' ? 'line of the view' : 'loaded row';
 
   return (
     <div
@@ -118,13 +135,13 @@ function Panel({ id, around }: { id: string; around: string | null }) {
       <div className="flex flex-wrap items-center justify-between gap-1">
         <span className="font-semibold">Record</span>
         <span className="flex flex-wrap gap-1">
-          <button type="button" className={btn} disabled={!nav.previous} onClick={() => move(nav.previous)} title="Previous loaded row (Arrow Up)">
+          <button type="button" className={btn} disabled={!nav.previous} onClick={() => move(nav.previous)} title={`Previous ${walking} (Arrow Up)`}>
             ↑ Previous
           </button>
-          <button type="button" className={btn} disabled={!nav.next} onClick={() => move(nav.next)} title="Next loaded row (Arrow Down)">
+          <button type="button" className={btn} disabled={!nav.next} onClick={() => move(nav.next)} title={`Next ${walking} (Arrow Down)`}>
             ↓ Next
           </button>
-          <button type="button" className={btn} onClick={closeRecord}>
+          <button type="button" className={btn} onClick={close} title={viewOpen ? 'Close the record; the lines around stay' : 'Close the record'}>
             Close
           </button>
         </span>
@@ -135,61 +152,63 @@ function Panel({ id, around }: { id: string; around: string | null }) {
           <button type="button" className={btn} onClick={copyLink}>
             Copy link to this record
           </button>
-          {trace ? (
+          {found.row.trace_id ? (
             <button
               type="button"
               className={btn}
               title="Sets the query to this trace id and the range to an hour on each side of this record"
-              onClick={() => showTraceLogs(trace.where, trace.window)}
+              onClick={() => showTraceLogs(found.row.trace_id!, found.row.t)}
             >
               Logs of this trace
             </button>
           ) : null}
-          <span role="status" className="text-xs text-muted">
-            {notice}
-          </span>
+          {viewOpen && centre === id ? null : (
+            <button
+              type="button"
+              className={btn}
+              title="The lines of the same source before and after this record, whatever the filters"
+              onClick={() => (viewOpen ? setOwn({ around: aroundValue(lines.source ?? parseAround(own.around, id)?.source ?? 'service', id) }) : openAround())}
+              data-testid="open-around"
+            >
+              {viewOpen ? 'Lines around this one' : 'Around this record'}
+            </button>
+          )}
         </div>
       ) : null}
 
       <div role="tablist" aria-label="Record views" className="flex gap-1 border-b border-line">
-        {tabBtn('record', 'Fields', () => {
-          setView('record');
-          setOwn({ around: null });
-        })}
-        {tabBtn('json', 'OTLP JSON', () => {
-          setView('json');
-          setOwn({ around: null });
-        })}
-        {tabBtn('around', 'Around this record', () => source && setOwn({ around: source.key }), !source)}
+        {tabBtn('record', 'Fields')}
+        {tabBtn('json', 'OTLP JSON')}
       </div>
 
       <div className="flex min-h-0 flex-1 flex-col overflow-auto" role="tabpanel">
         {shown.kind === 'loading' ? (
           <div className="text-muted">loading the record…</div>
         ) : shown.kind === 'busy' ? (
-          <div className="text-muted">waiting: the plugin is busy (attempt {shown.attempt})</div>
+          <div className="text-muted">The agent is busy; asking again (attempt {shown.attempt})…</div>
+        ) : shown.kind === 'retrying' ? (
+          <div className="text-muted">
+            Could not load the record ({shown.message}); trying again (attempt {shown.attempt})…
+          </div>
         ) : shown.kind === 'failed' ? (
-          <div className="text-red-700 dark:text-red-300">
+          <div className="text-red-700 dark:text-red-300" data-testid="record-failed">
             Could not load the record: {shown.message}{' '}
-            <button type="button" className={btn} onClick={retry}>
+            <button type="button" className={btn} onClick={shown.retry}>
+              Retry
+            </button>
+          </div>
+        ) : shown.kind === 'unreadable' ? (
+          <div className="text-amber-800 dark:text-amber-200" data-testid="record-unreadable">
+            {shown.words}{' '}
+            <button type="button" className={btn} onClick={shown.retry}>
               Retry
             </button>
           </div>
         ) : shown.kind === 'gone' ? (
-          <div data-testid="record-gone">This record no longer exists. Its file may have passed the retention.</div>
-        ) : tab === 'around' && source ? (
-          <AroundView
-            key={`${shown.rec.row.id}|${source.key}`}
-            rec={shown.rec}
-            sources={sources}
-            source={source}
-            zone={zone}
-            onSource={(s) => setOwn({ around: s.key })}
-            onOpen={(to) => {
-              setView('record');
-              setOwn({ rec: to, around: null });
-            }}
-          />
+          <div data-testid="record-gone">
+            This record no longer exists: its file may have passed the retention.
+            {anchor?.startsWith('t:') && !viewOpen ? ' The list shows the lines of its time.' : ''}
+          </div>
         ) : tab === 'json' ? (
           <OtlpView rec={shown.rec} whole={whole} />
         ) : (
