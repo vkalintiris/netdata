@@ -1211,6 +1211,22 @@ impl IndexReader<'_> {
                 ))
             }
             FieldLocation::High(idx) => {
+                // Listed values without the presence need no walk: a framed
+                // dictionary is read only in the blocks that can hold them.
+                if !want_presence && let Some(exact) = test.exact_only() {
+                    let mut values = Vec::with_capacity(exact.len());
+                    for value in exact {
+                        values.push(value.as_str());
+                    }
+                    let (targets, mask) = self.high_targets(field, idx, &values, &[])?;
+                    let matched = if targets.is_empty() {
+                        Part::Ready(PosSet::empty(total))
+                    } else {
+                        probes.push((targets, mask));
+                        Part::Probe(probes.len() - 1)
+                    };
+                    return Ok((matched, None));
+                }
                 let hf = self.sfst.high_field(idx)?;
                 let base = self.high_kv_id(idx, 0).0;
                 let mut targets = KvIdSet::new(base, hf.len() as u32);

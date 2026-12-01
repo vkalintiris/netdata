@@ -1654,8 +1654,13 @@ impl<'a> IndexReader<'a> {
             let mut mask: u8 = 0;
             let mut decoder = crate::high_index::BlockDecoder::new()?;
             let mut block = crate::high_index::DictBlock::default();
+            // In key order, values that share a block decode it once.
+            let mut kvs = Vec::with_capacity(exacts.len());
             for value in exacts {
-                let kv = format!("{field}={value}");
+                kvs.push(format!("{field}={value}"));
+            }
+            kvs.sort_unstable();
+            for kv in &kvs {
                 if let Some((local, m)) = dict.find(kv.as_bytes(), &mut decoder, &mut block)? {
                     targets.insert(KvId(base + local));
                     mask |= m;
