@@ -16,6 +16,12 @@
 //! Pins, for every case and every part: each condition's positions, the free
 //! text's, the AND of all, and the AND without each key equal the reference;
 //! and in the sealed file, which conditions read rows.
+//!
+//! The statistics of the `stats` operation (`sfsq::logs::count`) are checked
+//! against the same reference: per slot of a grid the matches and their
+//! breakdown by a field or `level`, and per key its values under the query
+//! without the key's conditions, at every stage and over parts of the window
+//! (which add up to the whole).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -29,7 +35,9 @@ use opentelemetry_proto::tonic::common::v1::{
 use opentelemetry_proto::tonic::logs::v1::{LogRecord, ResourceLogs, ScopeLogs};
 use opentelemetry_proto::tonic::resource::v1::Resource;
 use sfsq::logs::{
-    Answered, At, Condition, LogsFilter, Operator, PartMatch, Text, TextMatch, TextScope, WalScan,
+    Answered, At, BucketCounts, Condition, FileDesc, FileKind, FileSource, IndexedPart, KeyValues,
+    LogsFilter, Operator, PartMatch, Stats, StatsQuery, TailPart, Text, TextMatch, TextScope,
+    TimelineAsk, TimelineCounts, Uncounted, WalScan,
 };
 use sfst::{FieldTier, IndexReader};
 
@@ -1333,4 +1341,760 @@ fn a_tail_without_ids_refuses_an_id_condition() {
         plan.evaluate_tail(&scan),
         Err(sfsq::logs::FilterEvalError::NoIds)
     ));
+}
+
+// ---------------------------------------------------------------------------
+// The statistics over the plan (`sfsq::logs::count`) against the reference
+// ---------------------------------------------------------------------------
+
+/// Each stage of [`stages`] as the one file the statistics read.
+fn file_sources(fixture: &Fixture) -> Vec<(&'static str, FileSource)> {
+    let len = std::fs::metadata(&fixture.path).unwrap().len();
+    let desc = || FileDesc {
+        id: file_registry::FileId::new(
+            Identity::new(
+                MachineId::new(uuid::Uuid::from_u128(0x5151)).unwrap(),
+                InstanceId::new(uuid::Uuid::from_u128(7)).unwrap(),
+            ),
+            0,
+            1,
+            0,
+        ),
+        min_s: (T0_S - 10) as u32,
+        max_s: (T0_S + 60) as u32,
+        bytes: len,
+        kind: FileKind::Sealed,
+    };
+
+    let boundaries =
+        wal::scan_frame_boundaries(&fixture.path, wal::FrameRange::new(HEADER, len)).unwrap();
+    let chunks = wal::prefix::chunk_boundaries(&boundaries, HEADER, MIN_ENTRIES);
+    let mut indexed = Vec::new();
+    for chunk in &chunks {
+        let (summary, bytes) = ng_index::index_logs_range(&fixture.path, chunk.range).unwrap();
+        indexed.push(IndexedPart {
+            summary,
+            source: sfsq::Source::Memory(Arc::new(bytes)),
+        });
+    }
+    let tail_begin = wal::prefix::tail_start(&chunks, HEADER);
+
+    let sealed_path = fixture.scratch.join("sealed-stats.sfst");
+    ng_index::index_logs_file(&fixture.path, &sealed_path, &ng_index::Metrics::new()).unwrap();
+    let sealed_bytes = std::fs::read(&sealed_path).unwrap();
+    let summary = IndexReader::open(&sealed_bytes).unwrap().summary().clone();
+
+    vec![
+        (
+            "tail",
+            FileSource {
+                file: desc(),
+                indexed: Vec::new(),
+                tail: Some(TailPart {
+                    path: fixture.path.clone(),
+                    range: wal::FrameRange::new(HEADER, len),
+                }),
+            },
+        ),
+        (
+            "chunks and tail",
+            FileSource {
+                file: desc(),
+                indexed,
+                tail: Some(TailPart {
+                    path: fixture.path.clone(),
+                    range: wal::FrameRange::new(tail_begin, len),
+                }),
+            },
+        ),
+        (
+            "sealed",
+            FileSource {
+                file: desc(),
+                indexed: vec![IndexedPart {
+                    summary,
+                    source: sfsq::Source::File(sealed_path),
+                }],
+                tail: None,
+            },
+        ),
+    ]
+}
+
+/// One question of the statistics.
+struct StatsCase {
+    filter: LogsFilter,
+    step: u32,
+    origin: i64,
+    by: Option<&'static str>,
+    values: Vec<&'static str>,
+    by_limit: usize,
+    values_limit: usize,
+}
+
+impl StatsCase {
+    fn query(&self, part: (i64, i64)) -> StatsQuery {
+        StatsQuery {
+            plan: self.filter.plan().unwrap(),
+            part: part.0 as u32..part.1 as u32,
+            timeline: Some(TimelineAsk {
+                step: self.step,
+                origin: self.origin,
+                by: self.by.map(str::to_string),
+            }),
+            values: self.values.iter().map(|k| k.to_string()).collect(),
+            by_limit: self.by_limit,
+            values_limit: self.values_limit,
+        }
+    }
+}
+
+/// The values a record has for `key` as the statistics count them: its
+/// distinct values, or its level (`None` for null).
+fn ref_values_of(record: &Record, key: &str) -> Vec<Option<String>> {
+    if key == "level" {
+        let mut out = Vec::new();
+        for level in ref_levels(record) {
+            out.push(match level {
+                RefLevel::Trace => Some("trace".to_string()),
+                RefLevel::Debug => Some("debug".to_string()),
+                RefLevel::Info => Some("info".to_string()),
+                RefLevel::Warn => Some("warn".to_string()),
+                RefLevel::Error => Some("error".to_string()),
+                RefLevel::Fatal => Some("fatal".to_string()),
+                RefLevel::Unknown => Some("unknown".to_string()),
+                RefLevel::Null => None,
+            });
+        }
+        return out;
+    }
+    let mut out: Vec<Option<String>> = Vec::new();
+    for v in record.values(key) {
+        let v = Some(v.to_string());
+        if !out.contains(&v) {
+            out.push(v);
+        }
+    }
+    out
+}
+
+/// Whether a record meets the query, leaving out the conditions on `without`.
+fn ref_matches(filter: &LogsFilter, record: &Record, without: Option<&str>) -> bool {
+    for condition in &filter.conditions {
+        if Some(condition.key.as_str()) != without && !ref_condition(condition, record) {
+            return false;
+        }
+    }
+    filter.text.as_ref().is_none_or(|t| ref_text(t, record))
+}
+
+#[derive(Default)]
+struct RefBucket {
+    count: u64,
+    by: BTreeMap<Option<String>, u64>,
+    uncounted: u64,
+}
+
+#[derive(Default)]
+struct RefValues {
+    matches: u64,
+    null: u64,
+    counts: BTreeMap<String, u64>,
+    counted: bool,
+    uncounted_records: u64,
+    distinct: u64,
+}
+
+fn most_then_value(a: &(String, u64), b: &(String, u64)) -> std::cmp::Ordering {
+    b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0))
+}
+
+/// What the statistics of `case` over `part` (seconds) must be, from the
+/// records of the stage's parts. A field of high class in an indexed part
+/// leaves that part's records uncounted.
+fn ref_stats(case: &StatsCase, parts: &[Part], part: (i64, i64), fixture: &Fixture) -> Stats {
+    let step = i64::from(case.step);
+    let mut buckets: BTreeMap<i64, RefBucket> = BTreeMap::new();
+    let mut values: Vec<RefValues> = Vec::new();
+    for _ in &case.values {
+        values.push(RefValues::default());
+    }
+    let mut timeline_uncounted_parts = 0;
+    let mut values_uncounted_parts = vec![0u64; case.values.len()];
+    for p in parts {
+        let rows = p.rows();
+        let tiers = p.tiers();
+        let high = |key: &str| key != "level" && tiers.get(key) == Some(&FieldTier::High);
+        let mut part_uncounted = false;
+        let mut values_uncounted = vec![false; case.values.len()];
+        for row in &rows {
+            let second = row.ts.div_euclid(NS);
+            if !(part.0..part.1).contains(&second) {
+                continue;
+            }
+            let (trace_id, span_id) = fixture.ids[row.n];
+            let record = Record {
+                row,
+                trace_id,
+                span_id,
+            };
+            if ref_matches(&case.filter, &record, None) {
+                let k = (second - case.origin).div_euclid(step);
+                let bucket = buckets.entry(k).or_default();
+                bucket.count += 1;
+                if let Some(by) = case.by {
+                    if high(by) {
+                        bucket.uncounted += 1;
+                        part_uncounted = true;
+                    } else {
+                        let found = ref_values_of(&record, by);
+                        if found.is_empty() {
+                            *bucket.by.entry(None).or_insert(0) += 1;
+                        }
+                        for v in found {
+                            *bucket.by.entry(v).or_insert(0) += 1;
+                        }
+                    }
+                }
+            }
+            for (k, key) in case.values.iter().enumerate() {
+                if !ref_matches(&case.filter, &record, Some(key)) {
+                    continue;
+                }
+                let acc = &mut values[k];
+                acc.matches += 1;
+                if high(key) {
+                    acc.uncounted_records += 1;
+                    values_uncounted[k] = true;
+                    continue;
+                }
+                acc.counted = true;
+                let found = ref_values_of(&record, key);
+                if found.is_empty() {
+                    acc.null += 1;
+                }
+                for v in found {
+                    match v {
+                        Some(v) => *acc.counts.entry(v).or_insert(0) += 1,
+                        None => acc.null += 1,
+                    }
+                }
+            }
+        }
+        timeline_uncounted_parts += u64::from(part_uncounted);
+        for (k, key) in case.values.iter().enumerate() {
+            if values_uncounted[k] {
+                values_uncounted_parts[k] += 1;
+                let mut distinct = BTreeSet::new();
+                for row in &rows {
+                    for (field, value) in &row.fields {
+                        if field == key {
+                            distinct.insert(value.clone());
+                        }
+                    }
+                }
+                values[k].distinct = values[k].distinct.max(distinct.len() as u64);
+            }
+        }
+    }
+
+    // The listed values of `by`: the most matches, then by value.
+    let mut totals: BTreeMap<String, u64> = BTreeMap::new();
+    for bucket in buckets.values() {
+        for (v, count) in &bucket.by {
+            if let Some(v) = v {
+                *totals.entry(v.clone()).or_insert(0) += count;
+            }
+        }
+    }
+    let mut listed: Vec<(String, u64)> = totals.into_iter().collect();
+    listed.sort_by(most_then_value);
+    let cut = listed.len() > case.by_limit;
+    listed.truncate(case.by_limit);
+
+    let mut out_buckets = Vec::new();
+    let mut uncounted_records = 0;
+    for (k, bucket) in &buckets {
+        let start = (case.origin + k * step).max(part.0) as u32;
+        let end = (case.origin + (k + 1) * step).min(part.1) as u32;
+        let mut by = Vec::new();
+        let mut unlisted = 0;
+        for (v, count) in &bucket.by {
+            if let Some(v) = v
+                && !listed.iter().any(|(l, _)| l == v)
+            {
+                unlisted += count;
+            }
+        }
+        for (v, _) in &listed {
+            if let Some(&count) = bucket.by.get(&Some(v.clone())) {
+                by.push((Some(v.clone()), count));
+            }
+        }
+        if let Some(&count) = bucket.by.get(&None) {
+            by.push((None, count));
+        }
+        uncounted_records += bucket.uncounted;
+        out_buckets.push(BucketCounts {
+            start,
+            end,
+            count: bucket.count,
+            by,
+            uncounted: bucket.uncounted,
+            unlisted,
+        });
+    }
+
+    let mut out_values = Vec::new();
+    for ((key, acc), uncounted_parts) in case.values.iter().zip(values).zip(values_uncounted_parts)
+    {
+        // Every part of a stage is one file.
+        let uncounted = Uncounted {
+            records: acc.uncounted_records,
+            files: u64::from(uncounted_parts > 0),
+        };
+        if !acc.counted && uncounted_parts > 0 {
+            out_values.push(KeyValues::NotCountable {
+                key: key.to_string(),
+                distinct_at_least: acc.distinct,
+                uncounted,
+            });
+            continue;
+        }
+        let mut list: Vec<(String, u64)> = acc.counts.into_iter().collect();
+        list.sort_by(most_then_value);
+        let truncated = list.len() > case.values_limit;
+        list.truncate(case.values_limit);
+        out_values.push(KeyValues::Counted {
+            key: key.to_string(),
+            matches: acc.matches,
+            null: acc.null,
+            values: list,
+            truncated,
+            uncounted: (uncounted_parts > 0).then_some(uncounted),
+        });
+    }
+
+    Stats {
+        timeline: Some(TimelineCounts {
+            buckets: out_buckets,
+            cut,
+            uncounted: (timeline_uncounted_parts > 0).then_some(Uncounted {
+                records: uncounted_records,
+                files: 1,
+            }),
+        }),
+        values: out_values,
+        failed: Vec::new(),
+        searched: Vec::new(),
+    }
+}
+
+fn stats_cases() -> BTreeMap<&'static str, StatsCase> {
+    use Operator::*;
+    const MANY: usize = 100_000;
+    let case = |conditions, text, step, origin, by, values: Vec<&'static str>| StatsCase {
+        filter: query(conditions, text),
+        step,
+        origin,
+        by,
+        values,
+        by_limit: MANY,
+        values_limit: MANY,
+    };
+    BTreeMap::from([
+        (
+            "every record, no breakdown",
+            case(
+                vec![],
+                None,
+                7,
+                3,
+                None,
+                vec![
+                    "resource.attributes.service.name",
+                    "attributes.user",
+                    "level",
+                    "attributes.tags[]",
+                    "attributes.code",
+                ],
+            ),
+        ),
+        (
+            "level at least warn, by level",
+            case(
+                vec![c("level", Gte("warn".into()))],
+                None,
+                10,
+                0,
+                Some("level"),
+                vec!["level", "attributes.code", "scope.name"],
+            ),
+        ),
+        (
+            "tags set and text, by tags",
+            case(
+                vec![c("attributes.tags[]", NotIn(list(&[None])))],
+                text("timeout", TextMatch::Contains, TextScope::Body),
+                4,
+                1,
+                Some("attributes.tags[]"),
+                vec!["attributes.tags[]", "body.user.name", "event_name"],
+            ),
+        ),
+        (
+            "many users: listed and unlisted, truncated values",
+            StatsCase {
+                by_limit: 200,
+                values_limit: 100,
+                ..case(
+                    vec![c(
+                        "resource.attributes.service.name",
+                        In(list(&[Some("checkout")])),
+                    )],
+                    None,
+                    5,
+                    0,
+                    Some("attributes.user"),
+                    vec!["attributes.user"],
+                )
+            },
+        ),
+        (
+            "a field of high class, by it",
+            case(
+                vec![c("attributes.code", Gte("500".into()))],
+                None,
+                6,
+                2,
+                Some("attributes.req.id"),
+                vec!["attributes.req.id", "attributes.bytes", "attributes.code"],
+            ),
+        ),
+        (
+            "conditions on the keys counted",
+            case(
+                vec![
+                    c("attributes.user", In(list(&[Some("u1"), Some("u2"), None]))),
+                    c("attributes.code", Lt("500".into())),
+                    c(
+                        "resource.attributes.service.name",
+                        NotIn(list(&[Some("cart")])),
+                    ),
+                    c("level", In(list(&[Some("error"), None]))),
+                ],
+                None,
+                1,
+                0,
+                Some("resource.attributes.host.name"),
+                vec![
+                    "attributes.user",
+                    "attributes.code",
+                    "resource.attributes.service.name",
+                    "level",
+                ],
+            ),
+        ),
+        (
+            "regex and contains, by host",
+            case(
+                vec![
+                    c("attributes.user", Regex("u1.*".into())),
+                    c("resource.attributes.host.name", Contains("H1".into())),
+                ],
+                None,
+                9,
+                -4,
+                Some("resource.attributes.host.name"),
+                vec!["resource.attributes.host.name", "attributes.tags[]"],
+            ),
+        ),
+        (
+            "free text equals over every field, by level",
+            case(
+                vec![],
+                text("r701", TextMatch::Equals, TextScope::All),
+                3600,
+                0,
+                Some("level"),
+                vec!["level", "attributes.req.id"],
+            ),
+        ),
+    ])
+}
+
+/// The statistics equal the reference at every stage, for every case, over
+/// the window and over parts of it.
+#[test]
+fn the_statistics_equal_a_plain_scan_at_every_stage() {
+    let fixture = write_fixture();
+    let cases = stats_cases();
+    let stages = stages(&fixture);
+    let sources = file_sources(&fixture);
+    let cancel = tokio_util::sync::CancellationToken::new();
+    for ((stage, parts), (source_stage, source)) in stages.iter().zip(&sources) {
+        assert_eq!(stage, source_stage);
+        for (name, case) in &cases {
+            for part in [(AFTER, BEFORE), (AFTER + 3, AFTER + 4), (T0_S + 31, BEFORE)] {
+                let mut got = count_one(source, &case.query(part), &cancel);
+                assert_eq!(got.failed, Vec::new(), "{stage}: {name}");
+                got.searched.clear();
+                let expected = ref_stats(case, parts, part, &fixture);
+                assert_eq!(got, expected, "{stage}: {name}: part {part:?}");
+            }
+        }
+    }
+}
+
+/// `count` over one file (it takes its sources, so a copy).
+fn count_one(
+    file: &FileSource,
+    query: &StatsQuery,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Stats {
+    sfsq::logs::count(vec![(0, clone_source(file))], query, cancel).unwrap()
+}
+
+fn clone_source(file: &FileSource) -> FileSource {
+    let mut indexed = Vec::new();
+    for part in &file.indexed {
+        indexed.push(IndexedPart {
+            summary: part.summary.clone(),
+            source: part.source.clone(),
+        });
+    }
+    FileSource {
+        file: file.file.clone(),
+        indexed,
+        tail: file.tail.as_ref().map(|t| TailPart {
+            path: t.path.clone(),
+            range: t.range,
+        }),
+    }
+}
+
+/// What a question's calls add up to: per grid slot its count, its
+/// breakdown and its uncounted records; per key its matches, null, values
+/// and uncounted records.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Added {
+    buckets: BTreeMap<i64, AddedSlot>,
+    values: BTreeMap<String, AddedKey>,
+}
+
+/// A slot's count, its breakdown by value, its uncounted records.
+type AddedSlot = (u64, BTreeMap<Option<String>, u64>, u64);
+/// A key's matches, null, counts by value, uncounted records.
+type AddedKey = (u64, u64, BTreeMap<String, u64>, u64);
+
+fn add_calls(calls: &[Stats], step: u32, origin: i64) -> Added {
+    let mut added = Added::default();
+    for stats in calls {
+        for bucket in &stats.timeline.as_ref().unwrap().buckets {
+            let k = (i64::from(bucket.start) - origin).div_euclid(i64::from(step));
+            let slot = added.buckets.entry(k).or_default();
+            slot.0 += bucket.count;
+            for (v, count) in &bucket.by {
+                *slot.1.entry(v.clone()).or_insert(0) += count;
+            }
+            slot.2 += bucket.uncounted;
+        }
+        for values in &stats.values {
+            match values {
+                KeyValues::Counted {
+                    key,
+                    matches,
+                    null,
+                    values,
+                    uncounted,
+                    ..
+                } => {
+                    let entry = added.values.entry(key.clone()).or_default();
+                    entry.0 += matches;
+                    entry.1 += null;
+                    for (v, count) in values {
+                        *entry.2.entry(v.clone()).or_insert(0) += count;
+                    }
+                    entry.3 += uncounted.map_or(0, |u| u.records);
+                }
+                KeyValues::NotCountable { key, uncounted, .. } => {
+                    let entry = added.values.entry(key.clone()).or_default();
+                    entry.0 += uncounted.records;
+                    entry.3 += uncounted.records;
+                }
+            }
+        }
+    }
+    added
+}
+
+/// Any split of the window into calls adds up to the whole: a record is
+/// counted once, by the call whose part holds its time, even in a file that
+/// spans the calls' edges (late records included).
+#[test]
+fn the_parts_of_a_window_add_up_to_the_whole() {
+    let fixture = write_fixture();
+    let cases = stats_cases();
+    let sources = file_sources(&fixture);
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let splits: [&[i64]; 4] = [
+        &[AFTER + 1],
+        &[AFTER + 17, T0_S + 30],
+        &[T0_S + 6, T0_S + 7, T0_S + 8, T0_S + 40],
+        &[BEFORE - 1],
+    ];
+    for (stage, source) in &sources {
+        for (name, case) in &cases {
+            if case.by_limit < 100_000 {
+                // A cut breakdown is not additive by series.
+                continue;
+            }
+            let whole = count_one(source, &case.query((AFTER, BEFORE)), &cancel);
+            let expected = add_calls(&[whole], case.step, case.origin);
+            for edges in splits {
+                let mut bounds = vec![AFTER];
+                bounds.extend_from_slice(edges);
+                bounds.push(BEFORE);
+                let mut calls = Vec::new();
+                for pair in bounds.windows(2) {
+                    let query = case.query((pair[0], pair[1]));
+                    calls.push(count_one(source, &query, &cancel));
+                }
+                assert_eq!(
+                    add_calls(&calls, case.step, case.origin),
+                    expected,
+                    "{stage}: {name}: edges {edges:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Whatever the breakdown, the buckets' counts are the matches: listed
+/// values, null, uncounted and unlisted account for every record of a
+/// single-valued field.
+#[test]
+fn the_breakdown_accounts_for_every_match() {
+    let fixture = write_fixture();
+    let sources = file_sources(&fixture);
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let total_case = StatsCase {
+        filter: query(vec![], None),
+        step: 5,
+        origin: 0,
+        by: None,
+        values: vec![],
+        by_limit: 10,
+        values_limit: 10,
+    };
+    for (stage, source) in &sources {
+        let total = count_one(source, &total_case.query((AFTER, BEFORE)), &cancel);
+        let mut expected = Vec::new();
+        for bucket in &total.timeline.as_ref().unwrap().buckets {
+            expected.push((bucket.start, bucket.count));
+        }
+        for by in [
+            "level",
+            "attributes.user",
+            "attributes.req.id",
+            "resource.attributes.host.name",
+            "attributes.absent",
+        ] {
+            let case = StatsCase {
+                by: Some(by),
+                ..StatsCase {
+                    filter: query(vec![], None),
+                    values: vec![],
+                    ..total_case
+                }
+            };
+            let stats = count_one(source, &case.query((AFTER, BEFORE)), &cancel);
+            let mut got = Vec::new();
+            for bucket in &stats.timeline.as_ref().unwrap().buckets {
+                let mut sum = bucket.uncounted + bucket.unlisted;
+                for (_, count) in &bucket.by {
+                    sum += count;
+                }
+                assert_eq!(
+                    sum, bucket.count,
+                    "{stage}: by {by}: bucket {}",
+                    bucket.start
+                );
+                got.push((bucket.start, bucket.count));
+            }
+            assert_eq!(got, expected, "{stage}: by {by}");
+        }
+    }
+}
+
+/// The cases reach every shape of the answer: a breakdown cut to its listed
+/// values, a truncated list, a field uncounted in some parts and not
+/// countable in every part; every case matches records, and some buckets
+/// are clipped to the part.
+#[test]
+fn the_statistics_cases_reach_every_shape_of_the_answer() {
+    let fixture = write_fixture();
+    let cases = stats_cases();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let mut shapes = BTreeMap::new();
+    let mut clipped = 0;
+    for (stage, source) in &file_sources(&fixture) {
+        for (name, case) in &cases {
+            let stats = count_one(source, &case.query((AFTER, BEFORE)), &cancel);
+            let timeline = stats.timeline.unwrap();
+            let matches: u64 = timeline.buckets.iter().map(|b| b.count).sum();
+            assert!(matches > 0, "{stage}: {name} matches records");
+            let first = &timeline.buckets[0];
+            if first.end - first.start < case.step {
+                clipped += 1;
+            }
+            let mut seen = Vec::new();
+            if timeline.cut {
+                seen.push("cut");
+            }
+            if timeline.uncounted.is_some() {
+                seen.push("by uncounted");
+            }
+            for values in &stats.values {
+                match values {
+                    KeyValues::Counted {
+                        truncated,
+                        uncounted,
+                        ..
+                    } => {
+                        if *truncated {
+                            seen.push("truncated");
+                        }
+                        if uncounted.is_some() {
+                            seen.push("values uncounted");
+                        }
+                    }
+                    KeyValues::NotCountable { .. } => seen.push("not countable"),
+                }
+            }
+            seen.dedup();
+            if !seen.is_empty() {
+                shapes.insert(format!("{stage}: {name}"), seen);
+            }
+        }
+    }
+    assert!(clipped > 0, "some bucket is clipped to the part");
+    let high = "a field of high class, by it";
+    let users = "many users: listed and unlisted, truncated values";
+    let equals = "free text equals over every field, by level";
+    let mut expected: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+    for stage in ["tail", "chunks and tail", "sealed"] {
+        expected.insert(format!("{stage}: {users}"), vec!["cut", "truncated"]);
+    }
+    expected.insert(
+        format!("chunks and tail: {high}"),
+        vec!["by uncounted", "values uncounted"],
+    );
+    expected.insert(
+        format!("sealed: {high}"),
+        vec!["by uncounted", "not countable"],
+    );
+    expected.insert(format!("chunks and tail: {equals}"), vec!["not countable"]);
+    expected.insert(format!("sealed: {equals}"), vec!["not countable"]);
+    assert_eq!(shapes, expected);
 }
