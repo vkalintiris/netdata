@@ -231,6 +231,7 @@ impl Wal {
             tail: (tail_begin < end).then(|| TailPart {
                 path: self.path.clone(),
                 range: wal::FrameRange::new(tail_begin, end),
+                file: None,
             }),
         }
     }
@@ -469,6 +470,7 @@ impl Minutes {
                 tail: Some(TailPart {
                     path: self.dir.path().join("missing.wal"),
                     range: wal::FrameRange::new(HEADER, HEADER + 100),
+                    file: None,
                 }),
             },
         }

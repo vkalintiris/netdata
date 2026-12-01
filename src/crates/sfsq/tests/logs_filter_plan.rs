@@ -1393,6 +1393,7 @@ fn file_sources(fixture: &Fixture) -> Vec<(&'static str, FileSource)> {
                 tail: Some(TailPart {
                     path: fixture.path.clone(),
                     range: wal::FrameRange::new(HEADER, len),
+                    file: None,
                 }),
             },
         ),
@@ -1404,6 +1405,7 @@ fn file_sources(fixture: &Fixture) -> Vec<(&'static str, FileSource)> {
                 tail: Some(TailPart {
                     path: fixture.path.clone(),
                     range: wal::FrameRange::new(tail_begin, len),
+                    file: None,
                 }),
             },
         ),
@@ -1871,6 +1873,7 @@ fn clone_source(file: &FileSource) -> FileSource {
         tail: file.tail.as_ref().map(|t| TailPart {
             path: t.path.clone(),
             range: t.range,
+            file: None,
         }),
     }
 }
