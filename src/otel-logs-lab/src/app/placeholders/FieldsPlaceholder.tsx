@@ -10,6 +10,7 @@ import { ValueMenu } from '../../components/ValueMenu';
 import { shortName } from '../../lib/fieldpath';
 import { useQuery } from '../../state/query';
 import { useAddress } from '../../state/store';
+import { useLoadedCount } from '../../state/rows';
 import { PartLine } from './PartLine';
 
 const SERVICE_KEYS = ['resource.attributes.service.name', 'resource.attributes.service.namespace'];
@@ -29,11 +30,13 @@ export function FieldsPlaceholder() {
     [query, open],
   );
   const values = useParts(statsSpec, valuesReq);
+  const loadedCount = useLoadedCount();
 
   return (
     <div className="flex flex-col gap-2" data-testid="fields-probe">
       <div className="text-xs text-muted">
         {fields.data ? `${fields.data.fields.length} fields in ${fields.data.services} services` : 'fields'}
+        <span data-testid="loaded-count"> · {loadedCount} loaded rows</span>
       </div>
       <PartLine view={fields} name="fields" />
       {open.length > 0 ? (
@@ -41,6 +44,11 @@ export function FieldsPlaceholder() {
           {(values.data?.values ?? []).map((v) => (
             <div key={v.key} data-testid="opened-field">
               <div className="font-medium">{shortName(v.key)}</div>
+              {v.countable && v.uncountableParts > 0 ? (
+                <div className="text-xs text-amber-700 dark:text-amber-300">
+                  counted in {values.parts - v.uncountableParts} of {values.parts} parts' files; incomplete
+                </div>
+              ) : null}
               {v.countable ? (
                 <ul className="text-xs">
                   {v.values.slice(0, 5).map(([val, n]) => (

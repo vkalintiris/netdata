@@ -1,7 +1,7 @@
 // The list's placeholder: the first page of rows as plain text. The list feature replaces it
 // (inventory U20 to U24).
 
-import { useMemo } from 'react';
+import { useEffect, useMemo } from 'react';
 import { rowsSpec, shortKey } from '../../api/parts';
 import { useParts } from '../../api/useParts';
 import { parseNanos, type Anchor, type RowsRequest } from '../../api/wire';
@@ -11,6 +11,7 @@ import { precisionAmong } from '../../lib/time';
 import { useQuery } from '../../state/query';
 import { useAddress } from '../../state/store';
 import { openRecord } from '../../state/actions';
+import { rowsStore } from '../../state/rows';
 import { PartLine } from './PartLine';
 
 function anchorOf(a: string | null): Anchor | undefined {
@@ -29,6 +30,9 @@ export function ListPlaceholder() {
   }, [query, order, anchor]);
   const v = useParts(rowsSpec, request);
   const data = v.data;
+  // Shares what the list holds with the rest of the page.
+  useEffect(() => rowsStore().publishAcc(v.key, data), [v.key, data]);
+  useEffect(() => () => rowsStore().clear(), []);
   const times = data?.rows.map((r) => parseNanos(r.t)) ?? [];
 
   return (

@@ -78,15 +78,16 @@ export function compileQuery(q: unknown, at = '/query'): { query: Query; where: 
   return { query, where, text };
 }
 
-/** At most one condition per key and family (2.1). */
+/** At most one condition per key and family (2.1); five families, as the plugin's filter has them. */
 export function family(op: string): string {
   switch (op) {
     case 'in':
     case 'not_in':
       return 'set';
     case 'contains':
+      return 'contains';
     case 'regex':
-      return 'match';
+      return 'regex';
     case 'gt':
     case 'gte':
       return 'lower';

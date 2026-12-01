@@ -9,7 +9,7 @@ import { OPS, SET_OPS } from '../api/wire';
 export const ADDRESS_VERSION = 1;
 
 /** The features that own parameters. `lab` is the development switches of the fake plugin. */
-export type Owner = 'time' | 'query' | 'chart' | 'fields' | 'list' | 'record' | 'live' | 'lab';
+export type Owner = 'frame' | 'time' | 'query' | 'chart' | 'fields' | 'list' | 'record' | 'live' | 'lab';
 
 export type HistoryMode = 'push' | 'replace';
 
@@ -181,6 +181,8 @@ export const PINNED_DEFAULT = [
 ];
 
 export const PARAMS = {
+  // frame: which view fills the main area, the logs or services at a glance (design 3.11)
+  main: choice('frame', 'replace', ['logs', 'services'] as const, 'logs'),
   // time
   range: param<Range, 'time'>({
     owner: 'time',

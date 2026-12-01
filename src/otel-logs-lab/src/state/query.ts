@@ -7,17 +7,21 @@ import type { Condition, Op, Query, TextQuery, ValueCondition, ValueKind, Window
 import { addressStore, useAddressState } from './store';
 import type { Address } from './address';
 
-export type Family = 'set' | 'match' | 'lower' | 'upper';
+export type Family = 'set' | 'contains' | 'regex' | 'lower' | 'upper';
 
-/** `in`/`not_in`; `contains`/`regex`; the lower bounds; the upper bounds. A range is two conditions. */
+/**
+ * Five families, as the plugin's filter has them: `in`/`not_in`; `contains`; `regex`; the lower bounds; the
+ * upper bounds. A range is two conditions.
+ */
 export function family(op: Op): Family {
   switch (op) {
     case 'in':
     case 'not_in':
       return 'set';
     case 'contains':
+      return 'contains';
     case 'regex':
-      return 'match';
+      return 'regex';
     case 'gt':
     case 'gte':
       return 'lower';

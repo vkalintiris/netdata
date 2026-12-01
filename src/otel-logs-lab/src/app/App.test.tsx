@@ -168,6 +168,29 @@ describe('the page', () => {
       if (!fail) expect(Number(q('chart-probe')!.dataset.total)).toBeGreaterThan(0);
     });
 
+  it('switches the main area to services at a glance, and back', async () => {
+    await open({ fake: 'small', main: 'services', range: days(1) });
+    expect(el.querySelector('[data-slot="services"]')).not.toBeNull();
+    expect(el.querySelector('[data-slot="list"]')).toBeNull();
+    await until(done('services'), 'the services');
+    expect(q('services-probe')!.querySelectorAll('tr').length).toBeGreaterThan(1);
+    await act(async () => addressStore().set('frame', { main: 'logs' }));
+    expect(el.querySelector('[data-slot="list"]')).not.toBeNull();
+  });
+
+  it('shares the loaded rows: their count, and previous and next in the record', async () => {
+    await open({ fake: 'small', range: days(1) });
+    await until(() => q('loaded-count')?.textContent === ' · 50 loaded rows', 'the loaded rows');
+    const ids = [...el.querySelectorAll('[data-testid="row"]')].map((r) => r as HTMLElement);
+    await act(async () => ids[1]!.click());
+    await until(() => q('record-probe')?.textContent?.includes('"id"') ?? false, 'the record');
+    const button = (name: string) => [...el.querySelectorAll('[data-slot="record"] button')].find((b) => b.textContent === name) as HTMLButtonElement;
+    expect(button('Previous').disabled).toBe(false);
+    await act(async () => button('Previous').click());
+    await until(() => button('Previous').disabled, 'the first row');
+    expect(new URLSearchParams(window.location.search).get('rec')).toBe(addressStore().get().address.rec);
+  });
+
   it('says a record no longer exists', async () => {
     await open({ fake: 'small', rec: `${BigInt(NOW_S - 90 * 86400) * 1_000_000_000n}.0.0` });
     await until(() => q('record-gone') !== null, 'gone');

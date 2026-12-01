@@ -4,6 +4,9 @@
 
 import { levelOf } from '../lib/level';
 import type { Level, Pair, Resource, Scope, TimeSource } from '../api/wire';
+
+/** A field of a generated record keeps its OTLP type; the wire carries it as a string. */
+export type FakePair = [key: string, value: string | number | boolean];
 import { hash, hex, int, mulberry32, pick, type Rng } from './rng';
 
 export type DataName = 'small' | 'default' | 'wide';
@@ -51,7 +54,7 @@ export interface FakeRecord {
   event_name?: string;
   body?: string;
   /** `attributes.*` and `body.*` pairs with their full paths. */
-  fields: Pair[];
+  fields: FakePair[];
 }
 
 export interface Block {
@@ -282,7 +285,7 @@ export class Dataset {
     const fill = (tpl: string) => tpl.replace(/\{(\w+)\}/g, (_, k: string) => vars[k as keyof typeof vars] ?? k);
     const msgLevel = lvl === 'unknown' || lvl === 'none' ? 'info' : lvl;
 
-    const fields: Pair[] = [];
+    const fields: FakePair[] = [];
     let body: string | undefined;
     const isError = level === 'error' || level === 'fatal';
     if (s.style === 'map') {
