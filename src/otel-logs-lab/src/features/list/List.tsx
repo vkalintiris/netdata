@@ -11,22 +11,38 @@ import { parseNanos } from '../../api/wire';
 import { ValueMenu } from '../../components/ValueMenu';
 import { precisionAmong, zoneLabel } from '../../lib/time';
 import { mergeIssues } from '../../api/parts';
+import { plural, scopedIssueLines } from '../../lib/coverage';
+import { SERVICE_KEY, rowText, valuesOrNone, type CopyShape } from '../../lib/row';
 import { openListAt, openRecord } from '../../state/actions';
+import { useShortcuts, type Shortcut } from '../../state/keys';
 import { rowsStore } from '../../state/rows';
 import { useAddressParams } from '../../state/store';
-import { listHandle } from './controller';
+import { useDensity } from '../page';
+import { listHandle, useTopLine, type TopLine } from './controller';
 import { LineRow, TableHeader, TableRow } from './Rows';
 import { isAtRest } from './session';
-import { highlightOf, rowText, valuesAt, SERVICE_KEY, type CopyShape } from './text';
+import { highlightOf } from './text';
 import { useListSession } from './useListSession';
 import { parseAnchor } from './anchor';
-import { edgeWords, issueWords } from './words';
+import { edgeWords, instant, type EdgeWords } from './words';
 import type { Side } from './window';
 
 /** Columns of the table until the user chooses some. */
 export const DEFAULT_COLS = ['level', SERVICE_KEY, 'body'];
 
 const ROW_PX = 24;
+const COMPACT_ROW_PX = 18;
+
+/** The list's keys, for the page's sheet of shortcuts. */
+const LIST_KEYS: readonly Shortcut[] = [
+  { keys: ['ArrowDown', 'ArrowUp'], label: 'Move the cursor through the rows', scope: 'list' },
+  { keys: ['PageDown', 'PageUp'], label: 'Move the cursor by a screen', scope: 'list' },
+  { keys: ['Home', 'End'], label: 'First or last loaded row', scope: 'list' },
+  { keys: ['Enter'], label: 'Open the record of the cursor’s row', scope: 'list' },
+  { keys: ['ArrowRight', 'ArrowLeft'], label: 'Move across the values of the cursor’s row', scope: 'list' },
+  { keys: ['Shift+F10', 'ContextMenu'], label: 'Open the menu of the outlined value', scope: 'list' },
+  { keys: ['Ctrl+C'], label: 'Copy the selected rows, or the cursor’s row', scope: 'list' },
+];
 const HEADER_PX = 28;
 /** Rows from an end at which the next page is asked. */
 const PREFETCH = 120;
@@ -80,33 +96,52 @@ function rowIdOf(node: Node | null): string | null {
   return el?.closest<HTMLElement>('[data-row-id]')?.dataset.rowId ?? null;
 }
 
-function EdgeLine({ side, view, words }: { side: Side; view: PartsView<RowsAcc>; words: ReturnType<typeof edgeWords> }) {
-  const act = !words ? null : words.action === 'stop' ? view.stop : words.action === 'continue' ? view.continue : words.action === 'retry' ? view.retry : null;
-  // Always there and of one height: a line that came and went, or grew a button, would move the rows in view.
+/** A line at an end of the list: always there and one line high, so that what it says never moves the rows. */
+function EdgeLine({ side, state, line }: { side: Side; state: string; line: TopLine | null }) {
   return (
     <div
-      className={`flex h-7 shrink-0 items-center gap-2 overflow-hidden whitespace-nowrap border-line px-3 text-xs ${side === 'top' ? 'border-b' : 'border-t'} ${words?.failed ? 'text-red-700 dark:text-red-300' : 'text-muted'}`}
+      className={`flex h-7 shrink-0 items-center gap-2 overflow-hidden whitespace-nowrap border-line px-3 text-xs ${side === 'top' ? 'border-b' : 'border-t'} ${line?.failed ? 'text-red-700 dark:text-red-300' : 'text-muted'}`}
       data-testid={`list-edge-${side}`}
-      data-state={view.state.kind}
+      data-state={state}
       role="status"
     >
-      <span className="min-w-0 truncate" title={words?.words}>
-        {words?.words ?? ''}
+      <span className="min-w-0 truncate" title={line?.text}>
+        {line?.text ?? ''}
       </span>
-      {act && words ? (
-        <button type="button" className="shrink-0 rounded border border-line px-1.5 leading-4 text-fg" onClick={act}>
-          {words.action === 'stop' ? 'Stop' : words.action === 'continue' ? 'Continue' : 'Retry'}
+      {line?.action ? (
+        <button type="button" className="shrink-0 rounded border border-line px-1.5 leading-4 text-fg" onClick={line.action.run}>
+          {line.action.label}
         </button>
       ) : null}
     </div>
   );
 }
 
+/** A feeder's words as a line, with its action bound to the feeder. */
+function lineOf(words: EdgeWords | null, view: PartsView<RowsAcc>): TopLine | null {
+  if (!words) return null;
+  const action =
+    words.action === 'stop'
+      ? { label: 'Stop', run: view.stop }
+      : words.action === 'continue'
+        ? { label: 'Continue', run: view.continue }
+        : words.action === 'retry'
+          ? { label: 'Retry', run: view.retry }
+          : undefined;
+  return action ? { text: words.words, failed: words.failed, action } : { text: words.words, failed: words.failed };
+}
+
 export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
   const ls = useListSession();
   const { session, top, bottom } = ls;
   const { zone, rec } = useAddressParams('zone', 'rec');
-  const rows = session.window.rows;
+  const { rows, stale } = ls;
+  const compact = useDensity() === 'compact';
+  const liveLine = useTopLine();
+  useShortcuts(LIST_KEYS);
+  // Positions among the rows shown (the session's, or a failed refresh's previous rows).
+  const index = useMemo(() => new Map(rows.map((r, i) => [r.row.id, i])), [rows]);
+  const indexOf = (id: string) => index.get(id) ?? null;
   const table = ls.view === 'table';
   const defaults = ls.cols.length === 0;
   const cols = table ? (defaults ? DEFAULT_COLS : ls.cols) : [];
@@ -119,11 +154,18 @@ export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
   const budget = wrap ? chars * 3 : chars + 16;
 
   const [cursorId, setCursorId] = useState<string | null>(null);
+  // The cursor follows the open record when it changes from elsewhere ("around", previous and next), and
+  // leaves when that record is not among the rows shown.
+  const [cursorRec, setCursorRec] = useState(rec);
+  if (rec !== cursorRec) {
+    setCursorRec(rec);
+    setCursorId(rec !== null && index.has(rec) ? rec : null);
+  }
   const [slot, setSlot] = useState<number | null>(null);
   const [selAnchorId, setSelAnchorId] = useState<string | null>(null);
   const [menu, setMenu] = useState<MenuTarget | null>(null);
-  const cursorIndex = cursorId ? session.window.indexOf(cursorId) : null;
-  const selIndex = selAnchorId ? session.window.indexOf(selAnchorId) : null;
+  const cursorIndex = cursorId ? indexOf(cursorId) : null;
+  const selIndex = selAnchorId ? indexOf(selAnchorId) : null;
 
   const scrollMargin = table ? HEADER_PX : 0;
   const anchorTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -135,7 +177,7 @@ export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
   const virtualizer = useVirtualizer<HTMLDivElement, Element>({
     count: rows.length,
     getScrollElement: () => scroller,
-    estimateSize: () => ROW_PX,
+    estimateSize: () => (compact ? COMPACT_ROW_PX : ROW_PX),
     getItemKey: (i) => rows[i]?.row.id ?? i,
     overscan: 12,
     // Keeps the row at the top of the view in place when rows are added above it or let go (by key).
@@ -236,10 +278,13 @@ export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
           order: session.order,
           head: session.window.edge('top') ?? null,
           atHead: session.window.ends.top && (virtualizer.scrollOffset ?? 0) <= 2,
+          topLetGo: session.window.trimmed.top,
         }),
-        addAtHead: (more) => {
+        add: (more) => {
+          // At the head the view stays there and shows the new rows; elsewhere the virtualizer keeps the row
+          // at the top of the view in place (by key) when rows are inserted above it.
           const atHead = session.window.ends.top && (virtualizer.scrollOffset ?? 0) <= 2;
-          const added = session.addAtHead(more);
+          const added = session.add(more);
           if (added > 0 && atHead) revealHead.current = true;
           listHandle.notify();
           return added;
@@ -274,10 +319,10 @@ export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
 
   const openMenuAt = (el: HTMLElement) => {
     const id = rowIdOf(el);
-    const i = id ? session.window.indexOf(id) : null;
+    const i = id ? indexOf(id) : null;
     const key = el.dataset.path;
     if (i === null || !key || !outerRef.current) return;
-    const value = valuesAt(rows[i]!, key)[Number(el.dataset.nth ?? 0)] ?? null;
+    const value = valuesOrNone(rows[i]!, key)[Number(el.dataset.nth ?? 0)] ?? null;
     const box = el.getBoundingClientRect();
     setMenu({ key, value, x: box.left, y: box.bottom });
   };
@@ -294,7 +339,7 @@ export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
   // The row under the pointer, for the chart's mark of its instant.
   const onPointerOver = (e: MouseEvent<HTMLDivElement>) => {
     const id = rowIdOf(e.target as Node);
-    const i = id ? session.window.indexOf(id) : null;
+    const i = id ? indexOf(id) : null;
     rowsStore().setHovered(id, i !== null ? rows[i]!.row.t : undefined);
   };
 
@@ -388,8 +433,8 @@ export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
       const f = rowIdOf(sel.focusNode);
       // Within one row the browser copies what was selected.
       if (!a || !f || a === f) return;
-      from = session.window.indexOf(a);
-      to = session.window.indexOf(f);
+      from = indexOf(a);
+      to = indexOf(f);
     }
     if (from === null || to === null) return;
     const [lo, hi] = from <= to ? [from, to] : [to, from];
@@ -399,9 +444,9 @@ export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
     e.preventDefault();
   };
 
-  const issues = issueWords(mergeIssues(top.issues, bottom.issues));
+  const issues = scopedIssueLines(mergeIssues(top.issues, bottom.issues), 'listed');
   const edge = (side: Side, view: PartsView<RowsAcc>) =>
-    edgeWords({
+    lineOf(edgeWords({
       requested: session.request(side) !== null && session.current(side, view),
       state: view.state,
       hasMore: view.hasMore,
@@ -414,13 +459,22 @@ export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
       trimmed: session.window.trimmed[side],
       zone,
       empty: rows.length === 0,
-    });
-  const empty = rows.length === 0 && session.window.ends.bottom && isAtRest(bottom.state) && session.window.ends.top;
+    }), view);
+  const window_ = { after: session.query.after, before: session.query.before };
+  const topFeeder = edge('top', top);
+  // The top line: a failed refresh first, then the top's own loading or failure, then what live mode says.
+  const topLine: TopLine | null = stale
+    ? { text: `As of ${instant(stale.asOf, window_, zone)}: could not refresh. ${stale.message}`, failed: true, action: { label: 'Retry', run: bottom.retry } }
+    : topFeeder && (topFeeder.action || topFeeder.failed)
+      ? topFeeder
+      : (liveLine ?? topFeeder);
+  const bottomLine = stale ? null : edge('bottom', bottom);
+  const empty = !stale && rows.length === 0 && session.window.ends.bottom && isAtRest(bottom.state) && session.window.ends.top;
   const anchorNote = session.anchorGone ? 'The record of this link no longer exists; the list opens where it was.' : ls.note;
   const firstMs = rows[0] ? Number(parseNanos(rows[0].row.t) / 1_000_000n) : session.query.before * 1000;
 
   return (
-    <div ref={outerRef} className="relative flex h-full min-h-0 flex-col" data-testid="list">
+    <div ref={outerRef} className="relative flex h-full min-h-0 flex-col" data-testid="list" data-density={compact ? 'compact' : 'comfortable'}>
       <div className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-1 text-xs">
         <div className="flex overflow-hidden rounded border border-line" role="group" aria-label="Show as">
           {(['lines', 'table'] as const).map((v) => (
@@ -453,7 +507,7 @@ export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
           Wrap
         </button>
         <span className="text-muted" data-testid="list-count">
-          {`${rows.length.toLocaleString('en-US')} rows loaded`}
+          {`${plural(rows.length, 'row')} loaded`}
           {session.window.trimmed.top || session.window.trimmed.bottom ? ` (at most ${session.window.max.toLocaleString('en-US')} are held)` : ''}
         </span>
         <span className="text-muted">times in {zoneLabel(zone, firstMs)}</span>
@@ -464,7 +518,7 @@ export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
           {anchorNote}
         </div>
       ) : null}
-      <EdgeLine side="top" view={top} words={edge('top', top)} />
+      <EdgeLine side="top" state={stale ? 'stale' : top.state.kind} line={topLine} />
       <div
         ref={setScroller}
         tabIndex={0}
@@ -499,6 +553,7 @@ export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
               slot: it.index === cursorIndex ? slot : null,
               open: lr.row.id === rec,
               fresh: session.fresh.has(lr.row.id),
+              compact,
             };
             return (
               <div
@@ -518,11 +573,13 @@ export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
           })}
         </div>
       </div>
-      <EdgeLine side="bottom" view={bottom} words={edge('bottom', bottom)} />
+      <EdgeLine side="bottom" state={bottom.state.kind} line={bottomLine} />
       {/* Below the list: issues arrive with parts while the user scrolls, and a line above would move the rows. */}
-      {issues ? (
+      {issues.length > 0 ? (
         <div role="status" className="border-t border-line px-3 py-1 text-xs text-amber-800 dark:text-amber-200" data-testid="list-issues">
-          {issues}
+          {issues.map((l) => (
+            <p key={l}>{l}</p>
+          ))}
         </div>
       ) : null}
       {menu ? <ValueMenu key={`${menu.x},${menu.y}`} fieldKey={menu.key} value={menu.value} open onOpenChange={onMenuOpenChange} at={{ x: menu.x, y: menu.y }} /> : null}

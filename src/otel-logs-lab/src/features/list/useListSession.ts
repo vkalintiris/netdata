@@ -43,6 +43,11 @@ interface Opened {
   place: Place;
   /** Said once above the list: an anchor that could not be read. */
   note: string | null;
+  /**
+   * The rows of the question before, when only its window moved (a relative range resolved anew, as Refresh
+   * and live do): shown, marked as of their time, if this question's first answer fails.
+   */
+  previous?: { rows: readonly LoadedRow[]; asOf: number };
 }
 
 const UNREADABLE = 'The place in the link could not be read; the list opens at its start.';
@@ -51,14 +56,21 @@ function open(key: string, query: Query, order: Order, start: Start, before: str
   return { session: new ListSession(key, query, order, start), place: new Place(formatAnchor(start), before), note };
 }
 
-/** A zoom: the same conditions, text and order, and a range inside the old one. */
+/** The same conditions, text and order: only the window differs. */
+function sameButWindow(a: ListSession, query: Query, order: Order): boolean {
+  return a.order === order && stableStringify({ where: a.query.where, text: a.query.text ?? null }) === stableStringify({ where: query.where, text: query.text ?? null });
+}
+
+/** A zoom: only the window changed, and the new one lies inside the old one. */
 function isZoom(a: ListSession, query: Query, order: Order): boolean {
-  return (
-    a.order === order &&
-    stableStringify({ where: a.query.where, text: a.query.text ?? null }) === stableStringify({ where: query.where, text: query.text ?? null }) &&
-    query.after >= a.query.after &&
-    query.before <= a.query.before
-  );
+  return sameButWindow(a, query, order) && query.after >= a.query.after && query.before <= a.query.before;
+}
+
+/** What a question that only moved its window may fall back to: the rows held, or what the one before had. */
+function previousOf(prev: Opened, query: Query, order: Order): Opened['previous'] {
+  if (!sameButWindow(prev.session, query, order)) return undefined;
+  if (prev.session.window.size > 0) return { rows: prev.session.window.rows, asOf: prev.session.query.before };
+  return prev.previous;
 }
 
 function keepFor(prev: Opened, key: string, query: Query, order: Order): Opened | null {
@@ -119,7 +131,15 @@ export function useListSession() {
     else if (external) {
       const parsed = parseAnchor(own.anchor);
       next = open(key, query, own.order, parsed ?? END, own.anchor, parsed ? null : UNREADABLE);
-    } else next = keepFor(opened, key, query, own.order) ?? open(key, query, own.order, END, own.anchor, null);
+    } else {
+      const kept = keepFor(opened, key, query, own.order);
+      if (kept) next = kept;
+      else {
+        next = open(key, query, own.order, END, own.anchor, null);
+        const previous = previousOf(opened, query, own.order);
+        if (previous) next.previous = previous;
+      }
+    }
     current = next;
     setOpened(next);
     if (restartAt) setRestartAt(null);
@@ -151,8 +171,12 @@ export function useListSession() {
   const searched = useMemo(() => [...new Set([...bottom.view.searched, ...top.view.searched])], [bottom.view.searched, top.view.searched]);
   usePublishOutcome('list', session.query, { state: failed.state, searched });
 
+  // A refresh that moved only the window and failed at once keeps showing the rows held before, marked.
+  const previous = current.previous;
+  const stale = previous && session.window.size === 0 && bottom.view.state.kind === 'failed' ? { asOf: previous.asOf, message: bottom.view.state.message } : null;
+  const rows = stale && previous ? previous.rows : session.window.rows;
+
   // Shares what the list holds, in page order; only when the rows change, never on scroll.
-  const rows = session.window.rows;
   useEffect(() => {
     rowsStore().publish(session.key, rows as LoadedRow[]);
   }, [session, rows]);
@@ -180,6 +204,9 @@ export function useListSession() {
     top: top.view,
     bottom: bottom.view,
     note: current.note,
+    /** The rows shown: the session's, or the previous question's while a refresh failed (`stale`). */
+    rows,
+    stale,
     order: own.order,
     view: own.view,
     cols: own.cols,

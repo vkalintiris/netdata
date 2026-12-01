@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { PartState } from '../../api/parts';
-import { edgeWords, issueWords, type EdgeInput } from './words';
+import { edgeWords, type EdgeInput } from './words';
 
 // 2026-11-30 12:00:00 UTC; a window of two hours before it.
 const T = Date.UTC(2026, 10, 30, 12) / 1000;
@@ -61,16 +61,4 @@ const cases: Record<string, { over: Partial<EdgeInput>; want: ReturnType<typeof 
 
 describe('the line at an end of the list', () => {
   for (const [name, c] of Object.entries(cases)) it(name, () => expect(edgeWords({ ...base, ...c.over })).toEqual(c.want));
-});
-
-describe('the issues of the loaded rows', () => {
-  it('are said, none silently', () => {
-    expect(issueWords([])).toBeNull();
-    expect(
-      issueWords([
-        { kind: 'source_failed', files: 2 },
-        { kind: 'remote_unavailable', files: 1 },
-      ]),
-    ).toBe('Rows may be missing: 2 files could not be read; 1 file only in remote storage could not be fetched.');
-  });
 });

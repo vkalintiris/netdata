@@ -73,6 +73,55 @@ export class RowWindow {
     return { added: fresh.length, dropped };
   }
 
+  /**
+   * Merges rows at their place by time (live mode; late records included). `descending` is the page order:
+   * newest first. Among rows of one instant, a row that came later from the plugin counts as later. A row
+   * that would fall beyond an end not reached is outside what the list holds and is not added; rows already
+   * held are dropped. Past the bound, rows are let go at `dropSide`. Returns the rows added.
+   */
+  merge(rows: readonly LoadedRow[], descending: boolean, dropSide: Side): AddResult & { placed: LoadedRow[] } {
+    const t = (lr: LoadedRow) => BigInt(lr.row.t);
+    // Ascending by time, keeping the plugin's order among equal times.
+    const incoming = rows
+      .filter((lr, i) => !this.ids.has(lr.row.id) && rows.findIndex((x) => x.row.id === lr.row.id) === i)
+      .map((lr, i) => ({ lr, i, t: t(lr) }))
+      .sort((a, b) => (a.t < b.t ? -1 : a.t > b.t ? 1 : a.i - b.i));
+    if (incoming.length === 0) return { added: 0, dropped: 0, placed: [] };
+    const held = descending ? [...this.rows].reverse() : [...this.rows];
+    const heldT = held.map(t);
+    // `ends` are in page order: in ascending order the older end is the top when oldest first.
+    const olderEnd: Side = descending ? 'bottom' : 'top';
+    const newerEnd: Side = descending ? 'top' : 'bottom';
+    const out: LoadedRow[] = [];
+    const placed: LoadedRow[] = [];
+    let j = 0;
+    for (const { lr, t: rt } of incoming) {
+      // A new row goes after every held row of the same instant: it came later.
+      while (j < held.length && heldT[j]! <= rt) out.push(held[j++]!);
+      const beyondOlder = j === 0 && held.length > 0 && !this.ends[olderEnd];
+      const beyondNewer = j === held.length && held.length > 0 && !this.ends[newerEnd];
+      if (beyondOlder || beyondNewer) continue;
+      out.push(lr);
+      placed.push(lr);
+      this.ids.add(lr.row.id);
+    }
+    while (j < held.length) out.push(held[j++]!);
+    if (placed.length === 0) return { added: 0, dropped: 0, placed };
+    let next = descending ? out.reverse() : out;
+    let dropped = 0;
+    if (next.length > this.max) {
+      dropped = next.length - this.max;
+      const gone = dropSide === 'bottom' ? next.slice(this.max) : next.slice(0, dropped);
+      next = dropSide === 'bottom' ? next.slice(0, this.max) : next.slice(dropped);
+      for (const r of gone) this.ids.delete(r.row.id);
+      this.trimmed[dropSide] = true;
+      this.ends[dropSide] = false;
+    }
+    this.rows = next;
+    this.index = null;
+    return { added: placed.length, dropped, placed };
+  }
+
   reachEnd(side: Side): void {
     this.ends[side] = true;
     this.trimmed[side] = false;
