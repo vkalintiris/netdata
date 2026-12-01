@@ -260,7 +260,7 @@ impl IndexReader<'_> {
         let scope = &scope.0;
 
         let mut names = Vec::new();
-        let (counts, presence) = match location {
+        let (counts, with_field) = match location {
             FieldLocation::Low => {
                 let mut bitmaps = Vec::new();
                 self.primary
@@ -268,16 +268,7 @@ impl IndexReader<'_> {
                         names.push(String::from_utf8_lossy(&kv_bytes[prefix_len..]).into_owned());
                         bitmaps.push((bv.desc, bv.data));
                     })?;
-                let counts = scope.bitmap.and_range_counts(&scope.data, &bitmaps, ranges);
-                let mut data = Vec::new();
-                let presence = treight::Bitmap::union_many(total, &bitmaps, &mut data);
-                (
-                    counts,
-                    PosSet {
-                        bitmap: presence,
-                        data,
-                    },
-                )
+                count_under(total, scope, &bitmaps, ranges)
             }
             FieldLocation::Mid(idx) => {
                 let chunk = self.sfst.mid_field(idx)?;
@@ -287,16 +278,7 @@ impl IndexReader<'_> {
                     let bv = BitmapRef::from(bv);
                     bitmaps.push((bv.desc, bv.data));
                 });
-                let counts = scope.bitmap.and_range_counts(&scope.data, &bitmaps, ranges);
-                let mut data = Vec::new();
-                let presence = treight::Bitmap::union_many(total, &bitmaps, &mut data);
-                (
-                    counts,
-                    PosSet {
-                        bitmap: presence,
-                        data,
-                    },
-                )
+                count_under(total, scope, &bitmaps, ranges)
             }
             FieldLocation::High(_) => {
                 let distinct = self
@@ -307,12 +289,6 @@ impl IndexReader<'_> {
                 return Ok(FieldCounts::Uncountable { distinct });
             }
         };
-        let with_field = scope.bitmap.and_range_counts(
-            &scope.data,
-            &[(presence.bitmap, &presence.data)],
-            ranges,
-        );
-
         // Values without a position in the set are left out.
         let mut values = Vec::new();
         let mut kept = Vec::new();
@@ -329,6 +305,56 @@ impl IndexReader<'_> {
             with_field,
         }))
     }
+}
+
+/// Per value of `bitmaps` its positions in `scope` per range (value-major),
+/// and per range the positions of `scope` holding any of them.
+///
+/// When `scope` holds every position of the ranges (nothing but the window
+/// constrains it), each value is counted from its own bitmap and the
+/// positions holding any value from a count of their union, which is not
+/// built. Otherwise the union is built and counted under `scope`.
+fn count_under(
+    total: u32,
+    scope: &PosSet,
+    bitmaps: &[(treight::Bitmap, &[u8])],
+    ranges: &[(u32, u32)],
+) -> (Vec<u64>, Vec<u64>) {
+    let full = PosSet::full(total);
+    let own = full
+        .bitmap
+        .and_range_counts(&full.data, &[(scope.bitmap, &scope.data)], ranges);
+    let mut covers = true;
+    for (&count, &(start, end)) in own.iter().zip(ranges) {
+        covers &= count == u64::from(end.min(total).saturating_sub(start));
+    }
+    if covers {
+        let counts = full.bitmap.and_range_counts(&full.data, bitmaps, ranges);
+        // Only the values with a position in the ranges make the union; with
+        // one such value it is that value.
+        let n = ranges.len();
+        let mut present = Vec::new();
+        let mut only = None;
+        for (v, &bitmap) in bitmaps.iter().enumerate() {
+            if counts[v * n..(v + 1) * n].iter().any(|&c| c > 0) {
+                present.push(bitmap);
+                only = Some(v);
+            }
+        }
+        let with_field = match (present.len(), only) {
+            (0, _) => vec![0; n],
+            (1, Some(v)) => counts[v * n..(v + 1) * n].to_vec(),
+            _ => treight::Bitmap::union_range_counts(&present, ranges),
+        };
+        return (counts, with_field);
+    }
+    let counts = scope.bitmap.and_range_counts(&scope.data, bitmaps, ranges);
+    let mut data = Vec::new();
+    let presence = treight::Bitmap::union_many(total, bitmaps, &mut data);
+    let with_field = scope
+        .bitmap
+        .and_range_counts(&scope.data, &[(presence, &data)], ranges);
+    (counts, with_field)
 }
 
 fn finish_unions(unions: Vec<Union<'_>>, presence: Union<'_>) -> ValueClasses {
