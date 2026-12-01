@@ -7,11 +7,11 @@ export type Seconds = number;
 /** Nanoseconds since the epoch as a decimal string: a JS number cannot hold them. */
 export type NanosText = string;
 
-/** A value as it arrives in a row: OTLP scalars keep their JSON type. */
-export type Scalar = string | number | boolean;
-
-/** A field and one of its values. A field with several values arrives as several pairs. */
-export type Pair = [key: string, value: Scalar];
+/**
+ * A field and one of its values. Values are strings everywhere on the wire (the kinds of a field come from
+ * `fields`). A field with several values arrives as several pairs.
+ */
+export type Pair = [key: string, value: string];
 
 export interface Window {
   after: Seconds;
@@ -83,6 +83,8 @@ export interface Status {
   /** Present exactly when `complete` is false. */
   next?: Next;
   remaining?: Remaining;
+  /** The server's wall time for the call; the 20-second rule and the estimate count it. */
+  took_ms?: number;
   settled_before: Seconds;
   searched?: string[];
   issues?: Issue[];
@@ -139,6 +141,7 @@ export interface Row {
   span_id?: string;
   observed?: NanosText;
   event_name?: string;
+  flags?: number;
   /** Present when the body is text; a map body arrives as `body.<path>` pairs in `fields`. */
   body?: string;
   fields: Pair[];
