@@ -147,11 +147,27 @@ pub(crate) enum Direction {
     Forward,
 }
 
+/// Where a `rows` page starts. An anchor is a place in the order of rows.
+///
+/// - `{"id"}`: the place of that identity (it compares by time, file and
+///   rank even when its record is gone). A page does not include the anchor
+///   row unless `inclusive`.
+/// - `{"time": t}`: the place before the rows of instant `t`; with
+///   `inclusive`, the place after them. A backward page takes the rows
+///   before the place, a forward page those after it: backward `< t` and
+///   forward `>= t`, or with `inclusive` backward `<= t` and forward `> t`.
+///
+/// So a backward and a forward page from the same anchor partition the rows
+/// around it: for a time anchor with the same `inclusive`, for an id anchor
+/// with `inclusive` on exactly one of them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Anchor {
-    Id(sfsq::logs::RecordId),
+    Id {
+        id: sfsq::logs::RecordId,
+        inclusive: bool,
+    },
     /// An instant in nanoseconds.
-    Time(i64),
+    Time { ns: i64, inclusive: bool },
 }
 
 #[derive(Debug, Clone)]
@@ -162,6 +178,8 @@ pub(crate) struct RowsRequest {
     pub(crate) anchor: Option<Anchor>,
     pub(crate) max_bytes: usize,
     pub(crate) next: Option<Next>,
+    /// What this request's continuation is tied to.
+    pub(crate) fingerprint: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -221,6 +239,10 @@ pub(crate) struct Next {
     /// the meaning of a part (`stats`: the grid and the value keys; `rows`:
     /// the direction).
     pub(crate) query: String,
+    /// The start of the part still to answer, when it is not the query's
+    /// own: a forward `rows` page continues upward from here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) after: Option<u32>,
     /// The end of the part still to answer: the next call covers
     /// `[after, before)`.
     pub(crate) before: u32,
@@ -252,7 +274,7 @@ struct Expected<'a> {
 impl Next {
     /// The window of the call this continuation asks for.
     pub(crate) fn window(&self, query_window: &Range<u32>) -> Range<u32> {
-        query_window.start..self.before
+        self.after.unwrap_or(query_window.start)..self.before
     }
 
     fn validate(value: &Value, at: &str, expected: Expected<'_>) -> Result<Next, WireError> {
@@ -271,6 +293,11 @@ impl Next {
             return refuse("`next` belongs to another question");
         }
         if next.before <= expected.window.start || next.before > expected.window.end {
+            return refuse("`next` continues outside the window of the query");
+        }
+        if let Some(after) = next.after
+            && (after < expected.window.start || after >= next.before)
+        {
             return refuse("`next` continues outside the window of the query");
         }
         if next.files == 0 {
@@ -364,6 +391,17 @@ impl<'a> Fields<'a> {
                 .as_str()
                 .map(Some)
                 .ok_or_else(|| WireError::shape(path, format!("`{key}` must be a string"))),
+        }
+    }
+
+    fn optional_bool(&mut self, key: &'static str) -> Result<Option<bool>, WireError> {
+        let path = self.path(key);
+        match self.get(key) {
+            None => Ok(None),
+            Some(value) => value
+                .as_bool()
+                .map(Some)
+                .ok_or_else(|| WireError::shape(path, format!("`{key}` must be true or false"))),
         }
     }
 
@@ -698,6 +736,7 @@ fn parse_rows(fields: &mut Fields<'_>) -> Result<RowsRequest, WireError> {
         Some(mut anchor) => {
             let id = anchor.optional_str("id")?;
             let time = anchor.optional_str("time")?;
+            let inclusive = anchor.optional_bool("inclusive")?.unwrap_or(false);
             let parsed = match (id, time) {
                 (Some(id), None) => {
                     let id = sfsq::logs::RecordId::decode(id).ok_or_else(|| {
@@ -707,7 +746,7 @@ fn parse_rows(fields: &mut Fields<'_>) -> Result<RowsRequest, WireError> {
                             "`id` is not the identity of a record",
                         )
                     })?;
-                    Anchor::Id(id)
+                    Anchor::Id { id, inclusive }
                 }
                 (None, Some(time)) => {
                     let ns = parse_ns(time).ok_or_else(|| {
@@ -717,7 +756,7 @@ fn parse_rows(fields: &mut Fields<'_>) -> Result<RowsRequest, WireError> {
                             "`time` must be nanoseconds since the epoch, as a string of digits",
                         )
                     })?;
-                    Anchor::Time(ns)
+                    Anchor::Time { ns, inclusive }
                 }
                 _ => {
                     return Err(WireError::new(
@@ -729,8 +768,8 @@ fn parse_rows(fields: &mut Fields<'_>) -> Result<RowsRequest, WireError> {
             };
             anchor.finish()?;
             let ns = match &parsed {
-                Anchor::Id(id) => id.timestamp_ns,
-                Anchor::Time(ns) => *ns,
+                Anchor::Id { id, .. } => id.timestamp_ns,
+                Anchor::Time { ns, .. } => *ns,
             };
             let window_ns = query.plan.window_ns();
             if !window_ns.contains(&ns) {
@@ -761,6 +800,7 @@ fn parse_rows(fields: &mut Fields<'_>) -> Result<RowsRequest, WireError> {
         anchor,
         max_bytes,
         next,
+        fingerprint,
     })
 }
 
@@ -1024,6 +1064,9 @@ pub(crate) enum Issue {
     RemoteUnavailable { files: u64, detail: String },
     /// A walk that ended at its budget.
     Budget { detail: String },
+    /// The file of a `rows` anchor is gone (retention); the page continued
+    /// from the anchor's identity.
+    AnchorGone { detail: String },
 }
 
 /// The answer to a call over the limit of calls in flight: no data.
@@ -1071,15 +1114,17 @@ pub(crate) struct RowWire {
     pub(crate) id: String,
     /// Nanoseconds, as a string.
     pub(crate) t: String,
-    /// `record`, `observed` or `ingested`: what `t` is.
+    /// `record` or `observed`: what `t` is (`ingested` cannot be told
+    /// from the stored data and is never given).
     pub(crate) t_source: &'static str,
     /// Indices into the answer's `resources` and `scopes`.
     pub(crate) resource: usize,
     pub(crate) scope: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) severity_text: Option<String>,
+    /// As stored: text.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) severity_number: Option<i32>,
+    pub(crate) severity_number: Option<String>,
     /// `trace` to `fatal`, `unknown`, or `null`.
     pub(crate) level: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1197,6 +1242,7 @@ pub(crate) enum RecordAnswer {
 pub(crate) enum OpResponse {
     Busy(BusyAnswer),
     Fields(FieldsAnswer),
+    Rows(RowsAnswer),
 }
 
 /// The wire word of a value kind: the words of `otel-traces`, so a page

@@ -23,6 +23,13 @@
 //!   query path would never select it.
 //! - Catalogs: not loaded. Without remote storage the handler never reads
 //!   them.
+//!
+//! The operations handler (a body with `op`, `super::rpc::LogsOpsHandler`)
+//! reads the same registries and chunk cache: [`LogsJudge::answer_op`]
+//! answers one operation, and [`rows_check`] compares the `rows` operation
+//! with the existing request (the `logs_rows_check` example).
+
+pub mod rows_check;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -63,6 +70,7 @@ pub struct LogsAnswer {
 /// on-disk directories.
 pub struct LogsJudge {
     handler: OtelLogsHandler,
+    ops: super::rpc::LogsOpsHandler,
 }
 
 impl LogsJudge {
@@ -92,13 +100,37 @@ impl LogsJudge {
             stats.tenants += 1;
         }
 
+        let registries = Arc::new(RwLock::new(tr));
+        let chunk_cache = Arc::new(ChunkCache::new(super::CHUNK_CACHE_BYTES));
+        let ops = super::rpc::LogsOpsHandler::new(
+            super::rpc::FileSets::new(
+                Arc::clone(&registries),
+                Arc::clone(&chunk_cache),
+                super::pipeline::CHUNK_MIN_ENTRIES,
+                None,
+            ),
+            // The ingest's default acceptance age.
+            std::time::Duration::from_secs(24 * 3600),
+        );
         let handler = OtelLogsHandler::new(
-            Arc::new(RwLock::new(tr)),
-            Arc::new(ChunkCache::new(super::CHUNK_CACHE_BYTES)),
+            registries,
+            chunk_cache,
             super::pipeline::CHUNK_MIN_ENTRIES,
             None,
         );
-        Ok((Self { handler }, stats))
+        Ok((Self { handler, ops }, stats))
+    }
+
+    /// Answer one request of the operations (a body with `op`) as JSON; an
+    /// `Err` is a request the plugin would refuse or fail.
+    pub async fn answer_op(&self, body: serde_json::Value) -> anyhow::Result<serde_json::Value> {
+        rows_check::answer_op(&self.ops, body).await
+    }
+
+    /// Walk one `rows` question and the existing request that asks the same,
+    /// page by page, and compare the records ([`rows_check`]).
+    pub async fn check_rows(&self, case: &rows_check::Case) -> anyhow::Result<rows_check::Outcome> {
+        rows_check::check(&self.handler, &self.ops, case).await
     }
 
     /// Answer one `otel-logs` request payload. An `Err` is a request the
