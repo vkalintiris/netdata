@@ -277,20 +277,24 @@ describe('the fields panel', () => {
     expect(firsts('fields').length).toBe(1);
   });
 
-  it('holds the counts in live mode until a refresh', async () => {
+  it('holds the counts in live mode and counts the opened fields again on refresh, nothing else', async () => {
     await open({ open: 'level' });
     await until(settled('level'), 'the counts');
     act(() => fieldsFreeze.set(NOW));
-    expect(q('[data-testid="frozen-line"]')!.textContent).toMatch(/^Counts up to \d\d:\d\d:\d\d; live rows keep arriving\.Refresh counts$/);
-    await act(async () => addressStore().set('query', { w: [{ key: 'level', op: 'gte', value: 'warn' }] }));
-    await act(async () => new Promise((r) => setTimeout(r, 50)));
-    // The page's total follows the new question; the held field does not.
-    expect(firsts('stats').filter((c) => c.body.values).length).toBe(1);
-    expect(opened('level')!.querySelector('[data-testid="value-row"]')).not.toBeNull();
+    expect(q('[data-testid="frozen-line"]')!.textContent).toBe('Counts held while live; rows keep arriving.Refresh counts');
+    expect(q('[data-testid="presence"]')!.textContent).toMatch(/^In [\d,]+ of [\d,]+ records that matched from \d\d:\d\d:\d\d to \d\d:\d\d:\d\d \(\d+%\)\.$/);
+    const before = addressStore().get().window;
+    const valuesAsked = () => firsts('stats').filter((c) => c.body.values);
+    expect(valuesAsked().length).toBe(1);
 
     await click([...el.querySelectorAll('button')].find((b) => b.textContent === 'Refresh counts')!);
-    await until(() => firsts('stats').filter((c) => c.body.values).length === 2, 'the refresh');
+    await until(() => valuesAsked().length === 2, 'the refresh');
+    // Only the opened field, over the question's window (no head was slid here); the page's window stays.
+    expect(valuesAsked()[1]!.body).toMatchObject({ values: [{ key: 'level' }] });
+    expect(valuesAsked()[1]!.body.timeline).toBeUndefined();
+    expect(addressStore().get().window).toBe(before);
     await until(settled('level'), 'the refreshed counts');
+    expect(opened('level')!.querySelector('[data-testid="value-row"]')).not.toBeNull();
   });
 
   it('shows the counted parts and the search when a field is countable only in some parts', async () => {

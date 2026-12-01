@@ -7,13 +7,12 @@
 import { useCallback, useId, useMemo, useState, type ReactNode } from 'react';
 import { num, plural } from '../../lib/coverage';
 import { matchesTerm, shortName } from '../../lib/fieldpath';
-import { formatSeconds } from '../../lib/time';
 import { useFieldNames } from '../../state/fieldnames';
-import { liveFreeze, useFrozenAt } from '../../state/live';
+import { useFrozenAt } from '../../state/live';
 import { pinsOf } from '../../state/pins';
 import { useLoadedRowsSelector } from '../../state/rows';
-import { useQuery } from '../../state/query';
-import { addressStore, useAddress } from '../../state/store';
+import { useStatsCoordinator } from '../../state/stats';
+import { useAddress } from '../../state/store';
 import { AllFields } from './AllFields';
 import { usePanelActions, type PanelActions } from './actions';
 import { FieldRow } from './FieldRow';
@@ -69,7 +68,7 @@ export function FieldsPanel() {
       </div>
 
       <Section title="Pinned" testid="pinned-section">
-        <FrozenLine opened={open.length > 0} />
+        <FrozenLine opened={open} />
         {pins.shown.map((p) => (
           <ListedField key={p} path={p} from="pinned" actions={actions} summary={summary} share={loadedShare.get(p) ?? 0} showValues={actions.isOpen(p)} />
         ))}
@@ -169,22 +168,18 @@ function ListedField({
   );
 }
 
-/** Live mode: the opened fields' counts are held at a time and refreshed on demand (design 3.8). */
-function FrozenLine({ opened }: { opened: boolean }) {
+/**
+ * Live mode: the opened fields' counts are held and counted again on demand over the window live mode slid
+ * to (design 3.8). Only those fields are asked; the chart and the list do not move.
+ */
+function FrozenLine({ opened }: { opened: readonly string[] }) {
   const frozen = useFrozenAt();
-  const { zone } = useAddress();
-  const query = useQuery();
-  // Live mode slides the chart, not the question: counting again needs the range resolved to now, which
-  // also brings the chart and the list to now (as live mode's own "jump to now" does).
-  const refresh = useCallback(() => {
-    addressStore().refresh();
-    // A new token, never equal to the held one (with a frozen clock `now()` would repeat).
-    liveFreeze.set(Math.max(Date.now(), (liveFreeze.get() ?? 0) + 1));
-  }, []);
-  if (frozen === null || !opened) return null;
+  const coordinator = useStatsCoordinator();
+  const refresh = useCallback(() => coordinator.refreshValues(opened), [coordinator, opened]);
+  if (frozen === null || opened.length === 0) return null;
   return (
     <div className="flex flex-wrap items-center gap-2 text-xs text-muted" data-testid="frozen-line">
-      <span>Counts up to {formatSeconds(query.before, zone, { date: false })}; live rows keep arriving.</span>
+      <span>Counts held while live; rows keep arriving.</span>
       <button type="button" className="rounded border border-line px-1.5 leading-5 hover:bg-bg" onClick={refresh}>
         Refresh counts
       </button>
