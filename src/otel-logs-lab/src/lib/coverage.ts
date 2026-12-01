@@ -141,7 +141,9 @@ export function issueWords(issue: Issue, key: string | null = null): string | nu
       return `${files(issue.files)} only in remote storage could not be fetched${issue.detail ? ` (${issue.detail})` : ''}`;
     case 'uncounted':
       if (key !== null && issue.key !== key) return null;
-      return `${plural(issue.records, 'record')} in ${files(issue.files)} could not be counted by ${shortName(issue.key)}: the field has too many values there`;
+      // Over several calls the plugin's file numbers are per call, and the page keeps the largest: a lower
+      // bound. An issue without a section was written before the plugin's (R5) and keeps the old words.
+      return `${plural(issue.records, 'record')} in ${issue.section ? 'at least ' : ''}${files(issue.files)} could not be counted by ${shortName(issue.key)}: the field has too many values there`;
     case 'budget':
       return `the walk ended at its time budget${issue.detail ? ` (${issue.detail})` : ''}`;
     case 'anchor_gone':

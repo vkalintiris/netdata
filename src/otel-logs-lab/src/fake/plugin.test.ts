@@ -3,9 +3,10 @@ import { describe, expect, it, vi } from 'vitest';
 // Long windows over generated data; a loaded machine must not turn slow into failed.
 vi.setConfig({ testTimeout: 60_000 });
 import { ApiError, type Transport } from '../api/client';
-import { PartsRunner, rowsSpec, statsSpec, type PartOp, type PartSpec, type PartsSnapshot } from '../api/parts';
+import { PartsRunner, rowsSpec, statsSpec, type MergedValues, type PartOp, type PartSpec, type PartsSnapshot } from '../api/parts';
+import { StatsCoordinator } from '../state/stats';
 import { validateAnswer, validateErrorBody } from '../api/validate';
-import { parseNanos, type Condition, type OpName, type Query, type StatsAnswer, type TextQuery } from '../api/wire';
+import { parseNanos, type Condition, type OpName, type Query, type StatsAnswer, type StatsRequest, type TextQuery, type TimelineRequest } from '../api/wire';
 import { dataset, NS_PER_S } from './data';
 import { fakeNext, handle, truth, type FakeContext } from './plugin';
 import { fieldMap, compileQuery, matches } from './match';
@@ -41,6 +42,60 @@ async function runToEnd<O extends PartOp, Acc>(spec: PartSpec<O, Acc>, request: 
   return done;
 }
 
+/**
+ * A question asked through the statistics coordinator, each call taking `files` files (the fake's `next`
+ * is readable to its tests): the merged timeline and values, the values' uncounted records, and the calls.
+ */
+/** A merged value without what depends on how the window was split into calls. */
+function splitFree(v: MergedValues) {
+  if (!v.countable) return v;
+  const { uncountableParts: _parts, distinctAtLeast: _distinct, ...rest } = v;
+  return rest;
+}
+
+async function coordinated(query: Query, timeline: TimelineRequest, keys: string[], files: number, c = ctx()) {
+  let calls = 0;
+  const inner = fakeTransport(c);
+  const transport = (async (op: OpName, request: unknown, signal: AbortSignal) => {
+    calls++;
+    const r = request as StatsRequest;
+    const next = r.next ? { ...r.next, files } : fakeNext('stats', r.query, { before: r.query.before, files });
+    const a = (await inner(op, { ...r, next } as never, signal)) as StatsAnswer;
+    // The fake's server time would trip the 20-second rule over hundreds of calls.
+    a.status.took_ms = 0;
+    return a;
+  }) as Transport;
+  const coordinator = new StatsCoordinator({ transport, publishOutcome: false, pageNow: () => 0 });
+  const sections = [{ timeline }, ...keys.map((values) => ({ values }))];
+  for (const s of sections) coordinator.register(s);
+  coordinator.setQuery(query);
+  const done = () =>
+    sections.every((s) => {
+      const v = coordinator.view(s);
+      return !v.hasMore && (v.state.kind === 'complete' || v.state.kind === 'incomplete');
+    });
+  await new Promise<void>((resolve, reject) => {
+    const check = () => {
+      const failed = sections.map((s) => coordinator.view(s).state).find((x) => x.kind === 'failed');
+      if (failed) reject(new Error(JSON.stringify(failed)));
+      else if (done()) resolve();
+    };
+    coordinator.subscribe(check);
+    check();
+  });
+  const records = coordinator.view({ timeline }).issues.flatMap((i) => (i.kind === 'uncounted' ? [[i.section, i.key, i.records]] : []));
+  for (const k of keys)
+    for (const i of coordinator.view({ values: k }).issues) if (i.kind === 'uncounted') records.push([i.section, i.key, i.records]);
+  const result = {
+    timeline: coordinator.view<StatsAnswer['timeline']>({ timeline }).data ?? null,
+    values: keys.map((k) => coordinator.view<MergedValues>({ values: k }).data!),
+    records,
+    calls,
+  };
+  coordinator.dispose();
+  return result;
+}
+
 const W = (hours: number): Pick<Query, 'after' | 'before'> => ({ after: NOW_S - hours * 3600, before: NOW_S + 1 });
 
 const totalOf = (t: StatsAnswer['timeline'] | null | undefined) => (t?.buckets ?? []).reduce((s, b) => s + b.count, 0);
@@ -69,6 +124,9 @@ const QUESTIONS: Record<string, { hours: number; where?: Condition[]; text?: Tex
   'text equals anywhere': { hours: 24, text: { value: 'connection_refused', match: 'equals', scope: 'all' } },
 };
 
+/** An answer as the page holds it once added: one bucket per slot, series sorted, values merged. */
+const merged = (request: StatsRequest, answer: StatsAnswer) => statsSpec.add(statsSpec.empty(request), answer);
+
 describe('stats parts add up to the truth', () => {
   for (const [name, q] of Object.entries(QUESTIONS)) {
     it(name, async () => {
@@ -76,16 +134,11 @@ describe('stats parts add up to the truth', () => {
       const values = [{ key: 'level' }, { key: 'resource.attributes.service.name' }, { key: 'attributes.http.request.method' }];
       const request = { op: 'stats' as const, query, timeline: { step: 3600, origin: 0, by: 'level' }, values };
       const s = await runToEnd(statsSpec, request);
-      const t = truth(ctx(), request);
+      const t = merged(request, truth(ctx(), request));
       expect(s.parts).toBeGreaterThan(q.hours >= 24 ? 1 : 0);
       expect(totalOf(s.data!.timeline)).toBe(totalOf(t.timeline));
       expect(s.data!.timeline!.buckets).toEqual(t.timeline!.buckets);
-      for (const v of t.values!) {
-        const got = s.data!.values.find((x) => x.key === v.key)!;
-        expect(got.countable).toBe(v.countable);
-        if (!got.countable || !v.countable) continue;
-        expect({ matches: got.matches, null: got.null, values: got.values }).toEqual({ matches: v.matches, null: v.null, values: v.values });
-      }
+      expect(s.data!.values).toEqual(t.values);
       // The conditions on a key leave that key's own values unfiltered.
       if (q.where?.[0]?.key === 'resource.attributes.service.name') {
         const own = s.data!.values.find((x) => x.key === 'resource.attributes.service.name')!;
@@ -111,7 +164,7 @@ describe('stats parts add up to the truth', () => {
     expect(n).toBeGreaterThan(0);
   });
 
-  it('reports issues: failed files, unavailable remote files, uncounted and uncountable keys', async () => {
+  it('reports issues: failed files, unavailable remote files, uncounted per section and key', async () => {
     const request = {
       op: 'stats' as const,
       query: { ...W(72), where: [] },
@@ -119,11 +172,84 @@ describe('stats parts add up to the truth', () => {
       values: [{ key: 'attributes.request.id' }, { key: 'attributes.user.id' }],
     };
     const s = await runToEnd(statsSpec, request);
-    const kinds = new Set(s.issues.map((i) => i.kind + ('key' in i ? `:${i.key}` : '')));
-    expect(kinds).toEqual(new Set(['source_failed', 'remote_unavailable', 'uncounted:attributes.user.id']));
+    const kinds = new Set(s.issues.map((i) => i.kind + ('key' in i ? `:${i.section}:${i.key}` : '')));
+    expect(kinds).toEqual(
+      new Set(['source_failed', 'remote_unavailable', 'uncounted:timeline:attributes.user.id', 'uncounted:values:attributes.user.id', 'uncounted:values:attributes.request.id']),
+    );
     expect(s.state.kind).toBe('incomplete');
-    expect(s.data!.values.find((v) => v.key === 'attributes.request.id')).toMatchObject({ countable: false });
+    // Only the busy services carry `request.id`, and they hold too many values of it to count.
+    const id = s.data!.values.find((v) => v.key === 'attributes.request.id')!;
+    const idIssue = s.issues.find((i) => i.kind === 'uncounted' && i.section === 'values' && i.key === 'attributes.request.id');
+    expect(id).toMatchObject({ countable: false, uncounted: idIssue && 'records' in idIssue ? idIssue.records : -1 });
+    // `user.id` is counted in some files and not in others: its uncounted records are in its matches.
+    const user = s.data!.values.find((v) => v.key === 'attributes.user.id')!;
+    expect(user.countable && user.uncounted).toBeGreaterThan(0);
+    expect(user.countable && user.matches).toBe(totalOf(s.data!.timeline));
     expect(s.data!.timeline!.buckets.some((b) => (b.uncounted ?? 0) > 0)).toBe(true);
+  });
+
+  it('says a key cannot be counted when no file with a match could count it', () => {
+    const query: Query = { ...W(6), where: [{ key: 'resource.attributes.service.name', op: 'in', values: ['frontend'] }] };
+    const a = JSON.parse(handle({ op: 'stats', query, values: [{ key: 'attributes.request.id' }] }, ctx()).body) as StatsAnswer;
+    expect(validateAnswer('stats', a)).toEqual([]);
+    expect(a.values).toEqual([{ key: 'attributes.request.id', countable: false, distinct_at_least: expect.any(Number) }]);
+    const v = a.values![0]!;
+    expect(!v.countable && v.distinct_at_least).toBeGreaterThan(32);
+    // Its records are still said, in the issue of its section.
+    expect(a.status.issues).toContainEqual(expect.objectContaining({ kind: 'uncounted', section: 'values', key: 'attributes.request.id' }));
+  });
+
+  it('counts the values of a key without its own conditions, the uncounted records in matches', () => {
+    const key = 'attributes.http.request.method';
+    const query: Query = { ...W(12), where: [{ key, op: 'in', values: ['POST'] }] };
+    const a = truth(ctx(), { op: 'stats', query, timeline: { step: 3600, origin: 0 }, values: [{ key }] });
+    const all = truth(ctx(), { op: 'stats', query: { ...query, where: [] }, timeline: { step: 3600, origin: 0 } });
+    const v = a.values![0]!;
+    expect(v.countable && v.values.map(([x]) => x).sort()).toEqual(['GET', 'POST', 'PUT']);
+    expect(v.countable && v.matches).toBe(totalOf(all.timeline));
+    expect(totalOf(a.timeline)).toBe(v.countable && v.values.find(([x]) => x === 'POST')![1]);
+  });
+
+  it('clips each bucket to the call, leaves out empty slots, and a slot two calls share comes in two pieces', () => {
+    const request = { op: 'stats' as const, query: { ...W(30), where: [] }, timeline: { step: 7200, origin: 0, by: 'level' } };
+    const answers: StatsAnswer[] = [];
+    let next: unknown;
+    for (let i = 0; i < 50; i++) {
+      const a = JSON.parse(handle(next ? { ...request, next } : request, ctx()).body) as StatsAnswer;
+      expect(validateAnswer('stats', a)).toEqual([]);
+      answers.push(a);
+      if (a.status.complete) break;
+      next = a.status.next;
+    }
+    expect(answers.length).toBeGreaterThan(1);
+    const pieces = new Map<number, number>();
+    for (const a of answers) {
+      const { after, before } = a.status.covered!;
+      for (const b of a.timeline!.buckets) {
+        expect(b.count).toBeGreaterThan(0);
+        expect([b.start >= after, b.end <= before, b.start < b.end]).toEqual([true, true, true]);
+        const slot = Math.floor(b.start / 7200);
+        expect(Math.floor((b.end - 1) / 7200)).toBe(slot);
+        pieces.set(slot, (pieces.get(slot) ?? 0) + 1);
+        // `null` is last; the listed values follow the call's order.
+        const nulls = b.by!.findIndex(([v]) => v === null);
+        expect(nulls === -1 || nulls === b.by!.length - 1).toBe(true);
+      }
+    }
+    expect([...pieces.values()].some((n) => n > 1)).toBe(true);
+  });
+
+  it('puts uncounted on every bucket of a call where a file cannot count by, even as 0', () => {
+    const request = { op: 'stats' as const, query: { ...W(6), where: [] }, timeline: { step: 600, origin: 0, by: 'attributes.user.id' } };
+    const a = JSON.parse(handle({ ...request, next: fakeNext('stats', request.query, { before: NOW_S + 1, files: 10_000 }) }, ctx()).body) as StatsAnswer;
+    expect(validateAnswer('stats', a)).toEqual([]);
+    const counts = a.timeline!.buckets.map((b) => b.uncounted);
+    expect(counts.every((n) => typeof n === 'number')).toBe(true);
+    expect(counts.some((n) => n! > 0)).toBe(true);
+    expect(a.status.issues).toContainEqual(expect.objectContaining({ kind: 'uncounted', section: 'timeline', key: 'attributes.user.id' }));
+    // Without a breakdown that cannot be counted, no bucket carries it.
+    const lv = JSON.parse(handle({ ...request, timeline: { ...request.timeline, by: 'level' } }, ctx()).body) as StatsAnswer;
+    expect(lv.timeline!.buckets.every((b) => !('uncounted' in b) && !('unlisted' in b))).toBe(true);
   });
 
   it('reports each failed file once, so the issues summed over parts are the truth', async () => {
@@ -148,19 +274,67 @@ describe('stats parts add up to the truth', () => {
     }
   }, 30_000);
 
-  it('lists at most 200 values of the timeline field per call; the rest is unlisted, and parts add it', async () => {
+  it('lists at most 200 values of the timeline field per call, in its order; the rest is unlisted on every bucket', async () => {
     const request = { op: 'stats' as const, query: { ...W(24), where: [] }, timeline: { step: 3600, origin: 0, by: 'attributes.shard' } };
     const c = ctx({ scenario: 'wide' });
     const one = JSON.parse(handle({ ...request, next: fakeNext('stats', request.query, { before: NOW_S + 1, files: 640 }) }, c).body) as StatsAnswer;
-    const values = new Set(one.timeline!.buckets.flatMap((b) => (b.by ?? []).map(([v]) => v)));
-    expect(values.size).toBe(200);
-    const unlisted = one.timeline!.buckets.reduce((s, b) => s + (b.unlisted ?? 0), 0);
-    expect(unlisted).toBeGreaterThan(0);
-    for (const b of one.timeline!.buckets) expect((b.by ?? []).reduce((s, [, n]) => s + n, 0) + (b.unlisted ?? 0)).toBe(b.count);
+    expect(validateAnswer('stats', one)).toEqual([]);
+    const totals = new Map<string, number>();
+    for (const b of one.timeline!.buckets) for (const [v, n] of b.by ?? []) totals.set(v!, (totals.get(v!) ?? 0) + n);
+    expect(totals.size).toBe(200);
+    expect(one.timeline!.buckets.every((b) => typeof b.unlisted === 'number')).toBe(true);
+    expect(one.timeline!.buckets.reduce((s, b) => s + b.unlisted!, 0)).toBeGreaterThan(0);
+    for (const b of one.timeline!.buckets) {
+      expect((b.by ?? []).reduce((s, [, n]) => s + n, 0) + b.unlisted!).toBe(b.count);
+      // Each bucket lists in the call's order: most matches in the call, then by value.
+      const order = (b.by ?? []).map(([v]) => [-totals.get(v!)!, v!] as const);
+      expect(order).toEqual([...order].sort((x, y) => x[0] - y[0] || (x[1] < y[1] ? -1 : 1)));
+    }
+    // Even the first call of a walk lists only 200: the field has more values than that in every call.
+    const first = JSON.parse(handle(request, c).body) as StatsAnswer;
+    expect(first.timeline!.buckets.reduce((s, b) => s + b.unlisted!, 0)).toBeGreaterThan(0);
     const s = await runToEnd(statsSpec, request, c);
-    // Smaller parts may each list every value they meet; added up, the listed values and `unlisted` still
-    // make the bucket's count.
+    // Added up, the listed values and `unlisted` still make each slot's count.
     for (const b of s.data!.timeline!.buckets) expect((b.by ?? []).reduce((n, [, k]) => n + k, 0) + (b.unlisted ?? 0)).toBe(b.count);
+  });
+
+  it("the coordinator's merged result over any split into calls equals one call's", async () => {
+    const query: Query = { ...W(4), where: [{ key: 'attributes.http.request.method', op: 'not_in', values: ['PUT'] }] };
+    const timeline = { step: 1800, origin: 0, by: 'resource.attributes.service.name' };
+    // Not `attributes.request.id`: the fake judges "not countable" over the files that hold the key, which
+    // depends on the split (see `computeStats`); the plugin's rule does not.
+    const keys = ['level', 'resource.attributes.service.name', 'attributes.http.request.method', 'attributes.thread.name'];
+    const one = await coordinated(query, timeline, keys, 100_000);
+    expect(one.calls).toBe(1);
+    for (const files of [1, 3, 10]) {
+      const split = await coordinated(query, timeline, keys, files);
+      expect(split.calls, `${files} files per call`).toBeGreaterThan(3);
+      expect(split.timeline, `${files} files per call`).toEqual(one.timeline);
+      // Which calls could not count a key at all depends on the split (the plugin judges per call); the
+      // counts, "no value" and the uncounted records do not.
+      expect(split.values.map(splitFree), `${files} files per call`).toEqual(one.values.map(splitFree));
+      expect(split.records, `${files} files per call`).toEqual(one.records);
+    }
+
+    // A key counted in some files and not in others (the busy services hold too many users to count).
+    const hour: Query = { ...W(1), where: [] };
+    const users = await coordinated(hour, { step: 600, origin: 0 }, ['attributes.user.id'], 100_000);
+    expect(users.values[0]).toMatchObject({ countable: true, truncated: false, uncounted: expect.any(Number) });
+    expect(users.values[0]!.uncounted).toBeGreaterThan(0);
+    for (const files of [1, 4]) {
+      const split = await coordinated(hour, { step: 600, origin: 0 }, ['attributes.user.id'], files);
+      expect(split.values.map(splitFree)).toEqual(users.values.map(splitFree));
+      expect(split.records).toEqual(users.records);
+    }
+
+    // A breakdown with more than 200 values and files that cannot count it: the listing differs per split,
+    // but each slot's count, its uncounted records, and its listed series plus `unlisted` do not.
+    const wide = { ...timeline, by: 'attributes.user.id' };
+    const slots = (t: StatsAnswer['timeline'] | null) =>
+      t!.buckets.map((b) => [b.start, b.count, b.uncounted ?? 0, (b.by ?? []).reduce((n, [, k]) => n + k, 0) + (b.unlisted ?? 0)]);
+    const whole = await coordinated(query, wide, [], 100_000);
+    expect(whole.timeline!.buckets.some((b) => (b.unlisted ?? 0) > 0 && (b.uncounted ?? 0) > 0)).toBe(true);
+    for (const files of [1, 7]) expect(slots((await coordinated(query, wide, [], files)).timeline)).toEqual(slots(whole.timeline));
   });
 
   it('marks a long range of hourly values as truncated', async () => {

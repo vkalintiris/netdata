@@ -64,10 +64,9 @@ export interface PartsView<Acc> extends PartsSnapshot<Acc> {
   /**
    * Hands the current question's data over and keeps `rest(data)` in its place (rows: `take(forgetRows)`
    * after each part, so that the caller keeps its own bounded window and the runner one part). It does not
-   * notify: call it from an effect or a subscription; the next snapshot shows what is kept. `useParts` always
-   * sets it; it is optional only so that views a feature builds by hand still type-check.
+   * notify: call it from an effect or a subscription; the next snapshot shows what is kept.
    */
-  take?(rest: (acc: Acc) => Acc): { key: string; data: Acc } | null;
+  take(rest: (acc: Acc) => Acc): { key: string; data: Acc } | null;
 }
 
 /**
