@@ -1,0 +1,137 @@
+# Fields panel
+
+The fields panel (design 3.4): pinned and opened fields, the fields of the loaded rows, all fields in the files of
+the range, and the values of opened fields. Inventory U15 to U19. `BASE` is the development server of the walk;
+`F` stands for `fakenow=1796020496789&range=1795761296-1796020497` (three days up to 2026-11-30 06:34:56 UTC);
+`H` stands for `fakenow=1796020496789&range=1h`.
+
+Read the browser console at every step: an error there fails the step.
+
+## 1. The default panel
+
+1. Open `BASE/?v=1&H` and wait for the list.
+   - The panel shows three sections: "Pinned and opened", "Fields of the N loaded rows" (N is the number of rows
+     the list holds), and a folded "All fields in the files of the range".
+   - Pinned shows, in order: `level`, `service.name`, then `host.name`, `k8s.namespace.name`, `k8s.pod.name`,
+     `k8s.container.name` (the fake has them). Each has its level mark (R, ·) and a share such as "100%".
+   - Hovering a name shows its full path (`resource.attributes.service.name`).
+   - "Fields of the N loaded rows" says "Share of the N loaded rows that carry each field; not the whole range"
+     and lists fields with a share, most common first. At most 30 show, then "Show all M".
+2. Open `BASE/__fake/counts?reset=1`, then `BASE/?v=1&H` again and wait.
+   - `BASE/__fake/counts`: `fields.first` is 0 (nobody opened the query bar or "All fields"), and `stats` counts
+     only the chart's requests: no field is open, so the panel asked nothing.
+3. Scroll the list down so it loads more rows.
+   - The heading's N grows; the panel does not flicker while scrolling between loads.
+
+## 2. Opened fields
+
+1. Click `level` in Pinned.
+   - Its row shows ▾; under it: "In X of Y matching records (P%)", values with counts and a bar each,
+     `error`, `warn`, `info`… and "no value" when some records have no level; then "complete".
+   - The address has `open=level`.
+2. Open the value menu of `error` (click it, or focus it and press Enter).
+   - It offers Include, Exclude, Only this, Copy value. Choose Include.
+   - A chip `level is error` appears. The `level` block now reads "Counts ignore the filter on this field.";
+     `error` has a ✓ in front (and "included" for a screen reader); `warn` and `info` keep their counts.
+3. In the `error` menu choose Exclude.
+   - The chip becomes "is not error"; the mark is ✕.
+4. Open `BASE/?v=1&F&open=attributes.user.id` and wait until it reads complete or incomplete.
+   - "May be incomplete: a part of the range has more than 1,000 values; the rarest are not listed."
+   - A "Filter values" box shows; typing `u-1` narrows the values without any request (network panel).
+   - "Show more (N not shown)" adds 50 values each time.
+5. Open `BASE/?v=1&F&open=attributes.session.bucket` and wait.
+   - Values with counts, and under them, as an issue: "N records in M files could not be counted by value: the
+     field has too many values there". It reads "incomplete", not "counting".
+
+## 3. A field that cannot be counted
+
+1. Open `BASE/?v=1&F&open=attributes.request.id` and wait.
+   - "Cannot be counted: at least N distinct values."
+   - A box "Search its values". Type `a1` quickly: after a short pause one `suggest` request with `"term":"a1"`
+     is sent (network panel), not one per key. The values that contain `a1` are listed; each has the value menu.
+   - "Among the N loaded rows (not the whole range)" lists the field's values among the loaded rows with
+     counts and shares, then "no value".
+2. Type `zzzz`.
+   - "no value contains “zzzz”".
+3. A field countable only in some parts' files ("counted in 1 of 2 parts' files; incomplete", with the search and
+   the loaded rows) is not produced by the fake's data; the unit test
+   `FieldsPanel.test.tsx` ("countable only in some parts") covers it.
+
+## 4. One `stats` request for the chart and the opened fields
+
+1. Open `BASE/__fake/counts?reset=1`, then `BASE/?v=1&F&open=level&open=resource.attributes.host.name` and wait
+   until the chart and both fields are complete or incomplete.
+   - `BASE/__fake/counts`: `stats.first` is 1.
+2. Open a third field: click `service.name` in Pinned.
+   - `stats.first` is 2: the field opened later asked alone (network: its body has only that key and no
+     `timeline`).
+3. Close `level` (click it again).
+   - No new request; its block goes away.
+
+## 5. Slow: counting, stop and continue
+
+1. Open `BASE/?v=1&F&fake=slow&open=level` (each part takes one second).
+   - Under `level`: "counted the newest X of 3 days; about N s left" with Stop, and "(also stops the chart)".
+     The chart shows the same words.
+2. Click Stop.
+   - The field reads "counted the newest X of 3 days; stopped" with Continue; the chart has stopped too.
+3. Click Continue. Counting goes on in both.
+
+## 6. Failing and busy
+
+1. Open `BASE/?v=1&F&fake=failing&fail=http500&open=level`.
+   - The field reads "failed: …" with Retry; no counts of an earlier question are shown.
+2. Open `BASE/?v=1&F&fake=failing&open=level` (only continuations fail).
+   - The field shows the counts of the first part, then "failed: …" with Retry.
+3. Open `BASE/?v=1&F&fake=busy&open=level`.
+   - The field reads "waiting: the plugin is busy; asking again (attempt 1)", then counts.
+4. Open "All fields" in each of the three: the names part shows the same states in its own words
+   ("listed the fields of the newest …", "failed: …", "waiting: …").
+
+## 7. All fields in the files of the range
+
+1. Open `BASE/__fake/counts?reset=1`, then `BASE/?v=1&F`, and click "All fields in the files of the range".
+   - One `fields` request (counts: `fields.first` 1; in development React may abort and resend the first).
+   - "N fields in the files of 36 services; ordered by how many services carry them."
+   - Groups "Resource", "Scope", "Attributes", "Body", "Record", each with its count; rows show
+     "14/36" (a screen reader and the tooltip say "in 14 of 36 services").
+2. Click "Resource" to fold it; click again to unfold.
+3. Type `route` in "Filter fields by name".
+   - All fields lists `http.route` (and any other name containing "route"); "M of N fields match"; no new
+     `fields` request. The loaded rows' section is filtered the same way.
+4. Open `BASE/?v=1&F&fake=wide` and show All fields.
+   - Hundreds of `app.config.k…` and `feature.flag.f…` names; scrolling the list stays smooth and every row
+     drawn is in place (the list is virtual).
+5. Add a condition on the service (`service.name is one of` two services through the query bar).
+   - A new `fields` request with that `where`; the summary adds "(only the files of service a, b)".
+6. Keyboard: Tab into the list, then Arrow Down and Up, Home and End move between rows and scroll; Enter on a
+   group folds it; Enter on a field opens it (its values show under "Pinned and opened", and a screen reader
+   hears "… opened: its values are shown under Pinned and opened").
+
+## 8. Row actions
+
+1. On `http.route` in the loaded rows' section, press the ☆ button.
+   - It becomes ★; the field shows under Pinned after the defaults; the address `pin` lists the shown
+     defaults and `attributes.http.route` (not the defaults the range lacks).
+2. Its ⋯ menu: "Show as column" adds `cols=attributes.http.route` (the list's table shows it); "Copy name" copies
+   the full path.
+3. Press its + button ("Add a condition on http.route").
+   - The query bar's builder opens for `http.route` at its operator step, with the focus in it. (This needs the
+     query bar to listen to `onOpenConditionBuilder`; until it does, nothing visible happens: record it.)
+4. Pin a field the range does not have, through the address: `BASE/?v=1&H&pin=level&pin=attributes.nope`.
+   - Pinned shows `level`, and "Also pinned, not in this range: nope."
+
+## 9. Live mode (when the live feature exists)
+
+1. Start live mode with `level` open.
+   - Under Pinned: "Counts as of 14:03:10; live rows keep arriving." with "Refresh counts". The `level` counts
+     do not change while rows arrive, and `/__fake/counts` shows no `stats` request for `level` per poll.
+2. Click "Refresh counts".
+   - The time changes, "refreshing…" shows, then the new counts.
+
+## 10. Narrow window
+
+1. Open `BASE/checks/narrow.html?width=320&height=800&url=/?v=1%26H%26open=level` and click "Fields".
+   - The drawer shows the panel without a horizontal scroll bar: names are cut with an ellipsis, the share, ☆, +
+     and ⋯ stay visible; the `level` values and their counts fit.
+2. Repeat at `width=700`.
