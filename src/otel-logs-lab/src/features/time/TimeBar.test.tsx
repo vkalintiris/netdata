@@ -1,0 +1,151 @@
+// @vitest-environment jsdom
+// The time bar in a DOM emulation: the range panel, "go to time", the zone, and the range as a history step.
+
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { TooltipProvider } from '../../components/ui/Tooltip';
+import { addressStore } from '../../state/store';
+import { GoToPanel } from './GoToPanel';
+import { RangePanel } from './RangePanel';
+import { TimeBar } from './TimeBar';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const NOW = Date.UTC(2026, 10, 30, 6, 34, 56, 789);
+const T = Math.floor(NOW / 1000);
+const W = { after: T + 1 - 3600, before: T + 1 };
+
+beforeAll(() => {
+  // Radix's popper measures its content.
+  globalThis.ResizeObserver ??= class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  } as unknown as typeof ResizeObserver;
+});
+
+let root: Root | null = null;
+let el: HTMLElement;
+
+async function render(node: React.ReactNode) {
+  el = document.createElement('div');
+  document.body.append(el);
+  root = createRoot(el);
+  await act(async () => root!.render(<TooltipProvider>{node}</TooltipProvider>));
+}
+
+afterEach(async () => {
+  await act(async () => root?.unmount());
+  el.remove();
+  root = null;
+});
+
+const byText = (text: string, scope: ParentNode = document) =>
+  [...scope.querySelectorAll('button')].find((b) => b.textContent?.trim() === text) as HTMLButtonElement;
+
+async function type(input: HTMLInputElement, value: string) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+
+async function click(b: HTMLElement) {
+  await act(async () => b.click());
+}
+
+async function submit(input: HTMLInputElement) {
+  await act(async () => input.form!.requestSubmit());
+}
+
+describe('RangePanel', () => {
+  it('picks a preset, a typed span and an absolute range', async () => {
+    const onPick = vi.fn();
+    await render(<RangePanel range={{ kind: 'relative', seconds: 3600 }} window={W} zone="utc" onPick={onPick} />);
+    expect(byText('Last 1 hour').getAttribute('aria-pressed')).toBe('true');
+    await click(byText('Last 90 days'));
+    expect(onPick).toHaveBeenLastCalledWith({ kind: 'relative', seconds: 90 * 86400 });
+
+    const span = el.querySelector('#range-span') as HTMLInputElement;
+    await type(span, '3x');
+    await submit(span);
+    expect(el.querySelector('[role=alert]')?.textContent).toBe('Write a number and a unit: 90m, 3h, 2d.');
+    await type(span, '90m');
+    await submit(span);
+    expect(onPick).toHaveBeenLastCalledWith({ kind: 'relative', seconds: 5400 });
+
+    const from = el.querySelector('input[aria-label="From (UTC)"]') as HTMLInputElement;
+    const to = el.querySelector('input[aria-label="To (UTC)"]') as HTMLInputElement;
+    // Prefilled with the current window, in the zone of display.
+    expect([from.value, to.value]).toEqual(['2026-11-30 05:34:57', '2026-11-30 06:34:57']);
+    await type(from, '2026-11-29 00:00:00');
+    await type(to, '2026-11-30 00:00:00');
+    await submit(to);
+    expect(onPick).toHaveBeenLastCalledWith({ kind: 'absolute', after: Date.UTC(2026, 10, 29) / 1000, before: Date.UTC(2026, 10, 30) / 1000 });
+  });
+});
+
+describe('GoToPanel', () => {
+  it('opens the list inside the range and offers to widen outside it', async () => {
+    const go = { open: vi.fn(), widen: vi.fn() };
+    const range = { kind: 'relative', seconds: 3600 } as const;
+    await render(<GoToPanel range={range} window={W} zone="utc" nowMs={NOW} go={go} />);
+    const input = el.querySelector('#goto-time') as HTMLInputElement;
+
+    await type(input, '2026-11-30 06:00:00.25');
+    await submit(input);
+    expect(go.open).toHaveBeenCalledWith(`t:${Date.UTC(2026, 10, 30, 6) / 1000}250000000`);
+
+    await type(input, '2026-11-30 04:00:00');
+    await submit(input);
+    expect(el.querySelector('[data-testid=goto-refusal]')?.textContent).toContain('2026-11-30 04:00:00 UTC is before the start of the range.');
+    await click(byText('Widen the range to include it'));
+    const t = Date.UTC(2026, 10, 30, 4) / 1000;
+    expect(go.widen).toHaveBeenCalledWith({ kind: 'relative', seconds: 9360 }, `t:${t}000000000`);
+
+    await type(input, '2026-12-01 00:00:00');
+    await submit(input);
+    expect(el.querySelector('[data-testid=goto-refusal]')?.textContent).toContain('It is in the future');
+  });
+});
+
+describe('TimeBar', () => {
+  it('writes the range as a history step that Back undoes, and the zone without one', async () => {
+    window.history.replaceState(null, '', `/?v=1&fakenow=${NOW}`);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    await render(<TimeBar />);
+    const steps = window.history.length;
+
+    await click(byText('UTC'));
+    expect(new URLSearchParams(location.search).get('zone')).toBe('utc');
+    expect(window.history.length).toBe(steps);
+
+    await click(el.querySelector('[data-testid=range-button]') as HTMLElement);
+    await click(byText('Last 6 hours', document.querySelector('[data-testid=range-panel]')!));
+    expect(new URLSearchParams(location.search).get('range')).toBe('6h');
+    expect(window.history.length).toBe(steps + 1);
+    expect(el.querySelector('[data-testid=range-button]')?.textContent).toContain('Last 6 hours');
+    expect(el.querySelector('[data-testid=window]')?.textContent).toBe('2026-11-30 00:34:57 to 2026-11-30 06:34:57 UTC');
+
+    await act(async () => {
+      const popped = new Promise((r) => window.addEventListener('popstate', r, { once: true }));
+      window.history.back();
+      await popped;
+    });
+    expect(addressStore().get().address.range).toEqual({ kind: 'relative', seconds: 3600 });
+    expect(el.querySelector('[data-testid=range-button]')?.textContent).toContain('Last 1 hour');
+  });
+
+  it('goes to a time inside the range by writing the list anchor', async () => {
+    window.history.replaceState(null, '', `/?v=1&fakenow=${NOW}&zone=utc`);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    await render(<TimeBar />);
+    await click(byText('Go to time'));
+    const input = document.querySelector('#goto-time') as HTMLInputElement;
+    await type(input, '2026-11-30 06:30:00');
+    await submit(input);
+    expect(addressStore().get().address.anchor).toBe(`t:${Date.UTC(2026, 10, 30, 6, 30) / 1000}000000000`);
+    expect(document.querySelector('[data-testid=goto-panel]')).toBeNull();
+  });
+});
