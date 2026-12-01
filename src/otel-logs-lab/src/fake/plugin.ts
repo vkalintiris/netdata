@@ -65,7 +65,7 @@ const SUGGEST_FILES = 300;
 const FIELDS_FILES = 3000;
 
 export function dataOf(scenario: Scenario): DataName {
-  return scenario === 'small' || scenario === 'wide' ? scenario : 'default';
+  return scenario === 'small' || scenario === 'wide' || scenario === 'empty' ? scenario : 'default';
 }
 
 // ---------------------------------------------------------------------------
@@ -819,9 +819,28 @@ export function handle(raw: unknown, ctx: FakeContext): FakeReply {
     busyAttempts.delete(k);
   }
 
+  const reply = answer(raw, body.op, ctx, delayMs);
+  return ctx.scenario === 'drift' ? drifted(reply) : reply;
+}
+
+/** An answer that does not match the wire: an unknown member, and `status.complete` of the wrong type. */
+function drifted(reply: FakeReply): FakeReply {
+  if (reply.status !== 200) return reply;
+  try {
+    const body = JSON.parse(reply.body) as Record<string, unknown> & { status?: Record<string, unknown> };
+    if (body.status?.busy) return reply;
+    body.unexpected_member = true;
+    if (body.status) body.status.complete = String(body.status.complete);
+    return { ...reply, body: JSON.stringify(body) };
+  } catch {
+    return reply;
+  }
+}
+
+function answer(raw: unknown, op: unknown, ctx: FakeContext, delayMs: number): FakeReply {
   const ds = dataset(dataOf(ctx.scenario), ctx.seed);
   try {
-    switch (body.op) {
+    switch (op) {
       case 'rows':
         return json(200, timed(rows(ds, ctx, raw as RowsBody), delayMs), delayMs);
       case 'stats':
@@ -833,7 +852,7 @@ export function handle(raw: unknown, ctx: FakeContext): FakeReply {
       case 'record':
         return json(200, record(ds, ctx, raw as { id?: unknown }), delayMs);
       default:
-        return json(400, { error: { code: 'unknown_op', message: `no such operation: ${String(body.op)}`, at: '/op' } }, delayMs);
+        return json(400, { error: { code: 'unknown_op', message: `no such operation: ${String(op)}`, at: '/op' } }, delayMs);
     }
   } catch (e) {
     if (e instanceof BadRequest) return json(400, { error: { code: e.code, message: e.message, at: e.at } }, delayMs);

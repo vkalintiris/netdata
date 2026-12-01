@@ -232,6 +232,30 @@ describe('rows', () => {
     expect(r.rows.map((x: { id: string }) => x.id)).toEqual(all.slice(11, 14));
   });
 
+  it('the empty scenario: a node that never received logs answers every operation with nothing', () => {
+    const c = ctx({ scenario: 'empty' });
+    const ask = (body: object) => JSON.parse(handle(body, c).body);
+    const query = { ...W(24), where: [] };
+    expect(ask({ op: 'fields', after: 1, before: NOW_S + 1, limit: 1 }).fields).toEqual([]);
+    expect(ask({ op: 'rows', query, limit: 10, direction: 'backward' }).rows).toEqual([]);
+    const st = ask({ op: 'stats', query, timeline: { step: 3600, origin: 0 } });
+    expect(st.timeline.buckets).toEqual([]);
+    for (const [op, body] of [
+      ['fields', { op: 'fields', after: 1, before: NOW_S + 1, limit: 1 }],
+      ['rows', { op: 'rows', query, limit: 10, direction: 'backward' }],
+      ['stats', { op: 'stats', query, timeline: { step: 3600, origin: 0 } }],
+    ] as const)
+      expect(validateAnswer(op, ask(body))).toEqual([]);
+  });
+
+  it('the drift scenario: answers carry an unknown member and a member of the wrong type', () => {
+    const c = ctx({ scenario: 'drift' });
+    const body = JSON.parse(handle({ op: 'stats', query: { ...W(1), where: [] }, timeline: { step: 600, origin: 0 } }, c).body);
+    const problems = validateAnswer('stats', body);
+    expect(problems.some((p) => p.includes('unexpected_member'))).toBe(true);
+    expect(problems.some((p) => p.includes('complete'))).toBe(true);
+  });
+
   it('takes the anchor row or the instant\'s rows into the page when asked, in that direction only', () => {
     const query: Query = { ...W(2), where: [] };
     const all = scan(query);
