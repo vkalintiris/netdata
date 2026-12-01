@@ -1,26 +1,22 @@
 import { describe, expect, it } from 'vitest';
 import type { Condition, Row } from '../../api/wire';
-import { PINNED_DEFAULT } from '../../state/address';
 import type { LoadedRow, LoadedRows } from '../../state/rows';
 import {
-  coverageWords,
   filterValues,
   groupNames,
   hasConditionOn,
-  issueWords,
-  leftWords,
   loadedValues,
   percent,
-  pinsOf,
-  rowPaths,
+  placeOf,
+  presenceWords,
   sameSummary,
   selectSummary,
   selectionOf,
   serviceScope,
+  servicesInfo,
   servicesWords,
   sharedWords,
   summarize,
-  togglePin,
   type NamedField,
 } from './model';
 import { fieldLevel, shortName } from '../../lib/fieldpath';
@@ -39,14 +35,6 @@ describe('the loaded rows', () => {
     row('b', { level: null, fields: [['attributes.http.route', '/cart']] }, [['service.name', 'cart'], ['host.name', 'n1']]),
     row('c', { trace_id: 'ab', fields: [] }),
   ];
-
-  it('lists every path a row carries once, at its level', () => {
-    expect([...rowPaths(rows[0]!)].sort()).toEqual(
-      ['attributes.http.route', 'attributes.tag', 'body', 'level', 'resource.attributes.service.name', 'scope.name'].sort(),
-    );
-    // A record without a severity has no level.
-    expect(rowPaths(rows[1]!).has('level')).toBe(false);
-  });
 
   it('counts the rows that carry each field, most first, then by name', () => {
     expect(summarize(rows)).toEqual({
@@ -76,29 +64,6 @@ describe('the loaded rows', () => {
     expect(loadedValues(rows, 'attributes.tag')).toEqual({ n: 3, none: 2, values: [['a', 1], ['b', 1]] });
     expect(loadedValues(rows, 'resource.attributes.service.name')).toEqual({ n: 3, none: 0, values: [['checkout', 2], ['cart', 1]] });
     expect(loadedValues(rows, 'level')).toEqual({ n: 3, none: 1, values: [['info', 2]] });
-  });
-});
-
-describe('pins', () => {
-  it('shows level and the service always, and the other defaults when the range has them', () => {
-    const present = (p: string) => p === 'resource.attributes.host.name';
-    expect(pinsOf(PINNED_DEFAULT, present)).toEqual({
-      shown: ['level', 'resource.attributes.service.name', 'resource.attributes.host.name'],
-      absent: [],
-      isDefault: true,
-    });
-  });
-
-  it("names the user's pins that the range does not have", () => {
-    expect(pinsOf(['attributes.user.id', 'level'], () => false)).toEqual({ shown: ['level'], absent: ['attributes.user.id'], isDefault: false });
-    expect(pinsOf([], () => true)).toEqual({ shown: [], absent: [], isDefault: false });
-  });
-
-  it('keeps only the shown defaults when the user pins a first field', () => {
-    const shown = ['level', 'resource.attributes.service.name'];
-    expect(togglePin(PINNED_DEFAULT, shown, 'attributes.http.route')).toEqual([...shown, 'attributes.http.route']);
-    expect(togglePin(PINNED_DEFAULT, shown, 'level')).toEqual(PINNED_DEFAULT.filter((p) => p !== 'level'));
-    expect(togglePin(['a'], shown, 'b')).toEqual(['a', 'b']);
   });
 });
 
@@ -161,28 +126,28 @@ describe('words', () => {
     expect(percent(1, 0)).toBe('–');
   });
 
-  it('says the covered part in the unit of the window, as the chart does', () => {
-    const now = 1_764_633_600;
-    const w = { after: now - 90 * 86400, before: now };
-    expect(coverageWords(w, { after: now - 12 * 86400, before: now })).toBe('counted the newest 12 of 90 days');
-    expect(coverageWords(w, { after: now - 5 * 3600, before: now })).toBe('counted the newest 5 hours of 90 days');
-    expect(coverageWords({ after: now - 6 * 3600, before: now }, { after: now - 3600, before: now })).toBe('counted the newest 1 of 6 hours');
-    expect(coverageWords(w, null)).toBe('counted the newest 0 of 90 days');
-    expect(coverageWords(w, { after: now - 86400, before: now }, 'listed the fields of')).toBe('listed the fields of the newest 1 of 90 days');
+  it('says what "35 of 36 services" means for the service name itself', () => {
+    expect(servicesInfo('resource.attributes.service.name', 35, 36)).toEqual({
+      short: '1 unnamed',
+      long: 'one service sends records without a service name',
+    });
+    expect(servicesInfo('resource.attributes.service.name', 36, 36)).toEqual({ short: 'all', long: 'every one of the 36 services sends a name' });
+    expect(servicesInfo('attributes.http.route', 14, 36)).toEqual({ short: '14/36', long: 'in 14 of 36 services' });
   });
 
-  it('says how long is left', () => {
-    expect(leftWords(40_000)).toBe('about 40 s left');
-    expect(leftWords(180_000)).toBe('about 3 min left');
-  });
-
-  it("says a request's issues, leaving out another key's uncounted records", () => {
-    expect(issueWords({ kind: 'source_failed', files: 2 }, 'k')).toBe('2 files could not be read');
-    expect(issueWords({ kind: 'uncounted', key: 'other', records: 5, files: 1 }, 'k')).toBe(null);
-    expect(issueWords({ kind: 'uncounted', key: 'k', records: 5, files: 1 }, 'k')).toBe(
-      '5 records in 1 file could not be counted by value: the field has too many values there',
+  it("says the field's own total as matching records only when it is the page's total", () => {
+    const base = { carrying: 31_000, matches: 31_395, ownFilter: false, done: true, pageTotal: 31_395, held: false };
+    expect(presenceWords(base)).toBe('In 31,000 of 31,395 matching records (99%).');
+    expect(presenceWords({ ...base, pageTotal: 31_394 })).toBe(
+      'In 31,000 of 31,395 records (99%); counted later than the chart, which shows 31,394.',
     );
-    expect(issueWords({ kind: 'remote_unavailable', files: 1 }, null)).toBe('1 file is only in remote storage and was not read');
+    expect(presenceWords({ ...base, pageTotal: 31_400 })).toBe(
+      'In 31,000 of 31,395 records (99%); counted earlier than the chart, which shows 31,400.',
+    );
+    expect(presenceWords({ ...base, pageTotal: null })).toBe('In 31,000 of 31,395 matching records (99%).');
+    expect(presenceWords({ ...base, done: false, pageTotal: 1 })).toBe('In 31,000 of 31,395 records counted so far (99%).');
+    expect(presenceWords({ ...base, ownFilter: true, pageTotal: 5 })).toBe('In 31,000 of 31,395 records that match the other conditions (99%).');
+    expect(presenceWords({ ...base, held: true, pageTotal: 40_000 })).toBe('In 31,000 of 31,395 matching records (99%).');
   });
 
   it('says what else stop and continue act on', () => {
@@ -191,6 +156,25 @@ describe('words', () => {
     expect(sharedWords([t, v('a'), v('b'), v('c')], 'a')).toBe('also stops the chart and the counts of 2 other fields');
     expect(sharedWords([t, v('a')], 'a')).toBe('also stops the chart');
     expect(sharedWords([v('a')], 'a')).toBe(null);
+  });
+});
+
+describe('where an opened field shows its values', () => {
+  const where = (clicked?: 'loaded' | 'all') => ({
+    pinned: new Set(['level']),
+    loaded: new Set(['level', 'attributes.a']),
+    all: new Set(['level', 'attributes.a', 'attributes.b']),
+    clicked,
+  });
+
+  it('under its pin, else where it was opened, else the first list holding it, else under the pins', () => {
+    expect(placeOf('level', where('all'))).toBe('pinned');
+    expect(placeOf('attributes.a', where('all'))).toBe('all');
+    expect(placeOf('attributes.a', where())).toBe('loaded');
+    expect(placeOf('attributes.b', where('loaded'))).toBe('all');
+    expect(placeOf('attributes.c', where())).toBe('opened');
+    // All fields folded: the list does not hold it.
+    expect(placeOf('attributes.b', { ...where('all'), all: null })).toBe('opened');
   });
 });
 

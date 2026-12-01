@@ -8,9 +8,10 @@ import { useMemo, useState } from 'react';
 import type { MergedValues } from '../../api/parts';
 import { ValueMenu } from '../../components/ValueMenu';
 import { useAddress } from '../../state/store';
-import { useStatsValues, type SectionView } from '../../state/stats';
-import { useFieldsFrozen } from './frozen';
-import { filterValues, hasConditionOn, num, percent, plural, selectionOf, sharedWords, type Selection } from './model';
+import { num, plural } from '../../lib/coverage';
+import { useFrozenAt } from '../../state/live';
+import { useQuestionTotal, useStatsValues, type SectionView } from '../../state/stats';
+import { filterValues, hasConditionOn, percent, presenceWords, selectionOf, sharedWords, type Selection } from './model';
 import { PartStatus } from './PartStatus';
 import { LoadedDistribution, ValueSearch } from './Uncountable';
 
@@ -19,6 +20,10 @@ const FIRST = 10;
 const MORE = 50;
 
 type View = SectionView<MergedValues>;
+
+function isDone(v: View): boolean {
+  return v.state.kind === 'complete' || v.state.kind === 'incomplete';
+}
 
 function settled(v: View): boolean {
   const k = v.state.kind;
@@ -31,7 +36,7 @@ function settled(v: View): boolean {
  * (a new frozen time) registers it until its answer settles, then holds that.
  */
 function useValuesView(fieldKey: string): { view: View; held: boolean; refreshing: boolean } {
-  const frozen = useFieldsFrozen();
+  const frozen = useFrozenAt();
   const [hold, setHold] = useState<{ at: number; view: View } | null>(null);
   const fresh = frozen === null || hold?.at !== frozen;
   const live = useStatsValues(fresh ? fieldKey : null);
@@ -49,12 +54,14 @@ function useValuesView(fieldKey: string): { view: View; held: boolean; refreshin
 
 export function OpenedValues({ fieldKey }: { fieldKey: string }) {
   const { view, held, refreshing } = useValuesView(fieldKey);
+  // Registered with the values, so that without a chart the total travels in the same request.
+  const page = useQuestionTotal();
   const d = view.data;
   const uncountable = d !== null && (!d.countable || d.uncountableParts > 0);
   return (
     <div className="flex flex-col gap-1 border-l-2 border-line py-1 pl-2" data-testid="opened-values" data-key={fieldKey}>
       {refreshing ? <div className="text-xs text-muted">refreshing…</div> : null}
-      {d?.countable ? <Counted fieldKey={fieldKey} data={d} parts={view.parts} /> : null}
+      {d?.countable ? <Counted fieldKey={fieldKey} data={d} parts={view.parts} done={isDone(view)} held={held} pageTotal={page.done ? page.total : null} /> : null}
       {d && !d.countable ? (
         <div className="text-xs" data-testid="distinct-at-least">
           Cannot be counted: at least {plural(d.distinct_at_least, 'distinct value')}.
@@ -77,7 +84,22 @@ export function OpenedValues({ fieldKey }: { fieldKey: string }) {
   );
 }
 
-function Counted({ fieldKey, data, parts }: { fieldKey: string; data: Extract<MergedValues, { countable: true }>; parts: number }) {
+function Counted({
+  fieldKey,
+  data,
+  parts,
+  done,
+  held,
+  pageTotal,
+}: {
+  fieldKey: string;
+  data: Extract<MergedValues, { countable: true }>;
+  parts: number;
+  done: boolean;
+  held: boolean;
+  /** The page's total of matches when complete, else `null`. */
+  pageTotal: number | null;
+}) {
   const { w } = useAddress();
   const [term, setTerm] = useState('');
   const [shown, setShown] = useState(FIRST);
@@ -100,7 +122,7 @@ function Counted({ fieldKey, data, parts }: { fieldKey: string; data: Extract<Me
   return (
     <div className="flex flex-col gap-1">
       <div className="text-xs" data-testid="presence">
-        In {num(carrying)} of {plural(data.matches, 'matching record')} ({percent(carrying, data.matches)}).
+        {presenceWords({ carrying, matches: data.matches, ownFilter, done, pageTotal, held })}
       </div>
       {ownFilter ? (
         <div className="text-xs text-muted" data-testid="own-filter-note">
