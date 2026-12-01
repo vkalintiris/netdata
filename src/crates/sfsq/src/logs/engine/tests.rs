@@ -16,6 +16,9 @@
 //!   timestamp and cursor anchors inside a file, between files and on a
 //!   file's edge in both directions, so that the zero-match, far-side and
 //!   beyond-boundary skips all occur;
+//! - over several WAL tails whose rows interleave in time, the page built
+//!   from the rows each tail keeps for its candidates is the page built
+//!   from whole scans;
 //! - the same queries give the same complete result with one worker and
 //!   with several, run many times, and when several queries share a pool;
 //! - a panic while evaluating a source skips that source (the result is
@@ -712,5 +715,75 @@ fn a_query_cancelled_while_its_page_is_read_returns_no_rows() {
             "every source evaluated"
         );
         assert_same(&got, &without_rows(want), &format!("{workers} workers"));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tails that compete for the page
+// ---------------------------------------------------------------------------
+
+/// Tails keep only the rows of their page candidates. Over several tails
+/// whose rows interleave in time (out of stream order, with ties on one
+/// instant), a small page takes rows from some tails while others lose
+/// their place to later folds; the page must be the one built from whole
+/// scans, with one worker and with several.
+#[test]
+fn tails_holding_only_their_candidates_page_as_whole_scans_do() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut tails = Vec::new();
+    for t in 0..6usize {
+        let tail_dir = dir.path().join(format!("tail{t}"));
+        std::fs::create_dir(&tail_dir).unwrap();
+        let mut records = Vec::new();
+        for i in 0..40usize {
+            // Stream order is not time order, and every tail has a row on
+            // the shared instant at second 20.
+            let second = ((i * 7 + t * 3) % 40) as i64;
+            let nanos = if second == 20 { 0 } else { t as i64 * 1000 };
+            records.push((at(second, nanos), pairs(&format!("w{t}"), i, 3, false)));
+        }
+        let (path, range) = wal(&tail_dir, &records);
+        tails.push(WalTail {
+            file_seq: 100 + t as u64,
+            path,
+            range,
+        });
+    }
+    let sources = || {
+        let mut sources = Vec::new();
+        for tail in &tails {
+            sources.push(LogSource::Tail(WalTail {
+                file_seq: tail.file_seq,
+                path: tail.path.clone(),
+                range: tail.range,
+            }));
+        }
+        sources
+    };
+
+    let grid = sfst::Grid::new(at(0, 0), 10 * NS, 4);
+    let level = |value: &str| sfst::Filter::new().select("attributes.level", value);
+    let mut queries: Vec<LogsQuery> = Vec::new();
+    for direction in [Direction::Backward, Direction::Forward] {
+        for limit in [1, 3, 10, 500] {
+            let q = || {
+                LogsQueryBuilder::new(grid)
+                    .direction(direction)
+                    .limit(limit)
+            };
+            queries.push(q().build());
+            queries.push(q().filter(level("warn")).build());
+            queries.push(q().anchor(Anchor::Timestamp(at(20, 0))).build());
+            queries.push(q().anchor(Anchor::Timestamp(at(20, 1))).build());
+        }
+    }
+
+    for workers in [1, 4] {
+        let pool = Pool::new(workers);
+        for (i, query) in queries.iter().enumerate() {
+            let want = reference(&sources(), query);
+            let got = run_on_pool(&pool, sources(), query.clone());
+            assert_same(&got, &want, &format!("query {i}, {workers} workers"));
+        }
     }
 }

@@ -26,9 +26,13 @@
 //! page, and a source that owns page rows stays open until they are
 //! materialized — an SFST unlinked by retention mid-query still serves its
 //! rows. A source that fails to open is logged and contributes nothing
-//! ([`open`](super::open)). What a query holds therefore does not grow with
-//! its source count beyond the statistics accumulators (one per worker)
-//! and at most `limit + 1` open files.
+//! ([`open`](super::open)). A WAL tail's scan is dropped when its
+//! evaluation ends; a tail that owns a cursor keeps only the rows of its
+//! page candidates (at most `limit + 1`) that are not already beyond the
+//! running page's boundary. What a query holds therefore does not grow
+//! with its source count beyond the statistics accumulators (one per
+//! worker), at most `limit + 1` open files and at most `limit + 1` kept
+//! rows per tail of those owning a cursor.
 //!
 //! # Why the result does not depend on which worker finishes first
 //!
