@@ -44,11 +44,17 @@ const NS: u64 = 1_000_000_000;
 /// its body.
 struct Rec {
     at: u64,
+    /// Nanoseconds past `at`.
+    ns: u64,
     attributes: Vec<(&'static str, Av)>,
 }
 
 fn rec(at: u64, attributes: Vec<(&'static str, Av)>) -> Rec {
-    Rec { at, attributes }
+    Rec {
+        at,
+        ns: 0,
+        attributes,
+    }
 }
 
 fn s(text: &str) -> Av {
@@ -104,7 +110,7 @@ fn write_wal(stream: &ServiceStream, frames: Vec<Vec<Rec>>) -> (PathBuf, u64, u6
         let log_records = records
             .into_iter()
             .map(|r| LogRecord {
-                time_unix_nano: (T + r.at) * NS,
+                time_unix_nano: (T + r.at) * NS + r.ns,
                 body: Some(AnyValue {
                     value: Some(s("a message")),
                 }),
