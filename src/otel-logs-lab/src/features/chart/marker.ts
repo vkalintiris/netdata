@@ -1,28 +1,8 @@
 // The instant the chart marks (design 3.3): the row hovered in the list, else the row the record panel
-// shows. The rows store (`state/rows.ts`) has no hovered row yet; `setHoveredRow` is a local adapter the
-// list can call until the store carries it.
+// shows; both from the rows store.
 
-import { useSyncExternalStore } from 'react';
-import { isNanosText, nanosToMillis } from '../../api/wire';
-import { rowsStore, useLoadedRows, type LoadedRows } from '../../state/rows';
-
-let hovered: string | null = null;
-const listeners = new Set<() => void>();
-
-/** The `t` (nanoseconds as text) of the hovered row, or `null` when none is. */
-export function setHoveredRow(t: string | null): void {
-  if (t === hovered) return;
-  hovered = t;
-  for (const l of [...listeners]) l();
-}
-
-const subscribe = (l: () => void) => {
-  listeners.add(l);
-  return () => {
-    listeners.delete(l);
-  };
-};
-const get = () => hovered;
+import { isNanosText, nanosToMillis, type NanosText } from '../../api/wire';
+import { rowsStore, useHovered, useLoadedRows, type LoadedRows } from '../../state/rows';
 
 /** The instant of the open record among the loaded rows, as nanoseconds text. */
 export function currentInstant(s: LoadedRows): string | null {
@@ -31,11 +11,15 @@ export function currentInstant(s: LoadedRows): string | null {
   return i === null ? null : (s.rows[i]?.row.t ?? null);
 }
 
-/** The instant to mark, in seconds (fractional), or `null`. */
-export function useMarkedInstant(): number | null {
-  const h = useSyncExternalStore(subscribe, get, get);
-  const current = currentInstant(useLoadedRows());
-  const t = h ?? current;
+/** Nanoseconds text to seconds (fractional); `null` for anything else. */
+export function secondsOfNanos(t: NanosText | null): number | null {
   if (t === null || !isNanosText(t)) return null;
   return nanosToMillis(BigInt(t)) / 1000;
+}
+
+/** The instant to mark, in seconds (fractional), or `null`. */
+export function useMarkedInstant(): number | null {
+  const hovered = useHovered();
+  const current = currentInstant(useLoadedRows());
+  return secondsOfNanos(hovered?.t ?? current);
 }

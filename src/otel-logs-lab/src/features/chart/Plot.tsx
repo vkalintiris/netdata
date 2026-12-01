@@ -30,6 +30,9 @@ interface Live extends PlotProps {
   marked: number | null;
 }
 
+/** The least height of a bar that is not zero, in CSS pixels. */
+export const MIN_PX = 2;
+
 function css(name: string): string {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || '#888';
 }
@@ -98,7 +101,13 @@ function draw(u: uPlot, p: Live): void {
     const bx = x0 + gap / 2;
     const bw = Math.max(dpr, w - gap);
     ctx.globalAlpha = b.partial ? 0.5 : 1;
-    if (m.partition) {
+    const tiny = b.count > 0 && bottom - y(b.count) < MIN_PX * dpr;
+    if (tiny) {
+      // A bar that is not zero stays visible: at least two pixels, in its largest series' colour.
+      const big = b.values.reduce((best, v, i) => (v > (b.values[best] ?? 0) ? i : best), 0);
+      ctx.fillStyle = m.partition ? m.series[big]!.color : muted;
+      ctx.fillRect(bx, bottom - MIN_PX * dpr, bw, MIN_PX * dpr);
+    } else if (m.partition) {
       let acc = 0;
       b.values.forEach((v, i) => {
         if (v <= 0) return;
@@ -115,7 +124,7 @@ function draw(u: uPlot, p: Live): void {
       ctx.fillRect(bx, yTop, bw, bottom - yTop);
     }
     ctx.globalAlpha = 1;
-    if (b.partial && b.count > 0) {
+    if (b.partial && b.count > 0 && !tiny) {
       // Partial is also drawn as a dashed outline, not only by a lighter colour.
       ctx.setLineDash([2 * dpr, 2 * dpr]);
       ctx.strokeStyle = fg;

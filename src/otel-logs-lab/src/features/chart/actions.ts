@@ -1,9 +1,7 @@
-// The chart's writes to parameters other features own. `state/actions.ts` has no named action for them yet;
-// these are local adapters until it does (`setRange(after, before)` for the time feature's `range`,
-// `openListAt(anchor)` for the list's `anchor`).
+// What the chart's zoom and bars write, worked out before the shared actions (`zoomAsHistoryStep`,
+// `openListAt` in `state/actions.ts`) write it.
 
-import type { Seconds, Window } from '../../api/wire';
-import { addressStore } from '../../state/store';
+import type { Window } from '../../api/wire';
 import type { Edge } from './grid';
 
 /**
@@ -22,13 +20,4 @@ export function zoomRange(a: number, b: number, w: Window): Window | null {
 export function anchorFor(bar: Edge, order: 'newest' | 'oldest'): string {
   const ns = order === 'oldest' ? BigInt(bar.start) * 1_000_000_000n : BigInt(bar.end) * 1_000_000_000n - 1n;
   return `t:${ns}`;
-}
-
-/** Zoom: an absolute range, a step of the browser's history, so "back" returns. */
-export function setRange(after: Seconds, before: Seconds): void {
-  addressStore().set('time', { range: { kind: 'absolute', after, before } });
-}
-
-export function openListAt(anchor: string): void {
-  addressStore().set('list', { anchor });
 }

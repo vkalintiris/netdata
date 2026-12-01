@@ -1,12 +1,11 @@
 // The chart's numbers as a table (design 3.3), and as CSV. It is also the chart's accessible form: every
-// number is here, and each bar can open the list from the keyboard.
+// number is here, and each bar can open the list from the keyboard. Numbers are plain digits, to be copied.
 
 import { Dialog, DialogClose, DialogContent, DialogTrigger } from '../../components/ui/Dialog';
 import type { Window } from '../../api/wire';
 import type { Zone } from '../../lib/time';
 import { csvFileName, tableHeader, tableRows, toCsv } from './csv';
 import type { ChartModel } from './model';
-import { number } from './words';
 
 function download(text: string, name: string): void {
   const url = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }));
@@ -43,7 +42,7 @@ export function TableView({
           <button type="button" className="rounded border border-line px-2 py-0.5" onClick={() => download(toCsv(model, zone), csvFileName(window, by))}>
             Download CSV
           </button>
-          <span className="text-muted">Empty cells are not counted yet.</span>
+          <span className="text-muted">blank cells: not counted yet</span>
         </div>
         <table className="w-full text-xs tabular-nums" data-testid="chart-table">
           <thead>
@@ -63,8 +62,8 @@ export function TableView({
               <tr key={i} className="odd:bg-bg">
                 <td className="whitespace-nowrap px-1">{r.start}</td>
                 <td className="whitespace-nowrap px-1">{r.end}</td>
-                <td className="px-1 text-right">{r.count === null ? '' : number(r.count)}</td>
-                {withSeries ? r.values.map((v, j) => <td key={j} className="px-1 text-right">{v === null ? '' : number(v)}</td>) : null}
+                <td className="px-1 text-right">{r.count === null ? '' : String(r.count)}</td>
+                {withSeries ? r.values.map((v, j) => <td key={j} className="px-1 text-right">{v === null ? '' : String(v)}</td>) : null}
                 <td className="px-1">{r.partial ? 'partial' : ''}</td>
                 <td className="px-1">{r.counted}</td>
                 <td className="px-1">{r.growing ? 'may still grow' : ''}</td>

@@ -17,9 +17,10 @@ Read the console at every step: an error there fails the step.
      `–`) and its name, and the count. The counts of the legend add up to the total.
    - The bars are stacked in the levels' colours. The first and the last bar are lighter and have a dashed
      outline (partial: the range starts and ends inside them).
-   - Under the chart: "counted all 3 days". Below it, lines in amber that start with "incomplete:", for
-     example "2 files could not be read" and "… only in remote storage could not be fetched". The words
-     "counting" and "incomplete" never appear on the same line.
+   - Under the chart: "counted all 3 days". Below it, lines in amber that say what they cover:
+     "incomplete, in the counted range (all 3 days): 2 files could not be read" and "… only in remote
+     storage could not be fetched". While counting, the parenthesis reads "(the newest … of 3 days)". The
+     words "counting" and "incomplete" never appear on the same line.
    - The newest part of the range has a light tint, a dashed line at its older edge and the words "may
      still grow" (the fake's `settled_before` is 24 hours before its clock).
 2. Hover over a bar.
@@ -74,30 +75,49 @@ Read the console at every step: an error there fails the step.
    - The shared value menu: Include, Exclude, Only this, Copy value. "Include" adds a condition chip for that
      service; the chart counts again.
    - "other" has no menu; its tooltip says it is the values beyond the top eight, added together.
-4. Open `BASE/?v=1&fakenow=1796020496789&range=THREE&zone=utc&by=attributes.user.id`.
-   - The legend ends with "other", "no value" and "not counted" (with "×").
-   - Under the chart: "incomplete: … records in … files could not be counted by user.id (the series "not
-     counted")".
-   - A note says the answer lists at most 200 values of user.id per bar, and the series are drawn as lines
-     over a neutral total bar, not stacked.
-5. Open `BASE/?v=1&fakenow=1796020496789&range=24h&zone=utc&by=body.tags`.
+4. Beside "by service.name ▾", a group "8 | 16 | 32" with "8" pressed. Click "16".
+   - The legend shows sixteen services, numbered 1 to 16 (colours repeat after eight; the numbers tell them
+     apart), and "other" is smaller. The chart asks nothing (the request counter does not grow).
+   - With "by level" the group is not shown.
+5. Open `BASE/?v=1&fakenow=1796020496789&range=THREE&zone=utc&by=attributes.user.id`.
+   - The legend ends with "other", "no value", "values not listed" (with "…") and "not counted" (with "×").
+     The tooltip of "values not listed" says the answer lists at most 200 values per bar.
+   - The bars are stacked (no note about lines), and the legend's counts add up to the total.
+   - Under the chart: "incomplete, in the counted range (all 3 days): … records in … files could not be
+     counted by user.id: …".
+6. Open the menu of a level in the legend (by level), for example "warn".
+   - It offers "This level and above" (not for "fatal", "unknown severity" or "no severity"). Choosing it
+     adds the chip "level is at least warn"; the chart counts again with warn, error and fatal.
+7. Open `BASE/?v=1&fakenow=1796020496789&range=24h&zone=utc&by=body.tags`.
    - A note says a record can have several values of tags and is counted under each; the series are lines
      over the total, not stacked.
 
-## 5. Buckets and zones over 90 days
+## 5. Buckets and zones over long ranges
 
-1. Open `BASE/?v=1&fakenow=1796020496789&range=90d&zone=utc`.
+The number of bars stays between about 60 and 180 (one bar per 5 px of the chart). Bars longer than an hour
+are 2, 3, 6 or 12 hours of the zone's clock, or days, always starting at the zone's midnight.
+
+1. Open `BASE/checks/narrow.html?width=700&height=900&url=/?v=1%26fakenow=1796020496789%26range=90d%26zone=utc`.
    - The chart draws one bar per UTC day (about 91 bars; data only in the last three).
-   - Open "Table": each row is a whole UTC day, 00:00:00 to 00:00:00 the next day, except the first and
-     the last, which are marked "partial".
-2. Click "Local".
+   - Open "Table": each row is a whole UTC day, 00:00:00 to 00:00:00 the next day; the last is marked
+     "partial".
+2. In that frame, click "Local".
    - The bars are local days. In the table, the row of 2026-10-25 reads
      "2026-10-25 00:00:00 UTC+03:00" to "2026-10-26 00:00:00 UTC+02:00": a 25-hour day, the change of the
      clock included.
-3. Resize the window slowly (or open the narrow page, section 8).
+3. Open `BASE/?v=1&fakenow=1796020496789&range=90d&zone=utc` with the chart wider than 920 px.
+   - The bars are half days (00:00 to 12:00 and 12:00 to 24:00 UTC in the table): about 180 bars.
+4. Open `BASE/?v=1&fakenow=1796020496789&range=7d&zone=utc`, then the same in the narrow frame at 700 px.
+   - Wide (chart over 840 px): hourly bars (169). Narrow: bars of 2 hours (85), starting at even hours;
+     never a jump to 8 day bars.
+5. Resize the window slowly.
    - The plot follows the width at once. The fake's request counter grows at most once after the resize
-     stops, and only when the number of bars changes by a real step; dragging the window edge back and
-     forth a few pixels asks nothing.
+     stops, and only when the bar length changes by a real step; dragging the window edge back and forth a
+     few pixels asks nothing.
+6. One match on a long chart: open `BASE/?v=1&fakenow=1796020496789&range=7d&zone=utc`, open a record in
+   the list, and use "logs of this trace" (or include its `trace_id`), then set the range back to 7 days.
+   - The few matching bars are visible: every bar that is not zero is at least two pixels high, also beside
+     tall bars in other ranges. Hovering it gives its count (1 or 2).
 
 ## 6. The list and the chart point at each other
 
@@ -109,14 +129,16 @@ Read the console at every step: an error there fails the step.
 3. Open a record from the list.
    - A blue vertical line marks the record's instant on the chart.
 4. Hover rows of the list.
-   - The line follows the hovered row, when the list calls the chart's `setHoveredRow` (or the shared
-     store gains a hovered row). Without that, only the open record is marked.
+   - The line follows the hovered row (the rows store's hovered row, set by the list); when no row is
+     hovered it returns to the open record's instant, or goes.
 
 ## 7. The table and the CSV
 
 1. Click "Table".
    - A dialog "Matches over time": one row per bar, start and end with the zone's offset, the count, one
      column per series, "partial", "counted" (yes, partly, not yet) and "may still grow".
+   - Numbers are plain digits (12345, no thousands separators), to be copied. Above the table: "blank
+     cells: not counted yet".
    - Each row has a "list" button: it opens the list at that bar, like a click on the bar, from the
      keyboard.
 2. Click "Download CSV".
@@ -125,7 +147,21 @@ Read the console at every step: an error there fails the step.
 3. In the slow scenario, open the table while counting.
    - Bars not yet counted read "not yet" and their numbers are empty, not 0.
 
-## 8. Failing, busy, themes, narrow
+## 8. Live
+
+1. Open `BASE/?v=1&range=15m&zone=utc` (no `fakenow`: live needs the clock to move) and turn live on in the
+   bar.
+   - Under the chart: "following live: the chart covers <start> – <end> UTC; as of <time>". The end and
+     "as of" move forward at each poll of the live feature (every few seconds), never stuck for minutes.
+   - New bars appear at the right; bars that left the 15 minutes disappear at the left, whole. The first
+     bar may start before the 15 minutes (it is kept whole); the line's start names where it starts.
+   - The total is a plain number for the range the line names, and grows as records arrive.
+2. Pause live.
+   - The "following live" line stays with its last "as of"; nothing moves.
+3. If the line never appears while live: the live feature does not yet ask the chart's head
+   (`refreshHead`); note it in the walk.
+
+## 9. Failing, busy, themes, narrow
 
 1. Open `BASE/?v=1&fakenow=1796020496789&range=THREE&zone=utc&fake=failing`.
    - The first part shows. Then the line reads "failed: The agent answered HTTP 500: … ; counted the newest
