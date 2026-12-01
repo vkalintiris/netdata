@@ -257,6 +257,29 @@ fn install_remote(
     crate::test_helpers::track_catalog_entry(tr, "default", entry);
 }
 
+/// The sealed file of the write-ahead file of `stream` at `seq`, made by the
+/// indexing from its bytes and tracked: it wins over the write-ahead file.
+fn seal_installed(tr: &mut TenantRegistries, stream: &ServiceStream, seq: u64) {
+    let id = file_id(stream, seq);
+    let reg = tr.get_or_create(&TenantId::from("default"));
+    let wal = reg.wal.file_path(id);
+    let len = std::fs::metadata(&wal).unwrap().len();
+    let (summary, bytes) = seal(&wal, len);
+    let path = reg.sfst.file_path(id);
+    std::fs::write(&path, &bytes).unwrap();
+    reg.sfst.track(id, ByteSize(bytes.len() as u64), summary);
+}
+
+/// A write-ahead file sealed as the ledger seals it, through to the end:
+/// the sealed file tracked, the write-ahead file unlinked and its entry
+/// removed (the cleaner's confirmation).
+fn seal_and_unlink(tr: &mut TenantRegistries, stream: &ServiceStream, seq: u64) {
+    seal_installed(tr, stream, seq);
+    let reg = tr.get_or_create(&TenantId::from("default"));
+    std::fs::remove_file(reg.wal.file_path(file_id(stream, seq))).unwrap();
+    reg.wal.remove_by_seq(seq);
+}
+
 fn registries() -> TenantRegistries {
     TenantRegistries::new(
         tempfile::tempdir().unwrap().keep(),
@@ -1382,5 +1405,6 @@ async fn a_continuation_of_another_question_is_refused() {
 
 mod record;
 mod rows;
+mod stage;
 mod stats;
 mod suggest;

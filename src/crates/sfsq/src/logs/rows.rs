@@ -1051,7 +1051,8 @@ fn read_file(
 
     let tail = match &source.tail {
         Some(tail) => {
-            let scan = WalScan::scan_flattened_range_with_ids(&tail.path, tail.range)
+            let scan = tail
+                .scan(true)
                 .map_err(|e| format!("{}: the write-ahead tail: {e}", tail.path.display()))?;
             let found = plan
                 .evaluate_tail(&scan)

@@ -144,9 +144,19 @@ impl Reader {
         Self::open_inner(path, range.start(), Some(range.end()))
     }
 
-    fn open_inner(path: &Path, start: u64, end: Option<u64>) -> Result<Self> {
-        let file = File::open(path)?;
+    /// [`open_range`](Self::open_range) over a file already open, read from
+    /// its start whatever its cursor: a caller that holds the file keeps
+    /// reading it after its path is unlinked.
+    pub fn open_range_file(mut file: File, range: FrameRange) -> Result<Self> {
+        file.seek(SeekFrom::Start(0))?;
+        Self::open_file(file, range.start(), Some(range.end()))
+    }
 
+    fn open_inner(path: &Path, start: u64, end: Option<u64>) -> Result<Self> {
+        Self::open_file(File::open(path)?, start, end)
+    }
+
+    fn open_file(file: File, start: u64, end: Option<u64>) -> Result<Self> {
         // Validate the durable bound against the physical file: it must
         // actually be present on disk. (Unbounded reads have nothing to
         // validate — they stop at EOF.)
@@ -168,7 +178,7 @@ impl Reader {
         // (we don't know the boundaries without reading), but alignment
         // is necessary, and a dev-time assert catches the obvious misuse.
         debug_assert!(
-            start == HEADER_SIZE as u64 || start % FRAME_ALIGNMENT as u64 == 0,
+            start == HEADER_SIZE as u64 || start.is_multiple_of(FRAME_ALIGNMENT as u64),
             "start offset {start} is not frame-aligned"
         );
 
