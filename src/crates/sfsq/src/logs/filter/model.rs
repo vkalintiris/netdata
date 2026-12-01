@@ -170,11 +170,16 @@ pub(super) struct PlannedText {
     pub(super) matcher: sfst::PlanMatcher,
 }
 
+/// What a key of a condition names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum KeyKind {
+pub enum KeyKind {
+    /// A stored path: `attributes.<k>`, `body`, `severity_text`, ...
     Field,
+    /// The per-row trace id column.
     TraceId,
+    /// The per-row span id column.
     SpanId,
+    /// The derived level.
     Level,
 }
 
@@ -188,7 +193,8 @@ enum Family {
     UpperBound,
 }
 
-fn key_kind(key: &str) -> Option<KeyKind> {
+/// What `key` names, or `None` when it is not a key a query can use.
+pub fn key_kind(key: &str) -> Option<KeyKind> {
     match key {
         "trace_id" => return Some(KeyKind::TraceId),
         "span_id" => return Some(KeyKind::SpanId),
