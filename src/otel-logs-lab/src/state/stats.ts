@@ -29,6 +29,10 @@ import {
 import { usePartsEnv } from '../api/useParts';
 import type { Issue, Query, StatsRequest, TimelineAnswer, TimelineRequest, Window } from '../api/wire';
 import { useQuery } from './query';
+import { outcomeOf, outcomeStore } from './outcome';
+
+/** A key's merged values when they could be counted. */
+export type CountedValues = Extract<MergedValues, { countable: true }>;
 
 /** A section of a `stats` request. */
 export type StatsSection = { timeline: TimelineRequest } | { values: string };
@@ -120,6 +124,8 @@ export interface CoordinatorOptions {
   clock?: Clock;
   /** Scheduling of the flush after registrations; tests may pass their own. */
   schedule?: (fn: () => void) => void;
+  /** Publish outcomes to `state/outcome.ts` (the page's coordinator does; tests may turn it off). */
+  publishOutcome?: boolean;
 }
 
 export class StatsCoordinator {
@@ -132,8 +138,10 @@ export class StatsCoordinator {
   private views = new Map<string, { snap: PartsSnapshot<StatsAcc> | null; group: Group | null; question: string | null; view: SectionView<unknown> }>();
   private readonly now: () => number;
   private readonly schedule: (fn: () => void) => void;
+  private readonly publishes: boolean;
 
   constructor(private readonly opts: CoordinatorOptions) {
+    this.publishes = opts.publishOutcome ?? true;
     this.now = opts.clock ? () => opts.clock!.now() : () => performance.now();
     // Wrapped: a browser refuses `queueMicrotask` called as a method of another object.
     this.schedule = opts.schedule ?? ((fn) => queueMicrotask(fn));
@@ -196,6 +204,17 @@ export class StatsCoordinator {
     this.query = null;
     this.question = null;
     this.emit();
+  }
+
+  /**
+   * The counted values of a key that some consumer has open, or `null`: read-only, it registers nothing
+   * (the query bar's completion offers them).
+   */
+  countedValues(key: string): CountedValues | null {
+    const k = sectionKey({ values: key });
+    if (!this.registered.has(k)) return null;
+    const data = this.view<MergedValues>(k).data;
+    return data && data.countable ? data : null;
   }
 
   // -- internals --
@@ -311,9 +330,27 @@ export class StatsCoordinator {
   }
 
   private emit(): void {
+    this.publishOutcome();
     for (const l of [...this.listeners]) l();
   }
+
+  /** What the statistics' answers say about the query, for the query bar (`state/outcome.ts`). */
+  private publishOutcome(): void {
+    if (!this.publishes) return;
+    if (!this.query) return outcomeStore.publish(OUTCOME_SOURCE, null);
+    const searched = new Set<string>();
+    let refused: ReturnType<typeof outcomeOf>['refusal'] = null;
+    for (const g of this.groups) {
+      const snap = g.runner.getSnapshot();
+      const o = outcomeOf(this.query, snap);
+      for (const s of o.searched) searched.add(s);
+      refused ??= o.refusal;
+    }
+    outcomeStore.publish(OUTCOME_SOURCE, { query: this.query, searched: [...searched].sort(), refusal: refused });
+  }
 }
+
+const OUTCOME_SOURCE = 'stats';
 
 // ---------------------------------------------------------------------------
 // React
@@ -370,6 +407,17 @@ function pendingFor(question: string): SectionView<never> {
 export function useStatsTimeline(timeline: TimelineRequest | null): SectionView<TimelineAnswer> {
   const t = timeline ? { step: timeline.step, origin: timeline.origin, ...(timeline.by !== undefined ? { by: timeline.by } : {}) } : null;
   return useSection<TimelineAnswer>(t ? { timeline: t } : null);
+}
+
+/**
+ * The counted values of a key when some consumer has the field open, else `null`. Registers nothing, so it
+ * never causes a request.
+ */
+export function useCountedValues(key: string | null): CountedValues | null {
+  const c = useCoordinator();
+  const question = questionKeyOf(useQuery());
+  const read = () => (key && c.view(sectionKey({ values: key })).question === question ? c.countedValues(key) : null);
+  return useSyncExternalStore(c.subscribe, read, read);
 }
 
 /** The values of one field; `null` asks nothing. */

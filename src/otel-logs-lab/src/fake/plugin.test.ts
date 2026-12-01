@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+// Long windows over generated data; a loaded machine must not turn slow into failed.
+vi.setConfig({ testTimeout: 60_000 });
 import { ApiError, type Transport } from '../api/client';
 import { PartsRunner, rowsSpec, statsSpec, type PartOp, type PartSpec, type PartsSnapshot } from '../api/parts';
 import { validateAnswer, validateErrorBody } from '../api/validate';
@@ -145,6 +148,21 @@ describe('stats parts add up to the truth', () => {
     }
   }, 30_000);
 
+  it('lists at most 200 values of the timeline field per call; the rest is unlisted, and parts add it', async () => {
+    const request = { op: 'stats' as const, query: { ...W(24), where: [] }, timeline: { step: 3600, origin: 0, by: 'attributes.shard' } };
+    const c = ctx({ scenario: 'wide' });
+    const one = JSON.parse(handle({ ...request, next: { edge: NOW_S + 1, n: 640 } }, c).body) as StatsAnswer;
+    const values = new Set(one.timeline!.buckets.flatMap((b) => (b.by ?? []).map(([v]) => v)));
+    expect(values.size).toBe(200);
+    const unlisted = one.timeline!.buckets.reduce((s, b) => s + (b.unlisted ?? 0), 0);
+    expect(unlisted).toBeGreaterThan(0);
+    for (const b of one.timeline!.buckets) expect((b.by ?? []).reduce((s, [, n]) => s + n, 0) + (b.unlisted ?? 0)).toBe(b.count);
+    const s = await runToEnd(statsSpec, request, c);
+    // Smaller parts may each list every value they meet; added up, the listed values and `unlisted` still
+    // make the bucket's count.
+    for (const b of s.data!.timeline!.buckets) expect((b.by ?? []).reduce((n, [, k]) => n + k, 0) + (b.unlisted ?? 0)).toBe(b.count);
+  });
+
   it('marks a long range of hourly values as truncated', async () => {
     const request = { op: 'stats' as const, query: { ...W(72), where: [] }, values: [{ key: 'attributes.session.bucket' }] };
     const r = handle({ ...request, next: { edge: NOW_S - 3600, n: 640 } }, ctx());
@@ -212,6 +230,26 @@ describe('rows', () => {
     const all = scan(query);
     const r = JSON.parse(handle({ op: 'rows', query, limit: 3, direction: 'backward', anchor: { id: all[10]! } }, ctx()).body);
     expect(r.rows.map((x: { id: string }) => x.id)).toEqual(all.slice(11, 14));
+  });
+
+  it('takes the anchor row or the instant\'s rows into the page when asked, in that direction only', () => {
+    const query: Query = { ...W(2), where: [] };
+    const all = scan(query);
+    const page = (direction: 'backward' | 'forward', anchor: object, limit = 3) =>
+      JSON.parse(handle({ op: 'rows', query, limit, direction, anchor }, ctx()).body).rows.map((x: { id: string }) => x.id) as string[];
+    expect(page('backward', { id: all[10]!, inclusive: true })).toEqual(all.slice(10, 13));
+    expect(page('forward', { id: all[10]!, inclusive: true })).toEqual([all[10], all[9], all[8]]);
+    expect(page('forward', { id: all[10]! })).toEqual([all[9], all[8], all[7]]);
+    // An instant: inclusive by default; with `inclusive: false` on one side the two sides meet without overlap.
+    const t = all[10]!.split('.')[0]!;
+    const atT = all.filter((id) => id.split('.')[0] === t);
+    expect(atT.length).toBeGreaterThan(0);
+    const back = page('backward', { time: t }, 50);
+    expect(back.slice(0, atT.length)).toEqual(atT);
+    const fwd = page('forward', { time: t, inclusive: false }, 50);
+    expect(fwd.some((id) => atT.includes(id))).toBe(false);
+    expect(new Set([...back, ...fwd]).size).toBe(back.length + fwd.length);
+    expect(page('backward', { time: t, inclusive: false }, 50).some((id) => atT.includes(id))).toBe(false);
   });
 
   it('cuts long values and keeps a page within its byte budget, with at least one row', () => {

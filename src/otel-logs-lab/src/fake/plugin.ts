@@ -48,6 +48,8 @@ export interface FakeReply {
 export const MANY = 32;
 /** Value keys one `stats` request may ask (the plugin's limit). */
 export const MAX_VALUE_KEYS = 32;
+/** Values of `timeline.by` one call lists (the plugin's limit); records of other values are `unlisted`. */
+export const BY_VALUES = 200;
 /** Values per key in one part (2.4). */
 export const VALUES_CAP = 1000;
 /** The ingest's acceptance age: records may still arrive this long after their time. */
@@ -303,11 +305,31 @@ function computeStats(
 
   const out: { timeline?: StatsAnswer['timeline']; values?: ValuesAnswer[]; issues: Issue[] } = { issues };
   if (tl) {
+    // As the plugin: at most BY_VALUES values of `by` per call, the most frequent; the rest are `unlisted`.
+    const totals = new Map<string, Count>();
+    for (const b of buckets.values())
+      for (const [k, c] of b.by) totals.set(k, [c[0], (totals.get(k)?.[1] ?? 0) + c[1]]);
+    const listCap = Number.isFinite(cap) ? BY_VALUES : Number.POSITIVE_INFINITY;
+    const listed = new Set(
+      [...totals.entries()]
+        .sort(([, x], [, y]) => byCount(x, y))
+        .slice(0, listCap)
+        .map(([k]) => k),
+    );
     const list: Bucket[] = [...buckets.entries()]
       .sort(([a], [b]) => a - b)
       .map(([start, b]) => {
         const bucket: Bucket = { start: Math.max(start, after), end: Math.min(start + tl.step, before), count: b.count };
-        if (tl.by) bucket.by = [...b.by.values()].sort(byCount).slice(0, 200);
+        if (tl.by) {
+          let unlisted = 0;
+          const by: Count[] = [];
+          for (const [k, c] of b.by) {
+            if (listed.has(k)) by.push(c);
+            else unlisted += c[1];
+          }
+          bucket.by = by.sort(byCount);
+          if (unlisted > 0) bucket.unlisted = unlisted;
+        }
         if (b.uncounted > 0) bucket.uncounted = b.uncounted;
         return bucket;
       });
@@ -401,7 +423,7 @@ interface RowsBody {
   query: unknown;
   limit: number;
   direction: 'backward' | 'forward';
-  anchor?: { id?: string; time?: string };
+  anchor?: { id?: string; time?: string; inclusive?: boolean };
   max_bytes?: number;
   next?: { edge?: number; after_id?: string; cover: number };
 }
@@ -440,17 +462,26 @@ function rows(ds: Dataset, ctx: FakeContext, body: RowsBody): RowsAnswer {
     } else if (Number.isInteger(nx.edge)) {
       bound = { t: BigInt(nx.edge!) * NS_PER_S, svc: -1, rank: -1 };
     } else throw new BadRequest('invalid_next', 'next is not a continuation of this query', '/next');
-  } else if (body.anchor?.id !== undefined) {
-    const p = parseId(body.anchor.id);
-    if (!p) throw new BadRequest('invalid_anchor', 'no such row id', '/anchor/id');
-    bound = p;
-    cover = back ? tSecOf(p.t) + 1 : tSecOf(p.t);
-  } else if (body.anchor?.time !== undefined) {
-    if (!/^\d{1,25}$/.test(body.anchor.time)) throw new BadRequest('invalid_anchor', 'time is nanoseconds as a decimal string', '/anchor/time');
-    const t = BigInt(body.anchor.time);
-    // An instant is inclusive: the page starts at it.
-    bound = back ? { t, svc: Number.MAX_SAFE_INTEGER, rank: Number.MAX_SAFE_INTEGER } : { t, svc: -1, rank: -1 };
-    cover = back ? tSecOf(t) + 1 : tSecOf(t);
+  } else if (body.anchor !== undefined) {
+    const inclusive = body.anchor.inclusive;
+    if (inclusive !== undefined && typeof inclusive !== 'boolean') throw new BadRequest('invalid_anchor', 'inclusive is true or false', '/anchor/inclusive');
+    // The bound is exclusive; an inclusive anchor moves it just past the anchor's rows, against the direction.
+    const past = (t: bigint, svc: number, rank: number, before: boolean): Pos => (before ? { t, svc, rank: rank + 1 } : { t, svc, rank: rank - 1 });
+    if (body.anchor.id !== undefined) {
+      const p = parseId(body.anchor.id);
+      if (!p) throw new BadRequest('invalid_anchor', 'no such row id', '/anchor/id');
+      // Exclusive unless asked.
+      bound = inclusive ? past(p.t, p.svc, p.rank, back) : p;
+      cover = back ? tSecOf(p.t) + 1 : tSecOf(p.t);
+    } else if (body.anchor.time !== undefined) {
+      if (!/^\d{1,25}$/.test(body.anchor.time)) throw new BadRequest('invalid_anchor', 'time is nanoseconds as a decimal string', '/anchor/time');
+      const t = BigInt(body.anchor.time);
+      // Inclusive unless asked otherwise: the page starts at the instant, or just past its rows.
+      const high = { t, svc: Number.MAX_SAFE_INTEGER, rank: Number.MAX_SAFE_INTEGER };
+      const low = { t, svc: -1, rank: -1 };
+      bound = (inclusive ?? true) === back ? high : low;
+      cover = back ? tSecOf(t) + 1 : tSecOf(t);
+    }
   }
   const inside = (p: Pos) => (back ? cmpPos(p, bound) < 0 : cmpPos(p, bound) > 0) && cmpPos(p, lo) > 0 && cmpPos(p, hi) < 0;
 

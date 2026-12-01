@@ -11,7 +11,10 @@
 import { ApiError, isTransient, type ApiFailure, type Transport } from './client';
 import {
   isBusy,
+  type Anchor,
   type Answers,
+  type BusyAnswer,
+  type OpName,
   type Bucket,
   type Count,
   type CountedValues,
@@ -68,6 +71,11 @@ export interface PartSpec<O extends PartOp, Acc> {
   add(acc: Acc, answer: Answers[O]): Acc;
   /** The window the question is about, for coverage and the estimate. */
   window(request: Requests[O]): Window;
+  /**
+   * The part of the window the walk can cover, for the estimate when it differs from the window (rows from
+   * an anchor in the middle walk one side of it).
+   */
+  walk?(request: Requests[O]): Window;
   /** The question is answered before its window ends (rows: the page is full). */
   satisfied?(acc: Acc, request: Requests[O], target: number): boolean;
   /** The same question over a part of its window; present when settled parts may be cached. */
@@ -83,6 +91,17 @@ export interface RowsAcc {
   /** Content keys of `resources` and `scopes`, for interning. */
   readonly resourceIndex: ReadonlyMap<string, number>;
   readonly scopeIndex: ReadonlyMap<string, number>;
+  /** Rows handed over to the caller and forgotten (`PartsRunner.take` with `forgetRows`). */
+  taken?: number;
+}
+
+/** For `PartsRunner.take`: forgets the rows handed over; resources and scopes stay, rows refer to them. */
+export const forgetRows = (acc: RowsAcc): RowsAcc => ({ ...acc, rows: [], taken: (acc.taken ?? 0) + acc.rows.length });
+
+/** Seconds of an anchor: its `time`, or the time an id starts with. */
+function anchorSeconds(a: Anchor): number | null {
+  const digits = 'time' in a ? a.time : /^\d+/.exec(a.id)?.[0];
+  return digits ? Number(BigInt(digits) / 1_000_000_000n) : null;
 }
 
 export const rowsSpec: PartSpec<'rows', RowsAcc> = {
@@ -112,10 +131,16 @@ export const rowsSpec: PartSpec<'rows', RowsAcc> = {
       if (resource === undefined || scope === undefined) throw new Error(`row ${row.id} refers to a missing resource or scope`);
       rows.push({ ...row, resource, scope });
     }
-    return { rows, resources, scopes, resourceIndex, scopeIndex };
+    return { rows, resources, scopes, resourceIndex, scopeIndex, ...(acc.taken ? { taken: acc.taken } : {}) };
   },
   window: (r) => ({ after: r.query.after, before: r.query.before }),
-  satisfied: (acc, _r, target) => acc.rows.length >= target,
+  walk(r) {
+    const w = { after: r.query.after, before: r.query.before };
+    const at = r.anchor && !r.next ? anchorSeconds(r.anchor) : null;
+    if (at === null || at < w.after || at >= w.before) return w;
+    return r.direction === 'forward' ? { after: at, before: w.before } : { after: w.after, before: at + 1 };
+  },
+  satisfied: (acc, _r, target) => acc.rows.length + (acc.taken ?? 0) >= target,
 };
 
 // stats: buckets add per bucket and per series; values add per key and value.
@@ -173,6 +198,8 @@ function addBuckets(a: Bucket[], b: Bucket[], step: number, origin: number): Buc
     if (by) merged.by = by;
     const uncounted = (prev.uncounted ?? 0) + (x.uncounted ?? 0);
     if (uncounted > 0) merged.uncounted = uncounted;
+    const unlisted = (prev.unlisted ?? 0) + (x.unlisted ?? 0);
+    if (unlisted > 0) merged.unlisted = unlisted;
     m.set(slot(x), merged);
   }
   return [...m.values()].sort((x, y) => x.start - y.start);
@@ -436,6 +463,88 @@ export interface RunnerOptions {
 
 export const BUDGET_MS = 20_000;
 
+/** Attempts of a call that fails transiently (unreachable, 504, 5xx) before the state stays `failed`. */
+export const MAX_ATTEMPTS = 5;
+
+/** The wait before asking again after the `attempt`-th busy answer: growing, capped, spread. */
+export function busyDelay(retryAfterMs: number, attempt: number, random: () => number = Math.random, maxMs = 10_000): number {
+  const base = Math.max(retryAfterMs, 250) * 2 ** (attempt - 1);
+  return Math.min(base, maxMs) * (0.5 + random());
+}
+
+/** The wait before trying again after the `attempt`-th transient failure: growing, capped, spread. */
+export function retryDelay(attempt: number, random: () => number = Math.random, baseMs = 1000, maxMs = 30_000): number {
+  return Math.min(baseMs * 2 ** (attempt - 1), maxMs) * (0.75 + random() / 2);
+}
+
+/** The state of a single call, for whoever shows it. */
+export type CallState =
+  | { kind: 'busy'; attempt: number; retryAt: number }
+  | { kind: 'retrying'; failure: ApiFailure; attempt: number; retryAt: number };
+
+export interface SingleCallOptions {
+  signal?: AbortSignal;
+  clock?: Clock;
+  random?: () => number;
+  /** Told when the call waits on a busy answer or a transient failure. */
+  onState?: (s: CallState) => void;
+}
+
+/**
+ * One call that is not a question in parts (`record`): busy answers and transient failures are retried with
+ * the runner's delays and its cap; it resolves with the answer, or rejects with an `ApiError` (`aborted`
+ * when the signal aborts).
+ */
+export async function singleCall<Op extends OpName>(
+  transport: Transport,
+  op: Op,
+  request: Requests[Op],
+  opts: SingleCallOptions = {},
+): Promise<Answers[Op]> {
+  const clock = opts.clock ?? realClock;
+  const random = opts.random ?? Math.random;
+  const signal = opts.signal ?? new AbortController().signal;
+  const wait = (ms: number) =>
+    new Promise<void>((resolve, reject) => {
+      if (signal.aborted) return reject(new ApiError({ kind: 'aborted' }));
+      const h = clock.setTimeout(() => {
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      }, ms);
+      const onAbort = () => {
+        clock.clearTimeout(h);
+        reject(new ApiError({ kind: 'aborted' }));
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+  let busy = 0;
+  let failed = 0;
+  for (;;) {
+    if (signal.aborted) throw new ApiError({ kind: 'aborted' });
+    let answer: Answers[Op] | BusyAnswer;
+    try {
+      answer = await transport(op, request, signal);
+    } catch (e) {
+      const failure: ApiFailure = e instanceof ApiError ? e.detail : { kind: 'unreachable', message: e instanceof Error ? e.message : String(e) };
+      if (failure.kind === 'aborted' || signal.aborted) throw new ApiError({ kind: 'aborted' });
+      failed++;
+      if (!isTransient(failure) || failed >= MAX_ATTEMPTS) throw e instanceof ApiError ? e : new ApiError(failure);
+      const delay = retryDelay(failed, random);
+      opts.onState?.({ kind: 'retrying', failure, attempt: failed, retryAt: clock.now() + delay });
+      await wait(delay);
+      continue;
+    }
+    if (isBusy(answer)) {
+      busy++;
+      const delay = busyDelay(answer.status.retry_after_ms, busy, random);
+      opts.onState?.({ kind: 'busy', attempt: busy, retryAt: clock.now() + delay });
+      await wait(delay);
+      continue;
+    }
+    return answer as Answers[Op];
+  }
+}
+
 interface Sample {
   usedMs: number;
   bytes: number | null;
@@ -568,11 +677,27 @@ export class PartsRunner<O extends PartOp, Acc> {
   }
 
   /** Sends the failed request again now. */
+  /**
+   * Hands the current question's data to the caller and keeps `rest(data)` in its place, without notifying
+   * (rows: `take(forgetRows)` after each part keeps the runner's memory to one part; the caller holds its
+   * own bounded window). `null` when no data is there.
+   */
+  take(rest: (acc: Acc) => Acc): { key: string; data: Acc } | null {
+    const q = this.q;
+    if (!q || !q.acc) return null;
+    const data = q.acc;
+    q.acc = rest(data);
+    this.snap = this.snapshot();
+    return { key: q.key, data };
+  }
+
   retry(): void {
     const q = this.q;
     if (!q || !q.failure || !q.pending) return;
     this.cancel();
     q.failure = null;
+    // A retry by the user grants a new series of automatic attempts.
+    q.failAttempts = 0;
     this.send();
   }
 
@@ -654,8 +779,7 @@ export class PartsRunner<O extends PartOp, Acc> {
 
     if (isBusy(answer)) {
       q.busyAttempts++;
-      const base = Math.max(answer.status.retry_after_ms, 250) * 2 ** (q.busyAttempts - 1);
-      const delay = Math.min(base, this.opts.busyMaxMs ?? 10_000) * (0.5 + this.random());
+      const delay = busyDelay(answer.status.retry_after_ms, q.busyAttempts, this.random, this.opts.busyMaxMs);
       q.busy = { attempt: q.busyAttempts, retryAt: this.clock.now() + delay };
       this.timer = this.clock.setTimeout(() => this.send(), delay);
       return this.emit();
@@ -713,11 +837,10 @@ export class PartsRunner<O extends PartOp, Acc> {
     const failure: ApiFailure =
       error instanceof ApiError ? error.detail : { kind: 'unreachable', message: error instanceof Error ? error.message : String(error) };
     let retryAt: number | null = null;
-    if (isTransient(failure)) {
-      q.failAttempts++;
-      const delay =
-        Math.min((this.opts.retryBaseMs ?? 1000) * 2 ** (q.failAttempts - 1), this.opts.retryMaxMs ?? 30_000) *
-        (0.75 + this.random() / 2);
+    q.failAttempts++;
+    // Transient failures retry by themselves, but not forever: after MAX_ATTEMPTS the user decides.
+    if (isTransient(failure) && q.failAttempts < MAX_ATTEMPTS) {
+      const delay = retryDelay(q.failAttempts, this.random, this.opts.retryBaseMs, this.opts.retryMaxMs);
       retryAt = this.clock.now() + delay;
       this.timer = this.clock.setTimeout(() => this.send(), delay);
     }
@@ -776,7 +899,7 @@ export class PartsRunner<O extends PartOp, Acc> {
       covered: q.covered,
       coveredFraction: windowSeconds > 0 ? Math.min(1, coveredSeconds / windowSeconds) : q.pending ? 0 : 1,
       remaining: q.remaining,
-      estimateMs: q.pending && !this.isSatisfied(q) ? estimate(q.samples, windowSeconds) : null,
+      estimateMs: q.pending && !this.isSatisfied(q) ? estimate(q.samples, span(this.spec.walk?.(q.request) ?? q.window)) : null,
       usedMs: q.usedMs,
       parts: q.parts,
       cachedParts: q.cachedParts,
@@ -808,8 +931,8 @@ function targetOf(request: unknown): number {
 }
 
 function sizeOf(acc: unknown): number {
-  const rows = (acc as { rows?: unknown[] }).rows;
-  return Array.isArray(rows) ? rows.length : 0;
+  const { rows, taken } = acc as { rows?: unknown[]; taken?: number };
+  return (Array.isArray(rows) ? rows.length : 0) + (taken ?? 0);
 }
 
 function span(w: Window | null): number {

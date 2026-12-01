@@ -2,8 +2,9 @@
 
 import { createContext, createElement, useContext, useEffect, useEffectEvent, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { httpTransport, type Transport } from './client';
-import { PartsRunner, SettledCache, questionKey, type Clock, type PartOp, type PartSpec, type PartsSnapshot } from './parts';
-import type { Requests } from './wire';
+import { PartsRunner, SettledCache, questionKey, singleCall, stableStringify, type CallState, type Clock, type PartOp, type PartSpec, type PartsSnapshot } from './parts';
+import { ApiError, type ApiFailure } from './client';
+import type { Answers, OpName, Requests } from './wire';
 
 export interface PartsEnv {
   transport: Transport;
@@ -102,4 +103,52 @@ export function useParts<O extends PartOp, Acc>(
     }),
     [snap, runner],
   );
+}
+
+/** The state of a single call (`record`), for the page. */
+export type SingleCallView<T> =
+  | { kind: 'idle' }
+  | { kind: 'loading' }
+  | { kind: 'busy'; attempt: number; retryAt: number }
+  | { kind: 'retrying'; failure: ApiFailure; message: string; attempt: number; retryAt: number }
+  | { kind: 'failed'; failure: ApiFailure; message: string; retry(): void }
+  | { kind: 'done'; data: T };
+
+type Settled<T> = { key: string; attempt: number; view: SingleCallView<T> };
+
+/**
+ * One call that is not a question in parts, such as `record`: busy and transient failures are retried as
+ * the runner does (`singleCall`); a new request aborts the old one; `null` asks nothing.
+ */
+export function useSingleCall<Op extends OpName>(op: Op, request: Requests[Op] | null): SingleCallView<Answers[Op]> {
+  const env = useContext(PartsEnvContext);
+  const key = request ? `${op}:${stableStringify(request)}` : null;
+  const [attempt, setAttempt] = useState(0);
+  const [settled, setSettled] = useState<Settled<Answers[Op]> | null>(null);
+  const latest = useEffectEvent(() => request);
+
+  useEffect(() => {
+    const req = latest();
+    if (!key || !req) return;
+    const ctrl = new AbortController();
+    const onState = (s: CallState) => {
+      const view: SingleCallView<Answers[Op]> =
+        s.kind === 'busy' ? s : { kind: 'retrying', failure: s.failure, message: new ApiError(s.failure).message, attempt: s.attempt, retryAt: s.retryAt };
+      setSettled({ key, attempt, view });
+    };
+    singleCall(env.transport, op, req, { signal: ctrl.signal, onState, ...(env.clock ? { clock: env.clock } : {}) }).then(
+      (data) => setSettled({ key, attempt, view: { kind: 'done', data } }),
+      (e: unknown) => {
+        if (ctrl.signal.aborted) return;
+        const failure: ApiFailure = e instanceof ApiError ? e.detail : { kind: 'unreachable', message: String(e) };
+        setSettled({ key, attempt, view: { kind: 'failed', failure, message: new ApiError(failure).message, retry: () => setAttempt((n) => n + 1) } });
+      },
+    );
+    return () => ctrl.abort();
+  }, [env, op, key, attempt]);
+
+  if (!key) return { kind: 'idle' };
+  // An answer to another request, or to an earlier attempt, is never shown.
+  if (!settled || settled.key !== key || settled.attempt !== attempt) return { kind: 'loading' };
+  return settled.view;
 }
