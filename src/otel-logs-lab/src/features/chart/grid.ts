@@ -1,17 +1,21 @@
 // The chart's buckets (design 3.1): the page asks steps of an hour or less on an origin that fits the zone
-// of display; ranges drawn by day are asked hourly and added into the zone's calendar days here, so that
-// days are true days of that zone across daylight-saving changes.
+// of display. Longer bars (2, 3, 6 or 12 hours, or a day) are groups of those buckets added here, anchored
+// at the zone's midnights, so that days are true days of that zone across daylight-saving changes and the
+// number of bars stays in one band instead of jumping between a few days and many hours.
 
 import type { Seconds, Window } from '../../api/wire';
-import { calendarDays, gridFor, offsetSeconds, STEPS, type Zone } from '../../lib/time';
+import { civil, gridFor, offsetSeconds, STEPS, type Zone } from '../../lib/time';
 
-/** A bar of the chart: a grid bucket, or a calendar day, clipped to the window. */
+/** A bar of the chart: a grid bucket, or a group of them, clipped to the window. */
 export interface Edge {
   start: Seconds;
   end: Seconds;
   /** Clipped by the window: the first and last bars of a range. */
   partial: boolean;
 }
+
+/** Bars longer than an hour, in hours of the zone's clock; 24 is a calendar day. */
+export const GROUP_HOURS = [2, 3, 6, 12, 24] as const;
 
 export interface ChartGrid {
   /** The window and zone the grid was chosen for; another window or zone chooses afresh. */
@@ -21,14 +25,15 @@ export interface ChartGrid {
   /** What the timeline asks. */
   step: Seconds;
   origin: Seconds;
-  byDay: boolean;
-  /** The bars drawn, oldest first. */
+  /** Hours per bar when bars are groups of buckets (2 to 24); `null` when a bar is one bucket. */
+  hours: number | null;
+  /** The bars of the window chosen for, oldest first. */
   edges: Edge[];
 }
 
-/** About one bar per 4 px, within bounds that keep bars readable and answers small. */
+/** About one bar per 5 px, kept in a band of 60 to 180 bars. */
 export function targetBuckets(widthPx: number): number {
-  return Math.max(12, Math.min(360, Math.floor(widthPx / 4)));
+  return Math.max(60, Math.min(180, Math.floor(widthPx / 5)));
 }
 
 /** The grid's own bars, `[origin + k·step, …)` clipped to the window. */
@@ -43,31 +48,64 @@ export function gridEdges(w: Window, step: Seconds, origin: Seconds): Edge[] {
   return out;
 }
 
+/** The instant the zone's clock reads `hour`:00 on a civil day (hour 24 is the next midnight). */
+function localInstant(year: number, month: number, day: number, hour: number, zone: Zone): Seconds {
+  const guess = Date.UTC(year, month - 1, day, hour) / 1000;
+  let t = guess - offsetSeconds(zone, guess * 1000);
+  // A second pass settles the offset when the guess fell on the other side of a change.
+  t = guess - offsetSeconds(zone, t * 1000);
+  return t;
+}
+
+/** Bars of `hours` hours of the zone's clock, starting at each local midnight, clipped to the window. */
+export function clockEdges(w: Window, hours: number, zone: Zone): Edge[] {
+  const out: Edge[] = [];
+  const c = civil(w.after * 1000, zone);
+  for (let d = new Date(Date.UTC(c.year, c.month - 1, c.day)); ; d = new Date(d.getTime() + 86_400_000)) {
+    const [y, m, day] = [d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate()];
+    if (localInstant(y, m, day, 0, zone) >= w.before) break;
+    for (let h = 0; h < 24; h += hours) {
+      const s = localInstant(y, m, day, h, zone);
+      const e = localInstant(y, m, day, Math.min(24, h + hours), zone);
+      if (e <= w.after || s >= w.before || e <= s) continue;
+      out.push({ start: Math.max(s, w.after), end: Math.min(e, w.before), partial: s < w.after || e > w.before });
+    }
+  }
+  return out;
+}
+
 /**
- * The hourly (or finer) grid on which every calendar day of the zone starts: an hour for whole-hour zones,
- * less for zones whose offset changes by half an hour.
+ * The step and origin to ask for bars that are groups: the largest step of an hour or less on which every
+ * bar starts (an hour in most zones, half an hour where the clock moves by half an hour).
  */
-function dayGrid(days: Edge[], w: Window, zone: Zone): { step: Seconds; origin: Seconds } {
-  const boundaries = days.filter((d, i) => i > 0 || !d.partial).map((d) => d.start);
-  if (boundaries.length === 0) {
+function groupGrid(edges: Edge[], w: Window, zone: Zone): { step: Seconds; origin: Seconds } {
+  const starts = edges.filter((e, i) => i > 0 || !e.partial).map((e) => e.start);
+  if (starts.length === 0) {
     const off = offsetSeconds(zone, w.before * 1000);
     return { step: 3600, origin: ((-off % 3600) + 3600) % 3600 };
   }
-  const first = boundaries[0]!;
+  const first = starts[0]!;
   for (const step of [...STEPS].reverse()) {
     const origin = ((first % step) + step) % step;
-    if (boundaries.every((t) => (t - origin) % step === 0)) return { step, origin };
+    if (starts.every((t) => (t - origin) % step === 0)) return { step, origin };
   }
   return { step: 1, origin: 0 };
 }
 
-/** The grid for a window drawn in at most `target` bars. */
+/** The bars of a grid over a window: the one chosen for, or a later one (live mode slides it). */
+export function edgesOf(g: Pick<ChartGrid, 'step' | 'origin' | 'hours' | 'zone'>, w: Window): Edge[] {
+  return g.hours === null ? gridEdges(w, g.step, g.origin) : clockEdges(w, g.hours, g.zone);
+}
+
+/** The grid for a window drawn in at most `target` bars (more only when even days exceed it). */
 export function freshGrid(w: Window, zone: Zone, target: number): ChartGrid {
   const g = gridFor(w, target, zone);
-  if (!g.byDay) return { after: w.after, before: w.before, zone, step: g.step, origin: g.origin, byDay: false, edges: gridEdges(w, g.step, g.origin) };
-  const edges = calendarDays(w, zone);
-  const { step, origin } = dayGrid(edges, w, zone);
-  return { after: w.after, before: w.before, zone, step, origin, byDay: true, edges };
+  const base = { after: w.after, before: w.before, zone };
+  if (!g.byDay) return { ...base, step: g.step, origin: g.origin, hours: null, edges: gridEdges(w, g.step, g.origin) };
+  const span = w.before - w.after;
+  const hours = GROUP_HOURS.find((h) => span / (h * 3600) <= target) ?? 24;
+  const edges = clockEdges(w, hours, zone);
+  return { ...base, ...groupGrid(edges, w, zone), hours, edges };
 }
 
 /**
@@ -82,7 +120,7 @@ export function chooseGrid(w: Window, zone: Zone, target: number, prev: ChartGri
   }
   const fresh = freshGrid(w, zone, target);
   // The same grid keeps its identity, so that callers can compare by reference.
-  return same && fresh.step === prev.step && fresh.origin === prev.origin && fresh.byDay === prev.byDay ? prev : fresh;
+  return same && fresh.step === prev.step && fresh.origin === prev.origin && fresh.hours === prev.hours ? prev : fresh;
 }
 
 /** The index of the bar holding instant `t` (seconds, fractional allowed), or `null` outside. */
