@@ -1,0 +1,288 @@
+// @vitest-environment jsdom
+// The fields panel in a DOM emulation, with the fake plugin answering through the page's client (as the
+// page test does), or a scripted transport where the fake cannot produce a case.
+
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
+import type { Transport } from '../../api/client';
+import { configureClient, transportWith } from '../../api/client';
+import { SettledCache } from '../../api/parts';
+import { PartsEnvProvider } from '../../api/useParts';
+import type { Condition, RowsAnswer, StatsRequest, ValuesAnswer } from '../../api/wire';
+import { TooltipProvider } from '../../components/ui/Tooltip';
+import { FAKE_HEADERS } from '../../fake/headers';
+import { handle, truth } from '../../fake/plugin';
+import { onOpenConditionBuilder } from '../../state/actions';
+import { encodeCondition } from '../../state/address';
+import { FieldNamesProvider } from '../../state/fieldnames';
+import { queryOf } from '../../state/query';
+import { rowsStore } from '../../state/rows';
+import { StatsProvider } from '../../state/stats';
+import { addressStore } from '../../state/store';
+import { FieldsPanel } from './FieldsPanel';
+import { fieldsFreeze } from './frozen';
+import { percent } from './model';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const NOW = Date.UTC(2026, 10, 30, 12, 34, 56, 789);
+const CTX = { scenario: 'default' as const, seed: 1, nowMs: NOW };
+
+const calls: { body: Record<string, unknown>; signal: AbortSignal | null | undefined }[] = [];
+
+beforeAll(() => {
+  configureClient({
+    drift: 'throw',
+    fetch: async (_url, init) => {
+      const h = new Headers(init?.headers);
+      const body = JSON.parse(String(init?.body));
+      calls.push({ body, signal: init?.signal });
+      const reply = handle(body, { ...CTX, nowMs: Number(h.get(FAKE_HEADERS.now) ?? NOW) });
+      await new Promise((r) => setTimeout(r, 2));
+      if (init?.signal?.aborted) throw new DOMException('aborted', 'AbortError');
+      return new Response(reply.body, { status: reply.status, headers: reply.headers });
+    },
+  });
+});
+afterAll(() => configureClient({ fetch: (...a) => globalThis.fetch(...a), drift: 'off' }));
+
+let root: Root | null = null;
+let el: HTMLElement;
+
+const fakeTransport = transportWith({ [FAKE_HEADERS.scenario]: 'default', [FAKE_HEADERS.seed]: '1', [FAKE_HEADERS.now]: String(NOW) });
+
+async function open(params: Record<string, string | string[]>, transport: Transport = fakeTransport) {
+  const sp = new URLSearchParams({ v: '1', fakenow: String(NOW) });
+  for (const [k, v] of Object.entries(params)) for (const x of Array.isArray(v) ? v : [v]) sp.append(k, x);
+  window.history.replaceState(null, '', `/?${sp}`);
+  addressStore();
+  window.dispatchEvent(new PopStateEvent('popstate'));
+  el = document.createElement('div');
+  document.body.append(el);
+  root = createRoot(el);
+  const env = { transport, cache: new SettledCache() };
+  await act(async () =>
+    root!.render(
+      <TooltipProvider>
+        <PartsEnvProvider env={env}>
+          <StatsProvider>
+            <FieldNamesProvider>
+              <FieldsPanel />
+            </FieldNamesProvider>
+          </StatsProvider>
+        </PartsEnvProvider>
+      </TooltipProvider>,
+    ),
+  );
+}
+
+afterEach(async () => {
+  await act(async () => root?.unmount());
+  el.remove();
+  calls.length = 0;
+  rowsStore().clear();
+  fieldsFreeze.set(null);
+});
+
+const all = (sel: string) => [...el.querySelectorAll(sel)] as HTMLElement[];
+const q = (sel: string) => el.querySelector(sel) as HTMLElement | null;
+const opened = (key: string) => q(`[data-testid="opened-values"][data-key="${key}"]`);
+const firsts = (op: string) => calls.filter((c) => c.body.op === op && c.body.next === undefined && !c.signal?.aborted);
+
+async function until(cond: () => boolean, what: string, ms = 10_000) {
+  const end = Date.now() + ms;
+  while (!cond()) {
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    await act(async () => new Promise((r) => setTimeout(r, 10)));
+  }
+}
+
+const settled = (key: string) => () => {
+  const s = opened(key)?.querySelector('[data-testid="values-state"]') as HTMLElement | null;
+  return s?.dataset.state === 'complete' || s?.dataset.state === 'incomplete';
+};
+
+function publishRows(n = 200) {
+  const { window: w, address } = addressStore().get();
+  const answer = JSON.parse(handle({ op: 'rows', query: queryOf(address, w), limit: n, direction: 'backward' }, CTX).body as string) as RowsAnswer;
+  act(() => rowsStore().publish('k', answer.rows.map((row) => ({ row, resource: answer.resources[row.resource]!, scope: answer.scopes[row.scope]! }))));
+  return answer.rows.length;
+}
+
+async function type(input: HTMLInputElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+  await act(async () => {
+    setter.call(input, value);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+
+const click = (b: HTMLElement) => act(async () => b.click());
+
+describe('the fields panel', () => {
+  it('pins level, the service and the names the range has, and asks nothing while no field is open', async () => {
+    await open({});
+    const n = publishRows();
+    await act(async () => new Promise((r) => setTimeout(r, 50)));
+    const pinned = all('[data-testid="pinned-section"] [data-testid="field-row"]').map((r) => r.dataset.path);
+    expect(pinned.slice(0, 3)).toEqual(['level', 'resource.attributes.service.name', 'resource.attributes.host.name']);
+    expect(q('[data-testid="loaded-section"] h2')!.textContent).toBe(`Fields of the ${n} loaded rows`);
+    expect(calls).toEqual([]);
+  });
+
+  it("pins a first field of the user's next to the defaults the range has", async () => {
+    await open({});
+    publishRows();
+    const pin = q('[data-testid="loaded-section"] [data-path="attributes.http.route"] button[aria-pressed]')!;
+    await click(pin);
+    const shown = all('[data-testid="pinned-section"] [data-testid="field-row"]').map((r) => r.dataset.path);
+    expect(addressStore().get().address.pin).toEqual(shown);
+    expect(shown.at(-1)).toBe('attributes.http.route');
+    expect(q('[data-testid="pins-absent"]')).toBeNull();
+  });
+
+  it("asks the query bar's builder for a field", async () => {
+    await open({});
+    publishRows();
+    const asked: string[] = [];
+    const off = onOpenConditionBuilder((k) => asked.push(k));
+    onTestFinished(off);
+    await click(q('[data-testid="loaded-section"] [data-path="attributes.http.route"] button[aria-label="Add a condition on http.route"]')!);
+    expect(asked).toEqual(['attributes.http.route']);
+  });
+
+  it('counts opened fields in one stats request, exactly, and a field opened later alone', async () => {
+    const keys = ['level', 'resource.attributes.service.name'];
+    await open({ open: keys });
+    await until(() => keys.every((k) => settled(k)()), 'the counts');
+    expect(firsts('stats').map((c) => (c.body.values as { key: string }[]).map((v) => v.key))).toEqual([keys]);
+
+    const { window: w, address } = addressStore().get();
+    const t = truth(CTX, { op: 'stats', query: queryOf(address, w), values: keys.map((key) => ({ key })) });
+    const service = t.values!.find((v) => v.key === 'resource.attributes.service.name') as Extract<ValuesAnswer, { countable: true }>;
+    const rows = all('[data-key="resource.attributes.service.name"] [data-testid="value-row"]');
+    const [top] = service.values;
+    expect(rows[0]!.textContent).toContain(top![0]!);
+    expect(rows[0]!.textContent).toContain(top![1].toLocaleString('en-US'));
+    const carrying = service.matches - service.null;
+    expect(opened('resource.attributes.service.name')!.querySelector('[data-testid="presence"]')!.textContent).toBe(
+      `In ${carrying.toLocaleString('en-US')} of ${service.matches.toLocaleString('en-US')} matching records (${percent(carrying, service.matches)}).`,
+    );
+
+    publishRows();
+    const route = q('[data-testid="loaded-section"] [data-path="attributes.http.route"] button[aria-expanded]')!;
+    await click(route);
+    expect(addressStore().get().address.open).toEqual([...keys, 'attributes.http.route']);
+    await until(settled('attributes.http.route'), 'the late field');
+    expect(firsts('stats').map((c) => (c.body.values as { key: string }[]).map((v) => v.key))).toEqual([keys, ['attributes.http.route']]);
+  });
+
+  it('notes the own filter and marks the selected values', async () => {
+    const w: Condition = { key: 'level', op: 'in', values: ['error'] };
+    await open({ open: 'level', w: encodeCondition(w) });
+    await until(settled('level'), 'the counts');
+    expect(opened('level')!.querySelector('[data-testid="own-filter-note"]')!.textContent).toBe('Counts ignore the filter on this field.');
+    const selected = all('[data-key="level"] [data-testid="value-row"]').filter((r) => r.dataset.selected === 'included');
+    expect(selected.map((r) => r.textContent)).toEqual([expect.stringContaining('error')]);
+    // Counts leave out the field's own condition, so other levels stay visible.
+    expect(all('[data-key="level"] [data-testid="value-row"]').length).toBeGreaterThan(2);
+  });
+
+  it('offers a value search and the loaded rows for a field that cannot be counted', async () => {
+    await open({ open: 'attributes.request.id' });
+    publishRows();
+    await until(() => !!q('[data-testid="distinct-at-least"]'), 'the uncountable answer');
+    expect(q('[data-testid="distinct-at-least"]')!.textContent).toMatch(/^Cannot be counted: at least [\d,]+ distinct values\.$/);
+    expect(q('[data-testid="loaded-distribution"]')!.textContent).toContain('Among the 200 loaded rows (not the whole range)');
+
+    const input = q('[data-testid="value-search"] input') as HTMLInputElement;
+    await type(input, 'a');
+    await type(input, 'ab');
+    await until(() => q('[data-testid="suggest-state"]') !== null, 'the search');
+    await act(async () => new Promise((r) => setTimeout(r, 400)));
+    // Debounced: one request, with the last term.
+    expect(firsts('suggest').map((c) => c.body.term)).toEqual(['ab']);
+  });
+
+  it('asks the names of the range only when their section is shown, and groups and searches them', async () => {
+    // The DOM emulation has no layout: give the virtual list's scroller a size.
+    const h = Object.getOwnPropertyDescriptor(Element.prototype, 'clientHeight')!;
+    const w = Object.getOwnPropertyDescriptor(Element.prototype, 'clientWidth')!;
+    Object.defineProperty(Element.prototype, 'clientHeight', { configurable: true, get: () => 384 });
+    Object.defineProperty(Element.prototype, 'clientWidth', { configurable: true, get: () => 280 });
+    onTestFinished(() => {
+      Object.defineProperty(Element.prototype, 'clientHeight', h);
+      Object.defineProperty(Element.prototype, 'clientWidth', w);
+    });
+    await open({});
+    await act(async () => new Promise((r) => setTimeout(r, 50)));
+    expect(firsts('fields')).toEqual([]);
+    await click(q('[data-testid="all-section"] h2 button')!);
+    await until(() => (q('[data-testid="all-fields-summary"]')?.textContent ?? '') !== '', 'the names');
+    expect(firsts('fields').length).toBe(1);
+    expect(q('[data-testid="all-fields-summary"]')!.textContent).toMatch(/^[\d,]+ fields in the files of 36 services; ordered by how many services carry them\.$/);
+    const groups = all('[data-testid="all-fields-list"] button[title]').map((b) => b.textContent);
+    expect(groups[0]).toMatch(/^▾Resource · \d+$/);
+
+    // The arrow keys move through the rows of the virtual list.
+    const first = q('[data-testid="all-fields-list"] [data-row-index="0"]')!;
+    act(() => first.focus());
+    await act(async () => first.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })));
+    expect((document.activeElement as HTMLElement).dataset.rowIndex).toBe('1');
+    await act(async () => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })));
+    expect((document.activeElement as HTMLElement).dataset.rowIndex).toBe('0');
+    // A group folds from the keyboard too.
+    await click(first);
+    expect(all('[data-testid="all-fields-list"] button[title]')[0]!.getAttribute('aria-expanded')).toBe('false');
+    await click(all('[data-testid="all-fields-list"] button[title]')[0]!);
+
+    await type(q('[data-testid="fields-filter"]') as HTMLInputElement, 'http.route');
+    await act(async () => new Promise((r) => setTimeout(r, 20)));
+    expect(all('[data-testid="all-fields-list"] [data-testid="field-row"]').map((r) => r.dataset.path)).toEqual(['attributes.http.route']);
+    // Local search: no new request.
+    expect(firsts('fields').length).toBe(1);
+  });
+
+  it('holds the counts in live mode until a refresh', async () => {
+    await open({ open: 'level' });
+    await until(settled('level'), 'the counts');
+    act(() => fieldsFreeze.set(NOW));
+    expect(q('[data-testid="frozen-line"]')!.textContent).toMatch(/^Counts as of \d\d:\d\d:\d\d; live rows keep arriving\.Refresh counts$/);
+    await act(async () => addressStore().set('query', { w: [{ key: 'level', op: 'gte', value: 'warn' }] }));
+    await act(async () => new Promise((r) => setTimeout(r, 50)));
+    expect(firsts('stats').length).toBe(1);
+    expect(opened('level')!.querySelector('[data-testid="value-row"]')).not.toBeNull();
+
+    await click([...el.querySelectorAll('button')].find((b) => b.textContent === 'Refresh counts')!);
+    await until(() => firsts('stats').length === 2, 'the refresh');
+    await until(settled('level'), 'the refreshed counts');
+  });
+
+  it('shows the counted parts and the search when a field is countable only in some parts', async () => {
+    const key = 'attributes.user.id';
+    const scripted: Transport = async (op, request) => {
+      if (op !== 'stats') throw new Error(`unexpected ${op}`);
+      const r = request as StatsRequest;
+      const { before } = r.query;
+      if (!r.next)
+        return {
+          values: [{ key, countable: true, matches: 10, null: 2, values: [['u1', 5], ['u2', 3]], truncated: true }],
+          status: { complete: false, covered: { after: before - 100, before }, next: { p: 2 }, settled_before: 0 },
+        } as never;
+      return {
+        values: [{ key, countable: false, distinct_at_least: 5000 }],
+        status: { complete: true, covered: { after: r.query.after, before: before - 100 }, settled_before: 0 },
+      } as never;
+    };
+    await open({ open: key }, scripted);
+    await until(() => !!q('[data-testid="partial-note"]') && settled(key)(), 'both parts');
+    expect(q('[data-testid="presence"]')!.textContent).toBe('In 8 of 10 matching records (80%).');
+    expect(q('[data-testid="truncated-note"]')).not.toBeNull();
+    expect(q('[data-testid="partial-note"]')!.textContent).toBe(
+      "Incomplete: counted in 1 of 2 parts' files; the field has too many values to count in the others (at least 5,000 distinct values).",
+    );
+    expect(q('[data-testid="value-search"]')).not.toBeNull();
+    expect(all('[data-testid="value-row"]').map((r) => r.textContent)).toEqual(['u15', 'u23', 'no value2']);
+  });
+});
