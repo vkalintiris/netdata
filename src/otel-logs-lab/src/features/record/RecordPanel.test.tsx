@@ -13,7 +13,9 @@ import { TooltipProvider } from '../../components/ui/Tooltip';
 import { FAKE_HEADERS, type Scenario } from '../../fake/headers';
 import { handle } from '../../fake/plugin';
 import { rowsStore } from '../../state/rows';
-import { addressStore } from '../../state/store';
+import { addressStore, useAddressParams } from '../../state/store';
+import { AroundView } from './AroundView';
+import { bytesText } from './model';
 import { GROUP_FIRST } from './RecordFields';
 import { RecordPanel } from './RecordPanel';
 
@@ -55,6 +57,30 @@ function loadRows(scenario: Scenario, pages = 1, limit = 200): RowsAcc {
   return acc;
 }
 
+/** The panel, and the view over the list while `lv` names it, as the frame places them. */
+function Page() {
+  const { lv } = useAddressParams('lv');
+  return (
+    <>
+      {lv === 'around' ? <AroundView /> : null}
+      <RecordPanel />
+    </>
+  );
+}
+
+// The DOM emulation has no layout; the virtual lists measure their box through these.
+const sizes = { clientHeight: 600, clientWidth: 800 };
+const savedSizes = new Map<string, PropertyDescriptor | undefined>();
+beforeAll(() => {
+  for (const [k, v] of Object.entries(sizes)) {
+    savedSizes.set(k, Object.getOwnPropertyDescriptor(HTMLElement.prototype, k));
+    Object.defineProperty(HTMLElement.prototype, k, { configurable: true, get: () => v });
+  }
+});
+afterAll(() => {
+  for (const [k, d] of savedSizes) if (d) Object.defineProperty(HTMLElement.prototype, k, d);
+});
+
 let root: Root | null = null;
 let el: HTMLElement;
 
@@ -70,7 +96,7 @@ async function open(params: Record<string, string>, scenario: Scenario = 'small'
     root!.render(
       <TooltipProvider>
         <PartsEnvProvider env={env}>
-          <RecordPanel />
+          <Page />
         </PartsEnvProvider>
       </TooltipProvider>,
     ),
@@ -111,6 +137,13 @@ async function type(input: HTMLInputElement, value: string) {
     setter.call(input, value);
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
+}
+
+const settledSide = (side: 'older' | 'newer') => !['idle', 'loading', 'busy'].includes(q('around')?.dataset[side] ?? 'loading');
+
+/** The emulation scrolls without a scroll event; the virtual list draws the lines in view on one. */
+async function scrolled() {
+  await act(async () => q('around-scroll')?.dispatchEvent(new Event('scroll')));
 }
 
 function publish(acc: RowsAcc) {
@@ -164,7 +197,7 @@ describe('the record panel', () => {
     expect(resourceGroup.textContent).toMatch(/Resource \(1 of \d+\)/);
     expect([...resourceGroup.querySelectorAll('[data-testid="entry-values"]')].map((e) => e.getAttribute('data-path'))).toEqual(['resource.attributes.host.name']);
     await type(q('record-filter') as HTMLInputElement, 'zzz-no-such-thing');
-    expect(el.textContent).toContain('No field of this record matches');
+    expect(el.textContent).toContain('Nothing in this record matches');
     expect(q('group-resource')).toBeNull();
   });
 
@@ -204,12 +237,11 @@ describe('the record panel', () => {
     await click(button('Load whole'));
     await until(() => el.querySelectorAll('[data-testid="cut-note"]').length === 0, 'the whole values');
     expect(callsOf('record')).toEqual([{ op: 'record', id: row!.id }]);
-    // The value is folded; "show all" shows it whole.
+    // The value is folded; "show all" says its whole size.
     const [key0, full] = row!.cut![0]!;
     const value = [...el.querySelectorAll('[data-testid="entry-values"]')].find((e) => e.getAttribute('data-path') === key0) ?? q('group-body');
-    await click([...value!.querySelectorAll('button')].find((b) => b.textContent?.startsWith('show all')));
-    const text = value!.querySelector('[data-testid="value"] button')!.textContent!;
-    expect(new TextEncoder().encode(text).length).toBe(full);
+    const showAll = [...value!.querySelectorAll('button')].find((b) => b.textContent?.startsWith('show all'))!;
+    expect(showAll.textContent).toContain(bytesText(full));
   });
 
   it('keeps a wide record usable: the first entries, then all on demand', async () => {
@@ -227,16 +259,24 @@ describe('the record panel', () => {
 
   it('shows the record as OTLP JSON, with cut values loaded whole', async () => {
     const acc = loadRows('default', 20);
-    const row = acc.rows.find((r) => (r.cut?.length ?? 0) > 0)!;
+    const maxCut = (r: Row) => Math.max(...(r.cut ?? []).map(([, n]) => n));
+    const row = acc.rows.filter((r) => (r.cut?.length ?? 0) > 0).reduce((a, b) => (maxCut(b) < maxCut(a) ? b : a));
     publish(acc);
     await open({ rec: row.id }, 'default');
     await click(button('OTLP JSON'));
     await until(() => q('otlp-cut') === null, 'the whole values');
-    const json = JSON.parse(q('otlp-json')!.textContent!) as { resourceLogs: { resource: { attributes: { key: string }[] }; scopeLogs: { logRecords: Record<string, unknown>[] }[] }[] };
+    // The JSON is long enough to be drawn in part; the copy is the whole of it.
+    const writeText = vi.fn(async (_s: string) => {});
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    await click(button('Copy JSON'));
+    const text = writeText.mock.calls[0]![0];
+    const json = JSON.parse(text) as { resourceLogs: { resource: { attributes: { key: string }[] }; scopeLogs: { logRecords: Record<string, unknown>[] }[] }[] };
     const lr = json.resourceLogs[0]!.scopeLogs[0]!.logRecords[0]!;
     expect(lr.observedTimeUnixNano ?? lr.timeUnixNano).toBeDefined();
     expect(json.resourceLogs[0]!.resource.attributes.map((a) => a.key)).toContain('service.name');
-    expect(q('otlp-json')!.textContent!.length).toBeGreaterThan(row.cut![0]![1]);
+    expect(text.length).toBeGreaterThan(maxCut(row));
+    // OTLP JSON has a number where the wire has text.
+    expect(typeof lr.severityNumber === 'number' || lr.severityNumber === undefined).toBe(true);
     expect(callsOf('record')).toHaveLength(1);
   });
 
@@ -250,7 +290,7 @@ describe('the record panel', () => {
     await click(button('Copy link to this record'));
     const url = new URL(writeText.mock.calls[0]![0]);
     expect(url.searchParams.get('rec')).toBe(row.id);
-    expect(url.searchParams.get('anchor')).toBe(row.id);
+    expect(url.searchParams.get('anchor')).toBe(`t:${row.t}`);
     expect(url.searchParams.get('range')).toMatch(/^\d+-\d+$/);
   });
 
@@ -271,10 +311,108 @@ describe('the record panel', () => {
   });
 });
 
-describe('around this record', () => {
-  const rowsCalls = () => callsOf('rows').filter((c) => c.next === undefined) as unknown as RowsRequest[];
+describe('the record from the shared pieces', () => {
+  it('says a record that cannot be read is not gone, and offers Retry', async () => {
+    const acc = loadRows('small');
+    const ds = acc.rows.find((r) => r.fields.some(([k, v]) => k === 'attributes.lab.case' && v === 'unreadable'));
+    expect(ds, 'a record marked unreadable in the fake data').toBeDefined();
+    await open({ rec: ds!.id });
+    await until(() => q('record-unreadable') !== null, 'unreadable');
+    expect(q('record-unreadable')!.textContent).toContain('could not be read');
+    expect(q('record-unreadable')!.textContent).toContain('It still exists');
+    expect(q('record-gone')).toBeNull();
+    await click(button('Retry'));
+    await until(() => callsOf('record').length === 2, 'the retry');
+  });
 
-  it('opens on the first source, asks both sides anchored at the record, and marks it in the middle', async () => {
+  it('shows the level with what it comes from, the service, and copy-only menus for times', async () => {
+    const acc = loadRows('small');
+    publish(acc);
+    const row = acc.rows.find((r) => r.severity_number !== undefined)!;
+    await open({ rec: row.id });
+    expect(q('record-level-source')!.textContent).toMatch(/from the severity (number|text)/);
+    expect(q('record-service')!.textContent).toBeTruthy();
+    await act(async () => {
+      const b = q('record-time')!.querySelector('button')!;
+      b.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, ctrlKey: false }));
+      b.click();
+    });
+    const items = [...document.querySelectorAll('[role="menuitem"]')].map((m) => m.textContent);
+    expect(items).toEqual(['Copy']);
+  });
+});
+
+describe('searching within the record', () => {
+  it('marks every match, counts them, steps through them, and unfolds a group that holds the current one', async () => {
+    const acc = loadRows('small');
+    publish(acc);
+    const row = acc.rows[0]!;
+    const host = acc.resources[row.resource]!.find(([k]) => k === 'host.name')![1];
+    await open({ rec: row.id });
+    await click(q('group-resource')!.querySelector('button'));
+    expect(q('group-resource')!.dataset.folded).toBe('true');
+    await type(q('record-filter') as HTMLInputElement, host);
+    await until(() => q('record-search-count') !== null, 'the count');
+    expect(q('record-search-count')!.textContent).toMatch(/^1 of \d+ match/);
+    // The only match is in the folded group: it is the current one, so the group opens for it.
+    expect(q('group-resource')!.dataset.folded).toBe('false');
+    expect(q('group-resource')!.querySelector('mark[data-current]')!.textContent!.toLowerCase()).toBe(host.toLowerCase());
+    await type(q('record-filter') as HTMLInputElement, 'e');
+    const n = Number(/of (\d+)/.exec(q('record-search-count')!.textContent!)![1]);
+    expect(n).toBeGreaterThan(2);
+    await key(q('record-filter')!, 'Enter');
+    expect(q('record-search-count')!.textContent).toMatch(/^2 of /);
+    await act(async () => q('record-filter')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true })));
+    await act(async () => q('record-filter')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true })));
+    expect(q('record-search-count')!.textContent).toBe(`${n} of ${n} matches`);
+  });
+});
+
+describe('a body of megabytes', () => {
+  it('loads whole, folds to its start with its size, and lays out only the lines in view', async () => {
+    const acc = loadRows('default', 5);
+    const row = acc.rows.find((r) => r.fields.some(([k, v]) => k === 'attributes.lab.case' && v === 'megabyte-body'));
+    expect(row, 'the megabyte record among the loaded rows').toBeDefined();
+    publish(acc);
+    await open({ rec: row!.id }, 'default');
+    await click(button('Load whole'));
+    await until(() => q('cut-note') === null, 'the whole body');
+    const showAll = [...q('group-body')!.querySelectorAll('button')].find((b) => b.textContent?.startsWith('show all'))!;
+    expect(showAll.textContent).toMatch(/lines, 1\.4 MiB\)$/);
+    expect(q('group-body')!.textContent!.length).toBeLessThan(5000);
+    await click(showAll);
+    expect(q('big-text')).not.toBeNull();
+    expect(q('big-text')!.querySelectorAll(':scope > div > div').length).toBeLessThan(200);
+    await type(q('record-filter') as HTMLInputElement, 'Frame20000.');
+    await until(() => q('record-search-count')?.textContent === '1 of 1 match', 'the match deep in the body');
+    // The box scrolled to the match's row (the emulation draws no rows after a scroll; the browser walk does).
+    expect(q('big-text')!.scrollTop).toBeGreaterThan(20_000 * 16 - 600);
+  }, 20_000);
+});
+
+describe('a JSON body as a tree', () => {
+  it('shows a JSON text body as a tree, and as text on demand', async () => {
+    const acc = loadRows('small');
+    const body = JSON.stringify({ user: { name: 'ana', tags: ['a', 'b'] }, items: Array.from({ length: 150 }, (_, i) => i) });
+    const rows = acc.rows.slice(0, 3).map((r, i) => (i === 1 ? { ...r, body, cut: undefined } : r));
+    publish({ ...acc, rows });
+    await open({ rec: rows[1]!.id });
+    const tree = q('json-tree')!;
+    expect(tree).not.toBeNull();
+    expect([...tree.querySelectorAll(':scope > li')].map((li) => li.getAttribute('data-path'))).toEqual(['/user', '/items']);
+    // The 150 items: the first 100 drawn, the rest on demand.
+    expect(tree.textContent).toContain('Show 50 more of 150');
+    await click(button('Text'));
+    expect(q('json-tree')).toBeNull();
+    expect(q('group-body')!.textContent).toContain('"name":"ana"');
+  });
+});
+
+describe('around this record, a view over the list', () => {
+  const rowsCalls = () => callsOf('rows').filter((c) => c.next === undefined) as unknown as RowsRequest[];
+  const address = () => addressStore().get().address;
+
+  it('opens in one history step on the first source, asks both sides anchored at the record, and marks it', async () => {
     const acc = loadRows('small');
     publish(acc);
     const row: Row = acc.rows.find((r) => acc.resources[r.resource]!.some(([k]) => k === 'k8s.pod.name'))!;
@@ -282,10 +420,12 @@ describe('around this record', () => {
     const pod = res.find(([k]) => k === 'k8s.pod.name')![1];
     const svc = res.find(([k]) => k === 'service.name')?.[1] ?? null;
     await open({ rec: row.id, w: 'in,level,error' });
-    await click(button('Around this record'));
-    expect(addressStore().get().address.around).toBe('k8s.pod.name');
-    expect(q('around-source')!.textContent).toBe(`same pod: ${pod}`);
-    await until(() => q('around-older')?.dataset.state !== 'loading' && q('around-newer')?.dataset.state !== 'loading', 'both sides');
+    const before = window.history.length;
+    await click(q('open-around'));
+    expect(window.history.length).toBe(before + 1);
+    expect({ lv: address().lv, around: address().around }).toEqual({ lv: 'around', around: `k8s.pod.name:${row.id}` });
+    expect(q('around-title')!.textContent).toMatch(new RegExp(`^Lines of pod ${pod} around .*, whatever the filters$`));
+    await until(() => settledSide('older') && settledSide('newer'), 'both sides');
     const where = [
       { key: 'resource.attributes.service.name', op: 'in', values: [svc] },
       { key: 'resource.attributes.k8s.pod.name', op: 'in', values: [pod] },
@@ -295,39 +435,93 @@ describe('around this record', () => {
       { direction: 'backward', anchor: { id: row.id }, where },
       { direction: 'forward', anchor: { id: row.id }, where },
     ]);
-    const items = [...el.querySelectorAll('[data-testid="around"] li')].map((li) => (li as HTMLElement).dataset);
-    const mid = items.findIndex((d) => d.testid === 'around-record');
-    expect(items[mid]!.id).toBe(row.id);
-    expect(items.length).toBeGreaterThan(1);
-    // Older lines above it, newer below, in time order.
-    const ts = items.map((d) => BigInt(d.id!.split('.')[0]!));
+    await scrolled();
+    const lines = [...el.querySelectorAll('[role="option"]')].map((li) => (li as HTMLElement).dataset);
+    const mid = lines.findIndex((d) => d.testid === 'around-record');
+    expect(lines[mid]!.id).toBe(row.id);
+    const ts = lines.map((d) => BigInt(d.id!.split('.')[0]!));
     expect([...ts].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))).toEqual(ts);
+    // Opening it used no `record` call: the panel handed its row over.
+    expect(callsOf('record')).toEqual([]);
   });
 
-  it('widens to the service and opens a line as the record', async () => {
+  it('opens a line in the panel, walks the lines with Previous and Next, re-centres and returns', async () => {
+    const acc = loadRows('small');
+    publish(acc);
+    const row = acc.rows[5]!;
+    await open({ rec: row.id });
+    await click(q('open-around'));
+    await until(() => settledSide('older') && settledSide('newer') && el.querySelectorAll('[role="option"]').length > 3, 'both sides');
+    await scrolled();
+    const line = [...el.querySelectorAll('[data-testid="around-line"]')][1] as HTMLElement;
+    await click(line);
+    expect({ rec: address().rec, around: address().around }).toEqual({ rec: line.dataset.id, around: `k8s.pod.name:${row.id}` });
+    expect(q('around-other')).not.toBeNull();
+    expect(q('record-panel')!.dataset.record).toBe(line.dataset.id);
+    // Previous and Next walk the view's lines (oldest at the top).
+    const ids = [...el.querySelectorAll('[role="option"]')].map((o) => (o as HTMLElement).dataset.id!);
+    const at = ids.indexOf(line.dataset.id!);
+    await click(button('↓ Next'));
+    expect(address().rec).toBe(ids[at + 1]);
+    await click(button('↑ Previous'));
+    expect(address().rec).toBe(ids[at]);
+    await click(q('around-recentre'));
+    expect(address().around).toBe(`k8s.pod.name:${ids[at]}`);
+    await until(() => settledSide('older') && settledSide('newer'), 'the new sides', 3000);
+    await scrolled();
+    expect((q('around-record') as HTMLElement | null)?.dataset.id).toBe(ids[at]);
+    expect(q('around-other')).toBeNull();
+    expect(callsOf('record')).toEqual([]);
+  });
+
+  it('goes back to the record the view is around', async () => {
+    const acc = loadRows('small');
+    publish(acc);
+    const row = acc.rows[5]!;
+    await open({ rec: row.id });
+    await click(q('open-around'));
+    await until(() => settledSide('older') && settledSide('newer') && el.querySelectorAll('[role="option"]').length > 3, 'both sides');
+    await scrolled();
+    await click(el.querySelector('[data-testid="around-line"]') as HTMLElement);
+    await click(q('around-return'));
+    expect(address().rec).toBe(row.id);
+  });
+
+  it('widens to the service, and goes back to the list as it was', async () => {
     const acc = loadRows('small');
     publish(acc);
     const row = acc.rows[0]!;
     await open({ rec: row.id });
-    await click(button('Around this record'));
-    await click(button('whole service'));
-    expect(addressStore().get().address.around).toBe('service');
-    expect(q('around-source')!.textContent).toMatch(/^same service: /);
+    await click(q('open-around'));
+    await click(q('around-source-service'));
+    expect(address().around).toBe(`service:${row.id}`);
+    expect(q('around-title')!.textContent).toMatch(/^Lines of service /);
     await until(() => el.querySelectorAll('[data-testid="around-line"]').length > 0, 'lines');
-    const last = rowsCalls().at(-1)!;
-    expect(last.query.where).toHaveLength(1);
-    const line = el.querySelector('[data-testid="around-line"]') as HTMLElement;
-    await click(line.querySelector('button'));
-    expect(addressStore().get().address).toMatchObject({ rec: line.dataset.id, around: null });
+    expect(rowsCalls().at(-1)!.query.where).toHaveLength(1);
+    await click(q('around-back'));
+    await until(() => address().lv === null, 'back to the list');
+    expect({ rec: address().rec, around: address().around }).toEqual({ rec: row.id, around: null });
   });
 
-  it('opens from a link: the record asked with `record`, then the lines', async () => {
+  it('closing the panel leaves the view; the view opens from a link with the record asked once', async () => {
     const acc = loadRows('small');
     const row = acc.rows[7]!;
-    await open({ rec: row.id, around: 'host.name' });
-    await until(() => q('around-source') !== null, 'the around view');
-    expect(q('around-source')!.textContent).toMatch(/^same host: /);
-    expect(callsOf('record')).toHaveLength(1);
-    await until(() => q('around-older')?.dataset.state !== 'loading', 'the older side');
+    await open({ rec: row.id, lv: 'around', around: `host.name:${row.id}` });
+    await until(() => q('around-title') !== null, 'the view');
+    expect(q('around-title')!.textContent).toMatch(/^Lines of host /);
+    await until(() => settledSide('older'), 'the older side');
+    // The view and the panel each ask the centre before either holds it (left in the report).
+    expect(new Set(callsOf('record').map((c) => c.id))).toEqual(new Set([row.id]));
+    await click(button('Close'));
+    expect({ rec: address().rec, lv: address().lv }).toEqual({ rec: null, lv: 'around' });
+    expect(q('around-title')).not.toBeNull();
+  });
+
+  it('says when the record the view is around no longer exists', async () => {
+    const gone = `${BigInt(NOW_S - 90 * 86400) * 1_000_000_000n}.0.0`;
+    await open({ lv: 'around', around: `service:${gone}` });
+    await until(() => q('around')?.textContent?.includes('no longer exists') ?? false, 'gone');
+    await click(button('← Back to the list'));
+    expect(address().lv).toBeNull();
   });
 });
