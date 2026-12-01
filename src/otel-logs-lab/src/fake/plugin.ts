@@ -1,0 +1,784 @@
+// The fake plugin: answers every operation of design section 2 from generated data, in parts, the way
+// the design says the real plugin will. It knows nothing of HTTP; `middleware.ts` serves it.
+
+import { matchesTerm } from '../lib/fieldpath';
+import { LEVEL_VALUES } from '../lib/level';
+import type {
+  Bucket,
+  Count,
+  FieldInfo,
+  FieldsAnswer,
+  Issue,
+  RecordAnswer,
+  Resource,
+  Row,
+  RowsAnswer,
+  Scope,
+  StatsAnswer,
+  Status,
+  SuggestAnswer,
+  ValueKind,
+  ValuesAnswer,
+} from '../api/wire';
+import { NS_PER_S, dataset, parseId, type Block, type DataName, type Dataset, type FakeRecord } from './data';
+import { BadRequest, compileQuery, fieldMap, matches, type Compiled } from './match';
+import { stableStringify } from '../api/parts';
+
+import { FAIL_KINDS, SCENARIOS, type FailKind, type Scenario } from './headers';
+
+export { FAIL_KINDS, SCENARIOS, type FailKind, type Scenario };
+
+export interface FakeContext {
+  scenario: Scenario;
+  seed: number;
+  nowMs: number;
+  fail?: FailKind;
+}
+
+export interface FakeReply {
+  status: number;
+  body: string;
+  headers?: Record<string, string>;
+  /** The middleware closes the connection without an answer. */
+  drop?: boolean;
+  /** How long the middleware waits before answering: the time a call works. */
+  delayMs: number;
+}
+
+/** Above this many distinct values in a file, a field has "many" values (the real plugin: 1,000). */
+export const MANY = 32;
+/** Values per key in one part (2.4). */
+export const VALUES_CAP = 1000;
+/** The ingest's acceptance age: records may still arrive this long after their time. */
+export const ACCEPTANCE_SECONDS = 86_400;
+/** A cut value keeps this many characters (2.3: 16 KiB). */
+export const CUT_AT = 16 * 1024;
+/** Files a `stats` call takes at first; the count doubles per part, as if each call ran fast. */
+const FIRST_FILES = 40;
+const MAX_FILES = 640;
+/** Files a `rows` call may open before it answers with what it found. */
+const ROWS_FILES = 400;
+const SUGGEST_FILES = 300;
+const FIELDS_FILES = 3000;
+
+export function dataOf(scenario: Scenario): DataName {
+  return scenario === 'small' || scenario === 'wide' ? scenario : 'default';
+}
+
+// ---------------------------------------------------------------------------
+// Files
+
+/** A file as one call sees it: its records that have arrived and fall inside the bounds asked. */
+interface FileView {
+  block: Block;
+  recs: FakeRecord[];
+}
+
+/** Files with records visible at `nowMs` in `[afterSec, beforeSec)`, optionally of some services only. */
+function files(ds: Dataset, nowMs: number, afterSec: number, beforeSec: number, svcs?: Set<number>): FileView[] {
+  const { first, last } = ds.hours(nowMs);
+  const h0 = Math.max(first, Math.floor(afterSec / 3600));
+  const h1 = Math.min(last, Math.floor((beforeSec - 1) / 3600));
+  const out: FileView[] = [];
+  for (let h = h0; h <= h1; h++) {
+    for (let svc = 0; svc < ds.services.length; svc++) {
+      if (svcs && !svcs.has(svc)) continue;
+      const block = ds.block(svc, h);
+      const recs = block.records.filter((r) => r.arrivalMs <= nowMs && r.tSec >= afterSec && r.tSec < beforeSec);
+      if (recs.length > 0) out.push({ block, recs });
+    }
+  }
+  return out;
+}
+
+interface KeyInfo {
+  kinds: Set<ValueKind>;
+  distinct: Set<string>;
+}
+
+const blockKeys = new WeakMap<Block, Map<string, KeyInfo>>();
+
+/** Per key of a file: the kinds of its values and its distinct values. */
+function keysOf(ds: Dataset, block: Block): Map<string, KeyInfo> {
+  let m = blockKeys.get(block);
+  if (m) return m;
+  m = new Map();
+  const add = (k: string, v: string | number | boolean) => {
+    let info = m!.get(k);
+    if (!info) m!.set(k, (info = { kinds: new Set(), distinct: new Set() }));
+    info.kinds.add(typeof v === 'boolean' ? 'bool' : typeof v === 'number' ? (Number.isInteger(v) ? 'int' : 'double') : 'string');
+    info.distinct.add(String(v));
+  };
+  for (const r of block.records) {
+    for (const [k, v] of ds.resources[r.resource]!) add(`resource.attributes.${k}`, v);
+    const scope = ds.scopes[r.scope]!;
+    add('scope.name', scope.name);
+    if (scope.version) add('scope.version', scope.version);
+    for (const [k, v] of scope.attributes) add(`scope.attributes.${k}`, v);
+    if (r.severity_text !== undefined) add('severity_text', r.severity_text);
+    if (r.severity_number !== undefined) add('severity_number', r.severity_number);
+    if (r.level !== null) add('level', r.level);
+    if (r.event_name !== undefined) add('event_name', r.event_name);
+    if (r.trace_id !== undefined) add('trace_id', r.trace_id);
+    if (r.span_id !== undefined) add('span_id', r.span_id);
+    if (r.body !== undefined) add('body', r.body);
+    for (const [k, v] of r.fields) add(k, v);
+  }
+  blockKeys.set(block, m);
+  return m;
+}
+
+function isMany(ds: Dataset, block: Block, key: string): boolean {
+  if (key === 'level') return false;
+  return (keysOf(ds, block).get(key)?.distinct.size ?? 0) > MANY;
+}
+
+/** Conditions the real plugin would answer by reading rows (2.1): named in `status.searched`. */
+function searchedOf(ds: Dataset, fs: FileView[], where: Compiled[], text: { match: string } | null): string[] {
+  const out: string[] = [];
+  if (text?.match === 'contains') out.push('text');
+  for (const { cond } of where) {
+    if (cond.key === 'trace_id' || cond.key === 'span_id') {
+      out.push(cond.key);
+      continue;
+    }
+    const lookup = cond.op === 'in' && cond.values.every((v) => v !== null);
+    if (!lookup && fs.some((f) => isMany(ds, f.block, cond.key))) out.push(cond.key);
+  }
+  return out;
+}
+
+/** Splits off failed files and reports them. */
+function readable(fs: FileView[], issues: Issue[]): FileView[] {
+  const ok = fs.filter((f) => !f.block.corrupt && !f.block.remote);
+  const failed = fs.filter((f) => f.block.corrupt).length;
+  const remote = fs.filter((f) => f.block.remote).length;
+  if (failed > 0) issues.push({ kind: 'source_failed', files: failed, detail: 'the file could not be read (simulated corruption)' });
+  if (remote > 0) issues.push({ kind: 'remote_unavailable', files: remote });
+  return ok;
+}
+
+function settledBefore(nowMs: number): number {
+  return Math.floor(nowMs / 1000) - ACCEPTANCE_SECONDS;
+}
+
+const tSecOf = (t: bigint) => Number(t / NS_PER_S);
+
+/** Largest count first; ties by value, "no value" last. */
+function byCount(x: Count, y: Count): number {
+  if (y[1] !== x[1]) return y[1] - x[1];
+  if (x[0] === y[0]) return 0;
+  if (x[0] === null) return 1;
+  if (y[0] === null) return -1;
+  return x[0] < y[0] ? -1 : 1;
+}
+
+// ---------------------------------------------------------------------------
+// stats
+
+export interface StatsBody {
+  op: 'stats';
+  query: unknown;
+  timeline?: { step: number; origin: number; by?: string };
+  values?: { key: string }[];
+  next?: { edge: number; n: number };
+}
+
+/** The statistics of `fs` over `[pa, pb)`; with `cap` the values per key are cut as a part's are. */
+function computeStats(
+  ds: Dataset,
+  fs: FileView[],
+  pa: number,
+  pb: number,
+  c: ReturnType<typeof compileQuery>,
+  body: StatsBody,
+  cap: number,
+): { timeline?: StatsAnswer['timeline']; values?: ValuesAnswer[]; issues: Issue[] } {
+  const issues: Issue[] = [];
+  const ok = readable(fs, issues);
+  const { after, before } = c.query;
+  const tl = body.timeline;
+  const buckets = new Map<number, { count: number; by: Map<string, Count>; uncounted: number }>();
+  let byUncountedRecords = 0;
+  let byUncountedFiles = 0;
+
+  const keys = (body.values ?? []).map((v) => v.key);
+  const acc = keys.map(() => ({
+    matches: 0,
+    none: 0,
+    counts: new Map<string, number>(),
+    uncountedRecords: 0,
+    uncountedFiles: 0,
+    filesSeen: 0,
+    manyFiles: 0,
+    distinct: 0,
+  }));
+
+  for (const f of ok) {
+    const byMany = tl?.by ? isMany(ds, f.block, tl.by) : false;
+    let byUncountedHere = 0;
+    const seen = keys.map(() => 0);
+    const many = keys.map((k) => isMany(ds, f.block, k));
+    for (const r of f.recs) {
+      if (r.tSec < pa || r.tSec >= pb) continue;
+      const m = fieldMap(ds, r);
+      if (tl && matches(ds, r, c.where, c.text)) {
+        const start = tl.origin + Math.floor((r.tSec - tl.origin) / tl.step) * tl.step;
+        let b = buckets.get(start);
+        if (!b) buckets.set(start, (b = { count: 0, by: new Map(), uncounted: 0 }));
+        b.count++;
+        if (tl.by) {
+          if (byMany) {
+            b.uncounted++;
+            byUncountedHere++;
+          } else {
+            // A record with several values of the field counts under each of them.
+            const vs = m.get(tl.by);
+            for (const v of vs ? [...new Set(vs)] : [null]) {
+              const k = v === null ? '\u0000' : v;
+              const prev = b.by.get(k);
+              b.by.set(k, [v, (prev?.[1] ?? 0) + 1]);
+            }
+          }
+        }
+      }
+      keys.forEach((key, i) => {
+        if (!matches(ds, r, c.where, c.text, key)) return;
+        const a = acc[i]!;
+        a.matches++;
+        seen[i]!++;
+        if (many[i]) return void a.uncountedRecords++;
+        const vs = m.get(key);
+        if (!vs) return void a.none++;
+        for (const v of new Set(vs)) a.counts.set(v, (a.counts.get(v) ?? 0) + 1);
+      });
+    }
+    if (byUncountedHere > 0) {
+      byUncountedRecords += byUncountedHere;
+      byUncountedFiles++;
+    }
+    keys.forEach((key, i) => {
+      // "Countable" is judged over the files that hold the key.
+      if (seen[i] === 0 || !keysOf(ds, f.block).has(key)) return;
+      const a = acc[i]!;
+      a.filesSeen++;
+      if (many[i]) {
+        a.manyFiles++;
+        a.uncountedFiles++;
+        a.distinct = Math.max(a.distinct, keysOf(ds, f.block).get(key)?.distinct.size ?? 0);
+      }
+    });
+  }
+
+  const out: { timeline?: StatsAnswer['timeline']; values?: ValuesAnswer[]; issues: Issue[] } = { issues };
+  if (tl) {
+    const list: Bucket[] = [...buckets.entries()]
+      .sort(([a], [b]) => a - b)
+      .map(([start, b]) => {
+        const bucket: Bucket = { start: Math.max(start, after), end: Math.min(start + tl.step, before), count: b.count };
+        if (tl.by) bucket.by = [...b.by.values()].sort(byCount).slice(0, 200);
+        if (b.uncounted > 0) bucket.uncounted = b.uncounted;
+        return bucket;
+      });
+    out.timeline = { step: tl.step, origin: tl.origin, ...(tl.by ? { by: tl.by } : {}), buckets: list };
+    if (tl.by && byUncountedRecords > 0) issues.push({ kind: 'uncounted', key: tl.by, records: byUncountedRecords, files: byUncountedFiles });
+  }
+  if (body.values) {
+    out.values = keys.map((key, i): ValuesAnswer => {
+      const a = acc[i]!;
+      if (a.filesSeen > 0 && a.manyFiles === a.filesSeen) return { key, countable: false, distinct_at_least: a.distinct };
+      if (a.uncountedRecords > 0) issues.push({ kind: 'uncounted', key, records: a.uncountedRecords, files: a.uncountedFiles });
+      const values = [...a.counts.entries()].map(([v, n]): Count => [v, n]).sort(byCount);
+      return { key, countable: true, matches: a.matches, null: a.none, values: values.slice(0, cap), truncated: values.length > cap };
+    });
+  }
+  return out;
+}
+
+function stats(ds: Dataset, ctx: FakeContext, body: StatsBody): StatsAnswer {
+  const c = compileQuery(body.query);
+  const { after, before } = c.query;
+  if (body.timeline) {
+    const { step, origin } = body.timeline;
+    if (!Number.isInteger(step) || step <= 0) throw new BadRequest('invalid', 'step must be a positive whole number of seconds', '/timeline/step');
+    if (!Number.isInteger(origin)) throw new BadRequest('invalid', 'origin must be whole seconds', '/timeline/origin');
+    if (Math.ceil((before - after) / step) > 20_000) throw new BadRequest('too_many_buckets', 'more than 20,000 buckets', '/timeline/step');
+  }
+  let top = before;
+  let n = FIRST_FILES;
+  if (body.next !== undefined) {
+    const nx = body.next;
+    if (typeof nx !== 'object' || nx === null || !Number.isInteger(nx.edge) || nx.edge <= after || nx.edge > before || !Number.isInteger(nx.n) || nx.n < 1)
+      throw new BadRequest('invalid_next', 'next is not a continuation of this query', '/next');
+    top = nx.edge;
+    n = nx.n;
+  }
+
+  // Order the part's files by their newest record; take the first n; the edge is one second past the
+  // newest file not taken, so the taken files hold every record in [edge, top).
+  const fs = files(ds, ctx.nowMs, after, top).sort((a, b) => cmpT(b.recs[b.recs.length - 1]!.t, a.recs[a.recs.length - 1]!.t));
+  let taken = Math.min(n, fs.length);
+  let edge = after;
+  while (taken < fs.length) {
+    edge = Math.max(after, tSecOf(fs[taken]!.recs[fs[taken]!.recs.length - 1]!.t) + 1);
+    if (edge < top) break;
+    taken++;
+    edge = after;
+  }
+  const part = fs.slice(0, taken);
+  const rest = fs.slice(taken);
+
+  const result = computeStats(ds, part, edge, top, c, body, VALUES_CAP);
+  const complete = edge <= after;
+  const status: Status = {
+    complete,
+    covered: { after: edge, before: top },
+    remaining: { files: rest.length, bytes: rest.reduce((s, f) => s + f.block.bytes, 0) },
+    settled_before: settledBefore(ctx.nowMs),
+    searched: searchedOf(ds, part, c.where, c.text),
+    issues: result.issues,
+  };
+  if (!complete) status.next = { edge, n: Math.min(MAX_FILES, n * 2) };
+  const answer: StatsAnswer = { status };
+  if (result.timeline) answer.timeline = result.timeline;
+  if (result.values) answer.values = result.values;
+  return answer;
+}
+
+/** The statistics of the whole window in one pass, with no cap: what the parts must add up to. */
+export function truth(ctx: FakeContext, body: StatsBody): StatsAnswer {
+  const ds = dataset(dataOf(ctx.scenario), ctx.seed);
+  const c = compileQuery(body.query);
+  const fs = files(ds, ctx.nowMs, c.query.after, c.query.before);
+  const r = computeStats(ds, fs, c.query.after, c.query.before, c, body, Number.POSITIVE_INFINITY);
+  const answer: StatsAnswer = {
+    status: { complete: true, covered: { after: c.query.after, before: c.query.before }, settled_before: settledBefore(ctx.nowMs), issues: r.issues },
+  };
+  if (r.timeline) answer.timeline = r.timeline;
+  if (r.values) answer.values = r.values;
+  return answer;
+}
+
+// ---------------------------------------------------------------------------
+// rows
+
+interface RowsBody {
+  op: 'rows';
+  query: unknown;
+  limit: number;
+  direction: 'backward' | 'forward';
+  anchor?: { id?: string; time?: string };
+  max_bytes?: number;
+  next?: { edge?: number; after_id?: string; cover: number };
+}
+
+/** A position in the order of rows: time, then file (service), then rank. */
+interface Pos {
+  t: bigint;
+  svc: number;
+  rank: number;
+}
+
+const cmpT = (a: bigint, b: bigint) => (a < b ? -1 : a > b ? 1 : 0);
+const cmpPos = (a: Pos, b: Pos) => cmpT(a.t, b.t) || a.svc - b.svc || a.rank - b.rank;
+
+function rows(ds: Dataset, ctx: FakeContext, body: RowsBody): RowsAnswer {
+  const c = compileQuery(body.query);
+  const { after, before } = c.query;
+  if (!Number.isInteger(body.limit) || body.limit < 1 || body.limit > 500) throw new BadRequest('invalid', 'limit is 1 to 500', '/limit');
+  if (body.direction !== 'backward' && body.direction !== 'forward') throw new BadRequest('invalid', 'direction is backward or forward', '/direction');
+  const back = body.direction === 'backward';
+  const maxBytes = body.max_bytes ?? 2 * 1024 * 1024;
+
+  // The bound rows must be past (exclusive), in the direction of the page, and where coverage starts.
+  const lo: Pos = { t: BigInt(after) * NS_PER_S, svc: -1, rank: -1 };
+  const hi: Pos = { t: BigInt(before) * NS_PER_S, svc: -1, rank: -1 };
+  let bound: Pos = back ? hi : lo;
+  let cover = back ? before : after;
+  if (body.next !== undefined) {
+    const nx = body.next;
+    if (typeof nx !== 'object' || nx === null || !Number.isInteger(nx.cover)) throw new BadRequest('invalid_next', 'next is not a continuation of this query', '/next');
+    cover = nx.cover;
+    if (nx.after_id !== undefined) {
+      const p = parseId(nx.after_id);
+      if (!p) throw new BadRequest('invalid_next', 'next is not a continuation of this query', '/next/after_id');
+      bound = p;
+    } else if (Number.isInteger(nx.edge)) {
+      bound = { t: BigInt(nx.edge!) * NS_PER_S, svc: -1, rank: -1 };
+    } else throw new BadRequest('invalid_next', 'next is not a continuation of this query', '/next');
+  } else if (body.anchor?.id !== undefined) {
+    const p = parseId(body.anchor.id);
+    if (!p) throw new BadRequest('invalid_anchor', 'no such row id', '/anchor/id');
+    bound = p;
+    cover = back ? tSecOf(p.t) + 1 : tSecOf(p.t);
+  } else if (body.anchor?.time !== undefined) {
+    if (!/^\d{1,25}$/.test(body.anchor.time)) throw new BadRequest('invalid_anchor', 'time is nanoseconds as a decimal string', '/anchor/time');
+    const t = BigInt(body.anchor.time);
+    // An instant is inclusive: the page starts at it.
+    bound = back ? { t, svc: Number.MAX_SAFE_INTEGER, rank: Number.MAX_SAFE_INTEGER } : { t, svc: -1, rank: -1 };
+    cover = back ? tSecOf(t) + 1 : tSecOf(t);
+  }
+  const inside = (p: Pos) => (back ? cmpPos(p, bound) < 0 : cmpPos(p, bound) > 0) && cmpPos(p, lo) > 0 && cmpPos(p, hi) < 0;
+
+  const span = back ? [after, Math.min(before, tSecOf(bound.t) + 1)] : [Math.max(after, tSecOf(bound.t)), before];
+  const fs = files(ds, ctx.nowMs, span[0]!, span[1]!)
+    .map((f) => ({ block: f.block, recs: f.recs.filter(inside) }))
+    .filter((f) => f.recs.length > 0);
+  // Newest record first when walking back; oldest first when walking forward.
+  const head = (f: FileView) => (back ? f.recs[f.recs.length - 1]! : f.recs[0]!);
+  fs.sort((a, b) => (back ? -1 : 1) * cmpPos(head(a), head(b)));
+
+  const issues: Issue[] = [];
+  const collected: FakeRecord[] = [];
+  let scanned = 0;
+  let emitted: FakeRecord[];
+  let edge = back ? after : before;
+  let reachedEnd = false;
+  let budgetStop = false;
+  for (let i = 0; ; i++) {
+    const done = i >= fs.length;
+    // Every record past `edge` (toward the page's start) is in the files read so far.
+    edge = done ? (back ? after : before) : back ? Math.max(after, tSecOf(head(fs[i]!).t) + 1) : Math.min(before, tSecOf(head(fs[i]!).t));
+    collected.sort((a, b) => (back ? -1 : 1) * cmpPos(a, b));
+    const ready = collected.filter((r) => (back ? r.tSec >= edge : r.tSec < edge));
+    if (ready.length >= body.limit || done) {
+      emitted = ready.slice(0, body.limit);
+      reachedEnd = done && ready.length <= body.limit;
+      break;
+    }
+    if (scanned >= ROWS_FILES) {
+      emitted = ready;
+      budgetStop = true;
+      break;
+    }
+    const f = fs[i]!;
+    scanned++;
+    if (f.block.corrupt) {
+      issues.push({ kind: 'source_failed', files: 1, detail: 'the file could not be read (simulated corruption)' });
+      continue;
+    }
+    if (f.block.remote) {
+      issues.push({ kind: 'remote_unavailable', files: 1 });
+      continue;
+    }
+    for (const r of f.recs) if (matches(ds, r, c.where, c.text)) collected.push(r);
+  }
+
+  const out = toRows(ds, emitted, maxBytes);
+  const last = emitted[out.rows.length - 1];
+  const pageFull = out.rows.length < emitted.length || (!budgetStop && !reachedEnd);
+  const status: Status = {
+    complete: reachedEnd && out.rows.length === emitted.length,
+    settled_before: settledBefore(ctx.nowMs),
+    searched: searchedOf(ds, fs.slice(0, scanned), c.where, c.text),
+    issues: mergeSame(issues),
+  };
+  if (pageFull && last) {
+    const lastSec = last.tSec;
+    status.covered = back ? { after: lastSec, before: cover } : { after: cover, before: lastSec + 1 };
+    status.next = { after_id: last.id, cover: back ? lastSec + 1 : lastSec };
+  } else if (budgetStop) {
+    status.covered = back ? { after: edge, before: cover } : { after: cover, before: edge };
+    status.next = { edge, cover: edge };
+  } else {
+    status.covered = back ? { after, before: cover } : { after: cover, before };
+  }
+  if (status.covered!.after > status.covered!.before) status.covered = { after: status.covered!.before, before: status.covered!.before };
+  const remainingFiles = fs.slice(scanned);
+  status.remaining = { files: remainingFiles.length, bytes: remainingFiles.reduce((s, f) => s + f.block.bytes, 0) };
+  return { ...out, status };
+}
+
+function mergeSame(issues: Issue[]): Issue[] {
+  const out: Issue[] = [];
+  for (const i of issues) {
+    const same = out.find((o) => o.kind === i.kind);
+    if (same && 'files' in same && 'files' in i) same.files += i.files;
+    else out.push({ ...i });
+  }
+  return out;
+}
+
+const encoder = new TextEncoder();
+
+/** Cuts long values; returns the value to send and the full length when it was cut. */
+function cutValue(v: string, at: number): [string, number | null] {
+  if (v.length <= at / 4) return [v, null];
+  const full = encoder.encode(v).length;
+  if (full <= at) return [v, null];
+  let s = v.slice(0, at);
+  while (encoder.encode(s).length > at) s = s.slice(0, Math.floor(s.length * 0.9));
+  return [s, full];
+}
+
+function toRow(r: FakeRecord, resource: number, scope: number, at: number): Row {
+  const row: Row = { id: r.id, t: r.t.toString(), t_source: r.t_source, resource, scope, level: r.level, fields: [] };
+  const cut: [string, number][] = [];
+  if (r.severity_text !== undefined) row.severity_text = r.severity_text;
+  if (r.severity_number !== undefined) row.severity_number = r.severity_number;
+  if (r.trace_id !== undefined) row.trace_id = r.trace_id;
+  if (r.span_id !== undefined) row.span_id = r.span_id;
+  if (r.t_source === 'record') row.observed = r.observed.toString();
+  if (r.event_name !== undefined) row.event_name = r.event_name;
+  if (r.body !== undefined) {
+    const [v, full] = cutValue(r.body, at);
+    row.body = v;
+    if (full !== null) cut.push(['body', full]);
+  }
+  for (const [k, v] of r.fields) {
+    if (typeof v !== 'string') {
+      row.fields.push([k, v]);
+      continue;
+    }
+    const [s, full] = cutValue(v, at);
+    row.fields.push([k, s]);
+    if (full !== null) cut.push([k, full]);
+  }
+  if (cut.length > 0) row.cut = cut;
+  return row;
+}
+
+/** Rows with their shared resources and scopes, within the byte budget but always at least one. */
+function toRows(ds: Dataset, recs: FakeRecord[], maxBytes: number): Omit<RowsAnswer, 'status'> {
+  const resources: Resource[] = [];
+  const scopes: Scope[] = [];
+  const resIdx = new Map<number, number>();
+  const scopeIdx = new Map<number, number>();
+  const rowsOut: Row[] = [];
+  let bytes = 0;
+  for (const r of recs) {
+    const newRes = !resIdx.has(r.resource);
+    const newScope = !scopeIdx.has(r.scope);
+    const ri = resIdx.get(r.resource) ?? resources.length;
+    const si = scopeIdx.get(r.scope) ?? scopes.length;
+    let row = toRow(r, ri, si, CUT_AT);
+    let size = JSON.stringify(row).length;
+    if (newRes) size += JSON.stringify(ds.resources[r.resource]).length;
+    if (newScope) size += JSON.stringify(ds.scopes[r.scope]).length;
+    if (rowsOut.length > 0 && bytes + size > maxBytes) break;
+    // A row larger than the whole budget has its values cut further.
+    if (rowsOut.length === 0 && size > maxBytes) row = toRow(r, ri, si, 1024);
+    if (newRes) {
+      resIdx.set(r.resource, ri);
+      resources.push(ds.resources[r.resource]!);
+    }
+    if (newScope) {
+      scopeIdx.set(r.scope, si);
+      scopes.push(ds.scopes[r.scope]!);
+    }
+    rowsOut.push(row);
+    bytes += size;
+  }
+  return { rows: rowsOut, resources, scopes };
+}
+
+// ---------------------------------------------------------------------------
+// fields, suggest, record
+
+interface FieldsBody {
+  op: 'fields';
+  after: number;
+  before: number;
+  where?: unknown[];
+  term?: string;
+  limit: number;
+}
+
+function windowOf(body: { after: unknown; before: unknown }): { after: number; before: number } {
+  const { after, before } = body;
+  if (!Number.isInteger(after) || !Number.isInteger(before)) throw new BadRequest('invalid', 'after and before must be whole seconds', '/after');
+  if ((after as number) >= (before as number)) throw new BadRequest('invalid', 'after must be before before', '/after');
+  return { after: after as number, before: before as number };
+}
+
+/** The services whose files a `fields` call reads: only service conditions choose files (2.6). */
+function servicesOf(ds: Dataset, where: unknown[] | undefined): Set<number> | undefined {
+  if (!where || where.length === 0) return undefined;
+  const c = compileQuery({ after: 0, before: 1, where }, '');
+  const chosen = new Set<number>();
+  ds.services.forEach((s, svc) => {
+    const res = ds.resources[s.resources[0]!]!;
+    const m = new Map<string, string[]>();
+    for (const [k, v] of res) if (k === 'service.name' || k === 'service.namespace') m.set(`resource.attributes.${k}`, [String(v)]);
+    const relevant = c.where.filter((w) => w.cond.key === 'resource.attributes.service.name' || w.cond.key === 'resource.attributes.service.namespace');
+    if (relevant.every((w) => w.test(m.get(w.cond.key)))) chosen.add(svc);
+  });
+  return chosen;
+}
+
+function fieldsOp(ds: Dataset, ctx: FakeContext, body: FieldsBody): FieldsAnswer {
+  const { after, before } = windowOf(body);
+  if (!Number.isInteger(body.limit) || body.limit < 1) throw new BadRequest('invalid', 'limit must be a positive number', '/limit');
+  let fs = files(ds, ctx.nowMs, after, before, servicesOf(ds, body.where));
+  const issues: Issue[] = [];
+  if (fs.length > FIELDS_FILES) {
+    fs = fs.sort((a, b) => b.block.hour - a.block.hour).slice(0, FIELDS_FILES);
+    issues.push({ kind: 'budget', detail: `read the metadata of the newest ${FIELDS_FILES} files only` });
+  }
+  const per = new Map<string, { kinds: Set<ValueKind>; many: boolean; services: Set<number> }>();
+  const services = new Set<number>();
+  for (const f of fs) {
+    if (f.block.remote) continue;
+    services.add(f.block.svc);
+    for (const [k, info] of keysOf(ds, f.block)) {
+      let p = per.get(k);
+      if (!p) per.set(k, (p = { kinds: new Set(), many: false, services: new Set() }));
+      for (const kind of info.kinds) p.kinds.add(kind);
+      p.many ||= info.distinct.size > MANY;
+      p.services.add(f.block.svc);
+    }
+  }
+  const remote = fs.filter((f) => f.block.remote).length;
+  if (remote > 0) issues.push({ kind: 'remote_unavailable', files: remote });
+  const all: FieldInfo[] = [...per.entries()]
+    .filter(([k]) => body.term === undefined || matchesTerm(k, body.term))
+    .map(([path, p]) => ({ path, kinds: [...p.kinds].sort(), class: p.many ? 'many' : 'few', services: p.services.size }) satisfies FieldInfo)
+    .sort((a, b) => b.services - a.services || (a.path < b.path ? -1 : 1));
+  return {
+    fields: all.slice(0, body.limit),
+    services: services.size,
+    status: { complete: true, covered: { after, before }, settled_before: settledBefore(ctx.nowMs), issues },
+  };
+}
+
+interface SuggestBody {
+  op: 'suggest';
+  after: number;
+  before: number;
+  key: string;
+  term: string;
+  limit: number;
+  next?: { edge: number };
+}
+
+function suggest(ds: Dataset, ctx: FakeContext, body: SuggestBody): SuggestAnswer {
+  const { after, before } = windowOf(body);
+  if (typeof body.key !== 'string') throw new BadRequest('invalid', 'key is required', '/key');
+  if (typeof body.term !== 'string') throw new BadRequest('invalid', 'term is required', '/term');
+  const limit = Number.isInteger(body.limit) && body.limit > 0 ? body.limit : 20;
+  const term = body.term.toLowerCase();
+  const settled = settledBefore(ctx.nowMs);
+  if (body.key === 'level') {
+    const values = LEVEL_VALUES.filter((l): l is NonNullable<typeof l> => l !== null && l.includes(term));
+    return { values, status: { complete: true, covered: { after, before }, settled_before: settled } };
+  }
+  if (body.key === 'trace_id' || body.key === 'span_id')
+    return { values: [], status: { complete: true, covered: { after, before }, settled_before: settled } };
+
+  const top = body.next?.edge ?? before;
+  const fs = files(ds, ctx.nowMs, after, top).sort((a, b) => b.block.hour - a.block.hour || a.block.svc - b.block.svc);
+  const found = new Set<string>();
+  // Whole hours only, so that what `covered` claims was walked was walked in full.
+  let edge = after;
+  let read = 0;
+  let i = 0;
+  while (i < fs.length) {
+    const hour = fs[i]!.block.hour;
+    if (read >= SUGGEST_FILES || found.size >= limit) {
+      edge = Math.max(after, (hour + 1) * 3600);
+      break;
+    }
+    for (; i < fs.length && fs[i]!.block.hour === hour; i++, read++) {
+      const f = fs[i]!;
+      if (f.block.corrupt || f.block.remote) continue;
+      for (const r of f.recs)
+        for (const v of fieldMap(ds, r).get(body.key) ?? []) if (found.size < limit && v.toLowerCase().includes(term)) found.add(v);
+    }
+  }
+  const complete = edge <= after;
+  const status: Status = { complete, covered: { after: edge, before: top }, settled_before: settled };
+  if (!complete) {
+    status.next = { edge };
+    if (found.size < limit) status.issues = [{ kind: 'budget', detail: `walked the newest ${SUGGEST_FILES} files` }];
+  }
+  return { values: [...found].sort(), status };
+}
+
+function record(ds: Dataset, ctx: FakeContext, body: { id?: unknown }): RecordAnswer {
+  if (typeof body.id !== 'string') throw new BadRequest('invalid', 'id is required', '/id');
+  const p = parseId(body.id);
+  if (!p) throw new BadRequest('invalid_id', 'not a record id', '/id');
+  const tSec = tSecOf(p.t);
+  const hour = Math.floor(tSec / 3600);
+  const { first, last } = ds.hours(ctx.nowMs);
+  if (hour < first || hour > last || p.svc >= ds.services.length) return { gone: true };
+  const r = ds.block(p.svc, hour).records.find((x) => x.t === p.t && x.rank === p.rank);
+  if (!r || r.arrivalMs > ctx.nowMs) return { gone: true };
+  return { record: toRow(r, 0, 0, Number.POSITIVE_INFINITY), resource: ds.resources[r.resource]!, scope: ds.scopes[r.scope]! };
+}
+
+// ---------------------------------------------------------------------------
+// The entry point
+
+const json = (status: number, body: unknown, delayMs: number): FakeReply => ({
+  status,
+  body: JSON.stringify(body),
+  headers: { 'content-type': 'application/json' },
+  delayMs,
+});
+
+const busyAttempts = new Map<string, number>();
+
+export function handle(raw: unknown, ctx: FakeContext): FakeReply {
+  const delayMs = ctx.scenario === 'slow' ? 1000 : 40;
+
+  if (ctx.scenario === 'failing' && ctx.fail) return failure(ctx.fail, delayMs);
+
+  if (typeof raw !== 'object' || raw === null) return json(400, { error: { code: 'invalid', message: 'the body must be a JSON object', at: '' } }, delayMs);
+  const body = raw as { op?: unknown; next?: unknown };
+  if (body.op === undefined)
+    return json(400, { error: { code: 'unsupported', message: 'the fake plugin answers only the new operations (op)', at: '/op' } }, delayMs);
+
+  if (ctx.scenario === 'failing' && body.next !== undefined)
+    return { status: 500, body: 'simulated failure while reading the next part', delayMs };
+
+  if (ctx.scenario === 'busy') {
+    const k = stableStringify(raw);
+    const n = (busyAttempts.get(k) ?? 0) + 1;
+    busyAttempts.set(k, n);
+    if (busyAttempts.size > 10_000) busyAttempts.clear();
+    if (n <= 2) return json(200, { status: { busy: true, retry_after_ms: 200 } }, 100);
+    busyAttempts.delete(k);
+  }
+
+  const ds = dataset(dataOf(ctx.scenario), ctx.seed);
+  try {
+    switch (body.op) {
+      case 'rows':
+        return json(200, rows(ds, ctx, raw as RowsBody), delayMs);
+      case 'stats':
+        return json(200, stats(ds, ctx, raw as StatsBody), delayMs);
+      case 'fields':
+        return json(200, fieldsOp(ds, ctx, raw as FieldsBody), delayMs);
+      case 'suggest':
+        return json(200, suggest(ds, ctx, raw as SuggestBody), Math.min(delayMs, 250));
+      case 'record':
+        return json(200, record(ds, ctx, raw as { id?: unknown }), delayMs);
+      default:
+        return json(400, { error: { code: 'unknown_op', message: `no such operation: ${String(body.op)}`, at: '/op' } }, delayMs);
+    }
+  } catch (e) {
+    if (e instanceof BadRequest) return json(400, { error: { code: e.code, message: e.message, at: e.at } }, delayMs);
+    throw e;
+  }
+}
+
+function failure(kind: FailKind, delayMs: number): FakeReply {
+  switch (kind) {
+    case 'http500':
+      return { status: 500, body: 'simulated failure', delayMs };
+    case 'unreachable':
+      return { status: 0, body: '', drop: true, delayMs };
+    case 'unauthorized':
+      return { status: 401, body: 'unauthorized', delayMs };
+    case 'forbidden':
+      return { status: 403, body: 'forbidden', delayMs };
+    case 'timeout':
+      return { status: 504, body: 'timeout', delayMs };
+    case 'not_json':
+      return { status: 200, body: '<html>not json</html>', headers: { 'content-type': 'text/html' }, delayMs };
+    case 'bad_request':
+      return json(400, { error: { code: 'invalid', message: 'simulated refusal of the first condition', at: '/query/where/0' } }, delayMs);
+  }
+}
+

@@ -1,0 +1,385 @@
+// The wire of the `otel-logs` Function's operations (design section 2), hand-written.
+// This file is the one source of these types for the page.
+
+/** Whole seconds since the epoch. Windows are `[after, before)`. */
+export type Seconds = number;
+
+/** Nanoseconds since the epoch as a decimal string: a JS number cannot hold them. */
+export type NanosText = string;
+
+/** A value as it arrives in a row: OTLP scalars keep their JSON type. */
+export type Scalar = string | number | boolean;
+
+/** A field and one of its values. A field with several values arrives as several pairs. */
+export type Pair = [key: string, value: Scalar];
+
+export interface Window {
+  after: Seconds;
+  before: Seconds;
+}
+
+// ---------------------------------------------------------------------------
+// The query (2.1)
+
+export const SET_OPS = ['in', 'not_in'] as const;
+export const VALUE_OPS = ['contains', 'regex', 'gt', 'gte', 'lt', 'lte'] as const;
+export const OPS = [...SET_OPS, ...VALUE_OPS] as const;
+
+export type SetOp = (typeof SET_OPS)[number];
+export type ValueOp = (typeof VALUE_OPS)[number];
+export type Op = (typeof OPS)[number];
+
+/** `null` in `values` means "no value". */
+export interface SetCondition {
+  key: string;
+  op: SetOp;
+  values: (string | null)[];
+}
+
+export interface ValueCondition {
+  key: string;
+  op: ValueOp;
+  value: string;
+}
+
+export type Condition = SetCondition | ValueCondition;
+
+export interface TextQuery {
+  value: string;
+  match: 'contains' | 'equals';
+  scope: 'body' | 'all';
+}
+
+export interface Query extends Window {
+  tenant?: string;
+  where: Condition[];
+  text?: TextQuery;
+}
+
+/** Opaque: the page echoes it unchanged to continue. */
+export type Next = { readonly [key: string]: unknown };
+
+// ---------------------------------------------------------------------------
+// What every answer carries (2.2)
+
+export type Issue =
+  | { kind: 'source_failed'; files: number; detail?: string }
+  | { kind: 'uncounted'; key: string; records: number; files: number }
+  | { kind: 'remote_unavailable'; files: number }
+  | { kind: 'budget'; detail?: string };
+
+export const ISSUE_KINDS = ['source_failed', 'uncounted', 'remote_unavailable', 'budget'] as const;
+export type IssueKind = Issue['kind'];
+
+export interface Remaining {
+  files: number;
+  bytes: number;
+}
+
+export interface Status {
+  complete: boolean;
+  /** The part of the window this answer is exact for. */
+  covered?: Window;
+  /** Present exactly when `complete` is false. */
+  next?: Next;
+  remaining?: Remaining;
+  settled_before: Seconds;
+  searched?: string[];
+  issues?: Issue[];
+}
+
+export interface BusyAnswer {
+  status: { busy: true; retry_after_ms: number };
+}
+
+/** The body of an HTTP 400 answer. `at` points to the part of the request that is wrong. */
+export interface ErrorBody {
+  error: { code: string; message: string; at?: string };
+}
+
+// ---------------------------------------------------------------------------
+// The levels (2.5)
+
+export const LEVELS = ['trace', 'debug', 'info', 'warn', 'error', 'fatal'] as const;
+export type RecognisedLevel = (typeof LEVELS)[number];
+/** `null` is a record with neither `severity_number` nor `severity_text`. */
+export type Level = RecognisedLevel | 'unknown' | null;
+
+// ---------------------------------------------------------------------------
+// rows (2.3)
+
+export type Direction = 'backward' | 'forward';
+
+export type Anchor = { id: string } | { time: NanosText };
+
+export interface RowsRequest {
+  op: 'rows';
+  query: Query;
+  limit: number;
+  direction: Direction;
+  anchor?: Anchor;
+  max_bytes?: number;
+  next?: Next;
+}
+
+export type TimeSource = 'record' | 'observed' | 'ingest';
+
+export interface Row {
+  id: string;
+  t: NanosText;
+  t_source: TimeSource;
+  /** Index into the answer's `resources`. */
+  resource: number;
+  /** Index into the answer's `scopes`. */
+  scope: number;
+  severity_text?: string;
+  severity_number?: number;
+  level: Level;
+  trace_id?: string;
+  span_id?: string;
+  observed?: NanosText;
+  event_name?: string;
+  /** Present when the body is text; a map body arrives as `body.<path>` pairs in `fields`. */
+  body?: string;
+  fields: Pair[];
+  /** Values cut at 16 KiB: the key and the full length in bytes. */
+  cut?: [key: string, length: number][];
+}
+
+/** Resource attributes as pairs with their own keys (`service.name`, not the full path). */
+export type Resource = Pair[];
+
+export interface Scope {
+  name: string;
+  version: string;
+  attributes: Pair[];
+}
+
+export interface RowsAnswer {
+  rows: Row[];
+  resources: Resource[];
+  scopes: Scope[];
+  status: Status;
+}
+
+// ---------------------------------------------------------------------------
+// stats (2.4)
+// The design fixes what is counted, not the JSON shape; the shape below is the lab's proposal.
+
+export interface TimelineRequest {
+  step: Seconds;
+  origin: Seconds;
+  by?: string;
+}
+
+export interface StatsRequest {
+  op: 'stats';
+  query: Query;
+  timeline?: TimelineRequest;
+  values?: { key: string }[];
+  next?: Next;
+}
+
+/** A value of a field and its count; `null` is "no value". */
+export type Count = [value: string | null, count: number];
+
+export interface Bucket {
+  /** Grid start `origin + k·step`, clipped to the query's window; the same in every part. */
+  start: Seconds;
+  /** Grid end, clipped to the query's window. */
+  end: Seconds;
+  /** Matches in the bucket, whatever the breakdown. */
+  count: number;
+  /** Per value of `timeline.by`, when asked. */
+  by?: Count[];
+  /** Records of files in which the `by` field has too many values to count. */
+  uncounted?: number;
+}
+
+export interface TimelineAnswer {
+  step: Seconds;
+  origin: Seconds;
+  by?: string;
+  /** Only buckets with matches. */
+  buckets: Bucket[];
+}
+
+export interface CountedValues {
+  key: string;
+  countable: true;
+  /** Matches of the query without the conditions on this key. */
+  matches: number;
+  /** Of those, records without the key. */
+  null: number;
+  values: Count[];
+  /** More than 1,000 values in this part: the list may be incomplete. */
+  truncated: boolean;
+}
+
+export interface UncountableValues {
+  key: string;
+  countable: false;
+  distinct_at_least: number;
+}
+
+export type ValuesAnswer = CountedValues | UncountableValues;
+
+export interface StatsAnswer {
+  timeline?: TimelineAnswer;
+  values?: ValuesAnswer[];
+  status: Status;
+}
+
+// ---------------------------------------------------------------------------
+// fields and suggest (2.6)
+
+export type ValueKind = 'string' | 'int' | 'double' | 'bool' | 'bytes';
+export type Cardinality = 'few' | 'many';
+
+export interface FieldsRequest {
+  op: 'fields';
+  after: Seconds;
+  before: Seconds;
+  where?: Condition[];
+  term?: string;
+  limit: number;
+  next?: Next;
+}
+
+export interface FieldInfo {
+  path: string;
+  kinds: ValueKind[];
+  class: Cardinality;
+  /** In how many services' files the field appears. */
+  services: number;
+}
+
+export interface FieldsAnswer {
+  fields: FieldInfo[];
+  /** Services in the window. */
+  services: number;
+  status: Status;
+}
+
+export interface SuggestRequest {
+  op: 'suggest';
+  after: Seconds;
+  before: Seconds;
+  key: string;
+  term: string;
+  limit: number;
+  next?: Next;
+}
+
+export interface SuggestAnswer {
+  values: string[];
+  status: Status;
+}
+
+// ---------------------------------------------------------------------------
+// record (2.7)
+// Shape proposed by the lab: the row with its resource and scope inline.
+
+export interface RecordRequest {
+  op: 'record';
+  id: string;
+}
+
+export interface RecordFound {
+  record: Row;
+  resource: Resource;
+  scope: Scope;
+}
+
+export interface RecordGone {
+  gone: true;
+}
+
+export type RecordAnswer = RecordFound | RecordGone;
+
+// ---------------------------------------------------------------------------
+// Operations
+
+export interface Requests {
+  rows: RowsRequest;
+  stats: StatsRequest;
+  fields: FieldsRequest;
+  suggest: SuggestRequest;
+  record: RecordRequest;
+}
+
+export interface Answers {
+  rows: RowsAnswer;
+  stats: StatsAnswer;
+  fields: FieldsAnswer;
+  suggest: SuggestAnswer;
+  record: RecordAnswer;
+}
+
+export type OpName = keyof Requests;
+export const OP_NAMES: readonly OpName[] = ['rows', 'stats', 'fields', 'suggest', 'record'];
+
+export function isBusy(answer: unknown): answer is BusyAnswer {
+  if (typeof answer !== 'object' || answer === null) return false;
+  const status = (answer as { status?: unknown }).status;
+  return typeof status === 'object' && status !== null && (status as { busy?: unknown }).busy === true;
+}
+
+export function isGone(answer: RecordAnswer): answer is RecordGone {
+  return 'gone' in answer && answer.gone;
+}
+
+// ---------------------------------------------------------------------------
+// Nanoseconds: strings on the wire, BigInt in the page.
+
+const NANOS_RE = /^-?\d{1,30}$/;
+const NS_PER_MS = 1_000_000n;
+const NS_PER_S = 1_000_000_000n;
+
+export function isNanosText(s: unknown): s is NanosText {
+  return typeof s === 'string' && NANOS_RE.test(s);
+}
+
+export function parseNanos(s: NanosText): bigint {
+  if (!NANOS_RE.test(s)) throw new Error(`not a nanosecond time: ${JSON.stringify(s)}`);
+  return BigInt(s);
+}
+
+export function nanosText(ns: bigint): NanosText {
+  return ns.toString();
+}
+
+/** Floor division, so that times before the epoch still land in the right millisecond. */
+function floorDiv(a: bigint, b: bigint): bigint {
+  const q = a / b;
+  return a % b !== 0n && a < 0n !== b < 0n ? q - 1n : q;
+}
+
+export function nanosToMillis(ns: bigint): number {
+  return Number(floorDiv(ns, NS_PER_MS));
+}
+
+export function nanosToSeconds(ns: bigint): Seconds {
+  return Number(floorDiv(ns, NS_PER_S));
+}
+
+export function millisToNanos(ms: number): bigint {
+  return BigInt(Math.floor(ms)) * NS_PER_MS;
+}
+
+export function secondsToNanos(s: Seconds): bigint {
+  return BigInt(Math.floor(s)) * NS_PER_S;
+}
+
+/** The nanoseconds within the millisecond: 0 to 999,999. */
+export function subMillisNanos(ns: bigint): number {
+  return Number(ns - floorDiv(ns, NS_PER_MS) * NS_PER_MS);
+}
+
+export function compareNanos(a: bigint, b: bigint): -1 | 0 | 1 {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+export function sameMillisecond(a: bigint, b: bigint): boolean {
+  return floorDiv(a, NS_PER_MS) === floorDiv(b, NS_PER_MS);
+}
