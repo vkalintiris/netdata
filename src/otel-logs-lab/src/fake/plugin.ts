@@ -20,8 +20,9 @@ import type {
   ValueKind,
   ValuesAnswer,
 } from '../api/wire';
-import { NS_PER_S, dataset, parseId, type Block, type DataName, type Dataset, type FakeRecord } from './data';
+import { NS_PER_S, dataset, hugeBody, parseId, type Block, type DataName, type Dataset, type FakeRecord } from './data';
 import { BadRequest, compileQuery, fieldMap, matches, type Compiled } from './match';
+import { isQueryKey } from '../lib/fieldpath';
 import { stableStringify } from '../api/parts';
 
 import { FAIL_KINDS, SCENARIOS, type FailKind, type Scenario } from './headers';
@@ -33,6 +34,8 @@ export interface FakeContext {
   seed: number;
   nowMs: number;
   fail?: FailKind;
+  /** Tests: the files a `suggest` call reads before its deadline passes (`SUGGEST_FILES` by default). */
+  suggestFiles?: number;
 }
 
 export interface FakeReply {
@@ -62,7 +65,12 @@ const FIRST_FILES = 40;
 const MAX_FILES = 640;
 /** Files a `rows` call may open before it answers with what it found. */
 const ROWS_FILES = 400;
-const SUGGEST_FILES = 300;
+/** Files a `suggest` call reads before its deadline passes, as if each took about 1 ms. */
+export const SUGGEST_FILES = 300;
+/** The plugin's deadline of a `suggest` call: a part stopped by it took this long. */
+const SUGGEST_DEADLINE_MS = 250;
+/** Suggested values longer than this are listed cut, at a character boundary (R6). */
+export const DISPLAY_MAX_BYTES = 256;
 const FIELDS_FILES = 3000;
 
 export function dataOf(scenario: Scenario): DataName {
@@ -637,6 +645,21 @@ function cutValue(v: string, at: number): [string, number | null] {
   return [s, full];
 }
 
+const hugeCuts = new Map<string, [string, number | null]>();
+
+/** A `megabyte-body` record's body, cut as `cutValue` would (cached: the body is 1.5 MB). */
+function hugeCut(r: FakeRecord, at: number): [string, number | null] {
+  if (at === Number.POSITIVE_INFINITY) return [hugeBody(r), null];
+  const k = `${r.id}:${at}`;
+  let c = hugeCuts.get(k);
+  if (!c) {
+    c = cutValue(hugeBody(r), at);
+    if (hugeCuts.size >= 16) hugeCuts.clear();
+    hugeCuts.set(k, c);
+  }
+  return c;
+}
+
 function toRow(r: FakeRecord, resource: number, scope: number, at: number): Row {
   const row: Row = { id: r.id, t: r.t.toString(), t_source: r.t_source, resource, scope, level: r.level, fields: [] };
   const cut: [string, number][] = [];
@@ -650,7 +673,7 @@ function toRow(r: FakeRecord, resource: number, scope: number, at: number): Row 
   // The W3C "sampled" flag, on the records that carry a trace.
   if (r.trace_id !== undefined) row.flags = 1;
   if (r.body !== undefined) {
-    const [v, full] = cutValue(r.body, at);
+    const [v, full] = r.lab === 'megabyte-body' ? hugeCut(r, at) : cutValue(r.body, at);
     row.body = v;
     if (full !== null) cut.push(['body', full]);
   }
@@ -798,69 +821,157 @@ interface SuggestBody {
   op: 'suggest';
   after: number;
   before: number;
+  tenant?: unknown;
   key: string;
-  term: string;
-  limit: number;
+  term?: string;
+  limit?: number;
   next?: unknown;
 }
 
+/** A value as the plugin lists it: whole up to 256 bytes, else its first 256 bytes at a character boundary. */
+const displays = new Map<string, { text: string; cut: boolean }>();
+
+function displayOf(v: string): { text: string; cut: boolean } {
+  if (v.length <= DISPLAY_MAX_BYTES / 4) return { text: v, cut: false };
+  let d = displays.get(v);
+  if (!d) {
+    d = cutDisplay(v);
+    if (displays.size > 50_000) displays.clear();
+    displays.set(v, d);
+  }
+  return d;
+}
+
+function cutDisplay(v: string): { text: string; cut: boolean } {
+  if (encoder.encode(v).length <= DISPLAY_MAX_BYTES) return { text: v, cut: false };
+  let n = 0;
+  let end = 0;
+  for (const ch of v) {
+    const b = encoder.encode(ch).length;
+    if (n + b > DISPLAY_MAX_BYTES) break;
+    n += b;
+    end += ch.length;
+  }
+  return { text: v.slice(0, end), cut: true };
+}
+
+/**
+ * As the plugin's `suggest` (R6): the files reaching into the window, newest record first; each file's values
+ * whole (records outside the window included) that contain the term, case ignored, in byte order within a
+ * file, each once at its newest file. The files of the newest second are always read; after them the call
+ * stops at its deadline (here: `SUGGEST_FILES` files read), covering only the seconds after the file it did
+ * not finish, with `next` and a `budget` issue. When `limit` values are held and another matches, the list is
+ * full for the whole window: `truncated`, complete, no `next`. `trace_id` and `span_id` are refused.
+ */
 function suggest(ds: Dataset, ctx: FakeContext, body: SuggestBody): SuggestAnswer {
   const { after, before } = windowOf(body);
   if (typeof body.key !== 'string') throw new BadRequest('invalid', 'key is required', '/key');
-  if (typeof body.term !== 'string') throw new BadRequest('invalid', 'term is required', '/term');
+  if (body.key === 'trace_id' || body.key === 'span_id') throw new BadRequest('key_not_allowed', `\`${body.key}\` has no completion`, '/key');
+  if (body.key !== 'level' && !isQueryKey(body.key)) throw new BadRequest('unknown_key', `no such key: ${body.key}`, '/key');
+  if (body.term !== undefined && typeof body.term !== 'string') throw new BadRequest('invalid', 'term is text', '/term');
+  const termText = body.term ?? '';
   const limit = body.limit ?? 50;
   if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw new BadRequest('out_of_range', 'limit is 1 to 200', '/limit');
-  const term = body.term.toLowerCase();
+  const term = termText.toLowerCase();
   const settled = settledBefore(ctx.nowMs);
   if (body.key === 'level') {
     const values = LEVEL_VALUES.filter((l): l is NonNullable<typeof l> => l !== null && l.includes(term));
-    return { values, status: { complete: true, covered: { after, before }, settled_before: settled } };
+    return { values, truncated: false, status: { complete: true, covered: { after, before }, remaining: { files: 0, bytes: 0 }, settled_before: settled, searched: [], issues: [] } };
   }
-  if (body.key === 'trace_id' || body.key === 'span_id')
-    return { values: [], status: { complete: true, covered: { after, before }, settled_before: settled } };
 
-  const sq = { after, before, key: body.key, term: body.term };
+  const sq = { after, before, tenant: body.tenant ?? null, key: body.key, term: termText, limit };
   const nx = readNext(body.next, 'suggest', sq);
   const top = nx ? (nx.before as number) : before;
   if (!Number.isInteger(top) || top <= after || top > before) throw new BadRequest('invalid_next', 'next is not a continuation of this query', '/next');
-  const fs = files(ds, ctx.nowMs, after, top).sort((a, b) => b.block.hour - a.block.hour || a.block.svc - b.block.svc);
-  const found = new Set<string>();
-  // Whole hours only, so that what `covered` claims was walked was walked in full.
-  let edge = after;
+  const newest = new Map<Block, number>();
+  for (const f of files(ds, ctx.nowMs, after, top)) newest.set(f.block, f.recs[f.recs.length - 1]!.tSec);
+  const fs = [...newest.keys()].sort((a, b) => newest.get(b)! - newest.get(a)! || a.svc - b.svc || a.hour - b.hour);
+  const budget = ctx.suggestFiles ?? SUGGEST_FILES;
+
+  const held = new Map<string, boolean>();
   let read = 0;
-  let i = 0;
-  while (i < fs.length) {
-    const hour = fs[i]!.block.hour;
-    if (read >= SUGGEST_FILES || found.size >= limit) {
-      edge = Math.max(after, (hour + 1) * 3600);
+  let stopAt: number | null = null;
+  let full = false;
+  const firstSecond = fs.length > 0 ? newest.get(fs[0]!)! : null;
+  for (let i = 0; i < fs.length; i++) {
+    const block = fs[i]!;
+    if (newest.get(block) !== firstSecond && read >= budget) {
+      stopAt = i;
       break;
     }
-    for (; i < fs.length && fs[i]!.block.hour === hour; i++, read++) {
-      const f = fs[i]!;
-      if (f.block.corrupt || f.block.remote) continue;
-      for (const r of f.recs)
-        for (const v of fieldMap(ds, r).get(body.key) ?? []) if (found.size < limit && v.toLowerCase().includes(term)) found.add(v);
+    read++;
+    if (block.corrupt || block.remote) continue;
+    const mine = new Map<string, boolean>();
+    for (const r of block.records) {
+      if (r.arrivalMs > ctx.nowMs) continue;
+      for (const v of fieldMap(ds, r).get(body.key) ?? []) {
+        if (!v.toLowerCase().includes(term)) continue;
+        const d = displayOf(v);
+        mine.set(d.text, (mine.get(d.text) ?? false) || d.cut);
+      }
+    }
+    const texts = [...mine.keys()].sort();
+    for (const t of texts) {
+      const prev = held.get(t);
+      if (prev === undefined) held.set(t, mine.get(t)!);
+      else if (mine.get(t) && !prev) held.set(t, true);
+    }
+    if (held.size > limit) {
+      full = true;
+      break;
     }
   }
-  const complete = edge <= after;
-  const status: Status = { complete, covered: { after: edge, before: top }, settled_before: settled };
-  if (!complete) {
-    status.next = makeNext('suggest', sq, { before: edge });
-    if (found.size < limit) status.issues = [{ kind: 'budget', detail: `walked the newest ${SUGGEST_FILES} files` }];
+
+  const entries = [...held.entries()].slice(0, limit);
+  const values = entries.map(([t]) => t);
+  const cut: number[] = [];
+  entries.forEach(([, c], i) => {
+    if (c) cut.push(i);
+  });
+  const complete = full || stopAt === null;
+  const coveredAfter = complete ? after : newest.get(fs[stopAt!]!)! + 1;
+  const status: Status = { complete, covered: { after: coveredAfter, before: top }, settled_before: settled, searched: [] };
+  // Failed files are reported by the call whose covered part holds their newest record.
+  let failed = 0;
+  let remote = 0;
+  for (let i = 0; i < read; i++) {
+    const block = fs[i]!;
+    if (newest.get(block)! < coveredAfter) continue;
+    if (block.corrupt) failed++;
+    else if (block.remote) remote++;
   }
-  return { values: [...found].sort(), status };
+  const issues: Issue[] = [];
+  if (failed > 0) issues.push({ kind: 'source_failed', files: failed, detail: 'simulated corruption' });
+  if (remote > 0) issues.push({ kind: 'remote_unavailable', files: remote, detail: 'files in remote storage are not fetched for this operation' });
+  const rest = complete ? [] : fs.slice(read);
+  status.remaining = { files: rest.length, bytes: rest.reduce((x, b) => x + b.bytes, 0) };
+  if (!complete) {
+    status.next = makeNext('suggest', sq, { before: coveredAfter, files: read });
+    issues.push({ kind: 'budget', detail: 'the walk stopped at its deadline; `next` continues it' });
+  }
+  status.issues = issues;
+  return { values, truncated: full, ...(cut.length > 0 ? { cut } : {}), status };
 }
 
+/**
+ * As the plugin's `record` (R6): the row whole with its resource and scope (indices 0); `gone` for a file
+ * the fake does not have (a service it does not have, an hour outside the data or with no record) or a time
+ * and rank its file has no row for; the issues for a file that exists and cannot be read (a corrupt or
+ * remote-only file, or a record marked `unreadable`).
+ */
 function record(ds: Dataset, ctx: FakeContext, body: { id?: unknown }): RecordAnswer {
   if (typeof body.id !== 'string') throw new BadRequest('invalid', 'id is required', '/id');
   const p = parseId(body.id);
   if (!p) throw new BadRequest('invalid_id', 'not a record id', '/id');
-  const tSec = tSecOf(p.t);
-  const hour = Math.floor(tSec / 3600);
+  const hour = Math.floor(tSecOf(p.t) / 3600);
   const { first, last } = ds.hours(ctx.nowMs);
-  if (hour < first || hour > last || p.svc >= ds.services.length) return { gone: true };
-  const r = ds.block(p.svc, hour).records.find((x) => x.t === p.t && x.rank === p.rank);
+  if (hour < first || hour > last || p.svc >= ds.services.length || fileGone(ds, ctx, p)) return { gone: true };
+  const block = ds.block(p.svc, hour);
+  if (block.corrupt) return { issues: [{ kind: 'source_failed', files: 1, detail: 'simulated corruption' }] };
+  if (block.remote) return { issues: [{ kind: 'remote_unavailable', files: 1, detail: 'the download failed' }] };
+  const r = block.records.find((x) => x.t === p.t && x.rank === p.rank);
   if (!r || r.arrivalMs > ctx.nowMs) return { gone: true };
+  if (r.lab === 'unreadable') return { issues: [{ kind: 'source_failed', files: 1, detail: 'simulated: the file could not be read' }] };
   return { record: toRow(r, 0, 0, Number.POSITIVE_INFINITY), resource: ds.resources[r.resource]!, scope: scopeWire(ds.scopes[r.scope]!) as unknown as Scope };
 }
 
@@ -939,8 +1050,12 @@ function answer(raw: unknown, op: unknown, ctx: FakeContext, delayMs: number): F
       }
       case 'fields':
         return json(200, timed(fieldsOp(ds, ctx, raw as FieldsBody), delayMs), delayMs);
-      case 'suggest':
-        return json(200, timed(suggest(ds, ctx, raw as SuggestBody), Math.min(delayMs, 250)), Math.min(delayMs, 250));
+      case 'suggest': {
+        const a = suggest(ds, ctx, raw as SuggestBody);
+        // A part stopped by the deadline took the whole deadline; a finished one less.
+        const ms = a.status.complete ? Math.min(delayMs, SUGGEST_DEADLINE_MS) : Math.max(delayMs, SUGGEST_DEADLINE_MS);
+        return json(200, timed(a, ms), ms);
+      }
       case 'record':
         return json(200, record(ds, ctx, raw as { id?: unknown }), delayMs);
       default:
