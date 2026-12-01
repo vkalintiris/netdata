@@ -12,10 +12,14 @@ contents, also when features fill the slots.
    - The console has no errors.
 2. Click the "Dark" (or "Light") button at the top right.
    - The colours change. All text stays readable. The level marks keep their colours and letters.
-3. Make the window narrower than 1024 px. (The Chrome tool's window resize may have no effect on a maximized or
-   tiled window; then make the window narrow by hand, or note the step as not walked.)
-   - The fields panel goes away and a "Fields" button appears. Clicking it opens the fields as a drawer on
-     the left. Escape closes it.
+3. Open `BASE/checks/narrow.html?width=700&url=%2F%3Fv%3D1%26probe%3D1%26fakenow%3D1796020496789%26range%3D1795761296-1796020497`
+   (the lab in a 700 px frame; the browser window need not be resized).
+   - The fields panel is gone from the left and a "Fields" button is in the header. Clicking it opens the
+     fields as a drawer on the left, with the field names. Escape closes it.
+   - Clicking a row opens the record over the list, filling it. "Close" returns to the list.
+   - Nothing runs off the right edge except the list's long lines, which scroll inside the list.
+4. Open the same page with `width=1100`.
+   - The fields panel is back on the left, and a record opens beside the list.
 
 ## 2. Parts arrive and add up
 
@@ -89,3 +93,15 @@ contents, also when features fill the slots.
    - The record panel opens on the right with the record. "Close" closes it.
 5. Open `BASE/?v=1&probe=1&fake=small&fakenow=1796020496789&rec=1788000000000000000.0.0`.
    - The record panel says "This record no longer exists."
+6. Open a row's record (step 4), then press "Previous" and "Next" in the record panel.
+   - The record moves to the neighbouring loaded row, and the address's `rec` follows. "Previous" is
+     disabled on the first row.
+7. The fields panel's first line reads "… · 50 loaded rows" once the list has loaded.
+
+## 7. Services at a glance
+
+1. Click "Services" in the header.
+   - The chart, fields, list and record give way to the services view: a table of service names and counts.
+     The bar and the query bar stay. The address gains `main=services`, and Back does not undo it.
+2. Click "Logs".
+   - The logs view returns.

@@ -3,8 +3,8 @@
 
 import type { ComponentType } from 'react';
 
-/** The regions of the page (design 3), top to bottom. */
-export const SLOT_NAMES = ['bar', 'query', 'chart', 'fields', 'list', 'record'] as const;
+/** The regions of the page (design 3), top to bottom; `services` replaces chart, fields, list and record when `main=services`. */
+export const SLOT_NAMES = ['bar', 'query', 'chart', 'fields', 'list', 'record', 'services'] as const;
 export type SlotName = (typeof SLOT_NAMES)[number];
 
 export interface SlotContribution {

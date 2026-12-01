@@ -284,6 +284,17 @@ describe('the 20-second rule', () => {
     expect(runner.getSnapshot().state).toEqual({ kind: 'counting', waiting: 'budget' });
   });
 
+  it('counts the server\'s took_ms when the answer has it', async () => {
+    const { runner, calls, last } = setup(statsSpec);
+    runner.ask(statsRequest());
+    // The page waited 30 s, the server says it worked 5 s: four such calls stay under 20 s.
+    for (let i = 0; i < 4; i++) await last().answer(statsPart(2000 - (i + 1) * 100, 2000 - i * 100, false, { took_ms: 4000 }), 30_000);
+    expect(runner.getSnapshot().usedMs).toBe(16_000);
+    expect(calls).toHaveLength(5);
+    await last().answer(statsPart(1500, 1600, false, { took_ms: 4000 }), 0);
+    expect(runner.getSnapshot().state).toEqual({ kind: 'counting', waiting: 'budget' });
+  });
+
   it('estimates the time left from the first answer', async () => {
     const { runner, last } = setup(statsSpec);
     runner.ask(statsRequest());

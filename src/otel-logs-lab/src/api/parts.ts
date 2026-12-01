@@ -363,7 +363,7 @@ export interface PartsSnapshot<Acc> {
   remaining: Remaining | null;
   /** How long the rest may take, from the rate observed so far; `null` when unknown or done. */
   estimateMs: number | null;
-  /** Server time used by this question: the duration of its calls. */
+  /** Server time used by this question: `status.took_ms` of its calls, or their duration as the page saw it. */
   usedMs: number;
   parts: number;
   /** Parts shown from the settled cache. */
@@ -639,7 +639,8 @@ export class PartsRunner<O extends PartOp, Acc> {
       this.dropped++;
       return this.emit();
     }
-    q.usedMs += this.clock.now() - started;
+    const took = (answer as { status?: { took_ms?: unknown } } | null)?.status?.took_ms;
+    q.usedMs += typeof took === 'number' && took >= 0 ? took : this.clock.now() - started;
 
     if (isBusy(answer)) {
       q.busyAttempts++;

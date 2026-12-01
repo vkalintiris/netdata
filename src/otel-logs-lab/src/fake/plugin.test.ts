@@ -123,6 +123,28 @@ describe('stats parts add up to the truth', () => {
     expect(s.data!.timeline!.buckets.some((b) => (b.uncounted ?? 0) > 0)).toBe(true);
   });
 
+  it('reports each failed file once, so the issues summed over parts are the truth', async () => {
+    const request = { op: 'stats' as const, query: { ...W(72), where: [] }, timeline: { step: 3600, origin: 0 } };
+    const s = await runToEnd(statsSpec, request);
+    expect(s.parts).toBeGreaterThan(3);
+    const fileIssues = (xs: { kind: string }[]) => xs.filter((i) => i.kind !== 'uncounted');
+    expect(fileIssues(s.issues)).toEqual(fileIssues(truth(ctx(), request).status.issues ?? []));
+    expect(s.issues.find((i) => i.kind === 'source_failed')).toMatchObject({ files: expect.any(Number) });
+
+    // The same for a walk of rows, page by page, in both directions.
+    for (const direction of ['backward', 'forward'] as const) {
+      const runner = new PartsRunner(rowsSpec, { transport: fakeTransport(ctx()), budgetMs: Number.POSITIVE_INFINITY });
+      const walked = await new Promise<PartsSnapshot<unknown>>((resolve) => {
+        runner.subscribe(() => {
+          const snap = runner.getSnapshot();
+          if (!snap.hasMore && snap.state.kind !== 'loading' && snap.state.kind !== 'counting') resolve(snap);
+        });
+        runner.ask({ op: 'rows', query: { ...W(72), where: [] }, limit: 500, direction }, { target: Number.POSITIVE_INFINITY });
+      });
+      expect(fileIssues(walked.issues), direction).toEqual(fileIssues(s.issues));
+    }
+  }, 30_000);
+
   it('marks a long range of hourly values as truncated', async () => {
     const request = { op: 'stats' as const, query: { ...W(72), where: [] }, values: [{ key: 'attributes.session.bucket' }] };
     const r = handle({ ...request, next: { edge: NOW_S - 3600, n: 640 } }, ctx());

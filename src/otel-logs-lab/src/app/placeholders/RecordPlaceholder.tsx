@@ -5,7 +5,8 @@ import { useEffect, useState } from 'react';
 import { ApiError } from '../../api/client';
 import { useTransport } from '../../api/useParts';
 import { isBusy, isGone, type RecordAnswer } from '../../api/wire';
-import { closeRecord } from '../../state/actions';
+import { closeRecord, openRecord } from '../../state/actions';
+import { rowsStore, useCurrentRow } from '../../state/rows';
 import { useAddress } from '../../state/store';
 
 type Loaded = { id: string; answer: RecordAnswer } | { id: string; error: string };
@@ -14,6 +15,13 @@ export function RecordPlaceholder() {
   const { rec } = useAddress();
   const transport = useTransport();
   const [loaded, setLoaded] = useState<Loaded | null>(null);
+  const around = useCurrentRow();
+
+  // Tells the rest of the page which loaded row is shown, so that previous and next work.
+  useEffect(() => {
+    rowsStore().setCurrent(rec);
+    return () => rowsStore().setCurrent(null);
+  }, [rec]);
 
   useEffect(() => {
     if (!rec) return;
@@ -33,9 +41,17 @@ export function RecordPlaceholder() {
     <div data-testid="record-probe">
       <div className="flex items-center justify-between">
         <span className="font-semibold">Record</span>
-        <button type="button" className="rounded border border-line px-1" onClick={closeRecord}>
-          Close
-        </button>
+        <span className="flex gap-1">
+          <button type="button" className="rounded border border-line px-1 disabled:opacity-40" disabled={!around.previous} onClick={() => around.previous && openRecord(around.previous)}>
+            Previous
+          </button>
+          <button type="button" className="rounded border border-line px-1 disabled:opacity-40" disabled={!around.next} onClick={() => around.next && openRecord(around.next)}>
+            Next
+          </button>
+          <button type="button" className="rounded border border-line px-1" onClick={closeRecord}>
+            Close
+          </button>
+        </span>
       </div>
       {!current ? (
         <div className="text-muted">loading</div>

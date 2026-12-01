@@ -30,10 +30,6 @@ const bool: Check = (v, p, o) => {
 const nanos: Check = (v, p, o) => {
   if (!isNanosText(v)) fail(o, p, 'nanoseconds as a decimal string', v);
 };
-const scalar: Check = (v, p, o) => {
-  if (typeof v !== 'string' && typeof v !== 'boolean' && (typeof v !== 'number' || !Number.isFinite(v)))
-    fail(o, p, 'scalar', v);
-};
 const literal =
   (...allowed: readonly unknown[]): Check =>
   (v, p, o) => {
@@ -94,7 +90,7 @@ const by =
   };
 
 const window = obj({ after: num, before: num });
-const pair = tuple(str, scalar);
+const pair = tuple(str, str);
 const valueCount = tuple(nullable(str), count);
 
 const issue = by('kind', {
@@ -111,6 +107,7 @@ const statusShape = obj({
     if (!isObject(v)) fail(o, p, 'object', v);
   },
   'remaining?': obj({ files: count, bytes: count }),
+  'took_ms?': num,
   settled_before: num,
   'searched?': arr(str),
   'issues?': arr(issue),
@@ -145,6 +142,7 @@ const row = obj({
   'span_id?': str,
   'observed?': nanos,
   'event_name?': str,
+  'flags?': count,
   'body?': str,
   fields: arr(pair),
   'cut?': arr(tuple(str, count)),
