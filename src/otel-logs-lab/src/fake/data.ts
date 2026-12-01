@@ -62,7 +62,15 @@ export interface FakeRecord {
   body?: string;
   /** `attributes.*` and `body.*` pairs with their full paths. */
   fields: FakePair[];
+  /**
+   * A record marked for walking the page (its `attributes.lab.case`): `megabyte-body` has a body of about
+   * 1.5 MB (`hugeBody`; `body` holds its first line, which the filters match); `unreadable` is in a file
+   * that `record` cannot read.
+   */
+  lab?: LabCase;
 }
+
+export type LabCase = 'megabyte-body' | 'unreadable';
 
 export interface Block {
   svc: number;
@@ -236,6 +244,8 @@ export class Dataset {
       const prev = records[records.length - 1];
       const rank = prev && prev.t === t ? prev.rank + 1 : 0;
       const rec = this.makeRecord(s, hour, t, rank, rng, traces, steady !== null);
+      // From hashes, not from `rng`: the records drawn before these fields existed stay the same.
+      this.mark(rec, i);
       bytes += 120 + rec.fields.length * 40 + (rec.body?.length ?? 0);
       records.push(rec);
     }
@@ -248,6 +258,26 @@ export class Dataset {
       remote: records.length > 0 && h % 300 === 1,
       bytes,
     };
+  }
+
+  /**
+   * Fields for completion and the record panel: long URLs (over 256 bytes, many sharing their first 256),
+   * city names with upper-case and non-ASCII letters, and the walk's marked records (the first two records
+   * of each hour of the first service).
+   */
+  private mark(rec: FakeRecord, i: number): void {
+    const h = hash(this.seed, rec.svc, rec.hour, i, 7);
+    const route = rec.fields.find(([k]) => k === 'attributes.http.route')?.[1];
+    if (typeof route === 'string' && h % 10 === 0) {
+      const page = 1 + (h % 97);
+      rec.fields.push(['attributes.url.full', `https://shop.example.com${route}?tracking=${'t'.repeat(240)}&page=${page}`]);
+    } else if (typeof route === 'string' && h % 10 === 1) rec.fields.push(['attributes.url.full', `https://shop.example.com${route}?page=${1 + (h % 9)}`]);
+    if (h % 7 === 0) rec.fields.push(['attributes.geo.city', CITIES[(h >>> 8) % CITIES.length]!]);
+    if (rec.svc === 0 && i < 2) {
+      rec.lab = i === 0 ? 'megabyte-body' : 'unreadable';
+      rec.fields.push(['attributes.lab.case', rec.lab]);
+      if (rec.lab === 'megabyte-body') rec.body = HUGE_FIRST_LINE;
+    }
   }
 
   private makeRecord(s: ServiceDef, hour: number, t: bigint, rank: number, rng: Rng, traces: string[], steady = false): FakeRecord {
@@ -382,6 +412,30 @@ function stackTrace(rng: Rng, frames: number): string {
   for (let i = 0; i < frames; i++)
     lines.push(`\tat com.example.${pick(rng, ['cart', 'pay', 'db', 'http'])}.${pick(rng, FUNCTIONS)}(Source.java:${int(rng, 10, 900)})`);
   return lines.join('\n');
+}
+
+const CITIES = ['Zürich', 'São Paulo', 'München', 'Kraków', 'Ünïcode-Größe', 'Reykjavík', 'Malmö', 'ÅLESUND', 'Québec', 'Athens', 'OSLO'];
+
+const HUGE_FIRST_LINE = 'java.lang.OutOfMemoryError: a heap dump follows';
+/** The size of a `megabyte-body` record's body, at least. */
+export const HUGE_BODY_BYTES = 1_500_000;
+const hugeBodies = new Map<string, string>();
+
+/** The whole body of a `megabyte-body` record: made when asked, a few kept. */
+export function hugeBody(rec: FakeRecord): string {
+  let b = hugeBodies.get(rec.id);
+  if (b !== undefined) return b;
+  const lines = [HUGE_FIRST_LINE];
+  let n = HUGE_FIRST_LINE.length;
+  for (let i = 0; n < HUGE_BODY_BYTES; i++) {
+    const line = `\tat com.example.heap.Frame${i}.run(Source.java:${10 + (i % 900)})`;
+    lines.push(line);
+    n += line.length + 1;
+  }
+  b = lines.join('\n');
+  if (hugeBodies.size >= 4) hugeBodies.clear();
+  hugeBodies.set(rec.id, b);
+  return b;
 }
 
 /** Parses a record id made by the fake; `null` when it is not one. */
