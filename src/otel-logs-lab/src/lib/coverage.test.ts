@@ -58,3 +58,15 @@ describe('coverage in words', () => {
     expect(issueWords({ kind: 'budget' })).toBe('the walk ended at its time budget');
   });
 });
+
+describe('issues that say what they cover', () => {
+  it('names the scope, and uses one plural helper', async () => {
+    const { plural, scopedIssueLines } = await import('./coverage');
+    expect([plural(1, 'row'), plural(2, 'row'), plural(1286, 'record')]).toEqual(['1 row', '2 rows', '1,286 records']);
+    const issues = [{ kind: 'remote_unavailable' as const, files: 13 }, { kind: 'uncounted' as const, key: 'a', records: 1, files: 1 }];
+    expect(scopedIssueLines(issues, 'counted', 'b')).toEqual(['In the counted range: 13 files only in remote storage could not be fetched']);
+    expect(scopedIssueLines([{ kind: 'remote_unavailable', files: 1 }], 'listed')).toEqual([
+      'Among the files the list has read: 1 file only in remote storage could not be fetched',
+    ]);
+  });
+});

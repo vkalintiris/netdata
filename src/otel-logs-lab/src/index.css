@@ -35,10 +35,19 @@
   color-scheme: dark;
 }
 
+/*
+ * The page never scrolls as a whole, not even by a script's scrollIntoView: only its regions scroll. The
+ * root is positioned, so that absolutely positioned pieces (screen-reader text) stay inside the clip.
+ */
 html,
 body,
 #root {
   height: 100%;
+  overflow: clip;
+}
+
+#root {
+  position: relative;
 }
 
 body {

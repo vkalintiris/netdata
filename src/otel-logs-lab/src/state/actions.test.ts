@@ -113,10 +113,10 @@ describe('named actions, round 4', () => {
     expect(address().range).toEqual({ kind: 'relative', seconds: 3600 });
   });
 
-  it('switches the view and opens a view over the list, replacing the step', () => {
+  it('switches the view (replacing the step) and opens a view over the list (a step of its own)', () => {
     showView('services');
     openListView('similar');
-    expect(modes).toEqual(['replace', 'replace']);
+    expect(modes).toEqual(['replace', 'push']);
     expect(address()).toMatchObject({ main: 'services', lv: 'similar' });
     openListView(null);
     expect(address().lv).toBeNull();

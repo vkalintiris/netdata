@@ -11,7 +11,7 @@ const nf = new Intl.NumberFormat('en-US');
 /** "94,089" */
 export const num = (n: number): string => nf.format(n);
 
-/** "1 file", "12 files" */
+/** "1 row", "2 rows", "1,286 records": a count with its noun, singular for one. The one plural helper. */
 export function plural(n: number, one: string, many = `${one}s`): string {
   return `${num(n)} ${n === 1 ? one : many}`;
 }
@@ -145,4 +145,33 @@ export function issueWords(issue: Issue, key: string | null = null): string | nu
     case 'budget':
       return `the walk ended at its time budget${issue.detail ? ` (${issue.detail})` : ''}`;
   }
+}
+
+/** What a set of issues is about: the files of the counted range, or the files the list has read so far. */
+export type IssueScope = 'counted' | 'listed' | 'names';
+
+const SCOPE_WORDS: Record<IssueScope, string> = {
+  counted: 'In the counted range',
+  listed: 'Among the files the list has read',
+  names: 'Among the files read for the field names',
+};
+
+/**
+ * An issue line that names what it covers: "In the counted range: 13 files only in remote storage could not
+ * be fetched", "Among the files the list has read: 1 file …". Two features reporting different numbers then
+ * say why. `null` for an issue about another section's key.
+ */
+export function scopedIssueWords(issue: Issue, scope: IssueScope, key: string | null = null): string | null {
+  const w = issueWords(issue, key);
+  return w === null ? null : `${SCOPE_WORDS[scope]}: ${w}`;
+}
+
+/** The issues of a scope as lines, in order, the ones about other keys left out. */
+export function scopedIssueLines(issues: readonly Issue[], scope: IssueScope, key: string | null = null): string[] {
+  const out: string[] = [];
+  for (const i of issues) {
+    const w = scopedIssueWords(i, scope, key);
+    if (w !== null) out.push(w);
+  }
+  return out;
 }
