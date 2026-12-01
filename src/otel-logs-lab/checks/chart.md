@@ -18,11 +18,14 @@ Read the console at every step: an error there fails the step.
    - The bars are stacked in the levels' colours. The first and the last bar are lighter and have a dashed
      outline (partial: the range starts and ends inside them).
    - Under the chart: "counted all 3 days". Below it, lines in amber that say what they cover:
-     "incomplete, in the counted range (all 3 days): 2 files could not be read" and "… only in remote
-     storage could not be fetched". While counting, the parenthesis reads "(the newest … of 3 days)". The
+     "In the counted range: 8 files could not be read (…)" and "In the counted range: 15 files only in
+     remote storage could not be fetched". The line above them says how much of the range is counted. The
      words "counting" and "incomplete" never appear on the same line.
+   - The time axis reads on the 24-hour clock ("09:00", "12:00"), with the date ("11-28") under the first
+     label and under each label that starts a new day.
    - The newest part of the range has a light tint, a dashed line at its older edge and the words "may
-     still grow" (the fake's `settled_before` is 24 hours before its clock).
+     still grow" just right of that line, readable over the bars (the fake's `settled_before` is 24 hours
+     before its clock).
 2. Hover over a bar.
    - A box shows the bar's time span in UTC, for example "2026-11-29 10:00:00 – 10:30:00 UTC", the count
      of matches, the count per level with its letter, and the notes that apply ("partial: …", "may still
@@ -45,8 +48,10 @@ Read the console at every step: an error there fails the step.
 3. Click "Continue".
    - Counting resumes and ends with a plain number and "counted all 3 days". The final number is the same
      as in step 1.1 (same data, same range).
-4. With a field open in the fields panel during step 2, the line also says "(also the counts of the open
-   fields)": Stop and Continue act on the one shared request.
+4. Open `…&fake=slow&open=resource.attributes.service.name` (a field open from the start, so its count
+   travels in the chart's request). While counting, the line also says "(also the count of the open
+   field)" ("(also the counts of the 2 open fields)" for two): Stop and Continue act on the one shared
+   request. Without an open field (step 1) the line says nothing of the kind.
 
 ## 3. Zoom and back
 
@@ -72,19 +77,23 @@ Read the console at every step: an error there fails the step.
    - A new `stats` request carries only the timeline (in the development panel or with
      `GET /__fake/counts`).
 3. Open the menu of a legend entry (click it).
-   - The shared value menu: Include, Exclude, Only this, Copy value. "Include" adds a condition chip for that
-     service; the chart counts again.
-   - "other" has no menu; its tooltip says it is the values beyond the top eight, added together.
+   - The shared value menu: Include, Exclude, Only this, Copy value, then Unpin, Show as column, Open its
+     values. "Include" adds a condition chip for that service; the chart counts again. "Exclude" writes
+     `not_in` and the total drops by the entry's count; "Only this" replaces it with `in`.
+   - The menu opens from the keyboard too: Tab to the entry, Enter, arrow keys, Enter.
+   - "other" has no menu; its "i" mark (reachable with Tab) says it is the values beyond the top eight,
+     added together.
 4. Beside "by service.name ▾", a group "8 | 16 | 32" with "8" pressed. Click "16".
    - The legend shows sixteen services, numbered 1 to 16 (colours repeat after eight; the numbers tell them
      apart), and "other" is smaller. The chart asks nothing (the request counter does not grow).
-   - With "by level" the group is not shown.
+   - With "by level" the group is not shown, nor for a field with no counted value at all (step 10.4).
 5. Open `BASE/?v=1&fakenow=1796020496789&range=THREE&zone=utc&by=attributes.user.id`.
    - The legend ends with "other", "no value", "values not listed" (with "…") and "not counted" (with "×").
-     The tooltip of "values not listed" says the answer lists at most 200 values per bar.
+     The "i" of "values not listed" says the values of user.id not among the 200 most frequent are counted
+     together and are in the total.
    - The bars are stacked (no note about lines), and the legend's counts add up to the total.
-   - Under the chart: "incomplete, in the counted range (all 3 days): … records in … files could not be
-     counted by user.id: …".
+   - Under the chart: "In the counted range: … records in at least … files could not be counted by user.id:
+     the field has too many values there".
 6. Open the menu of a level in the legend (by level), for example "warn".
    - It offers "This level and above" (not for "fatal", "unknown severity" or "no severity"). Choosing it
      adds the chip "level is at least warn"; the chart counts again with warn, error and fatal.
@@ -110,10 +119,15 @@ are 2, 3, 6 or 12 hours of the zone's clock, or days, always starting at the zon
 4. Open `BASE/?v=1&fakenow=1796020496789&range=7d&zone=utc`, then the same in the narrow frame at 700 px.
    - Wide (chart over 840 px): hourly bars (169). Narrow: bars of 2 hours (85), starting at even hours;
      never a jump to 8 day bars.
-5. Resize the window slowly.
-   - The plot follows the width at once. The fake's request counter grows at most once after the resize
-     stops, and only when the bar length changes by a real step; dragging the window edge back and forth a
-     few pixels asks nothing.
+5. Resize the chart slowly. The window cannot be resized from the walk: open the narrow frame with an
+   absolute range (a relative range is live, and its polls count as requests), for example
+   `BASE/checks/narrow.html?width=700&height=900&url=/?v=1%26fakenow=1796020496789%26range=1795415697-1796020497%26zone=utc`,
+   and change the frame's width from the console (`document.querySelector('iframe').style.width = …`).
+   - The plot follows the width at once. `GET /__fake/counts` grows at most once after the resize stops,
+     and only when the bar length changes by a real step; moving the width back and forth a few pixels
+     asks nothing.
+   - Widening keeps the bars while their number stays within 0.4 to 1.2 of the target: 85 bars of 2 hours
+     stay at 1,500 px, where a fresh page draws 169 hourly bars.
 6. One match on a long chart: open `BASE/?v=1&fakenow=1796020496789&range=7d&zone=utc`, open a record in
    the list, and use "logs of this trace" (or include its `trace_id`), then set the range back to 7 days.
    - The few matching bars are visible: every bar that is not zero is at least two pixels high, also beside
@@ -122,10 +136,11 @@ are 2, 3, 6 or 12 hours of the zone's clock, or days, always starting at the zon
 ## 6. The list and the chart point at each other
 
 1. On the page of step 1.1, click a bar.
-   - The address has `anchor=t:<nanoseconds>`, the bar's end minus one nanosecond. The list opens there
-     (when the list feature reads `anchor`).
+   - The chart writes `anchor=t:<nanoseconds>`, the bar's end minus one nanosecond (replacing the history
+     step). The list opens there and then writes the id of its first row as the anchor; that row's time is
+     just before the bar's end.
 2. Set the list to oldest first (`order=oldest`) and click a bar.
-   - The anchor is the bar's start.
+   - The anchor the chart writes is the bar's start; the list's first row is at or just after it.
 3. Open a record from the list.
    - A blue vertical line marks the record's instant on the chart.
 4. Hover rows of the list.
@@ -140,26 +155,30 @@ are 2, 3, 6 or 12 hours of the zone's clock, or days, always starting at the zon
    - Numbers are plain digits (12345, no thousands separators), to be copied. Above the table: "blank
      cells: not counted yet".
    - Each row has a "list" button: it opens the list at that bar, like a click on the bar, from the
-     keyboard.
+     keyboard. A screen reader hears "Open the list at <start> to <end>".
 2. Click "Download CSV".
    - A file `otel-logs-chart-<after>-<before>-by-level.csv` downloads. Its first line is the header of the
-     table; times carry their offset; cells of bars not counted yet are empty.
+     table; times carry their offset; cells of bars not counted yet are empty. Without a download dialog:
+     wrap `URL.createObjectURL` and `HTMLAnchorElement.prototype.click` from the console to read the blob
+     and skip the click.
 3. In the slow scenario, open the table while counting.
    - Bars not yet counted read "not yet" and their numbers are empty, not 0.
 
 ## 8. Live
 
-1. Open `BASE/?v=1&range=15m&zone=utc` (no `fakenow`: live needs the clock to move) and turn live on in the
-   bar.
-   - Under the chart: "following live: the chart covers <start> – <end> UTC; as of <time>". The end and
-     "as of" move forward at each poll of the live feature (every few seconds), never stuck for minutes.
+1. Open `BASE/?v=1&range=15m&zone=utc&fake=live` (no `fakenow`: live needs the clock to move). A relative
+   range is live unless paused.
+   - Under the chart: "counted all 15 minutes" (always the range asked, even when the slid window is a few
+     seconds longer), then "following live: the chart covers <start> – <end> UTC; as of <time>". The end
+     and "as of" move forward at each poll of the live feature (every few seconds), never stuck for
+     minutes.
+   - The "following live" line shows only once the whole range is counted; while counting, the line above
+     says what is counted.
    - New bars appear at the right; bars that left the 15 minutes disappear at the left, whole. The first
      bar may start before the 15 minutes (it is kept whole); the line's start names where it starts.
    - The total is a plain number for the range the line names, and grows as records arrive.
 2. Pause live.
-   - The "following live" line stays with its last "as of"; nothing moves.
-3. If the line never appears while live: the live feature does not yet ask the chart's head
-   (`refreshHead`); note it in the walk.
+   - The line reads "live paused: the chart covers …" with its last "as of"; nothing moves.
 
 ## 9. Failing, busy, themes, narrow
 
@@ -175,3 +194,23 @@ are 2, 3, 6 or 12 hours of the zone's clock, or days, always starting at the zon
 5. Open `BASE/checks/narrow.html?width=700&height=900&url=/?v=1%26fakenow=1796020496789%26range=THREE`.
    - The chart fits the 700 px frame without a horizontal scroll bar; the header wraps; the hover box stays
      inside the frame.
+
+## 10. Long counts, summer time, many values, the keyboard
+
+1. Open `BASE/?v=1&fakenow=1796020496789&range=90d&zone=utc&fake=long`.
+   - The bars fill from the right, part by part; the total equals the legend's sum at every moment and
+     reads "N in the newest D of 90 days"; the line says the same part and the time left.
+   - After 20 s of server time: "counted the newest 82 of 90 days; waiting after 20 s of server time; about
+     2 s left" with "Continue". No "following live" line yet. Continue ends with "counted all 90 days".
+2. Summer time ends: `BASE/?v=1&fakenow=1793016000000&range=1792756800-1793016000` (local zone, Athens).
+   In the table, the bar "2026-10-25 03:30:00 UTC+03:00" to "2026-10-25 03:00:00 UTC+02:00" is a
+   30-minute bar; every row names its own offsets.
+3. Summer time begins: `BASE/?v=1&fakenow=1774872000000&range=1774612800-1774872000`. The bar
+   "2026-03-29 02:30:00 UTC+02:00" to "2026-03-29 04:00:00 UTC+03:00" is a 30-minute bar.
+4. `BASE/?v=1&fakenow=1796020496789&range=1795761296-1796020497&zone=utc&by=attributes.request.id`
+   (cannot be counted in the busy services): the legend is "no value" and "not counted", which add up to
+   the total; the issue line names the uncounted records; no "8 | 16 | 32" group.
+5. `…&fake=wide&by=attributes.shard`: "values not listed" is a series; the legend adds up to the total.
+6. Tab through the chart: the field picker, 8, 16, 32 (each says whether it is pressed), Table, every
+   value or level of the legend, and the "i" of each entry that is not a value. The plot itself is hidden
+   from screen readers; the table is its accessible form.
