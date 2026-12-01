@@ -862,7 +862,7 @@ async fn requests_that_cannot_be_understood_are_refused_with_where_and_why() {
 }
 
 // The operations of the later steps take valid requests and say they are
-// not implemented yet.
+// not implemented yet; `rows` takes the same query and answers.
 #[tokio::test]
 async fn valid_requests_of_the_later_operations_are_not_implemented_yet() {
     let id = sfsq::logs::RecordId {
@@ -884,11 +884,6 @@ async fn valid_requests_of_the_later_operations_are_not_implemented_yet() {
     }));
     let cases: HashMap<&str, Value> = HashMap::from([
         (
-            "rows",
-            json!({"op": "rows", "query": query, "limit": 500, "direction": "forward",
-                   "anchor": {"id": id}, "max_bytes": 1024}),
-        ),
-        (
             "stats",
             json!({"op": "stats", "query": query,
                    "timeline": {"step": 3600, "origin": 0, "by": "level"},
@@ -909,6 +904,11 @@ async fn valid_requests_of_the_later_operations_are_not_implemented_yet() {
         });
         assert_eq!(answer(&handler, body).await, Err(expected), "{op}");
     }
+
+    // `rows` is answered.
+    let rows = json!({"op": "rows", "query": query, "limit": 500, "direction": "forward",
+                      "anchor": {"id": id}, "max_bytes": 1024});
+    assert!(answer(&handler, rows).await.is_ok());
 }
 
 // ── The file set ────────────────────────────────────────────────────
@@ -1383,3 +1383,5 @@ async fn a_continuation_of_another_question_is_refused() {
     let accepted = json!({"op": "fields", "after": T, "before": T + 100, "next": base});
     assert!(answer(&handler, accepted).await.is_ok());
 }
+
+mod rows;

@@ -8,11 +8,14 @@
 //! - `admission` — the limit of calls in flight per operation.
 //! - `fileset` — the file set of a call, from the registries.
 //! - `handler` — the operations themselves, and the `status` of a call.
+//! - `rows` — the answer of `rows` from the engine's page: the shared
+//!   tables, the cuts and the byte budget.
 
 mod admission;
 mod fileset;
 mod handler;
 mod route;
+mod rows;
 mod wire;
 
 pub(crate) use fileset::FileSets;

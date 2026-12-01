@@ -153,8 +153,7 @@ pub(crate) struct Opened {
 /// What [`FileSets::open`] does with the remote files a call took.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RemotePolicy {
-    // Taken by `rows`, `stats` and `record`, the steps after this one.
-    #[allow(dead_code)]
+    /// Taken by `rows`, `stats` and `record`.
     Fetch,
     Skip,
 }
