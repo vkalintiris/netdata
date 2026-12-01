@@ -1,33 +1,16 @@
-// The fields panel's logic, apart from React (design 3.4): the paths a loaded row carries and their shares,
-// the default pins, the grouping of the range's names by level, and the words the panel reads.
+// The fields panel's logic, apart from React (design 3.4): the shares of the loaded rows, where an opened
+// field shows its values, the grouping of the range's names by level, and the words the panel reads.
+// Pins, coverage and issue words, and plurals are shared (`state/pins.ts`, `lib/coverage.ts`).
 
-import type { Condition, Issue, Window } from '../../api/wire';
-import type { LoadedRow, LoadedRows } from '../../state/rows';
-import { PINNED_DEFAULT } from '../../state/address';
-import { setConditionOf } from '../../state/query';
+import type { Condition } from '../../api/wire';
+import { num, plural } from '../../lib/coverage';
 import type { FieldLevel } from '../../lib/fieldpath';
+import { rowPaths } from '../../state/pins';
+import { setConditionOf } from '../../state/query';
+import type { LoadedRow, LoadedRows } from '../../state/rows';
 
 // ---------------------------------------------------------------------------
 // The loaded rows
-
-/** Every path a loaded row carries a value for, each once. */
-export function rowPaths(lr: LoadedRow): Set<string> {
-  const out = new Set<string>();
-  const r = lr.row;
-  if (r.level !== null) out.add('level');
-  if (r.severity_text !== undefined) out.add('severity_text');
-  if (r.severity_number !== undefined) out.add('severity_number');
-  if (r.event_name !== undefined) out.add('event_name');
-  if (r.trace_id !== undefined) out.add('trace_id');
-  if (r.span_id !== undefined) out.add('span_id');
-  if (r.body !== undefined) out.add('body');
-  for (const [k] of r.fields) out.add(k);
-  for (const [k] of lr.resource) out.add(`resource.attributes.${k}`);
-  if (lr.scope.name !== '') out.add('scope.name');
-  if (lr.scope.version !== '') out.add('scope.version');
-  for (const [k] of lr.scope.attributes) out.add(`scope.attributes.${k}`);
-  return out;
-}
 
 /** The values a loaded row has for a path (several for a field with several values). */
 export function rowValues(lr: LoadedRow, path: string): string[] {
@@ -117,47 +100,26 @@ export function sameLoadedValues(a: LoadedValues, b: LoadedValues): boolean {
 }
 
 // ---------------------------------------------------------------------------
-// Pins
+// Where an opened field shows its values
 
-/** Always shown among the default pins; the others only when the range has them. */
-const ALWAYS = new Set(['level', 'resource.attributes.service.name']);
-
-export function isDefaultPins(pin: readonly string[]): boolean {
-  return pin.length === PINNED_DEFAULT.length && pin.every((p, i) => p === PINNED_DEFAULT[i]);
-}
-
-export interface Pins {
-  /** Shown in the pinned section. */
-  shown: string[];
-  /** The user's pins that the range does not have; named on one line. */
-  absent: string[];
-  /** The user pinned nothing: the defaults stand. */
-  isDefault: boolean;
-}
+/** The sections of the panel; `opened` is the short list under the pins for fields no list shows. */
+export type Place = 'pinned' | 'loaded' | 'all' | 'opened';
 
 /**
- * The pinned section. With the defaults, a default the range does not have is left out silently; a field
- * the user pinned and the range does not have is named as absent.
+ * An opened field shows its values in one place: under its pin; else in the list it was opened from, while
+ * that list holds it; else the first list that holds it; else under the pins as "opened" (a field opened by
+ * a link, not in any list on screen).
  */
-export function pinsOf(pin: readonly string[], present: (path: string) => boolean): Pins {
-  const isDefault = isDefaultPins(pin);
-  const shown: string[] = [];
-  const absent: string[] = [];
-  for (const p of pin) {
-    if (ALWAYS.has(p) || present(p)) shown.push(p);
-    else if (!isDefault) absent.push(p);
-  }
-  return { shown, absent, isDefault };
-}
-
-/**
- * The pin list after pinning or unpinning `path` from the panel. Pinning while the defaults stand keeps
- * only the defaults that are shown, so that absent defaults do not turn into the user's own pins.
- */
-export function togglePin(pin: readonly string[], shownDefaults: readonly string[], path: string): string[] {
-  if (pin.includes(path)) return pin.filter((p) => p !== path);
-  const base = isDefaultPins(pin) ? shownDefaults : pin;
-  return [...base, path];
+export function placeOf(
+  path: string,
+  where: { pinned: ReadonlySet<string>; loaded: ReadonlySet<string>; all: ReadonlySet<string> | null; clicked: Place | undefined },
+): Place {
+  if (where.pinned.has(path)) return 'pinned';
+  const holds = (p: Place) => (p === 'loaded' ? where.loaded.has(path) : p === 'all' ? where.all?.has(path) === true : false);
+  if (where.clicked && holds(where.clicked)) return where.clicked;
+  if (holds('loaded')) return 'loaded';
+  if (holds('all')) return 'all';
+  return 'opened';
 }
 
 // ---------------------------------------------------------------------------
@@ -223,17 +185,35 @@ export function serviceScope(where: readonly Condition[]): string | null {
 // ---------------------------------------------------------------------------
 // Words
 
-const nf = new Intl.NumberFormat('en-US');
-export const num = (n: number) => nf.format(n);
-
-export function plural(n: number, one: string, many = `${one}s`): string {
-  return `${num(n)} ${n === 1 ? one : many}`;
-}
+export const SERVICE_NAME = 'resource.attributes.service.name';
 
 /** "in 14 of 120 services" */
 export function servicesWords(n: number, total: number): string {
   return total > 0 ? `in ${num(n)} of ${plural(total, 'service')}` : `in ${plural(n, 'service')}`;
 }
+
+/**
+ * How many services carry a name, short and long. For the service name itself, "35 of 36" means that one
+ * service sends records without a name (its files form a service of their own), so it says that.
+ */
+export function servicesInfo(key: string, n: number, total: number): { short: string; long: string } {
+  if (key === SERVICE_NAME) {
+    const unnamed = Math.max(0, total - n);
+    if (unnamed === 0) return { short: 'all', long: `every one of the ${plural(total, 'service')} sends a name` };
+    return {
+      short: `${num(unnamed)} unnamed`,
+      long: `${unnamed === 1 ? 'one service sends' : `${num(unnamed)} services send`} records without a service name`,
+    };
+  }
+  return { short: `${num(n)}/${num(total)}`, long: servicesWords(n, total) };
+}
+
+/** One line on the fields whose meaning is not in their name. */
+export const FIELD_NOTES: Readonly<Record<string, string>> = {
+  level: 'derived: from the severity number, else the severity text',
+  severity_text: 'as sent; level is derived from it when there is no number',
+  severity_number: 'as sent (1 to 24); level is derived from it first',
+};
 
 /** A share as a whole percent, never 0 % or 100 % unless it is exactly that. */
 export function percent(part: number, whole: number): string {
@@ -244,53 +224,29 @@ export function percent(part: number, whole: number): string {
   return `${Math.min(99, Math.max(1, p))}%`;
 }
 
-const UNITS = [
-  { s: 86_400, one: 'day' },
-  { s: 3600, one: 'hour' },
-  { s: 60, one: 'minute' },
-  { s: 1, one: 'second' },
-] as const;
-
 /**
- * "counted the newest 12 of 90 days": the covered part of the window, in the unit of the window. When the
- * covered part is less than one of that unit, it is said in the largest unit it fills.
+ * The share of records that carry an opened field. Its own total (`matches`) is said as "matching records"
+ * only when it is the page's total; otherwise the sentence says why the two differ.
  */
-export function coverageWords(window: Window, covered: Window | null, verb = 'counted'): string {
-  const total = Math.max(0, window.before - window.after);
-  const done = covered ? Math.max(0, Math.min(covered.before, window.before) - Math.max(covered.after, window.after)) : 0;
-  const unit = UNITS.find((u) => total >= 2 * u.s) ?? UNITS[3];
-  const whole = Math.round(total / unit.s);
-  const part = Math.floor(done / unit.s);
-  if (done > 0 && part === 0) {
-    const small = UNITS.find((u) => done >= u.s) ?? UNITS[3];
-    return `${verb} the newest ${plural(Math.floor(done / small.s), small.one)} of ${plural(whole, unit.one)}`;
-  }
-  return `${verb} the newest ${num(part)} of ${plural(whole, unit.one)}`;
-}
-
-/** "about 40 s left", "about 3 min left". */
-export function leftWords(ms: number): string {
-  if (ms < 1000) return 'less than a second left';
-  const s = Math.round(ms / 1000);
-  if (s < 90) return `about ${s} s left`;
-  const m = Math.round(s / 60);
-  if (m < 90) return `about ${m} min left`;
-  return `about ${Math.round(m / 60)} h left`;
-}
-
-/** An issue of a request, in words; `null` for an issue about another section's key. */
-export function issueWords(issue: Issue, key: string | null): string | null {
-  switch (issue.kind) {
-    case 'source_failed':
-      return `${plural(issue.files, 'file')} could not be read${issue.detail ? ` (${issue.detail})` : ''}`;
-    case 'uncounted':
-      if (key !== null && issue.key !== key) return null;
-      return `${plural(issue.records, 'record')} in ${plural(issue.files, 'file')} could not be counted by value: the field has too many values there`;
-    case 'remote_unavailable':
-      return `${plural(issue.files, 'file')} ${issue.files === 1 ? 'is' : 'are'} only in remote storage and ${issue.files === 1 ? 'was' : 'were'} not read${issue.detail ? ` (${issue.detail})` : ''}`;
-    case 'budget':
-      return `the walk stopped at its time budget${issue.detail ? ` (${issue.detail})` : ''}`;
-  }
+export function presenceWords(o: {
+  carrying: number;
+  matches: number;
+  /** The query has a condition on this field: its counts leave it out. */
+  ownFilter: boolean;
+  /** The field's count covers the whole range. */
+  done: boolean;
+  /** The page's total when it is complete, else `null`. */
+  pageTotal: number | null;
+  /** Held in live mode: the page's total has moved on. */
+  held: boolean;
+}): string {
+  const share = `${num(o.carrying)} of ${num(o.matches)}`;
+  const p = percent(o.carrying, o.matches);
+  if (o.ownFilter) return `In ${share} records that match the other conditions (${p}).`;
+  if (!o.done) return `In ${share} records counted so far (${p}).`;
+  if (o.held || o.pageTotal === null || o.pageTotal === o.matches) return `In ${share} matching records (${p}).`;
+  const when = o.matches > o.pageTotal ? 'later' : 'earlier';
+  return `In ${share} records (${p}); counted ${when} than the chart, which shows ${num(o.pageTotal)}.`;
 }
 
 /**

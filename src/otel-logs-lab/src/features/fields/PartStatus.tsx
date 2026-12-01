@@ -4,7 +4,7 @@
 
 import type { PartState } from '../../api/parts';
 import type { Issue, Window } from '../../api/wire';
-import { coverageWords, issueWords, leftWords } from './model';
+import { coverageWords, issueWords, leftWords } from '../../lib/coverage';
 
 export interface StatusView {
   state: PartState;

@@ -21,7 +21,7 @@ import { rowsStore } from '../../state/rows';
 import { StatsProvider } from '../../state/stats';
 import { addressStore } from '../../state/store';
 import { FieldsPanel } from './FieldsPanel';
-import { fieldsFreeze } from './frozen';
+import { liveFreeze as fieldsFreeze } from '../../state/live';
 import { percent } from './model';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -68,7 +68,9 @@ async function open(params: Record<string, string | string[]>, transport: Transp
         <PartsEnvProvider env={env}>
           <StatsProvider>
             <FieldNamesProvider>
-              <FieldsPanel />
+              <div style={{ overflowY: 'auto', height: 600 }} data-testid="scroller">
+                <FieldsPanel />
+              </div>
             </FieldNamesProvider>
           </StatsProvider>
         </PartsEnvProvider>
@@ -118,6 +120,18 @@ async function type(input: HTMLInputElement, value: string) {
   });
 }
 
+/** The DOM emulation has no layout: give the scroller a size, so the virtual list draws rows. */
+function giveLayout() {
+  const h = Object.getOwnPropertyDescriptor(Element.prototype, 'clientHeight')!;
+  const w = Object.getOwnPropertyDescriptor(Element.prototype, 'clientWidth')!;
+  Object.defineProperty(Element.prototype, 'clientHeight', { configurable: true, get: () => 384 });
+  Object.defineProperty(Element.prototype, 'clientWidth', { configurable: true, get: () => 280 });
+  onTestFinished(() => {
+    Object.defineProperty(Element.prototype, 'clientHeight', h);
+    Object.defineProperty(Element.prototype, 'clientWidth', w);
+  });
+}
+
 const click = (b: HTMLElement) => act(async () => b.click());
 
 describe('the fields panel', () => {
@@ -129,6 +143,13 @@ describe('the fields panel', () => {
     expect(pinned.slice(0, 3)).toEqual(['level', 'resource.attributes.service.name', 'resource.attributes.host.name']);
     expect(q('[data-testid="loaded-section"] h2')!.textContent).toBe(`Fields of the ${n} loaded rows`);
     expect(calls).toEqual([]);
+    // A pinned field is not listed again below.
+    expect(q('[data-testid="loaded-section"] [data-path="level"]')).toBeNull();
+    expect(q('[data-testid="loaded-section"] [data-path="resource.attributes.service.name"]')).toBeNull();
+    // level says what it is derived from.
+    expect(q('[data-testid="pinned-section"] [data-path="level"] [data-testid="field-note"]')!.textContent).toBe(
+      'derived: from the severity number, else the severity text',
+    );
   });
 
   it("pins a first field of the user's next to the defaults the range has", async () => {
@@ -140,6 +161,15 @@ describe('the fields panel', () => {
     expect(addressStore().get().address.pin).toEqual(shown);
     expect(shown.at(-1)).toBe('attributes.http.route');
     expect(q('[data-testid="pins-absent"]')).toBeNull();
+  });
+
+  it('says what the services count of the service name means, when it is listed', async () => {
+    giveLayout();
+    await open({ pin: 'level' });
+    await click(q('[data-testid="all-section"] h2 button')!);
+    await until(() => !!q('[data-testid="all-fields-list"] [data-path="resource.attributes.service.name"]'), 'the names');
+    const info = q('[data-testid="all-fields-list"] [data-path="resource.attributes.service.name"] span.tabular-nums')!;
+    expect(info.title).toMatch(/^(one service sends records without a service name|every one of the 36 services sends a name)$/);
   });
 
   it("asks the query bar's builder for a field", async () => {
@@ -175,6 +205,9 @@ describe('the fields panel', () => {
     await click(route);
     expect(addressStore().get().address.open).toEqual([...keys, 'attributes.http.route']);
     await until(settled('attributes.http.route'), 'the late field');
+    // Its values show where it was opened, not at the top.
+    expect(q('[data-testid="loaded-section"] [data-testid="opened-values"][data-key="attributes.http.route"]')).not.toBeNull();
+    expect(q('[data-testid="pinned-section"] [data-key="attributes.http.route"]')).toBeNull();
     expect(firsts('stats').map((c) => (c.body.values as { key: string }[]).map((v) => v.key))).toEqual([keys, ['attributes.http.route']]);
   });
 
@@ -206,22 +239,14 @@ describe('the fields panel', () => {
   });
 
   it('asks the names of the range only when their section is shown, and groups and searches them', async () => {
-    // The DOM emulation has no layout: give the virtual list's scroller a size.
-    const h = Object.getOwnPropertyDescriptor(Element.prototype, 'clientHeight')!;
-    const w = Object.getOwnPropertyDescriptor(Element.prototype, 'clientWidth')!;
-    Object.defineProperty(Element.prototype, 'clientHeight', { configurable: true, get: () => 384 });
-    Object.defineProperty(Element.prototype, 'clientWidth', { configurable: true, get: () => 280 });
-    onTestFinished(() => {
-      Object.defineProperty(Element.prototype, 'clientHeight', h);
-      Object.defineProperty(Element.prototype, 'clientWidth', w);
-    });
+    giveLayout();
     await open({});
     await act(async () => new Promise((r) => setTimeout(r, 50)));
     expect(firsts('fields')).toEqual([]);
     await click(q('[data-testid="all-section"] h2 button')!);
     await until(() => (q('[data-testid="all-fields-summary"]')?.textContent ?? '') !== '', 'the names');
     expect(firsts('fields').length).toBe(1);
-    expect(q('[data-testid="all-fields-summary"]')!.textContent).toMatch(/^[\d,]+ fields in the files of 36 services; ordered by how many services carry them\.$/);
+    expect(q('[data-testid="all-fields-summary"]')!.textContent).toMatch(/^[\d,]+ fields in the files of 36 services; ordered by how many services carry them\. Pinned fields are listed above\.$/);
     const groups = all('[data-testid="all-fields-list"] button[title]').map((b) => b.textContent);
     expect(groups[0]).toMatch(/^▾Resource · \d+$/);
 
@@ -237,6 +262,11 @@ describe('the fields panel', () => {
     expect(all('[data-testid="all-fields-list"] button[title]')[0]!.getAttribute('aria-expanded')).toBe('false');
     await click(all('[data-testid="all-fields-list"] button[title]')[0]!);
 
+    // One scroll area: the list has no scroller of its own.
+    const list = q('[data-testid="all-fields-list"]')!;
+    expect(list.style.height).toBe('');
+    expect(list.className).not.toMatch(/overflow/);
+
     await type(q('[data-testid="fields-filter"]') as HTMLInputElement, 'http.route');
     await act(async () => new Promise((r) => setTimeout(r, 20)));
     expect(all('[data-testid="all-fields-list"] [data-testid="field-row"]').map((r) => r.dataset.path)).toEqual(['attributes.http.route']);
@@ -251,11 +281,12 @@ describe('the fields panel', () => {
     expect(q('[data-testid="frozen-line"]')!.textContent).toMatch(/^Counts as of \d\d:\d\d:\d\d; live rows keep arriving\.Refresh counts$/);
     await act(async () => addressStore().set('query', { w: [{ key: 'level', op: 'gte', value: 'warn' }] }));
     await act(async () => new Promise((r) => setTimeout(r, 50)));
-    expect(firsts('stats').length).toBe(1);
+    // The page's total follows the new question; the held field does not.
+    expect(firsts('stats').filter((c) => c.body.values).length).toBe(1);
     expect(opened('level')!.querySelector('[data-testid="value-row"]')).not.toBeNull();
 
     await click([...el.querySelectorAll('button')].find((b) => b.textContent === 'Refresh counts')!);
-    await until(() => firsts('stats').length === 2, 'the refresh');
+    await until(() => firsts('stats').filter((c) => c.body.values).length === 2, 'the refresh');
     await until(settled('level'), 'the refreshed counts');
   });
 
@@ -265,12 +296,16 @@ describe('the fields panel', () => {
       if (op !== 'stats') throw new Error(`unexpected ${op}`);
       const r = request as StatsRequest;
       const { before } = r.query;
+      // The page's total, when asked, agrees with the field's own total.
+      const timeline = r.timeline ? { timeline: { ...r.timeline, buckets: r.next ? [] : [{ start: r.query.after, end: before, count: 10 }] } } : {};
       if (!r.next)
         return {
+          ...timeline,
           values: [{ key, countable: true, matches: 10, null: 2, values: [['u1', 5], ['u2', 3]], truncated: true }],
           status: { complete: false, covered: { after: before - 100, before }, next: { p: 2 }, settled_before: 0 },
         } as never;
       return {
+        ...timeline,
         values: [{ key, countable: false, distinct_at_least: 5000 }],
         status: { complete: true, covered: { after: r.query.after, before: before - 100 }, settled_before: 0 },
       } as never;

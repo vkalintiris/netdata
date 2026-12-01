@@ -10,7 +10,8 @@ import { formatSeconds } from '../../lib/time';
 import { useQuery } from '../../state/query';
 import { useLoadedRowsSelector, type LoadedRow, type LoadedRows } from '../../state/rows';
 import { useAddress } from '../../state/store';
-import { loadedValues, num, percent, sameLoadedValues, type LoadedValues } from './model';
+import { num } from '../../lib/coverage';
+import { loadedValues, percent, sameLoadedValues, type LoadedValues } from './model';
 
 export const SUGGEST_DEBOUNCE_MS = 250;
 const SUGGEST_LIMIT = 50;
