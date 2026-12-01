@@ -35,7 +35,7 @@ use super::engine::LogSource;
 use super::evaluate::Candidates;
 use super::open::Opened;
 use super::query::{Direction, LogsQuery};
-use super::wal_scan::WalScan;
+use super::wal_scan::TailRows;
 
 /// One file's (or one node's) page candidates: the window-matching
 /// cursors on the requested side of the anchor, ordered closest-to-anchor
@@ -371,10 +371,11 @@ impl RowKey {
 }
 
 /// What serves the rows of a source that owns a cursor in the running
-/// page: an open SFST (read again at materialize) or a tail's scan.
+/// page: an open SFST (read again at materialize) or the rows of a tail's
+/// page candidates, kept from its scan.
 pub(super) enum RowSource {
     Sfst(Opened),
-    Tail(WalScan),
+    Tail(TailRows),
 }
 
 /// Fetch: the chosen cursors, grouped by their owning source, and what
@@ -417,12 +418,12 @@ impl PageFetch {
     ) -> Result<Vec<sfst::MaterializedRow>, sfst::Error> {
         let source = &self.sources[unit];
         match &source.rows {
-            RowSource::Tail(scan) => {
+            RowSource::Tail(rows) => {
                 let mut positions = Vec::with_capacity(source.cursors.len());
                 for cursor in &source.cursors {
                     positions.push(cursor.position);
                 }
-                Ok(scan.materialize_rows(&positions))
+                Ok(rows.materialize_rows(&positions))
             }
             RowSource::Sfst(opened) => materialize_sfst(opened, &source.cursors),
         }
@@ -482,7 +483,8 @@ pub(super) struct Page {
 /// Holding a source's open file until its rows are materialized keeps an
 /// SFST unlinked by retention mid-query readable; dropping it as soon as
 /// its last cursor is pushed out of the merge keeps at most `limit + 1`
-/// files open, however many sources the query has.
+/// files open, however many sources the query has. A tail's kept rows are
+/// dropped by the same rule.
 #[derive(Default)]
 pub(super) struct RunningPage {
     merged: PageShard,
