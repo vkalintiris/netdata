@@ -672,6 +672,76 @@ fn combine(
     }
 }
 
+/// How many values `level` takes: the six levels, `unknown`, then null, in
+/// the order [`level_sets_indexed`] and [`level_sets_tail`] give their sets.
+const LEVEL_VALUES: usize = Level::ALL.len() + 2;
+
+/// The name of value `i` of `level` (see [`LEVEL_VALUES`]); `None` for null.
+pub(in crate::logs) fn level_value_name(i: usize) -> Option<&'static str> {
+    match i {
+        i if i < Level::ALL.len() => Some(Level::ALL[i].name()),
+        i if i == Level::ALL.len() => Some("unknown"),
+        _ => None,
+    }
+}
+
+/// Per value of `level`, the positions of `scope` that have it, in an
+/// indexed part. A record has one level unless it holds several severity
+/// values (ingest writes one), in which case it is in the set of each.
+pub(in crate::logs) fn level_sets_indexed(
+    reader: &sfst::IndexReader<'_>,
+    scope: &sfst::PositionSet,
+) -> Result<Vec<sfst::PositionSet>, FilterEvalError> {
+    let mut classes = Vec::with_capacity(2);
+    for field in [SEVERITY_NUMBER, SEVERITY_TEXT] {
+        let mut classify = |value: &[u8]| level_class(field, value);
+        let found = reader.classify_values(field, Level::ALL.len(), &mut classify)?;
+        let mut sets = found.classes;
+        sets.push(found.presence);
+        classes.push(sets);
+    }
+    Ok(level_sets(scope, &classes[0], &classes[1]))
+}
+
+/// [`level_sets_indexed`] for a tail scan.
+pub(in crate::logs) fn level_sets_tail(
+    scan: &WalScan,
+    scope: &sfst::PositionSet,
+) -> Result<Vec<sfst::PositionSet>, FilterEvalError> {
+    let primitives = [
+        Primitive::LevelClasses {
+            field: SEVERITY_NUMBER,
+        },
+        Primitive::LevelClasses {
+            field: SEVERITY_TEXT,
+        },
+    ];
+    let sets = resolve_tail(scan, &primitives, scope.universe())?;
+    Ok(level_sets(scope, &sets[0], &sets[1]))
+}
+
+/// Per value of `level`, its positions in `scope`, from the level classes of
+/// the two severity fields (each followed by its presence).
+fn level_sets(
+    scope: &sfst::PositionSet,
+    number: &[sfst::PositionSet],
+    text: &[sfst::PositionSet],
+) -> Vec<sfst::PositionSet> {
+    let mut sets = Vec::with_capacity(LEVEL_VALUES);
+    for level in Level::ALL {
+        let mut one = LevelSet::default();
+        one.insert_level(level);
+        sets.push(level_positions(scope, one, number, text));
+    }
+    let mut unknown = LevelSet::default();
+    unknown.insert_unknown();
+    sets.push(level_positions(scope, unknown, number, text));
+    let mut null = LevelSet::default();
+    null.insert_null();
+    sets.push(level_positions(scope, null, number, text));
+    sets
+}
+
 fn complement(scope: &sfst::PositionSet, set: &sfst::PositionSet) -> sfst::PositionSet {
     let mut out = scope.clone();
     out.and_not_assign(set);
