@@ -13,7 +13,9 @@
 //! - `Protocol` comes only from netdata-plugin-protocol's `MessageReader`
 //!   decode path.
 //! - `BadRequest` is built by the otel-ledger otel-traces handler for the
-//!   requests it rejects; `FunctionHandler` by the otel-ledger otel-logs and
+//!   requests it rejects; `BadRequestJson` by the otel-ledger otel-logs
+//!   handler for the requests of its operations (`op`) it rejects;
+//!   `FunctionHandler` by the otel-ledger otel-logs and
 //!   otel-traces handlers for everything else; `Other` by the function engines
 //!   in `netdata-plugin-rt`/`otel-bridge` (cancellation) and the
 //!   netflow-plugin handlers. `Runtime`, `Config` and `Closed` have no
@@ -23,7 +25,8 @@
 //! traits in `netdata-plugin-rt` and `otel-bridge`, `PluginRuntime::run`, and the otel-ledger
 //! and netflow-plugin handlers. At the boundary, `otel-bridge`
 //! renders `BadRequest` as an HTTP 400 result whose JSON body carries the
-//! bare message, and any other handler error as an HTTP 500 result whose JSON
+//! bare message, `BadRequestJson` as an HTTP 400 result with its body as
+//! given, and any other handler error as an HTTP 500 result whose JSON
 //! body carries the variant's Display text. `netdata-plugin-rt` renders every handler error,
 //! `BadRequest` included, as 500 (499 when cancelled); only a request it cannot
 //! deserialize is a 400 there.
@@ -86,6 +89,13 @@ pub enum NetdataPluginError {
     /// JSON body carries the bare message as `errorMessage`.
     #[error("bad request: {message}")]
     BadRequest { message: String },
+
+    /// The caller's request is invalid, answered with a body of the
+    /// handler's own shape: `otel-bridge` sends `body` (JSON text) verbatim
+    /// as an HTTP 400 result. Built by the otel-ledger otel-logs handler for
+    /// the operations whose errors point at the part of the request at fault.
+    #[error("bad request: {body}")]
+    BadRequestJson { body: String },
 
     /// A function handler failed; the caller-visible bucket for `on_call`
     /// failures. Built by the otel-ledger otel-logs handler (request
