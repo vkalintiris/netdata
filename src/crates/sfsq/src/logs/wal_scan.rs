@@ -241,6 +241,17 @@ impl WalScan {
         self.rows.len()
     }
 
+    /// The rows' timestamps by insertion index, which is arrival order: what
+    /// a record's identity ranks the rows of one time by
+    /// ([`PartTimes::Tail`](super::PartTimes::Tail)).
+    pub fn timestamps(&self) -> Vec<i64> {
+        let mut timestamps = Vec::with_capacity(self.rows.len());
+        for row in &self.rows {
+            timestamps.push(row.ts_ns);
+        }
+        timestamps
+    }
+
     fn row_tokens(&self, row: &Row) -> &[u32] {
         &self.tokens[row.start as usize..row.end as usize]
     }

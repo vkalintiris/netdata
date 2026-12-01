@@ -44,6 +44,9 @@
 //!   candidates from one open (an SFST) or one row scan (a WAL tail).
 //! - cursor — [`Cursor`] / [`Part`]: the order above, encoded as the
 //!   opaque pagination string.
+//! - identity — [`RecordId`]: a record's identity, stable from a WAL's tail
+//!   through its chunks to its sealed file, and [`FileRows`], which gives
+//!   and finds it at each stage. Not used by [`run`].
 //! - query / result — the neutral input ([`Anchor`], [`Direction`],
 //!   [`LogsQueryBuilder`]) and output ([`LogsData`]) types.
 //! - engine — [`run`] and the source model (the kinds above, plus
@@ -60,6 +63,7 @@ mod aggregate;
 mod cursor;
 mod engine;
 mod evaluate;
+mod identity;
 pub(crate) mod merge;
 mod open;
 mod page;
@@ -71,6 +75,7 @@ mod workers;
 pub use aggregate::LogsShard;
 pub use cursor::{Cursor, Part};
 pub use engine::{LogSource, SfstCandidate, Source, WalTail, run};
+pub use identity::{FileRows, PartTimes, RecordId, RowAt};
 pub use page::PageShard;
 pub use query::{Anchor, Direction, LogsQuery, LogsQueryBuilder};
 pub use result::LogsData;
