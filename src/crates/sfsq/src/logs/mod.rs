@@ -47,6 +47,10 @@
 //! - filter — the filter of the new operations: [`LogsFilter`] validated
 //!   into a [`FilterPlan`], evaluated per sealed file, indexed chunk or tail
 //!   into per-condition matches ([`PartMatch`]). Not used by [`run`].
+//! - fileset — the file set of one call of the new operations: the newest
+//!   files of a window and the part of it they make exact
+//!   ([`select_newest`]), and a taken file's parts ([`FileSource`]). Not used
+//!   by [`run`].
 //! - identity — [`RecordId`]: a record's identity, stable from a WAL's tail
 //!   through its chunks to its sealed file, and [`FileRows`], which gives
 //!   and finds it at each stage. Not used by [`run`].
@@ -66,6 +70,7 @@ mod aggregate;
 mod cursor;
 mod engine;
 mod evaluate;
+mod fileset;
 mod filter;
 mod identity;
 pub(crate) mod merge;
@@ -79,10 +84,14 @@ mod workers;
 pub use aggregate::LogsShard;
 pub use cursor::{Cursor, Part};
 pub use engine::{LogSource, SfstCandidate, Source, WalTail, run};
+pub use fileset::{
+    FileDesc, FileField, FileKind, FileSource, IndexedPart, ReadFieldsError, Remaining, Selection,
+    TailPart, files_for_budget, read_fields, select_newest,
+};
 pub use filter::{
     Answered, At, Condition, ConditionMatch, FilterError, FilterErrorCode, FilterEvalError,
-    FilterPlan, Level, LogsFilter, Operator, PartMatch, Text, TextMatch, TextScope,
-    level_of_number, level_of_text,
+    FilterPlan, KeyKind, Level, LogsFilter, Operator, PartMatch, Text, TextMatch, TextScope,
+    key_kind, level_of_number, level_of_text,
 };
 pub use identity::{FileRows, PartTimes, RecordId, RowAt};
 pub use page::PageShard;

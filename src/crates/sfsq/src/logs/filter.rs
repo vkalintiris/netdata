@@ -17,8 +17,8 @@ mod model;
 pub use evaluate::{Answered, ConditionMatch, FilterEvalError, PartMatch};
 pub use level::{Level, level_of_number, level_of_text};
 pub use model::{
-    At, Condition, FilterError, FilterErrorCode, FilterPlan, LogsFilter, Operator, Text, TextMatch,
-    TextScope,
+    At, Condition, FilterError, FilterErrorCode, FilterPlan, KeyKind, LogsFilter, Operator, Text,
+    TextMatch, TextScope, key_kind,
 };
 
 #[cfg(test)]

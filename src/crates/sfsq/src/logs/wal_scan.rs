@@ -281,6 +281,13 @@ impl WalScan {
         &self.tokens[row.start as usize..row.end as usize]
     }
 
+    /// The fields of the scanned rows with their tiers, by the cardinality
+    /// rule the indexer applies: what an indexed file's field table would
+    /// say of the same rows.
+    pub fn field_table(&self) -> &FieldTable {
+        &self.fields
+    }
+
     /// The trace and span id of row `position`, or `None` when the scan did
     /// not keep them or the row does not exist.
     pub fn row_ids(&self, position: u32) -> Option<(sfst::TraceId, sfst::SpanId)> {
