@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { ApiError, type Transport } from '../../api/client';
-import { PartsRunner, rowsSpec, type RowsAcc } from '../../api/parts';
+import { PartsRunner, forgetRows, rowsSpec, type RowsAcc } from '../../api/parts';
 import { validateAnswer } from '../../api/validate';
 import type { Query, RowsRequest } from '../../api/wire';
 import { handle, type FakeContext } from '../../fake/plugin';
@@ -75,7 +75,11 @@ class Driver {
 
   consume(): void {
     // Twice: the top waits for the bottom to place the middle.
-    for (let i = 0; i < 2; i++) for (const side of ['bottom', 'top'] as const) this.session.consume(side, this.runners[side].getSnapshot());
+    for (let i = 0; i < 2; i++)
+      for (const side of ['bottom', 'top'] as const) {
+        const r = this.runners[side];
+        this.session.consume(side, r.getSnapshot(), () => r.take(forgetRows));
+      }
   }
 
   /** The view reaches one end: loads there once. */
@@ -110,7 +114,7 @@ function expectContiguous(d: Driver, truth: string[]) {
   expect(ids).toEqual(truth.slice(at, at + ids.length));
 }
 
-const SMALL: SessionOptions = { max: 300, limit: 50, reanchorAfter: 120 };
+const SMALL: SessionOptions = { max: 300, limit: 50 };
 
 function session(q: Query, order: Order, start: Start = END, opts: SessionOptions = SMALL) {
   return new ListSession('k', q, order, start, opts);
@@ -138,8 +142,8 @@ describe('the list loads by identity in both directions', () => {
       expect(d.session.window.ends.bottom).toBe(true);
       expect(d.ids().at(-1)).toBe(truth.at(-1));
       expect(d.session.window.ends.top).toBe(false);
-      // A feeder that handed over many rows was asked again from the list's end, not continued.
-      expect(d.session.request('bottom')?.anchor).toEqual({ id: expect.any(String) });
+      // Every part was handed over: the runner keeps none of the rows the window holds.
+      expect(d.runners.bottom.getSnapshot().data!.rows).toEqual([]);
 
       for (let i = 0; i < 200 && !d.session.window.ends.top; i++) {
         await d.scroll('top');
@@ -195,33 +199,45 @@ describe('the list opens at an anchor in the middle', () => {
     });
   }
 
-  it('at a row, which the record places between the two walks', async () => {
+  it('at a row: the bottom takes it (inclusive), the top does not', async () => {
     const q = query(1);
     const scanned = await scan(q, 'newest');
     const truth = scanned.map((r) => r.row.id);
     const anchor = scanned[500]!;
     const s = session(q, 'newest', { kind: 'id', id: anchor.row.id });
+    expect(s.request('bottom')!.anchor).toEqual({ id: anchor.row.id, inclusive: true });
+    expect(s.request('top')!.anchor).toEqual({ id: anchor.row.id, inclusive: false });
     const d = new Driver(s);
     await d.settle();
-    // Nothing is placed before the record has come back.
-    expect(d.ids()).toEqual([]);
-    s.seedRecord({ kind: 'found', row: anchor });
-    d.consume();
-    expect(d.ids()).toEqual(truth.slice(450, 551));
-    expect(d.ids().indexOf(anchor.row.id)).toBe(50);
+    expect(d.ids()).toEqual(truth.slice(450, 550));
+    expect(s.pivot).toBe(anchor.row.id);
+    expect(s.anchorGone).toBe(false);
   });
 
   it('at a row that no longer exists, from where it was', async () => {
     const q = query(1);
     const scanned = await scan(q, 'newest');
     const truth = scanned.map((r) => r.row.id);
-    const s = session(q, 'newest', { kind: 'id', id: scanned[500]!.row.id });
+    const gone = scanned[500]!.row.id.replace(/\.(\d+)$/, '.999');
+    const s = session(q, 'newest', { kind: 'id', id: gone });
     const d = new Driver(s);
     await d.settle();
-    s.seedRecord({ kind: 'gone' });
-    d.consume();
-    expect(d.ids()).toEqual([...truth.slice(450, 500), ...truth.slice(501, 551)]);
-    expect(s.anchorRecord).toEqual({ kind: 'gone' });
+    expectContiguous(d, truth);
+    expect(d.ids()).not.toContain(gone);
+    expect(s.anchorGone).toBe(true);
+  });
+
+  it('kept rows of a zoom: nothing asked until the view nears an end, then from those rows', async () => {
+    const q = query(1);
+    const scanned = await scan(q, 'newest');
+    const truth = scanned.map((r) => r.row.id);
+    const s = session(q, 'newest', END, { ...SMALL, keep: { rows: scanned.slice(100, 200), pivot: truth[150]! } });
+    expect([s.request('top'), s.request('bottom')]).toEqual([null, null]);
+    expect(s.pivot).toBe(truth[150]);
+    const d = new Driver(s);
+    await d.scroll('top');
+    await d.scroll('bottom');
+    expect(d.ids()).toEqual(truth.slice(50, 250));
   });
 });
 
