@@ -1,0 +1,348 @@
+// @vitest-environment jsdom
+// The list in a DOM emulation with the fake plugin answering in-process. The emulation has no layout, so
+// the view's size, the rows' heights and the scroll position are given to the virtualizer by the test.
+
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { ApiError, type Transport } from '../../api/client';
+import { PartsEnvProvider } from '../../api/useParts';
+import { SettledCache } from '../../api/parts';
+import { validateAnswer } from '../../api/validate';
+import { TooltipProvider } from '../../components/ui/Tooltip';
+import { handle, type FakeContext } from '../../fake/plugin';
+import { rowsStore } from '../../state/rows';
+import { addressStore } from '../../state/store';
+import { List } from './List';
+import { listHandle } from './controller';
+import { pairsOf, pairsWithin } from './text';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const NOW = Date.UTC(2026, 10, 30, 12, 34, 56, 789);
+const ROW = 24;
+
+let ctx: FakeContext = { scenario: 'default', seed: 1, nowMs: NOW };
+let delayMs = 0;
+const sent: { op: string; body: Record<string, unknown> }[] = [];
+
+const transport: Transport = async (op, request, signal) => {
+  sent.push({ op, body: request as unknown as Record<string, unknown> });
+  if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
+  if (signal.aborted) throw new ApiError({ kind: 'aborted' });
+  const r = handle(request, ctx);
+  if (r.status === 400) throw new ApiError({ kind: 'rejected', error: JSON.parse(r.body).error });
+  if (r.status !== 200) throw new ApiError({ kind: 'http', status: r.status, message: r.body });
+  const body = JSON.parse(r.body);
+  const problems = validateAnswer(op, body);
+  if (problems.length > 0) throw new ApiError({ kind: 'drift', problems });
+  return body;
+};
+
+/** The scroll position the test sets; the virtualizer reads it through `observeElementOffset`. */
+let setOffset: ((offset: number, scrolling: boolean) => void) | null = null;
+const scrolledTo: number[] = [];
+
+const virtual = {
+  observeElementRect: (_: unknown, cb: (r: { width: number; height: number }) => void) => {
+    cb({ width: 1200, height: VIEW });
+    return () => {};
+  },
+  observeElementOffset: (_: unknown, cb: (offset: number, scrolling: boolean) => void) => {
+    setOffset = cb;
+    cb(0, false);
+    return () => {};
+  },
+  scrollToFn: (offset: number) => {
+    scrolledTo.push(offset);
+    setOffset?.(offset, false);
+  },
+  measureElement: () => ROW,
+};
+
+// The scroller's extent, which the virtualizer clamps its writes to: the sizer's height and the view.
+const VIEW = 20 * ROW;
+Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+  configurable: true,
+  get(this: HTMLElement) {
+    if (this.dataset.testid !== 'list-scroller') return 0;
+    const sizer = this.querySelector<HTMLElement>(':scope > div[style]');
+    return sizer ? parseFloat(sizer.style.height) || 0 : 0;
+  },
+});
+Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+  configurable: true,
+  get(this: HTMLElement) {
+    return this.dataset.testid === 'list-scroller' ? VIEW : 0;
+  },
+});
+
+let root: Root | null = null;
+let el: HTMLElement;
+
+async function open(params: Record<string, string>) {
+  const sp = new URLSearchParams({ v: '1', fakenow: String(NOW), ...params });
+  window.history.replaceState(null, '', `/?${sp}`);
+  window.dispatchEvent(new PopStateEvent('popstate'));
+  el = document.createElement('div');
+  document.body.append(el);
+  root = createRoot(el);
+  const env = { transport, cache: new SettledCache() };
+  await act(async () =>
+    root!.render(
+      <PartsEnvProvider env={env}>
+        <TooltipProvider>
+          <List virtual={virtual as never} />
+        </TooltipProvider>
+      </PartsEnvProvider>,
+    ),
+  );
+}
+
+beforeEach(() => {
+  ctx = { scenario: 'default', seed: 1, nowMs: NOW };
+  delayMs = 0;
+  sent.length = 0;
+  scrolledTo.length = 0;
+});
+
+afterEach(async () => {
+  await act(async () => root?.unmount());
+  el.remove();
+});
+
+const $ = <T extends Element = HTMLElement>(sel: string) => el.querySelector<T>(sel);
+const $$ = (sel: string) => [...el.querySelectorAll<HTMLElement>(sel)];
+const scroller = () => $('[data-testid="list-scroller"]')!;
+
+async function until(cond: () => boolean, what: string, ms = 4000) {
+  const end = Date.now() + ms;
+  while (!cond()) {
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    await act(async () => new Promise((r) => setTimeout(r, 5)));
+  }
+}
+
+const loaded = () => rowsStore().get().rows;
+
+describe('the lines', () => {
+  it('show time, level, service and message or pairs, and nanoseconds where a millisecond is shared', async () => {
+    await open({ range: '1h' });
+    await until(() => loaded().length > 0, 'rows');
+    // The virtual list draws what fits the view and a margin, not every row loaded.
+    const drawn = $$('[data-row-id]');
+    expect(loaded().length).toBe(200);
+    expect(drawn.length).toBeLessThan(60);
+    const first = drawn[0]!;
+    const lr = loaded()[0]!;
+    expect(first.dataset.rowId).toBe(lr.row.id);
+    expect(first.querySelector('[data-path="resource.attributes.service.name"]')!.textContent).toBe(
+      lr.resource.find(([k]) => k === 'service.name')?.[1] ?? '(no service)',
+    );
+    expect(first.querySelector('[data-level]')).not.toBeNull();
+
+    // Pairs: a record without a text message shows its body's leaves, then its attributes.
+    const i = loaded().findIndex((r, k) => k < 30 && r.row.body === undefined && r.row.fields.some(([f]) => f.startsWith('body.')));
+    if (i >= 0) {
+      const keys = [...$$('[data-row-id]')[i]!.querySelectorAll<HTMLElement>('[data-path]')].map((x) => x.dataset.path!).slice(2);
+      const firstAttr = keys.findIndex((k) => k.startsWith('attributes.'));
+      const lastBody = keys.map((k) => k.startsWith('body.')).lastIndexOf(true);
+      expect(lastBody).toBeGreaterThanOrEqual(0);
+      if (firstAttr >= 0) expect(lastBody).toBeLessThan(firstAttr);
+    }
+
+    // Nine digits after the second exactly where a neighbour shares the millisecond.
+    const rows = loaded();
+    const ms = (k: number) => rows[k] && BigInt(rows[k].row.t) / 1_000_000n;
+    for (let k = 0; k < drawn.length; k++) {
+      const shared = ms(k) === ms(k - 1) || ms(k) === ms(k + 1);
+      const text = drawn[k]!.querySelector('.min-w-\\[23ch\\]')!.textContent!;
+      expect(text, `row ${k}`).toMatch(shared ? /\.\d{9}$/ : /\.\d{3}$/);
+    }
+  });
+
+  it('mark a row whose time is not its own', async () => {
+    await open({ range: '6h' });
+    await until(() => loaded().length > 0, 'rows');
+    const k = loaded().findIndex((r) => r.row.t_source !== 'record');
+    expect(k).toBeGreaterThanOrEqual(0);
+    await act(async () => setOffset!(Math.max(0, k - 2) * ROW, false));
+    const row = $(`[data-row-id="${loaded()[k]!.row.id}"]`)!;
+    expect(row.querySelector('[data-tsource]')!.textContent).toMatch(/^[oi]/);
+  });
+
+  it('of wide records draw only what fits, not hundreds of values', async () => {
+    ctx = { ...ctx, scenario: 'wide' };
+    await open({ range: '6h' });
+    await until(() => loaded().length > 0, 'rows');
+    const wide = loaded().findIndex((r, k) => k < 20 && r.row.fields.length > 200);
+    expect(wide).toBeGreaterThanOrEqual(0);
+    const row = $(`[data-row-id="${loaded()[wide]!.row.id}"]`)!;
+    // Level, service and the message; the hundreds of attributes are in the record.
+    expect(row.querySelectorAll('[data-path]').length).toBe(3);
+    // Without a text message, the pairs stop where the line ends.
+    const lr = loaded()[wide]!;
+    const asPairs = { ...lr, row: { ...lr.row, body: undefined } };
+    expect(pairsWithin(pairsOf(asPairs.row), 300).shown.length).toBeLessThan(40);
+  });
+
+  it('highlight the free text', async () => {
+    await open({ range: '6h', q: 'timeout' });
+    await until(() => loaded().length > 0, 'rows');
+    const marks = $$('mark').map((m) => m.textContent!.toLowerCase());
+    expect(marks.length).toBeGreaterThan(0);
+    expect(new Set(marks)).toEqual(new Set(['timeout']));
+  });
+});
+
+describe('the table', () => {
+  it('shows the chosen columns, a cell per path', async () => {
+    await open({ range: '1h', view: 'table', cols: 'resource.attributes.host.name' });
+    await until(() => loaded().length > 0, 'rows');
+    expect($$('[role="columnheader"]').map((h) => h.querySelector('.truncate')?.textContent ?? h.textContent)).toEqual(['time', 'host.name']);
+    const lr = loaded()[0]!;
+    const cell = $(`[data-row-id="${lr.row.id}"] [data-path="resource.attributes.host.name"]`)!;
+    expect(cell.textContent).toBe(lr.resource.find(([k]) => k === 'host.name')?.[1] ?? 'no value');
+  });
+});
+
+describe('loading', () => {
+  it('asks the next page by more() near the end, and publishes the rows in page order', async () => {
+    await open({ range: '1h' });
+    await until(() => loaded().length === 200, 'the first page');
+    expect(rowsStore().get().key).toMatch(/^list:/);
+    await act(async () => setOffset!(160 * ROW, false));
+    await until(() => loaded().length === 400, 'the second page');
+    const rows = sent.filter((s) => s.op === 'rows').map((s) => s.body);
+    // The second page continues the same question: no anchor, a continuation.
+    expect(rows.at(-1)).toMatchObject({ direction: 'backward', next: expect.any(Object) });
+    expect(rows.at(-1)!.anchor).toBeUndefined();
+    const ts = loaded().map((r) => BigInt(r.row.t));
+    for (let k = 1; k < ts.length; k++) expect(ts[k]! <= ts[k - 1]!).toBe(true);
+  });
+
+  it('opens at an instant and keeps that row at the top while rows load above it', async () => {
+    await open({ range: '1h' });
+    await until(() => loaded().length === 200, 'the first page');
+    const target = loaded()[120]!;
+    await act(async () => root!.unmount());
+    el.remove();
+    scrolledTo.length = 0;
+    await open({ range: '1h', anchor: `t:${target.row.t}` });
+    await until(() => loaded().length > 300, 'both sides');
+    const at = loaded().findIndex((r) => r.row.t === target.row.t);
+    expect(at).toBeGreaterThan(50);
+    // The rows added above were made up for by moving the view down by their height.
+    expect(scrolledTo.at(-1)).toBe(at * ROW);
+    // The rows of that instant are held once.
+    expect(new Set(loaded().map((r) => r.row.id)).size).toBe(loaded().length);
+  });
+
+  it('says how far a rare search got, with stop', async () => {
+    delayMs = 20;
+    await open({ range: '72h', q: 'out of memory: killing worker 999' });
+    await until(() => /Searched back to/.test($('[data-testid="list-edge-bottom"]')?.textContent ?? ''), 'the search line');
+    const line = $('[data-testid="list-edge-bottom"]')!;
+    expect(line.textContent).toMatch(/Searched back to .+ UTC[+-]\d\d:\d\d, \d+ found/);
+    const stop = [...line.querySelectorAll('button')].find((b) => b.textContent === 'Stop')!;
+    await act(async () => stop.click());
+    await until(() => /^Stopped: searched back to/.test($('[data-testid="list-edge-bottom"]')?.textContent ?? ''), 'stopped');
+    expect([...$('[data-testid="list-edge-bottom"]')!.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Continue']);
+  });
+
+  it('shows a failure with retry', async () => {
+    ctx = { ...ctx, scenario: 'failing', fail: 'http500' };
+    await open({ range: '1h' });
+    await until(() => $('[data-testid="list-edge-bottom"]')?.dataset.state === 'failed', 'the failure');
+    expect($('[data-testid="list-edge-bottom"]')!.textContent).toMatch(/Could not load more rows: The agent answered HTTP 500.*Retry/);
+    expect(loaded()).toEqual([]);
+  });
+});
+
+describe('the place in the address', () => {
+  it('follows the scroll once it rests, and a changed question returns to the start', async () => {
+    await open({ range: '1h' });
+    await until(() => loaded().length === 200, 'rows');
+    await act(async () => {
+      setOffset!(10 * ROW, true);
+      setOffset!(10 * ROW, false);
+    });
+    await until(() => addressStore().get().address.anchor === loaded()[10]!.row.id, 'the anchor');
+    const length = window.history.length;
+    expect(window.location.search).toContain(`anchor=${loaded()[10]!.row.id}`);
+    await act(async () => addressStore().set('query', { q: 'cart' }));
+    await until(() => addressStore().get().address.anchor === null, 'the anchor cleared');
+    // The question's change pushed one step; the anchor replaced it.
+    expect(window.history.length).toBe(length + 1);
+  });
+
+  it('opens at a row of a link', async () => {
+    await open({ range: '1h' });
+    await until(() => loaded().length === 200, 'rows');
+    const target = loaded()[150]!;
+    await act(async () => listHandle.goTo(target.row.id));
+    await until(() => sent.some((s) => s.op === 'record'), 'the record asked');
+    await until(() => loaded().length > 300 && loaded().some((r) => r.row.id === target.row.id), 'both sides');
+    expect(addressStore().get().address.anchor).toBe(target.row.id);
+    const at = loaded().findIndex((r) => r.row.id === target.row.id);
+    expect(at).toBeGreaterThan(50);
+    expect(scrolledTo.at(-1)).toBe(at * ROW);
+  });
+});
+
+describe('reading', () => {
+  it('a click opens the record; the keyboard moves a cursor and Enter opens', async () => {
+    await open({ range: '1h' });
+    await until(() => loaded().length > 0, 'rows');
+    const rows = $$('[data-row-id]');
+    await act(async () => rows[3]!.querySelector('[data-path="body"], [data-path^="body."], [data-path^="attributes."]')!.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    expect(addressStore().get().address.rec).toBe(rows[3]!.dataset.rowId);
+
+    const s = scroller();
+    s.focus();
+    const key = (k: string) => act(async () => void s.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true })));
+    // The click put the cursor on the row it opened.
+    await key('ArrowDown');
+    await key('ArrowDown');
+    expect(s.getAttribute('aria-activedescendant')).toBe('list-row-5');
+    await key('ArrowUp');
+    expect(s.getAttribute('aria-activedescendant')).toBe('list-row-4');
+    await key('Enter');
+    expect(addressStore().get().address.rec).toBe(loaded()[4]!.row.id);
+  });
+
+  it('copying a selection across rows copies the rows whole', async () => {
+    await open({ range: '1h', zone: 'utc' });
+    await until(() => loaded().length > 0, 'rows');
+    const rows = $$('[data-row-id]');
+    const range = document.createRange();
+    range.setStart(rows[1]!.querySelector('[data-path="level"]')!, 0);
+    range.setEnd(rows[3]!.querySelector('[data-path="level"]')!, 0);
+    const sel = document.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+    const data: Record<string, string> = {};
+    const ev = new Event('copy', { bubbles: true, cancelable: true });
+    Object.defineProperty(ev, 'clipboardData', { value: { setData: (t: string, v: string) => (data[t] = v) } });
+    await act(async () => void rows[2]!.dispatchEvent(ev));
+    expect(ev.defaultPrevented).toBe(true);
+    const lines = data['text/plain']!.split('\n');
+    expect(lines).toHaveLength(3);
+    const lr = loaded()[1]!;
+    expect(lines[0]).toMatch(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{9} UTC /);
+    expect(lines[0]!.endsWith(lr.row.body ?? lr.row.fields.filter(([k]) => k.startsWith('attributes.')).at(-1)?.[1] ?? '')).toBe(true);
+    sel.removeAllRanges();
+  });
+
+  it('a value offers the shared value menu, which writes the condition', async () => {
+    await open({ range: '1h' });
+    await until(() => loaded().length > 0, 'rows');
+    const service = $$('[data-row-id]')[0]!.querySelector<HTMLElement>(`[data-path="resource.attributes.service.name"]`)!;
+    await act(async () => void service.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })));
+    await until(() => document.querySelector('[role="menu"]') !== null, 'the menu');
+    const include = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((m) => m.textContent === 'Include')!;
+    await act(async () => include.click());
+    const name = loaded()[0]!.resource.find(([k]) => k === 'service.name')?.[1] ?? null;
+    expect(addressStore().get().address.w).toEqual([{ key: 'resource.attributes.service.name', op: 'in', values: [name] }]);
+  });
+});
