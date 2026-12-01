@@ -5,9 +5,12 @@
 import type { ComponentType } from 'react';
 import { addressStore, useAddressState } from '../state/store';
 import { Dialog, DialogContent, DialogTrigger } from '../components/ui/Dialog';
-import { useFieldsDrawer, type Region } from '../state/frame';
+import { Popover, PopoverContent, PopoverTrigger } from '../components/ui/Popover';
+import { ResizeHandle } from '../components/ui/ResizeHandle';
+import { Tooltip } from '../components/ui/Tooltip';
+import { PANEL_BOUNDS, useFieldsDrawer, useNarrow, usePanelWidth, type Region } from '../state/frame';
 import { contributions, type SlotName } from './slots';
-import { useNarrow, useTheme, useThemeChoice, type ThemeChoice } from './theme';
+import { useTheme, useThemeChoice, type ThemeChoice } from './theme';
 import { NothingPlaceholder } from './placeholders/NothingPlaceholder';
 import { DevPanel } from './DevPanel';
 import { BarPlaceholder } from './placeholders/BarPlaceholder';
@@ -28,6 +31,7 @@ const PLACEHOLDERS: Record<SlotName, ComponentType> = {
   record: RecordPlaceholder,
   services: ServicesPlaceholder,
   tools: NothingPlaceholder,
+  live: NothingPlaceholder,
   notice: NothingPlaceholder,
   listview: NothingPlaceholder,
 };
@@ -36,7 +40,8 @@ const PLACEHOLDERS: Record<SlotName, ComponentType> = {
 const region = (name: Region, label: string) => ({ 'data-region': name, tabIndex: -1, 'aria-label': label });
 
 const THEME_NEXT: Record<ThemeChoice, ThemeChoice> = { system: 'light', light: 'dark', dark: 'system' };
-const THEME_WORD: Record<ThemeChoice, string> = { system: 'System', light: 'Light', dark: 'Dark' };
+const THEME_WORD: Record<ThemeChoice, string> = { system: 'as the system', light: 'light', dark: 'dark' };
+const THEME_ICON: Record<ThemeChoice, string> = { system: '◐', light: '☀', dark: '☾' };
 
 const FILLED = contributions();
 
@@ -55,28 +60,77 @@ function Slot({ name, probe }: { name: SlotName; probe: boolean }) {
   );
 }
 
+/** The colours: an icon button apart from the views, its words on hover and for screen readers. */
+function ColoursButton() {
+  useTheme();
+  const [choice, setChoice] = useThemeChoice();
+  const words = `Colours: ${THEME_WORD[choice]}. Click for ${THEME_WORD[THEME_NEXT[choice]]}.`;
+  return (
+    <Tooltip content={words}>
+      <button
+        type="button"
+        className="flex h-7 w-7 shrink-0 items-center justify-center rounded border border-line"
+        aria-label={words}
+        data-testid="colours"
+        onClick={() => setChoice(THEME_NEXT[choice])}
+      >
+        <span aria-hidden>{THEME_ICON[choice]}</span>
+      </button>
+    </Tooltip>
+  );
+}
+
+/** On narrow windows the tools are one menu button. */
+function ToolsMenu({ probe }: { probe: boolean }) {
+  if (FILLED.tools.length === 0 && !probe) return null;
+  return (
+    <Popover>
+      <PopoverTrigger type="button" aria-label="Tools" className="flex h-7 w-7 shrink-0 items-center justify-center rounded border border-line">
+        <span aria-hidden>⋯</span>
+      </PopoverTrigger>
+      <PopoverContent label="Tools">
+        <div className="flex flex-col items-stretch gap-1" data-slot="tools">
+          <Slot name="tools" probe={probe} />
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+/** A fixed area of the bar: one row, never wrapping; what does not fit is cut, not moved to a new row. */
+// Its children keep their width (they do not squeeze into each other); the area cuts at its end.
+const area = 'flex h-full min-w-0 flex-nowrap items-center gap-2 overflow-hidden [&>*]:shrink-0';
+
 export function Frame() {
   const { address, problems } = useAddressState();
   const probe = address.probe;
   const narrow = useNarrow();
-  useTheme();
-  const [choice, setChoice] = useThemeChoice();
   const [drawerOpen, setDrawerOpen] = useFieldsDrawer();
+  const [fieldsWidth, setFieldsWidth] = usePanelWidth('fields');
+  const [recordWidth, setRecordWidth] = usePanelWidth('record');
   const recordOpen = address.rec !== null;
   const [frame, setFrame] = useOwnParams('frame');
   const services = frame.main === 'services';
   const listView = frame.lv === null || probe ? null : (FILLED.listview.find((c) => c.view === frame.lv) ?? null);
 
   return (
-    <div className="flex h-full flex-col text-sm" data-testid="frame" data-narrow={narrow}>
-      <header className="flex flex-wrap items-center gap-2 border-b border-line bg-panel px-3 py-2">
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 outline-none" data-slot="bar" {...region('bar', 'Time and actions')}>
+    // The page never scrolls as a whole: only its regions do (`overflow: clip` here and on the root).
+    <div className="relative flex h-full flex-col overflow-clip text-sm" data-testid="frame" data-narrow={narrow}>
+      <header className="flex h-11 shrink-0 flex-nowrap items-center gap-3 border-b border-line bg-panel px-3" data-testid="bar">
+        <div className={`${area} flex-1 outline-none`} data-slot="bar" {...region('bar', 'Time and actions')}>
           <Slot name="bar" probe={probe} />
-          <div className="ml-auto flex items-center gap-2" data-slot="tools">
+        </div>
+        <div className={`${area} shrink-0`} data-slot="live">
+          <Slot name="live" probe={probe} />
+        </div>
+        {narrow ? (
+          <ToolsMenu probe={probe} />
+        ) : (
+          <div className={`${area} shrink-0`} data-slot="tools">
             <Slot name="tools" probe={probe} />
           </div>
-        </div>
-        <div className="flex overflow-hidden rounded border border-line" role="group" aria-label="View">
+        )}
+        <div className="flex shrink-0 overflow-hidden rounded border border-line" role="group" aria-label="View">
           {(['logs', 'services'] as const).map((m) => (
             <button
               key={m}
@@ -91,7 +145,7 @@ export function Frame() {
         </div>
         {narrow && !services ? (
           <Dialog open={drawerOpen} onOpenChange={setDrawerOpen}>
-            <DialogTrigger className="rounded border border-line px-2 py-0.5">Fields</DialogTrigger>
+            <DialogTrigger className="shrink-0 rounded border border-line px-2 py-0.5">Fields</DialogTrigger>
             <DialogContent title="Fields" side="left">
               <div data-slot="fields" className="outline-none" {...region('fields', 'Fields')}>
                 <Slot name="fields" probe={probe} />
@@ -99,18 +153,11 @@ export function Frame() {
             </DialogContent>
           </Dialog>
         ) : null}
-        <button
-          type="button"
-          className="rounded border border-line px-2 py-0.5"
-          aria-label={`Colours: ${THEME_WORD[choice].toLowerCase()}; switch to ${THEME_WORD[THEME_NEXT[choice]].toLowerCase()}`}
-          onClick={() => setChoice(THEME_NEXT[choice])}
-        >
-          {THEME_WORD[choice]}
-        </button>
+        <ColoursButton />
       </header>
 
       {problems.length > 0 ? (
-        <div role="status" className="flex items-start gap-2 border-b border-amber-400 bg-amber-50 px-3 py-1 text-amber-900 dark:bg-amber-950 dark:text-amber-100" data-testid="address-problems">
+        <div role="status" className="flex shrink-0 items-start gap-2 border-b border-amber-400 bg-amber-50 px-3 py-1 text-amber-900 dark:bg-amber-950 dark:text-amber-100" data-testid="address-problems">
           <span className="flex-1">Parts of the address could not be read and were left at their defaults: {problems.join('; ')}</span>
           <button type="button" className="rounded border border-amber-400 px-1.5" onClick={() => addressStore().dismissProblems()}>
             Dismiss
@@ -118,27 +165,35 @@ export function Frame() {
         </div>
       ) : null}
 
-      <div className="border-b border-line px-3 py-2 outline-none" data-slot="query" {...region('query', 'Query')}>
+      <div className="shrink-0 border-b border-line px-3 py-2 outline-none" data-slot="query" {...region('query', 'Query')}>
         <Slot name="query" probe={probe} />
       </div>
-      <div className="outline-none empty:hidden" data-slot="notice" {...region('notice', 'Notices')}>
+      <div className="shrink-0 outline-none empty:hidden" data-slot="notice" {...region('notice', 'Notices')}>
         <Slot name="notice" probe={probe} />
       </div>
       {services ? (
-        <main className="min-h-0 flex-1 overflow-auto outline-none" data-slot="services" {...region('services', 'Services')}>
+        <main className="relative min-h-0 flex-1 overflow-auto outline-none" data-slot="services" {...region('services', 'Services')}>
           <Slot name="services" probe={probe} />
         </main>
       ) : (
         <>
-          <div className="border-b border-line px-3 py-2 outline-none" data-slot="chart" {...region('chart', 'Chart')}>
+          <div className="shrink-0 border-b border-line px-3 py-2 outline-none" data-slot="chart" {...region('chart', 'Chart')}>
             <Slot name="chart" probe={probe} />
           </div>
 
-          <main className="flex min-h-0 flex-1">
+          <main className="relative flex min-h-0 flex-1 overflow-clip">
             {!narrow ? (
-              <aside className="w-72 shrink-0 overflow-auto border-r border-line p-2 outline-none" data-slot="fields" {...region('fields', 'Fields')}>
-                <Slot name="fields" probe={probe} />
-              </aside>
+              <>
+                <aside
+                  className="relative shrink-0 overflow-auto border-r border-line p-2 outline-none"
+                  style={{ width: fieldsWidth }}
+                  data-slot="fields"
+                  {...region('fields', 'Fields')}
+                >
+                  <Slot name="fields" probe={probe} />
+                </aside>
+                <ResizeHandle label="Width of the fields panel" width={fieldsWidth} {...PANEL_BOUNDS.fields} onWidth={setFieldsWidth} side="left" />
+              </>
             ) : null}
             <section className="relative min-w-0 flex-1 overflow-auto outline-none" data-slot="list" {...region('list', 'List')}>
               {listView ? (
@@ -155,9 +210,17 @@ export function Frame() {
               ) : null}
             </section>
             {!narrow && recordOpen ? (
-              <aside className="w-[28rem] shrink-0 overflow-auto border-l border-line bg-panel p-2 outline-none" data-slot="record" {...region('record', 'Record')}>
-                <Slot name="record" probe={probe} />
-              </aside>
+              <>
+                <ResizeHandle label="Width of the record panel" width={recordWidth} {...PANEL_BOUNDS.record} onWidth={setRecordWidth} side="right" />
+                <aside
+                  className="relative shrink-0 overflow-auto border-l border-line bg-panel p-2 outline-none"
+                  style={{ width: recordWidth, maxWidth: '70%' }}
+                  data-slot="record"
+                  {...region('record', 'Record')}
+                >
+                  <Slot name="record" probe={probe} />
+                </aside>
+              </>
             ) : null}
           </main>
         </>

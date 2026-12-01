@@ -26,3 +26,41 @@ const get = () => text;
 export function useAnnouncement(): string {
   return useSyncExternalStore(subscribe, get, get);
 }
+
+// ---------------------------------------------------------------------------
+// The visible twin: short confirmations ("Link copied") shown over the page for a moment, never as inline
+// text that takes room in a bar.
+
+export interface Toast {
+  id: number;
+  message: string;
+}
+
+let toasts: readonly Toast[] = [];
+let toastId = 0;
+const toastListeners = new Set<() => void>();
+
+function setToasts(next: readonly Toast[]): void {
+  toasts = next;
+  for (const l of [...toastListeners]) l();
+}
+
+/** Shows `message` over the page for `ms` and says it politely to screen readers. */
+export function notify(message: string, ms = 2500): void {
+  announce(message);
+  const t = { id: ++toastId, message };
+  setToasts([...toasts, t].slice(-3));
+  setTimeout(() => setToasts(toasts.filter((x) => x !== t)), ms);
+}
+
+const subscribeToasts = (l: () => void) => {
+  toastListeners.add(l);
+  return () => {
+    toastListeners.delete(l);
+  };
+};
+const getToasts = () => toasts;
+
+export function useToasts(): readonly Toast[] {
+  return useSyncExternalStore(subscribeToasts, getToasts, getToasts);
+}

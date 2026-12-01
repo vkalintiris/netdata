@@ -4,6 +4,7 @@
 // fields panel and the list, which own them.
 
 import type { ReactNode } from 'react';
+import { LEVELS } from '../api/wire';
 import { shortName } from '../lib/fieldpath';
 import { useQueryModel } from '../state/query';
 import { useOwnParams } from '../state/store';
@@ -104,6 +105,9 @@ function FullMenu({
             <MenuItem onSelect={() => model.include(fieldKey, value)}>Include</MenuItem>
             <MenuItem onSelect={() => model.exclude(fieldKey, value)}>Exclude</MenuItem>
             <MenuItem onSelect={() => model.onlyThis(fieldKey, value)}>Only this</MenuItem>
+            {fieldKey === 'level' && value !== null && value !== undefined && (LEVELS as readonly string[]).includes(value) && value !== 'fatal' ? (
+              <MenuItem onSelect={() => model.atLeastLevel(value)}>This level and above</MenuItem>
+            ) : null}
             <MenuItem disabled={value === null} onSelect={() => void navigator.clipboard?.writeText(value ?? '')}>
               Copy value
             </MenuItem>

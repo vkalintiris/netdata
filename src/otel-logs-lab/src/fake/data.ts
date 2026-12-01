@@ -9,7 +9,7 @@ import type { Level, Pair, Resource, Scope, TimeSource } from '../api/wire';
 export type FakePair = [key: string, value: string | number | boolean];
 import { hash, hex, int, mulberry32, pick, type Rng } from './rng';
 
-export type DataName = 'small' | 'default' | 'wide' | 'empty';
+export type DataName = 'small' | 'default' | 'wide' | 'empty' | 'long' | 'live';
 
 export interface DataSpec {
   name: DataName;
@@ -19,6 +19,10 @@ export interface DataSpec {
   ratePerHour: number;
   /** Every service writes records with hundreds of attributes. */
   wide: boolean;
+  /** Server time per file read, in ms, reported as `took_ms` (the 20-second rule triggers on long ranges). */
+  perFileMs?: number;
+  /** One service writes this many records per hour, half of them warnings and errors (live mode). */
+  steady?: { service: number; perHour: number };
 }
 
 export const DATA_SPECS: Record<DataName, DataSpec> = {
@@ -26,6 +30,8 @@ export const DATA_SPECS: Record<DataName, DataSpec> = {
   default: { name: 'default', services: 36, historyHours: 72, ratePerHour: 30, wide: false },
   wide: { name: 'wide', services: 6, historyHours: 24, ratePerHour: 12, wide: true },
   empty: { name: 'empty', services: 0, historyHours: 0, ratePerHour: 0, wide: false },
+  long: { name: 'long', services: 6, historyHours: 95 * 24, ratePerHour: 2, wide: false, perFileMs: 2 },
+  live: { name: 'live', services: 4, historyHours: 6, ratePerHour: 30, wide: false, steady: { service: 0, perHour: 1800 } },
 };
 
 export const NS_PER_S = 1_000_000_000n;
@@ -207,7 +213,8 @@ export class Dataset {
     const rng = mulberry32(hash(this.seed, svc, hour));
     const hourOfDay = ((hour % 24) + 24) % 24;
     const diurnal = 0.6 + 0.4 * Math.sin((2 * Math.PI * hourOfDay) / 24);
-    const n = Math.max(0, Math.round(this.spec.ratePerHour * s.weight * diurnal * (0.6 + 0.8 * rng())));
+    const steady = this.spec.steady?.service === svc ? this.spec.steady.perHour : null;
+    const n = steady ?? Math.max(0, Math.round(this.spec.ratePerHour * s.weight * diurnal * (0.6 + 0.8 * rng())));
     const hourNs = BigInt(hour) * 3600n * NS_PER_S;
     const times: bigint[] = [];
     for (let i = 0; i < n; i++) {
@@ -216,6 +223,8 @@ export class Dataset {
       // Some records share an instant; some share a millisecond only.
       if (prev !== undefined && r < 0.05) times.push(prev);
       else if (prev !== undefined && r < 0.1) times.push(prev - (prev % NS_PER_MS) + BigInt(int(rng, 0, 999_999)));
+      // A steady service writes evenly, so that live mode sees its records every few seconds.
+      else if (steady !== null) times.push(hourNs + BigInt(Math.floor(((i + rng()) * 3_600_000) / n)) * NS_PER_MS);
       else times.push(hourNs + BigInt(Math.floor(rng() * 3_600_000)) * NS_PER_MS + BigInt(int(rng, 0, 999_999)));
     }
     times.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
@@ -226,7 +235,7 @@ export class Dataset {
       const t = times[i]!;
       const prev = records[records.length - 1];
       const rank = prev && prev.t === t ? prev.rank + 1 : 0;
-      const rec = this.makeRecord(s, hour, t, rank, rng, traces);
+      const rec = this.makeRecord(s, hour, t, rank, rng, traces, steady !== null);
       bytes += 120 + rec.fields.length * 40 + (rec.body?.length ?? 0);
       records.push(rec);
     }
@@ -241,7 +250,7 @@ export class Dataset {
     };
   }
 
-  private makeRecord(s: ServiceDef, hour: number, t: bigint, rank: number, rng: Rng, traces: string[]): FakeRecord {
+  private makeRecord(s: ServiceDef, hour: number, t: bigint, rank: number, rng: Rng, traces: string[], steady = false): FakeRecord {
     const tSec = Number(t / NS_PER_S);
     const tMs = Number(t / NS_PER_MS);
     const lateRoll = rng();
@@ -251,7 +260,8 @@ export class Dataset {
     const t_source: TimeSource = srcRoll < 0.93 ? 'record' : srcRoll < 0.99 ? 'observed' : 'ingest';
     const observed = t + BigInt(int(rng, 0, 900)) * NS_PER_MS;
 
-    const lroll = rng();
+    // A steady service: half of its records are warnings and errors.
+    const lroll = steady ? 0.5 + rng() * 0.48 : rng();
     const lvl =
       lroll < 0.03 ? 'trace' : lroll < 0.15 ? 'debug' : lroll < 0.74 ? 'info' : lroll < 0.87 ? 'warn' : lroll < 0.98 ? 'error' : lroll < 0.99 ? 'fatal' : lroll < 0.995 ? 'unknown' : 'none';
     let severity_text: string | undefined;

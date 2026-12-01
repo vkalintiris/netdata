@@ -10,9 +10,10 @@ contents, also when features fill the slots.
      the fields panel on the left and the list on the right, and the fake plugin's panel at the bottom.
    - No record panel is shown.
    - The console has no errors.
-2. Click the colours button at the top right ("System", then "Light", then "Dark", then "System" again).
+2. Click the colours button at the top right: an icon apart from "Logs | Services". Hover it: it says
+   "Colours: …". It cycles light, dark, then as the system.
    - The colours change. All text stays readable. The level marks keep their colours and letters.
-   - At "System" the page follows the system's light or dark setting again, also after a reload.
+   - "As the system" follows the system's light or dark setting again, also after a reload.
 3. Open `BASE/checks/narrow.html?width=700&url=%2F%3Fv%3D1%26probe%3D1%26fakenow%3D1796020496789%26range%3D1795761296-1796020497`
    (the lab in a 700 px frame; the browser window need not be resized).
    - The fields panel is gone from the left and a "Fields" button is in the header. Clicking it opens the
@@ -150,4 +151,30 @@ contents, also when features fill the slots.
 6. On the page of step 4, press Tab from the address bar until the focus enters the page.
    - No region container takes the focus with Tab: regions take it only from `focusRegion` (they have
      `tabindex="-1"`), so the order of controls is unchanged.
+
+## 10. Round 5: the page as a whole
+
+1. Open `BASE/?v=1&fakenow=1796020496789&range=1795761296-1796020497`.
+   - The bar is one row 44 px high. Clicking presets, "Copy link" and the like never makes it two rows.
+   - Scroll the list and the fields to their ends, open a record and press "Around this record". The
+     window itself never scrolls; only the regions do. In the console, `document.documentElement.scrollHeight`
+     equals `innerHeight`.
+2. In the narrow frame (section 1, step 3), the bar stays one row. What does not fit is cut at its end,
+   never drawn over other buttons; tools a feature puts in the `tools` slot sit in the "⋯" menu.
+3. Open a record from the list, press "Around this record", then use Back twice. The first Back closes
+   "around" and the second closes the record. Forward opens the record again. Opening a record and then
+   pressing its "Close" goes back in the history: Forward opens it again.
+4. Drag the handle between the fields and the list, or focus it with Tab and press → (Shift+→ for larger
+   steps), Home and End. The width stays within 200 to 640 px and is kept after a reload. Do the same with the
+   handle left of an open record.
+5. Click a level chip of the chart's legend, then "This level and above". The query reads "level is at
+   least warn" (`w=gte,level,warn`).
+6. Open `BASE/?v=1&fake=long&range=90d&fakenow=1796020496789`.
+   - The chart counts for about 20 s, saying "about N s left" with N going down roughly in step with the
+     time.
+   - It then stops at "waiting after 20 s of server time" with "Continue". Continue finishes the count
+     ("counted all 90 days").
+7. Open `BASE/?v=1&fake=live&range=15m&w=in,resource.attributes.service.name,checkout` (no `fakenow`) and
+   follow live. A new `checkout` line arrives every two seconds or so, about half of them warnings and
+   errors.
 

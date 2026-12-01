@@ -88,6 +88,16 @@ export function onlyThis(where: Condition[], key: string, value: string | null):
   return setCondition(where, { key, op: 'in', values: [value] });
 }
 
+/**
+ * "This level and above": `level gte <level>`. A set condition that only includes levels is dropped, since it
+ * would narrow the new one; an exclusion stays.
+ */
+export function atLeastLevel(where: Condition[], level: string): Condition[] {
+  const set = setConditionOf(where, 'level');
+  const rest = set?.op === 'in' ? removeCondition(where, set) : where;
+  return setCondition(rest, { key: 'level', op: 'gte', value: level });
+}
+
 /** The operators that fit a field, from the kinds of its values (`fields`) and its key. */
 export function operatorsFor(key: string, kinds: readonly ValueKind[]): Op[] {
   if (key === 'trace_id' || key === 'span_id') return ['in'];
@@ -170,6 +180,7 @@ export function useQueryModel() {
     include: (key: string, value: string | null) => set(include(where, key, value)),
     exclude: (key: string, value: string | null) => set(exclude(where, key, value)),
     onlyThis: (key: string, value: string | null) => set(onlyThis(where, key, value)),
+    atLeastLevel: (level: string) => set(atLeastLevel(where, level)),
     setText: (t: Partial<TextQuery>) =>
       addressStore().set('query', {
         ...(t.value !== undefined ? { q: t.value } : {}),

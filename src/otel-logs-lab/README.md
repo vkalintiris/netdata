@@ -25,7 +25,7 @@ You can also set these address parameters:
 
 | Parameter | Values | Effect |
 |---|---|---|
-| `fake` | `default`, `small`, `wide`, `slow`, `failing`, `busy`, `empty`, `drift` | The data and the behaviour. `slow`: each part takes one second. `failing`: continuations fail. `busy`: each request is busy twice. `empty`: a node that never received logs. `drift`: every answer has an unknown member and `status.complete` as text. |
+| `fake` | `default`, `small`, `wide`, `slow`, `failing`, `busy`, `empty`, `drift` | The data and the behaviour. `slow`: each part takes one second. `failing`: continuations fail. `busy`: each request is busy twice. `empty`: a node that never received logs. `drift`: every answer has an unknown member and `status.complete` as text. `long`: 95 days in which each file costs 2 ms of server time, so a 90-day count passes the 20-second rule. `live`: 6 hours of 4 services; `checkout` writes every 2 s, half of it warnings and errors. |
 | `fail` | `http500`, `unreachable`, `unauthorized`, `forbidden`, `timeout`, `not_json`, `bad_request` | With `fake=failing`: every call fails this way. |
 | `seed` | a number | Other data. |
 | `fakenow` | milliseconds since the epoch | Freezes the fake's clock. The check lists use it. |
@@ -82,8 +82,9 @@ time. A slot with no feature shows the foundation's placeholder.
 
 | Slot | Region | Features that fill it |
 |---|---|---|
-| `bar` | The bar of time and actions | `time`, `live`, saved searches, copy link |
-| `tools` | Actions at the end of the bar: buttons that open a dialog or a view over the list | `download`, `similar` |
+| `bar` | The time controls: the first area of the one-row bar | `time` |
+| `live` | The live control and its status: an area of its own in the bar | `live` |
+| `tools` | Actions: buttons that open a dialog or a view over the list. On narrow windows they sit in one menu (⋯) | `download`, `similar`, saved searches, copy link |
 | `query` | The query bar | `query` |
 | `notice` | Page-level lines under the query bar: the connection, the empty state | `page` |
 | `chart` | The chart | `chart` |
@@ -106,12 +107,37 @@ list).
 - The notice about an address that could not be read stays until the user dismisses it
   (`addressStore().dismissProblems()`) or Back and Forward read another address.
 - `DialogContent` takes `size="wide"` for tables and patterns.
+- The page never scrolls as a whole: `html`, `body`, the root and the frame clip, and only the regions
+  scroll. Use `scrollIntoRegion(el, 'nearest' | 'center')` (`src/lib/scroll.ts`) to bring a row into view;
+  it moves only the nearest scrolling ancestor.
+- The bar is one row of fixed height with fixed areas (`bar`, `live`, `tools`). An area never wraps: what does
+  not fit is cut, never pushed to a second row.
+  - A long label in an area uses `Truncate` (`src/components/Truncate.tsx`): an ellipsis, and the whole text
+    in a tooltip only when it is cut.
+  - A confirmation ("Link copied") uses `notify(message)` (`src/state/announce.ts`): a toast over the page,
+    said politely to screen readers. It never adds inline text that takes room.
+  - An explanation that must not take room uses `Info` (`src/components/Info.tsx`): a small "i" that opens
+    it, reachable with Tab.
+  - On narrow windows (`useNarrow()`, `src/state/frame.ts`) the bar stays one row. The time control is
+    first, the live area should show its state as a dot, and the tools sit in one menu.
+- The fields panel and the record panel can be resized: drag the handle, or focus it and use the arrow
+  keys (Shift for larger steps), Home and End. The widths are kept in this browser: `usePanelWidth(panel)`
+  and `PANEL_BOUNDS` (fields 200 to 640 px, record 320 to 1,100 px and at most 70% of the main area).
+- The colours control is an icon button apart from the views switch. Its words show on hover and for
+  screen readers.
 
 ### The address parameters and their owners
 
 A feature writes only its own parameters, with `useOwnParams(owner)`. It reads any parameter with
 `useAddress()`. A change of the range, the conditions or the text adds a step to the browser's history. Any
-other change replaces the current step.
+other change replaces the current step, except opening:
+
+- `rec`, `around` and `lv` open something the user navigates to (`OPENING_PARAMS` in `src/state/store.ts`).
+- Opening one when it was empty adds a step. Changing it while it is open (moving between records)
+  replaces the step.
+- Closing it goes back in the history when the step on top is the one that opened it. The changes made
+  meanwhile, which all replaced that step, are kept. Otherwise closing replaces the step.
+- So Back closes a record, the "around" view or a view over the list, and nothing the user did is skipped.
 
 | Owner | Parameters |
 |---|---|
@@ -279,6 +305,9 @@ parameter pushes, and replaces otherwise.
   aborts the old one. Outside React, use `singleCall(transport, op, request, { signal, onState })`.
 - Busy answers wait `busyDelay(retry_after_ms, attempt)` and transient failures wait
   `retryDelay(attempt)`, the same formulas as the runner's.
+- The estimate of the time left (`estimateMs`) is the files still to read (`status.remaining.files`) over the
+  files read per millisecond of server time, from the first answer to the last. With one answer there is no
+  rate yet, so it is `null`. Only answers without `remaining` fall back to the seconds covered.
 - Transient failures (unreachable, 504, 5xx) are retried by themselves at most `MAX_ATTEMPTS` (5) times in
   all, in the runner and in single calls. After that the state stays `failed` with no `retryAt`, and the
   user's `retry()` starts a new series.
@@ -313,6 +342,13 @@ parameter pushes, and replaces otherwise.
 - `otlpOf(row, resource, scope)` gives the record as OTLP JSON.
 
 ### Smaller pieces
+
+- The value menu of a level (`level` = `warn` …) offers "This level and above". It writes `level gte <level>`
+  and drops a set condition that only includes levels (`atLeastLevel` in `src/state/query.ts`).
+- Issues name what they cover: `scopedIssueWords(issue, scope)` and `scopedIssueLines(issues, scope, key)`
+  (`src/lib/coverage.ts`). The scope `counted` gives "In the counted range: …", `listed` gives "Among the
+  files the list has read: …", and `names` gives "Among the files read for the field names: …".
+- `plural(n, noun)` is the one helper for "1 row", "2 rows".
 
 - `ValueMenu` with `actions="copy"` offers only "Copy", for values that are not query keys (times,
   flags). `fieldKey` is then only the label.
