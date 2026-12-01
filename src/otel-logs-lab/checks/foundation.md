@@ -1,0 +1,91 @@
+# Foundation
+
+The frame, the parts module, the address and the fake plugin. `probe=1` shows the foundation's own slot
+contents, also when features fill the slots.
+
+## 1. The page and its regions
+
+1. Open `BASE/?v=1&probe=1&fakenow=1796020496789&range=1795761296-1796020497`.
+   - You see, top to bottom: the bar (presets, zone, window, "Copy link"), the query bar, the chart line,
+     the fields panel on the left and the list on the right, and the fake plugin's panel at the bottom.
+   - No record panel is shown.
+   - The console has no errors.
+2. Click the "Dark" (or "Light") button at the top right.
+   - The colours change. All text stays readable. The level marks keep their colours and letters.
+3. Make the window narrower than 1024 px. (The Chrome tool's window resize may have no effect on a maximized or
+   tiled window; then make the window narrow by hand, or note the step as not walked.)
+   - The fields panel goes away and a "Fields" button appears. Clicking it opens the fields as a drawer on
+     the left. Escape closes it.
+
+## 2. Parts arrive and add up
+
+1. Open `BASE/?v=1&probe=1&fake=slow&fakenow=1796020496789&range=1795761296-1796020497`.
+   - The chart line first reads "loading", then "counting: covered N%, about N s left". The parts count and
+     the total grow about once a second.
+   - The total only grows. It ends at the same number as with the default scenario (step 3 of this
+     section), and the state reads "incomplete: …" with the issue kinds (the data has failed and remote
+     files).
+2. While it counts, click "Stop".
+   - The line reads "stopped; covered N%". The numbers stop growing. "Continue" resumes from there.
+3. Open the same link without `fake=slow`.
+   - It finishes within a few seconds with the same total as step 1.
+4. In the list, look at rows that share a millisecond.
+   - Those rows show nine digits after the second. The first row shows the zone (`UTC+…` or `UTC`).
+
+## 3. A changed question
+
+1. With the slow link of section 2 open and still counting, type `timeout` in the free-text box and press
+   Enter.
+   - At once the total is blank, or a new number from zero; it never shows the old total again. The line
+     reads "loading", then counting again.
+   - In the network panel, or by the timing, the old stats request is cancelled.
+2. Press the browser's Back button.
+   - The free text is empty again, and the chart asks again.
+
+## 4. The address
+
+1. Open `BASE/?v=1&probe=1&fake=small&fakenow=1796020496789&range=1795761296-1796020497&w=in%2Cresource.attributes.service.name%2Ca!%2Cb%2Csay+%22hi%22%2C%C3%BCn%C3%AF&w=not_in%2Cattributes.user.id%2C!0&q=a+%26+b+%23c`.
+   - Chips read "service.name is one of a,b, say "hi", ünï" and "user.id is set". The free text reads
+     `a & b #c`.
+   - Hovering a chip shows the full path.
+2. Reload the page.
+   - The same chips and text.
+3. Click "Copy link".
+   - The link shown has `range=<seconds>-<seconds>`, and the other parameters are unchanged.
+   - With `fakenow`, a relative range ends at the frozen moment, so the fake has data for it.
+4. Click the `15m` preset, then "Copy link" again.
+   - The range in the link is now absolute (two numbers), not `15m`.
+5. Open `BASE/?v=9&probe=1&fake=small&range=yesterday&w=bogus`.
+   - A yellow notice says parts of the address could not be read (a newer page; the range; the condition).
+     The page still works with the defaults.
+
+## 5. Busy and failures
+
+1. Open `BASE/?v=1&probe=1&fake=busy&fakenow=1796020496789&range=1795761296-1796020497`.
+   - The chart line briefly reads "waiting: the plugin is busy (attempt 1)" or "(attempt 2)", then
+     counting, then done. The parts' retries do not all happen at the same moment.
+2. Open the same link with `fake=failing`.
+   - The first part arrives (a total is shown). Then the line reads "failed: The agent answered HTTP 500:
+     simulated failure …" with a "Retry" button. The total from the first part stays. After a while it
+     retries by itself.
+3. In the bottom panel, choose `failing`, then each "every call" kind in turn.
+   - `unreachable`: "failed: The agent cannot be reached."
+   - `unauthorized`: "failed: The agent refused the token (HTTP 401)." (`forbidden`: 403)
+   - `timeout`: "failed: The agent timed out waiting for the plugin (HTTP 504)."
+   - `not_json`: "failed: The agent answered with something that is not JSON."
+   - `bad_request`: "failed: simulated refusal of the first condition (at /query/where/0)", with no retry
+     by itself.
+   - Each time, no part shows a number from an earlier scenario.
+
+## 6. Values, menus and the record
+
+1. Open `BASE/?v=1&probe=1&fakenow=1796020496789&range=1795761296-1796020497&open=resource.attributes.host.name`.
+   - The fields panel shows "host.name" with counts and a "no value" line.
+2. Click a host value, then "Include".
+   - A chip "host.name is n…" appears. The address gains `w=in,...`. Back removes it.
+3. Click a field name in the list of fields, then "Pin" or "Open its values".
+   - The address changes and Back does not undo it (only questions add history steps).
+4. Click a row of the list.
+   - The record panel opens on the right with the record. "Close" closes it.
+5. Open `BASE/?v=1&probe=1&fake=small&fakenow=1796020496789&rec=1788000000000000000.0.0`.
+   - The record panel says "This record no longer exists."

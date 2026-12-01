@@ -1,0 +1,225 @@
+// A runtime check of answers against `wire.ts`, to catch drift between the page and the plugin.
+// It returns every problem found, each with the path of the offending value.
+
+import {
+  LEVELS,
+  isBusy,
+  isNanosText,
+  type OpName,
+} from './wire';
+
+type Check = (v: unknown, path: string, out: string[]) => void;
+
+const describe = (v: unknown) => (v === null ? 'null' : Array.isArray(v) ? 'array' : typeof v);
+
+const fail = (out: string[], path: string, want: string, v: unknown) =>
+  out.push(`${path || '<root>'}: expected ${want}, got ${describe(v)}`);
+
+const str: Check = (v, p, o) => {
+  if (typeof v !== 'string') fail(o, p, 'string', v);
+};
+const num: Check = (v, p, o) => {
+  if (typeof v !== 'number' || !Number.isFinite(v)) fail(o, p, 'number', v);
+};
+const count: Check = (v, p, o) => {
+  if (typeof v !== 'number' || !Number.isInteger(v) || v < 0) fail(o, p, 'count (integer >= 0)', v);
+};
+const bool: Check = (v, p, o) => {
+  if (typeof v !== 'boolean') fail(o, p, 'boolean', v);
+};
+const nanos: Check = (v, p, o) => {
+  if (!isNanosText(v)) fail(o, p, 'nanoseconds as a decimal string', v);
+};
+const scalar: Check = (v, p, o) => {
+  if (typeof v !== 'string' && typeof v !== 'boolean' && (typeof v !== 'number' || !Number.isFinite(v)))
+    fail(o, p, 'scalar', v);
+};
+const literal =
+  (...allowed: readonly unknown[]): Check =>
+  (v, p, o) => {
+    if (!allowed.includes(v)) o.push(`${p}: expected one of ${allowed.map((a) => JSON.stringify(a)).join(', ')}, got ${JSON.stringify(v)}`);
+  };
+
+const nullable =
+  (c: Check): Check =>
+  (v, p, o) => {
+    if (v !== null) c(v, p, o);
+  };
+
+const arr =
+  (c: Check): Check =>
+  (v, p, o) => {
+    if (!Array.isArray(v)) return fail(o, p, 'array', v);
+    v.forEach((item, i) => c(item, `${p}[${i}]`, o));
+  };
+
+const tuple =
+  (...cs: Check[]): Check =>
+  (v, p, o) => {
+    if (!Array.isArray(v) || v.length !== cs.length) return fail(o, p, `array of ${cs.length}`, v);
+    cs.forEach((c, i) => c(v[i], `${p}[${i}]`, o));
+  };
+
+const isObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** Keys ending in `?` are optional. Unknown keys are reported: they are drift too. */
+const obj =
+  (shape: Record<string, Check>): Check =>
+  (v, p, o) => {
+    if (!isObject(v)) return fail(o, p, 'object', v);
+    const known = new Set<string>();
+    for (const [spec, c] of Object.entries(shape)) {
+      const optional = spec.endsWith('?');
+      const key = optional ? spec.slice(0, -1) : spec;
+      known.add(key);
+      if (!(key in v)) {
+        if (!optional) o.push(`${p}.${key}: missing`);
+        continue;
+      }
+      c(v[key], `${p}.${key}`, o);
+    }
+    for (const key of Object.keys(v)) if (!known.has(key)) o.push(`${p}.${key}: unexpected key`);
+  };
+
+/** Chooses the shape by the value of a discriminating key. */
+const by =
+  (key: string, shapes: Record<string, Check>): Check =>
+  (v, p, o) => {
+    if (!isObject(v)) return fail(o, p, 'object', v);
+    const d = v[key];
+    const c = typeof d === 'string' || typeof d === 'boolean' ? shapes[String(d)] : undefined;
+    if (!c) return void o.push(`${p}.${key}: unknown ${key} ${JSON.stringify(d)}`);
+    c(v, p, o);
+  };
+
+const window = obj({ after: num, before: num });
+const pair = tuple(str, scalar);
+const valueCount = tuple(nullable(str), count);
+
+const issue = by('kind', {
+  source_failed: obj({ kind: literal('source_failed'), files: count, 'detail?': str }),
+  uncounted: obj({ kind: literal('uncounted'), key: str, records: count, files: count }),
+  remote_unavailable: obj({ kind: literal('remote_unavailable'), files: count }),
+  budget: obj({ kind: literal('budget'), 'detail?': str }),
+});
+
+const statusShape = obj({
+  complete: bool,
+  'covered?': window,
+  'next?': (v, p, o) => {
+    if (!isObject(v)) fail(o, p, 'object', v);
+  },
+  'remaining?': obj({ files: count, bytes: count }),
+  settled_before: num,
+  'searched?': arr(str),
+  'issues?': arr(issue),
+});
+
+/** `next` is present exactly when `complete` is false. */
+const status: Check = (v, p, o) => {
+  statusShape(v, p, o);
+  if (!isObject(v)) return;
+  if (v.complete === false && !('next' in v)) o.push(`${p}.next: missing while complete is false`);
+  if (v.complete === true && 'next' in v) o.push(`${p}.next: present while complete is true`);
+};
+
+/** Window operations must say what they covered. */
+const windowStatus: Check = (v, p, o) => {
+  status(v, p, o);
+  if (isObject(v) && !('covered' in v)) o.push(`${p}.covered: missing`);
+};
+
+const level = nullable(literal(...LEVELS, 'unknown'));
+
+const row = obj({
+  id: str,
+  t: nanos,
+  t_source: literal('record', 'observed', 'ingest'),
+  resource: count,
+  scope: count,
+  'severity_text?': str,
+  'severity_number?': num,
+  level,
+  'trace_id?': str,
+  'span_id?': str,
+  'observed?': nanos,
+  'event_name?': str,
+  'body?': str,
+  fields: arr(pair),
+  'cut?': arr(tuple(str, count)),
+});
+
+const scope = obj({ name: str, version: str, attributes: arr(pair) });
+const resource = arr(pair);
+
+const rowsAnswer: Check = (v, p, o) => {
+  obj({ rows: arr(row), resources: arr(resource), scopes: arr(scope), status: windowStatus })(v, p, o);
+  if (!isObject(v) || !Array.isArray(v.rows)) return;
+  const nRes = Array.isArray(v.resources) ? v.resources.length : 0;
+  const nScopes = Array.isArray(v.scopes) ? v.scopes.length : 0;
+  v.rows.forEach((r: unknown, i) => {
+    if (!isObject(r)) return;
+    if (typeof r.resource === 'number' && r.resource >= nRes) o.push(`${p}.rows[${i}].resource: no such resource`);
+    if (typeof r.scope === 'number' && r.scope >= nScopes) o.push(`${p}.rows[${i}].scope: no such scope`);
+  });
+};
+
+const bucket = obj({ start: num, end: num, count, 'by?': arr(valueCount), 'uncounted?': count });
+
+const values = by('countable', {
+  true: obj({ key: str, countable: literal(true), matches: count, null: count, values: arr(valueCount), truncated: bool }),
+  false: obj({ key: str, countable: literal(false), distinct_at_least: count }),
+});
+
+const statsAnswer = obj({
+  'timeline?': obj({ step: num, origin: num, 'by?': str, buckets: arr(bucket) }),
+  'values?': arr(values),
+  status: windowStatus,
+});
+
+const fieldsAnswer = obj({
+  fields: arr(
+    obj({
+      path: str,
+      kinds: arr(literal('string', 'int', 'double', 'bool', 'bytes')),
+      class: literal('few', 'many'),
+      services: count,
+    }),
+  ),
+  services: count,
+  status,
+});
+
+const suggestAnswer = obj({ values: arr(str), status });
+
+const recordAnswer: Check = (v, p, o) => {
+  if (isObject(v) && 'gone' in v) return obj({ gone: literal(true) })(v, p, o);
+  obj({ record: row, resource, scope })(v, p, o);
+};
+
+const answers: Record<OpName, Check> = {
+  rows: rowsAnswer,
+  stats: statsAnswer,
+  fields: fieldsAnswer,
+  suggest: suggestAnswer,
+  record: recordAnswer,
+};
+
+const busyAnswer = obj({ status: obj({ busy: literal(true), retry_after_ms: count }) });
+
+/** Problems with an answer of `op`, busy answers included; empty when it matches the wire. */
+export function validateAnswer(op: OpName, answer: unknown): string[] {
+  const out: string[] = [];
+  if (isBusy(answer)) busyAnswer(answer, '', out);
+  else answers[op](answer, '', out);
+  return out;
+}
+
+const errorBody = obj({ error: obj({ code: str, message: str, 'at?': str }) });
+
+export function validateErrorBody(body: unknown): string[] {
+  const out: string[] = [];
+  errorBody(body, '', out);
+  return out;
+}

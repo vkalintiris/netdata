@@ -1,0 +1,175 @@
+// @vitest-environment jsdom
+// The whole page in a DOM emulation, with the fake plugin answering in-process through the page's client:
+// the frame and its slots, parts adding up to the truth, a changed question, the address, busy and failures.
+
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { configureClient } from '../api/client';
+import { FAKE_HEADERS, type Scenario } from '../fake/headers';
+import { handle, truth, type FailKind } from '../fake/plugin';
+import { encodeCondition } from '../state/address';
+import { addressStore } from '../state/store';
+import type { Condition } from '../api/wire';
+import { App } from './App';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const NOW = Date.UTC(2026, 10, 30, 12, 34, 56, 789);
+const NOW_S = Math.floor(NOW / 1000);
+const days = (n: number) => `${NOW_S - n * 86400}-${NOW_S + 1}`;
+
+/** Requests seen by the fake, with whether they were aborted. */
+const calls: { body: Record<string, unknown>; signal: AbortSignal | null | undefined }[] = [];
+
+beforeAll(() => {
+  configureClient({
+    drift: 'throw',
+    fetch: async (_url, init) => {
+      const h = new Headers(init?.headers);
+      const body = JSON.parse(String(init?.body));
+      calls.push({ body, signal: init?.signal });
+      const reply = handle(body, {
+        scenario: (h.get(FAKE_HEADERS.scenario) ?? 'default') as Scenario,
+        seed: Number(h.get(FAKE_HEADERS.seed) ?? 1),
+        nowMs: Number(h.get(FAKE_HEADERS.now) ?? NOW),
+        ...(h.get(FAKE_HEADERS.fail) ? { fail: h.get(FAKE_HEADERS.fail) as FailKind } : {}),
+      });
+      // A few milliseconds per call, so that parts arrive one by one.
+      await new Promise((r) => setTimeout(r, 2));
+      if (init?.signal?.aborted) throw new DOMException('aborted', 'AbortError');
+      if (reply.drop) throw new TypeError('connection closed');
+      return new Response(reply.body, { status: reply.status, headers: reply.headers });
+    },
+  });
+});
+afterAll(() => configureClient({ fetch: (...a) => globalThis.fetch(...a), drift: 'off' }));
+
+let root: Root | null = null;
+let el: HTMLElement;
+
+async function open(params: Record<string, string | string[]>) {
+  const sp = new URLSearchParams({ v: '1', fakenow: String(NOW), probe: '1' });
+  for (const k of Object.keys(params)) sp.delete(k);
+  for (const [k, v] of Object.entries(params)) for (const x of Array.isArray(v) ? v : [v]) sp.append(k, x);
+  window.history.replaceState(null, '', `/?${sp}`);
+  window.dispatchEvent(new PopStateEvent('popstate'));
+  el = document.createElement('div');
+  document.body.append(el);
+  root = createRoot(el);
+  await act(async () => root!.render(<App />));
+}
+
+afterEach(async () => {
+  await act(async () => root?.unmount());
+  el.remove();
+  calls.length = 0;
+});
+
+const q = (id: string) => el.querySelector(`[data-testid="${id}"]`) as HTMLElement | null;
+const stateOf = (id: string) => q(`${id}-state`)?.dataset.state;
+
+async function until(cond: () => boolean, what: string, ms = 10_000) {
+  const end = Date.now() + ms;
+  while (!cond()) {
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    await act(async () => new Promise((r) => setTimeout(r, 10)));
+  }
+}
+
+const done = (id: string) => () => stateOf(id) === 'complete' || stateOf(id) === 'incomplete';
+
+describe('the page', () => {
+  it('has its regions; the record opens only with rec', async () => {
+    await open({ fake: 'small' });
+    for (const slot of ['bar', 'query', 'chart', 'fields', 'list']) expect(el.querySelector(`[data-slot="${slot}"]`)).not.toBeNull();
+    expect(el.querySelector('[data-slot="record"]')).toBeNull();
+  });
+
+  it('adds parts up to the truth, the total only growing', async () => {
+    await open({ range: days(3) });
+    // Every change of the total is recorded, however fast the parts arrive.
+    const totals: number[] = [];
+    const chart = q('chart-probe')!;
+    const watch = new MutationObserver(() => {
+      const t = chart.dataset.total;
+      if (t && Number(t) !== totals[totals.length - 1]) totals.push(Number(t));
+    });
+    watch.observe(chart, { attributes: true, attributeFilter: ['data-total'] });
+    await until(done('chart'), 'the chart');
+    watch.disconnect();
+    const request = JSON.parse(q('chart-probe')!.dataset.request!);
+    const t = truth({ scenario: 'default', seed: 1, nowMs: NOW }, request);
+    expect(totals.length).toBeGreaterThan(2);
+    for (let i = 1; i < totals.length; i++) expect(totals[i]).toBeGreaterThan(totals[i - 1]!);
+    expect(totals[totals.length - 1]).toBe(t.timeline!.buckets.reduce((s, b) => s + b.count, 0));
+    await until(() => el.querySelectorAll('[data-testid="row"]').length === 50, 'the list');
+  });
+
+  it('aborts a changed question and never shows its answer', async () => {
+    await open({ range: days(3) });
+    await until(() => (q('chart-probe')?.dataset.total ?? '') !== '', 'a first part');
+    const old = q('chart-probe')!.dataset.question;
+    await act(async () => addressStore().set('query', { q: 'timeout' }));
+    await until(() => {
+      expect(q('chart-probe')!.dataset.question).not.toBe(old);
+      return done('chart')();
+    }, 'the new question');
+    expect(calls.some((c) => c.body.op === 'stats' && !JSON.stringify(c.body).includes('timeout') && c.signal?.aborted)).toBe(true);
+  });
+
+  it('reads conditions with any character from the address, and back restores them', async () => {
+    const conditions: Condition[] = [
+      { key: 'resource.attributes.service.name', op: 'in', values: ['a,b', 'say "hi"', 'ünï ✓', 'k=v&x', '#h', 'l1\nl2'] },
+      { key: 'attributes.user.id', op: 'not_in', values: [null] },
+    ];
+    await open({ fake: 'small', range: days(1), w: conditions.map(encodeCondition), q: 'a & b #c' });
+    const chips = () => [...el.querySelectorAll('[data-chip]')].map((c) => c.getAttribute('data-chip'));
+    expect(chips()).toEqual(conditions.map(encodeCondition));
+    expect((q('query-text') as HTMLInputElement).value).toBe('a & b #c');
+    expect(el.textContent).toContain('is set');
+    const before = window.location.search;
+    await act(async () => addressStore().set('query', { q: 'next' }));
+    expect(window.location.search).toContain('q=next');
+    window.history.replaceState(null, '', before);
+    await act(async () => window.dispatchEvent(new PopStateEvent('popstate')));
+    expect((q('query-text') as HTMLInputElement).value).toBe('a & b #c');
+    expect(chips()).toEqual(conditions.map(encodeCondition));
+  });
+
+  it('shows an unreadable address as a notice, not a failure', async () => {
+    await open({ fake: 'small', range: 'yesterday', w: 'bogus', v: '9' });
+    expect(q('address-problems')?.textContent).toContain('newer page');
+    await until(done('chart'), 'the chart');
+  });
+
+  it('shows busy, then the answer', async () => {
+    await open({ fake: 'busy', range: days(1) });
+    await until(() => stateOf('chart') === 'busy', 'busy');
+    expect(q('chart-state')!.textContent).toContain('busy');
+    await until(done('chart'), 'the answer after busy', 20_000);
+  }, 30_000);
+
+  const failures: Record<string, RegExp> = {
+    '': /HTTP 500/,
+    unreachable: /cannot be reached/,
+    unauthorized: /refused/,
+    timeout: /timed out/,
+    not_json: /not JSON/,
+    bad_request: /simulated refusal/,
+  };
+  for (const [fail, message] of Object.entries(failures))
+    it(`shows the failure: ${fail || 'continuations fail'}`, async () => {
+      await open({ fake: 'failing', range: days(3), ...(fail ? { fail } : {}) });
+      const part = fail ? 'list' : 'chart';
+      await until(() => stateOf(part) === 'failed', 'the failure');
+      expect(q(`${part}-state`)!.textContent).toMatch(message);
+      // A failed continuation keeps this question's parts, never another's.
+      if (!fail) expect(Number(q('chart-probe')!.dataset.total)).toBeGreaterThan(0);
+    });
+
+  it('says a record no longer exists', async () => {
+    await open({ fake: 'small', rec: `${BigInt(NOW_S - 90 * 86400) * 1_000_000_000n}.0.0` });
+    await until(() => q('record-gone') !== null, 'gone');
+  });
+});

@@ -1,0 +1,383 @@
+// Generated logs for the fake plugin. A "file" is the records of one service in one hour: a block.
+// Every block is generated from (seed, service, hour) alone, so any window can be answered, and the
+// truth for any window and filter can be computed by walking the same blocks.
+
+import { levelOf } from '../lib/level';
+import type { Level, Pair, Resource, Scope, TimeSource } from '../api/wire';
+import { hash, hex, int, mulberry32, pick, type Rng } from './rng';
+
+export type DataName = 'small' | 'default' | 'wide';
+
+export interface DataSpec {
+  name: DataName;
+  services: number;
+  historyHours: number;
+  /** Average records per service per hour. */
+  ratePerHour: number;
+  /** Every service writes records with hundreds of attributes. */
+  wide: boolean;
+}
+
+export const DATA_SPECS: Record<DataName, DataSpec> = {
+  small: { name: 'small', services: 3, historyHours: 6, ratePerHour: 40, wide: false },
+  default: { name: 'default', services: 36, historyHours: 72, ratePerHour: 30, wide: false },
+  wide: { name: 'wide', services: 6, historyHours: 24, ratePerHour: 12, wide: true },
+};
+
+export const NS_PER_S = 1_000_000_000n;
+export const NS_PER_MS = 1_000_000n;
+
+export interface FakeRecord {
+  /** Nanoseconds: the time the row is ordered by. */
+  t: bigint;
+  tSec: number;
+  /** When the record reaches the plugin, in milliseconds; it is invisible before. */
+  arrivalMs: number;
+  svc: number;
+  hour: number;
+  /** Rank among the records of the same instant in the block, in arrival order. */
+  rank: number;
+  id: string;
+  /** Index into the dataset's `resources` and `scopes`. */
+  resource: number;
+  scope: number;
+  t_source: TimeSource;
+  observed: bigint;
+  severity_text?: string;
+  severity_number?: number;
+  level: Level;
+  trace_id?: string;
+  span_id?: string;
+  event_name?: string;
+  body?: string;
+  /** `attributes.*` and `body.*` pairs with their full paths. */
+  fields: Pair[];
+}
+
+export interface Block {
+  svc: number;
+  hour: number;
+  /** Sorted by (t, rank). Includes records that have not arrived yet. */
+  records: FakeRecord[];
+  /** The file cannot be read: `source_failed`. */
+  corrupt: boolean;
+  /** The file is only in remote storage, which cannot be reached: `remote_unavailable`. */
+  remote: boolean;
+  bytes: number;
+}
+
+interface ServiceDef {
+  idx: number;
+  name: string | null;
+  language: 'java' | 'go' | 'python' | 'node';
+  style: 'text' | 'map' | 'wide';
+  http: boolean;
+  busy: boolean;
+  weight: number;
+  resources: number[];
+  scopes: number[];
+}
+
+const SERVICE_NAMES = [
+  'checkout', 'cart', 'payment', 'shipping', 'inventory', 'auth', 'search', 'recommendation', 'email',
+  'frontend', 'gateway', 'ledger', 'billing', 'notification', 'catalog', 'pricing', 'currency', 'quote',
+  'ad', 'review', 'session', 'profile', 'media', 'thumbnail', 'scheduler', 'importer', 'exporter',
+  'reporting', 'audit', 'fraud', 'loyalty', 'coupon', 'tax', 'warehouse', 'returns', 'support',
+];
+const NAMESPACES = ['shop', 'platform', 'data'];
+const LANGUAGES = ['java', 'go', 'python', 'node'] as const;
+
+const SCOPE_NAMES: Record<ServiceDef['language'], [string, string][]> = {
+  java: [['io.opentelemetry.java', '2.9.0'], ['com.example.service.Handler', '']],
+  go: [['go.opentelemetry.io/contrib/bridges/otelslog', '0.9.0']],
+  python: [['opentelemetry.sdk._logs', '1.28.0'], ['app.worker', '']],
+  node: [['@opentelemetry/winston-transport', '0.7.0']],
+};
+
+const SEVERITY_SPELLINGS: Record<string, string[]> = {
+  trace: ['TRACE', 'trace', 'verbose'],
+  debug: ['DEBUG', 'debug', 'dbg'],
+  info: ['INFO', 'info', 'Information', 'notice', 'informational'],
+  warn: ['WARN', 'warning', 'Warning'],
+  error: ['ERROR', 'error', 'Err'],
+  fatal: ['FATAL', 'CRIT', 'critical', 'panic', 'emerg', 'alert'],
+};
+
+const NUMBER_BASE: Record<string, number> = { trace: 1, debug: 5, info: 9, warn: 13, error: 17, fatal: 21 };
+
+const MESSAGES: Record<string, string[]> = {
+  trace: ['entering {fn}', 'leaving {fn} after {ms}µs'],
+  debug: ['cache lookup for {key}', 'resolved {host} to 10.0.{n}.{m}', 'config reloaded'],
+  info: [
+    'GET {route} {status} in {ms}ms',
+    'user {user} logged in',
+    'processed batch of {n} items',
+    'cache hit ratio 0.{n}',
+    'order {order} placed by {user}',
+  ],
+  warn: ['slow query took {ms}ms', 'retrying request to {host} (attempt {n})', 'queue depth {n} above 100'],
+  error: ['payment failed: timeout', 'connection refused to {host}:5432', 'unhandled exception in {fn}', 'GET {route} 500 in {ms}ms'],
+  fatal: ['out of memory: killing worker {n}', 'cannot open database: {host} unreachable'],
+};
+
+const ROUTES = ['/api/cart', '/api/pay', '/api/items/{id}', '/health', '/api/search', '/api/users/{id}', '/login'];
+const FUNCTIONS = ['handleRequest', 'chargeCard', 'loadCart', 'renderPage', 'syncInventory', 'sendMail'];
+const EVENTS = ['http.server.request', 'db.query', 'session.start', 'cache.miss'];
+const BUSY_SERVICES = [9, 10];
+
+/** One record in this many is late beyond a few seconds; one in `VERY_LATE` beyond the live margin. */
+const LATE = 30;
+const VERY_LATE = 200;
+
+export class Dataset {
+  readonly services: ServiceDef[] = [];
+  readonly resources: Resource[] = [];
+  readonly scopes: Scope[] = [];
+  private blocks = new Map<string, Block>();
+
+  constructor(
+    readonly spec: DataSpec,
+    readonly seed: number,
+  ) {
+    const rng = mulberry32(hash(seed, 1));
+    for (let i = 0; i < spec.services; i++) this.services.push(this.makeService(i, rng));
+  }
+
+  /** The hours that hold data at `nowMs`: the history slides with time, like retention. */
+  hours(nowMs: number): { first: number; last: number } {
+    const last = Math.floor(nowMs / 3_600_000);
+    return { first: last - this.spec.historyHours + 1, last };
+  }
+
+  block(svc: number, hour: number): Block {
+    const k = `${svc}:${hour}`;
+    let b = this.blocks.get(k);
+    if (!b) {
+      b = this.makeBlock(svc, hour);
+      if (this.blocks.size > 20_000) this.blocks.clear();
+      this.blocks.set(k, b);
+    }
+    return b;
+  }
+
+  private makeService(idx: number, rng: Rng): ServiceDef {
+    // One stream sends no service name: "no name" is a stream too.
+    const name = idx === 7 % this.spec.services && this.spec.services > 3 ? null : SERVICE_NAMES[idx % SERVICE_NAMES.length]! + (idx >= SERVICE_NAMES.length ? `-${idx}` : '');
+    const language = LANGUAGES[idx % LANGUAGES.length]!;
+    const style: ServiceDef['style'] = this.spec.wide || idx === 5 ? 'wide' : idx % 3 === 2 ? 'map' : 'text';
+    const namespace = idx % 5 === 4 ? null : NAMESPACES[idx % NAMESPACES.length]!;
+    const k8s = idx % 6 !== 3;
+    const instances = 1 + (idx % 3);
+    const resources: number[] = [];
+    for (let i = 0; i < instances; i++) {
+      const host = `n${String(1 + ((idx * 3 + i) % 12)).padStart(2, '0')}`;
+      const pod = `${name ?? 'unknown'}-${hex(rng, 5)}-${hex(rng, 5)}`;
+      const r: Pair[] = [];
+      if (name) r.push(['service.name', name]);
+      if (namespace) r.push(['service.namespace', namespace]);
+      r.push(['service.version', `1.${idx % 7}.${i}`]);
+      r.push(['service.instance.id', `${hex(rng, 8)}-${hex(rng, 4)}`]);
+      r.push(['host.name', host]);
+      if (k8s) {
+        r.push(['k8s.namespace.name', namespace ?? 'default']);
+        r.push(['k8s.pod.name', pod]);
+        r.push(['k8s.container.name', name ?? 'app']);
+        r.push(['container.id', hex(rng, 64)]);
+      }
+      r.push(['deployment.environment.name', idx % 9 === 8 ? 'staging' : 'production']);
+      r.push(['telemetry.sdk.language', language]);
+      r.push(['telemetry.sdk.name', 'opentelemetry']);
+      r.push(['cloud.region', pick(rng, ['eu-west-1', 'us-east-1', 'ap-south-1'])]);
+      resources.push(this.resources.push(r) - 1);
+    }
+    const scopes = SCOPE_NAMES[language].map(([n, v], i) =>
+      this.scopes.push({ name: n, version: v, attributes: i === 0 && language === 'java' ? [['logger.kind', 'slf4j']] : [] }) - 1,
+    );
+    // Two busy services write enough per file for some fields to have "many" values there.
+    const busy = BUSY_SERVICES.includes(idx);
+    return { idx, name, language, style, http: idx % 4 !== 3, busy, weight: busy ? 12 + rng() * 2 : 0.3 + rng() * 2.5, resources, scopes };
+  }
+
+  private makeBlock(svc: number, hour: number): Block {
+    const s = this.services[svc]!;
+    const rng = mulberry32(hash(this.seed, svc, hour));
+    const hourOfDay = ((hour % 24) + 24) % 24;
+    const diurnal = 0.6 + 0.4 * Math.sin((2 * Math.PI * hourOfDay) / 24);
+    const n = Math.max(0, Math.round(this.spec.ratePerHour * s.weight * diurnal * (0.6 + 0.8 * rng())));
+    const hourNs = BigInt(hour) * 3600n * NS_PER_S;
+    const times: bigint[] = [];
+    for (let i = 0; i < n; i++) {
+      const prev = times[times.length - 1];
+      const r = rng();
+      // Some records share an instant; some share a millisecond only.
+      if (prev !== undefined && r < 0.05) times.push(prev);
+      else if (prev !== undefined && r < 0.1) times.push(prev - (prev % NS_PER_MS) + BigInt(int(rng, 0, 999_999)));
+      else times.push(hourNs + BigInt(Math.floor(rng() * 3_600_000)) * NS_PER_MS + BigInt(int(rng, 0, 999_999)));
+    }
+    times.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const traces = Array.from({ length: Math.max(1, Math.floor(n / 6)) }, () => hex(rng, 32));
+    const records: FakeRecord[] = [];
+    let bytes = 0;
+    for (let i = 0; i < times.length; i++) {
+      const t = times[i]!;
+      const prev = records[records.length - 1];
+      const rank = prev && prev.t === t ? prev.rank + 1 : 0;
+      const rec = this.makeRecord(s, hour, t, rank, rng, traces);
+      bytes += 120 + rec.fields.length * 40 + (rec.body?.length ?? 0);
+      records.push(rec);
+    }
+    const h = hash(this.seed, svc, hour, 99);
+    return {
+      svc,
+      hour,
+      records,
+      corrupt: records.length > 0 && h % 300 === 0,
+      remote: records.length > 0 && h % 300 === 1,
+      bytes,
+    };
+  }
+
+  private makeRecord(s: ServiceDef, hour: number, t: bigint, rank: number, rng: Rng, traces: string[]): FakeRecord {
+    const tSec = Number(t / NS_PER_S);
+    const tMs = Number(t / NS_PER_MS);
+    const lateRoll = rng();
+    const delayMs =
+      lateRoll < 1 / VERY_LATE ? int(rng, 70_000, 600_000) : lateRoll < 1 / LATE ? int(rng, 2_000, 55_000) : int(rng, 0, 1_500);
+    const srcRoll = rng();
+    const t_source: TimeSource = srcRoll < 0.93 ? 'record' : srcRoll < 0.99 ? 'observed' : 'ingest';
+    const observed = t + BigInt(int(rng, 0, 900)) * NS_PER_MS;
+
+    const lroll = rng();
+    const lvl =
+      lroll < 0.03 ? 'trace' : lroll < 0.15 ? 'debug' : lroll < 0.74 ? 'info' : lroll < 0.87 ? 'warn' : lroll < 0.98 ? 'error' : lroll < 0.99 ? 'fatal' : lroll < 0.995 ? 'unknown' : 'none';
+    let severity_text: string | undefined;
+    let severity_number: number | undefined;
+    if (lvl === 'unknown') {
+      if (rng() < 0.5) severity_text = 'SEVERE';
+      else severity_number = 30;
+    } else if (lvl !== 'none') {
+      const form = rng();
+      const num = NUMBER_BASE[lvl]! + int(rng, 0, 3);
+      if (form < 0.3) severity_number = num;
+      else if (form < 0.6) severity_text = pick(rng, SEVERITY_SPELLINGS[lvl]!);
+      else {
+        severity_number = num;
+        severity_text = SEVERITY_SPELLINGS[lvl]![0];
+      }
+    }
+    const level = levelOf(severity_number, severity_text);
+
+    const vars = {
+      fn: pick(rng, FUNCTIONS),
+      ms: String(int(rng, 1, 4000)),
+      key: `k${int(rng, 1, 500)}`,
+      host: `db-${int(rng, 1, 4)}.internal`,
+      n: String(int(rng, 1, 99)),
+      m: String(int(rng, 1, 254)),
+      route: pick(rng, ROUTES).replace('{id}', String(int(rng, 1, 9999))),
+      status: pick(rng, ['200', '200', '200', '201', '204', '404']),
+      user: `u-${int(rng, 100000, 999999)}`,
+      order: `o-${hex(rng, 10)}`,
+    };
+    const fill = (tpl: string) => tpl.replace(/\{(\w+)\}/g, (_, k: string) => vars[k as keyof typeof vars] ?? k);
+    const msgLevel = lvl === 'unknown' || lvl === 'none' ? 'info' : lvl;
+
+    const fields: Pair[] = [];
+    let body: string | undefined;
+    const isError = level === 'error' || level === 'fatal';
+    if (s.style === 'map') {
+      fields.push(['body.msg', fill(pick(rng, MESSAGES[msgLevel]!))]);
+      fields.push(['body.user.name', pick(rng, ['ana', 'bo', 'chen', 'dara', 'eli', 'fay', 'gus', 'hana'])]);
+      fields.push(['body.user.id', vars.user]);
+      fields.push(['body.request.method', pick(rng, ['GET', 'POST', 'PUT', 'DELETE'])]);
+      fields.push(['body.request.path', vars.route]);
+      fields.push(['body.latency_ms', int(rng, 1, 5000)]);
+      fields.push(['body.ok', !isError]);
+      // A field with several values arrives as several pairs.
+      const tags = ['beta', 'mobile', 'eu', 'retry', 'canary'].filter(() => rng() < 0.3);
+      for (const tag of tags) fields.push(['body.tags', tag]);
+    } else {
+      body = fill(pick(rng, MESSAGES[msgLevel]!));
+      // Very long values: a stack trace in the body.
+      if (isError && rng() < 0.05) body += '\n' + stackTrace(rng, int(rng, 400, 900));
+    }
+
+    fields.push(['attributes.code.function', vars.fn]);
+    fields.push(['attributes.thread.name', `worker-${int(rng, 1, 16)}`]);
+    if (s.http && rng() < 0.7) {
+      fields.push(['attributes.http.route', vars.route.replace(/\d+/g, '{id}')]);
+      fields.push(['attributes.http.request.method', pick(rng, ['GET', 'GET', 'POST', 'PUT'])]);
+      fields.push(['attributes.http.response.status_code', isError ? pick(rng, [500, 502, 503]) : pick(rng, [200, 200, 201, 204, 404])]);
+    }
+    // Many values in the busy services' files, few elsewhere: counted in some files, not in others.
+    if (rng() < 0.4) fields.push(['attributes.user.id', vars.user]);
+    // Only in the busy services and unique: never countable.
+    if (s.busy) fields.push(['attributes.request.id', hex(rng, 16)]);
+    // Few values per file but different ones every hour: more than 1,000 over a long range.
+    fields.push(['attributes.session.bucket', `s-${hour}-${int(rng, 1, 60)}`]);
+    if (isError) {
+      fields.push(['attributes.error.type', pick(rng, ['timeout', 'connection_refused', 'NullPointerException', 'OOM'])]);
+      if (rng() < 0.1) fields.push(['attributes.exception.stacktrace', stackTrace(rng, int(rng, 500, 1200))]);
+    }
+    // In the default data only some of the wide service's records are wide, to keep memory modest.
+    if (s.style === 'wide' && (this.spec.wide || rng() < 0.2)) {
+      const count = int(rng, 250, 400);
+      for (let i = 0; i < count; i++) {
+        if (i % 5 === 0) fields.push([`attributes.feature.flag.f${String(i).padStart(3, '0')}`, rng() < 0.5]);
+        else fields.push([`attributes.app.config.k${String(i).padStart(3, '0')}`, `v${int(rng, 1, 6)}`]);
+      }
+    }
+
+    const traced = s.http && rng() < 0.6;
+    const rec: FakeRecord = {
+      t,
+      tSec,
+      arrivalMs: tMs + delayMs,
+      svc: s.idx,
+      hour,
+      rank,
+      id: `${t}.${s.idx}.${rank}`,
+      resource: pick(rng, s.resources),
+      scope: pick(rng, s.scopes),
+      t_source,
+      observed,
+      level,
+      fields,
+    };
+    if (severity_text !== undefined) rec.severity_text = severity_text;
+    if (severity_number !== undefined) rec.severity_number = severity_number;
+    if (traced) {
+      rec.trace_id = pick(rng, traces);
+      rec.span_id = hex(rng, 16);
+    }
+    if (rng() < 0.1) rec.event_name = pick(rng, EVENTS);
+    if (body !== undefined) rec.body = body;
+    return rec;
+  }
+}
+
+function stackTrace(rng: Rng, frames: number): string {
+  const lines: string[] = ['java.lang.IllegalStateException: request failed'];
+  for (let i = 0; i < frames; i++)
+    lines.push(`\tat com.example.${pick(rng, ['cart', 'pay', 'db', 'http'])}.${pick(rng, FUNCTIONS)}(Source.java:${int(rng, 10, 900)})`);
+  return lines.join('\n');
+}
+
+/** Parses a record id made by the fake; `null` when it is not one. */
+export function parseId(id: string): { t: bigint; svc: number; rank: number } | null {
+  const m = /^(\d{1,25})\.(\d{1,4})\.(\d{1,6})$/.exec(id);
+  if (!m) return null;
+  return { t: BigInt(m[1]!), svc: Number(m[2]), rank: Number(m[3]) };
+}
+
+const datasets = new Map<string, Dataset>();
+
+export function dataset(name: DataName, seed: number): Dataset {
+  const k = `${name}:${seed}`;
+  let d = datasets.get(k);
+  if (!d) {
+    d = new Dataset(DATA_SPECS[name], seed);
+    datasets.set(k, d);
+  }
+  return d;
+}
