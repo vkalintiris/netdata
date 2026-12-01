@@ -61,8 +61,7 @@
 //! an in-window unavailable one a
 //! [`RemoteUnavailable`](PartialReason::RemoteUnavailable).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::ops::ControlFlow;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
@@ -77,6 +76,8 @@ use super::vocab::{AttributeKey, AttributeOwner, BuiltinField, render_key, stora
 use super::wal_scan::TraceWalScan;
 use super::window::{TimeWindow, WindowError};
 use crate::source::map_source;
+use crate::suggest::{Bounded, Clock, Payload, ValueScan, scan_dictionary, scan_values};
+pub use crate::suggest::{DEADLINE_CHECK_EVERY, DISPLAY_MAX_BYTES};
 
 /// A suggestion request error: the caller built an invalid request or
 /// source set; nothing was queried. Data conditions are not errors: a
@@ -144,9 +145,6 @@ fn pruned(window: Option<TimeWindow>, summary: &sfst::Summary) -> bool {
     window.is_some_and(|w| !w.overlaps_summary(summary.min_timestamp_s, summary.max_timestamp_s))
 }
 
-/// Longest value suggestion, in bytes; longer values are cut at a
-/// character boundary and flagged. Keys are never cut.
-pub const DISPLAY_MAX_BYTES: usize = 256;
 /// Suggestions returned when the query does not say.
 pub const DEFAULT_SUGGEST_ITEMS: usize = 50;
 /// Sources carrying the key visited at most, when the query does not say.
@@ -154,8 +152,6 @@ pub const DEFAULT_SUGGEST_FILES: usize = 256;
 /// Consecutive sources carrying the key that may change nothing before
 /// the walk stops, when the query does not say.
 pub const DEFAULT_STALE_FILES: usize = 8;
-/// Values scanned between two deadline checks inside one source.
-pub const DEADLINE_CHECK_EVERY: usize = 1024;
 
 #[derive(Debug, Clone)]
 enum Target {
@@ -463,6 +459,16 @@ enum Visit {
     Interrupted,
 }
 
+impl From<ValueScan> for Visit {
+    fn from(scan: ValueScan) -> Self {
+        match scan {
+            ValueScan::Absent => Visit::Absent,
+            ValueScan::Scanned { changed } => Visit::Scanned { changed },
+            ValueScan::Interrupted => Visit::Interrupted,
+        }
+    }
+}
+
 fn visit_sfst(
     c: &super::sources::TraceSfstCandidate,
     target: &Resolved,
@@ -503,20 +509,9 @@ fn visit_sfst(
             return Visit::Scanned { changed };
         }
     };
-    let (mut changed, mut interrupted) = (false, false);
-    let present = meta.for_each_field_value(storage, |value| {
-        if clock.tick_expired() {
-            interrupted = true;
-            return ControlFlow::Break(());
-        }
-        changed |= offer(set, matcher, value);
-        ControlFlow::Continue(())
-    });
-    match present {
+    match scan_dictionary(&meta, storage, clock, |value| offer(set, matcher, value)) {
         Err(e) => Visit::Failed(format!("read {storage}: {e}")),
-        Ok(false) => Visit::Absent,
-        Ok(true) if interrupted => Visit::Interrupted,
-        Ok(true) => Visit::Scanned { changed },
+        Ok(scan) => Visit::from(scan),
     }
 }
 
@@ -554,14 +549,10 @@ fn visit_tail(
     let Some(values) = scan.pair_table().get(storage.as_str()) else {
         return Visit::Absent;
     };
-    let mut changed = false;
-    for value in values {
-        if clock.tick_expired() {
-            return Visit::Interrupted;
-        }
-        changed |= offer(set, matcher, value.as_bytes());
-    }
-    Visit::Scanned { changed }
+    let values = values.iter().map(|value| value.as_bytes());
+    Visit::from(scan_values(values, clock, |value| {
+        offer(set, matcher, value)
+    }))
 }
 
 /// Classify `value` and offer it; `true` when the set changed.
@@ -617,154 +608,40 @@ fn offer_key(
     }
 }
 
-/// The deadline, checked cheaply inside scans.
-struct Clock {
-    deadline: Option<Instant>,
-    /// Tests: expire once this many values were scanned.
-    after_values: Option<usize>,
-    ticks: usize,
-    /// Whether a scan may stop mid-source.
-    armed: bool,
-}
+impl Payload for Option<KeyInfo> {
+    fn whole(&self) -> bool {
+        self.is_some()
+    }
 
-impl Clock {
-    fn new(deadline: Option<Instant>, after_values: Option<usize>) -> Self {
-        Self {
-            deadline,
-            after_values,
-            ticks: 0,
-            armed: false,
+    /// A key seen again keeps the highest tier and every kind any source
+    /// gave it.
+    fn merge(&mut self, other: Self) {
+        if let (Some(seen), Some(key)) = (self.as_mut(), other) {
+            seen.tier = seen.tier.max(key.tier);
+            seen.kinds = seen.kinds.union(key.kinds);
         }
     }
-
-    fn expired(&self) -> bool {
-        self.deadline.is_some_and(|d| Instant::now() >= d)
-            || self.after_values.is_some_and(|n| self.ticks >= n)
-    }
-
-    /// Counts one scanned value; checks the clock every
-    /// [`DEADLINE_CHECK_EVERY`] values when armed.
-    fn tick_expired(&mut self) -> bool {
-        self.ticks += 1;
-        self.armed && self.ticks.is_multiple_of(DEADLINE_CHECK_EVERY) && self.expired()
-    }
 }
 
-/// What the set knows about one display text.
-struct Entry {
-    class: MatchClass,
-    truncated: bool,
-    key: Option<KeyInfo>,
-}
-
-/// The best `k` suggestions seen so far, by (class, text). Memory is
-/// O(k): a candidate that cannot enter is dropped at once. Without `k`,
-/// every suggestion seen.
-struct BoundedSuggestions {
-    k: Option<usize>,
-    best: HashMap<Box<str>, Entry>,
-    order: BTreeSet<(MatchClass, Box<str>)>,
-    /// A match was rejected or evicted.
-    truncated: bool,
-}
+/// The best `k` suggestions seen so far, by (class, text), each with its
+/// key's details (`None` for a value).
+type BoundedSuggestions = Bounded<MatchClass, Option<KeyInfo>>;
 
 impl BoundedSuggestions {
-    fn new(k: Option<usize>) -> Self {
-        Self {
-            k,
-            best: HashMap::new(),
-            order: BTreeSet::new(),
-            truncated: false,
+    fn into_items(self) -> Vec<Suggestion> {
+        let mut items = Vec::new();
+        for ranked in self.into_ranked() {
+            items.push(Suggestion {
+                text: ranked.text.into(),
+                truncated: ranked.cut,
+                class: ranked.rank,
+                tier: ranked.payload.and_then(|k| k.tier),
+                enumerable: ranked.payload.is_none_or(|k| k.enumerable),
+                kinds: ranked.payload.map(|k| k.kinds).unwrap_or_default(),
+            });
         }
+        items
     }
-
-    /// Offer a matching candidate (`key`: a key's details; `None` for a
-    /// value); `true` when the set changed. A value is shown cut to
-    /// [`DISPLAY_MAX_BYTES`]; a key whole, so a suggested key can always be
-    /// sent back. A key seen again keeps the highest tier and every kind
-    /// any source gave it; that alone is no change.
-    fn offer(&mut self, value: &str, class: MatchClass, key: Option<KeyInfo>) -> bool {
-        let (display, cut) = match key {
-            Some(_) => (value, false),
-            None => display_text(value),
-        };
-        if let Some(entry) = self.best.get_mut(display) {
-            // Another candidate with the same display text: keep the
-            // better class, the higher tier and every kind, and
-            // flag the text if either was cut.
-            if let (Some(seen), Some(key)) = (entry.key.as_mut(), key) {
-                seen.tier = seen.tier.max(key.tier);
-                seen.kinds = seen.kinds.union(key.kinds);
-            }
-            let mut changed = false;
-            if cut && !entry.truncated {
-                entry.truncated = true;
-                changed = true;
-            }
-            if class < entry.class {
-                let text: Box<str> = display.into();
-                self.order.remove(&(entry.class, text.clone()));
-                self.order.insert((class, text));
-                entry.class = class;
-                changed = true;
-            }
-            return changed;
-        }
-        if self.k == Some(self.order.len()) {
-            let worst = self.order.last().expect("k > 0");
-            if (class, display) >= (worst.0, &*worst.1) {
-                self.truncated = true;
-                return false;
-            }
-            let (_, evicted) = self.order.pop_last().expect("k > 0");
-            self.best.remove(&evicted);
-            self.truncated = true;
-        }
-        let text: Box<str> = display.into();
-        self.best.insert(
-            text.clone(),
-            Entry {
-                class,
-                truncated: cut,
-                key,
-            },
-        );
-        self.order.insert((class, text));
-        true
-    }
-
-    fn into_items(mut self) -> Vec<Suggestion> {
-        self.order
-            .into_iter()
-            .map(|(class, text)| {
-                let entry = self
-                    .best
-                    .remove(&text)
-                    .expect("every ordered text has an entry");
-                Suggestion {
-                    text: text.into(),
-                    truncated: entry.truncated,
-                    class,
-                    tier: entry.key.and_then(|k| k.tier),
-                    enumerable: entry.key.is_none_or(|k| k.enumerable),
-                    kinds: entry.key.map(|k| k.kinds).unwrap_or_default(),
-                }
-            })
-            .collect()
-    }
-}
-
-/// `value` cut to [`DISPLAY_MAX_BYTES`] at a character boundary, and
-/// whether it was cut.
-fn display_text(value: &str) -> (&str, bool) {
-    if value.len() <= DISPLAY_MAX_BYTES {
-        return (value, false);
-    }
-    let mut cut = DISPLAY_MAX_BYTES;
-    while !value.is_char_boundary(cut) {
-        cut -= 1;
-    }
-    (&value[..cut], true)
 }
 
 #[cfg(test)]

@@ -155,7 +155,7 @@ pub struct LogRow {
 /// The per-row columns of a row as read; `None` for a column the part does
 /// not store.
 #[derive(Debug, Clone, Copy, Default)]
-struct Columns {
+pub(super) struct Columns {
     observed_ns: Option<i64>,
     trace_id: Option<sfst::TraceId>,
     span_id: Option<sfst::SpanId>,
@@ -166,7 +166,7 @@ const RESOURCE_PREFIX: &str = "resource.attributes.";
 const SCOPE_ATTRIBUTES_PREFIX: &str = "scope.attributes.";
 
 impl LogRow {
-    fn new(id: RecordId, pairs: Vec<(String, String)>, columns: Columns) -> LogRow {
+    pub(super) fn new(id: RecordId, pairs: Vec<(String, String)>, columns: Columns) -> LogRow {
         let mut row = LogRow {
             id,
             time_source: TimeSource::Record,
@@ -1158,15 +1158,7 @@ fn read_file(
         let materialized = scan.materialize_rows(&positions);
         let mut kept = HashMap::with_capacity(found.len());
         for ((id, position), row) in found.into_iter().zip(materialized) {
-            let columns = match scan.row_columns(position) {
-                Some(c) => Columns {
-                    observed_ns: Some(c.observed_ns),
-                    trace_id: Some(c.trace_id),
-                    span_id: Some(c.span_id),
-                    flags: Some(c.flags),
-                },
-                None => Columns::default(),
-            };
+            let columns = tail_columns(scan, position);
             kept.insert(position, LogRow::new(id, row.fields, columns));
             out.candidates.push((
                 id,
@@ -1305,9 +1297,25 @@ impl Job for ReadJob {
     }
 }
 
+/// The per-row columns of row `position` of a tail, when its scan kept them.
+pub(super) fn tail_columns(scan: &WalScan, position: u32) -> Columns {
+    match scan.row_columns(position) {
+        Some(c) => Columns {
+            observed_ns: Some(c.observed_ns),
+            trace_id: Some(c.trace_id),
+            span_id: Some(c.span_id),
+            flags: Some(c.flags),
+        },
+        None => Columns::default(),
+    }
+}
+
 /// The rows at `rows` (identity and position) of an indexed part, with their
 /// per-row columns.
-fn read_rows(opened: &Opened, rows: &[(RecordId, u32)]) -> Result<Vec<LogRow>, sfst::Error> {
+pub(super) fn read_rows(
+    opened: &Opened,
+    rows: &[(RecordId, u32)],
+) -> Result<Vec<LogRow>, sfst::Error> {
     let contents = opened.read()?;
     let reader = sfst::IndexReader::open_bytes(contents.bytes())?;
     let mut at = Vec::with_capacity(rows.len());
