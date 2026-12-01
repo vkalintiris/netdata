@@ -4,6 +4,7 @@ import { createContext, createElement, useContext, useEffect, useEffectEvent, us
 import { httpTransport, type Transport } from './client';
 import { PartsRunner, SettledCache, questionKey, singleCall, stableStringify, type CallState, type Clock, type PartOp, type PartSpec, type PartsSnapshot } from './parts';
 import { ApiError, type ApiFailure } from './client';
+import { callOutcomes } from './calls';
 import type { Answers, OpName, Requests } from './wire';
 
 export interface PartsEnv {
@@ -146,6 +147,10 @@ export function useSingleCall<Op extends OpName>(op: Op, request: Requests[Op] |
     );
     return () => ctrl.abort();
   }, [env, op, key, attempt]);
+
+  // While failed, the page's "Retry everything" retries this call too.
+  const failed = !!key && settled?.key === key && settled.attempt === attempt && settled.view.kind === 'failed';
+  useEffect(() => (failed ? callOutcomes().onRetry(() => setAttempt((n) => n + 1)) : undefined), [failed]);
 
   if (!key) return { kind: 'idle' };
   // An answer to another request, or to an earlier attempt, is never shown.

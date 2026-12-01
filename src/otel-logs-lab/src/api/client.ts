@@ -1,6 +1,7 @@
 // One function per operation of the `otel-logs` Function. Every failure becomes an `ApiError`
 // with a typed `detail`, so that the page can tell a user's mistake from a broken connection.
 
+import { callOutcomes } from './calls';
 import { validateAnswer, validateErrorBody } from './validate';
 import type { Answers, BusyAnswer, ErrorBody, OpName, Requests } from './wire';
 
@@ -89,12 +90,32 @@ export function configureClient(c: Partial<ClientConfig>): void {
 
 const DEFAULT_TIMEOUT: Record<OpName, number> = { rows: 10, stats: 10, fields: 10, suggest: 5, record: 10 };
 
-/** Raw call: the parsed answer, busy answers included. */
+/**
+ * Raw call: the parsed answer, busy answers included. Every outcome is reported to `callOutcomes()`; in
+ * development an answer that does not match `wire.ts` is reported as drift and still returned.
+ */
 export async function callFunction<O extends OpName>(
   op: O,
   request: Requests[O],
   opts: CallOptions = {},
 ): Promise<Answers[O] | BusyAnswer> {
+  try {
+    const { body, drift } = await callOnce(op, request, opts);
+    // A drifting answer still reached the agent.
+    callOutcomes().report({ op, failure: null });
+    if (drift) callOutcomes().report({ op, failure: drift });
+    return body;
+  } catch (e) {
+    callOutcomes().report({ op, failure: e instanceof ApiError ? e.detail : { kind: 'unreachable', message: String(e) } });
+    throw e;
+  }
+}
+
+async function callOnce<O extends OpName>(
+  op: O,
+  request: Requests[O],
+  opts: CallOptions,
+): Promise<{ body: Answers[O] | BusyAnswer; drift: ApiFailure | null }> {
   const timeout = opts.timeoutSeconds ?? DEFAULT_TIMEOUT[op];
   const url = `/api/v3/function?function=otel-logs&timeout=${encodeURIComponent(String(timeout))}`;
   let response: Response;
@@ -127,14 +148,16 @@ export async function callFunction<O extends OpName>(
     throw new ApiError({ kind: 'not_json', message: text.slice(0, 200) });
   }
 
+  let drift: ApiFailure | null = null;
   if (config.drift !== 'off') {
     const problems = validateAnswer(op, body);
     if (problems.length > 0) {
       if (config.drift === 'throw') throw new ApiError({ kind: 'drift', problems });
       console.error(`otel-logs ${op}: the answer does not match wire.ts`, problems);
+      drift = { kind: 'drift', problems };
     }
   }
-  return body as Answers[O] | BusyAnswer;
+  return { body: body as Answers[O] | BusyAnswer, drift };
 }
 
 function failureOf(response: Response, text: string): ApiFailure {

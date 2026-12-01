@@ -12,8 +12,17 @@
 // Every request is a `PartsRunner`: the 20-second rule, busy, failures and the settled cache are unchanged.
 // Stop, continue and retry act on the request that serves a section, so they act on every section that
 // shares it.
+//
+// Three additions follow the same rules:
+// - A section may add conditions to the page's (`also`, the services view's chart of one service): such
+//   sections share requests only with sections of the same extra conditions.
+// - The question's total (`useQuestionTotal`) registers a hidden section. It rides on a registered
+//   timeline when there is one; otherwise it is a timeline of few buckets in the page's request. It never
+//   shows in `sharedWith`.
+// - Live mode refreshes the head of the timelines (`refreshHead`): the buckets it overlaps are replaced,
+//   buckets that left the sliding range are dropped whole, and values are not asked again.
 
-import { createContext, createElement, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { createContext, createElement, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { Transport } from '../api/client';
 import {
   PartsRunner,
@@ -26,27 +35,51 @@ import {
   type PartsSnapshot,
   type StatsAcc,
 } from '../api/parts';
+import { dropBefore, replaceFrom } from '../api/parts';
 import { usePartsEnv } from '../api/useParts';
-import type { Issue, Query, StatsRequest, TimelineAnswer, TimelineRequest, Window } from '../api/wire';
+import type { Condition, Issue, Query, Seconds, StatsRequest, TimelineAnswer, TimelineRequest, Window } from '../api/wire';
+import { encodeCondition } from './address';
 import { useQuery } from './query';
+import { addressStore } from './store';
 import { outcomeOf, outcomeStore } from './outcome';
 
 /** A key's merged values when they could be counted. */
 export type CountedValues = Extract<MergedValues, { countable: true }>;
 
-/** A section of a `stats` request. */
-export type StatsSection = { timeline: TimelineRequest } | { values: string };
+/**
+ * A section of a `stats` request. `also`: conditions added to the page's for this section only (a chart of
+ * one service); such sections travel only with sections of the same extra conditions.
+ */
+export type StatsSection = ({ timeline: TimelineRequest } | { values: string }) & { also?: Condition[] };
+
+/** The hidden section of the question's total (`useQuestionTotal`). */
+const TOTAL = JSON.stringify(['T']);
+/** The total's own timeline, when no timeline is registered: few buckets over the window. */
+const TOTAL_BUCKETS = 48;
 
 /** A section joins a request sent less than this long ago that has no answer yet. */
 export const JOIN_MS = 100;
 /** Value keys one `stats` request may carry (the plugin's limit); more go to further requests. */
 export const MAX_VALUE_KEYS = 32;
 
+const alsoKey = (also: Condition[] | undefined) => (also && also.length > 0 ? also.map(encodeCondition).join('&') : '');
+
 export function sectionKey(s: StatsSection): string {
-  return 'timeline' in s
-    ? JSON.stringify(['t', s.timeline.step, s.timeline.origin, s.timeline.by ?? null])
-    : JSON.stringify(['v', s.values]);
+  const also = alsoKey(s.also);
+  const key: unknown[] = 'timeline' in s ? ['t', s.timeline.step, s.timeline.origin, s.timeline.by ?? null] : ['v', s.values];
+  if (also !== '') key.push(also);
+  return JSON.stringify(key);
 }
+
+/** The extra conditions' key of a section key (`''` for none). */
+function alsoOfKey(key: string): string {
+  if (key === TOTAL) return '';
+  const parts = JSON.parse(key) as unknown[];
+  const last = parts[parts[0] === 'v' ? 2 : 4];
+  return typeof last === 'string' ? last : '';
+}
+
+const isTimelineKey = (key: string) => key === TOTAL || (JSON.parse(key) as unknown[])[0] === 't';
 
 function sectionOf(key: string): StatsSection {
   const parts = JSON.parse(key) as [string, ...unknown[]];
@@ -79,6 +112,8 @@ export interface SectionView<T> {
   hasMore: boolean;
   /** The sections of the request serving this one (they stop and continue together). */
   sharedWith: string[];
+  /** Live: when the head was last replaced (page clock, ms) and the state of the head request; else `null`. */
+  head: { at: number | null; state: PartState } | null;
   stop(): void;
   continue(): void;
   retry(): void;
@@ -104,6 +139,7 @@ function pendingView<T>(question: string | null): SectionView<T> {
     settledBefore: null,
     hasMore: false,
     sharedWith: [],
+    head: null,
     stop: noop,
     continue: noop,
     retry: noop,
@@ -113,9 +149,28 @@ function pendingView<T>(question: string | null): SectionView<T> {
 interface Group {
   sections: string[];
   timeline: string | null;
+  /** The extra conditions of every section of the group (`''` for none). */
+  also: string;
   runner: PartsRunner<'stats', StatsAcc>;
   sentAt: number;
   unsubscribe: () => void;
+  /** Live: the head request in flight, if any. */
+  head: { runner: PartsRunner<'stats', StatsAcc>; from: number; to: number; range: number; unsubscribe: () => void } | null;
+  /** Live: the replaced head and the sliding window, once a head request completed. */
+  slide: { from: number; overlay: TimelineAnswer; window: Window; at: number } | null;
+}
+
+/** What `useQuestionTotal` gives: the matches of the current question and how far the count got. */
+export interface QuestionTotal {
+  question: string | null;
+  state: PartState;
+  /** `null` until a first part arrived. */
+  total: number | null;
+  /** The range the total covers (moves forward in live mode). */
+  window: Window | null;
+  covered: Window | null;
+  /** The count covers the whole window (complete or incomplete). */
+  done: boolean;
 }
 
 export interface CoordinatorOptions {
@@ -126,6 +181,8 @@ export interface CoordinatorOptions {
   schedule?: (fn: () => void) => void;
   /** Publish outcomes to `state/outcome.ts` (the page's coordinator does; tests may turn it off). */
   publishOutcome?: boolean;
+  /** The page's clock in ms, for `head.at` (the address store's `now()` by default). */
+  pageNow?: () => number;
 }
 
 export class StatsCoordinator {
@@ -135,7 +192,10 @@ export class StatsCoordinator {
   private groups: Group[] = [];
   private scheduled = false;
   private listeners = new Set<() => void>();
-  private views = new Map<string, { snap: PartsSnapshot<StatsAcc> | null; group: Group | null; question: string | null; view: SectionView<unknown> }>();
+  private views = new Map<
+    string,
+    { snap: PartsSnapshot<StatsAcc> | null; group: Group | null; question: string | null; view: SectionView<unknown>; headSnap: PartsSnapshot<StatsAcc> | null; slide: Group['slide'] }
+  >();
   private readonly now: () => number;
   private readonly schedule: (fn: () => void) => void;
   private readonly publishes: boolean;
@@ -156,6 +216,7 @@ export class StatsCoordinator {
   setQuery(q: Query): void {
     const key = questionKeyOf(q);
     if (key === this.question) return;
+    // Head requests in flight and slid windows belong to the old question: dropped with their groups.
     this.query = q;
     this.question = key;
     for (const g of this.groups) this.drop(g);
@@ -165,7 +226,12 @@ export class StatsCoordinator {
 
   /** Registers a section for the current question; returns its unregistration. */
   register(section: StatsSection): () => void {
-    const key = sectionKey(section);
+    this.noteAlso(section.also);
+    return this.registerKey(sectionKey(section));
+  }
+
+  /** Registers by key (the hidden total section). */
+  registerKey(key: string): () => void {
     this.registered.set(key, (this.registered.get(key) ?? 0) + 1);
     this.requestFlush();
     let done = false;
@@ -184,17 +250,53 @@ export class StatsCoordinator {
     const key = typeof section === 'string' ? section : sectionKey(section);
     const group = this.groups.find((g) => g.sections.includes(key)) ?? null;
     const snap = group ? group.runner.getSnapshot() : null;
+    const headSnap = group?.head ? group.head.runner.getSnapshot() : null;
+    const slide = group?.slide ?? null;
     const cached = this.views.get(key);
-    if (cached && cached.snap === snap && cached.group === group && cached.question === this.question)
+    if (cached && cached.snap === snap && cached.group === group && cached.question === this.question && cached.headSnap === headSnap && cached.slide === slide)
       return cached.view as SectionView<T>;
     const view = group && snap ? this.makeView(key, group, snap) : pendingView(this.registered.has(key) ? this.question : null);
-    this.views.set(key, { snap, group, question: this.question, view });
+    this.views.set(key, { snap, group, question: this.question, view, headSnap, slide });
     return view as SectionView<T>;
   }
 
   /** The sections of each request in flight or done, for diagnostics and tests. */
   requests(): string[][] {
     return this.groups.map((g) => g.sections.slice());
+  }
+
+  /**
+   * Live: asks the timelines again over `[from, to)` with the question's conditions, `from` moved down to the
+   * start of its bucket. When that request completes, the buckets at or after `from` are replaced by its
+   * answer's, buckets that end at or before `to − rangeSeconds` are dropped whole, and the timeline's window
+   * becomes the range its total covers. Values are not asked (they are frozen while live). One head request
+   * per timeline: a newer call aborts the older one; a change of question drops it. A busy or failed head
+   * request keeps the old buckets.
+   */
+  refreshHead(from: Seconds, to: Seconds, rangeSeconds: Seconds): void {
+    if (!this.query) return;
+    for (const g of this.groups) {
+      if (g.timeline === null || g.also !== '') continue;
+      const tl = this.timelineOf(g.timeline);
+      const aligned = tl.origin + Math.floor((from - tl.origin) / tl.step) * tl.step;
+      this.dropHead(g);
+      const runner = new PartsRunner(statsSpec, { transport: this.opts.transport, ...(this.opts.clock ? { clock: this.opts.clock } : {}) });
+      const head = { runner, from: aligned, to, range: rangeSeconds, unsubscribe: () => {} };
+      head.unsubscribe = runner.subscribe(() => this.onHead(g, head));
+      g.head = head;
+      runner.ask({ op: 'stats', query: { ...this.query, after: aligned, before: to }, timeline: tl });
+    }
+    this.emit();
+  }
+
+  /** The question's total, from a registered timeline when there is one, else from the hidden section. */
+  total(): QuestionTotal {
+    const key = this.totalKey();
+    const view = key ? this.view<TimelineAnswer>(key) : null;
+    if (!view || view.question === null) return { question: this.question, state: { kind: this.question ? 'loading' : 'idle' }, total: null, window: null, covered: null, done: false };
+    const done = view.state.kind === 'complete' || view.state.kind === 'incomplete';
+    const total = view.data && (view.parts > 0 || view.head?.at) ? view.data.buckets.reduce((n, b) => n + b.count, 0) : null;
+    return { question: view.question, state: view.state, total, window: view.window, covered: view.covered, done };
   }
 
   /** Aborts everything; registrations stay (their owners remove them). */
@@ -228,27 +330,42 @@ export class StatsCoordinator {
     });
   }
 
+  /** The registered timeline the total rides on, else the hidden total section if registered. */
+  private totalKey(): string | null {
+    if (!this.registered.has(TOTAL)) return null;
+    const visible = [...this.registered.keys()].find((k) => k !== TOTAL && isTimelineKey(k) && alsoOfKey(k) === '');
+    return visible ?? TOTAL;
+  }
+
   private flush(): void {
     if (!this.query) return this.emit();
+    // The total needs no request of its own while a timeline of the page's question is registered.
+    const needed = (k: string) => this.registered.has(k) && (k !== TOTAL || this.totalKey() === TOTAL);
     // A request serving nobody any more is aborted.
-    for (const g of this.groups.filter((g) => !g.sections.some((s) => this.registered.has(s)))) this.drop(g);
-    this.groups = this.groups.filter((g) => g.sections.some((s) => this.registered.has(s)));
+    for (const g of this.groups.filter((g) => !g.sections.some(needed))) this.drop(g);
+    this.groups = this.groups.filter((g) => g.sections.some(needed));
 
     const served = new Set(this.groups.flatMap((g) => g.sections));
-    const waiting = [...this.registered.keys()].filter((k) => !served.has(k)).sort();
-    if (waiting.length > 0) this.assign(waiting);
+    const waiting = [...this.registered.keys()].filter((k) => needed(k) && !served.has(k)).sort();
+    // Sections with the same extra conditions travel together.
+    const byAlso = new Map<string, string[]>();
+    for (const k of waiting) {
+      const a = alsoOfKey(k);
+      byAlso.set(a, [...(byAlso.get(a) ?? []), k]);
+    }
+    for (const [also, keys] of byAlso) this.assign(keys, also);
     this.emit();
   }
 
-  private assign(waiting: string[]): void {
-    const timelines = waiting.filter((k) => 'timeline' in sectionOf(k));
-    const values = waiting.filter((k) => 'values' in sectionOf(k));
+  private assign(waiting: string[], also: string): void {
+    const timelines = waiting.filter(isTimelineKey);
+    const values = waiting.filter((k) => !isTimelineKey(k));
 
     // Young requests: sent moments ago, no answer yet. New sections join one by asking it again.
-    const young = this.groups.find((g) => this.now() - g.sentAt < JOIN_MS && g.runner.getSnapshot().parts === 0);
+    const young = this.groups.find((g) => g.also === also && this.now() - g.sentAt < JOIN_MS && g.runner.getSnapshot().parts === 0);
     if (young) {
       const joinTimeline = young.timeline === null ? timelines.shift() : undefined;
-      const room = MAX_VALUE_KEYS - young.sections.filter((s) => 'values' in sectionOf(s)).length;
+      const room = MAX_VALUE_KEYS - young.sections.filter((s) => !isTimelineKey(s)).length;
       if (joinTimeline !== undefined || (values.length > 0 && room > 0)) {
         const sections = [...young.sections, ...(joinTimeline !== undefined ? [joinTimeline] : []), ...values.splice(0, Math.max(0, room))];
         young.sections = sections;
@@ -260,11 +377,11 @@ export class StatsCoordinator {
     // The first request of a question carries one timeline and every values section; later ones carry only
     // what was added.
     while (timelines.length > 0 || values.length > 0) {
-      this.start([...(timelines.length > 0 ? [timelines.shift()!] : []), ...values.splice(0, MAX_VALUE_KEYS)]);
+      this.start([...(timelines.length > 0 ? [timelines.shift()!] : []), ...values.splice(0, MAX_VALUE_KEYS)], also);
     }
   }
 
-  private start(sections: string[]): void {
+  private start(sections: string[], also: string): void {
     const runner = new PartsRunner(statsSpec, {
       transport: this.opts.transport,
       ...(this.opts.cache ? { cache: this.opts.cache } : {}),
@@ -272,45 +389,109 @@ export class StatsCoordinator {
     });
     const group: Group = {
       sections,
-      timeline: sections.find((s) => 'timeline' in sectionOf(s)) ?? null,
+      timeline: sections.find(isTimelineKey) ?? null,
+      also,
       runner,
       sentAt: this.now(),
       unsubscribe: runner.subscribe(() => this.emit()),
+      head: null,
+      slide: null,
     };
     this.groups.push(group);
     runner.ask(this.requestOf(sections));
   }
 
+  /** The timeline a timeline section asks; the total's own is a few buckets over the window. */
+  private timelineOf(key: string): TimelineRequest {
+    if (key !== TOTAL) return (sectionOf(key) as { timeline: TimelineRequest }).timeline;
+    const q = this.query!;
+    return { step: Math.max(1, Math.ceil((q.before - q.after) / TOTAL_BUCKETS)), origin: q.after };
+  }
+
   private requestOf(sections: string[]): StatsRequest {
-    const req: StatsRequest = { op: 'stats', query: this.query! };
+    const extra = this.alsoConditions(sections);
+    const q = this.query!;
+    const req: StatsRequest = { op: 'stats', query: extra.length > 0 ? { ...q, where: [...q.where, ...extra] } : q };
     const keys: string[] = [];
     for (const s of sections) {
-      const sec = sectionOf(s);
-      if ('timeline' in sec) req.timeline = sec.timeline;
-      else keys.push(sec.values);
+      if (isTimelineKey(s)) req.timeline = this.timelineOf(s);
+      else keys.push((sectionOf(s) as { values: string }).values);
     }
     if (keys.length > 0) req.values = keys.sort().map((key) => ({ key }));
     return req;
   }
 
+  private alsoOf = new Map<string, Condition[]>();
+
+  private alsoConditions(sections: string[]): Condition[] {
+    const a = sections.length > 0 ? alsoOfKey(sections[0]!) : '';
+    return a === '' ? [] : (this.alsoOf.get(a) ?? []);
+  }
+
+  /** Remembers the conditions of an `also` key (the key alone is their encoding). */
+  noteAlso(also: Condition[] | undefined): void {
+    const k = alsoKey(also);
+    if (k !== '') this.alsoOf.set(k, also!);
+  }
+
   private drop(g: Group): void {
     g.unsubscribe();
     g.runner.dispose();
+    this.dropHead(g);
+  }
+
+  private dropHead(g: Group): void {
+    if (!g.head) return;
+    g.head.unsubscribe();
+    g.head.runner.dispose();
+    g.head = null;
+  }
+
+  private pageNow(): number {
+    return this.opts.pageNow ? this.opts.pageNow() : addressStore().now();
+  }
+
+  /** A head request changed: when it is done, its buckets replace the head and the window slides. */
+  private onHead(g: Group, head: NonNullable<Group['head']>): void {
+    if (g.head !== head) return;
+    const snap = head.runner.getSnapshot();
+    const done = !snap.hasMore && (snap.state.kind === 'complete' || snap.state.kind === 'incomplete');
+    if (done && snap.data?.timeline) {
+      const prev = g.slide;
+      const overlay = prev ? replaceFrom(prev.overlay, snap.data.timeline, head.from) : snap.data.timeline;
+      g.slide = {
+        from: prev ? Math.min(prev.from, head.from) : head.from,
+        overlay,
+        window: { after: head.to - head.range, before: head.to },
+        at: this.pageNow(),
+      };
+    }
+    this.emit();
   }
 
   private makeView(key: string, group: Group, snap: PartsSnapshot<StatsAcc>): SectionView<unknown> {
-    const section = sectionOf(key);
-    const data: TimelineAnswer | MergedValues | null = !snap.data
+    const timeline = isTimelineKey(key);
+    let data: TimelineAnswer | MergedValues | null = !snap.data
       ? null
-      : 'timeline' in section
+      : timeline
         ? snap.data.timeline
-        : (snap.data.values.find((v) => v.key === section.values) ?? null);
+        : (snap.data.values.find((v) => v.key === (sectionOf(key) as { values: string }).values) ?? null);
+    let window = snap.window;
+    const slide = timeline ? group.slide : null;
+    if (slide) {
+      const base = (data as TimelineAnswer | null) ?? { ...this.timelineOf(group.timeline!), buckets: [] };
+      const merged = dropBefore(replaceFrom(base, slide.overlay, slide.from), slide.window.after);
+      data = merged;
+      const first = merged.buckets[0]?.start;
+      window = { after: first !== undefined ? Math.min(first, slide.window.after) : slide.window.after, before: slide.window.before };
+    }
+    const head = timeline && (group.head || slide) ? { at: slide?.at ?? null, state: group.head ? group.head.runner.getSnapshot().state : { kind: 'complete' as const } } : null;
     const runner = group.runner;
     return {
       question: this.question,
       state: snap.state,
       data,
-      window: snap.window,
+      window,
       covered: snap.covered,
       coveredFraction: snap.coveredFraction,
       remaining: snap.remaining,
@@ -322,7 +503,8 @@ export class StatsCoordinator {
       searched: snap.searched,
       settledBefore: snap.settledBefore,
       hasMore: snap.hasMore,
-      sharedWith: group.sections.slice(),
+      sharedWith: group.sections.filter((s) => s !== TOTAL),
+      head,
       stop: () => runner.stop(),
       continue: () => runner.continue(),
       retry: () => runner.retry(),
@@ -341,6 +523,8 @@ export class StatsCoordinator {
     const searched = new Set<string>();
     let refused: ReturnType<typeof outcomeOf>['refusal'] = null;
     for (const g of this.groups) {
+      // Requests with extra conditions answer another query than the bar's.
+      if (g.also !== '') continue;
       const snap = g.runner.getSnapshot();
       const o = outcomeOf(this.query, snap);
       for (const s of o.searched) searched.add(s);
@@ -370,6 +554,11 @@ export function StatsProvider({ children }: { children: ReactNode }) {
   return createElement(CoordinatorContext.Provider, { value: coordinator }, children);
 }
 
+/** The page's coordinator, for live mode's `refreshHead`. */
+export function useStatsCoordinator(): StatsCoordinator {
+  return useCoordinator();
+}
+
 function useCoordinator(): StatsCoordinator {
   const c = useContext(CoordinatorContext);
   if (!c) throw new Error('stats sections need a StatsProvider above them');
@@ -380,7 +569,9 @@ function useSection<T>(section: StatsSection | null): SectionView<T> {
   const c = useCoordinator();
   const key = section ? sectionKey(section) : null;
   const question = questionKeyOf(useQuery());
-  useEffect(() => (key ? c.register(sectionOf(key)) : undefined), [c, key]);
+  // The key alone is the encoding of extra conditions; the coordinator keeps the conditions themselves.
+  if (section) c.noteAlso(section.also);
+  useEffect(() => (key ? c.registerKey(key) : undefined), [c, key]);
   const view = useSyncExternalStore(
     c.subscribe,
     () => (key ? c.view<T>(key) : IDLE),
@@ -403,10 +594,34 @@ function pendingFor(question: string): SectionView<never> {
   return v;
 }
 
-/** The chart's (or the services view's) timeline; `null` asks nothing. */
-export function useStatsTimeline(timeline: TimelineRequest | null): SectionView<TimelineAnswer> {
+/**
+ * The chart's (or the services view's) timeline; `null` asks nothing. `also` adds conditions for this
+ * timeline only (the expanded chart of one service).
+ */
+export function useStatsTimeline(timeline: TimelineRequest | null, also?: Condition[]): SectionView<TimelineAnswer> {
   const t = timeline ? { step: timeline.step, origin: timeline.origin, ...(timeline.by !== undefined ? { by: timeline.by } : {}) } : null;
-  return useSection<TimelineAnswer>(t ? { timeline: t } : null);
+  return useSection<TimelineAnswer>(t ? { timeline: t, ...(also && also.length > 0 ? { also } : {}) } : null);
+}
+
+/**
+ * The matches of the current question, without a visible section: it rides on a registered timeline, or
+ * adds a timeline of few buckets to the page's one `stats` request.
+ */
+export function useQuestionTotal(): QuestionTotal {
+  const c = useCoordinator();
+  useEffect(() => c.registerKey(TOTAL), [c]);
+  const question = questionKeyOf(useQuery());
+  // `total()` builds a new object each time; the previous one is kept while nothing in it changed.
+  const cache = useRef<QuestionTotal | null>(null);
+  const read = () => {
+    const t = c.total();
+    const prev = cache.current;
+    if (prev && prev.question === t.question && prev.total === t.total && prev.state === t.state && prev.window === t.window && prev.covered === t.covered && prev.done === t.done) return prev;
+    cache.current = t;
+    return t;
+  };
+  const t = useSyncExternalStore(c.subscribe, read, read);
+  return t.question === question ? t : { question, state: { kind: 'loading' }, total: null, window: null, covered: null, done: false };
 }
 
 /**

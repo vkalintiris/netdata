@@ -8,6 +8,7 @@
 // spread, growing delay. Parts wholly before `settled_before` go to a cache, so that asking the same
 // question again (back and forward) shows them at once and asks only for the rest.
 
+import { callOutcomes } from './calls';
 import { ApiError, isTransient, type ApiFailure, type Transport } from './client';
 import {
   isBusy,
@@ -203,6 +204,26 @@ function addBuckets(a: Bucket[], b: Bucket[], step: number, origin: number): Buc
     m.set(slot(x), merged);
   }
   return [...m.values()].sort((x, y) => x.start - y.start);
+}
+
+/** The bucket's place on the timeline's grid: the start of its full step. */
+function slotOf(t: TimelineAnswer, start: number): number {
+  return t.origin + Math.floor((start - t.origin) / t.step) * t.step;
+}
+
+/**
+ * Live (design 3.8): the buckets of `base` whose grid slot starts at or after `from` are REPLACED by those of
+ * `head` (an answer asked again over `[from, …)`); earlier buckets stay. Pure.
+ */
+export function replaceFrom(base: TimelineAnswer, head: TimelineAnswer, from: number): TimelineAnswer {
+  const kept = base.buckets.filter((b) => slotOf(base, b.start) < from);
+  const added = head.buckets.filter((b) => slotOf(head, b.start) >= from);
+  return { ...base, buckets: [...kept, ...added].sort((x, y) => x.start - y.start) };
+}
+
+/** Drops whole the buckets that end at or before `after` (they left a sliding range). Pure. */
+export function dropBefore(t: TimelineAnswer, after: number): TimelineAnswer {
+  return { ...t, buckets: t.buckets.filter((b) => b.end > after) };
 }
 
 function addValues(a: MergedValues | undefined, b: CountedValues | UncountableValues): MergedValues {
@@ -676,7 +697,6 @@ export class PartsRunner<O extends PartOp, Acc> {
     this.send();
   }
 
-  /** Sends the failed request again now. */
   /**
    * Hands the current question's data to the caller and keeps `rest(data)` in its place, without notifying
    * (rows: `take(forgetRows)` after each part keeps the runner's memory to one part; the caller holds its
@@ -691,6 +711,7 @@ export class PartsRunner<O extends PartOp, Acc> {
     return { key: q.key, data };
   }
 
+  /** Sends the failed request again now. */
   retry(): void {
     const q = this.q;
     if (!q || !q.failure || !q.pending) return;
@@ -714,6 +735,7 @@ export class PartsRunner<O extends PartOp, Acc> {
 
   dispose(): void {
     this.clear();
+    this.listenRetryAll(false);
   }
 
   // -- internals --
@@ -883,7 +905,19 @@ export class PartsRunner<O extends PartOp, Acc> {
 
   private emit(): void {
     this.snap = this.snapshot();
+    this.listenRetryAll(!!this.q?.failure);
     for (const l of [...this.listeners]) l();
+  }
+
+  private unretry: (() => void) | null = null;
+
+  /** While failed, the page's "Retry everything" (`callOutcomes().retryAll()`) retries this question. */
+  private listenRetryAll(failed: boolean): void {
+    if (failed && !this.unretry) this.unretry = callOutcomes().onRetry(() => this.retry());
+    else if (!failed && this.unretry) {
+      this.unretry();
+      this.unretry = null;
+    }
   }
 
   private snapshot(): PartsSnapshot<Acc> {

@@ -25,7 +25,7 @@ You can also set these address parameters:
 
 | Parameter | Values | Effect |
 |---|---|---|
-| `fake` | `default`, `small`, `wide`, `slow`, `failing`, `busy` | The data and the behaviour. `slow`: each part takes one second. `failing`: continuations fail. `busy`: each request is busy twice. |
+| `fake` | `default`, `small`, `wide`, `slow`, `failing`, `busy`, `empty`, `drift` | The data and the behaviour. `slow`: each part takes one second. `failing`: continuations fail. `busy`: each request is busy twice. `empty`: a node that never received logs. `drift`: every answer has an unknown member and `status.complete` as text. |
 | `fail` | `http500`, `unreachable`, `unauthorized`, `forbidden`, `timeout`, `not_json`, `bad_request` | With `fake=failing`: every call fails this way. |
 | `seed` | a number | Other data. |
 | `fakenow` | milliseconds since the epoch | Freezes the fake's clock. The check lists use it. |
@@ -82,16 +82,30 @@ time. A slot with no feature shows the foundation's placeholder.
 
 | Slot | Region | Features that fill it |
 |---|---|---|
-| `bar` | The bar of time and actions | `time`, `live`, `download`, saved searches, copy link |
+| `bar` | The bar of time and actions | `time`, `live`, saved searches, copy link |
+| `tools` | Actions at the end of the bar: buttons that open a dialog or a view over the list | `download`, `similar` |
 | `query` | The query bar | `query` |
+| `notice` | Page-level lines under the query bar: the connection, the empty state | `page` |
 | `chart` | The chart | `chart` |
 | `fields` | The fields panel (a drawer on narrow windows) | `fields` |
 | `list` | The list | `list` |
+| `listview` | A view over the list (`{ slot, order, Component, view }`). While `lv` names its `view`, it replaces the list; `openListView(view)` opens it, `openListView(null)` closes it | `similar` |
 | `record` | The record panel (over the list on narrow windows); shown when `rec` is set | `record` |
 
 | `services` | Services at a glance (design 3.11); replaces the chart, fields, list and record when `main=services` | `services` |
 
-The frame owns `main` (`logs` or `services`) and its switch in the header.
+The frame owns `main` (`logs` or `services`) and its switch in the header, and `lv` (the open view over the
+list).
+
+- Each region (`bar`, `query`, `notice`, `chart`, `fields`, `list`, `record`, `services`) is a focus target
+  with a name: `focusRegion(name)` (`src/state/frame.ts`) moves the focus there and returns `false` when the
+  region is not on the page.
+- The fields drawer of narrow windows: `toggleFieldsDrawer()`, `openFieldsDrawer(open)`, `useFieldsDrawer()`.
+- The colours: `light`, `dark`, or `system` (follow the system); the header's button cycles through them, and
+  `setThemeChoice(choice)` (`src/app/theme.ts`) sets one.
+- The notice about an address that could not be read stays until the user dismisses it
+  (`addressStore().dismissProblems()`) or Back and Forward read another address.
+- `DialogContent` takes `size="wide"` for tables and patterns.
 
 ### The address parameters and their owners
 
@@ -101,7 +115,7 @@ other change replaces the current step.
 
 | Owner | Parameters |
 |---|---|
-| `frame` | `main` (`logs` or `services`) |
+| `frame` | `main` (`logs` or `services`), `lv` (the open view over the list, or none) |
 | `time` | `range` (`15m`, `2d`, or `<after>-<before>` in seconds), `zone` (`local` or `utc`) |
 | `live` | `paused` |
 | `query` | `w` (conditions, repeated), `q` (free text), `qs` (`body` or `all`), `qm` (`contains` or `equals`) |
@@ -109,6 +123,7 @@ other change replaces the current step.
 | `fields` | `pin`, `open` |
 | `list` | `view`, `cols`, `order`, `anchor` (a row id, or `t:<nanoseconds>`) |
 | `record` | `rec`, `around` |
+| `services` | `ss` (`volume` or `name`), `sd` (`desc` or `asc`), `sq` (the search), `sx` (expanded rows; "no service name" is `null`) |
 | `lab` | `fake`, `fail`, `seed`, `fakenow`, `probe` |
 
 When a feature must change another feature's parameter, it calls a function in `src/state/actions.ts`, for
@@ -150,13 +165,33 @@ one request.
 - `stop`, `continue` and `retry` act on the request that serves the section. They therefore stop or continue
   every section in `sharedWith`; the chart's Stop also stops the counts of the fields opened with it.
 - The settled-parts cache works per request, as with `useParts`.
+- A timeline under more conditions than the page's (the expanded chart of one service):
+  `useStatsTimeline(timeline, also)` with `also` the extra conditions. Such sections go only in requests
+  with the same extra conditions, under the same rules. Their answers are not published to the query bar.
+- The question's total without a visible section: `useQuestionTotal()` gives `{ question, state, total,
+  window, covered, done }`. It rides on a registered timeline (the chart's); when none is registered, it adds
+  a timeline of 48 buckets to the page's request. It never shows in `sharedWith`.
+- Live mode refreshes the head: `coordinator.refreshHead(from, to, rangeSeconds)` (the coordinator is
+  `useStatsCoordinator()`).
+  - It asks every timeline of the page's question again over `[from, to)`, `from` moved down to the start of
+    its bucket. Values are not asked: they are frozen while live.
+  - When that request completes, the buckets at or after `from` are replaced, and buckets that end at or
+    before `to − rangeSeconds` are dropped whole.
+  - The timeline's `window` then says the range its total covers: from the first bucket kept (which may
+    start before `to − rangeSeconds`) to `to`. Draw that first bucket as partial.
+  - `head` on the `SectionView` gives `{ at, state }`: when the head was last replaced (page clock, ms) and
+    the head request's state. A busy or failed head request keeps the old buckets.
+  - One head request per timeline: a newer call aborts the older one. A change of question drops it and
+    forgets the slid window.
 - The development server counts the requests the fake receives: `GET /__fake/counts` (`?reset=1` zeroes
   the counters).
 
 ### The field names of the range (`src/state/fieldnames.ts`)
 
 The query bar's name completion and the fields panel's "all fields" read one shared answer. Nobody calls
-`fields` another way. On the plugin, every `fields` call that reaches the present reads the not yet indexed
+`fields` another way, except for `useEverReceived(active)`. That hook asks whether this node ever received
+logs: one `fields` call over all time (from 1 s to now) with limit 1, only while `active`. It gives
+`unknown`, `received`, `never` or `failed`; an empty answer with issues is `failed`, not `never`. On the plugin, every `fields` call that reaches the present reads the not yet indexed
 records of every stream being written.
 
 - `useFieldNames(active)` returns a `FieldNamesView`:
@@ -189,6 +224,13 @@ parameter pushes, and replaces otherwise.
   returns to the range before.
 - `recordLink(id, t)`: the shared address with `rec` and `anchor=t:<ns>`, so the list still opens at the
   record's time when the record is gone. `addressStore().linkWith(patch)` is the general form.
+- `showServiceLogs(service)`: the logs view and `service.name in [service]` in one history step; `null` is
+  "no service name". `SERVICE_KEY` is the key.
+- `openAddressAsHistoryStep(address)`: opens a whole address (a saved search) as one step. The lab's
+  switches stay.
+- `setRangeAsHistoryStep(range)`, and `widenRangeAsHistoryStep(seconds)`: a relative range stays relative,
+  and an absolute one keeps its end.
+- `showView(main)` and `openListView(view | null)`: they replace the step.
 - `openConditionBuilder(key)`: a signal, not a parameter. The fields panel's "add a condition" asks the
   query bar to open its condition builder for `key` (a field path such as `attributes.http.method`).
 - The query bar listens with `onOpenConditionBuilder((key) => …)` in an effect, and returns the
@@ -196,6 +238,20 @@ parameter pushes, and replaces otherwise.
   when the bar subscribes. The bar then opens its builder with `key` chosen and the operator and value empty.
 - `addressStore().now()`: the page's clock in milliseconds. It is `fakenow` when set, else the real time.
   Use it instead of `Date.now()`.
+
+### Every call's outcome, page-wide (`src/api/calls.ts`, `src/state/connection.ts`)
+
+- Every call through `src/api/client.ts` reports its outcome to one store, `callOutcomes()`. This covers
+  questions in parts and single calls alike, so no feature wraps `fetch`.
+- `useConnection()` gives `{ reach, understanding }`:
+  - `reach`: the agent cannot be reached, refuses the token (missing or refused), times out (504), or
+    answers 502/503. Any answer clears it.
+  - `understanding`, per operation: an answer that is not JSON, or drift. Only a good answer of the same
+    operation clears it.
+  - Each trouble has the failure (its `kind` and details), `since`, `last` and `calls`.
+- Drift: in development every answer is checked against `wire.ts`. A mismatch is reported here as an
+  understanding trouble, and the answer is still used. Production builds do not check.
+- `retryAll()` re-asks every failed question in parts and every failed single call, at once.
 
 ### What the answers say about the query (`src/state/outcome.ts`)
 
@@ -239,6 +295,22 @@ parameter pushes, and replaces otherwise.
 - `rows` anchors take `inclusive` (`wire.ts`, `Anchor`): `true` puts the anchor row, or the rows of the
   instant, into the page, in the asked direction only. Absent, an `id` anchor is exclusive and a `time`
   anchor inclusive, as before. Two pages either side of one instant set `inclusive: false` on one side.
+
+### The registry of keys (`src/state/keys.ts`)
+
+- A feature registers the keys it handles while it is mounted: `useShortcuts(LIST)`, with `LIST` a module
+  constant of `{ keys, label, scope }`. Outside React, `registerShortcut(s)` returns the removal.
+- The page's sheet reads `useRegisteredShortcuts()`. `clashes(list)` finds two entries that act on one key
+  press.
+
+### Shared row helpers (`src/lib/row.ts`, `src/lib/otlp.ts`)
+
+- `serviceOf`, `messageOf` (the text message or `null`), `pairsOf`, `pairKeys` and `messageText` (the message
+  or `name=value` pairs).
+- `valuesAt` gives the values at a path, as sent. An empty scope name or version counts as none.
+  `valuesOrNone` gives `[null]` for none, for menus.
+- `rowText` gives the text of a copied row.
+- `otlpOf(row, resource, scope)` gives the record as OTLP JSON.
 
 ### Smaller pieces
 

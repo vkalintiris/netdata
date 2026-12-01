@@ -3,8 +3,14 @@
 
 import type { ComponentType } from 'react';
 
-/** The regions of the page (design 3), top to bottom; `services` replaces chart, fields, list and record when `main=services`. */
-export const SLOT_NAMES = ['bar', 'query', 'chart', 'fields', 'list', 'record', 'services'] as const;
+/**
+ * The regions of the page (design 3), top to bottom; `services` replaces chart, fields, list and record when
+ * `main=services`.
+ * - `tools`: actions at the end of the bar (buttons that open dialogs or views).
+ * - `notice`: page-level lines under the query bar (the connection, the empty state).
+ * - `listview`: views over the list; the one whose `view` equals the address's `lv` replaces the list.
+ */
+export const SLOT_NAMES = ['bar', 'tools', 'query', 'notice', 'chart', 'fields', 'list', 'listview', 'record', 'services'] as const;
 export type SlotName = (typeof SLOT_NAMES)[number];
 
 export interface SlotContribution {
@@ -12,6 +18,8 @@ export interface SlotContribution {
   /** Several features may share a slot (time, live and download in the bar): lower comes first. */
   order: number;
   Component: ComponentType;
+  /** `listview` only: the name that `lv` takes while this view is open (`openListView(name)`). */
+  view?: string;
 }
 
 export interface FeatureModule {

@@ -9,7 +9,7 @@ import { OPS, SET_OPS } from '../api/wire';
 export const ADDRESS_VERSION = 1;
 
 /** The features that own parameters. `lab` is the development switches of the fake plugin. */
-export type Owner = 'frame' | 'time' | 'query' | 'chart' | 'fields' | 'list' | 'record' | 'live' | 'lab';
+export type Owner = 'frame' | 'time' | 'query' | 'chart' | 'fields' | 'list' | 'record' | 'live' | 'services' | 'lab';
 
 export type HistoryMode = 'push' | 'replace';
 
@@ -168,6 +168,17 @@ const list = <O extends Owner>(owner: O, history: HistoryMode, dflt: string[] = 
     equals: sameList,
   });
 
+/** A list whose entries may be `null` ("no value"), in one parameter with the conditions' escaping. */
+const nullableList = <O extends Owner>(owner: O, history: HistoryMode) =>
+  param<(string | null)[], O>({
+    owner,
+    history,
+    default: [],
+    encode: (v) => (v.length === 0 ? [] : [v.map((x) => (x === null ? NULL_TOKEN : escapeToken(x))).join(',')]),
+    decode: (r) => (r[0] === undefined ? [] : splitTokens(r[0])),
+    equals: (a, b) => a.length === b.length && a.every((x, i) => x === b[i]),
+  });
+
 // ---------------------------------------------------------------------------
 // The schema
 
@@ -183,6 +194,8 @@ export const PINNED_DEFAULT = [
 export const PARAMS = {
   // frame: which view fills the main area, the logs or services at a glance (design 3.11)
   main: choice('frame', 'replace', ['logs', 'services'] as const, 'logs'),
+  /** A view over the list that replaces it while open (the `listview` slot's `view` name), or `null`. */
+  lv: nullableText('frame', 'replace'),
   // time
   range: param<Range, 'time'>({
     owner: 'time',
@@ -222,6 +235,12 @@ export const PARAMS = {
   rec: nullableText('record', 'replace'),
   /** The "around this record" view; its format belongs to the record feature. */
   around: nullableText('record', 'replace'),
+  // services at a glance
+  ss: choice('services', 'replace', ['volume', 'name'] as const, 'volume'),
+  sd: choice('services', 'replace', ['desc', 'asc'] as const, 'desc'),
+  sq: text('services', 'replace'),
+  /** Expanded rows by service name; `null` is the row of records with no service name. */
+  sx: nullableList('services', 'replace'),
   // lab: the fake plugin's switches, development only
   fake: text('lab', 'replace', 'default'),
   seed: text('lab', 'replace', '1'),

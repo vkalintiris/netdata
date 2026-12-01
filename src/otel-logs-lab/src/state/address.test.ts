@@ -170,3 +170,12 @@ describe('the store', () => {
     expect(s.get().address.q).toBe('');
   });
 });
+
+describe('round 4 parameters', () => {
+  it('round-trips the services view and the view over the list, "no service name" included', async () => {
+    const { decodeAddress, encodeAddress, defaults } = await import('./address');
+    const a = { ...defaults(), lv: 'similar', ss: 'name' as const, sd: 'asc' as const, sq: 'a,b!', sx: ['api', null, 'x,y', ''] };
+    expect(decodeAddress(encodeAddress(a)).address).toEqual(a);
+    expect(encodeAddress(defaults())).toBe('?v=1');
+  });
+});

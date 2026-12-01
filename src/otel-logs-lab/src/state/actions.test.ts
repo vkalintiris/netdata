@@ -1,7 +1,20 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { decodeAddress } from './address';
-import { onOpenConditionBuilder, openConditionBuilder, openListAt, recordLink, showTraceLogs, zoomAsHistoryStep } from './actions';
+import {
+  onOpenConditionBuilder,
+  openAddressAsHistoryStep,
+  openConditionBuilder,
+  openListAt,
+  openListView,
+  recordLink,
+  setRangeAsHistoryStep,
+  showServiceLogs,
+  showTraceLogs,
+  showView,
+  widenRangeAsHistoryStep,
+  zoomAsHistoryStep,
+} from './actions';
 import { addressStore } from './store';
 
 function at(search: string) {
@@ -69,3 +82,53 @@ describe('named actions', () => {
     expect(seen).toEqual(['attributes.a', 'attributes.b']);
   });
 });
+
+describe('named actions, round 4', () => {
+  it('logs of a service: the logs view and the service condition in one history step', () => {
+    at('?v=1&main=services&w=in,level,error');
+    modes = [];
+    showServiceLogs(null);
+    expect(modes).toEqual(['push']);
+    expect(address().main).toBe('logs');
+    expect(address().w).toEqual([
+      { key: 'level', op: 'in', values: ['error'] },
+      { key: 'resource.attributes.service.name', op: 'in', values: [null] },
+    ]);
+  });
+
+  it('opens a saved address as one step and leaves the lab switches alone', () => {
+    const saved = { ...decodeAddress('?v=1&q=saved&range=2h&by=service&fake=small').address };
+    openAddressAsHistoryStep(saved);
+    expect(modes).toEqual(['push']);
+    expect(address()).toMatchObject({ q: 'saved', range: { kind: 'relative', seconds: 7200 }, by: 'service', fake: 'default' });
+  });
+
+  it('sets and widens the range as history steps', () => {
+    setRangeAsHistoryStep({ kind: 'absolute', after: 100, before: 200 });
+    widenRangeAsHistoryStep(1000);
+    expect(modes).toEqual(['push', 'push']);
+    expect(address().range).toEqual({ kind: 'absolute', after: -800, before: 200 });
+    setRangeAsHistoryStep({ kind: 'relative', seconds: 60 });
+    widenRangeAsHistoryStep(3600);
+    expect(address().range).toEqual({ kind: 'relative', seconds: 3600 });
+  });
+
+  it('switches the view and opens a view over the list, replacing the step', () => {
+    showView('services');
+    openListView('similar');
+    expect(modes).toEqual(['replace', 'replace']);
+    expect(address()).toMatchObject({ main: 'services', lv: 'similar' });
+    openListView(null);
+    expect(address().lv).toBeNull();
+  });
+
+  it('keeps the notice about an unreadable address until it is dismissed', () => {
+    at('?v=1&range=nonsense');
+    expect(addressStore().get().problems.length).toBe(1);
+    openListAt('t:1');
+    expect(addressStore().get().problems.length).toBe(1);
+    addressStore().dismissProblems();
+    expect(addressStore().get().problems).toEqual([]);
+  });
+});
+

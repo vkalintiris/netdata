@@ -1,0 +1,23 @@
+// @vitest-environment jsdom
+import { describe, expect, it } from 'vitest';
+import { setThemeChoice } from '../app/theme';
+import { focusRegion, openFieldsDrawer, toggleFieldsDrawer } from './frame';
+
+describe('the frame, operated from outside', () => {
+  it('moves the focus to a region that is on the page', () => {
+    document.body.innerHTML = '<div data-region="list" tabindex="-1"></div>';
+    expect(focusRegion('list')).toBe(true);
+    expect(document.activeElement?.getAttribute('data-region')).toBe('list');
+    expect(focusRegion('record')).toBe(false);
+  });
+
+  it('toggles the drawer and forgets a theme choice', () => {
+    openFieldsDrawer(false);
+    toggleFieldsDrawer();
+    toggleFieldsDrawer();
+    setThemeChoice('dark');
+    expect(localStorage.getItem('otel-logs-lab.theme')).toBe('dark');
+    setThemeChoice('system');
+    expect(localStorage.getItem('otel-logs-lab.theme')).toBeNull();
+  });
+});
