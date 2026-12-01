@@ -107,11 +107,11 @@ pub mod registry;
 
 pub use error::Error;
 pub use index_reader::{
-    BitmapFilter, CompiledTracePlan, DecodedChunks, FileQuery, GroupCondition, IdColumnKind,
-    IndexReader, MetaReader, NumberCmp, NumberValue, PartEvidence, PlanMatcher, PlanTerm,
-    PlanValueTest, PositionSet, RollupEvidence, RollupRefOutcome, RollupRefResolver, ScanLimits,
-    ScanWork, Trace, TraceEvent, TraceFileSession, TraceLink, TracePlan, TraceSpan, ValueClasses,
-    numeric_token_matches,
+    BitmapFilter, CompiledTracePlan, DecodedChunks, FieldCounts, FileQuery, GroupCondition,
+    IdColumnKind, IndexReader, MetaReader, NumberCmp, NumberValue, PartEvidence, PlanMatcher,
+    PlanTerm, PlanValueTest, PositionSet, RollupEvidence, RollupRefOutcome, RollupRefResolver,
+    ScanLimits, ScanWork, Trace, TraceEvent, TraceFileSession, TraceLink, TracePlan, TraceSpan,
+    ValueClasses, ValueCounts, numeric_token_matches,
 };
 pub use index_writer::IndexWriter;
 pub use kv_interner::KvSlot;
