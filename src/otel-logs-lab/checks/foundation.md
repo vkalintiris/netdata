@@ -81,6 +81,13 @@ contents, also when features fill the slots.
      by itself.
    - Each time, no part shows a number from an earlier scenario.
 
+4. Open `BASE/__fake/counts?reset=1`, then `BASE/?v=1&probe=1&fake=failing&fail=http500&fakenow=1796020496789&range=1795761296-1796020497`,
+   and wait 30 seconds.
+   - The list reads "failed: The agent answered HTTP 500 …" with Retry.
+   - `BASE/__fake/counts` shows `stats.first` at 5, and `rows` and `fields` at 5 or 6 (strict mode may add
+     an aborted first request). After ten more seconds, the numbers have not grown: automatic retries stop
+     after five attempts.
+
 ## 6. Values, menus and the record
 
 1. Open `BASE/?v=1&probe=1&fakenow=1796020496789&range=1795761296-1796020497&open=resource.attributes.host.name`.

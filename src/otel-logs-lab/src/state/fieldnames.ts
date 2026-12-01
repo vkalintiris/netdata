@@ -212,23 +212,26 @@ const PENDING: Omit<FieldNamesView, 'question'> = {
   retry: () => {},
 };
 const pendings = new Map<string, FieldNamesView>();
+const noSubscribe = () => () => {};
+const NO_VIEW: FieldNamesView = { ...PENDING, question: null };
+const noView = () => NO_VIEW;
 
 /**
  * The field names of the current range. `active` false reads what is there without asking (the query bar
  * before its first use); true asks if nobody has.
  */
 export function useFieldNames(active = true): FieldNamesView {
+  // Without a provider (a feature's test mounting a shared piece alone), nothing is asked and no names show.
   const store = useContext(StoreContext);
-  if (!store) throw new Error('useFieldNames needs a FieldNamesProvider above it');
-  useEffect(() => (active ? store.need() : undefined), [store, active]);
-  const view = useSyncExternalStore(store.subscribe, store.get, store.get);
+  useEffect(() => (active && store ? store.need() : undefined), [store, active]);
+  const view = useSyncExternalStore(store?.subscribe ?? noSubscribe, store?.get ?? noView, store?.get ?? noView);
   const question = questionKey('fields', fieldNamesRequest(useQuery()));
-  if (view.question === question) return view;
+  if (store && view.question === question) return view;
   // Between a change of range and the store's update, the old names are not shown.
   let p = pendings.get(question);
   if (!p) {
     pendings.clear();
-    pendings.set(question, (p = { ...PENDING, question, state: active ? { kind: 'loading' } : { kind: 'idle' } }));
+    pendings.set(question, (p = { ...PENDING, question, state: active && store ? { kind: 'loading' } : { kind: 'idle' } }));
   }
   return p;
 }

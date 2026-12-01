@@ -6,7 +6,9 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Transport } from './client';
 import { SettledCache, questionKey, statsSpec } from './parts';
-import { PartsEnvProvider, useParts } from './useParts';
+import { PartsEnvProvider, useParts, useSingleCall, type SingleCallView } from './useParts';
+import { ApiError } from './client';
+import type { RecordAnswer } from './wire';
 import type { Requests, StatsAnswer } from './wire';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -65,5 +67,31 @@ describe('useParts', () => {
       expect(s.total === 7 || s.total === 99).toBe(false);
     }
     expect(seen[seen.length - 1]).toMatchObject({ asked: questionKey('stats', request(1300)), total: 3 });
+  });
+});
+
+describe('useSingleCall', () => {
+  it('answers, never shows an older request\'s answer, and retries a failure on demand', async () => {
+    const answers = new Map<string, (a: RecordAnswer | Error) => void>();
+    const transport = ((_op: string, req: { id: string }) =>
+      new Promise((resolve, reject) => answers.set(req.id, (a) => (a instanceof Error ? reject(a) : resolve(a))))) as unknown as Transport;
+    let seen: SingleCallView<RecordAnswer> = { kind: 'idle' };
+    function Probe({ id }: { id: string }) {
+      seen = useSingleCall('record', { op: 'record', id });
+      return null;
+    }
+    const env = { transport, cache: new SettledCache() };
+    const show = (id: string) => act(() => root.render(<PartsEnvProvider env={env}><Probe id={id} /></PartsEnvProvider>));
+    await show('a');
+    expect(seen.kind).toBe('loading');
+    await show('b');
+    await act(async () => answers.get('a')!({ gone: true }));
+    expect(seen.kind).toBe('loading');
+    await act(async () => answers.get('b')!(new ApiError({ kind: 'rejected', error: { code: 'invalid_id', message: 'no', at: '/id' } })));
+    expect(seen).toMatchObject({ kind: 'failed', message: 'no (at /id)' });
+    await act(async () => (seen as Extract<SingleCallView<RecordAnswer>, { kind: 'failed' }>).retry());
+    expect(seen.kind).toBe('loading');
+    await act(async () => answers.get('b')!({ gone: true }));
+    expect(seen).toEqual({ kind: 'done', data: { gone: true } });
   });
 });

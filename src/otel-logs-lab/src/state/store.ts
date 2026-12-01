@@ -1,7 +1,7 @@
 // The address as the page's state: read from `location`, written with `history`, and the one place that
 // resolves a relative range to absolute seconds, once per question (design 2.1, 3.9).
 
-import { useCallback, useSyncExternalStore } from 'react';
+import { useCallback, useRef, useSyncExternalStore } from 'react';
 import {
   changeOf,
   decodeAddress,
@@ -81,11 +81,27 @@ export class AddressStore {
 
   /** Writes parameters of one owner. A change of range, conditions or text adds a history step. */
   set<O extends Owner>(owner: O, patch: Partial<OwnParams<O>>): void {
-    for (const k of Object.keys(patch) as ParamName[])
-      if (PARAMS[k].owner !== owner) throw new Error(`${owner} may not write ${k}: it belongs to ${PARAMS[k].owner}`);
-    const next: Address = { ...this.state.address, ...patch };
+    this.setMany({ [owner]: patch } as ManyPatch);
+  }
+
+  /**
+   * Writes several owners' parameters as one history step: it pushes when any changed parameter pushes,
+   * and replaces otherwise. For named actions that cross owners (`state/actions.ts`).
+   */
+  setMany(patches: ManyPatch): void {
+    let next: Address = this.state.address;
+    for (const [owner, patch] of Object.entries(patches) as [Owner, Record<string, unknown> | undefined][]) {
+      if (!patch) continue;
+      for (const k of Object.keys(patch) as ParamName[])
+        if (PARAMS[k].owner !== owner) throw new Error(`${owner} may not write ${k}: it belongs to ${PARAMS[k].owner}`);
+      next = { ...next, ...patch };
+    }
     const { changed, mode } = changeOf(this.state.address, next);
     if (!mode) return;
+    // Unchanged parameters keep their values' identity, so that readers of them alone do not re-render.
+    const kept: Record<string, unknown> = { ...this.state.address };
+    for (const k of changed) kept[k] = next[k];
+    next = kept as Address;
     const rangeChanged = changed.includes('range') || changed.includes('fakenow');
     const now = this.nowFor(next);
     this.state = {
@@ -110,10 +126,24 @@ export class AddressStore {
     return encodeAddress(linkAddress(this.state.address, this.state.resolvedAt, anchor), this.state.unknown);
   }
 
+  /** The shared address with some parameters set (a link to a record: `rec` and the list's anchor). */
+  linkWith(patch: Partial<Address>): string {
+    const linked = linkAddress(this.state.address, this.state.resolvedAt);
+    return encodeAddress({ ...linked, ...patch }, this.state.unknown);
+  }
+
+  /** The page's clock in milliseconds: the fake plugin's frozen `fakenow` when set, else the real time. */
+  now(): number {
+    return this.nowFor(this.state.address);
+  }
+
   private emit() {
     for (const l of [...this.listeners]) l();
   }
 }
+
+/** Patches per owner, each limited to that owner's parameters. */
+export type ManyPatch = { [O in Owner]?: Partial<OwnParams<O>> };
 
 let store: AddressStore | null = null;
 
@@ -132,13 +162,42 @@ export function useAddress(): Address {
   return useAddressState().address;
 }
 
-/** A feature's own parameters and a writer for them only. */
+/**
+ * Some parameters, read-only; re-renders only when one of them changes (a write of `anchor` does not
+ * re-render a reader of `rec`). The result keeps its identity while they are unchanged.
+ */
+export function useAddressParams<K extends ParamName>(...names: K[]): Pick<Address, K> {
+  const s = addressStore();
+  const key = names.join(',');
+  const cache = useRef<{ key: string; a: Address; v: Pick<Address, K> } | null>(null);
+  const get = () => {
+    const a = s.get().address;
+    const c = cache.current;
+    if (c && c.key === key && c.a === a) return c.v;
+    if (c && c.key === key && names.every((n) => Object.is(c.v[n], a[n]))) {
+      cache.current = { key, a, v: c.v };
+      return c.v;
+    }
+    const v = {} as Pick<Address, K>;
+    for (const n of names) v[n] = a[n];
+    cache.current = { key, a, v };
+    return v;
+  };
+  return useSyncExternalStore(s.subscribe, get, get);
+}
+
+/** One parameter, read-only; re-renders only when it changes. */
+export function useAddressParam<K extends ParamName>(name: K): Address[K] {
+  return useAddressParams(name)[name];
+}
+
+const ownNames = (owner: Owner) => (Object.keys(PARAMS) as ParamName[]).filter((k) => PARAMS[k].owner === owner);
+
+/** A feature's own parameters and a writer for them only; re-renders only when they change. */
 export function useOwnParams<O extends Owner>(owner: O): [OwnParams<O>, (patch: Partial<OwnParams<O>>) => void] {
-  const address = useAddress();
-  const own = {} as Record<string, unknown>;
-  for (const k of Object.keys(PARAMS) as ParamName[]) if (PARAMS[k].owner === owner) own[k] = address[k];
+  const own = useAddressParams(...ownNames(owner));
   const set = useCallback((patch: Partial<OwnParams<O>>) => addressStore().set(owner, patch), [owner]);
-  return [own as OwnParams<O>, set];
+  return [own as unknown as OwnParams<O>, set];
 }
 
 export type { ParamsOf };

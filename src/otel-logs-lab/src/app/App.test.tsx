@@ -2,6 +2,23 @@
 // The whole page in a DOM emulation, with the fake plugin answering in-process through the page's client:
 // the frame and its slots, parts adding up to the truth, a changed question, the address, busy and failures.
 
+import { vi } from 'vitest';
+
+// jsdom has no matchMedia, and libraries of the features (uPlot) call it when imported: stub it first.
+vi.hoisted(() => {
+  if (typeof window !== 'undefined' && !window.matchMedia)
+    window.matchMedia = ((query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    })) as unknown as typeof window.matchMedia;
+});
+
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
@@ -15,9 +32,25 @@ import { App } from './App';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+// The page's tests wait on real answers; a loaded machine must not turn slow into failed.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 const NOW = Date.UTC(2026, 10, 30, 12, 34, 56, 789);
 const NOW_S = Math.floor(NOW / 1000);
 const days = (n: number) => `${NOW_S - n * 86400}-${NOW_S + 1}`;
+
+/** When set, continuations wait here until the test opens it: the test, not the timing, orders events. */
+let gate: { promise: Promise<void>; open: () => void } | null = null;
+
+function closeGate() {
+  let open!: () => void;
+  const promise = new Promise<void>((r) => (open = r));
+  gate = { promise, open };
+}
+
+/** When on, each `stats` continuation waits for the test to release it: one part at a time. */
+let holdParts = false;
+const held: (() => void)[] = [];
 
 /** Requests seen by the fake, with whether they were aborted. */
 const calls: { body: Record<string, unknown>; signal: AbortSignal | null | undefined }[] = [];
@@ -29,6 +62,8 @@ beforeAll(() => {
       const h = new Headers(init?.headers);
       const body = JSON.parse(String(init?.body));
       calls.push({ body, signal: init?.signal });
+      if (gate && body.next !== undefined) await gate.promise;
+      if (holdParts && body.op === 'stats' && body.next !== undefined) await new Promise<void>((r) => held.push(r));
       const reply = handle(body, {
         scenario: (h.get(FAKE_HEADERS.scenario) ?? 'default') as Scenario,
         seed: Number(h.get(FAKE_HEADERS.seed) ?? 1),
@@ -61,6 +96,10 @@ async function open(params: Record<string, string | string[]>) {
 }
 
 afterEach(async () => {
+  gate?.open();
+  gate = null;
+  holdParts = false;
+  for (const r of held.splice(0)) r();
   await act(async () => root?.unmount());
   el.remove();
   calls.length = 0;
@@ -69,7 +108,7 @@ afterEach(async () => {
 const q = (id: string) => el.querySelector(`[data-testid="${id}"]`) as HTMLElement | null;
 const stateOf = (id: string) => q(`${id}-state`)?.dataset.state;
 
-async function until(cond: () => boolean, what: string, ms = 10_000) {
+async function until(cond: () => boolean, what: string, ms = 30_000) {
   const end = Date.now() + ms;
   while (!cond()) {
     if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
@@ -87,17 +126,17 @@ describe('the page', () => {
   });
 
   it('adds parts up to the truth, the total only growing', async () => {
+    // Parts are released one at a time, so each total is on the page before the next part exists.
+    holdParts = true;
     await open({ range: days(3) });
-    // Every change of the total is recorded, however fast the parts arrive.
     const totals: number[] = [];
-    const chart = q('chart-probe')!;
-    const watch = new MutationObserver(() => {
-      const t = chart.dataset.total;
-      if (t && Number(t) !== totals[totals.length - 1]) totals.push(Number(t));
-    });
-    watch.observe(chart, { attributes: true, attributeFilter: ['data-total'] });
-    await until(done('chart'), 'the chart');
-    watch.disconnect();
+    for (;;) {
+      await until(() => held.length > 0 || done('chart')(), 'a part');
+      const t = Number(q('chart-probe')!.dataset.total);
+      if (t !== totals[totals.length - 1]) totals.push(t);
+      if (done('chart')()) break;
+      await act(async () => held.shift()!());
+    }
     const request = JSON.parse(q('chart-probe')!.dataset.request!);
     const t = truth({ scenario: 'default', seed: 1, nowMs: NOW }, request);
     expect(totals.length).toBeGreaterThan(2);
@@ -107,10 +146,15 @@ describe('the page', () => {
   });
 
   it('aborts a changed question and never shows its answer', async () => {
+    // The old question's continuations are held, so the change certainly comes while it is running.
+    closeGate();
     await open({ range: days(3) });
     await until(() => (q('chart-probe')?.dataset.total ?? '') !== '', 'a first part');
     const old = q('chart-probe')!.dataset.question;
     await act(async () => addressStore().set('query', { q: 'timeout' }));
+    // The new question's continuations may now go on; the held one was aborted.
+    gate!.open();
+    gate = null;
     await until(() => {
       expect(q('chart-probe')!.dataset.question).not.toBe(old);
       return done('chart')();

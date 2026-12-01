@@ -1,0 +1,49 @@
+// @vitest-environment jsdom
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { describe, expect, it, vi } from 'vitest';
+import { ValueMenu } from './ValueMenu';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+async function openMenu(node: React.ReactNode): Promise<string[]> {
+  const el = document.createElement('div');
+  document.body.append(el);
+  const root = createRoot(el);
+  await act(async () => root.render(node));
+  const trigger = el.querySelector('button')!;
+  // Radix opens on a pointer press or on Enter.
+  await act(async () => {
+    trigger.focus();
+    trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  });
+  const items = [...document.querySelectorAll('[role="menuitem"]')].map((i) => i.textContent ?? '');
+  await act(async () => root.unmount());
+  el.remove();
+  return items;
+}
+
+describe('the value menu', () => {
+  it('offers only Copy for values that are not query keys', async () => {
+    expect(await openMenu(<ValueMenu fieldKey="time" value="2026-11-30 08:34:56.123" actions="copy"><button type="button">t</button></ValueMenu>)).toEqual(['Copy']);
+  });
+
+  it('offers the query actions for a value of a key', async () => {
+    const items = await openMenu(<ValueMenu fieldKey="attributes.a" value="x"><button type="button">x</button></ValueMenu>);
+    expect(items.slice(0, 4)).toEqual(['Include', 'Exclude', 'Only this', 'Copy value']);
+  });
+
+  it('opens at a point when the caller says so, and says when it closes', async () => {
+    const el = document.createElement('div');
+    document.body.append(el);
+    const root = createRoot(el);
+    const onOpenChange = vi.fn();
+    await act(async () => root.render(<ValueMenu fieldKey="attributes.a" value="x" open at={{ x: 40, y: 50 }} onOpenChange={onOpenChange} />));
+    const items = [...document.querySelectorAll('[role="menuitem"]')].map((i) => i.textContent ?? '');
+    expect(items.slice(0, 4)).toEqual(['Include', 'Exclude', 'Only this', 'Copy value']);
+    await act(async () => document.querySelector('[role="menu"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    await act(async () => root.unmount());
+    el.remove();
+  });
+});

@@ -15,6 +15,10 @@ export default tseslint.config(
       ...reactHooks.configs.recommended.rules,
       '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_', varsIgnorePattern: '^_' }],
       '@typescript-eslint/no-non-null-assertion': 'off',
+      // `react-hooks/incompatible-library` stays on: it warns that the React Compiler skips a component
+      // calling a hook such as TanStack's `useVirtualizer`. The lab does not run the compiler, so each such
+      // call disables it on its own line (`// eslint-disable-next-line react-hooks/incompatible-library`);
+      // turning it off here would make those lines unused directives, which fail the lint.
     },
   },
   {

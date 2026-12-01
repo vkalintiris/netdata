@@ -7,29 +7,93 @@ import type { ReactNode } from 'react';
 import { shortName } from '../lib/fieldpath';
 import { useQueryModel } from '../state/query';
 import { useOwnParams } from '../state/store';
+import { usePinToggle } from '../state/pins';
 import { Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger } from './ui/Menu';
 
-export function ValueMenu({
+/** Opening the menu from outside: controlled, and at a point instead of at a trigger. */
+export interface MenuOpening {
+  /** Controlled opening; leave both out for a menu that opens from its trigger. */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  /**
+   * Opens at a point of the viewport (a right-click, a keyboard command on a row): the menu is placed at an
+   * invisible trigger there, and `children` are not needed.
+   */
+  at?: { x: number; y: number };
+}
+
+export function ValueMenu(
+  props: {
+    fieldKey: string;
+    /** `undefined` when the menu is about the field alone (a field name in the panel). */
+    value?: string | null;
+    children?: ReactNode;
+    fieldActions?: boolean;
+    /**
+     * `copy`: only "Copy", for values that are not query keys (times, flags). `fieldKey` is then only the
+     * menu's label.
+     */
+    actions?: 'all' | 'copy';
+  } & MenuOpening,
+) {
+  if (props.actions === 'copy') return <CopyMenu {...props} label={props.fieldKey} value={props.value ?? null} />;
+  return <FullMenu {...props} />;
+}
+
+/** The trigger: the caller's element, or an invisible point at `at`. */
+function Trigger({ children, at }: { children?: ReactNode; at?: { x: number; y: number } }) {
+  if (at)
+    return (
+      <MenuTrigger asChild>
+        <span aria-hidden style={{ position: 'fixed', left: at.x, top: at.y, width: 1, height: 1, pointerEvents: 'none' }} />
+      </MenuTrigger>
+    );
+  return <MenuTrigger asChild>{children}</MenuTrigger>;
+}
+
+/** The copy-only form: no query model, no address. */
+function CopyMenu({ label, value, children, open, onOpenChange, at }: { label: string; value: string | null; children?: ReactNode } & MenuOpening) {
+  return (
+    <Menu open={open} onOpenChange={onOpenChange}>
+      <Trigger at={at}>{children}</Trigger>
+      <MenuContent label={`Actions for ${label}`}>
+        <MenuLabel>
+          {label}
+          {value !== null ? ` = ${value}` : ''}
+        </MenuLabel>
+        <MenuItem disabled={value === null} onSelect={() => void navigator.clipboard?.writeText(value ?? '')}>
+          Copy
+        </MenuItem>
+      </MenuContent>
+    </Menu>
+  );
+}
+
+function FullMenu({
   fieldKey,
   value,
   children,
   fieldActions = true,
+  open,
+  onOpenChange,
+  at,
 }: {
   fieldKey: string;
-  /** `undefined` when the menu is about the field alone (a field name in the panel). */
   value?: string | null;
-  children: ReactNode;
+  children?: ReactNode;
   fieldActions?: boolean;
-}) {
+} & MenuOpening) {
   const model = useQueryModel();
   const [fields, setFields] = useOwnParams('fields');
   const [list, setList] = useOwnParams('list');
+  // The panel's rule: pinning while the defaults stand keeps only the defaults the range has.
+  const togglePin = usePinToggle();
   const hasValue = value !== undefined;
   const shown = value === null ? 'no value' : value;
   const toggle = (xs: string[], x: string) => (xs.includes(x) ? xs.filter((y) => y !== x) : [...xs, x]);
   return (
-    <Menu>
-      <MenuTrigger asChild>{children}</MenuTrigger>
+    <Menu open={open} onOpenChange={onOpenChange}>
+      <Trigger at={at}>{children}</Trigger>
       <MenuContent label={`Actions for ${shortName(fieldKey)}`}>
         <MenuLabel>
           {shortName(fieldKey)}
@@ -50,7 +114,7 @@ export function ValueMenu({
         {fieldActions ? (
           <>
             <MenuSeparator />
-            <MenuItem onSelect={() => setFields({ pin: toggle(fields.pin, fieldKey) })}>
+            <MenuItem onSelect={() => togglePin(fieldKey)}>
               {fields.pin.includes(fieldKey) ? 'Unpin' : 'Pin'}
             </MenuItem>
             <MenuItem onSelect={() => setList({ cols: toggle(list.cols, fieldKey) })}>
