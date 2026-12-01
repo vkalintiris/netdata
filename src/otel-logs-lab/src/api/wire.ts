@@ -112,7 +112,12 @@ export type Level = RecognisedLevel | 'unknown' | null;
 
 export type Direction = 'backward' | 'forward';
 
-export type Anchor = { id: string } | { time: NanosText };
+/**
+ * Where a page starts. `inclusive` says whether the anchor row (or the rows of the instant) are part of this
+ * page, in the asked direction only; absent, an `id` anchor is exclusive and a `time` anchor inclusive. So
+ * two pages either side of one anchor take its rows once by setting `inclusive` on one side.
+ */
+export type Anchor = ({ id: string } | { time: NanosText }) & { inclusive?: boolean };
 
 export interface RowsRequest {
   op: 'rows';
@@ -197,6 +202,8 @@ export interface Bucket {
   by?: Count[];
   /** Records of files in which the `by` field has too many values to count. */
   uncounted?: number;
+  /** Records whose value of `by` is not among the values the answer lists (at most 200 per call). */
+  unlisted?: number;
 }
 
 export interface TimelineAnswer {

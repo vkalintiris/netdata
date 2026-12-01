@@ -163,7 +163,7 @@ const rowsAnswer: Check = (v, p, o) => {
   });
 };
 
-const bucket = obj({ start: num, end: num, count, 'by?': arr(valueCount), 'uncounted?': count });
+const bucket = obj({ start: num, end: num, count, 'by?': arr(valueCount), 'uncounted?': count, 'unlisted?': count });
 
 const values = by('countable', {
   true: obj({ key: str, countable: literal(true), matches: count, null: count, values: arr(valueCount), truncated: bool }),
