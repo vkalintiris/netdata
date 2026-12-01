@@ -96,7 +96,7 @@ const valueCount = tuple(nullable(str), count);
 const issue = by('kind', {
   source_failed: obj({ kind: literal('source_failed'), files: count, 'detail?': str }),
   uncounted: obj({ kind: literal('uncounted'), key: str, records: count, files: count }),
-  remote_unavailable: obj({ kind: literal('remote_unavailable'), files: count }),
+  remote_unavailable: obj({ kind: literal('remote_unavailable'), files: count, 'detail?': str }),
   budget: obj({ kind: literal('budget'), 'detail?': str }),
 });
 
@@ -179,13 +179,15 @@ const statsAnswer = obj({
 const fieldsAnswer = obj({
   fields: arr(
     obj({
-      path: str,
-      kinds: arr(literal('string', 'int', 'double', 'bool', 'bytes')),
-      class: literal('few', 'many'),
+      key: str,
+      kinds: arr(literal('null', 'bool', 'int', 'double', 'str', 'bytes', 'empty_kvlist', 'empty_array')),
+      class: literal('low', 'mid', 'high'),
       services: count,
     }),
   ),
   services: count,
+  matched: count,
+  truncated: bool,
   status,
 });
 

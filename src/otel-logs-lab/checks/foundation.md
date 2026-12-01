@@ -105,3 +105,19 @@ contents, also when features fill the slots.
      The bar and the query bar stay. The address gains `main=services`, and Back does not undo it.
 2. Click "Logs".
    - The logs view returns.
+
+## 8. One `stats` request per question
+
+1. Open `BASE/__fake/counts?reset=1`, then
+   `BASE/?v=1&probe=1&fakenow=1796020496789&range=1795761296-1796020497&open=resource.attributes.host.name&open=level`,
+   and wait until the chart and both opened fields read complete or incomplete.
+   - `BASE/__fake/counts` shows `"stats":{"first":1,…}`: the chart and both fields were served by one
+     request (its continuations are counted apart).
+2. In the fields panel, open one more field (its menu, "Open its values").
+   - `stats.first` is now 2: the new field asked with a request of its own.
+3. Click the `24h` preset.
+   - `stats.first` grows by exactly 1: the new question asked the chart and the three fields together.
+4. Open `BASE/__fake/counts?reset=1`, then the link of step 1. When it has loaded, type `timeout` in the
+   free text and press Enter, and wait for the chart.
+   - `fields.first` did not grow with the text: the names are asked once per range and service conditions.
+     (In development builds React's strict mode may show 2 for the first load: the first request is aborted.)

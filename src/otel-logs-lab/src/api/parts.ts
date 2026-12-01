@@ -230,34 +230,44 @@ export const statsSpec: PartSpec<'stats', StatsAcc> = {
   narrow: (r, w) => ({ ...r, query: { ...r.query, after: w.after, before: w.before } }),
 };
 
-// fields: per path, kinds are joined and the highest class and service count kept.
+// fields: per key, kinds are joined and the highest class and service count kept.
 
 export interface FieldsAcc {
   fields: FieldInfo[];
   services: number;
+  /** The largest `matched` of the parts (names are not counted twice across parts). */
+  matched: number;
+  truncated: boolean;
 }
+
+const CLASS_RANK: Record<FieldInfo['class'], number> = { low: 0, mid: 1, high: 2 };
 
 export const fieldsSpec: PartSpec<'fields', FieldsAcc> = {
   op: 'fields',
-  empty: () => ({ fields: [], services: 0 }),
+  empty: () => ({ fields: [], services: 0, matched: 0, truncated: false }),
   add(acc, answer) {
-    const m = new Map(acc.fields.map((f) => [f.path, f]));
+    const m = new Map(acc.fields.map((f) => [f.key, f]));
     for (const f of answer.fields) {
-      const prev = m.get(f.path);
+      const prev = m.get(f.key);
       m.set(
-        f.path,
+        f.key,
         prev
           ? {
-              path: f.path,
+              key: f.key,
               kinds: [...new Set([...prev.kinds, ...f.kinds])],
-              class: prev.class === 'many' || f.class === 'many' ? 'many' : 'few',
+              class: CLASS_RANK[f.class] > CLASS_RANK[prev.class] ? f.class : prev.class,
               services: Math.max(prev.services, f.services),
             }
           : f,
       );
     }
-    const fields = [...m.values()].sort((a, b) => b.services - a.services || (a.path < b.path ? -1 : 1));
-    return { fields, services: Math.max(acc.services, answer.services) };
+    const fields = [...m.values()].sort((a, b) => b.services - a.services || (a.key < b.key ? -1 : 1));
+    return {
+      fields,
+      services: Math.max(acc.services, answer.services),
+      matched: Math.max(acc.matched, answer.matched),
+      truncated: acc.truncated || answer.truncated,
+    };
   },
   window: (r) => ({ after: r.after, before: r.before }),
 };

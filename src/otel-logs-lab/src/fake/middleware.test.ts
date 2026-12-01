@@ -80,6 +80,13 @@ describe('the fake over HTTP', () => {
   for (const [fail, kind] of Object.entries(failures))
     it(`fails as ${fail}`, async () => expect((await failureOf('failing', fail)).kind).toBe(kind));
 
+  it('counts the requests it receives, first requests apart from continuations', async () => {
+    await globalThis.fetch(`${base}/__fake/counts?reset=1`);
+    await callFunction('fields', fieldsReq, { headers: headers('small') });
+    await callFunction('fields', { ...fieldsReq, next: { edge: 1 } } as typeof fieldsReq, { headers: headers('small') }).catch(() => {});
+    expect(await (await globalThis.fetch(`${base}/__fake/counts`)).json()).toEqual({ fields: { first: 1, continued: 1 } });
+  });
+
   it('answers 404 for another Function and leaves other paths alone', async () => {
     expect((await globalThis.fetch(`${base}/api/v3/function?function=other`, { method: 'POST', body: '{}' })).status).toBe(404);
     expect((await globalThis.fetch(`${base}/index.html`)).status).toBe(404);

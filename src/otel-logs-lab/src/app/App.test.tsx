@@ -168,6 +168,21 @@ describe('the page', () => {
       if (!fail) expect(Number(q('chart-probe')!.dataset.total)).toBeGreaterThan(0);
     });
 
+  it('sends one stats request per question for the chart and the opened fields', async () => {
+    await open({ fake: 'small', range: days(1), open: ['resource.attributes.host.name', 'level'] });
+    await until(done('chart'), 'the chart');
+    await until(() => [...el.querySelectorAll('[data-testid="values-state"]')].every((s) => (s as HTMLElement).dataset.state === 'complete' || (s as HTMLElement).dataset.state === 'incomplete'), 'the fields');
+    const firsts = calls.filter((c) => c.body.op === 'stats' && c.body.next === undefined && !c.signal?.aborted);
+    expect(firsts).toHaveLength(1);
+    expect(firsts[0]!.body).toMatchObject({ timeline: { by: 'level' }, values: [{ key: 'level' }, { key: 'resource.attributes.host.name' }] });
+    // A field opened later asks with only its own section.
+    await act(async () => addressStore().set('fields', { open: ['resource.attributes.host.name', 'level', 'attributes.http.route'] }));
+    await until(() => calls.filter((c) => c.body.op === 'stats' && c.body.next === undefined).length === 2, 'the late field');
+    const late = calls.filter((c) => c.body.op === 'stats' && c.body.next === undefined)[1]!.body;
+    expect(late.timeline).toBeUndefined();
+    expect(late.values).toEqual([{ key: 'attributes.http.route' }]);
+  });
+
   it('switches the main area to services at a glance, and back', async () => {
     await open({ fake: 'small', main: 'services', range: days(1) });
     expect(el.querySelector('[data-slot="services"]')).not.toBeNull();

@@ -9,6 +9,8 @@ import { TooltipProvider } from '../components/ui/Tooltip';
 import { FAKE_HEADERS } from '../fake/headers';
 import { useOwnParams } from '../state/store';
 import { Frame } from './Frame';
+import { StatsProvider } from '../state/stats';
+import { FieldNamesProvider } from '../state/fieldnames';
 
 export function App() {
   const [lab] = useOwnParams('lab');
@@ -22,7 +24,11 @@ export function App() {
   return (
     <TooltipProvider delayDuration={300}>
       <PartsEnvProvider env={env} key={`${fake}/${seed}/${fakenow}/${fail}`}>
-        <Frame />
+        <StatsProvider>
+          <FieldNamesProvider>
+            <Frame />
+          </FieldNamesProvider>
+        </StatsProvider>
       </PartsEnvProvider>
     </TooltipProvider>
   );

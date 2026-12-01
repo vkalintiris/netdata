@@ -116,8 +116,8 @@ example `openRecord(id)`. The value menu writes `pin`, `open` and `cols` for the
 
 ### The shared pieces every feature uses
 
-- `useParts(spec, request)` for every `rows`, `stats`, `fields` and `suggest` question. Do not call these
-  operations another way. The 20-second rule counts `status.took_ms`, or the call's duration when an answer
+- `useParts(spec, request)` for `rows` and `suggest`; the stats coordinator for `stats`; the shared field
+  names for `fields`. Do not call these operations another way. The 20-second rule counts `status.took_ms`, or the call's duration when an answer
   lacks it.
 - `useQuery()` for the query of the current question. Its window is fixed per question. With `fakenow` set,
   relative ranges end at that frozen moment.
@@ -128,6 +128,52 @@ example `openRecord(id)`. The value menu writes `pin`, `open` and `cols` for the
   `src/lib/time.ts` for times.
 - The Radix wrappers in `src/components/ui/` for menus, tooltips, popovers and dialogs.
 - Values on the wire are strings everywhere; "no value" is `null`. A field's kinds come from `fields`.
+
+### One `stats` request per question (`src/state/stats.ts`)
+
+The chart, the fields panel and the services view ask `stats` only through the stats coordinator, never
+with `useParts(statsSpec, …)`. Each `stats` request opens every file of its part, so their sections share
+one request.
+
+- The chart (or the services view) calls `useStatsTimeline({ step, origin, by })`. Each opened field calls
+  `useStatsValues(key)`, one call per field. `null` asks nothing.
+- Each call returns a `SectionView` for that section alone. It has the fields of `useParts` (`state`, `data`,
+  `coveredFraction`, `estimateMs`, `issues`, `hasMore`, `stop`, `continue`, `retry` and the rest), plus
+  `question` and `sharedWith`.
+- Sections registered in the same render commit travel in one request, which is sent a microtask after the
+  commit. A section registered within 100 ms of a request that has no answer yet joins it: that request is
+  asked again with the union.
+- Later, a section asks with a request of its own carrying only itself. Examples: a field opened afterwards,
+  or a changed `by`, step or origin; so a new grid re-asks only the timeline.
+- A changed question starts one new shared request with every section registered then.
+- Closing a field stops showing it. A request that serves no registered section any more is aborted.
+- `stop`, `continue` and `retry` act on the request that serves the section. They therefore stop or continue
+  every section in `sharedWith`; the chart's Stop also stops the counts of the fields opened with it.
+- The settled-parts cache works per request, as with `useParts`.
+- The development server counts the requests the fake receives: `GET /__fake/counts` (`?reset=1` zeroes
+  the counters).
+
+### The field names of the range (`src/state/fieldnames.ts`)
+
+The query bar's name completion and the fields panel's "all fields" read one shared answer. Nobody calls
+`fields` another way. On the plugin, every `fields` call that reaches the present reads the not yet indexed
+records of every stream being written.
+
+- `useFieldNames(active)` returns a `FieldNamesView`:
+  - `names`: each with `key`, `kinds`, `class`, `services`, plus `short` and `level`;
+  - `services`, `matched`, `truncated`;
+  - the part state (`state`, `parts`, `coveredFraction`, `issues`, `stop`, `continue`, `retry`);
+  - `search(term, limit = 50)`.
+- One `fields` request is sent per window, tenant and service conditions. It has no `term` and a limit of
+  20,000. Its `where` holds only `in`/`not_in` on `resource.attributes.service.name` and
+  `resource.attributes.service.namespace`, because the plugin refuses any other condition. Changing other
+  conditions or the text asks nothing.
+- It is lazy: nothing is asked until a consumer passes `active = true`. The query bar passes it on first use,
+  and the fields panel when "all fields" is shown. With `false`, a consumer reads what is there.
+- `search` is local and precomputed. It ranks, in order: the short name equal to the term, the short name
+  starting with it, the path starting with it, the short name containing it, the path containing it. Within
+  each rank it keeps the plugin's order (most services first). When `truncated` is true, the search may
+  miss names.
 
 ### The loaded rows (`src/state/rows.ts`)
 
