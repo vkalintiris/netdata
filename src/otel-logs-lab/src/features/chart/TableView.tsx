@@ -69,7 +69,7 @@ export function TableView({
                 <td className="px-1">{r.growing ? 'may still grow' : ''}</td>
                 <td className="px-1">
                   <DialogClose asChild>
-                    <button type="button" className="rounded border border-line px-1" onClick={() => onBar(i)}>
+                    <button type="button" className="rounded border border-line px-1" aria-label={`Open the list at ${r.start} to ${r.end}`} onClick={() => onBar(i)}>
                       list
                     </button>
                   </DialogClose>
