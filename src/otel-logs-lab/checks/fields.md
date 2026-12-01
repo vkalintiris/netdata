@@ -33,7 +33,8 @@ Read the browser console at every step: an error there fails the step.
    - Its row shows ▾; under it: "In X of Y matching records (P%)" where Y is the chart's total exactly (compare
      with the chart's header). If Y differs from the chart's total, the sentence says why ("counted later than
      the chart, which shows T"): never two numbers side by side without a reason, values with counts and a bar each,
-     `error`, `warn`, `info`… and "no value" when some records have no level; then "complete".
+     `error`, `warn`, `info`… and "no severity" / "unknown severity" named as in the chart's legend; then
+     "complete".
    - The address has `open=level`.
 2. Open the value menu of `error` (click it, or focus it and press Enter).
    - It offers Include, Exclude, Only this, Copy value. Choose Include.
@@ -42,26 +43,34 @@ Read the browser console at every step: an error there fails the step.
 3. In the `error` menu choose Exclude.
    - The chip becomes "is not error"; the mark is ✕.
 4. Open `BASE/?v=1&F&open=attributes.user.id` and wait until it reads complete or incomplete.
-   - "May be incomplete: a part of the range has more than 1,000 values; the rarest are not listed."
-   - A "Filter values" box shows; typing `u-1` narrows the values without any request (network panel).
+   - "In at least X of Y matching records (P%); for U of them it is not known." Y is the chart's total; X leaves
+     out the U records whose values were never counted (seen before the fix: "In 59,268 of 94,438" with 36,171
+     never counted).
+   - "Not every value is listed: some parts of the range have more than 1,000 values, …" and "Incomplete: U of Y
+     records could not be counted by value: the field has too many values in some files."
+   - A "Filter the listed values" box narrows the values without any request; a "Search all its values" box
+     asks `suggest`.
    - "Show more (N not shown)" adds 50 values each time.
+   - File issues read "In the counted range: …", as in the chart.
 5. Open `BASE/?v=1&F&open=attributes.session.bucket` and wait.
-   - Values with counts, and under them, as an issue: "N records in M files could not be counted by value: the
-     field has too many values there". It reads "incomplete", not "counting".
+   - The same two sentences; it reads "incomplete", not "counting". The uncounted records are said once (in the
+     note), not again as an issue.
 
 ## 3. A field that cannot be counted
 
-1. Open `BASE/?v=1&F&open=attributes.request.id` and wait.
-   - "Cannot be counted: at least N distinct values."
-   - A box "Search its values". Type `a1` quickly: after a short pause one `suggest` request with `"term":"a1"`
+1. Open `BASE/?v=1&F&open=attributes.request.id&w=in,resource.attributes.service.name,frontend` and wait.
+   - "Cannot be counted: the M matching records hold at least N distinct values."
+   - Over all services (without the condition) it is counted instead: "None of the counted records has it; for U
+     of the Y matching records it is not known", mostly "no value" (the files without the key count as "no
+     value", as on the plugin).
+   - A box "Search all its values". Type `a1` quickly: after a short pause one `suggest` request with `"term":"a1"`
      is sent (network panel), not one per key. The values that contain `a1` are listed; each has the value menu.
    - "Among the N loaded rows (not the whole range)" lists the field's values among the loaded rows with
      counts and shares, then "no value".
 2. Type `zzzz`.
    - "no value contains “zzzz”".
-3. A field countable only in some parts' files ("counted in 1 of 2 parts' files; incomplete", with the search and
-   the loaded rows) is not produced by the fake's data; the unit test
-   `FieldsPanel.test.tsx` ("countable only in some parts") covers it.
+3. A field countable only in some files is `attributes.user.id` (2.4); the unit test `FieldsPanel.test.tsx`
+   ("countable only in some parts") covers a part that cannot count it at all.
 
 ## 3b. Opened where it is, one scroll area, whole names
 
@@ -98,9 +107,9 @@ Read the browser console at every step: an error there fails the step.
 
 1. Open `BASE/?v=1&F&fake=slow&open=level` (each part takes one second).
    - Under `level`: "counted the newest X of 3 days; about N s left" with Stop, and "(also stops the chart)".
-     The chart shows the same words.
+     The chart shows the same words; the presence line says "records counted so far".
 2. Click Stop.
-   - The field reads "counted the newest X of 3 days; stopped" with Continue; the chart has stopped too.
+   - The field reads "stopped: counted the newest X of 3 days; …" with Continue, word for word as the chart.
 3. Click Continue. Counting goes on in both.
 
 ## 6. Failing and busy
@@ -110,7 +119,7 @@ Read the browser console at every step: an error there fails the step.
 2. Open `BASE/?v=1&F&fake=failing&open=level` (only continuations fail).
    - The field shows the counts of the first part, then "failed: …" with Retry.
 3. Open `BASE/?v=1&F&fake=busy&open=level`.
-   - The field reads "waiting: the plugin is busy; asking again (attempt 1)", then counts.
+   - The field reads "waiting: the plugin is busy (attempt 1)", then counts (the chart's words).
 4. Open "All fields" in each of the three: the names part shows the same states in its own words
    ("listed the fields of the newest …", "failed: …", "waiting: …").
 
@@ -141,22 +150,31 @@ Read the browser console at every step: an error there fails the step.
 2. Its ⋯ menu: "Show as column" adds `cols=attributes.http.route` (the list's table shows it); "Copy name" copies
    the full path.
 3. Press its + button ("Add a condition on http.route").
-   - The query bar's builder opens for `http.route` at its operator step, with the focus in it. (This needs the
-     query bar to listen to `onOpenConditionBuilder`; until it does, nothing visible happens: record it.)
+   - The query bar's builder opens for `http.route` at its operator step, with the focus in it.
 4. Pin a field the range does not have, through the address: `BASE/?v=1&H&pin=level&pin=attributes.nope`.
    - Pinned shows `level`, and "Also pinned, not in this range: nope."
 
-## 9. Live mode (when the live feature exists)
+## 9. Live mode
 
-1. Start live mode with `level` open.
-   - Under Pinned: "Counts as of 14:03:10; live rows keep arriving." with "Refresh counts". The `level` counts
-     do not change while rows arrive, and `/__fake/counts` shows no `stats` request for `level` per poll.
+1. Open `BASE/?v=1&fake=live&range=15m&open=level` (live).
+   - Under Pinned: "Counts up to 14:03:10; live rows keep arriving." with "Refresh counts". The `level` block
+     reads "In X of Y records that matched at 14:03:10": the end of the window it counted. Its counts do not
+     change while rows arrive and the chart's total grows.
 2. Click "Refresh counts".
-   - The time changes, "refreshing…" shows, then the new counts.
+   - The range is resolved to now (the chart and the list jump to now, as live mode's own jump does), the time
+     changes, and the field counts the new window.
+
+## 9b. A long count
+
+1. Open `BASE/?v=1&fake=long&range=90d&paused=1&open=level`.
+   - The field reads "In X of Y records counted so far" while the line under it grows part by part, word for
+     word as the chart's line; after 20 s of work: "paused after 20 s of work on the agent; Continue counts the
+     rest".
 
 ## 10. Narrow window
 
-1. Open `BASE/checks/narrow.html?width=320&height=800&url=/?v=1%26H%26open=level` and click "Fields".
+1. Open `BASE/checks/narrow.html?width=700&url=/?v=1%26H%26open=level` and click "Fields".
    - The drawer shows the panel without a horizontal scroll bar: names are cut with an ellipsis, the share, ☆, +
      and ⋯ stay visible; the `level` values and their counts fit.
-2. Repeat at `width=700`.
+2. On a wide window, drag the panel's handle (or focus it: Home, End) to its narrowest and widest.
+   - Nothing overflows; at the narrowest, names are cut short and whole in the tooltip.

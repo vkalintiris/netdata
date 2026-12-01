@@ -172,6 +172,13 @@ describe('the chart', () => {
     await act(async () => (sixteen as HTMLButtonElement).click());
     expect(legend().filter((x) => x.id.startsWith('value='))).toHaveLength(16);
     expect(legend().find((x) => x.id === 'other')!.total).toBeLessThan(other);
+    // The choice is the chart's parameter `byn`, left out of the address at its default.
+    expect(addressStore().get().address.byn).toBe('16');
+    expect(window.location.search).toContain('byn=16');
+    const eight = [...el.querySelectorAll('[aria-label="Values shown"] button')].find((b) => b.textContent === '8')!;
+    await act(async () => (eight as HTMLButtonElement).click());
+    expect(legend().filter((x) => x.id.startsWith('value='))).toHaveLength(8);
+    expect(window.location.search).not.toContain('byn');
   });
 
   it('shows the table with plain digits', async () => {

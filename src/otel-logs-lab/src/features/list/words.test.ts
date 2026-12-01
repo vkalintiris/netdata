@@ -29,7 +29,7 @@ const cases: Record<string, { over: Partial<EdgeInput>; want: ReturnType<typeof 
   },
   'the 20-second rule': {
     over: { state: { kind: 'counting', waiting: 'budget' } },
-    want: { words: 'Paused after 20 s of server time: searched back to 11:20:00 UTC, 37 found; about 2 min left', action: 'continue', failed: false },
+    want: { words: 'Searched back to 11:20:00 UTC, 37 found; paused after 20 s of work on the agent; Continue searches further; about 2 min left', action: 'continue', failed: false },
   },
   stopped: {
     over: { state: { kind: 'counting', waiting: 'stopped' }, estimateMs: null },

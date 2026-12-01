@@ -3,7 +3,7 @@
 
 import type { PartState } from '../../api/parts';
 import type { Direction, Window } from '../../api/wire';
-import { leftWords, num } from '../../lib/coverage';
+import { leftWords, num, pauseWords } from '../../lib/coverage';
 import { formatSeconds, zoneLabel, type Zone } from '../../lib/time';
 
 export type EdgeAction = 'stop' | 'continue' | 'retry';
@@ -70,7 +70,7 @@ export function edgeWords(p: EdgeInput): EdgeWords | null {
       return { words: `Could not load ${p.empty ? 'rows' : 'more rows'}: ${s.message}`, action: 'retry', failed: true };
     case 'counting':
       if (s.waiting === 'budget')
-        return { words: `Paused after 20 s of server time: ${searched ?? 'searched'}${left}`, action: 'continue', failed: false };
+        return { words: `${searched ? `S${searched.slice(1)}` : 'Searched'}; ${pauseWords('searched')}${left}`, action: 'continue', failed: false };
       if (s.waiting === 'stopped') return { words: `Stopped: ${searched ?? 'searched'}${left}`, action: 'continue', failed: false };
       return { words: `${searched ? `S${searched.slice(1)}` : 'Searching'}${left}`, action: 'stop', failed: false };
     case 'complete':

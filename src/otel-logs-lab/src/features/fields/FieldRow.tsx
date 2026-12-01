@@ -28,6 +28,7 @@ export function FieldRow({
   pinned: boolean;
   /** A short number: a share of loaded rows, or a count of services. */
   info?: ReactNode;
+  /** What `info` means in words: the tooltip, and what a screen reader says instead of `info`. */
   infoTitle?: string;
   onToggleOpen: () => void;
   onTogglePin: () => void;
@@ -57,7 +58,8 @@ export function FieldRow({
         </Tooltip>
         {info !== undefined ? (
           <span className="shrink-0 text-xs tabular-nums text-muted" title={infoTitle}>
-            {info}
+            <span aria-hidden={infoTitle ? true : undefined}>{info}</span>
+            {infoTitle ? <span className="sr-only">{infoTitle}</span> : null}
           </span>
         ) : null}
         <button type="button" className={iconButton} aria-pressed={pinned} aria-label={`${pinned ? 'Unpin' : 'Pin'} ${short}`} onClick={onTogglePin}>
