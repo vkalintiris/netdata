@@ -563,6 +563,31 @@ impl<'m> ValueTest<'m> {
     }
 }
 
+/// A [`PlanMatcher`] compiled to test one value at a time: the comparator
+/// the dictionary walks of this plan apply to each distinct value, for a
+/// caller that tests the values of rows instead (a row scan must not
+/// disagree with the index on what a matcher selects).
+pub struct PlanValueTest<'m>(ValueTest<'m>);
+
+impl<'m> PlanValueTest<'m> {
+    /// Compile `matcher`; a bad pattern or an uncompilable contains term
+    /// is [`crate::Error::InvalidPattern`], as in the plan's compilation.
+    pub fn new(matcher: &'m PlanMatcher) -> Result<Self, crate::Error> {
+        ValueTest::new(matcher).map(Self)
+    }
+
+    /// Whether a stored value (the bytes after `field=`) is selected.
+    pub fn hits(&self, value: &[u8]) -> bool {
+        self.0.hits(value)
+    }
+
+    /// Whether the matcher is exact values only, which a high-class
+    /// field answers by lookups instead of a walk of its dictionary.
+    pub fn is_exact_only(&self) -> bool {
+        self.0.exact_only().is_some()
+    }
+}
+
 impl IndexReader<'_> {
     /// Resolve `plans` against this file for queries within the
     /// position range `[lo, hi)` (the caller's window; pass
@@ -1319,6 +1344,14 @@ impl CompiledTracePlan {
     pub fn and_not_assign(&mut self, other: &CompiledTracePlan) {
         self.assert_same_scope(other);
         self.set.and_not_assign(&other.set);
+    }
+
+    /// The matched positions within the compile range, as a set the
+    /// caller combines freely with other sets of the same file.
+    pub fn into_positions(self) -> super::PositionSet {
+        let mut set = PosSet::range(self.range.0, self.range.1, self.universe);
+        set.and_assign(&self.set);
+        super::PositionSet::from_pos_set(set)
     }
 
     fn assert_same_scope(&self, other: &CompiledTracePlan) {
