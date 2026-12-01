@@ -100,6 +100,32 @@ fn level_word(level: Option<sfsq::logs::RowLevel>) -> Option<&'static str> {
     }
 }
 
+/// The members of a row on the wire that are not its values, which `rows`
+/// and `record` share; the values are left empty.
+fn row_head(row: &sfsq::logs::LogRow, resource: usize, scope: usize) -> RowWire {
+    RowWire {
+        id: row.id.encode(),
+        t: row.id.timestamp_ns.to_string(),
+        t_source: match row.time_source {
+            sfsq::logs::TimeSource::Record => "record",
+            sfsq::logs::TimeSource::Observed => "observed",
+        },
+        resource,
+        scope,
+        severity_text: None,
+        severity_number: None,
+        level: level_word(row.level),
+        trace_id: row.trace_id.map(|id| id.to_string()),
+        span_id: row.span_id.map(|id| id.to_string()),
+        flags: row.flags,
+        observed: row.observed_ns.map(|ns| ns.to_string()),
+        event_name: None,
+        body: None,
+        fields: Vec::new(),
+        cut: Vec::new(),
+    }
+}
+
 /// One row on the wire, its own values cut at `max` bytes, the cuts of its
 /// resource and scope appended.
 fn row_wire(
@@ -124,26 +150,33 @@ fn row_wire(
     cut.extend(shared_cut.iter().cloned());
 
     RowWire {
-        id: row.id.encode(),
-        t: row.id.timestamp_ns.to_string(),
-        t_source: match row.time_source {
-            sfsq::logs::TimeSource::Record => "record",
-            sfsq::logs::TimeSource::Observed => "observed",
-        },
-        resource,
-        scope,
         severity_text,
         severity_number,
-        level: level_word(row.level),
-        trace_id: row.trace_id.map(|id| id.to_string()),
-        span_id: row.span_id.map(|id| id.to_string()),
-        flags: row.flags,
-        observed: row.observed_ns.map(|ns| ns.to_string()),
         event_name,
         body,
         fields,
         cut,
+        ..row_head(row, resource, scope)
     }
+}
+
+/// A record on the wire for `record`, with its resource and scope beside
+/// it: every value whole and moved, not copied, so a long body is copied
+/// only when the answer is serialized. `resource` and `scope` are 0, the
+/// answer's one resource and scope.
+pub(crate) fn whole_row(row: sfsq::logs::LogRow) -> (RowWire, Vec<(String, String)>, ScopeWire) {
+    let mut wire = row_head(&row, 0, 0);
+    wire.severity_text = row.severity_text;
+    wire.severity_number = row.severity_number;
+    wire.event_name = row.event_name;
+    wire.body = row.body;
+    wire.fields = row.fields;
+    let scope = ScopeWire {
+        name: row.scope.name,
+        version: row.scope.version,
+        attributes: row.scope.attributes,
+    };
+    (wire, row.resource, scope)
 }
 
 /// The rows of `page` that fit `max_bytes`, with their tables. The caller

@@ -27,9 +27,12 @@
 //! The operations handler (a body with `op`, `super::rpc::LogsOpsHandler`)
 //! reads the same registries and chunk cache: [`LogsJudge::answer_op`]
 //! answers one operation, [`rows_check`] compares the `rows` operation with
-//! the existing request (the `logs_rows_check` example), and [`stats_check`]
-//! compares the `stats` operation with it (the `logs_stats_check` example).
+//! the existing request (the `logs_rows_check` example), [`stats_check`]
+//! compares the `stats` operation with it (the `logs_stats_check` example),
+//! and [`record_check`] reads rows of `rows` again with `record` (the
+//! `logs_record_check` example).
 
+pub mod record_check;
 pub mod rows_check;
 pub mod stats_check;
 
@@ -133,6 +136,15 @@ impl LogsJudge {
     /// page by page, and compare the records ([`rows_check`]).
     pub async fn check_rows(&self, case: &rows_check::Case) -> anyhow::Result<rows_check::Outcome> {
         rows_check::check(&self.handler, &self.ops, case).await
+    }
+
+    /// Walk one question with `rows` and read its rows again with `record`
+    /// ([`record_check`]).
+    pub async fn check_records(
+        &self,
+        case: &record_check::Case,
+    ) -> anyhow::Result<record_check::Outcome> {
+        record_check::check(&self.ops, case).await
     }
 
     /// Walk one `stats` question and the existing request that asks the
