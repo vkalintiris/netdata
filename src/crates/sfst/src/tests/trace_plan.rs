@@ -1551,3 +1551,115 @@ fn trace_ids_select_rows_inside_the_range() {
     let plain = IndexReader::open(&plain).unwrap();
     assert!(plain.compile_trace_ids(&[tid(1)], (0, 8)).is_err());
 }
+
+/// Listed exact values in a framed high-card dictionary are found by
+/// decoding the blocks that can hold them, and that answers every plan
+/// exactly as the whole-dictionary read of the same rows does: positions
+/// and work, for `Fields` (plain and negated) and free-text `FieldsIn`.
+/// The probes are every stored value (so the first and last key of every
+/// block), and absent values below, between and above them, over keys
+/// that share long prefixes.
+#[test]
+fn framed_exact_lookups_answer_as_the_whole_dictionary() {
+    const ROWS: usize = 2048;
+    let long = "x".repeat(120);
+    let value = |i: usize| match i % 4 {
+        0 => format!("{long}/{i:05}"),
+        1 => format!("{long}/{i:05}/{long}"),
+        2 => format!("p{:03}", i % 700),
+        _ => format!("{i}"),
+    };
+    let write = || {
+        let arena = Bump::new();
+        let mut ri = RowIndex::new(&arena, 10);
+        for i in 0..ROWS {
+            let mut tokens = vec![format!("h={}", value(i)), format!("l={}", i % 2)];
+            // Rows without `h`, and rows with a second value of it.
+            if i % 9 == 0 {
+                tokens.remove(0);
+            }
+            if i % 11 == 0 {
+                tokens.push(format!("h={}", value(i / 3)));
+            }
+            let slots: Vec<_> = tokens.iter().map(|kv| ri.intern(None, kv)).collect();
+            ri.row(1_000 + i as i64, &slots);
+        }
+        let (buf, _s, _m) =
+            IndexWriter::write_into(&ri, Cursor::new(Vec::new()), Vec::new()).unwrap();
+        buf.into_inner()
+    };
+    let whole_bytes = crate::high_index::with_block_key_bytes(usize::MAX, write);
+    let framed_bytes = crate::high_index::with_block_key_bytes(4_096, write);
+    let dict = |bytes| {
+        crate::reader::ChunkReader::open(bytes)
+            .unwrap()
+            .high_field_dict(0)
+            .unwrap()
+            .map(|d| d.num_blocks())
+    };
+    assert_eq!(dict(&whole_bytes), None);
+    let blocks = dict(&framed_bytes).unwrap();
+    assert!(blocks >= 10, "{blocks} blocks");
+    let whole = IndexReader::open(&whole_bytes).unwrap();
+    let framed = IndexReader::open(&framed_bytes).unwrap();
+    assert_eq!(crate::stream_batch_size(ROWS as u32), 1024);
+
+    let mut probes: Vec<Vec<String>> = vec![Vec::new()];
+    let mut stored: Vec<String> = whole.field_values("h").unwrap();
+    stored.sort();
+    for v in &stored {
+        let mut below = v.clone();
+        below.pop();
+        probes.push(vec![v.clone()]);
+        probes.push(vec![below]);
+        probes.push(vec![format!("{v}\0")]);
+    }
+    probes.push(vec![String::new()]);
+    probes.push(vec!["~".to_string()]);
+    // Lists across blocks, in either order, with absent members.
+    probes.push(vec![stored[stored.len() - 1].clone(), stored[0].clone()]);
+    probes.push(stored.iter().step_by(37).cloned().collect());
+    probes.push(vec![
+        format!("{long}/"),
+        stored[stored.len() / 2].clone(),
+        "zz".to_string(),
+    ]);
+
+    let mut nonempty = 0;
+    for exact in &probes {
+        let matcher = crate::PlanMatcher::Tokens {
+            exact: exact.clone(),
+            patterns: Vec::new(),
+        };
+        let plans = [
+            PlanTerm::Fields {
+                fields: vec!["h".to_string()],
+                matcher: matcher.clone(),
+                negated: false,
+            },
+            PlanTerm::Fields {
+                fields: vec!["h".to_string()],
+                matcher: matcher.clone(),
+                negated: true,
+            },
+            PlanTerm::FieldsIn {
+                exact: Vec::new(),
+                prefixes: vec![String::new()],
+                matcher,
+            },
+        ];
+        for term in plans {
+            let p = plan(vec![term]);
+            let answer = |idx: &IndexReader<'_>| {
+                let mut work = ScanWork::default();
+                let compiled = compile(idx, &p, &mut work);
+                let positions = compiled.matched_in_range(0, ROWS as u32, &mut ScanWork::default());
+                (positions, work)
+            };
+            let expected = answer(&whole);
+            nonempty += usize::from(!expected.0.is_empty());
+            assert_eq!(answer(&framed), expected, "{exact:?} {p:?}");
+        }
+    }
+    assert!(nonempty > stored.len() * 2, "{nonempty} plans matched");
+}
