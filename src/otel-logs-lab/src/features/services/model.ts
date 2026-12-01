@@ -1,0 +1,159 @@
+// Services at a glance (design 3.11), free of React: the rows of the table from one timeline broken down by
+// the service name, their volume over time folded into a few columns for a small chart, the order and the
+// search of the table, and what the answer cannot attribute to a listed service.
+
+import type { Bucket, Seconds, TimelineAnswer, Window } from '../../api/wire';
+import { STEPS } from '../../lib/time';
+
+export const SERVICE_KEY = 'resource.attributes.service.name';
+
+/** Columns of a row's small chart. */
+export const COLUMNS = 48;
+
+export interface ServiceRow {
+  /** `null`: records without a service name. */
+  name: string | null;
+  count: number;
+  /** Of the matches (the sum of the buckets' counts), 0 to 1. */
+  share: number;
+  /** The service's records per column, oldest first. */
+  columns: number[];
+}
+
+export interface ServicesModel {
+  rows: ServiceRow[];
+  /** The matches: the sum of the buckets' counts. */
+  total: number;
+  columns: number;
+  /** Per column, the matches of every service: the scale of the expanded chart and of the hatching. */
+  totals: number[];
+  /**
+   * Records in the total but under no listed service: the answer lists at most 200 values per bucket, so
+   * these belong to services beyond them.
+   */
+  unlisted: number;
+  /** Records of files in which the service name could not be counted. */
+  uncounted: number;
+  /** Some bucket's services add to more than its count: a record with several service names. */
+  overlap: boolean;
+}
+
+/**
+ * The timeline's step and origin for the services view: steps of an hour or less on the zone's whole
+ * steps (as the chart asks), the smallest that gives at most `COLUMNS` buckets, else an hour. A coarser
+ * timeline is folded into the columns in the page.
+ */
+export function servicesGrid(w: Window, offsetSeconds: number): { step: Seconds; origin: Seconds } {
+  const span = Math.max(1, w.before - w.after);
+  const step = STEPS.find((s) => span / s <= COLUMNS) ?? 3600;
+  const origin = ((-offsetSeconds % step) + step) % step;
+  return { step, origin };
+}
+
+/** The column of an instant: the window cut into `n` equal parts. */
+export function columnOf(t: Seconds, w: Window, n: number): number {
+  const span = Math.max(1, w.before - w.after);
+  return Math.min(n - 1, Math.max(0, Math.floor(((t - w.after) * n) / span)));
+}
+
+export function columnsFor(w: Window, step: Seconds): number {
+  return Math.max(1, Math.min(COLUMNS, Math.ceil((w.before - w.after) / step)));
+}
+
+const nameKey = (v: string | null) => (v === null ? '\u0000' : `=${v}`);
+
+export function buildServices(timeline: TimelineAnswer | null, w: Window): ServicesModel {
+  const n = timeline ? columnsFor(w, timeline.step) : 1;
+  const byName = new Map<string, ServiceRow>();
+  const totals = new Array<number>(n).fill(0);
+  let total = 0;
+  let unlisted = 0;
+  let uncounted = 0;
+  let overlap = false;
+  for (const b of timeline?.buckets ?? []) {
+    total += b.count;
+    const col = columnOf(b.start, w, n);
+    totals[col]! += b.count;
+    let listed = 0;
+    for (const [value, count] of b.by ?? []) {
+      listed += count;
+      const k = nameKey(value);
+      let row = byName.get(k);
+      if (!row) byName.set(k, (row = { name: value, count: 0, share: 0, columns: new Array<number>(n).fill(0) }));
+      row.count += count;
+      row.columns[col]! += count;
+    }
+    const notCounted = b.uncounted ?? 0;
+    uncounted += notCounted;
+    const rest = b.count - listed - notCounted;
+    if (rest > 0) unlisted += rest;
+    else if (rest < 0) overlap = true;
+  }
+  const rows = [...byName.values()];
+  for (const r of rows) r.share = total > 0 ? r.count / total : 0;
+  return { rows: sortServices(rows, 'volume', 'desc'), total, columns: n, totals, unlisted, uncounted, overlap };
+}
+
+export type SortKey = 'volume' | 'name';
+export type SortDir = 'asc' | 'desc';
+
+/** "No service name" sorts after every name, whatever the direction, so that it is found in one place. */
+function compareNames(a: string | null, b: string | null): number {
+  if (a === b) return 0;
+  if (a === null) return 1;
+  if (b === null) return -1;
+  const x = a.toLowerCase();
+  const y = b.toLowerCase();
+  return x < y ? -1 : x > y ? 1 : a < b ? -1 : 1;
+}
+
+export function sortServices(rows: readonly ServiceRow[], key: SortKey, dir: SortDir): ServiceRow[] {
+  const sign = dir === 'asc' ? 1 : -1;
+  return [...rows].sort((a, b) => {
+    if (key === 'volume') return sign * (a.count - b.count) || compareNames(a.name, b.name);
+    if (a.name === null || b.name === null) return compareNames(a.name, b.name);
+    return sign * compareNames(a.name, b.name);
+  });
+}
+
+export const NO_NAME = 'no service name';
+
+export function labelOf(name: string | null): string {
+  return name ?? NO_NAME;
+}
+
+/** Case-insensitive substring of the name; "no service name" finds the row of records without one. */
+export function filterServices(rows: readonly ServiceRow[], term: string): ServiceRow[] {
+  const t = term.trim().toLowerCase();
+  if (t === '') return [...rows];
+  return rows.filter((r) => labelOf(r.name).toLowerCase().includes(t));
+}
+
+/**
+ * The part of the window not counted yet, as columns: the parts cover the window from its newest end, so
+ * the columns wholly before `covered.after` are not counted yet.
+ */
+export function uncountedColumns(w: Window, covered: Window | null, done: boolean, n: number): number {
+  if (done) return 0;
+  if (!covered) return n;
+  const span = Math.max(1, w.before - w.after);
+  return Math.max(0, Math.min(n, Math.floor(((covered.after - w.after) * n) / span)));
+}
+
+/** Per column and level, for the expanded chart; levels in the answer's order. */
+export function levelColumns(timeline: TimelineAnswer | null, w: Window): { columns: number; series: Map<string, number[]>; totals: number[] } {
+  const n = timeline ? columnsFor(w, timeline.step) : 1;
+  const series = new Map<string, number[]>();
+  const totals = new Array<number>(n).fill(0);
+  for (const b of (timeline?.buckets ?? []) as Bucket[]) {
+    const col = columnOf(b.start, w, n);
+    totals[col]! += b.count;
+    for (const [value, count] of b.by ?? []) {
+      const k = value ?? 'none';
+      let s = series.get(k);
+      if (!s) series.set(k, (s = new Array<number>(n).fill(0)));
+      s[col]! += count;
+    }
+  }
+  return { columns: n, series, totals };
+}
