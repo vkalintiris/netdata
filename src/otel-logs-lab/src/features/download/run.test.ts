@@ -359,9 +359,23 @@ describe('timeLeft', () => {
   const spec = { query: QUERY, total: null };
   const cases: Record<string, [ReturnType<typeof timeLeft>, ReturnType<typeof timeLeft> | null]> = {
     'nothing before two pages': [timeLeft(p({ pages: 1, rows: 500, activeMs: 1000 }), { ...spec, total: 2000 }, BIG), null],
-    'rows left at the rate so far when the count is known': [timeLeft(p({ pages: 2, rows: 1000, activeMs: 2000 }), { ...spec, total: 3000 }, BIG), { ms: 4000, rough: false }],
-    'the ceiling when it is lower than the count': [timeLeft(p({ pages: 2, rows: 1000, activeMs: 2000 }), { ...spec, total: 3000 }, { rows: 2000, bytes: 1e9 }), { ms: 2000, rough: false }],
-    'else the range still to walk, rough': [timeLeft(p({ pages: 2, rows: 10, activeMs: 1000, covered: { after: 75, before: 100 } }), spec, BIG), { ms: 3000, rough: true }],
+    'rows left at the rate so far when the count is known': [timeLeft(p({ pages: 2, rows: 1000, bytes: 1000, activeMs: 2000 }), { ...spec, total: 3000 }, BIG), { ms: 4000, rough: false, stopsAt: null }],
+    'the row ceiling when it is lower than the count': [
+      timeLeft(p({ pages: 2, rows: 1000, bytes: 1000, activeMs: 2000 }), { ...spec, total: 3000 }, { rows: 2000, bytes: 1e9 }),
+      { ms: 2000, rough: false, stopsAt: { which: 'rows', rows: 2000 } },
+    ],
+    // 2,300 bytes a row: 1 GB holds 434,782 rows, fewer than the 1,000,000 of the row ceiling.
+    'the byte ceiling when it comes first, from the bytes per row': [
+      timeLeft(p({ pages: 2, rows: 1000, bytes: 2_300_000, activeMs: 1000 }), { ...spec, total: 2_000_000 }, { rows: 1_000_000, bytes: 1e9 }),
+      { ms: 433_782, rough: false, stopsAt: { which: 'bytes', rows: 434_782 } },
+    ],
+    'no ceiling when the records end first': [timeLeft(p({ pages: 2, rows: 1000, bytes: 2_300_000, activeMs: 1000 }), { ...spec, total: 3000 }, { rows: 1_000_000, bytes: 1e9 }), { ms: 2000, rough: false, stopsAt: null }],
+    'else the range still to walk, rough': [timeLeft(p({ pages: 2, rows: 10, bytes: 100, activeMs: 1000, covered: { after: 75, before: 100 } }), spec, BIG), { ms: 3000, rough: true, stopsAt: null }],
+    'a ceiling judged from the range walked': [
+      timeLeft(p({ pages: 2, rows: 10, bytes: 100, activeMs: 1000, covered: { after: 75, before: 100 } }), spec, { rows: 20, bytes: 1e9 }),
+      { ms: 1000, rough: true, stopsAt: { which: 'rows', rows: 20 } },
+    ],
+    'nothing written yet: the range still to walk': [timeLeft(p({ pages: 2, rows: 0, activeMs: 1000, covered: { after: 75, before: 100 } }), spec, BIG), { ms: 3000, rough: true, stopsAt: null }],
     'nothing known': [timeLeft(p({ pages: 2, rows: 10, activeMs: 1000 }), spec, BIG), null],
   };
   for (const [name, [got, want]] of Object.entries(cases)) it(name, () => expect(got).toEqual(want));

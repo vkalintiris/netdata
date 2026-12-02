@@ -14,6 +14,7 @@ import type { Query, RowsRequest } from '../../api/wire';
 import { usePublishOutcome } from '../../state/outcome';
 import { useQuery } from '../../state/query';
 import { rowsStore, type LoadedRow } from '../../state/rows';
+import { searchRests, useListGoesFirst } from '../../state/stats';
 import { useOwnParams } from '../../state/store';
 import { END, formatAnchor, parseAnchor, type Start } from './anchor';
 import { ListSession, type Order, type Take } from './session';
@@ -152,6 +153,10 @@ export function useListSession() {
   const failed = bottom.view.state.kind === 'failed' ? bottom.view : top.view.state.kind === 'failed' ? top.view : bottom.view;
   const searched = useMemo(() => [...new Set([...bottom.view.searched, ...top.view.searched])], [bottom.view.searched, top.view.searched]);
   usePublishOutcome('list', session.query, { state: failed.state, searched });
+
+  // With free text the counts wait for this search to rest (state/stats.ts, "the list goes first").
+  const asking = [top.view.state, bottom.view.state].filter((st) => st.kind !== 'idle');
+  useListGoesFirst(session.query, asking.length > 0 && asking.every(searchRests));
 
   // A refresh that moved only the window keeps showing the rows held before until its first answer arrives,
   // so the list never blanks; if that answer fails, they stay, marked as of their time.

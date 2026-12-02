@@ -1,8 +1,9 @@
 // Records answers of the real `otel-logs` plugin into `fixtures/`, for the validator and request-layer tests.
 //
-//   node scripts/record-fixtures.mjs <qd|qp> <agent URL> <token file>
+//   node scripts/record-fixtures.mjs <qd|qp|live> <agent URL> <token file>
 //
-// `qd` is the agent holding one day of logs (2026-10-27 UTC); `qp` the mixed set with write-ahead files.
+// `qd` is the agent holding one day of logs (2026-10-27 UTC); `qp` the mixed set with write-ahead files;
+// `live` the same agent while streams write into it: answers over the last minutes, from unfinished files.
 // The token is read from the file and sent as a bearer token; it never reaches a fixture. The machine and
 // instance ids inside record ids become stable stand-ins, and every value of the data is scrubbed (see
 // `fixtures/README.md`, "Scrubbed values"): the data comes from public feeds, but it is third parties' content.
@@ -13,7 +14,7 @@ import { resolve } from 'node:path';
 
 const [set, agent, tokenFile] = process.argv.slice(2);
 if (!set || !agent || !tokenFile) {
-  console.error('usage: node scripts/record-fixtures.mjs <qd|qp> <agent URL> <token file>');
+  console.error('usage: node scripts/record-fixtures.mjs <qd|qp|live> <agent URL> <token file>');
   process.exit(2);
 }
 
@@ -490,8 +491,25 @@ async function recordQp() {
   save('qp-suggest-service', 'suggest', 'Values of the service name over the whole set, every part.', await walk({ op: 'suggest', ...all, key: svc, term: '', limit: 50 }, 40));
 }
 
+async function recordLive() {
+  // The last two minutes of an agent being written to: its newest records are still in write-ahead files.
+  const now = Math.floor(Date.now() / 1000);
+  const head = { after: now - 120, before: now + 1 };
+  const rows = await walk({ op: 'rows', query: { ...head, where: [] }, limit: 5, direction: 'backward' }, 2);
+  save('live-rows-head', 'rows', 'The newest rows while records arrive: rows of write-ahead files, `searched` and issues as live mode sees them.', rows, { rows: 5 });
+  save('live-rows-head-searched', 'rows', 'A `contains` condition over the last two minutes while records arrive: `searched` over write-ahead files.', await walk({
+    op: 'rows', query: { ...head, where: [{ key: svc, op: 'contains', value: 'e' }] }, limit: 5, direction: 'backward',
+  }, 2), { rows: 5 });
+  save('live-stats-head', 'stats', 'The head count of live mode: the last two minutes by service in 10-second buckets, while records arrive.', await walk({
+    op: 'stats', query: { ...head, where: [] }, timeline: { step: 10, origin: head.after, by: svc },
+  }, 10));
+  const newest = rows[0]?.answer?.rows?.[0]?.id;
+  if (newest) save('live-record-wal', 'record', 'A record read from a write-ahead file moments after it arrived.', [await call({ op: 'record', id: newest })]);
+}
+
 if (set === 'qd') await recordQd();
 else if (set === 'qp') await recordQp();
+else if (set === 'live') await recordLive();
 else {
   console.error(`unknown set ${set}`);
   process.exit(2);

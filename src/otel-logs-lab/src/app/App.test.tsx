@@ -195,7 +195,7 @@ describe('the page', () => {
   }, 30_000);
 
   const failures: Record<string, RegExp> = {
-    '': /HTTP 500/,
+    '': /answered with an error/,
     unreachable: /cannot be reached/,
     unauthorized: /did not accept the token/,
     timeout: /timed out/,

@@ -100,7 +100,11 @@ describe('the address and the words of the view', () => {
 
   it('says what the view shows, whatever the filters', () => {
     const pod = sourcesOf([['service.name', 'checkout'], ['k8s.pod.name', 'checkout-7d9f']])[0]!;
-    expect(aroundTitle(pod, row(), 'utc')).toBe('Lines of pod checkout-7d9f around 2026-11-30 06:34:56 UTC, whatever the filters');
+    // At the precision of the centre's line: milliseconds, or nanoseconds where a neighbour shares the millisecond.
+    expect(aroundTitle(pod, row({ t: '1764484496123456789' }), 'utc')).toBe('Lines of pod checkout-7d9f around 2025-11-30 06:34:56.123 UTC, whatever the filters');
+    expect(aroundTitle(pod, row({ t: '1764484496123456789' }), 'utc', 'ns')).toBe(
+      'Lines of pod checkout-7d9f around 2025-11-30 06:34:56.123456789 UTC, whatever the filters',
+    );
     const none = sourcesOf([])[0]!;
     expect(aroundTitle(none, row(), 'utc')).toMatch(/^Lines without a service name around /);
   });

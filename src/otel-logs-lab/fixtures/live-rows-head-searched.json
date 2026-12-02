@@ -1,0 +1,1952 @@
+{
+ "name": "live-rows-head-searched",
+ "agent": "live",
+ "op": "rows",
+ "shows": "A `contains` condition over the last two minutes while records arrive: `searched` over write-ahead files.",
+ "exchanges": [
+  {
+   "request": {
+    "op": "rows",
+    "query": {
+     "after": 1796190616,
+     "before": 1796190737,
+     "where": [
+      {
+       "key": "resource.attributes.service.name",
+       "op": "contains",
+       "value": "e"
+      }
+     ]
+    },
+    "limit": 5,
+    "direction": "backward"
+   },
+   "http": 200,
+   "ms": 39,
+   "answer": {
+    "rows": [
+     {
+      "id": "1796190736118000128:00000000000000000000000000000001-00000000000000000000000000000002-00000-0000004202-f962d3235a340c97:14",
+      "t": "1796190736118000128",
+      "t_source": "record",
+      "resource": 0,
+      "scope": 0,
+      "severity_text": "INFO",
+      "severity_number": "9",
+      "level": "info",
+      "observed": "1796190736118730462",
+      "event_name": "certificate_update",
+      "fields": [
+       [
+        "body.data.cert_index",
+        "535418864"
+       ],
+       [
+        "body.data.cert_link",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.all_domains[]",
+        "qjz.vxxvjwjxj.jj"
+       ],
+       [
+        "body.data.leaf_cert.extensions.authorityInfoAccess",
+        "QVX:http://vz1.v.wqzzx.zxz/"
+       ],
+       [
+        "body.data.leaf_cert.extensions.authorityKeyIdentifier",
+        "jvqxz:xw:94:wv:51:0z:xv:j1:q9:2x:q4:1x:04:2j:k4:2x:77:14:x5:vv:q1"
+       ],
+       [
+        "body.data.leaf_cert.extensions.basicConstraints",
+        "JK:JWZKJ"
+       ],
+       [
+        "body.data.leaf_cert.extensions.certificatePolicies",
+        "Wjwkzx: 8.84.181.3.6.4\n"
+       ],
+       [
+        "body.data.leaf_cert.extensions.ctlPoisonByte",
+        "true"
+       ],
+       [
+        "body.data.leaf_cert.extensions.keyUsage",
+        "Vvjjxxz Xxxxvxxkx"
+       ],
+       [
+        "body.data.leaf_cert.extensions.subjectAltName",
+        "VVQ:jxw.xxkqzjxqx.jx"
+       ],
+       [
+        "body.data.leaf_cert.extensions.subjectKeyIdentifier",
+        "zzjqq:w3:qk:q0:q9:z3:36:41:0x:8z:06:qj:q8:12:0w:02:j4:36:86:1x:q1"
+       ],
+       [
+        "body.data.leaf_cert.fingerprint",
+        "ZZ:35:X4:QQ:1Q:9Z:8J:0Z:23:54:WK:KW:46:26:39:47:JK:K3:05:09"
+       ],
+       [
+        "body.data.leaf_cert.is_ca",
+        "false"
+       ],
+       [
+        "body.data.leaf_cert.issuer.C",
+        "US"
+       ],
+       [
+        "body.data.leaf_cert.issuer.CN",
+        "VW8"
+       ],
+       [
+        "body.data.leaf_cert.issuer.L",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.issuer.O",
+        "Xxv'q Zqjqqzj"
+       ],
+       [
+        "body.data.leaf_cert.issuer.OU",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.issuer.ST",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.issuer.aggregated",
+        "/Q=ZW/VX=ZZ1/Q=Xvx'k Xkvvjvv"
+       ],
+       [
+        "body.data.leaf_cert.issuer.email_address",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.not_after",
+        "7627673570"
+       ],
+       [
+        "body.data.leaf_cert.not_before",
+        "4800282208"
+       ],
+       [
+        "body.data.leaf_cert.serial_number",
+        "05V89JJ38766ZZK75J4V2X6XK36WK9WX3190"
+       ],
+       [
+        "body.data.leaf_cert.sha1",
+        "ZZ:35:X4:QQ:1Q:9Z:8J:0Z:23:54:WK:KW:46:26:39:47:JK:K3:05:09"
+       ],
+       [
+        "body.data.leaf_cert.sha256",
+        "Z3:W0:K8:31:83:WJ:9Z:31:1X:ZK:X3:X6:92:7X:K6:94:63:XJ:43:K7:24:9J:53:6K:V8:13:42:1Z:84:81:J2:79"
+       ],
+       [
+        "body.data.leaf_cert.signature_algorithm",
+        "vxkjz, qww708"
+       ],
+       [
+        "body.data.leaf_cert.subject.C",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.CN",
+        "qjz.vxxvjwjxj.jj"
+       ],
+       [
+        "body.data.leaf_cert.subject.L",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.O",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.OU",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.ST",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.aggregated",
+        "/JX=vvv.kjqjwkwxx.qz"
+       ],
+       [
+        "body.data.leaf_cert.subject.email_address",
+        ""
+       ],
+       [
+        "body.data.seen",
+        "7815009798.777"
+       ],
+       [
+        "body.data.source.name",
+        "Wqqvxz Xqzqwwv7785v5"
+       ],
+       [
+        "body.data.source.timestamp",
+        "6106915502.564"
+       ],
+       [
+        "body.data.source.type",
+        "wqxkw"
+       ],
+       [
+        "body.data.source.url",
+        "https://vqzjxvz5529w5.kxxvxxwk.jwjvvx.zjw"
+       ],
+       [
+        "body.data.update_type",
+        "KvwjkwvJzqKjqkj"
+       ],
+       [
+        "body.message_type",
+        "xxqxqvwxvkx_jqjkjx"
+       ]
+      ]
+     },
+     {
+      "id": "1796190736118000128:00000000000000000000000000000001-00000000000000000000000000000002-00000-0000004202-f962d3235a340c97:13",
+      "t": "1796190736118000128",
+      "t_source": "record",
+      "resource": 0,
+      "scope": 0,
+      "severity_text": "INFO",
+      "severity_number": "9",
+      "level": "info",
+      "observed": "1796190736118722961",
+      "event_name": "certificate_update",
+      "fields": [
+       [
+        "body.data.cert_index",
+        "968652315"
+       ],
+       [
+        "body.data.cert_link",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.all_domains[]",
+        "kvj.xwwqxkqzjx.jqw"
+       ],
+       [
+        "body.data.leaf_cert.extensions.authorityInfoAccess",
+        "QVX:http://vz1.v.wqzzx.zxz/"
+       ],
+       [
+        "body.data.leaf_cert.extensions.authorityKeyIdentifier",
+        "jvqxz:xw:94:wv:51:0z:xv:j1:q9:2x:q4:1x:04:2j:k4:2x:77:14:x5:vv:q1"
+       ],
+       [
+        "body.data.leaf_cert.extensions.basicConstraints",
+        "JK:JWZKJ"
+       ],
+       [
+        "body.data.leaf_cert.extensions.certificatePolicies",
+        "Wjwkzx: 8.84.181.3.6.4\n"
+       ],
+       [
+        "body.data.leaf_cert.extensions.keyUsage",
+        "Vvjjxxz Xxxxvxxkx"
+       ],
+       [
+        "body.data.leaf_cert.extensions.subjectAltName",
+        "QQJ:jjw.xvvkxzwzkv.kxv"
+       ],
+       [
+        "body.data.leaf_cert.extensions.subjectKeyIdentifier",
+        "xxkjk:xk:36:11:3q:z7:02:06:09:53:73:66:63:x5:x3:v8:q3:03:8j:60:w8"
+       ],
+       [
+        "body.data.leaf_cert.fingerprint",
+        "34:65:49:Z3:55:JJ:V4:ZJ:JJ:K5:1W:ZX:94:7Q:QV:K0:6X:2X:K4:84"
+       ],
+       [
+        "body.data.leaf_cert.is_ca",
+        "false"
+       ],
+       [
+        "body.data.leaf_cert.issuer.C",
+        "US"
+       ],
+       [
+        "body.data.leaf_cert.issuer.CN",
+        "VW8"
+       ],
+       [
+        "body.data.leaf_cert.issuer.L",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.issuer.O",
+        "Xxv'q Zqjqqzj"
+       ],
+       [
+        "body.data.leaf_cert.issuer.OU",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.issuer.ST",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.issuer.aggregated",
+        "/Q=ZW/VX=ZZ1/Q=Xvx'k Xkvvjvv"
+       ],
+       [
+        "body.data.leaf_cert.issuer.email_address",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.not_after",
+        "4534706033"
+       ],
+       [
+        "body.data.leaf_cert.not_before",
+        "7461419471"
+       ],
+       [
+        "body.data.leaf_cert.serial_number",
+        "050JK848Z321K9ZWQ5JZ3036Z468058K1W9Z"
+       ],
+       [
+        "body.data.leaf_cert.sha1",
+        "34:65:49:Z3:55:JJ:V4:ZJ:JJ:K5:1W:ZX:94:7Q:QV:K0:6X:2X:K4:84"
+       ],
+       [
+        "body.data.leaf_cert.sha256",
+        "3W:9X:J1:K1:32:62:WZ:05:V9:JK:Q8:38:65:KW:7V:1X:67:04:VW:68:22:V0:0W:09:JV:32:1W:Q5:3W:52:61:34"
+       ],
+       [
+        "body.data.leaf_cert.signature_algorithm",
+        "vxkjz, qww708"
+       ],
+       [
+        "body.data.leaf_cert.subject.C",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.CN",
+        "kvj.xwwqxkqzjx.jqw"
+       ],
+       [
+        "body.data.leaf_cert.subject.L",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.O",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.OU",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.ST",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.aggregated",
+        "/VX=qqv.qkxkqvjvxw.vvv"
+       ],
+       [
+        "body.data.leaf_cert.subject.email_address",
+        ""
+       ],
+       [
+        "body.data.seen",
+        "7815009798.777"
+       ],
+       [
+        "body.data.source.name",
+        "Wqqvxz Xqzqwwv7785v5"
+       ],
+       [
+        "body.data.source.timestamp",
+        "6106915502.564"
+       ],
+       [
+        "body.data.source.type",
+        "wqxkw"
+       ],
+       [
+        "body.data.source.url",
+        "https://vqzjxvz5529w5.kxxvxxwk.jwjvvx.zjw"
+       ],
+       [
+        "body.data.update_type",
+        "X607JjvZkkwq"
+       ],
+       [
+        "body.message_type",
+        "xxqxqvwxvkx_jqjkjx"
+       ]
+      ]
+     },
+     {
+      "id": "1796190736118000128:00000000000000000000000000000001-00000000000000000000000000000002-00000-0000004202-f962d3235a340c97:12",
+      "t": "1796190736118000128",
+      "t_source": "record",
+      "resource": 0,
+      "scope": 0,
+      "severity_text": "INFO",
+      "severity_number": "9",
+      "level": "info",
+      "observed": "1796190736118624699",
+      "event_name": "certificate_update",
+      "fields": [
+       [
+        "body.data.cert_index",
+        "189527509"
+       ],
+       [
+        "body.data.cert_link",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.all_domains[]",
+        "jxz.xwxkzq.vjzkvq"
+       ],
+       [
+        "body.data.leaf_cert.extensions.authorityInfoAccess",
+        "QVX:http://vz1.v.wqzzx.zxz/"
+       ],
+       [
+        "body.data.leaf_cert.extensions.authorityKeyIdentifier",
+        "jvqxz:xw:94:wv:51:0z:xv:j1:q9:2x:q4:1x:04:2j:k4:2x:77:14:x5:vv:q1"
+       ],
+       [
+        "body.data.leaf_cert.extensions.basicConstraints",
+        "JK:JWZKJ"
+       ],
+       [
+        "body.data.leaf_cert.extensions.certificatePolicies",
+        "Wjwkzx: 8.84.181.3.6.4\n"
+       ],
+       [
+        "body.data.leaf_cert.extensions.keyUsage",
+        "Vvjjxxz Xxxxvxxkx"
+       ],
+       [
+        "body.data.leaf_cert.extensions.subjectAltName",
+        "QXZ:kkx.vxvxqv.zkwjvx"
+       ],
+       [
+        "body.data.leaf_cert.extensions.subjectKeyIdentifier",
+        "vqkkw:xz:v0:v8:19:62:w6:06:73:v3:53:4w:56:w2:j9:66:10:zq:35:q7:6w"
+       ],
+       [
+        "body.data.leaf_cert.fingerprint",
+        "Q1:5W:76:99:K4:ZJ:64:J2:WJ:44:W6:2V:QK:6K:27:20:25:51:J3:3W"
+       ],
+       [
+        "body.data.leaf_cert.is_ca",
+        "false"
+       ],
+       [
+        "body.data.leaf_cert.issuer.C",
+        "US"
+       ],
+       [
+        "body.data.leaf_cert.issuer.CN",
+        "VW8"
+       ],
+       [
+        "body.data.leaf_cert.issuer.L",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.issuer.O",
+        "Xxv'q Zqjqqzj"
+       ],
+       [
+        "body.data.leaf_cert.issuer.OU",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.issuer.ST",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.issuer.aggregated",
+        "/Q=ZW/VX=ZZ1/Q=Xvx'k Xkvvjvv"
+       ],
+       [
+        "body.data.leaf_cert.issuer.email_address",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.not_after",
+        "4534706033"
+       ],
+       [
+        "body.data.leaf_cert.not_before",
+        "7461419471"
+       ],
+       [
+        "body.data.leaf_cert.serial_number",
+        "04W00321XQK32Q321X56Z3Q632Q9330928QX"
+       ],
+       [
+        "body.data.leaf_cert.sha1",
+        "Q1:5W:76:99:K4:ZJ:64:J2:WJ:44:W6:2V:QK:6K:27:20:25:51:J3:3W"
+       ],
+       [
+        "body.data.leaf_cert.sha256",
+        "79:31:31:J7:V2:J8:72:9X:Z0:W2:36:Z8:0V:14:2Z:W3:0J:6Q:7Q:6K:76:WK:Q6:56:QJ:K3:7Z:X5:6K:48:Z4:K5"
+       ],
+       [
+        "body.data.leaf_cert.signature_algorithm",
+        "vxkjz, qww708"
+       ],
+       [
+        "body.data.leaf_cert.subject.C",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.CN",
+        "jxz.xwxkzq.vjzkvq"
+       ],
+       [
+        "body.data.leaf_cert.subject.L",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.O",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.OU",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.ST",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.aggregated",
+        "/WQ=zwv.wxqkkx.vkjzzv"
+       ],
+       [
+        "body.data.leaf_cert.subject.email_address",
+        ""
+       ],
+       [
+        "body.data.seen",
+        "7815009798.777"
+       ],
+       [
+        "body.data.source.name",
+        "Wqqvxz Xqzqwwv7785v5"
+       ],
+       [
+        "body.data.source.timestamp",
+        "6106915502.564"
+       ],
+       [
+        "body.data.source.type",
+        "wqxkw"
+       ],
+       [
+        "body.data.source.url",
+        "https://vqzjxvz5529w5.kxxvxxwk.jwjvvx.zjw"
+       ],
+       [
+        "body.data.update_type",
+        "X607JjvZkkwq"
+       ],
+       [
+        "body.message_type",
+        "xxqxqvwxvkx_jqjkjx"
+       ]
+      ]
+     },
+     {
+      "id": "1796190736118000128:00000000000000000000000000000001-00000000000000000000000000000002-00000-0000004202-f962d3235a340c97:11",
+      "t": "1796190736118000128",
+      "t_source": "record",
+      "resource": 0,
+      "scope": 0,
+      "severity_text": "INFO",
+      "severity_number": "9",
+      "level": "info",
+      "observed": "1796190736118618339",
+      "event_name": "certificate_update",
+      "fields": [
+       [
+        "body.data.cert_index",
+        "558155536"
+       ],
+       [
+        "body.data.cert_link",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.all_domains[]",
+        "*.zwvjjqk.kvjjzwv.jjx"
+       ],
+       [
+        "body.data.leaf_cert.all_domains[]",
+        "kvjjwzw.kjqkzqx.zwx"
+       ],
+       [
+        "body.data.leaf_cert.extensions.authorityInfoAccess",
+        "QVX:http://vz1.v.wqzzx.zxz/"
+       ],
+       [
+        "body.data.leaf_cert.extensions.authorityKeyIdentifier",
+        "jvqxz:xw:94:wv:51:0z:xv:j1:q9:2x:q4:1x:04:2j:k4:2x:77:14:x5:vv:q1"
+       ],
+       [
+        "body.data.leaf_cert.extensions.basicConstraints",
+        "JK:JWZKJ"
+       ],
+       [
+        "body.data.leaf_cert.extensions.certificatePolicies",
+        "Wjwkzx: 8.84.181.3.6.4\n"
+       ],
+       [
+        "body.data.leaf_cert.extensions.keyUsage",
+        "Vvjjxxz Xxxxvxxkx"
+       ],
+       [
+        "body.data.leaf_cert.extensions.subjectAltName",
+        "XVK:*.zwjwzvj.xwzkkxv.xvj, ZVV:vxvkjzv.xwxqxzq.jww"
+       ],
+       [
+        "body.data.leaf_cert.extensions.subjectKeyIdentifier",
+        "vwvqw:z4:33:96:x6:54:82:12:7k:j6:xz:k0:k0:x9:xv:1w:9w:12:40:v9:07"
+       ],
+       [
+        "body.data.leaf_cert.fingerprint",
+        "8K:0J:79:V0:4W:4W:7Z:38:QQ:K7:05:15:51:14:5J:1Q:95:91:1J:21"
+       ],
+       [
+        "body.data.leaf_cert.is_ca",
+        "false"
+       ],
+       [
+        "body.data.leaf_cert.issuer.C",
+        "US"
+       ],
+       [
+        "body.data.leaf_cert.issuer.CN",
+        "VW8"
+       ],
+       [
+        "body.data.leaf_cert.issuer.L",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.issuer.O",
+        "Xxv'q Zqjqqzj"
+       ],
+       [
+        "body.data.leaf_cert.issuer.OU",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.issuer.ST",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.issuer.aggregated",
+        "/Q=ZW/VX=ZZ1/Q=Xvx'k Xkvvjvv"
+       ],
+       [
+        "body.data.leaf_cert.issuer.email_address",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.not_after",
+        "4534706033"
+       ],
+       [
+        "body.data.leaf_cert.not_before",
+        "7461419471"
+       ],
+       [
+        "body.data.leaf_cert.serial_number",
+        "0720711V5501637Q57099WX0Z17Z11JZ0VZ1"
+       ],
+       [
+        "body.data.leaf_cert.sha1",
+        "8K:0J:79:V0:4W:4W:7Z:38:QQ:K7:05:15:51:14:5J:1Q:95:91:1J:21"
+       ],
+       [
+        "body.data.leaf_cert.sha256",
+        "K2:WX:36:4Q:Q4:X5:12:ZQ:5W:K7:32:7K:6Z:19:K0:XK:6J:8Z:2X:J6:1Q:VJ:3W:09:32:01:11:18:8J:8Q:WX:JX"
+       ],
+       [
+        "body.data.leaf_cert.signature_algorithm",
+        "vxkjz, qww708"
+       ],
+       [
+        "body.data.leaf_cert.subject.C",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.CN",
+        "*.zwvjjqk.kvjjzwv.jjx"
+       ],
+       [
+        "body.data.leaf_cert.subject.L",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.O",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.OU",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.ST",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.aggregated",
+        "/VV=*.xxjwqqk.wkqzwvv.vvq"
+       ],
+       [
+        "body.data.leaf_cert.subject.email_address",
+        ""
+       ],
+       [
+        "body.data.seen",
+        "7815009798.777"
+       ],
+       [
+        "body.data.source.name",
+        "Wqqvxz Xqzqwwv7785v5"
+       ],
+       [
+        "body.data.source.timestamp",
+        "6106915502.564"
+       ],
+       [
+        "body.data.source.type",
+        "wqxkw"
+       ],
+       [
+        "body.data.source.url",
+        "https://vqzjxvz5529w5.kxxvxxwk.jwjvvx.zjw"
+       ],
+       [
+        "body.data.update_type",
+        "X607JjvZkkwq"
+       ],
+       [
+        "body.message_type",
+        "xxqxqvwxvkx_jqjkjx"
+       ]
+      ]
+     },
+     {
+      "id": "1796190736118000128:00000000000000000000000000000001-00000000000000000000000000000002-00000-0000004202-f962d3235a340c97:10",
+      "t": "1796190736118000128",
+      "t_source": "record",
+      "resource": 0,
+      "scope": 0,
+      "severity_text": "INFO",
+      "severity_number": "9",
+      "level": "info",
+      "observed": "1796190736118601929",
+      "event_name": "certificate_update",
+      "fields": [
+       [
+        "body.data.cert_index",
+        "720621471"
+       ],
+       [
+        "body.data.cert_link",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.all_domains[]",
+        "xwkkkqjw.wzw"
+       ],
+       [
+        "body.data.leaf_cert.extensions.authorityInfoAccess",
+        "QXZ:http://z.jzj.qvxx/zq9.kzj"
+       ],
+       [
+        "body.data.leaf_cert.extensions.authorityKeyIdentifier",
+        "zzzkk:51:25:39:35:75:z7:xk:v3:vj:x2:v1:9v:j5:27:95:1w:xx:83:w2:90"
+       ],
+       [
+        "body.data.leaf_cert.extensions.basicConstraints",
+        "JK:JWZKJ"
+       ],
+       [
+        "body.data.leaf_cert.extensions.certificatePolicies",
+        "Wjwkzx: 8.84.181.3.6.4\n"
+       ],
+       [
+        "body.data.leaf_cert.extensions.ctlPoisonByte",
+        "true"
+       ],
+       [
+        "body.data.leaf_cert.extensions.keyUsage",
+        "Vvjjxxz Xxxxvxxkx"
+       ],
+       [
+        "body.data.leaf_cert.extensions.subjectAltName",
+        "VQZ:jxjjqkjk.qxx"
+       ],
+       [
+        "body.data.leaf_cert.extensions.subjectKeyIdentifier",
+        "vvkkq:qw:v9:68:29:4v:7k:8j:79:23:3k:v1:67:84:2z:48:4q:63:87:kx:28"
+       ],
+       [
+        "body.data.leaf_cert.fingerprint",
+        "ZZ:35:X4:QQ:1Q:9Z:8J:0Z:23:54:WK:KW:46:26:39:47:JK:K3:05:09"
+       ],
+       [
+        "body.data.leaf_cert.is_ca",
+        "false"
+       ],
+       [
+        "body.data.leaf_cert.issuer.C",
+        "US"
+       ],
+       [
+        "body.data.leaf_cert.issuer.CN",
+        "JK3"
+       ],
+       [
+        "body.data.leaf_cert.issuer.L",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.issuer.O",
+        "Xkqjzx Xwzvx Wxqxjzzx"
+       ],
+       [
+        "body.data.leaf_cert.issuer.OU",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.issuer.ST",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.issuer.aggregated",
+        "/W=ZV/WW=JX8/Q=Vzwvjq Zjzjv Vjkxzwqk"
+       ],
+       [
+        "body.data.leaf_cert.issuer.email_address",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.not_after",
+        "7312361781"
+       ],
+       [
+        "body.data.leaf_cert.not_before",
+        "2014000052"
+       ],
+       [
+        "body.data.leaf_cert.serial_number",
+        "KK0V7WQWQVJJQ5W935KX17436626W705"
+       ],
+       [
+        "body.data.leaf_cert.sha1",
+        "ZZ:35:X4:QQ:1Q:9Z:8J:0Z:23:54:WK:KW:46:26:39:47:JK:K3:05:09"
+       ],
+       [
+        "body.data.leaf_cert.sha256",
+        "Z3:W0:K8:31:83:WJ:9Z:31:1X:ZK:X3:X6:92:7X:K6:94:63:XJ:43:K7:24:9J:53:6K:V8:13:42:1Z:84:81:J2:79"
+       ],
+       [
+        "body.data.leaf_cert.signature_algorithm",
+        "jzkqj, qqv320"
+       ],
+       [
+        "body.data.leaf_cert.subject.C",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.CN",
+        "xwkkkqjw.wzw"
+       ],
+       [
+        "body.data.leaf_cert.subject.L",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.O",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.OU",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.ST",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.aggregated",
+        "/ZK=vjjwzzwv.qzk"
+       ],
+       [
+        "body.data.leaf_cert.subject.email_address",
+        ""
+       ],
+       [
+        "body.data.seen",
+        "7815009798.777"
+       ],
+       [
+        "body.data.source.name",
+        "Wqqvxz Xqzqwwv7785v5"
+       ],
+       [
+        "body.data.source.timestamp",
+        "6106915502.564"
+       ],
+       [
+        "body.data.source.type",
+        "wqxkw"
+       ],
+       [
+        "body.data.source.url",
+        "https://vqzjxvz5529w5.kxxvxxwk.jwjvvx.zjw"
+       ],
+       [
+        "body.data.update_type",
+        "KvwjkwvJzqKjqkj"
+       ],
+       [
+        "body.message_type",
+        "xxqxqvwxvkx_jqjkjx"
+       ]
+      ]
+     }
+    ],
+    "resources": [
+     [
+      [
+       "service.name",
+       "certstream"
+      ]
+     ]
+    ],
+    "scopes": [
+     {
+      "name": "certstream-otel-bridge",
+      "version": "0.5.3",
+      "attributes": []
+     }
+    ],
+    "status": {
+     "complete": false,
+     "covered": {
+      "after": 1796190737,
+      "before": 1796190737
+     },
+     "next": {
+      "v": 1,
+      "op": "rows",
+      "query": "8971c0377ddc6b2e",
+      "at": "1796190736118000128:00000000000000000000000000000001-00000000000000000000000000000002-00000-0000004202-f962d3235a340c97:10",
+      "before": 1796190737,
+      "files": 518
+     },
+     "remaining": {
+      "files": 27,
+      "bytes": 110760902
+     },
+     "settled_before": 1796104336,
+     "searched": [],
+     "issues": [],
+     "took_ms": 34
+    }
+   }
+  },
+  {
+   "request": {
+    "op": "rows",
+    "query": {
+     "after": 1796190616,
+     "before": 1796190737,
+     "where": [
+      {
+       "key": "resource.attributes.service.name",
+       "op": "contains",
+       "value": "e"
+      }
+     ]
+    },
+    "limit": 5,
+    "direction": "backward",
+    "next": {
+     "v": 1,
+     "op": "rows",
+     "query": "8971c0377ddc6b2e",
+     "at": "1796190736118000128:00000000000000000000000000000001-00000000000000000000000000000002-00000-0000004202-f962d3235a340c97:10",
+     "before": 1796190737,
+     "files": 518
+    }
+   },
+   "http": 200,
+   "ms": 43,
+   "answer": {
+    "rows": [
+     {
+      "id": "1796190736118000128:00000000000000000000000000000001-00000000000000000000000000000002-00000-0000004202-f962d3235a340c97:9",
+      "t": "1796190736118000128",
+      "t_source": "record",
+      "resource": 0,
+      "scope": 0,
+      "severity_text": "INFO",
+      "severity_number": "9",
+      "level": "info",
+      "observed": "1796190736118576978",
+      "event_name": "certificate_update",
+      "fields": [
+       [
+        "body.data.cert_index",
+        "185621909"
+       ],
+       [
+        "body.data.cert_link",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.all_domains[]",
+        "zqw.vzw-7020.qz"
+       ],
+       [
+        "body.data.leaf_cert.extensions.authorityInfoAccess",
+        "QVX:http://vz1.v.wqzzx.zxz/"
+       ],
+       [
+        "body.data.leaf_cert.extensions.authorityKeyIdentifier",
+        "jvqxz:xw:94:wv:51:0z:xv:j1:q9:2x:q4:1x:04:2j:k4:2x:77:14:x5:vv:q1"
+       ],
+       [
+        "body.data.leaf_cert.extensions.basicConstraints",
+        "JK:JWZKJ"
+       ],
+       [
+        "body.data.leaf_cert.extensions.certificatePolicies",
+        "Wjwkzx: 8.84.181.3.6.4\n"
+       ],
+       [
+        "body.data.leaf_cert.extensions.keyUsage",
+        "Vvjjxxz Xxxxvxxkx"
+       ],
+       [
+        "body.data.leaf_cert.extensions.subjectAltName",
+        "KVW:jjj.zxz-8941.zz"
+       ],
+       [
+        "body.data.leaf_cert.extensions.subjectKeyIdentifier",
+        "qqjqw:83:9q:3w:1w:zk:93:z5:wz:qk:9x:v0:kk:q4:z7:k5:59:68:50:44:98"
+       ],
+       [
+        "body.data.leaf_cert.fingerprint",
+        "8K:97:QZ:55:1K:20:Q2:J3:4W:KK:91:V8:6J:WK:33:19:K0:X2:35:9K"
+       ],
+       [
+        "body.data.leaf_cert.is_ca",
+        "false"
+       ],
+       [
+        "body.data.leaf_cert.issuer.C",
+        "US"
+       ],
+       [
+        "body.data.leaf_cert.issuer.CN",
+        "VW8"
+       ],
+       [
+        "body.data.leaf_cert.issuer.L",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.issuer.O",
+        "Xxv'q Zqjqqzj"
+       ],
+       [
+        "body.data.leaf_cert.issuer.OU",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.issuer.ST",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.issuer.aggregated",
+        "/Q=ZW/VX=ZZ1/Q=Xvx'k Xkvvjvv"
+       ],
+       [
+        "body.data.leaf_cert.issuer.email_address",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.not_after",
+        "4534706033"
+       ],
+       [
+        "body.data.leaf_cert.not_before",
+        "7461419471"
+       ],
+       [
+        "body.data.leaf_cert.serial_number",
+        "0661532614J43697J9V241Z33KV2K9584560"
+       ],
+       [
+        "body.data.leaf_cert.sha1",
+        "8K:97:QZ:55:1K:20:Q2:J3:4W:KK:91:V8:6J:WK:33:19:K0:X2:35:9K"
+       ],
+       [
+        "body.data.leaf_cert.sha256",
+        "Z8:X2:05:9J:73:4X:14:VX:00:Z0:9Z:72:K4:92:40:JX:VX:WX:03:62:ZZ:W4:XV:28:X5:XJ:1Z:ZX:27:23:W6:W8"
+       ],
+       [
+        "body.data.leaf_cert.signature_algorithm",
+        "vxkjz, qww708"
+       ],
+       [
+        "body.data.leaf_cert.subject.C",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.CN",
+        "zqw.vzw-7020.qz"
+       ],
+       [
+        "body.data.leaf_cert.subject.L",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.O",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.OU",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.ST",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.aggregated",
+        "/XX=jxk.wqj-7735.vk"
+       ],
+       [
+        "body.data.leaf_cert.subject.email_address",
+        ""
+       ],
+       [
+        "body.data.seen",
+        "7815009798.777"
+       ],
+       [
+        "body.data.source.name",
+        "Wqqvxz Xqzqwwv7785v5"
+       ],
+       [
+        "body.data.source.timestamp",
+        "6106915502.564"
+       ],
+       [
+        "body.data.source.type",
+        "wqxkw"
+       ],
+       [
+        "body.data.source.url",
+        "https://vqzjxvz5529w5.kxxvxxwk.jwjvvx.zjw"
+       ],
+       [
+        "body.data.update_type",
+        "X607JjvZkkwq"
+       ],
+       [
+        "body.message_type",
+        "xxqxqvwxvkx_jqjkjx"
+       ]
+      ]
+     },
+     {
+      "id": "1796190736118000128:00000000000000000000000000000001-00000000000000000000000000000002-00000-0000004202-f962d3235a340c97:8",
+      "t": "1796190736118000128",
+      "t_source": "record",
+      "resource": 0,
+      "scope": 0,
+      "severity_text": "INFO",
+      "severity_number": "9",
+      "level": "info",
+      "observed": "1796190736118472276",
+      "event_name": "certificate_update",
+      "fields": [
+       [
+        "body.data.cert_index",
+        "599349401"
+       ],
+       [
+        "body.data.cert_link",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.all_domains[]",
+        "*.9kvkjkqkx.vww"
+       ],
+       [
+        "body.data.leaf_cert.all_domains[]",
+        "5vwzxxqkj.wqj"
+       ],
+       [
+        "body.data.leaf_cert.extensions.authorityInfoAccess",
+        "QVX:http://vz1.v.wqzzx.zxz/"
+       ],
+       [
+        "body.data.leaf_cert.extensions.authorityKeyIdentifier",
+        "jvqxz:xw:94:wv:51:0z:xv:j1:q9:2x:q4:1x:04:2j:k4:2x:77:14:x5:vv:q1"
+       ],
+       [
+        "body.data.leaf_cert.extensions.basicConstraints",
+        "JK:JWZKJ"
+       ],
+       [
+        "body.data.leaf_cert.extensions.certificatePolicies",
+        "Wjwkzx: 8.84.181.3.6.4\n"
+       ],
+       [
+        "body.data.leaf_cert.extensions.ctlPoisonByte",
+        "true"
+       ],
+       [
+        "body.data.leaf_cert.extensions.keyUsage",
+        "Vvjjxxz Xxxxvxxkx"
+       ],
+       [
+        "body.data.leaf_cert.extensions.subjectAltName",
+        "QJK:*.7kvqjqwzv.qkx, KXX:9kzvwzwqk.vvw"
+       ],
+       [
+        "body.data.leaf_cert.extensions.subjectKeyIdentifier",
+        "xkjwj:63:2x:9z:wk:39:99:9v:zk:2w:xz:1z:82:53:21:qj:jj:57:28:4v:x4"
+       ],
+       [
+        "body.data.leaf_cert.fingerprint",
+        "ZZ:35:X4:QQ:1Q:9Z:8J:0Z:23:54:WK:KW:46:26:39:47:JK:K3:05:09"
+       ],
+       [
+        "body.data.leaf_cert.is_ca",
+        "false"
+       ],
+       [
+        "body.data.leaf_cert.issuer.C",
+        "US"
+       ],
+       [
+        "body.data.leaf_cert.issuer.CN",
+        "VW8"
+       ],
+       [
+        "body.data.leaf_cert.issuer.L",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.issuer.O",
+        "Xxv'q Zqjqqzj"
+       ],
+       [
+        "body.data.leaf_cert.issuer.OU",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.issuer.ST",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.issuer.aggregated",
+        "/Q=ZW/VX=ZZ1/Q=Xvx'k Xkvvjvv"
+       ],
+       [
+        "body.data.leaf_cert.issuer.email_address",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.not_after",
+        "7627673570"
+       ],
+       [
+        "body.data.leaf_cert.not_before",
+        "4800282208"
+       ],
+       [
+        "body.data.leaf_cert.serial_number",
+        "060Z6686V8QKQV39Z6JJWJ96Q3KW02K7XJ76"
+       ],
+       [
+        "body.data.leaf_cert.sha1",
+        "ZZ:35:X4:QQ:1Q:9Z:8J:0Z:23:54:WK:KW:46:26:39:47:JK:K3:05:09"
+       ],
+       [
+        "body.data.leaf_cert.sha256",
+        "Z3:W0:K8:31:83:WJ:9Z:31:1X:ZK:X3:X6:92:7X:K6:94:63:XJ:43:K7:24:9J:53:6K:V8:13:42:1Z:84:81:J2:79"
+       ],
+       [
+        "body.data.leaf_cert.signature_algorithm",
+        "vxkjz, qww708"
+       ],
+       [
+        "body.data.leaf_cert.subject.C",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.CN",
+        "5vwzxxqkj.wqj"
+       ],
+       [
+        "body.data.leaf_cert.subject.L",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.O",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.OU",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.ST",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.aggregated",
+        "/KX=6xjzxwqkz.kvw"
+       ],
+       [
+        "body.data.leaf_cert.subject.email_address",
+        ""
+       ],
+       [
+        "body.data.seen",
+        "7815009798.777"
+       ],
+       [
+        "body.data.source.name",
+        "Wqqvxz Xqzqwwv7785v5"
+       ],
+       [
+        "body.data.source.timestamp",
+        "6106915502.564"
+       ],
+       [
+        "body.data.source.type",
+        "wqxkw"
+       ],
+       [
+        "body.data.source.url",
+        "https://vqzjxvz5529w5.kxxvxxwk.jwjvvx.zjw"
+       ],
+       [
+        "body.data.update_type",
+        "KvwjkwvJzqKjqkj"
+       ],
+       [
+        "body.message_type",
+        "xxqxqvwxvkx_jqjkjx"
+       ]
+      ]
+     },
+     {
+      "id": "1796190736118000128:00000000000000000000000000000001-00000000000000000000000000000002-00000-0000004202-f962d3235a340c97:7",
+      "t": "1796190736118000128",
+      "t_source": "record",
+      "resource": 0,
+      "scope": 0,
+      "severity_text": "INFO",
+      "severity_number": "9",
+      "level": "info",
+      "observed": "1796190736118447635",
+      "event_name": "certificate_update",
+      "fields": [
+       [
+        "body.data.cert_index",
+        "772697786"
+       ],
+       [
+        "body.data.cert_link",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.all_domains[]",
+        "*.jqjkwxwvw.jq"
+       ],
+       [
+        "body.data.leaf_cert.all_domains[]",
+        "zzjxqjzzq.zw"
+       ],
+       [
+        "body.data.leaf_cert.extensions.authorityInfoAccess",
+        "QVX:http://vz1.v.wqzzx.zxz/"
+       ],
+       [
+        "body.data.leaf_cert.extensions.authorityKeyIdentifier",
+        "jvqxz:xw:94:wv:51:0z:xv:j1:q9:2x:q4:1x:04:2j:k4:2x:77:14:x5:vv:q1"
+       ],
+       [
+        "body.data.leaf_cert.extensions.basicConstraints",
+        "JK:JWZKJ"
+       ],
+       [
+        "body.data.leaf_cert.extensions.certificatePolicies",
+        "Wjwkzx: 8.84.181.3.6.4\n"
+       ],
+       [
+        "body.data.leaf_cert.extensions.keyUsage",
+        "Vvjjxxz Xxxxvxxkx"
+       ],
+       [
+        "body.data.leaf_cert.extensions.subjectAltName",
+        "ZWQ:*.wxxjqqqxj.vv, JJV:qzxzjzqxj.xj"
+       ],
+       [
+        "body.data.leaf_cert.extensions.subjectKeyIdentifier",
+        "zwqxk:18:77:04:04:57:9x:59:8w:q0:0w:2v:6j:7v:j6:99:58:62:73:k4:x0"
+       ],
+       [
+        "body.data.leaf_cert.fingerprint",
+        "64:Z6:8V:WZ:W8:5K:93:Z0:Q7:X3:50:X9:7W:40:22:K9:06:ZQ:53:7Z"
+       ],
+       [
+        "body.data.leaf_cert.is_ca",
+        "false"
+       ],
+       [
+        "body.data.leaf_cert.issuer.C",
+        "US"
+       ],
+       [
+        "body.data.leaf_cert.issuer.CN",
+        "VW8"
+       ],
+       [
+        "body.data.leaf_cert.issuer.L",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.issuer.O",
+        "Xxv'q Zqjqqzj"
+       ],
+       [
+        "body.data.leaf_cert.issuer.OU",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.issuer.ST",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.issuer.aggregated",
+        "/Q=ZW/VX=ZZ1/Q=Xvx'k Xkvvjvv"
+       ],
+       [
+        "body.data.leaf_cert.issuer.email_address",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.not_after",
+        "3803041895"
+       ],
+       [
+        "body.data.leaf_cert.not_before",
+        "9002927326"
+       ],
+       [
+        "body.data.leaf_cert.serial_number",
+        "06Q2J12Z89X545V0VKJ4JQ64W3VZV13WQ90Q"
+       ],
+       [
+        "body.data.leaf_cert.sha1",
+        "64:Z6:8V:WZ:W8:5K:93:Z0:Q7:X3:50:X9:7W:40:22:K9:06:ZQ:53:7Z"
+       ],
+       [
+        "body.data.leaf_cert.sha256",
+        "7Z:9V:VZ:XJ:13:9X:38:Z1:9Q:11:65:X4:9W:9Q:4Q:84:1J:95:31:65:5Z:74:1J:1X:0V:9W:8J:07:80:7K:V0:79"
+       ],
+       [
+        "body.data.leaf_cert.signature_algorithm",
+        "vxkjz, qww708"
+       ],
+       [
+        "body.data.leaf_cert.subject.C",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.CN",
+        "zzjxqjzzq.zw"
+       ],
+       [
+        "body.data.leaf_cert.subject.L",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.O",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.OU",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.ST",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.aggregated",
+        "/XW=xwjkxxkqw.vv"
+       ],
+       [
+        "body.data.leaf_cert.subject.email_address",
+        ""
+       ],
+       [
+        "body.data.seen",
+        "7815009798.777"
+       ],
+       [
+        "body.data.source.name",
+        "Wqqvxz Xqzqwwv7785v5"
+       ],
+       [
+        "body.data.source.timestamp",
+        "6106915502.564"
+       ],
+       [
+        "body.data.source.type",
+        "wqxkw"
+       ],
+       [
+        "body.data.source.url",
+        "https://vqzjxvz5529w5.kxxvxxwk.jwjvvx.zjw"
+       ],
+       [
+        "body.data.update_type",
+        "X607JjvZkkwq"
+       ],
+       [
+        "body.message_type",
+        "xxqxqvwxvkx_jqjkjx"
+       ]
+      ]
+     },
+     {
+      "id": "1796190736118000128:00000000000000000000000000000001-00000000000000000000000000000002-00000-0000004202-f962d3235a340c97:6",
+      "t": "1796190736118000128",
+      "t_source": "record",
+      "resource": 0,
+      "scope": 0,
+      "severity_text": "INFO",
+      "severity_number": "9",
+      "level": "info",
+      "observed": "1796190736118438265",
+      "event_name": "certificate_update",
+      "fields": [
+       [
+        "body.data.cert_index",
+        "475764438"
+       ],
+       [
+        "body.data.cert_link",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.all_domains[]",
+        "0w5v69qw69099jk5017k7q81030x66x4121431849647.zvqq.qwxzjxjqxz.jvq"
+       ],
+       [
+        "body.data.leaf_cert.all_domains[]",
+        "kqz0.0w8q56zv85754jj8148z2w28656k36j7135088888097.wqvx.jzwkjjvwxj.kzj"
+       ],
+       [
+        "body.data.leaf_cert.extensions.authorityInfoAccess",
+        "JXX:http://wjv.k4q27.xqwvkkjqzqz.qzz/v8x87.wvx, QWZ:http://vzjz.k8v69.qvjxjjqvqkj.qqw"
+       ],
+       [
+        "body.data.leaf_cert.extensions.authorityKeyIdentifier",
+        "vkwxz:7k:zq:42:41:58:x2:5k:80:j0:q3:14:z0:24:wj:v9:vj:2w:53:xz:65"
+       ],
+       [
+        "body.data.leaf_cert.extensions.basicConstraints",
+        "JK:JWZKJ"
+       ],
+       [
+        "body.data.leaf_cert.extensions.certificatePolicies",
+        "Wjwkzx: 8.84.181.3.6.4\n"
+       ],
+       [
+        "body.data.leaf_cert.extensions.ctlPoisonByte",
+        "true"
+       ],
+       [
+        "body.data.leaf_cert.extensions.keyUsage",
+        "Jqkjwjq Kqzvwkqqk, Wvv Zqkqqxwkk"
+       ],
+       [
+        "body.data.leaf_cert.extensions.subjectAltName",
+        "XWW:0q8q39kx30783wx8996j7z26988v98w6195609007123.xvzk.wxqvxkxkvz.vvv, QKJ:wjz0.0v3k92jk17205vx9508z2q14068x79z6036638106618.zvxq.xqvkwjxkzx.qjv"
+       ],
+       [
+        "body.data.leaf_cert.extensions.subjectKeyIdentifier",
+        "xqqvz:kq:3w:z3:21:3q:qk:7q:x0:q5:v4:62:18:7x:17:wk:31:q6:03:07:1j"
+       ],
+       [
+        "body.data.leaf_cert.fingerprint",
+        "ZZ:35:X4:QQ:1Q:9Z:8J:0Z:23:54:WK:KW:46:26:39:47:JK:K3:05:09"
+       ],
+       [
+        "body.data.leaf_cert.is_ca",
+        "false"
+       ],
+       [
+        "body.data.leaf_cert.issuer.C",
+        "US"
+       ],
+       [
+        "body.data.leaf_cert.issuer.CN",
+        "Qjvjxv QKKJK 620 X12"
+       ],
+       [
+        "body.data.leaf_cert.issuer.L",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.issuer.O",
+        "Xzxzvx"
+       ],
+       [
+        "body.data.leaf_cert.issuer.OU",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.issuer.ST",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.issuer.aggregated",
+        "/W=KX/JW=Kjvqxx KKJWJ 158 W76/J=Qzwxvj"
+       ],
+       [
+        "body.data.leaf_cert.issuer.email_address",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.not_after",
+        "8860403585"
+       ],
+       [
+        "body.data.leaf_cert.not_before",
+        "7354521167"
+       ],
+       [
+        "body.data.leaf_cert.serial_number",
+        "30Q3X410913241XQ1KJ725K088124K17"
+       ],
+       [
+        "body.data.leaf_cert.sha1",
+        "ZZ:35:X4:QQ:1Q:9Z:8J:0Z:23:54:WK:KW:46:26:39:47:JK:K3:05:09"
+       ],
+       [
+        "body.data.leaf_cert.sha256",
+        "Z3:W0:K8:31:83:WJ:9Z:31:1X:ZK:X3:X6:92:7X:K6:94:63:XJ:43:K7:24:9J:53:6K:V8:13:42:1Z:84:81:J2:79"
+       ],
+       [
+        "body.data.leaf_cert.signature_algorithm",
+        "vxkjz, qww708"
+       ],
+       [
+        "body.data.leaf_cert.subject.C",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.CN",
+        "0w5v69qw69099jk5017k7q81030x66x4121431849647.zvqq.qwxzjxjqxz.jvq"
+       ],
+       [
+        "body.data.leaf_cert.subject.L",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.O",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.OU",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.ST",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.aggregated",
+        "/ZW=0j4x51xw20834zk9958v8q68029v47v3895409579658.vzzw.qjkwqjkjwz.wqx"
+       ],
+       [
+        "body.data.leaf_cert.subject.email_address",
+        ""
+       ],
+       [
+        "body.data.seen",
+        "7815009798.777"
+       ],
+       [
+        "body.data.source.name",
+        "Wqqvxz Xqzqwwv7785v5"
+       ],
+       [
+        "body.data.source.timestamp",
+        "6106915502.564"
+       ],
+       [
+        "body.data.source.type",
+        "wqxkw"
+       ],
+       [
+        "body.data.source.url",
+        "https://vqzjxvz5529w5.kxxvxxwk.jwjvvx.zjw"
+       ],
+       [
+        "body.data.update_type",
+        "KvwjkwvJzqKjqkj"
+       ],
+       [
+        "body.message_type",
+        "xxqxqvwxvkx_jqjkjx"
+       ]
+      ]
+     },
+     {
+      "id": "1796190736118000128:00000000000000000000000000000001-00000000000000000000000000000002-00000-0000004202-f962d3235a340c97:5",
+      "t": "1796190736118000128",
+      "t_source": "record",
+      "resource": 0,
+      "scope": 0,
+      "severity_text": "INFO",
+      "severity_number": "9",
+      "level": "info",
+      "observed": "1796190736118345563",
+      "event_name": "certificate_update",
+      "fields": [
+       [
+        "body.data.cert_index",
+        "683994125"
+       ],
+       [
+        "body.data.cert_link",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.all_domains[]",
+        "xkk.wvjvwwjq.xjz"
+       ],
+       [
+        "body.data.leaf_cert.extensions.authorityInfoAccess",
+        "QVX:http://vz1.v.wqzzx.zxz/"
+       ],
+       [
+        "body.data.leaf_cert.extensions.authorityKeyIdentifier",
+        "jvqxz:xw:94:wv:51:0z:xv:j1:q9:2x:q4:1x:04:2j:k4:2x:77:14:x5:vv:q1"
+       ],
+       [
+        "body.data.leaf_cert.extensions.basicConstraints",
+        "JK:JWZKJ"
+       ],
+       [
+        "body.data.leaf_cert.extensions.certificatePolicies",
+        "Wjwkzx: 8.84.181.3.6.4\n"
+       ],
+       [
+        "body.data.leaf_cert.extensions.keyUsage",
+        "Vvjjxxz Xxxxvxxkx"
+       ],
+       [
+        "body.data.leaf_cert.extensions.subjectAltName",
+        "QJK:vjz.qvqvzqvz.vzv"
+       ],
+       [
+        "body.data.leaf_cert.extensions.subjectKeyIdentifier",
+        "xxjjz:jz:64:70:78:x2:x2:x1:43:k4:92:5w:6j:62:w8:v2:wv:50:3v:x4:x4"
+       ],
+       [
+        "body.data.leaf_cert.fingerprint",
+        "9W:76:Z0:W8:K3:ZX:W4:ZK:4Z:4X:8X:ZV:11:X8:XJ:W6:35:4Z:46:71"
+       ],
+       [
+        "body.data.leaf_cert.is_ca",
+        "false"
+       ],
+       [
+        "body.data.leaf_cert.issuer.C",
+        "US"
+       ],
+       [
+        "body.data.leaf_cert.issuer.CN",
+        "VW8"
+       ],
+       [
+        "body.data.leaf_cert.issuer.L",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.issuer.O",
+        "Xxv'q Zqjqqzj"
+       ],
+       [
+        "body.data.leaf_cert.issuer.OU",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.issuer.ST",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.issuer.aggregated",
+        "/Q=ZW/VX=ZZ1/Q=Xvx'k Xkvvjvv"
+       ],
+       [
+        "body.data.leaf_cert.issuer.email_address",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.not_after",
+        "4534706033"
+       ],
+       [
+        "body.data.leaf_cert.not_before",
+        "7461419471"
+       ],
+       [
+        "body.data.leaf_cert.serial_number",
+        "018Q8Q7X355K87J44Z4175K56QJX149366QZ"
+       ],
+       [
+        "body.data.leaf_cert.sha1",
+        "9W:76:Z0:W8:K3:ZX:W4:ZK:4Z:4X:8X:ZV:11:X8:XJ:W6:35:4Z:46:71"
+       ],
+       [
+        "body.data.leaf_cert.sha256",
+        "42:3X:W0:4X:Z7:JX:Q8:W2:1J:34:13:JZ:J2:02:KV:49:X5:3V:25:97:JV:9K:51:WW:0Z:Q8:KQ:2K:05:62:Q9:44"
+       ],
+       [
+        "body.data.leaf_cert.signature_algorithm",
+        "vxkjz, qww708"
+       ],
+       [
+        "body.data.leaf_cert.subject.C",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.CN",
+        "xkk.wvjvwwjq.xjz"
+       ],
+       [
+        "body.data.leaf_cert.subject.L",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.O",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.OU",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.ST",
+        ""
+       ],
+       [
+        "body.data.leaf_cert.subject.aggregated",
+        "/ZW=jxk.jkjvkvqw.wzv"
+       ],
+       [
+        "body.data.leaf_cert.subject.email_address",
+        ""
+       ],
+       [
+        "body.data.seen",
+        "7815009798.777"
+       ],
+       [
+        "body.data.source.name",
+        "Wqqvxz Xqzqwwv7785v5"
+       ],
+       [
+        "body.data.source.timestamp",
+        "6106915502.564"
+       ],
+       [
+        "body.data.source.type",
+        "wqxkw"
+       ],
+       [
+        "body.data.source.url",
+        "https://vqzjxvz5529w5.kxxvxxwk.jwjvvx.zjw"
+       ],
+       [
+        "body.data.update_type",
+        "X607JjvZkkwq"
+       ],
+       [
+        "body.message_type",
+        "xxqxqvwxvkx_jqjkjx"
+       ]
+      ]
+     }
+    ],
+    "resources": [
+     [
+      [
+       "service.name",
+       "certstream"
+      ]
+     ]
+    ],
+    "scopes": [
+     {
+      "name": "certstream-otel-bridge",
+      "version": "0.5.3",
+      "attributes": []
+     }
+    ],
+    "status": {
+     "complete": false,
+     "covered": {
+      "after": 1796190737,
+      "before": 1796190737
+     },
+     "next": {
+      "v": 1,
+      "op": "rows",
+      "query": "8971c0377ddc6b2e",
+      "at": "1796190736118000128:00000000000000000000000000000001-00000000000000000000000000000002-00000-0000004202-f962d3235a340c97:5",
+      "before": 1796190737,
+      "files": 448
+     },
+     "remaining": {
+      "files": 27,
+      "bytes": 110760902
+     },
+     "settled_before": 1796104336,
+     "searched": [],
+     "issues": [],
+     "took_ms": 40
+    }
+   }
+  }
+ ]
+}

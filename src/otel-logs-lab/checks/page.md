@@ -104,7 +104,7 @@ For each `X` open `A&range=6h&fake=failing&fail=X`.
 | `unauthorized` | "The agent did not accept the token of this page." and "A token lasts a few hours: …", without "Each part tries again by itself" |
 | `no_token` | "The agent asks for a token, and this page has none." |
 | `forbidden` | "The agent did not accept the token of this page." |
-| `timeout` | "The agent timed out waiting for the plugin (HTTP 504)." |
+| `timeout` | "The agent timed out waiting for the plugin." (the status, 504, behind the "i" mark) |
 | `not_json` | "The agent answered with something that is not JSON." |
 | `http500`, `handler`, `bad_request` | No line: the agent answered. The parts show their own failure (the refusal at the chip). |
 
@@ -164,8 +164,9 @@ Click an empty part of the page first, so that no box has the focus.
      in a menu…", "Close the menu") and dialogs ("Close the panel or dialog"), each line once. No "Keys used
      twice" line.
    - `?` again, or Escape, closes it.
-2. Press `l`: the list's rows have the focus; ↓ moves the cursor. `c`, `f`, `q`, `b`: the chart, the
-   fields, the query bar and the bar take the focus (an outline or the next Tab lands inside).
+2. Press `l`: the list's rows have the focus; ↓ moves the cursor. `c`, `f`, `b`: the chart, the fields
+   and the bar take the focus (an outline or the next Tab lands inside). `q`: the cursor is in the query
+   bar's condition box; type `lb`: the letters go into the box, nothing else happens.
 3. Press `r` with no record open: nothing visible changes (a screen reader hears "No record is open.").
    Open a record, press `l` then `r`: the record has the focus; ↓ moves to the next record.
 4. Press `/`: the free-text box has the focus with its text selected. Type `lb/qv`: the letters go into the

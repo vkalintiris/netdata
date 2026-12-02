@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { ApiError, answerSource, callFunction, configureClient, isTransient, type ApiFailure } from './client';
+import { ApiError, answerSource, callFunction, configureClient, describeFailure, isTransient, statusOf, type ApiFailure } from './client';
 
 function respond(status: number, body: string, headers: Record<string, string> = {}): typeof fetch {
   return async () => new Response(body, { status, headers });
@@ -112,5 +112,24 @@ describe('who answered', () => {
     // An answer without either mark changes nothing.
     await failureOf(respond(500, 'x'));
     expect(answerSource()).toBe('fake');
+  });
+});
+
+describe('the words of a failure', () => {
+  it('say no status code: the banner words, with the code apart for an info mark', () => {
+    const cases: Record<string, [ApiFailure, string, number | null]> = {
+      'no token': [{ kind: 'unauthorized', status: 412, token: 'missing' }, 'The agent asks for a token, and this page has none.', 412],
+      'a refused token': [{ kind: 'unauthorized', status: 412, token: 'sent' }, 'The agent did not accept the token of this page: it may have expired.', 412],
+      'sign in': [{ kind: 'unauthorized', status: 401, token: 'unknown' }, 'The agent asks you to sign in.', 401],
+      timeout: [{ kind: 'timeout' }, 'The agent timed out waiting for the plugin.', 504],
+      'an error with a text': [{ kind: 'http', status: 503, message: 'restarting' }, 'The agent answered with an error: restarting.', 503],
+      "the plugin's own error": [{ kind: 'http', status: 500, message: 'no such file', handler: true }, 'The plugin could not answer: no such file.', 500],
+      unreachable: [{ kind: 'unreachable', message: 'x' }, 'The agent cannot be reached.', null],
+    };
+    for (const [name, [f, words, status]] of Object.entries(cases)) {
+      expect(describeFailure(f), name).toBe(words);
+      expect(describeFailure(f), name).not.toMatch(/HTTP|\d{3}/);
+      expect(statusOf(f), name).toBe(status);
+    }
   });
 });

@@ -37,22 +37,25 @@ export class ApiError extends Error {
   }
 }
 
-/** One sentence for the page. */
+/**
+ * One sentence for the page, in the words of the page's banner: no status code, which tells a reader nothing
+ * (`statusOf` gives it, for a place behind an info mark).
+ */
 export function describeFailure(f: ApiFailure): string {
   switch (f.kind) {
     case 'unreachable':
       return 'The agent cannot be reached.';
     case 'unauthorized':
-      if (f.token === 'missing') return `The agent asks for a token, and none is configured (HTTP ${f.status}).`;
-      if (f.token === 'sent') return `The agent did not accept the token (HTTP ${f.status}): it may have expired.`;
-      return `The agent asks to sign in (HTTP ${f.status}).`;
+      if (f.token === 'missing') return 'The agent asks for a token, and this page has none.';
+      if (f.token === 'sent') return 'The agent did not accept the token of this page: it may have expired.';
+      return 'The agent asks you to sign in.';
     case 'timeout':
-      return 'The agent timed out waiting for the plugin (HTTP 504).';
+      return 'The agent timed out waiting for the plugin.';
     case 'rejected':
       return f.error.at ? `${f.error.message} (at ${f.error.at})` : f.error.message;
     case 'http':
-      if (f.handler) return `The plugin could not answer (HTTP ${f.status})${f.message ? `: ${f.message}` : ''}.`;
-      return `The agent answered HTTP ${f.status}${f.message ? `: ${f.message}` : ''}.`;
+      if (f.handler) return `The plugin could not answer${f.message ? `: ${f.message}` : ''}.`;
+      return `The agent answered with an error${f.message ? `: ${f.message}` : ''}.`;
     case 'not_json':
       return 'The agent answered with something that is not JSON.';
     case 'drift':
@@ -60,6 +63,13 @@ export function describeFailure(f: ApiFailure): string {
     case 'aborted':
       return 'The request was aborted.';
   }
+}
+
+/** The HTTP status of a failure, when it has one (for an info mark, never in a sentence). */
+export function statusOf(f: ApiFailure): number | null {
+  if (f.kind === 'timeout') return 504;
+  if (f.kind === 'http' || f.kind === 'unauthorized') return f.status;
+  return null;
 }
 
 /** Failures worth retrying by themselves with growing delays. */
