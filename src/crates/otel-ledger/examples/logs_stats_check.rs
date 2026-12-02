@@ -77,13 +77,15 @@ fn run(args: Args) -> anyhow::Result<bool> {
                 let pass = outcome.difference.is_none() && outcome.old_total > 0;
                 all &= pass;
                 println!(
-                    "{} {text} old_total={} new_total={} calls={} buckets={} values={} difference={:?}",
+                    "{} {text} old_total={} new_total={} calls={} buckets={} values={} partial_buckets={} skipped={:?} difference={:?}",
                     if pass { "PASS" } else { "FAIL" },
                     outcome.old_total,
                     outcome.new_total,
                     outcome.calls,
                     outcome.buckets,
                     outcome.values,
+                    outcome.partial_buckets,
+                    outcome.skipped,
                     outcome.difference,
                 );
             }

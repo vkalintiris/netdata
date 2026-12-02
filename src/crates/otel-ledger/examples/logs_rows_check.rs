@@ -73,12 +73,13 @@ fn run(args: Args) -> anyhow::Result<bool> {
                 let pass = outcome.difference.is_none() && outcome.old_rows > 0;
                 all &= pass;
                 println!(
-                    "{} {text} old_rows={} new_rows={} old_pages={} new_pages={} long_values={} difference={:?}",
+                    "{} {text} old_rows={} new_rows={} old_pages={} new_pages={} compared={} long_values={} difference={:?}",
                     if pass { "PASS" } else { "FAIL" },
                     outcome.old_rows,
                     outcome.new_rows,
                     outcome.old_pages,
                     outcome.new_pages,
+                    outcome.compared,
                     outcome.long_values,
                     outcome.difference,
                 );
