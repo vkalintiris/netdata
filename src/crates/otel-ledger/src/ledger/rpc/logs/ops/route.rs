@@ -53,6 +53,10 @@ impl RawFunctionHandler for LogsFunction {
 
     /// The existing request's declaration: the operations add no Function.
     fn declaration(&self) -> FunctionDeclaration {
-        self.existing.declaration()
+        // Version 2 tells a dashboard that the operations exist beside the
+        // existing request; version 1 answered the existing request only.
+        let mut declaration = self.existing.declaration();
+        declaration.version = Some(2);
+        declaration
     }
 }
