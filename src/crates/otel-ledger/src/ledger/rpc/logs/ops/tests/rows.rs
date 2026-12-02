@@ -101,6 +101,9 @@ async fn rows_walked_page_by_page_return_what_the_existing_request_returns() {
         forward,
         anchor_us: None,
         limit: 2,
+        old: None,
+        query: None,
+        max_rows: None,
     };
     let route = Some((
         "attributes.http.route".to_string(),
@@ -162,6 +165,28 @@ async fn rows_walked_page_by_page_return_what_the_existing_request_returns() {
             (outcome.old_rows, outcome.new_rows, outcome.difference),
             (records, records, None),
             "{name}"
+        );
+    }
+
+    // Walks stopped at a number of records compare the instants both read
+    // whole: the existing request's pages hold more than `rows`' pages of two.
+    for forward in [false, true] {
+        let case = crate::ledger::offline::rows_check::Case {
+            max_rows: Some(9),
+            ..case(0, 100, forward)
+        };
+        let outcome = crate::ledger::offline::rows_check::check(&old, &ops, &case)
+            .await
+            .unwrap();
+        assert_eq!(
+            (outcome.old_rows, outcome.new_rows, outcome.difference),
+            (28, 10, None),
+            "forward: {forward}"
+        );
+        assert!(
+            outcome.compared > 0 && outcome.compared < 10,
+            "forward: {forward}: {}",
+            outcome.compared
         );
     }
 }
@@ -558,6 +583,9 @@ async fn next_alone_continues_through_a_crowded_second() {
             forward,
             anchor_us: None,
             limit: 2,
+            old: None,
+            query: None,
+            max_rows: None,
         };
         let outcome = crate::ledger::offline::rows_check::check(&old, &ops, &case)
             .await

@@ -78,19 +78,18 @@ impl LogsOpsHandler {
         }
     }
 
-    #[cfg(test)]
+    // Tests and the offline judge set the budgets below, so that a question's
+    // parts do not depend on the machine's pace.
     pub(crate) fn with_budget(mut self, budget: Duration) -> Self {
         self.budget = budget;
         self
     }
 
-    #[cfg(test)]
     pub(crate) fn with_stats_first_files(mut self, files: usize) -> Self {
         self.stats_first_files = files;
         self
     }
 
-    #[cfg(test)]
     pub(crate) fn with_suggest_deadline(mut self, deadline: Duration) -> Self {
         self.suggest_deadline = deadline;
         self
