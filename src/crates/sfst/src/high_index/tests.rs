@@ -795,3 +795,24 @@ fn the_writer_enforces_the_declared_index_count() {
     assert!(matches!(write(1, &[&small]), Err(Error::WriterMisuse(_))));
     assert!(matches!(write(2, &[&big]), Err(Error::WriterMisuse(_))));
 }
+
+/// A block's key bytes as the index claims them are checked against the
+/// frame before anything of that size is reserved: a crafted index is
+/// refused without reserving what it claims.
+#[test]
+fn a_crafted_index_does_not_size_allocations() {
+    const LARGE: usize = 256 << 20;
+    let (_, payload, index) = three_blocks();
+    let mut keys = index.clone();
+    for start in &mut keys.key_byte_starts[1..] {
+        *start += 3_000_000_000;
+    }
+    let dict = open(&payload, &keys).unwrap();
+    let (got, largest) = crate::tests::alloc_probe::largest_during(|| {
+        let mut dec = BlockDecoder::new()?;
+        let mut block = DictBlock::default();
+        dict.decode_block(0, &mut dec, &mut block)
+    });
+    assert_corrupt(got, "a block of three billion key bytes");
+    assert!(largest < LARGE, "{largest} bytes reserved");
+}

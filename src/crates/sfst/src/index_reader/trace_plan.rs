@@ -515,51 +515,67 @@ enum ValueTest<'m> {
     Contains(Option<crate::ContainsMatcher>),
 }
 
-/// The most compiled matchers a thread keeps; past it the cache is emptied.
-const MATCHER_CACHE_MAX: usize = 256;
+/// The most matchers of each kind a thread keeps; past it the cache is
+/// emptied.
+const MATCHER_CACHE_MAX: usize = 16;
+
+/// The largest compiled program a thread keeps, in the regex crate's
+/// measure. A worker thread lives as long as the process, so what it keeps
+/// must be small however large the matchers a request asks for (one can
+/// take about 12 MiB); a larger one is compiled for each plan and dropped
+/// with it.
+const CACHED_PROGRAM_MAX: usize = 256 * 1024;
 
 thread_local! {
     // A plan is compiled per file, and building a matcher's searchers can
     // cost more than walking a file's dictionary: each thread keeps the
-    // matchers it built, by source.
+    // small matchers it built, by source.
     static PATTERNS: RefCell<HashMap<String, regex::bytes::Regex>> = RefCell::new(HashMap::new());
     static CONTAINS: RefCell<HashMap<String, crate::ContainsMatcher>> = RefCell::new(HashMap::new());
 }
 
-/// [`crate::query::compile_pattern`], kept per thread.
+/// Keep `value` under `key` in `cache`, emptying it when full.
+fn keep<T>(cache: &RefCell<HashMap<String, T>>, key: &str, value: T) {
+    let mut cache = cache.borrow_mut();
+    if cache.len() >= MATCHER_CACHE_MAX {
+        cache.clear();
+    }
+    cache.insert(key.to_string(), value);
+}
+
+/// [`crate::query::compile_pattern`], kept per thread when small.
 fn cached_pattern(src: &str) -> Result<regex::bytes::Regex, crate::Error> {
     PATTERNS.with(|cache| {
         if let Some(regex) = cache.borrow().get(src) {
             return Ok(regex.clone());
         }
-        let regex = crate::query::compile_pattern(src)?;
-        let mut cache = cache.borrow_mut();
-        if cache.len() >= MATCHER_CACHE_MAX {
-            cache.clear();
+        match crate::query::compile_pattern_within(src, CACHED_PROGRAM_MAX) {
+            Some(regex) => {
+                keep(cache, src, regex.clone());
+                Ok(regex)
+            }
+            None => crate::query::compile_pattern(src),
         }
-        cache.insert(src.to_string(), regex.clone());
-        Ok(regex)
     })
 }
 
-/// [`crate::ContainsMatcher::new`] of a non-empty term, kept per thread.
+/// [`crate::ContainsMatcher::new`] of a non-empty term, kept per thread when
+/// small.
 fn cached_contains(term: &str) -> Result<crate::ContainsMatcher, crate::Error> {
     CONTAINS.with(|cache| {
         if let Some(matcher) = cache.borrow().get(term) {
             return Ok(matcher.clone());
         }
-        let matcher = crate::ContainsMatcher::new(term).ok_or_else(|| {
+        if let Some(matcher) = crate::ContainsMatcher::within(term, CACHED_PROGRAM_MAX) {
+            keep(cache, term, matcher.clone());
+            return Ok(matcher);
+        }
+        crate::ContainsMatcher::new(term).ok_or_else(|| {
             crate::Error::InvalidPattern(format!(
                 "contains term of {} bytes does not compile",
                 term.len()
             ))
-        })?;
-        let mut cache = cache.borrow_mut();
-        if cache.len() >= MATCHER_CACHE_MAX {
-            cache.clear();
-        }
-        cache.insert(term.to_string(), matcher.clone());
-        Ok(matcher)
+        })
     })
 }
 
