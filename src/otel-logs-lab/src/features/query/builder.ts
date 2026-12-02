@@ -176,8 +176,11 @@ export function valueOptions(d: Extract<Draft, { stage: 'value' }>, suggestions:
     if (cut) o.cut = true;
     return o;
   };
+  // The typed text comes first, so that Enter takes what was typed; a suggestion equal to it stands there.
   if (typed !== '' && !seen.has(typed)) out.push(opt(typed, true));
-  for (const v of pool) out.push(opt(v.value, false, v.cut));
+  const exact = pool.find((v) => v.value === typed && !v.cut);
+  if (exact) out.push(opt(exact.value, false));
+  for (const v of pool) if (v !== exact) out.push(opt(v.value, false, v.cut));
   if (isSetOp(d.op)) out.push(opt(null, false));
   return out;
 }

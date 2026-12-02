@@ -18,7 +18,7 @@ import { useQuestionTotal } from '../../state/stats';
 import { addressStore, useAddress } from '../../state/store';
 import { downloadController, openDownloadDialog, useDownload, useDownloadDialog, type DownloadController, type DownloadState } from './controller';
 import { FIXED_COLUMNS, columnTitle, fileName, MIME, type Column, type Format } from './encode';
-import { timeLeft } from './run';
+import { capOf, timeLeft } from './run';
 import { CEILINGS, canWriteToDisk, memorySink, pickDiskSink, saveBlob, type Saver, type Sink } from './sinks';
 import { bytesWords, countWords, directionWords, endWords, leftWordsOf, progressWords, wayWords } from './words';
 
@@ -28,7 +28,7 @@ export function DownloadButton() {
   const running = state.kind === 'running';
   const p = running ? state.progress : null;
   const label = running ? `Download: ${num(p!.rows)} rows written${state.paused ? ', paused' : ''}. Open the download` : 'Download the matching records';
-  const fraction = running && state.spec.total ? Math.min(1, p!.rows / Math.min(state.spec.total, CEILINGS[state.sink.kind].rows)) : null;
+  const fraction = running && state.spec.total ? Math.min(1, p!.rows / Math.min(state.spec.total, capOf(state.spec, CEILINGS[state.sink.kind]).rows)) : null;
   return (
     <button
       type="button"
@@ -93,6 +93,12 @@ export function spanWords(seconds: number): string {
   return plural(seconds, 'second');
 }
 
+/** The rows typed: a whole number from 1 to the ceiling, else `null`. */
+export function askedRows(text: string, ceiling: number): number | null {
+  const n = Number(text.trim());
+  return text.trim() !== '' && Number.isInteger(n) && n >= 1 && n <= ceiling ? n : null;
+}
+
 /** The page follows live: a relative range that is not paused. */
 const isLive = (a: Address) => a.range.kind === 'relative' && !a.paused;
 
@@ -108,12 +114,18 @@ function Setup({ controller, save, disk }: { controller: DownloadController; sav
   const [exact, setExact] = useState(false);
   const [off, setOff] = useState<ReadonlySet<string>>(() => new Set());
   const [problem, setProblem] = useState<string | null>(null);
+  // Every matching record up to the ceiling, or the first N in the chosen order.
+  const [some, setSome] = useState(false);
+  const [count, setCount] = useState('1000');
   const all: Column[] = [...FIXED_COLUMNS, ...cols.map((path) => ({ path }))];
   const idOf = (c: Column) => (typeof c === 'string' ? c : `path:${c.path}`);
   const columns = all.filter((c) => !off.has(idOf(c)));
   const conditions = conditionWords(address);
   const live = isLive(address);
   const kind: Sink['kind'] = disk ? 'disk' : 'memory';
+  const ceilingRows = CEILINGS[kind].rows;
+  const asked = some ? askedRows(count, ceilingRows) : null;
+  const badCount = some && asked === null;
 
   const start = async () => {
     setProblem(null);
@@ -131,7 +143,7 @@ function Setup({ controller, save, disk }: { controller: DownloadController; sav
     }
     if (!sink) return;
     const known = total.done && !live ? total.total : null;
-    void controller.start({ query: q, direction, format, columns, exact: format === 'csv' && exact, total: known }, sink, transport);
+    void controller.start({ query: q, direction, format, columns, exact: format === 'csv' && exact, total: known, rows: asked }, sink, transport);
   };
 
   return (
@@ -164,7 +176,8 @@ function Setup({ controller, save, disk }: { controller: DownloadController; sav
           {format === 'ndjson'
             ? 'NDJSON'
             : `CSV with the columns ${columns.length === 0 ? '(none chosen)' : columns.map((c) => (typeof c === 'string' ? columnTitle(c) : shortName(c.path))).join(', ')}`}
-          , {directionWords(direction)}.
+          , {directionWords(direction)}
+          {asked !== null ? `, the first ${plural(asked, 'row')}` : ''}.
         </p>
       </section>
       <div className="flex flex-wrap gap-x-8 gap-y-3">
@@ -179,6 +192,39 @@ function Setup({ controller, save, disk }: { controller: DownloadController; sav
             CSV with the columns below
           </label>
         </fieldset>
+        <fieldset className="flex flex-col gap-1" data-testid="download-rows">
+          <legend className="font-semibold">Rows</legend>
+          <label className="flex items-center gap-2">
+            <input type="radio" name="rows" checked={!some} onChange={() => setSome(false)} />
+            All matching, up to {num(ceilingRows)}
+          </label>
+          <label className="flex items-center gap-2">
+            <input type="radio" name="rows" checked={some} onChange={() => setSome(true)} data-testid="rows-some" />
+            The first
+            <input
+              type="number"
+              min={1}
+              max={ceilingRows}
+              step={1}
+              className="w-24 rounded border border-line bg-bg px-1 tabular-nums"
+              aria-label="How many rows"
+              aria-invalid={badCount}
+              value={count}
+              onFocus={() => setSome(true)}
+              onChange={(e) => {
+                setCount(e.target.value);
+                setSome(true);
+              }}
+              data-testid="rows-count"
+            />
+            rows
+          </label>
+          {badCount ? (
+            <span role="alert" className="text-xs text-red-700 dark:text-red-300">
+              A whole number from 1 to {num(ceilingRows)}.
+            </span>
+          ) : null}
+        </fieldset>
         <fieldset className="flex flex-col gap-1">
           <legend className="font-semibold">Order</legend>
           {(['backward', 'forward'] as const).map((d) => (
@@ -190,8 +236,15 @@ function Setup({ controller, save, disk }: { controller: DownloadController; sav
           ))}
         </fieldset>
       </div>
-      {format === 'csv' ? (
-        <fieldset className="flex flex-col gap-1" data-testid="download-columns">
+      {/* Both stay laid out in one cell, the other hidden, so that the dialog keeps its height across formats. */}
+      <div className="grid">
+        <fieldset
+          className={`col-start-1 row-start-1 flex flex-col gap-1 ${format === 'csv' ? '' : 'invisible'}`}
+          data-testid="download-columns"
+          disabled={format !== 'csv'}
+          aria-hidden={format !== 'csv'}
+          inert={format !== 'csv'}
+        >
           <legend className="font-semibold">Columns</legend>
           <div className="flex flex-wrap gap-x-4 gap-y-1" data-testid="download-column-list">
             {all.map((c) => (
@@ -225,9 +278,8 @@ function Setup({ controller, save, disk }: { controller: DownloadController; sav
               : 'A value that starts with =, +, - or @ gets a leading apostrophe, so that a spreadsheet does not run it as a formula.'}
           </span>
         </fieldset>
-      ) : (
-        <p className="text-xs text-muted">NDJSON is always written with the exact values.</p>
-      )}
+        {format === 'csv' ? null : <p className="col-start-1 row-start-1 text-xs text-muted">NDJSON is always written with the exact values.</p>}
+      </div>
       <p className="text-xs" data-testid="download-way">
         {wayWords(kind)} Values longer than 16 KiB arrive cut and are written cut.
       </p>
@@ -237,7 +289,7 @@ function Setup({ controller, save, disk }: { controller: DownloadController; sav
         </p>
       ) : null}
       <div>
-        <button type="submit" className="rounded border border-accent bg-accent px-2 py-0.5 text-accent-fg disabled:opacity-50" disabled={format === 'csv' && columns.length === 0} data-testid="download-start">
+        <button type="submit" className="rounded border border-accent bg-accent px-2 py-0.5 text-accent-fg disabled:opacity-50" disabled={(format === 'csv' && columns.length === 0) || badCount} data-testid="download-start">
           {disk ? 'Choose a file and start' : 'Start'}
         </button>
       </div>
@@ -252,14 +304,16 @@ function Status({ state, controller }: { state: Exclude<DownloadState, { kind: '
   const waiting = p.waiting;
   const running = state.kind === 'running';
   const paused = running && state.paused;
-  const left = running && !paused ? timeLeft(p, state.spec, CEILINGS[state.sink.kind]) : null;
   const ceiling = CEILINGS[state.sink.kind];
+  const left = running && !paused ? timeLeft(p, state.spec, capOf(state.spec, ceiling)) : null;
+  const asked = state.spec.rows ?? null;
   return (
     <div className="flex flex-col gap-2 text-sm" data-testid="download-status" data-state={state.kind} data-paused={paused} data-end={state.kind === 'ended' ? state.end.kind : ''}>
       <p className="text-xs text-muted" data-testid="download-what-running">
         {windowWords(state.spec.query, zone)} (fixed at the start); {state.spec.format === 'ndjson' ? 'NDJSON' : `CSV${state.spec.exact ? ', exact values' : ''}`},{' '}
         {directionWords(state.spec.direction)}, into {state.sink.kind === 'disk' ? `the file ${state.sink.name}` : `memory, saved as ${state.sink.name} at the end`}
-        {state.spec.total !== null ? `; ${num(state.spec.total)} records match` : ''}. It stops at {num(ceiling.rows)} rows or {bytesWords(ceiling.bytes)}.
+        {state.spec.total !== null ? `; ${num(state.spec.total)} records match` : ''}.{' '}
+        {asked !== null && asked <= ceiling.rows ? `It stops after the first ${num(asked)} rows or at ${bytesWords(ceiling.bytes)}.` : `It stops at ${num(ceiling.rows)} rows or ${bytesWords(ceiling.bytes)}.`}
       </p>
       {/* Not a live region: the numbers change with every page. The end is said in a toast. */}
       <p className="tabular-nums" data-testid="download-progress">
@@ -273,7 +327,7 @@ function Status({ state, controller }: { state: Exclude<DownloadState, { kind: '
       </p>
       {running ? (
         <p className="text-xs text-muted" data-testid="download-left">
-          {paused ? 'Paused before the next page. What was written stays; the file stays open.' : leftWordsOf(left, p, state.sink.kind)}
+          {paused ? 'Paused before the next page. What was written stays; the file stays open.' : leftWordsOf(left, p, state.sink.kind, asked)}
         </p>
       ) : null}
       {running && waiting && !paused ? (
@@ -298,7 +352,7 @@ function Status({ state, controller }: { state: Exclude<DownloadState, { kind: '
         </div>
       ) : (
         <>
-          <p data-testid="download-end" className={state.end.kind === 'complete' ? '' : 'text-amber-800 dark:text-amber-200'}>
+          <p data-testid="download-end" className={state.end.kind === 'complete' || state.end.kind === 'count' ? '' : 'text-amber-800 dark:text-amber-200'}>
             {endWords(state.end, p, state.sink.kind)}
           </p>
           <div>

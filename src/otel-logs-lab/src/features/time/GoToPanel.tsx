@@ -2,7 +2,9 @@
 // with the offer to widen the range.
 
 import { useState } from 'react';
-import type { Window } from '../../api/wire';
+import { isNanosText, parseNanos, type Window } from '../../api/wire';
+import { rowsStore } from '../../state/rows';
+import { addressStore } from '../../state/store';
 import { formatNanos, zoneLabel, type Zone } from '../../lib/time';
 import type { Range } from '../../state/address';
 import { anchorOf, INSTANT_HINT, parseInstant, placeOf, widenedRange } from './parse';
@@ -16,8 +18,37 @@ export interface GoTo {
 
 type Refusal = { ns: bigint; place: 'before' | 'after'; widened: Range | null };
 
+const LAST_KEY = 'otel-logs-lab.goto.last';
+
+/** The last time typed in this tab. */
+function lastTyped(): string {
+  try {
+    return sessionStorage.getItem(LAST_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function rememberTyped(text: string): void {
+  try {
+    sessionStorage.setItem(LAST_KEY, text);
+  } catch {
+    // Without storage the box opens empty next time.
+  }
+}
+
+/** The box opens with the time the list stands at (the address's anchor), else the last time typed in this tab. */
+export function initialText(anchor: string | null, zone: Zone, rowTime: (id: string) => string | null): string {
+  const t = anchor === null ? null : anchor.startsWith('t:') ? anchor.slice(2) : rowTime(anchor);
+  if (t !== null && isNanosText(t)) {
+    const ns = parseNanos(t);
+    return formatNanos(ns, zone, { precision: ns % 1_000_000_000n === 0n ? 's' : ns % 1_000_000n === 0n ? 'ms' : 'ns' });
+  }
+  return lastTyped();
+}
+
 export function GoToPanel({ range, window: w, zone, nowMs, go }: { range: Range; window: Window; zone: Zone; nowMs: number; go: GoTo }) {
-  const [text, setText] = useState('');
+  const [text, setText] = useState(() => initialText(addressStore().get().address.anchor, zone, (id) => rowsStore().rowById(id)?.row.t ?? null));
   const [error, setError] = useState<string | null>(null);
   const [refusal, setRefusal] = useState<Refusal | null>(null);
   const label = zoneLabel(zone, w.before * 1000);
@@ -25,6 +56,7 @@ export function GoToPanel({ range, window: w, zone, nowMs, go }: { range: Range;
   const submit = () => {
     const p = parseInstant(text, zone);
     if (!p.ok) return setError(p.error);
+    rememberTyped(text.trim());
     const place = placeOf(w, p.value);
     if (place === 'inside') return go.open(anchorOf(p.value));
     setRefusal({ ns: p.value, place, widened: widenedRange(range, w, p.value, nowMs) });

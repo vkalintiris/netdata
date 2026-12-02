@@ -69,7 +69,7 @@ request to any other host.
 
 - The agent answers 412 both without a token and with a token it does not accept (tokens last a few hours).
   The development server's `x-lab-token` header tells the two apart, and the page says which.
-- The development panel at the bottom says when an agent answers; the fake's switches are then hidden.
+- When an agent answers, the development panel is not shown (the page's connection line says drift).
 - The agent's data may be older than "now": open an absolute range (`range=<after>-<before>` in seconds).
 - `node scripts/record-fixtures.mjs <qd|qp> <agent URL> <token file>` records the fixtures again from the
   test agents (`fixtures/README.md`).
@@ -138,7 +138,8 @@ list).
   region is not on the page.
 - The fields drawer of narrow windows: `toggleFieldsDrawer()`, `openFieldsDrawer(open)`, `useFieldsDrawer()`.
 - The colours: `light`, `dark`, or `system` (follow the system); the header's button cycles through them, and
-  `setThemeChoice(choice)` (`src/app/theme.ts`) sets one.
+  `setThemeChoice(choice)` (`src/app/theme.ts`) sets one. A change reaches the page's other open tabs (the
+  `storage` event).
 - The notice about an address that could not be read stays until the user dismisses it
   (`addressStore().dismissProblems()`) or Back and Forward read another address.
 - `DialogContent` takes `size="wide"` for tables and patterns.
@@ -308,6 +309,8 @@ one request.
 
 - The chart (or the services view) calls `useStatsTimeline({ step, origin, by })`. Each opened field calls
   `useStatsValues(key)`, one call per field. `null` asks nothing.
+- `useStatsValues(key, also?)`: `also` adds conditions for that section only, as for timelines (the fields
+  panel names the services that carry a field with `service.name` values under `<field> not_in [null]`).
 - Each call returns a `SectionView` for that section alone. It has the fields of `useParts` (`state`, `data`,
   `coveredFraction`, `estimateMs`, `issues`, `hasMore`, `stop`, `continue`, `retry` and the rest), plus
   `question` and `sharedWith`.
@@ -491,6 +494,12 @@ parameter pushes, and replaces otherwise.
 - `showTraceLogs(traceId, t)`: the conditions become `trace_id in [id]`, the text is cleared, and the range
   is an hour on each side of `t` (nanoseconds). One step.
 - `openListAt(anchor)`: the list's anchor (a row id, `t:<ns>`, or `null`). It replaces the step.
+- A place in time does not depend on the conditions (`AddressStore.setMany`): while `anchor` is set, a write
+  that changes the conditions or the text (`w`, `q`, `qs`, `qm`) and does not set `anchor` itself keeps the
+  anchor's time: `t:<ns>` stays, a row id becomes `t:<that row's time>` (from the loaded rows; an unknown row
+  is dropped). A change of range keeps the anchor when the new window holds its time, else drops it. The
+  list then opens at the anchor; a window that only moved (Refresh, live) returns to the start. A list
+  opened at a time shows a thin line "HH:MM:SS is here" at that place (not a row).
 - `zoomAsHistoryStep(after, before)`: the chart's drag, an absolute range. It adds a history step, so Back
   returns to the range before.
 - `goToTimeAsHistoryStep(range, anchor)`: "go to time". A new range and the list's anchor in one write, one
@@ -578,6 +587,9 @@ parameter pushes, and replaces otherwise.
 - The estimate of the time left (`estimateMs`) is the files still to read (`status.remaining.files`) over the
   files read per millisecond of server time, from the first answer to the last. With one answer there is no
   rate yet, so it is `null`. Only answers without `remaining` fall back to the seconds covered.
+- The 20-second rule, for every walk of the runner: at the mark, a walk whose estimate of the time left is
+  under five seconds (`GRACE_MS`) goes on by itself for five more seconds of server time, once; still not
+  done, it waits for "continue" as at the mark. `continue()` and `more()` grant the grace again.
 - Transient failures (unreachable, 504, 5xx except the plugin's own error) are retried by themselves at most
   `MAX_ATTEMPTS` (5) times in all, in the runner and in single calls. The plugin's own error (`handler`)
   fails at once: asking again the same way will not pass. After that the state stays `failed` with no `retryAt`, and the

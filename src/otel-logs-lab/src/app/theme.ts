@@ -41,10 +41,21 @@ export function setThemeChoice(c: ThemeChoice): void {
   for (const l of [...listeners]) l();
 }
 
+/** Another tab of the page changed the choice: this one follows (the `storage` event fires only in the others). */
+export function onStorage(e: Pick<StorageEvent, 'key'>): void {
+  if (e.key !== KEY && e.key !== null) return;
+  const next = stored();
+  if (next === choice) return;
+  choice = next;
+  for (const l of [...listeners]) l();
+}
+
 const subscribe = (l: () => void) => {
+  if (listeners.size === 0 && typeof window !== 'undefined') window.addEventListener('storage', onStorage);
   listeners.add(l);
   return () => {
     listeners.delete(l);
+    if (listeners.size === 0 && typeof window !== 'undefined') window.removeEventListener('storage', onStorage);
   };
 };
 

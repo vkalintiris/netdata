@@ -132,14 +132,22 @@ function Lines({ centre, sources, source, rec, zone }: { centre: LoadedRow; sour
     held.current = { older: olderRows, newer: newerRows };
   });
 
+  // The lines follow the list's order: newest first puts the newer lines above the record.
+  const { order } = useAddressParams('order');
+  const topSide: 'older' | 'newer' = order === 'newest' ? 'newer' : 'older';
+  const bottomSide: 'older' | 'newer' = topSide === 'newer' ? 'older' : 'newer';
+  const topRows = topSide === 'newer' ? newerRows : olderRows;
+  const bottomRows = topSide === 'newer' ? olderRows : newerRows;
+  const topView = topSide === 'newer' ? newer : older;
+  const bottomView = topSide === 'newer' ? older : newer;
   const rows = useMemo(() => {
     const out: LoadedRow[] = [];
-    for (let i = olderRows.length - 1; i >= 0; i--) out.push(olderRows[i]!);
+    for (let i = topRows.length - 1; i >= 0; i--) out.push(topRows[i]!);
     out.push(centre);
-    for (const r of newerRows) out.push(r);
+    for (const r of bottomRows) out.push(r);
     return out;
-  }, [olderRows, newerRows, centre]);
-  const centreIndex = olderRows.length;
+  }, [topRows, bottomRows, centre]);
+  const centreIndex = topRows.length;
   const full = rows.length >= AROUND_MAX;
 
   useEffect(() => {
@@ -154,11 +162,11 @@ function Lines({ centre, sources, source, rec, zone }: { centre: LoadedRow; sour
     getScrollElement: () => scroller.current,
     estimateSize: (i) => (i === 0 || i === count - 1 ? SIDE_PX : LINE_PX),
     overscan: 30,
-    getItemKey: (i) => (i === 0 ? 'older' : i === count - 1 ? 'newer' : rows[i - 1]!.row.id),
+    getItemKey: (i) => (i === 0 ? topSide : i === count - 1 ? bottomSide : rows[i - 1]!.row.id),
   });
 
   const centred = useRef(false);
-  const seenOlder = useRef(0);
+  const seenTop = useRef(0);
   // Both sides' first answers, so that the lines below exist and the record can sit in the middle.
   const ready = (p: PartsView<RowsAcc>) => p.data !== null || p.state.kind === 'failed' || p.state.kind === 'complete' || p.state.kind === 'incomplete';
   const olderReady = ready(older) && ready(newer);
@@ -177,16 +185,16 @@ function Lines({ centre, sources, source, rec, zone }: { centre: LoadedRow; sour
         centreOn(centreIndex);
         centred.current = true;
       }
-    } else if (olderRows.length > seenOlder.current) el.scrollTop += (olderRows.length - seenOlder.current) * LINE_PX;
-    seenOlder.current = olderRows.length;
+    } else if (topRows.length > seenTop.current) el.scrollTop += (topRows.length - seenTop.current) * LINE_PX;
+    seenTop.current = topRows.length;
   });
 
   const canMore = (p: PartsView<RowsAcc>) => !full && p.hasMore && (p.state.kind === 'complete' || p.state.kind === 'incomplete');
   const nearEnds = () => {
     const el = scroller.current;
     if (!el || !centred.current) return;
-    if (el.scrollTop < EDGE_PX && canMore(older)) older.more(AROUND_PAGE);
-    if (el.scrollHeight - el.scrollTop - el.clientHeight < EDGE_PX && canMore(newer)) newer.more(AROUND_PAGE);
+    if (el.scrollTop < EDGE_PX && canMore(topView)) topView.more(AROUND_PAGE);
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < EDGE_PX && canMore(bottomView)) bottomView.more(AROUND_PAGE);
   };
   // A view not yet filled asks more by itself, as scrolling would.
   useEffect(nearEnds);
@@ -336,14 +344,14 @@ function Lines({ centre, sources, source, rec, zone }: { centre: LoadedRow; sour
             const style = { position: 'absolute' as const, top: it.start, left: 0, right: 0, height: it.size };
             if (it.index === 0)
               return (
-                <div key="older" style={style}>
-                  <SideLine view={older} side="older" days={days.older} full={full} onFurther={() => further('older')} />
+                <div key={topSide} style={style}>
+                  <SideLine view={topView} side={topSide} days={days[topSide]} full={full} onFurther={() => further(topSide)} />
                 </div>
               );
             if (it.index === count - 1)
               return (
-                <div key="newer" style={style}>
-                  <SideLine view={newer} side="newer" days={days.newer} full={full} onFurther={() => further('newer')} />
+                <div key={bottomSide} style={style}>
+                  <SideLine view={bottomView} side={bottomSide} days={days[bottomSide]} full={full} onFurther={() => further(bottomSide)} />
                 </div>
               );
             const i = it.index - 1;

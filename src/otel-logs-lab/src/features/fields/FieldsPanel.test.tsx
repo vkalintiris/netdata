@@ -84,6 +84,7 @@ afterEach(async () => {
   el.remove();
   calls.length = 0;
   rowsStore().clear();
+  localStorage.removeItem('otel-logs-lab.fields.view');
   fieldsFreeze.set(null);
 });
 
@@ -163,13 +164,47 @@ describe('the fields panel', () => {
     expect(q('[data-testid="pins-absent"]')).toBeNull();
   });
 
+  it('switches at the top between the fields of the loaded rows and all fields of the range, and keeps the choice', async () => {
+    giveLayout();
+    await open({});
+    publishRows();
+    expect([q('[data-testid="loaded-section"]') !== null, q('[data-testid="all-section"]')]).toEqual([true, null]);
+    expect(firsts('fields')).toEqual([]);
+    await click(q('[data-testid="fields-view"] button:last-child')!);
+    expect([q('[data-testid="loaded-section"]'), q('[data-testid="all-section"]') !== null]).toEqual([null, true]);
+    await until(() => firsts('fields').length === 1, 'the names asked');
+    await act(async () => root?.unmount());
+    el.remove();
+    await open({});
+    expect(q('[data-testid="fields-view"] button:last-child')!.getAttribute('aria-pressed')).toBe('true');
+    expect(q('[data-testid="all-section"]')).not.toBeNull();
+  });
+
   it('says what the services count of the service name means, when it is listed', async () => {
     giveLayout();
     await open({ pin: 'level' });
-    await click(q('[data-testid="all-section"] h2 button')!);
+    await click(q('[data-testid="fields-view"] button:last-child')!);
     await until(() => !!q('[data-testid="all-fields-list"] [data-path="resource.attributes.service.name"]'), 'the names');
-    const info = q('[data-testid="all-fields-list"] [data-path="resource.attributes.service.name"] span.tabular-nums')!;
-    expect(info.title).toMatch(/^(one service sends records without a service name|every one of the 36 services sends a name)$/);
+    const info = q('[data-testid="all-fields-list"] [data-path="resource.attributes.service.name"] [data-testid="services-mark"]')!;
+    expect(info.getAttribute('aria-label')).toMatch(/^(one service sends records without a service name|every one of the 36 services sends a name)$/);
+  });
+
+  it('names the services that carry a field when its services mark is hovered or focused', async () => {
+    giveLayout();
+    await open({});
+    await click(q('[data-testid="fields-view"] button:last-child')!);
+    await type(q('[data-testid="fields-filter"]') as HTMLInputElement, 'request.id');
+    const mark = () => q('[data-testid="all-fields-list"] [data-path="attributes.request.id"] [data-testid="services-mark"]');
+    await until(() => !!mark(), 'the field');
+    expect(mark()!.textContent).toBe('2/36');
+    const before = firsts('stats').length;
+    await act(async () => mark()!.focus());
+    await until(() => /services: [^(]+$/.test(mark()!.getAttribute('aria-label') ?? ''), 'the services');
+    const asked = firsts('stats').slice(before);
+    expect(asked.map((c) => [(c.body.values as { key: string }[]).map((v) => v.key), (c.body.query as { where: unknown[] }).where])).toEqual([
+      [['resource.attributes.service.name'], [{ key: 'attributes.request.id', op: 'not_in', values: [null] }]],
+    ]);
+    expect(mark()!.getAttribute('aria-label')).toMatch(/^in 2 of 36 services: (frontend, gateway|gateway, frontend)$/);
   });
 
   it("asks the query bar's builder for a field", async () => {
@@ -246,7 +281,7 @@ describe('the fields panel', () => {
     await open({});
     await act(async () => new Promise((r) => setTimeout(r, 50)));
     expect(firsts('fields')).toEqual([]);
-    await click(q('[data-testid="all-section"] h2 button')!);
+    await click(q('[data-testid="fields-view"] button:last-child')!);
     await until(() => (q('[data-testid="all-fields-summary"]')?.textContent ?? '') !== '', 'the names');
     expect(firsts('fields').length).toBe(1);
     expect(q('[data-testid="all-fields-summary"]')!.textContent).toMatch(/^[\d,]+ fields in the files of 36 services; ordered by how many services carry them\. Pinned fields are listed above\.$/);
@@ -352,11 +387,13 @@ describe('names the shared answer does not hold', () => {
       return { fields, services: 1, matched: fields.length, truncated: false, status } as never;
     };
     await open({}, scripted);
-    await click(q('[data-testid="all-section"] h2 button')!);
+    await click(q('[data-testid="fields-view"] button:last-child')!);
     await until(() => q('[data-testid="names-truncated"]') !== null, 'the names');
     expect(q('[data-testid="names-truncated"]')!.textContent).toBe(
       'Not every name is listed: some files hold more names than one answer gives (20,000), or names too long to list. Type part of a name above to search them all.',
     );
+    // A cut list is not said to be "complete" beside it.
+    expect(q('[data-testid="names-state"]')?.textContent ?? '').not.toContain('complete');
     await type(q('[data-testid="fields-filter"]') as HTMLInputElement, 'record');
     await until(() => q('[data-testid="names-truncated"]')!.textContent === 'Every name was searched for “record”.', 'the search');
     expect(asked.filter((r) => r.term !== undefined).map((r) => [r.term, r.limit])).toEqual([['record', 1000]]);
@@ -369,7 +406,7 @@ describe('names the shared answer does not hold', () => {
   it('asks the plugin nothing when the shared answer holds every name', async () => {
     giveLayout();
     await open({});
-    await click(q('[data-testid="all-section"] h2 button')!);
+    await click(q('[data-testid="fields-view"] button:last-child')!);
     await until(() => (q('[data-testid="all-fields-summary"]')?.textContent ?? '') !== '', 'the names');
     await type(q('[data-testid="fields-filter"]') as HTMLInputElement, 'http');
     await act(async () => new Promise((r) => setTimeout(r, 30)));

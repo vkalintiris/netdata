@@ -8,7 +8,7 @@ import type { Zone } from '../../lib/time';
 import { PRESETS, parseSpan, type Range } from '../../state/address';
 import { goToTimeAsHistoryStep, openListAt, setRangeAsHistoryStep } from '../../state/actions';
 import { useNarrow } from '../../state/frame';
-import { addressStore, useAddressState, useOwnParams } from '../../state/store';
+import { addressStore, useAddressParams, useAddressState, useOwnParams } from '../../state/store';
 import { Popover, PopoverContent, PopoverTrigger } from '../../components/ui/Popover';
 import { Truncate } from '../../components/Truncate';
 import { zoneLabel } from '../../lib/time';
@@ -25,7 +25,10 @@ export function TimeBar() {
   const [gotoOpen, setGotoOpen] = useState(false);
   const zone = time.zone;
   const label = rangeLabel(time.range, zone);
-  const full = time.range.kind === 'relative' ? `${label}: ${windowWords(w.after, w.before, zone)}` : label;
+  // While live the window moves with every update: the box names the range ("Last 1 hour"), not frozen times.
+  const { paused, order } = useAddressParams('paused', 'order');
+  const following = time.range.kind === 'relative' && !paused && order === 'newest';
+  const full = time.range.kind !== 'relative' ? label : following ? `${label}, following live` : `${label}: ${windowWords(w.after, w.before, zone)}`;
   // On narrow windows the time area has about 290 px: the box shows the range's name only, and "Go to time"
   // and Refresh are short, so that all four stay in view.
   const narrow = useNarrow();
@@ -79,7 +82,7 @@ export function TimeBar() {
           >
             <Truncate text={narrow ? label : full} inControl className="flex-1">
               {label}
-              {time.range.kind === 'relative' && !narrow ? (
+              {time.range.kind === 'relative' && !narrow && !following ? (
                 <span className="ml-1.5 text-xs text-muted tabular-nums" data-testid="window">
                   {windowWords(w.after, w.before, zone)}
                 </span>

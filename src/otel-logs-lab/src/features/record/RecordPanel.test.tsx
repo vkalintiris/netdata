@@ -227,6 +227,26 @@ describe('the record panel', () => {
     expect(q('record-gone')!.textContent).toContain('no longer exists');
   });
 
+  it('says in one line when the open record is not among the lines of the current search', async () => {
+    const acc = loadRows('small');
+    const row = acc.rows[5]!;
+    await open({ rec: row.id, range: '1d' });
+    await until(() => q('record-fields') !== null, 'the record');
+    // Not loaded, in the window: one row asked from the record itself; it is the record.
+    await until(() => callsOf('rows').length === 1, 'the check');
+    expect(callsOf('rows')[0]).toMatchObject({ limit: 1, direction: 'backward', anchor: { id: row.id, inclusive: true } });
+    await act(async () => new Promise((r) => setTimeout(r, 50)));
+    expect(q('record-not-in-question')).toBeNull();
+    await act(async () => addressStore().set('query', { w: [{ key: 'level', op: 'in', values: [row.level === 'fatal' ? 'trace' : 'fatal'] }] }));
+    await until(() => q('record-not-in-question') !== null, 'the line');
+    expect(q('record-not-in-question')!.textContent).toBe('This record is not among the lines of the current search.');
+    // A range that does not hold it says so without asking.
+    const asked = callsOf('rows').length;
+    await act(async () => addressStore().set('time', { range: { kind: 'absolute', after: NOW_S - 60, before: NOW_S } }));
+    expect(q('record-not-in-question')).not.toBeNull();
+    expect(callsOf('rows').length).toBe(asked);
+  });
+
   it('says a link whose record id cannot be read names no record, without a Retry that cannot help', async () => {
     await open({ rec: 'not-an-id' });
     await until(() => q('record-bad-id') !== null, 'the words');
@@ -480,7 +500,8 @@ describe('around this record, a view over the list', () => {
     const mid = lines.findIndex((d) => d.testid === 'around-record');
     expect(lines[mid]!.id).toBe(row.id);
     const ts = lines.map((d) => BigInt(d.id!.split('.')[0]!));
-    expect([...ts].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))).toEqual(ts);
+    // In the list's order: newest first by default.
+    expect([...ts].sort((a, b) => (a < b ? 1 : a > b ? -1 : 0))).toEqual(ts);
     // Nanoseconds only where a neighbouring line shares the millisecond, as in the list.
     const digits = [...el.querySelectorAll('[role="option"]')].map((li) => /\.(\d+)/.exec(li.querySelector('span')!.textContent!)![1]!.length);
     const ms = ts.map((t) => t / 1_000_000n);

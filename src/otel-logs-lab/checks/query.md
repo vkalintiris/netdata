@@ -21,9 +21,9 @@ Everything in sections 1 to 3 is done with the keyboard only: no mouse click aft
 3. Press Enter on "http.route".
    - A dashed draft shows "A http.route"; the list shows "is one of", "is not (or is missing)", "contains",
      "matches the regular expression".
-4. Press Enter ("is one of").
+4. Press Enter: the first operator ("is one of") is highlighted, and Enter takes it.
    - The list shows values of `http.route` from `suggest` (`/pay`, `/cart`, …) and "no value" last. No option
-     is highlighted.
+     is highlighted until something is typed.
    - The note under it says "Enter adds the condition with what is typed. To choose values, move with the
      arrows and press Enter."
    - While parts arrive (about two seconds over three days) the note says "Still searching older files
@@ -32,10 +32,13 @@ Everything in sections 1 to 3 is done with the keyboard only: no mouse click aft
      not be read." Nothing is said about parts stopped by their time limit.
 5. Type `pa`.
    - After a short pause one `suggest` call with `"term":"pa"` is sent (not one per key), and the list shows
-     "“pa”" first, then the values that contain "pa". Still nothing is highlighted.
-6. Press Arrow Down twice, then Enter.
-   - The second option is highlighted after the arrows; Enter puts it into the draft with a × beside it; the
+     "“pa”" first, then the values that contain "pa". The first option ("“pa”", what was typed) is
+     highlighted; a value equal to the typed text stands first instead.
+6. Press Arrow Down once, then Enter.
+   - The second option is highlighted after the arrow; Enter puts it into the draft with a × beside it; the
      input is empty again.
+6b. At the start of a new condition (empty input, no draft) nothing is highlighted: a second Enter right
+   after a condition was added does nothing.
 7. Arrow Down to "no value", Enter; then Enter on the empty input.
    - A chip "A http.route is one of /pay…, no value" appears; the address has `w=in,attributes.http.route,…,!0`.
    - The chart and the list ask again. The bar itself sent nothing (network: no new call from it).
@@ -94,7 +97,8 @@ Everything in sections 1 to 3 is done with the keyboard only: no mouse click aft
    - A list operator's values leave one by one; then the operators are offered again; then the field name
      is back in the input.
 3. Press Escape.
-   - The draft is dropped and the chip is back unchanged. The address did not change.
+   - The list of choices closes; the draft stays. Press Escape again (or click the draft's ×, "Drop this
+     condition"): the draft is dropped and the chip is back unchanged. The address did not change.
 4. Tab to a chip: Enter opens it for editing; Tab to its ×: Enter removes it (a history step).
 5. Edit "level is one of error" to "level is one of error, fatal" and press Enter.
    - One chip, in the same place, with both values. Adding "level is one of" again from the empty input

@@ -313,11 +313,14 @@ describe('loading', () => {
     expect($('[data-testid="list-search-all"]')).toBeNull();
   });
 
-  it('offers "Search all fields" under a paused body search with nothing found', async () => {
+  it('a body search with little left at the 20-second mark goes on by itself, and offers "Search all fields" when nothing is found', async () => {
+    // 90 of the 95 days of `long` take a little over 20 s of server time: the mark is passed with under five
+    // seconds left, so the walk goes on once instead of pausing.
     ctx = { ...ctx, scenario: 'long' };
     await open({ range: '90d', q: 'no such text anywhere zq' });
-    await until(() => $('[data-testid="list-edge-bottom"]')?.textContent?.includes('Continue') ?? false, 'the pause', 15000);
-    expect($('[data-testid="list-search-all"]')!.textContent).toBe('Nothing found in the body so far.Search all fields');
+    await until(() => $('[data-testid="list-search-all"]') !== null && $('[data-testid="list-edge-bottom"]')?.dataset.state !== 'counting', 'the end', 15000);
+    expect($('[data-testid="list-edge-bottom"]')!.textContent).not.toContain('Continue');
+    expect($('[data-testid="list-search-all"]')!.textContent).toBe('The text was searched in the body only.Search all fields');
   }, 20000);
 
   it('shows a failure with retry', async () => {
@@ -330,7 +333,30 @@ describe('loading', () => {
 });
 
 describe('the place in the address', () => {
-  it('follows the scroll once it rests, and a changed question returns to the start', async () => {
+  it('follows the scroll once it rests, and a changed condition keeps the place as its time', async () => {
+    await open({ range: '1h' });
+    await until(() => loaded().length === 200, 'rows');
+    await act(async () => {
+      setOffset!(10 * ROW, true);
+      setOffset!(10 * ROW, false);
+    });
+    const row = loaded()[10]!;
+    await until(() => addressStore().get().address.anchor === row.row.id, 'the anchor');
+    const length = window.history.length;
+    expect(window.location.search).toContain(`anchor=${row.row.id}`);
+    await act(async () => addressStore().set('query', { w: [{ key: 'level', op: 'gte', value: 'warn' }] }));
+    // The row may not match the new condition: its time is the place.
+    expect(addressStore().get().address.anchor).toBe(`t:${row.row.t}`);
+    const atTime = (s: { op: string; body: Record<string, unknown> }) =>
+      s.op === 'rows' && (s.body.anchor as { time?: string } | undefined)?.time === row.row.t && JSON.stringify(s.body).includes('"gte"');
+    await until(() => sent.some(atTime), 'the list at that time');
+    await until(() => $('[data-testid="time-marker"]') !== null, 'the marker');
+    expect($('[data-testid="time-marker"]')!.textContent).toMatch(/^[0-9:.]+ is here$/);
+    // One step for the condition, with the anchor in it.
+    expect(window.history.length).toBe(length + 1);
+  });
+
+  it('a window moved under the same range returns to the start', async () => {
     await open({ range: '1h' });
     await until(() => loaded().length === 200, 'rows');
     await act(async () => {
@@ -338,12 +364,23 @@ describe('the place in the address', () => {
       setOffset!(10 * ROW, false);
     });
     await until(() => addressStore().get().address.anchor === loaded()[10]!.row.id, 'the anchor');
-    const length = window.history.length;
-    expect(window.location.search).toContain(`anchor=${loaded()[10]!.row.id}`);
-    await act(async () => addressStore().set('query', { q: 'cart' }));
+    // The page's clock moves on: the same range, a later window (as Refresh and live resolve it again).
+    ctx = { ...ctx, nowMs: NOW + 60_000 };
+    await act(async () => addressStore().set('lab', { fakenow: String(NOW + 60_000) }));
     await until(() => addressStore().get().address.anchor === null, 'the anchor cleared');
-    // The question's change pushed one step; the anchor replaced it.
-    expect(window.history.length).toBe(length + 1);
+  });
+
+  it('the marker of a time sits above the rows of the instant and is not a row', async () => {
+    await open({ range: '1h' });
+    await until(() => loaded().length === 200, 'rows');
+    const target = loaded()[120]!;
+    await act(async () => openListAt(`t:${target.row.t}`));
+    await until(() => $('[data-testid="time-marker"]') !== null && loaded().length > 250, 'the marker');
+    const holder = $('[data-testid="time-marker"]')!.closest<HTMLElement>('[data-row-id]')!;
+    const at = loaded().findIndex((r) => r.row.id === holder.dataset.rowId);
+    expect(BigInt(loaded()[at]!.row.t)).toBeLessThanOrEqual(BigInt(target.row.t));
+    if (at > 0) expect(BigInt(loaded()[at - 1]!.row.t)).toBeGreaterThan(BigInt(target.row.t));
+    expect($('[data-testid="list-count"]')!.textContent).toBe(`${loaded().length.toLocaleString('en-US')} rows loaded`);
   });
 
   it('opens at a row of a link', async () => {

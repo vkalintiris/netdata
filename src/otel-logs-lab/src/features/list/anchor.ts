@@ -38,3 +38,22 @@ export function wireAnchor(start: Start): Anchor | undefined {
       return { id: start.id };
   }
 }
+
+/**
+ * Where the marker of an asked time goes among rows in page order: above the first row of the side the list
+ * opened on (at or before the instant when newest first, at or after it when oldest first: the rows of the
+ * instant itself are below it, as the session splits them), or `times.length` after them all.
+ */
+export function markerIndex(ns: bigint, times: readonly bigint[], order: 'newest' | 'oldest'): number {
+  for (let i = 0; i < times.length; i++) {
+    const t = times[i]!;
+    if (order === 'newest' ? t <= ns : t >= ns) return i;
+  }
+  return times.length;
+}
+
+/** The fewest digits that show an instant exactly: seconds, milliseconds or nanoseconds. */
+export function precisionOf(ns: bigint): 's' | 'ms' | 'ns' {
+  if (ns % 1_000_000_000n === 0n) return 's';
+  return ns % 1_000_000n === 0n ? 'ms' : 'ns';
+}

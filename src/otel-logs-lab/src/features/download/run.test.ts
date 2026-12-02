@@ -124,6 +124,19 @@ describe('runDownload', () => {
     expect(sink.text().trim().split('\r\n')).toHaveLength(6);
   });
 
+  it('stops after the rows asked, which is not a partial file; a count above the ceiling stops at the ceiling', async () => {
+    const sink = memory();
+    const seen: RowsRequest[] = [];
+    const asked = await runDownload({ ...CSV, rows: 4 }, { transport: transport((req) => page(start(req), 3, 10), seen), sink, ceiling: BIG, signal: new AbortController().signal, pageRows: 3, clock });
+    expect([asked.end, asked.progress.rows, seen.length]).toEqual([{ kind: 'count' }, 4, 2]);
+    expect(sink.text().trim().split('\r\n')).toHaveLength(5);
+    const over = await runDownload({ ...CSV, rows: 9 }, { transport: transport((req) => page(start(req), 3, 10)), sink: memory(), ceiling: { rows: 5, bytes: 1e9 }, signal: new AbortController().signal, pageRows: 3, clock });
+    expect(over.end).toEqual({ kind: 'ceiling', which: 'rows' });
+    // Fewer records than asked: complete.
+    const few = await runDownload({ ...CSV, rows: 50 }, { transport: transport((req) => page(start(req), 3, 7)), sink: memory(), ceiling: BIG, signal: new AbortController().signal, pageRows: 3, clock });
+    expect(few.end).toEqual({ kind: 'complete' });
+  });
+
   it('a ceiling met by the window’s last row is complete', async () => {
     const { end } = await runDownload(CSV, {
       transport: transport((req) => page(start(req), 3, 6)),

@@ -6,7 +6,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { TooltipProvider } from '../../components/ui/Tooltip';
 import { addressStore } from '../../state/store';
-import { GoToPanel } from './GoToPanel';
+import { GoToPanel, initialText } from './GoToPanel';
 import { RangePanel } from './RangePanel';
 import { TimeBar } from './TimeBar';
 
@@ -111,8 +111,18 @@ describe('GoToPanel', () => {
 });
 
 describe('TimeBar', () => {
+  it('while live names a relative range without its frozen times', async () => {
+    window.history.replaceState(null, '', `/?v=1&fakenow=${NOW}&zone=utc`);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    await render(<TimeBar />);
+    const box = el.querySelector('[data-testid=range-button]')!;
+    expect([el.querySelector('[data-testid=window]'), box.getAttribute('aria-label')]).toEqual([null, 'Range: Last 1 hour, following live. Change the range']);
+    await act(async () => addressStore().set('live', { paused: true }));
+    expect(el.querySelector('[data-testid=window]')?.textContent).toBe('2026-11-30 05:34:57 to 06:34:57 UTC');
+  });
+
   it('writes the range as a history step that Back undoes, and the zone without one', async () => {
-    window.history.replaceState(null, '', `/?v=1&fakenow=${NOW}`);
+    window.history.replaceState(null, '', `/?v=1&fakenow=${NOW}&paused=1`);
     window.dispatchEvent(new PopStateEvent('popstate'));
     await render(<TimeBar />);
     const steps = window.history.length;
@@ -147,6 +157,22 @@ describe('TimeBar', () => {
     await submit(input);
     expect(addressStore().get().address.anchor).toBe(`t:${Date.UTC(2026, 10, 30, 6, 30) / 1000}000000000`);
     expect(document.querySelector('[data-testid=goto-panel]')).toBeNull();
+    // It opens again with the time the list stands at.
+    await click(byText('Go to time'));
+    expect((document.querySelector('#goto-time') as HTMLInputElement).value).toBe('2026-11-30 06:30:00');
+  });
+
+  it('opens with the anchor time, else with the last time typed in this tab', () => {
+    const none = () => null;
+    sessionStorage.removeItem('otel-logs-lab.goto.last');
+    expect(initialText(null, 'utc', none)).toBe('');
+    sessionStorage.setItem('otel-logs-lab.goto.last', '2026-11-30 01:02:03');
+    expect(initialText(null, 'utc', none)).toBe('2026-11-30 01:02:03');
+    const ms = Date.UTC(2026, 10, 30, 6, 30, 1, 250);
+    expect(initialText(`t:${ms}000000`, 'utc', none)).toBe('2026-11-30 06:30:01.250');
+    expect(initialText('row-a', 'utc', (id) => (id === 'row-a' ? `${ms}000007` : null))).toBe('2026-11-30 06:30:01.250000007');
+    expect(initialText('row-b', 'utc', none)).toBe('2026-11-30 01:02:03');
+    sessionStorage.removeItem('otel-logs-lab.goto.last');
   });
 
   it('widens the range for an instant before it, as one history step with the anchor', async () => {

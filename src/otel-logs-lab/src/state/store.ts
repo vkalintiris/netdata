@@ -15,8 +15,10 @@ import {
   type ParamName,
   type ParamsOf,
   PARAMS,
+  paramEquals,
 } from './address';
-import type { Window } from '../api/wire';
+import { isNanosText, type NanosText, type Window } from '../api/wire';
+import { rowsStore } from './rows';
 
 export interface AddressState extends Decoded {
   /** The window of the range, fixed until the range changes, the page goes back or forward, or `refresh`. */
@@ -126,6 +128,7 @@ export class AddressStore {
       next = { ...next, ...patch };
     }
     const prev = this.state.address;
+    if (!patches.list || !('anchor' in patches.list)) next = this.keepPlace(prev, next);
     const { changed, mode: paramMode } = changeOf(prev, next);
     if (!paramMode) return;
     const opened = OPENING_PARAMS.find((k) => changed.includes(k) && prev[k] === null && next[k] !== null) ?? null;
@@ -152,6 +155,26 @@ export class AddressStore {
       this.host.back!();
     } else this.host.write(encodeAddress(next, this.state.unknown), mode, mode === 'push' ? (opened as Opening | null) : top);
     this.emit();
+  }
+
+  /**
+   * A place in time does not depend on the conditions: while the list stands at an anchor, a change of the
+   * conditions or the text keeps the anchor's time (a row's anchor becomes that row's time, since the row may
+   * not match any more). A change of range keeps the anchor when the new window holds its time, else drops it.
+   */
+  private keepPlace(prev: Address, next: Address): Address {
+    if (prev.anchor === null) return next;
+    const filtered = FILTER_PARAMS.some((k) => !paramEquals(k, prev[k] as never, next[k] as never));
+    const ranged = !paramEquals('range', prev.range, next.range);
+    if (!filtered && !ranged) return next;
+    const t = anchorTime(prev.anchor);
+    if (t === null) return filtered ? { ...next, anchor: null } : next;
+    if (ranged) {
+      const w = resolveRange(next.range, this.nowFor(next));
+      const ns = BigInt(t);
+      if (ns < BigInt(w.after) * 1_000_000_000n || ns >= BigInt(w.before) * 1_000_000_000n) return { ...next, anchor: null };
+    }
+    return filtered ? { ...next, anchor: `t:${t}` } : next;
   }
 
   /** The user dismissed the notice about the parts of the address that could not be read. */
@@ -187,6 +210,15 @@ export class AddressStore {
   private emit() {
     for (const l of [...this.listeners]) l();
   }
+}
+
+/** The parameters that filter the records: the conditions and the text. */
+const FILTER_PARAMS = ['w', 'q', 'qs', 'qm'] as const satisfies readonly ParamName[];
+
+/** The time of the list's anchor: a `t:<ns>` anchor's own, a row's from the loaded rows, else unknown. */
+function anchorTime(anchor: string): NanosText | null {
+  if (anchor.startsWith('t:')) return isNanosText(anchor.slice(2)) ? anchor.slice(2) : null;
+  return rowsStore().rowById(anchor)?.row.t ?? null;
 }
 
 /** Patches per owner, each limited to that owner's parameters. */

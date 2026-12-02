@@ -248,3 +248,18 @@ of head mode (about 80 to 250 lines a second), so `replaceHead` is driven from t
    and Enter right after it.
    - The menu closes and the record of the cursor's row opens: the Enter is not lost.
 
+
+## Usability pass 2: the place in time
+
+1. Open `BASE/?v=1&fakenow=1796020496789&range=6h&zone=utc`, "Go to time" an instant inside the range.
+   - A thin line "HH:MM:SS is here" (the time in the zone and precision of the page) sits where the instant
+     lies, above the rows of that instant when newest first, and in the same place oldest first. It is not a
+     row: the cursor skips it, it is not counted in "N rows loaded", and it is not copied or downloaded.
+2. Add a condition, edit it, remove it, change the text.
+   - Each time the list opens at the same time, with its line; the address keeps `anchor=t:…`.
+3. Scroll down a few rows, then add a condition.
+   - The list opens at the time of the row that was at the top (the row itself may not match any more).
+4. Narrow the range to one that holds the time, then to one that does not.
+   - The first keeps the place; the second opens at the start of the range.
+5. Refresh (a relative range resolved again) returns to the start; so does a change of order by the
+   address alone (the order buttons keep the row at the top).
