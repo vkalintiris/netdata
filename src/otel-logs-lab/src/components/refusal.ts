@@ -3,7 +3,7 @@
 
 const WORDS: Record<string, string> = {
   invalid_regex: 'Not a valid regular expression.',
-  invalid_number: 'This field is compared as a number, and the value is not one.',
+  invalid_number: 'A comparison needs a number, and this value is not one.',
   unknown_level: 'Not a level: use trace, debug, info, warn, error or fatal.',
   unknown_key: 'This field cannot be used in a condition.',
   operator_not_allowed: 'This field does not take this kind of condition.',

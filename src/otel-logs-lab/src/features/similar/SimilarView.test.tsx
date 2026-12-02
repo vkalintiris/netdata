@@ -114,7 +114,7 @@ const KEPT = [
   lr(1, 'info', 'cart', 'GET /api/cart 200 in 4ms'),
   lr(2, 'warn', 'pay', 'connection refused to 10.0.0.2:5432'),
   lr(3, 'error', null, 'connection refused to 10.0.0.3:5432'),
-  lr(4, 'info', 'cart', null, [['body.msg', 'hi']]),
+  lr(4, 'info', 'cart', null, [['body.note', 'hi']]),
 ];
 
 describe('SimilarView', () => {
@@ -122,7 +122,7 @@ describe('SimilarView', () => {
     await open({ w: 'in,level,error' }, KEPT);
     expect(text('similar-title')).toBe('Patterns among the 5 lines loaded');
     expect(text('similar-summary')).toBe('3 patterns');
-    expect(texts('similar-pattern')).toEqual(['connection refused to <ip>', 'GET /api/cart <num> in <num>ms', 'msg=<*>']);
+    expect(texts('similar-pattern')).toEqual(['connection refused to <ip>', 'GET /api/cart <num> in <num>ms', 'note=<*>']);
     expect(text('similar-group')).toContain('3 (60% of the lines loaded)');
     expect(text('similar-sample')).toContain('The lines the list had loaded.');
     expect(asked).toHaveLength(0);
@@ -154,11 +154,23 @@ describe('SimilarView', () => {
     expect(window.history.length).toBe(steps + 1);
   });
 
+  it('shows the lines of a map body by a condition on its message leaf', async () => {
+    const leaf = (i: number, n: number) => lr(i, 'info', 'feed', null, [['body.id', String(n)], ['body.post.text', `new post number ${n} published`]]);
+    await open({ w: 'contains,body.post.text,old' }, [leaf(0, 1), leaf(1, 2)]);
+    expect(texts('similar-pattern')).toEqual(['new post number <num> published']);
+    await click('similar-pattern');
+    expect(text('similar-show-words')).toBe(
+      'Shows the lines of the range with the condition “post.text contains new post number”: these, and any other line with those words. It replaces the condition “post.text contains old”.',
+    );
+    await click('similar-show');
+    expect(addressStore().get().address.w).toEqual([{ key: 'body.post.text', op: 'contains', value: 'new post number' }]);
+  });
+
   it('says why a pattern of field names cannot be shown by a condition', async () => {
     await open({ w: 'contains,body,old' }, KEPT);
     await click('similar-pattern', 2);
     expect((q('similar-show') as HTMLButtonElement).disabled).toBe(true);
-    expect(text('similar-show-words')).toMatch(/^These records have no text message: no condition can pick a pattern of field names\./);
+    expect(text('similar-show-words')).toMatch(/^These records have no message: no condition can pick a pattern of field names\./);
     await click('similar-pattern', 0);
     expect(text('similar-show-words')).toMatch(/It replaces the condition “body contains old”\.$/);
   });

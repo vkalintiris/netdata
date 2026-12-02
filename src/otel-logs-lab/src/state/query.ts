@@ -210,17 +210,18 @@ function boundValue(c: ValueCondition): number | null {
   return c.value.trim() !== '' && Number.isFinite(n) ? n : null;
 }
 
-/** The operators that fit a field, from the kinds of its values (`fields`) and its key. */
+/**
+ * The operators that fit a field, from the kinds of its values (`fields`) and its key. Comparisons are
+ * offered for every field: the plugin compares text that holds numbers, and refuses a value that is not a
+ * number (build.md, 2026-12-02).
+ */
 export function operatorsFor(key: string, kinds: readonly ValueKind[]): Op[] {
   if (key === 'trace_id' || key === 'span_id') return ['in'];
   if (key === 'level') return ['in', 'not_in', 'gte', 'gt', 'lte', 'lt'];
-  const ops = new Set<Op>(['in', 'not_in']);
-  if (kinds.length === 0 || kinds.includes('str') || kinds.includes('bytes')) {
-    ops.add('contains');
-    ops.add('regex');
-  }
-  if (kinds.includes('int') || kinds.includes('double')) for (const op of ['gt', 'gte', 'lt', 'lte'] as const) ops.add(op);
-  return [...ops];
+  const ops: Op[] = ['in', 'not_in'];
+  if (kinds.length === 0 || kinds.includes('str') || kinds.includes('bytes')) ops.push('contains', 'regex');
+  ops.push('gt', 'gte', 'lt', 'lte');
+  return ops;
 }
 
 export interface ConditionWords {

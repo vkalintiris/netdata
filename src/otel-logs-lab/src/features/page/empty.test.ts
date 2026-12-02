@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { emptyOffers, rangeIsEmpty, verdictOf, widerSpan, type Signals } from './empty';
+import { comparisonWords, emptyOffers, rangeIsEmpty, verdictOf, widerSpan, type Signals } from './empty';
 import { incompleteWords } from './EmptyState';
 
 describe('the verdict', () => {
@@ -17,7 +17,8 @@ describe('the verdict', () => {
     expect(verdictOf(base)).toEqual({ kind: 'no-match', partial: false });
     expect(verdictOf({ ...base, partial: true })).toEqual({ kind: 'no-match', partial: true });
     // No names, but the services were chosen by a condition: the conditions explain it.
-    expect(verdictOf({ ...base, rangeNames: known(0), serviceCondition: true })).toEqual({ kind: 'no-match', partial: false });
+    // No names under the service conditions: those services have no logs here; the others are not known.
+    expect(verdictOf({ ...base, rangeNames: known(0), serviceCondition: true })).toEqual({ kind: 'no-service-logs', partial: false });
     // The field names failed: nothing more is known than "matched nothing".
     expect(verdictOf({ ...base, rangeNames: { state: 'failed' } })).toEqual({ kind: 'no-match', partial: false });
   });
@@ -72,5 +73,13 @@ describe('why "nothing" covers only part of the range', () => {
       ' In the counted range: 2 files could not be read; 1 file only in remote storage could not be fetched. This speaks only of the files that could be read.',
     );
     expect(incompleteWords([])).toBe(' The count is incomplete: this speaks only of what could be read.');
+  });
+});
+
+describe('a comparison that matched nothing', () => {
+  it('says that only numbers match, except for levels', () => {
+    expect(comparisonWords({ where: [{ key: 'attributes.kind', op: 'gt', value: '5' }] })).toBe(' A comparison matches only records whose value is a number.');
+    expect(comparisonWords({ where: [{ key: 'level', op: 'gte', value: 'warn' }] })).toBeNull();
+    expect(comparisonWords({ where: [{ key: 'attributes.kind', op: 'in', values: ['a'] }] })).toBeNull();
   });
 });

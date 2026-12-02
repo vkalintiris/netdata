@@ -17,7 +17,7 @@ import { outcomeStore } from '../../state/outcome';
 import { addressStore } from '../../state/store';
 import { List } from './List';
 import { listHandle } from './controller';
-import { pairsOf } from '../../lib/row';
+import { messageText, pairsOf } from '../../lib/row';
 import { pairsWithin } from './text';
 import { densityStore } from '../page/density';
 
@@ -412,7 +412,7 @@ describe('reading', () => {
     expect(lines).toHaveLength(3);
     const lr = loaded()[1]!;
     expect(lines[0]).toMatch(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{9} UTC /);
-    expect(lines[0]!.endsWith(lr.row.body ?? lr.row.fields.filter(([k]) => k.startsWith('attributes.')).at(-1)?.[1] ?? '')).toBe(true);
+    expect(lines[0]!.endsWith(messageText(lr.row))).toBe(true);
     sel.removeAllRanges();
   });
 

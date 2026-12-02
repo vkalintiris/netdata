@@ -6,6 +6,7 @@ import type { SuggestedValue } from '../../api/parts';
 import { hasNoCompletion } from '../../api/suggest';
 import { LEVELS, type Condition, type FieldInfo, type Issue, type Op, type ValueKind } from '../../api/wire';
 import { plural } from '../../lib/coverage';
+import { numberOf } from '../../lib/number';
 import { fieldLevel, isQueryKey, shortName, type FieldLevel } from '../../lib/fieldpath';
 import { family, operatorsFor, sameSlot, withOperator } from '../../state/query';
 
@@ -86,6 +87,16 @@ export function opOptions(key: string, kinds: readonly ValueKind[], text: string
   return operatorsFor(key, kinds)
     .filter((op) => t === '' || OP_WORDS[op].includes(t) || op.includes(t))
     .map((op) => ({ kind: 'op', op }));
+}
+
+/**
+ * The note under a comparison: the plugin compares as numbers whatever the field's kind. A word is refused
+ * (`invalid_number`); a number matches only the records whose value is a number, so a text field of words
+ * gives no line and no refusal.
+ */
+export function comparisonNote(key: string, op: Op): string | null {
+  if (key === 'level' || isSetOp(op) || op === 'contains' || op === 'regex') return null;
+  return 'Compared as numbers: type a number. Records whose value is not a number never match.';
 }
 
 /** Keys whose values are completed from a fixed list or not at all, so that no `suggest` is asked. */
@@ -249,7 +260,7 @@ export function conditionOf(d: Extract<Draft, { stage: 'value' }>, extra?: strin
   if (family(d.op) === 'lower' || family(d.op) === 'upper') {
     if (d.key === 'level') {
       if (!(LEVELS as readonly string[]).includes(value)) return { error: `A level: ${LEVELS.join(', ')}.` };
-    } else if (value.trim() === '' || !Number.isFinite(Number(value))) return { error: 'A number.' };
+    } else if (numberOf(value) === null) return { error: 'Type a number: a comparison needs one (such as 42 or 1.5).' };
   }
   return { condition: { key: d.key, op: d.op, value } };
 }

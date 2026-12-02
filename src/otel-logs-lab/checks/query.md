@@ -56,8 +56,11 @@ Everything in sections 1 to 3 is done with the keyboard only: no mouse click aft
 
 1. Add `status_code` (Record attributes): the operators are "is one of", "is not (or is missing)", "is
    greater than", "is at least", "is less than", "is at most" (a number field has no "contains").
-2. Choose "is at least", type `abc`, Enter.
-   - "A number." shows; nothing is added. Type `500`, Enter: the chip reads "status_code is at least 500".
+2. Choose "is at least": the note reads "Compared as numbers: type a number. Records whose value is not a
+   number never match." Type `abc`, Enter.
+   - "Type a number: a comparison needs one (such as 42 or 1.5)." shows; nothing is added (also for ` 12`
+     and `0x10`, which the plugin refuses). Type `500`, Enter: the chip reads "status_code is at least 500".
+2b. Add `http.route` (a text field): the operators are all eight, comparisons included.
 3. Add `level`, "is at least".
    - The values are the six levels; no request is sent for them. Choose "warn": the chip reads
      "level is at least warn".
@@ -160,7 +163,7 @@ The list and the statistics publish what their answers say into the shared `stat
    - The chip reads "user.id matches (" and, in red, "Not a valid regular expression." with an "i" mark; the
      mark opens the agent's own message. The raw message is not on the chip.
 2. Replace the condition with `body is at least abc` (a link with `w=gte,body,abc`).
-   - The chip says "This field is compared as a number, and the value is not one."
+   - The chip says "A comparison needs a number, and this value is not one."
 3. A hand-edited link with an unknown field: `w=in,severity_texts,x`.
    - The chip says "This field cannot be used in a condition."
 4. With `w=not_in,attributes.http.route,/a`, type `http.route`, Enter, and choose "is one of" by keyboard

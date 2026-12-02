@@ -70,9 +70,9 @@ describe('a chip reads', () => {
 describe('operators fit the field', () => {
   it('by kind and key', () => {
     expect(operatorsFor('trace_id', ['str'])).toEqual(['in']);
-    expect(operatorsFor('attributes.ok', ['bool'])).toEqual(['in', 'not_in']);
+    expect(operatorsFor('attributes.ok', ['bool'])).toEqual(['in', 'not_in', 'gt', 'gte', 'lt', 'lte']);
     expect(operatorsFor('attributes.n', ['int'])).toEqual(['in', 'not_in', 'gt', 'gte', 'lt', 'lte']);
-    expect(operatorsFor('attributes.s', ['str'])).toEqual(['in', 'not_in', 'contains', 'regex']);
+    expect(operatorsFor('attributes.s', ['str'])).toEqual(['in', 'not_in', 'contains', 'regex', 'gt', 'gte', 'lt', 'lte']);
     expect(operatorsFor('level', [])).toEqual(['in', 'not_in', 'gte', 'gt', 'lte', 'lt']);
   });
 });

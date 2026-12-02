@@ -72,9 +72,11 @@ describe('CSV rows', () => {
     expect(timeCell('1764633599000000001')).toBe('2025-12-01T23:59:59.000000001Z');
   });
 
-  it('writes the pairs of a record without a text message', () => {
+  it('writes the message leaf of a map body, else its pairs', () => {
     const map: LoadedRow = { ...lr, row: { ...row, body: undefined, level: null, fields: [['body.msg', 'hi'], ['body.user.id', 'u-1'], ['attributes.k', 'v']] } };
-    expect(csvRow(map, ['level', 'message'])).toBe(',msg=hi user.id=u-1 k=v\r\n');
+    expect(csvRow(map, ['level', 'message'])).toBe(',hi\r\n');
+    const pairs: LoadedRow = { ...map, row: { ...map.row, fields: [['body.note', 'hi'], ['body.user.id', 'u-1'], ['attributes.k', 'v']] } };
+    expect(csvRow(pairs, ['level', 'message'])).toBe(',note=hi user.id=u-1 k=v\r\n');
   });
 });
 
