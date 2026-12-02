@@ -2,7 +2,7 @@
 // the service name, their volume over time folded into a few columns for a small chart, the order and the
 // search of the table, and what the answer cannot attribute to a listed service.
 
-import type { Bucket, Condition, Seconds, TimelineAnswer, Window } from '../../api/wire';
+import { BY_BUCKETS_MAX, type Bucket, type Condition, type Seconds, type TimelineAnswer, type Window } from '../../api/wire';
 import { STEPS } from '../../lib/time';
 
 export { SERVICE_KEY } from '../../lib/row';
@@ -50,13 +50,14 @@ export interface ServicesModel {
 }
 
 /**
- * The timeline's step and origin for the services view: steps of an hour or less on the zone's whole
- * steps (as the chart asks), the smallest that gives at most `COLUMNS` buckets, else an hour. A coarser
- * timeline is folded into the columns in the page.
+ * The timeline's step and origin for the services view: steps of an hour or less on the zone's whole steps
+ * (as the chart asks), the smallest that gives at most `COLUMNS` buckets, else an hour, or whole hours past
+ * 2,000 of them. A coarser timeline is folded into the columns in the page.
  */
 export function servicesGrid(w: Window, offsetSeconds: number): { step: Seconds; origin: Seconds } {
   const span = Math.max(1, w.before - w.after);
-  const step = STEPS.find((s) => span / s <= COLUMNS) ?? 3600;
+  // Hours at most, and few enough buckets for a timeline by service (the plugin refuses more than 2,000).
+  const step = STEPS.find((s) => span / s <= COLUMNS) ?? 3600 * Math.max(1, Math.ceil(span / 3600 / BY_BUCKETS_MAX));
   const origin = ((-offsetSeconds % step) + step) % step;
   return { step, origin };
 }

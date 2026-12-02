@@ -82,13 +82,13 @@ export function AllFields({
       {view.truncated ? (
         <div className="text-xs text-amber-800 dark:text-amber-200" data-testid="names-truncated">
           {t === ''
-            ? `Not every name is listed: some files hold more names than one answer gives (${num(NAMES_LIMIT)}). Type part of a name above to search them all.`
+            ? `Not every name is listed: some files hold more names than one answer gives (${num(NAMES_LIMIT)}), or names too long to list. Type part of a name above to search them all.`
             : asking
               ? `Searching every name for “${t}”…`
               : asked.state.kind === 'failed'
                 ? `Only the listed names were searched: ${asked.state.message}`
                 : asked.truncated
-                  ? `More than ${num(SEARCH_LIMIT)} names contain “${t}”: type more of the name.`
+                  ? `Not every name that contains “${t}” is listed: more than ${num(SEARCH_LIMIT)} match (type more of the name), or a name is longer than 1,024 bytes, which is never listed.`
                   : `Every name was searched for “${t}”.`}
         </div>
       ) : null}

@@ -91,3 +91,10 @@ export function axisLabels(splits: readonly number[], incr: number, zone: Zone):
   }
   return out;
 }
+
+/** The plugin refused the timeline's step (R10: at most 2,000 buckets by a field, 10,000 without). */
+export function stepRefusalWords(by: string | undefined): string {
+  return by === undefined
+    ? 'the range has more bars than the agent counts at once; choose a shorter range'
+    : `the agent cannot count this range by ${shortName(by)} in bars this fine; choose a shorter range or count without a breakdown`;
+}

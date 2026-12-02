@@ -24,7 +24,7 @@
     "direction": "backward"
    },
    "http": 200,
-   "ms": 3,
+   "ms": 2,
    "answer": {
     "rows": [],
     "resources": [],
@@ -39,7 +39,7 @@
       "files": 0,
       "bytes": 0
      },
-     "settled_before": 1796098134,
+     "settled_before": 1796110555,
      "searched": [],
      "issues": [],
      "took_ms": 0

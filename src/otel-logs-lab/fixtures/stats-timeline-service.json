@@ -19,12 +19,17 @@
     }
    },
    "http": 200,
-   "ms": 6,
+   "ms": 4,
    "answer": {
     "timeline": {
      "step": 60,
      "origin": 1793098800,
      "by": "resource.attributes.service.name",
+     "series": [
+      "ripe-ris-live",
+      "certstream",
+      "bluesky-jetstream"
+     ],
      "buckets": [
       {
        "start": 1793101521,
@@ -32,15 +37,15 @@
        "count": 398868,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          251400
         ],
         [
-         "certstream",
+         1,
          133588
         ],
         [
-         "bluesky-jetstream",
+         2,
          13880
         ]
        ]
@@ -51,15 +56,15 @@
        "count": 615112,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          442995
         ],
         [
-         "certstream",
+         1,
          150758
         ],
         [
-         "bluesky-jetstream",
+         2,
          21359
         ]
        ]
@@ -70,15 +75,15 @@
        "count": 446050,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          296029
         ],
         [
-         "certstream",
+         1,
          128780
         ],
         [
-         "bluesky-jetstream",
+         2,
          21241
         ]
        ]
@@ -89,15 +94,15 @@
        "count": 431764,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          263761
         ],
         [
-         "certstream",
+         1,
          146419
         ],
         [
-         "bluesky-jetstream",
+         2,
          21584
         ]
        ]
@@ -108,15 +113,15 @@
        "count": 410070,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          287993
         ],
         [
-         "certstream",
+         1,
          100814
         ],
         [
-         "bluesky-jetstream",
+         2,
          21263
         ]
        ]
@@ -127,15 +132,15 @@
        "count": 454710,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          304457
         ],
         [
-         "certstream",
+         1,
          128570
         ],
         [
-         "bluesky-jetstream",
+         2,
          21683
         ]
        ]
@@ -146,15 +151,15 @@
        "count": 559738,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          401920
         ],
         [
-         "certstream",
+         1,
          136509
         ],
         [
-         "bluesky-jetstream",
+         2,
          21309
         ]
        ]
@@ -165,15 +170,15 @@
        "count": 480142,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          294462
         ],
         [
-         "certstream",
+         1,
          163199
         ],
         [
-         "bluesky-jetstream",
+         2,
          22481
         ]
        ]
@@ -184,15 +189,15 @@
        "count": 432906,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          253875
         ],
         [
-         "certstream",
+         1,
          156591
         ],
         [
-         "bluesky-jetstream",
+         2,
          22440
         ]
        ]
@@ -203,15 +208,15 @@
        "count": 479081,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          297353
         ],
         [
-         "certstream",
+         1,
          160125
         ],
         [
-         "bluesky-jetstream",
+         2,
          21603
         ]
        ]
@@ -222,15 +227,15 @@
        "count": 598729,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          431612
         ],
         [
-         "certstream",
+         1,
          144857
         ],
         [
-         "bluesky-jetstream",
+         2,
          22260
         ]
        ]
@@ -241,15 +246,15 @@
        "count": 543757,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          365537
         ],
         [
-         "certstream",
+         1,
          156387
         ],
         [
-         "bluesky-jetstream",
+         2,
          21833
         ]
        ]
@@ -260,15 +265,15 @@
        "count": 422758,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          258663
         ],
         [
-         "certstream",
+         1,
          142457
         ],
         [
-         "bluesky-jetstream",
+         2,
          21638
         ]
        ]
@@ -279,15 +284,15 @@
        "count": 392805,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          240921
         ],
         [
-         "certstream",
+         1,
          130247
         ],
         [
-         "bluesky-jetstream",
+         2,
          21637
         ]
        ]
@@ -298,15 +303,15 @@
        "count": 449472,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          293667
         ],
         [
-         "certstream",
+         1,
          134414
         ],
         [
-         "bluesky-jetstream",
+         2,
          21391
         ]
        ]
@@ -324,16 +329,16 @@
       "op": "stats",
       "query": "3e7d95849cdd2316",
       "before": 1793101521,
-      "files": 10032
+      "files": 16111
      },
      "remaining": {
       "files": 66,
       "bytes": 1610298118
      },
-     "settled_before": 1796098134,
+     "settled_before": 1796110555,
      "searched": [],
      "issues": [],
-     "took_ms": 3
+     "took_ms": 2
     }
    }
   },
@@ -355,16 +360,21 @@
      "op": "stats",
      "query": "3e7d95849cdd2316",
      "before": 1793101521,
-     "files": 10032
+     "files": 16111
     }
    },
    "http": 200,
-   "ms": 10,
+   "ms": 6,
    "answer": {
     "timeline": {
      "step": 60,
      "origin": 1793098800,
      "by": "resource.attributes.service.name",
+     "series": [
+      "ripe-ris-live",
+      "certstream",
+      "bluesky-jetstream"
+     ],
      "buckets": [
       {
        "start": 1793098800,
@@ -372,15 +382,15 @@
        "count": 468001,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          310888
         ],
         [
-         "certstream",
+         1,
          136194
         ],
         [
-         "bluesky-jetstream",
+         2,
          20919
         ]
        ]
@@ -391,15 +401,15 @@
        "count": 426449,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          270323
         ],
         [
-         "certstream",
+         1,
          136639
         ],
         [
-         "bluesky-jetstream",
+         2,
          19487
         ]
        ]
@@ -410,15 +420,15 @@
        "count": 400436,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          277669
         ],
         [
-         "certstream",
+         1,
          104119
         ],
         [
-         "bluesky-jetstream",
+         2,
          18648
         ]
        ]
@@ -429,15 +439,15 @@
        "count": 440597,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          297316
         ],
         [
-         "certstream",
+         1,
          124155
         ],
         [
-         "bluesky-jetstream",
+         2,
          19126
         ]
        ]
@@ -448,15 +458,15 @@
        "count": 486993,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          338101
         ],
         [
-         "certstream",
+         1,
          130191
         ],
         [
-         "bluesky-jetstream",
+         2,
          18701
         ]
        ]
@@ -467,15 +477,15 @@
        "count": 421087,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          285997
         ],
         [
-         "certstream",
+         1,
          116105
         ],
         [
-         "bluesky-jetstream",
+         2,
          18985
         ]
        ]
@@ -486,15 +496,15 @@
        "count": 409596,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          247996
         ],
         [
-         "certstream",
+         1,
          143183
         ],
         [
-         "bluesky-jetstream",
+         2,
          18417
         ]
        ]
@@ -505,15 +515,15 @@
        "count": 455606,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          309801
         ],
         [
-         "certstream",
+         1,
          126439
         ],
         [
-         "bluesky-jetstream",
+         2,
          19366
         ]
        ]
@@ -524,15 +534,15 @@
        "count": 535554,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          383389
         ],
         [
-         "certstream",
+         1,
          133089
         ],
         [
-         "bluesky-jetstream",
+         2,
          19076
         ]
        ]
@@ -543,15 +553,15 @@
        "count": 393775,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          267213
         ],
         [
-         "certstream",
+         1,
          107828
         ],
         [
-         "bluesky-jetstream",
+         2,
          18734
         ]
        ]
@@ -562,15 +572,15 @@
        "count": 437478,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          264153
         ],
         [
-         "certstream",
+         1,
          153552
         ],
         [
-         "bluesky-jetstream",
+         2,
          19773
         ]
        ]
@@ -581,15 +591,15 @@
        "count": 340700,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          220662
         ],
         [
-         "certstream",
+         1,
          100464
         ],
         [
-         "bluesky-jetstream",
+         2,
          19574
         ]
        ]
@@ -600,15 +610,15 @@
        "count": 441844,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          288484
         ],
         [
-         "certstream",
+         1,
          133740
         ],
         [
-         "bluesky-jetstream",
+         2,
          19620
         ]
        ]
@@ -619,15 +629,15 @@
        "count": 429404,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          300054
         ],
         [
-         "certstream",
+         1,
          109718
         ],
         [
-         "bluesky-jetstream",
+         2,
          19632
         ]
        ]
@@ -638,15 +648,15 @@
        "count": 396504,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          248209
         ],
         [
-         "certstream",
+         1,
          129233
         ],
         [
-         "bluesky-jetstream",
+         2,
          19062
         ]
        ]
@@ -657,15 +667,15 @@
        "count": 400343,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          267567
         ],
         [
-         "certstream",
+         1,
          113242
         ],
         [
-         "bluesky-jetstream",
+         2,
          19534
         ]
        ]
@@ -676,15 +686,15 @@
        "count": 412128,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          264007
         ],
         [
-         "certstream",
+         1,
          128647
         ],
         [
-         "bluesky-jetstream",
+         2,
          19474
         ]
        ]
@@ -695,15 +705,15 @@
        "count": 391967,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          244994
         ],
         [
-         "certstream",
+         1,
          127203
         ],
         [
-         "bluesky-jetstream",
+         2,
          19770
         ]
        ]
@@ -714,15 +724,15 @@
        "count": 491516,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          330311
         ],
         [
-         "certstream",
+         1,
          141083
         ],
         [
-         "bluesky-jetstream",
+         2,
          20122
         ]
        ]
@@ -733,15 +743,15 @@
        "count": 369585,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          238858
         ],
         [
-         "certstream",
+         1,
          111256
         ],
         [
-         "bluesky-jetstream",
+         2,
          19471
         ]
        ]
@@ -752,15 +762,15 @@
        "count": 455138,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          287905
         ],
         [
-         "certstream",
+         1,
          147576
         ],
         [
-         "bluesky-jetstream",
+         2,
          19657
         ]
        ]
@@ -771,15 +781,15 @@
        "count": 407494,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          252130
         ],
         [
-         "certstream",
+         1,
          135620
         ],
         [
-         "bluesky-jetstream",
+         2,
          19744
         ]
        ]
@@ -790,15 +800,15 @@
        "count": 518380,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          362206
         ],
         [
-         "certstream",
+         1,
          136930
         ],
         [
-         "bluesky-jetstream",
+         2,
          19244
         ]
        ]
@@ -809,15 +819,15 @@
        "count": 438155,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          278069
         ],
         [
-         "certstream",
+         1,
          140300
         ],
         [
-         "bluesky-jetstream",
+         2,
          19786
         ]
        ]
@@ -828,15 +838,15 @@
        "count": 419410,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          274496
         ],
         [
-         "certstream",
+         1,
          125698
         ],
         [
-         "bluesky-jetstream",
+         2,
          19216
         ]
        ]
@@ -847,15 +857,15 @@
        "count": 613903,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          444470
         ],
         [
-         "certstream",
+         1,
          149549
         ],
         [
-         "bluesky-jetstream",
+         2,
          19884
         ]
        ]
@@ -866,15 +876,15 @@
        "count": 475007,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          328361
         ],
         [
-         "certstream",
+         1,
          126995
         ],
         [
-         "bluesky-jetstream",
+         2,
          19651
         ]
        ]
@@ -885,15 +895,15 @@
        "count": 485859,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          295019
         ],
         [
-         "certstream",
+         1,
          171145
         ],
         [
-         "bluesky-jetstream",
+         2,
          19695
         ]
        ]
@@ -904,15 +914,15 @@
        "count": 424438,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          271595
         ],
         [
-         "certstream",
+         1,
          133210
         ],
         [
-         "bluesky-jetstream",
+         2,
          19633
         ]
        ]
@@ -923,15 +933,15 @@
        "count": 412610,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          246021
         ],
         [
-         "certstream",
+         1,
          146997
         ],
         [
-         "bluesky-jetstream",
+         2,
          19592
         ]
        ]
@@ -942,15 +952,15 @@
        "count": 405752,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          223133
         ],
         [
-         "certstream",
+         1,
          161569
         ],
         [
-         "bluesky-jetstream",
+         2,
          21050
         ]
        ]
@@ -961,15 +971,15 @@
        "count": 505485,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          335645
         ],
         [
-         "certstream",
+         1,
          149434
         ],
         [
-         "bluesky-jetstream",
+         2,
          20406
         ]
        ]
@@ -980,15 +990,15 @@
        "count": 656417,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          482193
         ],
         [
-         "certstream",
+         1,
          153391
         ],
         [
-         "bluesky-jetstream",
+         2,
          20833
         ]
        ]
@@ -999,15 +1009,15 @@
        "count": 477281,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          300884
         ],
         [
-         "certstream",
+         1,
          155958
         ],
         [
-         "bluesky-jetstream",
+         2,
          20439
         ]
        ]
@@ -1018,15 +1028,15 @@
        "count": 378348,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          216841
         ],
         [
-         "certstream",
+         1,
          140933
         ],
         [
-         "bluesky-jetstream",
+         2,
          20574
         ]
        ]
@@ -1037,15 +1047,15 @@
        "count": 388115,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          211066
         ],
         [
-         "certstream",
+         1,
          156705
         ],
         [
-         "bluesky-jetstream",
+         2,
          20344
         ]
        ]
@@ -1056,15 +1066,15 @@
        "count": 423478,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          271734
         ],
         [
-         "certstream",
+         1,
          131532
         ],
         [
-         "bluesky-jetstream",
+         2,
          20212
         ]
        ]
@@ -1075,15 +1085,15 @@
        "count": 546062,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          358193
         ],
         [
-         "certstream",
+         1,
          167167
         ],
         [
-         "bluesky-jetstream",
+         2,
          20702
         ]
        ]
@@ -1094,15 +1104,15 @@
        "count": 637343,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          486994
         ],
         [
-         "certstream",
+         1,
          129772
         ],
         [
-         "bluesky-jetstream",
+         2,
          20577
         ]
        ]
@@ -1113,15 +1123,15 @@
        "count": 510424,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          342642
         ],
         [
-         "certstream",
+         1,
          147566
         ],
         [
-         "bluesky-jetstream",
+         2,
          20216
         ]
        ]
@@ -1132,15 +1142,15 @@
        "count": 485237,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          306352
         ],
         [
-         "certstream",
+         1,
          157944
         ],
         [
-         "bluesky-jetstream",
+         2,
          20941
         ]
        ]
@@ -1151,15 +1161,15 @@
        "count": 508884,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          313124
         ],
         [
-         "certstream",
+         1,
          174567
         ],
         [
-         "bluesky-jetstream",
+         2,
          21193
         ]
        ]
@@ -1170,15 +1180,15 @@
        "count": 470712,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          297438
         ],
         [
-         "certstream",
+         1,
          152377
         ],
         [
-         "bluesky-jetstream",
+         2,
          20897
         ]
        ]
@@ -1189,15 +1199,15 @@
        "count": 566969,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          366373
         ],
         [
-         "certstream",
+         1,
          179759
         ],
         [
-         "bluesky-jetstream",
+         2,
          20837
         ]
        ]
@@ -1208,15 +1218,15 @@
        "count": 558065,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          351797
         ],
         [
-         "certstream",
+         1,
          185323
         ],
         [
-         "bluesky-jetstream",
+         2,
          20945
         ]
        ]
@@ -1227,15 +1237,15 @@
        "count": 150302,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          87387
         ],
         [
-         "certstream",
+         1,
          55291
         ],
         [
-         "bluesky-jetstream",
+         2,
          7624
         ]
        ]
@@ -1252,10 +1262,10 @@
       "files": 0,
       "bytes": 0
      },
-     "settled_before": 1796098134,
+     "settled_before": 1796110555,
      "searched": [],
      "issues": [],
-     "took_ms": 7
+     "took_ms": 5
     }
    }
   }

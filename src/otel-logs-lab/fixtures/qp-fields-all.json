@@ -15,7 +15,7 @@
     "limit": 20000
    },
    "http": 200,
-   "ms": 81,
+   "ms": 47,
    "answer": {
     "fields": [
      {
@@ -353,13 +353,13 @@
       "op": "fields",
       "query": "fade0210d7b9a102",
       "before": 1796056956,
-      "files": 27981
+      "files": 65536
      },
      "remaining": {
       "files": 2210,
       "bytes": 9640320604
      },
-     "settled_before": 1796098135,
+     "settled_before": 1796110507,
      "searched": [],
      "issues": [
       {
@@ -367,7 +367,7 @@
        "detail": "the walk stopped at its budget; `next` continues it"
       }
      ],
-     "took_ms": 54
+     "took_ms": 17
     }
    }
   }

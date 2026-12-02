@@ -4,15 +4,17 @@ import { validateAnswer } from './validate';
 const status = { complete: true, covered: { after: 0, before: 100 }, remaining: { files: 0, bytes: 0 }, took_ms: 3, settled_before: 0, searched: [], issues: [] as unknown[] };
 const stats = (timeline: unknown, issues: unknown[] = []) => ({ timeline, status: { ...status, issues } });
 
-describe('the stats answer as the plugin built it (R5)', () => {
-  it('takes buckets clipped to the call, with by, uncounted and unlisted on every bucket or none', () => {
+describe('the stats answer as the plugin built it (R5, R10)', () => {
+  it('takes buckets clipped to the call, with by (positions into series), uncounted and unlisted on every bucket or none', () => {
     const ok = stats({
       step: 10,
       origin: 0,
       by: 'k',
+      series: ['a', 'long', null],
+      cut: [1],
       buckets: [
-        { start: 30, end: 32, count: 3, by: [['a', 1], [null, 1]], uncounted: 1, unlisted: 0 },
-        { start: 40, end: 50, count: 2, by: [], uncounted: 0, unlisted: 2 },
+        { start: 30, end: 32, count: 3, by: [[0, 1], [2, 1]], uncounted: 1, unlisted: 0 },
+        { start: 40, end: 50, count: 2, by: [[1, 2]], uncounted: 0, unlisted: 0 },
       ],
     });
     expect(validateAnswer('stats', ok)).toEqual([]);
@@ -23,8 +25,9 @@ describe('the stats answer as the plugin built it (R5)', () => {
       step: 10,
       origin: 0,
       by: 'k',
+      series: ['a'],
       buckets: [
-        { start: 0, end: 10, count: 1, by: [['a', 1]], unlisted: 0 },
+        { start: 0, end: 10, count: 1, by: [[0, 1]], unlisted: 0 },
         { start: 10, end: 20, count: 1 },
       ],
     });
@@ -34,6 +37,30 @@ describe('the stats answer as the plugin built it (R5)', () => {
     ]);
     const noBy = stats({ step: 10, origin: 0, buckets: [{ start: 0, end: 10, count: 1, by: [] }] });
     expect(validateAnswer('stats', noBy)).toEqual(['.timeline.buckets[0].by: present while the timeline has no by']);
+  });
+
+  it('holds series to R10: present with by alone, each text once, null last, positions in order and in range, cut marks within', () => {
+    expect(validateAnswer('stats', stats({ step: 10, origin: 0, by: 'k', buckets: [] }))).toEqual(['.timeline.series: missing while the timeline has by']);
+    expect(validateAnswer('stats', stats({ step: 10, origin: 0, series: [], buckets: [] }))).toEqual(['.timeline.series: present while the timeline has no by']);
+    expect(validateAnswer('stats', stats({ step: 10, origin: 0, by: 'k', series: [], buckets: [] }))).toEqual([]);
+    const bad = stats({
+      step: 10,
+      origin: 0,
+      by: 'k',
+      series: ['a', null, 'a'],
+      cut: [1, 5],
+      buckets: [{ start: 0, end: 10, count: 2, by: [[2, 1], [0, 1], [7, 1]] }],
+    });
+    expect(validateAnswer('stats', bad)).toEqual([
+      '.timeline.series[1]: null before the end',
+      '.timeline.series[2]: listed twice',
+      '.timeline.cut[1]: no such entry',
+      '.timeline.cut: names null',
+      '.timeline.buckets[0].by[1]: not in the order of series',
+      '.timeline.buckets[0].by[2]: no such series',
+    ]);
+    const values = { values: [{ key: 'a', countable: true, matches: 5, null: 1, values: [['x', 4]], truncated: false, cut: [] }], status };
+    expect(validateAnswer('stats', values)).toEqual(['.values[0].cut: present while empty']);
   });
 
   it('requires the section of an uncounted issue', () => {
@@ -65,8 +92,10 @@ describe('the suggest and record answers as the plugin built them (R6)', () => {
     expect(validateAnswer('suggest', { values: ['a'], truncated: true, status: part })).toEqual(['.truncated: true while status.complete is not true']);
   });
 
-  it('record: found, gone, or the issues of a file that cannot be read', () => {
+  it('record: found, gone, or the issues of a file that cannot be read or a record too large (R11)', () => {
     expect(validateAnswer('record', { gone: true })).toEqual([]);
+    expect(validateAnswer('record', { issues: [{ kind: 'too_large', bytes: 9_002_776, detail: 'the record takes 9002776 bytes' }] })).toEqual([]);
+    expect(validateAnswer('record', { issues: [{ kind: 'too_large', detail: 'x' }] })).toEqual(['.issues[0].bytes: missing']);
     expect(validateAnswer('record', { issues: [{ kind: 'remote_unavailable', files: 1, detail: 'the download failed' }] })).toEqual([]);
   });
 });

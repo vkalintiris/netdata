@@ -54,6 +54,8 @@ export const MENU_CHARS = 1_000;
 export interface WholeState {
   /** Every value is whole (nothing was cut, or the record was asked with `record`). */
   whole: boolean;
+  /** The values cut cannot be had whole: `record` itself answered them cut (R11). */
+  final: boolean;
   fetching: boolean;
   error: string | null;
   load(): void;
@@ -666,7 +668,9 @@ export function ValueLine({
       {wasCut ? (
         <div className="text-xs text-muted" data-testid="cut-note">
           Cut by the plugin; {bytesText(cut)} in full.{' '}
-          {whole.fetching ? (
+          {whole.final ? (
+            <span>The agent does not send this record whole.</span>
+          ) : whole.fetching ? (
             <span>Loading it whole…</span>
           ) : whole.error ? (
             <span>

@@ -91,7 +91,6 @@ const by =
 
 const window = obj({ after: num, before: num });
 const pair = tuple(str, str);
-const valueCount = tuple(nullable(str), count);
 
 // The plugin always sends `detail` (R3: the first reason, with "(and N more)").
 const issue = by('kind', {
@@ -100,6 +99,7 @@ const issue = by('kind', {
   remote_unavailable: obj({ kind: literal('remote_unavailable'), files: count, detail: str }),
   budget: obj({ kind: literal('budget'), detail: str }),
   anchor_gone: obj({ kind: literal('anchor_gone'), detail: str }),
+  too_large: obj({ kind: literal('too_large'), bytes: count, detail: str }),
 });
 
 // Every member but `next` is always sent (R3's `Status`). `wire.ts` keeps some optional so that the page
@@ -164,31 +164,68 @@ const rowsAnswer: Check = (v, p, o) => {
   });
 };
 
-const bucket = obj({ start: num, end: num, count, 'by?': arr(valueCount), 'uncounted?': count, 'unlisted?': count });
+// R10: a bucket's `by` holds positions into the answer's `series`.
+const bucket = obj({ start: num, end: num, count, 'by?': arr(tuple(count, count)), 'uncounted?': count, 'unlisted?': count });
+
+/** Positions of cut texts: present only when not empty, each naming an entry of `n`. */
+function cutPositions(v: unknown, n: number, p: string, o: string[]): void {
+  if (!Array.isArray(v)) return;
+  if (v.length === 0) o.push(`${p}: present while empty`);
+  v.forEach((i: unknown, k) => {
+    if (typeof i === 'number' && i >= n) o.push(`${p}[${k}]: no such entry`);
+  });
+}
+
+const countedValues: Check = (v, p, o) => {
+  // Records without the key are in `null`, never among the values.
+  obj({ key: str, countable: literal(true), matches: count, null: count, values: arr(tuple(str, count)), truncated: bool, 'cut?': arr(count) })(v, p, o);
+  if (isObject(v)) cutPositions(v.cut, Array.isArray(v.values) ? v.values.length : 0, `${p}.cut`, o);
+};
 
 const values = by('countable', {
-  // Records without the key are in `null`, never among the values.
-  true: obj({ key: str, countable: literal(true), matches: count, null: count, values: arr(tuple(str, count)), truncated: bool }),
+  true: countedValues,
   false: obj({ key: str, countable: literal(false), distinct_at_least: count }),
 });
 
 const statsShape = obj({
-  'timeline?': obj({ step: num, origin: num, 'by?': str, buckets: arr(bucket) }),
+  'timeline?': obj({ step: num, origin: num, 'by?': str, 'series?': arr(nullable(str)), 'cut?': arr(count), buckets: arr(bucket) }),
   'values?': arr(values),
   status,
 });
 
 /**
  * R5's presence rules: `by` on every bucket exactly when the timeline has `by`; `uncounted` and `unlisted`
- * each on every bucket of the answer or on none.
+ * each on every bucket of the answer or on none. R10's: `series` exactly when the timeline has `by`, each
+ * text once and `null` only last; a bucket's positions name a series, each once, in the order of `series`.
  */
 const statsAnswer: Check = (v, p, o) => {
   statsShape(v, p, o);
   if (!isObject(v) || !isObject(v.timeline) || !Array.isArray(v.timeline.buckets)) return;
+  const tl = v.timeline;
   const buckets = v.timeline.buckets.filter(isObject);
-  const withBy = 'by' in v.timeline;
+  const withBy = 'by' in tl;
+  if (('series' in tl) !== withBy) o.push(`${p}.timeline.series: ${withBy ? 'missing while the timeline has by' : 'present while the timeline has no by'}`);
+  if ('cut' in tl && !withBy) o.push(`${p}.timeline.cut: present while the timeline has no by`);
+  const series = Array.isArray(tl.series) ? tl.series : [];
+  const seen = new Set<unknown>();
+  series.forEach((name: unknown, i) => {
+    if (seen.has(name)) o.push(`${p}.timeline.series[${i}]: listed twice`);
+    seen.add(name);
+    if (name === null && i !== series.length - 1) o.push(`${p}.timeline.series[${i}]: null before the end`);
+  });
+  cutPositions(tl.cut, series.length, `${p}.timeline.cut`, o);
+  if (Array.isArray(tl.cut)) for (const i of tl.cut) if (typeof i === 'number' && series[i] === null) o.push(`${p}.timeline.cut: names null`);
   buckets.forEach((b, i) => {
     if (('by' in b) !== withBy) o.push(`${p}.timeline.buckets[${i}].by: ${withBy ? 'missing while the timeline has by' : 'present while the timeline has no by'}`);
+    if (!Array.isArray(b.by)) return;
+    let last = -1;
+    b.by.forEach((entry: unknown, k: number) => {
+      if (!Array.isArray(entry) || typeof entry[0] !== 'number') return;
+      const at = entry[0];
+      if (at >= series.length) o.push(`${p}.timeline.buckets[${i}].by[${k}]: no such series`);
+      if (at <= last) o.push(`${p}.timeline.buckets[${i}].by[${k}]: not in the order of series`);
+      last = at;
+    });
   });
   for (const member of ['uncounted', 'unlisted']) {
     const n = buckets.filter((b) => member in b).length;
@@ -225,7 +262,10 @@ const suggestAnswer: Check = (v, p, o) => {
   if (v.truncated === true && isObject(v.status) && v.status.complete !== true) o.push(`${p}.truncated: true while status.complete is not true`);
 };
 
-/** R6: found, gone, or the file cannot be read; the found row's indices are 0 and it has no `cut`. */
+/**
+ * R6: found, gone, or not answered (the file cannot be read, or R11's `too_large`); the found row's indices
+ * are 0. R11: a found row has `cut` only when its answer was cut, and then not empty.
+ */
 const recordAnswer: Check = (v, p, o) => {
   if (isObject(v) && 'gone' in v) return obj({ gone: literal(true) })(v, p, o);
   if (isObject(v) && 'issues' in v && !('record' in v)) {
@@ -237,7 +277,7 @@ const recordAnswer: Check = (v, p, o) => {
   if (!isObject(v) || !isObject(v.record)) return;
   if (v.record.resource !== 0) o.push(`${p}.record.resource: expected 0`);
   if (v.record.scope !== 0) o.push(`${p}.record.scope: expected 0`);
-  if ('cut' in v.record) o.push(`${p}.record.cut: a record is whole`);
+  if (Array.isArray(v.record.cut) && v.record.cut.length === 0) o.push(`${p}.record.cut: present while empty`);
 };
 
 const answers: Record<OpName, Check> = {

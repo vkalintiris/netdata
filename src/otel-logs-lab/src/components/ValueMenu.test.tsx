@@ -53,6 +53,27 @@ describe('the value menu', () => {
     expect(labelOf(emoji)).toBe(`${'a'.repeat(LABEL_MAX - 1)}…`);
   });
 
+  it('offers no exact condition for a value cut at 256 bytes (R10): lines containing its text', async () => {
+    window.history.replaceState(null, '', '/?v=1');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    const start = 'y'.repeat(256);
+    const el = document.createElement('div');
+    document.body.append(el);
+    const root = createRoot(el);
+    await act(async () => root.render(<ValueMenu fieldKey="attributes.url" value={start} cut fieldActions={false}><button type="button">x</button></ValueMenu>));
+    await act(async () => {
+      const trigger = el.querySelector('button')!;
+      trigger.focus();
+      trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    const items = [...document.querySelectorAll('[role="menuitem"]')] as HTMLElement[];
+    expect(items.map((i) => i.textContent)).toEqual(['Lines containing this text', 'Cut at 256 bytes: no exact condition', 'Copy the shown text']);
+    await act(async () => items[0]!.click());
+    expect(addressStore().get().address.w).toEqual([{ key: 'attributes.url', op: 'contains', value: start }]);
+    await act(async () => root.unmount());
+    el.remove();
+  });
+
   it('offers only Copy for values that are not query keys', async () => {
     expect(await openMenu(<ValueMenu fieldKey="time" value="2026-11-30 08:34:56.123" actions="copy"><button type="button">t</button></ValueMenu>)).toEqual(['Copy']);
   });

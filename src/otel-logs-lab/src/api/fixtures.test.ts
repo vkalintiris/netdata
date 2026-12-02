@@ -6,11 +6,11 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { refusalWords } from '../components/refusal';
 import { StatsCoordinator } from '../state/stats';
-import { ApiError, configureClient, callFunction, type Transport } from './client';
+import { ApiError, configureClient, callFunction, pageShape, type Transport } from './client';
 import { PartsRunner, rowsSpec, stableStringify, statsSpec, suggestSpec, fieldsSpec, type Clock, type PartOp, type PartSpec } from './parts';
 import { readRecord } from './record';
 import { validateAnswer, validateErrorBody } from './validate';
-import { parseNanos, type OpName, type Requests, type StatsAnswer, type StatsRequest } from './wire';
+import { parseNanos, type CountedValuesWire, type OpName, type Requests, type StatsAnswer, type StatsRequest, type StatsWireAnswer } from './wire';
 
 interface Exchange {
   request: unknown;
@@ -192,11 +192,12 @@ function replay(f: Fixture): { transport: Transport; asked: unknown[] } {
   const byRequest = new Map<string, Exchange>();
   for (const x of f.exchanges) byRequest.set(stableStringify(x.request), x);
   const asked: unknown[] = [];
-  const transport = (async (_op: string, request: unknown) => {
+  const transport = (async (op: OpName, request: unknown) => {
     asked.push(request);
     const x = byRequest.get(stableStringify(request));
     if (!x) throw new Error(`${f.name}: no recorded answer for ${JSON.stringify(request).slice(0, 300)}`);
-    return structuredClone(x.answer);
+    // As the client hands answers on: `stats` series resolved by name.
+    return pageShape(op, structuredClone(x.answer));
   }) as Transport;
   return { transport, asked };
 }
@@ -239,6 +240,33 @@ describe('the request layer over recorded answers', () => {
     const req = f.exchanges[0]!.request as StatsRequest;
     for (const b of merged) expect((b.start - req.timeline!.origin) % 60 === 0 || b.start === req.query.after).toBe(true);
     expect(new Set(merged.map((b) => b.start)).size).toBe(merged.length);
+  });
+
+  it('merges a walk by series name: each answer names its own series, and a bucket counts the same in both forms', async () => {
+    const f = fixture('stats-series-walk');
+    expect(f.exchanges.length).toBeGreaterThan(1);
+    const { snap } = await runAll(f, statsSpec);
+    // By name over every part, as recorded (positions resolved per answer).
+    const want = new Map<string, number>();
+    for (const x of f.exchanges) {
+      const tl = (x.answer as StatsWireAnswer).timeline!;
+      for (const b of tl.buckets) for (const [i, n] of b.by!) want.set(String(tl.series![i]), (want.get(String(tl.series![i])) ?? 0) + n);
+    }
+    const got = new Map<string, number>();
+    for (const b of snap.data!.timeline!.buckets) for (const [v, n] of b.by!) got.set(String(v), (got.get(String(v)) ?? 0) + n);
+    expect(got).toEqual(want);
+  });
+
+  it('carries the cut marks of values as texts, and they never name a value the plugin listed whole', async () => {
+    const f = fixture('stats-values-cut');
+    const raw = (f.exchanges[0]!.answer as StatsWireAnswer).values![0] as CountedValuesWire;
+    const { snap } = await runAll(f, statsSpec);
+    const v = snap.data!.values[0]!;
+    expect(v.countable).toBe(true);
+    if (!v.countable) return;
+    expect(v.cut).toEqual(raw.cut!.map((i) => raw.values[i]![0]));
+    // A cut text is the first 256 bytes of longer values.
+    for (const t of v.cut!) expect(new TextEncoder().encode(t).length).toBeLessThanOrEqual(256);
   });
 
   it('merges values of a low, a mid and a high-class field: values, no value and uncounted make the matches', async () => {
@@ -308,8 +336,9 @@ describe('the request layer over answers recorded while records arrived (write-a
     expect(rows).toHaveLength(10);
     expect(new Set(rows.map((r) => r.id)).size).toBe(rows.length);
     for (let i = 1; i < rows.length; i++) expect(parseNanos(rows[i - 1]!.t) >= parseNanos(rows[i]!.t)).toBe(true);
-    // The continuation's part stays inside the second the first one covered: its `covered` may be empty.
-    expect(snap.coveredFraction).toBeGreaterThan(0);
+    // Both parts stay inside the newest second, which is not whole yet: their `covered` may be empty (it was
+    // for both, as recorded at about 3,000 records a second).
+    expect(snap.coveredFraction).toBeGreaterThanOrEqual(0);
     expect(snap.coveredFraction).toBeLessThanOrEqual(1);
     expect(snap.issues).toEqual([]);
   });

@@ -16,7 +16,7 @@ import {
   type PartOp,
   type PartSpec,
 } from './parts';
-import type { Answers, Bucket, BusyAnswer, Query, Requests, RowsAnswer, StatsAnswer, Status } from './wire';
+import { statsFromWire, type Answers, type Bucket, type BusyAnswer, type Query, type Requests, type RowsAnswer, type StatsAnswer, type Status } from './wire';
 
 // ---------------------------------------------------------------------------
 // A clock that moves only when told, and a transport whose answers the test gives.
@@ -162,6 +162,35 @@ describe('adding parts', () => {
       { key: 'k', countable: true, matches: 6, null: 2, values: [['a', 2], ['b', 2]], truncated: false, uncountableParts: 0, distinctAtLeast: 0, uncounted: 0 },
     ]);
     expect(s.coveredFraction).toBe(1);
+  });
+
+  it('merges parts by series name (R10): positions differ between parts, and two long values cut to one text are one', () => {
+    const long = 'x'.repeat(256);
+    let acc = statsSpec.empty(statsRequest());
+    // Each answer names its own series; the second lists them in another order, and its cut text came from
+    // other long values that share the first 256 bytes.
+    acc = statsSpec.add(
+      acc,
+      statsFromWire({
+        timeline: { step: 100, origin: 0, by: 'level', series: ['a', long, null], cut: [1], buckets: [{ start: 1900, end: 2000, count: 6, by: [[0, 1], [1, 3], [2, 2]] }] },
+        values: [{ key: 'k', countable: true, matches: 4, null: 0, values: [[long, 3], ['a', 1]], truncated: false, cut: [0] }],
+        status: status(1900, 2000, false),
+      }),
+    );
+    acc = statsSpec.add(
+      acc,
+      statsFromWire({
+        timeline: { step: 100, origin: 0, by: 'level', series: [long, 'a'], buckets: [{ start: 1800, end: 1900, count: 5, by: [[0, 1], [1, 4]] }] },
+        values: [{ key: 'k', countable: true, matches: 5, null: 0, values: [['a', 4], [long, 1]], truncated: false }],
+        status: status(1800, 1900, true),
+      }),
+    );
+    expect(acc.timeline!.buckets.map((b) => b.by)).toEqual([
+      [['a', 4], [long, 1]],
+      [[long, 3], [null, 2], ['a', 1]],
+    ]);
+    expect(acc.timeline!.cut).toEqual([long]);
+    expect(acc.values).toEqual([{ key: 'k', countable: true, matches: 9, null: 0, values: [['a', 5], [long, 4]], truncated: false, cut: [long], uncountableParts: 0, distinctAtLeast: 0, uncounted: 0 }]);
   });
 
   it('merges truncated and countable; the records of a call that could not count the key stay in matches', () => {
@@ -625,5 +654,28 @@ describe('single calls', () => {
     ctrl.abort();
     const { transport } = scriptedOnce([record]);
     await expect(singleCall(transport, 'record', { op: 'record', id: 'x' }, { signal: ctrl.signal })).rejects.toMatchObject({ detail: { kind: 'aborted' } });
+  });
+});
+
+describe('mergeIssues and a file whose rows could not be read (R10)', () => {
+  it('counts a file named by several pages once, and still adds the files of a walk', () => {
+    const rowsFailed = (file: string, files = 1) => ({ kind: 'source_failed' as const, files, detail: `${file}: cannot read its rows: corrupt index` });
+    const walk = { kind: 'source_failed' as const, files: 2, detail: 'corrupt index' };
+    let issues = mergeIssues([], [rowsFailed('a.sfst')]);
+    issues = mergeIssues(issues, [rowsFailed('a.sfst')]);
+    issues = mergeIssues(issues, [rowsFailed('a.sfst')]);
+    expect(issues.map((i) => ('files' in i ? i.files : null))).toEqual([1]);
+    issues = mergeIssues(issues, [walk]);
+    issues = mergeIssues(issues, [rowsFailed('b.sfst', 2)]);
+    expect(issues.map((i) => ('files' in i ? i.files : null))).toEqual([5]);
+    // The two feeders of the list each name the file: once in all.
+    expect(mergeIssues([rowsFailed('a.sfst')], [rowsFailed('a.sfst')]).map((i) => ('files' in i ? i.files : null))).toEqual([1]);
+  });
+});
+
+describe('the budget issue of a rows page', () => {
+  it('is the normal walk, not kept among the issues (seen on q90)', () => {
+    expect(rowsSpec.quiet?.({ kind: 'budget', detail: 'the walk stopped at its budget' })).toBe(true);
+    expect(rowsSpec.quiet?.({ kind: 'source_failed', files: 1, detail: 'x' })).toBe(false);
   });
 });

@@ -24,12 +24,18 @@
     ]
    },
    "http": 200,
-   "ms": 10,
+   "ms": 11,
    "answer": {
     "timeline": {
      "step": 3600,
      "origin": 1795996800,
      "by": "resource.attributes.service.name",
+     "series": [
+      "ripe-ris-live",
+      "certstream",
+      "github-gharchive",
+      "bluesky-jetstream"
+     ],
      "buckets": [
       {
        "start": 1796061932,
@@ -37,15 +43,15 @@
        "count": 755468,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          363282
         ],
         [
-         "certstream",
+         1,
          348412
         ],
         [
-         "bluesky-jetstream",
+         3,
          43774
         ]
        ]
@@ -56,7 +62,7 @@
        "count": 9535,
        "by": [
         [
-         "github-gharchive",
+         2,
          9535
         ]
        ]
@@ -67,7 +73,7 @@
        "count": 119767,
        "by": [
         [
-         "github-gharchive",
+         2,
          119767
         ]
        ]
@@ -112,16 +118,16 @@
       "op": "stats",
       "query": "1bfd7b3bcba44838",
       "before": 1796061932,
-      "files": 4996
+      "files": 4216
      },
      "remaining": {
       "files": 3210,
       "bytes": 14137084515
      },
-     "settled_before": 1796098135,
+     "settled_before": 1796110507,
      "searched": [],
      "issues": [],
-     "took_ms": 7
+     "took_ms": 8
     }
    }
   },
@@ -148,16 +154,36 @@
      "op": "stats",
      "query": "1bfd7b3bcba44838",
      "before": 1796061932,
-     "files": 4996
+     "files": 4216
     }
    },
    "http": 200,
-   "ms": 111,
+   "ms": 183,
    "answer": {
     "timeline": {
      "step": 3600,
      "origin": 1795996800,
      "by": "resource.attributes.service.name",
+     "series": [
+      "ripe-ris-live",
+      "certstream",
+      "bluesky-jetstream",
+      "otelcol-contrib",
+      "load-generator",
+      "frontend-proxy",
+      "product-catalog",
+      "frontend",
+      "cart",
+      "checkout",
+      "shipping",
+      "currency",
+      "recommendation",
+      "payment",
+      "ad",
+      "email",
+      "quote",
+      null
+     ],
      "buckets": [
       {
        "start": 1796036400,
@@ -165,63 +191,63 @@
        "count": 1878,
        "by": [
         [
-         "otelcol-contrib",
+         3,
          774
         ],
         [
-         "load-generator",
+         4,
          220
         ],
         [
-         "frontend-proxy",
+         5,
          177
         ],
         [
-         "product-catalog",
+         6,
          130
         ],
         [
-         "frontend",
+         7,
          114
         ],
         [
-         "cart",
+         8,
          76
         ],
         [
-         "checkout",
+         9,
          26
         ],
         [
-         "shipping",
+         10,
          25
         ],
         [
-         "currency",
+         11,
          21
         ],
         [
-         "recommendation",
+         12,
          20
         ],
         [
-         "payment",
+         13,
          13
         ],
         [
-         "ad",
+         14,
          11
         ],
         [
-         "email",
+         15,
          6
         ],
         [
-         "quote",
+         16,
          6
         ],
         [
-         null,
+         17,
          259
         ]
        ]
@@ -232,63 +258,63 @@
        "count": 1020,
        "by": [
         [
-         "otelcol-contrib",
+         3,
          447
         ],
         [
-         "load-generator",
+         4,
          122
         ],
         [
-         "frontend-proxy",
+         5,
          108
         ],
         [
-         "product-catalog",
+         6,
          63
         ],
         [
-         "frontend",
+         7,
          71
         ],
         [
-         "cart",
+         8,
          40
         ],
         [
-         "checkout",
+         9,
          12
         ],
         [
-         "shipping",
+         10,
          9
         ],
         [
-         "currency",
+         11,
          10
         ],
         [
-         "recommendation",
+         12,
          2
         ],
         [
-         "payment",
+         13,
          6
         ],
         [
-         "ad",
+         14,
          4
         ],
         [
-         "email",
+         15,
          3
         ],
         [
-         "quote",
+         16,
          3
         ],
         [
-         null,
+         17,
          120
         ]
        ]
@@ -299,15 +325,15 @@
        "count": 4627577,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          2609976
         ],
         [
-         "certstream",
+         1,
          1803546
         ],
         [
-         "bluesky-jetstream",
+         2,
          214055
         ]
        ]
@@ -318,15 +344,15 @@
        "count": 37686544,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          21037743
         ],
         [
-         "certstream",
+         1,
          15074991
         ],
         [
-         "bluesky-jetstream",
+         2,
          1573810
         ]
        ]
@@ -337,15 +363,15 @@
        "count": 36983770,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          20459619
         ],
         [
-         "certstream",
+         1,
          14873956
         ],
         [
-         "bluesky-jetstream",
+         2,
          1650195
         ]
        ]
@@ -356,15 +382,15 @@
        "count": 40063375,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          22705833
         ],
         [
-         "certstream",
+         1,
          15819048
         ],
         [
-         "bluesky-jetstream",
+         2,
          1538494
         ]
        ]
@@ -375,15 +401,15 @@
        "count": 34415328,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          18200099
         ],
         [
-         "certstream",
+         1,
          14479377
         ],
         [
-         "bluesky-jetstream",
+         2,
          1735852
         ]
        ]
@@ -394,15 +420,15 @@
        "count": 3625947,
        "by": [
         [
-         "ripe-ris-live",
+         0,
          2186494
         ],
         [
-         "certstream",
+         1,
          1284014
         ],
         [
-         "bluesky-jetstream",
+         2,
          155439
         ]
        ]
@@ -498,10 +524,10 @@
       "files": 0,
       "bytes": 0
      },
-     "settled_before": 1796098135,
+     "settled_before": 1796110507,
      "searched": [],
      "issues": [],
-     "took_ms": 108
+     "took_ms": 180
     }
    }
   }

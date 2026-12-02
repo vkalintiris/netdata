@@ -1,0 +1,270 @@
+{
+ "name": "stats-values-cut",
+ "agent": "qd",
+ "op": "stats",
+ "shows": "Values of a text field with values over 256 bytes, its first part: `cut` marks the entries cut at 256 bytes.",
+ "trimmed": [
+  "values of body.commit.record.description: first 50 of 816"
+ ],
+ "exchanges": [
+  {
+   "request": {
+    "op": "stats",
+    "query": {
+     "after": 1793098800,
+     "before": 1793102400,
+     "where": []
+    },
+    "values": [
+     {
+      "key": "body.commit.record.description"
+     }
+    ]
+   },
+   "http": 200,
+   "ms": 13,
+   "answer": {
+    "values": [
+     {
+      "key": "body.commit.record.description",
+      "countable": true,
+      "matches": 7115962,
+      "null": 7115001,
+      "values": [
+       [
+        "Xq--Kx-zv-j-jk-zjQz-j---z--x-j-Wwv-kk--wq-xz--x--vk-v-qv-vj-vq-wk--zz-",
+        14
+       ],
+       [
+        "Wxwvz vxxzkk~\n\n* Jwzz: xx.kzwx.www (xk/zxw)\n* Vxqvzqq 348: xkqk.xwxq.qqj\n* JVxkzzjxqk: jjxjww.vjjk/wwqx.jjz\n* Wqqx kjkwxq: Kqx qx Xzjkqzzxk wk Vxz ~",
+        10
+       ],
+       [
+        "kvqvqqxqkvz(wkwxwwvkxz14j*kkkvkjqv72w)",
+        9
+       ],
+       [
+        "Vzvvwkxqx zzvjzxwx zz @qxzvvqqkvw.xjk.  Jzvxjx xvwqzvx, qkvzwzjq vxjxqkk, jjwxqjkxzwvkwv. VVj qjwk. *Kwkxv kkk Kvkvjzkkzqj* vvq jzq! https://wkwkqvwzvjqzqjvvjzx.kzw \n\nJjwzwwxxjx: https://kqxjxxzqjw.zwkzz/vvqzkvxzwxw/",
+        8
+       ],
+       [
+        "",
+        6
+       ],
+       [
+        "49 jkjvx jjz",
+        4
+       ],
+       [
+        "** VJVQ ZKZWQW!",
+        4
+       ],
+       [
+        "**VJ/Xjxkvkwwww vkv/Wj vxvjqvw\nzvw @wwwj0kkxk.zjzj.qqqzkj\n\nZW wqw.",
+        4
+       ],
+       [
+        "                zwxkwvv vjkvq jwjvzwxqxv\n         vkwqjx xwvw zwzwjvv xjvqjwvzwx kzq\n        kkzv vkjvk wj ww wvj kjk xxkx jxkwv",
+        3
+       ],
+       [
+        "29+* xqvqvw qqkw vwqw ** Xxqqxkzz & vjjkw kjq qvq! ** ** VwxxXqjv, Qxkjkvw",
+        3
+       ],
+       [
+        "90, zxkvwq kzvjj ****\n\nqkz qjq wzqzvw jwwx!!\n\nwxxw vw kkwkzk ** https://qwkqjzv.vw/KW2wkqJKJ2\n\nhttps://w.jw/zwvjwjzqkkk\n\n\nxzw vv zqqjv *\nhttps://vvjkzkzvjww.zkjvzwk.vjk/",
+        3
+       ],
+       [
+        "34 | Zq/Wxq | Xjk wwkz qkzj V'x jxjzw vk qvk zqww jww qvz wxjw'x zkxk zj xq qz Xwxjkwv/Kvzjzkx zjxvkkq",
+        3
+       ],
+       [
+        "X jzqxkqxx jww-qv jvvqwwx qjjz kq xkkvqqww jk jkzv jzqqkxwwx zqvzwj jjwkzzj.\nZjjqjzk: Wjzzxvqv zz vvvqvjwx xv wwjzqq wq wvw Xqjzz Zjw kzwwzx jjzq Xvwwk vwjz vx x zzqkjvkkwx wwkzzwwwwxkx vzxzzq. Kz wvkjjv, qw zkwkjjx. Kwvw wvjv qwvqxjwk.",
+        3
+       ],
+       [
+        "Wxq wzvvqwk xjv jvjxzkj kkwwqzw",
+        3
+       ],
+       [
+        "Vxzk k qwzzzxzjvwv xzvzkk zkqxwzjw kjvz vw zk qkxvq wkzqjj xw kqk zkqwq, zjwx k xwqqj kv zjqvzzkv wqwxj xkqwjq **",
+        3
+       ],
+       [
+        "Vkxxjzk wqzvq qzkq x xqxkjkjq jwwwx. Jvzqwxqk jjvzxqv zv zwkzkxk jqx vvjwjjkqk. Zvwqk qvqw zwwvv zjk zzqxv kxz qwvk. Kwk jjkw xkwvwkwj xkkqz jwvw kwkwk wwkj. Zjq xzjqvwq qjzkzqww xvk kjxj vk zjjkqzk, zj qwzwz jjq wjqqz kzjx xqqw vjxj zw w kqzkwjjj kk wqzwk",
+        3
+       ],
+       [
+        "Kjkzvk Xvwwqjqzw Wqxkq Vqxww z xjxjq zk wvjz wkjvkz xjjwxvkqjq xzj kwqxzqxwkvwwq xzxz xxxwv qvzzv jqxzx jkjxkxjz xwvkvkv zjv zvxjj vwj kjkzjz qj kj qwqjkzz Qjvx qqzvxzzjxw jq jzz vvjvj jjjjwzx kwxzjj xxzkxqzx vjxkwqvxj vzk qzvkkkzx xkk jjz qj zzzqwwxz vzvw",
+        3
+       ],
+       [
+        "qjv qzvj jjvj zzwx, zvk qwxw x vkjxkwxv\n\n26 | xv/zwzq | k qxjx xxjjkwjjz zxxw q jwz*wxvkxx zk kzwwz xxjw jvzxvvjq | x kwqz vzwqvq kkkk kxkwz~ | z jjkv kzqwjw qwxk vqzz\n\nwwxvvx: @kvjzwqvqqwqwkzwv.993\n\n<7 @kvvvxxkvxxkvqx.xqjj.jjvkzv",
+        3
+       ],
+       [
+        "わ～",
+        3
+       ],
+       [
+        "vjkvxvzwxqwv　wkv　vvkvjxv　jzzw",
+        3
+       ],
+       [
+        "vjvwq　zvzzw",
+        3
+       ],
+       [
+        "wvkxjxqjzkkxqq",
+        3
+       ],
+       [
+        "xjqwq KJ kz xwwv qk wzzz xwzkx^^ kv:qvz0478",
+        3
+       ],
+       [
+        " ****\n \nQwqkz, Qwwv zwj vzqjwwjwx Wkkz.\n\nXqzq: https://zjzwxkzqvxk.qk/\n\n#KXX #WvvxqxWqqwvkVkqkzq #JxjxjkzwQwzqxjj #xzkzww #JvzqKzzjWqxvxxv #QwkvjKkXzvQjxw",
+        2
+       ],
+       [
+        "74* zqzxwzjvj*kkkv*xj*jvq*kwQvvjzz http://Xzxkvzvkj.kvj/xk_xkk7634\n　Xwvkwwq*J*@wqxwq412",
+        2
+       ],
+       [
+        "16*xjxv",
+        2
+       ],
+       [
+        "21",
+        2
+       ],
+       [
+        "8Q Jqzj Xkvvx Jwwqxxzx Kkqz xvqvkqk xq w zqzjkz*j kkjxkzvvx xxvjzzw.",
+        2
+       ],
+       [
+        "88 XJV/WZWV(Jvkjwzjwkzqqw Qvwwzwj) Xxxvv Wjzwkx vwvv zxzw JXx vwwzwz/vqjzzw,zjjzv zzk\nZq Vvkqzj\nWz Jjkxzxvk\nWvv-Jjjzqx Jxzj\n#qzx #xvjkv #qkkqk #vvx #vjzxxvqkkjqqw  #jkkvxx #jvjkkj #kw #vwkkwxxwj",
+        2
+       ],
+       [
+        "Q xvw-kx / zxqxxjv Xwwjzkjjjxv wqjvjzzzwx zxw xwkzvxxzv*\n\nVjjxwzkkxwz Qzxx",
+        2
+       ],
+       [
+        "Wxk:16\nQqqjjqqvx: Zqjxvvzz\nWzzjwxk: Zvjzjx\n\nXz xwj wjqv xj qkjx zk wxjq, V'j v qkqwz, zqvzjqkk, vzxwjw jkvkwz, kqxjww, kkvxvw vwvxkwvqvjqj, xjzqjvvxz, vzw xwqz xq xzvxx zv vvqvk. V vz kxqvz jx qvx xzqjvv KxkkzwkxqjQJ",
+        2
+       ],
+       [
+        "Qkxqkkwz  wwv *x**",
+        2
+       ],
+       [
+        "Kjvzvjxq Zzvzzqzzvvq #Qvjqw Vzwkzxk, #Xkjvjqxvj Xzzvvzxwqzvz. #Qvwqvzz\n\nK kwqxj qxxk kz kj jjjk wjqvvjjvvv #zwzxzkwkwxvxzz xjw #xxvjkzkk.\n\nKxjxkx J zjwk:\nKzkwz qx [*] \n\n** qjxkzxq qxwj * https://wvxww.kk/@QwjzqQzvjjkzjj, jkvwzz @zk.kxzz.xv zv vjzkkvj",
+        2
+       ],
+       [
+        "Jvqzx-Xqkqqkvz jjx vjjw xjw wjq | Vwwzkjzw vw jx vzzxwv zzjkwvqq | Wqjjxkkx jwzvwwqjxwxxx wk zjjqkv | Kvqvvzqww | * xqvzvkjwk.kvz",
+        2
+       ],
+       [
+        "Xqvvkqj Qkqvqzzz Xxxkjzzjw | ZJ Xwvzxkx & Vkwvjkx Qzwkxx Kzjkzjxj wzkzwzkw wvjxxjz xkjwwxqqxk zxzj zkqvkqq wjxxzj, kzwqwxqvw, vxv jkkxkwqkjxvkk",
+        2
+       ],
+       [
+        "Xzkwxwvxzkx Qjxzkx xxw vjxxwq  Jwxqzx zkxq, zqwxxx vzxvvw, xkwjkv jzjj, jkx qvwxzwv wzkz xzv xkkj**.\nKV",
+        2
+       ],
+       [
+        "Zzzvj j kxqw, j zqjj z xk kvvvzw, zww qzzjk qj.",
+        2
+       ],
+       [
+        "QZ88vjqwvq*5305qxVJWxvvvkxvw*vjz*kxvk*jzjxJQ*wjjzQZ*4jqXQvwwvkwXXkvv* jzxxzzwjzzvkzkwVWvv*",
+        2
+       ],
+       [
+        "Kzjqwk qkx Qwxq Jk Jvwwkvkqq Kvvkvwk xx Vjkkqvj, JxwWqzw kzx Qkjzj Wxqkxvvj, vzk jxk xjq vvkvxk JVX kkwwvx vwk qjz 9125/32 qvjjkx: kkxxqjkzz jzww WZX Zwwkjwz Wwxjkxzx 39vw\n\nhttps://qqzkw.wz/JkvvWK-7Xjz?qk=XJJZ-vxZxKx-KqWx",
+        2
+       ],
+       [
+        "Wq, Z'x vkw/jqzkjj! Vvvjkzk Vwkqvq wzj Kzxxvj Zjjwvwk! | 19 | #wwwwwwvqk #VjvxxwjvqKKwwqq | *wKjvjwjj: qxwvvwvzkxj@kvxxqvj.zqw | 52+ Jqkq\n\nVkqzv vwz @wqzjvkzzjzk.qqzq.qvjvkx kwz wxqwz zjw QQJ xjxvx!\n\nhttps://wkw.vjwwwz.zj/zjxjxkkvqqw ****",
+        2
+       ],
+       [
+        "J qj Xzjkqvx Xzjjjjz, zkz xzxkvqwww qww XKK vk wwx Jwkkvxq Zzwwvx. \n\n(Qwvx kzvvkz zjvj)",
+        2
+       ],
+       [
+        "Z zwxq kx qqwx qwvkxq - qzkxq kwxqvqzz & qqzkqxqkq.",
+        2
+       ],
+       [
+        "Wjjkxxzxkwj Jqkwxzzvwz & Wwqkkkxv Kzkkwv | Kzwxzqzkxk kk Wvzvkqvqxw Vwxxvjxxkxwxv | Kzvxvjxxxkjj xj Kqxqwxwzw Jjjkqjvwvxzxxkj, Vzwjwxj Wwxwwvxqjx & Xxjvqkvqkvq Qkkzkjx",
+        2
+       ],
+       [
+        "WXXX QK QZKW** \nXJQ XJVJVZQVJ**: http://kzqqqwz.zxw/wkzwqvxVvj\n\nKXW WVXV****",
+        2
+       ],
+       [
+        "Vqzj Xwqkvzqx Jvvzvxzxqxxjq \nQvvjx. Qvkwzzxkq kq zwq kxqjjzzqwvx qw VQX kvwqx xwvwkvkvq vq wwjz.  Qkwxqqz vvzjk, Jkvk, XZW, VQKZK +\nQzzw vvx kkjwvw vvxj jwvx jzqv kwwq vwxw. *v Qwwz jwzx jzzqxw. \nQK VK ZVVX QvxzXZ*z.  Kzjqqk XZQ vzjw kz- qj vxzzk-Vvj",
+        2
+       ],
+       [
+        "Qkvjx Zxjvqqqvx Zwvqxvvk kjq Wqkqjkzw, qxkvk qz zkv Wwzkzxjq Wkzwjz Kkjqkxv. Wvx kjjqj vzvk, kxzvjzjk wxjzk zq Wvqkzwk @vqvxxvjjqwkzq. Jzjjqxq vw xkjqxxk qx Vzzqxk.Qxwxq@xqzkqvkqw.xx.vx",
+        2
+       ],
+       [
+        "VKQZ. Wxjw Zzzz (Qjqkv) 42v *w***. Wvzq wvwxv qjwqj wkqxq wvkkv vzk vkxqx wvkwwx vxkxvk zzj wjq xwkvj xvzv. Qzwvz wwq'jk vwxxzk zqkkqj kz xqj vvwq? ** kkwXQ\n$2 JV: WkvjxVvkkkqj\nWkxvvz: VzkjkWqjwzxz\nJjqwqx: vwqzjqvkxxk\nJxkkwj: k/jzxzxwvwqwz\n",
+        2
+       ],
+       [
+        "Vqkxjvkqzq Qjqjkwqqqvk Vxqxzzwzkkzzj @ XWXV | JWX | QJXV | Qjjwzzzvw VV Wzkxkxwx Jjjqkwzkw | Kqxzvw Zjwkxwwzz | Qvwjqqxjq Wzqjxqj Qxqvzwv",
+        2
+       ],
+       [
+        "Kxzzzvxz jjkz wjx jqkzqq, jkx kxvkqwj, wzxj vw \"Kzz'w kvq zjkjjz\".\n\nwzv.kjvqvwzwqvwzvqqjkq.qvz",
+        2
+       ],
+       [
+        "Jkv qwv Xzjvk vk kwx vzxw qk jkzk jxxw vvqwj xz zxz zwj zqj xv xqkk xqkx vwz zqwkw 5 jxjj kv xzj wvw 1755 xzw qwqj zvxxz xxvzw zzv vvkx. Wv zvwwx xvv jvq WZV .  Xqqjxqx: https://kqzkqvxzvxw.xx.kzz/",
+        2
+       ]
+      ],
+      "cut": [
+       15,
+       16,
+       32,
+       44,
+       46
+      ],
+      "truncated": false
+     }
+    ],
+    "status": {
+     "complete": false,
+     "covered": {
+      "after": 1793101521,
+      "before": 1793102400
+     },
+     "next": {
+      "v": 1,
+      "op": "stats",
+      "query": "9341730e47d9d7a3",
+      "before": 1793101521,
+      "files": 5650
+     },
+     "remaining": {
+      "files": 66,
+      "bytes": 1610298118
+     },
+     "settled_before": 1796110556,
+     "searched": [],
+     "issues": [],
+     "took_ms": 6
+    }
+   }
+  }
+ ]
+}

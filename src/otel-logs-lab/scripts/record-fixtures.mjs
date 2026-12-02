@@ -221,8 +221,9 @@ function scrubAnswer(request, a) {
   if (Array.isArray(a.resource)) scrubPairs(a.resource);
   for (const s of a.scopes ?? []) scrubScope(s);
   scrubScope(a.scope);
-  if (a.timeline && !kept(a.timeline.by)) {
-    for (const b of a.timeline.buckets ?? []) for (const p of b.by ?? []) if (typeof p[0] === 'string') p[0] = scrubString(p[0]);
+  // R10: series names once (buckets hold positions into them).
+  if (a.timeline && !kept(a.timeline.by) && Array.isArray(a.timeline.series)) {
+    a.timeline.series = a.timeline.series.map((v) => (typeof v === 'string' ? scrubString(v) : v));
   }
   if (Array.isArray(a.values)) {
     if (request?.op === 'suggest') {
@@ -312,6 +313,11 @@ function save(name, op, shows, exchanges, trim = {}) {
         if (Array.isArray(v.values) && v.values.length > trim.values) {
           notes.push(`values of ${v.key}: first ${trim.values} of ${v.values.length}`);
           v.values = v.values.slice(0, trim.values);
+          // R10: cut marks are positions in `values`; those of the dropped entries go with them.
+          if (Array.isArray(v.cut)) {
+            v.cut = v.cut.filter((i) => i < trim.values);
+            if (v.cut.length === 0) delete v.cut;
+          }
         }
       }
     }
@@ -417,6 +423,14 @@ async function recordQd() {
   save('stats-day-first-part', 'stats', 'The first part of a whole day: `next`, `remaining`, the covered newest end.', [
     await call({ op: 'stats', query: q(day), timeline: { step: 600, origin: day.after, by: 'level' }, values: [{ key: svc }] }),
   ]);
+  // R10: values longer than 256 bytes are cut and marked (a mid-class text field of this data has some).
+  save('stats-values-cut', 'stats', 'Values of a text field with values over 256 bytes, its first part: `cut` marks the entries cut at 256 bytes.', [
+    await call({ op: 'stats', query: q(hour), values: [{ key: 'body.commit.record.description' }] }),
+  ], { values: 50 });
+  // R10: series are per answer; the page merges parts by name. Three parts of the day by service.
+  save('stats-series-walk', 'stats', 'The day by service in half-hour buckets, its first three parts: each answer names its own `series`.', await walk({
+    op: 'stats', query: q(day), timeline: { step: 1800, origin: day.after, by: svc },
+  }, 3));
   save('stats-condition-complete', 'stats', 'A timeline and values under a condition, every part.', await walk({
     op: 'stats',
     query: q(hour, [{ key: 'attributes.bgp.type', op: 'in', values: ['NOTIFICATION', 'OPEN'] }]),
@@ -465,6 +479,9 @@ async function recordQd() {
     rq([], { direction: 'sideways' }),
     { op: 'rows', query: q({ after: hour.before, before: hour.after }), limit: 5, direction: 'backward' },
     { op: 'stats', query: q(day), timeline: { step: 1, origin: 0 } },
+    // R10: a timeline by a field over more than 2,000 buckets, and more than 64 conditions.
+    { op: 'stats', query: q(day), timeline: { step: 30, origin: 0, by: 'level' } },
+    rq(Array.from({ length: 65 }, (_, i) => ({ key: `attributes.k${i}`, op: 'in', values: ['A'] }))),
     { op: 'stats', query: q(hour) },
     { op: 'fields', ...hour, limit: 5, where: [{ key: 'attributes.bgp.type', op: 'in', values: ['A'] }] },
     rq([], { next: { v: 1, op: 'rows', query: '0000' } }),

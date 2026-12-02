@@ -5,7 +5,7 @@ import { ApiError, type Transport } from '../api/client';
 import { PartsRunner, suggestSpec, type PartsSnapshot, type SuggestAcc } from '../api/parts';
 import { validateAnswer } from '../api/validate';
 import type { Query, SuggestAnswer, SuggestRequest } from '../api/wire';
-import { HUGE_BODY_BYTES, NS_PER_S, dataset } from './data';
+import { HUGE_BODY_BYTES, NS_PER_S, dataset, hugeBody } from './data';
 import { DISPLAY_MAX_BYTES, SUGGEST_FILES, handle, type FakeContext } from './plugin';
 
 vi.setConfig({ testTimeout: 60_000 });
@@ -228,6 +228,18 @@ describe('record, as the plugin built it', () => {
     }
   });
 
+  it('a record too large to answer whole (R11): cut at one length with its full size, or `too_large`', () => {
+    const cutOne = ds.block(0, hour).records.find((r) => r.lab === 'cut-record')!;
+    const r = call({ op: 'record', id: cutOne.id }).body;
+    expect(validateAnswer('record', r)).toEqual([]);
+    expect(r.record.cut).toEqual([['body', new TextEncoder().encode(hugeBody(cutOne)).length]]);
+    expect(r.record.body.length).toBeLessThan(HUGE_BODY_BYTES);
+    const big = ds.block(0, hour).records.find((x) => x.lab === 'too-large')!;
+    const t = call({ op: 'record', id: big.id }).body;
+    expect(validateAnswer('record', t)).toEqual([]);
+    expect(t.issues.map((i: { kind: string; bytes: number }) => [i.kind, i.bytes])).toEqual([['too_large', 9_002_776]]);
+  });
+
   it('a JSON text body: nested objects, a long array, long strings; whole in `record`', () => {
     const marked = ds.block(0, hour).records.find((r) => r.lab === 'json-body')!;
     const r = call({ op: 'record', id: marked.id }).body;
@@ -252,8 +264,8 @@ describe('record, as the plugin built it', () => {
 
   it('the records drawn before the marked ones stay as they were', () => {
     const records = ds.block(0, hour).records;
-    expect(records.slice(0, 4).map((r) => r.lab)).toEqual(['megabyte-body', 'unreadable', 'json-body', 'formula-values']);
-    expect(records.slice(4).every((r) => r.lab === undefined)).toBe(true);
+    expect(records.slice(0, 6).map((r) => r.lab)).toEqual(['megabyte-body', 'unreadable', 'json-body', 'formula-values', 'cut-record', 'too-large']);
+    expect(records.slice(6).every((r) => r.lab === undefined)).toBe(true);
     expect(ds.block(1, hour).records.every((r) => r.lab === undefined)).toBe(true);
   });
 

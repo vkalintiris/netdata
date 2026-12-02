@@ -61,6 +61,7 @@ function Panel({ id }: { id: string }) {
 
   const whole: WholeState = {
     whole: shown.kind === 'found' && shown.whole,
+    final: shown.kind === 'found' && shown.final,
     fetching: shown.kind === 'found' && shown.fetchingWhole,
     error: shown.kind === 'found' ? shown.wholeError : null,
     load: () => {
@@ -208,6 +209,10 @@ function Panel({ id }: { id: string }) {
             <button type="button" className={btn} onClick={shown.retry}>
               Retry
             </button>
+          </div>
+        ) : shown.kind === 'too_large' ? (
+          <div className="text-amber-800 dark:text-amber-200" data-testid="record-too-large">
+            {shown.words}
           </div>
         ) : shown.kind === 'gone' ? (
           <div data-testid="record-gone">

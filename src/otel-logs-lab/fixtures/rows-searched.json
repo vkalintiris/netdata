@@ -22,7 +22,7 @@
     "direction": "backward"
    },
    "http": 200,
-   "ms": 77,
+   "ms": 52,
    "answer": {
     "rows": [
      {
@@ -411,18 +411,18 @@
       "query": "bfe8e6233687f800",
       "at": "1793102399989599000:00000000000000000000000000000001-00000000000000000000000000000002-00000-0000027259-057a7ee3714a707c:0",
       "before": 1793102400,
-      "files": 246
+      "files": 377
      },
      "remaining": {
       "files": 87,
       "bytes": 2108895664
      },
-     "settled_before": 1796098134,
+     "settled_before": 1796110555,
      "searched": [
       "attributes.bluesky.did"
      ],
      "issues": [],
-     "took_ms": 72
+     "took_ms": 47
     }
    }
   }

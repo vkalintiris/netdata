@@ -33,12 +33,16 @@
     ]
    },
    "http": 200,
-   "ms": 5,
+   "ms": 4,
    "answer": {
     "timeline": {
      "step": 60,
      "origin": 1793098800,
      "by": "attributes.bgp.type",
+     "series": [
+      "VZZW",
+      "WZKKKWVKQXXW"
+     ],
      "buckets": [
       {
        "start": 1793101521,
@@ -46,11 +50,11 @@
        "count": 20,
        "by": [
         [
-         "VZZW",
+         0,
          14
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          6
         ]
        ]
@@ -61,11 +65,11 @@
        "count": 33,
        "by": [
         [
-         "VZZW",
+         0,
          22
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          11
         ]
        ]
@@ -76,11 +80,11 @@
        "count": 36,
        "by": [
         [
-         "VZZW",
+         0,
          24
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          12
         ]
        ]
@@ -91,11 +95,11 @@
        "count": 36,
        "by": [
         [
-         "VZZW",
+         0,
          25
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          11
         ]
        ]
@@ -106,11 +110,11 @@
        "count": 34,
        "by": [
         [
-         "VZZW",
+         0,
          23
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          11
         ]
        ]
@@ -121,11 +125,11 @@
        "count": 37,
        "by": [
         [
-         "VZZW",
+         0,
          25
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          12
         ]
        ]
@@ -136,11 +140,11 @@
        "count": 37,
        "by": [
         [
-         "VZZW",
+         0,
          25
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          12
         ]
        ]
@@ -151,11 +155,11 @@
        "count": 36,
        "by": [
         [
-         "VZZW",
+         0,
          24
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          12
         ]
        ]
@@ -166,11 +170,11 @@
        "count": 36,
        "by": [
         [
-         "VZZW",
+         0,
          24
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          12
         ]
        ]
@@ -181,11 +185,11 @@
        "count": 36,
        "by": [
         [
-         "VZZW",
+         0,
          24
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          12
         ]
        ]
@@ -196,11 +200,11 @@
        "count": 35,
        "by": [
         [
-         "VZZW",
+         0,
          25
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          10
         ]
        ]
@@ -211,11 +215,11 @@
        "count": 34,
        "by": [
         [
-         "VZZW",
+         0,
          22
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          12
         ]
        ]
@@ -226,11 +230,11 @@
        "count": 34,
        "by": [
         [
-         "VZZW",
+         0,
          23
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          11
         ]
        ]
@@ -241,11 +245,11 @@
        "count": 34,
        "by": [
         [
-         "VZZW",
+         0,
          24
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          10
         ]
        ]
@@ -256,11 +260,11 @@
        "count": 34,
        "by": [
         [
-         "VZZW",
+         0,
          23
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          11
         ]
        ]
@@ -309,13 +313,13 @@
       "op": "stats",
       "query": "86cf1f3d9a7b1135",
       "before": 1793101521,
-      "files": 12326
+      "files": 14532
      },
      "remaining": {
       "files": 66,
       "bytes": 1610298118
      },
-     "settled_before": 1796098134,
+     "settled_before": 1796110556,
      "searched": [],
      "issues": [],
      "took_ms": 2
@@ -354,16 +358,20 @@
      "op": "stats",
      "query": "86cf1f3d9a7b1135",
      "before": 1793101521,
-     "files": 12326
+     "files": 14532
     }
    },
    "http": 200,
-   "ms": 9,
+   "ms": 8,
    "answer": {
     "timeline": {
      "step": 60,
      "origin": 1793098800,
      "by": "attributes.bgp.type",
+     "series": [
+      "VZZW",
+      "WZKKKWVKQXXW"
+     ],
      "buckets": [
       {
        "start": 1793098800,
@@ -371,11 +379,11 @@
        "count": 35,
        "by": [
         [
-         "VZZW",
+         0,
          25
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          10
         ]
        ]
@@ -386,11 +394,11 @@
        "count": 36,
        "by": [
         [
-         "VZZW",
+         0,
          25
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          11
         ]
        ]
@@ -401,11 +409,11 @@
        "count": 33,
        "by": [
         [
-         "VZZW",
+         0,
          23
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          10
         ]
        ]
@@ -416,11 +424,11 @@
        "count": 36,
        "by": [
         [
-         "VZZW",
+         0,
          24
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          12
         ]
        ]
@@ -431,11 +439,11 @@
        "count": 34,
        "by": [
         [
-         "VZZW",
+         0,
          24
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          10
         ]
        ]
@@ -446,11 +454,11 @@
        "count": 32,
        "by": [
         [
-         "VZZW",
+         0,
          21
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          11
         ]
        ]
@@ -461,11 +469,11 @@
        "count": 37,
        "by": [
         [
-         "VZZW",
+         0,
          26
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          11
         ]
        ]
@@ -476,11 +484,11 @@
        "count": 36,
        "by": [
         [
-         "VZZW",
+         0,
          25
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          11
         ]
        ]
@@ -491,11 +499,11 @@
        "count": 36,
        "by": [
         [
-         "VZZW",
+         0,
          25
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          11
         ]
        ]
@@ -506,11 +514,11 @@
        "count": 35,
        "by": [
         [
-         "VZZW",
+         0,
          24
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          11
         ]
        ]
@@ -521,11 +529,11 @@
        "count": 33,
        "by": [
         [
-         "VZZW",
+         0,
          23
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          10
         ]
        ]
@@ -536,11 +544,11 @@
        "count": 33,
        "by": [
         [
-         "VZZW",
+         0,
          23
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          10
         ]
        ]
@@ -551,11 +559,11 @@
        "count": 33,
        "by": [
         [
-         "VZZW",
+         0,
          23
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          10
         ]
        ]
@@ -566,11 +574,11 @@
        "count": 36,
        "by": [
         [
-         "VZZW",
+         0,
          24
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          12
         ]
        ]
@@ -581,11 +589,11 @@
        "count": 35,
        "by": [
         [
-         "VZZW",
+         0,
          25
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          10
         ]
        ]
@@ -596,11 +604,11 @@
        "count": 37,
        "by": [
         [
-         "VZZW",
+         0,
          24
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          13
         ]
        ]
@@ -611,11 +619,11 @@
        "count": 32,
        "by": [
         [
-         "VZZW",
+         0,
          22
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          10
         ]
        ]
@@ -626,11 +634,11 @@
        "count": 38,
        "by": [
         [
-         "VZZW",
+         0,
          26
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          12
         ]
        ]
@@ -641,11 +649,11 @@
        "count": 33,
        "by": [
         [
-         "VZZW",
+         0,
          21
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          12
         ]
        ]
@@ -656,11 +664,11 @@
        "count": 35,
        "by": [
         [
-         "VZZW",
+         0,
          25
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          10
         ]
        ]
@@ -671,11 +679,11 @@
        "count": 35,
        "by": [
         [
-         "VZZW",
+         0,
          25
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          10
         ]
        ]
@@ -686,11 +694,11 @@
        "count": 35,
        "by": [
         [
-         "VZZW",
+         0,
          24
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          11
         ]
        ]
@@ -701,11 +709,11 @@
        "count": 35,
        "by": [
         [
-         "VZZW",
+         0,
          25
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          10
         ]
        ]
@@ -716,11 +724,11 @@
        "count": 35,
        "by": [
         [
-         "VZZW",
+         0,
          24
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          11
         ]
        ]
@@ -731,11 +739,11 @@
        "count": 33,
        "by": [
         [
-         "VZZW",
+         0,
          23
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          10
         ]
        ]
@@ -746,11 +754,11 @@
        "count": 31,
        "by": [
         [
-         "VZZW",
+         0,
          21
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          10
         ]
        ]
@@ -761,11 +769,11 @@
        "count": 30,
        "by": [
         [
-         "VZZW",
+         0,
          21
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          9
         ]
        ]
@@ -776,11 +784,11 @@
        "count": 36,
        "by": [
         [
-         "VZZW",
+         0,
          25
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          11
         ]
        ]
@@ -791,11 +799,11 @@
        "count": 36,
        "by": [
         [
-         "VZZW",
+         0,
          24
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          12
         ]
        ]
@@ -806,11 +814,11 @@
        "count": 38,
        "by": [
         [
-         "VZZW",
+         0,
          26
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          12
         ]
        ]
@@ -821,11 +829,11 @@
        "count": 36,
        "by": [
         [
-         "VZZW",
+         0,
          25
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          11
         ]
        ]
@@ -836,11 +844,11 @@
        "count": 36,
        "by": [
         [
-         "VZZW",
+         0,
          24
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          12
         ]
        ]
@@ -851,11 +859,11 @@
        "count": 37,
        "by": [
         [
-         "VZZW",
+         0,
          26
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          11
         ]
        ]
@@ -866,11 +874,11 @@
        "count": 34,
        "by": [
         [
-         "VZZW",
+         0,
          23
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          11
         ]
        ]
@@ -881,11 +889,11 @@
        "count": 35,
        "by": [
         [
-         "VZZW",
+         0,
          23
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          12
         ]
        ]
@@ -896,11 +904,11 @@
        "count": 36,
        "by": [
         [
-         "VZZW",
+         0,
          24
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          12
         ]
        ]
@@ -911,11 +919,11 @@
        "count": 32,
        "by": [
         [
-         "VZZW",
+         0,
          23
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          9
         ]
        ]
@@ -926,11 +934,11 @@
        "count": 35,
        "by": [
         [
-         "VZZW",
+         0,
          23
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          12
         ]
        ]
@@ -941,11 +949,11 @@
        "count": 35,
        "by": [
         [
-         "VZZW",
+         0,
          23
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          12
         ]
        ]
@@ -956,11 +964,11 @@
        "count": 37,
        "by": [
         [
-         "VZZW",
+         0,
          25
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          12
         ]
        ]
@@ -971,11 +979,11 @@
        "count": 34,
        "by": [
         [
-         "VZZW",
+         0,
          23
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          11
         ]
        ]
@@ -986,11 +994,11 @@
        "count": 38,
        "by": [
         [
-         "VZZW",
+         0,
          25
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          13
         ]
        ]
@@ -1001,11 +1009,11 @@
        "count": 35,
        "by": [
         [
-         "VZZW",
+         0,
          24
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          11
         ]
        ]
@@ -1016,11 +1024,11 @@
        "count": 36,
        "by": [
         [
-         "VZZW",
+         0,
          25
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          11
         ]
        ]
@@ -1031,11 +1039,11 @@
        "count": 32,
        "by": [
         [
-         "VZZW",
+         0,
          22
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          10
         ]
        ]
@@ -1046,11 +1054,11 @@
        "count": 15,
        "by": [
         [
-         "VZZW",
+         0,
          10
         ],
         [
-         "WZKKKWVKQXXW",
+         1,
          5
         ]
        ]
@@ -1098,7 +1106,7 @@
       "files": 0,
       "bytes": 0
      },
-     "settled_before": 1796098134,
+     "settled_before": 1796110556,
      "searched": [],
      "issues": [],
      "took_ms": 6

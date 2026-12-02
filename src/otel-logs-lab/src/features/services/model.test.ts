@@ -80,9 +80,11 @@ describe('buildServices', () => {
 });
 
 describe('the grid and the columns', () => {
-  it('asks steps of an hour or less on the zone’s whole steps', () => {
+  it('asks steps of an hour or less on the zone’s whole steps, and few enough buckets for a timeline by service', () => {
     expect(servicesGrid({ after: 0, before: 3600 }, 0)).toEqual({ step: 120, origin: 0 });
-    expect(servicesGrid({ after: 0, before: 90 * 86400 }, 0)).toEqual({ step: 3600, origin: 0 });
+    expect(servicesGrid({ after: 0, before: 80 * 86400 }, 0)).toEqual({ step: 3600, origin: 0 });
+    // Past 2,000 hours the plugin refuses a timeline with `by` (R10): two-hour buckets.
+    expect(servicesGrid({ after: 0, before: 90 * 86400 }, 0)).toEqual({ step: 7200, origin: 0 });
     // A zone half an hour off UTC: edges on the zone's hours.
     expect(servicesGrid({ after: 0, before: 3 * 86400 }, 19800)).toEqual({ step: 3600, origin: 1800 });
   });

@@ -61,7 +61,9 @@ describe('readRecord', () => {
 
   it('the validator tells the three answers apart and checks the found row', () => {
     expect(validateAnswer('record', { issues: [] })).toEqual(['.issues: empty']);
-    expect(validateAnswer('record', { ...found, record: { ...found.record, resource: 1, cut: [['body', 9]] } })).toEqual(['.record.resource: expected 0', '.record.cut: a record is whole']);
+    expect(validateAnswer('record', { ...found, record: { ...found.record, resource: 1, cut: [] } })).toEqual(['.record.resource: expected 0', '.record.cut: present while empty']);
+    // R11: a record whose answer would pass 8 MiB comes cut, its cut values named.
+    expect(validateAnswer('record', { ...found, record: { ...found.record, cut: [['body', 20_971_520]] } })).toEqual([]);
   });
 });
 
