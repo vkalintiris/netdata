@@ -9,11 +9,10 @@
 import { createContext, createElement, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { Transport } from '../api/client';
 import { PartsRunner, fieldsSpec, questionKey, type Clock, type FieldsAcc, type PartState, type PartsSnapshot } from '../api/parts';
-import { usePartsEnv, useSingleCall } from '../api/useParts';
+import { useParts, usePartsEnv } from '../api/useParts';
 import type { Condition, FieldInfo, FieldsRequest, Issue, Query } from '../api/wire';
 import { fieldLevel, shortName, type FieldLevel } from '../lib/fieldpath';
 import { useQuery } from './query';
-import { useAddressState } from './store';
 
 /** Names one answer may hold (the plugin allows 50,000). */
 export const NAMES_LIMIT = 20_000;
@@ -98,6 +97,11 @@ class NameIndex {
 }
 
 const EMPTY_INDEX = new NameIndex([]);
+
+/** `fields` (and so the search below) ranks these names as the shared search does. */
+export function searchNames(fields: readonly FieldInfo[], term: string, limit = 50): FieldName[] {
+  return new NameIndex(fields).search(term, limit);
+}
 
 export interface FieldNamesOptions {
   transport: Transport;
@@ -238,25 +242,31 @@ export function useFieldNames(active = true): FieldNamesView {
 }
 
 // ---------------------------------------------------------------------------
-// Has this node ever received logs
+// Names by term, asked of the plugin
 
-/** `received`: some field name exists over all time; `never`: none and nothing failed; else unknown. */
-export type EverReceived = { state: 'unknown' } | { state: 'received' } | { state: 'never' } | { state: 'failed' };
+/** Names one search by term may hold. */
+export const SEARCH_LIMIT = 1_000;
+
+export interface FieldNameSearch {
+  /** The names whose path contains the term, as the plugin matched them; empty while nothing is asked. */
+  fields: readonly FieldInfo[];
+  state: PartState;
+  /** More names contain the term than `SEARCH_LIMIT`. */
+  truncated: boolean;
+}
+
+const NO_SEARCH: FieldNameSearch = { fields: [], state: { kind: 'idle' }, truncated: false };
 
 /**
- * Whether this node ever received logs: one `fields` call over all time (from 1 s to now) with limit 1, asked
- * only while `active` (the empty-state explanation asks it when the range holds no logs). "Now" is when the
- * question was resolved, so the call does not change from one render to the next. An answer with no names
- * but with issues is not taken as proof of "never".
+ * The names containing `term` in the files of the range, asked of the plugin: for when the shared answer
+ * does not hold every name (`truncated`), so that a name it misses can still be found. Asks only while
+ * `active` and the term is not empty; a changed term is a new question (the old one is dropped).
  */
-export function useEverReceived(active: boolean): EverReceived {
-  const { window, resolvedAt } = useAddressState();
-  const tenant = useQuery().tenant;
-  const before = Math.max(window.before, Math.floor(resolvedAt / 1000) + 1);
-  const request: FieldsRequest | null = active ? { op: 'fields', after: 1, before, limit: 1, ...(tenant !== undefined ? { tenant } : {}) } : null;
-  const call = useSingleCall('fields', request);
-  if (call.kind === 'failed') return { state: 'failed' };
-  if (call.kind !== 'done') return { state: 'unknown' };
-  if (call.data.fields.length > 0) return { state: 'received' };
-  return (call.data.status.issues ?? []).length > 0 ? { state: 'failed' } : { state: 'never' };
+export function useFieldNameSearch(term: string, active: boolean): FieldNameSearch {
+  const t = term.trim();
+  const base = fieldNamesRequest(useQuery());
+  const request: FieldsRequest | null = active && t !== '' ? { ...base, term: t, limit: SEARCH_LIMIT } : null;
+  const view = useParts(fieldsSpec, request);
+  if (!request) return NO_SEARCH;
+  return { fields: view.data?.fields ?? [], state: view.state, truncated: view.data?.truncated ?? false };
 }

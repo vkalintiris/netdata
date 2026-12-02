@@ -26,7 +26,7 @@ You can also set these address parameters:
 
 | Parameter | Values | Effect |
 |---|---|---|
-| `fake` | `default`, `small`, `wide`, `slow`, `failing`, `busy`, `empty`, `drift`, `long`, `live`, `live-slow` | The data and the behaviour. `slow`: each part takes one second. `failing`: continuations fail. `busy`: each request is busy twice. `empty`: a node that never received logs. `drift`: every answer has an unknown member and `status.complete` as text. `long`: 95 days in which each file costs 2 ms of server time, so a 90-day count passes the 20-second rule. `live`: 6 hours of 4 services; `checkout` writes every 2 s, half of it warnings and errors. `live-slow`: the data of `live`, each answer taking 3 seconds: slower than live's 2-second pace. |
+| `fake` | `default`, `small`, `wide`, `slow`, `failing`, `busy`, `empty`, `drift`, `long`, `live`, `live-slow`, `old` | The data and the behaviour. `slow`: each part takes one second. `failing`: continuations fail. `busy`: each request is busy twice. `empty`: a node that never received logs. `drift`: every answer has an unknown member and `status.complete` as text. `long`: 95 days in which each file costs 2 ms of server time, so a 90-day count passes the 20-second rule. `live`: 6 hours of 4 services; `checkout` writes every 2 s, half of it warnings and errors. `live-slow`: the data of `live`, each answer taking 3 seconds: slower than live's 2-second pace. `old`: 3 services over 24 hours that end five weeks before now (a relative range is empty; the empty line offers the newest logs). |
 | `fail` | `http500`, `handler`, `unreachable`, `unauthorized`, `no_token`, `forbidden`, `timeout`, `not_json`, `bad_request` | With `fake=failing`: every call fails this way. `http500`: a 500 with a text body, retried by itself. `handler`: the plugin's own error (`{"error": "<text>", "status": 500}`), not retried. `unauthorized` and `no_token`: the agent's 412, with a token it does not accept and without a token. |
 | `seed` | a number | Other data. |
 | `fakenow` | milliseconds since the epoch | Freezes the fake's clock. The check lists use it. |
@@ -144,7 +144,9 @@ list).
 - The bar is one row of fixed height with fixed areas (`bar`, `live`, `tools`). An area never wraps: what does
   not fit is cut, never pushed to a second row.
   - A long label in an area uses `Truncate` (`src/components/Truncate.tsx`): an ellipsis, and the whole text
-    in a tooltip only when it is cut. Alone, a cut label is a Tab stop with the whole text as its name.
+    in a tooltip only when it is cut. A field name uses `<Truncate text from="start" />`: its tail after "…",
+    whole segments when the last one fits (`cutFront`), the whole name for screen readers; `tip={false}`
+    where the control around it already shows the whole path on hover. Alone, a cut label is a Tab stop with the whole text as its name.
     Inside a control (a button, an option) use `<Truncate text inControl />`: no Tab stop and no name of its
     own, only the whole text on hover. `useIsCut(ref, text)` says whether an element's text is cut.
   - A confirmation ("Link copied") uses `notify(message)` (`src/state/announce.ts`): a toast over the page,
@@ -398,10 +400,16 @@ one request.
 ### The field names of the range (`src/state/fieldnames.ts`)
 
 The query bar's name completion and the fields panel's "all fields" read one shared answer. Nobody calls
-`fields` another way, except for `useEverReceived(active)`. That hook asks whether this node ever received
-logs: one `fields` call over all time (from 1 s to now) with limit 1, only while `active`. It gives
-`unknown`, `received`, `never` or `failed`; an empty answer with issues is `failed`, not `never`. On the plugin, every `fields` call that reaches the present reads the not yet indexed
-records of every stream being written.
+`fields` another way, except for the search by term below. On the plugin, every `fields` call that reaches
+the present reads the not yet indexed records of every stream being written.
+
+- The plugin walks the files in parts (on the day of `qd`: two parts of about 25 ms). A part stopped by its
+  budget carries a `budget` issue: the normal walk, so `fieldsSpec` does not keep it (like `suggest`).
+- Each part lists at most the limit (20,000) of the names of its own files, with its own `matched` and
+  `truncated`. The merged answer holds the names of every part (24,927 on the day of `qd`, whose first part
+  alone had 20,734), and `truncated` when any part was cut.
+- The fake follows this: one `fields` call reads the newest 1,200 files of the window, the rest through
+  `next` with a `budget` issue (three parts over `default`'s 72 hours).
 
 - `useFieldNames(active)` returns a `FieldNamesView`:
   - `names`: each with `key`, `kinds`, `class`, `services`, plus `short` and `level`;
@@ -418,6 +426,20 @@ records of every stream being written.
   starting with it, the path starting with it, the short name containing it, the path containing it. Within
   each rank it keeps the plugin's order (most services first). When `truncated` is true, the search may
   miss names.
+- `useFieldNameSearch(term, active)` asks the plugin for the names containing `term` (one `fields` request
+  with `term`, limit `SEARCH_LIMIT` = 1,000, the same window and service conditions), only while `active`
+  and the term is not empty. It gives `{ fields, state, truncated }`. The fields panel and the query bar's
+  name completion ask it, debounced, when the shared answer is `truncated`, and rank the union of both
+  answers with `searchNames(fields, term, limit)` (the same ranks as `search`).
+
+### The newest record (`src/state/newest.ts`)
+
+`useNewestRecord(active)` gives `unknown`, `failed`, `never` or `found` with the record's time `t`. While
+`active` it asks one `rows` question of limit 1, newest first, over all time (`after` 1, `before` just after
+the moment the question was resolved), with no conditions; on `qd` it costs one call of about 40 ms. An
+empty answer with issues is `failed`, not `never`. The empty state asks it when the range holds no logs: it
+offers "Go to the newest logs (…)", the hour ending at the first whole minute after that record, and keeps
+"Widen the range" only when the wider range could reach records (`emptyOffers`, `src/features/page/empty.ts`).
 
 ### Named actions across owners (`src/state/actions.ts`)
 

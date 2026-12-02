@@ -199,6 +199,25 @@ describe('the list opens at an anchor in the middle', () => {
     });
   }
 
+  it('the top has started only once its first answer is placed, whichever side answers first', async () => {
+    const q = query(1);
+    const scanned = await scan(q, 'oldest');
+    const t = scanned[300]!.row.t;
+    const s = session(q, 'oldest', { kind: 'time', ns: t });
+    expect(s.topStarted).toBe(false);
+    const d = new Driver(s);
+    // Only the bottom answered and was placed: its first row is the pivot, at the top of the list for now.
+    d.runners.bottom.ask(s.request('bottom')!);
+    await rest(d.runners.bottom);
+    s.consume('bottom', d.runners.bottom.getSnapshot(), () => d.runners.bottom.take(forgetRows));
+    expect([s.pivot !== null, s.window.indexOf(s.pivot!), s.topStarted]).toEqual([true, 0, false]);
+    await d.settle();
+    expect(s.topStarted).toBe(true);
+    expect(s.window.indexOf(s.pivot!)).toBeGreaterThan(0);
+    // A list opened at its end has nothing to wait for above.
+    expect(session(q, 'oldest').topStarted).toBe(true);
+  });
+
   it('at a row: the bottom takes it (inclusive), the top does not', async () => {
     const q = query(1);
     const scanned = await scan(q, 'newest');

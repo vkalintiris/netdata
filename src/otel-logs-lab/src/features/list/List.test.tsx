@@ -232,7 +232,7 @@ describe('the table', () => {
   it('shows the chosen columns, a cell per path', async () => {
     await open({ range: '1h', view: 'table', cols: 'resource.attributes.host.name' });
     await until(() => loaded().length > 0, 'rows');
-    expect($$('[role="columnheader"]').map((h) => h.querySelector('.truncate')?.textContent ?? h.textContent)).toEqual(['time', 'host.name']);
+    expect($$('[role="columnheader"]').map((h) => h.querySelector('[data-truncate]')?.textContent ?? h.textContent)).toEqual(['time', 'host.name']);
     const lr = loaded()[0]!;
     const cell = $(`[data-row-id="${lr.row.id}"] [data-path="resource.attributes.host.name"]`)!;
     expect(cell.textContent).toBe(lr.resource.find(([k]) => k === 'host.name')?.[1] ?? 'no value');
