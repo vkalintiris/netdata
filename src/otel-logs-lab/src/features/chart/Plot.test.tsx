@@ -110,4 +110,40 @@ describe('Plot', () => {
     expect(warn.every((r) => r.h >= MIN_PX)).toBe(true);
     await act(async () => root.unmount());
   });
+
+  // A drag released outside the plot sends no click to it; the click it would have swallowed is the next one.
+  it('after a drag that ends without a click, the next click on a bar opens the list', async () => {
+    const window = { after: 0, before: 1200 };
+    const m = buildModel({
+      edges: gridEdges(window, 600, 0),
+      timeline: { step: 600, origin: 0, by: 'level', buckets: [{ start: 0, end: 600, count: 5, by: [['info', 5]] }] },
+      by: 'level',
+      covered: window,
+      settledBefore: null,
+    });
+    const onZoom = vi.fn();
+    const onBar = vi.fn();
+    const el = document.createElement('div');
+    document.body.append(el);
+    const root = createRoot(el);
+    await act(async () =>
+      root.render(<Plot model={m} window={window} zone="utc" width={600} height={140} countedAfter={0} settledBefore={null} onZoom={onZoom} onBar={onBar} onHover={() => {}} />),
+    );
+    const over = el.querySelector('.u-over') as HTMLElement;
+    const at = (type: string, target: EventTarget, x: number) =>
+      target.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: x, clientY: 20, button: 0, movementX: 1 }));
+    await act(async () => {
+      at('mousedown', over, 100);
+      at('mousemove', over, 300);
+      at('mouseup', document, 300);
+    });
+    expect(onZoom).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      at('mousedown', over, 50);
+      at('mouseup', document, 50);
+      at('click', over, 50);
+    });
+    expect(onBar).toHaveBeenCalledTimes(1);
+    await act(async () => root.unmount());
+  });
 });
