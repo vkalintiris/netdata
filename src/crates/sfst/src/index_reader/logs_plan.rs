@@ -290,7 +290,7 @@ impl IndexReader<'_> {
                         names.push(String::from_utf8_lossy(&kv_bytes[prefix_len..]).into_owned());
                         bitmaps.push((bv.desc, bv.data));
                     })?;
-                count_under(total, scope, &bitmaps, ranges, single_valued)
+                count_under(total, scope, &bitmaps, ranges, single_valued)?
             }
             FieldLocation::Mid(idx) => {
                 let chunk = self.sfst.mid_field(idx)?;
@@ -300,7 +300,7 @@ impl IndexReader<'_> {
                     let bv = BitmapRef::from(bv);
                     bitmaps.push((bv.desc, bv.data));
                 });
-                count_under(total, scope, &bitmaps, ranges, single_valued)
+                count_under(total, scope, &bitmaps, ranges, single_valued)?
             }
             FieldLocation::High(_) => {
                 let distinct = self
@@ -333,7 +333,9 @@ impl IndexReader<'_> {
 /// and per range the positions of `scope` holding any of them.
 ///
 /// When no position holds two of the values (`single_valued`), those
-/// positions are the sum of the values' counts. Otherwise, when `scope`
+/// positions are the sum of the values' counts; a sum above the positions of
+/// `scope` in a range is a file whose `MVAL` leaves out a field that a record
+/// holds twice, refused as corrupt. Otherwise, when `scope`
 /// holds every position of the ranges (nothing but the window constrains
 /// it), each value is counted from its own bitmap and the positions holding
 /// any value from a count of their union, which is not built; else the
@@ -344,7 +346,7 @@ fn count_under(
     bitmaps: &[(treight::Bitmap, &[u8])],
     ranges: &[(u32, u32)],
     single_valued: bool,
-) -> (Vec<u64>, Vec<u64>) {
+) -> Result<(Vec<u64>, Vec<u64>), crate::Error> {
     let full = PosSet::full(total);
     let own = full
         .bitmap
@@ -356,8 +358,8 @@ fn count_under(
     if covers {
         let counts = full.bitmap.and_range_counts(&full.data, bitmaps, ranges);
         if single_valued {
-            let with_field = sum_per_range(&counts, ranges.len());
-            return (counts, with_field);
+            let with_field = summed_within(&counts, &own)?;
+            return Ok((counts, with_field));
         }
         // Only the values with a position in the ranges make the union; with
         // one such value it is that value.
@@ -375,19 +377,35 @@ fn count_under(
             (1, Some(v)) => counts[v * n..(v + 1) * n].to_vec(),
             _ => treight::Bitmap::union_range_counts(&present, ranges),
         };
-        return (counts, with_field);
+        return Ok((counts, with_field));
     }
     let counts = scope.bitmap.and_range_counts(&scope.data, bitmaps, ranges);
     if single_valued {
-        let with_field = sum_per_range(&counts, ranges.len());
-        return (counts, with_field);
+        let with_field = summed_within(&counts, &own)?;
+        return Ok((counts, with_field));
     }
     let mut data = Vec::new();
     let presence = treight::Bitmap::union_many(total, bitmaps, &mut data);
     let with_field = scope
         .bitmap
         .and_range_counts(&scope.data, &[(presence, &data)], ranges);
-    (counts, with_field)
+    Ok((counts, with_field))
+}
+
+/// Per range, the sum over values of `counts` (value-major, a range per
+/// entry of `scope`): the positions holding a value when none holds two,
+/// which cannot pass the positions of the range, `scope`.
+fn summed_within(counts: &[u64], scope: &[u64]) -> Result<Vec<u64>, crate::Error> {
+    let sums = sum_per_range(counts, scope.len());
+    for (r, (&sum, &positions)) in sums.iter().zip(scope).enumerate() {
+        if sum > positions {
+            return Err(crate::Error::CorruptIndex(format!(
+                "MVAL: a field it leaves out holds {sum} values in {positions} records \
+                 (range {r})"
+            )));
+        }
+    }
+    Ok(sums)
 }
 
 /// Per range, the sum over values of `counts` (value-major, `n` ranges).

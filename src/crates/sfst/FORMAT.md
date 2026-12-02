@@ -324,8 +324,11 @@ by logs indexing (traces read nothing from it), and is detected via the
 TOC. Readers validate it at decode (`ChunkReader::multi_valued`): positions
 strictly increasing, each that of a low- or mid-card field; anything else
 is `CorruptIndex`. That a field left out holds at most one value per
-record is a trusted-producer invariant, like `TIDX`'s order: a crafted file
-can make a count too high, never a panic.
+record is a trusted-producer invariant, like `TIDX`'s order, checked only
+where a count shows it: a crafted file that leaves out a multi-valued field
+counts the records holding it too high, and those without it too low, by up
+to the extra values; never above the records counted, since a sum of the
+values' counts above the records of a range is `CorruptIndex`.
 
 The signal split is producer policy, not format law: the format only fixes
 what each id carries and that everything but `TIMS`/`PRIM`/one `SB{i}` is
