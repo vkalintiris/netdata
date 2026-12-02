@@ -188,6 +188,80 @@ async fn stats_continues_a_question_part_by_part() {
     assert_eq!(added(&parts), added(&[whole]));
 }
 
+// More files than a round of the pool end at one second: with no budget
+// and one file asked per call, each call still reads the files of its
+// newest second whole, covers at least that second, and the parts add up
+// to one call's answer (decision Q-D27).
+#[tokio::test]
+async fn with_one_file_a_call_reads_its_newest_second_whole() {
+    // More files than a round of the pool end at second 50, the others at
+    // seconds 20 to 34.
+    let crowded = sfsq::logs::worker_threads() * 2 + 1;
+    let mut tr = registries();
+    for k in 0..crowded * 2 {
+        let mut records = vec![
+            rec(10, vec![("http.route", s("/a"))]),
+            rec(20 + (k as u64 % 15), vec![("http.route", s("/b"))]),
+        ];
+        if k < crowded {
+            records.push(rec(50, vec![("http.route", s("/c"))]));
+        }
+        install_sealed(&mut tr, &checkout(), k as u64 + 1, vec![records]);
+    }
+    let body = json!({"op": "stats", "query": {"after": T, "before": T + 100},
+                      "timeline": {"step": 10, "origin": 0, "by": "attributes.http.route"},
+                      "values": [{"key": "attributes.http.route"}]});
+    let registries = Arc::new(RwLock::new(tr));
+    let handler = |budget: Duration| {
+        let chunk_cache = Arc::new(file_lifecycle::chunk::ChunkCache::new(64 * 1024 * 1024));
+        LogsOpsHandler::new(
+            FileSets::new(Arc::clone(&registries), chunk_cache, 2, None),
+            Duration::from_secs(24 * 3600),
+        )
+        .with_budget(budget)
+    };
+    let whole = answer(
+        &handler(Duration::from_secs(3600)).with_stats_first_files(usize::MAX),
+        body.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        whole["status"]["complete"],
+        json!(true),
+        "one call with a budget"
+    );
+
+    let tiny = handler(Duration::ZERO).with_stats_first_files(1);
+    let mut parts = Vec::new();
+    let mut edge = T + 100;
+    let mut next: Option<Value> = None;
+    loop {
+        assert!(parts.len() < 40, "the walk ends");
+        let mut call = body.clone();
+        if let Some(next) = &next {
+            call["next"] = next.clone();
+        }
+        let v = answer(&tiny, call).await.unwrap();
+        let status = v["status"].clone();
+        let (after, before) = (
+            status["covered"]["after"].as_u64().unwrap(),
+            status["covered"]["before"].as_u64().unwrap(),
+        );
+        assert_eq!(before, edge, "the parts follow each other");
+        assert!(after < before, "a call covered nothing");
+        edge = after;
+        parts.push(v);
+        if status["complete"] == true {
+            break;
+        }
+        next = Some(status["next"].clone());
+    }
+    assert_eq!(edge, T);
+    assert!(parts.len() > 1, "the question took several calls");
+    assert_eq!(added(&parts), added(&[whole]));
+}
+
 // The existing request is the oracle: over windows on its grid, the buckets
 // of `stats`, added over the calls a budget of one file per call forces, sum
 // to its histogram and total, and the values equal its facets.

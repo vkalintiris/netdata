@@ -598,6 +598,57 @@ async fn next_alone_continues_through_a_crowded_second() {
     }
 }
 
+// More files than a wave reads hold the oldest and the newest second: with
+// no budget every call still reads the files of its leading second, covers
+// at least one more second, and the parts give what one call gives
+// (decision Q-D27).
+#[tokio::test]
+async fn with_no_budget_a_crowded_second_is_read_whole_by_one_call() {
+    let files = sfsq::logs::RowsWalk::wave_size() * 2 + 1;
+    let mut tr = registries();
+    for k in 0..files {
+        let records = vec![
+            rec(10, vec![]),
+            rec(20 + (k as u64 % 15), vec![]),
+            rec(50, vec![]),
+        ];
+        install_sealed(&mut tr, &checkout(), k as u64 + 1, vec![records]);
+    }
+    let registries = Arc::new(RwLock::new(tr));
+    let handler = || {
+        let chunk_cache = Arc::new(file_lifecycle::chunk::ChunkCache::new(64 * 1024 * 1024));
+        LogsOpsHandler::new(
+            FileSets::new(Arc::clone(&registries), chunk_cache, 2, None),
+            Duration::from_secs(24 * 3600),
+        )
+    };
+    let whole = handler();
+    let tiny = handler().with_budget(Duration::ZERO);
+    for direction in ["backward", "forward"] {
+        let body = json!({"op": "rows", "query": {"after": T, "before": T + 100},
+                          "limit": 500, "direction": direction});
+        let (one, whole_ids) = parts(&whole, body.clone(), false).await;
+        assert_eq!(one.len(), 1, "{direction}: one call with a budget");
+        let (got, ids) = parts(&tiny, body, false).await;
+        // Per call the seconds it covered: each holds one more, and
+        // together they are the window, without gap or overlap.
+        let mut spans = Vec::new();
+        for (after, before, _, _) in &got {
+            assert!(after < before, "{direction}: a call covered nothing");
+            spans.push((*after, *before));
+        }
+        if direction == "backward" {
+            spans.reverse();
+        }
+        let mut at = 0;
+        for (after, before) in spans {
+            assert_eq!(after, at, "{direction}: the parts leave a gap");
+            at = before;
+        }
+        assert_eq!((at, ids), (100, whole_ids), "{direction}");
+    }
+}
+
 // `at` is checked like an anchor's id: a malformed one, one outside the
 // window, and one in a continuation of another operation are refused.
 #[tokio::test]
