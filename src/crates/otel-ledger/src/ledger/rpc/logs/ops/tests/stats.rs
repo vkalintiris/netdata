@@ -542,8 +542,7 @@ fn the_largest_stats_answer_fits_the_link() {
 // the entry that would pass it.
 #[test]
 fn a_list_of_values_is_cut_at_its_byte_budget() {
-    use super::super::stats::fitting;
-    use super::super::wire::STATS_VALUES_KEY_BYTES;
+    use super::super::wire::{STATS_VALUES_KEY_BYTES, fitting};
 
     let list = |text: &str| -> Vec<(String, u64)> {
         let mut out = Vec::new();
@@ -553,9 +552,9 @@ fn a_list_of_values_is_cut_at_its_byte_budget() {
         out
     };
     let short = list("x");
-    assert_eq!(fitting(&short), 1_000);
+    assert_eq!(fitting(&short, STATS_VALUES_KEY_BYTES), 1_000);
     let long = list(&"\u{1}".repeat(253));
-    let fit = fitting(&long);
+    let fit = fitting(&long, STATS_VALUES_KEY_BYTES);
     let size = |n: usize| serde_json::to_vec(&long[..n]).unwrap().len();
     assert!(
         fit < 1_000
