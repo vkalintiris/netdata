@@ -2,7 +2,7 @@ process.env.TZ = 'Europe/Athens';
 
 import { describe, expect, it } from 'vitest';
 import { sectionKey } from '../../state/stats';
-import { axisLabels, barNotes, issueLines, liveWords, sharedWords, spanText, unlistedWords } from './words';
+import { axisLabels, barNotes, growWords, issueLines, liveWords, sharedWords, spanText, unlistedWords } from './words';
 
 describe('a bar in words', () => {
   it('gives its span in the zone of display, naming both offsets across a change', () => {
@@ -16,8 +16,11 @@ describe('a bar in words', () => {
 
   it('notes partial, not counted, partly counted and may still grow', () => {
     expect(barNotes({ partial: true, coverage: 'none', growing: false }, 0, 3)).toEqual(['partial: the range starts inside it', 'not counted yet']);
-    expect(barNotes({ partial: true, coverage: 'part', growing: true }, 2, 3)).toEqual(['partial: the range ends inside it', 'partly counted', 'may still grow']);
+    expect(barNotes({ partial: true, coverage: 'part', growing: true }, 2, 3)).toEqual(['partial: the range ends inside it', 'partly counted', 'may still grow: records of this time may still arrive']);
     expect(barNotes({ partial: false, coverage: 'full', growing: false }, 1, 3)).toEqual([]);
+    // Why it may grow: the agent accepts records up to a day late.
+    expect(barNotes({ partial: false, coverage: 'full', growing: true }, 1, 3, 86_400.4)).toEqual(['may still grow: the agent still accepts records of this time (up to 24 hours late)']);
+    expect(growWords(90)).toBe('may still grow: the agent still accepts records of this time (up to 2 minutes late)');
   });
 });
 

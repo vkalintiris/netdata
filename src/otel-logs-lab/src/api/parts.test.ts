@@ -409,6 +409,24 @@ describe('the 20-second rule', () => {
     expect(runner.getSnapshot().state).toEqual({ kind: 'counting', waiting: 'budget' });
   });
 
+  it('goes on by itself once at the mark when under five seconds are left, then waits as at the mark', async () => {
+    const { runner, calls, last } = setup(statsSpec);
+    runner.ask(statsRequest());
+    // Each call covers 100 s of the 1,000 in 3 s: at 21 s, 300 s are left, about 9 s: it waits.
+    for (let i = 0; i < 7; i++) await last().answer(statsPart(2000 - (i + 1) * 100, 2000 - i * 100, false), 3000);
+    expect([calls.length, runner.getSnapshot().state]).toEqual([7, { kind: 'counting', waiting: 'budget' }]);
+
+    const b = setup(statsSpec);
+    b.runner.ask(statsRequest());
+    // 220 s of the window per 5 s: after 4 calls (20 s) 880 s are covered, 120 s (under 3 s) left.
+    for (let i = 0; i < 4; i++) await b.last().answer(statsPart(2000 - (i + 1) * 220, 2000 - i * 220, false), 5000);
+    expect(b.calls).toHaveLength(5);
+    expect(b.runner.getSnapshot().state).toEqual({ kind: 'counting', waiting: null });
+    // Still not done after the grace's 5 s: it waits, and does not go on by itself again.
+    await b.last().answer(statsPart(1100, 1120, false), 6000);
+    expect([b.calls.length, b.runner.getSnapshot().state]).toEqual([5, { kind: 'counting', waiting: 'budget' }]);
+  });
+
   it('counts the server\'s took_ms when the answer has it', async () => {
     const { runner, calls, last } = setup(statsSpec);
     runner.ask(statsRequest());

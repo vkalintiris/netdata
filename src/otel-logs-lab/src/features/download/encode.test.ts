@@ -140,5 +140,5 @@ describe('NDJSON', () => {
 });
 
 it('names the file after the window', () => {
-  expect(fileName('csv', 10, 20)).toBe('otel-logs-10-20.csv');
+  expect(fileName('csv', 10, 20)).toBe('otel-logs-1970-01-01T00-00-10Z-to-1970-01-01T00-00-20Z.csv');
 });

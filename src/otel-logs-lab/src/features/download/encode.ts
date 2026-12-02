@@ -85,8 +85,10 @@ export function encodeRow(lr: LoadedRow, format: Format, columns: readonly Colum
   return format === 'ndjson' ? ndjsonLine(lr) : csvRow(lr, columns, exact);
 }
 
+/** The window in UTC, readable, without colons ("otel-logs-2026-10-27T00-00-00Z-to-2026-10-28T00-00-00Z.csv"). */
 export function fileName(format: Format, after: number, before: number): string {
-  return `otel-logs-${after}-${before}.${format}`;
+  const at = (s: number) => new Date(s * 1000).toISOString().slice(0, 19).replace(/:/g, '-') + 'Z';
+  return `otel-logs-${at(after)}-to-${at(before)}.${format}`;
 }
 
 export const MIME: Record<Format, string> = { ndjson: 'application/x-ndjson', csv: 'text/csv' };

@@ -156,8 +156,13 @@ are 2, 3, 6 or 12 hours of the zone's clock, or days, always starting at the zon
      cells: not counted yet".
    - Each row has a "list" button: it opens the list at that bar, like a click on the bar, from the
      keyboard. A screen reader hears "Open the list at <start> to <end>".
+   - Above the table, "per 10 min (as charted) | per hour | per day" (the bars' own size first): only the
+     sizes the bars add up to evenly, in hours and days of the zone of display. "per hour" sums the bars of
+     each hour; a first or last hour the range cuts reads "partial"; a day of 23 or 25 hours is one row.
+     The CSV follows the table.
 2. Click "Download CSV".
-   - A file `otel-logs-chart-<after>-<before>-by-level.csv` downloads. Its first line is the header of the
+   - A file `otel-logs-chart-<after>-to-<before>-by-level.csv` downloads, the times in UTC and readable
+     (`2026-11-30T05-00-00Z`), with `-per-hour` or `-per-day` when the table is grouped. Its first line is the header of the
      table; times carry their offset; cells of bars not counted yet are empty. Without a download dialog:
      wrap `URL.createObjectURL` and `HTMLAnchorElement.prototype.click` from the console to read the blob
      and skip the click.
@@ -211,7 +216,8 @@ are 2, 3, 6 or 12 hours of the zone's clock, or days, always starting at the zon
    (cannot be counted in the busy services): the legend is "no value" and "not counted", which add up to
    the total; the issue line names the uncounted records; no "8 | 16 | 32" group.
 5. `…&fake=wide&by=attributes.shard`: "values not listed" is a series; the legend adds up to the total.
-6. Tab through the chart: the field picker, 8, 16, 32 (each says whether it is pressed), Table, every
+6. Tab through the chart: the field picker, 8, 16, 32 (each says whether it is pressed), Table, then (past
+   the count, which stands after the controls so that its changing width moves none of them) every
    value or level of the legend, and the "i" of each entry that is not a value. The plot itself is hidden
    from screen readers; the table is its accessible form.
 

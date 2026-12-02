@@ -33,8 +33,8 @@ export function isPauseKey(e: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' 
 }
 
 /** The list's top line from live's state; the actions are bound by the caller. */
-export function topLineOf(s: LiveSnapshot, asOf: (ms: number) => string, show: () => void, retry: () => void): TopLine | null {
-  const w = topLineWords(s, asOf);
+export function topLineOf(s: LiveSnapshot, asOf: (ms: number) => string, show: () => void, retry: () => void, filtered = false): TopLine | null {
+  const w = topLineWords(s, asOf, filtered);
   if (!w) return null;
   const line: TopLine = { text: w.text };
   if (w.failed) line.failed = true;
@@ -54,6 +54,7 @@ export function LiveControl() {
   const live = notLive === null && !own.paused;
   const rangeSeconds = w.before - w.after;
   const zone = address.zone;
+  const filtered = query.where.length > 0 || (query.text?.value ?? '') !== '';
 
   const [poller] = useState(
     () =>
@@ -88,7 +89,7 @@ export function LiveControl() {
   useEffect(() => () => poller.dispose(), [poller]);
 
   // The list's top line follows live's state while live, and is given back when live stops.
-  const line = live ? topLineOf(snap, (ms) => formatSeconds(Math.floor(ms / 1000), zone, { date: false }), () => poller.showNew(), () => poller.retryNow()) : null;
+  const line = live ? topLineOf(snap, (ms) => formatSeconds(Math.floor(ms / 1000), zone, { date: false }), () => poller.showNew(), () => poller.retryNow(), filtered) : null;
   const lineKey = line ? `${line.text}|${line.failed ? 1 : 0}|${line.action?.label ?? ''}` : '';
   useEffect(() => {
     listHandle.setTopLine(line);

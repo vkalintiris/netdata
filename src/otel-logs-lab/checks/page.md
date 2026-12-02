@@ -200,3 +200,11 @@ Click an empty part of the page first, so that no box has the focus.
    - Every group comes from the features that are on the page (list, record, fields, query bar, free text,
      chart, saved searches, menus, dialogs); keys read as people read them (↑ ↓, Page Up); no group is
      listed twice; no "Keys used twice" line.
+
+## Usability pass 2
+
+1. "Copy link": the button reads "Copied ✓" for two seconds in the same width, and a toast says what was
+   copied. A refused (or unanswered) clipboard opens the dialog with the link.
+2. The colours button carries the word "Colours" beside its sign on wide windows (the sign alone when
+   narrow). A change of colours reaches the page's other open tabs.
+3. Against an agent there is no development panel at the bottom; against the fake plugin its switches show.

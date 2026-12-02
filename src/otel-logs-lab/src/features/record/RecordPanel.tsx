@@ -6,6 +6,8 @@ import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { encodeAddress } from '../../state/address';
 import { AROUND_VIEW, aroundParam, closeRecord, openAroundView, openRecord, showTraceLogs } from '../../state/actions';
 import { notify } from '../../state/announce';
+import { copyText } from '../page/link';
+import { openDialog } from '../page/ui';
 import { useNarrow } from '../../state/frame';
 import { useShortcuts, type Shortcut } from '../../state/keys';
 import { rowsStore, useCurrentRow } from '../../state/rows';
@@ -16,6 +18,7 @@ import { badIdWords, recordLinkAddress, type GroupId } from './model';
 import { OtlpView } from './OtlpView';
 import { RecordFields, type WholeState } from './RecordFields';
 import { useShownRecord } from './useRecord';
+import { NOT_IN_QUESTION_WORDS, useInQuestion } from './inQuestion';
 
 const RECORD_KEYS: readonly Shortcut[] = [{ keys: ['ArrowUp', 'ArrowDown'], label: 'Previous or next record', scope: 'record' }];
 
@@ -57,6 +60,7 @@ function Panel({ id }: { id: string }) {
   }, [id]);
 
   const found = shown.kind === 'found' ? shown.rec : null;
+  const inQuestion = useInQuestion(found?.row ?? null);
   const centre = viewOpen ? (parseAround(own.around, id)?.centre ?? null) : null;
 
   const whole: WholeState = {
@@ -95,12 +99,8 @@ function Panel({ id }: { id: string }) {
     const s = addressStore().get();
     const search = encodeAddress(recordLinkAddress(s.address, s.resolvedAt, found.row), s.unknown);
     const url = `${window.location.origin}${window.location.pathname}${search}`;
-    const done = navigator.clipboard?.writeText(url);
-    if (!done) return notify('The browser did not allow copying.');
-    done.then(
-      () => notify('Link to this record copied.'),
-      () => notify('The browser did not allow copying.'),
-    );
+    // A refused copy offers the link to copy by hand, as the bar's "Copy link" does.
+    void copyText(url).then((ok) => (ok ? notify('Link to this record copied.', 4000) : openDialog({ kind: 'link', url })));
   };
 
   const openAround = () => {
@@ -150,6 +150,12 @@ function Panel({ id }: { id: string }) {
           </button>
         </span>
       </div>
+
+      {found && inQuestion === 'no' && !viewOpen ? (
+        <p className="text-xs text-muted" data-testid="record-not-in-question">
+          {NOT_IN_QUESTION_WORDS}
+        </p>
+      ) : null}
 
       {found ? (
         <div className="flex flex-wrap items-center gap-1" data-testid="record-actions">

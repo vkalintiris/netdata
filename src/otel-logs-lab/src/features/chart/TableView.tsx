@@ -4,7 +4,9 @@
 import { Dialog, DialogClose, DialogContent, DialogTrigger } from '../../components/ui/Dialog';
 import type { Window } from '../../api/wire';
 import type { Zone } from '../../lib/time';
-import { csvFileName, tableHeader, tableRows, toCsv } from './csv';
+import { useState } from 'react';
+import { barSizeWords, csvFileName, tableHeader, tableRows, tableSizes, toCsv, type TableSize } from './csv';
+import type { Edge } from './grid';
 import type { ChartModel } from './model';
 
 function download(text: string, name: string): void {
@@ -23,23 +25,38 @@ export function TableView({
   zone,
   window,
   by,
-  onBar,
+  onRow,
 }: {
   model: ChartModel;
   zone: Zone;
   window: Window;
   by: string | undefined;
-  onBar(index: number): void;
+  /** Opens the list at a row's span of time. */
+  onRow(span: Edge): void;
 }) {
+  const [chosen, setSize] = useState<TableSize>('bars');
+  const sizes = tableSizes(model, zone);
+  // A size that no longer fits (another range or zone) falls back to the bars as charted.
+  const size = sizes.includes(chosen) ? chosen : 'bars';
   const header = tableHeader(model);
-  const rows = tableRows(model, zone);
+  const rows = tableRows(model, zone, size);
   const withSeries = header.length > 6;
+  const sizeWords = (z: TableSize) => (z === 'bars' ? `${barSizeWords(model)} (as charted)` : z === 'hour' ? 'per hour' : 'per day');
   return (
     <Dialog>
       <DialogTrigger className="rounded border border-line px-2 py-0.5 text-xs">Table</DialogTrigger>
-      <DialogContent title="Matches over time">
+      <DialogContent title="Matches over time" size="wide">
         <div className="mb-2 flex items-center gap-2 text-xs">
-          <button type="button" className="rounded border border-line px-2 py-0.5" onClick={() => download(toCsv(model, zone), csvFileName(window, by))}>
+          {sizes.length > 1 ? (
+            <div className="flex overflow-hidden rounded border border-line" role="group" aria-label="Rows" data-testid="table-size">
+              {sizes.map((z) => (
+                <button key={z} type="button" aria-pressed={size === z} className={`px-2 py-0.5 ${size === z ? 'bg-accent text-accent-fg' : ''}`} onClick={() => setSize(z)}>
+                  {sizeWords(z)}
+                </button>
+              ))}
+            </div>
+          ) : null}
+          <button type="button" className="rounded border border-line px-2 py-0.5" onClick={() => download(toCsv(model, zone, size), csvFileName(window, by, size))}>
             Download CSV
           </button>
           <span className="text-muted">blank cells: not counted yet</span>
@@ -69,7 +86,7 @@ export function TableView({
                 <td className="px-1">{r.growing ? 'may still grow' : ''}</td>
                 <td className="px-1">
                   <DialogClose asChild>
-                    <button type="button" className="rounded border border-line px-1" aria-label={`Open the list at ${r.start} to ${r.end}`} onClick={() => onBar(i)}>
+                    <button type="button" className="rounded border border-line px-1" aria-label={`Open the list at ${r.start} to ${r.end}`} onClick={() => onRow(r.span)}>
                       list
                     </button>
                   </DialogClose>

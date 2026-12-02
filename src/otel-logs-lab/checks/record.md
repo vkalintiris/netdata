@@ -227,3 +227,14 @@ whole (`document.scrollingElement.scrollTop` stays 0).
    - It opens the value menu (its label is the value's start); "copy the whole value" stays beside it.
 4. In the view around a record, two lines in one millisecond show nanoseconds, as in the list; others show
    milliseconds.
+
+## Usability pass 2
+
+1. Open a record, then add a condition the record does not match (or a range that does not hold it).
+   - The panel stays open and says in one line "This record is not among the lines of the current search."
+     A record of the current lines says nothing (when it is not loaded, one `rows` call of one row from the
+     record decides).
+2. "Around this record" with the list newest first, then oldest first.
+   - The lines follow the list's order: newest first puts the newer lines above the record.
+3. "Copy link to this record": a toast says it was copied; when the browser refuses (or does not answer in
+   two seconds), the dialog with the link to copy by hand opens.

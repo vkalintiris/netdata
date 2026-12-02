@@ -156,8 +156,10 @@ async function type(input: HTMLInputElement, value: string) {
 describe('copy link', () => {
   it('copies the exact view (absolute range, the list anchor) and confirms it in a toast; `y` does the same', async () => {
     await mount({ range: { kind: 'relative', seconds: 900 }, anchor: 'row-1', q: 'timeout' });
-    await act(async () => byText('Copy link').click());
+    await act(async () => q('copy-link-button')!.click());
     await until(() => q('toasts')!.textContent!.includes('Link copied'), 'the confirmation');
+    // Also where the eyes are: the button says so for a moment, in the same width.
+    expect(q('copy-link-button')!.textContent).toBe('Copied ✓');
     const url = new URL(clipboard.writeText.mock.calls[0]![0]);
     const { address } = decodeAddress(url.search);
     expect(address.range).toEqual({ kind: 'absolute', after: NOW_S + 1 - 900, before: NOW_S + 1 });
@@ -171,7 +173,7 @@ describe('copy link', () => {
   it('offers the link to copy by hand when the browser refuses', async () => {
     clipboard.writeText.mockRejectedValueOnce(new Error('denied'));
     await mount();
-    await act(async () => byText('Copy link').click());
+    await act(async () => q('copy-link-button')!.click());
     await until(() => q('copy-link-url') !== null, 'the link');
     expect((q('copy-link-url') as HTMLInputElement).value).toContain('range=');
   });

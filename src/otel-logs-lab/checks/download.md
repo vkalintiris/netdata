@@ -124,3 +124,13 @@ Read the console at every step: an error there fails the step.
    - Both files have 73 lines (header, 71 records, the final CRLF). They differ only in the leading
      apostrophes: 284 of them, four per record (`'=HYPERLINK(…)` inside its quotes, `'+1 555 …`, `'-55.84`,
      `'@oncall-4`).
+
+## Usability pass 2
+
+1. Beside Format, "Rows": "All matching, up to 1,000,000" (100,000 in memory) or "The first [1000] rows".
+   - Typing in the number box chooses it; 0, a fraction or more than the ceiling disables Start with "A whole
+     number from 1 to …". The summary's "File:" line ends with ", the first N rows".
+   - The download stops after N rows: "Done: the first N rows (…), as asked, …. More records match." It is
+     not called partial. With fewer matching records it ends "Complete".
+2. Switch the format between NDJSON and CSV: the dialog keeps its height (the CSV choices stay laid out,
+   hidden, under NDJSON).

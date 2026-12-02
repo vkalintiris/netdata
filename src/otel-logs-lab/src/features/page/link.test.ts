@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { decodeAddress, defaults, type Address } from '../../state/address';
-import { hasLiveChoice, linkSearch } from './link';
+import { copyText, hasLiveChoice, linkSearch } from './link';
 
 const NOW = 1_796_020_496_789;
 
@@ -43,5 +43,21 @@ describe('copy link', () => {
     const fixed = state({ ...a, range: { kind: 'absolute', after: 10, before: 20 } });
     expect(hasLiveChoice(fixed)).toBe(false);
     expect(linkSearch(fixed, 'live')).toBe(linkSearch(fixed, 'exact'));
+  });
+});
+
+describe('copying to the clipboard', () => {
+  const put = (writeText: (t: string) => Promise<void>) => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+
+  it('is true when the write settles, false when it is refused or never settles', async () => {
+    put(async () => {});
+    expect(await copyText('a', 20)).toBe(true);
+    put(async () => {
+      throw new Error('denied');
+    });
+    expect(await copyText('a', 20)).toBe(false);
+    put(() => new Promise(() => {}));
+    expect(await copyText('a', 20)).toBe(false);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });
   });
 });

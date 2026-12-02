@@ -64,7 +64,7 @@ export interface TopLineWords {
  * The line at the list's top while live: it always says something, so that a reader of older lines sees the
  * feed is alive. `asOf` formats a page-clock time.
  */
-export function topLineWords(s: LiveSnapshot, asOf: (ms: number) => string): TopLineWords | null {
+export function topLineWords(s: LiveSnapshot, asOf: (ms: number) => string, filtered = false): TopLineWords | null {
   switch (s.phase) {
     case 'off':
     case 'hidden':
@@ -83,7 +83,7 @@ export function topLineWords(s: LiveSnapshot, asOf: (ms: number) => string): Top
   if (s.notice) return { text: s.notice };
   const lines = newLinesWords(s.waiting);
   if (s.mode === 'head') {
-    const text = `${rateWords(s.rate)}: showing the newest ${num(PAGE_ROWS)} at each update; add a filter to follow every line`;
+    const text = `${rateWords(s.rate)}: showing the newest ${num(PAGE_ROWS)} at each update; ${filtered ? 'a narrower filter' : 'add a filter to'} follow${filtered ? 's' : ''} every line`;
     // Each update fetches only a page, so a count of new lines would count pages, not lines (seen on `qp`).
     return s.waiting > 0 ? { text: `Newer lines arrived · ${text}`, action: 'show' } : { text };
   }

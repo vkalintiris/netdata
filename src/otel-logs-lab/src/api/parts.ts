@@ -599,6 +599,12 @@ export interface RunnerOptions {
 }
 
 export const BUDGET_MS = 20_000;
+/**
+ * At the 20-second mark, a walk whose estimate of what is left is under this goes on by itself, for this
+ * much more server time, once: pausing with "less than a second left" helps nobody. Still not done after
+ * that, it waits as at the mark.
+ */
+export const GRACE_MS = 5_000;
 
 /** Attempts of a call that fails transiently (unreachable, 504, 5xx) before the state stays `failed`. */
 export const MAX_ATTEMPTS = 5;
@@ -711,6 +717,8 @@ interface QuestionState<O extends PartOp, Acc> {
   usedMs: number;
   /** `usedMs` when the user last continued: the 20 seconds count from there. */
   budgetFrom: number;
+  /** The walk went on by itself at the mark since the user last continued (`GRACE_MS`). */
+  graced: boolean;
   waiting: null | 'budget' | 'stopped';
   busy: { attempt: number; retryAt: number } | null;
   busyAttempts: number;
@@ -773,6 +781,7 @@ export class PartsRunner<O extends PartOp, Acc> {
       cachedParts: 0,
       usedMs: 0,
       budgetFrom: 0,
+      graced: false,
       waiting: null,
       busy: null,
       busyAttempts: 0,
@@ -811,6 +820,7 @@ export class PartsRunner<O extends PartOp, Acc> {
     if (!q || !q.pending || this.inflight) return;
     q.waiting = null;
     q.budgetFrom = q.usedMs;
+    q.graced = false;
     this.send();
   }
 
@@ -847,6 +857,7 @@ export class PartsRunner<O extends PartOp, Acc> {
     if (!q.pending || this.inflight || q.failure || q.busy) return this.emit();
     q.waiting = null;
     q.budgetFrom = q.usedMs;
+    q.graced = false;
     this.send();
   }
 
@@ -959,8 +970,13 @@ export class PartsRunner<O extends PartOp, Acc> {
     if (!q.pending) return this.emit();
     if (this.isSatisfied(q)) return this.emit();
     if (q.usedMs - q.budgetFrom >= this.budgetMs) {
-      q.waiting = 'budget';
-      return this.emit();
+      const left = estimate(q.samples, span(this.spec.walk?.(q.request) ?? q.window));
+      if (q.graced || left === null || left >= GRACE_MS) {
+        q.waiting = 'budget';
+        return this.emit();
+      }
+      q.graced = true;
+      q.budgetFrom = q.usedMs - this.budgetMs + GRACE_MS;
     }
     this.send();
   }

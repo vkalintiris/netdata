@@ -1,6 +1,6 @@
 // The conditions of the query bar (design 3.2): the chips, and one input that builds a condition from a
 // field name, an operator and values. Everything works from the keyboard: arrows move, Enter picks,
-// Escape cancels, Backspace in an empty input steps back (and from an empty draft edits the last chip).
+// Escape closes the list, then drops the draft; Backspace in an empty input steps back (and from an empty draft edits the last chip).
 // The chips take at most two rows and then scroll inside their box, so that many conditions never push the
 // page down; the completion list is drawn above the page, under the input.
 
@@ -62,7 +62,7 @@ const QUERY_KEYS: readonly Shortcut[] = [
   { keys: ['ArrowUp', 'ArrowDown'], label: 'Move between the offered names, operators and values', scope: 'query' },
   { keys: ['Enter'], label: 'Take the offered item; add the value', scope: 'query' },
   { keys: ['Backspace'], label: 'In an empty box: step back, or edit the last condition', scope: 'query' },
-  { keys: ['Escape'], label: 'Drop the condition being written', scope: 'query' },
+  { keys: ['Escape'], label: 'Close the list of choices; again: drop the condition being written', scope: 'query' },
 ];
 
 const PLACEHOLDER: Record<Draft['stage'], string> = {
@@ -93,9 +93,9 @@ export function ConditionBuilder({
   const draftRef = useRef<Draft>(EMPTY_DRAFT);
   const editingRef = useRef<Condition | null>(null);
   const [editing, setEditingState] = useState<Condition | null>(null);
-  // An option the user moved to with the arrows; `null` is the default: none until the user types (then the
-  // first option while choosing a field or an operator), and none for values, where Enter takes the typed
-  // text. So a second Enter after a condition was added starts nothing by itself.
+  // An option the user moved to with the arrows; `null` is the default: the first operator while choosing
+  // one, the first option once something is typed for a field or a value, and none at the start of a new
+  // condition (the field step, nothing typed), so a second Enter after a condition was added does nothing.
   const movedRef = useRef<number | null>(null);
   const [moved, setMoved] = useState<number | null>(null);
   const [open, setOpen] = useState(false);
@@ -167,7 +167,8 @@ export function ConditionBuilder({
   const activeOf = (d: Draft, opts: Option[], m: number | null): number | null => {
     const pickable = pickableOf(opts);
     if (m !== null && pickable.includes(m)) return m;
-    return d.stage !== 'value' && d.text !== '' && pickable.length > 0 ? pickable[0]! : null;
+    if (pickable.length === 0) return null;
+    return d.stage === 'op' || d.text !== '' ? pickable[0]! : null;
   };
   const activeIndex = activeOf(draft, options, moved);
 
@@ -256,17 +257,22 @@ export function ConditionBuilder({
         return move(-1);
       case 'Enter': {
         e.preventDefault();
-        // For values, Enter takes the typed text unless the user moved to an option with the arrows.
-        if (d.stage === 'value' && movedRef.current === null) return commit(d);
         const o = current !== null ? opts[current] : undefined;
+        // For values, Enter adds the condition: with the highlighted value (the typed text or the first
+        // suggestion), or with what is chosen when nothing is typed. An option the user moved to with the
+        // arrows is picked as a click picks it (a set's value is chosen, and the condition waits for more).
+        if (d.stage === 'value' && movedRef.current === null) return commit(d, o && o.kind === 'value' ? o.value : undefined);
         if (o) return pick(o);
         return;
       }
       case 'Escape':
-        if (d !== EMPTY_DRAFT || open) {
+        // The first Escape closes the list; with the list closed, it drops the draft.
+        if (open) {
+          e.preventDefault();
+          setOpen(false);
+        } else if (d !== EMPTY_DRAFT) {
           e.preventDefault();
           reset();
-          setOpen(false);
         }
         return;
       case 'Backspace': {
@@ -352,6 +358,20 @@ export function ConditionBuilder({
                   </span>
                 ))
               : null}
+            <button
+              type="button"
+              className="px-0.5 text-muted hover:text-fg"
+              aria-label="Drop this condition"
+              title="Drop this condition"
+              data-testid="draft-drop"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                reset();
+                input.current?.focus();
+              }}
+            >
+              ×
+            </button>
           </span>
         ) : null}
 

@@ -9,10 +9,10 @@ import { openListAt, zoomAsHistoryStep } from '../../state/actions';
 import { useQuery } from '../../state/query';
 import { useShortcuts, type Shortcut } from '../../state/keys';
 import { useStatsTimeline } from '../../state/stats';
-import { useAddress, useOwnParams } from '../../state/store';
+import { addressStore, useAddress, useOwnParams } from '../../state/store';
 import { anchorFor, zoomRange } from './actions';
 import { ByPicker } from './ByPicker';
-import { edgesOf, timelineStep } from './grid';
+import { edgesOf, timelineStep, type Edge } from './grid';
 import { useGrid, useWidth } from './hooks';
 import { Legend, Swatch } from './Legend';
 import { buildModel, shown, TOP_CHOICES } from './model';
@@ -66,6 +66,7 @@ export function Chart() {
     },
     [model, order],
   );
+  const onRow = useCallback((span: Edge) => openListAt(anchorFor(span, order)), [order]);
   const onZoom = useCallback(
     (a: number, b: number) => {
       const r = zoomRange(a, b, win);
@@ -117,10 +118,6 @@ export function Chart() {
       }}
     >
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <span className="text-xs text-muted">Matches</span>
-        <span className="text-lg font-semibold tabular-nums" data-testid="chart-total">
-          {totalWords(total, s, win, covered)}
-        </span>
         <ByPicker by={own.by === '' ? 'level' : own.by} onPick={(key) => setOwn({ by: key })} />
         {by !== undefined && by !== 'level' && model?.series.some((sr) => sr.kind === 'value') ? (
           <div className="flex overflow-hidden rounded border border-line text-xs" role="group" aria-label="Values shown">
@@ -131,7 +128,12 @@ export function Chart() {
             ))}
           </div>
         ) : null}
-        {model ? <TableView model={model} zone={zone} window={win} by={by} onBar={onBar} /> : null}
+        {model ? <TableView model={model} zone={zone} window={win} by={by} onRow={onRow} /> : null}
+        {/* After the controls: a count that grows ("… in the newest 2 of 6 hours") moves none of them. */}
+        <span className="text-xs text-muted">Matches</span>
+        <span className="text-lg font-semibold tabular-nums" data-testid="chart-total">
+          {totalWords(total, s, win, covered)}
+        </span>
         {model ? <Legend model={model} by={by} top={top} onMenuClosed={() => (keepFocus.current = true)} /> : null}
       </div>
       {model?.overlap && by !== undefined ? (
@@ -182,7 +184,7 @@ export function Chart() {
                   ) : null,
                 )
               : null}
-            {barNotes(hovered, hover.index, model.bars.length).map((n) => (
+            {barNotes(hovered, hover.index, model.bars.length, v.settledBefore === null ? null : addressStore().now() / 1000 - v.settledBefore).map((n) => (
               <div key={n} className="text-muted">
                 {n}
               </div>

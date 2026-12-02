@@ -55,6 +55,8 @@ export function endWords(end: End, p: Progress, kind: Sink['kind']): string {
       return `Complete: every matching record, ${what}, ${saved}.`;
     case 'stopped':
       return `Stopped by you: the file is partial. ${what} ${saved}.`;
+    case 'count':
+      return `Done: the first ${what}, as asked, ${saved}. More records match.`;
     case 'ceiling':
       return `Stopped at the ceiling of ${end.which === 'rows' ? `${num(CEILINGS[kind].rows)} rows` : bytesWords(CEILINGS[kind].bytes)}: the file is partial. ${what} ${saved}. Narrow the range or the conditions to get the rest.`;
     case 'failed':
@@ -70,6 +72,8 @@ export function endNotice(end: End, p: Progress): string {
       return `Download complete: ${rows}.`;
     case 'stopped':
       return `Download stopped: ${rows}, the file is partial.`;
+    case 'count':
+      return `Download done: the first ${rows}, as asked.`;
     case 'ceiling':
       return `Download stopped at its ceiling: ${rows}, the file is partial.`;
     case 'failed':
@@ -78,10 +82,11 @@ export function endNotice(end: End, p: Progress): string {
 }
 
 /** The time left (rows at the rate so far, or roughly the range still to walk), and the ceiling the file will stop at. */
-export function leftWordsOf(left: TimeLeft | null, p: Progress, kind: Sink['kind']): string {
+export function leftWordsOf(left: TimeLeft | null, p: Progress, kind: Sink['kind'], asked: number | null = null): string {
   if (left === null) return 'time left: not known yet';
   const time = left.rough ? `${leftWords(left.ms)}, judged from the part of the range walked so far` : leftWords(left.ms);
   if (!left.stopsAt) return time;
+  if (asked !== null && left.stopsAt.which === 'rows' && asked <= CEILINGS[kind].rows) return `${time}, for the first ${num(asked)} rows asked.`;
   const c = CEILINGS[kind];
   const which = left.stopsAt.which === 'rows' ? `the ceiling of ${num(c.rows)} rows` : `the ceiling of ${bytesWords(c.bytes)}`;
   const perRow = left.stopsAt.which === 'bytes' ? ` (about ${num(left.stopsAt.rows)} rows at ${bytesWords(p.bytes / p.rows)} a row so far)` : '';

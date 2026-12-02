@@ -30,6 +30,7 @@ export function PartStatus({
   ownUncounted = true,
   scope = 'counted',
   saidElsewhere = [],
+  quietWhenDone = false,
   testid,
 }: {
   view: StatusView;
@@ -46,6 +47,8 @@ export function PartStatus({
   scope?: IssueScope;
   /** Issues another part of the page already says in the same words (the chart's line): not repeated here. */
   saidElsewhere?: readonly Issue[];
+  /** No "complete" word: the caller says beside it that the result is cut, and "complete" would contradict it. */
+  quietWhenDone?: boolean;
   testid: string;
 }) {
   const s = view.state;
@@ -82,7 +85,7 @@ export function PartStatus({
       action = s.waiting !== null ? { label: 'Continue', run: view.continue } : { label: 'Stop', run: view.stop };
       break;
     case 'complete':
-      words = 'complete';
+      words = quietWhenDone ? null : 'complete';
       break;
     case 'incomplete':
       words = 'incomplete';

@@ -3,7 +3,7 @@
 // search of the table, and what the answer cannot attribute to a listed service.
 
 import { BY_BUCKETS_MAX, type Bucket, type Condition, type Seconds, type TimelineAnswer, type Window } from '../../api/wire';
-import { STEPS } from '../../lib/time';
+import { formatSeconds, STEPS, zoneLabel, type Zone } from '../../lib/time';
 
 export { SERVICE_KEY } from '../../lib/row';
 
@@ -203,4 +203,15 @@ export function levelColumns(timeline: TimelineAnswer | null, w: Window): { colu
     }
   }
   return { columns: n, series, totals };
+}
+
+/** The ends of the small charts' time axis: times of day, with the date when the range spans days, the zone at the end. */
+export function axisEnds(w: { after: number; before: number }, zone: Zone, compact = false): { start: string; end: string } {
+  const date = w.before - w.after >= 86_400;
+  // Compact (a column 144 px wide): minutes, and the month and day when the range spans days.
+  const at = (s: number) => {
+    const full = formatSeconds(s, zone, { date });
+    return compact ? (date ? full.slice(5, 16) : full.slice(0, 5)) : full;
+  };
+  return { start: at(w.after), end: compact ? at(w.before) : `${at(w.before)} ${zoneLabel(zone, w.before * 1000)}` };
 }

@@ -26,6 +26,7 @@ import {
   servicesGrid,
   sortServices,
   uncountedColumns,
+  axisEnds,
   type ServiceRow,
   type SortDir,
   type SortKey,
@@ -70,6 +71,7 @@ const DEFAULT_DIR: Record<SortKey, SortDir> = { volume: 'desc', name: 'asc', err
 export function ServicesView() {
   const query = useQuery();
   const { zone } = useAddress();
+  const axis = useMemo(() => axisEnds(query, zone, true), [query, zone]);
   const narrow = useNarrow();
   const timeline = useMemo(() => ({ ...servicesGrid(query, offsetSeconds(zone, query.before * 1000)), by: SERVICE_KEY }), [query, zone]);
   const v = useStatsTimeline(timeline);
@@ -224,8 +226,11 @@ export function ServicesView() {
             </button>
           </span>
           {!cols.narrow ? (
-            <span role="columnheader" className="ml-2 w-36">
-              Over time
+            <span role="columnheader" className="ml-2 flex w-36 justify-between tabular-nums" title={`Over time: ${axis.start} to ${axis.end}`} data-testid="services-axis">
+              <span className="sr-only">Over time: </span>
+              <span>{axis.start}</span>
+              <span className="sr-only"> to </span>
+              <span>{axis.end}</span>
             </span>
           ) : null}
           <span role="columnheader" className="w-24" aria-label="Logs" />
