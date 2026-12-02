@@ -88,6 +88,13 @@ pub struct Stats {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TimelineCounts {
+    /// With `by`: the listed values, most matches in the call first, then by
+    /// value; then `None` when a slot holds records without the field. A
+    /// value longer than [`crate::suggest::DISPLAY_MAX_BYTES`] is cut there,
+    /// and values sharing a cut text are one series, counted together.
+    pub series: Vec<Option<String>>,
+    /// The indices in `series` of cut texts.
+    pub cut_series: Vec<usize>,
     /// The slots with a match, in time order.
     pub buckets: Vec<BucketCounts>,
     /// `by` had more values than `by_limit`: the buckets carry `unlisted`.
@@ -103,10 +110,9 @@ pub struct BucketCounts {
     pub start: u32,
     pub end: u32,
     pub count: u64,
-    /// With `by`: the listed values with a match here, in listing order
-    /// (most matches in the call first, then by value), then `None` for the
-    /// records without the field.
-    pub by: Vec<(Option<String>, u64)>,
+    /// With `by`: the series with a match here, by index in
+    /// [`TimelineCounts::series`], in its order.
+    pub by: Vec<(usize, u64)>,
     /// The records of parts where the `by` field could not be counted.
     pub uncounted: u64,
     /// The summed counts of the values not listed.
@@ -131,8 +137,12 @@ pub enum KeyValues {
         matches: u64,
         /// Those of them without the key.
         null: u64,
-        /// Most first, then by value; at most `values_limit`.
+        /// Most first, then by value; at most `values_limit`. A value longer
+        /// than [`crate::suggest::DISPLAY_MAX_BYTES`] is cut there, and values
+        /// sharing a cut text are one entry, counted together.
         values: Vec<(String, u64)>,
+        /// The indices in `values` of cut texts.
+        cut: Vec<usize>,
         truncated: bool,
         uncounted: Option<Uncounted>,
     },
@@ -833,33 +843,67 @@ fn by_count_then_value(a: &(String, u64), b: &(String, u64)) -> std::cmp::Orderi
     b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0))
 }
 
+/// The texts an answer shows of `values`: each cut at
+/// [`crate::suggest::DISPLAY_MAX_BYTES`], those sharing a text merged by
+/// `merge`, with whether any of them was cut.
+fn shown<T>(values: HashMap<String, T>, merge: impl Fn(&mut T, T)) -> HashMap<String, (T, bool)> {
+    let mut out: HashMap<String, (T, bool)> = HashMap::with_capacity(values.len());
+    for (value, counts) in values {
+        let (text, cut) = crate::suggest::display_text(&value);
+        match out.get_mut(text) {
+            Some((into, was_cut)) => {
+                merge(into, counts);
+                *was_cut |= cut;
+            }
+            None => {
+                out.insert(text.to_string(), (counts, cut));
+            }
+        }
+    }
+    out
+}
+
 /// The answer from what the workers counted.
 fn finish(acc: Acc, query: &StatsQuery, shared: &Shared) -> Stats {
     let timeline = shared.slots.as_ref().map(|slots| {
+        let series = shown(acc.series, merge_slots);
         // The listed values: the most matches in this call, then by value.
-        let mut totals: Vec<(String, u64)> = Vec::with_capacity(acc.series.len());
-        for (value, per_slot) in &acc.series {
+        let mut totals: Vec<(String, u64)> = Vec::with_capacity(series.len());
+        for (value, (per_slot, _)) in &series {
             totals.push((value.clone(), per_slot.values().sum()));
         }
         totals.sort_by(by_count_then_value);
         let cut = totals.len() > query.by_limit;
         let mut unlisted = PerSlot::new();
         for (value, _) in totals.iter().skip(query.by_limit) {
-            merge_slots(&mut unlisted, acc.series[value].clone());
+            merge_slots(&mut unlisted, series[value].0.clone());
         }
         totals.truncate(query.by_limit);
+
+        let mut listed = Vec::with_capacity(totals.len() + 1);
+        let mut cut_series = Vec::new();
+        for (value, _) in &totals {
+            if series[value].1 {
+                cut_series.push(listed.len());
+            }
+            listed.push(Some(value.clone()));
+        }
+        let null_series = listed.len();
+        if !acc.null.is_empty() {
+            listed.push(None);
+        }
 
         let mut buckets = Vec::new();
         for (&slot, &count) in &acc.counts {
             let (start, end) = slots.bounds(slot);
             let mut by = Vec::new();
-            for (value, _) in &totals {
-                if let Some(&c) = acc.series[value].get(&slot) {
-                    by.push((Some(value.clone()), c));
+            for (i, (value, _)) in totals.iter().enumerate() {
+                if let Some(&c) = series[value].0.get(&slot) {
+                    by.push((i, c));
                 }
             }
             if let Some(&c) = acc.null.get(&slot) {
-                by.push((None, c));
+                by.push((null_series, c));
             }
             buckets.push(BucketCounts {
                 start,
@@ -875,6 +919,8 @@ fn finish(acc: Acc, query: &StatsQuery, shared: &Shared) -> Stats {
             files: acc.uncounted_files.len() as u64,
         });
         TimelineCounts {
+            series: listed,
+            cut_series,
             buckets,
             cut,
             uncounted,
@@ -895,15 +941,26 @@ fn finish(acc: Acc, query: &StatsQuery, shared: &Shared) -> Stats {
             });
             continue;
         }
-        let mut list: Vec<(String, u64)> = found.counts.into_iter().collect();
+        let counts = shown(found.counts, |into, n| *into += n);
+        let mut list: Vec<(String, u64)> = Vec::with_capacity(counts.len());
+        for (value, (n, _)) in &counts {
+            list.push((value.clone(), *n));
+        }
         list.sort_by(by_count_then_value);
         let truncated = list.len() > query.values_limit;
         list.truncate(query.values_limit);
+        let mut cut = Vec::new();
+        for (i, (value, _)) in list.iter().enumerate() {
+            if counts[value].1 {
+                cut.push(i);
+            }
+        }
         values.push(KeyValues::Counted {
             key: key.clone(),
             matches: found.matches,
             null: found.null,
             values: list,
+            cut,
             truncated,
             uncounted: (!found.uncounted_files.is_empty()).then_some(uncounted),
         });

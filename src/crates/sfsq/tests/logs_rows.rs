@@ -642,3 +642,131 @@ fn under_a_tiny_budget_the_parts_of_a_question_join() {
         assert_eq!(rows, whole_ids, "{direction:?}");
     }
 }
+
+/// Flip the first byte of every chunk of the sealed file at `path` whose id
+/// starts with `prefix`, so that reading it fails its checksum.
+fn damage(path: &Path, prefix: &[u8; 2]) {
+    let mut bytes = std::fs::read(path).unwrap();
+    let num_chunks = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
+    let mut offsets = Vec::new();
+    let toc =
+        chunk_file::Toc::parse(&bytes, chunk_file::container::HEADER_SIZE, num_chunks).unwrap();
+    for chunk in toc.iter() {
+        if chunk.id[..2] == prefix[..] {
+            offsets.push(chunk.offset as usize);
+        }
+    }
+    assert!(!offsets.is_empty(), "the file has a chunk {prefix:?}");
+    for offset in offsets {
+        bytes[offset] ^= 0xff;
+    }
+    std::fs::write(path, bytes).unwrap();
+}
+
+/// A file whose rows cannot be read once the walk chose them (its stream
+/// batches, or the dictionary of its high-class field, fail their
+/// checksums) leaves the page, which names it and holds the other files'
+/// rows in order; the question moves past it to its end, and its parts join.
+#[test]
+fn a_file_whose_rows_cannot_be_read_leaves_the_page() {
+    // Five sealed files of a minute each, 1,200 records over seconds 0 to 3:
+    // `attributes.n` is high-class in each, and a second holds more rows
+    // than a page.
+    let make = || {
+        let dir = tempfile::tempdir().unwrap();
+        let mut wals = Vec::new();
+        for k in 0..5 {
+            let mut frame = Vec::new();
+            for r in 0..1_200 {
+                frame.push((MINUTE0 + 60 * k + r / 300) * NS + r % 300);
+            }
+            wals.push(write_wal(
+                &dir.path().join(format!("m{k}")),
+                0x200 + k as u128,
+                &[frame],
+                &|_| false,
+            ));
+        }
+        for wal in &wals {
+            wal.source(None, dir.path());
+        }
+        (dir, wals)
+    };
+    const BROKEN: usize = 2;
+    let window = MINUTE0 as u32..(MINUTE0 + 60 * 5) as u32;
+
+    let mut walked = BTreeMap::new();
+    let mut expected = BTreeMap::new();
+    for chunk in [b"SB", b"HF"] {
+        let (dir, wals) = make();
+        damage(
+            &dir.path().join(wals[BROKEN].file.to_filename("sfst")),
+            chunk,
+        );
+        let files: Vec<FileDesc> = wals.iter().map(|w| w.desc(true)).collect();
+        let mut readable = Vec::new();
+        for (k, wal) in wals.iter().enumerate() {
+            if k != BROKEN {
+                readable.extend(wal.expected().into_iter().map(|(id, _)| id));
+            }
+        }
+        readable.sort();
+        for direction in [Direction::Backward, Direction::Forward] {
+            let name = (
+                String::from_utf8_lossy(chunk).to_string(),
+                direction == Direction::Forward,
+            );
+            let mut want = readable.clone();
+            if direction == Direction::Backward {
+                want.reverse();
+            }
+            // The rows, the files named, whether the parts joined, and whether
+            // the question ended.
+            expected.insert(name.clone(), (want, vec![BROKEN], true, true));
+
+            let mut rows = Vec::new();
+            let mut named = Vec::new();
+            let mut joined = true;
+            let mut ended = false;
+            let mut after = None;
+            let mut call_window = window.clone();
+            // A page moves at least one identity: more calls than records is
+            // a walk that stopped moving.
+            for _ in 0..6_000 {
+                let query = RowsQuery {
+                    plan: plan(&window, false),
+                    window: call_window.clone(),
+                    direction,
+                    anchor: None,
+                    after,
+                    limit: 100,
+                };
+                let (page, _) = call(&files, &|i| wals[i].source(None, dir.path()), query, false);
+                for row in &page.rows {
+                    rows.push(row.id);
+                }
+                for (i, _) in &page.rows_failed {
+                    if !named.contains(i) {
+                        named.push(*i);
+                    }
+                }
+                let reaches = match direction {
+                    Direction::Backward => page.covered.end == call_window.end,
+                    Direction::Forward => page.covered.start == call_window.start,
+                };
+                joined &= reaches;
+                if page.complete {
+                    ended = true;
+                    break;
+                }
+                after = page.ends_at;
+                call_window = match direction {
+                    Direction::Backward => window.start..page.covered.start,
+                    Direction::Forward => page.covered.end..window.end,
+                };
+            }
+            walked.insert(name, (rows, named, joined, ended));
+        }
+    }
+    assert_eq!(walked, expected);
+}

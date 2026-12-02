@@ -246,7 +246,9 @@ pub(crate) async fn check(
             *added += unlisted;
             let entry = new_slots.entry(slot).or_default();
             for pair in bucket["by"].as_array().into_iter().flatten() {
-                let value = pair[0].as_str().map(str::to_string);
+                // A pair names its series by index in the timeline's list.
+                let series = pair[0].as_u64().unwrap_or(u64::MAX) as usize;
+                let value = v["timeline"]["series"][series].as_str().map(str::to_string);
                 let count = pair[1].as_u64().unwrap_or_default();
                 *entry.entry(value).or_insert(0) += count;
                 *added += count;

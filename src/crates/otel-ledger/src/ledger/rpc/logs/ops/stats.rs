@@ -2,7 +2,9 @@
 //! ([`sfsq::logs::Stats`]): the timeline's buckets, the values per key and
 //! the `uncounted` issues.
 
-use super::wire::{BucketWire, Issue, StatsRequest, TimelineWire, ValuesWire};
+use super::wire::{
+    BucketWire, Issue, STATS_VALUES_KEY_BYTES, StatsRequest, TimelineWire, ValuesWire,
+};
 
 /// The sections of a `stats` answer and its `uncounted` issues.
 pub(super) struct Built {
@@ -40,6 +42,8 @@ pub(super) fn build(request: &StatsRequest, stats: sfsq::logs::Stats) -> Built {
                 step: asked.step,
                 origin: asked.origin,
                 by: asked.by.clone(),
+                series: by_asked.then_some(counted.series),
+                cut: counted.cut_series,
                 buckets,
             })
         }
@@ -54,16 +58,24 @@ pub(super) fn build(request: &StatsRequest, stats: sfsq::logs::Stats) -> Built {
                     key,
                     matches,
                     null,
-                    values,
-                    truncated,
+                    mut values,
+                    mut cut,
+                    mut truncated,
                     uncounted,
                 } => {
+                    let fit = fitting(&values);
+                    if fit < values.len() {
+                        values.truncate(fit);
+                        cut.retain(|&i| i < fit);
+                        truncated = true;
+                    }
                     let wire = ValuesWire::Countable {
                         key: key.clone(),
                         countable: true,
                         matches,
                         null,
                         values,
+                        cut,
                         truncated,
                     };
                     (key, uncounted, wire)
@@ -99,4 +111,21 @@ pub(super) fn build(request: &StatsRequest, stats: sfsq::logs::Stats) -> Built {
         values,
         issues,
     }
+}
+
+/// How many of `values`, from the first, fit [`STATS_VALUES_KEY_BYTES`] as
+/// a serialized list: its opening bracket, then each entry with the comma
+/// or the bracket after it.
+pub(super) fn fitting(values: &[(String, u64)]) -> usize {
+    let mut bytes = 1;
+    for (i, value) in values.iter().enumerate() {
+        bytes += serde_json::to_vec(value)
+            .expect("serializing a value and its count to work")
+            .len()
+            + 1;
+        if bytes > STATS_VALUES_KEY_BYTES {
+            return i;
+        }
+    }
+    values.len()
 }

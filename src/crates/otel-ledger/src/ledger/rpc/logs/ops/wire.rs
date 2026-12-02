@@ -57,14 +57,51 @@ pub(crate) const STATS_VALUES_KEYS_MAX: usize = 32;
 /// The most values of `timeline.by` a `stats` answer lists; the others are
 /// summed per bucket as `unlisted`.
 pub(crate) const STATS_BY_VALUES_MAX: usize = 200;
+/// The most buckets times [`STATS_BY_VALUES_MAX`] a timeline with `by` may
+/// ask: 2,000 buckets. A page asks a few hundred.
+pub(crate) const STATS_CELLS_MAX: u64 = 400_000;
 /// The most values a `stats` answer lists per key of `values`.
 pub(crate) const STATS_VALUES_MAX: usize = 1_000;
+/// The most bytes one key's list of values takes in a `stats` answer, as
+/// serialized; past it the list is cut as at [`STATS_VALUES_MAX`]. A
+/// thousand values of up to 256 bytes can pass it only when their text is
+/// escaped (control characters take six bytes each).
+pub(crate) const STATS_VALUES_KEY_BYTES: usize = 128 * 1024;
 pub(crate) const FIELDS_LIMIT_DEFAULT: usize = 1_000;
 pub(crate) const FIELDS_LIMIT_MAX: usize = 50_000;
 pub(crate) const SUGGEST_LIMIT_DEFAULT: usize = 50;
 pub(crate) const SUGGEST_LIMIT_MAX: usize = 200;
+/// The most conditions a `where` holds. Each `regex` or `contains` one is a
+/// compiled program of up to about 12 MiB that every worker reading a file
+/// builds; a page asks a handful.
+pub(crate) const CONDITIONS_MAX: usize = 64;
 /// The version of [`Next`]; a continuation of another version is refused.
 pub(crate) const NEXT_VERSION: u32 = 1;
+/// The most files a continuation asks one call to take: what the server
+/// writes into `next.files` at most, and what a `next` it is sent back is
+/// clamped to.
+pub(crate) const MAX_FILES_PER_CALL: usize = 65_536;
+
+// The largest answer of each operation under these limits, against the
+// link's 16 MiB (`otel_bridge::IPC_MAX_MESSAGE_SIZE`); `status` adds a few
+// KiB besides (its issues name one file each, with a count):
+//
+// - rows: at most `max_bytes`, 8 MiB, counted as serialized; the first row
+//   alone is cut further until it fits.
+// - stats: 14.7 MiB with every count at its largest (20 digits) and every
+//   text escaped at six bytes a byte (the test
+//   `the_largest_stats_answer_fits_the_link`): with `by`, 2,000 buckets of
+//   201 series (10.4 MiB), the series' names cut at 256 bytes (0.3 MiB);
+//   `values` 32 keys of 128 KiB (4 MiB); and the keys and `by` as the
+//   request gives them, each twice (in its section and in an `uncounted`
+//   issue; keys of 250 bytes in the test). Without `by`, 10,000 buckets
+//   take 1.4 MiB.
+// - fields: 50,000 names of about 130 bytes each besides the name, which is
+//   the data's own and not cut: 6.2 MiB plus the names, so names of more
+//   than about 200 bytes on average can pass the link.
+// - suggest: 200 values cut at 256 bytes: under 0.4 MiB.
+// - record: one record whole, as the data holds it, no value cut: its size
+//   is the record's own (six times its bytes at worst once escaped).
 
 // ── Errors ──────────────────────────────────────────────────────────
 
@@ -246,9 +283,11 @@ pub(crate) struct Next {
     /// the direction).
     pub(crate) query: String,
     /// `rows`: the identity of the last row of the page before (its id
-    /// text). The call starts after it, exclusive, in the request's
-    /// direction, whatever anchor the request still holds; with an anchor
-    /// further along, that one. Absent when the page before ended on no row.
+    /// text), or past it that of a row the page left out with a file whose
+    /// rows could not be read. The call starts after it, exclusive, in the
+    /// request's direction, whatever anchor the request still holds; with an
+    /// anchor further along, that one. Absent when the page before ended on
+    /// no row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) at: Option<String>,
     /// The start of the part still to answer, when it is not the query's
@@ -295,7 +334,7 @@ impl Next {
     }
 
     fn validate(value: &Value, at: &str, expected: Expected<'_>) -> Result<Next, WireError> {
-        let next: Next = serde_json::from_value(value.clone()).map_err(|e| {
+        let mut next: Next = serde_json::from_value(value.clone()).map_err(|e| {
             WireError::new(
                 "invalid_next",
                 at,
@@ -320,6 +359,9 @@ impl Next {
         if next.files == 0 {
             return refuse("`next` takes no files");
         }
+        // The token is the client's: it bounds a call no more than the
+        // server would.
+        next.files = next.files.min(MAX_FILES_PER_CALL);
         if let Some(text) = &next.at {
             let at_pointer = format!("{at}/at");
             if expected.op != Op::Rows {
@@ -606,6 +648,13 @@ fn conditions(
     let at = fields.path(key);
     let mut out = Vec::new();
     if let Some(items) = fields.optional_array(key)? {
+        if items.len() > CONDITIONS_MAX {
+            return Err(WireError::new(
+                "out_of_range",
+                at,
+                format!("`{key}` takes at most {CONDITIONS_MAX} conditions"),
+            ));
+        }
         for (i, item) in items.iter().enumerate() {
             out.push(condition(item, &format!("{at}/{i}"))?);
         }
@@ -928,12 +977,24 @@ fn parse_stats(fields: &mut Fields<'_>) -> Result<StatsRequest, WireError> {
             };
             t.finish()?;
             let width = u64::from(query.window.end - query.window.start);
-            if width.div_ceil(u64::from(step)) > STATS_BUCKETS_MAX {
+            let buckets = width.div_ceil(u64::from(step));
+            if buckets > STATS_BUCKETS_MAX {
                 return Err(WireError::new(
                     "out_of_range",
                     step_at,
                     format!(
                         "the window would have more than {STATS_BUCKETS_MAX} buckets of this step"
+                    ),
+                ));
+            }
+            // Each bucket of a timeline by a key can list every series.
+            let by_buckets_max = STATS_CELLS_MAX / STATS_BY_VALUES_MAX as u64;
+            if by.is_some() && buckets > by_buckets_max {
+                return Err(WireError::new(
+                    "out_of_range",
+                    step_at,
+                    format!(
+                        "with `by`, the window would have more than {by_buckets_max} buckets of this step"
                     ),
                 ));
             }
@@ -1124,7 +1185,9 @@ pub(crate) struct RemainingWire {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum Issue {
-    /// Files that could not be read.
+    /// Files that could not be read. In `rows` also the files whose rows
+    /// could not be read once chosen for the page: their rows are left out,
+    /// and every page that would have held some of them names them.
     SourceFailed { files: u64, detail: String },
     /// Records that matched but could not be attributed to a value of
     /// `key`, in the `section` of a `stats` answer (`timeline` or
@@ -1247,10 +1310,10 @@ pub(crate) struct BucketWire {
     pub(crate) start: u32,
     pub(crate) end: u32,
     pub(crate) count: u64,
-    /// With `timeline.by`: the listed values with a match in the bucket,
-    /// then `null` for the records without the field.
+    /// With `timeline.by`: the series with a match in the bucket, each by
+    /// its index in the timeline's `series`, with its count.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) by: Option<Vec<(WireValue, u64)>>,
+    pub(crate) by: Option<Vec<(usize, u64)>>,
     /// Present on every bucket when some file of the call could not count
     /// `by`: its records in the bucket.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1267,6 +1330,16 @@ pub(crate) struct TimelineWire {
     pub(crate) origin: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) by: Option<String>,
+    /// With `by`: the values the buckets count, most matches in the call
+    /// first, then by value; then `null`, for the records without the
+    /// field, when a bucket holds some. Each text once: a value longer than
+    /// 256 bytes is cut there, and values sharing a cut text are one series.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) series: Option<Vec<WireValue>>,
+    /// The indices in `series` of texts cut at 256 bytes: the start of at
+    /// least one longer value, which an `in` cannot name.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) cut: Vec<usize>,
     /// Buckets with a zero count are left out.
     pub(crate) buckets: Vec<BucketWire>,
 }
@@ -1283,8 +1356,13 @@ pub(crate) enum ValuesWire {
         matches: u64,
         /// Those of them without the key.
         null: u64,
-        /// Most first, then by value.
+        /// Most first, then by value; each text once, as `series` is.
         values: Vec<(String, u64)>,
+        /// The indices in `values` of texts cut at 256 bytes.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        cut: Vec<usize>,
+        /// More values than listed: past [`STATS_VALUES_MAX`] or
+        /// [`STATS_VALUES_KEY_BYTES`].
         truncated: bool,
     },
     NotCountable {

@@ -64,3 +64,5 @@ treight = { workspace = true }
 # flattened into trace frames) to cover the chunk/tail resolution path.
 ng-flatten = { workspace = true }
 opentelemetry-proto = { workspace = true }
+# The operations' tests damage one chunk of a sealed file.
+chunk-file = { workspace = true }
