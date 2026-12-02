@@ -1,6 +1,7 @@
-// The page's shortcuts (design 3.10): the keys the page itself handles (registered in `state/keys.ts` like
-// every feature's), and the keys of the features that do not register theirs yet, collected from their code.
-// Page keys are single characters without modifiers and never act while the user types.
+// The page's shortcuts (design 3.10): the keys the page itself handles, registered in `state/keys.ts` like
+// every feature's: its single keys, its saved searches, and the keys of the shared menus and dialogs, which
+// the page describes for them. Page keys are single characters without modifiers and never act while the
+// user types.
 
 import type { Scope, Shortcut } from '../../state/keys';
 
@@ -36,33 +37,29 @@ export const PAGE_SHORTCUTS: readonly PageShortcut[] = [
   { keys: ['y'], label: 'Copy a link to this view', scope: 'page', action: 'link' },
 ];
 
-/**
- * What the features handle while they have the focus, from their code. The sheet shows an entry only while no
- * registered shortcut of the same scope shares one of its keys, so a feature that registers replaces it.
- */
-export const FEATURE_SHORTCUTS: readonly Shortcut[] = [
-  { keys: ['↑', '↓'], label: 'Move the cursor by a row', scope: 'list' },
-  { keys: ['Page Up', 'Page Down'], label: 'Move the cursor by a screen', scope: 'list' },
-  { keys: ['Home', 'End'], label: 'First or last loaded row', scope: 'list' },
-  { keys: ['Enter'], label: 'Open the record of the row', scope: 'list' },
-  { keys: ['←', '→'], label: 'Move between the values of the row', scope: 'list' },
-  { keys: ['Shift+F10', 'Menu'], label: "Open the value's menu", scope: 'list' },
-  { keys: ['↑', '↓'], label: 'Previous or next record', scope: 'record' },
-  { keys: ['↑', '↓', 'Home', 'End'], label: 'Move between fields', scope: 'fields' },
-  { keys: ['Enter'], label: 'Open or close the field', scope: 'fields' },
-  { keys: ['↑', '↓'], label: 'Move between the offered names, operators and values', scope: 'query' },
-  { keys: ['Enter'], label: 'Take the offered item; add the value', scope: 'query' },
-  { keys: ['Backspace'], label: 'In an empty box: step back, or edit the last condition', scope: 'query' },
-  { keys: ['Escape'], label: 'Drop the condition being written', scope: 'query' },
-  { keys: ['Enter'], label: 'Search the text', scope: 'text' },
-  { keys: ['Escape'], label: 'Undo the typing', scope: 'text' },
-  { keys: ['Enter'], label: 'Take the first field found', scope: 'chart' },
-  { keys: ['↑', '↓', 'Enter'], label: 'Choose in a menu; a letter jumps to an item', scope: 'menu' },
+/** The saved searches (the page's own), and the shared menus and dialogs, as the page registers them. */
+export const OTHER_SHORTCUTS: readonly Shortcut[] = [
+  { keys: ['ArrowUp', 'ArrowDown', 'Enter'], label: 'Choose in a menu; a letter jumps to an item', scope: 'menu' },
   { keys: ['Escape'], label: 'Close the menu, panel or dialog', scope: 'dialog' },
-  { keys: ['↑', '↓'], label: 'Move between saved searches', scope: 'saved' },
+  { keys: ['ArrowUp', 'ArrowDown'], label: 'Move between saved searches', scope: 'saved' },
   { keys: ['F2'], label: 'Rename the saved search', scope: 'saved' },
   { keys: ['Delete'], label: 'Delete the saved search', scope: 'saved' },
 ];
+
+/** Keys as people read them: `ArrowDown` is ↓, `PageDown` is Page Down. */
+const KEY_WORDS: Record<string, string> = {
+  ArrowUp: '↑',
+  ArrowDown: '↓',
+  ArrowLeft: '←',
+  ArrowRight: '→',
+  PageUp: 'Page Up',
+  PageDown: 'Page Down',
+  ContextMenu: 'Menu',
+};
+
+export function keyWords(key: string): string {
+  return KEY_WORDS[key] ?? key;
+}
 
 export const SCOPE_WORDS: Record<Scope, string> = {
   page: 'Anywhere (not while typing)',
@@ -77,11 +74,6 @@ export const SCOPE_WORDS: Record<Scope, string> = {
   saved: 'In the saved searches',
   services: 'In the services view',
 };
-
-/** The collected entries that no registered shortcut covers yet. */
-export function uncovered(registered: readonly Shortcut[], collected: readonly Shortcut[] = FEATURE_SHORTCUTS): Shortcut[] {
-  return collected.filter((c) => !registered.some((r) => r.scope === c.scope && r.keys.some((k) => c.keys.includes(k))));
-}
 
 // ---------------------------------------------------------------------------
 // Matching a key press

@@ -3,51 +3,20 @@
 // fixed width (cut, with the whole text on hover only when cut), and Refresh stays in place, disabled for
 // an absolute range.
 
-import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { useState } from 'react';
 import type { Zone } from '../../lib/time';
 import { PRESETS, parseSpan, type Range } from '../../state/address';
-import { openListAt, setRangeAsHistoryStep } from '../../state/actions';
+import { goToTimeAsHistoryStep, openListAt, setRangeAsHistoryStep } from '../../state/actions';
 import { useNarrow } from '../../state/frame';
 import { addressStore, useAddressState, useOwnParams } from '../../state/store';
 import { Popover, PopoverContent, PopoverTrigger } from '../../components/ui/Popover';
+import { Truncate } from '../../components/Truncate';
 import { zoneLabel } from '../../lib/time';
 import { GoToPanel, type GoTo } from './GoToPanel';
 import { humanSpan, rangeLabel, windowWords } from './parse';
 import { RangePanel } from './RangePanel';
 
 const button = 'rounded border border-line px-2 py-0.5 whitespace-nowrap';
-
-/**
- * The wider range and the list's anchor in one write, so one history step (`widenedRange` already keeps a
- * relative range relative, and the end of an absolute one when it need not move). A range that is the
- * same only needs resolving again: the instant is newer than the resolved window, not outside the range.
- */
-function widenAndOpen(current: Range, next: Range, anchor: string): void {
-  if (next === current) {
-    addressStore().refresh();
-    return openListAt(anchor);
-  }
-  addressStore().setMany({ time: { range: next }, list: { anchor } });
-}
-
-/**
- * Whether the label inside the range button is cut. The shared `Truncate` makes a cut label a Tab stop of
- * its own, which a label inside a button must not be; so the button carries the whole text itself.
- */
-function useCut(ref: RefObject<HTMLElement | null>, text: string): boolean {
-  const [cut, setCut] = useState(false);
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const check = () => setCut(el.scrollWidth > el.clientWidth);
-    check();
-    if (typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(check);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [ref, text]);
-  return cut;
-}
 
 export function TimeBar() {
   const { window: w } = useAddressState();
@@ -60,8 +29,6 @@ export function TimeBar() {
   // On narrow windows the time area has about 290 px: the box shows the range's name only, and "Go to time"
   // and Refresh are short, so that all four stay in view.
   const narrow = useNarrow();
-  const labelRef = useRef<HTMLSpanElement>(null);
-  const cut = useCut(labelRef, full);
 
   const pick = (r: Range) => {
     setRangeAsHistoryStep(r);
@@ -73,7 +40,7 @@ export function TimeBar() {
       setGotoOpen(false);
     },
     widen: (r, anchor) => {
-      widenAndOpen(time.range, r, anchor);
+      goToTimeAsHistoryStep(r, anchor);
       setGotoOpen(false);
     },
   };
@@ -107,17 +74,17 @@ export function TimeBar() {
             type="button"
             className={`${button} flex items-center gap-1 text-left ${narrow ? 'w-[8rem]' : 'w-[15rem] lg:w-[26rem]'}`}
             data-testid="range-button"
-            title={cut || (narrow && full !== label) ? full : undefined}
+            title={narrow && full !== label ? full : undefined}
             aria-label={`Range: ${full}. Change the range`}
           >
-            <span ref={labelRef} className="min-w-0 flex-1 truncate">
+            <Truncate text={narrow ? label : full} inControl className="flex-1">
               {label}
               {time.range.kind === 'relative' && !narrow ? (
                 <span className="ml-1.5 text-xs text-muted tabular-nums" data-testid="window">
                   {windowWords(w.after, w.before, zone)}
                 </span>
               ) : null}
-            </span>
+            </Truncate>
             <span aria-hidden>▾</span>
           </button>
         </PopoverTrigger>

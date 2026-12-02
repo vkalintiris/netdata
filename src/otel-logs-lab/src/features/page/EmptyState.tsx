@@ -6,10 +6,11 @@ import { Info } from '../../components/Info';
 import { widenRangeAsHistoryStep } from '../../state/actions';
 import { PRESETS, parseSpan } from '../../state/address';
 import { useEverReceived, useFieldNames } from '../../state/fieldnames';
+import { scopedIssueLines } from '../../lib/coverage';
+import { useQuestionTotal } from '../../state/stats';
 import { useQuery, useQueryModel } from '../../state/query';
 import { useAddressState } from '../../state/store';
 import { hasServiceCondition, isFiltered, needsRangeNames, rangeIsEmpty, verdictOf, widerSpan, type Known, type Verdict } from './empty';
-import { useStableQuestionTotal } from './total';
 import { conditionText } from './words';
 
 const btn = 'rounded border border-line bg-panel px-1.5 py-0.5';
@@ -18,10 +19,10 @@ const PRESET_SECONDS = PRESETS.map((p) => parseSpan(p)!);
 const settled = (s: PartState) => s.kind === 'complete' || s.kind === 'incomplete';
 const missingFiles = (issues: readonly Issue[]) => issues.some((i) => i.kind === 'source_failed' || i.kind === 'remote_unavailable');
 
-/** The signals and the verdict for the current question. */
-export function useEmptyVerdict(): Verdict {
+/** The signals and the verdict for the current question, with the issues of the count behind it. */
+export function useEmptyVerdict(): { verdict: Verdict; issues: readonly Issue[] } {
   const query = useQuery();
-  const total = useStableQuestionTotal();
+  const total = useQuestionTotal();
   const matches: Known =
     total.state.kind === 'failed' ? { state: 'failed' } : total.done && total.total !== null ? { state: 'known', n: total.total } : { state: 'unknown' };
   const filtered = isFiltered(query);
@@ -37,25 +38,39 @@ export function useEmptyVerdict(): Verdict {
         : { state: 'unknown' };
   const base = { matches, partial: total.state.kind === 'incomplete', filtered, serviceCondition: hasServiceCondition(query), rangeNames };
   const ever = useEverReceived(rangeIsEmpty(base) === true);
-  return verdictOf({ ...base, ever: ever.state });
+  return { verdict: verdictOf({ ...base, ever: ever.state }), issues: total.issues ?? [] };
 }
 
 export function EmptyState() {
-  const verdict = useEmptyVerdict();
+  const { verdict, issues } = useEmptyVerdict();
   if (verdict.kind === 'none') return null;
-  return <EmptyMessage verdict={verdict} />;
+  return <EmptyMessage verdict={verdict} issues={issues} />;
+}
+
+/**
+ * Why "nothing" covers only part of the range: the count's own issues in the shared words ("In the counted
+ * range: 2 files could not be read"); a count marked incomplete without them says so generally.
+ */
+export function incompleteWords(issues: readonly Issue[]): string {
+  const lines = scopedIssueLines(issues, 'counted');
+  if (lines.length === 0) return ' The count is incomplete: this speaks only of what could be read.';
+  // Every line opens with the same scope ("In the counted range: "): said once, the reasons joined.
+  const at = lines[0]!.indexOf(': ') + 2;
+  const scope = lines[0]!.slice(0, at);
+  const reasons = lines.map((l) => (l.startsWith(scope) ? l.slice(at) : l));
+  return ` ${scope}${reasons.join('; ')}. This speaks only of the files that could be read.`;
 }
 
 const box = 'flex flex-wrap items-center gap-2 border-b border-line bg-bg px-3 py-1.5 text-xs';
 
-export function EmptyMessage({ verdict }: { verdict: Exclude<Verdict, { kind: 'none' }> }) {
+export function EmptyMessage({ verdict, issues = [] }: { verdict: Exclude<Verdict, { kind: 'none' }>; issues?: readonly Issue[] }) {
   const { address } = useAddressState();
   const model = useQueryModel();
   const range = address.range;
   const span = range.kind === 'relative' ? range.seconds : range.before - range.after;
   const wider = widerSpan(span, PRESET_SECONDS);
   const last = model.where[model.where.length - 1];
-  const incomplete = verdict.kind !== 'never' && verdict.partial ? ' Some files could not be read, so this covers the files that could.' : '';
+  const incomplete = verdict.kind !== 'never' && verdict.partial ? incompleteWords(issues) : '';
 
   const widen = wider ? (
     <button type="button" className={btn} onClick={() => widenRangeAsHistoryStep(wider)} data-testid="empty-widen">

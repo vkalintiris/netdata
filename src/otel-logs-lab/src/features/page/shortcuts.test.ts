@@ -1,23 +1,19 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import { clashes } from '../../state/keys';
-import { FEATURE_SHORTCUTS, isTypingTarget, PAGE_SHORTCUTS, pageShortcutOf, uncovered, type KeyPress } from './shortcuts';
+import { isTypingTarget, keyWords, OTHER_SHORTCUTS, PAGE_SHORTCUTS, pageShortcutOf, type KeyPress } from './shortcuts';
 
 function press(key: string, target: EventTarget | null = document.body, extra: Partial<KeyPress> = {}): KeyPress {
   return { key, ctrlKey: false, metaKey: false, altKey: false, defaultPrevented: false, target, ...extra };
 }
 
-describe('the page keys and the collected keys', () => {
+describe('the keys the page registers', () => {
   it('use no key twice where both would act', () => {
-    expect(clashes([...PAGE_SHORTCUTS, ...FEATURE_SHORTCUTS])).toEqual([]);
+    expect(clashes([...PAGE_SHORTCUTS, ...OTHER_SHORTCUTS])).toEqual([]);
   });
 
-  it('a collected entry gives way to a registered one of the same scope and key', () => {
-    const registered = [{ keys: ['↑', '↓'], label: 'Move', scope: 'list' as const }];
-    const left = uncovered(registered);
-    expect(left.some((s) => s.scope === 'list' && s.keys.includes('↑'))).toBe(false);
-    expect(left.some((s) => s.scope === 'list' && s.keys.includes('Enter'))).toBe(true);
-    expect(left.some((s) => s.scope === 'record' && s.keys.includes('↑'))).toBe(true);
+  it('are shown as people read them', () => {
+    expect(['ArrowDown', 'PageUp', 'ContextMenu', 'Enter', 'Shift+F10'].map(keyWords)).toEqual(['↓', 'Page Up', 'Menu', 'Enter', 'Shift+F10']);
   });
 });
 

@@ -135,7 +135,7 @@ export function buildServices(timeline: TimelineAnswer | null, w: Window, errors
   return { rows: sortServices(rows, 'volume', 'desc'), total, columns: n, totals, unlisted, uncounted, overlap, errors: errs ? errs.total : null };
 }
 
-/** `volume` and `name` are kept in the address (`ss`); the two error orders are not yet (see the report). */
+/** The orders of the services, kept in the address (`ss`). */
 export type SortKey = 'volume' | 'name' | 'errors' | 'errorShare';
 export type SortDir = 'asc' | 'desc';
 

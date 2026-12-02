@@ -2,7 +2,7 @@
 // view over the list (`lv=around`).
 
 import type { SlotContribution } from '../../app/slots';
-import { AROUND_VIEW } from './around';
+import { AROUND_VIEW } from '../../state/actions';
 import { AroundView } from './AroundView';
 import { RecordPanel } from './RecordPanel';
 

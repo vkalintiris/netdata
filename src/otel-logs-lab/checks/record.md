@@ -206,3 +206,21 @@ whole (`document.scrollingElement.scrollTop` stays 0).
      stay readable.
 4. Drag the panel's handle, or focus it and use the arrow keys.
    - The panel widens and narrows; the view and the panel share the width.
+
+## 12. Second visit
+
+1. A link that opens the view around a record and the panel on the same record (`rec=<id>&lv=around&
+   around=service:<id>`, a record the list does not hold). Before it, `GET /__fake/counts?reset=1`.
+   - `/__fake/counts` shows the same `record` count as the panel alone (`rec=<id>` only): the panel shows
+     the view's answer. In development strict mode each count is 2 (one call aborted).
+2. The `json-body` record (`w=in,attributes.lab.case,json-body`, 3 days): open it.
+   - The body is a tree of about 200 rows, with "Show 100 more of 300" under the array; a long string folds
+     with "show all (…)" and "copy the whole value".
+   - Search the record for `lat`: the tree narrows to `order › customer › address › geo › lat`, though
+     `geo` was folded.
+   - "Text": the body as one line of JSON, folded to its start, through the value menu, with "show all (1
+     line, 18 KiB)" and "copy the whole value". "Tree" returns.
+3. A value longer than 1,000 characters (the megabyte body after "Load whole"):
+   - It opens the value menu (its label is the value's start); "copy the whole value" stays beside it.
+4. In the view around a record, two lines in one millisecond show nanoseconds, as in the list; others show
+   milliseconds.

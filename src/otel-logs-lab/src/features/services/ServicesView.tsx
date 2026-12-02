@@ -6,7 +6,7 @@
 // chart by level. Sort, direction, search and expanded rows live in the address (`ss`, `sd`, `sq`, `sx`).
 
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { ValueMenu } from '../../components/ValueMenu';
 import { num, totalWords } from '../../lib/coverage';
 import { offsetSeconds } from '../../lib/time';
@@ -80,20 +80,13 @@ export function ServicesView() {
   const notCounted = uncountedColumns(query, v.covered, done, model.columns);
 
   const [own, setOwn] = useOwnParams('services');
-  // The address keeps the orders by name and records; the two error orders stay in the page until it
-  // takes them (see the report).
-  const [errorSort, setErrorSort] = useState<{ key: 'errors' | 'errorShare'; dir: SortDir } | null>(null);
-  const sort: { key: SortKey; dir: SortDir } = errorSort ?? { key: own.ss, dir: own.sd };
+  const sort: { key: SortKey; dir: SortDir } = { key: own.ss, dir: own.sd };
   const expanded = useMemo(() => new Set(own.sx.map(keyOf)), [own.sx]);
   const rows = useMemo(() => sortServices(filterServices(model.rows, own.sq), sort.key, sort.dir), [model.rows, own.sq, sort.key, sort.dir]);
 
   const toggleSort = (key: SortKey) => {
     const dir = sort.key === key ? (sort.dir === 'asc' ? 'desc' : 'asc') : DEFAULT_DIR[key];
-    if (key === 'errors' || key === 'errorShare') setErrorSort({ key, dir });
-    else {
-      setErrorSort(null);
-      setOwn({ ss: key, sd: dir });
-    }
+    setOwn({ ss: key, sd: dir });
   };
   // Read at the click, so that two quick toggles do not overwrite each other.
   const toggle = (name: string | null) => {
