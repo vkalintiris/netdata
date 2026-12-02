@@ -631,8 +631,39 @@ impl<'a> ChunkReader<'a> {
     /// [`stream_batch`](Self::stream_batch) chunk: `timestamps[i]` is
     /// the timestamp of the log whose attribute list lives at global
     /// position `i` in the concatenated stream.
+    ///
+    /// A framed chunk (with its `TIMX` index) is decoded block by block
+    /// into one vector: the same values the whole payload decodes to.
     pub fn timestamps(&self) -> Result<Vec<i64>, Error> {
-        unpack(self.timestamps_raw()?)
+        if !self.has_time_index() {
+            return unpack(self.timestamps_raw()?);
+        }
+        self.time_column()?.into_vec()
+    }
+
+    /// The timestamps as a [`crate::TimeColumn`]: decoded whole from a file
+    /// without `TIMX`, by block on first use from a framed chunk, whose
+    /// payload is then taken without hashing it (its frames verify
+    /// themselves). An index without its timestamps chunk is
+    /// [`Error::CorruptIndex`].
+    pub fn time_column(&self) -> Result<crate::TimeColumn, Error> {
+        if !self.has_time_index() {
+            return Ok(crate::TimeColumn::whole(unpack(self.timestamps_raw()?)?));
+        }
+        if !self.container.has_chunk(CHUNK_TIMS) {
+            return Err(Error::CorruptIndex(
+                "timestamps index without its timestamps chunk".into(),
+            ));
+        }
+        let packed_index = self.chunk_raw_by_id(crate::CHUNK_TIME_INDEX)?;
+        let payload = self.chunk_unverified(CHUNK_TIMS)?.read()?;
+        crate::TimeColumn::framed(payload, packed_index, self.summary()?.record_count)
+    }
+
+    /// Whether the timestamps are framed in blocks with their index
+    /// (`TIMX`).
+    pub fn has_time_index(&self) -> bool {
+        self.container.has_chunk(crate::CHUNK_TIME_INDEX)
     }
 
     /// Raw compressed bytes of the timestamps chunk.
@@ -823,6 +854,41 @@ impl<'a> ChunkReader<'a> {
         let bloom: crate::TraceIdBloom = unpack(self.chunk_raw_by_id(crate::CHUNK_TRACE_BLOOM)?)?;
         bloom.validate(self.record_count()?)?;
         Ok(bloom)
+    }
+
+    // ── MVAL (multi-valued fields) ───────────────────────────────────
+
+    /// The positions in the field table of the low- and mid-card fields some
+    /// record holds two or more distinct values of (`MVAL`), or `None` for a
+    /// file without the chunk. Validated: ascending, and each the position of
+    /// a low- or mid-card field; anything else is [`Error::CorruptIndex`].
+    ///
+    /// That every field left out holds at most one value per record is a
+    /// trusted-producer invariant, as `TIDX`'s order is: a file whose list
+    /// leaves out a multi-valued field counts its records too high, never
+    /// panics.
+    pub fn multi_valued(&self) -> Result<Option<Vec<u32>>, Error> {
+        if !self.container.has_chunk(crate::CHUNK_MULTI_VALUED) {
+            return Ok(None);
+        }
+        let fields: Vec<u32> = unpack(self.chunk_raw_by_id(crate::CHUNK_MULTI_VALUED)?)?;
+        let table: &[crate::FieldEntry] = self.fields()?;
+        let mut previous = None;
+        for &position in &fields {
+            let tier = table.get(position as usize).map(|f| f.tier);
+            if !matches!(tier, Some(FieldTier::Low | FieldTier::Mid)) {
+                return Err(Error::CorruptIndex(format!(
+                    "multi-valued fields: {position} is not a low- or mid-card field"
+                )));
+            }
+            if previous.is_some_and(|p| p >= position) {
+                return Err(Error::CorruptIndex(
+                    "multi-valued fields are not ascending".into(),
+                ));
+            }
+            previous = Some(position);
+        }
+        Ok(Some(fields))
     }
 
     // ── EVNB / LNKB (span event / link structures) ───────────────────

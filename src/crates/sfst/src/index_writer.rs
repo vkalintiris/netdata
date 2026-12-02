@@ -9,12 +9,14 @@
 //!
 //! 1. **Time order + ID translation** — the insertion→chronological
 //!    remap and the tier-aligned `key=value` → [`KvId`] table.
-//! 2. **Hot prefix** — `SUMR`, `META`, `TIMS`, then `PRIM` (all low-card
+//! 2. **Hot prefix** — `SUMR`, `META`, `TIMS` (framed in blocks and
+//!    preceded by its index `TIMX` when large), then `PRIM` (all low-card
 //!    `key=value` entries with bitmaps, one FST chunk; framed by field
 //!    and preceded by its index `PRIX` when large).
 //! 3. **Cold region** — the optional per-row column chunks, then the
 //!    optional trace index/bloom (`TIDX`/`TBLM`), span event/link
-//!    structures (`EVNB`/`LNKB`), and trace rollup (`TRSU`).
+//!    structures (`EVNB`/`LNKB`), trace rollup (`TRSU`), and the list of
+//!    multi-valued fields (`MVAL`, logs indexing only).
 //! 4. **Secondary chunks** — one FST chunk per mid-card field
 //!    (`MF{hi}{lo}`), one bincode + zstd chunk per high-card field
 //!    (`HF{hi}{lo}`, framed in blocks and followed by its block index
@@ -43,7 +45,9 @@ use treight::Bitmap;
 use crate::bitset::Bitset;
 use crate::kv_interner::KvSlot;
 use crate::row_index::{RowIndex, TimeOrder};
-use crate::writer::{ChunkCounts, ChunkWriter, ColumnsPresent, PackedPrimary};
+use crate::writer::{
+    ChunkCounts, ChunkExtras, ChunkWriter, ColumnsPresent, PackedPrimary, PackedTimestamps,
+};
 use crate::{
     BitmapValue, ColumnEntry, ColumnsTable, DroppedAttributeCounts, Durations, Error, FieldEntry,
     FieldTier, Flags, IdRanges, KvId, Metadata, ObservedTimestamps, ParentSpanIds, SpanIds,
@@ -214,6 +218,99 @@ fn pack_primary_chunk(
         t.elapsed().as_millis(),
     );
     Ok(packed)
+}
+
+/// The positions in the field table (low, then mid, each by name) of the
+/// low- and mid-card fields some record holds two or more distinct values
+/// of, ascending. One pass over the rows' slots: a field seen twice in one
+/// row with another slot is multi-valued.
+fn multi_valued_fields(row_index: &RowIndex) -> Vec<u32> {
+    let t = Instant::now();
+    let low = row_index.low_fields();
+    let mid = row_index.mid_fields();
+    let counted = low.len() + mid.len();
+    // Per slot, the position of its field when it is low or mid.
+    let mut field_of: Vec<Option<u32>> = vec![None; row_index.kv_bitmaps.len()];
+    for (position, (_, kv_slots)) in low.iter().chain(mid.iter()).enumerate() {
+        for &kv_slot in *kv_slots {
+            if let Some(field) = field_of.get_mut(kv_slot.idx()) {
+                *field = Some(position as u32);
+            }
+        }
+    }
+    // Per field, the last row it was seen in and with which slot.
+    let mut seen: Vec<Option<(usize, KvSlot)>> = vec![None; counted];
+    let mut multi = vec![false; counted];
+    for (row, kv_slots) in row_index.row_entries.iter().enumerate() {
+        for &kv_slot in kv_slots {
+            let Some(Some(field)) = field_of.get(kv_slot.idx()) else {
+                continue;
+            };
+            let field = *field as usize;
+            match seen[field] {
+                Some((at, other)) if at == row && other != kv_slot => multi[field] = true,
+                Some((at, _)) if at == row => {}
+                _ => seen[field] = Some((row, kv_slot)),
+            }
+        }
+    }
+    let mut fields = Vec::new();
+    for (position, &is_multi) in multi.iter().enumerate() {
+        if is_multi {
+            fields.push(position as u32);
+        }
+    }
+    tracing::debug!(
+        "multi-valued fields: {} of {counted}, {}ms",
+        fields.len(),
+        t.elapsed().as_millis(),
+    );
+    fields
+}
+
+/// The `MVAL` payload an indexing operation of the rows of the SFST `data`
+/// would write: the same list as [`multi_valued_fields`], found from the
+/// file's stream batches (a record holding two distinct ids of one low- or
+/// mid-card field) instead of the producer's slots. For the `reframe`
+/// development tool, which rewrites files without the WAL they came from.
+#[cfg(any(test, feature = "test-util"))]
+pub fn multi_valued_chunk(data: &[u8]) -> Result<Vec<u8>, Error> {
+    let reader = crate::IndexReader::open(data)?;
+    // The ids of field `f` are `starts[f]..starts[f + 1]`: ids are assigned
+    // in field-table order, each field taking as many as its cardinality.
+    let mut starts = vec![0u32];
+    let mut counted = 0;
+    for field in reader.field_table().iter() {
+        let end = starts[starts.len() - 1] + field.cardinality;
+        starts.push(end);
+        if field.tier != FieldTier::High {
+            counted += 1;
+        }
+    }
+    let mut multi = vec![false; counted];
+    for row in reader.load_all_stream_entries()? {
+        let mut seen: Vec<(usize, u32)> = Vec::new();
+        for id in row {
+            let field = starts
+                .partition_point(|&start| start <= id.0)
+                .saturating_sub(1);
+            if field >= counted {
+                continue;
+            }
+            match seen.iter().find(|&&(f, _)| f == field) {
+                Some(&(_, other)) if other != id.0 => multi[field] = true,
+                Some(_) => {}
+                None => seen.push((field, id.0)),
+            }
+        }
+    }
+    let mut fields = Vec::new();
+    for (position, &is_multi) in multi.iter().enumerate() {
+        if is_multi {
+            fields.push(position as u32);
+        }
+    }
+    crate::writer::pack(&fields, crate::ZSTD_LEVEL_DEFAULT)
 }
 
 /// Pack and stream the secondary FST chunks: one per mid-cardinality
@@ -530,20 +627,30 @@ fn write_into<W: Write + Seek>(
             .count() as u16,
         stream_batches: crate::num_stream_batches(total_rows),
     };
-    let mut w = ChunkWriter::new(sink, counts)?;
+    let multi_valued = row_index
+        .write_multi_valued
+        .then(|| multi_valued_fields(row_index));
+    // Per-log timestamps in chronological order, parallel-indexed to the
+    // stream batches; packed first, since whether they are framed (and so
+    // have an index) is declared with the extras.
+    let timestamps_chronological: Vec<i64> = time_order
+        .iter_by_time()
+        .map(|ins| row_index.timestamps[ins as usize])
+        .collect();
+    let timestamps = PackedTimestamps::new(&timestamps_chronological)?;
+    drop(timestamps_chronological);
+    let extras = ChunkExtras {
+        time_index: timestamps.is_framed(),
+        multi_valued: multi_valued.is_some(),
+    };
+    let mut w = ChunkWriter::with_extras(sink, counts, extras)?;
 
     // Hot prefix first — the writer enforces the canonical order.
     w.summary(&summary)?;
     w.metadata(&metadata)?;
 
-    // Per-log timestamps in chronological order, parallel-indexed to
-    // the stream-log-entries chunks.
-    let timestamps_chronological: Vec<i64> = time_order
-        .iter_by_time()
-        .map(|ins| row_index.timestamps[ins as usize])
-        .collect();
-    w.timestamps(&timestamps_chronological)?;
-    drop(timestamps_chronological);
+    w.packed_timestamps(&timestamps)?;
+    drop(timestamps);
 
     // PRIM completes the hot prefix; the per-row columns and the field/batch
     // sections follow in the cold region.
@@ -642,6 +749,10 @@ fn write_into<W: Write + Seek>(
         let (rollup, stats) = rollup.sealed_with_stats(&kv_to_file);
         w.trace_rollup(&rollup)?;
         w.trace_rollup_stats(&stats)?;
+    }
+
+    if let Some(fields) = &multi_valued {
+        w.multi_valued(fields)?;
     }
 
     // Mid-cardinality FSTs, high-cardinality chunks, then the stream

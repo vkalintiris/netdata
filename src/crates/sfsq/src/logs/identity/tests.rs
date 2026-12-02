@@ -146,8 +146,26 @@ fn bounds_cover_the_file_seconds() {
     }
 }
 
+/// The times of an indexed part as a reader holds them: whole, or in blocks
+/// of `blocks` rows.
+fn column(times: &[i64], blocks: Option<u32>) -> sfst::TimeColumn {
+    match blocks {
+        None => sfst::TimeColumn::whole(times.to_vec()),
+        Some(rows) => sfst::TimeColumn::in_blocks(times, rows).unwrap(),
+    }
+}
+
+/// Every way an indexed part's times are held: whole, and in blocks of one
+/// and of two rows.
+const LAYOUTS: [Option<u32>; 3] = [None, Some(1), Some(2)];
+
 /// Two chunks and a tail; time 10 occurs in each of them.
-fn wal_rows<'a>(f: FileId, chunk0: &'a [i64], chunk1: &'a [i64], tail: &'a [i64]) -> FileRows<'a> {
+fn wal_rows<'a>(
+    f: FileId,
+    chunk0: &'a sfst::TimeColumn,
+    chunk1: &'a sfst::TimeColumn,
+    tail: &'a [i64],
+) -> FileRows<'a> {
     FileRows::new(
         f,
         vec![
@@ -162,30 +180,42 @@ fn wal_rows<'a>(f: FileId, chunk0: &'a [i64], chunk1: &'a [i64], tail: &'a [i64]
 fn ranks_count_the_earlier_parts() {
     let f = file(7, 1);
     let (chunk0, chunk1, tail) = ([5, 10, 10], [10, 12], [12, 10, 3, 10]);
-    let rows = wal_rows(f, &chunk0, &chunk1, &tail);
+    for layout in LAYOUTS {
+        let (c0, c1) = (column(&chunk0, layout), column(&chunk1, layout));
+        let rows = wal_rows(f, &c0, &c1, &tail);
 
-    let mut all = Vec::new();
-    for part in 0..3 {
-        all.push(rows.part_ids(part).unwrap());
-    }
-    assert_eq!(
-        all,
-        vec![
-            vec![id(5, f, 0), id(10, f, 0), id(10, f, 1)],
-            vec![id(10, f, 2), id(12, f, 0)],
-            vec![id(12, f, 1), id(10, f, 3), id(3, f, 0), id(10, f, 4)],
-        ]
-    );
+        let mut all = Vec::new();
+        for part in 0..3 {
+            all.push(rows.part_ids(part).unwrap().unwrap());
+        }
+        assert_eq!(
+            all,
+            vec![
+                vec![id(5, f, 0), id(10, f, 0), id(10, f, 1)],
+                vec![id(10, f, 2), id(12, f, 0)],
+                vec![id(12, f, 1), id(10, f, 3), id(3, f, 0), id(10, f, 4)],
+            ],
+            "{layout:?}"
+        );
 
-    // `id` and `locate` agree with `part_ids` at every position.
-    for (part, ids) in all.iter().enumerate() {
-        for (position, record) in ids.iter().enumerate() {
-            let at = RowAt {
-                part,
-                position: position as u32,
-            };
-            assert_eq!(rows.id(at).as_ref(), Some(record), "{at:?}");
-            assert_eq!(rows.locate(record), Some(at), "{record:?}");
+        // `id` and `locate` agree with `part_ids` at every position.
+        for (part, ids) in all.iter().enumerate() {
+            for (position, record) in ids.iter().enumerate() {
+                let at = RowAt {
+                    part,
+                    position: position as u32,
+                };
+                assert_eq!(
+                    rows.id(at).unwrap().as_ref(),
+                    Some(record),
+                    "{layout:?} {at:?}"
+                );
+                assert_eq!(
+                    rows.locate(record).unwrap(),
+                    Some(at),
+                    "{layout:?} {record:?}"
+                );
+            }
         }
     }
 }
@@ -194,29 +224,35 @@ fn ranks_count_the_earlier_parts() {
 fn locate_misses_what_the_file_does_not_hold() {
     let f = file(7, 1);
     let (chunk0, chunk1, tail) = ([5, 10, 10], [10, 12], [12, 10, 3, 10]);
-    let rows = wal_rows(f, &chunk0, &chunk1, &tail);
-    let cases: BTreeMap<&str, RecordId> = BTreeMap::from([
-        ("rank past the last row of that time", id(10, f, 5)),
-        ("time not in the file", id(11, f, 0)),
-        ("same seq, other instance", id(10, file(8, 1), 0)),
-    ]);
-    for (name, record) in cases {
-        assert_eq!(rows.locate(&record), None, "{name}");
+    for layout in LAYOUTS {
+        let (c0, c1) = (column(&chunk0, layout), column(&chunk1, layout));
+        let rows = wal_rows(f, &c0, &c1, &tail);
+        let cases: BTreeMap<&str, RecordId> = BTreeMap::from([
+            ("rank past the last row of that time", id(10, f, 5)),
+            ("time not in the file", id(11, f, 0)),
+            ("same seq, other instance", id(10, file(8, 1), 0)),
+        ]);
+        for (name, record) in cases {
+            assert_eq!(rows.locate(&record).unwrap(), None, "{layout:?} {name}");
+        }
+        let missing = [
+            RowAt {
+                part: 3,
+                position: 0,
+            },
+            RowAt {
+                part: 2,
+                position: 4,
+            },
+            RowAt {
+                part: 1,
+                position: 2,
+            },
+        ];
+        for at in missing {
+            assert_eq!(rows.id(at).unwrap(), None, "{layout:?} {at:?}");
+        }
     }
-    assert_eq!(
-        rows.id(RowAt {
-            part: 3,
-            position: 0
-        }),
-        None
-    );
-    assert_eq!(
-        rows.id(RowAt {
-            part: 2,
-            position: 4
-        }),
-        None
-    );
 }
 
 #[test]
@@ -224,7 +260,6 @@ fn around_splits_an_indexed_part_at_the_anchor() {
     // File `f` sorts between `lower` and `higher`.
     let (lower, f, higher) = (file(6, 1), file(7, 1), file(8, 1));
     let (chunk0, chunk1, tail) = ([5, 10, 10], [10, 10, 10, 12], [10]);
-    let rows = wal_rows(f, &chunk0, &chunk1, &tail);
     // Chunk 1 holds ranks 2, 3 and 4 of time 10, at positions 0 to 2.
     let cases: BTreeMap<&str, (RecordId, Range<u32>)> = BTreeMap::from([
         ("rank in an earlier chunk", (id(10, f, 1), 0..0)),
@@ -238,9 +273,25 @@ fn around_splits_an_indexed_part_at_the_anchor() {
         ("same time, lower file", (id(10, lower, 9), 0..0)),
         ("same time, higher file", (id(10, higher, 0), 3..3)),
     ]);
-    for (name, (anchor, expected)) in cases {
-        assert_eq!(rows.around(1, &anchor), Some(expected), "{name}");
+    for layout in LAYOUTS {
+        let (c0, c1) = (column(&chunk0, layout), column(&chunk1, layout));
+        let rows = wal_rows(f, &c0, &c1, &tail);
+        for (name, (anchor, expected)) in &cases {
+            assert_eq!(
+                rows.around(1, anchor).unwrap(),
+                Some(expected.clone()),
+                "{layout:?} {name}"
+            );
+        }
+        assert_eq!(
+            rows.around(2, &id(10, f, 5)).unwrap(),
+            None,
+            "{layout:?} tail"
+        );
+        assert_eq!(
+            rows.around(3, &id(10, f, 5)).unwrap(),
+            None,
+            "{layout:?} no such part"
+        );
     }
-    assert_eq!(rows.around(2, &id(10, f, 5)), None, "tail");
-    assert_eq!(rows.around(3, &id(10, f, 5)), None, "no such part");
 }

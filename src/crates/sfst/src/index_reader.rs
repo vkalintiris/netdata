@@ -480,6 +480,13 @@ impl<'a> IndexReader<'a> {
         Ok(Timestamps::new(self.sfst.timestamps()?))
     }
 
+    /// The per-log timestamps as a [`crate::TimeColumn`], for a caller that
+    /// needs the times near a few positions or instants: with a framed
+    /// `TIMS` only the blocks that hold them are decoded.
+    pub fn time_column(&self) -> Result<crate::TimeColumn, crate::Error> {
+        self.sfst.time_column()
+    }
+
     // ── Stream-batch chunks ─────────────────────────────────────────
 
     /// Number of stream-batch chunks in this file. Derived from

@@ -21,13 +21,13 @@ use serde::Serialize;
 
 use crate::{
     ALL_COLUMNS, BitmapValue, CHUNK_DROPPED_ATTRS, CHUNK_DURATION, CHUNK_EVENTS, CHUNK_FLAGS,
-    CHUNK_LINKS, CHUNK_META, CHUNK_OBSERVED_TS, CHUNK_PARENT_SPAN_IDS, CHUNK_PRIMARY,
-    CHUNK_PRIMARY_INDEX, CHUNK_SPAN_IDS, CHUNK_SUMMARY, CHUNK_TIMS, CHUNK_TRACE_BLOOM,
-    CHUNK_TRACE_IDS, CHUNK_TRACE_INDEX, CHUNK_TRACE_ROLLUP, CHUNK_TRACE_ROLLUP_STATS, ColumnSpec,
-    ColumnsTable, DroppedAttributeCounts, Durations, Error, Flags, HighField, MAGIC,
-    MAX_STREAM_BATCHES, Metadata, ObservedTimestamps, ParentSpanIds, SpanIds, StreamBatch, Summary,
-    TraceIdIndex, TraceIds, VERSION, ZSTD_LEVEL_DEFAULT, ZSTD_LEVEL_FST, high_field_id,
-    high_field_index_id, mid_field_id, stream_batch_id,
+    CHUNK_LINKS, CHUNK_META, CHUNK_MULTI_VALUED, CHUNK_OBSERVED_TS, CHUNK_PARENT_SPAN_IDS,
+    CHUNK_PRIMARY, CHUNK_PRIMARY_INDEX, CHUNK_SPAN_IDS, CHUNK_SUMMARY, CHUNK_TIME_INDEX,
+    CHUNK_TIMS, CHUNK_TRACE_BLOOM, CHUNK_TRACE_IDS, CHUNK_TRACE_INDEX, CHUNK_TRACE_ROLLUP,
+    CHUNK_TRACE_ROLLUP_STATS, ColumnSpec, ColumnsTable, DroppedAttributeCounts, Durations, Error,
+    Flags, HighField, MAGIC, MAX_STREAM_BATCHES, Metadata, ObservedTimestamps, ParentSpanIds,
+    SpanIds, StreamBatch, Summary, TraceIdIndex, TraceIds, VERSION, ZSTD_LEVEL_DEFAULT,
+    ZSTD_LEVEL_FST, high_field_id, high_field_index_id, mid_field_id, stream_batch_id,
 };
 
 /// Serialize a value with bincode, then compress with zstd at
@@ -152,6 +152,41 @@ pub struct ChunkCounts {
     pub stream_batches: u8,
 }
 
+/// Optional chunks declared beside [`ChunkCounts`], for
+/// [`ChunkWriter::with_extras`]. Kept apart so that the many writers of
+/// [`ChunkCounts`] that write none of them stay as they are.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ChunkExtras {
+    /// Whether the timestamps are framed in blocks, and so preceded by
+    /// their index (`TIMX`); see [`PackedTimestamps::is_framed`].
+    pub time_index: bool,
+    /// Whether the file carries the list of its multi-valued fields
+    /// (`MVAL`), after the trace chunks and before the mid-card fields.
+    pub multi_valued: bool,
+}
+
+/// A packed timestamps chunk: the `TIMS` payload and, when it is framed,
+/// its `TIMX` index (`time_index.rs`).
+pub(crate) struct PackedTimestamps {
+    payload: Vec<u8>,
+    index: Option<Vec<u8>>,
+}
+
+impl PackedTimestamps {
+    /// Pack chronological `timestamps`, framed when they fill more than one
+    /// block.
+    pub(crate) fn new(timestamps: &[i64]) -> Result<Self, Error> {
+        let (payload, index) = crate::time_index::pack_timestamps(timestamps, ZSTD_LEVEL_DEFAULT)?;
+        Ok(Self { payload, index })
+    }
+
+    /// Whether the chunk is framed, and so written with its index: the
+    /// value for [`ChunkExtras::time_index`].
+    pub(crate) fn is_framed(&self) -> bool {
+        self.index.is_some()
+    }
+}
+
 /// A packed primary chunk: the `PRIM` payload and, when it is framed, its
 /// `PRIX` index (`primary_index.rs`).
 pub struct PackedPrimary {
@@ -196,6 +231,7 @@ enum Stage {
     LinkIndex,
     TraceRollup,
     TraceRollupStats,
+    MultiValued,
     Secondary,
 }
 
@@ -213,6 +249,7 @@ impl Stage {
             Stage::LinkIndex => "the declared span link structure chunk",
             Stage::TraceRollup => "the declared trace rollup chunk",
             Stage::TraceRollupStats => "the declared trace rollup stats chunk",
+            Stage::MultiValued => "the declared multi-valued fields chunk",
             Stage::Secondary => "a mid-field, high-field, or stream-batch chunk",
         }
     }
@@ -221,8 +258,9 @@ impl Stage {
 /// Streams an SFST file to a sink, one typed payload at a time.
 ///
 /// The writer enforces the format's canonical chunk order — SUMR →
-/// META → TIMS → PRIM (preceded by its index `PRIX` when framed), then the declared optional cold-region sections
-/// (per-row columns, `TIDX`/`TBLM`, `EVNB`/`LNKB`, `TRSU`), then
+/// META → TIMS (preceded by its index `TIMX` when framed) → PRIM
+/// (preceded by its index `PRIX` when framed), then the declared optional cold-region sections
+/// (per-row columns, `TIDX`/`TBLM`, `EVNB`/`LNKB`, `TRSU`, `MVAL`), then
 /// mid-card fields → high-card fields (each followed by its block index
 /// when framed) → stream batches — by accepting
 /// chunks only through typed methods called in that order; a call out
@@ -242,6 +280,7 @@ impl Stage {
 pub struct ChunkWriter<W: Write + Seek> {
     inner: StreamingWriter<W>,
     counts: ChunkCounts,
+    extras: ChunkExtras,
     stage: Stage,
     /// Bitmask of per-row columns already written (one bit per column ordinal),
     /// used to reject duplicates and to detect when the column phase is complete.
@@ -255,14 +294,21 @@ pub struct ChunkWriter<W: Write + Seek> {
 }
 
 impl<W: Write + Seek> ChunkWriter<W> {
+    /// [`with_extras`](Self::with_extras) without the optional chunks of
+    /// [`ChunkExtras`].
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn new(sink: W, counts: ChunkCounts) -> Result<Self, Error> {
+        Self::with_extras(sink, counts, ChunkExtras::default())
+    }
+
     /// Start an SFST file on `sink`: writes the header and reserves the
-    /// TOC for every chunk `counts` implies — the 4 prefix chunks plus
-    /// one per declared column, optional section, field, and stream
-    /// batch. The container starts at the sink's current position.
+    /// TOC for every chunk `counts` and `extras` imply — the 4 prefix
+    /// chunks plus one per declared column, optional section, field, and
+    /// stream batch. The container starts at the sink's current position.
     ///
     /// Returns [`Error::InvalidStreamBatchCount`] unless
     /// `stream_batches` is in `1..=`[`MAX_STREAM_BATCHES`].
-    pub fn new(sink: W, counts: ChunkCounts) -> Result<Self, Error> {
+    pub fn with_extras(sink: W, counts: ChunkCounts, extras: ChunkExtras) -> Result<Self, Error> {
         if counts.stream_batches == 0 || counts.stream_batches > MAX_STREAM_BATCHES {
             return Err(Error::InvalidStreamBatchCount(counts.stream_batches));
         }
@@ -304,6 +350,7 @@ impl<W: Write + Seek> ChunkWriter<W> {
         // mid/high-field and stream-batch chunks.
         let num_chunks = 4u32
             + u32::from(counts.primary_index)
+            + u32::from(extras.time_index)
             + counts.columns.count()
             + u32::from(counts.trace_id_index)
             + u32::from(counts.trace_id_bloom)
@@ -311,6 +358,7 @@ impl<W: Write + Seek> ChunkWriter<W> {
             + u32::from(counts.link_index)
             + u32::from(counts.trace_rollup)
             + u32::from(counts.trace_rollup_stats)
+            + u32::from(extras.multi_valued)
             + u32::from(counts.mid_fields)
             + u32::from(counts.high_fields)
             + u32::from(counts.high_field_indexes)
@@ -319,6 +367,7 @@ impl<W: Write + Seek> ChunkWriter<W> {
         Ok(Self {
             inner,
             counts,
+            extras,
             stage: Stage::Summary,
             cols_written: 0,
             mids: 0,
@@ -391,9 +440,48 @@ impl<W: Write + Seek> ChunkWriter<W> {
     /// Write the per-log timestamps chunk (chronological nanosecond timestamps,
     /// parallel-indexed to the stream batches). Completes the hot prefix together
     /// with the primary; the optional per-row columns follow PRIM in the cold region.
+    ///
+    /// Writes them as one stream; a file that declares
+    /// [`ChunkExtras::time_index`] writes them framed through
+    /// `packed_timestamps` instead.
+    #[cfg(any(test, feature = "test-util"))]
     pub fn timestamps(&mut self, timestamps: &[i64]) -> Result<(), Error> {
+        if self.extras.time_index {
+            return Err(Error::WriterMisuse(
+                "the timestamps index is declared: write framed timestamps".into(),
+            ));
+        }
         let packed = pack(timestamps, ZSTD_LEVEL_DEFAULT)?;
         self.prefix_chunk(Stage::Timestamps, Stage::Primary, CHUNK_TIMS, &packed)
+    }
+
+    /// Write timestamps packed ahead of time, for a producer that must know
+    /// whether they are framed before it declares the extras; a framed
+    /// chunk is preceded by its index.
+    pub(crate) fn packed_timestamps(&mut self, packed: &PackedTimestamps) -> Result<(), Error> {
+        if self.stage != Stage::Timestamps {
+            return Err(Error::WriterMisuse(format!(
+                "timestamps chunk out of order: the writer expects {} next",
+                self.stage.expects(),
+            )));
+        }
+        if packed.is_framed() != self.extras.time_index {
+            return Err(Error::WriterMisuse(format!(
+                "the timestamps are {}framed but their index is {}declared",
+                if packed.is_framed() { "" } else { "not " },
+                if self.extras.time_index { "" } else { "not " },
+            )));
+        }
+        // The index precedes TIMS, as PRIX precedes PRIM.
+        if let Some(index) = &packed.index {
+            self.inner.write_chunk(CHUNK_TIME_INDEX, index)?;
+        }
+        self.prefix_chunk(
+            Stage::Timestamps,
+            Stage::Primary,
+            CHUNK_TIMS,
+            &packed.payload,
+        )
     }
 
     /// The stage after the per-row columns: the `trace_id` index if declared,
@@ -437,10 +525,20 @@ impl<W: Write + Seek> ChunkWriter<W> {
     }
 
     /// The stage after the span link structure: the trace rollup if
-    /// declared, otherwise the secondary sections.
+    /// declared, otherwise whatever follows the trace chunks.
     fn after_link_index(&self) -> Stage {
         if self.counts.trace_rollup {
             Stage::TraceRollup
+        } else {
+            self.after_trace_chunks()
+        }
+    }
+
+    /// The stage after the trace chunks: the multi-valued fields if
+    /// declared, otherwise the secondary sections.
+    fn after_trace_chunks(&self) -> Stage {
+        if self.extras.multi_valued {
+            Stage::MultiValued
         } else {
             Stage::Secondary
         }
@@ -669,7 +767,7 @@ impl<W: Write + Seek> ChunkWriter<W> {
         self.stage = if self.counts.trace_rollup_stats {
             Stage::TraceRollupStats
         } else {
-            Stage::Secondary
+            self.after_trace_chunks()
         };
         Ok(())
     }
@@ -685,6 +783,23 @@ impl<W: Write + Seek> ChunkWriter<W> {
         }
         let packed = pack(stats, ZSTD_LEVEL_DEFAULT)?;
         self.inner.write_chunk(CHUNK_TRACE_ROLLUP_STATS, &packed)?;
+        self.stage = self.after_trace_chunks();
+        Ok(())
+    }
+
+    /// Write the optional multi-valued fields chunk (`MVAL`, declared via
+    /// [`ChunkExtras::multi_valued`]): the positions in the field table,
+    /// ascending, of the low- and mid-card fields some record holds two or
+    /// more distinct values of.
+    pub fn multi_valued(&mut self, fields: &[u32]) -> Result<(), Error> {
+        if self.stage != Stage::MultiValued {
+            return Err(Error::WriterMisuse(format!(
+                "multi-valued fields chunk out of order: the writer expects {} next",
+                self.stage.expects(),
+            )));
+        }
+        let packed = pack(fields, ZSTD_LEVEL_DEFAULT)?;
+        self.inner.write_chunk(CHUNK_MULTI_VALUED, &packed)?;
         self.stage = Stage::Secondary;
         Ok(())
     }

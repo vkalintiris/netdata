@@ -96,6 +96,7 @@ mod reader;
 mod row_index;
 mod schema;
 mod span_extras;
+mod time_index;
 mod trace_bloom;
 pub mod trace_combine;
 mod trace_index;
@@ -124,6 +125,7 @@ pub use reader::{read_summary, read_summary_path};
 pub use registry::{Evictions, File, Registry, RetentionPolicy};
 pub use row_index::RowIndex;
 pub use span_extras::{EventIndex, EventRef, EventRows, LinkIndex, LinkRef, LinkRows};
+pub use time_index::TimeColumn;
 pub use trace_bloom::{RepeatFilter, TraceIdBloom};
 pub use trace_combine::{CombineOutcome, LoadedSources, SpanRef, SpanSource};
 pub use trace_index::TraceIdIndex;
@@ -167,11 +169,17 @@ pub(crate) use schema::{ALL_COLUMNS, ColumnSpec};
 #[cfg(feature = "test-util")]
 pub use high_index::{BLOCK_KEY_BYTES, Reframed, reframe_high_field};
 #[cfg(feature = "test-util")]
+pub use index_writer::multi_valued_chunk;
+#[cfg(feature = "test-util")]
 pub use primary_index::{GROUP_VALUE_BYTES, ReframedPrimary, reframe_primary};
 #[cfg(feature = "test-util")]
 pub use reader::{ChunkReader, decompress};
 #[cfg(feature = "test-util")]
-pub use writer::{ChunkCounts, ChunkWriter, ColumnsPresent, PackedPrimary};
+pub use time_index::{
+    ReframedTimestamps, TIME_BLOCK_ROWS, reframe_timestamps, with_time_block_rows,
+};
+#[cfg(feature = "test-util")]
+pub use writer::{ChunkCounts, ChunkExtras, ChunkWriter, ColumnsPresent, PackedPrimary};
 
 // ── Format constants ─────────────────────────────────────────────
 //
@@ -195,6 +203,11 @@ const CHUNK_PRIMARY: chunk_file::ChunkId = *b"PRIM";
 // TOC-indexed, like TIDX.
 const CHUNK_PRIMARY_INDEX: chunk_file::ChunkId = *b"PRIX";
 const CHUNK_TIMS: chunk_file::ChunkId = *b"TIMS";
+// Optional index of a framed TIMS (hot prefix, right before TIMS): where each
+// block of timestamps lies and its first time, so a reader decodes the blocks
+// around the positions or instants it needs instead of the whole column (see
+// `time_index`). Additive and TOC-indexed, like PRIX.
+const CHUNK_TIME_INDEX: chunk_file::ChunkId = *b"TIMX";
 // Optional per-row column chunks (one per column), written in the COLD region
 // (after PRIM) so a query decodes a column only on demand. Each present column is
 // listed in the META `ColumnsTable`; a file with no per-row columns carries none of
@@ -235,6 +248,12 @@ const CHUNK_TRACE_ROLLUP_STATS: chunk_file::ChunkId = *b"TRSS";
 // this file" for cross-file trace-by-id, at a 0.001% write-time FP target. Same
 // additive TOC-indexed contract as TIDX (see `trace_bloom`).
 const CHUNK_TRACE_BLOOM: chunk_file::ChunkId = *b"TBLM";
+// Optional list of the low- and mid-card fields some record holds two or more
+// distinct values of (cold region, after the trace chunks): every other such
+// field holds at most one value per record, so the records holding it are the
+// sum of its values' counts, without a union of their bitmaps. Written by
+// logs indexing only. Same additive TOC-indexed contract as TIDX.
+const CHUNK_MULTI_VALUED: chunk_file::ChunkId = *b"MVAL";
 
 /// Minimum number of logs in each stream batch. Files with fewer than
 /// `MIN_LOGS_PER_BATCH` total logs use a single batch; otherwise the

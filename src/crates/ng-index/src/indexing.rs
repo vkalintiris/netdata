@@ -287,6 +287,8 @@ fn populate_row_index(
     row_index.span_ids = Some(span_ids);
     row_index.flags = Some(Flags(flags));
     row_index.dropped_attribute_counts = Some(DroppedAttributeCounts(dropped_attrs));
+    // The logs operations count the records holding a field from it.
+    row_index.write_multi_valued = true;
 
     metrics.set_incomplete_tail(reader.incomplete_tail());
     Ok(stats)
