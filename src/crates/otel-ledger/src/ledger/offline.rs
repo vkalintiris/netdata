@@ -29,9 +29,11 @@
 //! answers one operation, [`rows_check`] compares the `rows` operation with
 //! the existing request (the `logs_rows_check` example), [`stats_check`]
 //! compares the `stats` operation with it (the `logs_stats_check` example),
-//! and [`record_check`] reads rows of `rows` again with `record` (the
-//! `logs_record_check` example).
+//! [`record_check`] reads rows of `rows` again with `record` (the
+//! `logs_record_check` example), and [`ops_judge`] walks the questions of
+//! the operations' reference corpus (the `logs_ops_judge` example).
 
+pub mod ops_judge;
 pub mod record_check;
 pub mod rows_check;
 pub mod stats_check;
@@ -49,6 +51,9 @@ use tokio_util::sync::CancellationToken;
 use super::OtelLogsHandler;
 
 const NS_PER_S: u64 = 1_000_000_000;
+
+/// A wall-time budget no question of the reference corpus reaches.
+const FIXED_BUDGET: std::time::Duration = std::time::Duration::from_secs(3_600);
 
 /// What [`LogsJudge::open`] loaded, per tenant.
 #[derive(Debug, Default, Clone)]
@@ -124,6 +129,21 @@ impl LogsJudge {
             None,
         );
         Ok((Self { handler, ops }, stats))
+    }
+
+    /// The same judge with the operations' budgets fixed so that the parts of
+    /// a question do not depend on the machine's pace: a `rows`, `stats` or
+    /// `suggest` question is answered in one call (a `rows` page stops only
+    /// when it is full), as far as its window allows. The reference corpus
+    /// of the operations is answered this way; timings use the production
+    /// budgets of [`Self::open`].
+    pub fn with_fixed_budgets(mut self) -> Self {
+        self.ops = self
+            .ops
+            .with_budget(FIXED_BUDGET)
+            .with_stats_first_files(usize::MAX)
+            .with_suggest_deadline(FIXED_BUDGET);
+        self
     }
 
     /// Answer one request of the operations (a body with `op`) as JSON; an

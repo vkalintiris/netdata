@@ -202,6 +202,8 @@ async fn stats_parts_add_up_to_what_the_existing_request_counts() {
             by: by.to_string(),
             facets: facets.iter().map(|f| f.to_string()).collect(),
             files: None,
+            old: None,
+            query: None,
         }
     };
     let route = "attributes.http.route";
