@@ -33,17 +33,15 @@ pub(crate) const CALL_BUDGET: Duration = Duration::from_millis(1_500);
 /// metadata costs little; the pace of the first call sets the rest.
 const FIELDS_FIRST_FILES: usize = 1_024;
 
+/// The rounds of the pool a `rows` wave after the first may hold.
+const WAVE_ROUNDS: usize = 8;
+
 /// The most files a continuation asks one call to take.
 pub(crate) const MAX_FILES_PER_CALL: usize = 65_536;
 
 /// The wall time of a `suggest` call (design 2.6): completion answers while
 /// the user types.
 const SUGGEST_DEADLINE: Duration = Duration::from_millis(250);
-
-/// The files a `suggest` call makes readable at a time: reading a file's
-/// dictionary of one field costs little, and a batch is not opened once the
-/// deadline has passed.
-const SUGGEST_BATCH: usize = 16;
 
 const NS_PER_S: i64 = 1_000_000_000;
 
@@ -156,7 +154,8 @@ impl LogsOpsHandler {
             .await
             .map_err(handler_error)?;
 
-        ctx.progress.set_total(opened.files.len());
+        let read_files = opened.files.len();
+        ctx.progress.set_total(read_files);
         let done = ctx.progress.done_counter();
         let Opened {
             files: readable,
@@ -164,23 +163,21 @@ impl LogsOpsHandler {
             gone: _,
             pins: _pins,
         } = opened;
-        let file_streams: Vec<ServiceStream> = readable
-            .iter()
-            .map(|(i, _)| set.streams[*i].clone())
-            .collect();
-        let mut read = tokio::task::spawn_blocking(move || {
-            let mut tally = Tally::default();
-            for ((i, source), stream) in readable.iter().zip(file_streams) {
-                match sfsq::logs::read_fields(source) {
-                    Ok(fields) => tally.add(stream, &fields),
-                    Err(e) => tally.failed.push((*i, e.to_string())),
-                }
-                done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            }
-            tally
-        })
-        .await
-        .map_err(|e| handler_error(format!("the fields task failed: {e}")))?;
+        // The services of the files read, numbered.
+        let mut services: HashMap<&ServiceStream, usize> = HashMap::new();
+        let mut sources = Vec::with_capacity(readable.len());
+        for (i, source) in readable {
+            let next = services.len();
+            let service = *services.entry(&set.streams[i]).or_insert(next);
+            sources.push((i, service, source));
+        }
+        let cancel = ctx.cancellation.clone();
+        let mut read =
+            tokio::task::spawn_blocking(move || sfsq::logs::tally_fields(sources, &cancel))
+                .await
+                .map_err(|e| handler_error(format!("the fields task failed: {e}")))?
+                .map_err(handler_error)?;
+        done.fetch_add(read_files, std::sync::atomic::Ordering::Relaxed);
 
         let (failed, moved) = self
             .file_sets
@@ -215,10 +212,11 @@ impl LogsOpsHandler {
         }
         .build();
 
-        let (fields, matched, truncated) = read.fields(request.term.as_deref(), request.limit);
+        let (fields, matched, truncated) =
+            listed_fields(&read.fields, request.term.as_deref(), request.limit);
         Ok(OpResponse::Fields(FieldsAnswer {
             fields,
-            services: read.services.len(),
+            services: read.services,
             matched,
             truncated,
             status,
@@ -281,18 +279,29 @@ impl LogsOpsHandler {
         ctx.progress.set_total(walk.len());
         let done = ctx.progress.done_counter();
 
-        // The first wave is always read, so that every call moves the walk
-        // on; no wave starts once the budget is used, and inside a wave no
-        // file starts after it.
+        // Every call moves the question on (decision Q-D27): until the files
+        // of the walk's leading second are read the budget does not end the
+        // call. After that no wave starts once the budget is used, and inside
+        // a wave no file starts after it.
         let deadline = started + self.budget;
         let wave_size = sfsq::logs::RowsWalk::wave_size();
         let mut unread_all = Vec::new();
         let mut first = true;
         loop {
-            if !first && Instant::now() >= deadline {
+            let bounded = walk.leading_read();
+            if bounded && Instant::now() >= deadline {
                 break;
             }
-            let wave = walk.next_wave(wave_size);
+            // The first wave is one round of the pool, so a page that a few
+            // files fill opens no more. Later waves may hold several rounds:
+            // their files are read in walk order, each tested against the
+            // page's boundary first, and a wave costs a join of the pool.
+            let max = match first {
+                true => wave_size,
+                false => wave_size * WAVE_ROUNDS,
+            };
+            first = false;
+            let wave = walk.next_wave(max);
             if wave.is_empty() {
                 break;
             }
@@ -314,7 +323,7 @@ impl LogsOpsHandler {
             unread_all.extend(unread);
 
             let cancel = ctx.cancellation.clone();
-            let wave_deadline = (!first).then_some(deadline);
+            let wave_deadline = bounded.then_some(deadline);
             let read = tokio::task::spawn_blocking(move || {
                 // The fetched remote files stay in the cache while read.
                 let _pins = pins;
@@ -326,7 +335,6 @@ impl LogsOpsHandler {
             walk = read.0;
             read.1.map_err(handler_error)?;
             done.fetch_add(wave.len(), std::sync::atomic::Ordering::Relaxed);
-            first = false;
         }
 
         let max_bytes = request.max_bytes;
@@ -645,7 +653,9 @@ impl LogsOpsHandler {
         let deadline = started + self.suggest_deadline;
         let mut unread_all = Vec::new();
         loop {
-            let batch = walk.next_batch(SUGGEST_BATCH, deadline);
+            // Two files per worker at a time: the batch is read on the pool,
+            // and none is opened once the deadline has passed.
+            let batch = walk.next_batch(2 * sfsq::logs::worker_threads(), deadline);
             if batch.is_empty() {
                 break;
             }
@@ -669,7 +679,7 @@ impl LogsOpsHandler {
 
             let cancel = ctx.cancellation.clone();
             let read = tokio::task::spawn_blocking(move || {
-                let read = walk.read_batch(&files, &unread_files, deadline, &cancel);
+                let read = walk.read_batch(files, &unread_files, deadline, &cancel);
                 (walk, read)
             })
             .await
@@ -988,68 +998,36 @@ fn summary(first: &str, count: usize) -> String {
     }
 }
 
-/// What the files of a `fields` call hold, by name.
-#[derive(Default)]
-struct Tally {
-    by_name: HashMap<String, NameTally>,
-    /// The services of the files read, numbered.
-    services: HashMap<ServiceStream, usize>,
-    /// Files whose metadata could not be read, by index of description.
-    failed: Vec<(usize, String)>,
-}
-
-struct NameTally {
-    tier: sfst::FieldTier,
-    kinds: sfst::ValueKinds,
-    services: HashSet<usize>,
-}
-
-impl Tally {
-    fn add(&mut self, stream: ServiceStream, fields: &[sfsq::logs::FileField]) {
-        let next = self.services.len();
-        let service = *self.services.entry(stream).or_insert(next);
-        for field in fields {
-            let tally = self
-                .by_name
-                .entry(field.name.clone())
-                .or_insert_with(|| NameTally {
-                    tier: field.tier,
-                    kinds: sfst::ValueKinds::default(),
-                    services: HashSet::new(),
-                });
-            tally.tier = tally.tier.max(field.tier);
-            tally.kinds = tally.kinds.union(field.kinds);
-            tally.services.insert(service);
+/// The names of `fields` matching `term` (a lower-case substring of the
+/// path, which ends with the short name), most services first, cut at
+/// `limit`; with how many matched and whether the list was cut.
+fn listed_fields(
+    fields: &[sfsq::logs::TalliedField],
+    term: Option<&str>,
+    limit: usize,
+) -> (Vec<FieldInfo>, usize, bool) {
+    let mut out = Vec::new();
+    for field in fields {
+        if let Some(term) = term
+            && !field.name.to_lowercase().contains(term)
+        {
+            continue;
         }
-    }
-
-    /// The names matching `term` (a lower-case substring of the path, which
-    /// ends with the short name), most services first, cut at `limit`; with
-    /// how many matched and whether the list was cut.
-    fn fields(&self, term: Option<&str>, limit: usize) -> (Vec<FieldInfo>, usize, bool) {
-        let mut out = Vec::new();
-        for (key, tally) in &self.by_name {
-            if let Some(term) = term
-                && !key.to_lowercase().contains(term)
-            {
-                continue;
-            }
-            let mut kinds = Vec::new();
-            for kind in tally.kinds.iter() {
-                kinds.push(kind_word(kind));
-            }
-            out.push(FieldInfo {
-                key: key.clone(),
-                kinds,
-                class: class_word(tally.tier),
-                services: tally.services.len(),
-            });
+        let mut kinds = Vec::new();
+        for kind in field.kinds.iter() {
+            kinds.push(kind_word(kind));
         }
-        out.sort_by(|a, b| b.services.cmp(&a.services).then_with(|| a.key.cmp(&b.key)));
-        let matched = out.len();
-        out.truncate(limit);
-        (out, matched, matched > limit)
+        out.push(FieldInfo {
+            key: field.name.clone(),
+            kinds,
+            class: class_word(field.tier),
+            services: field.services,
+        });
     }
+    out.sort_by(|a, b| b.services.cmp(&a.services).then_with(|| a.key.cmp(&b.key)));
+    let matched = out.len();
+    out.truncate(limit);
+    (out, matched, matched > limit)
 }
 
 #[async_trait]

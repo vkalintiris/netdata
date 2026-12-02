@@ -119,6 +119,22 @@ impl<R: Ord + Copy, P: Payload> Bounded<R, P> {
             true => (value, false),
             false => display_text(value),
         };
+        self.offer_display(display, cut, rank, payload)
+    }
+
+    /// Offer every suggestion of `other` as [`offer`](Self::offer) offered
+    /// it there, and take its truncation: for `k` the same in both, the set
+    /// is what offering the candidates of both to one set gives, whatever
+    /// the order (a candidate `other` dropped is beaten by `k` it kept).
+    pub(crate) fn absorb(&mut self, other: Bounded<R, P>) {
+        self.truncated |= other.truncated;
+        for ranked in other.into_ranked() {
+            self.offer_display(&ranked.text, ranked.cut, ranked.rank, ranked.payload);
+        }
+    }
+
+    /// [`offer`](Self::offer) of a text already cut for display.
+    fn offer_display(&mut self, display: &str, cut: bool, rank: R, payload: P) -> bool {
         if let Some(entry) = self.best.get_mut(display) {
             // Another candidate with the same display text: keep the
             // better rank, fold the payload, and flag the text if either
@@ -237,3 +253,6 @@ pub(crate) fn scan_values<'v>(
     }
     ValueScan::Scanned { changed }
 }
+
+#[cfg(test)]
+mod tests;
