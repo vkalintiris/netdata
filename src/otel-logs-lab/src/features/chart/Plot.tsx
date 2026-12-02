@@ -284,6 +284,11 @@ export function Plot(props: PlotProps) {
       const i = edgeAt(live.current.model.bars, u.posToVal(e.offsetX, 'x'));
       if (i !== null) live.current.onBar(i);
     };
+    // A drag released outside the plot sends it no click, so the flag would swallow the next real one.
+    const onDown = () => {
+      suppressClick = false;
+    };
+    u.over.addEventListener('mousedown', onDown);
     u.over.addEventListener('click', onClick);
     u.over.style.cursor = 'pointer';
     // The theme switch changes the CSS variables the drawing reads.
@@ -291,6 +296,7 @@ export function Plot(props: PlotProps) {
     themes.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
     return () => {
       themes.disconnect();
+      u.over.removeEventListener('mousedown', onDown);
       u.over.removeEventListener('click', onClick);
       u.destroy();
       plot.current = null;
