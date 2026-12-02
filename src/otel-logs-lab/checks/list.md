@@ -23,9 +23,10 @@ Notes from the walks:
    - Each row reads: time with milliseconds, a level mark (colour and letter), the service, the message.
      Above the list: "Lines | Table", "Newest first | Oldest first", "Wrap", "200 rows loaded", and
      "times in UTC…". At the top of the list: "Newest end of the range (…)".
-   - Rows of the map-body services (no text message) show `name=value` pairs: the body's leaves first
-     (`msg=`, `user.name=`, …), then attributes (`code.function=`, …), as many as fit; a `+N` at the end
-     when some did not fit. Names are grey, values plain.
+   - Rows of a map-body service whose body has a leaf named `message`, `msg` or `text` show that leaf's text
+     as the message (the shallowest such leaf). Rows of the other map-body services show `name=value` pairs:
+     the body's leaves first (`summary=`, `user.name=`, …), then attributes (`code.function=`, …), as many as
+     fit; a `+N` at the end when some did not fit. Names are grey, values plain.
    - Rows that share a millisecond with a neighbour show nine digits after the second; others show three.
    - Some rows carry a small boxed `o` after the time; hovering it says the record is ordered by the time
      it was observed (it has no time of its own).

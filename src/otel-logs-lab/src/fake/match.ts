@@ -5,6 +5,7 @@ import { isQueryKey } from '../lib/fieldpath';
 import { levelRank } from '../lib/level';
 import { OPS, SET_OPS, type Condition, type Query, type TextQuery } from '../api/wire';
 import type { Dataset, FakeRecord } from './data';
+import { numberOf } from '../lib/number';
 
 export class BadRequest extends Error {
   constructor(
@@ -155,13 +156,13 @@ function compileCondition(c: Condition, at: string): Compiled {
           }),
         };
       }
-      const want = Number(value);
-      if (value.trim() === '' || !Number.isFinite(want)) throw new BadRequest('invalid_number', `\`${value}\` in the condition on \`${c.key}\` is not a number`, at);
+      const want = numberOf(value);
+      if (want === null) throw new BadRequest('invalid_number', `\`${value}\` in the condition on \`${c.key}\` is not a number`, at);
       return {
         cond: c,
         test: (vs) => !!vs?.some((v) => {
-          const n = Number(v);
-          return v.trim() !== '' && Number.isFinite(n) && cmp(n, want);
+          const n = numberOf(v);
+          return n !== null && cmp(n, want);
         }),
       };
     }

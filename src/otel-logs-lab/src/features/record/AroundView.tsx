@@ -21,6 +21,7 @@ import { useShortcuts, type Shortcut } from '../../state/keys';
 import { useAddressParams, useOwnParams } from '../../state/store';
 import { aroundRequests, aroundTitle, parseAround, pickSource, sourcesOf, type Source } from './around';
 import { aroundStore, useAroundLines } from './aroundStore';
+import { badIdWords } from './model';
 
 /** Lines asked per page on each side. */
 export const AROUND_PAGE = 100;
@@ -88,14 +89,14 @@ function Centred({ centre, wanted, rec, zone }: { centre: string; wanted: string
     let words = 'Loading the record the lines are around…';
     if (view.kind === 'gone') words = 'The record this view was around no longer exists: its file may have passed the retention.';
     else if (view.kind === 'unreadable') words = unreadableWords(view.issues);
-    else if (view.kind === 'failed') words = `Could not load the record this view is around: ${view.message}`;
+    else if (view.kind === 'failed') words = badIdWords(view.failure) ?? `Could not load the record this view is around: ${view.message}`;
     else if (view.kind === 'busy') words = `The agent is busy; asking again (attempt ${view.attempt})…`;
     else if (view.kind === 'retrying') words = `Could not load the record this view is around (${view.message}); trying again (attempt ${view.attempt})…`;
     return (
       <div className="flex flex-col items-start gap-2 p-3" data-testid="around" data-state={view.kind}>
         <p>{words}</p>
         <span className="flex gap-1">
-          {view.kind === 'failed' || view.kind === 'unreadable' ? (
+          {(view.kind === 'failed' && !badIdWords(view.failure)) || view.kind === 'unreadable' ? (
             <button type="button" className="rounded border border-line px-2 py-0.5" onClick={view.retry}>
               Retry
             </button>

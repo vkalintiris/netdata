@@ -12,7 +12,7 @@ import { rowsStore, useCurrentRow } from '../../state/rows';
 import { addressStore, useAddressParams, useOwnParams } from '../../state/store';
 import { parseAround, sourcesOf } from './around';
 import { aroundStore, useAroundLines } from './aroundStore';
-import { recordLinkAddress, type GroupId } from './model';
+import { badIdWords, recordLinkAddress, type GroupId } from './model';
 import { OtlpView } from './OtlpView';
 import { RecordFields, type WholeState } from './RecordFields';
 import { useShownRecord } from './useRecord';
@@ -193,6 +193,8 @@ function Panel({ id }: { id: string }) {
           <div className="text-muted">
             Could not load the record ({shown.message}); trying again (attempt {shown.attempt})…
           </div>
+        ) : shown.kind === 'failed' && badIdWords(shown.failure) ? (
+          <div data-testid="record-bad-id">{badIdWords(shown.failure)}</div>
         ) : shown.kind === 'failed' ? (
           <div className="text-red-700 dark:text-red-300" data-testid="record-failed">
             Could not load the record: {shown.message}{' '}
