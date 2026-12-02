@@ -20,7 +20,7 @@
     }
    },
    "http": 200,
-   "ms": 40,
+   "ms": 32,
    "answer": {
     "rows": [
      {
@@ -357,16 +357,16 @@
       "query": "aae8580bf0e6ac8b",
       "at": "1793102399963990000:00000000000000000000000000000001-00000000000000000000000000000002-00000-0000027259-057a7ee3714a707c:0",
       "before": 1793102400,
-      "files": 496
+      "files": 610
      },
      "remaining": {
       "files": 87,
       "bytes": 2108895664
      },
-     "settled_before": 1796098134,
+     "settled_before": 1796110555,
      "searched": [],
      "issues": [],
-     "took_ms": 36
+     "took_ms": 29
     }
    }
   },
@@ -385,7 +385,7 @@
     }
    },
    "http": 200,
-   "ms": 32,
+   "ms": 25,
    "answer": {
     "rows": [
      {
@@ -586,10 +586,10 @@
       "files": 0,
       "bytes": 0
      },
-     "settled_before": 1796098134,
+     "settled_before": 1796110555,
      "searched": [],
      "issues": [],
-     "took_ms": 28
+     "took_ms": 22
     }
    }
   }

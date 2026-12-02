@@ -4,6 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import { ApiError, type Transport } from '../../api/client';
 import { PartsRunner, forgetRows, rowsSpec, type RowsAcc } from '../../api/parts';
+import { dataset } from '../../fake/data';
 import { validateAnswer } from '../../api/validate';
 import type { Query, RowsRequest } from '../../api/wire';
 import { handle, type FakeContext } from '../../fake/plugin';
@@ -54,8 +55,9 @@ class Driver {
   constructor(
     readonly session: ListSession,
     budgetMs = Number.POSITIVE_INFINITY,
+    ctx: FakeContext = CTX,
   ) {
-    const opts = { transport: fakeTransport(CTX), budgetMs };
+    const opts = { transport: fakeTransport(ctx), budgetMs };
     this.runners = { top: new PartsRunner(rowsSpec, opts), bottom: new PartsRunner(rowsSpec, opts) };
   }
 
@@ -368,5 +370,48 @@ describe('live mode replaces the head at a high rate', () => {
     const before = d.ids();
     expect(old.replaceHead(scanned.slice(0, 5))).toBe(false);
     expect(d.ids()).toEqual(before);
+  });
+});
+
+describe('a file whose rows cannot be read (R10, the fake\'s unreadable-rows)', () => {
+  it('a short or empty page does not end the list: it walks to the end, every other row once, and names the file once', async () => {
+    const ctx: FakeContext = { ...CTX, scenario: 'unreadable-rows' };
+    const q = query(6);
+    const d = new Driver(new ListSession('k', q, 'newest', END, { limit: 40 }), Number.POSITIVE_INFINITY, ctx);
+    await d.settle();
+    for (let i = 0; i < 400 && !d.session.window.ends.bottom; i++) await d.scroll('bottom');
+    expect(d.session.window.ends.bottom).toBe(true);
+    const ids = d.ids();
+    expect(new Set(ids).size).toBe(ids.length);
+    const ds = dataset('small', 7);
+    const bad = ds.hours(NOW).last - 1;
+    let want = 0;
+    for (let h = ds.hours(NOW).first; h <= ds.hours(NOW).last; h++)
+      for (let svc = 0; svc < ds.services.length; svc++)
+        for (const r of ds.block(svc, h).records) if (r.arrivalMs <= NOW && r.tSec >= q.after && r.tSec < q.before && !(svc === 1 && h === bad)) want++;
+    expect(ids.length).toBe(want);
+    // The runner's issues of the walk, as the list's line counts them: one file, though many pages named it.
+    const failed = d.runners.bottom.getSnapshot().issues.filter((x) => x.kind === 'source_failed');
+    expect(failed.map((x) => ('files' in x ? x.files : 0))).toEqual([1]);
+  });
+});
+
+describe('a high-rate head of live mode newer than the window (L3d-c)', () => {
+  it('the bottom continues from the window\'s end, not from a row the plugin would refuse as an anchor, and marks the skipped lines', async () => {
+    const q = query(6);
+    const d = new Driver(new ListSession('k', q, 'newest', END, { limit: 40 }));
+    await d.settle();
+    const sample = d.session.window.rows[0]!;
+    const later = BigInt(q.before + 30) * 1_000_000_000n;
+    const head: LoadedRow[] = [0, 1, 2].map((i) => ({ ...sample, row: { ...sample.row, id: `live-${i}`, t: String(later - BigInt(i)) } }));
+    expect(d.session.replaceHead(head)).toBe(true);
+    await d.scroll('bottom');
+    expect(d.runners.bottom.getSnapshot().state.kind).not.toBe('failed');
+    const ids = d.ids();
+    expect(ids.slice(0, 3)).toEqual(['live-0', 'live-1', 'live-2']);
+    expect(ids.length).toBeGreaterThan(3);
+    // The first row of the window follows the skipped lines; it is the window's newest row.
+    expect([...d.session.gaps]).toEqual([ids[3]]);
+    expect(ids[3]).toBe(sample.row.id);
   });
 });

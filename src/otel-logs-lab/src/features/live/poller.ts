@@ -23,7 +23,7 @@ import { PartsRunner, rowsSpec, type Clock, type PartsSnapshot, type RowsAcc } f
 import type { Transport } from '../../api/client';
 import type { Query, RowsRequest } from '../../api/wire';
 import { resolveRows, type LoadedRow } from '../../state/rows';
-import type { HeadRefresh } from '../../state/stats';
+import type { HeadCount, HeadRefresh } from '../../state/stats';
 
 /** Late records within this many seconds of the frontier still appear (Q-D23: one constant of the page). */
 export const MARGIN_S = 60;
@@ -36,31 +36,14 @@ export const PAGE_ROWS = 500;
 export const PAGE_BYTES = 2 * 1024 * 1024;
 /** Failed polls back off up to this. */
 export const MAX_FAIL_INTERVAL_MS = 60_000;
-/** The rate shown in head mode is the median of this many polls. */
-const RATE_READS = 5;
-
-function median(xs: readonly number[]): number {
-  const s = xs.slice().sort((a, b) => a - b);
-  const m = Math.floor(s.length / 2);
-  return s.length % 2 === 1 ? s[m]! : (s[m - 1]! + s[m]!) / 2;
-}
 
 /**
- * The rate of a page that did not reach back over its window: from the times of its newest and oldest rows.
- * Whole seconds would cap it at a page a second (seen on `qp`: "about 500 lines a second" for thousands).
- * `covered` (seconds) when the rows span no time.
+ * Matching lines a second, from the head count of the page's question (the chart's newest buckets, counted
+ * again at every update): a page of rows is one burst of one stream and says little of the rate (L3d-a).
  */
-export function pageRate(rows: readonly LoadedRow[], covered: number): number {
-  if (rows.length < 2) return rows.length / covered;
-  let lo = BigInt(rows[0]!.row.t);
-  let hi = lo;
-  for (const lr of rows) {
-    const t = BigInt(lr.row.t);
-    if (t < lo) lo = t;
-    if (t > hi) hi = t;
-  }
-  const span = Number(hi - lo) / 1e9;
-  return span > 0 ? (rows.length - 1) / span : rows.length / covered;
+export function headRate(c: HeadCount): number | null {
+  const seconds = c.to - c.from;
+  return seconds > 0 ? c.records / seconds : null;
 }
 
 /** A tab hidden at least this long jumps to now when shown again; a shorter absence is one poll's work. */
@@ -124,7 +107,7 @@ export type Mode = 'all' | 'head';
 export interface LiveSnapshot {
   phase: Phase;
   mode: Mode;
-  /** Matching lines a second, as the last poll saw them (shown in `head` mode). */
+  /** Matching lines a second, from the last head count of the page's question (shown in `head` mode). */
   rate: number | null;
   /** New lines that came while the view was away from the head: "N new lines". */
   waiting: number;
@@ -210,8 +193,6 @@ export class LivePoller {
   private frontier = 0;
   /** Ids seen at or after `frontier - MARGIN_S`, with their times, so the margin is not delivered twice. */
   private seen = new Map<string, bigint>();
-  /** Head mode: the rates of the last polls (`RATE_READS`). */
-  private rates: number[] = [];
   /** The list had let go of its top at the last look: when it reloads its top, live seeds again. */
   private topWasLetGo = false;
   private inflight: { request: RowsRequest; mode: Mode; from: number } | null = null;
@@ -497,27 +478,12 @@ export class LivePoller {
 
     const unseen = rows.filter((lr) => !this.seen.has(lr.row.id));
     let nextMode: Mode = mode;
-    let rate: number;
     if (mode === 'all') {
-      if (!caughtUp || unseen.length > PAGE_ROWS) {
-        nextMode = 'head';
-        // Not caught up: the rows found cover only the newest part of the window.
-        const covered = s.covered ? Math.max(1, before - s.covered.after) : since;
-        rate = caughtUp ? unseen.length / since : pageRate(rows, covered);
-      } else rate = unseen.length / since;
-    } else {
-      const covered = s.covered ? Math.max(1, before - s.covered.after) : since;
-      rate = caughtUp ? unseen.length / since : pageRate(rows, covered);
+      if (!caughtUp || unseen.length > PAGE_ROWS) nextMode = 'head';
+    } else if (caughtUp && (unseen.length / since) * (MARGIN_S + base / 1000) <= MAX_POLL_ROWS / 2) {
       // Back to every line when a poll's new rows fit and a poll with the margin would fit its bound.
-      if (caughtUp && rate * (MARGIN_S + base / 1000) <= MAX_POLL_ROWS / 2) nextMode = 'all';
+      nextMode = 'all';
     }
-
-    // The rate of one page swings with the bursts of the stream; the median of the last few reads steadily.
-    if (nextMode === 'head') {
-      this.rates.push(rate);
-      if (this.rates.length > RATE_READS) this.rates.shift();
-      rate = median(this.rates);
-    } else this.rates = [];
 
     for (const lr of unseen) this.seen.set(lr.row.id, BigInt(lr.row.t));
     this.frontier = before;
@@ -550,7 +516,6 @@ export class LivePoller {
     this.set({
       phase: 'waiting',
       mode: nextMode,
-      rate,
       waiting,
       upToDateAt: this.env.wallNow(),
       failures: 0,
@@ -561,7 +526,12 @@ export class LivePoller {
       lastNew: unseen.length,
       delivered: this.snap.delivered + unseen.length,
     });
-    this.countHead(from, before);
+    const counted = this.countHead(from, before);
+    const key = this.seededKey;
+    void counted.settled.then(({ matched }) => {
+      const rate = matched ? headRate(matched) : null;
+      if (rate !== null && this.enabled && this.seededKey === key) this.set({ rate });
+    });
     this.schedule(base);
   }
 
@@ -584,7 +554,6 @@ export class LivePoller {
     this.aside = null;
     this.headEnd = null;
     this.seen.clear();
-    this.rates = [];
     this.frontier = 0;
     this.topWasLetGo = false;
   }

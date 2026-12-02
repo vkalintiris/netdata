@@ -8,9 +8,18 @@ import type { AddressState } from '../../state/store';
 
 export type LinkKind = 'exact' | 'live';
 
-/** The query string (with `?`) of a link of `kind` to the page in `state`. */
-export function linkSearch(state: Pick<AddressState, 'address' | 'unknown' | 'resolvedAt'>, kind: LinkKind): string {
-  if (kind === 'exact') return encodeAddress(linkAddress(state.address, state.resolvedAt), state.unknown);
+/** Whether the page follows live: a relative range, newest first, not paused. */
+export function isLive(a: Address): boolean {
+  return a.range.kind === 'relative' && a.order === 'newest' && !a.paused;
+}
+
+/**
+ * The query string (with `?`) of a link of `kind` to the page in `state`. While live, the list and the chart
+ * have slid past the instant the question was resolved: an exact link takes the range at `nowMs`, the page's
+ * clock, so that the receiver sees what the sender saw.
+ */
+export function linkSearch(state: Pick<AddressState, 'address' | 'unknown' | 'resolvedAt'>, kind: LinkKind, nowMs: number = state.resolvedAt): string {
+  if (kind === 'exact') return encodeAddress(linkAddress(state.address, isLive(state.address) ? nowMs : state.resolvedAt), state.unknown);
   const live: Address = state.address.range.kind === 'relative' ? { ...state.address, anchor: null } : state.address;
   return encodeAddress(live, state.unknown);
 }

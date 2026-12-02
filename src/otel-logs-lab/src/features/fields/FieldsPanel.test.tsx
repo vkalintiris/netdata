@@ -355,7 +355,7 @@ describe('names the shared answer does not hold', () => {
     await click(q('[data-testid="all-section"] h2 button')!);
     await until(() => q('[data-testid="names-truncated"]') !== null, 'the names');
     expect(q('[data-testid="names-truncated"]')!.textContent).toBe(
-      'Not every name is listed: some files hold more names than one answer gives (20,000). Type part of a name above to search them all.',
+      'Not every name is listed: some files hold more names than one answer gives (20,000), or names too long to list. Type part of a name above to search them all.',
     );
     await type(q('[data-testid="fields-filter"]') as HTMLInputElement, 'record');
     await until(() => q('[data-testid="names-truncated"]')!.textContent === 'Every name was searched for “record”.', 'the search');

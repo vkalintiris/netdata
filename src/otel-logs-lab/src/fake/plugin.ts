@@ -14,12 +14,18 @@ import type {
   RowsAnswer,
   Scope,
   ScopeWire,
+  BucketWire,
+  CountedValuesWire,
   StatsAnswer,
+  StatsWireAnswer,
   Status,
+  TimelineWire,
+  UncountableValues,
   SuggestAnswer,
   ValueKind,
   ValuesAnswer,
 } from '../api/wire';
+import { BY_BUCKETS_MAX, CONDITIONS_MAX } from '../api/wire';
 import { NS_PER_S, dataset, hugeBody, parseId, type Block, type DataName, type Dataset, type FakeRecord } from './data';
 import { BadRequest, compileQuery, fieldMap, matches, type Compiled } from './match';
 import { isQueryKey } from '../lib/fieldpath';
@@ -58,6 +64,8 @@ export const BY_VALUES = 200;
 export const VALUES_CAP = 1000;
 /** The ingest's acceptance age: records may still arrive this long after their time. */
 export const ACCEPTANCE_SECONDS = 86_400;
+/** The length `record` cuts the values of a `cut-record` at (the plugin's is what fits 8 MiB). */
+const RECORD_CUT_AT = 64 * 1024;
 /** A cut value keeps this many characters (2.3: 16 KiB). */
 export const CUT_AT = 16 * 1024;
 /** Files a `stats` call takes at first; the count doubles per part, as if each call ran fast. */
@@ -76,6 +84,7 @@ const FIELDS_FILES = 1200;
 
 export function dataOf(scenario: Scenario): DataName {
   if (scenario === 'live-slow') return 'live';
+  if (scenario === 'unreadable-rows') return 'small';
   return scenario === 'small' || scenario === 'wide' || scenario === 'empty' || scenario === 'long' || scenario === 'live' || scenario === 'old' ? scenario : 'default';
 }
 
@@ -218,6 +227,20 @@ function settledBefore(nowMs: number): number {
 
 const tSecOf = (t: bigint) => Number(t / NS_PER_S);
 
+/**
+ * The texts a record's values count under (R10): each cut at 256 bytes as `suggest` cuts, once per text, so
+ * values sharing a cut text are one entry. Cut texts are noted in `cut`.
+ */
+function shownOnce(vs: readonly string[], cut: Set<string>): string[] {
+  const out = new Set<string>();
+  for (const v of vs) {
+    const d = displayOf(v);
+    if (d.cut) cut.add(d.text);
+    out.add(d.text);
+  }
+  return [...out];
+}
+
 /** Largest count first; ties by value, "no value" last. */
 function byCount(x: Count, y: Count): number {
   if (y[1] !== x[1]) return y[1] - x[1];
@@ -302,12 +325,15 @@ function computeStats(
   const buckets = new Map<number, { count: number; by: Map<string, Count>; uncounted: number }>();
   let byUncountedRecords = 0;
   let byUncountedFiles = 0;
+  // Texts of series and values that are cut at 256 bytes (R10): values sharing one are one entry.
+  const cutSeries = new Set<string>();
 
   const keys = (body.values ?? []).map((v) => v.key);
   const acc = keys.map(() => ({
     matches: 0,
     none: 0,
     counts: new Map<string, number>(),
+    cut: new Set<string>(),
     uncountedRecords: 0,
     uncountedFiles: 0,
     filesSeen: 0,
@@ -333,9 +359,9 @@ function computeStats(
             b.uncounted++;
             byUncountedHere++;
           } else {
-            // A record with several values of the field counts under each of them.
+            // A record with several values of the field counts under each of them, once per cut text.
             const vs = m.get(tl.by);
-            for (const v of vs ? [...new Set(vs)] : [null]) {
+            for (const v of vs ? shownOnce(vs, cutSeries) : [null]) {
               const k = v === null ? '\u0000' : v;
               const prev = b.by.get(k);
               b.by.set(k, [v, (prev?.[1] ?? 0) + 1]);
@@ -351,7 +377,7 @@ function computeStats(
         if (many[i]) return void a.uncountedRecords++;
         const vs = m.get(key);
         if (!vs) return void a.none++;
-        for (const v of new Set(vs)) a.counts.set(v, (a.counts.get(v) ?? 0) + 1);
+        for (const v of shownOnce(vs, a.cut)) a.counts.set(v, (a.counts.get(v) ?? 0) + 1);
       });
     }
     if (byUncountedHere > 0) {
@@ -405,6 +431,11 @@ function computeStats(
         return bucket;
       });
     out.timeline = { step: tl.step, origin: tl.origin, ...(tl.by ? { by: tl.by } : {}), buckets: list };
+    if (tl.by) {
+      const cut: string[] = [];
+      for (const k of order.slice(0, listCap)) if (cutSeries.has(k)) cut.push(k);
+      if (cut.length > 0) out.timeline.cut = cut;
+    }
     if (tl.by && withUncounted) issues.push({ kind: 'uncounted', section: 'timeline', key: tl.by, records: byUncountedRecords, files: byUncountedFiles });
   }
   if (body.values) {
@@ -413,13 +444,16 @@ function computeStats(
       if (a.uncountedRecords > 0) issues.push({ kind: 'uncounted', section: 'values', key, records: a.uncountedRecords, files: a.uncountedFiles });
       if (a.filesSeen > 0 && a.manyFiles === a.filesSeen) return { key, countable: false, distinct_at_least: a.distinct };
       const values = [...a.counts.entries()].map(([v, n]): Count => [v, n]).sort(byCount);
-      return { key, countable: true, matches: a.matches, null: a.none, values: values.slice(0, cap), truncated: values.length > cap };
+      const listed = values.slice(0, cap);
+      const cut: string[] = [];
+      for (const [v] of listed) if (v !== null && a.cut.has(v)) cut.push(v);
+      return { key, countable: true, matches: a.matches, null: a.none, values: listed, truncated: values.length > cap, ...(cut.length > 0 ? { cut } : {}) };
     });
   }
   return out;
 }
 
-function stats(ds: Dataset, ctx: FakeContext, body: StatsBody): StatsAnswer {
+function stats(ds: Dataset, ctx: FakeContext, body: StatsBody): StatsWireAnswer {
   const c = compileQuery(body.query);
   const { after, before } = c.query;
   if (!body.timeline && !body.values) throw new BadRequest('invalid_request', 'stats asks a timeline, values or both', '');
@@ -430,6 +464,8 @@ function stats(ds: Dataset, ctx: FakeContext, body: StatsBody): StatsAnswer {
     if (!Number.isInteger(step) || step <= 0) throw new BadRequest('out_of_range', 'step must be a positive whole number of seconds', '/timeline/step');
     if (!Number.isInteger(origin)) throw new BadRequest('out_of_range', 'origin must be whole seconds', '/timeline/origin');
     if (Math.ceil((before - after) / step) > 10_000) throw new BadRequest('out_of_range', 'the window would have more than 10000 buckets of this step', '/timeline/step');
+    if (body.timeline.by !== undefined && Math.ceil((before - after) / step) > BY_BUCKETS_MAX)
+      throw new BadRequest('out_of_range', `with \`by\`, the window would have more than ${BY_BUCKETS_MAX} buckets of this step`, '/timeline/step');
   }
   let top = before;
   let n = FIRST_FILES;
@@ -472,6 +508,57 @@ function stats(ds: Dataset, ctx: FakeContext, body: StatsBody): StatsAnswer {
   const answer: StatsAnswer = { status };
   if (result.timeline) answer.timeline = result.timeline;
   if (result.values) answer.values = result.values;
+  return statsToWire(answer);
+}
+
+/**
+ * An answer in the page's form as the plugin sends it (R10): series once, in the call's listing order (most
+ * matches in the answer, then by text, `null` last), buckets by position, cut marks as positions. Tests that
+ * script answers use it too.
+ */
+export function statsToWire(a: StatsAnswer): StatsWireAnswer {
+  const answer: StatsWireAnswer = { status: a.status };
+  if (a.timeline) {
+    const t = a.timeline;
+    const tl: TimelineWire = { step: t.step, origin: t.origin, buckets: [] };
+    if (t.by !== undefined) {
+      const totals = new Map<string, number>();
+      let none = false;
+      for (const b of t.buckets)
+        for (const [v, n] of b.by ?? []) {
+          if (v === null) none = true;
+          else totals.set(v, (totals.get(v) ?? 0) + n);
+        }
+      const series: (string | null)[] = [...totals.entries()].map(([v, n]): Count => [v, n]).sort(byCount).map(([v]) => v);
+      if (none) series.push(null);
+      const at = new Map<string | null, number>();
+      for (let i = 0; i < series.length; i++) at.set(series[i]!, i);
+      tl.by = t.by;
+      tl.series = series;
+      const cut: number[] = [];
+      for (const v of t.cut ?? []) {
+        const i = at.get(v);
+        if (i !== undefined) cut.push(i);
+      }
+      if (cut.length > 0) tl.cut = cut.sort((x, y) => x - y);
+      for (const b of t.buckets) {
+        const by: [number, number][] = [];
+        for (const [v, n] of b.by ?? []) by.push([at.get(v)!, n]);
+        by.sort((x, y) => x[0] - y[0]);
+        tl.buckets.push({ ...b, by });
+      }
+    } else tl.buckets = t.buckets as BucketWire[];
+    answer.timeline = tl;
+  }
+  if (a.values) {
+    answer.values = a.values.map((v) => {
+      if (!v.countable || !v.cut) return v as CountedValuesWire | UncountableValues;
+      const { cut, ...rest } = v;
+      const positions: number[] = [];
+      for (let i = 0; i < v.values.length; i++) if (cut.includes(v.values[i]![0]!)) positions.push(i);
+      return positions.length > 0 ? { ...rest, cut: positions } : rest;
+    });
+  }
   return answer;
 }
 
@@ -558,7 +645,8 @@ function rows(ds: Dataset, ctx: FakeContext, body: RowsBody): RowsAnswer {
     } else if (a.time !== undefined) {
       if (!/^\d{1,25}$/.test(a.time)) throw new BadRequest('invalid_anchor', 'time is nanoseconds as a decimal string', '/anchor/time');
       const t = BigInt(a.time);
-      if (t < lo.t || t > hi.t) throw new BadRequest('invalid_anchor', 'the anchor is outside the window', '/anchor/time');
+      // As the plugin: the window is `[after, before)` for anchors too (seen on `qd`: a time at `before` is refused).
+      if (t < lo.t || t >= hi.t) throw new BadRequest('invalid_anchor', 'the anchor is outside the window of the query', '/anchor');
       // Before the instant's rows (`< t` backward, `>= t` forward), or after them with `inclusive`.
       bounds.push(inclusive ? { t, svc: Number.MAX_SAFE_INTEGER, rank: Number.MAX_SAFE_INTEGER } : { t, svc: -1, rank: -1 });
       cover = back ? (inclusive ? tSecOf(t) + 1 : ceilSec(t)) : tSecOf(t);
@@ -619,9 +707,16 @@ function rows(ds: Dataset, ctx: FakeContext, body: RowsBody): RowsAnswer {
     for (const r of f.recs) if (matches(ds, r, c.where, c.text)) collected.push(r);
   }
 
-  const out = toRows(ds, emitted, maxBytes);
-  const last = emitted[out.rows.length - 1];
-  const complete = reachedEnd && out.rows.length === emitted.length;
+  // R10: the rows of a file that cannot be read leave the page; the page still accounts for them, so `next`
+  // continues past them and the page names the file.
+  const lostFile = unreadableRowsOf(ds, ctx);
+  const kept = lostFile ? emitted.filter((r) => !lostFile(r)) : emitted;
+  const out = toRows(ds, kept, maxBytes);
+  // The last identity the page accounted for: past the last row kept, the rows left out with their file.
+  const ends = out.rows.length === kept.length ? emitted.length : emitted.indexOf(kept[out.rows.length - 1]!) + 1;
+  const last = emitted[ends - 1];
+  const lost = lostFile ? emitted.slice(0, ends).filter(lostFile) : [];
+  const complete = reachedEnd && ends === emitted.length;
   const status: Status = {
     complete,
     settled_before: settledBefore(ctx.nowMs),
@@ -642,6 +737,10 @@ function rows(ds: Dataset, ctx: FakeContext, body: RowsBody): RowsAnswer {
   }
   if (status.covered!.after > status.covered!.before) status.covered = { after: status.covered!.before, before: status.covered!.before };
   const issues = fileIssues(fs.slice(0, scanned).map((f) => f.block), ctx.nowMs, c.query, status.covered!, back);
+  if (lost.length > 0) {
+    const names = [...new Set(lost.map((r) => `${ds.services[r.svc]!.name ?? 'unnamed'}-${r.hour}.sfst`))];
+    issues.push({ kind: 'source_failed', files: names.length, detail: `${names[0]}: cannot read its rows: simulated damage${names.length > 1 ? ` (and ${names.length - 1} more)` : ''}` });
+  }
   if (anchorGone)
     issues.push({ kind: 'anchor_gone', detail: "the anchor's record no longer exists (its file is gone); the page continues from its place in the order" });
   status.issues = issues;
@@ -649,6 +748,13 @@ function rows(ds: Dataset, ctx: FakeContext, body: RowsBody): RowsAnswer {
   const remainingFiles = fs.slice(scanned);
   status.remaining = { files: remainingFiles.length, bytes: remainingFiles.reduce((x, f) => x + f.block.bytes, 0) };
   return { ...out, status } as unknown as RowsAnswer;
+}
+
+/** `unreadable-rows`: the file whose rows cannot be read (the second service, the hour before the newest). */
+function unreadableRowsOf(ds: Dataset, ctx: FakeContext): ((r: FakeRecord) => boolean) | null {
+  if (ctx.scenario !== 'unreadable-rows') return null;
+  const hour = ds.hours(ctx.nowMs).last - 1;
+  return (r) => r.svc === 1 && r.hour === hour;
 }
 
 const encoder = new TextEncoder();
@@ -691,7 +797,7 @@ function toRow(r: FakeRecord, resource: number, scope: number, at: number): Row 
   // The W3C "sampled" flag, on the records that carry a trace.
   if (r.trace_id !== undefined) row.flags = 1;
   if (r.body !== undefined) {
-    const [v, full] = r.lab === 'megabyte-body' ? hugeCut(r, at) : cutValue(r.body, at);
+    const [v, full] = r.lab === 'megabyte-body' || r.lab === 'cut-record' ? hugeCut(r, at) : cutValue(r.body, at);
     row.body = v;
     if (full !== null) cut.push(['body', full]);
   }
@@ -789,6 +895,7 @@ function fieldsOp(ds: Dataset, ctx: FakeContext, body: FieldsBody): FieldsAnswer
   const limit = body.limit ?? 1000;
   if (!Number.isInteger(limit) || limit < 1 || limit > 50_000) throw new BadRequest('out_of_range', 'limit is 1 to 50,000', '/limit');
   body = { ...body, limit };
+  if ((body.where ?? []).length > CONDITIONS_MAX) throw new BadRequest('out_of_range', `\`where\` takes at most ${CONDITIONS_MAX} conditions`, '/where');
   // As the plugin: only `in`/`not_in` on the service name and namespace.
   (body.where ?? []).forEach((w, i) => {
     const c = w as { key?: unknown; op?: unknown };
@@ -1039,6 +1146,11 @@ function record(ds: Dataset, ctx: FakeContext, body: { id?: unknown }): RecordAn
   const r = block.records.find((x) => x.t === p.t && x.rank === p.rank);
   if (!r || r.arrivalMs > ctx.nowMs) return { gone: true };
   if (r.lab === 'unreadable') return { issues: [{ kind: 'source_failed', files: 1, detail: 'simulated: the file could not be read' }] };
+  if (unreadableRowsOf(ds, ctx)?.(r)) return { issues: [{ kind: 'source_failed', files: 1, detail: 'simulated: cannot read its rows' }] };
+  if (r.lab === 'too-large')
+    return { issues: [{ kind: 'too_large', bytes: 9_002_776, detail: 'the record takes 9002776 bytes as JSON, more than the 8388608 an answer may take even with every value cut' }] };
+  // R11: a record too large to answer whole has every value cut at one length, named in `cut`.
+  if (r.lab === 'cut-record') return { record: toRow(r, 0, 0, RECORD_CUT_AT), resource: ds.resources[r.resource]!, scope: scopeWire(ds.scopes[r.scope]!) as unknown as Scope };
   return { record: toRow(r, 0, 0, Number.POSITIVE_INFINITY), resource: ds.resources[r.resource]!, scope: scopeWire(ds.scopes[r.scope]!) as unknown as Scope };
 }
 

@@ -3,7 +3,7 @@
 // at the zone's midnights, so that days are true days of that zone across daylight-saving changes and the
 // number of bars stays in one band instead of jumping between a few days and many hours.
 
-import type { Seconds, Window } from '../../api/wire';
+import { BY_BUCKETS_MAX, type Seconds, type Window } from '../../api/wire';
 import { civil, gridFor, offsetSeconds, STEPS, type Zone } from '../../lib/time';
 
 /** A bar of the chart: a grid bucket, or a group of them, clipped to the window. */
@@ -135,4 +135,28 @@ export function edgeAt(edges: readonly Edge[], t: number): number | null {
     else return mid;
   }
   return null;
+}
+
+/**
+ * What the timeline asks for a grid: its step and origin, except that a breakdown by a field (`by`) over more
+ * than `BY_BUCKETS_MAX` buckets (more than 83 days of hours) asks a multiple of the step, which grouped bars
+ * still add up from. The multiple divides the bars' hours; one on which every bar starts is preferred. Where
+ * none does (a change of the clock in the window), a bucket at a day's edge goes whole to the bar its start
+ * is in: the bars there are off by up to an hour, the total is not.
+ */
+export function timelineStep(g: Pick<ChartGrid, 'step' | 'origin' | 'hours' | 'edges'>, w: Window, by: boolean): { step: Seconds; origin: Seconds } {
+  const span = w.before - w.after;
+  if (!by || Math.ceil(span / g.step) <= BY_BUCKETS_MAX || g.hours === null) return { step: g.step, origin: g.origin };
+  const barSeconds = g.hours * 3600;
+  const starts = g.edges.filter((e, i) => i > 0 || !e.partial).map((e) => e.start);
+  let fallback: { step: Seconds; origin: Seconds } | null = null;
+  for (let k = 2; g.step * k <= barSeconds; k++) {
+    const step = g.step * k;
+    if (barSeconds % step !== 0 || Math.ceil(span / step) > BY_BUCKETS_MAX) continue;
+    const first = starts[0] ?? g.origin;
+    const origin = ((first % step) + step) % step;
+    if (starts.every((t) => (t - origin) % step === 0)) return { step, origin };
+    fallback ??= { step, origin };
+  }
+  return fallback ?? { step: barSeconds, origin: ((g.origin % barSeconds) + barSeconds) % barSeconds };
 }

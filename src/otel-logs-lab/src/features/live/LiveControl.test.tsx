@@ -144,6 +144,12 @@ describe('the view', () => {
     expect(el!.textContent).not.toMatch(/services|every 2 s/);
   });
 
+  it('in high-rate mode announces the mode, as the list\'s top line says it, not a page\'s rows as new lines', async () => {
+    await render(<LiveView {...props({ lastNew: 500, mode: 'head' })} />);
+    expect(q('live-announce')!.textContent).toBe('Many new lines: showing the newest 500 at each update');
+    expect(el!.textContent).not.toMatch(/500 new lines/);
+  });
+
   it('in the services view says that the counts are followed, not lines', async () => {
     await render(<LiveView {...props({ follows: 'counts' })} />);
     expect(q('live-toggle')!.getAttribute('aria-label')).toBe('Live: the counts follow new records. Press to pause (P).');

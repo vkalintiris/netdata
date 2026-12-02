@@ -233,7 +233,7 @@ export function ServicesView() {
         {v.data && rows.length === 0 ? (
           <div className="px-1 py-2 text-xs text-muted">{own.sq.trim() !== '' ? `No service name contains “${own.sq.trim()}”.` : 'No records match in the range.'}</div>
         ) : null}
-        <VirtualRows rows={rows} expanded={expanded} onToggle={toggle} page={v} notCounted={notCounted} final={done} errorsFinal={errorsDone} narrow={cols.narrow} />
+        <VirtualRows rows={rows} expanded={expanded} onToggle={toggle} page={v} notCounted={notCounted} final={done} errorsFinal={errorsDone} narrow={cols.narrow} cut={v.data?.cut} />
       </div>
     </div>
   );
@@ -246,6 +246,8 @@ interface LineProps {
   final: boolean;
   errorsFinal: boolean;
   narrow: boolean;
+  /** Service names cut at 256 bytes (R10): no exact condition, so no "Show logs". */
+  cut: readonly string[] | undefined;
 }
 
 function VirtualRows({ rows, expanded, onToggle, ...line }: { rows: ServiceRow[]; expanded: ReadonlySet<string>; onToggle: (name: string | null) => void } & LineProps) {
@@ -290,8 +292,9 @@ function VirtualRows({ rows, expanded, onToggle, ...line }: { rows: ServiceRow[]
   );
 }
 
-function ServiceLine({ row: r, open, onToggle, page: _page, notCounted, final, errorsFinal, narrow }: { row: ServiceRow; open: boolean; onToggle: () => void } & LineProps) {
-  const label = labelOf(r.name);
+function ServiceLine({ row: r, open, onToggle, page: _page, notCounted, final, errorsFinal, narrow, cut }: { row: ServiceRow; open: boolean; onToggle: () => void } & LineProps) {
+  const isCut = r.name !== null && (cut?.includes(r.name) ?? false);
+  const label = isCut ? `${labelOf(r.name)}…` : labelOf(r.name);
   const errorsWords = r.errors === null ? '' : `, ${num(r.errors)} errors${errorsFinal ? '' : ' so far'}`;
   return (
     <div className="flex items-center gap-2 px-1" style={{ height: ROW_PX }}>
@@ -308,7 +311,7 @@ function ServiceLine({ row: r, open, onToggle, page: _page, notCounted, final, e
         </button>
       </span>
       <span role="cell" className="min-w-0 flex-1 truncate">
-        <ValueMenu fieldKey={SERVICE_KEY} value={r.name} fieldActions={false}>
+        <ValueMenu fieldKey={SERVICE_KEY} value={r.name} cut={isCut} fieldActions={false}>
           <button type="button" className={`max-w-full truncate text-left hover:underline ${r.name === null ? 'italic text-muted' : ''}`} title={label}>
             {label}
           </button>
@@ -336,7 +339,9 @@ function ServiceLine({ row: r, open, onToggle, page: _page, notCounted, final, e
       <span role="cell" className="w-24 text-right">
         <button
           type="button"
-          className="rounded border border-line px-1.5 text-xs"
+          className="rounded border border-line px-1.5 text-xs disabled:opacity-40"
+          disabled={isCut}
+          title={isCut ? 'This name is cut at 256 bytes: its logs cannot be chosen by name' : undefined}
           onClick={() => showServiceLogs(r.name)}
           aria-label={`Show the logs of ${label}`}
           data-testid="service-logs"

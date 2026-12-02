@@ -657,6 +657,13 @@ export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
                 className="absolute left-0 top-0 w-full"
                 style={{ transform: `translateY(${it.start - scrollMargin}px)` }}
               >
+                {session.gaps.has(lr.row.id) ? (
+                  <div className="flex items-center gap-2 px-2 py-0.5 text-[11px] text-muted" data-testid="skipped-lines">
+                    <span aria-hidden className="h-px flex-1 bg-line" />
+                    <span>lines skipped here (a condition follows every line)</span>
+                    <span aria-hidden className="h-px flex-1 bg-line" />
+                  </div>
+                ) : null}
                 {table ? <TableRow {...look} cols={cols} /> : <LineRow {...look} />}
               </div>
             );

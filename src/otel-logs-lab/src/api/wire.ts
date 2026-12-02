@@ -68,7 +68,15 @@ export type Next = { readonly v: number; readonly [key: string]: unknown };
 
 /** The plugin always sends `detail` where the type has one: the first reason, with "(and N more)". */
 export type Issue =
-  | { kind: 'source_failed'; files: number; detail?: string }
+  | {
+      kind: 'source_failed';
+      files: number;
+      detail?: string;
+      /** Page-side, set by `mergeIssues`: the files of a walk's failures, each named by one call. */
+      walkFiles?: number;
+      /** Page-side, set by `mergeIssues`: files whose rows could not be read, by the first file a page named. */
+      rowsFiles?: Record<string, number>;
+    }
   /**
    * `stats`: records of files in which `key` has too many values to count, for one section (the timeline's
    * `by`, or a `values` key: the same key may be both, counted under different conditions). `records` add
@@ -79,9 +87,14 @@ export type Issue =
   | { kind: 'remote_unavailable'; files: number; detail?: string }
   | { kind: 'budget'; detail?: string }
   /** `rows`: the anchor's file is gone (retention); the page continued from the anchor's place. */
-  | { kind: 'anchor_gone'; detail?: string };
+  | { kind: 'anchor_gone'; detail?: string }
+  /**
+   * `record` (R11): the record takes `bytes` as JSON, more than an answer may take even with every value cut.
+   * Asking again gives the same answer.
+   */
+  | { kind: 'too_large'; bytes: number; detail?: string };
 
-export const ISSUE_KINDS = ['source_failed', 'uncounted', 'remote_unavailable', 'budget', 'anchor_gone'] as const;
+export const ISSUE_KINDS = ['source_failed', 'uncounted', 'remote_unavailable', 'budget', 'anchor_gone', 'too_large'] as const;
 export type IssueKind = Issue['kind'];
 
 export interface Remaining {
@@ -224,9 +237,14 @@ export interface TimelineRequest {
   by?: string;
 }
 
+/** Buckets a timeline with `by` may have over the window (R10); without `by`, 10,000. More is refused. */
+export const BY_BUCKETS_MAX = 2000;
+/** Conditions one `where` may hold (R10); more is refused (`out_of_range` at `/query/where`). */
+export const CONDITIONS_MAX = 64;
+
 /**
- * At least one of `timeline` and `values`; at most 10,000 buckets over the window and 32 value keys. To
- * continue, send the same request with the answer's `next`.
+ * At least one of `timeline` and `values`; at most 10,000 buckets over the window (2,000 with `by`) and 32
+ * value keys. To continue, send the same request with the answer's `next`.
  */
 export interface StatsRequest {
   op: 'stats';
@@ -253,7 +271,8 @@ export interface Bucket {
   /**
    * On every bucket when `timeline.by` is asked (it may be empty): the listed values with a match here, in
    * the call's listing order (most matches in the call, then by value), then `[null, n]` for records without
-   * the field. A record with several values counts under each.
+   * the field. A record with several values counts under each. The wire sends positions into the answer's
+   * `series` (`BucketWire`); the client resolves them to the names here (`statsFromWire`).
    */
   by?: Count[];
   /** On every bucket of a call (even 0) in which some file could not count `by`: those records. */
@@ -271,6 +290,12 @@ export interface TimelineAnswer {
   by?: string;
   /** Only slots with matches, in time order. */
   buckets: Bucket[];
+  /**
+   * Series names that are only the first 256 bytes of longer values (R10): every value starting with the text
+   * is counted under it, so it is not a value of any record and must never go into an `in` condition. Absent
+   * when none.
+   */
+  cut?: string[];
 }
 
 /** The values of a key in one call: counted under the query without the key's own conditions. */
@@ -286,8 +311,10 @@ export interface CountedValues {
   null: number;
   /** Most matches first, then by value; at most 1,000 per call. */
   values: Count[];
-  /** The call had more than 1,000 values: the rarest are not listed. */
+  /** The call had more than 1,000 values, or the list reached its byte budget (R10): the rarest are not listed. */
   truncated: boolean;
+  /** Values that are only the first 256 bytes of longer values (as `TimelineAnswer.cut`). Absent when none. */
+  cut?: string[];
 }
 
 /** No file of the call with a match could count the key. */
@@ -304,6 +331,86 @@ export interface StatsAnswer {
   timeline?: TimelineAnswer;
   values?: ValuesAnswer[];
   status: Status;
+}
+
+// The `stats` answer as the plugin sends it (R10): series names once, buckets by position, cut marks as
+// positions. The client turns it into `StatsAnswer` (`statsFromWire`), so that parts merge by name: positions
+// differ between parts.
+
+export interface BucketWire extends Omit<Bucket, 'by'> {
+  /** `[position in series, count]`, in the order of `series`. */
+  by?: [position: number, count: number][];
+}
+
+export interface TimelineWire {
+  step: Seconds;
+  origin: Seconds;
+  by?: string;
+  /** Present exactly when `by` is asked: the listed values (at most 200), then `null` when some bucket holds records without the field. */
+  series?: (string | null)[];
+  /** Positions in `series` of cut texts; absent when none. */
+  cut?: number[];
+  buckets: BucketWire[];
+}
+
+export interface CountedValuesWire extends Omit<CountedValues, 'cut'> {
+  /** Positions in `values` of cut texts; absent when none. */
+  cut?: number[];
+}
+
+export interface StatsWireAnswer {
+  timeline?: TimelineWire;
+  values?: (CountedValuesWire | UncountableValues)[];
+  status: Status;
+}
+
+/** The page's form of a `stats` answer: series resolved by name, cut marks as texts. A busy answer passes. */
+export function statsFromWire(answer: StatsWireAnswer): StatsAnswer {
+  const out: StatsAnswer = { status: answer.status };
+  const t = answer.timeline;
+  if (t) {
+    // Drift is reported by the validator and the answer still used: read what has the expected form.
+    const series = Array.isArray(t.series) ? t.series : [];
+    const buckets: Bucket[] = [];
+    for (const b of Array.isArray(t.buckets) ? t.buckets : []) {
+      const { by, ...rest } = b;
+      if (!Array.isArray(by)) {
+        buckets.push(rest);
+        continue;
+      }
+      const named: Count[] = [];
+      for (const entry of by) {
+        const name = Array.isArray(entry) ? series[entry[0]] : undefined;
+        // A position outside `series` is drift (the validator says so); its count is dropped, not misnamed.
+        if (name !== undefined) named.push([name, entry[1]]);
+      }
+      buckets.push({ ...rest, by: named });
+    }
+    const timeline: TimelineAnswer = { step: t.step, origin: t.origin, buckets };
+    if (t.by !== undefined) timeline.by = t.by;
+    const cut = cutTexts(series, t.cut);
+    if (cut) timeline.cut = cut;
+    out.timeline = timeline;
+  }
+  if (Array.isArray(answer.values)) {
+    out.values = answer.values.map((v) => {
+      if (!v.countable || !Array.isArray(v.values)) return v as ValuesAnswer;
+      const { cut: positions, ...rest } = v;
+      const cut = cutTexts(v.values.map((x) => x[0]), positions);
+      return cut ? { ...rest, cut } : rest;
+    });
+  }
+  return out;
+}
+
+function cutTexts(names: readonly (string | null)[], positions: readonly number[] | undefined): string[] | undefined {
+  if (!positions || positions.length === 0) return undefined;
+  const out: string[] = [];
+  for (const i of positions) {
+    const name = names[i];
+    if (typeof name === 'string' && !out.includes(name)) out.push(name);
+  }
+  return out.length > 0 ? out : undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -341,7 +448,10 @@ export interface FieldsAnswer {
   services: number;
   /** Names matching `term` before `limit`. */
   matched: number;
-  /** The list was cut at `limit`. */
+  /**
+   * Fewer names are listed than matched (R11): `limit`, the answer's byte budget, or a name over 1,024 bytes
+   * (never listed, so a listed name is never cut).
+   */
   truncated: boolean;
   status: Status;
 }
@@ -393,8 +503,11 @@ export interface RecordRequest {
 }
 
 /**
- * The row whole (no `cut`; a body can be megabytes) with its resource and scope; the row's `resource` and
- * `scope` indices are 0. No `status`: the answer is about one record.
+ * The row with its resource and scope; the row's `resource` and `scope` indices are 0. No `status`: the answer
+ * is about one record. The row is whole (a body can be megabytes) unless its answer would pass 8 MiB (R11):
+ * then every value (the record's, its resource's and its scope's) is cut at one length and `record.cut` names
+ * each with its full length (`resource.attributes.<k>`, `scope.name`, `scope.version`, `scope.attributes.<k>`
+ * for the resource's and the scope's). `record` is the last source: a cut value cannot be had whole.
  */
 export interface RecordFound {
   record: Row;
@@ -407,7 +520,10 @@ export interface RecordGone {
   gone: true;
 }
 
-/** The file exists and cannot be read now (`source_failed`, `remote_unavailable`): not gone; a retry makes sense. */
+/**
+ * Not answered: the file exists and cannot be read now (`source_failed`, `remote_unavailable`: not gone; a
+ * retry makes sense), or the record is too large to answer (`too_large`: a retry gives the same).
+ */
 export interface RecordUnreadable {
   issues: Issue[];
 }

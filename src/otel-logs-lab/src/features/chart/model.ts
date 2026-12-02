@@ -23,6 +23,11 @@ export interface Series {
   mark: string;
   color: string;
   total: number;
+  /**
+   * A `value` series whose name is only the first 256 bytes of longer values (R10): it counts every value
+   * starting with it, and no exact condition can be made from it. Its `name` ends with "…".
+   */
+  cut?: boolean;
 }
 
 export type Coverage = 'full' | 'part' | 'none';
@@ -144,9 +149,12 @@ export function buildModel({ edges, timeline, by, covered, settledBefore, top = 
     const values = [...totals.entries()]
       .filter(([, x]) => x.value !== null && x.n > 0)
       .sort((a, b) => b[1].n - a[1].n || (a[1].value! < b[1].value! ? -1 : 1));
-    values.slice(0, top).forEach(([k, x], i) =>
-      add({ id: `value${k}`, kind: 'value', value: x.value, name: x.value === '' ? '(empty)' : x.value!, mark: String(i + 1), color: VALUE_COLORS[i % VALUE_COLORS.length]! }, [k]),
-    );
+    const cut = new Set(timeline?.cut ?? []);
+    values.slice(0, top).forEach(([k, x], i) => {
+      const isCut = cut.has(x.value!);
+      const name = x.value === '' ? '(empty)' : isCut ? `${x.value!}…` : x.value!;
+      add({ id: `value${k}`, kind: 'value', value: x.value, name, mark: String(i + 1), color: VALUE_COLORS[i % VALUE_COLORS.length]!, ...(isCut ? { cut: true } : {}) }, [k]);
+    });
     const rest = values.slice(top).map(([k]) => k);
     if (rest.length > 0) add({ id: 'other', kind: 'other', ...OTHER }, rest);
     if (totals.get(keyOf(null))?.n) add({ id: 'none', kind: 'none', value: null, ...NONE }, [keyOf(null)]);

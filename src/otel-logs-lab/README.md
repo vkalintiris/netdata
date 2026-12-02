@@ -26,7 +26,7 @@ You can also set these address parameters:
 
 | Parameter | Values | Effect |
 |---|---|---|
-| `fake` | `default`, `small`, `wide`, `slow`, `failing`, `busy`, `empty`, `drift`, `long`, `live`, `live-slow`, `old` | The data and the behaviour. `slow`: each part takes one second. `failing`: continuations fail. `busy`: each request is busy twice. `empty`: a node that never received logs. `drift`: every answer has an unknown member and `status.complete` as text. `long`: 95 days in which each file costs 2 ms of server time, so a 90-day count passes the 20-second rule. `live`: 6 hours of 4 services; `checkout` writes every 2 s, half of it warnings and errors. `live-slow`: the data of `live`, each answer taking 3 seconds: slower than live's 2-second pace. `old`: 3 services over 24 hours that end five weeks before now (a relative range is empty; the empty line offers the newest logs). |
+| `fake` | `default`, `small`, `wide`, `slow`, `failing`, `busy`, `empty`, `drift`, `long`, `live`, `live-slow`, `old`, `unreadable-rows` | The data and the behaviour. `slow`: each part takes one second. `failing`: continuations fail. `busy`: each request is busy twice. `empty`: a node that never received logs. `drift`: every answer has an unknown member and `status.complete` as text. `long`: 95 days in which each file costs 2 ms of server time, so a 90-day count passes the 20-second rule. `live`: 6 hours of 4 services; `checkout` writes every 2 s, half of it warnings and errors. `live-slow`: the data of `live`, each answer taking 3 seconds: slower than live's 2-second pace. `old`: 3 services over 24 hours that end five weeks before now (a relative range is empty; the empty line offers the newest logs). `unreadable-rows`: the data of `small`, where the rows of one file (the second service, the hour before the newest) cannot be read: they leave every page, which then holds fewer rows than asked (even none) and names the file in a `source_failed` issue, and the walk goes on (R10). |
 | `fail` | `http500`, `handler`, `unreachable`, `unauthorized`, `no_token`, `forbidden`, `timeout`, `not_json`, `bad_request` | With `fake=failing`: every call fails this way. `http500`: a 500 with a text body, retried by itself. `handler`: the plugin's own error (`{"error": "<text>", "status": 500}`), not retried. `unauthorized` and `no_token`: the agent's 412, with a token it does not accept and without a token. |
 | `seed` | a number | Other data. |
 | `fakenow` | milliseconds since the epoch | Freezes the fake's clock. The check lists use it. |
@@ -40,7 +40,9 @@ Records for walking `suggest` and `record` (every data set):
 - `attributes.url.full`: some values are longer than 256 bytes, and many of them have the same first 256
   bytes, so `suggest` lists them cut.
 - `attributes.geo.city`: names with upper-case and non-ASCII letters (`ÅLESUND`, `Ünïcode-Größe`, `OSLO`).
-- `attributes.lab.case`: the first four records of each hour of the first service.
+- `attributes.lab.case`: the first six records of each hour of the first service.
+- `attributes.url.full` also gives `stats` series and values cut at 256 bytes (R10): a chart by it, or its opened
+  values, show entries marked cut.
 
   | Case | The record |
   |---|---|
@@ -48,6 +50,8 @@ Records for walking `suggest` and `record` (every data set):
   | `unreadable` | Listed, but its record cannot be read: `record` answers with a `source_failed` issue. |
   | `json-body` | A body that is a JSON text of about 20 KB: nested objects, an array of 300 items, long strings. |
   | `formula-values` | Attribute values that start with `=`, `+`, `-` and `@` (`attributes.sheet.formula`, `attributes.phone`, `attributes.balance.delta`, `attributes.mention`), for the CSV rule of the download. |
+  | `cut-record` | The body of `megabyte-body`; `record` answers it cut at one length with its full size in `record.cut`, as the plugin answers a record whose answer would pass 8 MiB (R11). |
+  | `too-large` | `record` answers `{"issues": [{"kind": "too_large", "bytes": …}]}` (R11). |
 
 - In `default`, a value completion over the whole range arrives in about 9 parts of 250 ms each.
 
@@ -173,6 +177,14 @@ list).
 - `next` is opaque. To continue any operation, send the same request with the answer's `next` and change
   nothing else: keep the anchor, and never read or build `next`'s members. `useParts` and the stats
   coordinator do this; `validate.ts` checks only that `next` is an object with `v`.
+- A page can hold fewer rows than `limit`, even none, and still not be complete (R10): the rows of a file
+  whose rows could not be read leave the page, `next` points past them, and the page carries a
+  `source_failed` issue whose detail names the file ("`<file>`: cannot read its rows: …"). Every page that
+  lost rows of it names it, so one question may name it several times; `mergeIssues` counts such a file
+  once (by the first file a page names, at the most files a page named with it). Only `status.complete` (no
+  `next`) ends a walk; nothing compares `next` with the last row or reads a short page as the end. The
+  runner, the list's feeders, live's polls, the view around a record, similar lines' sample, the newest
+  record and the download all walk by `next` and the runner's target.
 - A row carries `id`, `t`, `t_source` (`record` or `observed`), `resource`, `scope`, `level` and `fields`
   always. `severity_text`, `severity_number` (text, as stored), `event_name`, `body`, `trace_id`, `span_id`,
   `flags` (left out when 0), `observed` and `cut` are present only when the record has them.
@@ -202,13 +214,19 @@ list).
 - A suggested value may come from a record just outside the window: the plugin reads whole files. `level` is
   the fixed list (with `unknown`), answered without reading files.
 - `useRecord(id)` (`src/api/record.ts`) gives `idle`, `loading`, `busy`, `retrying`, `found` (`row`,
-  `resource`, `scope`), `gone`, `unreadable` (`issues`, `retry()`) or `failed` (`message`, `retry()`).
-  `readRecord(transport, request, opts)` is the same call outside React; it resolves to `found`, `gone`,
-  `unreadable` or `failed`.
+  `resource`, `scope`), `gone`, `unreadable` (`issues`, `retry()`), `too_large` (`bytes`) or `failed`
+  (`message`, `retry()`). `readRecord(transport, request, opts)` is the same call outside React; it resolves
+  to `found`, `gone`, `unreadable`, `too_large` or `failed`.
   - `unreadable` is not `gone`: the file exists and cannot be read now. Say why (`unreadableWords(issues)`,
     `src/lib/coverage.ts`) and offer Retry.
-  - The row is whole (no `cut`; its `resource` and `scope` are 0). A body can be megabytes: do not copy,
-    stringify or lay out all of it at once.
+  - `too_large` (`bytes`; R11): the record takes more than an answer may, even with every value cut. A retry
+    gives the same: say so with the size, and offer no Retry.
+  - The row is whole (its `resource` and `scope` are 0), unless its answer would pass 8 MiB (R11): then every
+    value (the record's, its resource's and its scope's) is cut at one length and `row.cut` names each with
+    its full length (`resource.attributes.<k>`, `scope.name`, …). `record` is the last source: show such a
+    value as cut with its full size, offer no "load whole" and no action that needs the whole value, and
+    mark the OTLP JSON and its copy as not whole. A body can be megabytes: do not copy, stringify or lay out
+    all of it at once.
 - The fake follows all of this. Its `suggest` reads 300 files per call before its "deadline"; its "file
   gone" for `record` is an id of a service it does not have, an hour without records, or a rank its hour
   does not hold. A corrupt or remote-only file, and a record marked `unreadable`, answer with issues.
@@ -340,9 +358,12 @@ one request.
     the head request's state. A busy or failed head request keeps the old buckets.
   - A head request is never aborted by the next call. While any head request is still in flight,
     `refreshHead` asks nothing and returns `{ skipped: true, settled }`; otherwise `{ skipped: false,
-    settled }`. `settled` resolves with `{ usedMs }` (the longest server time) once the head requests in
-    flight are answered, fail for good, or are dropped. A change of question drops them and forgets the
-    slid window.
+    settled }`. `settled` resolves with `{ usedMs, matched }` (the longest server time) once the head
+    requests in flight are answered, fail for good, or are dropped. `matched` (`HeadCount`: `records`,
+    `from`, `to`) is what the head of the page's own question (no extra conditions) counted when it was
+    answered whole, else `null`: live's rate is `records / (to − from)`, so it averages over the head,
+    which reaches back over the minute of margin. A change of question drops them and forgets the slid
+    window.
   - Live mode follows one rule for every request it sends: it waits for the answer, and the next comes
     `max(2 s, 5 × its server time)` later. In the list, a head count skipped because the one before is still
     in flight is not lost: the next one reaches back to where it would have started. Where no list is shown
@@ -389,6 +410,23 @@ one request.
 - `uncounted` issues carry `section`. Their `records` add exactly over calls. Their `files` are per call (a
   file read by two calls is in both), so the page keeps the largest and words it "at least".
 - `stats` has no `budget` issue: an incomplete answer is the normal walk, said by `complete` and `next`.
+- The wire (R10) sends a timeline with `by` as `series` (the names once, `null` last) and buckets' `by` as
+  `[position, count]`, and marks texts cut at 256 bytes by position (`timeline.cut`, a values entry's `cut`).
+  The client turns every answer into the page's form at once (`statsFromWire` in `wire.ts`, through
+  `pageShape` in `client.ts`): buckets' `by` by name, `cut` as the list of cut texts. So parts merge by
+  name (positions differ between parts), and two parts that cut different long values to one text are one
+  entry, cut when any part says so (`unionCut`). A test transport that answers from the fake directly calls
+  `pageShape(op, body)`; `truth()` of the fake is already in the page's form, and `statsToWire(answer)`
+  turns a scripted answer into the wire's.
+- A cut text counts every value starting with it, so it is not a value of any record: never put it in an
+  `in` condition. `ValueMenu`'s `cut` offers "Lines containing this text" (`contains`) instead; the chart's
+  legend (`Series.cut`, named with "…"), the opened values of the fields panel and the services view use it.
+- A values list is `truncated` also when it reached its byte budget (128 KiB a key).
+- Refusals (R10): more than 64 conditions (`CONDITIONS_MAX`, `out_of_range` at `/query/where`; the query
+  bar's builder stops at 64 and says so), and a timeline with `by` over more than 2,000 buckets
+  (`BY_BUCKETS_MAX`, `out_of_range` at `/timeline/step`). The chart asks a multiple of its grid's step past
+  2,000 buckets (`timelineStep`, `src/features/chart/grid.ts`: grouped bars of more than 83 days) and the
+  services view whole hours (`servicesGrid`); a refusal of the step reads in words in the chart's line.
 - The fake follows all of this. `fake=wide` has `attributes.shard`, with more than 200 values in every call,
   so a chart by it shows "values not listed". `attributes.user.id` has too many values to count in the busy
   services' files (`frontend`, `gateway`) and is counted elsewhere: its values are partial, with uncounted
@@ -405,6 +443,8 @@ the present reads the not yet indexed records of every stream being written.
 
 - The plugin walks the files in parts (on the day of `qd`: two parts of about 25 ms). A part stopped by its
   budget carries a `budget` issue: the normal walk, so `fieldsSpec` does not keep it (like `suggest`).
+- `truncated` means fewer names are listed than matched (R11): `limit`, the answer's 8 MiB budget, or a name
+  over 1,024 bytes, which is never listed (it can still be typed whole in a condition).
 - Each part lists at most the limit (20,000) of the names of its own files, with its own `matched` and
   `truncated`. The merged answer holds the names of every part (24,927 on the day of `qd`, whose first part
   alone had 20,734), and `truncated` when any part was cut.

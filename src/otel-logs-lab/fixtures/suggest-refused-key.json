@@ -14,7 +14,7 @@
     "limit": 50
    },
    "http": 400,
-   "ms": 2,
+   "ms": 1,
    "answer": {
     "error": {
      "code": "key_not_allowed",

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ApiError, type Transport } from '../api/client';
+import { ApiError, pageShape, type Transport } from '../api/client';
 import type { Clock } from '../api/parts';
 import { validateAnswer } from '../api/validate';
 import type { StatsAnswer, StatsRequest, TimelineAnswer } from '../api/wire';
@@ -71,7 +71,7 @@ describe('refreshing the head of a timeline (live)', () => {
     expect(second.skipped).toBe(true);
     expect(calls).toHaveLength(2);
     expect(calls[1]!.signal.aborted).toBe(false);
-    let settledWith: { usedMs: number } | null = null;
+    let settledWith: { usedMs: number; matched: unknown } | null = null;
     void second.settled.then((x) => (settledWith = x));
     await calls[1]!.answer({ status: { busy: true, retry_after_ms: 1000 } } as never);
     expect(counts(c.view<TimelineAnswer>(KEY))).toEqual([[1300, 4], [1400, 5]]);
@@ -90,14 +90,16 @@ describe('refreshing the head of a timeline (live)', () => {
     await calls[0]!.answer({ status: done(), timeline: tl([[1400, 5]]) });
     await calls[1]!.answer({ status: done(), timeline: tl([[1400, 1]]) });
     const r = c.refreshHead(1400, 1600, 500);
-    let settledWith: { usedMs: number } | null = null;
+    let settledWith: { usedMs: number; matched: unknown } | null = null;
     void r.settled.then((x) => (settledWith = x));
     expect(calls).toHaveLength(4);
     await calls[2]!.answer({ status: { ...done(), took_ms: 30 }, timeline: tl([[1500, 2]]) });
     expect(settledWith).toBeNull();
     expect(c.refreshHead(1500, 1700, 500).skipped).toBe(true);
     await calls[3]!.answer({ status: { ...done(), took_ms: 70 }, timeline: tl([[1500, 1]]) });
-    expect(settledWith).toEqual({ usedMs: 70 });
+    // With the count of the page's own question over the head (live's rate), not the errors column's.
+    const own = calls[2]!.request.query.where.length === 0 ? 2 : 1;
+    expect(settledWith).toEqual({ usedMs: 70, matched: { records: own, from: 1400, to: 1600 } });
     expect(c.refreshHead(1500, 1700, 500).skipped).toBe(false);
     expect(calls).toHaveLength(6);
   });
@@ -112,7 +114,7 @@ describe('refreshing the head of a timeline (live)', () => {
     c.setQuery({ after: 1000, before: 1500, where: [{ key: 'level', op: 'in', values: ['error'] }] });
     expect(calls[1]!.signal.aborted).toBe(true);
     expect(c.view<TimelineAnswer>(KEY).head).toBeNull();
-    await expect(r.settled).resolves.toEqual({ usedMs: 0 });
+    await expect(r.settled).resolves.toEqual({ usedMs: 0, matched: null });
   });
 });
 
@@ -126,7 +128,7 @@ describe('a head refresh against the fake plugin, whose clock moves', () => {
       if (r.status !== 200) throw new ApiError({ kind: 'http', status: r.status, message: r.body });
       const body = JSON.parse(r.body);
       expect(validateAnswer(op, body)).toEqual([]);
-      return body;
+      return pageShape(op, body) as never;
     };
   }
 

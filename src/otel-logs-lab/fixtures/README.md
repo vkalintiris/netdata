@@ -1,7 +1,8 @@
 # Fixtures
 
-Answers of the real `otel-logs` plugin, recorded from the two test agents of turn L3 (2026-12-02, plugin built
-from `c2896f817a`). `src/api/fixtures.test.ts` runs the validator over every answer, checks that no fixture holds
+Answers of the real `otel-logs` plugin, recorded from the two test agents of turn L3 (2026-12-02; recorded
+again in turn L3d-c from the agents rebuilt on `611fdf2e7f`, with R10's `stats` wire: `series` once, buckets
+by position, cut marks). `src/api/fixtures.test.ts` runs the validator over every answer, checks that no fixture holds
 a token, a host, an agent identity or a value that escaped scrubbing, and feeds some of them to the request layer (`PartsRunner`, the stats
 coordinator) to check that their parts add up as the fake's do.
 
@@ -90,12 +91,14 @@ Large answers are cut where the shape repeats; `trimmed` says what was cut.
 - `stats-values-low-mid-high`: the first 20 values of each key; `values` plus `null` plus `uncounted` therefore
   make `matches` only for the keys that were not cut.
 - `fields-first-part`, `fields-complete`, `qp-fields-all`: the first 40 field names.
+- `stats-values-cut`: the first 50 values; its `cut` keeps the positions among them.
 
 ## The fixtures
 
 Agent `qd` holds one day (2026-10-27 UTC) of three services; most requests ask 11:00 to 12:00 of that day.
-Agent `qp` holds about two days to 2026-12-01 10:18 UTC of 18 services; all its files are sealed (its logs
-write-ahead directory is empty), so no fixture shows a write-ahead file.
+Agent `qp` holds about two days to 2026-12-01 10:18 UTC of 18 services, and since L3d-a the records its three
+streams write; its `qp-*` fixtures ask the set's own hours, whose files are sealed, and the `live-*` ones the
+last minutes, read from write-ahead files.
 
 | Name | Operation | What it shows |
 |---|---|---|
@@ -119,6 +122,8 @@ write-ahead directory is empty), so no fixture shows a write-ahead file.
 | `stats-values-low-mid-high` | stats | Values of `bgp.type`, `bgp.peer_asn` and `bluesky.did`: the last uncounted. |
 | `stats-day-first-part` | stats | The first part of a whole day: `next`, `remaining`. |
 | `stats-condition-complete` | stats | A timeline and values under a condition, complete. |
+| `stats-series-walk` | stats | The day by service in half-hour buckets, its parts (two, as recorded): each answer names its own `series`; the page merges them by name. |
+| `stats-values-cut` | stats | Values of `body.commit.record.description`, first part: `cut` marks the entries cut at 256 bytes (R10). |
 | `fields-first-part` | fields | Names of a whole day, limit 20,000: truncated, a `budget` issue, `next`. |
 | `fields-complete` | fields | Names of one service over an hour, complete. |
 | `fields-term` | fields | Names containing `bgp`. |
@@ -131,13 +136,13 @@ write-ahead directory is empty), so no fixture shows a write-ahead file.
 | `record-found` | record | A record found: the row whole, its resource and scope. |
 | `record-gone` | record | An id whose file does not exist: `gone`. |
 | `record-malformed-id` | record | 400 `invalid_id`. |
-| `refusals` | rows (and others) | Every 400 the query bar and a broken request can cause: `invalid_regex`, `repeated_condition`, `invalid_number`, `unknown_level`, `operator_not_allowed`, `invalid_id`, `no_values`, `unknown_key`, `unknown_operator`, `empty_term`, `out_of_range`, `invalid_request`, `invalid_window`, `condition_not_allowed`, `invalid_next`, `unknown_op`, and the agent's own `{status, errorMessage}` for a body that is not an object. |
+| `refusals` | rows (and others) | Every 400 the query bar and a broken request can cause: `invalid_regex`, `repeated_condition`, `invalid_number`, `unknown_level`, `operator_not_allowed`, `invalid_id`, `no_values`, `unknown_key`, `unknown_operator`, `empty_term`, `out_of_range` (also R10's two: a timeline by a field over more than 2,000 buckets, and more than 64 conditions), `invalid_request`, `invalid_window`, `condition_not_allowed`, `invalid_next`, `unknown_op`, and the agent's own `{status, errorMessage}` for a body that is not an object. |
 | `qp-rows-newest` | rows | The newest hour of the mixed set, three pages. |
 | `qp-rows-searched-wal` | rows | `contains` on the service name over that hour (answered from bitmaps: `searched` stays empty). |
 | `qp-stats-all` | stats | The whole set by service in hourly buckets, complete. |
 | `qp-fields-all` | fields | Names of the whole set: first part. |
 | `qp-suggest-service` | suggest | The 18 service names. |
-| `live-rows-head` | rows | The newest rows while records arrive, two pages within one second: the second page's `covered` is empty (`after` equals `before`). |
+| `live-rows-head` | rows | The newest rows while records arrive, two pages within the newest second: their `covered` is empty (`after` equals `before`). |
 | `live-rows-head-searched` | rows | `contains` on the service name over the last two minutes while records arrive: `searched` stays empty. |
 | `live-stats-head` | stats | Live mode's head count: the last two minutes by service in 10-second buckets, two parts. |
 | `live-record-wal` | record | A record of a write-ahead file read moments after it arrived. |

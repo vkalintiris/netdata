@@ -29,7 +29,7 @@
     ]
    },
    "http": 200,
-   "ms": 12,
+   "ms": 8,
    "answer": {
     "values": [
      {
@@ -170,13 +170,13 @@
       "op": "stats",
       "query": "354837450a6f8463",
       "before": 1793101521,
-      "files": 4679
+      "files": 6627
      },
      "remaining": {
       "files": 66,
       "bytes": 1610298118
      },
-     "settled_before": 1796098134,
+     "settled_before": 1796110555,
      "searched": [],
      "issues": [
       {
@@ -187,7 +187,7 @@
        "files": 3
       }
      ],
-     "took_ms": 7
+     "took_ms": 5
     }
    }
   },
@@ -215,11 +215,11 @@
      "op": "stats",
      "query": "354837450a6f8463",
      "before": 1793101521,
-     "files": 4679
+     "files": 6627
     }
    },
    "http": 200,
-   "ms": 15,
+   "ms": 13,
    "answer": {
     "values": [
      {
@@ -359,7 +359,7 @@
       "files": 0,
       "bytes": 0
      },
-     "settled_before": 1796098134,
+     "settled_before": 1796110555,
      "searched": [],
      "issues": [
       {
@@ -370,7 +370,7 @@
        "files": 4
       }
      ],
-     "took_ms": 11
+     "took_ms": 10
     }
    }
   }

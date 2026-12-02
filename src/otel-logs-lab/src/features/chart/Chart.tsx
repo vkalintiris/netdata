@@ -12,13 +12,13 @@ import { useStatsTimeline } from '../../state/stats';
 import { useAddress, useOwnParams } from '../../state/store';
 import { anchorFor, zoomRange } from './actions';
 import { ByPicker } from './ByPicker';
-import { edgesOf } from './grid';
+import { edgesOf, timelineStep } from './grid';
 import { useGrid, useWidth } from './hooks';
 import { Legend, Swatch } from './Legend';
 import { buildModel, shown, TOP_CHOICES } from './model';
 import { Plot } from './Plot';
 import { TableView } from './TableView';
-import { barNotes, issueLines, liveWords, sharedWords, spanText } from './words';
+import { barNotes, issueLines, liveWords, sharedWords, spanText, stepRefusalWords } from './words';
 
 const HEIGHT = 140;
 
@@ -34,7 +34,8 @@ export function Chart() {
   const top = Number(own.byn);
   const [ref, rawWidth, width] = useWidth();
   const grid = useGrid(query, zone, width);
-  const v = useStatsTimeline(grid ? { step: grid.step, origin: grid.origin, ...(by !== undefined ? { by } : {}) } : null);
+  const asked = grid ? timelineStep(grid, grid, by !== undefined) : null;
+  const v = useStatsTimeline(asked ? { step: asked.step, origin: asked.origin, ...(by !== undefined ? { by } : {}) } : null);
   const [hover, setHover] = useState<{ index: number; left: number } | null>(null);
   // Memoized: a new `covered` on every render would redraw the plot on every hover.
   const { window: win, covered } = useMemo(() => shown(query, { window: v.window, covered: v.covered, head: v.head }), [query, v.window, v.covered, v.head]);
@@ -73,7 +74,9 @@ export function Chart() {
     [win],
   );
 
-  const s = v.state;
+  // A refusal of the step (more buckets than the plugin counts by a field) says so in words, without Retry.
+  const refusedStep = v.state.kind === 'failed' && v.state.failure.kind === 'rejected' && v.state.failure.error.at === '/timeline/step';
+  const s = refusedStep && v.state.kind === 'failed' ? { ...v.state, message: stepRefusalWords(by) } : v.state;
   const hasData = v.data !== null;
   const total = hasData && model ? model.total : null;
   const running = (s.kind === 'loading' && !v.afterList) || s.kind === 'busy' || (s.kind === 'counting' && s.waiting === null);
@@ -200,7 +203,7 @@ export function Chart() {
             Continue
           </button>
         ) : null}
-        {s.kind === 'failed' ? (
+        {s.kind === 'failed' && !refusedStep ? (
           <button type="button" className="rounded border border-line px-1 text-fg" onClick={v.retry}>
             Retry
           </button>

@@ -3,7 +3,7 @@
 
 import { callOutcomes } from './calls';
 import { validateAnswer, validateErrorBody } from './validate';
-import { scopeOf, type Answers, type BusyAnswer, type ErrorBody, type OpName, type Requests, type ScopeWire } from './wire';
+import { isBusy, scopeOf, statsFromWire, type Answers, type BusyAnswer, type ErrorBody, type OpName, type Requests, type ScopeWire, type StatsWireAnswer } from './wire';
 
 export type ApiFailure =
   /** The agent (or the dev server's forward to it) cannot be reached. */
@@ -178,12 +178,17 @@ async function callOnce<O extends OpName>(
   return { body: pageShape(op, body) as Answers[O] | BusyAnswer, drift };
 }
 
-/** The wire's `null` scope name or version becomes `''`, the page's form (`scopeOf`), in one place. */
-function pageShape(op: OpName, body: unknown): unknown {
-  if (typeof body !== 'object' || body === null) return body;
-  const b = body as { scopes?: unknown; scope?: unknown };
+/**
+ * The page's form of an answer, in one place: the wire's `null` scope name or version becomes `''`
+ * (`scopeOf`), and a `stats` answer's series positions become names (`statsFromWire`). Test transports that
+ * answer from the fake directly call it too.
+ */
+export function pageShape(op: OpName, body: unknown): unknown {
+  if (typeof body !== 'object' || body === null || isBusy(body)) return body;
+  const b = body as { scopes?: unknown; scope?: unknown; status?: unknown };
   if (op === 'rows' && Array.isArray(b.scopes)) return { ...b, scopes: b.scopes.map((s) => scopeOf(s as ScopeWire)) };
   if (op === 'record' && typeof b.scope === 'object' && b.scope !== null) return { ...b, scope: scopeOf(b.scope as ScopeWire) };
+  if (op === 'stats' && typeof b.status === 'object' && b.status !== null) return statsFromWire(body as StatsWireAnswer);
   return body;
 }
 

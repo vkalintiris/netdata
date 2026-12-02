@@ -8,6 +8,7 @@ import type { ApiFailure } from '../../api/client';
 import { useRecord, type RecordView } from '../../api/record';
 import type { Issue } from '../../api/wire';
 import { unreadableWords } from '../../lib/coverage';
+import { bytesText } from '../../lib/number';
 import { AROUND_VIEW } from '../../state/actions';
 import { useLoadedRowsSelector, type LoadedRow, type LoadedRows } from '../../state/rows';
 import { useAddressParams } from '../../state/store';
@@ -18,9 +19,14 @@ export type Shown =
   | { kind: 'loading' }
   | { kind: 'busy'; attempt: number }
   | { kind: 'retrying'; message: string; attempt: number }
-  | { kind: 'found'; rec: LoadedRow; whole: boolean; fetchingWhole: boolean; wholeError: string | null }
+  /**
+   * `whole`: every value is whole. `final`: the values cut cannot be had whole: the record came cut from
+   * `record` itself, the last source (R11).
+   */
+  | { kind: 'found'; rec: LoadedRow; whole: boolean; final: boolean; fetchingWhole: boolean; wholeError: string | null }
   | { kind: 'gone' }
   | { kind: 'unreadable'; issues: Issue[]; words: string; retry(): void }
+  | { kind: 'too_large'; words: string }
   | { kind: 'failed'; failure: ApiFailure; message: string; retry(): void };
 
 const sameRow = (a: LoadedRow | null, b: LoadedRow | null) => a?.row === b?.row && a?.resource === b?.resource;
@@ -54,8 +60,13 @@ export function useShownRecord(id: string, wantWhole: boolean): { shown: Shown; 
   const asked = useMemo<LoadedRow | null>(() => (view.kind === 'found' ? { row: view.row, resource: view.resource, scope: view.scope } : null), [view]);
 
   let shown: Shown;
-  if (asked) shown = { kind: 'found', rec: asked, whole: true, fetchingWhole: false, wholeError: null };
-  else if (base) shown = { kind: 'found', rec: base, whole: !hasCut, fetchingWhole: ask && pending(view), wholeError: ask ? wholeError(view) : null };
+  const askedCut = (asked?.row.cut?.length ?? 0) > 0;
+  if (asked) shown = { kind: 'found', rec: asked, whole: !askedCut, final: askedCut, fetchingWhole: false, wholeError: null };
+  else if (base) {
+    // A record too large to answer is final too: the list's cut values are all there is.
+    const final = ask && view.kind === 'too_large';
+    shown = { kind: 'found', rec: base, whole: !hasCut, final, fetchingWhole: ask && pending(view), wholeError: ask && !final ? wholeError(view) : null };
+  }
   else shown = alone(view);
   const retryWhole = useCallback(() => {
     if (view.kind === 'failed' || view.kind === 'unreadable') view.retry();
@@ -89,7 +100,14 @@ function alone(v: RecordView): Shown {
       return { kind: 'gone' };
     case 'unreadable':
       return { kind: 'unreadable', issues: v.issues, words: unreadableWords(v.issues), retry: v.retry };
+    case 'too_large':
+      return { kind: 'too_large', words: recordTooLargeWords(v.bytes) };
     case 'failed':
       return { kind: 'failed', failure: v.failure, message: v.message, retry: v.retry };
   }
+}
+
+/** A record the agent cannot send even with every value cut: asking again gives the same, so no Retry. */
+export function recordTooLargeWords(bytes: number): string {
+  return `This record is too large to show: it takes ${bytesText(bytes)}, more than the agent sends for one record, even with its values cut.`;
 }

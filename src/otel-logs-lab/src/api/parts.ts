@@ -146,6 +146,9 @@ export const rowsSpec: PartSpec<'rows', RowsAcc> = {
     return r.direction === 'forward' ? { after: at, before: w.before } : { after: w.after, before: at + 1 };
   },
   satisfied: (acc, _r, target) => acc.rows.length + (acc.taken ?? 0) >= target,
+  // A part stopped by its time budget is the normal walk, said by `next` (seen on `q90`: every page of a rare
+  // search over the day carried it, and the list said "the walk ended at its time budget" after it ended).
+  quiet: (issue) => issue.kind === 'budget',
 };
 
 // stats: pieces of a slot add (count, each series, `uncounted`, `unlisted`); values add per key and value.
@@ -243,12 +246,27 @@ function slotOf(t: TimelineAnswer, start: number): number {
 export function replaceFrom(base: TimelineAnswer, head: TimelineAnswer, from: number): TimelineAnswer {
   const kept = base.buckets.filter((b) => slotOf(base, b.start) < from);
   const added = head.buckets.filter((b) => slotOf(head, b.start) >= from);
-  return { ...base, buckets: [...kept, ...added].sort((x, y) => x.start - y.start) };
+  const out: TimelineAnswer = { ...base, buckets: [...kept, ...added].sort((x, y) => x.start - y.start) };
+  const cut = unionCut(base.cut, head.cut);
+  if (cut) out.cut = cut;
+  return out;
 }
 
 /** Drops whole the buckets that end at or before `after` (they left a sliding range). Pure. */
 export function dropBefore(t: TimelineAnswer, after: number): TimelineAnswer {
   return { ...t, buckets: t.buckets.filter((b) => b.end > after) };
+}
+
+/**
+ * Cut texts of two answers. Series and values merge by text, so two parts that cut different long values to
+ * one text are one entry (as the plugin merges them within a part), and an entry is cut when any part says
+ * so: a value exactly 256 bytes long counts under the cut text of longer values that start with it.
+ */
+export function unionCut(a: readonly string[] | undefined, b: readonly string[] | undefined): string[] | undefined {
+  if (!a?.length && !b?.length) return undefined;
+  const out = [...(a ?? [])];
+  for (const x of b ?? []) if (!out.includes(x)) out.push(x);
+  return out;
 }
 
 /** The records of a call that could not be counted by `key` in its `values` section. */
@@ -288,6 +306,7 @@ function addValues(a: MergedValues | undefined, b: CountedValues | UncountableVa
       uncountableParts: a.uncountableParts,
       distinctAtLeast: a.distinct_at_least,
     };
+  const cut = unionCut(a.cut, b.cut);
   return {
     key: a.key,
     countable: true,
@@ -295,6 +314,7 @@ function addValues(a: MergedValues | undefined, b: CountedValues | UncountableVa
     null: a.null + b.null,
     values: addCounts(a.values, b.values) ?? [],
     truncated: a.truncated || b.truncated,
+    ...(cut ? { cut } : {}),
     uncountableParts: a.uncountableParts,
     distinctAtLeast: a.distinctAtLeast,
     uncounted: a.uncounted + records,
@@ -315,6 +335,8 @@ export const statsSpec: PartSpec<'stats', StatsAcc> = {
     if (answer.timeline) {
       const base = timeline ?? { ...answer.timeline, buckets: [] };
       timeline = { ...base, buckets: addBuckets(base.buckets, answer.timeline.buckets, base.step, base.origin, acc.window) };
+      const cut = unionCut(base.cut, answer.timeline.cut);
+      if (cut) timeline.cut = cut;
     }
     let values = acc.values;
     if (answer.values) {
@@ -1097,6 +1119,10 @@ export function estimate(samples: readonly Sample[], windowSeconds: number): num
  * Issues of the same kind (and key and section) add over calls. Failed and unavailable files add: each file
  * is reported by one call. `uncounted` records add exactly, but its `files` are per call and a file a walk
  * reads in two calls is in both: the largest of them is kept, a true "at least".
+ *
+ * Except a file whose rows could not be read (R10): every `rows` page that lost rows of it names it, so a
+ * question may name it on several pages. Such issues are told by their detail ("<file>: cannot read its
+ * rows: …", the first file named) and counted once per first file, at the most files a page named with it.
  */
 export function mergeIssues(a: Issue[], b: Issue[]): Issue[] {
   const out = a.map((i) => ({ ...i }));
@@ -1111,7 +1137,29 @@ export function mergeIssues(a: Issue[], b: Issue[]): Issue[] {
     if (same.kind === 'uncounted' && issue.kind === 'uncounted') {
       same.records += issue.records;
       same.files = Math.max(same.files, issue.files);
+    } else if (same.kind === 'source_failed' && issue.kind === 'source_failed' && (namesRows(same) || namesRows(issue))) {
+      const x = splitFailed(same);
+      const y = splitFailed(issue);
+      const rowsFiles = { ...x.rowsFiles };
+      for (const [name, n] of Object.entries(y.rowsFiles ?? {})) rowsFiles[name] = Math.max(rowsFiles[name] ?? 0, n);
+      const walkFiles = (x.walkFiles ?? 0) + (y.walkFiles ?? 0);
+      let files = walkFiles;
+      for (const n of Object.values(rowsFiles)) files += n;
+      Object.assign(same, { files, walkFiles, rowsFiles });
     } else if ('files' in same && 'files' in issue) same.files += issue.files;
   }
   return out;
+}
+
+const ROWS_FAILED = /^`?([^`]+?)`?: cannot read its rows/;
+
+function namesRows(i: Extract<Issue, { kind: 'source_failed' }>): boolean {
+  return Object.keys(i.rowsFiles ?? {}).length > 0 || (i.detail !== undefined && ROWS_FAILED.test(i.detail));
+}
+
+/** A `source_failed` issue with its files told apart: a walk's (each named once) and pages' lost rows. */
+function splitFailed(i: Extract<Issue, { kind: 'source_failed' }>): Extract<Issue, { kind: 'source_failed' }> {
+  if (i.walkFiles !== undefined || i.rowsFiles !== undefined) return { ...i };
+  const m = i.detail ? ROWS_FAILED.exec(i.detail) : null;
+  return m ? { ...i, walkFiles: 0, rowsFiles: { [m[1]!]: i.files } } : { ...i, walkFiles: i.files, rowsFiles: {} };
 }

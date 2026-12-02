@@ -7,7 +7,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { hasNoCompletion, useSuggest, type SuggestView } from '../../api/suggest';
-import type { Condition, SuggestRequest, Window } from '../../api/wire';
+import { CONDITIONS_MAX, type Condition, type SuggestRequest, type Window } from '../../api/wire';
 import { Chip } from '../../components/Chip';
 import { FieldMark } from '../../components/FieldMark';
 import { Truncate } from '../../components/Truncate';
@@ -71,6 +71,9 @@ const PLACEHOLDER: Record<Draft['stage'], string> = {
   value: 'Type or choose a value',
 };
 
+/** The plugin takes at most 64 conditions (R10): the builder stops there. */
+const FULL_WORDS = `The query holds ${CONDITIONS_MAX} conditions, the most the agent takes: remove one to add another.`;
+
 export function ConditionBuilder({
   where,
   setWhere,
@@ -90,8 +93,9 @@ export function ConditionBuilder({
   const draftRef = useRef<Draft>(EMPTY_DRAFT);
   const editingRef = useRef<Condition | null>(null);
   const [editing, setEditingState] = useState<Condition | null>(null);
-  // An option the user moved to with the arrows; `null` is the default: the first option while choosing a
-  // field or an operator, and none for values, where Enter takes the typed text.
+  // An option the user moved to with the arrows; `null` is the default: none until the user types (then the
+  // first option while choosing a field or an operator), and none for values, where Enter takes the typed
+  // text. So a second Enter after a condition was added starts nothing by itself.
   const movedRef = useRef<number | null>(null);
   const [moved, setMoved] = useState<number | null>(null);
   const [open, setOpen] = useState(false);
@@ -163,7 +167,7 @@ export function ConditionBuilder({
   const activeOf = (d: Draft, opts: Option[], m: number | null): number | null => {
     const pickable = pickableOf(opts);
     if (m !== null && pickable.includes(m)) return m;
-    return d.stage !== 'value' && pickable.length > 0 ? pickable[0]! : null;
+    return d.stage !== 'value' && d.text !== '' && pickable.length > 0 ? pickable[0]! : null;
   };
   const activeIndex = activeOf(draft, options, moved);
 
@@ -184,6 +188,7 @@ export function ConditionBuilder({
     if ('error' in r) return setError(r.error);
     const p = placeCondition(where, r.condition, editingRef.current);
     if (p.kind === 'clash') return editClash(p.existing, editDraft(p.edited));
+    if (p.where.length > CONDITIONS_MAX) return setError(FULL_WORDS);
     setWhere(p.where);
     reset();
   };
@@ -437,6 +442,7 @@ export function ConditionBuilder({
                 empty={options.length === 0}
                 counted={counted !== null}
                 countedMore={counted !== null && draft.stage === 'value' && countedOverflow(counted, draft.text)}
+                full={where.length >= CONDITIONS_MAX && editing === null}
               />
             </div>,
             document.body,
@@ -554,6 +560,7 @@ function BuilderNote({
   empty,
   counted,
   countedMore,
+  full,
 }: {
   draft: Draft;
   names: FieldNamesView;
@@ -565,8 +572,11 @@ function BuilderNote({
   counted: boolean;
   /** More counted values match than are offered. */
   countedMore: boolean;
+  /** The query holds as many conditions as the plugin takes, and no condition is being edited. */
+  full: boolean;
 }) {
   const lines: string[] = [];
+  if (full) lines.push(FULL_WORDS);
   let action: { label: string; run: () => void } | null = null;
   if (draft.stage === 'field') {
     const s = names.state;
@@ -578,7 +588,7 @@ function BuilderNote({
       if (!nameSearch || draft.text.trim() === '') lines.push('Not every name is listed: type part of a name to search them all.');
       else if (k === 'loading' || k === 'counting') lines.push('Searching every name…');
       else if (k === 'failed') lines.push('Only the listed names were searched.');
-      else if (nameSearch.truncated) lines.push('More names match: type more of the name.');
+      else if (nameSearch.truncated) lines.push('Not every matching name is listed: type more of the name. A name longer than 1,024 bytes is never listed: type it whole.');
     }
   }
   const compared = draft.stage === 'value' ? comparisonNote(draft.key, draft.op) : null;

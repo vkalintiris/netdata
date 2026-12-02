@@ -59,6 +59,21 @@ describe('buildModel', () => {
     expect(m.bars[1]!.values.reduce((t, n) => t + n, 0)).toBe(m.bars[1]!.count);
   });
 
+  it('marks a series whose name is cut at 256 bytes (R10), and names it with "…"', () => {
+    const long = 'z'.repeat(256);
+    const m = buildModel({
+      edges,
+      timeline: { step: 100, origin: 0, by: 'attributes.u', cut: [long], buckets: [b(0, 5, [[long, 3], ['short', 2]])] },
+      by: 'attributes.u',
+      covered: all,
+      settledBefore: null,
+    });
+    expect(m.series.map((s) => [s.value, s.name, s.cut ?? false])).toEqual([
+      [long, `${long}…`, true],
+      ['short', 'short', false],
+    ]);
+  });
+
   it('says the series are not a partition when a record is counted under several values', () => {
     const m = buildModel({
       edges,
