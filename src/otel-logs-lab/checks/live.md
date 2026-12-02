@@ -19,7 +19,8 @@ and 0.5 % more than a minute late.
    - The "i" opens three short paragraphs: what live does, that lines more than a minute late are added
      only by "Refresh", and (only without a service filter, open `L` to see it) that following every
      service makes each update heavier.
-   - The list's top line reads "Up to date as of HH:MM:SS" and the time moves every 2 to 3 s.
+   - The list's top line reads "Up to date as of HH:MM:SS" and the time moves every 2 to 3 s. Until the
+     first new line arrives it adds "· no new lines yet" (a node where nothing is written keeps it).
    - Under the chart: "following live: the chart covers … ; as of …", moving with each update; the
      chart's newest bucket grows; "Matches" grows.
 2. Open `BASE/?v=1&fake=live&range=1795761296-1796020497`.

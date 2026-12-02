@@ -56,7 +56,18 @@ describe('coverage in words', () => {
   it('names each issue; an uncounted issue only for its own key', () => {
     expect(issueWords({ kind: 'source_failed', files: 2, detail: 'checksum' })).toBe('2 files could not be read (checksum)');
     expect(issueWords({ kind: 'remote_unavailable', files: 1 })).toBe('1 file only in remote storage could not be fetched');
-    expect(issueWords({ kind: 'remote_unavailable', files: 0, detail: 'the catalog could not be read' })).toBe('the files in remote storage could not be listed (the catalog could not be read)');
+    expect(issueWords({ kind: 'remote_unavailable', files: 0, detail: 'the catalog could not be read' })).toBe('the files in remote storage could not be listed: the catalog could not be read');
+    // The plugin's own details as built (L3a): never the page's words twice.
+    expect(issueWords({ kind: 'remote_unavailable', files: 3, detail: 'files in remote storage are not fetched for this operation (and 2 more)' })).toBe(
+      '3 files only in remote storage could not be fetched: this kind of request does not fetch such files',
+    );
+    expect(issueWords({ kind: 'remote_unavailable', files: 0, detail: '2 catalog(s) of remote files could not be read; the files they list are unknown' })).toBe(
+      'the files in remote storage could not be listed',
+    );
+    expect(issueWords({ kind: 'remote_unavailable', files: 1, detail: "the call's remote files (9 bytes) exceed the read cache (4 bytes)" })).toBe(
+      "1 file only in remote storage could not be fetched: the remote files of this request are larger than the agent's read cache",
+    );
+    expect(issueWords({ kind: 'budget', detail: 'the walk stopped at its budget; `next` continues it' })).toBe('the walk ended at its time budget');
     const uncounted = { kind: 'uncounted' as const, section: 'values' as const, key: 'attributes.user.id', records: 48211, files: 3 };
     // Its files are a lower bound over calls.
     expect(issueWords(uncounted, 'attributes.user.id')).toBe(

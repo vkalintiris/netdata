@@ -1,6 +1,8 @@
 // The fake plugin's switches, in development builds only. With a real agent they change nothing. It also
 // shows drift (answers that do not match `wire.ts`, checked in development only) as a notice.
 
+import { useSyncExternalStore } from 'react';
+import { answerSource, subscribeAnswerSource } from '../api/client';
 import { FAIL_KINDS, SCENARIOS } from '../fake/headers';
 import { useConnection } from '../state/connection';
 import { useOwnParams } from '../state/store';
@@ -23,6 +25,15 @@ function DriftNotice() {
 
 export function DevPanel() {
   const [lab, setLab] = useOwnParams('lab');
+  const answered = useSyncExternalStore(subscribeAnswerSource, answerSource, answerSource);
+  if (answered === 'agent') {
+    return (
+      <div className="flex flex-wrap items-center gap-2 border-t border-line px-3 py-1 text-xs text-muted" data-testid="dev-panel">
+        <span>An agent answers: the fake plugin's switches are off.</span>
+        <DriftNotice />
+      </div>
+    );
+  }
   return (
     <div className="flex flex-wrap items-center gap-2 border-t border-line px-3 py-1 text-xs text-muted" data-testid="dev-panel">
       <span>fake plugin</span>

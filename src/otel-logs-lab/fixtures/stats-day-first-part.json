@@ -1,0 +1,106 @@
+{
+ "name": "stats-day-first-part",
+ "agent": "qd",
+ "op": "stats",
+ "shows": "The first part of a whole day: `next`, `remaining`, the covered newest end.",
+ "exchanges": [
+  {
+   "request": {
+    "op": "stats",
+    "query": {
+     "after": 1793059200,
+     "before": 1793145600,
+     "where": []
+    },
+    "timeline": {
+     "step": 600,
+     "origin": 1793059200,
+     "by": "level"
+    },
+    "values": [
+     {
+      "key": "resource.attributes.service.name"
+     }
+    ]
+   },
+   "http": 200,
+   "ms": 11,
+   "answer": {
+    "timeline": {
+     "step": 600,
+     "origin": 1793059200,
+     "by": "level",
+     "buckets": [
+      {
+       "start": 1793137406,
+       "end": 1793137800,
+       "count": 3237422,
+       "by": [
+        [
+         "info",
+         3237422
+        ]
+       ]
+      },
+      {
+       "start": 1793137800,
+       "end": 1793138400,
+       "count": 3748254,
+       "by": [
+        [
+         "info",
+         3748254
+        ]
+       ]
+      }
+     ]
+    },
+    "values": [
+     {
+      "key": "resource.attributes.service.name",
+      "countable": true,
+      "matches": 6985676,
+      "null": 0,
+      "values": [
+       [
+        "ripe-ris-live",
+        3980278
+       ],
+       [
+        "certstream",
+        2712447
+       ],
+       [
+        "bluesky-jetstream",
+        292951
+       ]
+      ],
+      "truncated": false
+     }
+    ],
+    "status": {
+     "complete": false,
+     "covered": {
+      "after": 1793137406,
+      "before": 1793145600
+     },
+     "next": {
+      "v": 1,
+      "op": "stats",
+      "query": "fbba0e4e1f669c87",
+      "before": 1793137406,
+      "files": 4178
+     },
+     "remaining": {
+      "files": 1851,
+      "bytes": 45401497453
+     },
+     "settled_before": 1796098134,
+     "searched": [],
+     "issues": [],
+     "took_ms": 8
+    }
+   }
+  }
+ ]
+}

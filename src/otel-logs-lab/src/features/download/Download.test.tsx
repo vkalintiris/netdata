@@ -154,7 +154,7 @@ describe('the download panel', () => {
     // In the order the walk met them, which depends on its pages: sorted here (by text).
     const lines = [...q('download-issues')!.querySelectorAll('li')].map((li) => li.textContent).sort();
     expect(lines).toEqual([
-      expect.stringMatching(/^Among the files the download has read: [\d,]+ files? only in remote storage could not be fetched \(files in remote storage are not fetched for this operation\)$/),
+      expect.stringMatching(/^Among the files the download has read: [\d,]+ files? only in remote storage could not be fetched: this kind of request does not fetch such files$/),
       expect.stringMatching(/^Among the files the download has read: [\d,]+ files? could not be read \(simulated corruption\)$/),
     ]);
   });

@@ -393,7 +393,7 @@ describe('the heartbeat and reading away from the head', () => {
     poller.setEnabled(true);
     expect(topLineWords(poller.getSnapshot(), asOf)?.text).toBe('Live: waiting for the newest lines');
     await clock.advance(1000);
-    expect(topLineWords(poller.getSnapshot(), asOf)).toEqual({ text: 'Up to date as of 12:00:00' });
+    expect(topLineWords(poller.getSnapshot(), asOf)).toEqual({ text: 'Up to date as of 12:00:00 · no new lines yet' });
     await clock.advance(MIN_INTERVAL_MS);
     expect(topLineWords(poller.getSnapshot(), asOf)).toEqual({ text: 'Up to date as of 12:00:02' });
 

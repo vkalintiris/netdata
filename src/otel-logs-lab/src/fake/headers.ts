@@ -20,5 +20,5 @@ export const SCENARIOS = ['default', 'small', 'wide', 'slow', 'failing', 'busy',
 export type Scenario = (typeof SCENARIOS)[number];
 
 /** How every call fails, in the `failing` scenario; without one, only continuations fail. */
-export const FAIL_KINDS = ['http500', 'unreachable', 'unauthorized', 'forbidden', 'timeout', 'not_json', 'bad_request'] as const;
+export const FAIL_KINDS = ['http500', 'handler', 'unreachable', 'unauthorized', 'no_token', 'forbidden', 'timeout', 'not_json', 'bad_request'] as const;
 export type FailKind = (typeof FAIL_KINDS)[number];
