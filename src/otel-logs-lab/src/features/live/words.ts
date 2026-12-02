@@ -98,7 +98,12 @@ export function newLinesWords(n: number): string | null {
   return n === 0 ? null : `${num(n)} new ${n === 1 ? 'line' : 'lines'}`;
 }
 
-/** The polite announcement of rows that arrived (3.10). */
-export function announceWords(n: number): string {
+/**
+ * The polite announcement of rows that arrived (3.10). In high-rate mode each update brings only the newest
+ * page, so a count of its rows would count pages, not lines (it read "500 new lines" at every update, L3d-b):
+ * the mode is said once instead, in the words of the list's top line, and not again while it lasts.
+ */
+export function announceWords(n: number, mode: LiveSnapshot['mode'] = 'all'): string {
+  if (mode === 'head') return `Many new lines: showing the newest ${num(PAGE_ROWS)} at each update`;
   return n === 0 ? '' : `${num(n)} new ${n === 1 ? 'line' : 'lines'}`;
 }

@@ -194,9 +194,22 @@ interface Head {
   unsubscribe: () => void;
   /** Answered, failed for good, stopped by the 20-second rule, or dropped: a next head may be asked. */
   settled: boolean;
-  /** Resolves with the request's server time once `settled`. */
-  done: Promise<number>;
-  settle: (usedMs: number) => void;
+  /** Resolves with the request's server time once `settled`, and its count when it was answered whole. */
+  done: Promise<HeadDone>;
+  settle: (d: HeadDone) => void;
+}
+
+interface HeadDone {
+  usedMs: number;
+  /** The matches of the page's own question over the head, when a head without extra conditions completed. */
+  matched: HeadCount | null;
+}
+
+/** The matches the head counted over `[from, to)`: live's rate is `records / (to − from)`. */
+export interface HeadCount {
+  records: number;
+  from: Seconds;
+  to: Seconds;
 }
 
 /** What `refreshHead` did. */
@@ -206,8 +219,9 @@ export interface HeadRefresh {
   /**
    * Settles when the head requests in flight after this call settle (answered, failed for good, or dropped by
    * a changed question), with the longest server time among them; at once when nothing is in flight.
+   * `matched`: what the head of the page's own question counted, when it was answered whole (live's rate).
    */
-  settled: Promise<{ usedMs: number }>;
+  settled: Promise<{ usedMs: number; matched: HeadCount | null }>;
 }
 
 /** Values sections counted again over `window` (`refreshValues`): one request for the keys of one call. */
@@ -447,7 +461,7 @@ export class StatsCoordinator {
    * on `settled` and asks again over the range it could not ask for.
    */
   refreshHead(from: Seconds, to: Seconds, rangeSeconds: Seconds): HeadRefresh {
-    const pending: Promise<number>[] = [];
+    const pending: Promise<HeadDone>[] = [];
     for (const g of this.groups) if (g.head && !g.head.settled) pending.push(g.head.done);
     if (pending.length > 0) return { skipped: true, settled: longest(pending) };
     if (!this.query || this.held()) return { skipped: false, settled: longest([]) };
@@ -458,8 +472,8 @@ export class StatsCoordinator {
       const aligned = tl.origin + Math.floor((from - tl.origin) / tl.step) * tl.step;
       this.dropHead(g);
       const runner = new PartsRunner(statsSpec, { transport: g.transport, ...(this.opts.clock ? { clock: this.opts.clock } : {}) });
-      let settle: (usedMs: number) => void = () => {};
-      const done = new Promise<number>((r) => (settle = r));
+      let settle: (d: HeadDone) => void = () => {};
+      const done = new Promise<HeadDone>((r) => (settle = r));
       const head: Head = { runner, from: aligned, to, range: rangeSeconds, unsubscribe: () => {}, settled: false, done, settle };
       head.unsubscribe = runner.subscribe(() => this.onHead(g, head));
       g.head = head;
@@ -694,7 +708,7 @@ export class StatsCoordinator {
     head.unsubscribe();
     if (!head.settled) {
       head.settled = true;
-      head.settle(head.runner.getSnapshot().usedMs);
+      head.settle({ usedMs: head.runner.getSnapshot().usedMs, matched: null });
     }
     head.runner.dispose();
     g.head = null;
@@ -743,7 +757,13 @@ export class StatsCoordinator {
     const over = done || (st.kind === 'failed' && st.retryAt === null) || (st.kind === 'counting' && st.waiting !== null);
     if (over && !head.settled) {
       head.settled = true;
-      head.settle(snap.usedMs);
+      let matched: HeadCount | null = null;
+      if (done && g.also === '' && snap.data?.timeline) {
+        let records = 0;
+        for (const b of snap.data.timeline.buckets) records += b.count;
+        matched = { records, from: head.from, to: head.to };
+      }
+      head.settle({ usedMs: snap.usedMs, matched });
     }
     if (done && snap.data?.timeline) {
       const prev = g.slide;
@@ -912,11 +932,15 @@ export function StatsProvider({ children }: { children: ReactNode }) {
 }
 
 /** The longest of some server times, once all are known. */
-function longest(times: Promise<number>[]): Promise<{ usedMs: number }> {
-  return Promise.all(times).then((xs) => {
+function longest(heads: Promise<HeadDone>[]): Promise<{ usedMs: number; matched: HeadCount | null }> {
+  return Promise.all(heads).then((xs) => {
     let usedMs = 0;
-    for (const x of xs) if (x > usedMs) usedMs = x;
-    return { usedMs };
+    let matched: HeadCount | null = null;
+    for (const x of xs) {
+      if (x.usedMs > usedMs) usedMs = x.usedMs;
+      matched ??= x.matched;
+    }
+    return { usedMs, matched };
   });
 }
 

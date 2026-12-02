@@ -13,7 +13,7 @@ import { PartsEnvProvider } from '../../api/useParts';
 import type { StatsAnswer, StatsRequest } from '../../api/wire';
 import { TooltipProvider } from '../../components/ui/Tooltip';
 import { FAKE_HEADERS, type Scenario } from '../../fake/headers';
-import { handle, truth } from '../../fake/plugin';
+import { handle, statsToWire, truth } from '../../fake/plugin';
 import { StatsProvider } from '../../state/stats';
 import { addressStore } from '../../state/store';
 import { ERRORS, SERVICE_KEY } from './model';
@@ -51,7 +51,7 @@ beforeAll(() => {
       if (init?.signal?.aborted) throw new DOMException('aborted', 'AbortError');
       if (hangContinuations && body.next)
         await new Promise((_, reject) => init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))));
-      if (scripted && body.op === 'stats') return new Response(JSON.stringify(scripted(body)), { status: 200 });
+      if (scripted && body.op === 'stats') return new Response(JSON.stringify(statsToWire(scripted(body))), { status: 200 });
       const reply = handle(body, { scenario: (h.get(FAKE_HEADERS.scenario) ?? 'default') as Scenario, seed: 1, nowMs: NOW });
       return new Response(reply.body, { status: reply.status, headers: reply.headers });
     },

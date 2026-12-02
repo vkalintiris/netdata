@@ -9,12 +9,17 @@ import { useTransport, usePartsEnv } from './useParts';
 import { isGone, isUnreadable, scopeOf, type Issue, type RecordRequest, type Resource, type Row, type Scope } from './wire';
 
 export type RecordResult =
-  /** The row whole (no `cut`), with its resource and scope; the row's `resource` and `scope` are 0. */
+  /**
+   * The row with its resource and scope; the row's `resource` and `scope` are 0. Whole, unless the record was
+   * too large to answer whole (R11): then `row.cut` names the values cut, and they cannot be had whole.
+   */
   | { kind: 'found'; row: Row; resource: Resource; scope: Scope }
   /** The record no longer exists (retention), or never did. */
   | { kind: 'gone' }
   /** The file exists and cannot be read now; not gone, and a retry makes sense. */
   | { kind: 'unreadable'; issues: Issue[] }
+  /** Too large to answer even with every value cut (R11, `bytes` as JSON): asking again gives the same. */
+  | { kind: 'too_large'; bytes: number }
   /** The call failed (after the automatic retries of transient failures). */
   | { kind: 'failed'; failure: ApiFailure; message: string };
 
@@ -29,7 +34,10 @@ export async function readRecord(
 ): Promise<RecordResult> {
   try {
     const a = await singleCall(transport, 'record', request, opts);
-    if (isUnreadable(a)) return { kind: 'unreadable', issues: a.issues };
+    if (isUnreadable(a)) {
+      const big = a.issues.find((i) => i.kind === 'too_large');
+      return big ? { kind: 'too_large', bytes: big.bytes } : { kind: 'unreadable', issues: a.issues };
+    }
     if (isGone(a)) return { kind: 'gone' };
     // `scopeOf` again: a transport other than the client (a test's) hands on the wire's `null` name.
     return { kind: 'found', row: a.record, resource: a.resource, scope: scopeOf(a.scope) };
@@ -40,7 +48,7 @@ export async function readRecord(
   }
 }
 
-/** What `useRecord` gives. `retry` asks again (unreadable or failed). */
+/** What `useRecord` gives. `retry` asks again (unreadable or failed); a record too large has none. */
 export type RecordView =
   | { kind: 'idle' }
   | { kind: 'loading' }
@@ -49,6 +57,7 @@ export type RecordView =
   | { kind: 'found'; row: Row; resource: Resource; scope: Scope }
   | { kind: 'gone' }
   | { kind: 'unreadable'; issues: Issue[]; retry(): void }
+  | { kind: 'too_large'; bytes: number }
   | { kind: 'failed'; failure: ApiFailure; message: string; retry(): void };
 
 const IDLE: RecordView = { kind: 'idle' };

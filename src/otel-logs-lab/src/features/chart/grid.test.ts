@@ -2,7 +2,8 @@
 process.env.TZ = 'Europe/Athens';
 
 import { describe, expect, it } from 'vitest';
-import { chooseGrid, clockEdges, edgeAt, edgesOf, freshGrid, gridEdges, targetBuckets } from './grid';
+import { BY_BUCKETS_MAX } from '../../api/wire';
+import { chooseGrid, clockEdges, edgeAt, edgesOf, freshGrid, gridEdges, targetBuckets, timelineStep } from './grid';
 
 const H = 3600;
 const D = 86_400;
@@ -117,4 +118,31 @@ describe('edgeAt', () => {
     const edges = gridEdges({ after: 0, before: 300 }, 100, 0);
     expect([edgeAt(edges, 0), edgeAt(edges, 99.9), edgeAt(edges, 100), edgeAt(edges, 300), edgeAt(edges, -1)]).toEqual([0, 0, 1, null, null]);
   });
+});
+
+describe('the step a timeline with `by` asks (R10: at most 2,000 buckets)', () => {
+  const day = 86_400;
+  const end = Date.UTC(2026, 11, 2) / 1000;
+  for (const days of [7, 30, 83, 90, 95, 365])
+    it(`over ${days} days, a chart by a field never asks more than 2,000 buckets, and its bars still add up`, () => {
+      const w = { after: end - days * day, before: end };
+      const g = freshGrid(w, 'utc', 180);
+      const t = timelineStep(g, w, true);
+      expect(Math.ceil((w.before - w.after) / t.step)).toBeLessThanOrEqual(BY_BUCKETS_MAX);
+      // Without a breakdown the grid's own step is asked.
+      expect(timelineStep(g, w, false)).toEqual({ step: g.step, origin: g.origin });
+      // Grouped bars are whole multiples of the step asked, and in UTC every bar starts on it.
+      if (g.hours !== null) {
+        expect((g.hours * 3600) % t.step).toBe(0);
+        for (const e of g.edges.slice(1)) expect((e.start - t.origin) % t.step).toBe(0);
+      }
+    });
+});
+
+it('across a change of the clock, a chart by a field over 90 local days still asks at most 2,000 buckets', () => {
+  const w = { after: SEP1, before: NOV30 };
+  const g = freshGrid(w, 'local', 180);
+  const t = timelineStep(g, w, true);
+  expect(Math.ceil((w.before - w.after) / t.step)).toBeLessThanOrEqual(BY_BUCKETS_MAX);
+  expect((g.hours! * 3600) % t.step).toBe(0);
 });

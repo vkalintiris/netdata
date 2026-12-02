@@ -336,6 +336,32 @@ describe('the record from the shared pieces', () => {
     await until(() => callsOf('record').length === 2, 'the retry');
   });
 
+  it('a record too large to answer (R11): plain words with its size, no Retry', async () => {
+    const acc = loadRows('small');
+    const row = acc.rows.find((r) => r.fields.some(([k, v]) => k === 'attributes.lab.case' && v === 'too-large'));
+    expect(row, 'a record marked too-large in the fake data').toBeDefined();
+    await open({ rec: row!.id });
+    await until(() => q('record-too-large') !== null, 'too large');
+    expect(q('record-too-large')!.textContent).toBe('This record is too large to show: it takes 8.6 MiB, more than the agent sends for one record, even with its values cut.');
+    expect(q('record-too-large')!.querySelector('button')).toBeNull();
+  });
+
+  it('a record the agent sends cut (R11): each cut value with its full size, no "Load whole", no menu; the JSON marked as not whole', async () => {
+    const acc = loadRows('small');
+    const row = acc.rows.find((r) => r.fields.some(([k, v]) => k === 'attributes.lab.case' && v === 'cut-record'));
+    expect(row, 'a record marked cut-record in the fake data').toBeDefined();
+    // Not among the loaded rows: the panel asks `record`, which answers it cut.
+    await open({ rec: row!.id });
+    await until(() => q('cut-note') !== null, 'the cut note');
+    expect(q('cut-note')!.textContent).toMatch(/^Cut by the plugin; 1\.4 MiB in full\. The agent does not send this record whole\.$/);
+    expect(q('cut-note')!.querySelector('button')).toBeNull();
+    expect(q('cut-note')!.closest('[data-testid=value]')!.querySelector('[aria-haspopup=menu]')).toBeNull();
+    await click(button('OTLP JSON'));
+    expect(q('otlp-cut')!.textContent).toContain('not the whole record');
+    expect(button('Copy JSON (values cut)')).toBeDefined();
+    expect(callsOf('record')).toHaveLength(1);
+  });
+
   it('shows the level with what it comes from, the service, and copy-only menus for times', async () => {
     const acc = loadRows('small');
     publish(acc);

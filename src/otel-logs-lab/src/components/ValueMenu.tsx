@@ -69,6 +69,11 @@ export function ValueMenu(
      * menu's label.
      */
     actions?: 'all' | 'copy';
+    /**
+     * The value is only the first 256 bytes of longer values (a `stats` or `suggest` entry marked cut): no
+     * record has it as its value, so the menu offers no exact condition, only lines containing the text.
+     */
+    cut?: boolean;
   } & MenuOpening,
 ) {
   if (props.actions === 'copy') return <CopyMenu {...props} label={props.fieldKey} value={props.value ?? null} />;
@@ -125,6 +130,7 @@ function FullMenu({
   value,
   children,
   fieldActions = true,
+  cut = false,
   open,
   onOpenChange,
   at,
@@ -135,6 +141,7 @@ function FullMenu({
   value?: string | null;
   children?: ReactNode;
   fieldActions?: boolean;
+  cut?: boolean;
 } & MenuOpening) {
   const { trigger, onEscapeKeyDown } = useEscapeFocus(returnFocusTo);
   const model = useQueryModel();
@@ -154,8 +161,17 @@ function FullMenu({
         <MenuLabel>
           {shortName(fieldKey)}
           {hasValue ? ` = ${shown}` : ''}
+          {cut ? '…' : ''}
         </MenuLabel>
-        {hasValue ? (
+        {cut && typeof value === 'string' ? (
+          <>
+            <MenuItem onSelect={() => model.replaceCondition({ key: fieldKey, op: 'contains', value })}>Lines containing this text</MenuItem>
+            <MenuItem disabled onSelect={() => {}}>
+              Cut at 256 bytes: no exact condition
+            </MenuItem>
+            <MenuItem onSelect={() => void navigator.clipboard?.writeText(value)}>Copy the shown text</MenuItem>
+          </>
+        ) : hasValue ? (
           <>
             <MenuItem onSelect={() => model.include(fieldKey, value)}>Include</MenuItem>
             <MenuItem onSelect={() => model.exclude(fieldKey, value)}>Exclude</MenuItem>

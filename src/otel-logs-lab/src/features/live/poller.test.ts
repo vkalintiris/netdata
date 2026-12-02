@@ -4,7 +4,7 @@
 // mid-poll, busy and failures, and nothing left running after it stops.
 
 import { describe, expect, it } from 'vitest';
-import { ApiError, type Transport } from '../../api/client';
+import { ApiError, pageShape, type Transport } from '../../api/client';
 import { rowsSpec, type Clock } from '../../api/parts';
 import { validateAnswer } from '../../api/validate';
 import type { Query, RowsAnswer, RowsRequest, StatsAnswer, StatsRequest, TimelineAnswer } from '../../api/wire';
@@ -24,7 +24,7 @@ import {
   type LiveList,
   type LiveQuestion,
   type PollerEnv,
-  pageRate,
+  headRate,
 } from './poller';
 import { topLineWords } from './words';
 
@@ -220,7 +220,11 @@ function setup(
     list,
     refreshHead: (from, to, range) => {
       heads.push([from, to, range]);
-      return own ? own(from, to, range) : { skipped: false, settled: Promise.resolve({ usedMs: 0 }) };
+      if (own) return own(from, to, range);
+      // The head count of the scripted records, as the coordinator would answer it: live's rate.
+      let records = 0;
+      for (const r of s.records) if (r.tMs >= from * 1000 && r.tMs < to * 1000 && r.arrivalMs <= T0 + clock.now()) records++;
+      return { skipped: false, settled: Promise.resolve({ usedMs: 0, matched: { records, from, to } }) };
     },
     jumpToNow: () => jumps.push(clock.now()),
     random: () => 0.5,
@@ -265,7 +269,7 @@ describe('late records against the fake plugin', () => {
       if (r.status !== 200) throw new ApiError({ kind: 'http', status: r.status, message: r.body });
       const body = JSON.parse(r.body);
       expect(validateAnswer(op, body)).toEqual([]);
-      return body;
+      return pageShape(op, body) as never;
     };
     // The list as loaded at T0: its newest page of the last hour.
     const first = handle({ op: 'rows', query: { after: T0S + 1 - 3600, before: T0S + 1, where: [] }, limit: 500, direction: 'backward' }, ctx);
@@ -472,8 +476,14 @@ describe('the high-rate rule (Q-D25)', () => {
     // The second poll found 600 new lines: more than a page. Its newest page is the head, not merged.
     let snap = poller.getSnapshot();
     expect(snap.mode).toBe('head');
-    expect(snap.rate).toBeGreaterThan(200);
-    expect(topLineWords(snap, asOf)?.text).toMatch(/^about 3\d0 lines a second: showing the newest 500 at each update; add a filter to follow every line$/);
+    // The rate is the head count over its seconds, which reach back over the minute of margin: a stream that
+    // began two seconds ago reads as its records over that span (about 11 a second here), not as one page's
+    // burst (300 a second).
+    const [from, to] = heads.at(-1)!;
+    expect(to - from).toBeGreaterThan(MARGIN_S);
+    expect(snap.rate).toBeGreaterThan(5);
+    expect(snap.rate).toBeLessThan(20);
+    expect(topLineWords(snap, asOf)?.text).toMatch(/^about 1\d lines a second: showing the newest 500 at each update; add a filter to follow every line$/);
     expect(list.replaced).toHaveLength(1);
     expect(list.rows).toHaveLength(PAGE_ROWS);
     expectRun(list.rows, arrivedNewestFirst(s, clock));
@@ -896,15 +906,9 @@ describe('an agent slower than live pace (head counts that take 5 s)', () => {
   });
 });
 
-describe('the rate of a page that did not reach back over its window', () => {
-  const at = (t: bigint) => ({ row: { id: String(t), t: String(t), t_source: 'record', resource: 0, scope: 0, level: 'info', fields: [] }, resource: [], scope: { name: '', version: '', attributes: [] } }) as LoadedRow;
-
-  it('comes from the times of its rows, not from whole seconds', () => {
-    // 500 rows within 100 ms: about 5,000 a second, where the whole second said 500.
-    const rows: LoadedRow[] = [];
-    for (let i = 0; i < 500; i++) rows.push(at(1_000_000_000_000n + BigInt(i) * 200_400n));
-    expect(Math.round(pageRate(rows, 1))).toBe(4990);
-    expect(pageRate([at(5n), at(5n)], 2)).toBe(1);
-    expect(pageRate([], 3)).toBe(0);
+describe('the rate live shows', () => {
+  it('is the head count over its seconds, not a page of rows', () => {
+    expect(headRate({ records: 9000, from: 100, to: 130 })).toBe(300);
+    expect(headRate({ records: 5, from: 100, to: 100 })).toBeNull();
   });
 });

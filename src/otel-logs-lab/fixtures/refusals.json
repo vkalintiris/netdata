@@ -430,6 +430,507 @@
    "request": {
     "op": "stats",
     "query": {
+     "after": 1793059200,
+     "before": 1793145600,
+     "where": []
+    },
+    "timeline": {
+     "step": 30,
+     "origin": 0,
+     "by": "level"
+    }
+   },
+   "http": 400,
+   "ms": 1,
+   "answer": {
+    "error": {
+     "code": "out_of_range",
+     "message": "with `by`, the window would have more than 2000 buckets of this step",
+     "at": "/timeline/step"
+    }
+   }
+  },
+  {
+   "request": {
+    "op": "rows",
+    "query": {
+     "after": 1793098800,
+     "before": 1793102400,
+     "where": [
+      {
+       "key": "attributes.k0",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k1",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k2",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k3",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k4",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k5",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k6",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k7",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k8",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k9",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k10",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k11",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k12",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k13",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k14",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k15",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k16",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k17",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k18",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k19",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k20",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k21",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k22",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k23",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k24",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k25",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k26",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k27",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k28",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k29",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k30",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k31",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k32",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k33",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k34",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k35",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k36",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k37",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k38",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k39",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k40",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k41",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k42",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k43",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k44",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k45",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k46",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k47",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k48",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k49",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k50",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k51",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k52",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k53",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k54",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k55",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k56",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k57",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k58",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k59",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k60",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k61",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k62",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k63",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.k64",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      }
+     ]
+    },
+    "limit": 5,
+    "direction": "backward"
+   },
+   "http": 400,
+   "ms": 1,
+   "answer": {
+    "error": {
+     "code": "out_of_range",
+     "message": "`where` takes at most 64 conditions",
+     "at": "/query/where"
+    }
+   }
+  },
+  {
+   "request": {
+    "op": "stats",
+    "query": {
      "after": 1793098800,
      "before": 1793102400,
      "where": []

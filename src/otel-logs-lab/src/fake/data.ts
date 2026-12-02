@@ -69,12 +69,14 @@ export interface FakeRecord {
    * A record marked for walking the page (its `attributes.lab.case`): `megabyte-body` has a body of about
    * 1.5 MB (`hugeBody`; `body` holds its first line, which the filters match); `unreadable` is in a file
    * that `record` cannot read; `json-body` has a body that is a JSON text (nested objects, a long array, long
-   * strings); `formula-values` has attribute values that start with `=`, `+`, `-` and `@`.
+   * strings); `formula-values` has attribute values that start with `=`, `+`, `-` and `@`; `cut-record`
+   * has the body of `megabyte-body`, and `record` answers it cut, as the plugin answers a record whose answer
+   * would pass 8 MiB (R11); `too-large` is a record `record` answers with a `too_large` issue.
    */
   lab?: LabCase;
 }
 
-export type LabCase = 'megabyte-body' | 'unreadable' | 'json-body' | 'formula-values';
+export type LabCase = 'megabyte-body' | 'unreadable' | 'json-body' | 'formula-values' | 'cut-record' | 'too-large';
 
 export interface Block {
   svc: number;
@@ -277,10 +279,10 @@ export class Dataset {
       rec.fields.push(['attributes.url.full', `https://shop.example.com${route}?tracking=${'t'.repeat(240)}&page=${page}`]);
     } else if (typeof route === 'string' && h % 10 === 1) rec.fields.push(['attributes.url.full', `https://shop.example.com${route}?page=${1 + (h % 9)}`]);
     if (h % 7 === 0) rec.fields.push(['attributes.geo.city', CITIES[(h >>> 8) % CITIES.length]!]);
-    if (rec.svc === 0 && i < 4) {
+    if (rec.svc === 0 && i < LAB_CASES.length) {
       rec.lab = LAB_CASES[i]!;
       rec.fields.push(['attributes.lab.case', rec.lab]);
-      if (rec.lab === 'megabyte-body') rec.body = HUGE_FIRST_LINE;
+      if (rec.lab === 'megabyte-body' || rec.lab === 'cut-record') rec.body = HUGE_FIRST_LINE;
       if (rec.lab === 'json-body') rec.body = jsonBody(h);
       // Values a spreadsheet would read as formulas (the download's CSV rule).
       if (rec.lab === 'formula-values')
@@ -432,7 +434,7 @@ function stackTrace(rng: Rng, frames: number): string {
 const CITIES = ['Zürich', 'São Paulo', 'München', 'Kraków', 'Ünïcode-Größe', 'Reykjavík', 'Malmö', 'ÅLESUND', 'Québec', 'Athens', 'OSLO'];
 
 /** The marked records of each hour of the first service, by their place in the hour. */
-const LAB_CASES: readonly LabCase[] = ['megabyte-body', 'unreadable', 'json-body', 'formula-values'];
+const LAB_CASES: readonly LabCase[] = ['megabyte-body', 'unreadable', 'json-body', 'formula-values', 'cut-record', 'too-large'];
 
 /** A JSON text body of about 20 KB from a hash: nested objects, an array of 300 items, long strings. */
 function jsonBody(h: number): string {

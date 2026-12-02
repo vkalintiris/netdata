@@ -1,6 +1,7 @@
 // The legend: each series with its colour, its sign and its name, and the count so far. A level or a value
-// opens the shared value menu (include, exclude, only this); "other", "values not listed" and "not counted"
-// are not values: an info mark says what each holds, reachable from the keyboard.
+// opens the shared value menu (include, exclude, only this; for a value cut at 256 bytes, only lines
+// containing it); "other", "values not listed" and "not counted" are not values: an info mark says what each
+// holds, reachable from the keyboard.
 
 import { Info } from '../../components/Info';
 import { ValueMenu } from '../../components/ValueMenu';
@@ -44,8 +45,12 @@ export function Legend({ model, by, top, onMenuClosed }: { model: ChartModel; by
         return (
           <li key={s.id} data-series={s.id}>
             {filterable ? (
-              <ValueMenu fieldKey={by} value={s.value ?? null} onCloseAutoFocus={onMenuClosed}>
-                <button type="button" className="inline-flex items-center gap-1 rounded px-0.5 hover:bg-panel" title={`${shortName(by)} = ${s.name}`}>
+              <ValueMenu fieldKey={by} value={s.value ?? null} cut={s.cut === true} onCloseAutoFocus={onMenuClosed}>
+                <button
+                  type="button"
+                  className="inline-flex items-center gap-1 rounded px-0.5 hover:bg-panel"
+                  title={s.cut ? `${shortName(by)} starts with ${s.name} (values longer than 256 bytes, cut)` : `${shortName(by)} = ${s.name}`}
+                >
                   {body}
                 </button>
               </ValueMenu>

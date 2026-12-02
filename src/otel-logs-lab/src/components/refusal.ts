@@ -16,6 +16,8 @@ const WORDS: Record<string, string> = {
   // Seen on the real plugin (L3a, fixture `refusals`): an empty `contains`, or empty free text.
   empty_term: 'The text to look for is empty.',
   unknown_operator: 'The agent does not know this kind of condition.',
+  // A list's start outside the window (seen on `qp` while live, L3d-c): not a condition at all.
+  invalid_anchor: 'The place the list starts from is outside the range.',
 };
 
 /** The sentence for a refusal's code; a code it does not know gets a neutral sentence. */

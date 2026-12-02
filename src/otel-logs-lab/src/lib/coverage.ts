@@ -2,6 +2,7 @@
 // search line. "Counting" is about how much of the range is covered; "incomplete" is about what could not
 // be counted (issues). The two are never mixed.
 
+import { bytesText } from './number';
 import type { PartState } from '../api/parts';
 import type { Issue, Window } from '../api/wire';
 import { shortName } from './fieldpath';
@@ -168,7 +169,14 @@ export function issueWords(issue: Issue, key: string | null = null): string | nu
       return 'the walk ended at its time budget';
     case 'anchor_gone':
       return 'the record the list started from no longer exists; the list continues from its place';
+    case 'too_large':
+      return tooLargeWords(issue.bytes);
   }
+}
+
+/** A record the plugin cannot answer even with every value cut (R11): asking again gives the same. */
+export function tooLargeWords(bytes: number): string {
+  return `the record is too large to show: it takes ${bytesText(bytes)}, more than the agent sends for one record`;
 }
 
 /**
