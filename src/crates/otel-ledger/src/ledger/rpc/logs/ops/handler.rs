@@ -19,10 +19,10 @@ use super::admission::{Admission, RETRY_AFTER_MS};
 use super::fileset::{FileSets, Opened, RemotePolicy, StreamFilter, UnreadReason, WindowFiles};
 use super::wire::{
     Anchor, BusyAnswer, BusyStatus, Covered, Direction, FieldInfo, FieldsAnswer, FieldsRequest,
-    Issue, NEXT_VERSION, Next, Op, OpRequest, OpResponse, RecordAnswer, RecordRequest,
-    RemainingWire, RowsAnswer, RowsRequest, STATS_BY_VALUES_MAX, STATS_VALUES_MAX, StatsAnswer,
-    StatsRequest, Status, SuggestAnswer, SuggestRequest, class_word, kind_word, parse_request,
-    tenant_id,
+    Issue, MAX_FILES_PER_CALL, NEXT_VERSION, Next, Op, OpRequest, OpResponse, RecordAnswer,
+    RecordRequest, RemainingWire, RowsAnswer, RowsRequest, STATS_BY_VALUES_MAX, STATS_VALUES_MAX,
+    StatsAnswer, StatsRequest, Status, SuggestAnswer, SuggestRequest, class_word, kind_word,
+    parse_request, tenant_id,
 };
 
 /// The wall time a bounded call aims at (design 2.2): what a continuation's
@@ -35,9 +35,6 @@ const FIELDS_FIRST_FILES: usize = 1_024;
 
 /// The rounds of the pool a `rows` wave after the first may hold.
 const WAVE_ROUNDS: usize = 8;
-
-/// The most files a continuation asks one call to take.
-pub(crate) const MAX_FILES_PER_CALL: usize = 65_536;
 
 /// The wall time of a `suggest` call (design 2.6): completion answers while
 /// the user types.
@@ -126,7 +123,7 @@ impl LogsOpsHandler {
         request: FieldsRequest,
     ) -> netdata_plugin_error::Result<OpResponse> {
         let started = Instant::now();
-        let Some(_permit) = self.admission.admit(Op::Fields).await else {
+        let Some(place) = self.admission.admit(Op::Fields).await else {
             return Ok(busy());
         };
 
@@ -172,11 +169,14 @@ impl LogsOpsHandler {
             sources.push((i, service, source));
         }
         let cancel = ctx.cancellation.clone();
-        let mut read =
-            tokio::task::spawn_blocking(move || sfsq::logs::tally_fields(sources, &cancel))
-                .await
-                .map_err(|e| handler_error(format!("the fields task failed: {e}")))?
-                .map_err(handler_error)?;
+        let held = Arc::clone(&place);
+        let mut read = tokio::task::spawn_blocking(move || {
+            let _held = held;
+            sfsq::logs::tally_fields(sources, &cancel)
+        })
+        .await
+        .map_err(|e| handler_error(format!("the fields task failed: {e}")))?
+        .map_err(handler_error)?;
         done.fetch_add(read_files, std::sync::atomic::Ordering::Relaxed);
 
         let (failed, moved) = self
@@ -234,7 +234,7 @@ impl LogsOpsHandler {
         request: RowsRequest,
     ) -> netdata_plugin_error::Result<OpResponse> {
         let started = Instant::now();
-        let Some(_permit) = self.admission.admit(Op::Rows).await else {
+        let Some(place) = self.admission.admit(Op::Rows).await else {
             return Ok(busy());
         };
 
@@ -324,7 +324,9 @@ impl LogsOpsHandler {
 
             let cancel = ctx.cancellation.clone();
             let wave_deadline = bounded.then_some(deadline);
+            let held = Arc::clone(&place);
             let read = tokio::task::spawn_blocking(move || {
+                let _held = held;
                 // The fetched remote files stay in the cache while read.
                 let _pins = pins;
                 let read = walk.read_wave(files, &unread_files, wave_deadline, &cancel);
@@ -339,7 +341,9 @@ impl LogsOpsHandler {
 
         let max_bytes = request.max_bytes;
         let files = Arc::clone(&set);
+        let held = Arc::clone(&place);
         let (mut page, built) = tokio::task::spawn_blocking(move || {
+            let _held = held;
             let mut page = walk.finish(&files.files)?;
             let built = super::rows::build(&page.rows, max_bytes);
             page.keep(built.rows.len(), &files.files);
@@ -356,7 +360,23 @@ impl LogsOpsHandler {
             .map_err(handler_error)?;
         page.failed = failed;
         unread_all.extend(moved);
-        let status = self.rows_status(&request, &window, &set, &page, &unread_all, started);
+        let (rows_failed, rows_moved) = self
+            .file_sets
+            .settle_failures(&set, std::mem::take(&mut page.rows_failed))
+            .await
+            .map_err(handler_error)?;
+        page.rows_failed = rows_failed;
+        // A file whose rows left the page is named by the page itself, not
+        // only by the call that holds its first record.
+        let mut lost_rows = HashSet::new();
+        for (i, _) in &page.rows_failed {
+            lost_rows.insert(*i);
+        }
+        for u in &rows_moved {
+            lost_rows.insert(u.file);
+        }
+        unread_all.extend(rows_moved);
+        let status = self.rows_status(&request, &set, &page, &unread_all, &lost_rows, started);
         Ok(OpResponse::Rows(RowsAnswer {
             rows: built.rows,
             resources: built.resources,
@@ -369,13 +389,17 @@ impl LogsOpsHandler {
     fn rows_status(
         &self,
         request: &RowsRequest,
-        window: &Range<u32>,
         set: &WindowFiles,
         page: &sfsq::logs::RowsPage,
         unread: &[super::fileset::Unread],
+        lost_rows: &HashSet<usize>,
         started: Instant,
     ) -> Status {
         let question = &request.query.window;
+        let window = match &request.next {
+            Some(next) => next.window(question),
+            None => question.clone(),
+        };
         let forward = request.direction == Direction::Forward;
 
         // A file is reported by the call whose covered part holds its record
@@ -398,12 +422,15 @@ impl LogsOpsHandler {
         for (i, _) in &page.failed {
             consider(*i);
         }
+        homes.extend(lost_rows.iter().copied());
+        let mut failed = page.failed.clone();
+        failed.extend(page.rows_failed.iter().cloned());
         let starts_question = if forward {
             window.start == question.start && page.covered.start == window.start
         } else {
             window.end == question.end && page.covered.end == window.end
         };
-        let mut issues = issues_of_files(set, &homes, starts_question, unread, &page.failed);
+        let mut issues = issues_of_files(set, &homes, starts_question, unread, &failed);
         if page.budget_stopped {
             issues.push(Issue::Budget {
                 detail: "the walk stopped at its budget; `next` continues it".to_string(),
@@ -429,9 +456,10 @@ impl LogsOpsHandler {
                 v: NEXT_VERSION,
                 op: Op::Rows.name().to_string(),
                 query: request.fingerprint.clone(),
-                // A page that ends on a row continues after it: the
+                // A page that ends on a row continues after it (or after
+                // the rows it left out with an unreadable file): the
                 // continuation alone is the way to go on.
-                at: page.rows.last().map(|row| row.id.encode()),
+                at: page.ends_at.map(|id| id.encode()),
                 after,
                 before,
                 files: sfsq::logs::files_for_budget(
@@ -471,7 +499,7 @@ impl LogsOpsHandler {
         request: StatsRequest,
     ) -> netdata_plugin_error::Result<OpResponse> {
         let started = Instant::now();
-        let Some(_permit) = self.admission.admit(Op::Stats).await else {
+        let Some(place) = self.admission.admit(Op::Stats).await else {
             return Ok(busy());
         };
 
@@ -527,7 +555,9 @@ impl LogsOpsHandler {
         ctx.progress.set_total(read);
         let done = ctx.progress.done_counter();
         let cancel = ctx.cancellation.clone();
+        let held = Arc::clone(&place);
         let mut stats = tokio::task::spawn_blocking(move || {
+            let _held = held;
             // The fetched remote files stay in the cache while read.
             let _pins = pins;
             sfsq::logs::count(readable, &query, &cancel)
@@ -582,7 +612,7 @@ impl LogsOpsHandler {
         request: SuggestRequest,
     ) -> netdata_plugin_error::Result<OpResponse> {
         let started = Instant::now();
-        let Some(_permit) = self.admission.admit(Op::Suggest).await else {
+        let Some(place) = self.admission.admit(Op::Suggest).await else {
             return Ok(busy());
         };
 
@@ -678,7 +708,9 @@ impl LogsOpsHandler {
             unread_all.extend(unread);
 
             let cancel = ctx.cancellation.clone();
+            let held = Arc::clone(&place);
             let read = tokio::task::spawn_blocking(move || {
+                let _held = held;
                 let read = walk.read_batch(files, &unread_files, deadline, &cancel);
                 (walk, read)
             })
@@ -732,7 +764,7 @@ impl LogsOpsHandler {
         ctx: &FunctionCallContext,
         request: RecordRequest,
     ) -> netdata_plugin_error::Result<OpResponse> {
-        let Some(_permit) = self.admission.admit(Op::Record).await else {
+        let Some(place) = self.admission.admit(Op::Record).await else {
             return Ok(busy());
         };
         let gone = || Ok(OpResponse::Record(RecordAnswer::Gone { gone: true }));
@@ -788,7 +820,9 @@ impl LogsOpsHandler {
             return Err(handler_error("the call was cancelled"));
         };
 
+        let held = Arc::clone(&place);
         let read = tokio::task::spawn_blocking(move || {
+            let _held = held;
             // A fetched remote file stays in the cache while read.
             let _pins = pins;
             sfsq::logs::read_record(&source, &id)

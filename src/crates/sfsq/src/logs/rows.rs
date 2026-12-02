@@ -266,6 +266,18 @@ pub struct RowsPage {
     /// Files that could not be read, by index of description, with the
     /// reason. Their rows are missing from the page.
     pub failed: Vec<(usize, String)>,
+    /// Files whose rows on the page could not be read once the walk had
+    /// chosen them, by index of description, with the reason: every row of
+    /// such a file is left out of the page. Unlike a file of `failed`, one of
+    /// these is named by every page whose rows it would have held.
+    pub rows_failed: Vec<(usize, String)>,
+    /// The identity a continuation starts after: the last row's, or past it
+    /// that of a row left out with its file. `None` when the page accounted
+    /// for no row.
+    pub ends_at: Option<RecordId>,
+    /// The identities left out with the files of `rows_failed`, with the
+    /// file's index of description.
+    dropped: Vec<(RecordId, usize)>,
     /// The conditions and the text that read rows in an indexed part.
     pub searched: Vec<At>,
     /// The files read (not counting those found unable to contribute
@@ -286,10 +298,23 @@ impl RowsPage {
         let Some(last) = self.rows.last() else {
             return;
         };
-        self.covered = covered_to_row(self.direction, &self.covered, last.id.timestamp_ns);
+        let last = last.id;
+        self.covered = covered_to_row(self.direction, &self.covered, last.timestamp_ns);
         self.complete = false;
         self.budget_stopped = false;
         self.remaining = remaining(files, self.direction, &self.window, &self.covered);
+        self.ends_at = Some(last);
+        // A file stays named only while a row it lost is still on the page's
+        // side of its new end.
+        let direction = self.direction;
+        let before_end = |id: &RecordId| match direction {
+            Direction::Backward => *id > last,
+            Direction::Forward => *id < last,
+        };
+        self.dropped.retain(|(id, _)| before_end(id));
+        let dropped = &self.dropped;
+        self.rows_failed
+            .retain(|(file, _)| dropped.iter().any(|(_, f)| f == file));
     }
 }
 
@@ -494,9 +519,10 @@ struct Slot {
 }
 
 /// What serves the rows of a part that holds a row of the page: the open
-/// part, read again for its rows, or the rows of a tail, taken from its scan.
+/// part, read again for its rows (with its description, for a failure), or
+/// the rows of a tail, taken from its scan.
 enum Held {
-    Indexed(Opened),
+    Indexed(Opened, String),
     Tail(HashMap<u32, LogRow>),
 }
 
@@ -924,7 +950,8 @@ impl RowsWalk {
             (whole, true, false)
         };
 
-        let rows = materialize(kept, held)?;
+        let ends_at = kept.last().map(|(id, _)| *id);
+        let read = materialize(kept, held)?;
         let remaining = remaining(files, direction, &self.window, &covered);
         let mut failed = self.failed;
         failed.sort_by_key(|(i, _)| *i);
@@ -935,13 +962,16 @@ impl RowsWalk {
             At::Text => usize::MAX,
         });
         Ok(RowsPage {
-            rows,
+            rows: read.rows,
             covered,
             complete,
             remaining,
             budget_stopped,
             anchor_gone: self.anchor_gone,
             failed,
+            rows_failed: read.failed,
+            ends_at,
+            dropped: read.dropped,
             searched,
             opened,
             direction,
@@ -1040,7 +1070,7 @@ fn read_file(
     // when it has a match.
     let mut matches: Vec<Vec<u32>> = Vec::with_capacity(source.indexed.len());
     let mut times_of: Vec<Option<sfst::TimeColumn>> = Vec::with_capacity(source.indexed.len());
-    let mut opens: Vec<Option<Opened>> = Vec::with_capacity(source.indexed.len());
+    let mut opens: Vec<Option<(Opened, String)>> = Vec::with_capacity(source.indexed.len());
     for part in &source.indexed {
         let describe = || part.source.describe();
         let opened = open::try_open(&part.source)
@@ -1070,7 +1100,7 @@ fn read_file(
             };
             (matched, times)
         };
-        opens.push((!matched.is_empty()).then_some(opened));
+        opens.push((!matched.is_empty()).then(|| (opened, describe().into_owned())));
         matches.push(matched);
         times_of.push(times);
     }
@@ -1152,8 +1182,9 @@ fn read_file(
                 break;
             }
         }
-        if let Some(opened) = opens[p].take() {
-            out.held.push(((index, p), Held::Indexed(opened)));
+        if let Some((opened, description)) = opens[p].take() {
+            out.held
+                .push(((index, p), Held::Indexed(opened, description)));
         }
     }
 
@@ -1207,20 +1238,29 @@ fn read_file(
     Ok(out)
 }
 
-/// The rows of `kept`, in its order, from what serves them.
 /// The rows of an indexed part to read: identity and position.
 type PartRows = Vec<(RecordId, u32)>;
 
+/// The rows of a page as read: those of the files whose rows could be read,
+/// and the files whose rows could not, with the identities they lost.
+struct ReadRows {
+    rows: Vec<LogRow>,
+    failed: Vec<(usize, String)>,
+    dropped: Vec<(RecordId, usize)>,
+}
+
+/// The rows of `kept`, in its order, from what serves them. A file a part
+/// of which cannot be read loses every row of the page.
 fn materialize(
     kept: Vec<(RecordId, Slot)>,
     mut held: HashMap<(usize, usize), Held>,
-) -> Result<Vec<LogRow>, RowsError> {
+) -> Result<ReadRows, RowsError> {
     // The rows of each indexed part, read at once on the pool.
     let mut groups: Vec<((usize, usize), PartRows)> = Vec::new();
     let mut group_of: HashMap<(usize, usize), usize> = HashMap::new();
     for (id, slot) in &kept {
         let key = (slot.file, slot.part);
-        if let Some(Held::Indexed(_)) = held.get(&key) {
+        if let Some(Held::Indexed(..)) = held.get(&key) {
             let g = *group_of.entry(key).or_insert_with(|| {
                 groups.push((key, Vec::new()));
                 groups.len() - 1
@@ -1230,19 +1270,43 @@ fn materialize(
     }
     let mut jobs = Vec::with_capacity(groups.len());
     for (key, rows) in groups {
-        let Some(Held::Indexed(opened)) = held.remove(&key) else {
+        let Some(Held::Indexed(opened, description)) = held.remove(&key) else {
             continue;
         };
-        jobs.push((opened, rows));
+        jobs.push(PartJob {
+            file: key.0,
+            opened,
+            description,
+            rows,
+        });
     }
     let read = ReadJob::run(jobs)?;
 
+    let mut failed: Vec<(usize, String)> = Vec::new();
     let mut by_id: HashMap<RecordId, LogRow> = HashMap::with_capacity(kept.len());
-    for row in read {
-        by_id.insert(row.id, row);
+    for (file, part) in read {
+        match part {
+            Ok(rows) => {
+                for row in rows {
+                    by_id.insert(row.id, row);
+                }
+            }
+            Err(reason) => {
+                if !failed.iter().any(|(f, _)| *f == file) {
+                    failed.push((file, reason));
+                }
+            }
+        }
     }
+    failed.sort_by_key(|(file, _)| *file);
+
     let mut rows = Vec::with_capacity(kept.len());
+    let mut dropped = Vec::new();
     for (id, slot) in kept {
+        if failed.iter().any(|(f, _)| *f == slot.file) {
+            dropped.push((id, slot.file));
+            continue;
+        }
         let row = match by_id.remove(&id) {
             Some(row) => row,
             None => match held.get_mut(&(slot.file, slot.part)) {
@@ -1258,7 +1322,20 @@ fn materialize(
         };
         rows.push(row);
     }
-    Ok(rows)
+    Ok(ReadRows {
+        rows,
+        failed,
+        dropped,
+    })
+}
+
+/// One indexed part whose rows a page holds.
+struct PartJob {
+    /// The index of the file's description.
+    file: usize,
+    opened: Opened,
+    description: String,
+    rows: PartRows,
 }
 
 /// The rows of one part, or why they could not be read.
@@ -1267,7 +1344,7 @@ type PartRead = Result<Vec<LogRow>, String>;
 /// The rows of the page's indexed parts, read on the worker pool: a unit per
 /// part.
 struct ReadJob {
-    parts: Vec<(Opened, PartRows)>,
+    parts: Vec<PartJob>,
     /// Per part, once read.
     results: Vec<Mutex<Option<PartRead>>>,
     cancel: CancellationToken,
@@ -1275,7 +1352,9 @@ struct ReadJob {
 }
 
 impl ReadJob {
-    fn run(parts: Vec<(Opened, PartRows)>) -> Result<Vec<LogRow>, RowsError> {
+    /// Per part, in order: its file and its rows, or why they could not be
+    /// read.
+    fn run(parts: Vec<PartJob>) -> Result<Vec<(usize, PartRead)>, RowsError> {
         if parts.is_empty() {
             return Ok(Vec::new());
         }
@@ -1293,11 +1372,10 @@ impl ReadJob {
         Pool::shared().submit(Arc::clone(&job) as Arc<dyn Job>);
         job.units.wait();
 
-        let mut rows = Vec::new();
-        for result in &job.results {
+        let mut out = Vec::with_capacity(total);
+        for (part, result) in job.parts.iter().zip(&job.results) {
             match lock(result).take() {
-                Some(Ok(part)) => rows.extend(part),
-                Some(Err(e)) => return Err(RowsError::Materialize(e)),
+                Some(read) => out.push((part.file, read)),
                 None => {
                     return Err(RowsError::Materialize(
                         "a part of the page was not read".to_string(),
@@ -1305,7 +1383,7 @@ impl ReadJob {
                 }
             }
         }
-        Ok(rows)
+        Ok(out)
     }
 }
 
@@ -1315,14 +1393,15 @@ impl Job for ReadJob {
     }
 
     fn run(&self, unit: usize, _worker: usize) {
-        let (opened, rows) = &self.parts[unit];
-        let result = match catch_unwind(AssertUnwindSafe(|| read_rows(opened, rows))) {
+        let part = &self.parts[unit];
+        let result = match catch_unwind(AssertUnwindSafe(|| read_rows(&part.opened, &part.rows))) {
             Ok(result) => result.map_err(|e| e.to_string()),
             Err(payload) => Err(format!(
                 "reading the rows panicked: {}",
                 panic_message(&*payload)
             )),
         };
+        let result = result.map_err(|e| format!("{}: cannot read its rows: {e}", part.description));
         *lock(&self.results[unit]) = Some(result);
         self.units.finish();
     }

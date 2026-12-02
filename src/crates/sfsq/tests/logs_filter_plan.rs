@@ -1614,6 +1614,21 @@ fn ref_stats(case: &StatsCase, parts: &[Part], part: (i64, i64), fixture: &Fixtu
     let cut = listed.len() > case.by_limit;
     listed.truncate(case.by_limit);
 
+    // The series: the listed values, then `None` when a slot holds records
+    // without the field.
+    let mut series: Vec<Option<String>> = Vec::new();
+    for (v, _) in &listed {
+        series.push(Some(v.clone()));
+    }
+    let null_series = series.len();
+    let mut any_null = false;
+    for bucket in buckets.values() {
+        any_null |= bucket.by.contains_key(&None);
+    }
+    if any_null {
+        series.push(None);
+    }
+
     let mut out_buckets = Vec::new();
     let mut uncounted_records = 0;
     for (k, bucket) in &buckets {
@@ -1628,13 +1643,13 @@ fn ref_stats(case: &StatsCase, parts: &[Part], part: (i64, i64), fixture: &Fixtu
                 unlisted += count;
             }
         }
-        for (v, _) in &listed {
+        for (i, (v, _)) in listed.iter().enumerate() {
             if let Some(&count) = bucket.by.get(&Some(v.clone())) {
-                by.push((Some(v.clone()), count));
+                by.push((i, count));
             }
         }
         if let Some(&count) = bucket.by.get(&None) {
-            by.push((None, count));
+            by.push((null_series, count));
         }
         uncounted_records += bucket.uncounted;
         out_buckets.push(BucketCounts {
@@ -1672,6 +1687,7 @@ fn ref_stats(case: &StatsCase, parts: &[Part], part: (i64, i64), fixture: &Fixtu
             matches: acc.matches,
             null: acc.null,
             values: list,
+            cut: Vec::new(),
             truncated,
             uncounted: (uncounted_parts > 0).then_some(uncounted),
         });
@@ -1679,6 +1695,8 @@ fn ref_stats(case: &StatsCase, parts: &[Part], part: (i64, i64), fixture: &Fixtu
 
     Stats {
         timeline: Some(TimelineCounts {
+            series,
+            cut_series: Vec::new(),
             buckets: out_buckets,
             cut,
             uncounted: (timeline_uncounted_parts > 0).then_some(Uncounted {
@@ -1895,12 +1913,13 @@ type AddedKey = (u64, u64, BTreeMap<String, u64>, u64);
 fn add_calls(calls: &[Stats], step: u32, origin: i64) -> Added {
     let mut added = Added::default();
     for stats in calls {
-        for bucket in &stats.timeline.as_ref().unwrap().buckets {
+        let timeline = stats.timeline.as_ref().unwrap();
+        for bucket in &timeline.buckets {
             let k = (i64::from(bucket.start) - origin).div_euclid(i64::from(step));
             let slot = added.buckets.entry(k).or_default();
             slot.0 += bucket.count;
-            for (v, count) in &bucket.by {
-                *slot.1.entry(v.clone()).or_insert(0) += count;
+            for (i, count) in &bucket.by {
+                *slot.1.entry(timeline.series[*i].clone()).or_insert(0) += count;
             }
             slot.2 += bucket.uncounted;
         }

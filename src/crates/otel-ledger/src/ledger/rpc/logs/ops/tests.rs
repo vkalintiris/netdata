@@ -766,6 +766,21 @@ async fn requests_that_cannot_be_understood_are_refused_with_where_and_why() {
             ),
         ),
         (
+            "more than 64 conditions",
+            (
+                w(Value::Array(
+                    (0..65)
+                        .map(|i| json!({"key": format!("attributes.k{i}"), "op": "regex", "value": "x"}))
+                        .collect(),
+                )),
+                refusal(
+                    "out_of_range",
+                    "/query/where",
+                    "`where` takes at most 64 conditions",
+                ),
+            ),
+        ),
+        (
             "a limit over 500",
             (
                 json!({"op": "rows", "query": q(json!({})), "limit": 501}),
@@ -828,6 +843,17 @@ async fn requests_that_cannot_be_understood_are_refused_with_where_and_why() {
                     "out_of_range",
                     "/timeline/step",
                     "the window would have more than 10000 buckets of this step",
+                ),
+            ),
+        ),
+        (
+            "a timeline by a key of too many buckets",
+            (
+                json!({"op": "stats", "query": {"after": 0, "before": 2_001}, "timeline": {"step": 1, "by": "level"}}),
+                refusal(
+                    "out_of_range",
+                    "/timeline/step",
+                    "with `by`, the window would have more than 2000 buckets of this step",
                 ),
             ),
         ),
@@ -1191,6 +1217,65 @@ async fn a_call_over_the_limit_is_answered_busy() {
     );
 }
 
+// A cancelled call keeps its place until its blocking work has stopped:
+// the bridge drops the call's future when the agent cancels, but the work
+// runs on until it next checks the call's token. Here the work is held in
+// opening a file that is a FIFO no one writes: while it is, a second call is
+// busy; once the FIFO opens and the work ends, the place is free again.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancelled_call_keeps_its_place_until_its_work_stops() {
+    let mut tr = registries();
+    install_sealed(&mut tr, &checkout(), 1, vec![vec![rec(10, vec![])]]);
+    let path = tr
+        .get_or_create(&TenantId::from("default"))
+        .sfst
+        .file_path(file_id(&checkout(), 1));
+    std::fs::remove_file(&path).unwrap();
+    crate::test_helpers::mkfifo(&path);
+    let _unblock = crate::test_helpers::FifoUnblocker(path.clone());
+    let handler = Arc::new(
+        ops_handler(tr, None).with_admission(Admission::with_limit(1, Duration::from_millis(20))),
+    );
+    let stats = |after: u64| {
+        json!({"op": "stats", "query": {"after": T + after, "before": T + after + 100},
+               "timeline": {"step": 100}})
+    };
+    let busy = json!({"status": {"busy": true, "retry_after_ms": 1000}});
+
+    let progress = ProgressState::new();
+    let call = tokio::spawn({
+        let handler = Arc::clone(&handler);
+        let ctx =
+            FunctionCallContext::new("t".to_string(), progress.clone(), CancellationToken::new());
+        let body = stats(0);
+        async move { handler.on_call(ctx, body).await }
+    });
+    // The call sets its total right before it starts its blocking work.
+    let mut polls = 0;
+    while progress.load().1 == 0 {
+        polls += 1;
+        assert!(polls < 500, "the call did not start its work");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    call.abort();
+    assert!(call.await.unwrap_err().is_cancelled());
+
+    // The work is still opening the FIFO: the place is still taken.
+    assert_eq!(answer(&handler, stats(1_000)).await, Ok(busy.clone()));
+
+    drop(crate::test_helpers::open_fifo_writer(&path, Duration::from_secs(5)).await);
+    let mut polls = 0;
+    loop {
+        polls += 1;
+        assert!(polls < 250, "the place did not come back");
+        if answer(&handler, stats(1_000)).await != Ok(busy.clone()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 // ── fields ──────────────────────────────────────────────────────────
 
 fn field(key: &str, kinds: &[&str], class: &str, services: usize) -> Value {
@@ -1408,3 +1493,30 @@ mod rows;
 mod stage;
 mod stats;
 mod suggest;
+
+// A continuation's file count is the client's to send back: one larger than
+// the server writes is clamped to it, so a forged count cannot make a call
+// take every file of its window.
+#[test]
+fn a_continuation_takes_no_more_files_than_the_server_writes() {
+    let fingerprint = super::wire::fingerprint(&json!([T, T + 100, "default", []]));
+    let body = |files: u64| {
+        json!({"op": "fields", "after": T, "before": T + 100,
+               "next": {"v": 1, "op": "fields", "query": fingerprint, "before": T + 50,
+                        "files": files}})
+    };
+    let max = super::wire::MAX_FILES_PER_CALL as u64;
+    let cases: HashMap<&str, (u64, usize)> = HashMap::from([
+        ("a few", (4, 4)),
+        ("the most", (max, max as usize)),
+        ("one more", (max + 1, max as usize)),
+        ("a billion", (1_000_000_000, max as usize)),
+    ]);
+    for (name, (sent, taken)) in cases {
+        let files = match super::wire::parse_request(&body(sent)) {
+            Ok(super::wire::OpRequest::Fields(request)) => request.next.map(|next| next.files),
+            other => panic!("{name}: {other:?}"),
+        };
+        assert_eq!(files, Some(taken), "{name}");
+    }
+}
