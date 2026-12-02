@@ -27,7 +27,7 @@ const CHART_KEYS: readonly Shortcut[] = [{ keys: ['Enter'], label: 'Take the fir
 export function Chart() {
   useShortcuts(CHART_KEYS);
   const query = useQuery();
-  const { zone, order, paused } = useAddress();
+  const { zone, order, paused, range } = useAddress();
   const [own, setOwn] = useOwnParams('chart');
   const by = own.by === '' ? undefined : own.by;
   // Not in the address yet (no parameter for it): kept while the page is open.
@@ -106,6 +106,7 @@ export function Chart() {
     (el.querySelector<HTMLElement>('[data-testid=chart-legend] button') ?? el.querySelector<HTMLElement>('[data-testid=chart-by]'))?.focus({ preventScroll: true });
   });
 
+  const showTop = by !== undefined && by !== 'level' && model?.series.some((sr) => sr.kind === 'value') === true;
   return (
     <div
       ref={root}
@@ -119,16 +120,23 @@ export function Chart() {
     >
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <ByPicker by={own.by === '' ? 'level' : own.by} onPick={(key) => setOwn({ by: key })} />
-        {by !== undefined && by !== 'level' && model?.series.some((sr) => sr.kind === 'value') ? (
-          <div className="flex overflow-hidden rounded border border-line text-xs" role="group" aria-label="Values shown">
-            {TOP_CHOICES.map((n) => (
-              <button key={n} type="button" aria-pressed={top === n} className={`px-1.5 ${top === n ? 'bg-accent text-accent-fg' : ''}`} onClick={() => setOwn({ byn: String(n) as typeof own.byn })}>
-                {n}
-              </button>
-            ))}
-          </div>
-        ) : null}
         {model ? <TableView model={model} zone={zone} window={win} by={by} onRow={onRow} /> : null}
+        {/* Its place is held, out of sight, after the controls that are always there: appearing, it moves none of
+            them (a click aimed at "Table" would land on it). */}
+        <div
+          className={`flex overflow-hidden rounded border border-line text-xs ${showTop ? '' : 'invisible'}`}
+          role="group"
+          aria-label="Values shown"
+          aria-hidden={showTop ? undefined : true}
+          inert={showTop ? undefined : true}
+          data-testid="chart-top"
+        >
+          {TOP_CHOICES.map((n) => (
+            <button key={n} type="button" aria-pressed={top === n} className={`px-1.5 ${top === n ? 'bg-accent text-accent-fg' : ''}`} onClick={() => setOwn({ byn: String(n) as typeof own.byn })}>
+              {n}
+            </button>
+          ))}
+        </div>
         {/* After the controls: a count that grows ("… in the newest 2 of 6 hours") moves none of them. */}
         <span className="text-xs text-muted">Matches</span>
         <span className="text-lg font-semibold tabular-nums" data-testid="chart-total">
@@ -193,7 +201,8 @@ export function Chart() {
         ) : null}
       </div>
 
-      <div className="flex flex-wrap items-center gap-2 text-xs text-muted" data-testid="chart-line" data-waiting={s.kind === 'counting' ? (s.waiting ?? '') : ''}>
+      {/* As tall without its buttons as with them: a Stop that comes and goes moves nothing below. */}
+      <div className="flex min-h-[1.125rem] flex-wrap items-center gap-2 text-xs text-muted" data-testid="chart-line" data-waiting={s.kind === 'counting' ? (s.waiting ?? '') : ''}>
         <span>{progressWords({ state: s, window: lineWindow, covered, estimateMs: v.estimateMs, hasData, afterList: v.afterList })}</span>
         {running ? (
           <button type="button" className="rounded border border-line px-1 text-fg" onClick={v.stop}>
@@ -216,6 +225,12 @@ export function Chart() {
       {v.head && done ? (
         <p className="text-xs text-muted" data-testid="chart-live">
           {liveWords(v.head, win, zone, paused)}
+        </p>
+      ) : range.kind === 'relative' ? (
+        // A range that follows the present shows the live line once counted: its place is held while counting,
+        // so that a new search does not move the list and the record below.
+        <p className="text-xs" aria-hidden="true" data-testid="chart-live-place">
+          {'\u00a0'}
         </p>
       ) : null}
       {issues.length > 0 ? (

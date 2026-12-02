@@ -45,7 +45,7 @@ Read the console at every step: an error there fails the step.
    "Download", choose CSV.
    - Columns: time (UTC), level, service, message, host.name, all checked; "File:" lists them. Untick
      "level": the list follows. "oldest first (as the list)" is selected.
-   - "Exact values" is off, with "A value that starts with =, +, - or @ gets a leading apostrophe, so that a
+   - "Exact values (no apostrophe before =, +, - or @)" is off, with "A value that starts with =, +, - or @ gets a leading apostrophe, so that a
      spreadsheet does not run it as a formula." Ticking it changes the line to "Values are written exactly
      as sent. A spreadsheet may run …".
 2. Start and check the file.
@@ -94,7 +94,8 @@ Read the console at every step: an error there fails the step.
    0 rows …".
 4. `BASE/?v=1&range=15m&zone=utc&fake=live` (live on), open "Download".
    - "Range: the last 15 minutes up to the moment you start, fixed then.", "The page follows live: lines that
-     arrive after you start are not in the file.", "Count: not known for the moment you start."
+     arrive after you start are not in the file.", "Count: N records match now. Lines that arrive before you
+     start are in the file too." (N the page's count, "(still counting)" after "now" while it counts).
    - After starting, the dialog names the fixed range, ending at the moment of the click.
 5. Cancel the file picker (with the real picker).
    - Nothing starts; the setup stays.
@@ -120,7 +121,7 @@ Read the console at every step: an error there fails the step.
 
 1. `range=3d&zone=utc&w=in,attributes.lab.case,formula-values` with the columns `sheet.formula`, `phone`,
    `balance.delta`, `mention` shown; the stand-in for the picker installed; download CSV, then "New
-   download", CSV again with "Exact values" ticked.
+   download", CSV again with "Exact values (…)" ticked.
    - Both files have 73 lines (header, 71 records, the final CRLF). They differ only in the leading
      apostrophes: 284 of them, four per record (`'=HYPERLINK(…)` inside its quotes, `'+1 555 …`, `'-55.84`,
      `'@oncall-4`).

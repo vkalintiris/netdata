@@ -1,11 +1,12 @@
 // The conditions of the query bar (design 3.2): the chips, and one input that builds a condition from a
 // field name, an operator and values. Everything works from the keyboard: arrows move, Enter picks,
-// Escape closes the list, then drops the draft; Backspace in an empty input steps back (and from an empty draft edits the last chip).
+// Escape closes the list, then drops the draft, then goes to the list; Backspace in an empty input steps back (and from an empty draft edits the last chip).
 // The chips take at most two rows and then scroll inside their box, so that many conditions never push the
 // page down; the completion list is drawn above the page, under the input.
 
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
+import { leaveBoxForList } from '../page/useKeyboard';
 import { hasNoCompletion, useSuggest, type SuggestView } from '../../api/suggest';
 import { CONDITIONS_MAX, type Condition, type SuggestRequest, type Window } from '../../api/wire';
 import { Chip } from '../../components/Chip';
@@ -62,7 +63,7 @@ const QUERY_KEYS: readonly Shortcut[] = [
   { keys: ['ArrowUp', 'ArrowDown'], label: 'Move between the offered names, operators and values', scope: 'query' },
   { keys: ['Enter'], label: 'Take the offered item; add the value', scope: 'query' },
   { keys: ['Backspace'], label: 'In an empty box: step back, or edit the last condition', scope: 'query' },
-  { keys: ['Escape'], label: 'Close the list of choices; again: drop the condition being written', scope: 'query' },
+  { keys: ['Escape'], label: 'Close the list of choices; again: drop the condition being written; again: go to the list', scope: 'query' },
 ];
 
 const PLACEHOLDER: Record<Draft['stage'], string> = {
@@ -273,6 +274,10 @@ export function ConditionBuilder({
         } else if (d !== EMPTY_DRAFT) {
           e.preventDefault();
           reset();
+        } else {
+          // Nothing left to close or drop: single keys type here, so the page's keys need the focus elsewhere.
+          e.preventDefault();
+          leaveBoxForList();
         }
         return;
       case 'Backspace': {
@@ -330,7 +335,11 @@ export function ConditionBuilder({
               searched={marks.searched.has(c.key)}
               error={marks.refusals.get(code)}
               onEdit={() => edit(c)}
-              onRemove={() => setWhere(where.filter((x) => x !== c))}
+              onRemove={() => {
+                setWhere(where.filter((x) => x !== c));
+                // The × goes with its chip; the focus would fall to the document.
+                input.current?.focus();
+              }}
             />
           );
         })}
@@ -534,9 +543,11 @@ function useListPlace(open: boolean, input: RefObject<HTMLInputElement | null>, 
 export function servicesWords(key: string, services: number, total: number): string {
   if (key === SERVICE_KEY) {
     const without = total - services;
-    return without > 0 ? `${services} named; ${without} without a name` : `all ${total} services`;
+    if (without > 0) return `${services} named; ${without} without a name`;
+    return total === 1 ? 'the only service' : `all ${total} services`;
   }
-  return services === total ? `in all ${total} services` : `in ${services} of ${total} services`;
+  if (services !== total) return `in ${services} of ${total} services`;
+  return total === 1 ? 'in the only service' : `in all ${total} services`;
 }
 
 function OptionContent({ option: o, services }: { option: Option; services: number }) {

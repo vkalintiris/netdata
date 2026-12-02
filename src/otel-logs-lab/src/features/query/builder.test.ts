@@ -204,5 +204,7 @@ describe('services words', () => {
     ['resource.attributes.service.name', 36, 36, 'all 36 services'],
     ['attributes.http.route', 20, 36, 'in 20 of 36 services'],
     ['attributes.http.route', 36, 36, 'in all 36 services'],
+    ['attributes.http.route', 1, 1, 'in the only service'],
+    ['resource.attributes.service.name', 1, 1, 'the only service'],
   ])('%s in %i of %i', (key, n, total, want) => expect(servicesWords(key, n, total)).toBe(want));
 });

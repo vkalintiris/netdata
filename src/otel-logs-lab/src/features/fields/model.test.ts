@@ -116,6 +116,7 @@ describe('all fields', () => {
   it('says how many services carry a name', () => {
     expect(servicesWords(14, 120)).toBe('in 14 of 120 services');
     expect(servicesWords(1, 0)).toBe('in 1 service');
+    expect(servicesWords(1, 1)).toBe('in the only service');
   });
 });
 
@@ -134,6 +135,7 @@ describe('words', () => {
       long: 'one service sends records without a service name',
     });
     expect(servicesInfo('resource.attributes.service.name', 36, 36)).toEqual({ short: 'all', long: 'every one of the 36 services sends a name' });
+    expect(servicesInfo('resource.attributes.service.name', 1, 1)).toEqual({ short: 'all', long: 'the only service sends a name' });
     expect(servicesInfo('attributes.http.route', 14, 36)).toEqual({ short: '14/36', long: 'in 14 of 36 services' });
   });
 

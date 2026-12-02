@@ -19,7 +19,7 @@ import { handle } from '../../fake/plugin';
 import { decodeAddress, encodeAddress, defaults, type Address } from '../../state/address';
 import { FieldNamesProvider } from '../../state/fieldnames';
 import { StatsProvider } from '../../state/stats';
-import { addressStore } from '../../state/store';
+import { addressStore, useAddressParam } from '../../state/store';
 import { densityStore } from './density';
 import { registerShortcut } from '../../state/keys';
 import { PageNotices, PageTools } from './PageBar';
@@ -71,7 +71,19 @@ function ListStandIn() {
   return null;
 }
 
-async function mount(a: Partial<Address> = {}, scenario: Scenario = 'small', withList = false) {
+/** The list's region while the logs are shown, the services' region instead, as the frame swaps them. */
+function MainStandIn() {
+  const main = useAddressParam('main');
+  return main === 'logs' ? (
+    <div key="list" data-region="list" tabIndex={-1}>
+      <div role="listbox" tabIndex={0} aria-label="Log records" />
+    </div>
+  ) : (
+    <div key="services" data-region="services" tabIndex={-1} />
+  );
+}
+
+async function mount(a: Partial<Address> = {}, scenario: Scenario = 'small', withList = false, swapping = false) {
   setAddress(a);
   addressStore();
   el = document.createElement('div');
@@ -99,9 +111,13 @@ async function mount(a: Partial<Address> = {}, scenario: Scenario = 'small', wit
               <div data-region="notice" tabIndex={-1}>
                 <PageNotices />
               </div>
-              <div data-region="list" tabIndex={-1}>
-                <div role="listbox" tabIndex={0} aria-label="Log records" />
-              </div>
+              {swapping ? (
+                <MainStandIn />
+              ) : (
+                <div data-region="list" tabIndex={-1}>
+                  <div role="listbox" tabIndex={0} aria-label="Log records" />
+                </div>
+              )}
               {withList ? <ListStandIn /> : null}
               <LiveRegion />
             </FieldNamesProvider>
@@ -249,6 +265,17 @@ describe('the keyboard', () => {
     expect(addressStore().get().address.main).toBe('services');
     await key('v', document.body);
     expect(addressStore().get().address.main).toBe('logs');
+  });
+
+  it('gives the focus to the view it shows when `v` takes away the region that had it', async () => {
+    await mount({}, 'small', false, true);
+    const list = () => document.querySelector<HTMLElement>('[role="listbox"]');
+    await act(async () => list()!.focus());
+    await key('v');
+    expect(addressStore().get().address.main).toBe('services');
+    await until(() => document.activeElement?.getAttribute('data-region') === 'services', 'the focus on the services', 2000);
+    await key('v');
+    await until(() => document.activeElement === list(), 'the focus on the list', 2000);
   });
 
   it('shows the shortcut sheet under ? from the shared registry, and closes it with ? again', async () => {

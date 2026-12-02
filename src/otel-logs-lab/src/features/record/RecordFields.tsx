@@ -221,8 +221,10 @@ export function RecordFields({ rec, zone, whole, folded, onFold }: { rec: Loaded
         </div>
         {filtering && !anything ? <div className="text-muted">Nothing in this record matches “{deferred.trim()}”.</div> : null}
 
+        {/* The panel at its least is narrower than a time with its zone: a time wraps before its zone, and any other
+            value wraps anywhere. */}
         {shownFacts.length > 0 ? (
-          <dl className="grid grid-cols-[6.5rem_minmax(0,1fr)] gap-x-2 gap-y-0.5" data-testid="record-facts">
+          <dl className="grid grid-cols-[6.5rem_minmax(0,1fr)] gap-x-2 gap-y-0.5 [&_dd]:[overflow-wrap:anywhere] [&_time]:inline-flex [&_time]:flex-wrap [&_time]:items-baseline" data-testid="record-facts">
             {shownFacts.map((f) => (
               <FactRow key={f.name} name={f.name}>
                 {f.render()}

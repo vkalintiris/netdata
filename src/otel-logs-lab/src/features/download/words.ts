@@ -38,6 +38,17 @@ export function countWords(total: number | null, done: boolean, kind: Sink['kind
   return `${plural(total, 'record')} match.`;
 }
 
+/**
+ * The count while the page follows live: the matches now. The range is fixed when the download starts, so
+ * lines that arrive before then are in the file too.
+ */
+export function liveCountWords(total: number | null, done: boolean, kind: Sink['kind']): string {
+  const later = 'Lines that arrive before you start are in the file too.';
+  if (total === null) return `The number of matching records is not counted yet. ${later}`;
+  const c = CEILINGS[kind].rows;
+  return `${plural(total, 'record')} match now${done ? '' : ' (still counting)'}. ${later}${total > c ? ` The file will stop at ${num(c)} rows.` : ''}`;
+}
+
 export function directionWords(d: Direction): string {
   return d === 'backward' ? 'newest first' : 'oldest first';
 }
