@@ -23,6 +23,7 @@ describe('outcomes for the query bar', () => {
     const m = marksFor(Q.where, undefined, [refused]);
     expect([...m.searched]).toEqual(['attributes.a', 'text']);
     expect([...m.refused.values()]).toEqual(['bad']);
+    expect([...m.refusals.values()]).toEqual([{ code: 'invalid_regex', message: 'bad', at: '/query/where/0/value' }]);
     expect(marksFor([], undefined, [refused]).searched.size).toBe(0);
   });
 
