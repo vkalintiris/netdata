@@ -113,7 +113,8 @@ function Counted({
   }, [data, selection]);
   const filtered = useMemo(() => filterValues(all, term), [all, term]);
   const visible = filtered.slice(0, shown);
-  const partial = uncountedWords(data.uncounted, data.matches, data.distinctAtLeast);
+  // With nothing counted, the presence line already leads with why: said once.
+  const partial = carrying > 0 ? uncountedWords(data.uncounted, data.matches, data.distinctAtLeast) : null;
 
   return (
     <div className="flex flex-col gap-1">

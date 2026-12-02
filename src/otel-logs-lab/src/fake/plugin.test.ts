@@ -594,6 +594,29 @@ describe('the other operations and the failures', () => {
     expect([refused.status, JSON.parse(refused.body).error.at]).toEqual([400, '/where/0']);
   });
 
+  it('fields: walks the files newest first in parts, as the plugin, each part with a budget issue and next', () => {
+    // 36 services over 72 hours: more files than one part reads.
+    const body = { op: 'fields', ...W(72), limit: 20_000 };
+    const first = JSON.parse(handle(body, ctx()).body);
+    expect(validateAnswer('fields', first)).toEqual([]);
+    expect(first.status.complete).toBe(false);
+    expect(first.status.issues.map((i: { kind: string }) => i.kind)).toContain('budget');
+    expect(first.status.covered.before).toBe(body.before);
+    let next = first.status.next;
+    let parts = 1;
+    let last = first;
+    while (next) {
+      last = JSON.parse(handle({ ...body, next }, ctx()).body);
+      expect(last.status.covered.before).toBeLessThanOrEqual(first.status.covered.after);
+      next = last.status.next;
+      parts++;
+    }
+    expect(parts).toBeGreaterThan(1);
+    expect(last.status).toMatchObject({ complete: true, covered: { after: body.after } });
+    const other = handle({ ...body, limit: 10, next: first.status.next }, ctx());
+    expect(other.status).toBe(400);
+  });
+
   it('suggest: values of a key containing the term; the fixed list for level', () => {
     const r = JSON.parse(handle({ op: 'suggest', ...W(24), key: 'resource.attributes.service.name', term: 'CH', limit: 10 }, ctx()).body);
     expect(validateAnswer('suggest', r)).toEqual([]);

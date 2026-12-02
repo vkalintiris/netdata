@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { rangeIsEmpty, verdictOf, widerSpan, type Signals } from './empty';
+import { emptyOffers, rangeIsEmpty, verdictOf, widerSpan, type Signals } from './empty';
 import { incompleteWords } from './EmptyState';
 
 describe('the verdict', () => {
@@ -44,6 +44,25 @@ describe('the verdict', () => {
     expect(widerSpan(900, presets)).toBe(3600);
     expect(widerSpan(1000, presets)).toBe(3600);
     expect(widerSpan(86400, presets)).toBeNull();
+  });
+});
+
+describe('what an empty range offers', () => {
+  const w = { after: 10_000, before: 13_600 };
+
+  it('goes to the hour ending at the first whole minute after the newest record', () => {
+    expect(emptyOffers(w, 7200, 5_000.5).newest).toEqual({ after: 5_040 - 3600, before: 5_040 });
+    expect(emptyOffers(w, 7200, 5_040).newest).toEqual({ after: 5_100 - 3600, before: 5_100 });
+    expect(emptyOffers(w, 7200, null)).toEqual({ newest: null, widen: 7200 });
+  });
+
+  it('offers widening only when the wider range reaches the newest record, or older records may lie before', () => {
+    // The newest record lies before the range: the wider range must start at or before it.
+    expect(emptyOffers(w, 7200, 9_000).widen).toBe(7200);
+    expect(emptyOffers(w, 7200, 5_000).widen).toBeNull();
+    // The newest record lies after the range: records before it are not known either way.
+    expect(emptyOffers(w, 7200, 20_000).widen).toBe(7200);
+    expect(emptyOffers(w, null, 9_000).widen).toBeNull();
   });
 });
 

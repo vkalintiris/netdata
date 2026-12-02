@@ -60,9 +60,11 @@ Read the browser console at every step: an error there fails the step.
 
 1. Open `BASE/?v=1&F&open=attributes.request.id&w=in,resource.attributes.service.name,frontend` and wait.
    - "Cannot be counted: the M matching records hold at least N distinct values."
-   - Over all services (without the condition) it is counted instead: "None of the counted records has it; for U
-     of the Y matching records it is not known", mostly "no value" (the files without the key count as "no
-     value", as on the plugin).
+   - Over all services (without the condition) it is counted instead, mostly "no value" (the files without the
+     key count as "no value", as on the plugin). The line begins with what is true and useful: "Too many
+     different values to count. Search its values below, or see those of the loaded rows. It can be only in
+     the U of Y matching records that could not be counted; the others have no value." The "Incomplete: …"
+     note is not repeated under it.
    - A box "Search all its values". Type `a1` quickly: after a short pause one `suggest` request with `"term":"a1"`
      is sent (network panel), not one per key. The values that contain `a1` are listed; each has the value menu.
    - "Among the N loaded rows (not the whole range)" lists the field's values among the loaded rows with
@@ -145,6 +147,22 @@ Read the browser console at every step: an error there fails the step.
    - A new `fields` request with that `where`; the summary adds "(only the files of service a, b)".
 6. Keyboard: Tab into the list, then Arrow Down and Up, Home and End move between rows and scroll; Enter on a
    group folds it; Enter on a field opens it, with its values under its row in the list.
+
+## 7b. More names than one answer lists, and long names
+
+1. On an agent whose range holds more than 20,000 names (the day of `qd`), show All fields.
+   - "Not every name is listed: some files hold more names than one answer gives (20,000). Type part of a
+     name above to search them all."
+2. Type part of a name that is not among those listed.
+   - After a short pause one `fields` call with that `term` (limit 1,000) walks the range in parts; the line
+     reads "Searching every name for “…”…", then "Every name was searched for “…”." and the name is listed.
+   - The query bar's name completion does the same while it builds a condition.
+3. With a filter typed, the pinned fields obey it: a pinned field whose name does not match is not listed, and
+   "No pinned field matches “…”." says so when none does.
+4. A name too long for its place (the fields panel, the chart's field picker, a chip, a column header, the
+   builder's options) shows its tail after "…": whole segments when the last one fits
+   (`…content.items[].text`), else the last segment cut at its front. The whole name shows on hover and in
+   the opened field's menu.
 
 ## 8. Row actions
 

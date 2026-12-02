@@ -5,9 +5,10 @@
 // 1. The matches of the whole question: the shared total (`useQuestionTotal`), once it covers the window.
 // 2. When a question with conditions or text matched nothing: the field names of the range (`fields`, which
 //    reads the files of the range). No names and no service condition: the range holds no logs at all.
-// 3. When the range holds no logs: whether the node ever received any (`useEverReceived`).
+// 3. When the range holds no logs: the newest record over all time (`useNewestRecord`), which says whether the
+//    node ever received any and where its logs are.
 
-import type { Query } from '../../api/wire';
+import type { Query, Seconds, Window } from '../../api/wire';
 import { SERVICE_KEY } from '../../state/actions';
 
 const SERVICE_KEYS = [SERVICE_KEY, 'resource.attributes.service.namespace'];
@@ -69,4 +70,22 @@ export function verdictOf(s: Signals): Verdict {
 export function widerSpan(seconds: number, presets: readonly number[]): number | null {
   for (const p of presets) if (p > seconds) return p;
   return null;
+}
+
+/**
+ * What an empty range offers, from the newest record's time (seconds; `null` while not known):
+ * - `newest`: the hour ending at the first whole minute after that record, so the record is in it;
+ * - `widen`: the next preset span, keeping the range's end, unless the newest record lies before the range
+ *   and the wider range would still start after it: widening cannot reach any record then. When the newest
+ *   record lies after the range, older records may still lie before it: widening stays offered.
+ */
+export function emptyOffers(window: Window, wider: Seconds | null, newestS: number | null): { newest: Window | null; widen: Seconds | null } {
+  let newest: Window | null = null;
+  let widen = wider;
+  if (newestS !== null) {
+    const before = Math.floor(newestS / 60) * 60 + 60;
+    newest = { after: before - 3600, before };
+    if (widen !== null && newestS < window.after && window.before - widen > newestS) widen = null;
+  }
+  return { newest, widen };
 }

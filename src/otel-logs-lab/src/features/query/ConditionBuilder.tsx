@@ -38,7 +38,7 @@ import {
   type Option,
 } from './builder';
 import { onOpenConditionBuilder, SERVICE_KEY } from '../../state/actions';
-import { useFieldNames, type FieldNamesView } from '../../state/fieldnames';
+import { searchNames, useFieldNameSearch, useFieldNames, type FieldNameSearch, type FieldNamesView } from '../../state/fieldnames';
 import { useShortcuts, type Shortcut } from '../../state/keys';
 import type { Marks } from '../../state/outcome';
 import { placeCondition } from '../../state/query';
@@ -135,8 +135,25 @@ export function ConditionBuilder({
   // A new term is a new question: the hook drops answers to an older one.
   const suggestions = useSuggest(suggestRequest);
 
+  // When the shared answer does not hold every name, a typed name is also asked of the plugin, which
+  // matches it against every name of the files of the range.
+  const nameTerm = useDebounced(draft.stage === 'field' ? draft.text.trim() : '', SUGGEST_DEBOUNCE_MS);
+  const nameSearch = useFieldNameSearch(nameTerm, names.truncated);
+  const allNames = useMemo(() => {
+    if (nameSearch.fields.length === 0) return names;
+    return {
+      names: names.names,
+      search: (t: string, limit?: number) => {
+        const local = names.search(t, limit);
+        const seen = new Set(local.map((n) => n.key));
+        const extra = nameSearch.fields.filter((f) => !seen.has(f.key));
+        return extra.length === 0 ? local : searchNames([...local, ...extra], t, limit);
+      },
+    };
+  }, [names, nameSearch.fields]);
+
   const optionsOf = (d: Draft): Option[] => {
-    if (d.stage === 'field') return fieldOptions(names, d.text);
+    if (d.stage === 'field') return fieldOptions(allNames, d.text);
     if (d.stage === 'op') return opOptions(d.key, kindsOf(d.key, names.names), d.text);
     return valueOptions(d, suggestRequest ? suggestions.values : [], counted);
   };
@@ -309,8 +326,8 @@ export function ConditionBuilder({
         {draft.stage !== 'field' ? (
           <span className="inline-flex flex-wrap items-center gap-1 rounded border border-dashed border-accent px-1 py-0.5 text-sm" data-testid="draft">
             <FieldMark path={draft.key} />
-            <span className="font-medium" title={draft.key}>
-              {shortName(draft.key)}
+            <span className="min-w-0 max-w-[16rem]" title={draft.key}>
+              <Truncate text={shortName(draft.key)} from="start" inControl tip={false} className="font-medium" />
             </span>
             {draft.stage === 'value' ? <span className="text-muted">{OP_WORDS[draft.op]}</span> : null}
             {draft.stage === 'value'
@@ -413,6 +430,7 @@ export function ConditionBuilder({
               <BuilderNote
                 draft={draft}
                 names={names}
+                nameSearch={draft.stage === 'field' && nameTerm === draft.text.trim() ? nameSearch : null}
                 suggestions={suggestions}
                 zone={zone}
                 empty={options.length === 0}
@@ -500,7 +518,7 @@ function OptionContent({ option: o, services }: { option: Option; services: numb
       <>
         {/* The group's name says the level. */}
         <FieldMark path={o.path} silent />
-        <span className="truncate">{shortName(o.path)}</span>
+        <Truncate text={shortName(o.path)} from="start" inControl className="flex-1" />
         <span className="ml-auto shrink-0 text-xs opacity-75">{o.info ? servicesWords(o.path, o.info.services, services) : 'use this path'}</span>
       </>
     );
@@ -529,6 +547,7 @@ function OptionContent({ option: o, services }: { option: Option; services: numb
 function BuilderNote({
   draft,
   names,
+  nameSearch,
   suggestions,
   zone,
   empty,
@@ -537,6 +556,8 @@ function BuilderNote({
 }: {
   draft: Draft;
   names: FieldNamesView;
+  /** The plugin's search of every name for the typed text, once asked for it; `null` otherwise. */
+  nameSearch: FieldNameSearch | null;
   suggestions: SuggestView;
   zone: Zone;
   empty: boolean;
@@ -551,7 +572,13 @@ function BuilderNote({
     if (s.kind === 'loading' || s.kind === 'busy' || (s.kind === 'counting' && names.names.length === 0)) lines.push('Reading the field names of the range…');
     else if (s.kind === 'failed') lines.push(`Field names could not be read: ${s.message}`);
     else if (empty) lines.push('No field of the range has this name. Type a full path (attributes.…) to use it anyway.');
-    if (names.truncated || names.issues.some((i) => i.kind === 'budget')) lines.push('The list of names may be incomplete.');
+    if (names.truncated) {
+      const k = nameSearch?.state.kind;
+      if (!nameSearch || draft.text.trim() === '') lines.push('Not every name is listed: type part of a name to search them all.');
+      else if (k === 'loading' || k === 'counting') lines.push('Searching every name…');
+      else if (k === 'failed') lines.push('Only the listed names were searched.');
+      else if (nameSearch.truncated) lines.push('More names match: type more of the name.');
+    }
   }
   if (draft.stage === 'value' && hasNoCompletion(draft.key)) lines.push('Values of this field are not offered: paste or type the whole value.');
   else if (draft.stage === 'value' && suggestsFor(draft.key, draft.op)) {

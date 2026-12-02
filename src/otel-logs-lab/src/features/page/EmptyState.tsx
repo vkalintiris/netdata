@@ -1,16 +1,18 @@
 // The page-level explanation of an empty answer (design 3.9); how it is decided is in `empty.ts`.
 
-import type { Issue } from '../../api/wire';
+import { nanosToMillis, type Issue } from '../../api/wire';
 import type { PartState } from '../../api/parts';
 import { Info } from '../../components/Info';
-import { widenRangeAsHistoryStep } from '../../state/actions';
+import { setRangeAsHistoryStep, widenRangeAsHistoryStep } from '../../state/actions';
 import { PRESETS, parseSpan } from '../../state/address';
-import { useEverReceived, useFieldNames } from '../../state/fieldnames';
+import { useFieldNames } from '../../state/fieldnames';
+import { useNewestRecord, type Newest } from '../../state/newest';
 import { scopedIssueLines } from '../../lib/coverage';
+import { formatSeconds, zoneLabel } from '../../lib/time';
 import { useQuestionTotal } from '../../state/stats';
 import { useQuery, useQueryModel } from '../../state/query';
 import { useAddressState } from '../../state/store';
-import { hasServiceCondition, isFiltered, needsRangeNames, rangeIsEmpty, verdictOf, widerSpan, type Known, type Verdict } from './empty';
+import { emptyOffers, hasServiceCondition, isFiltered, needsRangeNames, rangeIsEmpty, verdictOf, widerSpan, type Known, type Verdict } from './empty';
 import { conditionText } from './words';
 
 const btn = 'rounded border border-line bg-panel px-1.5 py-0.5';
@@ -20,7 +22,7 @@ const settled = (s: PartState) => s.kind === 'complete' || s.kind === 'incomplet
 const missingFiles = (issues: readonly Issue[]) => issues.some((i) => i.kind === 'source_failed' || i.kind === 'remote_unavailable');
 
 /** The signals and the verdict for the current question, with the issues of the count behind it. */
-export function useEmptyVerdict(): { verdict: Verdict; issues: readonly Issue[] } {
+export function useEmptyVerdict(): { verdict: Verdict; issues: readonly Issue[]; newest: Newest } {
   const query = useQuery();
   const total = useQuestionTotal();
   const matches: Known =
@@ -37,14 +39,15 @@ export function useEmptyVerdict(): { verdict: Verdict; issues: readonly Issue[] 
           : { state: 'known', n: names.names.length }
         : { state: 'unknown' };
   const base = { matches, partial: total.state.kind === 'incomplete', filtered, serviceCondition: hasServiceCondition(query), rangeNames };
-  const ever = useEverReceived(rangeIsEmpty(base) === true);
-  return { verdict: verdictOf({ ...base, ever: ever.state }), issues: total.issues ?? [] };
+  const newest = useNewestRecord(rangeIsEmpty(base) === true);
+  const ever = newest.state === 'found' ? 'received' : newest.state;
+  return { verdict: verdictOf({ ...base, ever }), issues: total.issues ?? [], newest };
 }
 
 export function EmptyState() {
-  const { verdict, issues } = useEmptyVerdict();
+  const { verdict, issues, newest } = useEmptyVerdict();
   if (verdict.kind === 'none') return null;
-  return <EmptyMessage verdict={verdict} issues={issues} />;
+  return <EmptyMessage verdict={verdict} issues={issues} newest={newest} />;
 }
 
 /**
@@ -63,12 +66,23 @@ export function incompleteWords(issues: readonly Issue[]): string {
 
 const box = 'flex flex-wrap items-center gap-2 border-b border-line bg-bg px-3 py-1.5 text-xs';
 
-export function EmptyMessage({ verdict, issues = [] }: { verdict: Exclude<Verdict, { kind: 'none' }>; issues?: readonly Issue[] }) {
-  const { address } = useAddressState();
+export function EmptyMessage({
+  verdict,
+  issues = [],
+  newest = { state: 'unknown' },
+}: {
+  verdict: Exclude<Verdict, { kind: 'none' }>;
+  issues?: readonly Issue[];
+  newest?: Newest;
+}) {
+  const { address, window } = useAddressState();
   const model = useQueryModel();
   const range = address.range;
   const span = range.kind === 'relative' ? range.seconds : range.before - range.after;
-  const wider = widerSpan(span, PRESET_SECONDS);
+  // The newest record matters only where the range holds no logs; under conditions the range has records.
+  const newestS = verdict.kind === 'no-logs' && newest.state === 'found' ? nanosToMillis(BigInt(newest.t)) / 1000 : null;
+  const offers = emptyOffers(window, widerSpan(span, PRESET_SECONDS), newestS);
+  const wider = offers.widen;
   const last = model.where[model.where.length - 1];
   const incomplete = verdict.kind !== 'never' && verdict.partial ? incompleteWords(issues) : '';
 
@@ -103,6 +117,16 @@ export function EmptyMessage({ verdict, issues = [] }: { verdict: Exclude<Verdic
           <span>
             <strong>No logs arrived in this range.</strong> This node has logs from other times.{incomplete}
           </span>
+          {offers.newest && newestS !== null ? (
+            <button
+              type="button"
+              className={btn}
+              onClick={() => setRangeAsHistoryStep({ kind: 'absolute', ...offers.newest! })}
+              data-testid="empty-newest"
+            >
+              Go to the newest logs ({formatSeconds(Math.floor(newestS), address.zone)} {zoneLabel(address.zone, newestS * 1000)})
+            </button>
+          ) : null}
           {widen}
         </>
       )}

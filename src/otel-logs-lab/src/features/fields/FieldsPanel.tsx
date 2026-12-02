@@ -45,6 +45,10 @@ export function FieldsPanel() {
   const pins = useMemo(() => pinsOf(pin, (p) => loadedShare.has(p) || named.has(p)), [pin, loadedShare, named]);
   const pinned = useMemo(() => new Set(pins.shown), [pins]);
   const showAll = allShown || term.trim() !== '';
+  // While a filter is typed, pinned fields obey it like the lists below.
+  const t = term.trim();
+  const pinsShown = t === '' ? pins.shown : pins.shown.filter((p) => matchesTerm(p, t));
+  const pinsAbsent = t === '' ? pins.absent : pins.absent.filter((p) => matchesTerm(p, t));
 
   const places = useMemo(() => {
     const loaded = new Set(loadedShare.keys());
@@ -76,12 +80,17 @@ export function FieldsPanel() {
 
       <Section title="Pinned" testid="pinned-section">
         <FrozenLine opened={open} />
-        {pins.shown.map((p) => (
+        {pinsShown.map((p) => (
           <ListedField key={p} path={p} from="pinned" actions={actions} summary={summary} share={loadedShare.get(p) ?? 0} showValues={actions.isOpen(p)} />
         ))}
-        {pins.absent.length > 0 ? (
+        {t !== '' && pins.shown.length > 0 && pinsShown.length === 0 ? (
+          <div className="text-xs text-muted" data-testid="pins-filtered">
+            No pinned field matches “{t}”.
+          </div>
+        ) : null}
+        {pinsAbsent.length > 0 ? (
           <div className="text-xs text-muted" data-testid="pins-absent">
-            Also pinned, not in this range: {pins.absent.map(shortName).join(', ')}.
+            Also pinned, not in this range: {pinsAbsent.map(shortName).join(', ')}.
           </div>
         ) : null}
         {openElsewhere.length > 0 ? (

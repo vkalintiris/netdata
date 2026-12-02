@@ -117,4 +117,21 @@ describe('the field names of the range', () => {
   it('builds the request from the query alone', () => {
     expect(fieldNamesRequest(Q())).toEqual({ op: 'fields', after: 1000, before: 2000, limit: NAMES_LIMIT });
   });
+
+  it('walks the parts of the plugin: the budget of a part is the normal walk, not an issue', async () => {
+    const { store, calls } = setup();
+    store.setQuery(Q());
+    store.need();
+    const first = names('a', 'b');
+    await calls[0]!.answer({
+      ...first,
+      truncated: true,
+      status: { complete: false, covered: { after: 1500, before: 2000 }, next: { v: 1 }, settled_before: 0, issues: [{ kind: 'budget', detail: 'the walk stopped at its budget' }] },
+    });
+    expect(calls).toHaveLength(2);
+    expect(calls[1]!.request.next).toEqual({ v: 1 });
+    await calls[1]!.answer(names('b', 'c'));
+    const view = store.get();
+    expect([view.state.kind, view.issues, view.names.map((n) => n.key), view.truncated]).toEqual(['complete', [], ['a', 'b', 'c'], true]);
+  });
 });

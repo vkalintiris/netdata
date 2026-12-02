@@ -9,12 +9,13 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { num, plural } from '../../lib/coverage';
 import { FIELD_LEVEL_LOOK, type FieldLevel } from '../../lib/fieldpath';
-import { useFieldNames } from '../../state/fieldnames';
+import { NAMES_LIMIT, SEARCH_LIMIT, searchNames, useFieldNameSearch, useFieldNames, type FieldName } from '../../state/fieldnames';
 import { useQuery } from '../../state/query';
 import { FieldRow } from './FieldRow';
 import { FIELD_NOTES, GROUP_TITLE, groupNames, serviceScope, servicesInfo, type ListItem } from './model';
 import { OpenedValues } from './OpenedValues';
 import { PartStatus } from './PartStatus';
+import { SUGGEST_DEBOUNCE_MS, useDebounced } from './Uncountable';
 import type { PanelActions } from './actions';
 
 const ROW_PX = 26;
@@ -36,10 +37,20 @@ export function AllFields({
   const query = useQuery();
   const [collapsed, setCollapsed] = useState<ReadonlySet<FieldLevel>>(() => new Set());
   const t = term.trim();
-  const names = useMemo(
-    () => (t === '' ? view.names : view.search(t, Math.max(1, view.names.length))).filter((n) => !hidden.has(n.key)),
-    [view, t, hidden],
-  );
+  // When the shared answer does not hold every name, a typed term also asks the plugin, which matches it
+  // against every name of the files of the range.
+  const askedTerm = useDebounced(t, SUGGEST_DEBOUNCE_MS);
+  const asked = useFieldNameSearch(askedTerm, view.truncated);
+  const matched = useMemo((): readonly FieldName[] => {
+    if (t === '') return view.names;
+    const local = view.search(t, Math.max(1, view.names.length));
+    if (asked.fields.length === 0) return local;
+    const seen = new Set(local.map((n) => n.key));
+    const extra = asked.fields.filter((f) => !seen.has(f.key));
+    return extra.length === 0 ? local : searchNames([...local, ...extra], t, local.length + extra.length);
+  }, [view, t, asked.fields]);
+  const names = useMemo(() => matched.filter((n) => !hidden.has(n.key)), [matched, hidden]);
+  const asking = askedTerm !== t || asked.state.kind === 'loading' || asked.state.kind === 'counting';
   const items = useMemo(() => groupNames(names, collapsed), [names, collapsed]);
   const scope = serviceScope(query.where);
 
@@ -61,7 +72,7 @@ export function AllFields({
       <div className="text-xs text-muted" data-testid="all-fields-summary">
         {view.parts > 0 ? (
           <>
-            {t === '' ? plural(view.names.length, 'field') : `${num(view.search(t, Math.max(1, view.names.length)).length)} of ${plural(view.names.length, 'field')} match`}{' '}
+            {t === '' ? plural(view.names.length, 'field') : `${plural(matched.length, 'field')} match “${t}”`}{' '}
             in the files of {plural(view.services, 'service')}
             {scope ? ` (only the files of ${scope})` : ''}; ordered by how many services carry them.
             {hidden.size > 0 ? ' Pinned fields are listed above.' : ''}
@@ -70,7 +81,15 @@ export function AllFields({
       </div>
       {view.truncated ? (
         <div className="text-xs text-amber-800 dark:text-amber-200" data-testid="names-truncated">
-          More names exist than the {num(view.names.length)} listed: the list and its search may miss some.
+          {t === ''
+            ? `Not every name is listed: some files hold more names than one answer gives (${num(NAMES_LIMIT)}). Type part of a name above to search them all.`
+            : asking
+              ? `Searching every name for “${t}”…`
+              : asked.state.kind === 'failed'
+                ? `Only the listed names were searched: ${asked.state.message}`
+                : asked.truncated
+                  ? `More than ${num(SEARCH_LIMIT)} names contain “${t}”: type more of the name.`
+                  : `Every name was searched for “${t}”.`}
         </div>
       ) : null}
       <PartStatus view={{ ...view, window, covered }} issueKey={null} verb="listed the fields of" scope="names" testid="names-state" />

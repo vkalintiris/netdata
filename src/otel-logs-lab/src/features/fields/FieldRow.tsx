@@ -9,6 +9,7 @@ import { Tooltip } from '../../components/ui/Tooltip';
 import { shortName } from '../../lib/fieldpath';
 import { openConditionBuilder } from '../../state/actions';
 import { FIELD_NOTES } from './model';
+import { Truncate } from '../../components/Truncate';
 
 const iconButton =
   'shrink-0 rounded px-0.5 leading-5 text-muted hover:bg-bg hover:text-fg focus-visible:outline-2 focus-visible:outline-accent';
@@ -60,7 +61,7 @@ export function FieldRow({
               {open ? '▾' : '▸'}
             </span>
             <FieldMark path={path} />
-            <span className="min-w-0 truncate">{short}</span>
+            <Truncate text={short} from="start" inControl tip={false} className="flex-1" />
           </button>
         </Tooltip>
         {info !== undefined ? (

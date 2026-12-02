@@ -16,7 +16,7 @@ export const SUGGEST_DEBOUNCE_MS = 250;
 const SUGGEST_LIMIT = 50;
 const LOADED_SHOWN = 10;
 
-function useDebounced<T>(value: T, ms: number): T {
+export function useDebounced<T>(value: T, ms: number): T {
   const [v, setV] = useState(value);
   useEffect(() => {
     const t = setTimeout(() => setV(value), ms);

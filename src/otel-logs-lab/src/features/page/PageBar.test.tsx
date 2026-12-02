@@ -323,15 +323,43 @@ describe('empty answers', () => {
 
   it('no logs in a range of the past, the node has logs at other times', async () => {
     await mount({ range: { kind: 'absolute', after: NOW_S - 400 * 86400, before: NOW_S - 399 * 86400 } });
-    await until(() => q('empty-state')?.dataset.kind === 'no-logs', 'the explanation');
+    await until(() => q('empty-newest') !== null, 'the way to the newest logs');
+    expect(q('empty-state')!.dataset.kind).toBe('no-logs');
+    // The newest record lies after this range: older records may lie before it, so widening stays.
     expect(q('empty-widen')!.textContent).toBe('Widen the range to 7d');
+  });
+
+  it('no logs in the last hour of a node whose logs ended weeks ago: goes to the newest, offers no widening', async () => {
+    await mount({ fake: 'old', range: { kind: 'relative', seconds: 3600 } }, 'old');
+    await until(() => q('empty-newest') !== null, 'the way to the newest logs');
+    expect(q('empty-widen')).toBeNull();
+    const newest = calls.find((c) => c.op === 'rows' && (c as { limit?: number }).limit === 1);
+    expect(newest).toMatchObject({ query: { after: 1, where: [] }, direction: 'backward' });
+    // The fake's history ends 35 days before now, at the end of the hour that holds it.
+    const endS = (Math.floor(NOW / 3_600_000) + 1) * 3600 - 35 * 86400;
+    expect(q('empty-newest')!.textContent).toMatch(/^Go to the newest logs \(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC/);
+    await act(async () => q('empty-newest')!.click());
+    const r = addressStore().get().address.range;
+    expect(r.kind).toBe('absolute');
+    if (r.kind !== 'absolute') return;
+    expect(r.before - r.after).toBe(3600);
+    expect(r.before).toBeLessThanOrEqual(endS + 60);
+    expect(r.before).toBeGreaterThan(endS - 3600);
+    await until(() => q('empty-state') === null, 'the explanation to go');
+  });
+
+  it('a range ending a little after the newest record: widening that reaches it stays offered', async () => {
+    const endS = (Math.floor(NOW / 3_600_000) + 1) * 3600 - 35 * 86400;
+    await mount({ fake: 'old', range: { kind: 'absolute', after: endS + 600, before: endS + 1500 } }, 'old');
+    await until(() => q('empty-newest') !== null, 'the way to the newest logs');
+    expect(q('empty-widen')!.textContent).toBe('Widen the range to 1h');
   });
 
   it('never received: says how to send logs', async () => {
     await mount({ fake: 'empty' }, 'empty');
     await until(() => q('empty-never') !== null, 'the explanation');
     expect(q('empty-never')!.textContent).toContain('OTEL_EXPORTER_OTLP_ENDPOINT');
-    expect(calls.find((c) => c.op === 'fields')).toMatchObject({ after: 1, limit: 1 });
+    expect(calls.find((c) => c.op === 'rows' && (c as { limit?: number }).limit === 1)).toMatchObject({ query: { after: 1, where: [] } });
   });
 
   it('says nothing while something matches, and asks no field names', async () => {
