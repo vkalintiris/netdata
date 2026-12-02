@@ -10,7 +10,7 @@ import { offsetSeconds } from '../../lib/time';
 import { useQuery } from '../../state/query';
 import { useStatsTimeline } from '../../state/stats';
 import { useAddress } from '../../state/store';
-import { labelOf, levelColumns, SERVICE_KEY, servicesGrid, uncountedColumns } from './model';
+import { axisEnds, labelOf, levelColumns, SERVICE_KEY, servicesGrid, uncountedColumns } from './model';
 import { Progress, type ProgressView } from './Progress';
 import { StackedBars } from './Spark';
 
@@ -28,6 +28,7 @@ export function Expanded({ service, page }: { service: string | null; page?: Pro
   const done = v.state.kind === 'complete' || v.state.kind === 'incomplete';
   const notCounted = uncountedColumns(query, v.covered, done, model.columns);
   const label = labelOf(service);
+  const ends = axisEnds(query, zone);
 
   const legend = LEVEL_VALUES.map((level) => {
     const values = model.series.get(level ?? 'none');
@@ -53,6 +54,10 @@ export function Expanded({ service, page }: { service: string | null; page?: Pro
         height={CHART_H}
         label={`${label}: records by level over the range`}
       />
+      <div className="flex justify-between text-[10px] tabular-nums text-muted" style={{ width: CHART_W }} data-testid="service-expanded-axis">
+        <span>{ends.start}</span>
+        <span>{ends.end}</span>
+      </div>
       <Progress view={v} window={query} hasData={v.data !== null} issueKey="level" testid="service-expanded-line" except={page ? [page] : undefined} />
     </div>
   );

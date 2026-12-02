@@ -166,9 +166,8 @@ describe('QueryBar', () => {
     expect([...document.querySelectorAll('[role=listbox] [role=group]')].map((g) => document.getElementById(g.getAttribute('aria-labelledby')!)?.textContent)).toEqual(['Record attributes', 'Body']);
     await key(input(), 'Enter');
     expect(options()).toEqual(['is one of', 'is not (or is missing)', 'contains', 'matches the regular expression', 'is greater than', 'is at least', 'is less than', 'is at most']);
-    // No operator is highlighted until the user types or moves with the arrows (a second Enter does nothing).
-    expect(active()).toBeUndefined();
-    await key(input(), 'ArrowDown');
+    // Inside a condition being built the first operator is highlighted, and Enter takes it.
+    expect(active()).toBe('is one of');
     await key(input(), 'Enter');
 
     await type(input(), '/');
@@ -177,19 +176,17 @@ describe('QueryBar', () => {
     // Values are offered on entering the stage; then, debounced, one `suggest` for the last term only.
     expect(calls.filter((c) => c.op === 'suggest').map((c) => (c.request as Requests['suggest']).term)).toEqual(['', '/p']);
     expect(options()).toEqual(['“/p”', '/pay', '/play', 'no value']);
-    // Nothing is highlighted until the arrows move.
-    expect(active()).toBeUndefined();
-    await key(input(), 'ArrowDown');
+    // Once something is typed the first value (the typed text) is highlighted.
+    expect(active()).toBe('“/p”');
     await key(input(), 'ArrowDown');
     expect(active()).toBe('/pay');
     await key(input(), 'Enter');
     await type(input(), 'cart');
     await settle(SUGGEST_DEBOUNCE_MS + 20);
-    expect([active(), options()]).toEqual([undefined, ['“cart”', '/cart', 'no value']]);
-    await key(input(), 'ArrowDown');
+    expect([active(), options()]).toEqual(['“cart”', ['“cart”', '/cart', 'no value']]);
     await key(input(), 'ArrowDown');
     await key(input(), 'Enter');
-    expect(el.querySelector('[data-testid=draft]')?.textContent).toContain('/pay×/cart×');
+    expect(el.querySelector('[data-testid=draft]')?.textContent).toContain('/pay×/cart××');
 
     const steps = window.history.length;
     await key(input(), 'Enter');
@@ -205,7 +202,6 @@ describe('QueryBar', () => {
     await act(async () => input().focus());
     await type(input(), 'rou');
     await key(input(), 'Enter');
-    await key(input(), 'ArrowDown');
     await key(input(), 'Enter');
     await type(input(), '/pay');
     await key(input(), 'Enter');
@@ -222,7 +218,6 @@ describe('QueryBar', () => {
     await type(input(), 'rou');
     expect(document.querySelector('[data-testid=builder-note]')?.textContent).toContain('The query holds 64 conditions, the most the agent takes: remove one to add another.');
     await key(input(), 'Enter');
-    await key(input(), 'ArrowDown');
     await key(input(), 'Enter');
     await type(input(), '/pay');
     await key(input(), 'Enter');
@@ -242,6 +237,10 @@ describe('QueryBar', () => {
     expect(w()).toEqual(['in,level,error', 'gte,attributes.http.response.status_code,400']);
 
     await key(input(), 'Backspace');
+    // The first Escape closes the list and keeps the draft; the second drops it.
+    await key(input(), 'Escape');
+    expect(document.querySelector('[data-testid=builder-popup]')).toBeNull();
+    expect(el.querySelector('[data-testid=draft]')).not.toBeNull();
     await key(input(), 'Escape');
     expect(chips()).toEqual(['in,level,error', 'gte,attributes.http.response.status_code,400']);
     expect(el.querySelector('[data-testid=draft]')).toBeNull();
@@ -253,9 +252,27 @@ describe('QueryBar', () => {
     await key(input(), 'Backspace');
     expect(options()).toEqual(['is one of', 'is not (or is missing)', 'is greater than', 'is at least', 'is less than', 'is at most']);
     await key(input(), 'Escape');
+    await key(input(), 'Escape');
 
     await act(async () => (el.querySelector('button[aria-label="Remove the condition on level"]') as HTMLElement).click());
     expect(w()).toEqual(['gte,attributes.http.response.status_code,400']);
+  });
+
+  it('drops a half-built condition with its ×, and Enter takes a typed value equal to a suggestion', async () => {
+    await open('');
+    await act(async () => input().focus());
+    await type(input(), 'level');
+    await key(input(), 'Enter');
+    await key(input(), 'Enter');
+    await act(async () => (el.querySelector('[data-testid=draft-drop]') as HTMLElement).click());
+    expect([el.querySelector('[data-testid=draft]'), w(), document.activeElement === input()]).toEqual([null, [], true]);
+    await type(input(), 'level');
+    await key(input(), 'Enter');
+    await key(input(), 'Enter');
+    await type(input(), 'error');
+    expect(active()).toBe('error');
+    await key(input(), 'Enter');
+    expect(w()).toEqual(['in,level,error']);
   });
 
   it('offers the fixed levels and "no value", with no suggest call', async () => {
@@ -263,7 +280,6 @@ describe('QueryBar', () => {
     await act(async () => input().focus());
     await type(input(), 'level');
     await key(input(), 'Enter');
-    await key(input(), 'ArrowDown');
     await key(input(), 'Enter');
     expect(options()).toEqual(['trace', 'debug', 'info', 'warn', 'error', 'fatal', 'unknown', 'no value']);
     await key(input(), 'ArrowUp');
@@ -344,8 +360,7 @@ describe('QueryBar', () => {
       const keyNow = (k: string) => input().dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
       typeNow('service.name');
       keyNow('Enter');
-      // Nothing is highlighted until an arrow moves: the first operator is taken with ArrowDown.
-      keyNow('ArrowDown');
+      // The first operator is highlighted: Enter takes it.
       keyNow('Enter');
       for (let i = 1; i <= 'gateway'.length; i++) typeNow('gateway'.slice(0, i));
       keyNow('Enter');
@@ -381,7 +396,6 @@ describe('QueryBar', () => {
     await act(async () => input().focus());
     await type(input(), 'rou');
     await key(input(), 'Enter');
-    await key(input(), 'ArrowDown');
     await key(input(), 'Enter');
     const note = () => document.querySelector('[data-testid=builder-note]')?.textContent ?? '';
     await type(input(), 'slow');
@@ -401,10 +415,9 @@ describe('QueryBar', () => {
     await key(input(), 'Enter');
     // "is not" by keyboard: the condition of the family opens under it, its values kept, and the line says so.
     await key(input(), 'ArrowDown');
-    await key(input(), 'ArrowDown');
     await key(input(), 'Enter');
     expect(chips()).toEqual([]);
-    expect(el.querySelector('[data-testid=draft]')?.textContent).toContain('http.routeis not (or is missing)/pay×/cart×');
+    expect(el.querySelector('[data-testid=draft]')?.textContent).toContain('http.routeis not (or is missing)/pay×/cart××');
     expect(document.querySelector('[data-testid=builder-notice]')?.textContent).toBe('http.route already has a condition of this kind: editing it.');
     expect(w()).toEqual(['in,attributes.http.route,/pay,/cart']);
     await key(input(), 'Enter');
@@ -416,8 +429,9 @@ describe('QueryBar', () => {
     await key(input(), 'Enter');
     const op = [...document.querySelectorAll('[role=option]')].find((o) => o.textContent === 'is one of') as HTMLElement;
     await act(async () => op.click());
-    expect(el.querySelector('[data-testid=draft]')?.textContent).toContain('http.routeis one of/pay×/cart×');
+    expect(el.querySelector('[data-testid=draft]')?.textContent).toContain('http.routeis one of/pay×/cart××');
     expect(document.querySelector('[data-testid=builder-notice]')).not.toBeNull();
+    await key(input(), 'Escape');
     await key(input(), 'Escape');
     expect([w(), chips()]).toEqual([['not_in,attributes.http.route,/pay,/cart'], ['not_in,attributes.http.route,/pay,/cart']]);
   });
@@ -435,7 +449,6 @@ describe('QueryBar', () => {
     await act(async () => input().focus());
     await type(input(), 'trace_id');
     await key(input(), 'Enter');
-    await key(input(), 'ArrowDown');
     await key(input(), 'Enter');
     await settle(SUGGEST_DEBOUNCE_MS + 20);
     expect(document.querySelector('[data-testid=builder-note]')?.textContent).toContain('Values of this field are not offered: paste or type the whole value.');

@@ -14,6 +14,7 @@ import { handle, truth } from '../../fake/plugin';
 import { StatsProvider } from '../../state/stats';
 import { DownloadController, openDownloadDialog } from './controller';
 import { DownloadButton, DownloadDialog, DownloadPanel } from './Download';
+import { fileName } from './encode';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
@@ -107,7 +108,7 @@ describe('the download panel', () => {
     const t = truth({ scenario: 'default', seed: 1, nowMs: NOW }, { op: 'stats', query: rowsCalls[0]!.query, timeline: { step: 3600, origin: 0 } } as never);
     const matches = t.timeline!.buckets.reduce((s, b) => s + b.count, 0);
     const lines = saved[0]!.text.split('\n').filter((l) => l !== '');
-    expect(saved[0]!.name).toBe(`otel-logs-${NOW_S - 3600}-${NOW_S + 1}.ndjson`);
+    expect(saved[0]!.name).toBe(fileName('ndjson', NOW_S - 3600, NOW_S + 1));
     expect(lines).toHaveLength(matches);
     expect(q('download-count')).toBeNull();
     expect(q('download-what-running')!.textContent).toContain(`${matches.toLocaleString('en-US')} records match`);
@@ -121,6 +122,35 @@ describe('the download panel', () => {
     expect(times.every((t, i) => i === 0 || t <= times[i - 1]! || t === 0n)).toBe(true);
     expect(q('download-end')?.textContent).toBe(`Complete: every matching record, ${matches.toLocaleString('en-US')} rows (${q('download-progress')!.textContent!.split(', ')[1]!.split(' written')[0]}), saved.`);
     expect(rowsCalls.every((r) => r.direction === 'backward' && r.limit === 500)).toBe(true);
+  });
+
+  it('downloads the first N rows when asked, and says the file holds what was asked', async () => {
+    await open({ zone: 'utc' });
+    const input = q('rows-count') as HTMLInputElement;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    await act(async () => {
+      setter.call(input, '0');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect([(q('rows-some') as HTMLInputElement).checked, (q('download-start') as HTMLButtonElement).disabled]).toEqual([true, true]);
+    await act(async () => {
+      setter.call(input, '700');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(q('download-what')!.textContent).toContain('File: NDJSON, newest first, the first 700 rows.');
+    await act(async () => q('download-start')!.click());
+    await until(ended, 'the end');
+    expect(q('download-status')?.dataset.end).toBe('count');
+    expect(saved[0]!.text.split('\n').filter((l) => l !== '')).toHaveLength(700);
+    expect(q('download-end')?.textContent).toMatch(/^Done: the first 700 rows \(.+\), as asked, saved\. More records match\.$/);
+  });
+
+  it('keeps the CSV choices laid out, hidden, under NDJSON, so the dialog keeps its height', async () => {
+    await open({});
+    expect(q('download-columns')!.className).toContain('invisible');
+    expect(q('download-columns')!.getAttribute('aria-hidden')).toBe('true');
+    await act(async () => (q('format-csv') as HTMLInputElement).click());
+    expect(q('download-columns')!.className).not.toContain('invisible');
   });
 
   it('follows the list’s order and offers its columns for CSV', async () => {

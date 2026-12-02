@@ -100,3 +100,10 @@ that mode the lines that did not fit are not in the list (the top line says so);
    - The counts of `checkout` move about every 18 s (3 s for the answer, then 5 × 3 s); `/__fake/counts`
      shows no aborted `stats` request (`stats.aborted` stays 0) and no `rows`.
    - Back to Logs on the same scenario: the list polls about every 18 s too; the chart's head follows.
+
+## Usability pass 2
+
+1. Live at a high rate with a condition (or text): the top line reads "…; a narrower filter follows every
+   line", not "add a filter".
+2. While live, the range box names the range ("Last 1 hour") without times, and says "following live" to a
+   screen reader; paused, it shows the times again.

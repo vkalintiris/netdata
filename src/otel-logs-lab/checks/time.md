@@ -84,6 +84,9 @@ plugin's clock at `fakenow=1796020496789` (2026-11-30 06:34:56.789 UTC).
 5. Choose an absolute range (2.4), then go to `2026-11-30 05:00:00` (after its end).
    - "… is after the end of the range."; widening keeps the start and moves the end to one minute after the
      instant.
+5b. Open "Go to time" again.
+   - The box holds the time the list stands at (the address's anchor), in the zone of display; with no
+     anchor, the last time typed in this tab.
 6. With a relative range, go to `2026-12-01 00:00:00`.
    - "It is in the future; no range can hold it yet." and no button.
 7. Type `yesterday`, press Enter.

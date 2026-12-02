@@ -38,6 +38,8 @@ export type End =
   | { kind: 'complete' }
   | { kind: 'stopped' }
   | { kind: 'ceiling'; which: 'rows' | 'bytes' }
+  /** The file holds the number of rows asked; more records match. */
+  | { kind: 'count' }
   | { kind: 'failed'; message: string };
 
 export interface DownloadSpec {
@@ -50,7 +52,17 @@ export interface DownloadSpec {
   exact: boolean;
   /** The question's total when it was counted whole at the start; `null` when not known. */
   total: number | null;
+  /** The rows asked: the first N in the order; `null` for every matching record up to the ceiling. */
+  rows?: number | null;
 }
+
+/** The ceiling of a download with the rows asked: the user's count when it is below the ceiling's rows. */
+export function capOf(spec: Pick<DownloadSpec, 'rows'>, ceiling: Ceiling): Ceiling {
+  return spec.rows != null && spec.rows < ceiling.rows ? { ...ceiling, rows: spec.rows } : ceiling;
+}
+
+/** The count asked stops the file before the ceiling does. */
+const byCount = (spec: Pick<DownloadSpec, 'rows'>, ceiling: Ceiling) => spec.rows != null && spec.rows <= ceiling.rows;
 
 export interface RunOptions {
   transport: Transport;
@@ -85,6 +97,8 @@ export async function runDownload(spec: DownloadSpec, o: RunOptions): Promise<{ 
   const encoder = new TextEncoder();
   const clock = o.clock ?? realClock;
   let p = emptyProgress();
+  const cap = capOf(spec, o.ceiling);
+  const rowsEnd: End = byCount(spec, o.ceiling) ? { kind: 'count' } : { kind: 'ceiling', which: 'rows' };
   // Active time: from the start, less the time spent paused at the gate.
   const began = clock.now();
   let pausedMs = 0;
@@ -158,7 +172,7 @@ export async function runDownload(spec: DownloadSpec, o: RunOptions): Promise<{ 
     let reached = p.reached;
     let hit: 'rows' | 'bytes' | null = null;
     for (const row of answer.rows) {
-      if (rows >= o.ceiling.rows) {
+      if (rows >= cap.rows) {
         hit = 'rows';
         break;
       }
@@ -194,9 +208,9 @@ export async function runDownload(spec: DownloadSpec, o: RunOptions): Promise<{ 
 
     const complete = answer.status.complete || !answer.status.next;
     // Rows were left out of this page: the ceiling, even on the window's last page.
-    if (hit) return finish({ kind: 'ceiling', which: hit });
+    if (hit) return finish(hit === 'rows' ? rowsEnd : { kind: 'ceiling', which: hit });
     if (complete) return finish({ kind: 'complete' });
-    if (rows >= o.ceiling.rows) return finish({ kind: 'ceiling', which: 'rows' });
+    if (rows >= cap.rows) return finish(rowsEnd);
     next = answer.status.next;
   }
 }

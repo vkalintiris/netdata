@@ -122,3 +122,9 @@ Read the console at every step: an error there fails the step. Watch the request
    - The records and errors columns move every few seconds (checkout up and down by a few as the window
      slides); `/__fake/counts` shows only `stats` calls, two every update, no `rows`.
    - The live button's name says "Live: the counts follow new records. Press to pause (P)."
+
+## Usability pass 2
+
+1. On a wide window, the column above the small charts reads the range's start and end (`05:12 … 11:12`, with
+   the month and day when the range spans days), aligned with the charts below.
+2. Expand a row: its chart by level has the start and end times under it, the end with its zone.

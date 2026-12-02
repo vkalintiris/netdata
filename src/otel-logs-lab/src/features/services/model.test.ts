@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { TimelineAnswer } from '../../api/wire';
-import { buildServices, columnOf, filterServices, levelColumns, servicesGrid, sortServices, uncountedColumns, type ServiceRow } from './model';
+import { axisEnds, buildServices, columnOf, filterServices, levelColumns, servicesGrid, sortServices, uncountedColumns, type ServiceRow } from './model';
 
 const W = { after: 0, before: 4800 };
 const NO_ERRORS = { errors: null, errorShare: null, errorColumns: [] };
@@ -144,5 +144,14 @@ describe('levelColumns', () => {
     expect(m.columns).toBe(2);
     expect(Object.fromEntries(m.series)).toEqual({ info: [2, 0], none: [1, 0], error: [0, 1] });
     expect(m.totals).toEqual([3, 1]);
+  });
+});
+
+describe('the ends of the small charts', () => {
+  it('times of day, with the month and day across days; the zone at the end when not compact', () => {
+    const after = Date.UTC(2026, 11, 2, 5, 12, 30) / 1000;
+    expect(axisEnds({ after, before: after + 6 * 3600 }, 'utc')).toEqual({ start: '05:12:30', end: '11:12:30 UTC' });
+    expect(axisEnds({ after, before: after + 6 * 3600 }, 'utc', true)).toEqual({ start: '05:12', end: '11:12' });
+    expect(axisEnds({ after, before: after + 2 * 86_400 }, 'utc', true)).toEqual({ start: '12-02 05:12', end: '12-04 05:12' });
   });
 });

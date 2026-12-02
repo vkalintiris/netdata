@@ -101,7 +101,13 @@ export const SERVICE_KEY = 'resource.attributes.service.name';
  */
 export function showServiceLogs(service: string | null): void {
   const s = addressStore();
-  s.setMany({ frame: { main: 'logs' }, query: { w: onlyThis(s.get().address.w, SERVICE_KEY, service) } });
+  // Coming from another view is not a change of conditions under a place: the list opens at its start,
+  // not at a place kept from an earlier look at the logs.
+  s.setMany({
+    frame: { main: 'logs' },
+    query: { w: onlyThis(s.get().address.w, SERVICE_KEY, service) },
+    list: { anchor: null },
+  });
 }
 
 /**
