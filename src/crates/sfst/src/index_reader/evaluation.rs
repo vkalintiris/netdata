@@ -167,7 +167,10 @@ impl<'a> IndexReader<'a> {
     /// holds, for each second that has records, the count up to and
     /// including that second. So the answer is the count of the last table
     /// second below `S`, or zero. Any other edge, or a table that fails
-    /// [`table_lower_bounds`]' checks, decodes `TIMS` instead.
+    /// [`table_lower_bounds`]' checks, reads `TIMS` instead: whole into
+    /// `chunks` when the caller keeps them, else through a
+    /// [`crate::TimeColumn`], which decodes only the blocks around the
+    /// edges of a framed `TIMS`.
     pub(super) fn lower_bounds(
         &self,
         chunks: Option<&DecodedChunks>,
@@ -178,10 +181,20 @@ impl<'a> IndexReader<'a> {
         {
             return Ok(bounds);
         }
-        let timestamps = self.timestamps_in(chunks)?;
         let mut bounds = Vec::with_capacity(edges_ns.len());
-        for &edge in edges_ns {
-            bounds.push(timestamps.lower_bound(edge));
+        match chunks {
+            Some(chunks) => {
+                let timestamps = chunks.timestamps(self)?;
+                for &edge in edges_ns {
+                    bounds.push(timestamps.lower_bound(edge));
+                }
+            }
+            None => {
+                let column = self.time_column()?;
+                for &edge in edges_ns {
+                    bounds.push(column.lower_bound(edge)?);
+                }
+            }
         }
         Ok(bounds)
     }

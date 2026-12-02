@@ -327,6 +327,17 @@ fn number(row: &sfsq::logs::LogRow) -> u32 {
 
 #[test]
 fn pages_return_every_row_once_while_files_change_stage() {
+    pages_return_every_row_once();
+}
+
+/// The same walk over files whose timestamps are framed in blocks of five
+/// rows, which runs of one time cross.
+#[test]
+fn pages_return_every_row_once_over_framed_timestamps() {
+    sfst::with_time_block_rows(5, pages_return_every_row_once);
+}
+
+fn pages_return_every_row_once() {
     let dir = tempfile::tempdir().unwrap();
     let never = |_: usize| false;
     let a = write_wal(&dir.path().join("a"), 0xa1, &busy_frames(4), &never);

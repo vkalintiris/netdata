@@ -46,22 +46,25 @@ pub fn read_record(file: &FileSource, id: &RecordId) -> Result<Option<LogRow>, R
             let reader = sfst::IndexReader::open_bytes(contents.bytes())
                 .map_err(|e| RecordError(format!("{}: {e}", describe())))?;
             reader
-                .load_timestamps()
+                .time_column()
                 .map_err(|e| RecordError(format!("{}: {e}", describe())))?
         };
         opens.push(Some(opened));
         times.push(Some(timestamps));
     }
 
+    // A part that does not reach the record's second holds no row of its
+    // time: it counts as a part without rows.
+    let none = sfst::TimeColumn::whole(Vec::new());
     let mut parts = Vec::with_capacity(times.len() + 1);
     for timestamps in &times {
-        let slice: &[i64] = match timestamps {
-            Some(t) => t.as_slice(),
-            None => &[],
-        };
-        parts.push(PartTimes::Indexed(slice));
+        parts.push(PartTimes::Indexed(timestamps.as_ref().unwrap_or(&none)));
     }
-    if let Some(at) = FileRows::new(id.file, parts.clone()).locate(id) {
+    let describe = |e: sfst::Error| RecordError(format!("{}: {e}", file.file.id.to_stem()));
+    if let Some(at) = FileRows::new(id.file, parts.clone())
+        .locate(id)
+        .map_err(describe)?
+    {
         let opened = opens[at.part]
             .as_ref()
             .expect("a part holding the record was read");
@@ -82,7 +85,7 @@ pub fn read_record(file: &FileSource, id: &RecordId) -> Result<Option<LogRow>, R
     })?;
     let tail_times = scan.timestamps();
     parts.push(PartTimes::Tail(&tail_times));
-    let Some(at) = FileRows::new(id.file, parts).locate(id) else {
+    let Some(at) = FileRows::new(id.file, parts).locate(id).map_err(describe)? else {
         return Ok(None);
     };
     let Some(row) = scan.materialize_rows(&[at.position]).pop() else {
