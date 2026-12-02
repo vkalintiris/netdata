@@ -113,3 +113,12 @@ Read the console at every step: an error there fails the step.
 2. Tab to "Download", Enter; choose the format with the arrow keys, Tab to the start button, Enter; Escape
    closes the dialog while the download goes on.
 3. In dark colours, the dialog reads well.
+
+## 8. Second visit: the apostrophe rule on the fake's data
+
+1. `range=3d&zone=utc&w=in,attributes.lab.case,formula-values` with the columns `sheet.formula`, `phone`,
+   `balance.delta`, `mention` shown; the stand-in for the picker installed; download CSV, then "New
+   download", CSV again with "Exact values" ticked.
+   - Both files have 73 lines (header, 71 records, the final CRLF). They differ only in the leading
+     apostrophes: 284 of them, four per record (`'=HYPERLINK(…)` inside its quotes, `'+1 555 …`, `'-55.84`,
+     `'@oncall-4`).

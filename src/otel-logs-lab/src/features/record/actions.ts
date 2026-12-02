@@ -4,7 +4,7 @@
 // write of an opening parameter from none adds a step, so here the two go through `setMany`.
 
 import { addressStore } from '../../state/store';
-import { AROUND_VIEW, aroundValue } from './around';
+import { AROUND_VIEW, aroundParam as aroundValue } from '../../state/actions';
 
 /**
  * Opens the view around `centre` with `source`. `closePanel` (narrow windows, where the panel would cover

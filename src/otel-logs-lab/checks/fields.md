@@ -185,3 +185,9 @@ Read the browser console at every step: an error there fails the step.
    - Nothing overflows. At the narrowest (200 px) a name such as `service.name` is whole: ☆ and + take no room
      until the row is hovered or a Tab reaches them (they stay in the Tab order, named "Pin …" and "Add a
      condition on …").
+
+## 11. Second visit
+
+1. On the default data (files that cannot be read in the range), open a field.
+   - The chart's line says the file issues; the opened field does not repeat them. A field counted in a
+     request of its own whose issues differ says its own.

@@ -13,12 +13,12 @@ import { ValueMenu } from '../../components/ValueMenu';
 import { num, plural } from '../../lib/coverage';
 import { messageOf, messageText, SERVICE_KEY, serviceOf } from '../../lib/row';
 import type { Zone } from '../../lib/time';
-import { openListView, openRecord } from '../../state/actions';
+import { closeListViewAddingCondition, openListView, openRecord } from '../../state/actions';
 import { notify } from '../../state/announce';
 import { useQuery } from '../../state/query';
 import type { LoadedRow } from '../../state/rows';
 import { useAddressParams } from '../../state/store';
-import { replacedCondition, showPatternLines } from './actions';
+import { linesCondition, replacedCondition } from './actions';
 import { groupRows, PatternCache, type PatternGroup } from './group';
 import { fixedText } from './pattern';
 import { MAX_SAMPLE, useSample, type Sample } from './sample';
@@ -290,7 +290,9 @@ function GroupRows({
           disabled={text === null}
           onClick={() => {
             if (text === null) return;
-            showPatternLines(text);
+            // Two `contains` conditions on the body cannot be combined: the pattern's text replaces the page's,
+            // as the line under the button says.
+            closeListViewAddingCondition(linesCondition(text), 'replace');
             notify(`The list shows the lines whose body contains “${text}”.`);
           }}
           data-testid="similar-show"

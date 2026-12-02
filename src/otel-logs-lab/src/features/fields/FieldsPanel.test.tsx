@@ -333,3 +333,29 @@ describe('the fields panel', () => {
     expect(all('[data-testid="value-row"]').map((r) => r.textContent)).toEqual(['u15', 'u23', 'no value2']);
   });
 });
+
+describe('file issues under an opened field', () => {
+  it('are not repeated when the chart’s line says them already, and shown when they differ', async () => {
+    const key = 'level';
+    // Files that could not be read: in the request with the total (what the chart's line says), two; in a
+    // field's request of its own, three.
+    const scripted: Transport = async (op, request) => {
+      if (op !== 'stats') throw new Error(`unexpected ${op}`);
+      const r = request as StatsRequest;
+      const { after, before } = r.query;
+      const timeline = r.timeline ? { timeline: { ...r.timeline, buckets: [{ start: after, end: before, count: 20 }] } } : {};
+      const values = (r.values ?? []).map((v) => ({ key: v.key, countable: true, matches: 20, null: 0, values: [['info', 20]], truncated: false }));
+      const files = r.timeline ? 2 : 3;
+      return { ...timeline, values, status: { complete: true, covered: { after, before }, settled_before: 0, issues: [{ kind: 'source_failed', files }] } } as never;
+    };
+    await open({ open: key }, scripted);
+    await until(settled(key), 'the counts');
+    expect(opened(key)!.querySelector('[aria-label="Issues"]')).toBeNull();
+
+    // A field opened later asks in a request of its own, whose issue differs: it is said under that field.
+    await act(async () => addressStore().set('fields', { open: [key, 'attributes.http.method'] }));
+    await until(settled('attributes.http.method'), 'the second field');
+    expect(opened('attributes.http.method')!.querySelector('[aria-label="Issues"]')!.textContent).toBe('In the counted range: 3 files could not be read');
+    expect(opened(key)!.querySelector('[aria-label="Issues"]')).toBeNull();
+  });
+});

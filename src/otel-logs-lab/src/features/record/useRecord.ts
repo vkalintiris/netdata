@@ -1,12 +1,16 @@
 // The record the panel shows: taken at once from the rows the page holds (the list's, or the lines of the
 // view around a record), and asked with the shared `useRecord` only when it must be: the record is held by
-// neither (a link), or its cut values are wanted whole (design 3.6).
+// neither (a link), or its cut values are wanted whole (design 3.6). When the view around a record is open
+// on the same record and asks for it, the panel shows the view's answer: one `record` call, not two.
 
 import { useCallback, useMemo, useState } from 'react';
 import { useRecord, type RecordView } from '../../api/record';
 import type { Issue } from '../../api/wire';
 import { unreadableWords } from '../../lib/coverage';
+import { AROUND_VIEW } from '../../state/actions';
 import { useLoadedRowsSelector, type LoadedRow, type LoadedRows } from '../../state/rows';
+import { useAddressParams } from '../../state/store';
+import { parseAround } from './around';
 import { useAroundLines } from './aroundStore';
 
 export type Shown =
@@ -27,11 +31,11 @@ export function useShownRecord(id: string, wantWhole: boolean): { shown: Shown; 
     return null;
   }, [id]);
   const listed = useLoadedRowsSelector(select, sameRow);
-  const around = useAroundLines();
+  const lines = useAroundLines();
   const inView = useMemo(() => {
-    for (const r of around.rows) if (r.row.id === id) return r;
+    for (const r of lines.rows) if (r.row.id === id) return r;
     return null;
-  }, [around.rows, id]);
+  }, [lines.rows, id]);
   const held = listed ?? inView;
 
   // The list may let go of the row while it is shown; the panel keeps what it had.
@@ -41,7 +45,10 @@ export function useShownRecord(id: string, wantWhole: boolean): { shown: Shown; 
 
   const hasCut = (base?.row.cut?.length ?? 0) > 0;
   const ask = base === null || (wantWhole && hasCut);
-  const view = useRecord(ask ? id : null);
+  const { lv, around, rec } = useAddressParams('lv', 'around', 'rec');
+  const viewAsks = base === null && lv === AROUND_VIEW && parseAround(around, rec)?.centre === id;
+  const own = useRecord(ask && !viewAsks ? id : null);
+  const view = viewAsks && lines.asked?.id === id ? lines.asked.view : own;
   // The found row is handed on as it arrived; one object per answer, so that what depends on it holds.
   const asked = useMemo<LoadedRow | null>(() => (view.kind === 'found' ? { row: view.row, resource: view.resource, scope: view.scope } : null), [view]);
 

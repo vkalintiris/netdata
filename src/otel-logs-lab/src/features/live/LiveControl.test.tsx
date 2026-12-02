@@ -142,6 +142,12 @@ describe('the view', () => {
     expect(el!.textContent).not.toMatch(/services|every 2 s/);
   });
 
+  it('in the services view says that the counts are followed, not lines', async () => {
+    await render(<LiveView {...props({ follows: 'counts' })} />);
+    expect(q('live-toggle')!.getAttribute('aria-label')).toBe('Live: the counts follow new records. Press to pause (P).');
+    expect(helpWords(false, 'counts')[0]).toBe('While live, the records and errors of each service are counted again every few seconds, up to now.');
+  });
+
   it('on a narrow window keeps the words for screen readers only', async () => {
     await render(<LiveView {...props({ narrow: true, live: false })} />);
     expect(q('live-word')!.textContent).toBe('Paused');
@@ -165,7 +171,7 @@ describe('the view', () => {
 });
 
 describe('the control on the page', () => {
-  it('toggles `paused` by button and key, registers P, freezes the fields, gives back the top line, and asks nothing without a list', async () => {
+  it('toggles `paused` by button and key, registers P, freezes the fields, gives back the top line, and asks no rows without a list', async () => {
     let calls = 0;
     const transport: Transport = () => {
       calls++;

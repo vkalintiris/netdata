@@ -380,6 +380,9 @@ describe('a body of megabytes', () => {
     const showAll = [...q('group-body')!.querySelectorAll('button')].find((b) => b.textContent?.startsWith('show all'))!;
     expect(showAll.textContent).toMatch(/lines, 1\.4 MiB\)$/);
     expect(q('group-body')!.textContent!.length).toBeLessThan(5000);
+    // A long value goes through the value menu (its label is clipped), with "copy the whole value" beside it.
+    expect(q('group-body')!.querySelector('[data-testid=value] button[aria-haspopup=menu]')).not.toBeNull();
+    expect(button('copy the whole value')).toBeDefined();
     await click(showAll);
     expect(q('big-text')).not.toBeNull();
     expect(q('big-text')!.querySelectorAll(':scope > div > div').length).toBeLessThan(200);
@@ -441,6 +444,10 @@ describe('around this record, a view over the list', () => {
     expect(lines[mid]!.id).toBe(row.id);
     const ts = lines.map((d) => BigInt(d.id!.split('.')[0]!));
     expect([...ts].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))).toEqual(ts);
+    // Nanoseconds only where a neighbouring line shares the millisecond, as in the list.
+    const digits = [...el.querySelectorAll('[role="option"]')].map((li) => /\.(\d+)/.exec(li.querySelector('span')!.textContent!)![1]!.length);
+    const ms = ts.map((t) => t / 1_000_000n);
+    for (let i = 1; i < ts.length - 1; i++) expect([i, digits[i]]).toEqual([i, ms[i - 1] === ms[i] || ms[i + 1] === ms[i] ? 9 : 3]);
     // Opening it used no `record` call: the panel handed its row over.
     expect(callsOf('record')).toEqual([]);
   });
@@ -510,8 +517,10 @@ describe('around this record, a view over the list', () => {
     await until(() => q('around-title') !== null, 'the view');
     expect(q('around-title')!.textContent).toMatch(/^Lines of host /);
     await until(() => settledSide('older'), 'the older side');
-    // The view and the panel each ask the centre before either holds it (left in the report).
-    expect(new Set(callsOf('record').map((c) => c.id))).toEqual(new Set([row.id]));
+    // One `record` call: the panel shows the view's answer for the same record.
+    expect(callsOf('record').map((c) => c.id)).toEqual([row.id]);
+    await until(() => q('record-actions') !== null, 'the panel shows the record');
+    expect(callsOf('record')).toHaveLength(1);
     await click(button('Close'));
     expect({ rec: address().rec, lv: address().lv }).toEqual({ rec: null, lv: 'around' });
     expect(q('around-title')).not.toBeNull();

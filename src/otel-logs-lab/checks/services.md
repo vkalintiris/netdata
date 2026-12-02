@@ -113,3 +113,12 @@ Read the console at every step: an error there fails the step. Watch the request
    service; each ▸ says "Show the chart by level of <service>".
 4. Switch to dark colours.
    - The table, the small charts with their red feet, the shading and the level marks read well.
+
+## 9. Second visit
+
+1. Sort by "Error share", then by "Errors".
+   - The address has `ss=errorShare` (or `ss=errors`) with `sd`; a reload and a copied link keep the order.
+2. On `?fake=live&range=15m&main=services`, wait 10 s.
+   - The records and errors columns move every few seconds (checkout up and down by a few as the window
+     slides); `/__fake/counts` shows only `stats` calls, two every update, no `rows`.
+   - The live button's name says "Live: the counts follow new records. Press to pause (P)."

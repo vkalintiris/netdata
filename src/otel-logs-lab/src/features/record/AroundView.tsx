@@ -14,12 +14,11 @@ import { parseNanos } from '../../api/wire';
 import { LevelMark } from '../../components/LevelMark';
 import { issueWords, unreadableWords } from '../../lib/coverage';
 import { messageText } from '../../lib/row';
-import { formatNanos, zoneLabel, type Zone } from '../../lib/time';
-import { openRecord } from '../../state/actions';
+import { formatNanos, precisionAmong, zoneLabel, type Zone } from '../../lib/time';
+import { aroundParam, closeAroundView, openRecord } from '../../state/actions';
 import { useLoadedRowsSelector, resolveRows, type LoadedRow, type LoadedRows } from '../../state/rows';
 import { useAddressParams, useOwnParams } from '../../state/store';
-import { closeAroundView } from './actions';
-import { aroundRequests, aroundTitle, aroundValue, parseAround, pickSource, sourcesOf, type Source } from './around';
+import { aroundRequests, aroundTitle, parseAround, pickSource, sourcesOf, type Source } from './around';
 import { aroundStore, useAroundLines } from './aroundStore';
 
 /** Lines asked per page on each side. */
@@ -69,6 +68,10 @@ function Centred({ centre, wanted, rec, zone }: { centre: string; wanted: string
   if (held && !sameRow(kept, held)) setKept(held);
   const base = held ?? kept;
   const view = useRecord(base ? null : centre);
+  // The panel open on the same record shows this answer rather than asking `record` a second time.
+  useEffect(() => {
+    aroundStore().publishAsked(base ? null : { id: centre, view });
+  }, [base, centre, view]);
   const asked = useMemo<LoadedRow | null>(() => (view.kind === 'found' ? { row: view.row, resource: view.resource, scope: view.scope } : null), [view]);
   const row = base ?? asked;
 
@@ -265,7 +268,7 @@ function Lines({ centre, sources, source, rec, zone }: { centre: LoadedRow; sour
                 type="button"
                 aria-pressed={s.key === source.key}
                 title={s.label}
-                onClick={() => setOwn({ around: aroundValue(s.key, centre.row.id) })}
+                onClick={() => setOwn({ around: aroundParam(s.key, centre.row.id) })}
                 className={`max-w-64 truncate rounded border border-line px-1.5 py-0.5 ${s.key === source.key ? 'bg-accent text-accent-fg' : ''}`}
                 data-testid={`around-source-${s.key}`}
               >
@@ -281,7 +284,7 @@ function Lines({ centre, sources, source, rec, zone }: { centre: LoadedRow; sour
           <div className="flex flex-wrap items-center gap-1 text-xs" data-testid="around-other">
             <span className="text-muted">The record panel shows another line.</span>
             {otherHeld ? (
-              <button type="button" className={btn} onClick={() => setOwn({ around: aroundValue(source.key, rec!) })} data-testid="around-recentre">
+              <button type="button" className={btn} onClick={() => setOwn({ around: aroundParam(source.key, rec!) })} data-testid="around-recentre">
                 Lines around it
               </button>
             ) : null}
@@ -327,12 +330,15 @@ function Lines({ centre, sources, source, rec, zone }: { centre: LoadedRow; sour
               );
             const i = it.index - 1;
             const lr = rows[i]!;
+            const prev = rows[i - 1];
+            const next = rows[i + 1];
             return (
               <Line
                 key={lr.row.id}
                 index={i}
                 lr={lr}
                 zone={zone}
+                precision={precisionAmong(prev && parseNanos(prev.row.t), parseNanos(lr.row.t), next && parseNanos(next.row.t))}
                 style={style}
                 centre={i === centreIndex}
                 open={lr.row.id === rec}
@@ -359,6 +365,7 @@ function Line({
   index,
   lr,
   zone,
+  precision,
   style,
   centre,
   open,
@@ -369,6 +376,8 @@ function Line({
   index: number;
   lr: LoadedRow;
   zone: Zone;
+  /** Nanoseconds where a neighbouring line shares the millisecond, as in the list. */
+  precision: 'ms' | 'ns';
   style: CSSProperties;
   centre: boolean;
   open: boolean;
@@ -395,7 +404,7 @@ function Line({
       data-id={row.id}
       data-open={open || undefined}
     >
-      <span className="shrink-0 tabular-nums text-muted">{formatNanos(ns, zone, { precision: 'ms' })}</span>
+      <span className="shrink-0 tabular-nums text-muted">{formatNanos(ns, zone, { precision })}</span>
       <LevelMark level={row.level} />
       {column ? (
         <span className="w-40 shrink-0 truncate text-muted" title={own ?? undefined}>

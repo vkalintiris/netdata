@@ -5,9 +5,6 @@
 import { nanosToSeconds, parseNanos, type Condition, type Resource, type Row, type RowsRequest } from '../../api/wire';
 import { formatNanos, zoneLabel, type Zone } from '../../lib/time';
 
-/** The `lv` name of the view over the list. */
-export const AROUND_VIEW = 'around';
-
 /** The resource keys that name a source, in the order the design fixes. */
 export const SOURCE_KEYS = ['k8s.pod.name', 'container.id', 'service.instance.id', 'host.name'] as const;
 export type SourceKey = (typeof SOURCE_KEYS)[number] | 'service';
@@ -90,10 +87,6 @@ export function parseAround(value: string | null, rec: string | null): AroundPar
   const centre = value.slice(i + 1);
   if (centre === '') return rec === null ? null : { source: value.slice(0, i), centre: rec };
   return { source: value.slice(0, i), centre };
-}
-
-export function aroundValue(source: string, centre: string): string {
-  return `${source}:${centre}`;
 }
 
 /** "Lines of pod checkout-7f9 around 14:02:07 UTC+02:00, whatever the filters". */
