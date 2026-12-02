@@ -1,0 +1,23 @@
+{
+ "name": "record-malformed-id",
+ "agent": "qd",
+ "op": "record",
+ "shows": "A malformed id: 400 `invalid_id`.",
+ "exchanges": [
+  {
+   "request": {
+    "op": "record",
+    "id": "not-an-id"
+   },
+   "http": 400,
+   "ms": 1,
+   "answer": {
+    "error": {
+     "code": "invalid_id",
+     "message": "`id` is not the identity of a record",
+     "at": "/id"
+    }
+   }
+  }
+ ]
+}

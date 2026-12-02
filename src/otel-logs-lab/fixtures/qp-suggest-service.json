@@ -1,0 +1,112 @@
+{
+ "name": "qp-suggest-service",
+ "agent": "qp",
+ "op": "suggest",
+ "shows": "Values of the service name over the whole set, every part.",
+ "exchanges": [
+  {
+   "request": {
+    "op": "suggest",
+    "after": 1795996800,
+    "before": 1796126400,
+    "key": "resource.attributes.service.name",
+    "term": "",
+    "limit": 50
+   },
+   "http": 200,
+   "ms": 260,
+   "answer": {
+    "values": [
+     "github-gharchive",
+     "bluesky-jetstream",
+     "certstream",
+     "ripe-ris-live",
+     "otelcol-contrib",
+     "product-catalog",
+     "frontend-proxy"
+    ],
+    "truncated": false,
+    "status": {
+     "complete": false,
+     "covered": {
+      "after": 1796040164,
+      "before": 1796126400
+     },
+     "next": {
+      "v": 1,
+      "op": "suggest",
+      "query": "cb4ce45f0909260e",
+      "before": 1796040164,
+      "files": 3195
+     },
+     "remaining": {
+      "files": 15,
+      "bytes": 142654
+     },
+     "settled_before": 1796098135,
+     "searched": [],
+     "issues": [
+      {
+       "kind": "budget",
+       "detail": "the walk stopped at its deadline; `next` continues it"
+      }
+     ],
+     "took_ms": 251
+    }
+   }
+  },
+  {
+   "request": {
+    "op": "suggest",
+    "after": 1795996800,
+    "before": 1796126400,
+    "key": "resource.attributes.service.name",
+    "term": "",
+    "limit": 50,
+    "next": {
+     "v": 1,
+     "op": "suggest",
+     "query": "cb4ce45f0909260e",
+     "before": 1796040164,
+     "files": 3195
+    }
+   },
+   "http": 200,
+   "ms": 3,
+   "answer": {
+    "values": [
+     "otelcol-contrib",
+     "product-catalog",
+     "frontend-proxy",
+     "load-generator",
+     "frontend",
+     "cart",
+     "ad",
+     "recommendation",
+     "currency",
+     "shipping",
+     "payment",
+     "checkout",
+     "quote",
+     "email"
+    ],
+    "truncated": false,
+    "status": {
+     "complete": true,
+     "covered": {
+      "after": 1795996800,
+      "before": 1796040164
+     },
+     "remaining": {
+      "files": 0,
+      "bytes": 0
+     },
+     "settled_before": 1796098135,
+     "searched": [],
+     "issues": [],
+     "took_ms": 0
+    }
+   }
+  }
+ ]
+}

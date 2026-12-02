@@ -35,6 +35,13 @@ const cases: Record<string, { over: Partial<EdgeInput>; want: ReturnType<typeof 
     over: { state: { kind: 'counting', waiting: 'stopped' }, estimateMs: null },
     want: { words: 'Stopped: searched back to 11:20:00 UTC, 37 found', action: 'continue', failed: false },
   },
+  'a refused query: the words of its code, and no retry': {
+    over: {
+      state: { kind: 'failed', failure: { kind: 'rejected', error: { code: 'invalid_regex', message: 'regex parse error', at: '/query/where/0' } }, message: 'regex parse error', retryAt: null },
+      empty: true,
+    },
+    want: { words: 'No rows: the agent refused the query. Not a valid regular expression.', action: null, failed: true },
+  },
   busy: {
     over: { state: { kind: 'busy', attempt: 2, retryAt: 0 } },
     want: { words: 'Waiting: the plugin is busy (attempt 2)', action: 'stop', failed: false },

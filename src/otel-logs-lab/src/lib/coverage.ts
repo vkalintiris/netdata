@@ -146,20 +146,38 @@ export function issueWords(issue: Issue, key: string | null = null): string | nu
   switch (issue.kind) {
     case 'source_failed':
       return `${files(issue.files)} could not be read${issue.detail ? ` (${issue.detail})` : ''}`;
-    case 'remote_unavailable':
+    case 'remote_unavailable': {
+      const reason = remoteReason(issue.detail);
       // No file counted: the list of the files in remote storage could not be read at all.
-      if (issue.files === 0) return `the files in remote storage could not be listed${issue.detail ? ` (${issue.detail})` : ''}`;
-      return `${files(issue.files)} only in remote storage could not be fetched${issue.detail ? ` (${issue.detail})` : ''}`;
+      if (issue.files === 0) return `the files in remote storage could not be listed${reason ? `: ${reason}` : ''}`;
+      return `${files(issue.files)} only in remote storage could not be fetched${reason ? `: ${reason}` : ''}`;
+    }
     case 'uncounted':
       if (key !== null && issue.key !== key) return null;
       // Over several calls the plugin's file numbers are per call, and the page keeps the largest: a lower
       // bound.
       return `${plural(issue.records, 'record')} in at least ${files(issue.files)} could not be counted by ${shortName(issue.key)}: the field has too many values there`;
     case 'budget':
-      return `the walk ended at its time budget${issue.detail ? ` (${issue.detail})` : ''}`;
+      // The plugin's detail ("the walk stopped at its budget; `next` continues it") only repeats this.
+      return 'the walk ended at its time budget';
     case 'anchor_gone':
       return 'the record the list started from no longer exists; the list continues from its place';
   }
+}
+
+/**
+ * Why files in remote storage were not read, in words that do not repeat "could not be fetched". The plugin's
+ * details as built (`otel-ledger` `ops/fileset.rs`, `ops/handler.rs`), the first of several with
+ * "(and N more)"; an unknown one is shown as it came, a known one that only repeats the page's words not at all.
+ */
+export function remoteReason(detail: string | undefined): string | null {
+  if (!detail) return null;
+  const first = detail.replace(/ \(and \d+ more\)$/, '');
+  if (first.startsWith('files in remote storage are not fetched')) return 'this kind of request does not fetch such files';
+  if (first.startsWith('remote storage is not enabled')) return 'remote storage is not set up on this agent';
+  if (first.includes('exceed the read cache')) return "the remote files of this request are larger than the agent's read cache";
+  if (first.includes('catalog(s) of remote files could not be read')) return null;
+  return detail;
 }
 
 /**
@@ -168,7 +186,10 @@ export function issueWords(issue: Issue, key: string | null = null): string | nu
  */
 export function unreadableWords(issues: readonly Issue[]): string {
   const details: string[] = [];
-  for (const i of issues) if ((i.kind === 'source_failed' || i.kind === 'remote_unavailable') && i.detail) details.push(i.detail);
+  for (const i of issues) {
+    const d = i.kind === 'source_failed' ? i.detail : i.kind === 'remote_unavailable' ? remoteReason(i.detail) : null;
+    if (d) details.push(d);
+  }
   const remote = issues.some((i) => i.kind === 'remote_unavailable');
   const what = remote ? 'The file that holds this record is in remote storage and could not be fetched' : 'The file that holds this record could not be read';
   return `${what}${details.length > 0 ? ` (${details.join('; ')})` : ''}. It still exists: try again in a moment.`;

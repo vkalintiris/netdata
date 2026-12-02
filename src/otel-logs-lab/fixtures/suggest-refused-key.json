@@ -1,0 +1,27 @@
+{
+ "name": "suggest-refused-key",
+ "agent": "qd",
+ "op": "suggest",
+ "shows": "`trace_id` has no completion: 400 `key_not_allowed`.",
+ "exchanges": [
+  {
+   "request": {
+    "op": "suggest",
+    "after": 1793098800,
+    "before": 1793102400,
+    "key": "trace_id",
+    "term": "",
+    "limit": 50
+   },
+   "http": 400,
+   "ms": 2,
+   "answer": {
+    "error": {
+     "code": "key_not_allowed",
+     "message": "`trace_id` has no completion",
+     "at": "/key"
+    }
+   }
+  }
+ ]
+}

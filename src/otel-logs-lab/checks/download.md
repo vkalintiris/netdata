@@ -90,7 +90,7 @@ Read the console at every step: an error there fails the step.
    1)" … "(attempt 4)", then "Failed: The agent answered HTTP 500: … The file is partial: 500 rows (…)
    written to the file. What was written stays valid: every row in it is whole." The file holds 500 whole
    rows.
-3. `&fake=failing&fail=unauthorized`: "Failed: The agent refused the token (HTTP 401). The file is partial:
+3. `&fake=failing&fail=unauthorized`: "Failed: The agent did not accept the token (HTTP 412): it may have expired. The file is partial:
    0 rows …".
 4. `BASE/?v=1&range=15m&zone=utc&fake=live` (live on), open "Download".
    - "Range: the last 15 minutes up to the moment you start, fixed then.", "The page follows live: lines that

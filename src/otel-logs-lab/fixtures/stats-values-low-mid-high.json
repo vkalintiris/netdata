@@ -1,0 +1,378 @@
+{
+ "name": "stats-values-low-mid-high",
+ "agent": "qd",
+ "op": "stats",
+ "shows": "Values of a low, a mid and a high-class field in one request, every part.",
+ "trimmed": [
+  "values of attributes.bgp.peer_asn: first 20 of 866",
+  "values of attributes.bgp.peer_asn: first 20 of 866"
+ ],
+ "exchanges": [
+  {
+   "request": {
+    "op": "stats",
+    "query": {
+     "after": 1793098800,
+     "before": 1793102400,
+     "where": []
+    },
+    "values": [
+     {
+      "key": "attributes.bgp.type"
+     },
+     {
+      "key": "attributes.bgp.peer_asn"
+     },
+     {
+      "key": "attributes.bluesky.did"
+     }
+    ]
+   },
+   "http": 200,
+   "ms": 12,
+   "answer": {
+    "values": [
+     {
+      "key": "attributes.bgp.type",
+      "countable": true,
+      "matches": 7115962,
+      "null": 2431317,
+      "values": [
+       [
+        "XWVVWW",
+        4645907
+       ],
+       [
+        "VJKJXXQJQ",
+        28885
+       ],
+       [
+        "KJWXK",
+        9341
+       ],
+       [
+        "VZZW",
+        347
+       ],
+       [
+        "WZKKKWVKQXXW",
+        165
+       ]
+      ],
+      "truncated": false
+     },
+     {
+      "key": "attributes.bgp.peer_asn",
+      "countable": true,
+      "matches": 7115962,
+      "null": 2431317,
+      "values": [
+       [
+        "63698",
+        267791
+       ],
+       [
+        "31242",
+        169403
+       ],
+       [
+        "59387",
+        135138
+       ],
+       [
+        "74975",
+        115368
+       ],
+       [
+        "21996",
+        114925
+       ],
+       [
+        "8990",
+        91116
+       ],
+       [
+        "50724",
+        90889
+       ],
+       [
+        "11402",
+        81900
+       ],
+       [
+        "31338",
+        80545
+       ],
+       [
+        "22418",
+        79086
+       ],
+       [
+        "60030",
+        67367
+       ],
+       [
+        "22908",
+        64896
+       ],
+       [
+        "41496",
+        64591
+       ],
+       [
+        "6635",
+        57167
+       ],
+       [
+        "84478",
+        51269
+       ],
+       [
+        "65373",
+        50708
+       ],
+       [
+        "38284",
+        49524
+       ],
+       [
+        "80610",
+        47168
+       ],
+       [
+        "30744",
+        47089
+       ],
+       [
+        "330053",
+        42416
+       ]
+      ],
+      "truncated": false
+     },
+     {
+      "key": "attributes.bluesky.did",
+      "countable": true,
+      "matches": 7115962,
+      "null": 6798360,
+      "values": [],
+      "truncated": false
+     }
+    ],
+    "status": {
+     "complete": false,
+     "covered": {
+      "after": 1793101521,
+      "before": 1793102400
+     },
+     "next": {
+      "v": 1,
+      "op": "stats",
+      "query": "354837450a6f8463",
+      "before": 1793101521,
+      "files": 4679
+     },
+     "remaining": {
+      "files": 66,
+      "bytes": 1610298118
+     },
+     "settled_before": 1796098134,
+     "searched": [],
+     "issues": [
+      {
+       "kind": "uncounted",
+       "section": "values",
+       "key": "attributes.bluesky.did",
+       "records": 317602,
+       "files": 3
+      }
+     ],
+     "took_ms": 7
+    }
+   }
+  },
+  {
+   "request": {
+    "op": "stats",
+    "query": {
+     "after": 1793098800,
+     "before": 1793102400,
+     "where": []
+    },
+    "values": [
+     {
+      "key": "attributes.bgp.type"
+     },
+     {
+      "key": "attributes.bgp.peer_asn"
+     },
+     {
+      "key": "attributes.bluesky.did"
+     }
+    ],
+    "next": {
+     "v": 1,
+     "op": "stats",
+     "query": "354837450a6f8463",
+     "before": 1793101521,
+     "files": 4679
+    }
+   },
+   "http": 200,
+   "ms": 15,
+   "answer": {
+    "values": [
+     {
+      "key": "attributes.bgp.type",
+      "countable": true,
+      "matches": 20868831,
+      "null": 7220771,
+      "values": [
+       [
+        "XWVVWW",
+        13528122
+       ],
+       [
+        "VJKJXXQJQ",
+        89391
+       ],
+       [
+        "KJWXK",
+        28965
+       ],
+       [
+        "VZZW",
+        1084
+       ],
+       [
+        "WZKKKWVKQXXW",
+        498
+       ]
+      ],
+      "truncated": false
+     },
+     {
+      "key": "attributes.bgp.peer_asn",
+      "countable": true,
+      "matches": 20868831,
+      "null": 7220771,
+      "values": [
+       [
+        "63698",
+        876081
+       ],
+       [
+        "21996",
+        443724
+       ],
+       [
+        "31242",
+        389167
+       ],
+       [
+        "59387",
+        339725
+       ],
+       [
+        "79683",
+        268992
+       ],
+       [
+        "11402",
+        251934
+       ],
+       [
+        "8990",
+        223778
+       ],
+       [
+        "22908",
+        219969
+       ],
+       [
+        "50724",
+        218436
+       ],
+       [
+        "6635",
+        202529
+       ],
+       [
+        "22418",
+        201902
+       ],
+       [
+        "41496",
+        175847
+       ],
+       [
+        "61834",
+        174149
+       ],
+       [
+        "80610",
+        158081
+       ],
+       [
+        "38284",
+        155473
+       ],
+       [
+        "65373",
+        145626
+       ],
+       [
+        "84478",
+        139275
+       ],
+       [
+        "330053",
+        126190
+       ],
+       [
+        "735",
+        122312
+       ],
+       [
+        "30744",
+        120296
+       ]
+      ],
+      "truncated": false
+     },
+     {
+      "key": "attributes.bluesky.did",
+      "countable": true,
+      "matches": 20868831,
+      "null": 19967448,
+      "values": [],
+      "truncated": false
+     }
+    ],
+    "status": {
+     "complete": true,
+     "covered": {
+      "after": 1793098800,
+      "before": 1793101521
+     },
+     "remaining": {
+      "files": 0,
+      "bytes": 0
+     },
+     "settled_before": 1796098134,
+     "searched": [],
+     "issues": [
+      {
+       "kind": "uncounted",
+       "section": "values",
+       "key": "attributes.bluesky.did",
+       "records": 901383,
+       "files": 4
+      }
+     ],
+     "took_ms": 11
+    }
+   }
+  }
+ ]
+}

@@ -658,8 +658,21 @@ describe('the other operations and the failures', () => {
     const body = { op: 'stats', query: { ...W(72), where: [] }, timeline: { step: 3600, origin: 0 } };
     const first = JSON.parse(handle(body, c).body);
     expect(handle({ ...body, next: first.status.next }, c).status).toBe(500);
-    expect(handle(body, ctx({ scenario: 'failing', fail: 'unauthorized' })).status).toBe(401);
+    // As the real agent: 412 and its error body, with or without a token (L3a).
+    const refused = handle(body, ctx({ scenario: 'failing', fail: 'unauthorized' }));
+    expect([refused.status, refused.headers?.['x-lab-token'], JSON.parse(refused.body).status]).toEqual([412, 'sent', 412]);
+    expect(handle(body, ctx({ scenario: 'failing', fail: 'no_token' })).headers?.['x-lab-token']).toBe('missing');
+    // The plugin's handler error: the bridge's body, which the page does not retry.
+    expect(JSON.parse(handle(body, ctx({ scenario: 'failing', fail: 'handler' })).body)).toEqual({ error: 'function handler error: otel-logs: the store could not be read', status: 500 });
     expect(handle(body, ctx({ scenario: 'failing', fail: 'unreachable' })).drop).toBe(true);
+  });
+
+  it('refuses a body that is not an object as the real bridge does, in the agent\'s error shape', () => {
+    for (const raw of [null, [1, 2], 'x']) {
+      const r = handle(raw, ctx({}));
+      expect(r.status).toBe(400);
+      expect(Object.keys(JSON.parse(r.body)).sort()).toEqual(['errorMessage', 'status']);
+    }
   });
 
   it('every answer of every scenario matches the wire', () => {

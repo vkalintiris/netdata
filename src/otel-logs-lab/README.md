@@ -4,8 +4,9 @@ The lab is a web page for the logs of the Netdata Agent's OpenTelemetry plugin. 
 the `otel-logs` Function: `rows`, `stats`, `fields`, `suggest` and `record`. The design is in the status
 repository of this effort (`query/ui-design/design.md`). Nothing in the Agent's build refers to this directory.
 
-The plugin does not have the new operations yet. A fake plugin in `src/fake/` answers them from generated
-data, so you can build and test the page without an agent.
+A fake plugin in `src/fake/` answers the same operations from generated data, so you can build and test the
+page without an agent. Where the fake and the real plugin differ, the fake follows the plugin: answers recorded
+from the real plugin are in `fixtures/`.
 
 ## Run it
 
@@ -26,7 +27,7 @@ You can also set these address parameters:
 | Parameter | Values | Effect |
 |---|---|---|
 | `fake` | `default`, `small`, `wide`, `slow`, `failing`, `busy`, `empty`, `drift`, `long`, `live`, `live-slow` | The data and the behaviour. `slow`: each part takes one second. `failing`: continuations fail. `busy`: each request is busy twice. `empty`: a node that never received logs. `drift`: every answer has an unknown member and `status.complete` as text. `long`: 95 days in which each file costs 2 ms of server time, so a 90-day count passes the 20-second rule. `live`: 6 hours of 4 services; `checkout` writes every 2 s, half of it warnings and errors. `live-slow`: the data of `live`, each answer taking 3 seconds: slower than live's 2-second pace. |
-| `fail` | `http500`, `unreachable`, `unauthorized`, `forbidden`, `timeout`, `not_json`, `bad_request` | With `fake=failing`: every call fails this way. |
+| `fail` | `http500`, `handler`, `unreachable`, `unauthorized`, `no_token`, `forbidden`, `timeout`, `not_json`, `bad_request` | With `fake=failing`: every call fails this way. `http500`: a 500 with a text body, retried by itself. `handler`: the plugin's own error (`{"error": "<text>", "status": 500}`), not retried. `unauthorized` and `no_token`: the agent's 412, with a token it does not accept and without a token. |
 | `seed` | a number | Other data. |
 | `fakenow` | milliseconds since the epoch | Freezes the fake's clock. The check lists use it. |
 | `probe` | `1` | Shows the foundation's own slot contents, also where a feature fills the slot. |
@@ -58,8 +59,16 @@ OTEL_LOGS_LAB_AGENT=http://127.0.0.1:19999 pnpm run dev
 ```
 
 The development server forwards `/api` to the agent and adds the token as a bearer token. It reads the token
-file on each request. `OTEL_LOGS_LAB_TOKEN_FILE` sets another file. `.agent-token` is not tracked. The page
-sends no request to any other host.
+file on each request, so a new token applies without a restart. `OTEL_LOGS_LAB_TOKEN_FILE` sets another file
+(an absolute path, or a path relative to this directory). `.agent-token` is not tracked. The page sends no
+request to any other host.
+
+- The agent answers 412 both without a token and with a token it does not accept (tokens last a few hours).
+  The development server's `x-lab-token` header tells the two apart, and the page says which.
+- The development panel at the bottom says when an agent answers; the fake's switches are then hidden.
+- The agent's data may be older than "now": open an absolute range (`range=<after>-<before>` in seconds).
+- `node scripts/record-fixtures.mjs <qd|qp> <agent URL> <token file>` records the fixtures again from the
+  test agents (`fixtures/README.md`).
 
 ## Checks
 
@@ -87,7 +96,7 @@ lab in a frame of a given width, for the narrow layout.
 | `src/features/` | One directory per feature. Empty in the foundation. |
 | `src/fake/` | The fake plugin and the middleware that serves it. |
 | `checks/` | Check lists for the browser, one file per area. |
-| `fixtures/` | Answers recorded from the real plugin, later. |
+| `fixtures/` | Answers recorded from the real plugin (`fixtures/README.md`); `src/api/fixtures.test.ts` checks them. |
 
 ## How a feature joins the page
 
@@ -465,7 +474,13 @@ parameter pushes, and replaces otherwise.
     of `status` but `next`, a `detail` on every issue that has one, and no "no value" among counted values.
     `wire.ts` keeps some of these optional, so that the page reads stand-ins.
   - A failed call whose body is the bridge's `{"error": "<text>", "status": <code>}` (a handler error, HTTP
-    500) shows the text alone.
+    500) shows the text alone, and is `http` with `handler: true`. The agent's own error body
+    `{"status": <code>, "errorMessage": "<text>"}` (a missing or refused token, a body the bridge cannot read)
+    also shows its text alone.
+  - 401, 403 and the agent's 412 are `unauthorized`.
+  - The agent passes the plugin's 400 body through unchanged (L3a, fixture `refusals`).
+- `answerSource()` and `subscribeAnswerSource()` (`src/api/client.ts`) say who answered the last call:
+  `fake`, `agent` or `null` (no answer yet), from the development server's marks.
 - `retryAll()` re-asks every failed question in parts and every failed single call, at once.
 
 ### What the answers say about the query (`src/state/outcome.ts`)
@@ -501,8 +516,9 @@ parameter pushes, and replaces otherwise.
 - The estimate of the time left (`estimateMs`) is the files still to read (`status.remaining.files`) over the
   files read per millisecond of server time, from the first answer to the last. With one answer there is no
   rate yet, so it is `null`. Only answers without `remaining` fall back to the seconds covered.
-- Transient failures (unreachable, 504, 5xx) are retried by themselves at most `MAX_ATTEMPTS` (5) times in
-  all, in the runner and in single calls. After that the state stays `failed` with no `retryAt`, and the
+- Transient failures (unreachable, 504, 5xx except the plugin's own error) are retried by themselves at most
+  `MAX_ATTEMPTS` (5) times in all, in the runner and in single calls. The plugin's own error (`handler`)
+  fails at once: asking again the same way will not pass. After that the state stays `failed` with no `retryAt`, and the
   user's `retry()` starts a new series.
 
 ### Rows handed over, and the estimate of a walk

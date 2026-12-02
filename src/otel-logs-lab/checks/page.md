@@ -100,11 +100,12 @@ For each `X` open `A&range=6h&fake=failing&fail=X`.
 | `X` | What must show under the query bar |
 |---|---|
 | `unreachable` | One red line: "The agent cannot be reached." with "Since <date> hh:mm:ss UTC, N requests." |
-| `unauthorized` | "The agent refused the token (HTTP 401)." |
-| `forbidden` | "The agent refused the token (HTTP 403)." |
+| `unauthorized` | "The agent did not accept the token of this page." and "A token lasts a few hours: …", without "Each part tries again by itself" |
+| `no_token` | "The agent asks for a token, and this page has none." |
+| `forbidden` | "The agent did not accept the token of this page." |
 | `timeout` | "The agent timed out waiting for the plugin (HTTP 504)." |
 | `not_json` | "The agent answered with something that is not JSON." |
-| `http500`, `bad_request` | No line: the agent answered. The parts show their own failure (the refusal at the chip). |
+| `http500`, `handler`, `bad_request` | No line: the agent answered. The parts show their own failure (the refusal at the chip). |
 
 1. For each kind there is exactly one line for the page, whatever the number of parts that failed; the count
    grows while the parts retry by themselves, then stops.
