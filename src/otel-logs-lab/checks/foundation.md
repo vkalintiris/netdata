@@ -178,3 +178,28 @@ contents, also when features fill the slots.
    follow live. A new `checkout` line arrives every two seconds or so, about half of them warnings and
    errors.
 
+
+## 11. Round 10: the cleanup of the shared side
+
+1. Open `BASE/?v=1&fakenow=1796020496789&range=1795761296-1796020497&w=gte,level,warn&w=in,resource.attributes.service.name,checkout&main=services`.
+   - The Errors column and an expanded `checkout` show numbers; nothing is refused (no "refused" line, a
+     clean console). The errors of `checkout` equal the chart's `error` plus `fatal` for that service on the
+     logs view (chart by level).
+   - Expand a service other than `checkout`: it counts zero at once and asks nothing (`GET /__fake/counts`
+     does not move).
+2. Open `BASE/?v=1&fake=live&range=15m&main=services` (no `fakenow`) and keep acting on the tab. Within a
+   minute the Errors column of `checkout` moves.
+3. On the default page, scroll the list down a few pages, then open "Similar lines" (tools) and close it, and
+   open a record's "Around this record" and close it.
+   - While a view is open the fields panel keeps its rows (it never says "No rows are loaded yet"), and Tab
+     from the view never lands in the list.
+   - On closing, the list shows the same rows at the same place, to the pixel, without loading again.
+4. Open the value menu of a value longer than 200 characters (`attributes.url.full` of a record): the label
+   shows its start and "…" and wraps; "Include" writes the whole value.
+5. Filter `attributes.lab.case is json-body`, open a record: its body is a JSON text. Filter
+   `attributes.lab.case is formula-values`: the record has values starting with `=`, `+`, `-` and `@`.
+6. In the query bar, add `body matches (` (an invalid regular expression). The chip is red and says what is
+   wrong. (In plain words with the plugin's message behind the "i" once the query bar passes
+   `useMarks(...).refusals` to its chips; until then it shows the plugin's message.)
+7. "Go to time" with an instant before the range: the range widens and the list opens there; one Back
+   returns to the range and the place before.

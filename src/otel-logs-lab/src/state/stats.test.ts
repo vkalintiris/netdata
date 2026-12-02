@@ -45,7 +45,7 @@ const B = { values: 'attributes.b' };
 /** An answer with every section the request asked, covering [after, before). */
 function answer(req: StatsRequest, after: number, before: number, complete: boolean): StatsAnswer {
   const a: StatsAnswer = {
-    status: { complete, covered: { after, before }, settled_before: 0, ...(complete ? {} : { next: { edge: after } }) },
+    status: { complete, covered: { after, before }, settled_before: 0, ...(complete ? {} : { next: { v: 1, edge: after } }) },
   };
   if (req.timeline) a.timeline = { step: 100, origin: 0, buckets: [{ start: after, end: after + 100, count: 1 }] };
   if (req.values) a.values = req.values.map(({ key }) => ({ key, countable: true, matches: 1, null: 0, values: [['x', 1]], truncated: false }));
@@ -95,7 +95,7 @@ describe('the stats coordinator', () => {
     await settle();
     expect(calls).toHaveLength(3);
     // The first request continues; the new one carries only the new field.
-    expect(calls[1]!.request.next).toEqual({ edge: 1500 });
+    expect(calls[1]!.request.next).toEqual({ v: 1, edge: 1500 });
     expect(sections(calls[2]!.request)).toEqual(['attributes.b']);
     expect(c.requests()).toEqual([[sectionKey(TL), sectionKey(A)], [sectionKey(B)]]);
   });
@@ -191,7 +191,7 @@ describe('the stats coordinator', () => {
     expect(c.view(A).state).toEqual({ kind: 'counting', waiting: 'stopped' });
     c.view(A).continue();
     expect(calls).toHaveLength(3);
-    expect(calls[2]!.request.next).toEqual({ edge: 1500 });
+    expect(calls[2]!.request.next).toEqual({ v: 1, edge: 1500 });
     await calls[2]!.answer(answer(calls[2]!.request, 1000, 1500, true));
     expect(c.view(TL).state).toEqual({ kind: 'complete' });
     expect(c.view(TL).data).toMatchObject({ buckets: [{ start: 1000 }, { start: 1500 }] });

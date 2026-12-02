@@ -11,6 +11,17 @@ import { useOwnParams } from '../state/store';
 import { usePinToggle } from '../state/pins';
 import { Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger } from './ui/Menu';
 
+/** About this many characters of a value show in the menu's label; the actions use the value whole. */
+export const LABEL_MAX = 200;
+
+/** The value as the label shows it: its first `LABEL_MAX` characters and "…" when longer (a pair of UTF-16 halves kept whole). */
+export function labelOf(value: string): string {
+  if (value.length <= LABEL_MAX) return value;
+  const code = value.charCodeAt(LABEL_MAX - 1);
+  const end = code >= 0xd800 && code <= 0xdbff ? LABEL_MAX - 1 : LABEL_MAX;
+  return `${value.slice(0, end)}…`;
+}
+
 /** Opening the menu from outside: controlled, and at a point instead of at a trigger. */
 export interface MenuOpening {
   /** Controlled opening; leave both out for a menu that opens from its trigger. */
@@ -99,7 +110,7 @@ function CopyMenu({
       <MenuContent label={`Actions for ${label}`} onCloseAutoFocus={onCloseAutoFocus} onEscapeKeyDown={onEscapeKeyDown}>
         <MenuLabel>
           {label}
-          {value !== null ? ` = ${value}` : ''}
+          {value !== null ? ` = ${labelOf(value)}` : ''}
         </MenuLabel>
         <MenuItem disabled={value === null} onSelect={() => void navigator.clipboard?.writeText(value ?? '')}>
           Copy
@@ -132,7 +143,7 @@ function FullMenu({
   // The panel's rule: pinning while the defaults stand keeps only the defaults the range has.
   const togglePin = usePinToggle();
   const hasValue = value !== undefined;
-  const shown = value === null ? 'no value' : value;
+  const shown = value === null ? 'no value' : value === undefined ? '' : labelOf(value);
   const toggle = (xs: string[], x: string) => (xs.includes(x) ? xs.filter((y) => y !== x) : [...xs, x]);
   return (
     <Menu open={open} onOpenChange={onOpenChange} modal={false}>

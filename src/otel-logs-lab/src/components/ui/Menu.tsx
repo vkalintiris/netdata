@@ -52,5 +52,6 @@ export function MenuSeparator() {
 }
 
 export function MenuLabel({ children }: { children: ReactNode }) {
-  return <DM.Label className="truncate px-2 py-1 text-xs text-muted">{children}</DM.Label>;
+  // A long value wraps within a bounded width, so that the menu never fills the screen.
+  return <DM.Label className="max-w-xs break-all px-2 py-1 text-xs text-muted">{children}</DM.Label>;
 }

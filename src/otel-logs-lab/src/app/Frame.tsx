@@ -196,13 +196,16 @@ export function Frame() {
               </>
             ) : null}
             <section className="relative min-w-0 flex-1 overflow-auto outline-none" data-slot="list" {...region('list', 'List')}>
+              {/* Under a view the list stays mounted, so that its rows, its place and the store of loaded rows
+                  are there when the view closes; hidden, it is not painted, not reachable by Tab and not read. */}
+              <div className={`h-full ${listView ? 'invisible' : ''}`} data-list-hidden={listView ? 'true' : undefined} inert={listView ? true : undefined}>
+                <Slot name="list" probe={probe} />
+              </div>
               {listView ? (
-                <div className="h-full" data-slot="listview" data-view={listView.view}>
+                <div className="absolute inset-0 overflow-auto" data-slot="listview" data-view={listView.view}>
                   <listView.Component />
                 </div>
-              ) : (
-                <Slot name="list" probe={probe} />
-              )}
+              ) : null}
               {narrow && recordOpen ? (
                 <div className="absolute inset-0 z-10 overflow-auto bg-panel p-2 outline-none" data-slot="record" {...region('record', 'Record')}>
                   <Slot name="record" probe={probe} />

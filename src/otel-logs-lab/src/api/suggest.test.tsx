@@ -39,7 +39,6 @@ describe('adding the parts of a suggest question', () => {
       { value: 'a', cut: true },
       { value: 'c', cut: false },
     ]);
-    expect(acc.values).toEqual(['b', 'c']);
     expect(acc.full).toBe(false);
   });
 

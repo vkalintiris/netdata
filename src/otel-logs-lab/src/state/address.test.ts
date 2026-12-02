@@ -91,6 +91,11 @@ describe('the address', () => {
     expect(encodeAddress(d.address, d.unknown)).toContain('future=x%2Cy');
   });
 
+  it('keeps the four orders of services at a glance', () => {
+    for (const ss of ['volume', 'name', 'errors', 'errorShare'] as const) expect(decodeAddress(encodeAddress({ ...defaults(), ss })).address.ss).toBe(ss);
+    expect(decodeAddress('?ss=share').problems).toHaveLength(1);
+  });
+
   it('a link without a version is read as the current one', () => {
     expect(decodeAddress('?range=15m').problems).toEqual([]);
   });

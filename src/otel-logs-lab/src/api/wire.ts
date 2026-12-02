@@ -61,7 +61,7 @@ export interface Query extends Window {
  * else. It holds `v` and whatever the plugin needs (`op`, `query`, `at`, `after`, `before`, `files`); the
  * page never reads or builds those.
  */
-export type Next = { readonly v?: number; readonly [key: string]: unknown };
+export type Next = { readonly v: number; readonly [key: string]: unknown };
 
 // ---------------------------------------------------------------------------
 // What every answer carries (2.2)
@@ -144,12 +144,8 @@ export interface RowsRequest {
   next?: Next;
 }
 
-/**
- * `observed` when the time is the observed time; `record` otherwise. The plugin never sends `ingest` (it
- * cannot be told apart from the stored data); the member remains, deprecated, only so that features' tables
- * keyed by it still type-check until they drop it. The validator refuses it.
- */
-export type TimeSource = 'record' | 'observed' | 'ingest';
+/** `observed` when the time is the observed time; `record` otherwise. */
+export type TimeSource = 'record' | 'observed';
 
 export interface Row {
   id: string;
@@ -160,11 +156,8 @@ export interface Row {
   /** Index into the answer's `scopes`. */
   scope: number;
   severity_text?: string;
-  /**
-   * As stored: text (`"17"`). The `number` form is deprecated: it remains only so that feature tests written
-   * before R4 still type-check; nothing on the wire sends it.
-   */
-  severity_number?: string | number;
+  /** As stored: text (`"17"`). */
+  severity_number?: string;
   level: Level;
   /** Lower-case hex; left out when unset. */
   trace_id?: string;
@@ -375,10 +368,9 @@ export interface SuggestAnswer {
   values: string[];
   /**
    * The list is full for the whole window (`limit` values held and more match): asking further changes
-   * nothing. It comes with `complete: true` and no `next`. Always on the wire (the validator requires it);
-   * optional in the type only for a hand-built answer in `features/query/QueryBar.test.tsx`.
+   * nothing. It comes with `complete: true` and no `next`.
    */
-  truncated?: boolean;
+  truncated: boolean;
   /** Indices into `values` of entries that are only the first 256 bytes of longer values. Present when not empty. */
   cut?: number[];
   /** `searched` is always empty; a part stopped by the call's deadline carries a `budget` issue and `next`. */
@@ -448,13 +440,9 @@ export function isUnreadable(answer: RecordAnswer): answer is RecordUnreadable {
   return 'issues' in answer && !('record' in answer);
 }
 
-/**
- * Not found: gone, and (for now) also unreadable. The breadth is an accommodation: it keeps the record
- * feature's narrowing (`features/record/useRecord.ts`) type-correct and shows "gone" rather than failing
- * until that feature uses `useRecord` (`api/record.ts`). Test `isUnreadable` first to tell them apart.
- */
-export function isGone(answer: RecordAnswer): answer is RecordGone | RecordUnreadable {
-  return ('gone' in answer && answer.gone) || isUnreadable(answer);
+/** The record is gone (not held any more); an unreadable record is not gone (`isUnreadable`). */
+export function isGone(answer: RecordAnswer): answer is RecordGone {
+  return 'gone' in answer && answer.gone;
 }
 
 // ---------------------------------------------------------------------------

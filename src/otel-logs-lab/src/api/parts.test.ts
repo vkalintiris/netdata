@@ -109,7 +109,7 @@ function status(after: number, before: number, complete: boolean, extra: Partial
   return {
     complete,
     covered: { after, before },
-    ...(complete ? {} : { next: { edge: after } }),
+    ...(complete ? {} : { next: { v: 1, edge: after } }),
     settled_before: SETTLED,
     ...extra,
   };
@@ -134,7 +134,7 @@ const busy = (ms = 200): BusyAnswer => ({ status: { busy: true, retry_after_ms: 
 describe('question identity', () => {
   it('is the request without its continuation, whatever the order of keys', () => {
     const a = statsRequest();
-    const b = { ...statsRequest(), next: { edge: 5 } };
+    const b = { ...statsRequest(), next: { v: 1, edge: 5 } };
     const c = { values: a.values, timeline: a.timeline, query: a.query, op: 'stats' as const };
     expect(questionKey('stats', a)).toBe(questionKey('stats', b));
     expect(questionKey('stats', a)).toBe(questionKey('stats', c));
@@ -286,7 +286,7 @@ describe('adding parts', () => {
     const { runner, calls, last } = setup(statsSpec);
     runner.ask(statsRequest());
     await last().answer(statsPart(1800, 2000, false, { searched: ['text'], issues: [{ kind: 'source_failed', files: 1 }] }));
-    expect(calls[1]!.request.next).toEqual({ edge: 1800 });
+    expect(calls[1]!.request.next).toEqual({ v: 1, edge: 1800 });
     await last().answer(statsPart(1000, 1800, true, { searched: ['text', 'k'], issues: [{ kind: 'source_failed', files: 2 }] }));
     const s = runner.getSnapshot();
     expect(s.searched).toEqual(['text', 'k']);
@@ -345,7 +345,7 @@ describe('late answers', () => {
     expect(s.parts).toBe(1);
     expect(s.dropped).toBe(1);
     runner.continue();
-    expect(calls[2]!.request.next).toEqual({ edge: 1800 });
+    expect(calls[2]!.request.next).toEqual({ v: 1, edge: 1800 });
   });
 
   it('never shows an older question after a failure of the new one', async () => {
@@ -558,7 +558,7 @@ describe('the cache of settled parts', () => {
     again.runner.ask(statsRequest());
     await again.last().answer(statsPart(1400, 2000, true));
     // The head is done; the rest continues from the cached part's next.
-    expect(again.calls[1]!.request.next).toEqual({ edge: 1200 });
+    expect(again.calls[1]!.request.next).toEqual({ v: 1, edge: 1200 });
     expect((again.calls[1]!.request.query as Query).after).toBe(1000);
   });
 
