@@ -43,16 +43,28 @@ export class DownloadController {
     this.last = spec.format;
     const info = { kind: sink.kind, name: sink.name };
     this.set({ kind: 'running', spec, sink: info, progress: emptyProgress(), paused: false });
-    const { end, progress } = await runDownload(spec, {
-      transport,
-      sink,
-      ceiling: CEILINGS[sink.kind],
-      signal: ctrl.signal,
-      gate: () => this.held?.promise ?? Promise.resolve(),
-      onProgress: (progress) => {
-        if (this.ctrl === ctrl) this.set({ kind: 'running', spec, sink: info, progress, paused: this.held !== null });
-      },
-    });
+    let seen = emptyProgress();
+    let end: End;
+    let progress: Progress;
+    try {
+      ({ end, progress } = await runDownload(spec, {
+        transport,
+        sink,
+        ceiling: CEILINGS[sink.kind],
+        signal: ctrl.signal,
+        gate: () => this.held?.promise ?? Promise.resolve(),
+        onProgress: (p) => {
+          seen = p;
+          if (this.ctrl === ctrl) this.set({ kind: 'running', spec, sink: info, progress: p, paused: this.held !== null });
+        },
+      }));
+    } catch (e) {
+      // The run ends every expected case itself; a throw is a defect, and must not leave a download that
+      // runs for ever with its file open.
+      await sink.close().catch(() => {});
+      end = { kind: 'failed', message: e instanceof Error ? e.message : String(e) };
+      progress = { ...seen, waiting: null };
+    }
     if (this.ctrl === ctrl) this.ctrl = null;
     this.held = null;
     this.set({ kind: 'ended', spec, sink: info, progress, end });
