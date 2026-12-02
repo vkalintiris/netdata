@@ -6,6 +6,7 @@ import {
   changeOf,
   decodeAddress,
   encodeAddress,
+  endingListViews,
   linkAddress,
   resolveRange,
   type Address,
@@ -128,6 +129,7 @@ export class AddressStore {
       next = { ...next, ...patch };
     }
     const prev = this.state.address;
+    next = endingListViews(prev, next);
     if (!patches.list || !('anchor' in patches.list)) next = this.keepPlace(prev, next);
     const { changed, mode: paramMode } = changeOf(prev, next);
     if (!paramMode) return;

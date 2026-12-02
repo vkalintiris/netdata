@@ -181,6 +181,37 @@ describe('the chart', () => {
     expect(window.location.search).not.toContain('byn');
   });
 
+  it('over a range that follows the present, holds the place of the live line while counting, and the count line keeps its height', async () => {
+    holdParts = true;
+    await open({ range: '3d' });
+    await until(() => held.length > 0, 'a first part');
+    // Counting: the live line is not shown yet, but its place is, so that the record below does not move.
+    expect(q('chart-live')).toBeNull();
+    expect(q('chart-live-place')).not.toBeNull();
+    expect(q('chart-live-place').getAttribute('aria-hidden')).toBe('true');
+    // As tall with its Stop button as without it.
+    expect(q('chart-line').classList.contains('min-h-[1.125rem]')).toBe(true);
+  });
+
+  it('holds the place of the values switch out of sight until it shows, after Table', async () => {
+    await open({ range: days(3) });
+    await until(done, 'the count');
+    const place = () => q('chart-top');
+    const table = () => [...el.querySelectorAll('button')].find((b) => b.textContent === 'Table')!;
+    const after = (a: Node, b: Node) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+    expect(place()).not.toBeNull();
+    expect(place().classList.contains('invisible')).toBe(true);
+    expect(place().hasAttribute('inert')).toBe(true);
+    expect(after(table(), place())).toBe(true);
+    expect(after(place(), q('chart-total'))).toBe(true);
+    const before = calls.length;
+    await act(async () => addressStore().set('chart', { by: 'attributes.user.id' }));
+    await until(() => done() && calls.length > before, 'the count by user.id');
+    expect(place().classList.contains('invisible')).toBe(false);
+    expect(place().hasAttribute('inert')).toBe(false);
+    expect(after(table(), place())).toBe(true);
+  });
+
   it('shows the table with plain digits', async () => {
     await open({ range: days(3), zone: 'utc' });
     await until(done, 'the count');

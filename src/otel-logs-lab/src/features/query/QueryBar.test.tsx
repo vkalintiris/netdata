@@ -98,6 +98,10 @@ async function open(search: string) {
           <FieldNamesProvider>
             <TooltipProvider>
               <QueryBar />
+              {/* The list's region, where Escape in a box sends the focus once nothing is left to close. */}
+              <div data-region="list" tabIndex={-1}>
+                <div role="listbox" tabIndex={0} aria-label="Log records" data-testid="list-rows" />
+              </div>
             </TooltipProvider>
           </FieldNamesProvider>
         </StatsProvider>
@@ -254,8 +258,12 @@ describe('QueryBar', () => {
     await key(input(), 'Escape');
     await key(input(), 'Escape');
 
-    await act(async () => (el.querySelector('button[aria-label="Remove the condition on level"]') as HTMLElement).click());
+    const remove = el.querySelector('button[aria-label="Remove the condition on level"]') as HTMLElement;
+    await act(async () => remove.focus());
+    await act(async () => remove.click());
     expect(w()).toEqual(['gte,attributes.http.response.status_code,400']);
+    // The × goes with its chip: the focus goes to the condition box, not to the document.
+    expect(document.activeElement).toBe(input());
   });
 
   it('drops a half-built condition with its ×, and Enter takes a typed value equal to a suggestion', async () => {
@@ -434,6 +442,32 @@ describe('QueryBar', () => {
     await key(input(), 'Escape');
     await key(input(), 'Escape');
     expect([w(), chips()]).toEqual([['not_in,attributes.http.route,/pay,/cart'], ['not_in,attributes.http.route,/pay,/cart']]);
+  });
+
+  it('leaves either box for the list on Escape once nothing is left to close or undo', async () => {
+    await open('&w=in,level,error');
+    const list = el.querySelector('[data-testid=list-rows]');
+    await act(async () => input().focus());
+    await type(input(), 'http');
+    expect(document.querySelector('[data-testid=builder-popup]')).not.toBeNull();
+    await key(input(), 'Escape');
+    expect(document.querySelector('[data-testid=builder-popup]')).toBeNull();
+    expect(document.activeElement).toBe(input());
+    await key(input(), 'Escape');
+    expect(input().value).toBe('');
+    expect(document.activeElement).toBe(input());
+    await key(input(), 'Escape');
+    expect(document.activeElement).toBe(list);
+    expect(w()).toEqual(['in,level,error']);
+
+    const text = el.querySelector('[data-testid=query-text]') as HTMLInputElement;
+    await act(async () => text.focus());
+    await type(text, 'timeout');
+    await key(text, 'Escape');
+    expect(text.value).toBe('');
+    expect(document.activeElement).toBe(text);
+    await key(text, 'Escape');
+    expect(document.activeElement).toBe(list);
   });
 
   it('draws the completion list above the page, outside the chips box', async () => {

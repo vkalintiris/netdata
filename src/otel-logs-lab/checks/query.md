@@ -98,8 +98,10 @@ Everything in sections 1 to 3 is done with the keyboard only: no mouse click aft
      is back in the input.
 3. Press Escape.
    - The list of choices closes; the draft stays. Press Escape again (or click the draft's ×, "Drop this
-     condition"): the draft is dropped and the chip is back unchanged. The address did not change.
-4. Tab to a chip: Enter opens it for editing; Tab to its ×: Enter removes it (a history step).
+     condition"): the draft is dropped and the chip is back unchanged. The address did not change. A third
+     Escape, with nothing left to close or drop, gives the focus to the list (to the services when shown).
+4. Tab to a chip: Enter opens it for editing; Tab to its ×: Enter removes it (a history step), and the focus
+   is in the condition box.
 5. Edit "level is one of error" to "level is one of error, fatal" and press Enter.
    - One chip, in the same place, with both values. Adding "level is one of" again from the empty input
      starts from "error, fatal" (one condition per key and family).
@@ -127,7 +129,7 @@ Everything in sections 1 to 3 is done with the keyboard only: no mouse click aft
    - Now a history step (the question changed); the line reads "Searches every field for “timeout”, ignoring
      case: slower over long ranges."
 5. Type something else and press Escape.
-   - The box returns to `timeout`; nothing is asked.
+   - The box returns to `timeout`; nothing is asked. Escape again gives the focus to the list.
 6. Search for `say "hi" Ünïcode-Größe`, then press Back twice and Forward once.
    - The quotes and letters arrive whole in the address and the line; Back and Forward step through the
      three texts and switch settings in order.

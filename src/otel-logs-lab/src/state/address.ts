@@ -330,6 +330,23 @@ export function changeOf(prev: Address, next: Address): { changed: ParamName[]; 
   return { changed, mode: changed.some((k) => PARAMS[k].history === 'push') ? 'push' : 'replace' };
 }
 
+/** The parameters that make the search: the conditions, the free text and its switches, the range, the order. */
+const SEARCH_PARAMS = ['w', 'q', 'qs', 'qm', 'range', 'order'] as const satisfies readonly ParamName[];
+
+/** Whether the user changed the search. A relative range resolved again (`refresh`) is not a write. */
+export function changesSearch(prev: Address, next: Address): boolean {
+  return SEARCH_PARAMS.some((k) => !paramEquals(k, prev[k] as never, next[k] as never));
+}
+
+/**
+ * Q-D36: a change of the search ends the views over the list ("around" as "similar lines"); they show what
+ * the earlier search led to. A write that opens a view (a saved search with its view) keeps it.
+ */
+export function endingListViews(prev: Address, next: Address): Address {
+  if (next.lv === null || next.lv !== prev.lv || !changesSearch(prev, next)) return next;
+  return { ...next, lv: null, around: null };
+}
+
 /**
  * "Copy link": the address with the range made absolute, so that the receiver asks the same window,
  * and the list anchored where it is.

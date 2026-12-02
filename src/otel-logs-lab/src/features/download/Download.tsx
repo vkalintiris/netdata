@@ -20,7 +20,7 @@ import { downloadController, openDownloadDialog, useDownload, useDownloadDialog,
 import { FIXED_COLUMNS, columnTitle, fileName, MIME, type Column, type Format } from './encode';
 import { capOf, timeLeft } from './run';
 import { CEILINGS, canWriteToDisk, memorySink, pickDiskSink, saveBlob, type Saver, type Sink } from './sinks';
-import { bytesWords, countWords, directionWords, endWords, leftWordsOf, progressWords, wayWords } from './words';
+import { bytesWords, countWords, directionWords, endWords, leftWordsOf, liveCountWords, progressWords, wayWords } from './words';
 
 /** The button in the bar: one width whatever the state; a thin bar under its word shows the progress. */
 export function DownloadButton() {
@@ -169,7 +169,7 @@ function Setup({ controller, save, disk }: { controller: DownloadController; sav
         </p>
         <p data-testid="download-count">
           <span className="font-semibold">Count: </span>
-          {live ? 'not known for the moment you start.' : countWords(total.total, total.done, kind)}
+          {live ? liveCountWords(total.total, total.done, kind) : countWords(total.total, total.done, kind)}
         </p>
         <p>
           <span className="font-semibold">File: </span>
@@ -270,7 +270,7 @@ function Setup({ controller, save, disk }: { controller: DownloadController; sav
           </span>
           <label className="mt-1 flex items-center gap-2">
             <input type="checkbox" checked={exact} onChange={(e) => setExact(e.target.checked)} data-testid="download-exact" />
-            Exact values
+            Exact values (no apostrophe before =, +, - or @)
           </label>
           <span className="text-xs text-muted" data-testid="download-exact-words">
             {exact

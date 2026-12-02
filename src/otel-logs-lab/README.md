@@ -132,6 +132,10 @@ list).
   its rows (the fields panel and similar lines read them while the view is open), and closing the view shows
   the list at the same row and pixel. The hidden list asks nothing by itself (it loads more only when it is
   scrolled); while live, live mode keeps adding new rows to it as it does to a shown list.
+- A change of the search by the user (the conditions, the free text and its switches, the range, the order) or
+  "Show logs" of a service closes the view over the list (`endingListViews` in `src/state/address.ts`).
+- While a record is open, the notice area keeps the tallest height it had, so that a notice that goes does not
+  move the record.
 
 - Each region (`bar`, `query`, `notice`, `chart`, `fields`, `list`, `record`, `services`) is a focus target
   with a name: `focusRegion(name)` (`src/state/frame.ts`) moves the focus there and returns `false` when the

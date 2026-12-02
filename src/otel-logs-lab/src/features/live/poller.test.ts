@@ -483,7 +483,7 @@ describe('the high-rate rule (Q-D25)', () => {
     expect(to - from).toBeGreaterThan(MARGIN_S);
     expect(snap.rate).toBeGreaterThan(5);
     expect(snap.rate).toBeLessThan(20);
-    expect(topLineWords(snap, asOf)?.text).toMatch(/^about 1\d lines a second: showing the newest 500 at each update; add a filter to follow every line$/);
+    expect(topLineWords(snap, asOf)?.text).toMatch(/^about 1\d lines a second: showing the newest 500 at each update; add a filter to see every line$/);
     expect(list.replaced).toHaveLength(1);
     expect(list.rows).toHaveLength(PAGE_ROWS);
     expectRun(list.rows, arrivedNewestFirst(s, clock));
@@ -543,7 +543,7 @@ describe('the high-rate rule (Q-D25)', () => {
     const snap = poller.getSnapshot();
     expect(snap.waiting).toBeGreaterThan(1000);
     expect(topLineWords(snap, asOf)).toEqual({
-      text: expect.stringMatching(/^Newer lines arrived · about \d+ lines a second: showing the newest 500 at each update; add a filter to follow every line$/),
+      text: expect.stringMatching(/^Newer lines arrived · about \d+ lines a second: showing the newest 500 at each update; add a filter to see every line$/),
       action: 'show',
     });
     // Show: the latest page replaces the head, then the list goes to its head.

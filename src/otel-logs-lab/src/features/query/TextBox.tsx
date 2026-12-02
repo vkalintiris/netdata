@@ -5,6 +5,7 @@ import { useState } from 'react';
 import type { TextQuery } from '../../api/wire';
 import { Info } from '../../components/Info';
 import { Truncate } from '../../components/Truncate';
+import { leaveBoxForList } from '../page/useKeyboard';
 import { useShortcuts, type Shortcut } from '../../state/keys';
 
 type Scope = TextQuery['scope'];
@@ -43,7 +44,7 @@ function Switch<T extends string>({ label, value, options, onChange }: { label: 
 
 const TEXT_KEYS: readonly Shortcut[] = [
   { keys: ['Enter'], label: 'Search the text', scope: 'text' },
-  { keys: ['Escape'], label: 'Undo the typing', scope: 'text' },
+  { keys: ['Escape'], label: 'Undo the typing; again: go to the list', scope: 'text' },
 ];
 
 export function TextBox({
@@ -95,9 +96,10 @@ export function TextBox({
             if (e.key === 'Enter') {
               e.preventDefault();
               apply();
-            } else if (e.key === 'Escape' && draft !== null) {
+            } else if (e.key === 'Escape') {
               e.preventDefault();
-              setDraft(null);
+              if (draft !== null) setDraft(null);
+              else leaveBoxForList();
             }
           }}
         />

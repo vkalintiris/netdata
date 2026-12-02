@@ -41,11 +41,17 @@ export class Place {
   }
 }
 
+/**
+ * A place the list dropped because it lies outside the range: by time (said with its time, and the range can
+ * widen to it), or by row id (refused by the plugin; an id is opaque to the page, so no time).
+ */
+export type Outside = { kind: 'outside'; at?: { ns: bigint; place: 'before' | 'after' } };
+
 interface Opened {
   session: ListSession;
   place: Place;
-  /** Said once above the list: an anchor that could not be read. */
-  note: string | null;
+  /** Said once above the list: an anchor that could not be read, or a place outside the range. */
+  note: string | Outside | null;
   /**
    * The rows of the question before, when only its window moved (a relative range resolved anew, as Refresh
    * and live do): shown until this question's first answer arrives, and marked as of their time if it fails.
@@ -57,8 +63,27 @@ interface Opened {
 
 const UNREADABLE = 'The place in the link could not be read; the list opens at its start.';
 
-function open(key: string, query: Query, order: Order, start: Start, before: string | null, note: string | null, range: string): Opened {
-  return { session: new ListSession(key, query, order, start), place: new Place(formatAnchor(start), before), note, range };
+const OUTSIDE_ROW: Outside = { kind: 'outside' };
+
+/** A place by time outside the query's window: the plugin would refuse it, and the list would stay empty. */
+function outsideOf(start: Start, query: Query): Outside | null {
+  if (start.kind !== 'time') return null;
+  const ns = BigInt(start.ns);
+  if (ns < BigInt(query.after) * 1_000_000_000n) return { kind: 'outside', at: { ns, place: 'before' } };
+  if (ns >= BigInt(query.before) * 1_000_000_000n) return { kind: 'outside', at: { ns, place: 'after' } };
+  return null;
+}
+
+/** The plugin refused the start: a row id outside the window (or no longer known). */
+function refusesAnchor(st: PartsView<RowsAcc>['state']): boolean {
+  return st.kind === 'failed' && st.failure.kind === 'rejected' && st.failure.error.code === 'invalid_anchor';
+}
+
+function open(key: string, query: Query, order: Order, start: Start, before: string | null, note: Opened['note'], range: string): Opened {
+  // A place outside the range is dropped: the list opens at its usual end and says why.
+  const outside = outsideOf(start, query);
+  const at = outside ? END : start;
+  return { session: new ListSession(key, query, order, at), place: new Place(formatAnchor(at), before), note: outside ?? note, range };
 }
 
 /** The same conditions, text and order: only the window differs. */
@@ -106,6 +131,7 @@ export function useListSession() {
   const range = useMemo(() => encodeRange(rangeParam), [rangeParam]);
   const key = useMemo(() => `list:${stableStringify({ query, order: own.order })}`, [query, own.order]);
   const [restartAt, setRestartAt] = useState<Start | null>(null);
+  const [restartNote, setRestartNote] = useState<Outside | null>(null);
   const [opened, setOpened] = useState<Opened>(() => {
     const start = parseAnchor(own.anchor);
     return open(key, query, own.order, start ?? END, own.anchor, start ? null : UNREADABLE, range);
@@ -116,7 +142,7 @@ export function useListSession() {
   const external = opened.place.isExternal(own.anchor);
   if (opened.session.key !== key || external || restartAt) {
     let next: Opened;
-    if (restartAt) next = open(key, query, own.order, restartAt, own.anchor, null, range);
+    if (restartAt) next = open(key, query, own.order, restartAt, own.anchor, restartNote, range);
     else if (external) {
       const parsed = parseAnchor(own.anchor);
       next = open(key, query, own.order, parsed ?? END, own.anchor, parsed ? null : UNREADABLE, range);
@@ -135,7 +161,10 @@ export function useListSession() {
     }
     current = next;
     setOpened(next);
-    if (restartAt) setRestartAt(null);
+    if (restartAt) {
+      setRestartAt(null);
+      setRestartNote(null);
+    }
   }
   const { session, place } = current;
 
@@ -158,6 +187,15 @@ export function useListSession() {
     session.consume('bottom', bottom.view, bottom.take);
     session.consume('top', top.view, top.take);
   }, [session, top, bottom, version]);
+
+  // A row id outside the window (a place the list saved while scrolling, after the relative range slid on):
+  // the plugin refuses it, and the list starts again at its usual end.
+  // Set during render (React re-renders at once); the restarted session starts at the end, which is never refused.
+  const anchorRefused = session.start.kind === 'id' && (refusesAnchor(bottom.view.state) || refusesAnchor(top.view.state));
+  if (anchorRefused && !restartAt) {
+    setRestartNote(OUTSIDE_ROW);
+    setRestartAt(END);
+  }
 
   // What the answers say about the query, for the query bar's chips: both walks' searched keys, a refusal.
   const failed = bottom.view.state.kind === 'failed' ? bottom.view : top.view.state.kind === 'failed' ? top.view : bottom.view;
