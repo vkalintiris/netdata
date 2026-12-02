@@ -17,7 +17,7 @@ import { addressStore, useAddressState, useOwnParams } from '../../state/store';
 import { listHandle, type TopLine } from '../list';
 import { hasServiceCondition, pageList } from './adapters';
 import { LivePoller, type LiveSnapshot } from './poller';
-import { announceWords, controlLabel, helpWords, NOT_LIVE_HELP, notLiveWords, topLineWords, type NotLive } from './words';
+import { announceWords, controlLabel, helpWords, NOT_LIVE_HELP, notLiveWords, topLineWords, type Follows, type NotLive } from './words';
 
 const button = 'inline-flex items-center gap-1 rounded border border-line px-2 py-0.5 whitespace-nowrap';
 
@@ -116,6 +116,7 @@ export function LiveControl() {
       narrow={narrow}
       lastNew={snap.lastNew}
       unfiltered={!hasServiceCondition(address.w)}
+      follows={address.main === 'services' ? 'counts' : 'lines'}
       onToggle={() => setOwn({ paused: !own.paused })}
     />
   );
@@ -127,11 +128,13 @@ export interface LiveViewProps {
   narrow: boolean;
   lastNew: number;
   unfiltered: boolean;
+  /** The services view shows no list: live follows only its counts. */
+  follows?: Follows;
   onToggle(): void;
 }
 
 /** What is drawn, from plain inputs. On a narrow window the state is a mark with its words for screen readers. */
-export function LiveView({ notLive, live, narrow, lastNew, unfiltered, onToggle }: LiveViewProps) {
+export function LiveView({ notLive, live, narrow, lastNew, unfiltered, follows = 'lines', onToggle }: LiveViewProps) {
   if (notLive !== null)
     return (
       <span className="inline-flex items-center gap-1 text-xs text-muted" data-testid="live-off">
@@ -142,8 +145,8 @@ export function LiveView({ notLive, live, narrow, lastNew, unfiltered, onToggle 
     );
   return (
     <span className="inline-flex items-center gap-1.5" role="group" aria-label="Live" data-testid="live">
-      <Tooltip content={controlLabel(live)}>
-        <button type="button" className={button} aria-pressed={live} aria-label={controlLabel(live)} aria-keyshortcuts="P" onClick={onToggle} data-testid="live-toggle">
+      <Tooltip content={controlLabel(live, follows)}>
+        <button type="button" className={button} aria-pressed={live} aria-label={controlLabel(live, follows)} aria-keyshortcuts="P" onClick={onToggle} data-testid="live-toggle">
           {live ? <span aria-hidden className="inline-block h-2 w-2 rounded-full bg-accent" /> : <span aria-hidden>||</span>}
           <span className={narrow ? 'sr-only' : ''} data-testid="live-word">
             {live ? 'Live' : 'Paused'}
@@ -151,7 +154,7 @@ export function LiveView({ notLive, live, narrow, lastNew, unfiltered, onToggle 
         </button>
       </Tooltip>
       <Info label="About live">
-        {helpWords(unfiltered).map((p) => (
+        {helpWords(unfiltered, follows).map((p) => (
           <p key={p} className="mb-1 last:mb-0">
             {p}
           </p>

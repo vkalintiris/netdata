@@ -5,6 +5,7 @@ import { useState } from 'react';
 import type { TextQuery } from '../../api/wire';
 import { Info } from '../../components/Info';
 import { Truncate } from '../../components/Truncate';
+import { useShortcuts, type Shortcut } from '../../state/keys';
 
 type Scope = TextQuery['scope'];
 type Match = TextQuery['match'];
@@ -40,6 +41,11 @@ function Switch<T extends string>({ label, value, options, onChange }: { label: 
   );
 }
 
+const TEXT_KEYS: readonly Shortcut[] = [
+  { keys: ['Enter'], label: 'Search the text', scope: 'text' },
+  { keys: ['Escape'], label: 'Undo the typing', scope: 'text' },
+];
+
 export function TextBox({
   text,
   scope,
@@ -55,6 +61,7 @@ export function TextBox({
   searched: boolean;
   refused: string | null;
 }) {
+  useShortcuts(TEXT_KEYS);
   const [draft, setDraft] = useState<string | null>(null);
   // With no text applied the switches change no question, so they wait here instead of adding history steps.
   const [pending, setPending] = useState<{ scope?: Scope; match?: Match }>({});

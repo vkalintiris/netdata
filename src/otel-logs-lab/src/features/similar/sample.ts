@@ -1,8 +1,9 @@
 // The lines similar lines groups: the rows the list held when the view opened, and more loaded on request
-// up to the list's own bound. The view replaces the list (the `listview` slot), so the list unmounts and
-// clears the store of loaded rows: its rows are kept here when the view opens. More lines continue the same
-// walk from the last of them, as the list would load them scrolling on; a view opened from a link (no list
-// before it) walks from the list's end. Nothing runs at import.
+// up to the list's own bound. The list stays mounted under the view, but its rows are taken once, when the
+// view opens: live mode keeps adding rows to the hidden list, and a sample that moved while it is read would
+// move its patterns and the place "load more" continues from. More lines continue the same walk from the last
+// of them, as the list would load them scrolling on; a view opened from a link (no rows taken) walks from the
+// list's end. Nothing runs at import.
 
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { rowsSpec, stableStringify } from '../../api/parts';

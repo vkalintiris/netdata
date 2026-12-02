@@ -46,8 +46,8 @@ export const FOLD_LINES = 8;
 /** A value longer than this is shown whole in a box that lays out only the lines in view. */
 export const BIG_CHARS = 20_000;
 /**
- * A value longer than this gets a copy button instead of the value menu: the menu's label repeats the value
- * whole, and a condition on such a value is not what anyone wants.
+ * A value longer than this also gets "copy the whole value" beside it: the menu's label shows only the value's
+ * start (the shared menu clips it), so the menu is not where one sees what is copied.
  */
 export const MENU_CHARS = 1_000;
 
@@ -597,8 +597,9 @@ async function copyText(text: string, what: string) {
 }
 
 /**
- * A value with the shared menu; long values fold; a value of megabytes opens in a box of its own; a value
- * the plugin cut says so, has no menu (a cut value is not the value) and loads whole on demand.
+ * A value with the shared menu (long ones too: its label is clipped, its actions use the value whole); long
+ * values fold; a value of megabytes opens in a box of its own; a value the plugin cut says so, has no menu (a
+ * cut value is not the value) and loads whole on demand.
  */
 export function ValueLine({
   mkey,
@@ -639,7 +640,7 @@ export function ValueLine({
     <div className="min-w-0" data-testid="value" data-folded={size.long && !isOpen} data-cut={wasCut}>
       {big && isOpen ? (
         <BigText text={value} marks={hl.found.byKey.get(mkey)} termLen={hl.len} current={current} label={`${label}, whole`} />
-      ) : wasCut || value.length > MENU_CHARS ? (
+      ) : wasCut ? (
         <div className="hover:bg-accent/10">{text}</div>
       ) : (
         <ValueMenu fieldKey={fieldKey} value={value} actions={menu}>

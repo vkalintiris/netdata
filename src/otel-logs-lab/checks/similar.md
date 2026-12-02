@@ -74,3 +74,9 @@ Read the console at every step: an error there fails the step.
 2. Tab to "Similar lines", press Enter; Tab through the patterns, press Enter on one; Tab to a line and press
    Enter; Tab to "← Back to the list" and press Enter (or press the browser's Back).
 3. In dark colours, the view reads well.
+
+## 6. Second visit
+
+1. Open similar lines from the list, then "Show these lines in the list" on a pattern.
+   - One history step: the view closes and `body contains <text>` replaces the page's own `body contains`
+     condition, as the line under the button says. Back returns to the view.

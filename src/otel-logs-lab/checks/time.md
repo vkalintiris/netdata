@@ -109,3 +109,12 @@ plugin's clock at `fakenow=1796020496789` (2026-11-30 06:34:56.789 UTC).
 3. Open the same page with `width=400`.
    - The bar stays one row of the same height; what does not fit is cut at the end of its area, never pushed
      to a second row.
+
+## 7. Second visit
+
+1. With `range=1h&zone=utc`, "Go to time" an instant half an hour before the start; choose "Widen the range
+   to include it".
+   - One history step: the range widens (`range=150m`) and the list opens at the instant; one Back returns
+     to `range=1h` with no anchor.
+2. Make the range box cut its label (a narrow window or a long absolute range) and hover it.
+   - The whole range shows in a tooltip; Tab stops on the button only, never on the label inside it.

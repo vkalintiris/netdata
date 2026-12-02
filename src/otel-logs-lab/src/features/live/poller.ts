@@ -10,7 +10,8 @@
 // that mode the newest page replaces the list's head while the list is at its head, so pages of different
 // polls never leave gaps between them nor pile up; while the user reads further down, the list is left alone
 // and only the latest page is kept aside until "Show".
-// After every successful poll the chart's head is counted again over the same margin.
+// After every successful poll the chart's head is counted again over the same margin. Where no list is shown
+// (the services view) nothing is polled: each update only counts the heads again, so that the counts move.
 
 import { PartsRunner, rowsSpec, type Clock, type PartsSnapshot, type RowsAcc } from '../../api/parts';
 import type { Transport } from '../../api/client';
@@ -76,6 +77,8 @@ export type Phase =
   | 'retrying'
   /** Polls fail; live keeps trying at a slower pace. */
   | 'failing'
+  /** The agent refuses the question itself (the query bar says why): asking again cannot help. */
+  | 'refused'
   | 'hidden';
 
 /** `all`: every line, late ones included. `head`: the newest page at each poll (Q-D25). */
@@ -186,6 +189,8 @@ export class LivePoller {
    * find more than a page and switch back to head mode at once.
    */
   private headEnd: number | null = null;
+  /** Seconds: where no list is shown, the end of the last head counted again; `null` while a list is shown. */
+  private headsFrontier: number | null = null;
 
   constructor(private readonly env: PollerEnv) {
     // Counted here so that busy answers and failed attempts count as requests too.
@@ -204,6 +209,7 @@ export class LivePoller {
   getSnapshot = (): LiveSnapshot => this.snap;
 
   setQuestion(q: LiveQuestion): void {
+    if (this.question && this.question.query !== q.query) this.headsFrontier = null;
     this.question = q;
   }
 
@@ -271,6 +277,7 @@ export class LivePoller {
     this.runner.dispose();
     this.hidden = false;
     this.hiddenAt = null;
+    this.headsFrontier = null;
     this.set(INITIAL);
   }
 
@@ -308,11 +315,32 @@ export class LivePoller {
   private tick = (): void => {
     this.timer = null;
     if (!this.enabled || this.hidden || this.inflight) return;
+    if (!this.question) return this.set({ phase: 'starting' });
     const cur = this.env.list.current();
-    if (!cur || !this.question) return this.set({ phase: 'starting' });
+    if (!cur) return this.refreshHeadsOnly();
+    this.headsFrontier = null;
     if (cur.key !== this.seededKey && !this.seed(cur)) return this.set({ phase: 'starting' });
     this.poll();
   };
+
+  /**
+   * No list is shown: the heads of the timelines are counted again from the last one (a minute back, as a
+   * poll would ask), at the pace of the last poll. Nothing is seeded: a list shown again is seeded afresh,
+   * since it reloads from its window without the rows live added before.
+   */
+  private refreshHeadsOnly(): void {
+    const q = this.question!;
+    if (this.seededKey !== null) this.resetQuestionState();
+    const before = Math.floor(this.env.wallNow() / 1000) + 1;
+    const start = this.headsFrontier ?? q.query.before;
+    const from = Math.min(Math.max(start - MARGIN_S, before - q.rangeSeconds), before - 1);
+    this.headsFrontier = before;
+    this.env.refreshHead(from, before, q.rangeSeconds);
+    const intervalMs = Math.max(MIN_INTERVAL_MS, this.snap.intervalMs);
+    // `upToDateAt` speaks of the list's lines, which nothing here read.
+    this.set({ phase: 'waiting', failures: 0, message: null, intervalMs, lastNew: 0, polls: this.snap.polls + 1 });
+    this.schedule(intervalMs);
+  }
 
   /** Takes the list's rows as seen. Needs the list to show its head, or to be empty at its end. */
   private seed(cur: NonNullable<ReturnType<LiveList['current']>>): boolean {
@@ -379,6 +407,12 @@ export class LivePoller {
 
   private endFailed(s: PartsSnapshot<RowsAcc>): void {
     const message = s.state.kind === 'failed' ? s.state.message : null;
+    // A refused question fails the same way every time; a changed question starts afresh (`onList`).
+    if (s.state.kind === 'failed' && s.state.failure.kind === 'rejected') {
+      this.abortPoll();
+      this.set({ phase: 'refused', message, lastTookMs: s.usedMs });
+      return;
+    }
     const base = Math.max(MIN_INTERVAL_MS, INTERVAL_FACTOR * s.usedMs);
     this.abortPoll();
     const failures = this.snap.failures + 1;
@@ -466,6 +500,7 @@ export class LivePoller {
     this.abortPoll();
     this.clearTimer();
     this.resetQuestionState();
+    this.headsFrontier = null;
     this.noticeAt = notice ? this.env.wallNow() : null;
     this.set({ phase: this.enabled && !this.hidden ? 'starting' : this.snap.phase, waiting: 0, mode: 'all', rate: null, message: null, notice, failures: 0 });
     this.env.jumpToNow();

@@ -1,8 +1,11 @@
 // The conditions of the query bar (design 3.2): the chips, and one input that builds a condition from a
 // field name, an operator and values. Everything works from the keyboard: arrows move, Enter picks,
 // Escape cancels, Backspace in an empty input steps back (and from an empty draft edits the last chip).
+// The chips take at most two rows and then scroll inside their box, so that many conditions never push the
+// page down; the completion list is drawn above the page, under the input.
 
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
+import { createPortal } from 'react-dom';
 import { hasNoCompletion, useSuggest, type SuggestView } from '../../api/suggest';
 import type { Condition, SuggestRequest, Window } from '../../api/wire';
 import { Chip } from '../../components/Chip';
@@ -14,6 +17,7 @@ import { encodeCondition } from '../../state/address';
 import {
   chooseField,
   chooseOp,
+  clashWords,
   conditionOf,
   countedOf,
   countedOverflow,
@@ -26,7 +30,6 @@ import {
   missingWords,
   OP_WORDS,
   opOptions,
-  placeCondition,
   stepBack,
   suggestsFor,
   toggleValue,
@@ -36,7 +39,10 @@ import {
 } from './builder';
 import { onOpenConditionBuilder, SERVICE_KEY } from '../../state/actions';
 import { useFieldNames, type FieldNamesView } from '../../state/fieldnames';
+import { useShortcuts, type Shortcut } from '../../state/keys';
 import type { Marks } from '../../state/outcome';
+import { placeCondition } from '../../state/query';
+import { scrollIntoRegion } from '../../lib/scroll';
 import { useCountedValues } from '../../state/stats';
 
 export const SUGGEST_DEBOUNCE_MS = 150;
@@ -50,6 +56,13 @@ function useDebounced<T>(value: T, ms: number): T {
   }, [value, ms]);
   return v;
 }
+
+const QUERY_KEYS: readonly Shortcut[] = [
+  { keys: ['ArrowUp', 'ArrowDown'], label: 'Move between the offered names, operators and values', scope: 'query' },
+  { keys: ['Enter'], label: 'Take the offered item; add the value', scope: 'query' },
+  { keys: ['Backspace'], label: 'In an empty box: step back, or edit the last condition', scope: 'query' },
+  { keys: ['Escape'], label: 'Drop the condition being written', scope: 'query' },
+];
 
 const PLACEHOLDER: Record<Draft['stage'], string> = {
   field: 'Add a condition: type a field name',
@@ -82,8 +95,13 @@ export function ConditionBuilder({
   const [moved, setMoved] = useState<number | null>(null);
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Says that a clash opened the existing condition for editing; it stays until the draft is done.
+  const [notice, setNotice] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
+  const box = useRef<HTMLDivElement>(null);
   const listId = useId();
+
+  useShortcuts(QUERY_KEYS);
 
   const setDraft = (d: Draft, keepMoved = false) => {
     draftRef.current = d;
@@ -134,12 +152,21 @@ export function ConditionBuilder({
   const reset = () => {
     setDraft(EMPTY_DRAFT);
     setEditing(null);
+    setNotice(null);
+  };
+
+  const editClash = (existing: Condition, draftOf: Draft) => {
+    setEditing(existing);
+    setDraft(draftOf);
+    setNotice(clashWords(existing.key));
   };
 
   const commit = (d: Extract<Draft, { stage: 'value' }>, extra?: string | null) => {
     const r = conditionOf(d, extra);
     if ('error' in r) return setError(r.error);
-    setWhere(placeCondition(where, r.condition, editingRef.current));
+    const p = placeCondition(where, r.condition, editingRef.current);
+    if (p.kind === 'clash') return editClash(p.existing, editDraft(p.edited));
+    setWhere(p.where);
     reset();
   };
 
@@ -147,9 +174,12 @@ export function ConditionBuilder({
     const d = draftRef.current;
     if (o.kind === 'field') return setDraft(chooseField(o.path));
     if (o.kind === 'op' && d.stage === 'op') {
-      const { draft: next, editing: e } = chooseOp(d.key, o.op, where);
-      if (e) setEditing(e);
-      setDraft(next);
+      const r = chooseOp(d.key, o.op, where, editingRef.current);
+      if (r.clash && r.editing) editClash(r.editing, r.draft);
+      else {
+        setEditing(r.editing);
+        setDraft(r.draft);
+      }
       // The value is typed next: the input has the focus whether the operator was chosen by key or by click.
       input.current?.focus();
       return;
@@ -163,6 +193,7 @@ export function ConditionBuilder({
   const edit = (c: Condition) => {
     setEditing(c);
     setDraft(editDraft(c));
+    setNotice(null);
     setOpen(true);
     input.current?.focus();
   };
@@ -172,6 +203,7 @@ export function ConditionBuilder({
     () =>
       onOpenConditionBuilder((key) => {
         setEditing(null);
+        setNotice(null);
         setDraft(chooseField(key));
         setOpen(true);
         input.current?.focus();
@@ -234,115 +266,223 @@ export function ConditionBuilder({
   const optionId = (i: number) => `${listId}-o${i}`;
   const editingCode = editing ? encodeCondition(editing) : null;
 
+  // A chip added (or changed in place) is scrolled into the chips' box; the input follows the chips.
+  const codes = where.map(encodeCondition).join('\n');
+  const shownCodes = useRef(codes);
+  useLayoutEffect(() => {
+    const before = new Set(shownCodes.current.split('\n'));
+    shownCodes.current = codes;
+    const added = where.map(encodeCondition).find((c) => !before.has(c));
+    if (added === undefined || !box.current) return;
+    for (const chip of box.current.querySelectorAll<HTMLElement>('[data-chip]')) if (chip.dataset.chip === added) scrollIntoRegion(chip);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `codes` stands for `where`
+  }, [codes]);
+  // While a draft is built, the input stays in view in the chips' box.
+  useLayoutEffect(() => {
+    if (open && input.current) scrollIntoRegion(input.current);
+  }, [open, draft]);
+
+  const place = useListPlace(open, input, box, [draft, where, error, notice]);
+
   return (
-    <div className="relative flex min-w-0 flex-1 flex-wrap items-center gap-1" data-testid="condition-builder">
-      {where.map((c) => {
-        const code = encodeCondition(c);
-        if (code === editingCode) return null;
-        return (
-          <Chip
-            key={code}
-            condition={c}
-            searched={marks.searched.has(c.key)}
-            error={marks.refused.get(code)}
-            onEdit={() => edit(c)}
-            onRemove={() => setWhere(where.filter((x) => x !== c))}
-          />
-        );
-      })}
+    <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+      <div
+        ref={box}
+        className="flex max-h-[3.75rem] min-w-0 flex-1 flex-wrap items-center gap-1 overflow-y-auto"
+        data-testid="condition-builder"
+      >
+        {where.map((c) => {
+          const code = encodeCondition(c);
+          if (code === editingCode) return null;
+          return (
+            <Chip
+              key={code}
+              condition={c}
+              searched={marks.searched.has(c.key)}
+              error={marks.refusals.get(code)}
+              onEdit={() => edit(c)}
+              onRemove={() => setWhere(where.filter((x) => x !== c))}
+            />
+          );
+        })}
 
-      {draft.stage !== 'field' ? (
-        <span className="inline-flex flex-wrap items-center gap-1 rounded border border-dashed border-accent px-1 py-0.5 text-sm" data-testid="draft">
-          <FieldMark path={draft.key} />
-          <span className="font-medium" title={draft.key}>
-            {shortName(draft.key)}
+        {draft.stage !== 'field' ? (
+          <span className="inline-flex flex-wrap items-center gap-1 rounded border border-dashed border-accent px-1 py-0.5 text-sm" data-testid="draft">
+            <FieldMark path={draft.key} />
+            <span className="font-medium" title={draft.key}>
+              {shortName(draft.key)}
+            </span>
+            {draft.stage === 'value' ? <span className="text-muted">{OP_WORDS[draft.op]}</span> : null}
+            {draft.stage === 'value'
+              ? draft.values.map((v, i) => (
+                  <span key={i} className="inline-flex min-w-0 max-w-[16rem] items-center rounded bg-panel px-1">
+                    {v === null ? <span className="italic text-muted">no value</span> : <Truncate text={v} />}
+                    <button
+                      type="button"
+                      className="px-0.5 text-muted"
+                      aria-label={`Take out ${v === null ? 'no value' : v}`}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => setDraft(toggleValue(draftRef.current as Extract<Draft, { stage: 'value' }>, v))}
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))
+              : null}
           </span>
-          {draft.stage === 'value' ? <span className="text-muted">{OP_WORDS[draft.op]}</span> : null}
-          {draft.stage === 'value'
-            ? draft.values.map((v, i) => (
-                <span key={i} className="inline-flex min-w-0 max-w-[16rem] items-center rounded bg-panel px-1">
-                  {v === null ? <span className="italic text-muted">no value</span> : <Truncate text={v} />}
-                  <button
-                    type="button"
-                    className="px-0.5 text-muted"
-                    aria-label={`Take out ${v === null ? 'no value' : v}`}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => setDraft(toggleValue(draftRef.current as Extract<Draft, { stage: 'value' }>, v))}
-                  >
-                    ×
-                  </button>
-                </span>
-              ))
-            : null}
-        </span>
-      ) : null}
+        ) : null}
 
-      <input
-        ref={input}
-        role="combobox"
-        aria-label="Add a condition"
-        aria-expanded={open && options.length > 0}
-        aria-controls={listId}
-        aria-autocomplete="list"
-        aria-activedescendant={open && activeIndex !== null ? optionId(activeIndex) : undefined}
-        data-testid="builder-input"
-        className="min-w-40 flex-1 rounded border border-line bg-panel px-2 py-0.5"
-        placeholder={PLACEHOLDER[draft.stage]}
-        value={draft.text}
-        onChange={(e) => setText(e.target.value)}
-        onKeyDown={onKeyDown}
-        onFocus={() => setOpen(true)}
-        onBlur={() => setOpen(false)}
-      />
-      {draft.stage === 'value' ? (
-        <button type="button" className="rounded border border-line px-2 py-0.5" onMouseDown={(e) => e.preventDefault()} onClick={() => commit(draft)}>
-          {editing ? 'Apply' : 'Add'}
-        </button>
-      ) : null}
+        <input
+          ref={input}
+          role="combobox"
+          aria-label="Add a condition"
+          aria-expanded={open && options.length > 0}
+          aria-controls={listId}
+          aria-autocomplete="list"
+          aria-activedescendant={open && activeIndex !== null ? optionId(activeIndex) : undefined}
+          data-testid="builder-input"
+          className="min-w-40 flex-1 rounded border border-line bg-panel px-2 py-0.5"
+          placeholder={PLACEHOLDER[draft.stage]}
+          value={draft.text}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={onKeyDown}
+          onFocus={() => setOpen(true)}
+          onBlur={() => setOpen(false)}
+        />
+        {draft.stage === 'value' ? (
+          <button type="button" className="rounded border border-line px-2 py-0.5" onMouseDown={(e) => e.preventDefault()} onClick={() => commit(draft)}>
+            {editing ? 'Apply' : 'Add'}
+          </button>
+        ) : null}
+      </div>
       {error ? (
         <span role="alert" className="text-xs text-red-700 dark:text-red-300">
           {error}
         </span>
       ) : null}
+      {/* Said at the top of the list, over the page, so that it moves nothing; and to screen readers. */}
+      <span role="status" className="sr-only">
+        {notice}
+      </span>
 
-      {open ? (
-        <div className="absolute left-0 top-full z-40 mt-1 max-h-80 w-[min(92vw,30rem)] overflow-auto rounded-md border border-line bg-panel p-1 shadow-lg">
-          <ul id={listId} role="listbox" aria-label={PLACEHOLDER[draft.stage]} data-testid="builder-options">
-            {options.map((o, i) =>
-              o.kind === 'heading' ? (
-                <li key={i} role="presentation" className="px-2 pt-1.5 text-xs font-semibold text-muted">
-                  {o.label}
-                </li>
-              ) : (
-                <li
-                  key={i}
-                  id={optionId(i)}
-                  role="option"
-                  aria-selected={i === activeIndex}
-                  data-active={i === activeIndex}
-                  className={`flex cursor-default items-center gap-1.5 rounded px-2 py-0.5 ${i === activeIndex ? 'bg-accent text-accent-fg' : ''}`}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => pick(o)}
-                  title={o.kind === 'field' ? o.path : undefined}
-                >
-                  <OptionContent option={o} services={names.services} />
-                </li>
-              ),
-            )}
-          </ul>
-          <BuilderNote
-            draft={draft}
-            names={names}
-            suggestions={suggestions}
-            zone={zone}
-            empty={options.length === 0}
-            counted={counted !== null}
-            countedMore={counted !== null && draft.stage === 'value' && countedOverflow(counted, draft.text)}
-          />
-        </div>
-      ) : null}
+      {open && place
+        ? createPortal(
+            <div
+              className="fixed z-50 overflow-auto rounded-md border border-line bg-panel p-1 shadow-lg"
+              style={{ left: place.left, top: place.top, width: place.width, maxHeight: place.maxHeight }}
+              data-testid="builder-popup"
+              // The input keeps the focus (and the list stays open) whatever is pressed in the list.
+              onMouseDown={(e) => e.preventDefault()}
+            >
+              {notice ? (
+                <p className="border-b border-line px-2 pb-1 text-xs text-muted" data-testid="builder-notice">
+                  {notice}
+                </p>
+              ) : null}
+              <ul id={listId} role="listbox" aria-label={PLACEHOLDER[draft.stage]} data-testid="builder-options">
+                {groupsOf(options).map((g) => {
+                  const items = g.items.map(([i, o]) => (
+                    <li
+                      key={i}
+                      id={optionId(i)}
+                      role="option"
+                      aria-selected={i === activeIndex}
+                      data-active={i === activeIndex}
+                      className={`flex cursor-default items-center gap-1.5 rounded px-2 py-0.5 ${i === activeIndex ? 'bg-accent text-accent-fg' : ''}`}
+                      onClick={() => pick(o)}
+                      title={o.kind === 'field' ? o.path : undefined}
+                    >
+                      <OptionContent option={o} services={names.services} />
+                    </li>
+                  ));
+                  if (g.heading === null) return items;
+                  // A group with its heading as its name, so that screen readers say the level once.
+                  const headingId = `${listId}-g${g.at}`;
+                  return (
+                    <li key={`g${g.at}`} role="presentation">
+                      <div id={headingId} className="px-2 pt-1.5 text-xs font-semibold text-muted">
+                        {g.heading}
+                      </div>
+                      <ul role="group" aria-labelledby={headingId}>
+                        {items}
+                      </ul>
+                    </li>
+                  );
+                })}
+              </ul>
+              <BuilderNote
+                draft={draft}
+                names={names}
+                suggestions={suggestions}
+                zone={zone}
+                empty={options.length === 0}
+                counted={counted !== null}
+                countedMore={counted !== null && draft.stage === 'value' && countedOverflow(counted, draft.text)}
+              />
+            </div>,
+            document.body,
+          )
+        : null}
     </div>
   );
+}
+
+/** The options split at their headings; options before any heading form a group with none. */
+function groupsOf(options: Option[]): { heading: string | null; at: number; items: [number, Option][] }[] {
+  const out: { heading: string | null; at: number; items: [number, Option][] }[] = [];
+  for (let i = 0; i < options.length; i++) {
+    const o = options[i]!;
+    if (o.kind === 'heading') out.push({ heading: o.label, at: i, items: [] });
+    else {
+      if (out.length === 0) out.push({ heading: null, at: -1, items: [] });
+      out[out.length - 1]!.items.push([i, o]);
+    }
+  }
+  return out;
+}
+
+const POPUP_WIDTH = 480;
+const POPUP_MAX_HEIGHT = 320;
+const EDGE = 8;
+
+interface ListPlace {
+  left: number;
+  top: number;
+  width: number;
+  maxHeight: number;
+}
+
+/**
+ * Where the completion list sits on the page: under the input (kept inside the chips' box when the input is
+ * scrolled out of it), inside the window at any width. Follows scrolling and resizing while open.
+ */
+function useListPlace(open: boolean, input: RefObject<HTMLInputElement | null>, box: RefObject<HTMLDivElement | null>, deps: unknown[]): ListPlace | null {
+  const [place, setPlace] = useState<ListPlace | null>(null);
+  useLayoutEffect(() => {
+    if (!open) return;
+    const measure = () => {
+      const el = input.current;
+      if (!el) return;
+      const r = el.getBoundingClientRect();
+      const b = box.current?.getBoundingClientRect() ?? r;
+      const vw = document.documentElement.clientWidth || window.innerWidth;
+      const vh = window.innerHeight;
+      const width = Math.max(0, Math.min(POPUP_WIDTH, vw - 2 * EDGE));
+      const left = Math.max(EDGE, Math.min(r.left, vw - width - EDGE));
+      const top = Math.min(Math.max(r.bottom, b.top), b.bottom) + 4;
+      const maxHeight = Math.max(120, Math.min(POPUP_MAX_HEIGHT, vh - top - EDGE));
+      setPlace((p) => (p && p.left === left && p.top === top && p.width === width && p.maxHeight === maxHeight ? p : { left, top, width, maxHeight }));
+    };
+    measure();
+    window.addEventListener('resize', measure);
+    window.addEventListener('scroll', measure, true);
+    return () => {
+      window.removeEventListener('resize', measure);
+      window.removeEventListener('scroll', measure, true);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `deps` are what moves the input
+  }, [open, input, box, ...deps]);
+  return open ? place : null;
 }
 
 /** Where a field is found, in words; for the service name, how many services send none (2.6). */
@@ -358,7 +498,8 @@ function OptionContent({ option: o, services }: { option: Option; services: numb
   if (o.kind === 'field')
     return (
       <>
-        <FieldMark path={o.path} />
+        {/* The group's name says the level. */}
+        <FieldMark path={o.path} silent />
         <span className="truncate">{shortName(o.path)}</span>
         <span className="ml-auto shrink-0 text-xs opacity-75">{o.info ? servicesWords(o.path, o.info.services, services) : 'use this path'}</span>
       </>

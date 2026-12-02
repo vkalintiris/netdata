@@ -153,3 +153,25 @@ The list and the statistics publish what their answers say into the shared `stat
    - The chips wrap onto five rows at 700 px (two at full width) and push the chart down by as much; nothing
      runs off the right edge. The shared address (`addressStore().link()`) holds the same conditions in the
      same order.
+
+## 7. Refusals, clashes and many chips (second visit)
+
+1. Open `BASE/?v=1&range=6h&w=regex,attributes.user.id,(`.
+   - The chip reads "user.id matches (" and, in red, "Not a valid regular expression." with an "i" mark; the
+     mark opens the agent's own message. The raw message is not on the chip.
+2. Replace the condition with `body is at least abc` (a link with `w=gte,body,abc`).
+   - The chip says "This field is compared as a number, and the value is not one."
+3. A hand-edited link with an unknown field: `w=in,severity_texts,x`.
+   - The chip says "This field cannot be used in a condition."
+4. With `w=not_in,attributes.http.route,/a`, type `http.route`, Enter, and choose "is one of" by keyboard
+   (Enter). Repeat by clicking "is one of" with the mouse.
+   - The draft opens the existing condition under "is one of" with `/a` kept; its chip leaves the row. At the
+     top of the completion list: "http.route already has a condition of this kind: editing it." Nothing is
+     written until Enter or Apply; Escape gives back the first condition unchanged.
+5. Open a link with ten conditions, at full width and at 700 px (`/checks/narrow.html?width=700&url=…`).
+   - The chips take two rows, then scroll inside their box; the chart does not move down. Scroll the box to
+     its end and type in "Add a condition": the completion list opens over the page, under the input,
+     inside the window. Add an eleventh condition: it is scrolled into view, and the input keeps the focus.
+   - Tab reaches every chip; a chip reached by Tab scrolls into view.
+6. In the field names, each group of the list (Resource attributes, Record attributes, …) is a group named
+   by its heading; screen readers hear the level once, not on every option.

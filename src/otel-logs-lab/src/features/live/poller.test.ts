@@ -346,6 +346,37 @@ describe('the margin, duplicates and the chart', () => {
   });
 });
 
+describe('where no list is shown (the services view)', () => {
+  it('asks no rows and counts the heads again at each update, a minute back from the last, at the same pace', async () => {
+    const s = script({ records: steady(T0 - 120_000, T0 + 30_000, 1000) });
+    const list = new FakeList(s.records.filter((r) => r.arrivalMs <= T0).reverse().map(toLoaded));
+    let shown = false;
+    const shownList: LiveList = { ...list, current: () => (shown ? list.current() : null), loaded: list.loaded, add: list.add, replaceHead: list.replaceHead, goToHead: list.goToHead, subscribe: list.subscribe };
+    const { clock, poller, heads } = setup({ s, list: shownList as FakeList });
+    poller.setEnabled(true);
+    await flush();
+    expect(s.calls).toEqual([]);
+    expect(heads).toEqual([[T0S + 1 - 60, T0S + 1, 3600]]);
+    expect(poller.getSnapshot()).toMatchObject({ phase: 'waiting', upToDateAt: null });
+    await clock.advance(MIN_INTERVAL_MS);
+    expect(heads).toEqual([
+      [T0S + 1 - 60, T0S + 1, 3600],
+      [T0S + 1 - 60, T0S + 3, 3600],
+    ]);
+    await clock.advance(MIN_INTERVAL_MS);
+    expect(heads[2]).toEqual([T0S + 3 - 60, T0S + 5, 3600]);
+    expect(s.calls).toEqual([]);
+
+    // The list shown again: it is seeded afresh and polled as before.
+    shown = true;
+    await clock.advance(MIN_INTERVAL_MS);
+    expect(s.calls).toHaveLength(1);
+    expect(s.calls[0]!.request.query.after).toBe(T0S + 1 - 60);
+    poller.dispose();
+    expect(clock.pending()).toBe(0);
+  });
+});
+
 describe('the heartbeat and reading away from the head', () => {
   it('says "up to date as of" at each poll, counts new lines while away, and goes to the head on Show', async () => {
     const s = script({ records: steady(T0 + 1000, T0 + 60_000, 1000) });
@@ -717,6 +748,31 @@ describe('busy and failures during live', () => {
     await flush();
     expect(poller.getSnapshot()).toMatchObject({ phase: 'waiting', failures: 0, intervalMs: MIN_INTERVAL_MS });
     expect(heads).toHaveLength(1);
+    poller.dispose();
+  });
+});
+
+describe('a refused question', () => {
+  it('stops asking while the agent refuses the query, says so, and starts again for a changed question', async () => {
+    let calls = 0;
+    const refusing: Transport = () => {
+      calls++;
+      return Promise.reject(new ApiError({ kind: 'rejected', error: { code: 'invalid_regex', message: 'bad', at: '/query/where/0/value' } }));
+    };
+    const list = new FakeList();
+    const { clock, poller } = setup({ transport: () => refusing, list });
+    poller.setEnabled(true);
+    await flush();
+    expect(poller.getSnapshot().phase).toBe('refused');
+    expect(topLineWords(poller.getSnapshot(), asOf)).toEqual({ text: 'Live: waiting, because the agent refuses the query (the query bar says why).', failed: true });
+    await clock.advance(60_000);
+    expect(calls).toBe(1);
+
+    // The query changed: the new list wakes live, which asks again.
+    list.key = 'k2';
+    list.notify();
+    await clock.advance(0);
+    expect(calls).toBe(2);
     poller.dispose();
   });
 });
