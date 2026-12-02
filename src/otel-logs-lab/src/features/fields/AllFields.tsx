@@ -15,6 +15,7 @@ import { FieldRow } from './FieldRow';
 import { FIELD_NOTES, GROUP_TITLE, groupNames, serviceScope, servicesInfo, type ListItem } from './model';
 import { OpenedValues } from './OpenedValues';
 import { PartStatus } from './PartStatus';
+import { ServicesMark } from './ServicesMark';
 import { SUGGEST_DEBOUNCE_MS, useDebounced } from './Uncountable';
 import type { PanelActions } from './actions';
 
@@ -92,7 +93,7 @@ export function AllFields({
                   : `Every name was searched for “${t}”.`}
         </div>
       ) : null}
-      <PartStatus view={{ ...view, window, covered }} issueKey={null} verb="listed the fields of" scope="names" testid="names-state" />
+      <PartStatus view={{ ...view, window, covered }} issueKey={null} verb="listed the fields of" scope="names" quietWhenDone={view.truncated} testid="names-state" />
       {items.length > 0 ? (
         <VirtualNames items={items} services={view.services} actions={actions} openHere={openHere} onToggleGroup={toggleGroup} />
       ) : view.parts > 0 && t !== '' ? (
@@ -242,8 +243,7 @@ function NameRow({
         pinned={actions.isPinned(field.key)}
         onToggleOpen={() => actions.toggleOpen(field.key, 'all')}
         onTogglePin={() => actions.togglePin(field.key)}
-        info={info.short}
-        infoTitle={info.long}
+        info={<ServicesMark fieldKey={field.key} short={info.short} long={info.long} every={field.services >= services} />}
       />
       {open ? <OpenedValues fieldKey={field.key} /> : null}
     </div>

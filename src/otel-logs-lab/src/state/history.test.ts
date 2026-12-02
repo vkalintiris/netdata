@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { decodeAddress } from './address';
 import { AddressStore, type AddressHost } from './store';
+import { rowsStore } from './rows';
 
 /** A history of entries with the opener tag, as the browser keeps them. */
 function browser(search = '?v=1') {
@@ -69,5 +70,44 @@ describe('history of opening a record, the around view and views over the list',
     s.set('record', { rec: null, around: null });
     expect(h.at).toBe(1);
     expect(s.get().address).toMatchObject({ rec: null, around: null, lv: null });
+  });
+});
+
+describe('the place in time across a change of the question', () => {
+  // now() is 1,000,000 ms: an hour's range is [-2,600, 1,000) s.
+  const at = (s: number) => `t:${BigInt(s) * 1_000_000_000n + 5n}`;
+
+  it('a change of conditions or text keeps a time anchor; a row anchor becomes its row time', () => {
+    const s = new AddressStore(browser(`?v=1&anchor=${at(500)}`));
+    s.set('query', { w: [{ key: 'level', op: 'in', values: ['error'] }] });
+    expect(s.get().address.anchor).toBe(at(500));
+    s.set('query', { q: 'x' });
+    expect(s.get().address.anchor).toBe(at(500));
+
+    rowsStore().publish('k', [{ row: { id: 'row-1', t: '500000000007' } as never, resource: [] as never, scope: {} as never }]);
+    s.setMany({ list: { anchor: 'row-1' } });
+    s.set('query', { w: [] });
+    expect(s.get().address.anchor).toBe('t:500000000007');
+    rowsStore().clear();
+  });
+
+  it('a row anchor whose time is unknown is dropped by a change of conditions', () => {
+    const s = new AddressStore(browser('?v=1&anchor=gone-row'));
+    s.set('query', { q: 'x' });
+    expect(s.get().address.anchor).toBeNull();
+  });
+
+  it('a change of range keeps the anchor when the new window holds its time, else drops it', () => {
+    const s = new AddressStore(browser(`?v=1&anchor=${at(500)}`));
+    s.set('time', { range: { kind: 'absolute', after: 400, before: 600 } });
+    expect(s.get().address.anchor).toBe(at(500));
+    s.set('time', { range: { kind: 'absolute', after: 600, before: 700 } });
+    expect(s.get().address.anchor).toBeNull();
+  });
+
+  it('a write that sets the anchor itself is not changed', () => {
+    const s = new AddressStore(browser(`?v=1&anchor=${at(500)}`));
+    s.setMany({ time: { range: { kind: 'absolute', after: 0, before: 100 } }, list: { anchor: at(50) } });
+    expect(s.get().address.anchor).toBe(at(50));
   });
 });

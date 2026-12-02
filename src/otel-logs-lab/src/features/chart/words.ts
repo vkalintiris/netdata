@@ -4,7 +4,7 @@
 
 import type { PartState } from '../../api/parts';
 import type { Issue, Seconds, Window } from '../../api/wire';
-import { scopedIssueLines } from '../../lib/coverage';
+import { plural, scopedIssueLines } from '../../lib/coverage';
 import { shortName } from '../../lib/fieldpath';
 import { civil, formatSeconds, zoneLabel, type Zone } from '../../lib/time';
 
@@ -23,7 +23,12 @@ export function spanText(start: Seconds, end: Seconds, zone: Zone): string {
 }
 
 /** What a bar's notes say, for the hover and the table. */
-export function barNotes(b: { partial: boolean; coverage: 'full' | 'part' | 'none'; growing: boolean }, index: number, count: number): string[] {
+export function barNotes(
+  b: { partial: boolean; coverage: 'full' | 'part' | 'none'; growing: boolean },
+  index: number,
+  count: number,
+  lateSeconds: number | null = null,
+): string[] {
   const out: string[] = [];
   if (b.partial) {
     const first = index === 0;
@@ -32,8 +37,20 @@ export function barNotes(b: { partial: boolean; coverage: 'full' | 'part' | 'non
   }
   if (b.coverage === 'none') out.push('not counted yet');
   else if (b.coverage === 'part') out.push('partly counted');
-  if (b.growing) out.push('may still grow');
+  if (b.growing) out.push(growWords(lateSeconds));
   return out;
+}
+
+/**
+ * Why a bar may still grow: the agent accepts records that arrive this long after their own time
+ * (`now − settled_before`), so the count of a bar newer than that is not final, even when nothing late
+ * arrives.
+ */
+export function growWords(lateSeconds: number | null): string {
+  if (lateSeconds === null || lateSeconds <= 0) return 'may still grow: records of this time may still arrive';
+  const h = lateSeconds / 3600;
+  const span = h >= 1 ? plural(Math.round(h), 'hour') : plural(Math.max(1, Math.round(lateSeconds / 60)), 'minute');
+  return `may still grow: the agent still accepts records of this time (up to ${span} late)`;
 }
 
 /** The issues as lines that name the counted range; `uncounted` issues reach the chart only for its own `by`. */

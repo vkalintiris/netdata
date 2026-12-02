@@ -65,17 +65,24 @@ function Slot({ name, probe }: { name: SlotName; probe: boolean }) {
 function ColoursButton() {
   useTheme();
   const [choice, setChoice] = useThemeChoice();
+  const narrow = useNarrow();
   const words = `Colours: ${THEME_WORD[choice]}. Click for ${THEME_WORD[THEME_NEXT[choice]]}.`;
   return (
     <Tooltip content={words}>
       <button
         type="button"
-        className="flex h-7 w-7 shrink-0 items-center justify-center rounded border border-line"
+        className={`flex h-7 shrink-0 items-center justify-center gap-1 rounded border border-line ${narrow ? 'w-7' : 'px-1.5'}`}
         aria-label={words}
         data-testid="colours"
         onClick={() => setChoice(THEME_NEXT[choice])}
       >
         <span aria-hidden>{THEME_ICON[choice]}</span>
+        {/* A word beside the sign where the bar has room; narrow windows keep the sign alone. */}
+        {narrow ? null : (
+          <span aria-hidden className="text-xs">
+            Colours
+          </span>
+        )}
       </button>
     </Tooltip>
   );

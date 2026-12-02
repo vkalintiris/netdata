@@ -1046,7 +1046,10 @@ export function useCountedValues(key: string | null): CountedValues | null {
   return useSyncExternalStore(c.subscribe, read, read);
 }
 
-/** The values of one field; `null` asks nothing. */
-export function useStatsValues(key: string | null): SectionView<MergedValues> {
-  return useSection<MergedValues>(key === null ? null : { values: key });
+/**
+ * The values of one field; `null` asks nothing. `also` adds conditions for this section only (which
+ * services carry a field: the service names under "the field has a value").
+ */
+export function useStatsValues(key: string | null, also?: Condition[]): SectionView<MergedValues> {
+  return useSection<MergedValues>(key === null ? null : { values: key, ...(also && also.length > 0 ? { also } : {}) });
 }

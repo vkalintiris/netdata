@@ -2,10 +2,11 @@
 // starts when the question changes (query, range or order), when the address's anchor is changed by someone
 // else (a link, back and forward, `openListAt` from the chart or "go to time"), or when the list itself asks.
 //
-// The list keeps `anchor` current while the user scrolls. A question changed by the user therefore finds the
-// list's own last anchor in the address: that one is not followed, and the list returns to the end where its
-// order starts (3.9). A zoom (the same conditions and order, a range inside the old one) keeps the rows that
-// fall in the new range, and the row at the top of the view.
+// The list keeps `anchor` current while the user scrolls. A question changed by the user (its conditions,
+// text or range) keeps the place: the address store turns the anchor into its time, or drops it when the new
+// range does not hold it, and the list opens there. A window that only moved (Refresh, live) returns to the
+// end where the order starts (3.9). A zoom (the same conditions and order, a range inside the old one) keeps
+// the rows that fall in the new range, and the row at the top of the view.
 
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { forgetRows, rowsSpec, stableStringify, type RowsAcc } from '../../api/parts';
@@ -15,7 +16,8 @@ import { usePublishOutcome } from '../../state/outcome';
 import { useQuery } from '../../state/query';
 import { rowsStore, type LoadedRow } from '../../state/rows';
 import { searchRests, useListGoesFirst } from '../../state/stats';
-import { useOwnParams } from '../../state/store';
+import { useAddressParam, useOwnParams } from '../../state/store';
+import { encodeRange } from '../../state/address';
 import { END, formatAnchor, parseAnchor, type Start } from './anchor';
 import { ListSession, type Order, type Take } from './session';
 
@@ -49,12 +51,14 @@ interface Opened {
    * and live do): shown until this question's first answer arrives, and marked as of their time if it fails.
    */
   previous?: { rows: readonly LoadedRow[]; asOf: number };
+  /** The range parameter the session was opened under: a window moved under the same range is a refresh. */
+  range: string;
 }
 
 const UNREADABLE = 'The place in the link could not be read; the list opens at its start.';
 
-function open(key: string, query: Query, order: Order, start: Start, before: string | null, note: string | null): Opened {
-  return { session: new ListSession(key, query, order, start), place: new Place(formatAnchor(start), before), note };
+function open(key: string, query: Query, order: Order, start: Start, before: string | null, note: string | null, range: string): Opened {
+  return { session: new ListSession(key, query, order, start), place: new Place(formatAnchor(start), before), note, range };
 }
 
 /** The same conditions, text and order: only the window differs. */
@@ -74,7 +78,7 @@ function previousOf(prev: Opened, query: Query, order: Order): Opened['previous'
   return prev.previous;
 }
 
-function keepFor(prev: Opened, key: string, query: Query, order: Order): Opened | null {
+function keepFor(prev: Opened, key: string, query: Query, order: Order, range: string): Opened | null {
   if (!isZoom(prev.session, query, order)) return null;
   const lo = BigInt(query.after) * 1_000_000_000n;
   const hi = BigInt(query.before) * 1_000_000_000n;
@@ -85,7 +89,7 @@ function keepFor(prev: Opened, key: string, query: Query, order: Order): Opened 
   if (rows.length === 0) return null;
   const top = prev.place.seen !== null && rows.some((r) => r.row.id === prev.place.seen) ? prev.place.seen : rows[0]!.row.id;
   const session = new ListSession(key, query, order, { kind: 'id', id: top }, { keep: { rows, pivot: top } });
-  return { session, place: new Place(top, prev.place.seen), note: null };
+  return { session, place: new Place(top, prev.place.seen), note: null, range };
 }
 
 /** `useParts` for one feeder, with the hand-over of its rows to the window after each part. */
@@ -98,11 +102,13 @@ function useFeeder(request: RowsRequest | null): { view: PartsView<RowsAcc>; tak
 export function useListSession() {
   const query = useQuery();
   const [own, setOwn] = useOwnParams('list');
+  const rangeParam = useAddressParam('range');
+  const range = useMemo(() => encodeRange(rangeParam), [rangeParam]);
   const key = useMemo(() => `list:${stableStringify({ query, order: own.order })}`, [query, own.order]);
   const [restartAt, setRestartAt] = useState<Start | null>(null);
   const [opened, setOpened] = useState<Opened>(() => {
     const start = parseAnchor(own.anchor);
-    return open(key, query, own.order, start ?? END, own.anchor, start ? null : UNREADABLE);
+    return open(key, query, own.order, start ?? END, own.anchor, start ? null : UNREADABLE, range);
   });
 
   // Derived during render, so that rows of an older question are never drawn.
@@ -110,15 +116,19 @@ export function useListSession() {
   const external = opened.place.isExternal(own.anchor);
   if (opened.session.key !== key || external || restartAt) {
     let next: Opened;
-    if (restartAt) next = open(key, query, own.order, restartAt, own.anchor, null);
+    if (restartAt) next = open(key, query, own.order, restartAt, own.anchor, null, range);
     else if (external) {
       const parsed = parseAnchor(own.anchor);
-      next = open(key, query, own.order, parsed ?? END, own.anchor, parsed ? null : UNREADABLE);
+      next = open(key, query, own.order, parsed ?? END, own.anchor, parsed ? null : UNREADABLE, range);
     } else {
-      const kept = keepFor(opened, key, query, own.order);
+      const kept = keepFor(opened, key, query, own.order, range);
+      // The user changed the question: the list stays at its place, which the address store kept or dropped.
+      const changedByUser = own.order === opened.session.order && (range !== opened.range || !sameButWindow(opened.session, query, own.order));
+      const at = changedByUser ? parseAnchor(own.anchor) : null;
       if (kept) next = kept;
+      else if (at && at.kind !== 'end') next = open(key, query, own.order, at, own.anchor, null, range);
       else {
-        next = open(key, query, own.order, END, own.anchor, null);
+        next = open(key, query, own.order, END, own.anchor, null, range);
         const previous = previousOf(opened, query, own.order);
         if (previous) next.previous = previous;
       }

@@ -11,7 +11,9 @@ Read the browser console at every step: an error there fails the step.
 
 1. Open `BASE/?v=1&H` and wait for the list.
    - The panel shows three sections: "Pinned", "Fields of the N loaded rows" (N is the number of rows
-     the list holds), and a folded "All fields in the files of the range".
+     the list holds). Above them, under the filter, a switch "Loaded rows | All of the range" with "Loaded
+     rows" pressed; "All of the range" shows "All fields in the files of the range" in place of the loaded
+     rows' fields (Pinned stays). The choice is kept in this browser: a reload keeps it.
    - Pinned shows, in order: `level`, `service.name`, then `host.name`, `k8s.namespace.name`, `k8s.pod.name`,
      `k8s.container.name` (the fake has them). Each has its level mark (R, ·) and a share such as "100%".
    - Under `level` one line reads "derived: from the severity number, else the severity text".
@@ -84,10 +86,10 @@ Read the browser console at every step: an error there fails the step.
 1. Open `BASE/?v=1&H`, scroll the panel down to a field near the end of "Fields of the N loaded rows" and click
    it.
    - Its values open right under it, where you clicked; nothing moves to the top; the panel does not jump.
-2. Show "All fields", scroll down to the Body group and open a field there.
+2. Press "All of the range", scroll down to the Body group and open a field there.
    - Its values open under its row inside the long list; rows below it move down; scrolling on keeps every
      row in place.
-3. Scroll with the mouse wheel over the panel from the top to the end of "All fields".
+3. Scroll with the mouse wheel over the panel from the top to the end of the list of all fields.
    - There is one scroll bar, the panel's. No list scrolls inside it.
 4. Open `BASE/?v=1&H&open=attributes.nope`.
    - Under Pinned: "Opened, not in the lists below:" with `nope` and its state.
@@ -95,7 +97,7 @@ Read the browser console at every step: an error there fails the step.
    `app.config.k123`.
    - With room, names are whole. In a narrow panel a cut name ends with "…", and hovering it shows the whole
      path.
-6. Open `BASE/?v=1&H&pin=level` and show All fields; find `service.name` in Resource.
+6. Open `BASE/?v=1&H&pin=level` and press "All of the range"; find `service.name` in Resource.
    - It reads "1 unnamed" (tooltip: "one service sends records without a service name") or "all", never
      "35/36".
 
@@ -127,21 +129,24 @@ Read the browser console at every step: an error there fails the step.
    - The field shows the counts of the first part, then "failed: …" with Retry.
 3. Open `BASE/?v=1&F&fake=busy&open=level`.
    - The field reads "waiting: the plugin is busy (attempt 1)", then counts (the chart's words).
-4. Open "All fields" in each of the three: the names part shows the same states in its own words
+4. Press "All of the range" in each of the three: the names part shows the same states in its own words
    ("listed the fields of the newest …", "failed: …", "waiting: …").
 
 ## 7. All fields in the files of the range
 
-1. Open `BASE/__fake/counts?reset=1`, then `BASE/?v=1&F`, and click "All fields in the files of the range".
+1. Open `BASE/__fake/counts?reset=1`, then `BASE/?v=1&F`, and press "All of the range" at the top of the panel.
    - One `fields` request (counts: `fields.first` 1; in development React may abort and resend the first).
    - "N fields in the files of 36 services; ordered by how many services carry them."
+   - "2/36" beside a field: hovering it or Tab to it says which services carry it ("in 2 of 36 services:
+     frontend, gateway"), counted when first hovered (one `stats` request with `<field> is not [no value]`).
+   - A list that is cut ("Not every name is listed …") is not called "complete" beside it.
    - Groups "Resource", "Scope", "Attributes", "Body", "Record", each with its count; rows show
      "14/36" (a screen reader and the tooltip say "in 14 of 36 services").
 2. Click "Resource" to fold it; click again to unfold.
 3. Type `route` in "Filter fields by name".
    - All fields lists `http.route` (and any other name containing "route"); "M of N fields match"; no new
      `fields` request. The loaded rows' section is filtered the same way.
-4. Open `BASE/?v=1&F&fake=wide` and show All fields.
+4. Open `BASE/?v=1&F&fake=wide` and press "All of the range".
    - Hundreds of `app.config.k…` and `feature.flag.f…` names; scrolling the list stays smooth and every row
      drawn is in place (the list is virtual).
 5. Add a condition on the service (`service.name is one of` two services through the query bar).
@@ -151,7 +156,7 @@ Read the browser console at every step: an error there fails the step.
 
 ## 7b. More names than one answer lists, and long names
 
-1. On an agent whose range holds more than 20,000 names (the day of `qd`), show All fields.
+1. On an agent whose range holds more than 20,000 names (the day of `qd`), press "All of the range".
    - "Not every name is listed: some files hold more names than one answer gives (20,000). Type part of a
      name above to search them all."
 2. Type part of a name that is not among those listed.

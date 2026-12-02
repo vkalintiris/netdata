@@ -33,12 +33,22 @@ export function linkUrl(search: string, loc: Pick<Location, 'origin' | 'pathname
   return `${loc.origin}${loc.pathname}${search}`;
 }
 
-/** Writes `text` to the clipboard; false when the browser refuses or has no clipboard. */
-export async function copyText(text: string): Promise<boolean> {
+/** A clipboard write that has not settled by then is taken as refused (seen: a write that never settles). */
+export const COPY_WAIT_MS = 2000;
+
+/** Writes `text` to the clipboard; false when the browser refuses, has no clipboard, or does not answer. */
+export async function copyText(text: string, waitMs = COPY_WAIT_MS): Promise<boolean> {
   try {
     if (!navigator.clipboard) return false;
-    await navigator.clipboard.writeText(text);
-    return true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<boolean>((r) => (timer = setTimeout(() => r(false), waitMs)));
+    const done = navigator.clipboard.writeText(text).then(
+      () => true,
+      () => false,
+    );
+    const ok = await Promise.race([done, late]);
+    clearTimeout(timer);
+    return ok;
   } catch {
     return false;
   }

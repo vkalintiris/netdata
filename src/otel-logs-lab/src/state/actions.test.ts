@@ -91,6 +91,13 @@ describe('named actions', () => {
 });
 
 describe('named actions, round 4', () => {
+  it('logs of a service: a place kept from an earlier look at the logs is dropped', () => {
+    at('?v=1&main=services&anchor=t:1700000000000000000');
+    showServiceLogs('checkout');
+    expect(address().main).toBe('logs');
+    expect(address().anchor).toBeNull();
+  });
+
   it('logs of a service: the logs view and the service condition in one history step', () => {
     at('?v=1&main=services&w=in,level,error');
     modes = [];

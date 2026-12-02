@@ -9,14 +9,14 @@ import type { RowsAcc } from '../../api/parts';
 import type { PartsView } from '../../api/useParts';
 import { parseNanos } from '../../api/wire';
 import { ValueMenu } from '../../components/ValueMenu';
-import { precisionAmong, zoneLabel } from '../../lib/time';
+import { formatNanos, precisionAmong, zoneLabel, type Zone } from '../../lib/time';
 import { mergeIssues } from '../../api/parts';
 import { plural, scopedIssueLines } from '../../lib/coverage';
 import { SERVICE_KEY, rowText, valuesOrNone, type CopyShape } from '../../lib/row';
 import { openListAt, openRecord, searchAllFields } from '../../state/actions';
 import { useShortcuts, type Shortcut } from '../../state/keys';
 import { announce } from '../../state/announce';
-import { rowsStore } from '../../state/rows';
+import { rowsStore, type LoadedRow } from '../../state/rows';
 import { useAddressParams } from '../../state/store';
 import { useDensity } from '../page';
 import { listHandle, useTopLine, type TopLine } from './controller';
@@ -24,7 +24,7 @@ import { LineRow, TableHeader, TableRow } from './Rows';
 import { isAtRest } from './session';
 import { highlightOf } from './text';
 import { useListSession } from './useListSession';
-import { parseAnchor } from './anchor';
+import { formatAnchor, markerIndex, parseAnchor, precisionOf, type Start } from './anchor';
 import { edgeWords, instant, type EdgeWords } from './words';
 import type { Side } from './window';
 
@@ -132,6 +132,32 @@ function lineOf(words: EdgeWords | null, view: PartsView<RowsAcc>): TopLine | nu
           ? { label: 'Retry', run: view.retry }
           : undefined;
   return action ? { text: words.words, failed: words.failed, action } : { text: words.words, failed: words.failed };
+}
+
+/** The thin line where the asked time lies: not a row (not selectable, not counted, not copied). */
+function TimeMarker({ text, title }: { text: string; title: string }) {
+  return (
+    <div className="flex select-none items-center gap-2 px-2 py-0.5 text-[11px] text-accent" data-testid="time-marker" title={title}>
+      <span aria-hidden className="h-px flex-1 bg-accent/60" />
+      <span>{text}</span>
+      <span aria-hidden className="h-px flex-1 bg-accent/60" />
+    </div>
+  );
+}
+
+/** The marker of a list opened at a time, and the row index it goes before (`rows.length`: after the last). */
+function timeMarker(start: Start, rows: readonly LoadedRow[], order: 'newest' | 'oldest', zone: Zone): { index: number; text: string; title: string } | null {
+  if (start.kind !== 'time' || rows.length === 0) return null;
+  const ns = parseNanos(start.ns);
+  const times: bigint[] = [];
+  for (const r of rows) times.push(parseNanos(r.row.t));
+  // The end of a span (a bar of the chart opens the list at its last nanosecond) reads as the whole second
+  // it ends at: the place between the two instants is the same.
+  const shown = (ns + 1n) % 1_000_000_000n === 0n ? ns + 1n : ns;
+  const ms = Number(shown / 1_000_000n);
+  const text = `${formatNanos(shown, zone, { date: false, precision: precisionOf(shown) })} is here`;
+  const title = `The time asked: ${formatNanos(shown, zone, { precision: precisionOf(shown) })} ${zoneLabel(zone, ms)}`;
+  return { index: markerIndex(ns, times, order), text, title };
 }
 
 export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
@@ -256,7 +282,10 @@ export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
       const item = v.getVirtualItemForOffset((v.scrollOffset ?? 0) + scrollMargin);
       if (!item || session.window.size === 0) return;
       const atStart = item.index === 0 && session.window.ends.top;
-      ls.writeAnchor(atStart ? null : String(item.key));
+      // At the place it opened at, a list opened at a time keeps that time (not the row there): a change of
+      // conditions then keeps the asked time, and its marker.
+      const atAskedTime = session.start.kind === 'time' && String(item.key) === session.pivot;
+      ls.writeAnchor(atStart ? null : atAskedTime ? formatAnchor(session.start) : String(item.key));
     };
     writeAnchorLater.current = () => {
       if (anchorTimer.current) clearTimeout(anchorTimer.current);
@@ -282,8 +311,31 @@ export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
   // A list opened at an anchor shows that row at the top, whatever arrived above it first. A scroll command
   // aims at an index, so nothing loads (and moves the indexes) until the row is in view.
   const revealed = useRef<unknown>(null);
+  // Until the user moves the view, it stays on the row it opened at: rows still arriving above it (a second
+  // page of the walk above) would otherwise leave the view on whatever row now has its index.
+  const revealedAt = useRef<number | null>(null);
+  const userMoved = useRef(false);
+  useEffect(() => {
+    userMoved.current = false;
+    revealedAt.current = null;
+    if (!scroller) return;
+    const moved = () => (userMoved.current = true);
+    const events = ['wheel', 'touchmove', 'keydown', 'pointerdown'] as const;
+    for (const e of events) scroller.addEventListener(e, moved, { passive: true });
+    return () => {
+      for (const e of events) scroller.removeEventListener(e, moved);
+    };
+  }, [scroller, session]);
   useLayoutEffect(() => {
-    if (revealed.current === session || session.pivot === null) return;
+    if (session.pivot === null) return;
+    if (revealed.current === session) {
+      const at = session.window.indexOf(session.pivot);
+      if (userMoved.current || at === null || at === revealedAt.current) return;
+      revealedAt.current = at;
+      reading.current = null;
+      virtualizer.scrollToIndex(at, { align: 'start' });
+      return;
+    }
     const i = session.window.indexOf(session.pivot);
     if (i === null) return;
     const r = virtualizer.range;
@@ -291,6 +343,7 @@ export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
     if (i === 0 && !session.topStarted) return;
     if (i === 0 || (r && i >= r.startIndex && i <= r.endIndex)) {
       revealed.current = session;
+      revealedAt.current = i;
       return;
     }
     reading.current = null;
@@ -552,6 +605,7 @@ export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
   const pausedEmpty = !stale && rows.length === 0 && bottom.state.kind === 'counting' && bottom.state.waiting !== null;
   const offerAll = !!text && text.value !== '' && text.scope === 'body' && (empty || pausedEmpty);
   const anchorNote = session.anchorGone ? 'The record of this link no longer exists; the list opens where it was.' : ls.note;
+  const marker = timeMarker(session.start, rows, session.order, zone);
   const firstMs = rows[0] ? Number(parseNanos(rows[0].row.t) / 1_000_000n) : session.query.before * 1000;
 
   return (
@@ -664,7 +718,9 @@ export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
                     <span aria-hidden className="h-px flex-1 bg-line" />
                   </div>
                 ) : null}
+                {marker && marker.index === it.index ? <TimeMarker text={marker.text} title={marker.title} /> : null}
                 {table ? <TableRow {...look} cols={cols} /> : <LineRow {...look} />}
+                {marker && marker.index === rows.length && it.index === rows.length - 1 ? <TimeMarker text={marker.text} title={marker.title} /> : null}
               </div>
             );
           })}
