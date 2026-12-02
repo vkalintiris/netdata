@@ -2,6 +2,7 @@
 // and the download are made from the same rows, so they cannot disagree.
 
 import type { Window } from '../../api/wire';
+import { guardFormula } from '../../lib/csv';
 import { formatSeconds, offsetSeconds, zoneLabel, type Zone } from '../../lib/time';
 import { clockEdges, type Edge } from './grid';
 import type { ChartModel } from './model';
@@ -129,7 +130,7 @@ export function tableHeader(model: ChartModel): string[] {
 function cell(v: string | number | null): string {
   if (v === null) return '';
   // A series name is a field's value: one that starts like a formula is not run by a spreadsheet.
-  const s = typeof v === 'string' && /^[=+\-@\t\r]/.test(v) ? `'${v}` : String(v);
+  const s = typeof v === 'string' ? guardFormula(v) : String(v);
   return /[",\n\r]/.test(s) || s !== s.trim() ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
