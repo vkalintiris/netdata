@@ -25,6 +25,8 @@ describe('the frame, operated from outside', () => {
 describe('panel widths', () => {
   it('keeps a width within bounds and in this browser', async () => {
     const { PANEL_BOUNDS, panelWidth, setPanelWidth } = await import('./frame');
+    // The fields panel opens 280 px wide: real field names do not fit its 200 px minimum.
+    expect(panelWidth('fields')).toBe(280);
     setPanelWidth('fields', 10_000);
     expect(panelWidth('fields')).toBe(PANEL_BOUNDS.fields.max);
     setPanelWidth('record', 1);

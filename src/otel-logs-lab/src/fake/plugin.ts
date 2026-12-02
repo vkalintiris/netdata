@@ -1029,7 +1029,7 @@ function suggest(ds: Dataset, ctx: FakeContext, body: SuggestBody): SuggestAnswe
 function record(ds: Dataset, ctx: FakeContext, body: { id?: unknown }): RecordAnswer {
   if (typeof body.id !== 'string') throw new BadRequest('invalid_request', 'id is required', '/id');
   const p = parseId(body.id);
-  if (!p) throw new BadRequest('invalid_id', 'not a record id', '/id');
+  if (!p) throw new BadRequest('invalid_id', '`id` is not the identity of a record', '/id');
   const hour = Math.floor(tSecOf(p.t) / 3600);
   const { first, last } = ds.hours(ctx.nowMs);
   if (hour < first || hour > last || p.svc >= ds.services.length || fileGone(ds, ctx, p)) return { gone: true };

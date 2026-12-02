@@ -1,6 +1,7 @@
-// What a row is made of, in words (design 3.5): its service, its text message or else its pairs (the body's
-// leaves in stored order, then the attributes), the values at a path, and the text a copied row becomes.
-// One copy for the list, similar lines and download.
+// What a row is made of, in words (design 3.5): its service, its message (a text body, or a map body's
+// leaf named like a message) or else its pairs (the body's leaves in stored order, then the attributes),
+// the values at a path, and the text a copied row becomes. One copy for the list, the view around a
+// record, similar lines and download.
 
 import { parseNanos, type Pair, type Row } from '../api/wire';
 import type { LoadedRow } from '../state/rows';
@@ -16,12 +17,54 @@ export function serviceOf(lr: LoadedRow): string | null {
   return null;
 }
 
-/** The record's text message: a text body that is not empty. */
-export function messageOf(row: Row): string | null {
-  return row.body !== undefined && row.body !== '' ? row.body : null;
+/** The last segments of a body leaf that make it the message of a map body (build.md, 2026-12-02). */
+const MESSAGE_LEAVES = new Set(['message', 'msg', 'text']);
+
+/** The depth of a body leaf: `body.text` is 1, `body.commit.record.text` is 3. */
+function depthOf(path: string): number {
+  let n = 0;
+  for (let i = 0; i < path.length; i++) if (path[i] === '.') n++;
+  return n;
 }
 
-/** The pairs of a record without a text message: the body's leaves in stored order, then the attributes. */
+/** Whether a body leaf is named `message`, `msg` or `text` (an array's item counts: `lines[].text`). */
+function isMessageLeaf(path: string): boolean {
+  if (!path.startsWith('body.')) return false;
+  const last = path.slice(path.lastIndexOf('.') + 1).replace(/\[\]$/, '');
+  return MESSAGE_LEAVES.has(last);
+}
+
+/**
+ * The record's message and the field it comes from: a text body that is not empty (`body`); for a map
+ * body, its shallowest leaf named `message`, `msg` or `text` that is not empty, the first in record order
+ * among equals. One fixed rule, so the list, similar lines, the view around a record and the download agree.
+ * `nth` is the place of the value among the record's values at `key` (an array's leaf has several).
+ */
+export function messageFieldOf(row: Row): { key: string; nth: number; text: string } | null {
+  if (row.body !== undefined && row.body !== '') return { key: 'body', nth: 0, text: row.body };
+  let best: { key: string; nth: number; text: string } | null = null;
+  let bestDepth = Infinity;
+  const seen = new Map<string, number>();
+  for (const [k, v] of row.fields) {
+    if (!isMessageLeaf(k)) continue;
+    const nth = seen.get(k) ?? 0;
+    seen.set(k, nth + 1);
+    if (v === '') continue;
+    const d = depthOf(k);
+    if (d < bestDepth) {
+      best = { key: k, nth, text: v };
+      bestDepth = d;
+    }
+  }
+  return best;
+}
+
+/** The record's message (`messageFieldOf`), or `null` when it has none. */
+export function messageOf(row: Row): string | null {
+  return messageFieldOf(row)?.text ?? null;
+}
+
+/** The pairs of a record without a message: the body's leaves in stored order, then the attributes. */
 export function pairsOf(row: Row): Pair[] {
   const body: Pair[] = [];
   const attrs: Pair[] = [];

@@ -347,7 +347,9 @@ export class Dataset {
     let body: string | undefined;
     const isError = level === 'error' || level === 'fatal';
     if (s.style === 'map') {
-      fields.push(['body.msg', fill(pick(rng, MESSAGES[msgLevel]!))]);
+      // Half of the map services name their message leaf `msg` (the row's message); the others do not, so
+      // their rows show pairs, as a map body without such a leaf does on the plugin.
+      fields.push([s.idx % 6 === 2 ? 'body.msg' : 'body.summary', fill(pick(rng, MESSAGES[msgLevel]!))]);
       fields.push(['body.user.name', pick(rng, ['ana', 'bo', 'chen', 'dara', 'eli', 'fay', 'gus', 'hana'])]);
       fields.push(['body.user.id', vars.user]);
       fields.push(['body.request.method', pick(rng, ['GET', 'POST', 'PUT', 'DELETE'])]);

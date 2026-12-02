@@ -35,8 +35,8 @@ Read the console at every step: an error there fails the step.
      "The list shows the lines whose body contains “…”."; `history.length` grew by one.
 7. Press Back.
    - The view returns, without the condition, with the sample as large as it was.
-8. Click a pattern of field names ("msg=<*> …"), if one is listed.
-   - "Show these lines in the list" is disabled, and the sentence says these records have no text message,
+8. Click a pattern of field names ("summary=<*> …"), if one is listed.
+   - "Show these lines in the list" is disabled, and the sentence says these records have no message,
      so no condition can pick them: open the lines one by one.
 
 ## 2. More lines, up to the list's bound

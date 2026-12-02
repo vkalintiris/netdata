@@ -9,7 +9,7 @@ import { LevelMark } from '../../components/LevelMark';
 import { shortName } from '../../lib/fieldpath';
 import { formatNanos, zoneLabel, type Zone } from '../../lib/time';
 import type { LoadedRow } from '../../state/rows';
-import { SERVICE_KEY, messageOf, pairsOf, serviceOf, valuesOrNone } from '../../lib/row';
+import { SERVICE_KEY, messageFieldOf, pairsOf, serviceOf, valuesOrNone } from '../../lib/row';
 import { clip, pairsWithin, searches, segments, type Highlight } from './text';
 import { Truncate } from '../../components/Truncate';
 
@@ -136,12 +136,13 @@ function Flags({ p }: { p: RowLook }) {
 export const LineRow = memo(function LineRow(p: RowLook) {
   const { row } = p.lr;
   const service = serviceOf(p.lr);
-  const message = messageOf(row);
+  const message = messageFieldOf(row);
   const v = slotter(p.slot);
   const text = p.wrap ? 'line-clamp-3 whitespace-pre-wrap break-words' : 'truncate whitespace-nowrap';
   let body: ReactNode;
   if (message !== null) {
-    body = v('body', 0, <Marked value={clip(message, p.budget)} hl={p.hl && searches(p.hl, 'body') ? p.hl : null} />);
+    // A map body's message leaf keeps its own path, so the value menu acts on that field.
+    body = v(message.key, message.nth, <Marked value={clip(message.text, p.budget)} hl={p.hl && searches(p.hl, message.key) ? p.hl : null} />);
   } else {
     const { shown, more } = pairsWithin(pairsOf(row), p.budget);
     const seen = new Map<string, number>();

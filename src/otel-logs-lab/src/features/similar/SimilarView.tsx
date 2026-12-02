@@ -11,7 +11,8 @@ import { LevelMark } from '../../components/LevelMark';
 import { TimeText } from '../../components/TimeText';
 import { ValueMenu } from '../../components/ValueMenu';
 import { num, plural } from '../../lib/coverage';
-import { messageOf, messageText, SERVICE_KEY, serviceOf } from '../../lib/row';
+import { messageFieldOf, messageText, SERVICE_KEY, serviceOf } from '../../lib/row';
+import { shortName } from '../../lib/fieldpath';
 import type { Zone } from '../../lib/time';
 import { closeListViewAddingCondition, openListView, openRecord } from '../../state/actions';
 import { notify } from '../../state/announce';
@@ -77,11 +78,12 @@ export function SimilarView() {
       <SampleLine sample={sample} n={n} />
       <p className="text-xs text-muted">
         A pattern is a message&apos;s first line with its numbers, ids, addresses, times, quoted text and long tokens replaced by
-        placeholders; a record without a text message is grouped by the names of its fields.
+        placeholders. The message is a text body, or the body&apos;s field named message, msg or text; a record without one is
+        grouped by the names of its fields.
       </p>
       {n > 0 ? <GroupList groups={grouping.groups} total={n} zone={zone} selected={selected} onSelect={setSelected} /> : null}
       {chosen ? (
-        <GroupRows group={chosen} total={n} zone={zone} byId={byId} replaces={replacedCondition(w)} onClose={() => setSelected(null)} />
+        <GroupRows group={chosen} total={n} zone={zone} byId={byId} where={w} onClose={() => setSelected(null)} />
       ) : null}
     </div>
   );
@@ -241,13 +243,18 @@ function GroupLine({
 }
 
 /** What "show these lines" does for a pattern, in words, or why it cannot. */
-export function showWords(group: PatternGroup, replaces: Condition | null): { text: string | null; words: string } {
-  const message = messageOf(group.example.row);
-  const text = fixedText(group.pattern, message);
-  if (message === null) return { text, words: 'These records have no text message: no condition can pick a pattern of field names. Open the lines below one by one.' };
-  if (text === null) return { text, words: 'This pattern has no fixed words to search for. Open the lines below one by one.' };
-  const replaced = replaces && 'value' in replaces ? ` It replaces the condition “body contains ${replaces.value}”.` : '';
-  return { text, words: `Shows the lines of the range with the condition “body contains ${text}”: these, and any other line with those words.${replaced}` };
+export function showWords(group: PatternGroup, where: readonly Condition[]): { condition: Condition | null; words: string } {
+  const message = messageFieldOf(group.example.row);
+  if (message === null) return { condition: null, words: 'These records have no message: no condition can pick a pattern of field names. Open the lines below one by one.' };
+  const text = fixedText(group.pattern, message.text);
+  if (text === null) return { condition: null, words: 'This pattern has no fixed words to search for. Open the lines below one by one.' };
+  const name = shortName(message.key);
+  const replaces = replacedCondition(where, message.key);
+  const replaced = replaces && 'value' in replaces ? ` It replaces the condition “${name} contains ${replaces.value}”.` : '';
+  return {
+    condition: linesCondition(message.key, text),
+    words: `Shows the lines of the range with the condition “${name} contains ${text}”: these, and any other line with those words.${replaced}`,
+  };
 }
 
 function GroupRows({
@@ -255,14 +262,14 @@ function GroupRows({
   total,
   zone,
   byId,
-  replaces,
+  where,
   onClose,
 }: {
   group: PatternGroup;
   total: number;
   zone: Zone;
   byId: ReadonlyMap<string, LoadedRow>;
-  replaces: Condition | null;
+  where: readonly Condition[];
   onClose: () => void;
 }) {
   const parentRef = useRef<HTMLDivElement>(null);
@@ -274,7 +281,7 @@ function GroupRows({
     overscan: 12,
     initialRect: { width: 600, height: 240 },
   });
-  const { text, words } = showWords(group, replaces);
+  const { condition, words } = showWords(group, where);
   return (
     <section className="flex max-h-[45%] min-h-0 shrink-0 flex-col gap-1" aria-label="Lines of the pattern" data-testid="similar-rows">
       <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -287,13 +294,13 @@ function GroupRows({
         <button
           type="button"
           className="rounded border border-line px-1.5 disabled:opacity-50"
-          disabled={text === null}
+          disabled={condition === null}
           onClick={() => {
-            if (text === null) return;
-            // Two `contains` conditions on the body cannot be combined: the pattern's text replaces the page's,
+            if (condition === null || !('value' in condition)) return;
+            // Two `contains` conditions on one field cannot be combined: the pattern's text replaces the page's,
             // as the line under the button says.
-            closeListViewAddingCondition(linesCondition(text), 'replace');
-            notify(`The list shows the lines whose body contains “${text}”.`);
+            closeListViewAddingCondition(condition, 'replace');
+            notify(`The list shows the lines whose ${shortName(condition.key)} contains “${condition.value}”.`);
           }}
           data-testid="similar-show"
         >

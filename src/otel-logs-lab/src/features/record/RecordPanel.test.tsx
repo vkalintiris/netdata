@@ -227,6 +227,16 @@ describe('the record panel', () => {
     expect(q('record-gone')!.textContent).toContain('no longer exists');
   });
 
+  it('says a link whose record id cannot be read names no record, without a Retry that cannot help', async () => {
+    await open({ rec: 'not-an-id' });
+    await until(() => q('record-bad-id') !== null, 'the words');
+    expect(q('record-bad-id')!.textContent).toBe(
+      'This link does not name a record: its record id is not one the agent can read. Check that the whole link was copied.',
+    );
+    expect(button('Retry')).toBeFalsy();
+    expect(callsOf('record')).toEqual([{ op: 'record', id: 'not-an-id' }]);
+  });
+
   it('loads cut values whole on demand', async () => {
     const acc = loadRows('default', 20);
     const row = acc.rows.find((r) => (r.cut?.length ?? 0) > 0);
