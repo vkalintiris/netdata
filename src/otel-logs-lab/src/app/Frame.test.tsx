@@ -46,7 +46,7 @@ const listLife = vi.hoisted(() => ({ mounts: 0, unmounts: 0 }));
 
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { TooltipProvider } from '../components/ui/Tooltip';
 import { openListView } from '../state/actions';
 import { registeredShortcuts, registerShortcut } from '../state/keys';
@@ -134,5 +134,40 @@ describe('a view over the list', () => {
     await open('?v=1&lv=nope');
     expect(q('test-view')).toBeNull();
     expect(q('test-list')!.closest('[inert]')).toBeNull();
+  });
+});
+
+describe('the notices above an open record', () => {
+  // The emulation has no layout: a stand-in observer reports the heights the notices take.
+  const observers: ResizeObserverCallback[] = [];
+  const saved = globalThis.ResizeObserver;
+  beforeAll(() => {
+    globalThis.ResizeObserver = class {
+      constructor(cb: ResizeObserverCallback) {
+        observers.push(cb);
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver;
+  });
+  afterAll(() => {
+    globalThis.ResizeObserver = saved;
+  });
+  const report = async (height: number) =>
+    act(async () => {
+      for (const cb of observers) cb([{ contentRect: { height } } as ResizeObserverEntry], {} as ResizeObserver);
+    });
+  const notice = () => el.querySelector<HTMLElement>('[data-slot="notice"]')!;
+
+  it('keep their tallest height while the record is open, so that a notice that goes does not move it', async () => {
+    await open('?v=1&rec=r1');
+    await report(35);
+    expect(notice().style.minHeight).toBe('35px');
+    // The notice went (a search that matches again): its place stays while the record is open.
+    await report(0);
+    expect(notice().style.minHeight).toBe('35px');
+    await act(async () => addressStore().set('record', { rec: null }));
+    expect(notice().style.minHeight).toBe('');
   });
 });

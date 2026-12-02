@@ -446,6 +446,45 @@ describe('the place in the address', () => {
   });
 });
 
+describe('a place outside the range', () => {
+  it('by time: dropped, the list shows the range from its end, names the time and offers to widen', async () => {
+    const ns = `${NOW_S - 2 * 3600}000000000`;
+    await open({ range: '1h', zone: 'utc' });
+    await until(() => loaded().length === 200, 'the newest rows');
+    await act(async () => root?.unmount());
+    el.remove();
+    sent.length = 0;
+    // A reload of an address whose relative range slid past the list's place.
+    await open({ range: '1h', zone: 'utc', anchor: `t:${ns}` });
+    await until(() => loaded().length === 200, 'the newest rows');
+    expect(sent.some((r) => (r.body.anchor as { time?: string } | undefined)?.time === ns)).toBe(false);
+    expect(addressStore().get().address.anchor).toBeNull();
+    const note = $('[data-testid="list-note"]')!;
+    expect(note.textContent).toMatch(
+      /^The list's place, \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC, is before the start of the range: the list shows the range from its newest end\.Widen the range to include it$/,
+    );
+    const widen = [...note.querySelectorAll('button')].find((b) => b.textContent === 'Widen the range to include it')!;
+    await act(async () => widen.click());
+    const a = addressStore().get().address;
+    expect(a.anchor).toBe(`t:${ns}`);
+    expect(a.range.kind).toBe('relative');
+    expect(a.range.kind === 'relative' && a.range.seconds > 2 * 3600).toBe(true);
+    await until(() => $('[data-testid="list-note"]') === null, 'the note gone');
+  });
+
+  it('by row: dropped after the plugin refuses it, the list shows the range from its end and says so', async () => {
+    await open({ range: '3h', order: 'oldest' });
+    await until(() => loaded().length > 0, 'the oldest rows');
+    const old = loaded()[0]!.row;
+    await act(async () => root?.unmount());
+    el.remove();
+    await open({ range: '1h', anchor: old.id });
+    await until(() => loaded().length === 200, 'the newest rows');
+    expect(addressStore().get().address.anchor).toBeNull();
+    expect($('[data-testid="list-note"]')!.textContent).toBe("The list's place is outside the range: the list shows the range from its newest end.");
+  });
+});
+
 describe('reading', () => {
   it('a click opens the record; the keyboard moves a cursor and Enter opens', async () => {
     await open({ range: '1h' });

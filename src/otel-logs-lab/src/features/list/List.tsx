@@ -13,11 +13,12 @@ import { formatNanos, precisionAmong, zoneLabel, type Zone } from '../../lib/tim
 import { mergeIssues } from '../../api/parts';
 import { plural, scopedIssueLines } from '../../lib/coverage';
 import { SERVICE_KEY, rowText, valuesOrNone, type CopyShape } from '../../lib/row';
-import { openListAt, openRecord, searchAllFields } from '../../state/actions';
+import { goToTimeAsHistoryStep, openListAt, openRecord, searchAllFields } from '../../state/actions';
+import { paramEquals } from '../../state/address';
 import { useShortcuts, type Shortcut } from '../../state/keys';
 import { announce } from '../../state/announce';
 import { rowsStore, type LoadedRow } from '../../state/rows';
-import { useAddressParams } from '../../state/store';
+import { addressStore, useAddressParams, useAddressState } from '../../state/store';
 import { useDensity } from '../page';
 import { listHandle, useTopLine, type TopLine } from './controller';
 import { LineRow, TableHeader, TableRow } from './Rows';
@@ -25,7 +26,8 @@ import { isAtRest } from './session';
 import { highlightOf } from './text';
 import { useListSession } from './useListSession';
 import { formatAnchor, markerIndex, parseAnchor, precisionOf, type Start } from './anchor';
-import { edgeWords, instant, type EdgeWords } from './words';
+import { edgeWords, instant, outsideWords, type EdgeWords } from './words';
+import { widenedRange } from '../time/parse';
 import type { Side } from './window';
 
 /** Columns of the table until the user chooses some. */
@@ -146,6 +148,18 @@ function TimeMarker({ text, title }: { text: string; title: string }) {
 }
 
 /** The marker of a list opened at a time, and the row index it goes before (`rows.length`: after the last). */
+/** "Widen the range to include it": the place dropped by time, as "Go to time" widens to an instant. */
+function WidenToInclude({ ns }: { ns: bigint }) {
+  const { address, window: w } = useAddressState();
+  const widened = widenedRange(address.range, w, ns, addressStore().now());
+  if (widened === null || paramEquals('range', widened, address.range)) return null;
+  return (
+    <button type="button" className="rounded border border-amber-400 px-1.5" onClick={() => goToTimeAsHistoryStep(widened, `t:${ns}`)}>
+      Widen the range to include it
+    </button>
+  );
+}
+
 function timeMarker(start: Start, rows: readonly LoadedRow[], order: 'newest' | 'oldest', zone: Zone): { index: number; text: string; title: string } | null {
   if (start.kind !== 'time' || rows.length === 0) return null;
   const ns = parseNanos(start.ns);
@@ -604,7 +618,12 @@ export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
   const text = session.query.text;
   const pausedEmpty = !stale && rows.length === 0 && bottom.state.kind === 'counting' && bottom.state.waiting !== null;
   const offerAll = !!text && text.value !== '' && text.scope === 'body' && (empty || pausedEmpty);
-  const anchorNote = session.anchorGone ? 'The record of this link no longer exists; the list opens where it was.' : ls.note;
+  const outside = !session.anchorGone && typeof ls.note === 'object' && ls.note !== null ? ls.note : null;
+  const anchorNote = session.anchorGone
+    ? 'The record of this link no longer exists; the list opens where it was.'
+    : outside
+      ? outsideWords(outside, session.order, zone)
+      : (ls.note as string | null);
   const marker = timeMarker(session.start, rows, session.order, zone);
   const firstMs = rows[0] ? Number(parseNanos(rows[0].row.t) / 1_000_000n) : session.query.before * 1000;
 
@@ -650,8 +669,9 @@ export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
         {table && defaults ? <span className="min-w-0 truncate text-muted">Add columns with “Show as column” in a value’s menu.</span> : null}
       </div>
       {anchorNote ? (
-        <div role="status" className="border-b border-amber-400 bg-amber-50 px-3 py-1 text-xs text-amber-900 dark:bg-amber-950 dark:text-amber-100" data-testid="list-note">
+        <div role="status" className="flex flex-wrap items-center gap-2 border-b border-amber-400 bg-amber-50 px-3 py-1 text-xs text-amber-900 dark:bg-amber-950 dark:text-amber-100" data-testid="list-note">
           {anchorNote}
+          {outside?.at ? <WidenToInclude ns={outside.at.ns} /> : null}
         </div>
       ) : null}
       <EdgeLine side="top" state={stale ? 'stale' : top.state.kind} line={topLine} />

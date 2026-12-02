@@ -191,7 +191,8 @@ function Panel({ id }: { id: string }) {
         {tabBtn('json', 'OTLP JSON')}
       </div>
 
-      <div className="flex min-h-0 flex-1 flex-col overflow-auto" role="tabpanel">
+      {/* `relative`: the positioned words for screen readers inside scroll with the panel (not with the frame's overlay). */}
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-auto" role="tabpanel">
         {shown.kind === 'loading' ? (
           <div className="text-muted">loading the record…</div>
         ) : shown.kind === 'busy' ? (

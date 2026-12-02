@@ -221,3 +221,59 @@ describe('named actions, round 10', () => {
     expect(address()).toMatchObject({ lv: null, w: [{ key: 'body', op: 'contains', value: 'new' }] });
   });
 });
+
+describe('a change of the search ends the views over the list (Q-D36)', () => {
+  const AROUND = '?v=1&range=15m&lv=around&around=service:r1&rec=r1&w=in,level,error&fakenow=1796020496789';
+  const SIMILAR = '?v=1&range=15m&lv=similar&w=in,level,error&fakenow=1796020496789';
+  const ended = { lv: null, around: null };
+  const changes: Record<string, () => void> = {
+    'a condition added': () => addressStore().set('query', { w: [...address().w, { key: 'body', op: 'contains', value: 'x' }] }),
+    'a condition removed': () => addressStore().set('query', { w: [] }),
+    'the free text': () => addressStore().set('query', { q: 'timeout' }),
+    'where the free text looks': () => addressStore().set('query', { qs: 'all' }),
+    'how the free text matches': () => addressStore().set('query', { qm: 'equals' }),
+    'the range': () => setRangeAsHistoryStep({ kind: 'relative', seconds: 3600 }),
+    'the order': () => addressStore().set('list', { order: 'oldest' }),
+    'logs of a service': () => showServiceLogs('checkout'),
+  };
+  for (const [name, change] of Object.entries(changes)) {
+    it(`around, then ${name}`, () => {
+      at(AROUND);
+      change();
+      expect(address()).toMatchObject(ended);
+    });
+    it(`similar lines, then ${name}`, () => {
+      at(SIMILAR);
+      change();
+      expect(address()).toMatchObject(ended);
+    });
+  }
+
+  it('logs of a service that changes no condition still ends the view', () => {
+    at('?v=1&range=15m&lv=around&around=service:r1&w=in,resource.attributes.service.name,checkout&fakenow=1796020496789');
+    showServiceLogs('checkout');
+    expect(address()).toMatchObject(ended);
+  });
+
+  it('opening or closing a record, the chart, the zone and live leave the view', () => {
+    at(AROUND);
+    addressStore().set('record', { rec: 'r2' });
+    addressStore().set('record', { rec: null });
+    addressStore().set('chart', { by: 'resource.attributes.service.name' });
+    addressStore().set('time', { zone: 'utc' });
+    addressStore().set('live', { paused: true });
+    expect(address()).toMatchObject({ lv: 'around', around: 'service:r1' });
+  });
+
+  it('a relative range resolved again leaves the view', () => {
+    at(SIMILAR);
+    addressStore().refresh();
+    expect(address().lv).toBe('similar');
+  });
+
+  it('a search that opens a view keeps it (a saved search with its view)', () => {
+    at('?v=1&range=15m&fakenow=1796020496789');
+    openAddressAsHistoryStep({ ...decodeAddress('?v=1&lv=similar&q=timeout').address, fakenow: '1796020496789' });
+    expect(address()).toMatchObject({ lv: 'similar', q: 'timeout' });
+  });
+});
