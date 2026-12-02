@@ -218,3 +218,21 @@ describe('the chart', () => {
     expect(q('chart-short')).toBeNull();
   });
 });
+
+describe('the legend and the focus', () => {
+  it('after Exclude from the legend the focus stays in the chart, never on the page body', async () => {
+    await open({ range: days(1), zone: 'utc' });
+    await until(done, 'the count');
+    const trigger = el.querySelector<HTMLElement>('[data-testid="chart-legend"] li[data-series="level=error"] button')!;
+    await act(async () => trigger.focus());
+    await act(async () => void trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
+    await until(() => document.querySelector('[role="menu"]') !== null, 'the menu');
+    const exclude = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((m) => m.textContent === 'Exclude')!;
+    await act(async () => exclude.click());
+    expect(addressStore().get().address.w).toEqual([{ key: 'level', op: 'not_in', values: ['error'] }]);
+    await until(done, 'the new count');
+    expect(legend().some((x) => x.id === 'level=error')).toBe(false);
+    expect(document.activeElement).not.toBe(document.body);
+    expect(el.contains(document.activeElement)).toBe(true);
+  });
+});

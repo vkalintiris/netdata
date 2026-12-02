@@ -103,8 +103,8 @@ afterEach(async () => {
 });
 
 const input = () => el.querySelector('[data-testid=builder-input]') as HTMLInputElement;
-const options = () => [...el.querySelectorAll('[role=option]')].map((o) => o.textContent);
-const active = () => el.querySelector('[role=option][data-active=true]')?.textContent;
+const options = () => [...document.querySelectorAll('[role=option]')].map((o) => o.textContent);
+const active = () => document.querySelector('[role=option][data-active=true]')?.textContent;
 const chips = () => [...el.querySelectorAll('[data-chip]')].map((c) => (c as HTMLElement).dataset.chip);
 const w = () => new URLSearchParams(location.search).getAll('w');
 const settle = (ms = 0) => act(async () => new Promise((r) => setTimeout(r, ms)));
@@ -132,7 +132,9 @@ describe('QueryBar', () => {
 
     await type(input(), 'rou');
     // Grouped by level, short names, services counted against the range's.
-    expect(options()).toEqual(['Arecord attributehttp.routein 2 of 3 services', 'Bbodyroutein 1 of 3 services']);
+    expect(options()).toEqual(['Ahttp.routein 2 of 3 services', 'Broutein 1 of 3 services']);
+    // Each level is a group named by its heading; the marks are silent.
+    expect([...document.querySelectorAll('[role=listbox] [role=group]')].map((g) => document.getElementById(g.getAttribute('aria-labelledby')!)?.textContent)).toEqual(['Record attributes', 'Body']);
     await key(input(), 'Enter');
     expect(options()).toEqual(['is one of', 'is not (or is missing)', 'contains', 'matches the regular expression']);
     await key(input(), 'Enter');
@@ -221,7 +223,11 @@ describe('QueryBar', () => {
     });
     const states = [...el.querySelectorAll('[data-chip]')].map((c) => (c as HTMLElement).dataset.state);
     expect(states).toEqual(['ok', 'error']);
-    expect(el.querySelector('[data-state=error]')?.textContent).toContain('the regular expression does not compile');
+    // Plain words by the refusal's code; the plugin's own message is behind the info mark.
+    const refused = el.querySelector('[data-state=error]')!;
+    expect(refused.querySelector('[data-testid=chip-refusal]')?.textContent).toBe('Not a valid regular expression.i');
+    expect(refused.textContent).not.toContain('the regular expression does not compile');
+    expect(refused.querySelector('button[aria-label="What the agent said"]')).not.toBeNull();
     expect(el.querySelector('[data-testid=text-box]')?.textContent).toContain('searched');
 
     // The refused condition fixed: the marks of the old answer go.
@@ -289,7 +295,7 @@ describe('QueryBar', () => {
     await key(input(), 'Enter');
     await act(async () => input().blur());
     await act(async () => input().focus());
-    const op = [...el.querySelectorAll('[role=option]')].find((o) => o.textContent === 'is one of') as HTMLElement;
+    const op = [...document.querySelectorAll('[role=option]')].find((o) => o.textContent === 'is one of') as HTMLElement;
     await act(async () => op.click());
     expect(document.activeElement).toBe(input());
     await type(input(), 'gateway');
@@ -311,7 +317,7 @@ describe('QueryBar', () => {
     await type(input(), 'rou');
     await key(input(), 'Enter');
     await key(input(), 'Enter');
-    const note = () => el.querySelector('[data-testid=builder-note]')?.textContent ?? '';
+    const note = () => document.querySelector('[data-testid=builder-note]')?.textContent ?? '';
     await type(input(), 'slow');
     await settle(SUGGEST_DEBOUNCE_MS + 20);
     expect(note()).toContain('Still searching older files (complete from 2026-11-30 05:34:57 UTC).');
@@ -322,6 +328,41 @@ describe('QueryBar', () => {
     expect(note()).not.toContain('Still searching');
   });
 
+  it('opens the existing condition of a family for editing instead of replacing it, by keyboard and by mouse', async () => {
+    await open('&w=in,attributes.http.route,/pay,/cart');
+    await act(async () => input().focus());
+    await type(input(), 'http.route');
+    await key(input(), 'Enter');
+    // "is not" by keyboard: the condition of the family opens under it, its values kept, and the line says so.
+    await key(input(), 'ArrowDown');
+    await key(input(), 'Enter');
+    expect(chips()).toEqual([]);
+    expect(el.querySelector('[data-testid=draft]')?.textContent).toContain('http.routeis not (or is missing)/pay×/cart×');
+    expect(document.querySelector('[data-testid=builder-notice]')?.textContent).toBe('http.route already has a condition of this kind: editing it.');
+    expect(w()).toEqual(['in,attributes.http.route,/pay,/cart']);
+    await key(input(), 'Enter');
+    expect(w()).toEqual(['not_in,attributes.http.route,/pay,/cart']);
+    expect(document.querySelector('[data-testid=builder-notice]')).toBeNull();
+
+    // "is one of" by mouse.
+    await type(input(), 'http.route');
+    await key(input(), 'Enter');
+    const op = [...document.querySelectorAll('[role=option]')].find((o) => o.textContent === 'is one of') as HTMLElement;
+    await act(async () => op.click());
+    expect(el.querySelector('[data-testid=draft]')?.textContent).toContain('http.routeis one of/pay×/cart×');
+    expect(document.querySelector('[data-testid=builder-notice]')).not.toBeNull();
+    await key(input(), 'Escape');
+    expect([w(), chips()]).toEqual([['not_in,attributes.http.route,/pay,/cart'], ['not_in,attributes.http.route,/pay,/cart']]);
+  });
+
+  it('draws the completion list above the page, outside the chips box', async () => {
+    await open('');
+    await act(async () => input().focus());
+    const popup = document.querySelector('[data-testid=builder-popup]');
+    expect(popup?.parentElement).toBe(document.body);
+    expect(el.contains(popup)).toBe(false);
+  });
+
   it('asks nothing for an id field and takes a pasted value', async () => {
     await open('');
     await act(async () => input().focus());
@@ -329,7 +370,7 @@ describe('QueryBar', () => {
     await key(input(), 'Enter');
     await key(input(), 'Enter');
     await settle(SUGGEST_DEBOUNCE_MS + 20);
-    expect(el.querySelector('[data-testid=builder-note]')?.textContent).toContain('Values of this field are not offered: paste or type the whole value.');
+    expect(document.querySelector('[data-testid=builder-note]')?.textContent).toContain('Values of this field are not offered: paste or type the whole value.');
     await type(input(), '4bf92f3577b34da6a3ce929d0e0e4736');
     await key(input(), 'Enter');
     expect(w()).toEqual(['in,trace_id,4bf92f3577b34da6a3ce929d0e0e4736']);

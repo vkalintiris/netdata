@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Resource, Row } from '../../api/wire';
-import { aroundRequests, aroundTitle, aroundValue, parseAround, pickSource, sourcesOf, stepSource } from './around';
+import { aroundParam } from '../../state/actions';
+import { aroundRequests, aroundTitle, parseAround, pickSource, sourcesOf, stepSource } from './around';
 
 const T = '1796020496123456789';
 const T_S = 1796020496;
@@ -94,7 +95,7 @@ describe('the address and the words of the view', () => {
       'an empty id falls back to the open record': { value: 'service:', rec: 'r9', want: { source: 'service', centre: 'r9' } },
     };
     for (const [name, c] of Object.entries(cases)) expect(parseAround(c.value, c.rec), name).toEqual(c.want);
-    expect(parseAround(aroundValue('service', 'a:b'), null)).toEqual({ source: 'service', centre: 'a:b' });
+    expect(parseAround(aroundParam('service', 'a:b'), null)).toEqual({ source: 'service', centre: 'a:b' });
   });
 
   it('says what the view shows, whatever the filters', () => {

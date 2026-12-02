@@ -2,11 +2,12 @@
 // plot, the line of what is counted with stop and continue, and the issues. Its timeline travels in the
 // question's one `stats` request (`state/stats.ts`); while live, it draws the window the view slides to.
 
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { num, progressWords, totalWords } from '../../lib/coverage';
 import { shortName } from '../../lib/fieldpath';
 import { openListAt, zoomAsHistoryStep } from '../../state/actions';
 import { useQuery } from '../../state/query';
+import { useShortcuts, type Shortcut } from '../../state/keys';
 import { useStatsTimeline } from '../../state/stats';
 import { useAddress, useOwnParams } from '../../state/store';
 import { anchorFor, zoomRange } from './actions';
@@ -21,7 +22,10 @@ import { barNotes, issueLines, liveWords, sharedWords, spanText } from './words'
 
 const HEIGHT = 140;
 
+const CHART_KEYS: readonly Shortcut[] = [{ keys: ['Enter'], label: 'Take the first field found', scope: 'chart' }];
+
 export function Chart() {
+  useShortcuts(CHART_KEYS);
   const query = useQuery();
   const { zone, order, paused } = useAddress();
   const [own, setOwn] = useOwnParams('chart');
@@ -82,8 +86,33 @@ export function Chart() {
   // While live the slid window's length drifts by seconds ("15.1 minutes"); the line names the range asked.
   const lineWindow = v.head ? query : win;
 
+  // After Include, Exclude or "Only this" from the legend, the legend is drawn again for the new question and
+  // the focused series may go: the focus then returns to the legend, or to the chart's field picker, never
+  // to the page's body. It stops once the focus is moved out of the chart.
+  const root = useRef<HTMLDivElement>(null);
+  const keepFocus = useRef(false);
+  useLayoutEffect(() => {
+    const el = root.current;
+    if (!keepFocus.current || !el) return;
+    const a = document.activeElement;
+    if (a && a !== document.body) {
+      if (!el.contains(a)) keepFocus.current = false;
+      return;
+    }
+    (el.querySelector<HTMLElement>('[data-testid=chart-legend] button') ?? el.querySelector<HTMLElement>('[data-testid=chart-by]'))?.focus({ preventScroll: true });
+  });
+
   return (
-    <div className="flex flex-col gap-1" data-testid="chart" data-state={s.kind} data-total={total ?? ''}>
+    <div
+      ref={root}
+      className="flex flex-col gap-1"
+      data-testid="chart"
+      data-state={s.kind}
+      data-total={total ?? ''}
+      onBlur={(e) => {
+        if (e.relatedTarget instanceof Node && !e.currentTarget.contains(e.relatedTarget)) keepFocus.current = false;
+      }}
+    >
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <span className="text-xs text-muted">Matches</span>
         <span className="text-lg font-semibold tabular-nums" data-testid="chart-total">
@@ -100,7 +129,7 @@ export function Chart() {
           </div>
         ) : null}
         {model ? <TableView model={model} zone={zone} window={win} by={by} onBar={onBar} /> : null}
-        {model ? <Legend model={model} by={by} top={top} /> : null}
+        {model ? <Legend model={model} by={by} top={top} onMenuClosed={() => (keepFocus.current = true)} /> : null}
       </div>
       {model?.overlap && by !== undefined ? (
         <p className="text-xs text-muted" data-testid="chart-overlap">

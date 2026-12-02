@@ -211,6 +211,17 @@ describe('services at a glance', () => {
     await act(async () => q('sort-error-share')!.click());
     const up = all('service-row').map((r) => cellNumber(r, 'service-error-share'));
     expect(up).toEqual([...up].sort((a, b) => a - b));
+    // Both error orders are in the address, so a reload and a copied link keep them.
+    const sp = new URLSearchParams(location.search);
+    expect([sp.get('ss'), sp.get('sd')]).toEqual(['errorShare', 'asc']);
+  });
+
+  it('reads an error order from the address', async () => {
+    await open({ range: days(3), ss: 'errors', sd: 'desc' });
+    await until(() => finished(q('services')) && errorsFinished(), 'the counts');
+    const errors = all('service-row').map((r) => cellNumber(r, 'service-errors'));
+    expect(errors).toEqual([...errors].sort((a, b) => b - a));
+    expect(q('sort-errors')!.closest('[role=columnheader]')!.getAttribute('aria-sort')).toBe('descending');
   });
 
   it('reads its sort, search and expanded rows from the address', async () => {

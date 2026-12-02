@@ -21,6 +21,7 @@ import { FieldNamesProvider } from '../../state/fieldnames';
 import { StatsProvider } from '../../state/stats';
 import { addressStore } from '../../state/store';
 import { densityStore } from './density';
+import { registerShortcut } from '../../state/keys';
 import { PageNotices, PageTools } from './PageBar';
 import { SAVED_KEY } from './saved';
 import { openDialog } from './ui';
@@ -243,10 +244,14 @@ describe('the keyboard', () => {
   });
 
   it('shows the shortcut sheet under ? from the shared registry, and closes it with ? again', async () => {
+    // A feature's keys, registered while it is on the page, as the record panel does.
+    const off = registerShortcut({ keys: ['ArrowUp', 'ArrowDown'], label: 'Previous or next record', scope: 'record' });
     await mount();
     await key('?', document.body);
     expect(q('shortcut-sheet')!.textContent).toContain('Go to the list');
-    expect(q('shortcut-sheet')!.textContent).toContain('Previous or next record');
+    expect(q('shortcut-sheet')!.textContent).toContain('↑↓Previous or next record');
+    expect(q('shortcut-sheet')!.textContent).toContain('Rename the saved search');
+    off();
     expect(q('shortcut-clashes')).toBeNull();
     await key('?', q('shortcut-sheet')!);
     await until(() => q('shortcut-sheet') === null, 'the sheet to close');

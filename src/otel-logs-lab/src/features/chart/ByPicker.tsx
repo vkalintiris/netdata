@@ -28,7 +28,7 @@ export function ByPicker({ by, onPick }: { by: string; onPick(by: string): void 
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger className="rounded border border-line px-2 py-0.5 text-xs" aria-label={`Chart by ${shortName(by)}; change`}>
+      <PopoverTrigger className="rounded border border-line px-2 py-0.5 text-xs" aria-label={`Chart by ${shortName(by)}; change`} data-testid="chart-by">
         by {shortName(by)} ▾
       </PopoverTrigger>
       <PopoverContent label="Chart by">

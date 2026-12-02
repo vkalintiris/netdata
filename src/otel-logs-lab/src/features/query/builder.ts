@@ -1,13 +1,13 @@
 // The condition builder's logic (design 3.2), apart from React so that it can be tested whole: a draft goes
 // from a field name to an operator to values, and is placed into the conditions keeping one condition per
-// key and family.
+// key and family (a clash opens the existing condition for editing).
 
 import type { SuggestedValue } from '../../api/parts';
 import { hasNoCompletion } from '../../api/suggest';
 import { LEVELS, type Condition, type FieldInfo, type Issue, type Op, type ValueKind } from '../../api/wire';
 import { plural } from '../../lib/coverage';
-import { fieldLevel, isQueryKey, type FieldLevel } from '../../lib/fieldpath';
-import { family, operatorsFor, removeCondition, sameSlot } from '../../state/query';
+import { fieldLevel, isQueryKey, shortName, type FieldLevel } from '../../lib/fieldpath';
+import { family, operatorsFor, sameSlot, withOperator } from '../../state/query';
 
 export type Draft =
   | { stage: 'field'; text: string }
@@ -194,13 +194,22 @@ export function chooseField(path: string): Draft {
 }
 
 /**
- * After an operator is chosen. A list operator on a key that already has one of the same kind starts from
- * its values, so that adding is editing that condition; the condition it edits is returned.
+ * After an operator is chosen. When another condition holds the key and the operator's family, the draft
+ * edits that condition under the chosen operator with its values kept (`clash`), so that a second condition
+ * of a family never replaces the first unseen. The condition being edited already (`editing`) is no clash:
+ * its values are kept under the new operator.
  */
-export function chooseOp(key: string, op: Op, where: readonly Condition[]): { draft: Draft; editing: Condition | null } {
-  const same = where.find((c) => c.key === key && c.op === op);
-  if (same && 'values' in same) return { draft: { stage: 'value', key, op, values: same.values.slice(), text: '' }, editing: same };
-  return { draft: { stage: 'value', key, op, values: [], text: '' }, editing: null };
+export function chooseOp(key: string, op: Op, where: readonly Condition[], editing: Condition | null = null): { draft: Draft; editing: Condition | null; clash: boolean } {
+  const slot = (c: Condition) => c.key === key && family(c.op) === family(op);
+  const existing = where.find((c) => slot(c) && !(editing && sameSlot(c, editing)));
+  if (existing) return { draft: editDraft(withOperator(existing, op)), editing: existing, clash: true };
+  if (editing && slot(editing)) return { draft: editDraft(withOperator(editing, op)), editing, clash: false };
+  return { draft: { stage: 'value', key, op, values: [], text: '' }, editing, clash: false };
+}
+
+/** The line that says a clash opened the existing condition for editing. */
+export function clashWords(key: string): string {
+  return `${shortName(key)} already has a condition of this kind: editing it.`;
 }
 
 /** Editing an existing condition opens it at its values. */
@@ -243,21 +252,4 @@ export function conditionOf(d: Extract<Draft, { stage: 'value' }>, extra?: strin
     } else if (value.trim() === '' || !Number.isFinite(Number(value))) return { error: 'A number.' };
   }
   return { condition: { key: d.key, op: d.op, value } };
-}
-
-/**
- * Puts a condition into the list: in place of the one it edits, else in place of the one in its slot,
- * else at the end. Any other condition in its slot goes, so the rule of one per key and family holds.
- */
-export function placeCondition(where: readonly Condition[], next: Condition, editing: Condition | null): Condition[] {
-  const at = editing ? where.findIndex((c) => sameSlot(c, editing)) : -1;
-  const base = editing ? removeCondition(where.slice(), editing) : where.slice();
-  const clash = base.findIndex((c) => sameSlot(c, next));
-  if (clash >= 0) {
-    base[clash] = next;
-    return base;
-  }
-  if (at < 0) return [...base, next];
-  base.splice(Math.min(at, base.length), 0, next);
-  return base;
 }

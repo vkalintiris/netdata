@@ -28,7 +28,7 @@ function why(s: Series, by: string, top: number): string | undefined {
   return undefined;
 }
 
-export function Legend({ model, by, top }: { model: ChartModel; by: string | undefined; top: number }) {
+export function Legend({ model, by, top, onMenuClosed }: { model: ChartModel; by: string | undefined; top: number; /** A value's menu closed (an action may redraw the legend). */ onMenuClosed?: () => void }) {
   if (by === undefined) return null;
   return (
     <ul className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs" aria-label="Series" data-testid="chart-legend">
@@ -44,7 +44,7 @@ export function Legend({ model, by, top }: { model: ChartModel; by: string | und
         return (
           <li key={s.id} data-series={s.id}>
             {filterable ? (
-              <ValueMenu fieldKey={by} value={s.value ?? null}>
+              <ValueMenu fieldKey={by} value={s.value ?? null} onCloseAutoFocus={onMenuClosed}>
                 <button type="button" className="inline-flex items-center gap-1 rounded px-0.5 hover:bg-panel" title={`${shortName(by)} = ${s.name}`}>
                   {body}
                 </button>

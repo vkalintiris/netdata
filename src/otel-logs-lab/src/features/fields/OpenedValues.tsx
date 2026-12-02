@@ -66,6 +66,9 @@ export function OpenedValues({ fieldKey }: { fieldKey: string }) {
         view={view}
         issueKey={fieldKey}
         ownUncounted={false}
+        // The file issues of the question's total are those the chart's line says: repeated under each opened
+        // field only where they differ.
+        saidElsewhere={page.issues}
         shared={sharedWords(view.sharedWith, fieldKey)}
         controls={!held}
         testid="values-state"

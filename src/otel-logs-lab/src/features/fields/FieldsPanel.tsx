@@ -8,6 +8,7 @@ import { useCallback, useId, useMemo, useState, type ReactNode } from 'react';
 import { num, plural } from '../../lib/coverage';
 import { matchesTerm, shortName } from '../../lib/fieldpath';
 import { useFieldNames } from '../../state/fieldnames';
+import { useShortcuts, type Shortcut } from '../../state/keys';
 import { useFrozenAt } from '../../state/live';
 import { pinsOf } from '../../state/pins';
 import { useLoadedRowsSelector } from '../../state/rows';
@@ -22,7 +23,13 @@ import { OpenedValues } from './OpenedValues';
 /** Fields of the loaded rows shown before "show all". */
 const LOADED_FIRST = 30;
 
+const FIELDS_KEYS: readonly Shortcut[] = [
+  { keys: ['ArrowUp', 'ArrowDown', 'Home', 'End'], label: 'Move between fields', scope: 'fields' },
+  { keys: ['Enter'], label: 'Open or close the field', scope: 'fields' },
+];
+
 export function FieldsPanel() {
+  useShortcuts(FIELDS_KEYS);
   const { pin, open } = useAddress();
   const summary = useLoadedRowsSelector(selectSummary, sameSummary);
   // Reads the names if someone asked for them; asks nothing by itself.

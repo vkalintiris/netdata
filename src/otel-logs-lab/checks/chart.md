@@ -214,3 +214,9 @@ are 2, 3, 6 or 12 hours of the zone's clock, or days, always starting at the zon
 6. Tab through the chart: the field picker, 8, 16, 32 (each says whether it is pressed), Table, every
    value or level of the legend, and the "i" of each entry that is not a value. The plot itself is hidden
    from screen readers; the table is its accessible form.
+
+## 11. Second visit
+
+1. From the legend, "Only this" (or "Exclude") on `error`, by keyboard or mouse.
+   - The focus stays in the chart (on the legend, or on "by …" when the legend is redrawn), never on the
+     page's body; Tab goes on from there.

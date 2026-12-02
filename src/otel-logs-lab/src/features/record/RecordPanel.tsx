@@ -4,21 +4,24 @@
 
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { encodeAddress } from '../../state/address';
-import { closeRecord, openRecord, showTraceLogs } from '../../state/actions';
+import { AROUND_VIEW, aroundParam, closeRecord, openAroundView, openRecord, showTraceLogs } from '../../state/actions';
 import { notify } from '../../state/announce';
 import { useNarrow } from '../../state/frame';
+import { useShortcuts, type Shortcut } from '../../state/keys';
 import { rowsStore, useCurrentRow } from '../../state/rows';
 import { addressStore, useAddressParams, useOwnParams } from '../../state/store';
-import { openAroundView } from './actions';
-import { AROUND_VIEW, aroundValue, parseAround, sourcesOf } from './around';
+import { parseAround, sourcesOf } from './around';
 import { aroundStore, useAroundLines } from './aroundStore';
 import { recordLinkAddress, type GroupId } from './model';
 import { OtlpView } from './OtlpView';
 import { RecordFields, type WholeState } from './RecordFields';
 import { useShownRecord } from './useRecord';
 
+const RECORD_KEYS: readonly Shortcut[] = [{ keys: ['ArrowUp', 'ArrowDown'], label: 'Previous or next record', scope: 'record' }];
+
 export function RecordPanel() {
   const [own] = useOwnParams('record');
+  useShortcuts(RECORD_KEYS);
   return own.rec === null ? null : <Panel id={own.rec} />;
 }
 
@@ -167,7 +170,7 @@ function Panel({ id }: { id: string }) {
               type="button"
               className={btn}
               title="The lines of the same source before and after this record, whatever the filters"
-              onClick={() => (viewOpen ? setOwn({ around: aroundValue(lines.source ?? parseAround(own.around, id)?.source ?? 'service', id) }) : openAround())}
+              onClick={() => (viewOpen ? setOwn({ around: aroundParam(lines.source ?? parseAround(own.around, id)?.source ?? 'service', id) }) : openAround())}
               data-testid="open-around"
             >
               {viewOpen ? 'Lines around this one' : 'Around this record'}

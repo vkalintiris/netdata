@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { rangeIsEmpty, verdictOf, widerSpan, type Signals } from './empty';
+import { incompleteWords } from './EmptyState';
 
 describe('the verdict', () => {
   const known = (n: number) => ({ state: 'known' as const, n });
@@ -43,5 +44,14 @@ describe('the verdict', () => {
     expect(widerSpan(900, presets)).toBe(3600);
     expect(widerSpan(1000, presets)).toBe(3600);
     expect(widerSpan(86400, presets)).toBeNull();
+  });
+});
+
+describe('why "nothing" covers only part of the range', () => {
+  it('says the count’s own issues in the scoped words, and only those', () => {
+    expect(incompleteWords([{ kind: 'source_failed', files: 2 }, { kind: 'remote_unavailable', files: 1 }])).toBe(
+      ' In the counted range: 2 files could not be read; 1 file only in remote storage could not be fetched. This speaks only of the files that could be read.',
+    );
+    expect(incompleteWords([])).toBe(' The count is incomplete: this speaks only of what could be read.');
   });
 });

@@ -1,23 +1,18 @@
-// The shortcut sheet under `?` (design 3.10): every key of the page, grouped by where it acts. It reads the
-// shared registry (`state/keys.ts`), plus the collected keys of features that do not register theirs yet.
+// The shortcut sheet under `?` (design 3.10): every key of the page, grouped by where it acts, from the shared
+// registry (`state/keys.ts`): each feature registers its keys while it is on the page.
 
 import { DialogContent } from '../../components/ui/Dialog';
-import { clashes, useRegisteredShortcuts, type Scope, type Shortcut } from '../../state/keys';
-import { SCOPE_WORDS, uncovered } from './shortcuts';
+import { clashes, useRegisteredShortcuts, type Scope } from '../../state/keys';
+import { keyWords, SCOPE_WORDS } from './shortcuts';
 
 const SCOPES: Scope[] = ['page', 'list', 'record', 'fields', 'query', 'text', 'chart', 'services', 'saved', 'menu', 'dialog'];
-
-export function useAllShortcuts(): Shortcut[] {
-  const registered = useRegisteredShortcuts();
-  return [...registered, ...uncovered(registered)];
-}
 
 function Keys({ keys }: { keys: readonly string[] }) {
   return (
     <span className="flex flex-wrap gap-1">
       {keys.map((k) => (
         <kbd key={k} className="rounded border border-line bg-bg px-1 font-mono text-xs">
-          {k}
+          {keyWords(k)}
         </kbd>
       ))}
     </span>
@@ -26,7 +21,7 @@ function Keys({ keys }: { keys: readonly string[] }) {
 
 /** The sheet's content; the page's notice area owns the dialog around it. */
 export function ShortcutSheet() {
-  const all = useAllShortcuts();
+  const all = useRegisteredShortcuts();
   const found = clashes(all);
   return (
     <DialogContent title="Keyboard shortcuts">

@@ -83,3 +83,11 @@ second: showing the newest 500 at each update; add a filter to follow every line
    and the JS heap (`performance.memory.usedJSHeapSize`) at the start and the end: it must not keep growing.
    The list never reloads from the start; the row count grows by about 30 a minute up to 5,000.
 2. Console: no errors and no warnings from `features/live`.
+
+## 9. Second visit
+
+1. In the services view (no list) with live on: the counts move (see `services.md`, section 9); no `rows`
+   is asked. Back to Logs: the list is seeded afresh and live goes on.
+2. A refused query (`w=regex,attributes.user.id,(`) while live.
+   - The top line reads "Live: waiting, because the agent refuses the query (the query bar says why)." and
+     nothing is asked again until the query changes.

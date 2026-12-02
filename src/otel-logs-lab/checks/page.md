@@ -171,3 +171,14 @@ Click an empty part of the page first, so that no box has the focus.
      `compact`, and `<html data-density="compact">`). The list's rows are tighter once the list reads it.
 3. Switch the colours to dark (the frame's icon button) and repeat 5 (`unreachable`), 5.6 and 6.1.
    - The lines read well in dark colours.
+
+## 9. Second visit
+
+1. On 3 days with `w=in,attributes.http.route,/nothing-here`.
+   - "Nothing matches these conditions in this range. … In the counted range: 5 files could not be read
+     (simulated corruption); 11 files only in remote storage could not be fetched. This speaks only of the
+     files that could be read." The reasons are the count's own.
+2. Press `?`.
+   - Every group comes from the features that are on the page (list, record, fields, query bar, free text,
+     chart, saved searches, menus, dialogs); keys read as people read them (↑ ↓, Page Up); no group is
+     listed twice; no "Keys used twice" line.

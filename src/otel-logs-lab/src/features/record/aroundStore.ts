@@ -3,6 +3,7 @@
 // without asking `record`.
 
 import { useSyncExternalStore } from 'react';
+import type { RecordView } from '../../api/record';
 import type { LoadedRow } from '../../state/rows';
 
 export interface AroundLines {
@@ -12,9 +13,14 @@ export interface AroundLines {
   source: string | null;
   /** Oldest first, the centre among them. */
   rows: readonly LoadedRow[];
+  /**
+   * The view's own `record` call for its centre, when the page held no row of it (a link). The panel, open on
+   * the same record, shows this answer instead of asking again.
+   */
+  asked: { id: string; view: RecordView } | null;
 }
 
-const EMPTY: AroundLines = { centre: null, source: null, rows: [] };
+const EMPTY: AroundLines = { centre: null, source: null, rows: [], asked: null };
 
 class AroundStore {
   private state: AroundLines = EMPTY;
@@ -32,12 +38,25 @@ class AroundStore {
     if (centre === this.state.centre && source === this.state.source && rows === this.state.rows) return;
     this.index = new Map();
     for (let i = 0; i < rows.length; i++) this.index.set(rows[i]!.row.id, i);
-    this.state = { centre, source, rows };
-    for (const l of [...this.listeners]) l();
+    this.state = { ...this.state, centre, source, rows };
+    this.notify();
+  }
+
+  /** The view's `record` call for its centre (`null`: it asks none). */
+  publishAsked(asked: { id: string; view: RecordView } | null): void {
+    const was = this.state.asked;
+    if (was === asked || (was && asked && was.id === asked.id && was.view === asked.view)) return;
+    this.state = { ...this.state, asked };
+    this.notify();
   }
 
   clear(): void {
     this.publish(null, null, []);
+    this.publishAsked(null);
+  }
+
+  private notify(): void {
+    for (const l of [...this.listeners]) l();
   }
 
   rowById(id: string): LoadedRow | null {

@@ -27,6 +27,7 @@ export function PartStatus({
   controls = true,
   ownUncounted = true,
   scope = 'counted',
+  saidElsewhere = [],
   testid,
 }: {
   view: StatusView;
@@ -41,14 +42,21 @@ export function PartStatus({
   ownUncounted?: boolean;
   /** What the issues are about, said in front of each: the counted range, or the files read for names. */
   scope?: IssueScope;
+  /** Issues another part of the page already says in the same words (the chart's line): not repeated here. */
+  saidElsewhere?: readonly Issue[];
   testid: string;
 }) {
   const s = view.state;
+  const said = new Set<string>();
+  for (const i of saidElsewhere) {
+    const w = scopedIssueWords(i, scope);
+    if (w !== null) said.add(w);
+  }
   const issues: string[] = [];
   for (const i of view.issues) {
     if (!ownUncounted && i.kind === 'uncounted') continue;
     const w = scopedIssueWords(i, scope, issueKey);
-    if (w !== null) issues.push(w);
+    if (w !== null && !said.has(w)) issues.push(w);
   }
   // The page's one wording of a walk in parts (the chart says the same), when the window is known.
   const progress = view.window

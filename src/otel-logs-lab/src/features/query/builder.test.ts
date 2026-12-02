@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Condition, FieldInfo } from '../../api/wire';
-import { chooseOp, conditionOf, COUNTED_OPTIONS_LIMIT, countedOverflow, fieldOptions, kindsOf, missingWords, opOptions, placeCondition, stepBack, valueOptions, type Draft } from './builder';
+import { chooseOp, clashWords, conditionOf, COUNTED_OPTIONS_LIMIT, countedOverflow, fieldOptions, kindsOf, missingWords, opOptions, stepBack, valueOptions, type Draft } from './builder';
 import { describeText } from './TextBox';
 import { servicesWords } from './ConditionBuilder';
 
@@ -133,12 +133,24 @@ describe('making and placing a condition', () => {
     { key: 'level', op: 'gte', value: 'warn' },
   ];
 
-  it('starts a list operator from the same condition when there is one', () => {
+  it('opens the condition of the same key and family for editing, under the chosen operator', () => {
     expect(chooseOp('resource.attributes.service.name', 'in', where)).toEqual({
       draft: { stage: 'value', key: 'resource.attributes.service.name', op: 'in', values: ['checkout'], text: '' },
       editing: where[0],
+      clash: true,
     });
-    expect(chooseOp('resource.attributes.service.name', 'not_in', where).editing).toBeNull();
+    // Another operator of the family: the values stay, nothing is replaced unseen.
+    expect(chooseOp('resource.attributes.service.name', 'not_in', where)).toEqual({
+      draft: { stage: 'value', key: 'resource.attributes.service.name', op: 'not_in', values: ['checkout'], text: '' },
+      editing: where[0],
+      clash: true,
+    });
+    expect(chooseOp('level', 'lte', where)).toEqual({ draft: { stage: 'value', key: 'level', op: 'lte', values: [], text: '' }, editing: null, clash: false });
+    expect(chooseOp('level', 'gt', where)).toEqual({ draft: { stage: 'value', key: 'level', op: 'gt', values: [], text: 'warn' }, editing: where[1], clash: true });
+    // The condition being edited is no clash: its values move to the new operator.
+    expect(chooseOp('level', 'gt', where, where[1]!)).toEqual({ draft: { stage: 'value', key: 'level', op: 'gt', values: [], text: 'warn' }, editing: where[1], clash: false });
+    expect(chooseOp('attributes.http.route', 'contains', where)).toEqual({ draft: { stage: 'value', key: 'attributes.http.route', op: 'contains', values: [], text: '' }, editing: null, clash: false });
+    expect(clashWords('resource.attributes.service.name')).toBe('service.name already has a condition of this kind: editing it.');
   });
 
   it.each([
@@ -153,18 +165,6 @@ describe('making and placing a condition', () => {
     ['not a level', { stage: 'value', key: 'level', op: 'lt', values: [], text: 'loud' }, undefined, { error: 'A level: trace, debug, info, warn, error, fatal.' }],
   ] as const)('%s', (_n, d, extra, want) => {
     expect(conditionOf(structuredClone(d) as unknown as Extract<Draft, { stage: 'value' }>, extra)).toEqual(want);
-  });
-
-  it('places in place of the edited one, or of its slot, else at the end', () => {
-    const svc2: Condition = { key: 'resource.attributes.service.name', op: 'not_in', values: ['cart'] };
-    expect(placeCondition(where, svc2, where[0]!)).toEqual([svc2, where[1]]);
-    expect(placeCondition(where, svc2, null)).toEqual([svc2, where[1]]);
-    const lvl: Condition = { key: 'level', op: 'in', values: ['error'] };
-    expect(placeCondition(where, lvl, where[1]!)).toEqual([where[0], lvl]);
-    const route: Condition = { key: 'attributes.http.route', op: 'contains', value: 'pay' };
-    expect(placeCondition(where, route, null)).toEqual([...where, route]);
-    // Edited into a slot another condition holds: that one goes, so one per key and family stays true.
-    expect(placeCondition(where, { key: 'level', op: 'gt', value: 'info' }, where[0]!)).toEqual([{ key: 'level', op: 'gt', value: 'info' }]);
   });
 
   it('steps back a value, then the operator, then the field', () => {

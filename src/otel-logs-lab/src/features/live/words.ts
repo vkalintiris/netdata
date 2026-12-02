@@ -21,17 +21,27 @@ const sentence = (m: string | null) => {
 
 const secs = (ms: number) => `${Math.max(1, Math.round(ms / 1000))} s`;
 
+/** What live follows: the list's lines, or only the counts where no list is shown (the services view). */
+export type Follows = 'lines' | 'counts';
+
 /** The control's name for screen readers and its tooltip. */
-export function controlLabel(live: boolean): string {
+export function controlLabel(live: boolean, follows: Follows = 'lines'): string {
+  if (follows === 'counts') return live ? 'Live: the counts follow new records. Press to pause (P).' : 'Paused. Press to count new records again (P).';
   return live ? 'Live: following new lines. Press to pause (P).' : 'Paused. Press to follow new lines again (P).';
 }
 
 /** The explanation behind the info mark next to the control, in a user's words. */
-export function helpWords(unfiltered: boolean): string[] {
-  const out = [
-    'While live, new lines appear in the list every few seconds and the chart moves with them. Reading older lines does not stop it.',
-    'A line that reaches the agent more than a minute after its own time is not added while live; "Refresh" shows it.',
-  ];
+export function helpWords(unfiltered: boolean, follows: Follows = 'lines'): string[] {
+  const out =
+    follows === 'counts'
+      ? [
+          'While live, the records and errors of each service are counted again every few seconds, up to now.',
+          'A record that reaches the agent more than a minute after its own time is not counted while live; "Refresh" counts it.',
+        ]
+      : [
+          'While live, new lines appear in the list every few seconds and the chart moves with them. Reading older lines does not stop it.',
+          'A line that reaches the agent more than a minute after its own time is not added while live; "Refresh" shows it.',
+        ];
   if (unfiltered)
     out.push('Following every service makes the agent read the newest lines of all services at each update. A filter on one or a few services makes each update lighter.');
   return out;
@@ -63,6 +73,8 @@ export function topLineWords(s: LiveSnapshot, asOf: (ms: number) => string): Top
       return { text: 'Live: the plugin is busy; asking again' };
     case 'retrying':
       return { text: `Live: an update failed. ${sentence(s.message)} Trying again.`, failed: true };
+    case 'refused':
+      return { text: 'Live: waiting, because the agent refuses the query (the query bar says why).', failed: true };
     case 'failing':
       return { text: `Live: updates fail. ${sentence(s.message)} Trying every ${secs(s.intervalMs)}.`, failed: true, action: 'retry' };
     default:
