@@ -420,6 +420,50 @@ fn values_counted_through_multi_valued_fields_equal_the_union_count() {
     }
 }
 
+/// The file `good`, of low-class fields and one stream batch, rewritten with
+/// `list` as its `MVAL`.
+fn with_multi_valued(good: &[u8], list: &[u32]) -> Vec<u8> {
+    let reader = IndexReader::open(good).unwrap();
+    let mut primary = Vec::new();
+    for (kv, bitmap) in reader.primary_prefix(b"").unwrap() {
+        let value = crate::BitmapValue {
+            desc: bitmap.desc,
+            data: bitmap.data.to_vec(),
+        };
+        primary.push((kv, value));
+    }
+    let counts = crate::writer::ChunkCounts {
+        primary_index: false,
+        columns: crate::writer::ColumnsPresent::default(),
+        trace_id_index: false,
+        trace_id_bloom: false,
+        event_index: false,
+        link_index: false,
+        trace_rollup: false,
+        trace_rollup_stats: false,
+        mid_fields: 0,
+        high_fields: 0,
+        high_field_indexes: 0,
+        stream_batches: 1,
+    };
+    let extras = crate::writer::ChunkExtras {
+        time_index: false,
+        multi_valued: true,
+    };
+    let mut w =
+        crate::writer::ChunkWriter::with_extras(std::io::Cursor::new(Vec::new()), counts, extras)
+            .unwrap();
+    w.summary(reader.summary()).unwrap();
+    w.metadata(reader.metadata()).unwrap();
+    w.timestamps(reader.load_timestamps().unwrap().as_slice())
+        .unwrap();
+    w.primary(primary).unwrap();
+    w.multi_valued(list).unwrap();
+    w.add_stream_batch(&reader.load_stream_batch(0).unwrap())
+        .unwrap();
+    w.finish().unwrap().into_inner()
+}
+
 #[test]
 fn a_malformed_multi_valued_list_is_refused() {
     let rows = vec![
@@ -433,18 +477,6 @@ fn a_malformed_multi_valued_list_is_refused() {
         .iter()
         .map(|f| (f.name.clone(), f.tier))
         .collect();
-    let summary = reader.summary().clone();
-    let metadata = reader.metadata().clone();
-    let timestamps = reader.load_timestamps().unwrap().as_slice().to_vec();
-    let mut primary = Vec::new();
-    for (kv, bitmap) in reader.primary_prefix(b"").unwrap() {
-        let value = crate::BitmapValue {
-            desc: bitmap.desc,
-            data: bitmap.data.to_vec(),
-        };
-        primary.push((kv, value));
-    }
-    let batch = reader.load_stream_batch(0).unwrap();
     assert_eq!(
         table,
         vec![
@@ -452,41 +484,6 @@ fn a_malformed_multi_valued_list_is_refused() {
             ("b".into(), crate::FieldTier::Low)
         ]
     );
-
-    // The same file rewritten with a given list.
-    let rewrite = |list: &[u32]| -> Vec<u8> {
-        let counts = crate::writer::ChunkCounts {
-            primary_index: false,
-            columns: crate::writer::ColumnsPresent::default(),
-            trace_id_index: false,
-            trace_id_bloom: false,
-            event_index: false,
-            link_index: false,
-            trace_rollup: false,
-            trace_rollup_stats: false,
-            mid_fields: 0,
-            high_fields: 0,
-            high_field_indexes: 0,
-            stream_batches: 1,
-        };
-        let extras = crate::writer::ChunkExtras {
-            time_index: false,
-            multi_valued: true,
-        };
-        let mut w = crate::writer::ChunkWriter::with_extras(
-            std::io::Cursor::new(Vec::new()),
-            counts,
-            extras,
-        )
-        .unwrap();
-        w.summary(&summary).unwrap();
-        w.metadata(&metadata).unwrap();
-        w.timestamps(&timestamps).unwrap();
-        w.primary(primary.clone()).unwrap();
-        w.multi_valued(list).unwrap();
-        w.add_stream_batch(&batch).unwrap();
-        w.finish().unwrap().into_inner()
-    };
 
     let scope = crate::PositionSet::range(0, 2, 2);
     for (list, ok) in [
@@ -497,7 +494,7 @@ fn a_malformed_multi_valued_list_is_refused() {
         (vec![1, 1], false),
         (vec![2], false),
     ] {
-        let bytes = rewrite(&list);
+        let bytes = with_multi_valued(&good, &list);
         let reader = IndexReader::open(&bytes).unwrap();
         let got = reader.count_values("a", &scope, &[(0, 2)]);
         assert_eq!(got.is_ok(), ok, "list {list:?}: {got:?}");
@@ -507,5 +504,50 @@ fn a_malformed_multi_valued_list_is_refused() {
                 "list {list:?}: {e}"
             );
         }
+    }
+}
+
+/// A `MVAL` that leaves out a field a record holds twice makes the sum of
+/// its values' counts pass the records they are in: the file is refused as
+/// corrupt by that count, under any scope and ranges where it shows, and
+/// counts as before where it does not.
+#[test]
+fn counts_that_contradict_the_records_are_refused() {
+    // Record 1 holds `a` twice; `MVAL` lists only `b`.
+    let rows = vec![
+        vec!["a=1".to_string(), "b=1".to_string()],
+        vec!["a=1".to_string(), "a=2".to_string(), "b=2".to_string()],
+        vec!["a=3".to_string()],
+    ];
+    let good = generated_file(&rows, true);
+    let bytes = with_multi_valued(&good, &[1]);
+    let reader = IndexReader::open(&bytes).unwrap();
+
+    let all = crate::PositionSet::range(0, 3, 3);
+    let some = crate::PositionSet::from_sorted(vec![1, 2], 3);
+    let others = crate::PositionSet::from_sorted(vec![0, 2], 3);
+    // Per case: the field, the scope, the ranges; whether refused.
+    type Case<'s> = (&'s str, &'s crate::PositionSet, Vec<(u32, u32)>, bool);
+    let cases: BTreeMap<&str, Case<'_>> = BTreeMap::from([
+        ("every record", ("a", &all, vec![(0, 3)], true)),
+        ("by record", ("a", &all, vec![(0, 1), (1, 2), (2, 3)], true)),
+        (
+            "a scope holding the record",
+            ("a", &some, vec![(0, 3)], true),
+        ),
+        ("a scope without it", ("a", &others, vec![(0, 3)], false)),
+        (
+            "ranges without it",
+            ("a", &all, vec![(0, 1), (2, 3)], false),
+        ),
+        ("a field it lists", ("b", &all, vec![(0, 3)], false)),
+    ]);
+    for (name, (field, scope, ranges, refused)) in cases {
+        let got = reader.count_values(field, scope, &ranges);
+        assert_eq!(
+            matches!(got, Err(crate::Error::CorruptIndex(_))),
+            refused,
+            "{name}: {got:?}"
+        );
     }
 }

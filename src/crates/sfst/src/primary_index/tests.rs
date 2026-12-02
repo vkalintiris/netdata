@@ -693,3 +693,27 @@ fn the_writer_enforces_the_declared_index() {
     assert!(matches!(write(false, large), Err(Error::WriterMisuse(_))));
     assert!(matches!(write(true, 2), Err(Error::WriterMisuse(_))));
 }
+
+/// Sizes the index claims (the tree's bytes, a group's value bytes) are
+/// checked against the frame before anything of that size is reserved: a
+/// crafted index is refused without reserving what it claims.
+#[test]
+fn a_crafted_index_does_not_size_allocations() {
+    const LARGE: usize = 256 << 20;
+    const CLAIM: u64 = 3_000_000_000;
+    let (_, payload, index) = four_groups();
+    let mut tree = index.clone();
+    tree.tree_bytes = CLAIM;
+    let (got, largest) = crate::tests::alloc_probe::largest_during(|| open(&payload, &tree));
+    assert_corrupt(got.map(|_| ()), "a tree of three billion bytes");
+    assert!(largest < LARGE, "the tree: {largest} bytes reserved");
+
+    let mut group = index.clone();
+    for start in &mut group.value_byte_starts[1..] {
+        *start += CLAIM;
+    }
+    let primary = open(&payload, &group).unwrap();
+    let (got, largest) = crate::tests::alloc_probe::largest_during(|| primary.value(0).map(|_| ()));
+    assert_corrupt(got, "a group of three billion bytes");
+    assert!(largest < LARGE, "the group: {largest} bytes reserved");
+}

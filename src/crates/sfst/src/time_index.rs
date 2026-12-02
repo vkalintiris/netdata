@@ -86,6 +86,10 @@ fn zigzag(v: i64) -> u64 {
 /// Exactly `rows` bincode `i64` varints filling `bytes`; `None` when the
 /// bytes are anything else.
 fn decode_times(bytes: &[u8], rows: usize) -> Option<Vec<i64>> {
+    // A varint takes a byte at least: `rows` is a claim the bytes bound.
+    if bytes.len() < rows {
+        return None;
+    }
     let mut out = Vec::with_capacity(rows);
     let mut at = 0;
     for _ in 0..rows {
@@ -309,6 +313,21 @@ impl TimeColumn {
         if index.first_times.windows(2).any(|w| w[0] > w[1]) {
             return Err(corrupt("blocks are not in time order".into()));
         }
+        // A timestamp takes one to nine bytes: a block's bytes, which size
+        // its decoding, are bounded by its rows.
+        for b in 0..blocks {
+            let rows = u64::from(
+                index
+                    .block_rows
+                    .min(index.count - b as u32 * index.block_rows),
+            );
+            let size = index.byte_starts[b + 1] - index.byte_starts[b];
+            if size < rows || size > rows * 9 {
+                return Err(corrupt(format!(
+                    "block {b} claims {size} bytes for {rows} timestamps"
+                )));
+            }
+        }
         Ok(Self {
             column: Column::Blocks(Blocks {
                 payload: payload.to_vec(),
@@ -381,7 +400,7 @@ impl TimeColumn {
         match &self.column {
             Column::Whole(times) => Ok(times.clone()),
             Column::Blocks(blocks) => {
-                let mut out = Vec::with_capacity(blocks.index.count as usize);
+                let mut out = Vec::with_capacity(blocks.reserve());
                 for b in 0..blocks.decoded.len() {
                     out.extend_from_slice(blocks.block(b)?);
                 }
@@ -396,7 +415,7 @@ impl TimeColumn {
         match self.column {
             Column::Whole(times) => Ok(times),
             Column::Blocks(blocks) => {
-                let mut out = Vec::with_capacity(blocks.index.count as usize);
+                let mut out = Vec::with_capacity(blocks.reserve());
                 for b in 0..blocks.decoded.len() {
                     out.extend_from_slice(&blocks.decode(b)?);
                 }
@@ -407,6 +426,13 @@ impl TimeColumn {
 }
 
 impl Blocks {
+    /// The timestamps to reserve for the whole column: the index's count is
+    /// a claim, so past [`crate::reader::MAX_RESERVE_BYTES`] the column is
+    /// grown into as its blocks decode.
+    fn reserve(&self) -> usize {
+        (self.index.count as usize).min(crate::reader::MAX_RESERVE_BYTES / size_of::<i64>())
+    }
+
     /// Block `b`, decoded once and kept. A failed decode is not kept: it
     /// fails again on the next use.
     fn block(&self, b: usize) -> Result<&[i64], Error> {

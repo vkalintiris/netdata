@@ -285,3 +285,56 @@ fn files_written_with_framed_timestamps_read_as_before() {
         );
     }
 }
+
+/// A reader reserves no more than the index's sizes that the bytes present
+/// and the format allow: a block's bytes are between one and nine per
+/// timestamp, and no zstd frame decodes to more than its blocks can hold.
+/// A crafted index that claims more is refused before anything of its
+/// claimed size is reserved.
+#[test]
+fn a_crafted_index_does_not_size_allocations() {
+    let (_, payload, index) = small_chunk();
+    const LARGE: usize = 256 << 20;
+
+    // Refused at open: block bytes the rows cannot fill or cannot fit.
+    let mut cases: Vec<(&str, TimeIndex)> = Vec::new();
+    let mut i = index.clone();
+    i.byte_starts[1] = 3;
+    cases.push(("fewer bytes than rows", i));
+    let mut i = index.clone();
+    i.byte_starts[1] = 37;
+    cases.push(("more than nine bytes a row", i));
+    for (what, index) in cases {
+        let got = open(&payload, &index, 10);
+        assert!(matches!(got, Err(Error::CorruptIndex(_))), "{what}");
+    }
+
+    // One block of half a billion rows in a frame of a few bytes: the open
+    // passes (the counts agree), reading the block or the column is refused
+    // without reserving what the index claims.
+    let rows: u32 = 500_000_000;
+    let size = 4 * u64::from(rows);
+    let frame_end = index.frames[1];
+    let crafted = TimeIndex {
+        count: rows,
+        block_rows: rows,
+        first_times: vec![10],
+        byte_starts: vec![0, size],
+        frames: vec![index.frames[0], frame_end],
+    };
+    let column = open(&payload[..frame_end as usize], &crafted, rows).unwrap();
+    type Read = Box<dyn Fn(&TimeColumn) -> Result<(), Error>>;
+    let reads: [(&str, Read); 3] = [
+        ("one position", Box::new(|c| c.at(7).map(|_| ()))),
+        ("every timestamp", Box::new(|c| c.to_vec().map(|_| ()))),
+        ("a bound", Box::new(|c| c.lower_bound(11).map(|_| ()))),
+    ];
+    for (what, read) in reads {
+        let (got, largest) = crate::tests::alloc_probe::largest_during(|| read(&column));
+        assert!(
+            matches!(got, Err(Error::CorruptIndex(_))),
+            "{what}: {got:?}"
+        );
+        assert!(largest < LARGE, "{what}: {largest} bytes reserved");
+    }
+}
