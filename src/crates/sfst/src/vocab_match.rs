@@ -62,6 +62,13 @@ impl ContainsMatcher {
     pub fn is_match(&self, value: &[u8]) -> bool {
         self.0.is_match(value)
     }
+
+    /// The leftmost match starting at `start` or later, as a range of
+    /// `haystack`: one search over many values laid end to end, the
+    /// caller deciding which value a match falls in.
+    pub(crate) fn find_at(&self, haystack: &[u8], start: usize) -> Option<std::ops::Range<usize>> {
+        self.0.find_at(haystack, start).map(|m| m.range())
+    }
 }
 
 /// Classifies candidates against one term; built once per request.

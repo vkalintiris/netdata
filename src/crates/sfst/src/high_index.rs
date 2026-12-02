@@ -701,6 +701,24 @@ impl<'a> FramedDict<'a> {
         Ok(Some(block.key(i)))
     }
 
+    /// Visit every block whole, in order: the ordinal of its first key, its
+    /// keys laid end to end, their offsets in them (one more than the keys)
+    /// and their masks.
+    pub(crate) fn for_each_block(
+        &self,
+        mut visit: impl FnMut(u32, &[u8], &[u32], &[u8]),
+    ) -> Result<(), Error> {
+        // A walk reads every frame: the payload is read at once.
+        let payload = chunk_file::Bytes::Slice(self.payload.read()?);
+        let mut dec = BlockDecoder::new()?;
+        let mut block = DictBlock::default();
+        for b in 0..self.num_blocks() {
+            self.decode_block_in(payload, b, &mut dec, &mut block, true)?;
+            visit(block.first, &block.keys, &block.offsets, &block.masks);
+        }
+        Ok(())
+    }
+
     /// Visit every key with its ordinal and mask, in order, one block at a
     /// time. `visit` breaks to stop early.
     pub(crate) fn for_each(
