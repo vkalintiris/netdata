@@ -1,31 +1,39 @@
-// The way into "similar lines": an action in the bar that opens the view in a dialog. The frame has no
-// place for a view over the list, so the bar's shared slot carries it (see the report).
+// The way into "similar lines": a button in the bar's `tools` area (the "⋯" menu on narrow windows). It
+// keeps the rows the list holds, then opens the view over the list (`openListView`, a history step). While
+// the view is open, the button closes it.
 
-import { useState } from 'react';
-import { Dialog, DialogContent, DialogTrigger } from '../../components/ui/Dialog';
-import { num } from '../../lib/coverage';
+import { useQuery } from '../../state/query';
+import { openListView } from '../../state/actions';
 import { useLoadedCount } from '../../state/rows';
-import { useAddress } from '../../state/store';
-import { SimilarView } from './SimilarView';
+import { useAddressParams } from '../../state/store';
+import { num } from '../../lib/coverage';
+import { keepListRows, sampleKey } from './sample';
+
+export const SIMILAR_VIEW = 'similar';
 
 export function SimilarButton() {
   const n = useLoadedCount();
-  const { main } = useAddress();
-  const [open, setOpen] = useState(false);
-  const why = main === 'services' ? 'Similar lines groups the rows of the logs view; switch to Logs.' : n === 0 ? 'No rows are loaded yet.' : null;
+  const { main, lv, order } = useAddressParams('main', 'lv', 'order');
+  const query = useQuery();
+  const open = lv === SIMILAR_VIEW;
+  const why = main === 'services' ? 'Similar lines groups the lines of the logs view; switch to Logs.' : null;
+  const words = open ? 'Close similar lines and go back to the list' : n > 0 ? `Group the ${num(n)} loaded lines by pattern` : 'Group the lines by pattern';
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger
-        className="rounded border border-line px-1.5 disabled:opacity-50"
-        disabled={why !== null}
-        title={why ?? `Group the ${num(n)} loaded rows by pattern`}
-        data-testid="similar-open"
-      >
-        Similar lines
-      </DialogTrigger>
-      <DialogContent title={`Similar lines among the ${num(n)} loaded rows`}>
-        {open ? <SimilarView onOpenRecord={() => setOpen(false)} /> : null}
-      </DialogContent>
-    </Dialog>
+    <button
+      type="button"
+      className={`h-7 w-[6.5rem] rounded border px-1.5 disabled:opacity-50 ${open ? 'border-accent bg-accent text-accent-fg' : 'border-line'}`}
+      disabled={why !== null}
+      aria-pressed={open}
+      title={why ?? words}
+      aria-label={why ?? words}
+      data-testid="similar-open"
+      onClick={() => {
+        if (open) return openListView(null);
+        keepListRows(sampleKey(query, order));
+        openListView(SIMILAR_VIEW);
+      }}
+    >
+      Similar lines
+    </button>
   );
 }

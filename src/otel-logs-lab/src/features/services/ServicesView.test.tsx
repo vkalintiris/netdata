@@ -16,7 +16,7 @@ import { FAKE_HEADERS, type Scenario } from '../../fake/headers';
 import { handle, truth } from '../../fake/plugin';
 import { StatsProvider } from '../../state/stats';
 import { addressStore } from '../../state/store';
-import { SERVICE_KEY } from './model';
+import { ERRORS, SERVICE_KEY } from './model';
 import { ServicesView } from './ServicesView';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -29,6 +29,8 @@ const days = (n: number) => `${NOW_S - n * 86400}-${NOW_S + 1}`;
 const calls: StatsRequest[] = [];
 /** A scripted answer instead of the fake, for shapes the fake does not make. */
 let scripted: ((r: StatsRequest) => StatsAnswer) | null = null;
+/** Continuations wait until aborted: a count that stays in progress. */
+let hangContinuations = false;
 
 const sizes = { clientHeight: 560, clientWidth: 1000 };
 const saved = new Map<string, PropertyDescriptor | undefined>();
@@ -47,6 +49,8 @@ beforeAll(() => {
       if (body.op === 'stats') calls.push(body);
       await new Promise((r) => setTimeout(r, 1));
       if (init?.signal?.aborted) throw new DOMException('aborted', 'AbortError');
+      if (hangContinuations && body.next)
+        await new Promise((_, reject) => init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))));
       if (scripted && body.op === 'stats') return new Response(JSON.stringify(scripted(body)), { status: 200 });
       const reply = handle(body, { scenario: (h.get(FAKE_HEADERS.scenario) ?? 'default') as Scenario, seed: 1, nowMs: NOW });
       return new Response(reply.body, { status: reply.status, headers: reply.headers });
@@ -84,6 +88,7 @@ async function open(params: Record<string, string>) {
 
 afterEach(async () => {
   scripted = null;
+  hangContinuations = false;
   await act(async () => root?.unmount());
   el.remove();
   calls.length = 0;
@@ -94,6 +99,9 @@ const all = (id: string, from: ParentNode = el) => [...from.querySelectorAll(`[d
 const text = (id: string) => q(id)?.textContent ?? '';
 const finished = (e: HTMLElement | null) => ['complete', 'incomplete'].includes(e?.dataset.state ?? '');
 const names = () => all('service-row').map((r) => r.dataset.name);
+const errorsCounting = () => q('services')?.dataset.errorsState === 'counting';
+const errorsFinished = () => ['complete', 'incomplete'].includes(q('services')?.dataset.errorsState ?? '');
+const cellNumber = (row: HTMLElement, id: string) => Number((q(id, row)!.textContent ?? '').replace(/[^\d.]/g, ''));
 
 async function until(cond: () => boolean, what: string, ms = 30_000) {
   const end = Date.now() + ms;
@@ -104,19 +112,33 @@ async function until(cond: () => boolean, what: string, ms = 30_000) {
 }
 
 describe('services at a glance', () => {
-  it('asks one timeline by the service name; rows add up to the truth; "no value" is a row', async () => {
+  it('asks one timeline by the service name and one under "level is at least error"; rows add up to the truth', async () => {
     await open({ range: days(3), zone: 'utc' });
-    await until(() => finished(q('services')), 'the count');
+    await until(() => finished(q('services')) && errorsFinished(), 'the counts');
     const first = calls.filter((c) => c.next === undefined);
-    expect(first).toHaveLength(1);
-    expect(first[0]!.timeline).toEqual({ step: 3600, origin: 0, by: SERVICE_KEY });
-    expect(first[0]!.values).toBeUndefined();
+    expect(first).toHaveLength(2);
+    const [records, errors] = [first.find((c) => c.query.where.length === 0)!, first.find((c) => c.query.where.length === 1)!];
+    expect(records.timeline).toEqual({ step: 3600, origin: 0, by: SERVICE_KEY });
+    expect(records.values).toBeUndefined();
+    expect(errors.timeline).toEqual(records.timeline);
+    expect(errors.query.where).toEqual(ERRORS);
 
-    const t = truth({ scenario: 'default', seed: 1, nowMs: NOW }, first[0] as never);
+    const t = truth({ scenario: 'default', seed: 1, nowMs: NOW }, records as never);
     const sum = t.timeline!.buckets.reduce((s, b) => s + b.count, 0);
     expect(text('services-total')).toBe(sum.toLocaleString('en-US'));
+    const te = truth({ scenario: 'default', seed: 1, nowMs: NOW }, errors as never);
+    const errorSum = te.timeline!.buckets.reduce((s, b) => s + b.count, 0);
+    expect(errorSum).toBeGreaterThan(0);
+    expect(text('services-errors')).toMatch(new RegExp(`^${errorSum.toLocaleString('en-US')} \\(\\d+(\\.\\d)?% of the matches\\)$`));
+    // Each row's errors are its records under the errors condition, its share their ratio.
+    const firstRow = all('service-row')[0]!;
+    const own = te.timeline!.buckets.reduce((s, b) => s + (b.by?.find(([n]) => n === firstRow.dataset.name)?.[1] ?? 0), 0);
+    expect(q('service-errors', firstRow)!.textContent).toBe(own.toLocaleString('en-US'));
     expect(text('services-count')).toMatch(/^36 services \(one of them: records without a service name\)$/);
-    expect(text('services-line')).toBe('counted all 3 days');
+    expect(text('services-line')).toBe('Records:counted all 3 days');
+    expect(text('services-errors-line')).toBe('Errors:counted all 3 days');
+    // The errors line does not repeat the issues the records line says.
+    expect(q('services-errors-line-issues')).toBeNull();
     expect(text('services-line-issues')).toMatch(/could not be read/);
     expect(q('services-unlisted')).toBeNull();
     // Largest first; rows drawn virtually, so only the first few exist.
@@ -132,6 +154,7 @@ describe('services at a glance', () => {
     await act(async () => q('sort-name')!.click());
     const sorted = names();
     expect(sorted.slice(0, 3)).toEqual([...sorted.slice(0, 3)].sort((a, b) => a!.toLowerCase().localeCompare(b!.toLowerCase())));
+    expect(addressStore().get().address).toMatchObject({ ss: 'name', sd: 'asc' });
 
     const search = q('services-search') as HTMLInputElement;
     await act(async () => {
@@ -140,6 +163,7 @@ describe('services at a glance', () => {
       search.dispatchEvent(new Event('input', { bubbles: true }));
     });
     expect(names()).toEqual(['']);
+    expect(addressStore().get().address.sq).toBe('no serv');
 
     const steps = window.history.length;
     await act(async () => q('service-logs')!.click());
@@ -150,6 +174,57 @@ describe('services at a glance', () => {
       { key: SERVICE_KEY, op: 'in', values: [null] },
     ]);
     expect(window.history.length).toBe(steps + 1);
+  });
+
+  it('says the numbers are still counting until both counts end', async () => {
+    // The first part covers the newest hour; its continuation never answers.
+    scripted = (r) => ({
+      timeline: {
+        step: r.timeline!.step,
+        origin: r.timeline!.origin,
+        by: SERVICE_KEY,
+        buckets: [{ start: r.query.before - 3600, end: r.query.before, count: 10, by: [['cart', 6], ['pay', 4]] }],
+      },
+      status: { complete: false, covered: { after: r.query.before - 3600, before: r.query.before }, settled_before: 0, next: { v: 1 } },
+    });
+    hangContinuations = true;
+    await open({ range: days(1) });
+    await until(() => all('service-row').length === 2 && errorsCounting(), 'the first parts');
+    const row = all('service-row')[0]!;
+    expect(q('service-records', row)!.textContent).toBe('6+');
+    expect(q('service-errors', row)!.textContent).toBe('6+');
+    expect(q('service-error-share', row)!.textContent).toBe('≈100%');
+    expect(text('services-errors')).toMatch(/^10\+/);
+  });
+
+  it('sorts by errors and by error share', async () => {
+    await open({ range: days(3) });
+    await until(() => finished(q('services')) && errorsFinished(), 'the counts');
+    expect(q('service-records', all('service-row')[0]!)!.textContent).not.toMatch(/\+$/);
+    await act(async () => q('sort-errors')!.click());
+    const errors = all('service-row').map((r) => cellNumber(r, 'service-errors'));
+    expect(errors).toEqual([...errors].sort((a, b) => b - a));
+    expect(q('sort-errors')!.closest('[role=columnheader]')!.getAttribute('aria-sort')).toBe('descending');
+    await act(async () => q('sort-error-share')!.click());
+    const shares = all('service-row').map((r) => cellNumber(r, 'service-error-share'));
+    expect(shares).toEqual([...shares].sort((a, b) => b - a));
+    await act(async () => q('sort-error-share')!.click());
+    const up = all('service-row').map((r) => cellNumber(r, 'service-error-share'));
+    expect(up).toEqual([...up].sort((a, b) => a - b));
+  });
+
+  it('reads its sort, search and expanded rows from the address', async () => {
+    await open({ range: days(1), ss: 'name', sd: 'desc', sq: 'a', sx: '!0' });
+    await until(() => finished(q('services')), 'the count');
+    const shown = names();
+    expect(shown.every((n) => n === '' || n!.toLowerCase().includes('a'))).toBe(true);
+    expect(shown.filter((n) => n !== '')).toEqual([...shown.filter((n) => n !== '')].sort((a, b) => b!.toLowerCase().localeCompare(a!.toLowerCase())));
+    expect((q('services-search') as HTMLInputElement).value).toBe('a');
+    const noName = all('service-row').find((r) => r.dataset.name === '')!;
+    expect(q('service-expand', noName)!.getAttribute('aria-expanded')).toBe('true');
+    // Folding writes the address too.
+    await act(async () => q('service-expand', noName)!.click());
+    expect(addressStore().get().address.sx).toEqual([]);
   });
 
   it('expands a row to its chart by level, asked with the service as an added condition', async () => {
@@ -182,6 +257,7 @@ describe('services at a glance', () => {
     await until(() => finished(q('services')), 'the count');
     expect(text('services-count')).toBe('200 services');
     expect(all('service-row').length).toBeLessThan(60);
-    expect(text('services-unlisted')).toMatch(/at most 200 services per bar, and 50 records belong to services beyond them/);
+    expect(text('services-unlisted')).toMatch(/in each part of the count, the services not among the 200 with the most records are counted together\. 50 records belong to them/);
+    expect(text('services-unlisted')).not.toMatch(/per bar/);
   });
 });

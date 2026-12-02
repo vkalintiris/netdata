@@ -1,36 +1,30 @@
-// A service's own chart by level, asked only while its row is expanded. The stats coordinator asks every
-// section under the page's one query, and this timeline needs the service as an added condition, so it is
-// the one case that asks `stats` through `useParts` directly (see the report).
+// A service's own chart by level, asked only while its row is expanded: a timeline of the stats
+// coordinator under the page's conditions plus the service (`useStatsTimeline(timeline, also)`).
 
 import { useMemo } from 'react';
-import { statsSpec } from '../../api/parts';
-import { useParts } from '../../api/useParts';
-import type { StatsRequest } from '../../api/wire';
+import type { Condition } from '../../api/wire';
 import { LevelMark } from '../../components/LevelMark';
 import { num } from '../../lib/coverage';
 import { LEVEL_VALUES, lookOf } from '../../lib/level';
 import { offsetSeconds } from '../../lib/time';
 import { useQuery } from '../../state/query';
+import { useStatsTimeline } from '../../state/stats';
 import { useAddress } from '../../state/store';
-import { serviceWhere } from './actions';
-import { labelOf, levelColumns, servicesGrid, uncountedColumns } from './model';
-import { Progress } from './Progress';
+import { labelOf, levelColumns, SERVICE_KEY, servicesGrid, uncountedColumns } from './model';
+import { Progress, type ProgressView } from './Progress';
 import { StackedBars } from './Spark';
 
 export const EXPANDED_PX = 132;
 const CHART_W = 480;
 const CHART_H = 56;
 
-export function Expanded({ service }: { service: string | null }) {
+export function Expanded({ service, page }: { service: string | null; page?: ProgressView }) {
   const query = useQuery();
   const { zone } = useAddress();
-  const request = useMemo<StatsRequest>(() => {
-    const grid = servicesGrid(query, offsetSeconds(zone, query.before * 1000));
-    return { op: 'stats', query: { ...query, where: serviceWhere(query.where, service) }, timeline: { ...grid, by: 'level' } };
-  }, [query, zone, service]);
-  const v = useParts(statsSpec, request);
-  const timeline = v.data?.timeline ?? null;
-  const model = useMemo(() => levelColumns(timeline, query), [timeline, query]);
+  const timeline = useMemo(() => ({ ...servicesGrid(query, offsetSeconds(zone, query.before * 1000)), by: 'level' }), [query, zone]);
+  const also = useMemo<Condition[]>(() => [{ key: SERVICE_KEY, op: 'in', values: [service] }], [service]);
+  const v = useStatsTimeline(timeline, also);
+  const model = useMemo(() => levelColumns(v.data, query), [v.data, query]);
   const done = v.state.kind === 'complete' || v.state.kind === 'incomplete';
   const notCounted = uncountedColumns(query, v.covered, done, model.columns);
   const label = labelOf(service);
@@ -59,7 +53,7 @@ export function Expanded({ service }: { service: string | null }) {
         height={CHART_H}
         label={`${label}: records by level over the range`}
       />
-      <Progress view={v} window={query} hasData={v.data !== null} issueKey="level" testid="service-expanded-line" />
+      <Progress view={v} window={query} hasData={v.data !== null} issueKey="level" testid="service-expanded-line" except={page ? [page] : undefined} />
     </div>
   );
 }

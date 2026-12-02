@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { ApiError, type Transport } from '../../api/client';
 import type { Clock } from '../../api/parts';
 import type { Answers, BusyAnswer, Query, Row, RowsAnswer, RowsRequest } from '../../api/wire';
-import { runDownload, type DownloadSpec } from './run';
+import { emptyProgress, runDownload, timeLeft, type DownloadSpec } from './run';
 import type { Ceiling, Sink } from './sinks';
 
 const QUERY: Query = { after: 0, before: 100, where: [] };
@@ -15,7 +15,10 @@ function row(i: number, extra: Partial<Row> = {}): Row {
   return { id: `r${i}`, t: String((100 - i) * 1_000_000_000), t_source: 'record', resource: 0, scope: 0, level: 'info', body: `line ${i}`, fields: [], ...extra };
 }
 
-/** Pages of `size` rows from `total`, newest first; `next` is the index to start at. */
+/**
+ * Pages of `size` rows from `total`, newest first. `next` is opaque to the page, as the plugin's is
+ * (`{ v, … }`); only this scripted plugin reads its own token, through `start`.
+ */
 function page(start: number, size: number, total: number, extra: Partial<RowsAnswer['status']> = {}): RowsAnswer {
   const rows = Array.from({ length: Math.min(size, total - start) }, (_, k) => row(start + k));
   const end = start + rows.length;
@@ -24,7 +27,7 @@ function page(start: number, size: number, total: number, extra: Partial<RowsAns
     rows,
     resources: [[['service.name', 'cart']]],
     scopes: [{ name: '', version: '', attributes: [] }],
-    status: { complete, settled_before: 0, covered: { after: 100 - end, before: 100 - start }, ...(complete ? {} : { next: { at: end } }), ...extra },
+    status: { complete, settled_before: 0, covered: { after: 100 - end, before: 100 - start }, ...(complete ? {} : { next: { v: 1, token: `p${end}` } }), ...extra },
   };
 }
 
@@ -63,9 +66,10 @@ function memory(): Sink & { text(): string; closed: boolean; writes: number } {
   return s;
 }
 
-const CSV: DownloadSpec = { query: QUERY, direction: 'backward', format: 'csv', columns: ['message'] };
+const CSV: DownloadSpec = { query: QUERY, direction: 'backward', format: 'csv', columns: ['message'], exact: false, total: null };
 const BIG: Ceiling = { rows: 1_000_000, bytes: 1e9 };
-const start = (req: RowsRequest) => (req.next ? (req.next as { at: number }).at : 0);
+/** The scripted plugin reads its own continuation token. */
+const start = (req: RowsRequest) => (req.next ? Number((req.next as unknown as { token: string }).token.slice(1)) : 0);
 
 describe('runDownload', () => {
   it('walks every page, writes each as it arrives, and ends complete', async () => {
@@ -83,11 +87,14 @@ describe('runDownload', () => {
     expect(sink.text()).toBe(['message', ...Array.from({ length: 7 }, (_, i) => `line ${i}`)].join('\r\n') + '\r\n');
     expect(sink.writes).toBe(4);
     expect(sink.closed).toBe(true);
-    expect(seen.map((r) => ({ next: r.next, limit: r.limit, direction: r.direction }))).toEqual([
-      { next: undefined, limit: 3, direction: 'backward' },
-      { next: { at: 3 }, limit: 3, direction: 'backward' },
-      { next: { at: 6 }, limit: 3, direction: 'backward' },
+    // A continuation is the same request plus the answer's `next`, as it came.
+    const first = seen[0]!;
+    expect(first.next).toBeUndefined();
+    expect(seen.slice(1)).toEqual([
+      { ...first, next: { v: 1, token: 'p3' } },
+      { ...first, next: { v: 1, token: 'p6' } },
     ]);
+    expect(first).toEqual({ op: 'rows', query: QUERY, limit: 3, direction: 'backward', max_bytes: 4 * 1024 * 1024 });
     expect({ ...progress, bytes: 0 }).toEqual({
       rows: 7,
       bytes: 0,
@@ -97,6 +104,7 @@ describe('runDownload', () => {
       issues: [],
       cutValues: 0,
       waiting: null,
+      activeMs: 0,
     });
     expect(progress.bytes).toBe(new TextEncoder().encode(sink.text()).length);
   });
@@ -271,4 +279,90 @@ describe('runDownload', () => {
     expect(end).toEqual({ kind: 'failed', message: 'Writing the file failed: disk full' });
     expect(seen).toHaveLength(1);
   });
+});
+
+describe('the CSV apostrophe and the switch for exact values', () => {
+  const formula = (req: RowsRequest) => {
+    const a = page(start(req), 3, 3);
+    a.rows[0]!.body = '=HYPERLINK("x")';
+    a.rows[1]!.body = '-5';
+    a.rows[2]!.body = '@user, hi';
+    return a;
+  };
+  const cases: Record<string, [exact: boolean, want: string]> = {
+    'by default a leading apostrophe': [false, 'message\r\n"\'=HYPERLINK(""x"")"\r\n\'-5\r\n"\'@user, hi"\r\n'],
+    'exact values as sent': [true, 'message\r\n"=HYPERLINK(""x"")"\r\n-5\r\n"@user, hi"\r\n'],
+  };
+  for (const [name, [exact, want]] of Object.entries(cases))
+    it(name, async () => {
+      const sink = memory();
+      await runDownload({ ...CSV, exact }, { transport: transport(formula), sink, ceiling: BIG, signal: new AbortController().signal, pageRows: 3, clock });
+      expect(sink.text()).toBe(want);
+    });
+});
+
+describe('pause', () => {
+  it('holds the walk between pages; the time paused is not counted', async () => {
+    let t = 0;
+    const timed: Clock = { now: () => t, setTimeout: (fn) => setTimeout(fn, 0), clearTimeout: (h) => clearTimeout(h as number) };
+    let release: () => void = () => {};
+    let held: Promise<void> | null = null;
+    const seen: RowsRequest[] = [];
+    const progress: number[] = [];
+    const run = runDownload(CSV, {
+      transport: transport((req) => {
+        t += 100;
+        return page(start(req), 3, 6);
+      }, seen),
+      sink: memory(),
+      ceiling: BIG,
+      signal: new AbortController().signal,
+      pageRows: 3,
+      clock: timed,
+      gate: () => held ?? Promise.resolve(),
+      onProgress: (p) => {
+        if (p.pages === 1 && !held) held = new Promise((r) => (release = r));
+        progress.push(p.activeMs);
+      },
+    });
+    await new Promise((r) => setTimeout(r, 5));
+    expect(seen).toHaveLength(1);
+    t += 60_000;
+    release();
+    const { end, progress: last } = await run;
+    expect(end).toEqual({ kind: 'complete' });
+    expect(seen).toHaveLength(2);
+    expect(last.activeMs).toBe(200);
+  });
+
+  it('stopped while paused: ends stopped, the file closed', async () => {
+    const ctrl = new AbortController();
+    const sink = memory();
+    const run = runDownload(CSV, {
+      transport: transport((req) => page(start(req), 3, 6)),
+      sink,
+      ceiling: BIG,
+      signal: ctrl.signal,
+      pageRows: 3,
+      clock,
+      gate: () => new Promise(() => {}),
+    });
+    await new Promise((r) => setTimeout(r, 5));
+    ctrl.abort();
+    expect((await run).end).toEqual({ kind: 'stopped' });
+    expect(sink.closed).toBe(true);
+  });
+});
+
+describe('timeLeft', () => {
+  const p = (over: Partial<ReturnType<typeof emptyProgress>>) => ({ ...emptyProgress(), ...over });
+  const spec = { query: QUERY, total: null };
+  const cases: Record<string, [ReturnType<typeof timeLeft>, ReturnType<typeof timeLeft> | null]> = {
+    'nothing before two pages': [timeLeft(p({ pages: 1, rows: 500, activeMs: 1000 }), { ...spec, total: 2000 }, BIG), null],
+    'rows left at the rate so far when the count is known': [timeLeft(p({ pages: 2, rows: 1000, activeMs: 2000 }), { ...spec, total: 3000 }, BIG), { ms: 4000, rough: false }],
+    'the ceiling when it is lower than the count': [timeLeft(p({ pages: 2, rows: 1000, activeMs: 2000 }), { ...spec, total: 3000 }, { rows: 2000, bytes: 1e9 }), { ms: 2000, rough: false }],
+    'else the range still to walk, rough': [timeLeft(p({ pages: 2, rows: 10, activeMs: 1000, covered: { after: 75, before: 100 } }), spec, BIG), { ms: 3000, rough: true }],
+    'nothing known': [timeLeft(p({ pages: 2, rows: 10, activeMs: 1000 }), spec, BIG), null],
+  };
+  for (const [name, [got, want]] of Object.entries(cases)) it(name, () => expect(got).toEqual(want));
 });
