@@ -43,9 +43,12 @@ and 0.5 % more than a minute late.
 `fake=live` writes about 2 records a second over all services; the rule needs more new lines in one
 update than a page (500), or more than 5,000 lines in the last minute plus the time since the last update
 (about 80 a second). No fake scenario reaches it; the unit tests show it both ways
-(`poller.test.ts`, "the high-rate rule"). Seen against a busy agent, the top line reads "about N lines a
-second: showing the newest 500 at each update; add a filter to follow every line", and returns to
-"Up to date as of …" once a filter or a quieter time brings the rate down.
+(`poller.test.ts`, "the high-rate rule"). Seen against a busy agent (`qp` with its three streams, L3d-a), the top line reads "about N lines a
+second: showing the newest 500 at each update; add a filter to follow every line" (N from the times of the
+rows of the last pages, a median of five updates), and returns to "Up to date as of …" once a filter or a
+quieter time brings the rate down. Scrolled down in that mode, the line reads "Newer lines arrived · …" with
+"Show" (no count: each update fetches only a page, so a count would count pages). Between two pages of
+that mode the lines that did not fit are not in the list (the top line says so); a filter follows every line.
 
 ## 4. Pause and resume
 
@@ -67,8 +70,8 @@ second: showing the newest 500 at each update; add a filter to follow every line
 
 1. `C` with `fake=slow` in the panel: updates about every 5 s (5 × the last answer).
 2. `fake=busy`: the top line says "Live: the plugin is busy; asking again" for a moment at each update.
-3. `fake=failing&fail=http500`: the top line, in red, "Live: an update failed. The agent answered HTTP 500: …
-   Trying again.", then "Live: updates fail. … Trying every N s." with "Retry now"; N grows to 60 s. Back to `live` in the
+3. `fake=failing&fail=http500`: the top line, in red, "Live: an update failed. The agent answered with an
+   error: … Trying again.", then "Live: updates fail. … Trying every N s." with "Retry now"; N grows to 60 s. Back to `live` in the
    panel: "Up to date as of …" within a minute, or at once with "Retry now".
 
 ## 7. Narrow page

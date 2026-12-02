@@ -10,7 +10,11 @@ Record them again with:
 ```sh
 node scripts/record-fixtures.mjs qd http://127.0.0.1:29994 /tmp/vk-sjr-otel/l3/.agent-token-qd
 node scripts/record-fixtures.mjs qp http://127.0.0.1:29993 /tmp/vk-sjr-otel/l3/.agent-token-qp
+node scripts/record-fixtures.mjs live http://127.0.0.1:29993 /tmp/vk-sjr-otel/l3/.agent-token-qp
 ```
+
+The `live` group (`live-*.json`, agent `live`) is `qp` while streams write into it (turn L3d-a): the last two
+minutes, whose records are still in write-ahead files; it records again only while records arrive.
 
 ## The form of a fixture
 
@@ -133,3 +137,7 @@ write-ahead directory is empty), so no fixture shows a write-ahead file.
 | `qp-stats-all` | stats | The whole set by service in hourly buckets, complete. |
 | `qp-fields-all` | fields | Names of the whole set: first part. |
 | `qp-suggest-service` | suggest | The 18 service names. |
+| `live-rows-head` | rows | The newest rows while records arrive, two pages within one second: the second page's `covered` is empty (`after` equals `before`). |
+| `live-rows-head-searched` | rows | `contains` on the service name over the last two minutes while records arrive: `searched` stays empty. |
+| `live-stats-head` | stats | Live mode's head count: the last two minutes by service in 10-second buckets, two parts. |
+| `live-record-wal` | record | A record of a write-ahead file read moments after it arrived. |

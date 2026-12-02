@@ -2,7 +2,7 @@
 
 import type { Direction } from '../../api/wire';
 import { leftWords, num, plural } from '../../lib/coverage';
-import type { End, Progress } from './run';
+import type { End, Progress, TimeLeft } from './run';
 import { CEILINGS, type Sink } from './sinks';
 
 /** Decimal units, as the ceiling is stated ("1 GB"). */
@@ -77,8 +77,13 @@ export function endNotice(end: End, p: Progress): string {
   }
 }
 
-/** The time left: rows at the rate so far, or (rough) the range still to walk. */
-export function leftWordsOf(left: { ms: number; rough: boolean } | null): string {
+/** The time left (rows at the rate so far, or roughly the range still to walk), and the ceiling the file will stop at. */
+export function leftWordsOf(left: TimeLeft | null, p: Progress, kind: Sink['kind']): string {
   if (left === null) return 'time left: not known yet';
-  return left.rough ? `${leftWords(left.ms)}, judged from the part of the range walked so far` : leftWords(left.ms);
+  const time = left.rough ? `${leftWords(left.ms)}, judged from the part of the range walked so far` : leftWords(left.ms);
+  if (!left.stopsAt) return time;
+  const c = CEILINGS[kind];
+  const which = left.stopsAt.which === 'rows' ? `the ceiling of ${num(c.rows)} rows` : `the ceiling of ${bytesWords(c.bytes)}`;
+  const perRow = left.stopsAt.which === 'bytes' ? ` (about ${num(left.stopsAt.rows)} rows at ${bytesWords(p.bytes / p.rows)} a row so far)` : '';
+  return `${time}. More records match than fit: the file will stop at ${which}${perRow}.`;
 }

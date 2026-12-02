@@ -93,6 +93,7 @@ async function mount(a: Partial<Address> = {}, scenario: Scenario = 'small', wit
                 </div>
               </header>
               <div data-region="query" tabIndex={-1}>
+                <input role="combobox" aria-label="Add a condition" />
                 <input data-testid="query-text" aria-label="Free text" />
               </div>
               <div data-region="notice" tabIndex={-1}>
@@ -229,6 +230,11 @@ describe('the keyboard', () => {
     expect(document.activeElement).toBe(q('query-text'));
     await key('l');
     expect(document.activeElement).toBe(q('query-text'));
+    await key('q', document.body);
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Add a condition');
+    // Typed after `q`, letters go into the box: no page shortcut fires.
+    await key('l');
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Add a condition');
     await key('b', document.body);
     expect(document.activeElement?.getAttribute('data-region')).toBe('bar');
     await key('r', document.body);

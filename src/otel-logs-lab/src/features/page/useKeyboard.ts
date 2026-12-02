@@ -47,6 +47,14 @@ export function focusFreeText(doc: Document = document): boolean {
   return true;
 }
 
+/** `q`: the cursor in the query bar's condition box, as `/` puts it in the free-text box (typing after `q` fired shortcuts). */
+export function focusConditionBox(doc: Document = document): boolean {
+  const el = doc.querySelector<HTMLInputElement>('[data-region="query"] input[aria-label="Add a condition"]');
+  if (!el) return goToRegion('query', doc);
+  el.focus();
+  return true;
+}
+
 /** Does one page action; `narrow` says whether the fields are a drawer. */
 export function runAction(action: PageAction, h: PageHandlers, narrow: boolean): boolean {
   switch (action) {
@@ -61,6 +69,8 @@ export function runAction(action: PageAction, h: PageHandlers, narrow: boolean):
       return true;
     case 'text':
       return focusFreeText();
+    case 'condition':
+      return focusConditionBox();
     case 'view': {
       const next = addressStore().get().address.main === 'logs' ? 'services' : 'logs';
       showView(next);

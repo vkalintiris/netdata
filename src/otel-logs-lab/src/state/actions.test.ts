@@ -71,6 +71,9 @@ describe('named actions', () => {
     expect(link).toMatchObject({ rec: 'r1', anchor: 't:1796020000500000000', q: 'old' });
     expect(link.range.kind).toBe('absolute');
     expect(modes).toEqual([]);
+    // A record newer than the question's window (live slid past it): the link's range holds it.
+    const late = decodeAddress(recordLink('r2', '1796020600000000000')).address;
+    expect(late.range).toEqual({ kind: 'absolute', after: 1796020600 - 3600, before: 1796020600 + 3601 });
   });
 
   it('the page clock follows fakenow', () => {

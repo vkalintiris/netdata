@@ -191,7 +191,7 @@ the handle from `/src/features/list/index.ts`.
    - Rows are visibly tighter (about 18 px instead of 24) in Lines and in Table; switching back restores them.
 4. On `A&range=6h` (relative) let rows load, then switch the fake to failing (`&fake=failing&fail=http500`
    through the dev panel) and press Refresh.
-   - The rows stay; the top line reads "As of <time>: could not refresh. The agent answered HTTP 500 …"
+   - The rows stay; the top line reads "As of <time>: could not refresh. The agent answered with an error …"
      with Retry. Changing the free text instead shows no old rows.
 5. Rows that share a millisecond with a neighbour.
    - The six digits below the millisecond are dimmer; the times read as one aligned column.

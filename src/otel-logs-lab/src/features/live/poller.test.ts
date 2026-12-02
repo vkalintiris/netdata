@@ -24,6 +24,7 @@ import {
   type LiveList,
   type LiveQuestion,
   type PollerEnv,
+  pageRate,
 } from './poller';
 import { topLineWords } from './words';
 
@@ -532,7 +533,7 @@ describe('the high-rate rule (Q-D25)', () => {
     const snap = poller.getSnapshot();
     expect(snap.waiting).toBeGreaterThan(1000);
     expect(topLineWords(snap, asOf)).toEqual({
-      text: expect.stringMatching(/^[\d,]+ new lines · about \d+ lines a second: showing the newest 500 at each update; add a filter to follow every line$/),
+      text: expect.stringMatching(/^Newer lines arrived · about \d+ lines a second: showing the newest 500 at each update; add a filter to follow every line$/),
       action: 'show',
     });
     // Show: the latest page replaces the head, then the list goes to its head.
@@ -743,7 +744,7 @@ describe('busy and failures during live', () => {
     const { clock, poller, heads } = setup({ s });
     poller.setEnabled(true);
     await flush();
-    expect(topLineWords(poller.getSnapshot(), asOf)).toMatchObject({ failed: true, text: expect.stringMatching(/^Live: an update failed\. .*500.* Trying again\.$/) });
+    expect(topLineWords(poller.getSnapshot(), asOf)).toMatchObject({ failed: true, text: expect.stringMatching(/^Live: an update failed\. The agent answered with an error\b.* Trying again\.$/) });
     await clock.advance(5 * 60_000);
     const snap = poller.getSnapshot();
     expect(snap.phase).toBe('failing');
@@ -892,5 +893,18 @@ describe('an agent slower than live pace (head counts that take 5 s)', () => {
     expect(slow.heads[1]!.request.query).toEqual({ ...query(T0S + 7, 0), after: T0S + 1 - MARGIN_S });
     expect(slow.heads.some((h) => h.signal.aborted)).toBe(false);
     poller.dispose();
+  });
+});
+
+describe('the rate of a page that did not reach back over its window', () => {
+  const at = (t: bigint) => ({ row: { id: String(t), t: String(t), t_source: 'record', resource: 0, scope: 0, level: 'info', fields: [] }, resource: [], scope: { name: '', version: '', attributes: [] } }) as LoadedRow;
+
+  it('comes from the times of its rows, not from whole seconds', () => {
+    // 500 rows within 100 ms: about 5,000 a second, where the whole second said 500.
+    const rows: LoadedRow[] = [];
+    for (let i = 0; i < 500; i++) rows.push(at(1_000_000_000_000n + BigInt(i) * 200_400n));
+    expect(Math.round(pageRate(rows, 1))).toBe(4990);
+    expect(pageRate([at(5n), at(5n)], 2)).toBe(1);
+    expect(pageRate([], 3)).toBe(0);
   });
 });

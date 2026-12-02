@@ -8,7 +8,7 @@
 // - "Retry everything" hides every trouble seen before it; a retry that fails again shows it again.
 
 import { useState } from 'react';
-import { isTransient, type ApiFailure } from '../../api/client';
+import { isTransient, statusOf, type ApiFailure } from '../../api/client';
 import { Info } from '../../components/Info';
 import { formatSeconds, zoneLabel } from '../../lib/time';
 import { retryAll, useConnection, type ConnectionState, type Trouble } from '../../state/connection';
@@ -29,9 +29,9 @@ export function troubleWords(f: ApiFailure): { title: string; hint: string } {
         return { title: 'The agent did not accept the token of this page.', hint: 'A token lasts a few hours: it may have expired, or it may be for another agent. Give the page a new token.' };
       return { title: 'The agent asks you to sign in.', hint: 'Sign in to Netdata Cloud, or open the page through an agent that lets you in.' };
     case 'timeout':
-      return { title: 'The agent timed out waiting for the plugin (HTTP 504).', hint: 'The plugin may be overloaded or stopped.' };
+      return { title: 'The agent timed out waiting for the plugin.', hint: 'The plugin may be overloaded or stopped.' };
     case 'http':
-      return { title: `The agent answered HTTP ${f.status}.`, hint: 'The agent may be restarting.' };
+      return { title: 'The agent answered with an error.', hint: 'The agent may be restarting.' };
     case 'not_json':
       return { title: 'The agent answered with something that is not JSON.', hint: 'Something between the page and the agent may be answering instead of it.' };
     case 'drift':
@@ -96,6 +96,7 @@ export function ConnectionBanner() {
         return (
           <span key={i} className="inline-flex flex-wrap items-center gap-1">
             <strong>{w.title}</strong> {w.hint} {since(t, zone)}
+            {statusOf(t.failure) !== null ? <Info label="The agent's answer">{`HTTP status ${statusOf(t.failure)}`}</Info> : null}
             {t.failure.kind === 'drift' ? (
               <Info label="What differs">
                 <ul className="list-disc pl-4 font-mono" data-testid="drift-problems">

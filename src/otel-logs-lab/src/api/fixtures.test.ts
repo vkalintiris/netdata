@@ -8,6 +8,7 @@ import { refusalWords } from '../components/refusal';
 import { StatsCoordinator } from '../state/stats';
 import { ApiError, configureClient, callFunction, type Transport } from './client';
 import { PartsRunner, rowsSpec, stableStringify, statsSpec, suggestSpec, fieldsSpec, type Clock, type PartOp, type PartSpec } from './parts';
+import { readRecord } from './record';
 import { validateAnswer, validateErrorBody } from './validate';
 import { parseNanos, type OpName, type Requests, type StatsAnswer, type StatsRequest } from './wire';
 
@@ -20,7 +21,8 @@ interface Exchange {
 
 interface Fixture {
   name: string;
-  agent: 'qd' | 'qp';
+  /** `live`: `qp` while streams wrote into it. */
+  agent: 'qd' | 'qp' | 'live';
   op: OpName;
   shows: string;
   trimmed?: string[];
@@ -294,6 +296,41 @@ describe('the request layer over recorded answers', () => {
     let matches = 0;
     for (const x of f.exchanges) matches += ((x.answer as StatsAnswer).values![0] as { matches: number }).matches;
     expect(values.data!.matches).toBe(matches);
+  });
+});
+
+describe('the request layer over answers recorded while records arrived (write-ahead files)', () => {
+  it('pages the newest rows across a continuation within one second, without a duplicate', async () => {
+    const f = fixture('live-rows-head');
+    const { snap, asked } = await runAll(f, rowsSpec, 10);
+    expect(asked).toEqual(f.exchanges.map((x) => x.request));
+    const rows = snap.data!.rows;
+    expect(rows).toHaveLength(10);
+    expect(new Set(rows.map((r) => r.id)).size).toBe(rows.length);
+    for (let i = 1; i < rows.length; i++) expect(parseNanos(rows[i - 1]!.t) >= parseNanos(rows[i]!.t)).toBe(true);
+    // The continuation's part stays inside the second the first one covered: its `covered` may be empty.
+    expect(snap.coveredFraction).toBeGreaterThan(0);
+    expect(snap.coveredFraction).toBeLessThanOrEqual(1);
+    expect(snap.issues).toEqual([]);
+  });
+
+  it('merges the head count of the last minutes by slot, every record counted once', async () => {
+    const f = fixture('live-stats-head');
+    const { snap } = await runAll(f, statsSpec);
+    expect(snap.state).toEqual({ kind: 'complete' });
+    let recorded = 0;
+    for (const x of f.exchanges) for (const b of (x.answer as StatsAnswer).timeline!.buckets) recorded += b.count;
+    let total = 0;
+    for (const b of snap.data!.timeline!.buckets) total += b.count;
+    expect(total).toBe(recorded);
+    const starts = snap.data!.timeline!.buckets.map((b) => b.start);
+    expect(new Set(starts).size).toBe(starts.length);
+  });
+
+  it('reads a record of a write-ahead file', async () => {
+    const f = fixture('live-record-wal');
+    const result = await readRecord(replay(f).transport, f.exchanges[0]!.request as Requests['record']);
+    expect(result.kind).toBe('found');
   });
 });
 

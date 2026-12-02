@@ -133,39 +133,43 @@ function Flags({ p }: { p: RowLook }) {
   );
 }
 
+/** The row's message by the shared rule (`messageFieldOf`), else its pairs: the line's text and the table's message column. */
+function messageCell(p: RowLook, v: ReturnType<typeof slotter>): ReactNode {
+  const { row } = p.lr;
+  const message = messageFieldOf(row);
+  if (message !== null) {
+    // A map body's message leaf keeps its own path, so the value menu acts on that field.
+    return v(message.key, message.nth, <Marked value={clip(message.text, p.budget)} hl={p.hl && searches(p.hl, message.key) ? p.hl : null} />);
+  }
+  const { shown, more } = pairsWithin(pairsOf(row), p.budget);
+  const seen = new Map<string, number>();
+  return (
+    <>
+      {shown.map(([k, val]) => {
+        const n = seen.get(k) ?? 0;
+        seen.set(k, n + 1);
+        return v(
+          k,
+          n,
+          <>
+            <span className="text-muted" title={k}>
+              {shortName(k)}=
+            </span>
+            <Marked value={clip(val, p.budget)} hl={p.hl && searches(p.hl, k) ? p.hl : null} />{' '}
+          </>,
+        );
+      })}
+      {more > 0 ? <span className="text-muted">{`+${more}`}</span> : null}
+    </>
+  );
+}
+
 export const LineRow = memo(function LineRow(p: RowLook) {
   const { row } = p.lr;
   const service = serviceOf(p.lr);
-  const message = messageFieldOf(row);
   const v = slotter(p.slot);
   const text = p.wrap ? 'line-clamp-3 whitespace-pre-wrap break-words' : 'truncate whitespace-nowrap';
-  let body: ReactNode;
-  if (message !== null) {
-    // A map body's message leaf keeps its own path, so the value menu acts on that field.
-    body = v(message.key, message.nth, <Marked value={clip(message.text, p.budget)} hl={p.hl && searches(p.hl, message.key) ? p.hl : null} />);
-  } else {
-    const { shown, more } = pairsWithin(pairsOf(row), p.budget);
-    const seen = new Map<string, number>();
-    body = (
-      <>
-        {shown.map(([k, val]) => {
-          const n = seen.get(k) ?? 0;
-          seen.set(k, n + 1);
-          return v(
-            k,
-            n,
-            <>
-              <span className="text-muted" title={k}>
-                {shortName(k)}=
-              </span>
-              <Marked value={clip(val, p.budget)} hl={p.hl && searches(p.hl, k) ? p.hl : null} />{' '}
-            </>,
-          );
-        })}
-        {more > 0 ? <span className="text-muted">{`+${more}`}</span> : null}
-      </>
-    );
-  }
+  const body = messageCell(p, v);
   return (
     <div className={rowClass(p, 'flex')} data-cursor={p.cursor || undefined} data-open={p.open || undefined}>
       <TimeCell lr={p.lr} zone={p.zone} precision={p.precision} />
@@ -183,6 +187,8 @@ export const LineRow = memo(function LineRow(p: RowLook) {
 });
 
 export const TIME_COL = '17rem';
+/** The table's message column: its key is `body`, its cells follow the list's rule. */
+export const MESSAGE_COL = 'body';
 
 export function columnTemplate(cols: readonly string[]): string {
   return [TIME_COL, ...cols.map((c) => (c === 'body' ? 'minmax(20rem, 1fr)' : c === 'level' ? '7rem' : 'minmax(8rem, 16rem)'))].join(' ');
@@ -198,6 +204,13 @@ export const TableRow = memo(function TableRow(p: RowLook & { cols: readonly str
         <Flags p={p} />
       </span>
       {p.cols.map((c) => {
+        // The message column follows the list's rule, not `body` as one field ("no value" for a map body).
+        if (c === MESSAGE_COL)
+          return (
+            <span key={c} className={`min-w-0 ${text}`}>
+              {messageCell({ ...p, budget: Math.min(p.budget, 400) }, v)}
+            </span>
+          );
         const values = valuesOrNone(p.lr, c);
         const hl = p.hl && searches(p.hl, c) ? p.hl : null;
         return (
@@ -232,9 +245,9 @@ export function TableHeader({ cols, defaults, onRemove }: { cols: readonly strin
     >
       <span role="columnheader">time</span>
       {cols.map((c) => (
-        <span key={c} role="columnheader" className="flex min-w-0 items-center gap-1" title={c}>
-          <FieldMark path={c} />
-          <Truncate text={shortName(c)} from="start" inControl tip={false} className="flex-1" />
+        <span key={c} role="columnheader" className="flex min-w-0 items-center gap-1" title={c === MESSAGE_COL ? 'The message: a text body, or the body field named message, msg or text; else the fields' : c}>
+          {c === MESSAGE_COL ? null : <FieldMark path={c} />}
+          <Truncate text={c === MESSAGE_COL ? 'message' : shortName(c)} from="start" inControl tip={false} className="flex-1" />
           {defaults ? null : (
             <button type="button" className="px-0.5 text-muted hover:text-fg" aria-label={`Remove the column ${shortName(c)}`} onClick={() => onRemove(c)}>
               ×
