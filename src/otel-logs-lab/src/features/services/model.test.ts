@@ -3,6 +3,7 @@ import type { TimelineAnswer } from '../../api/wire';
 import { buildServices, columnOf, filterServices, levelColumns, servicesGrid, sortServices, uncountedColumns, type ServiceRow } from './model';
 
 const W = { after: 0, before: 4800 };
+const NO_ERRORS = { errors: null, errorShare: null, errorColumns: [] };
 
 function timeline(buckets: TimelineAnswer['buckets']): TimelineAnswer {
   return { step: 100, origin: 0, by: 'resource.attributes.service.name', buckets };
@@ -24,9 +25,9 @@ describe('buildServices', () => {
     };
     expect(m).toEqual({
       rows: [
-        { name: 'cart', count: 3, share: 3 / 8, columns: col([[0, 2], [47, 1]]) },
-        { name: 'pay', count: 4, share: 4 / 8, columns: col([[47, 4]]) },
-        { name: null, count: 1, share: 1 / 8, columns: col([[0, 1]]) },
+        { name: 'cart', count: 3, share: 3 / 8, columns: col([[0, 2], [47, 1]]), ...NO_ERRORS },
+        { name: 'pay', count: 4, share: 4 / 8, columns: col([[47, 4]]), ...NO_ERRORS },
+        { name: null, count: 1, share: 1 / 8, columns: col([[0, 1]]), ...NO_ERRORS },
       ].sort((a, b) => b.count - a.count),
       total: 8,
       columns: 48,
@@ -34,7 +35,31 @@ describe('buildServices', () => {
       unlisted: 0,
       uncounted: 0,
       overlap: false,
+      errors: null,
     });
+  });
+
+  it('adds each service’s errors from the timeline under "level is at least error"', () => {
+    const records = timeline([
+      { start: 0, end: 100, count: 6, by: [['cart', 4], ['pay', 1], [null, 1]] },
+      { start: 4700, end: 4800, count: 4, by: [['cart', 4]] },
+    ]);
+    const errors = timeline([
+      { start: 0, end: 100, count: 2, by: [['cart', 1], [null, 1]] },
+      { start: 4700, end: 4800, count: 1, by: [['cart', 1]] },
+    ]);
+    const m = buildServices(records, W, errors);
+    const col = (pairs: [number, number][]) => {
+      const c = new Array<number>(48).fill(0);
+      for (const [i, n] of pairs) c[i] = n;
+      return c;
+    };
+    expect(m.errors).toBe(3);
+    expect(m.rows.map(({ name, errors, errorShare, errorColumns }) => ({ name, errors, errorShare, errorColumns }))).toEqual([
+      { name: 'cart', errors: 2, errorShare: 2 / 8, errorColumns: col([[0, 1], [47, 1]]) },
+      { name: 'pay', errors: 0, errorShare: 0, errorColumns: col([]) },
+      { name: null, errors: 1, errorShare: 1, errorColumns: col([[0, 1]]) },
+    ]);
   });
 
   const cases: Record<string, [TimelineAnswer['buckets'], { unlisted: number; uncounted: number; overlap: boolean }]> = {
@@ -50,7 +75,7 @@ describe('buildServices', () => {
   }
 
   it('is empty before an answer', () => {
-    expect(buildServices(null, W)).toEqual({ rows: [], total: 0, columns: 1, totals: [0], unlisted: 0, uncounted: 0, overlap: false });
+    expect(buildServices(null, W)).toEqual({ rows: [], total: 0, columns: 1, totals: [0], unlisted: 0, uncounted: 0, overlap: false, errors: null });
   });
 });
 
@@ -74,18 +99,27 @@ describe('the grid and the columns', () => {
 });
 
 describe('the order and the search', () => {
-  const rows: ServiceRow[] = [
-    { name: 'pay', count: 5, share: 0, columns: [] },
-    { name: null, count: 9, share: 0, columns: [] },
-    { name: 'Cart', count: 5, share: 0, columns: [] },
-    { name: 'auth', count: 1, share: 0, columns: [] },
-  ];
+  const row = (name: string | null, count: number, errors: number | null): ServiceRow => ({
+    name,
+    count,
+    share: 0,
+    columns: [],
+    errors,
+    errorShare: errors === null ? null : errors / count,
+    errorColumns: [],
+  });
+  const rows: ServiceRow[] = [row('pay', 5, 1), row(null, 9, 0), row('Cart', 5, 4), row('auth', 1, 1)];
+  const counting: ServiceRow[] = [row('pay', 5, null), row('Cart', 5, 2)];
   const names = (rs: ServiceRow[]) => rs.map((r) => r.name);
   const cases: Record<string, [ServiceRow[], (string | null)[]]> = {
     'volume, largest first; ties by name': [sortServices(rows, 'volume', 'desc'), [null, 'Cart', 'pay', 'auth']],
     'volume, smallest first': [sortServices(rows, 'volume', 'asc'), ['auth', 'Cart', 'pay', null]],
     'name, ignoring case; no name last': [sortServices(rows, 'name', 'asc'), ['auth', 'Cart', 'pay', null]],
     'name, backwards; no name still last': [sortServices(rows, 'name', 'desc'), ['pay', 'Cart', 'auth', null]],
+    'errors, most first; ties by records': [sortServices(rows, 'errors', 'desc'), ['Cart', 'pay', 'auth', null]],
+    'errors, fewest first': [sortServices(rows, 'errors', 'asc'), [null, 'auth', 'pay', 'Cart']],
+    'error share, highest first': [sortServices(rows, 'errorShare', 'desc'), ['auth', 'Cart', 'pay', null]],
+    'a row without errors yet sorts last either way': [sortServices(counting, 'errors', 'asc'), ['Cart', 'pay']],
     'search, ignoring case': [filterServices(rows, 'CA'), ['Cart']],
     'search finds the records without a name': [filterServices(rows, 'no service'), [null]],
     'an empty search keeps all': [filterServices(rows, '  '), ['pay', null, 'Cart', 'auth']],

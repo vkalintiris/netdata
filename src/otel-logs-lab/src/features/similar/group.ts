@@ -3,6 +3,7 @@
 // identity, so patterns are remembered per id: a publish that adds a page computes only the new rows.
 
 import { LEVELS, parseNanos, type Level } from '../../api/wire';
+import { serviceOf } from '../../lib/row';
 import type { LoadedRow } from '../../state/rows';
 import { patternOfRow } from './pattern';
 
@@ -31,11 +32,6 @@ export interface Grouping {
 }
 
 const LEVEL_ORDER: Level[] = [...LEVELS, 'unknown', null];
-
-export function serviceOf(lr: LoadedRow): string | null {
-  for (const [k, v] of lr.resource) if (k === 'service.name') return v;
-  return null;
-}
 
 /** Remembers each row's pattern by id; `forget` when the question changes, since ids then mean nothing new. */
 export class PatternCache {

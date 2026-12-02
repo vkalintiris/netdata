@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { Row } from '../../api/wire';
 import type { LoadedRow } from '../../state/rows';
-import { csvField, csvHeader, csvRow, fileName, ndjsonLine, type Column } from './encode';
+import { csvField, csvHeader, csvRow, fileName, ndjsonLine, timeCell, type Column } from './encode';
 
 describe('csvField', () => {
-  const cases: Record<string, [string, string]> = {
+  const cases: Record<string, [string, string, exact?: boolean]> = {
     plain: ['checkout', 'checkout'],
     empty: ['', ''],
     comma: ['a,b', '"a,b"'],
@@ -14,9 +14,16 @@ describe('csvField', () => {
     'leading space': [' x', '" x"'],
     'trailing tab': ['x\t', '"x\t"'],
     'inner space and unicode': ['ünï code', 'ünï code'],
-    'a formula stays as sent': ['=1+1', '=1+1'],
+    'a formula gets a leading apostrophe': ['=1+1', "'=1+1"],
+    'so does a plus': ['+1', "'+1"],
+    'a minus': ['-5', "'-5"],
+    'an at sign': ['@SUM(A1)', "'@SUM(A1)"],
+    'the apostrophe inside the quotes': ['=A1,B1', '"\'=A1,B1"'],
+    'a sign later in the value': ['a=b', 'a=b'],
+    'exact: a formula as sent': ['=1+1', '=1+1', true],
+    'exact: a minus as sent': ['-5', '-5', true],
   };
-  for (const [name, [value, want]] of Object.entries(cases)) it(name, () => expect(csvField(value)).toBe(want));
+  for (const [name, [value, want, exact]] of Object.entries(cases)) it(name, () => expect(csvField(value, exact)).toBe(want));
 });
 
 const row: Row = {
@@ -26,7 +33,7 @@ const row: Row = {
   resource: 0,
   scope: 0,
   severity_text: 'ERROR',
-  severity_number: 17,
+  severity_number: '17',
   level: 'error',
   trace_id: '4bf92f3577b34da6a3ce929d0e0e4736',
   span_id: '00f067aa0ba902b7',
@@ -57,8 +64,12 @@ describe('CSV rows', () => {
 
   it('writes one record per line with RFC 4180 escaping; several values as a JSON array; no value empty', () => {
     expect(csvRow(lr, columns)).toBe(
-      '2025-12-01 23:59:59.123456789,error,checkout,"payment failed: ""timeout"", retry\nat pay()","[""a"",""b,c""]",n12,\r\n',
+      '2025-12-01T23:59:59.123456789Z,error,checkout,"payment failed: ""timeout"", retry\nat pay()","[""a"",""b,c""]",n12,\r\n',
     );
+  });
+
+  it('writes the time in UTC with its zone', () => {
+    expect(timeCell('1764633599000000001')).toBe('2025-12-01T23:59:59.000000001Z');
   });
 
   it('writes the pairs of a record without a text message', () => {

@@ -2,8 +2,9 @@
 // (numbers, ids, addresses, times, quoted text, long tokens) become placeholders, so that lines made from
 // the same statement fall together. Pure and deterministic; the grouping lives in `group.ts`.
 
-import { shortName } from '../../lib/fieldpath';
 import type { Row } from '../../api/wire';
+import { shortName } from '../../lib/fieldpath';
+import { messageOf, pairKeys } from '../../lib/row';
 
 /** Patterns read the first line of a message, at most this many characters: a stack trace's first line names it. */
 export const MAX_CHARS = 1000;
@@ -40,27 +41,38 @@ export function patternOfText(text: string): string {
   return s.replace(/\s+/g, ' ').trim();
 }
 
-/** The keys of a record without a text message, in the list's order: the body's leaves, then attributes. */
-export function pairKeys(row: Row): string[] {
-  const body: string[] = [];
-  const attrs: string[] = [];
-  const seen = new Set<string>();
-  for (const [k] of row.fields) {
-    if (seen.has(k)) continue;
-    seen.add(k);
-    if (k.startsWith('body.')) body.push(k);
-    else if (k.startsWith('attributes.')) attrs.push(k);
-  }
-  return body.concat(attrs);
-}
-
 /**
  * The pattern of a record: of its text message; for a record without one, its pairs' keys with the values
  * left out (`user.id=<*> latency_ms=<*>`), since the values of such records are what changes.
  */
 export function patternOfRow(row: Row): string {
-  if (row.body !== undefined && row.body !== '') return patternOfText(row.body);
+  const message = messageOf(row);
+  if (message !== null) return patternOfText(message);
   const keys = pairKeys(row);
   if (keys.length === 0) return '(empty record)';
   return keys.map((k) => `${shortName(k)}=<*>`).join(' ');
+}
+
+const PLACEHOLDER = /"<str>"|'<str>'|<uuid>|<time>|<ip>|<long>|<hex>|<num>/;
+/** The shortest fixed text worth searching for: shorter runs match nearly every line. */
+export const MIN_FIXED = 4;
+
+/**
+ * The longest run of a pattern's fixed text, as it stands in `line` (the message of one of its lines), for
+ * a `contains` condition on the body; `null` when the pattern has no such run (a record without a text
+ * message has none: its pattern is the names of its fields). Runs are tried longest first, and kept only
+ * when the line holds them as they are (the pattern collapsed its spaces).
+ */
+export function fixedText(pattern: string, line: string | null): string | null {
+  if (line === null) return null;
+  const first = line.split('\n', 1)[0]!;
+  const lower = first.toLowerCase();
+  const runs = pattern.split(PLACEHOLDER).map((r) => r.trim());
+  runs.sort((a, b) => b.length - a.length);
+  for (const run of runs) {
+    if (run.length < MIN_FIXED || !/\p{L}/u.test(run)) continue;
+    const at = lower.indexOf(run.toLowerCase());
+    if (at >= 0) return first.slice(at, at + run.length);
+  }
+  return null;
 }

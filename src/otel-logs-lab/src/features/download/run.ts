@@ -1,10 +1,12 @@
 // The download's walk (design 3.11): `rows` page by page through the foundation's client and its rules
 // (`singleCall`: busy answers and transient failures retried with the runner's delays and cap, aborts),
 // each page encoded and written before the next is asked, until the window ends, the user stops, the
-// ceiling is reached, or a call or a write fails. Pages are not accumulated: memory stays one page.
+// ceiling is reached, or a call or a write fails. Pages are not accumulated: memory stays one page. A
+// continuation is the same request plus the answer's `next`, which is never read. Between pages the walk
+// can be paused; the time paused does not count in the time spent.
 
 import { ApiError, type Transport } from '../../api/client';
-import { mergeIssues, singleCall, type CallState, type Clock } from '../../api/parts';
+import { mergeIssues, realClock, singleCall, type CallState, type Clock } from '../../api/parts';
 import type { Direction, Issue, NanosText, Next, Query, RowsRequest, Scope, Window } from '../../api/wire';
 import type { LoadedRow } from '../../state/rows';
 import { csvHeader, encodeRow, type Column, type Format } from './encode';
@@ -28,6 +30,8 @@ export interface Progress {
   cutValues: number;
   /** A call waiting on a busy plugin or a transient failure; `null` otherwise. */
   waiting: CallState | null;
+  /** Time spent walking so far (clock ms), pauses left out: the rate behind the time left. */
+  activeMs: number;
 }
 
 export type End =
@@ -42,6 +46,10 @@ export interface DownloadSpec {
   format: Format;
   /** CSV only. */
   columns: readonly Column[];
+  /** CSV only: values as sent, without the apostrophe before `=`, `+`, `-` and `@`. */
+  exact: boolean;
+  /** The question's total when it was counted whole at the start; `null` when not known. */
+  total: number | null;
 }
 
 export interface RunOptions {
@@ -53,12 +61,14 @@ export interface RunOptions {
   clock?: Clock;
   random?: () => number;
   pageRows?: number;
+  /** Resolves when the walk may go on (a pause between pages); rejects nothing, the signal stops it. */
+  gate?: () => Promise<void>;
 }
 
 const EMPTY_SCOPE: Scope = { name: '', version: '', attributes: [] };
 
 export function emptyProgress(): Progress {
-  return { rows: 0, bytes: 0, pages: 0, reached: null, covered: null, issues: [], cutValues: 0, waiting: null };
+  return { rows: 0, bytes: 0, pages: 0, reached: null, covered: null, issues: [], cutValues: 0, waiting: null, activeMs: 0 };
 }
 
 function concat(parts: Uint8Array[], size: number): Uint8Array {
@@ -73,7 +83,12 @@ function concat(parts: Uint8Array[], size: number): Uint8Array {
 
 export async function runDownload(spec: DownloadSpec, o: RunOptions): Promise<{ end: End; progress: Progress }> {
   const encoder = new TextEncoder();
+  const clock = o.clock ?? realClock;
   let p = emptyProgress();
+  // Active time: from the start, less the time spent paused at the gate.
+  const began = clock.now();
+  let pausedMs = 0;
+  const active = () => clock.now() - began - pausedMs;
   const emit = (patch: Partial<Progress>) => {
     p = { ...p, ...patch };
     o.onProgress?.(p);
@@ -108,6 +123,12 @@ export async function runDownload(spec: DownloadSpec, o: RunOptions): Promise<{ 
   let next: Next | undefined;
   for (;;) {
     if (o.signal.aborted) return finish({ kind: 'stopped' });
+    if (o.gate) {
+      const at = clock.now();
+      await Promise.race([o.gate(), aborted(o.signal)]);
+      pausedMs += clock.now() - at;
+      if (o.signal.aborted) return finish({ kind: 'stopped' });
+    }
     const request: RowsRequest = {
       op: 'rows',
       query: spec.query,
@@ -142,7 +163,7 @@ export async function runDownload(spec: DownloadSpec, o: RunOptions): Promise<{ 
         break;
       }
       const lr: LoadedRow = { row, resource: answer.resources[row.resource] ?? [], scope: answer.scopes[row.scope] ?? EMPTY_SCOPE };
-      const bytes = encoder.encode(encodeRow(lr, spec.format, spec.columns));
+      const bytes = encoder.encode(encodeRow(lr, spec.format, spec.columns, spec.exact));
       if (p.bytes + size + bytes.length > o.ceiling.bytes) {
         hit = 'bytes';
         break;
@@ -168,6 +189,7 @@ export async function runDownload(spec: DownloadSpec, o: RunOptions): Promise<{ 
       covered,
       issues: answer.status.issues ? mergeIssues(p.issues, answer.status.issues) : p.issues,
       waiting: null,
+      activeMs: active(),
     });
 
     const complete = answer.status.complete || !answer.status.next;
@@ -177,4 +199,29 @@ export async function runDownload(spec: DownloadSpec, o: RunOptions): Promise<{ 
     if (rows >= o.ceiling.rows) return finish({ kind: 'ceiling', which: 'rows' });
     next = answer.status.next;
   }
+}
+
+/** Resolves when `signal` aborts. */
+function aborted(signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) return resolve();
+    signal.addEventListener('abort', () => resolve(), { once: true });
+  });
+}
+
+/**
+ * The time left, honestly: from the rows still to write at the rate so far when the count is known (the
+ * total, or the ceiling when it is lower); else from the part of the window still to walk at the rate so
+ * far, which is rougher (`rough`). `null` before two pages or when nothing is known.
+ */
+export function timeLeft(p: Progress, spec: Pick<DownloadSpec, 'query' | 'total'>, ceiling: Ceiling): { ms: number; rough: boolean } | null {
+  if (p.pages < 2 || p.activeMs <= 0) return null;
+  if (spec.total !== null && p.rows > 0) {
+    const goal = Math.min(spec.total, ceiling.rows);
+    return { ms: (Math.max(0, goal - p.rows) * p.activeMs) / p.rows, rough: false };
+  }
+  const span = spec.query.before - spec.query.after;
+  const walked = p.covered ? p.covered.before - p.covered.after : 0;
+  if (walked <= 0 || span <= 0) return null;
+  return { ms: (Math.max(0, span - walked) * p.activeMs) / walked, rough: true };
 }
