@@ -78,7 +78,7 @@ pub(crate) fn unpack<T: DeserializeOwned>(data: &[u8]) -> Result<T, Error> {
 /// Capacity reserved up front from a frame's declared content size, at most:
 /// the header is not checked by the chunk's crc alone, so a larger claim is
 /// grown into as the output arrives rather than allocated on trust.
-const MAX_RESERVE_BYTES: usize = 64 << 20;
+pub(crate) const MAX_RESERVE_BYTES: usize = 64 << 20;
 
 /// Smallest growth step of the output while decompressing.
 const MIN_GROW_BYTES: usize = 64 << 10;
@@ -865,8 +865,9 @@ impl<'a> ChunkReader<'a> {
     ///
     /// That every field left out holds at most one value per record is a
     /// trusted-producer invariant, as `TIDX`'s order is: a file whose list
-    /// leaves out a multi-valued field counts its records too high, never
-    /// panics.
+    /// leaves out a multi-valued field counts the records holding it too
+    /// high, but never above the records counted (`count_values` refuses a
+    /// sum above them as [`Error::CorruptIndex`]).
     pub fn multi_valued(&self) -> Result<Option<Vec<u32>>, Error> {
         if !self.container.has_chunk(crate::CHUNK_MULTI_VALUED) {
             return Ok(None);

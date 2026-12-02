@@ -65,6 +65,16 @@ pub fn compile_pattern(src: &str) -> Result<regex::bytes::Regex, crate::Error> {
         .map_err(|e| crate::Error::InvalidPattern(e.to_string()))
 }
 
+/// [`compile_pattern`] when the compiled program fits `size_limit` bytes
+/// (the regex crate's measure); `None` when it does not, or does not
+/// compile at all.
+pub(crate) fn compile_pattern_within(src: &str, size_limit: usize) -> Option<regex::bytes::Regex> {
+    regex::bytes::RegexBuilder::new(&format!("^(?:{src})$"))
+        .size_limit(size_limit)
+        .build()
+        .ok()
+}
+
 /// Compile a field-less full-text `query` regex — matched **unanchored**
 /// against whole `key=value` pairs (so it's a "contains" search, and the
 /// `key` part lets it scope to a subset of fields). Unlike

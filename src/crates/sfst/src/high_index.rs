@@ -381,11 +381,21 @@ impl BlockDecoder {
     }
 }
 
+/// The most bytes a zstd frame of `len` bytes can decode to: a block takes
+/// four bytes at least (its three-byte header and the one byte of a
+/// repeated-byte block) and gives at most 128 KiB.
+fn frame_capacity(len: usize) -> usize {
+    (len / 4).saturating_add(1).saturating_mul(128 << 10)
+}
+
 /// Decode one zstd `frame` that must carry its content checksum into
-/// `out`, verifying the checksum. The decoder writes into `out`'s capacity
-/// only, reserved here for `at_most` bytes, so a frame that claims more
-/// fails instead of allocating what it claims; callers check the length.
-/// The error completes a sentence that starts with the frame's name.
+/// `out`, verifying the checksum. `at_most` comes from an index, a claim:
+/// it is checked against the frame first (the content size the frame
+/// declares, and what its bytes can hold), then reserved, up to
+/// [`crate::reader::MAX_RESERVE_BYTES`]; a larger one is grown into as the
+/// output arrives. Up to that, the decoder writes into `out`'s capacity
+/// only, so a frame that claims more fails; callers check the length. The
+/// error completes a sentence that starts with the frame's name.
 pub(crate) fn decode_checked_frame(
     zstd: &mut zstd::bulk::Decompressor<'static>,
     frame: &[u8],
@@ -399,6 +409,29 @@ pub(crate) fn decode_checked_frame(
         return Err("has no content checksum".into());
     }
     out.clear();
+    let declared = zstd::zstd_safe::get_frame_content_size(frame)
+        .ok()
+        .flatten();
+    if declared.is_some_and(|size| size > at_most as u64) {
+        return Err(format!(
+            "declares more bytes than the {at_most} of the index"
+        ));
+    }
+    if at_most > frame_capacity(frame.len()) {
+        return Err(format!(
+            "of {} bytes cannot hold the {at_most} of the index",
+            frame.len()
+        ));
+    }
+    if at_most > crate::reader::MAX_RESERVE_BYTES {
+        let decoded =
+            crate::reader::decompress(frame, None).map_err(|e| format!("does not decode: {e}"))?;
+        if decoded.len() > at_most {
+            return Err(format!("holds more than the {at_most} bytes of the index"));
+        }
+        *out = decoded;
+        return Ok(());
+    }
     out.reserve_exact(at_most);
     zstd.decompress_to_buffer(frame, out)
         .map_err(|e| format!("does not decode: {e}"))?;

@@ -3,6 +3,9 @@
 //! child module is one test group; see its own header for the exact
 //! contracts it pins.
 //!
+//! - `alloc_probe` — the largest allocation a thread asks for, through a
+//!   test-only global allocator: what a crafted index makes a reader
+//!   reserve.
 //! - `fixture` — shared buffer-all test scaffolding (`FixtureWriter`),
 //!   holding no tests itself. Deliberately `pub`: sibling test modules
 //!   outside this tree import it (`registry/tests.rs` —
@@ -20,6 +23,7 @@
 //! - `trace_plan` — per-file trace-search plan evaluation: tier matrix,
 //!   conjunction, duration bounds, work counting, and the
 //!   rank-bounded-extraction proof (tests/trace_plan.rs).
+pub(crate) mod alloc_probe;
 pub mod fixture;
 mod image;
 mod materialize;

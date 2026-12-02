@@ -49,14 +49,25 @@ impl ContainsMatcher {
     /// `None` for an empty term (it would match everything) or one the
     /// regex engine refuses to compile (beyond its size limits).
     pub fn new(term: &str) -> Option<Self> {
+        Self::build(term, None)
+    }
+
+    /// [`Self::new`] when its compiled program fits `size_limit` bytes (the
+    /// regex crate's measure); `None` also when it does not.
+    pub(crate) fn within(term: &str, size_limit: usize) -> Option<Self> {
+        Self::build(term, Some(size_limit))
+    }
+
+    fn build(term: &str, size_limit: Option<usize>) -> Option<Self> {
         if term.is_empty() {
             return None;
         }
-        regex::bytes::RegexBuilder::new(&regex::escape(term))
-            .case_insensitive(true)
-            .build()
-            .ok()
-            .map(Self)
+        let mut builder = regex::bytes::RegexBuilder::new(&regex::escape(term));
+        builder.case_insensitive(true);
+        if let Some(limit) = size_limit {
+            builder.size_limit(limit);
+        }
+        builder.build().ok().map(Self)
     }
 
     pub fn is_match(&self, value: &[u8]) -> bool {
