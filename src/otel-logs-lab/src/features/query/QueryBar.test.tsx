@@ -165,7 +165,7 @@ describe('QueryBar', () => {
     // Each level is a group named by its heading; the marks are silent.
     expect([...document.querySelectorAll('[role=listbox] [role=group]')].map((g) => document.getElementById(g.getAttribute('aria-labelledby')!)?.textContent)).toEqual(['Record attributes', 'Body']);
     await key(input(), 'Enter');
-    expect(options()).toEqual(['is one of', 'is not (or is missing)', 'contains', 'matches the regular expression']);
+    expect(options()).toEqual(['is one of', 'is not (or is missing)', 'contains', 'matches the regular expression', 'is greater than', 'is at least', 'is less than', 'is at most']);
     await key(input(), 'Enter');
 
     await type(input(), '/');
@@ -337,7 +337,7 @@ describe('QueryBar', () => {
     await act(async () => openConditionBuilder('attributes.http.route'));
     expect(document.activeElement).toBe(input());
     expect(el.querySelector('[data-testid=draft]')?.textContent).toContain('http.route');
-    expect(options()).toEqual(['is one of', 'is not (or is missing)', 'contains', 'matches the regular expression']);
+    expect(options()).toEqual(['is one of', 'is not (or is missing)', 'contains', 'matches the regular expression', 'is greater than', 'is at least', 'is less than', 'is at most']);
   });
 
   it('says while older files are searched, when more values match, and what was not searched', async () => {

@@ -67,7 +67,7 @@ export function useNarrow(query = '(max-width: 1023px)'): boolean {
 export type Panel = 'fields' | 'record';
 
 export const PANEL_BOUNDS: Record<Panel, { min: number; max: number; default: number }> = {
-  fields: { min: 200, max: 640, default: 288 },
+  fields: { min: 200, max: 640, default: 280 },
   record: { min: 320, max: 1100, default: 448 },
 };
 

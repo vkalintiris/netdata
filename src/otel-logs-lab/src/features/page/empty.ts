@@ -17,6 +17,15 @@ export function hasServiceCondition(q: Pick<Query, 'where'>): boolean {
   return q.where.some((c) => SERVICE_KEYS.includes(c.key));
 }
 
+/**
+ * Why a comparison may match nothing: the plugin compares as numbers, and a record whose value is not a
+ * number never matches, without a refusal (seen on `qd` with a text field of words). `null` without one.
+ */
+export function comparisonWords(q: Pick<Query, 'where'>): string | null {
+  const compares = q.where.some((c) => c.key !== 'level' && (c.op === 'gt' || c.op === 'gte' || c.op === 'lt' || c.op === 'lte'));
+  return compares ? ' A comparison matches only records whose value is a number.' : null;
+}
+
 export function isFiltered(q: Pick<Query, 'where' | 'text'>): boolean {
   return q.where.length > 0 || (q.text !== undefined && q.text.value !== '');
 }
@@ -40,6 +49,8 @@ export interface Signals {
 export type Verdict =
   | { kind: 'none' }
   | { kind: 'no-match'; partial: boolean }
+  /** The services of the conditions have no logs in the range; whether others have some is not known. */
+  | { kind: 'no-service-logs'; partial: boolean }
   | { kind: 'no-logs'; partial: boolean }
   | { kind: 'never' };
 
@@ -57,10 +68,20 @@ export function rangeIsEmpty(s: Omit<Signals, 'ever'>): boolean | null {
   return s.rangeNames.n === 0 && !s.serviceCondition;
 }
 
+/**
+ * The field names under the service conditions are none: those services have no logs in the range. The
+ * names are asked with the service conditions only, so this says nothing of the other services (L3c: a
+ * relative range on a node whose logs ended a day before read "the range holds other logs").
+ */
+export function servicesAreEmpty(s: Omit<Signals, 'ever'>): boolean {
+  return s.matches.state === 'known' && s.matches.n === 0 && s.filtered && s.serviceCondition && s.rangeNames.state === 'known' && s.rangeNames.n === 0;
+}
+
 export function verdictOf(s: Signals): Verdict {
   if (s.matches.state !== 'known' || s.matches.n > 0) return { kind: 'none' };
   const empty = rangeIsEmpty(s);
   if (empty === null) return { kind: 'none' };
+  if (!empty && servicesAreEmpty(s)) return { kind: 'no-service-logs', partial: s.partial };
   if (!empty) return { kind: 'no-match', partial: s.partial };
   if (s.ever === 'never' && !s.partial) return { kind: 'never' };
   return { kind: 'no-logs', partial: s.partial };

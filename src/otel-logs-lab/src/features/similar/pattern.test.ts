@@ -55,14 +55,15 @@ describe('patternOfRow', () => {
       {
         fields: [
           ['attributes.code.function', 'loadCart'],
-          ['body.msg', 'cache hit'],
+          ['body.note', 'cache hit'],
           ['body.tags', 'beta'],
           ['body.tags', 'eu'],
           ['body.user.id', 'u-1'],
         ],
       },
-      'msg=<*> tags=<*> user.id=<*> code.function=<*>',
+      'note=<*> tags=<*> user.id=<*> code.function=<*>',
     ],
+    "a map body with a message leaf: the leaf's text": [{ fields: [['body.user.id', 'u-1'], ['body.msg', 'cache hit for k481']] }, 'cache hit for k<num>'],
     'an empty text body falls back to keys': [{ body: '', fields: [['attributes.k', 'v']] }, 'k=<*>'],
     'nothing at all': [{}, '(empty record)'],
   };

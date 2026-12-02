@@ -1,6 +1,7 @@
 // The record panel's logic, free of React (design 3.6): the record's fields in groups, the body as a tree,
 // the filter of the panel's search box, the facts in words, and the link to the record.
 
+import type { ApiFailure } from '../../api/client';
 import { linkAddress, type Address } from '../../state/address';
 import { shortName } from '../../lib/fieldpath';
 import { nanosToSeconds, parseNanos, type Pair, type Resource, type Row, type Scope, type TimeSource } from '../../api/wire';
@@ -211,4 +212,13 @@ export function recordLinkAddress(a: Address, resolvedAtMs: number, row: Row): A
   if (r.kind === 'absolute' && (s < r.after || s >= r.before))
     return { ...linked, range: { kind: 'absolute', after: s - LINK_MARGIN, before: s + LINK_MARGIN + 1 } };
   return linked;
+}
+
+/**
+ * The words for a record that failed because its id is not one the agent can read (`invalid_id`): a link
+ * cut short or edited. Asking again cannot help, so no Retry goes with them. `null` for any other failure.
+ */
+export function badIdWords(failure: ApiFailure): string | null {
+  if (failure.kind !== 'rejected' || failure.error.code !== 'invalid_id') return null;
+  return 'This link does not name a record: its record id is not one the agent can read. Check that the whole link was copied.';
 }

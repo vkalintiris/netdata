@@ -3,12 +3,15 @@
 
 import type { Condition } from '../../api/wire';
 
-/** The condition "show these lines" adds: the body contains the pattern's fixed text. */
-export function linesCondition(text: string): Condition {
-  return { key: 'body', op: 'contains', value: text };
+/**
+ * The condition "show these lines" adds: the message's field (`body`, or a map body's message leaf)
+ * contains the pattern's fixed text.
+ */
+export function linesCondition(key: string, text: string): Condition {
+  return { key, op: 'contains', value: text };
 }
 
-/** The page's `contains` condition on the body, which the new one replaces (one per key and family). */
-export function replacedCondition(where: readonly Condition[]): Condition | null {
-  return where.find((c) => c.key === 'body' && c.op === 'contains') ?? null;
+/** The page's `contains` condition on that field, which the new one replaces (one per key and family). */
+export function replacedCondition(where: readonly Condition[], key: string): Condition | null {
+  return where.find((c) => c.key === key && c.op === 'contains') ?? null;
 }

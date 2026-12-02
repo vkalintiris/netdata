@@ -12,7 +12,7 @@ import { formatSeconds, zoneLabel } from '../../lib/time';
 import { useQuestionTotal } from '../../state/stats';
 import { useQuery, useQueryModel } from '../../state/query';
 import { useAddressState } from '../../state/store';
-import { emptyOffers, hasServiceCondition, isFiltered, needsRangeNames, rangeIsEmpty, verdictOf, widerSpan, type Known, type Verdict } from './empty';
+import { comparisonWords, emptyOffers, hasServiceCondition, isFiltered, needsRangeNames, rangeIsEmpty, servicesAreEmpty, verdictOf, widerSpan, type Known, type Verdict } from './empty';
 import { conditionText } from './words';
 
 const btn = 'rounded border border-line bg-panel px-1.5 py-0.5';
@@ -39,7 +39,7 @@ export function useEmptyVerdict(): { verdict: Verdict; issues: readonly Issue[];
           : { state: 'known', n: names.names.length }
         : { state: 'unknown' };
   const base = { matches, partial: total.state.kind === 'incomplete', filtered, serviceCondition: hasServiceCondition(query), rangeNames };
-  const newest = useNewestRecord(rangeIsEmpty(base) === true);
+  const newest = useNewestRecord(rangeIsEmpty(base) === true || servicesAreEmpty(base));
   const ever = newest.state === 'found' ? 'received' : newest.state;
   return { verdict: verdictOf({ ...base, ever }), issues: total.issues ?? [], newest };
 }
@@ -79,8 +79,10 @@ export function EmptyMessage({
   const model = useQueryModel();
   const range = address.range;
   const span = range.kind === 'relative' ? range.seconds : range.before - range.after;
-  // The newest record matters only where the range holds no logs; under conditions the range has records.
-  const newestS = verdict.kind === 'no-logs' && newest.state === 'found' ? nanosToMillis(BigInt(newest.t)) / 1000 : null;
+  // The newest record matters only where the range holds no logs (or none of the services asked for); under
+  // other conditions the range has records.
+  const noLogs = verdict.kind === 'no-logs' || verdict.kind === 'no-service-logs';
+  const newestS = noLogs && newest.state === 'found' ? nanosToMillis(BigInt(newest.t)) / 1000 : null;
   const offers = emptyOffers(window, widerSpan(span, PRESET_SECONDS), newestS);
   const wider = offers.widen;
   const last = model.where[model.where.length - 1];
@@ -93,18 +95,39 @@ export function EmptyMessage({
   ) : null;
 
   if (verdict.kind === 'never') return <NeverReceived />;
+  const goNewest =
+    offers.newest && newestS !== null ? (
+      <button type="button" className={btn} onClick={() => setRangeAsHistoryStep({ kind: 'absolute', ...offers.newest! })} data-testid="empty-newest">
+        Go to the newest logs ({formatSeconds(Math.floor(newestS), address.zone)} {zoneLabel(address.zone, newestS * 1000)})
+      </button>
+    ) : null;
+  const removeLast = last ? (
+    <button type="button" className={btn} onClick={() => model.removeCondition(last)} data-testid="empty-remove-last">
+      Remove “{conditionText(last)}”
+    </button>
+  ) : null;
+  if (verdict.kind === 'no-service-logs')
+    return (
+      <div role="status" className={box} data-testid="empty-state" data-kind={verdict.kind}>
+        <span>
+          <strong>The services in the conditions have no logs in this range.</strong>
+          {incomplete}
+        </span>
+        {removeLast}
+        {goNewest}
+        {widen}
+      </div>
+    );
   return (
     <div role="status" className={box} data-testid="empty-state" data-kind={verdict.kind}>
       {verdict.kind === 'no-match' ? (
         <>
           <span>
-            <strong>Nothing matches these conditions in this range.</strong> The range holds other logs.{incomplete}
+            <strong>Nothing matches these conditions in this range.</strong> The range holds other logs.
+            {comparisonWords(model)}
+            {incomplete}
           </span>
-          {last ? (
-            <button type="button" className={btn} onClick={() => model.removeCondition(last)} data-testid="empty-remove-last">
-              Remove “{conditionText(last)}”
-            </button>
-          ) : null}
+          {removeLast}
           {model.text ? (
             <button type="button" className={btn} onClick={() => model.setText({ value: '' })} data-testid="empty-clear-text">
               Clear the search text
@@ -117,16 +140,7 @@ export function EmptyMessage({
           <span>
             <strong>No logs arrived in this range.</strong> This node has logs from other times.{incomplete}
           </span>
-          {offers.newest && newestS !== null ? (
-            <button
-              type="button"
-              className={btn}
-              onClick={() => setRangeAsHistoryStep({ kind: 'absolute', ...offers.newest! })}
-              data-testid="empty-newest"
-            >
-              Go to the newest logs ({formatSeconds(Math.floor(newestS), address.zone)} {zoneLabel(address.zone, newestS * 1000)})
-            </button>
-          ) : null}
+          {goNewest}
           {widen}
         </>
       )}

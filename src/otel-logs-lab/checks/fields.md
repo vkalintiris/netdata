@@ -62,8 +62,9 @@ Read the browser console at every step: an error there fails the step.
    - "Cannot be counted: the M matching records hold at least N distinct values."
    - Over all services (without the condition) it is counted instead, mostly "no value" (the files without the
      key count as "no value", as on the plugin). The line begins with what is true and useful: "Too many
-     different values to count. Search its values below, or see those of the loaded rows. It can be only in
-     the U of Y matching records that could not be counted; the others have no value." The "Incomplete: …"
+     different values to count. Search its values below, or see those of the loaded rows. At most U of the Y
+     matching records have it." (U: every matching record of the files that could not count the field, with
+     or without it; L3c checked this on `qd`.) The "Incomplete: …"
      note is not repeated under it.
    - A box "Search all its values". Type `a1` quickly: after a short pause one `suggest` request with `"term":"a1"`
      is sent (network panel), not one per key. The values that contain `a1` are listed; each has the value menu.

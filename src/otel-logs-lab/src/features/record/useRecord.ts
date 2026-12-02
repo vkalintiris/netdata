@@ -4,6 +4,7 @@
 // on the same record and asks for it, the panel shows the view's answer: one `record` call, not two.
 
 import { useCallback, useMemo, useState } from 'react';
+import type { ApiFailure } from '../../api/client';
 import { useRecord, type RecordView } from '../../api/record';
 import type { Issue } from '../../api/wire';
 import { unreadableWords } from '../../lib/coverage';
@@ -20,7 +21,7 @@ export type Shown =
   | { kind: 'found'; rec: LoadedRow; whole: boolean; fetchingWhole: boolean; wholeError: string | null }
   | { kind: 'gone' }
   | { kind: 'unreadable'; issues: Issue[]; words: string; retry(): void }
-  | { kind: 'failed'; message: string; retry(): void };
+  | { kind: 'failed'; failure: ApiFailure; message: string; retry(): void };
 
 const sameRow = (a: LoadedRow | null, b: LoadedRow | null) => a?.row === b?.row && a?.resource === b?.resource;
 
@@ -89,6 +90,6 @@ function alone(v: RecordView): Shown {
     case 'unreadable':
       return { kind: 'unreadable', issues: v.issues, words: unreadableWords(v.issues), retry: v.retry };
     case 'failed':
-      return { kind: 'failed', message: v.message, retry: v.retry };
+      return { kind: 'failed', failure: v.failure, message: v.message, retry: v.retry };
   }
 }

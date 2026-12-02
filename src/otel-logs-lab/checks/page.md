@@ -44,8 +44,9 @@ Read the console at every step: an error there fails the step.
 2. Open `A&range=15m&w=zz,x&order=sideways`.
    - The notice names `w` and `order`; chart and list answer. The notice stays until "Dismiss".
 3. Open `A&range=15m&rec=no-such-record`.
-   - The record panel says it could not load the record (the fake refuses an id that is not one); the page
-     works.
+   - The record panel says "This link does not name a record: its record id is not one the agent can read.
+     Check that the whole link was copied." with no Retry (the agent refuses an id that is not one); the
+     page works.
 
 ## 3. Saved searches
 
@@ -123,12 +124,17 @@ For each `X` open `A&range=6h&fake=failing&fail=X`.
 
 ## 6. Empty answers
 
-1. Open `A&range=6h&w=gte,level,warn&w=in,resource.attributes.service.name,no-such-service`.
+1. Open `A&range=6h&w=gte,level,warn&w=in,attributes.http.route,/no-such-route`.
    - Once the chart has counted, under the query bar: "Nothing matches these conditions in this range. The
-     range holds other logs." with "Remove “service.name is no-such-service”" and "Widen the range to 24h".
+     range holds other logs." with "Remove “http.route is /no-such-route”" and "Widen the range to 24h".
      The list and the chart show their own "nothing" in their places.
 2. Click the remove button.
-   - The service chip is gone (one history step), the line disappears, rows show.
+   - The route chip is gone (one history step), the line disappears, rows show.
+2b. Open `A&range=6h&w=gte,level,warn&w=in,resource.attributes.service.name,no-such-service`.
+   - "The services in the conditions have no logs in this range." with "Remove “service.name is
+     no-such-service”" and "Go to the newest logs (…)": nothing is said of the other services (L3c).
+2c. Open `A&range=6h&w=gt,attributes.http.route,5`.
+   - The "Nothing matches" line adds "A comparison matches only records whose value is a number."
 3. Open `A&range=6h&q=zzzzzz`.
    - The same line with "Clear the search text"; clicking it clears the box.
 4. Open `A&range=1700000000-1700086400`.

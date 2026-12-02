@@ -267,9 +267,10 @@ export function presenceWords(o: {
     why = `; counted ${o.matches > o.pageTotal ? 'later' : 'earlier'} than the chart, which shows ${num(o.pageTotal)}`;
   }
   // Only uncounted records may carry it: what is true and useful comes first, "at least 0 of" would say
-  // nothing. The records that were counted have no value (`carrying` is 0).
+  // nothing. The counted records have no value, and `unknown` is every matching record of the files that
+  // could not count it, with or without the field (seen on `qd`): an upper bound.
   if (o.carrying === 0 && o.unknown > 0)
-    return `Too many different values to count. Search its values below, or see those of the loaded rows. It can be only in the ${num(o.unknown)} of ${num(o.matches)} ${noun} that could not be counted${why}; the others have no value.`;
+    return `Too many different values to count. Search its values below, or see those of the loaded rows. At most ${num(o.unknown)} of the ${num(o.matches)} ${noun} have it${why}.`;
   const share = `${o.unknown > 0 ? 'at least ' : ''}${num(o.carrying)} of ${num(o.matches)}`;
   const rest = o.unknown > 0 ? `; for ${num(o.unknown)} of them it is not known.` : '.';
   return `In ${share} ${noun} (${percent(o.carrying, o.matches)})${why}${rest}`;

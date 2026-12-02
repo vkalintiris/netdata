@@ -26,6 +26,7 @@ import {
   fieldOptions,
   isPickable,
   isSetOp,
+  comparisonNote,
   kindsOf,
   missingWords,
   OP_WORDS,
@@ -580,6 +581,8 @@ function BuilderNote({
       else if (nameSearch.truncated) lines.push('More names match: type more of the name.');
     }
   }
+  const compared = draft.stage === 'value' ? comparisonNote(draft.key, draft.op) : null;
+  if (compared) lines.push(compared);
   if (draft.stage === 'value' && hasNoCompletion(draft.key)) lines.push('Values of this field are not offered: paste or type the whole value.');
   else if (draft.stage === 'value' && suggestsFor(draft.key, draft.op)) {
     const asked = suggestions.key !== null;

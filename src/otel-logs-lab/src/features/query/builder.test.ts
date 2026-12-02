@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Condition, FieldInfo } from '../../api/wire';
-import { chooseOp, clashWords, conditionOf, COUNTED_OPTIONS_LIMIT, countedOverflow, fieldOptions, kindsOf, missingWords, opOptions, stepBack, valueOptions, type Draft } from './builder';
+import { chooseOp, clashWords, comparisonNote, conditionOf, COUNTED_OPTIONS_LIMIT, countedOverflow, fieldOptions, kindsOf, missingWords, opOptions, stepBack, valueOptions, type Draft } from './builder';
 import { describeText } from './TextBox';
 import { servicesWords } from './ConditionBuilder';
 
@@ -35,7 +35,7 @@ describe('operators and values', () => {
   it('offers the operators that fit the kinds', () => {
     const ops = (key: string, kinds: FieldInfo['kinds'], text = '') => opOptions(key, kinds, text).map((o) => (o.kind === 'op' ? o.op : null));
     expect(ops('attributes.http.response.status_code', ['int'])).toEqual(['in', 'not_in', 'gt', 'gte', 'lt', 'lte']);
-    expect(ops('attributes.http.route', ['str'])).toEqual(['in', 'not_in', 'contains', 'regex']);
+    expect(ops('attributes.http.route', ['str'])).toEqual(['in', 'not_in', 'contains', 'regex', 'gt', 'gte', 'lt', 'lte']);
     expect(ops('trace_id', ['bytes'])).toEqual(['in']);
     expect(ops('attributes.http.route', ['str'], 'match')).toEqual(['regex']);
   });
@@ -91,12 +91,18 @@ describe('operators and values', () => {
     expect(valueOptions({ stage: 'value', key: 'trace_id', op: 'in', values: [], text: '' }, sv('ignored'))).toEqual([{ kind: 'value', value: null, selected: false, typed: false }]);
   });
 
-  it('takes the kinds that fields reports, not a table of names', () => {
+  it('offers comparisons for every field, and text operators where fields reports text', () => {
     const ops = (key: string, fields: FieldInfo[]) => opOptions(key, kindsOf(key, fields), '').map((o) => (o.kind === 'op' ? o.op : null));
-    expect(ops('severity_number', [f('severity_number', 3, ['str'])])).toEqual(['in', 'not_in', 'contains', 'regex']);
+    const all = ['in', 'not_in', 'contains', 'regex', 'gt', 'gte', 'lt', 'lte'];
+    expect(ops('severity_number', [f('severity_number', 3, ['str'])])).toEqual(all);
     expect(ops('severity_number', [f('severity_number', 3, ['int'])])).toEqual(['in', 'not_in', 'gt', 'gte', 'lt', 'lte']);
-    // Not listed (yet): nothing says it is a number.
-    expect(ops('severity_number', [])).toEqual(['in', 'not_in', 'contains', 'regex']);
+    // Not listed (yet): every operator.
+    expect(ops('severity_number', [])).toEqual(all);
+  });
+
+  it('says under a comparison that it compares numbers', () => {
+    expect(comparisonNote('attributes.code', 'gte')).toBe('Compared as numbers: type a number. Records whose value is not a number never match.');
+    expect([comparisonNote('level', 'gte'), comparisonNote('attributes.code', 'in'), comparisonNote('attributes.code', 'contains')]).toEqual([null, null, null]);
   });
 
   it('offers at most a page of counted values and says when more match', () => {
@@ -160,7 +166,9 @@ describe('making and placing a condition', () => {
     ['set: a picked option leaves the typed text', { stage: 'value', key: 'k', op: 'in', values: [], text: 'b' }, 'bb', { condition: { key: 'k', op: 'in', values: ['bb'] } }],
     ['set with nothing', { stage: 'value', key: 'k', op: 'in', values: [], text: '' }, undefined, { error: 'Choose or type a value.' }],
     ['number', { stage: 'value', key: 'attributes.code', op: 'gte', values: [], text: '500' }, undefined, { condition: { key: 'attributes.code', op: 'gte', value: '500' } }],
-    ['not a number', { stage: 'value', key: 'attributes.code', op: 'gte', values: [], text: 'x' }, undefined, { error: 'A number.' }],
+    ['not a number', { stage: 'value', key: 'attributes.code', op: 'gte', values: [], text: 'x' }, undefined, { error: 'Type a number: a comparison needs one (such as 42 or 1.5).' }],
+    // The plugin refuses a number with a space or in hexadecimal: the builder says so before sending.
+    ['a number the plugin does not read', { stage: 'value', key: 'attributes.code', op: 'gte', values: [], text: ' 12' }, undefined, { error: 'Type a number: a comparison needs one (such as 42 or 1.5).' }],
     ['level', { stage: 'value', key: 'level', op: 'gte', values: [], text: '' }, 'error', { condition: { key: 'level', op: 'gte', value: 'error' } }],
     ['not a level', { stage: 'value', key: 'level', op: 'lt', values: [], text: 'loud' }, undefined, { error: 'A level: trace, debug, info, warn, error, fatal.' }],
   ] as const)('%s', (_n, d, extra, want) => {

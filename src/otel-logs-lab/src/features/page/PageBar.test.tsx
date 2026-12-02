@@ -312,9 +312,19 @@ describe('the connection', () => {
 
 describe('empty answers', () => {
   it('the conditions matched nothing: says so, and removes the last condition', async () => {
-    await mount({ w: [{ key: 'level', op: 'gte', value: 'warn' }, { key: 'resource.attributes.service.name', op: 'in', values: ['no-such-service'] }] });
+    await mount({ w: [{ key: 'level', op: 'gte', value: 'warn' }, { key: 'attributes.http.route', op: 'in', values: ['/no-such-route'] }] });
     await until(() => q('empty-state') !== null, 'the explanation');
     expect(q('empty-state')!.dataset.kind).toBe('no-match');
+    expect(q('empty-remove-last')!.textContent).toBe('Remove “http.route is /no-such-route”');
+    await act(async () => q('empty-remove-last')!.click());
+    expect(addressStore().get().address.w).toEqual([{ key: 'level', op: 'gte', value: 'warn' }]);
+  });
+
+  it('a service with no logs in the range: says so of those services, not that the range holds other logs', async () => {
+    await mount({ w: [{ key: 'level', op: 'gte', value: 'warn' }, { key: 'resource.attributes.service.name', op: 'in', values: ['no-such-service'] }] });
+    await until(() => q('empty-state') !== null, 'the explanation');
+    expect(q('empty-state')!.dataset.kind).toBe('no-service-logs');
+    expect(q('empty-state')!.textContent).toMatch(/^The services in the conditions have no logs in this range\./);
     expect(q('empty-remove-last')!.textContent).toBe('Remove “service.name is no-such-service”');
     await act(async () => q('empty-remove-last')!.click());
     expect(addressStore().get().address.w).toEqual([{ key: 'level', op: 'gte', value: 'warn' }]);

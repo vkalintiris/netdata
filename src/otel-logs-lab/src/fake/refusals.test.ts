@@ -4,6 +4,7 @@
 
 import { describe, expect, it } from 'vitest';
 import type { Condition } from '../api/wire';
+import { numberOf } from '../lib/number';
 import { handle, type FakeContext } from './plugin';
 
 const NOW = Date.UTC(2026, 10, 30, 12, 34, 56, 789);
@@ -59,6 +60,9 @@ describe('the fake refuses conditions as the plugin does', () => {
   const values: Record<string, [Condition, { code: string; message: string }]> = {
     'an invalid regular expression': [C('body', 'regex', '('), { code: 'invalid_regex', message: expect.stringMatching(/^the regular expression on `body` does not compile: /) as unknown as string }],
     'not a number': [C('attributes.code', 'gt', 'five'), { code: 'invalid_number', message: '`five` in the condition on `attributes.code` is not a number' }],
+    // As the plugin (seen on `qd`): a space or a hexadecimal form is not a number.
+    'a number with a space': [C('attributes.code', 'gt', ' 12'), { code: 'invalid_number', message: '` 12` in the condition on `attributes.code` is not a number' }],
+    'a hexadecimal number': [C('attributes.code', 'lt', '0x10'), { code: 'invalid_number', message: '`0x10` in the condition on `attributes.code` is not a number' }],
     'not a level': [C('level', 'gte', 'loud'), { code: 'unknown_level', message: '`loud` is not a level' }],
     'no values': [C('attributes.code', 'in', []), { code: 'no_values', message: 'the condition on `attributes.code` lists no values' }],
     'an id column with another operator': [C('trace_id', 'not_in', ['ab']), { code: 'operator_not_allowed', message: '`trace_id` takes only `in`, not `not_in`' }],
@@ -66,4 +70,13 @@ describe('the fake refuses conditions as the plugin does', () => {
   };
   for (const [name, [c, want]] of Object.entries(values))
     it(`points at the condition for ${name}`, () => expect(refusal([c])).toEqual({ ...want, at: '/query/where/0' }));
+});
+
+describe('numbers, as the plugin reads them', () => {
+  it('takes signs, fractions and exponents, and nothing else', () => {
+    const taken = ['+5', '-3', '.5', '5.', '1.5e3', '12'].map(numberOf);
+    expect(taken).toEqual([5, -3, 0.5, 5, 1500, 12]);
+    const refused = ['', ' 12', '0x10', '1_000', 'inf', 'NaN', '1e400', 'five'].map(numberOf);
+    expect(refused.every((n) => n === null)).toBe(true);
+  });
 });
