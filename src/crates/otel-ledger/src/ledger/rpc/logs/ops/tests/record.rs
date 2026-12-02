@@ -103,6 +103,17 @@ async fn check_records(handler: &LogsOpsHandler, pages: &[PageRow], stage: &str)
 // file moved from the stage the id was read at to the next.
 #[tokio::test]
 async fn record_returns_every_row_of_a_page_whole_at_every_stage() {
+    records_at_every_stage(sfst::TIME_BLOCK_ROWS).await;
+}
+
+// The same with the file sealed with its timestamps framed in blocks of four
+// rows, which runs of one time cross.
+#[tokio::test]
+async fn record_returns_every_row_of_a_sealed_file_with_framed_timestamps() {
+    records_at_every_stage(4).await;
+}
+
+async fn records_at_every_stage(time_block_rows: u32) {
     let mut tr = registries();
     install_wal(&mut tr, &payments(), 7, frames());
     let registries = Arc::new(RwLock::new(tr));
@@ -130,7 +141,11 @@ async fn record_returns_every_row_of_a_page_whole_at_every_stage() {
     check_records(&chunks, &in_tail, "tail, then chunks").await;
     check_records(&tail, &in_chunks, "chunks, then tail").await;
 
-    seal_installed(&mut *registries.write().await, &payments(), 7);
+    let mut sealing = registries.write().await;
+    sfst::with_time_block_rows(time_block_rows, || {
+        seal_installed(&mut sealing, &payments(), 7)
+    });
+    drop(sealing);
     let sealed = walk_rows(&tail).await;
     assert_eq!(ids(&sealed), ids(&in_tail));
     check_records(&tail, &sealed, "sealed").await;

@@ -111,26 +111,28 @@ impl RecordId {
 #[derive(Debug, Clone, Copy)]
 pub enum PartTimes<'a> {
     /// A sealed file or an indexed chunk: in time order, the rows of one time
-    /// in arrival order (an SFST's `TIMS`, `sfst::Timestamps::as_slice`).
-    Indexed(&'a [i64]),
+    /// in arrival order (an SFST's `TIMS`, read through
+    /// [`sfst::IndexReader::time_column`], which decodes only the blocks a
+    /// question needs).
+    Indexed(&'a sfst::TimeColumn),
     /// A WAL's tail: in arrival order ([`WalScan::timestamps`](super::WalScan::timestamps)).
     Tail(&'a [i64]),
 }
 
 impl PartTimes<'_> {
-    fn at(self, position: u32) -> Option<i64> {
-        let times = match self {
-            PartTimes::Indexed(times) | PartTimes::Tail(times) => times,
-        };
-        times.get(position as usize).copied()
+    fn at(self, position: u32) -> Result<Option<i64>, sfst::Error> {
+        match self {
+            PartTimes::Indexed(times) => times.at(position),
+            PartTimes::Tail(times) => Ok(times.get(position as usize).copied()),
+        }
     }
 
     /// How many rows of this part have time `ts`.
-    fn count(self, ts: i64) -> u32 {
+    fn count(self, ts: i64) -> Result<u32, sfst::Error> {
         match self {
             PartTimes::Indexed(times) => {
-                let run = equal_run(times, ts);
-                run.end - run.start
+                let run = equal_run(times, ts)?;
+                Ok(run.end - run.start)
             }
             PartTimes::Tail(times) => {
                 let mut count = 0;
@@ -139,18 +141,15 @@ impl PartTimes<'_> {
                         count += 1;
                     }
                 }
-                count
+                Ok(count)
             }
         }
     }
 }
 
-/// The positions of a sorted part whose time is `ts`. Positions fit `u32`:
-/// an SFST addresses its rows with `u32`.
-fn equal_run(times: &[i64], ts: i64) -> Range<u32> {
-    let start = times.partition_point(|&t| t < ts) as u32;
-    let end = times.partition_point(|&t| t <= ts) as u32;
-    start..end
+/// The positions of a sorted part whose time is `ts`.
+fn equal_run(times: &sfst::TimeColumn, ts: i64) -> Result<Range<u32>, sfst::Error> {
+    Ok(times.lower_bound(ts)?..times.upper_bound(ts)?)
 }
 
 /// A row of a [`FileRows`]: its part and its position in that part.
@@ -181,20 +180,25 @@ impl<'a> FileRows<'a> {
     }
 
     /// Rows of time `ts` in the parts before `part`.
-    fn before(&self, part: usize, ts: i64) -> u32 {
+    fn before(&self, part: usize, ts: i64) -> Result<u32, sfst::Error> {
         let mut count = 0;
         for &times in &self.parts[..part] {
-            count += times.count(ts);
+            count += times.count(ts)?;
         }
-        count
+        Ok(count)
     }
 
-    /// The identity of the row at `at`; `None` when there is no such row.
-    pub fn id(&self, at: RowAt) -> Option<RecordId> {
-        let times = *self.parts.get(at.part)?;
-        let ts = times.at(at.position)?;
+    /// The identity of the row `at`; `None` when the part or the position
+    /// does not exist. An error is a part's timestamps that cannot be read.
+    pub fn id(&self, at: RowAt) -> Result<Option<RecordId>, sfst::Error> {
+        let Some(&times) = self.parts.get(at.part) else {
+            return Ok(None);
+        };
+        let Some(ts) = times.at(at.position)? else {
+            return Ok(None);
+        };
         let local = match times {
-            PartTimes::Indexed(sorted) => at.position - equal_run(sorted, ts).start,
+            PartTimes::Indexed(sorted) => at.position - equal_run(sorted, ts)?.start,
             PartTimes::Tail(arrival) => {
                 let mut earlier = 0;
                 for &t in &arrival[..at.position as usize] {
@@ -205,20 +209,27 @@ impl<'a> FileRows<'a> {
                 earlier
             }
         };
-        Some(RecordId {
+        Ok(Some(RecordId {
             timestamp_ns: ts,
             file: self.file,
-            rank: self.before(at.part, ts) + local,
-        })
+            rank: self.before(at.part, ts)? + local,
+        }))
     }
 
     /// The identities of every row of `part`, by position. One walk over the
     /// part, so a tail, which is not in time order, costs no more than
-    /// reading its times.
-    pub fn part_ids(&self, part: usize) -> Option<Vec<RecordId>> {
-        let times = *self.parts.get(part)?;
+    /// reading its times. `None` for a part that does not exist.
+    pub fn part_ids(&self, part: usize) -> Result<Option<Vec<RecordId>>, sfst::Error> {
+        let Some(&times) = self.parts.get(part) else {
+            return Ok(None);
+        };
+        let decoded;
         let positions = match times {
-            PartTimes::Indexed(times) | PartTimes::Tail(times) => times,
+            PartTimes::Indexed(times) => {
+                decoded = times.to_vec()?;
+                &decoded[..]
+            }
+            PartTimes::Tail(times) => times,
         };
 
         // Per time: the rows of it seen so far in this part, counted from
@@ -226,7 +237,12 @@ impl<'a> FileRows<'a> {
         let mut next_rank: FxHashMap<i64, u32> = FxHashMap::default();
         let mut ids = Vec::with_capacity(positions.len());
         for &ts in positions {
-            let rank = next_rank.entry(ts).or_insert_with(|| self.before(part, ts));
+            let rank = match next_rank.entry(ts) {
+                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(self.before(part, ts)?)
+                }
+            };
             ids.push(RecordId {
                 timestamp_ns: ts,
                 file: self.file,
@@ -234,14 +250,14 @@ impl<'a> FileRows<'a> {
             });
             *rank += 1;
         }
-        Some(ids)
+        Ok(Some(ids))
     }
 
     /// Where the row `id` is at this stage; `None` when this file does not
     /// hold it (another file, or a row that no longer or not yet exists).
-    pub fn locate(&self, id: &RecordId) -> Option<RowAt> {
+    pub fn locate(&self, id: &RecordId) -> Result<Option<RowAt>, sfst::Error> {
         if id.file != self.file {
-            return None;
+            return Ok(None);
         }
 
         let ts = id.timestamp_ns;
@@ -249,13 +265,13 @@ impl<'a> FileRows<'a> {
         for (part, &times) in self.parts.iter().enumerate() {
             match times {
                 PartTimes::Indexed(sorted) => {
-                    let run = equal_run(sorted, ts);
+                    let run = equal_run(sorted, ts)?;
                     let count = run.end - run.start;
                     if rank < count {
-                        return Some(RowAt {
+                        return Ok(Some(RowAt {
                             part,
                             position: run.start + rank,
-                        });
+                        }));
                     }
                     rank -= count;
                 }
@@ -265,17 +281,17 @@ impl<'a> FileRows<'a> {
                             continue;
                         }
                         if rank == 0 {
-                            return Some(RowAt {
+                            return Ok(Some(RowAt {
                                 part,
                                 position: position as u32,
-                            });
+                            }));
                         }
                         rank -= 1;
                     }
                 }
             }
         }
-        None
+        Ok(None)
     }
 
     /// For an indexed part, the positions whose identity equals `anchor`
@@ -285,19 +301,23 @@ impl<'a> FileRows<'a> {
     /// `None` for a tail, whose rows are not in time order
     /// ([`part_ids`](Self::part_ids) compares them one by one), and for a
     /// part that does not exist.
-    pub fn around(&self, part: usize, anchor: &RecordId) -> Option<Range<u32>> {
-        let PartTimes::Indexed(sorted) = *self.parts.get(part)? else {
-            return None;
+    pub fn around(
+        &self,
+        part: usize,
+        anchor: &RecordId,
+    ) -> Result<Option<Range<u32>>, sfst::Error> {
+        let Some(&PartTimes::Indexed(sorted)) = self.parts.get(part) else {
+            return Ok(None);
         };
 
-        let run = equal_run(sorted, anchor.timestamp_ns);
+        let run = equal_run(sorted, anchor.timestamp_ns)?;
         let range = match self.file.cmp(&anchor.file) {
             // Every row of this file at the anchor's time sorts before it.
             std::cmp::Ordering::Less => run.end..run.end,
             std::cmp::Ordering::Greater => run.start..run.start,
             std::cmp::Ordering::Equal => {
                 // The ranks of this part's rows at that time start here.
-                let first = self.before(part, anchor.timestamp_ns);
+                let first = self.before(part, anchor.timestamp_ns)?;
                 let count = run.end - run.start;
                 match anchor.rank.checked_sub(first) {
                     None => run.start..run.start,
@@ -306,7 +326,7 @@ impl<'a> FileRows<'a> {
                 }
             }
         };
-        Some(range)
+        Ok(Some(range))
     }
 }
 

@@ -1,12 +1,16 @@
 //! Rewrite SFST files with their large high-card dictionaries framed in
-//! blocks and indexed (`HF{i}` as independent zstd frames, plus `HX{i}`)
-//! and a large primary chunk framed by field and indexed (`PRIM` as
-//! independent zstd frames, plus `PRIX`; `src/crates/sfst/FORMAT.md`),
-//! every other chunk copied byte for byte. A development tool: it converts
-//! existing test data without the WAL files it came from.
+//! blocks and indexed (`HF{i}` as independent zstd frames, plus `HX{i}`),
+//! a large primary chunk framed by field and indexed (`PRIM` as
+//! independent zstd frames, plus `PRIX`) and the timestamps of a file of
+//! more than one block framed in blocks and indexed (`TIMS` as independent
+//! zstd frames, plus `TIMX`; `src/crates/sfst/FORMAT.md`), every other
+//! chunk copied byte for byte. With `--multi-valued`, also
+//! adds the list of multi-valued fields (`MVAL`) that logs indexing
+//! writes. A development tool: it converts existing test data without the
+//! WAL files it came from.
 //!
 //! ```text
-//! cargo run -p sfst --features test-util --example reframe -- IN OUT
+//! cargo run -p sfst --features test-util --example reframe -- [--multi-valued] IN OUT
 //! cargo run -p sfst --features test-util --example reframe -- --block-bytes 16384 --sizes-only IN...
 //! ```
 //!
@@ -14,8 +18,8 @@
 //! `--sizes-only`, writes nothing and prints, per input file, its size and
 //! the size it would have reframed (`--block-bytes` and `--group-bytes`
 //! set the block and group sizes, by default the writer's). A chunk already
-//! framed is framed again from its decoded bytes, and an existing `HX{i}`
-//! or `PRIX` is replaced.
+//! framed is framed again from its decoded bytes, and an existing `HX{i}`,
+//! `PRIX`, `TIMX` or `MVAL` is replaced.
 
 use std::path::PathBuf;
 
@@ -37,6 +41,9 @@ struct Cli {
     /// Print the sizes before and after instead of writing a file.
     #[arg(long)]
     sizes_only: bool,
+    /// Add the list of multi-valued fields (`MVAL`), as logs indexing does.
+    #[arg(long)]
+    multi_valued: bool,
     /// The input file, then the output path; with `--sizes-only`, input
     /// files only.
     #[arg(required = true)]
@@ -56,6 +63,7 @@ fn reframe(
     data: &[u8],
     block_bytes: usize,
     group_bytes: usize,
+    multi_valued: bool,
 ) -> Result<Chunks, Box<dyn std::error::Error>> {
     let magic: [u8; 4] = data[..4].try_into()?;
     let version = u32::from_le_bytes(data[4..8].try_into()?);
@@ -63,12 +71,37 @@ fn reframe(
     let container = Container::open(data, &magic, version)?;
     let toc = chunk_file::Toc::parse(data, HEADER_SIZE, num_chunks)?;
     let mut out = Vec::new();
+    let mut multi_valued = match multi_valued {
+        true => Some(sfst::multi_valued_chunk(data)?),
+        false => None,
+    };
     for meta in toc.iter() {
-        if meta.id[..2] == *b"HX" || meta.id == *b"PRIX" {
-            // Rebuilt from its chunk below.
+        if meta.id[..2] == *b"HX" || [*b"PRIX", *b"TIMX", *b"MVAL"].contains(&meta.id) {
+            // Rebuilt from its chunk below, or from the rows.
             continue;
         }
+        // The multi-valued fields precede the mid-card, high-card and
+        // stream-batch chunks.
+        if [*b"MF", *b"HF", *b"SB"].contains(&[meta.id[0], meta.id[1]])
+            && let Some(payload) = multi_valued.take()
+        {
+            out.push((*b"MVAL", payload));
+        }
         let payload = container.chunk(meta.id)?;
+        if meta.id == *b"TIMS" {
+            match sfst::reframe_timestamps(payload, sfst::TIME_BLOCK_ROWS)? {
+                Some((framed, index)) => {
+                    if zstd::decode_all(&framed[..])? != zstd::decode_all(payload)? {
+                        return Err("reframed timestamps decode to other bytes".into());
+                    }
+                    // The index precedes TIMS, as PRIX precedes PRIM.
+                    out.push((*b"TIMX", index));
+                    out.push((meta.id, framed));
+                }
+                None => out.push((meta.id, payload.to_vec())),
+            }
+            continue;
+        }
         if meta.id == *b"PRIM" {
             match sfst::reframe_primary(payload, group_bytes)? {
                 Some((framed, index)) => {
@@ -113,7 +146,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if cli.sizes_only {
         for path in &cli.paths {
             let data = std::fs::read(path)?;
-            let chunks = reframe(&data, cli.block_bytes, cli.group_bytes)?;
+            let chunks = reframe(&data, cli.block_bytes, cli.group_bytes, cli.multi_valued)?;
             println!(
                 "{}\t{}\t{}",
                 path.display(),
@@ -127,7 +160,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("expected an input file and an output path".into());
     };
     let data = std::fs::read(input)?;
-    let chunks = reframe(&data, cli.block_bytes, cli.group_bytes)?;
+    let chunks = reframe(&data, cli.block_bytes, cli.group_bytes, cli.multi_valued)?;
     let magic: [u8; 4] = data[..4].try_into()?;
     let version = u32::from_le_bytes(data[4..8].try_into()?);
     let tmp = output.with_extension("reframe-tmp");

@@ -1039,7 +1039,7 @@ fn read_file(
     // Per indexed part: its matches, its times when read, and the open part
     // when it has a match.
     let mut matches: Vec<Vec<u32>> = Vec::with_capacity(source.indexed.len());
-    let mut times_of: Vec<Option<Vec<i64>>> = Vec::with_capacity(source.indexed.len());
+    let mut times_of: Vec<Option<sfst::TimeColumn>> = Vec::with_capacity(source.indexed.len());
     let mut opens: Vec<Option<Opened>> = Vec::with_capacity(source.indexed.len());
     for part in &source.indexed {
         let describe = || part.source.describe();
@@ -1062,9 +1062,9 @@ fn read_file(
             let matched = found.matched().to_vec();
             let times = if all_times || !matched.is_empty() {
                 let times = reader
-                    .load_timestamps()
+                    .time_column()
                     .map_err(|e| format!("{}: {e}", describe()))?;
-                Some(times.as_slice().to_vec())
+                Some(times)
             } else {
                 None
             };
@@ -1125,9 +1125,12 @@ fn read_file(
                 Direction::Backward => matched[n - 1 - k],
                 Direction::Forward => matched[k],
             };
-            let id = rows.id(RowAt { part: p, position }).ok_or_else(|| {
-                format!("a matched row has no identity (part {p}, row {position})")
-            })?;
+            let id = rows
+                .id(RowAt { part: p, position })
+                .map_err(|e| format!("{}: {e}", source.indexed[p].source.describe()))?
+                .ok_or_else(|| {
+                    format!("a matched row has no identity (part {p}, row {position})")
+                })?;
             if !side.holds(&id) {
                 continue;
             }
@@ -1158,6 +1161,7 @@ fn read_file(
         let p = matches.len();
         let ids = rows
             .part_ids(p)
+            .map_err(|e| format!("{}: the write-ahead tail: {e}", source.file.id.to_stem()))?
             .ok_or_else(|| "the write-ahead tail has no identities".to_string())?;
         let mut found: Vec<(RecordId, u32)> = Vec::new();
         for &position in matched {

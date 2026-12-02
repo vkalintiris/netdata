@@ -226,8 +226,17 @@ enum Stage {
 
 /// One part of a file as read at a stage.
 enum Part {
-    Indexed { bytes: Vec<u8>, times: Vec<i64> },
-    Tail { scan: WalScan, times: Vec<i64> },
+    Indexed {
+        bytes: Vec<u8>,
+        times: Vec<i64>,
+        // The times as a reader of a framed `TIMS` holds them, in blocks
+        // smaller than a fixture's parts.
+        column: sfst::TimeColumn,
+    },
+    Tail {
+        scan: WalScan,
+        times: Vec<i64>,
+    },
 }
 
 /// A WAL read at one stage.
@@ -244,7 +253,12 @@ fn indexed(bytes: Vec<u8>) -> Part {
         .unwrap()
         .as_slice()
         .to_vec();
-    Part::Indexed { bytes, times }
+    let column = sfst::TimeColumn::in_blocks(&times, 3).unwrap();
+    Part::Indexed {
+        bytes,
+        times,
+        column,
+    }
 }
 
 fn read(wal: &Wal, stage: Stage, scratch: &Path) -> Read {
@@ -299,7 +313,7 @@ impl Read {
         let mut parts = Vec::new();
         for part in &self.parts {
             parts.push(match part {
-                Part::Indexed { times, .. } => PartTimes::Indexed(times),
+                Part::Indexed { column, .. } => PartTimes::Indexed(column),
                 Part::Tail { times, .. } => PartTimes::Tail(times),
             });
         }
@@ -330,14 +344,18 @@ impl Read {
         let rows = self.rows();
         let mut found = BTreeMap::new();
         for part in 0..self.parts.len() {
-            let ids = rows.part_ids(part).unwrap();
+            let ids = rows.part_ids(part).unwrap().unwrap();
             for (position, id) in ids.into_iter().enumerate() {
                 let at = RowAt {
                     part,
                     position: position as u32,
                 };
-                assert_eq!(rows.id(at), Some(id), "id and part_ids agree at {at:?}");
-                assert_eq!(rows.locate(&id), Some(at), "{id:?} is found again");
+                assert_eq!(
+                    rows.id(at).unwrap(),
+                    Some(id),
+                    "id and part_ids agree at {at:?}"
+                );
+                assert_eq!(rows.locate(&id).unwrap(), Some(at), "{id:?} is found again");
                 found.insert(self.number(at), id);
             }
         }
@@ -513,8 +531,8 @@ fn same_sequence_from_two_instances_gives_two_identities() {
     );
     assert_ne!(id_a, id_b);
     assert_ne!(id_a.encode(), id_b.encode());
-    assert_eq!(read_a.rows().locate(&id_b), None);
-    assert_eq!(read_b.rows().locate(&id_a), None);
+    assert_eq!(read_a.rows().locate(&id_b).unwrap(), None);
+    assert_eq!(read_b.rows().locate(&id_a).unwrap(), None);
 }
 
 /// The next page after `anchor` (exclusive) over `files`: identities and
@@ -547,7 +565,7 @@ fn page(
                     let positions = match anchor {
                         None => 0..len,
                         Some(anchor) => {
-                            let around = rows.around(part, &anchor).unwrap();
+                            let around = rows.around(part, &anchor).unwrap().unwrap();
                             match direction {
                                 Direction::Forward => around.end..len,
                                 Direction::Backward => 0..around.start,
@@ -555,12 +573,12 @@ fn page(
                         }
                     };
                     for position in positions {
-                        let id = rows.id(RowAt { part, position }).unwrap();
+                        let id = rows.id(RowAt { part, position }).unwrap().unwrap();
                         candidates.push((id, f));
                     }
                 }
                 Part::Tail { .. } => {
-                    for id in rows.part_ids(part).unwrap() {
+                    for id in rows.part_ids(part).unwrap().unwrap() {
                         let wanted = match (anchor, direction) {
                             (None, _) => true,
                             (Some(anchor), Direction::Forward) => id > anchor,
@@ -585,7 +603,7 @@ fn page(
     let mut page = Vec::new();
     for (id, f) in candidates {
         let read = files[f].0;
-        let at = read.rows().locate(&id).unwrap();
+        let at = read.rows().locate(&id).unwrap().unwrap();
         page.push((id, read.number(at)));
     }
     page

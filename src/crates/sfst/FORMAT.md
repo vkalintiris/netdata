@@ -19,7 +19,8 @@ and chunk ids `src/crates/sfst/src/lib.rs`; the writer
 `src/crates/sfst/src/{reader.rs,index_reader.rs,index_reader/session.rs}`;
 payload types `src/crates/sfst/src/schema.rs`; the dictionary framing
 and its block index `src/crates/sfst/src/high_index.rs`; the primary
-chunk's framing and its index `src/crates/sfst/src/primary_index.rs`; the trace chunks
+chunk's framing and its index `src/crates/sfst/src/primary_index.rs`; the
+timestamps' framing and its index `src/crates/sfst/src/time_index.rs`; the trace chunks
 `src/crates/sfst/src/{trace_index.rs,trace_bloom.rs,span_extras.rs,trace_rollup.rs}`;
 the in-tree producer `src/crates/ng-index/src/indexing.rs`.
 
@@ -46,17 +47,19 @@ Every chunk body carries a trailing crc32 (`crc32fast`,
 i.e. IEEE) computed over the payload bytes — the stored (compressed)
 form, excluding the 4-byte CRC itself. The TOC's per-chunk span covers
 `payload_len + 4`. Readers verify the CRC on every chunk access and
-reject a mismatching chunk with `Error::CorruptIndex`, with two
+reject a mismatching chunk with `Error::CorruptIndex`, with three
 exceptions: a reader that decodes single blocks of a framed `HF{i}`
 through its `HX{i}` index does not hash the `HF{i}` payload (that would
-read every page of it), and a reader that decodes the tree and single
+read every page of it), a reader that decodes the tree and single
 groups of a framed `PRIM` through its `PRIX` index does not hash the
-`PRIM` payload; both rely on the content checksum each frame carries,
-verified as the frame is decoded (see
-[§ `HF{i}`](#hfi--high-card-field-columnar) and
-[§ `PRIM`](#prim--primary-fst)). Every other read of `HF{i}` and
-`PRIM`, and every read of every other chunk, `HX{i}` and `PRIX`
-included, verifies the CRC. This framing
+`PRIM` payload, and a reader that decodes the blocks of a framed `TIMS`
+through its `TIMX` index does not hash the `TIMS` payload; all three
+rely on the content checksum each frame carries, verified as the frame
+is decoded (see [§ `HF{i}`](#hfi--high-card-field-columnar),
+[§ `PRIM`](#prim--primary-fst) and
+[§ `TIMS`](#tims--per-log-timestamps)). Every other read of `HF{i}`,
+`PRIM` and `TIMS`, and every read of every other chunk, `HX{i}`,
+`PRIX` and `TIMX` included, verifies the CRC. This framing
 (header + TOC + per-chunk CRC) is the shared
 `chunk_file::container` format, also used by the otel catalog
 (magic `NCAT`).
@@ -121,6 +124,7 @@ within its tier in the trailing bytes.
     ──────────  ────────────────────────────────────────────  ──────────
     "SUMR"      Summary                                       No (always emitted)
     "META"      Metadata                                      No (always emitted)
+    "TIMX"      TimeIndex  (index of a framed TIMS)           No (only for a framed TIMS)
     "TIMS"      Vec<i64>  (per-log nanosecond timestamps)     Yes
     "PRIX"      PrimaryIndex  (index of a framed PRIM)        No (only for a framed PRIM)
     "PRIM"      PrefixMap<BitmapValue>                        Yes
@@ -137,6 +141,7 @@ within its tier in the trailing bytes.
     "LNKB"      LinkIndex  (per-row span link structure)      No (optional)
     "TRSU"      TraceRollup  (per-file trace rollup rows)      No (optional)
     "TRSS"      TraceRollupStats  (per-row rollup stats)      No (optional)
+    "MVAL"      Vec<u32>  (multi-valued low/mid fields)       No (optional)
     "MF{hi}{lo}" PrefixMap<BitmapValue>  (mid-card field)     No (one per mid field)
     "HF{hi}{lo}" HighField  (high-card field, columnar SoA)   No (one per high field)
     "HX{hi}{lo}" HighFieldIndex  (block index of HF{i})       No (one per framed HF{i})
@@ -304,18 +309,37 @@ rollup's counts, `root start ≤ max start ≤ max_end − min_start`, and a zer
 root start on rows without a root candidate. Files sealed before it carry
 `TRSU` alone; consumers fall back for those.
 
+The optional `MVAL` chunk lists the **multi-valued fields**: the positions,
+in the derived field table (`SchemaTree::derive_field_table`, low → mid →
+high, each by name), of the low- and mid-card fields some record holds two
+or more *distinct* values of (an array of scalars is the usual case; one
+value repeated in a record is one value). Every other low- or mid-card
+field holds at most one value per record, so its value bitmaps are
+disjoint and the records holding the field are the sum of its values'
+counts, under any set of positions, without a union of the bitmaps. A
+reader without the chunk, or one that ignores it, counts the union; both
+give the same counts. High-card fields are not described. It lives after
+the trace chunks (`TRSS`) and before the mid-card fields, is written only
+by logs indexing (traces read nothing from it), and is detected via the
+TOC. Readers validate it at decode (`ChunkReader::multi_valued`): positions
+strictly increasing, each that of a low- or mid-card field; anything else
+is `CorruptIndex`. That a field left out holds at most one value per
+record is a trusted-producer invariant, like `TIDX`'s order: a crafted file
+can make a count too high, never a panic.
+
 The signal split is producer policy, not format law: the format only fixes
 what each id carries and that everything but `TIMS`/`PRIM`/one `SB{i}` is
 optional. In-tree, `TIDX`/`TBLM`/`EVNB`/`LNKB`/`TRSU`/`TRSS` are written only by
 traces indexing (log trace ids are correlation ids, not a grouping key);
-logs indexing emits none of them.
+logs indexing emits none of them, and `MVAL` only by logs indexing.
 
 The rows are listed in the order the canonical producer emits chunk
-bodies (`PRIX`, when present, directly before `PRIM`; `HX{i}`, when
-present, directly after its `HF{i}`). This
+bodies (`TIMX`, when present, directly before `TIMS`; `PRIX`, when
+present, directly before `PRIM`; `HX{i}`, when present, directly after
+its `HF{i}`). This
 order is **not** part of the format contract — readers
 resolve chunks through the TOC and must not assume positions (see
-above) — but the producer puts `SUMR`, `META`, `TIMS`, `PRIX`, `PRIM`
+above) — but the producer puts `SUMR`, `META`, `TIMX`, `TIMS`, `PRIX`, `PRIM`
 (the chunks a query open always needs: `SUMR` first so a recovery-only
 reader can stop after the summary; `IndexReader::open` decodes
 `SUMR`+`META` and `PRIM`, through `PRIX` when present, on open) into a
@@ -804,6 +828,81 @@ Required: the writer's ordered API makes it impossible to omit this
 chunk. Downstream tooling (display, sub-second filtering,
 time-of-event citation) relies on it.
 
+#### Framing
+
+The payload is always `zstd(bincode(Vec<i64>))`: decompressed as one
+zstd stream, it is the standard bincode of the timestamps. As for
+`HF{i}` and `PRIM`, a writer may compress those bytes as several
+independent zstd frames, concatenated in order, and a reader that
+decodes the whole payload (`ChunkReader::timestamps` on a file without
+`TIMX`, and every reader written before framing existed) sees the same
+bytes either way.
+
+The serialized bytes are the count (a bincode varint), then one bincode
+varint per timestamp (the zigzag form of the `i64`). The canonical
+writer frames the chunk when it holds more than `TIME_BLOCK_ROWS`
+timestamps (4,096, `src/crates/sfst/src/time_index.rs`), and writes it
+as one stream otherwise: the rule depends on the count alone. A framed
+payload has `1 + blocks` frames, each over one piece of the serialized
+bytes, in this order:
+
+    [count]  [timestamps of block 0] … [timestamps of block B−1]
+
+A **block** is `TIME_BLOCK_ROWS` consecutive timestamps; the last one
+holds the rest. Every frame is compressed at the level the chunk is (1)
+and carries its content size and zstd's content checksum, as the
+`HF{i}` frames do: a reader that decodes one block verifies exactly the
+bytes it reads; a reader of the whole payload verifies the chunk's CRC
+and, through the zstd decoder, every frame's checksum too.
+
+### `TIMX` — Index of a framed timestamps chunk
+
+Optional; present only for a framed `TIMS`, and written directly before
+it, in the hot prefix. A reader that does not know it reads `TIMS`
+whole, as above. With it, a reader that needs the times near a few
+positions or instants (the rows of a page, a page at an anchor inside a
+second, one record) decodes the blocks that hold them; a reader that
+needs every timestamp decodes every block, into the same values.
+
+    pub struct TimeIndex {
+        count:       u32,       // timestamps, the file's record count
+        block_rows:  u32,       // timestamps per block; the last holds the rest
+        first_times: Vec<i64>,  // per block: its first timestamp
+        byte_starts: Vec<u64>,  // per block: offset of its first timestamp
+                                //   in the serialized values (after the
+                                //   count); then their end
+        frames:      Vec<u64>,  // per block: payload offset of its frame;
+                                //   then the payload's length
+    }
+
+Offsets are relative to the start of the `TIMS` payload (the chunk's
+bytes before its CRC trailer). The count's frame is
+`payload[0..frames[0]]`; block `b`'s frame is
+`payload[frames[b]..frames[b+1]]` and holds the timestamps of the
+positions from `b × block_rows` to the next block's first position (or
+`count`). Since the timestamps ascend, the first timestamp at or past an
+instant is in the last block whose first timestamp is below it, or is
+the next block's first.
+
+A reader validates the index when it opens it and every block it
+decodes, and rejects a mismatch with `Error::CorruptIndex`:
+
+- a `TIMX` without its `TIMS`;
+- a count other than the summary's `record_count`; `block_rows` of 0, or
+  a block count other than `count / block_rows` rounded up; arrays whose
+  lengths disagree with the block count;
+- byte offsets not starting at 0 or not strictly increasing; frame
+  offsets not strictly increasing (the count's frame is not empty), or
+  the last one other than the payload's length; first timestamps that
+  decrease;
+- a block frame without a content checksum, or whose checksum does not
+  match; a block frame that does not decode to exactly its bytes, or to
+  bytes that are not exactly its number of shortest-form varints;
+- a block whose timestamps decrease, whose first is not its first
+  timestamp in the index, or whose last is past the next block's first.
+
+A damaged block fails the lookups that need it, not the open.
+
 ### `SB{i}` — Stream-batch N
 
 The per-log attribute lists for one chronological partition, as a
@@ -888,10 +987,12 @@ All chunk payloads go through:
     serialized = bincode::serde::encode_to_vec(value, bincode::config::standard())
     payload    = zstd::encode_all(serialized, level)
 
-A framed `HF{i}` and a framed `PRIM` are the two exceptions to the
-single zstd stream: the same serialized bytes, compressed as several
-frames (see [§ `HF{i}`](#hfi--high-card-field-columnar) and
-[§ `PRIM`](#prim--primary-fst)).
+A framed `HF{i}`, a framed `PRIM` and a framed `TIMS` are the three
+exceptions to the single zstd stream: the same serialized bytes,
+compressed as several frames (see
+[§ `HF{i}`](#hfi--high-card-field-columnar),
+[§ `PRIM`](#prim--primary-fst) and
+[§ `TIMS`](#tims--per-log-timestamps)).
 
 The packing is internal to the crate: the writer hands typed payloads
 to `ChunkWriter`, which packs FST chunks (PRIM, `MF{i}`) at an
@@ -902,8 +1003,8 @@ self-describing, so readers decode any level.
 Container-level integrity is the per-chunk crc32 trailer (see
 [§ File Layout](#file-layout)): every chunk access verifies the
 stored bytes before they reach the zstd decoder, except the block reads
-of a framed `HF{i}` and the tree and group reads of a framed `PRIM`,
-where each frame's content checksum does it. TOC corruption is
+of a framed `HF{i}` and of a framed `TIMS` and the tree and group reads
+of a framed `PRIM`, where each frame's content checksum does it. TOC corruption is
 caught at parse (see [§ Table of Contents](#table-of-contents)); a
 flip that still parses resolves the wrong span, whose CRC then fails
 to match.
@@ -928,15 +1029,17 @@ and a reader that does not know it reads the rest unchanged. Adding
 one therefore needs **no version bump**. The optional per-row columns,
 the `TIDX` trace_id index, the `TBLM` trace-id bloom, the
 `EVNB`/`LNKB` span event/link structures, the `TRSU`/`TRSS` trace
-rollup and its stats, the `HX{i}` dictionary block indexes and the
-`PRIX` primary chunk index (see [§ Chunk Ids](#chunk-ids)) follow
-exactly this rule.
+rollup and its stats, the `MVAL` multi-valued fields, the `HX{i}`
+dictionary block indexes, the `PRIX` primary chunk index and the `TIMX`
+timestamps index (see [§ Chunk Ids](#chunk-ids)) follow exactly this
+rule.
 
-The framing of `HF{i}` and of `PRIM` is not a payload change: the
-decompressed bytes are the same, only how they are compressed differs,
-and a zstd stream decoder reads both (see
-[§ `HF{i}`](#hfi--high-card-field-columnar) and
-[§ `PRIM`](#prim--primary-fst)).
+The framing of `HF{i}`, of `PRIM` and of `TIMS` is not a payload
+change: the decompressed bytes are the same, only how they are
+compressed differs, and a zstd stream decoder reads all three (see
+[§ `HF{i}`](#hfi--high-card-field-columnar),
+[§ `PRIM`](#prim--primary-fst) and
+[§ `TIMS`](#tims--per-log-timestamps)).
 
 ### When to bump the version
 
