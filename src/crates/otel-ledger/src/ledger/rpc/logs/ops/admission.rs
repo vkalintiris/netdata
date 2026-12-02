@@ -27,6 +27,12 @@ pub(super) const ADMISSION_WAIT: Duration = Duration::from_millis(500);
 /// spreads its retries around it.
 pub(super) const RETRY_AFTER_MS: u64 = 1_000;
 
+/// A call's place, shared by the call and the blocking work it starts. A
+/// cancelled call's future is dropped where it waits, with its share, while
+/// its blocking work runs on until it next checks the call's token: the
+/// place frees once both are gone, so the limit holds for the work too.
+pub(super) type Place = Arc<OwnedSemaphorePermit>;
+
 pub(crate) struct Admission {
     rows: Arc<Semaphore>,
     stats: Arc<Semaphore>,
@@ -62,9 +68,9 @@ impl Admission {
         }
     }
 
-    /// A place for a call of `op`, held until the permit drops; `None` when
-    /// none freed within the wait: the call is answered busy.
-    pub(super) async fn admit(&self, op: Op) -> Option<OwnedSemaphorePermit> {
+    /// A place for a call of `op`, held until every share of it drops;
+    /// `None` when none freed within the wait: the call is answered busy.
+    pub(super) async fn admit(&self, op: Op) -> Option<Place> {
         let semaphore = match op {
             Op::Rows => &self.rows,
             Op::Stats => &self.stats,
@@ -74,7 +80,7 @@ impl Admission {
         };
         let permit = tokio::time::timeout(self.wait, Arc::clone(semaphore).acquire_owned()).await;
         match permit {
-            Ok(Ok(permit)) => Some(permit),
+            Ok(Ok(permit)) => Some(Arc::new(permit)),
             // The semaphores are never closed; a closed one admits nobody.
             Ok(Err(_)) | Err(_) => None,
         }

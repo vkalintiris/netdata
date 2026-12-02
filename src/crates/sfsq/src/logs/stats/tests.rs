@@ -1,9 +1,9 @@
 //! The slots of a call's part: the grid `[origin + k·step, ...)` clipped to
 //! the part.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
-use super::Slots;
+use super::{Slots, shown};
 
 /// The bounds of every slot, and the slot of each second of the part.
 fn layout(slots: &Slots) -> (Vec<(u32, u32)>, Vec<Option<usize>>) {
@@ -108,5 +108,61 @@ fn a_range_of_seconds_covers_the_slots_that_hold_them() {
     ]);
     for (name, ((lo, hi), expected)) in cases {
         assert_eq!(slots.covering(lo, hi), expected, "{name}");
+    }
+}
+
+/// A value longer than 256 bytes is shown cut at a character boundary and
+/// keeps its count; values sharing a shown text are one, counted together
+/// and cut when any of them was.
+/// Values and their counts; what is shown of them: per text, the count and
+/// whether it was cut.
+type Shown = (Vec<(String, u64)>, Vec<(String, (u64, bool))>);
+
+#[test]
+fn long_values_are_cut_and_values_sharing_a_cut_text_are_one() {
+    let a = "a".repeat(256);
+    // 255 bytes, then a two-byte character across the boundary.
+    let e = format!("{}é", "e".repeat(255));
+    let cases: BTreeMap<&str, Shown> = BTreeMap::from([
+        (
+            "short values",
+            (
+                vec![("x".to_string(), 1), ("y".to_string(), 2)],
+                vec![("x".to_string(), (1, false)), ("y".to_string(), (2, false))],
+            ),
+        ),
+        (
+            "256 bytes is not cut",
+            (vec![(a.clone(), 3)], vec![(a.clone(), (3, false))]),
+        ),
+        (
+            "one long value keeps its count",
+            (vec![(format!("{a}b"), 4)], vec![(a.clone(), (4, true))]),
+        ),
+        (
+            "two long values sharing a cut text are one",
+            (
+                vec![(format!("{a}b"), 4), (format!("{a}c"), 5)],
+                vec![(a.clone(), (9, true))],
+            ),
+        ),
+        (
+            "a value equal to the cut text of a longer one",
+            (
+                vec![(a.clone(), 1), (format!("{a}c"), 5)],
+                vec![(a.clone(), (6, true))],
+            ),
+        ),
+        (
+            "cut at a character boundary",
+            (vec![(e.clone(), 7)], vec![("e".repeat(255), (7, true))]),
+        ),
+    ]);
+    for (name, (values, expected)) in cases {
+        let got: BTreeMap<String, (u64, bool)> =
+            shown(HashMap::from_iter(values), |into, n| *into += n)
+                .into_iter()
+                .collect();
+        assert_eq!(got, BTreeMap::from_iter(expected), "{name}");
     }
 }

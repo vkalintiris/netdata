@@ -3096,6 +3096,7 @@ dependencies = [
  "bincode",
  "bytesize",
  "chrono",
+ "chunk-file",
  "clap",
  "ferryboat",
  "file-cache",

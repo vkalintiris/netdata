@@ -692,3 +692,81 @@ async fn a_continuation_with_a_bad_at_is_refused() {
     let accepted = rows(json!(id(&checkout(), 1, 5, 0)));
     assert!(answer(&handler, accepted).await.is_ok());
 }
+
+/// Flip the first byte of every stream batch (`SB{i}`) of the sealed file of
+/// `stream` at `seq`, so that reading its rows fails their checksums.
+fn damage_rows(tr: &mut TenantRegistries, stream: &ServiceStream, seq: u64) {
+    let reg = tr.get_or_create(&TenantId::from("default"));
+    let path = reg.sfst.file_path(file_id(stream, seq));
+    let mut bytes = std::fs::read(&path).unwrap();
+    let num_chunks = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
+    let mut offsets = Vec::new();
+    let toc =
+        chunk_file::Toc::parse(&bytes, chunk_file::container::HEADER_SIZE, num_chunks).unwrap();
+    for chunk in toc.iter() {
+        if chunk.id[..2] == *b"SB" {
+            offsets.push(chunk.offset as usize);
+        }
+    }
+    assert!(!offsets.is_empty());
+    for offset in offsets {
+        bytes[offset] ^= 0xff;
+    }
+    std::fs::write(&path, bytes).unwrap();
+}
+
+// A sealed file whose rows cannot be read leaves the pages that would hold
+// its rows: each such page names it in `source_failed`, the pages hold the
+// other files' rows in order, and `next` alone walks past it to the end,
+// both ways.
+#[tokio::test]
+async fn a_file_whose_rows_cannot_be_read_leaves_the_pages() {
+    let whole = ops_handler(crowded(), None);
+    let mut tr = crowded();
+    damage_rows(&mut tr, &cart(), 2);
+    let damaged = ops_handler(tr, None);
+    let stem = file_id(&cart(), 2).to_stem();
+    for direction in ["backward", "forward"] {
+        let body = json!({"op": "rows", "query": {"after": T, "before": T + 100},
+                          "limit": 5, "direction": direction});
+        let (_, all) = parts(&whole, body.clone(), false).await;
+        let mut readable = Vec::new();
+        for id in all {
+            if sfsq::logs::RecordId::decode(&id).unwrap().file != file_id(&cart(), 2) {
+                readable.push(id);
+            }
+        }
+
+        let mut ids = Vec::new();
+        let mut issues = Vec::new();
+        let mut next: Option<Value> = None;
+        let mut walk = Walk::new();
+        loop {
+            let mut call = body.clone();
+            if let Some(next) = &next {
+                call["next"] = next.clone();
+            }
+            let v = walk.call(&damaged, call, (None, next.clone())).await;
+            for row in v["rows"].as_array().unwrap() {
+                ids.push(row["id"].as_str().unwrap().to_string());
+            }
+            for issue in v["status"]["issues"].as_array().unwrap() {
+                let detail = issue["detail"].as_str().unwrap();
+                issues.push((
+                    issue["kind"].as_str().unwrap().to_string(),
+                    issue["files"].as_u64().unwrap(),
+                    detail.contains(&stem) && detail.contains("cannot read its rows"),
+                ));
+            }
+            if v["status"]["complete"] == true {
+                break;
+            }
+            next = Some(v["status"]["next"].clone());
+        }
+        assert_eq!(ids, readable, "{direction}");
+        assert!(!issues.is_empty(), "{direction}: the file was named");
+        for issue in issues {
+            assert_eq!(issue, ("source_failed".to_string(), 1, true), "{direction}");
+        }
+    }
+}
