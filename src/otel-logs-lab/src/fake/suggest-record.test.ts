@@ -228,6 +228,35 @@ describe('record, as the plugin built it', () => {
     }
   });
 
+  it('a JSON text body: nested objects, a long array, long strings; whole in `record`', () => {
+    const marked = ds.block(0, hour).records.find((r) => r.lab === 'json-body')!;
+    const r = call({ op: 'record', id: marked.id }).body;
+    expect(validateAnswer('record', r)).toEqual([]);
+    const json = JSON.parse(r.record.body);
+    expect(json.order.items).toHaveLength(300);
+    expect(json.trace.depth.one.two.three.four.five).toBe('deep');
+    expect(json.note.length).toBeGreaterThan(1500);
+    expect(r.record.fields).toContainEqual(['attributes.lab.case', 'json-body']);
+    const rows = call({ op: 'rows', query: { ...W(6), where: [{ key: 'attributes.lab.case', op: 'in', values: ['json-body'] }] }, limit: 10, direction: 'backward' }).body.rows;
+    expect(rows.length).toBeGreaterThan(0);
+  });
+
+  it('values that start with =, +, - and @ (the download’s CSV rule)', () => {
+    const marked = ds.block(0, hour).records.find((r) => r.lab === 'formula-values')!;
+    const r = call({ op: 'record', id: marked.id }).body;
+    const firsts: string[] = [];
+    for (const [, v] of r.record.fields as [string, string][]) if ('=+-@'.includes(v[0]!)) firsts.push(v[0]!);
+    expect(firsts.sort()).toEqual(['+', '-', '=', '@']);
+    expect(r.record.fields).toContainEqual(['attributes.lab.case', 'formula-values']);
+  });
+
+  it('the records drawn before the marked ones stay as they were', () => {
+    const records = ds.block(0, hour).records;
+    expect(records.slice(0, 4).map((r) => r.lab)).toEqual(['megabyte-body', 'unreadable', 'json-body', 'formula-values']);
+    expect(records.slice(4).every((r) => r.lab === undefined)).toBe(true);
+    expect(ds.block(1, hour).records.every((r) => r.lab === undefined)).toBe(true);
+  });
+
   it('a malformed id is refused', () => {
     const r = call({ op: 'record', id: 'nope' });
     expect([r.status, r.body.error.code, r.body.error.at]).toEqual([400, 'invalid_id', '/id']);

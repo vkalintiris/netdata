@@ -1,10 +1,14 @@
 // The chip of a condition (design 3.2): the short name with the mark of its level, the operator in
-// words, the values; "searched" when the plugin reads rows for it; the server's message when refused.
+// words, the values; "searched" when the plugin reads rows for it; when refused, what is wrong in plain
+// words (by the refusal's code) with the server's own message behind an info mark.
 
 import type { Condition } from '../api/wire';
 import { describeCondition } from '../state/query';
 import { encodeCondition } from '../state/address';
+import type { Refusal } from '../state/outcome';
 import { FieldMark } from './FieldMark';
+import { Info } from './Info';
+import { refusalWords } from './refusal';
 import { Tooltip } from './ui/Tooltip';
 
 export function Chip({
@@ -16,17 +20,23 @@ export function Chip({
 }: {
   condition: Condition;
   searched?: boolean;
-  /** The server's message when it refused this condition. */
-  error?: string;
+  /**
+   * The server's refusal of this condition (`useMarks(...).refusals`): plain words by its code, the message
+   * behind an info mark. A bare message is the former form (`refused`), shown as it was until the query bar
+   * passes the refusal.
+   */
+  error?: Refusal | string;
   onRemove?: () => void;
   onEdit?: () => void;
 }) {
   const d = describeCondition(condition);
+  const refusal = error && typeof error !== 'string' ? error : null;
+  const words = refusal ? refusalWords(refusal.code) : typeof error === 'string' ? error : null;
   const tip = (
     <span>
       {condition.key}
       {searched ? <span className="block">searched: slower over long ranges</span> : null}
-      {error ? <span className="block">{error}</span> : null}
+      {words ? <span className="block">{words}</span> : null}
     </span>
   );
   return (
@@ -58,7 +68,12 @@ export function Chip({
           ) : null}
         </button>
       </Tooltip>
-      {error ? <span className="text-xs text-red-700 dark:text-red-300">{error}</span> : null}
+      {words ? (
+        <span className="inline-flex min-w-0 items-center gap-1 text-xs text-red-700 dark:text-red-300" data-testid="chip-refusal">
+          <span>{words}</span>
+          {refusal ? <Info label="What the agent said">{refusal.message}</Info> : null}
+        </span>
+      ) : null}
       {onRemove ? (
         <button type="button" aria-label={`Remove the condition on ${d.name}`} className="px-0.5 text-muted hover:text-fg" onClick={onRemove}>
           ×

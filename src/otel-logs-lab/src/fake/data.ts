@@ -65,12 +65,13 @@ export interface FakeRecord {
   /**
    * A record marked for walking the page (its `attributes.lab.case`): `megabyte-body` has a body of about
    * 1.5 MB (`hugeBody`; `body` holds its first line, which the filters match); `unreadable` is in a file
-   * that `record` cannot read.
+   * that `record` cannot read; `json-body` has a body that is a JSON text (nested objects, a long array, long
+   * strings); `formula-values` has attribute values that start with `=`, `+`, `-` and `@`.
    */
   lab?: LabCase;
 }
 
-export type LabCase = 'megabyte-body' | 'unreadable';
+export type LabCase = 'megabyte-body' | 'unreadable' | 'json-body' | 'formula-values';
 
 export interface Block {
   svc: number;
@@ -262,7 +263,7 @@ export class Dataset {
 
   /**
    * Fields for completion and the record panel: long URLs (over 256 bytes, many sharing their first 256),
-   * city names with upper-case and non-ASCII letters, and the walk's marked records (the first two records
+   * city names with upper-case and non-ASCII letters, and the walk's marked records (the first four records
    * of each hour of the first service).
    */
   private mark(rec: FakeRecord, i: number): void {
@@ -273,10 +274,19 @@ export class Dataset {
       rec.fields.push(['attributes.url.full', `https://shop.example.com${route}?tracking=${'t'.repeat(240)}&page=${page}`]);
     } else if (typeof route === 'string' && h % 10 === 1) rec.fields.push(['attributes.url.full', `https://shop.example.com${route}?page=${1 + (h % 9)}`]);
     if (h % 7 === 0) rec.fields.push(['attributes.geo.city', CITIES[(h >>> 8) % CITIES.length]!]);
-    if (rec.svc === 0 && i < 2) {
-      rec.lab = i === 0 ? 'megabyte-body' : 'unreadable';
+    if (rec.svc === 0 && i < 4) {
+      rec.lab = LAB_CASES[i]!;
       rec.fields.push(['attributes.lab.case', rec.lab]);
       if (rec.lab === 'megabyte-body') rec.body = HUGE_FIRST_LINE;
+      if (rec.lab === 'json-body') rec.body = jsonBody(h);
+      // Values a spreadsheet would read as formulas (the download's CSV rule).
+      if (rec.lab === 'formula-values')
+        rec.fields.push(
+          ['attributes.sheet.formula', `=HYPERLINK("https://example.com/${h % 1000}","open")`],
+          ['attributes.phone', `+1 555 01${String(h % 100).padStart(2, '0')}`],
+          ['attributes.balance.delta', `-${(h % 10000) / 100}`],
+          ['attributes.mention', `@oncall-${h % 7}`],
+        );
     }
   }
 
@@ -415,6 +425,27 @@ function stackTrace(rng: Rng, frames: number): string {
 }
 
 const CITIES = ['Zürich', 'São Paulo', 'München', 'Kraków', 'Ünïcode-Größe', 'Reykjavík', 'Malmö', 'ÅLESUND', 'Québec', 'Athens', 'OSLO'];
+
+/** The marked records of each hour of the first service, by their place in the hour. */
+const LAB_CASES: readonly LabCase[] = ['megabyte-body', 'unreadable', 'json-body', 'formula-values'];
+
+/** A JSON text body of about 20 KB from a hash: nested objects, an array of 300 items, long strings. */
+function jsonBody(h: number): string {
+  const items: unknown[] = [];
+  for (let k = 0; k < 300; k++) items.push({ sku: `SKU-${(h + k * 7919) % 100_000}`, qty: 1 + ((h >>> k % 16) % 5), price: ((h + k * 31) % 10_000) / 100, gift: k % 17 === 0 });
+  return JSON.stringify({
+    event: 'checkout.completed',
+    order: {
+      id: `ord-${h.toString(16)}`,
+      customer: { id: `cust-${h % 9973}`, name: 'Ünïcode Größe', address: { street: '1 Example Way', city: CITIES[h % CITIES.length], geo: { lat: 47.37, lon: 8.54 } } },
+      items,
+      totals: { net: (h % 100_000) / 100, tax: (h % 2_000) / 100, currency: 'EUR' },
+    },
+    note: `${'a long note that goes on and on, '.repeat(60)}end`,
+    trace: { depth: { one: { two: { three: { four: { five: 'deep' } } } } } },
+    empty: { list: [], map: {}, nothing: null },
+  });
+}
 
 const HUGE_FIRST_LINE = 'java.lang.OutOfMemoryError: a heap dump follows';
 /** The size of a `megabyte-body` record's body, at least. */

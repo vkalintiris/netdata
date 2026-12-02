@@ -11,7 +11,7 @@ describe('a record as OTLP JSON', () => {
   it('writes the record, its body tree, attributes, resource and scope', () => {
     const r = row({
       observed: '1796020496200000000',
-      severity_number: 17,
+      severity_number: '17',
       severity_text: 'ERROR',
       event_name: 'payment.failed',
       trace_id: '0af7651916cd43dd8448eb211c80319c',

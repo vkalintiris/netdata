@@ -607,6 +607,7 @@ describe('the other operations and the failures', () => {
     expect(JSON.parse(handle({ op: 'record', id: oldId }, ctx()).body)).toEqual({ gone: true });
   });
 
+  // A plan error points at the condition, as the plugin's do (`refusals.test.ts` has the codes and words).
   it('answers 400 with where the request is wrong', () => {
     const bad = (body: unknown) => {
       const r = handle(body, ctx());
@@ -616,10 +617,10 @@ describe('the other operations and the failures', () => {
       return e.error.at;
     };
     const q = (where: unknown[]) => ({ op: 'stats', query: { ...W(1), where }, timeline: { step: 60, origin: 0 } });
-    expect(bad(q([{ key: 'level', op: 'in', values: ['info'] }, { key: 'nope', op: 'in', values: ['x'] }]))).toBe('/query/where/1/key');
-    expect(bad(q([{ key: 'attributes.a', op: 'regex', value: '(' }]))).toBe('/query/where/0/value');
-    expect(bad(q([{ key: 'attributes.a', op: 'gt', value: 'ten' }]))).toBe('/query/where/0/value');
-    expect(bad(q([{ key: 'trace_id', op: 'not_in', values: ['x'] }]))).toBe('/query/where/0/op');
+    expect(bad(q([{ key: 'level', op: 'in', values: ['info'] }, { key: 'nope', op: 'in', values: ['x'] }]))).toBe('/query/where/1');
+    expect(bad(q([{ key: 'attributes.a', op: 'regex', value: '(' }]))).toBe('/query/where/0');
+    expect(bad(q([{ key: 'attributes.a', op: 'gt', value: 'ten' }]))).toBe('/query/where/0');
+    expect(bad(q([{ key: 'trace_id', op: 'not_in', values: ['x'] }]))).toBe('/query/where/0');
     expect(bad(q([{ key: 'attributes.a', op: 'in', values: ['x'] }, { key: 'attributes.a', op: 'not_in', values: ['y'] }]))).toBe('/query/where/1');
     expect(bad({ op: 'rows', query: { ...W(1), where: [] }, limit: 501, direction: 'backward' })).toBe('/limit');
     expect(bad({ op: 'nope' })).toBe('/op');

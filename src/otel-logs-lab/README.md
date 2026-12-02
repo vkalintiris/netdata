@@ -39,9 +39,15 @@ Records for walking `suggest` and `record` (every data set):
 - `attributes.url.full`: some values are longer than 256 bytes, and many of them have the same first 256
   bytes, so `suggest` lists them cut.
 - `attributes.geo.city`: names with upper-case and non-ASCII letters (`ÅLESUND`, `Ünïcode-Größe`, `OSLO`).
-- `attributes.lab.case`: the first two records of each hour of the first service. `megabyte-body` has a
-  body of about 1.5 MB (whole in the record panel, cut in the list). `unreadable` is listed, but its record
-  cannot be read: `record` answers with a `source_failed` issue.
+- `attributes.lab.case`: the first four records of each hour of the first service.
+
+  | Case | The record |
+  |---|---|
+  | `megabyte-body` | A body of about 1.5 MB: whole in the record panel, cut in the list. |
+  | `unreadable` | Listed, but its record cannot be read: `record` answers with a `source_failed` issue. |
+  | `json-body` | A body that is a JSON text of about 20 KB: nested objects, an array of 300 items, long strings. |
+  | `formula-values` | Attribute values that start with `=`, `+`, `-` and `@` (`attributes.sheet.formula`, `attributes.phone`, `attributes.balance.delta`, `attributes.mention`), for the CSV rule of the download. |
+
 - In `default`, a value completion over the whole range arrives in about 9 parts of 250 ms each.
 
 ### Against an agent
@@ -100,13 +106,19 @@ time. A slot with no feature shows the foundation's placeholder.
 | `chart` | The chart | `chart` |
 | `fields` | The fields panel (a drawer on narrow windows) | `fields` |
 | `list` | The list | `list` |
-| `listview` | A view over the list (`{ slot, order, Component, view }`). While `lv` names its `view`, it replaces the list; `openListView(view)` opens it, `openListView(null)` closes it | `similar` |
+| `listview` | A view over the list (`{ slot, order, Component, view }`). While `lv` names its `view`, it shows in place of the list; `openListView(view)` opens it, `openListView(null)` closes it. The views are `around` (the lines around a record) and `similar` (similar lines). | `record`, `similar` |
 | `record` | The record panel (over the list on narrow windows); shown when `rec` is set | `record` |
 
 | `services` | Services at a glance (design 3.11); replaces the chart, fields, list and record when `main=services` | `services` |
 
 The frame owns `main` (`logs` or `services`) and its switch in the header, and `lv` (the open view over the
 list).
+
+- Under a view of the `listview` slot the list stays mounted, hidden: it is not painted, Tab does not reach
+  it and screen readers do not read it (`visibility: hidden` and `inert`). So the store of loaded rows keeps
+  its rows (the fields panel and similar lines read them while the view is open), and closing the view shows
+  the list at the same row and pixel. The hidden list asks nothing by itself (it loads more only when it is
+  scrolled); while live, live mode keeps adding new rows to it as it does to a shown list.
 
 - Each region (`bar`, `query`, `notice`, `chart`, `fields`, `list`, `record`, `services`) is a focus target
   with a name: `focusRegion(name)` (`src/state/frame.ts`) moves the focus there and returns `false` when the
@@ -123,7 +135,9 @@ list).
 - The bar is one row of fixed height with fixed areas (`bar`, `live`, `tools`). An area never wraps: what does
   not fit is cut, never pushed to a second row.
   - A long label in an area uses `Truncate` (`src/components/Truncate.tsx`): an ellipsis, and the whole text
-    in a tooltip only when it is cut.
+    in a tooltip only when it is cut. Alone, a cut label is a Tab stop with the whole text as its name.
+    Inside a control (a button, an option) use `<Truncate text inControl />`: no Tab stop and no name of its
+    own, only the whole text on hover. `useIsCut(ref, text)` says whether an element's text is cut.
   - A confirmation ("Link copied") uses `notify(message)` (`src/state/announce.ts`): a toast over the page,
     said politely to screen readers. It never adds inline text that takes room.
   - An explanation that must not take room uses `Info` (`src/components/Info.tsx`): a small "i" that opens
@@ -210,12 +224,16 @@ other change replaces the current step, except opening:
 | `chart` | `by` (the chart's field), `byn` (how many of its values get series: `8`, `16` or `32`) |
 | `fields` | `pin`, `open` |
 | `list` | `view`, `cols`, `order`, `anchor` (a row id, or `t:<nanoseconds>`) |
-| `record` | `rec`, `around` |
-| `services` | `ss` (`volume` or `name`), `sd` (`desc` or `asc`), `sq` (the search), `sx` (expanded rows; "no service name" is `null`) |
+| `record` | `rec`, `around` (`<source key>:<record id>`; below) |
+| `services` | `ss` (`volume`, `name`, `errors` or `errorShare`), `sd` (`desc` or `asc`), `sq` (the search), `sx` (expanded rows; "no service name" is `null`) |
 | `lab` | `fake`, `fail`, `seed`, `fakenow`, `probe` |
 
 When a feature must change another feature's parameter, it calls a function in `src/state/actions.ts`, for
 example `openRecord(id)`. The value menu writes `pin`, `open` and `cols` for the fields panel and the list.
+
+`around` is `<source key>:<record id>`: the view around record `<record id>` with the lines of one source.
+The source keys are `k8s.pod.name`, `container.id`, `service.instance.id`, `host.name` and `service`. They
+hold no `:`, so the id (which may) is the rest. `aroundParam(source, id)` builds it.
 
 ### The shared pieces every feature uses
 
@@ -225,10 +243,31 @@ example `openRecord(id)`. The value menu writes `pin`, `open` and `cols` for the
 - `useQuery()` for the query of the current question. Its window is fixed per question. With `fakenow` set,
   relative ranges end at that frozen moment.
 - `useQueryModel()` to change conditions and text. At most one condition per key and family; the five
-  families are `in`/`not_in`, `contains`, `regex`, `gt`/`gte`, `lt`/`lte`.
+  families are `in`/`not_in`, `contains`, `regex`, `gt`/`gte`, `lt`/`lte`. The plugin refuses a second
+  condition of a family on a key (`repeated_condition`), and so does the fake. In `src/state/query.ts`:
+  - `placeCondition(where, next, editing?)` never replaces another condition silently. It gives
+    `{ kind: 'placed', where }`, or `{ kind: 'clash', existing, index, family, edited }` when another
+    condition holds the key and family (`edited` is `existing` under `next`'s operator, its values kept, for
+    the query bar to open for editing). The same condition again is placed as a no-op. The model's
+    `placeCondition(c, editing?)` writes only when placed.
+  - `replaceCondition(where, next, editing?)` drops the other condition of the slot. It is for callers that
+    mean to replace: the value menu's Include, Exclude, "Only this" and "This level and above" (also in the
+    chart's legend), and `showServiceLogs`. `setCondition` is the old name, kept for `features/similar`.
+  - `combineConditions(base, extra)` adds conditions to others by family: `in` with `in` keeps the values in
+    both, `not_in` with `not_in` the values of either, `in` with `not_in` the included values not excluded;
+    two lower or two upper bounds keep the stricter (`level` by the order of the levels). It gives
+    `{ kind: 'where', where }`, `{ kind: 'nothing', key }` when no record can match, or
+    `{ kind: 'clash', key, family, message }`. `contains` with `contains` and `regex` with `regex` cannot be
+    combined: extra conditions of those families are not supported.
 - `ValueMenu` around every value shown (list, record, fields, legend).
 - `Chip` for a condition, `LevelMark` for a record's level, `FieldMark` for a field's level, `TimeText` and
   `src/lib/time.ts` for times.
+  - `Chip`'s `error` takes the refusal (`useMarks(...).refusals.get(encoding)`): the chip says what is wrong
+    in plain words by the refusal's `code` (`refusalWords(code)`, `src/components/refusal.ts`), and the
+    plugin's own message is behind an `Info` mark. A code it does not know reads "The agent refused this
+    condition." A bare message (`useMarks(...).refused`, the former form) still shows as it is.
+  - `<FieldMark path silent />` says nothing to screen readers, for an option or row whose name already
+    says the level; without `silent` they hear the level's name.
 - The Radix wrappers in `src/components/ui/` for menus, tooltips, popovers and dialogs.
 - Values on the wire are strings everywhere; "no value" is `null`. A field's kinds come from `fields`.
 
@@ -259,6 +298,14 @@ one request.
 - A timeline under more conditions than the page's (the expanded chart of one service):
   `useStatsTimeline(timeline, also)` with `also` the extra conditions. Such sections go only in requests
   with the same extra conditions, under the same rules. Their answers are not published to the query bar.
+  - The extra conditions are combined with the page's by `combineConditions`, so a request never has two
+    conditions of one family on a key: under `level gte warn`, the errors column's `level gte error` asks
+    `level gte error`; under `service.name in [a, b]`, an expanded `b` asks `service.name in [b]`.
+  - When the combination matches nothing (an expanded service the page excludes), the section is answered
+    on the page with zero, and nothing is asked.
+  - Extra conditions of the `contains` or `regex` family on a key the page also filters with that family
+    are not supported: in development `useStatsTimeline` throws; in production the section fails with those
+    words.
 - The question's total without a visible section: `useQuestionTotal()` gives `{ question, state, total,
   window, covered, done, issues }`. It rides on a registered timeline (the chart's); when none is registered,
   it adds a timeline of 48 buckets to the page's request. It never shows in `sharedWith`.
@@ -271,8 +318,9 @@ one request.
   chart counts as a failing part page-wide.
 - Live mode refreshes the head: `coordinator.refreshHead(from, to, rangeSeconds)` (the coordinator is
   `useStatsCoordinator()`).
-  - It asks every timeline of the page's question again over `[from, to)`, `from` moved down to the start of
-    its bucket. Values are not asked: they are frozen while live.
+  - It asks every timeline again over `[from, to)`, `from` moved down to the start of its bucket: those of the
+    page's question and those with extra conditions (the services view's errors column and expanded rows).
+    Values are not asked: they are frozen while live.
   - When that request completes, the buckets at or after `from` are replaced, and buckets that end at or
     before `to − rangeSeconds` are dropped whole.
   - The timeline's `window` then says the range its total covers: from the first bucket kept (which may
@@ -366,6 +414,16 @@ parameter pushes, and replaces otherwise.
 - `openListAt(anchor)`: the list's anchor (a row id, `t:<ns>`, or `null`). It replaces the step.
 - `zoomAsHistoryStep(after, before)`: the chart's drag, an absolute range. It adds a history step, so Back
   returns to the range before.
+- `goToTimeAsHistoryStep(range, anchor)`: "go to time". A new range and the list's anchor in one write, one
+  history step; under the same range, the range is resolved again and the anchor replaces the step.
+- `openAroundView(source, id, closeRecord = false)`: the view around a record, `lv` (`AROUND_VIEW`, `around`)
+  and `around` (`aroundParam(source, id)`) in one history step, opened by `around`. `closeRecord` closes the
+  record panel in the same step (narrow windows). `closeAroundView()` closes both: Back when the step on top
+  opened the view, else a replace.
+- `closeListViewAddingCondition(condition, how = 'combine')`: closes the view over the list and adds a
+  condition in one history step (similar lines' "show these lines"). `combine` follows `combineConditions`
+  and writes nothing when the result is `nothing` or `clash`; `replace` replaces the page's condition of the
+  slot. It returns the combination, so the caller can say why nothing changed.
 - `recordLink(id, t)`: the shared address with `rec` and `anchor=t:<ns>`, so the list still opens at the
   record's time when the record is gone. `addressStore().linkWith(patch)` is the general form.
 - `showServiceLogs(service)`: the logs view and `service.name in [service]` in one history step; `null` is
@@ -475,6 +533,8 @@ parameter pushes, and replaces otherwise.
 
 - `ValueMenu` with `actions="copy"` offers only "Copy", for values that are not query keys (times,
   flags). `fieldKey` is then only the label.
+- `ValueMenu`'s label shows the first 200 characters of a value (`LABEL_MAX`, `labelOf`) and wraps; its
+  actions use the value whole. So a long value can go through the menu.
 - `ValueMenu` opens from outside with `open` and `onOpenChange`, and at a point with `at={{ x, y }}` (a
   right-click or a keyboard command on a row): `children` are then not needed. One menu for a whole list.
 - `ValueMenu` is not modal and gives the focus back the moment Escape closes it, so a key pressed right after

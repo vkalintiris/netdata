@@ -2,7 +2,8 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { describe, expect, it, vi } from 'vitest';
-import { ValueMenu } from './ValueMenu';
+import { addressStore } from '../state/store';
+import { LABEL_MAX, labelOf, ValueMenu } from './ValueMenu';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -24,6 +25,34 @@ async function openMenu(node: React.ReactNode): Promise<string[]> {
 }
 
 describe('the value menu', () => {
+  it('clips a long value in its label; the actions use the value whole', async () => {
+    window.history.replaceState(null, '', '/?v=1');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    const long = 'x'.repeat(5000);
+    const el = document.createElement('div');
+    document.body.append(el);
+    const root = createRoot(el);
+    await act(async () => root.render(<ValueMenu fieldKey="attributes.a" value={long}><button type="button">x</button></ValueMenu>));
+    await act(async () => {
+      const trigger = el.querySelector('button')!;
+      trigger.focus();
+      trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    const label = document.querySelector('[role="menu"]')!.firstElementChild!.textContent!;
+    expect(label).toBe(`a = ${'x'.repeat(LABEL_MAX)}…`);
+    const include = [...document.querySelectorAll('[role="menuitem"]')].find((i) => i.textContent === 'Include') as HTMLElement;
+    await act(async () => include.click());
+    expect(addressStore().get().address.w).toEqual([{ key: 'attributes.a', op: 'in', values: [long] }]);
+    await act(async () => root.unmount());
+    el.remove();
+  });
+
+  it('cuts a label at a character, never inside one', () => {
+    expect(labelOf('short')).toBe('short');
+    const emoji = `${'a'.repeat(LABEL_MAX - 1)}😀tail`;
+    expect(labelOf(emoji)).toBe(`${'a'.repeat(LABEL_MAX - 1)}…`);
+  });
+
   it('offers only Copy for values that are not query keys', async () => {
     expect(await openMenu(<ValueMenu fieldKey="time" value="2026-11-30 08:34:56.123" actions="copy"><button type="button">t</button></ValueMenu>)).toEqual(['Copy']);
   });

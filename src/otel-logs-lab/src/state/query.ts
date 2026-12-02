@@ -3,9 +3,10 @@
 
 import { useCallback, useMemo } from 'react';
 import { fieldLevel, shortName, type FieldLevel } from '../lib/fieldpath';
-import type { Condition, Op, Query, TextQuery, ValueCondition, ValueKind, Window } from '../api/wire';
+import type { Condition, Op, Query, SetCondition, TextQuery, ValueCondition, ValueKind, Window } from '../api/wire';
+import { levelRank } from '../lib/level';
 import { addressStore, useAddressState } from './store';
-import type { Address } from './address';
+import { encodeCondition, type Address } from './address';
 
 export type Family = 'set' | 'contains' | 'regex' | 'lower' | 'upper';
 
@@ -35,13 +36,61 @@ export function sameSlot(a: Condition, b: Condition): boolean {
   return a.key === b.key && family(a.op) === family(b.op);
 }
 
-/** Adds or replaces the condition with the same key and family, in place. */
+/**
+ * What placing a condition did: `placed` with the new list, or `clash` when another condition of the same key
+ * and family is there already. Nothing is replaced silently: the caller decides (the query bar opens
+ * `existing` for editing with `edited`, the existing condition under the new operator, its values kept).
+ */
+export type Placement =
+  | { kind: 'placed'; where: Condition[] }
+  | { kind: 'clash'; existing: Condition; index: number; family: Family; edited: Condition };
+
+/** The condition `c` under another operator of its family, its values kept (`in` and `not_in`, `gt` and `gte`, …). */
+export function withOperator(c: Condition, op: Op): Condition {
+  if (family(op) !== family(c.op)) throw new Error(`${op} is not of the family of ${c.op}`);
+  return { ...c, op } as Condition;
+}
+
+/**
+ * Puts `next` into the list: in place of the condition it edits (`editing`), else at the end. When another
+ * condition holds its key and family, nothing changes and the clash is reported; the same condition again
+ * is placed as a no-op.
+ */
+export function placeCondition(where: readonly Condition[], next: Condition, editing: Condition | null = null): Placement {
+  const index = where.findIndex((c) => sameSlot(c, next) && !(editing && sameSlot(c, editing)));
+  if (index >= 0) {
+    const existing = where[index]!;
+    if (encodeCondition(existing) === encodeCondition(next)) return { kind: 'placed', where: where.slice() };
+    return { kind: 'clash', existing, index, family: family(next.op), edited: withOperator(existing, next.op) };
+  }
+  return { kind: 'placed', where: replaceCondition(where, next, editing) };
+}
+
+/**
+ * Puts `next` into the list and drops any other condition of its key and family: in place of the one it
+ * edits, else in place of the one in its slot, else at the end. For callers that mean to replace (the value
+ * menu's "only this", "logs of this service").
+ */
+export function replaceCondition(where: readonly Condition[], next: Condition, editing: Condition | null = null): Condition[] {
+  const at = editing ? where.findIndex((c) => sameSlot(c, editing)) : -1;
+  const base = editing ? where.filter((c) => !sameSlot(c, editing)) : where.slice();
+  const clash = base.findIndex((c) => sameSlot(c, next));
+  if (clash >= 0) {
+    base[clash] = next;
+    return base;
+  }
+  if (at < 0) return [...base, next];
+  base.splice(Math.min(at, base.length), 0, next);
+  return base;
+}
+
+/**
+ * Adds or replaces the condition with the same key and family, in place. Kept under this name only for
+ * `features/similar/actions.ts`, until it uses `closeListViewAddingCondition`: new code calls
+ * `replaceCondition` or `placeCondition`.
+ */
 export function setCondition(where: Condition[], c: Condition): Condition[] {
-  const i = where.findIndex((x) => sameSlot(x, c));
-  if (i < 0) return [...where, c];
-  const out = where.slice();
-  out[i] = c;
-  return out;
+  return replaceCondition(where, c);
 }
 
 export function removeCondition(where: Condition[], c: Condition): Condition[] {
@@ -61,12 +110,12 @@ const without = (values: (string | null)[], v: string | null) => values.filter((
  */
 export function include(where: Condition[], key: string, value: string | null): Condition[] {
   const c = setConditionOf(where, key);
-  if (c?.op === 'in') return c.values.includes(value) ? where : setCondition(where, { ...c, values: [...c.values, value] });
+  if (c?.op === 'in') return c.values.includes(value) ? where : replaceCondition(where, { ...c, values: [...c.values, value] });
   if (c?.op === 'not_in' && c.values.includes(value)) {
     const rest = without(c.values, value);
-    return rest.length > 0 ? setCondition(where, { ...c, values: rest }) : removeCondition(where, c);
+    return rest.length > 0 ? replaceCondition(where, { ...c, values: rest }) : removeCondition(where, c);
   }
-  return setCondition(where, { key, op: 'in', values: [value] });
+  return replaceCondition(where, { key, op: 'in', values: [value] });
 }
 
 /**
@@ -75,17 +124,17 @@ export function include(where: Condition[], key: string, value: string | null): 
  */
 export function exclude(where: Condition[], key: string, value: string | null): Condition[] {
   const c = setConditionOf(where, key);
-  if (c?.op === 'not_in') return c.values.includes(value) ? where : setCondition(where, { ...c, values: [...c.values, value] });
+  if (c?.op === 'not_in') return c.values.includes(value) ? where : replaceCondition(where, { ...c, values: [...c.values, value] });
   if (c?.op === 'in' && c.values.includes(value)) {
     const rest = without(c.values, value);
-    return setCondition(where, rest.length > 0 ? { ...c, values: rest } : { key, op: 'not_in', values: [value] });
+    return replaceCondition(where, rest.length > 0 ? { ...c, values: rest } : { key, op: 'not_in', values: [value] });
   }
-  return setCondition(where, { key, op: 'not_in', values: [value] });
+  return replaceCondition(where, { key, op: 'not_in', values: [value] });
 }
 
 /** Only this value: the set condition on the key becomes `in [value]`. */
 export function onlyThis(where: Condition[], key: string, value: string | null): Condition[] {
-  return setCondition(where, { key, op: 'in', values: [value] });
+  return replaceCondition(where, { key, op: 'in', values: [value] });
 }
 
 /**
@@ -95,7 +144,79 @@ export function onlyThis(where: Condition[], key: string, value: string | null):
 export function atLeastLevel(where: Condition[], level: string): Condition[] {
   const set = setConditionOf(where, 'level');
   const rest = set?.op === 'in' ? removeCondition(where, set) : where;
-  return setCondition(rest, { key: 'level', op: 'gte', value: level });
+  return replaceCondition(rest, { key: 'level', op: 'gte', value: level });
+}
+
+/**
+ * Conditions added to others for one question (a section's extra conditions, a condition added by a named
+ * action), combined by family, because the plugin refuses two conditions of one family on one key:
+ * - `where`: the combined list, the base's order kept, conditions on new slots at the end;
+ * - `nothing`: no record can match (an empty intersection of values), so the count is zero;
+ * - `clash`: two conditions that cannot be combined (`contains` with `contains`, `regex` with `regex`, a bound
+ *   that is not a number or a level); `message` says which.
+ */
+export type Combination =
+  | { kind: 'where'; where: Condition[] }
+  | { kind: 'nothing'; key: string }
+  | { kind: 'clash'; key: string; family: Family; message: string };
+
+/**
+ * Combines `extra` into `base` slot by slot: `in` with `in` keeps the values in both; `not_in` with `not_in`
+ * excludes the values of either; `in` with `not_in` keeps the included values not excluded (an `in`); two
+ * lower or two upper bounds keep the stricter (`level` in the order of the levels). `contains` and `regex`
+ * cannot be combined with their own kind.
+ */
+export function combineConditions(base: readonly Condition[], extra: readonly Condition[]): Combination {
+  const where = base.slice();
+  for (const c of extra) {
+    const i = where.findIndex((x) => sameSlot(x, c));
+    if (i < 0) {
+      where.push(c);
+      continue;
+    }
+    const merged = mergeSlot(where[i]!, c);
+    if (merged.kind !== 'condition') return merged;
+    where[i] = merged.condition;
+  }
+  return { kind: 'where', where };
+}
+
+type Merged = { kind: 'condition'; condition: Condition } | Exclude<Combination, { kind: 'where' }>;
+
+function mergeSlot(a: Condition, b: Condition): Merged {
+  const f = family(a.op);
+  if ('values' in a && 'values' in b) {
+    let values: (string | null)[];
+    let op: SetCondition['op'] = 'in';
+    if (a.op === 'in' && b.op === 'in') values = a.values.filter((v) => b.values.includes(v));
+    else if (a.op === 'not_in' && b.op === 'not_in') {
+      op = 'not_in';
+      values = [...a.values];
+      for (const v of b.values) if (!values.includes(v)) values.push(v);
+    } else {
+      const [inc, exc] = a.op === 'in' ? [a.values, b.values] : [b.values, a.values];
+      values = inc.filter((v) => !exc.includes(v));
+    }
+    if (values.length === 0) return { kind: 'nothing', key: a.key };
+    return { kind: 'condition', condition: { key: a.key, op, values } };
+  }
+  if (f === 'contains' || f === 'regex')
+    return { kind: 'clash', key: a.key, family: f, message: `two \`${a.op}\` conditions on \`${a.key}\` cannot be combined into one` };
+  const va = boundValue(a as ValueCondition);
+  const vb = boundValue(b as ValueCondition);
+  if (va === null || vb === null)
+    return { kind: 'clash', key: a.key, family: f, message: `the bounds on \`${a.key}\` cannot be compared: ${a.key === 'level' ? 'not a level' : 'not a number'}` };
+  const strictOp = f === 'lower' ? 'gt' : 'lt';
+  // The stricter bound: the larger lower bound, the smaller upper one; at the same value, the strict operator.
+  const aWins = va === vb ? a.op === strictOp : f === 'lower' ? va > vb : va < vb;
+  return { kind: 'condition', condition: aWins ? a : b };
+}
+
+/** A bound as a number to compare: a level by its rank, any other key by its number; `null` when neither. */
+function boundValue(c: ValueCondition): number | null {
+  if (c.key === 'level') return levelRank(c.value);
+  const n = Number(c.value);
+  return c.value.trim() !== '' && Number.isFinite(n) ? n : null;
 }
 
 /** The operators that fit a field, from the kinds of its values (`fields`) and its key. */
@@ -175,7 +296,13 @@ export function useQueryModel() {
     where,
     text: address.q === '' ? null : ({ value: address.q, match: address.qm, scope: address.qs } satisfies TextQuery),
     setWhere: set,
-    setCondition: (c: Condition) => set(setCondition(where, c)),
+    /** Writes when placed; a clash writes nothing and is returned for the caller to settle. */
+    placeCondition: (c: Condition, editing: Condition | null = null): Placement => {
+      const p = placeCondition(where, c, editing);
+      if (p.kind === 'placed') set(p.where);
+      return p;
+    },
+    replaceCondition: (c: Condition, editing: Condition | null = null) => set(replaceCondition(where, c, editing)),
     removeCondition: (c: Condition) => set(removeCondition(where, c)),
     include: (key: string, value: string | null) => set(include(where, key, value)),
     exclude: (key: string, value: string | null) => set(exclude(where, key, value)),
