@@ -76,7 +76,12 @@ contents, also when features fill the slots.
      retries by itself.
 3. In the bottom panel, choose `failing`, then each "every call" kind in turn.
    - `unreachable`: "failed: The agent cannot be reached."
-   - `unauthorized`: "failed: The agent refused the token (HTTP 401)." (`forbidden`: 403)
+   - `unauthorized`: "failed: The agent did not accept the token (HTTP 412): it may have expired." (the
+     real agent's answer to a token it does not accept); `no_token`: "failed: The agent asks for a token, and
+     none is configured (HTTP 412)."; `forbidden`: "failed: The agent did not accept the token (HTTP 403): it
+     may have expired."
+   - `handler`: "failed: The plugin could not answer (HTTP 500): function handler error: …", with "Retry" and
+     no retry by itself (the plugin's own error will not pass when asked again).
    - `timeout`: "failed: The agent timed out waiting for the plugin (HTTP 504)."
    - `not_json`: "failed: The agent answered with something that is not JSON."
    - `bad_request`: "failed: simulated refusal of the first condition (at /query/where/0)", with no retry

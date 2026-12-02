@@ -3,6 +3,7 @@
 
 import type { PartState } from '../../api/parts';
 import type { Direction, Window } from '../../api/wire';
+import { refusalWords } from '../../components/refusal';
 import { leftWords, num, pauseWords } from '../../lib/coverage';
 import { formatSeconds, zoneLabel, type Zone } from '../../lib/time';
 
@@ -67,6 +68,10 @@ export function edgeWords(p: EdgeInput): EdgeWords | null {
     case 'busy':
       return { words: `Waiting: the plugin is busy (attempt ${s.attempt})`, action: 'stop', failed: false };
     case 'failed':
+      // A refusal is the query's, not the connection's: the query bar marks the condition with the plugin's
+      // message, and asking again cannot pass (L3a: the raw regex compiler text showed here).
+      if (s.failure.kind === 'rejected')
+        return { words: `No rows: the agent refused the query. ${refusalWords(s.failure.error.code)}`, action: null, failed: true };
       return { words: `Could not load ${p.empty ? 'rows' : 'more rows'}: ${s.message}`, action: 'retry', failed: true };
     case 'counting':
       if (s.waiting === 'budget')

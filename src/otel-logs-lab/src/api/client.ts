@@ -8,14 +8,20 @@ import { scopeOf, type Answers, type BusyAnswer, type ErrorBody, type OpName, ty
 export type ApiFailure =
   /** The agent (or the dev server's forward to it) cannot be reached. */
   | { kind: 'unreachable'; message: string }
-  /** 401 or 403; `token` says whether the dev server had a token to send. */
+  /**
+   * 401, 403, or the agent's 412 (it answers 412 both without a token and with one it does not accept);
+   * `token` says whether the dev server had a token to send.
+   */
   | { kind: 'unauthorized'; status: number; token: 'sent' | 'missing' | 'unknown' }
   /** 504: the agent's own timeout. */
   | { kind: 'timeout' }
   /** 400 with the plugin's structured body: the request was not understood. */
   | { kind: 'rejected'; error: ErrorBody['error'] }
-  /** Any other HTTP failure. */
-  | { kind: 'http'; status: number; message: string }
+  /**
+   * Any other HTTP failure. `handler` is set when the body is the plugin's own error (`{"error": "<text>",
+   * "status": 500}`): the plugin ran the request and failed, so asking again the same way will not pass.
+   */
+  | { kind: 'http'; status: number; message: string; handler?: boolean }
   /** A 200 whose body is not JSON. */
   | { kind: 'not_json'; message: string }
   /** The answer does not match `wire.ts`. Only raised where drift checks are fatal (tests). */
@@ -37,14 +43,15 @@ export function describeFailure(f: ApiFailure): string {
     case 'unreachable':
       return 'The agent cannot be reached.';
     case 'unauthorized':
-      return f.token === 'missing'
-        ? `The agent refused the request (HTTP ${f.status}): no token is configured.`
-        : `The agent refused the token (HTTP ${f.status}).`;
+      if (f.token === 'missing') return `The agent asks for a token, and none is configured (HTTP ${f.status}).`;
+      if (f.token === 'sent') return `The agent did not accept the token (HTTP ${f.status}): it may have expired.`;
+      return `The agent asks to sign in (HTTP ${f.status}).`;
     case 'timeout':
       return 'The agent timed out waiting for the plugin (HTTP 504).';
     case 'rejected':
       return f.error.at ? `${f.error.message} (at ${f.error.at})` : f.error.message;
     case 'http':
+      if (f.handler) return `The plugin could not answer (HTTP ${f.status})${f.message ? `: ${f.message}` : ''}.`;
       return `The agent answered HTTP ${f.status}${f.message ? `: ${f.message}` : ''}.`;
     case 'not_json':
       return 'The agent answered with something that is not JSON.';
@@ -57,7 +64,7 @@ export function describeFailure(f: ApiFailure): string {
 
 /** Failures worth retrying by themselves with growing delays. */
 export function isTransient(f: ApiFailure): boolean {
-  return f.kind === 'unreachable' || f.kind === 'timeout' || (f.kind === 'http' && f.status >= 500);
+  return f.kind === 'unreachable' || f.kind === 'timeout' || (f.kind === 'http' && f.status >= 500 && !f.handler);
 }
 
 export interface CallOptions {
@@ -139,6 +146,7 @@ async function callOnce<O extends OpName>(
     throw new ApiError({ kind: 'unreachable', message: e instanceof Error ? e.message : String(e) });
   }
 
+  noteSource(response);
   if (!response.ok) throw new ApiError(failureOf(response, text));
 
   let body: unknown;
@@ -169,11 +177,31 @@ function pageShape(op: OpName, body: unknown): unknown {
   return body;
 }
 
+// Who answered the last call: the dev server's fake plugin marks its answers, and its forward to an agent
+// marks the agent's. The development panel shows the fake's switches only for the fake.
+export type AnswerSource = 'fake' | 'agent' | null;
+let source: AnswerSource = null;
+const sourceListeners = new Set<() => void>();
+
+function noteSource(response: Response): void {
+  const next: AnswerSource = response.headers.get('x-lab-fake') ? 'fake' : response.headers.get('x-lab-token') ? 'agent' : null;
+  if (next === null || next === source) return;
+  source = next;
+  for (const l of sourceListeners) l();
+}
+
+export const answerSource = (): AnswerSource => source;
+
+export function subscribeAnswerSource(listener: () => void): () => void {
+  sourceListeners.add(listener);
+  return () => sourceListeners.delete(listener);
+}
+
 function failureOf(response: Response, text: string): ApiFailure {
   const status = response.status;
   // The dev server marks failures of its own forward, so that they are not taken for the agent's.
   if (response.headers.get('x-lab-proxy') === 'unreachable') return { kind: 'unreachable', message: text.slice(0, 200) };
-  if (status === 401 || status === 403) {
+  if (status === 401 || status === 403 || status === 412) {
     const token = response.headers.get('x-lab-token');
     return { kind: 'unauthorized', status, token: token === 'sent' || token === 'missing' ? token : 'unknown' };
   }
@@ -186,18 +214,27 @@ function failureOf(response: Response, text: string): ApiFailure {
       // Not the structured body: reported as a plain HTTP failure below.
     }
   }
-  return { kind: 'http', status, message: errorText(text).slice(0, 200) };
+  const { message, handler } = errorText(text);
+  return { kind: 'http', status, message: message.slice(0, 200), ...(handler ? { handler } : {}) };
 }
 
-/** The bridge answers a handler error with `{"error": "<text>", "status": <code>}`: its text alone. */
-function errorText(text: string): string {
+/**
+ * The text of a failed answer. The plugin's bridge answers a handler error with `{"error": "<text>",
+ * "status": <code>}`; the agent answers what it refuses itself (a body that is not JSON, a missing token)
+ * with `{"status": <code>, "errorMessage": "<text>"}`. Either gives its text alone; anything else as it came.
+ */
+function errorText(text: string): { message: string; handler: boolean } {
   try {
     const body: unknown = JSON.parse(text);
-    if (typeof body === 'object' && body !== null && typeof (body as { error?: unknown }).error === 'string') return (body as { error: string }).error;
+    if (typeof body === 'object' && body !== null) {
+      const b = body as { error?: unknown; errorMessage?: unknown };
+      if (typeof b.error === 'string') return { message: b.error, handler: true };
+      if (typeof b.errorMessage === 'string') return { message: b.errorMessage, handler: false };
+    }
   } catch {
     // Not JSON: the text as it came.
   }
-  return text;
+  return { message: text, handler: false };
 }
 
 export const rows = (r: Requests['rows'], o?: CallOptions) => callFunction('rows', r, o);

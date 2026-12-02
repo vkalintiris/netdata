@@ -1,0 +1,42 @@
+{
+ "name": "rows-empty-window",
+ "agent": "qd",
+ "op": "rows",
+ "shows": "The last hour of the day, which holds no records.",
+ "exchanges": [
+  {
+   "request": {
+    "op": "rows",
+    "query": {
+     "after": 1793142000,
+     "before": 1793145600,
+     "where": []
+    },
+    "limit": 5,
+    "direction": "backward"
+   },
+   "http": 200,
+   "ms": 2,
+   "answer": {
+    "rows": [],
+    "resources": [],
+    "scopes": [],
+    "status": {
+     "complete": true,
+     "covered": {
+      "after": 1793142000,
+      "before": 1793145600
+     },
+     "remaining": {
+      "files": 0,
+      "bytes": 0
+     },
+     "settled_before": 1796098134,
+     "searched": [],
+     "issues": [],
+     "took_ms": 0
+    }
+   }
+  }
+ ]
+}

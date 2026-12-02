@@ -1,0 +1,1263 @@
+{
+ "name": "stats-timeline-service",
+ "agent": "qd",
+ "op": "stats",
+ "shows": "The timeline by service name, every part.",
+ "exchanges": [
+  {
+   "request": {
+    "op": "stats",
+    "query": {
+     "after": 1793098800,
+     "before": 1793102400,
+     "where": []
+    },
+    "timeline": {
+     "step": 60,
+     "origin": 1793098800,
+     "by": "resource.attributes.service.name"
+    }
+   },
+   "http": 200,
+   "ms": 6,
+   "answer": {
+    "timeline": {
+     "step": 60,
+     "origin": 1793098800,
+     "by": "resource.attributes.service.name",
+     "buckets": [
+      {
+       "start": 1793101521,
+       "end": 1793101560,
+       "count": 398868,
+       "by": [
+        [
+         "ripe-ris-live",
+         251400
+        ],
+        [
+         "certstream",
+         133588
+        ],
+        [
+         "bluesky-jetstream",
+         13880
+        ]
+       ]
+      },
+      {
+       "start": 1793101560,
+       "end": 1793101620,
+       "count": 615112,
+       "by": [
+        [
+         "ripe-ris-live",
+         442995
+        ],
+        [
+         "certstream",
+         150758
+        ],
+        [
+         "bluesky-jetstream",
+         21359
+        ]
+       ]
+      },
+      {
+       "start": 1793101620,
+       "end": 1793101680,
+       "count": 446050,
+       "by": [
+        [
+         "ripe-ris-live",
+         296029
+        ],
+        [
+         "certstream",
+         128780
+        ],
+        [
+         "bluesky-jetstream",
+         21241
+        ]
+       ]
+      },
+      {
+       "start": 1793101680,
+       "end": 1793101740,
+       "count": 431764,
+       "by": [
+        [
+         "ripe-ris-live",
+         263761
+        ],
+        [
+         "certstream",
+         146419
+        ],
+        [
+         "bluesky-jetstream",
+         21584
+        ]
+       ]
+      },
+      {
+       "start": 1793101740,
+       "end": 1793101800,
+       "count": 410070,
+       "by": [
+        [
+         "ripe-ris-live",
+         287993
+        ],
+        [
+         "certstream",
+         100814
+        ],
+        [
+         "bluesky-jetstream",
+         21263
+        ]
+       ]
+      },
+      {
+       "start": 1793101800,
+       "end": 1793101860,
+       "count": 454710,
+       "by": [
+        [
+         "ripe-ris-live",
+         304457
+        ],
+        [
+         "certstream",
+         128570
+        ],
+        [
+         "bluesky-jetstream",
+         21683
+        ]
+       ]
+      },
+      {
+       "start": 1793101860,
+       "end": 1793101920,
+       "count": 559738,
+       "by": [
+        [
+         "ripe-ris-live",
+         401920
+        ],
+        [
+         "certstream",
+         136509
+        ],
+        [
+         "bluesky-jetstream",
+         21309
+        ]
+       ]
+      },
+      {
+       "start": 1793101920,
+       "end": 1793101980,
+       "count": 480142,
+       "by": [
+        [
+         "ripe-ris-live",
+         294462
+        ],
+        [
+         "certstream",
+         163199
+        ],
+        [
+         "bluesky-jetstream",
+         22481
+        ]
+       ]
+      },
+      {
+       "start": 1793101980,
+       "end": 1793102040,
+       "count": 432906,
+       "by": [
+        [
+         "ripe-ris-live",
+         253875
+        ],
+        [
+         "certstream",
+         156591
+        ],
+        [
+         "bluesky-jetstream",
+         22440
+        ]
+       ]
+      },
+      {
+       "start": 1793102040,
+       "end": 1793102100,
+       "count": 479081,
+       "by": [
+        [
+         "ripe-ris-live",
+         297353
+        ],
+        [
+         "certstream",
+         160125
+        ],
+        [
+         "bluesky-jetstream",
+         21603
+        ]
+       ]
+      },
+      {
+       "start": 1793102100,
+       "end": 1793102160,
+       "count": 598729,
+       "by": [
+        [
+         "ripe-ris-live",
+         431612
+        ],
+        [
+         "certstream",
+         144857
+        ],
+        [
+         "bluesky-jetstream",
+         22260
+        ]
+       ]
+      },
+      {
+       "start": 1793102160,
+       "end": 1793102220,
+       "count": 543757,
+       "by": [
+        [
+         "ripe-ris-live",
+         365537
+        ],
+        [
+         "certstream",
+         156387
+        ],
+        [
+         "bluesky-jetstream",
+         21833
+        ]
+       ]
+      },
+      {
+       "start": 1793102220,
+       "end": 1793102280,
+       "count": 422758,
+       "by": [
+        [
+         "ripe-ris-live",
+         258663
+        ],
+        [
+         "certstream",
+         142457
+        ],
+        [
+         "bluesky-jetstream",
+         21638
+        ]
+       ]
+      },
+      {
+       "start": 1793102280,
+       "end": 1793102340,
+       "count": 392805,
+       "by": [
+        [
+         "ripe-ris-live",
+         240921
+        ],
+        [
+         "certstream",
+         130247
+        ],
+        [
+         "bluesky-jetstream",
+         21637
+        ]
+       ]
+      },
+      {
+       "start": 1793102340,
+       "end": 1793102400,
+       "count": 449472,
+       "by": [
+        [
+         "ripe-ris-live",
+         293667
+        ],
+        [
+         "certstream",
+         134414
+        ],
+        [
+         "bluesky-jetstream",
+         21391
+        ]
+       ]
+      }
+     ]
+    },
+    "status": {
+     "complete": false,
+     "covered": {
+      "after": 1793101521,
+      "before": 1793102400
+     },
+     "next": {
+      "v": 1,
+      "op": "stats",
+      "query": "3e7d95849cdd2316",
+      "before": 1793101521,
+      "files": 10032
+     },
+     "remaining": {
+      "files": 66,
+      "bytes": 1610298118
+     },
+     "settled_before": 1796098134,
+     "searched": [],
+     "issues": [],
+     "took_ms": 3
+    }
+   }
+  },
+  {
+   "request": {
+    "op": "stats",
+    "query": {
+     "after": 1793098800,
+     "before": 1793102400,
+     "where": []
+    },
+    "timeline": {
+     "step": 60,
+     "origin": 1793098800,
+     "by": "resource.attributes.service.name"
+    },
+    "next": {
+     "v": 1,
+     "op": "stats",
+     "query": "3e7d95849cdd2316",
+     "before": 1793101521,
+     "files": 10032
+    }
+   },
+   "http": 200,
+   "ms": 10,
+   "answer": {
+    "timeline": {
+     "step": 60,
+     "origin": 1793098800,
+     "by": "resource.attributes.service.name",
+     "buckets": [
+      {
+       "start": 1793098800,
+       "end": 1793098860,
+       "count": 468001,
+       "by": [
+        [
+         "ripe-ris-live",
+         310888
+        ],
+        [
+         "certstream",
+         136194
+        ],
+        [
+         "bluesky-jetstream",
+         20919
+        ]
+       ]
+      },
+      {
+       "start": 1793098860,
+       "end": 1793098920,
+       "count": 426449,
+       "by": [
+        [
+         "ripe-ris-live",
+         270323
+        ],
+        [
+         "certstream",
+         136639
+        ],
+        [
+         "bluesky-jetstream",
+         19487
+        ]
+       ]
+      },
+      {
+       "start": 1793098920,
+       "end": 1793098980,
+       "count": 400436,
+       "by": [
+        [
+         "ripe-ris-live",
+         277669
+        ],
+        [
+         "certstream",
+         104119
+        ],
+        [
+         "bluesky-jetstream",
+         18648
+        ]
+       ]
+      },
+      {
+       "start": 1793098980,
+       "end": 1793099040,
+       "count": 440597,
+       "by": [
+        [
+         "ripe-ris-live",
+         297316
+        ],
+        [
+         "certstream",
+         124155
+        ],
+        [
+         "bluesky-jetstream",
+         19126
+        ]
+       ]
+      },
+      {
+       "start": 1793099040,
+       "end": 1793099100,
+       "count": 486993,
+       "by": [
+        [
+         "ripe-ris-live",
+         338101
+        ],
+        [
+         "certstream",
+         130191
+        ],
+        [
+         "bluesky-jetstream",
+         18701
+        ]
+       ]
+      },
+      {
+       "start": 1793099100,
+       "end": 1793099160,
+       "count": 421087,
+       "by": [
+        [
+         "ripe-ris-live",
+         285997
+        ],
+        [
+         "certstream",
+         116105
+        ],
+        [
+         "bluesky-jetstream",
+         18985
+        ]
+       ]
+      },
+      {
+       "start": 1793099160,
+       "end": 1793099220,
+       "count": 409596,
+       "by": [
+        [
+         "ripe-ris-live",
+         247996
+        ],
+        [
+         "certstream",
+         143183
+        ],
+        [
+         "bluesky-jetstream",
+         18417
+        ]
+       ]
+      },
+      {
+       "start": 1793099220,
+       "end": 1793099280,
+       "count": 455606,
+       "by": [
+        [
+         "ripe-ris-live",
+         309801
+        ],
+        [
+         "certstream",
+         126439
+        ],
+        [
+         "bluesky-jetstream",
+         19366
+        ]
+       ]
+      },
+      {
+       "start": 1793099280,
+       "end": 1793099340,
+       "count": 535554,
+       "by": [
+        [
+         "ripe-ris-live",
+         383389
+        ],
+        [
+         "certstream",
+         133089
+        ],
+        [
+         "bluesky-jetstream",
+         19076
+        ]
+       ]
+      },
+      {
+       "start": 1793099340,
+       "end": 1793099400,
+       "count": 393775,
+       "by": [
+        [
+         "ripe-ris-live",
+         267213
+        ],
+        [
+         "certstream",
+         107828
+        ],
+        [
+         "bluesky-jetstream",
+         18734
+        ]
+       ]
+      },
+      {
+       "start": 1793099400,
+       "end": 1793099460,
+       "count": 437478,
+       "by": [
+        [
+         "ripe-ris-live",
+         264153
+        ],
+        [
+         "certstream",
+         153552
+        ],
+        [
+         "bluesky-jetstream",
+         19773
+        ]
+       ]
+      },
+      {
+       "start": 1793099460,
+       "end": 1793099520,
+       "count": 340700,
+       "by": [
+        [
+         "ripe-ris-live",
+         220662
+        ],
+        [
+         "certstream",
+         100464
+        ],
+        [
+         "bluesky-jetstream",
+         19574
+        ]
+       ]
+      },
+      {
+       "start": 1793099520,
+       "end": 1793099580,
+       "count": 441844,
+       "by": [
+        [
+         "ripe-ris-live",
+         288484
+        ],
+        [
+         "certstream",
+         133740
+        ],
+        [
+         "bluesky-jetstream",
+         19620
+        ]
+       ]
+      },
+      {
+       "start": 1793099580,
+       "end": 1793099640,
+       "count": 429404,
+       "by": [
+        [
+         "ripe-ris-live",
+         300054
+        ],
+        [
+         "certstream",
+         109718
+        ],
+        [
+         "bluesky-jetstream",
+         19632
+        ]
+       ]
+      },
+      {
+       "start": 1793099640,
+       "end": 1793099700,
+       "count": 396504,
+       "by": [
+        [
+         "ripe-ris-live",
+         248209
+        ],
+        [
+         "certstream",
+         129233
+        ],
+        [
+         "bluesky-jetstream",
+         19062
+        ]
+       ]
+      },
+      {
+       "start": 1793099700,
+       "end": 1793099760,
+       "count": 400343,
+       "by": [
+        [
+         "ripe-ris-live",
+         267567
+        ],
+        [
+         "certstream",
+         113242
+        ],
+        [
+         "bluesky-jetstream",
+         19534
+        ]
+       ]
+      },
+      {
+       "start": 1793099760,
+       "end": 1793099820,
+       "count": 412128,
+       "by": [
+        [
+         "ripe-ris-live",
+         264007
+        ],
+        [
+         "certstream",
+         128647
+        ],
+        [
+         "bluesky-jetstream",
+         19474
+        ]
+       ]
+      },
+      {
+       "start": 1793099820,
+       "end": 1793099880,
+       "count": 391967,
+       "by": [
+        [
+         "ripe-ris-live",
+         244994
+        ],
+        [
+         "certstream",
+         127203
+        ],
+        [
+         "bluesky-jetstream",
+         19770
+        ]
+       ]
+      },
+      {
+       "start": 1793099880,
+       "end": 1793099940,
+       "count": 491516,
+       "by": [
+        [
+         "ripe-ris-live",
+         330311
+        ],
+        [
+         "certstream",
+         141083
+        ],
+        [
+         "bluesky-jetstream",
+         20122
+        ]
+       ]
+      },
+      {
+       "start": 1793099940,
+       "end": 1793100000,
+       "count": 369585,
+       "by": [
+        [
+         "ripe-ris-live",
+         238858
+        ],
+        [
+         "certstream",
+         111256
+        ],
+        [
+         "bluesky-jetstream",
+         19471
+        ]
+       ]
+      },
+      {
+       "start": 1793100000,
+       "end": 1793100060,
+       "count": 455138,
+       "by": [
+        [
+         "ripe-ris-live",
+         287905
+        ],
+        [
+         "certstream",
+         147576
+        ],
+        [
+         "bluesky-jetstream",
+         19657
+        ]
+       ]
+      },
+      {
+       "start": 1793100060,
+       "end": 1793100120,
+       "count": 407494,
+       "by": [
+        [
+         "ripe-ris-live",
+         252130
+        ],
+        [
+         "certstream",
+         135620
+        ],
+        [
+         "bluesky-jetstream",
+         19744
+        ]
+       ]
+      },
+      {
+       "start": 1793100120,
+       "end": 1793100180,
+       "count": 518380,
+       "by": [
+        [
+         "ripe-ris-live",
+         362206
+        ],
+        [
+         "certstream",
+         136930
+        ],
+        [
+         "bluesky-jetstream",
+         19244
+        ]
+       ]
+      },
+      {
+       "start": 1793100180,
+       "end": 1793100240,
+       "count": 438155,
+       "by": [
+        [
+         "ripe-ris-live",
+         278069
+        ],
+        [
+         "certstream",
+         140300
+        ],
+        [
+         "bluesky-jetstream",
+         19786
+        ]
+       ]
+      },
+      {
+       "start": 1793100240,
+       "end": 1793100300,
+       "count": 419410,
+       "by": [
+        [
+         "ripe-ris-live",
+         274496
+        ],
+        [
+         "certstream",
+         125698
+        ],
+        [
+         "bluesky-jetstream",
+         19216
+        ]
+       ]
+      },
+      {
+       "start": 1793100300,
+       "end": 1793100360,
+       "count": 613903,
+       "by": [
+        [
+         "ripe-ris-live",
+         444470
+        ],
+        [
+         "certstream",
+         149549
+        ],
+        [
+         "bluesky-jetstream",
+         19884
+        ]
+       ]
+      },
+      {
+       "start": 1793100360,
+       "end": 1793100420,
+       "count": 475007,
+       "by": [
+        [
+         "ripe-ris-live",
+         328361
+        ],
+        [
+         "certstream",
+         126995
+        ],
+        [
+         "bluesky-jetstream",
+         19651
+        ]
+       ]
+      },
+      {
+       "start": 1793100420,
+       "end": 1793100480,
+       "count": 485859,
+       "by": [
+        [
+         "ripe-ris-live",
+         295019
+        ],
+        [
+         "certstream",
+         171145
+        ],
+        [
+         "bluesky-jetstream",
+         19695
+        ]
+       ]
+      },
+      {
+       "start": 1793100480,
+       "end": 1793100540,
+       "count": 424438,
+       "by": [
+        [
+         "ripe-ris-live",
+         271595
+        ],
+        [
+         "certstream",
+         133210
+        ],
+        [
+         "bluesky-jetstream",
+         19633
+        ]
+       ]
+      },
+      {
+       "start": 1793100540,
+       "end": 1793100600,
+       "count": 412610,
+       "by": [
+        [
+         "ripe-ris-live",
+         246021
+        ],
+        [
+         "certstream",
+         146997
+        ],
+        [
+         "bluesky-jetstream",
+         19592
+        ]
+       ]
+      },
+      {
+       "start": 1793100600,
+       "end": 1793100660,
+       "count": 405752,
+       "by": [
+        [
+         "ripe-ris-live",
+         223133
+        ],
+        [
+         "certstream",
+         161569
+        ],
+        [
+         "bluesky-jetstream",
+         21050
+        ]
+       ]
+      },
+      {
+       "start": 1793100660,
+       "end": 1793100720,
+       "count": 505485,
+       "by": [
+        [
+         "ripe-ris-live",
+         335645
+        ],
+        [
+         "certstream",
+         149434
+        ],
+        [
+         "bluesky-jetstream",
+         20406
+        ]
+       ]
+      },
+      {
+       "start": 1793100720,
+       "end": 1793100780,
+       "count": 656417,
+       "by": [
+        [
+         "ripe-ris-live",
+         482193
+        ],
+        [
+         "certstream",
+         153391
+        ],
+        [
+         "bluesky-jetstream",
+         20833
+        ]
+       ]
+      },
+      {
+       "start": 1793100780,
+       "end": 1793100840,
+       "count": 477281,
+       "by": [
+        [
+         "ripe-ris-live",
+         300884
+        ],
+        [
+         "certstream",
+         155958
+        ],
+        [
+         "bluesky-jetstream",
+         20439
+        ]
+       ]
+      },
+      {
+       "start": 1793100840,
+       "end": 1793100900,
+       "count": 378348,
+       "by": [
+        [
+         "ripe-ris-live",
+         216841
+        ],
+        [
+         "certstream",
+         140933
+        ],
+        [
+         "bluesky-jetstream",
+         20574
+        ]
+       ]
+      },
+      {
+       "start": 1793100900,
+       "end": 1793100960,
+       "count": 388115,
+       "by": [
+        [
+         "ripe-ris-live",
+         211066
+        ],
+        [
+         "certstream",
+         156705
+        ],
+        [
+         "bluesky-jetstream",
+         20344
+        ]
+       ]
+      },
+      {
+       "start": 1793100960,
+       "end": 1793101020,
+       "count": 423478,
+       "by": [
+        [
+         "ripe-ris-live",
+         271734
+        ],
+        [
+         "certstream",
+         131532
+        ],
+        [
+         "bluesky-jetstream",
+         20212
+        ]
+       ]
+      },
+      {
+       "start": 1793101020,
+       "end": 1793101080,
+       "count": 546062,
+       "by": [
+        [
+         "ripe-ris-live",
+         358193
+        ],
+        [
+         "certstream",
+         167167
+        ],
+        [
+         "bluesky-jetstream",
+         20702
+        ]
+       ]
+      },
+      {
+       "start": 1793101080,
+       "end": 1793101140,
+       "count": 637343,
+       "by": [
+        [
+         "ripe-ris-live",
+         486994
+        ],
+        [
+         "certstream",
+         129772
+        ],
+        [
+         "bluesky-jetstream",
+         20577
+        ]
+       ]
+      },
+      {
+       "start": 1793101140,
+       "end": 1793101200,
+       "count": 510424,
+       "by": [
+        [
+         "ripe-ris-live",
+         342642
+        ],
+        [
+         "certstream",
+         147566
+        ],
+        [
+         "bluesky-jetstream",
+         20216
+        ]
+       ]
+      },
+      {
+       "start": 1793101200,
+       "end": 1793101260,
+       "count": 485237,
+       "by": [
+        [
+         "ripe-ris-live",
+         306352
+        ],
+        [
+         "certstream",
+         157944
+        ],
+        [
+         "bluesky-jetstream",
+         20941
+        ]
+       ]
+      },
+      {
+       "start": 1793101260,
+       "end": 1793101320,
+       "count": 508884,
+       "by": [
+        [
+         "ripe-ris-live",
+         313124
+        ],
+        [
+         "certstream",
+         174567
+        ],
+        [
+         "bluesky-jetstream",
+         21193
+        ]
+       ]
+      },
+      {
+       "start": 1793101320,
+       "end": 1793101380,
+       "count": 470712,
+       "by": [
+        [
+         "ripe-ris-live",
+         297438
+        ],
+        [
+         "certstream",
+         152377
+        ],
+        [
+         "bluesky-jetstream",
+         20897
+        ]
+       ]
+      },
+      {
+       "start": 1793101380,
+       "end": 1793101440,
+       "count": 566969,
+       "by": [
+        [
+         "ripe-ris-live",
+         366373
+        ],
+        [
+         "certstream",
+         179759
+        ],
+        [
+         "bluesky-jetstream",
+         20837
+        ]
+       ]
+      },
+      {
+       "start": 1793101440,
+       "end": 1793101500,
+       "count": 558065,
+       "by": [
+        [
+         "ripe-ris-live",
+         351797
+        ],
+        [
+         "certstream",
+         185323
+        ],
+        [
+         "bluesky-jetstream",
+         20945
+        ]
+       ]
+      },
+      {
+       "start": 1793101500,
+       "end": 1793101521,
+       "count": 150302,
+       "by": [
+        [
+         "ripe-ris-live",
+         87387
+        ],
+        [
+         "certstream",
+         55291
+        ],
+        [
+         "bluesky-jetstream",
+         7624
+        ]
+       ]
+      }
+     ]
+    },
+    "status": {
+     "complete": true,
+     "covered": {
+      "after": 1793098800,
+      "before": 1793101521
+     },
+     "remaining": {
+      "files": 0,
+      "bytes": 0
+     },
+     "settled_before": 1796098134,
+     "searched": [],
+     "issues": [],
+     "took_ms": 7
+    }
+   }
+  }
+ ]
+}

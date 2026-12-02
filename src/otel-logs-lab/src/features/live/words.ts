@@ -88,6 +88,8 @@ export function topLineWords(s: LiveSnapshot, asOf: (ms: number) => string): Top
   }
   if (lines) return { text: lines, action: 'show' };
   if (s.upToDateAt === null) return { text: 'Live: waiting for the newest lines' };
+  // On a node where nothing is being written, "up to date" alone reads as if lines were arriving (L3a).
+  if (s.delivered === 0) return { text: `Up to date as of ${asOf(s.upToDateAt)} · no new lines yet` };
   return { text: `Up to date as of ${asOf(s.upToDateAt)}` };
 }
 

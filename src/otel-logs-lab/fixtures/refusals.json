@@ -1,0 +1,524 @@
+{
+ "name": "refusals",
+ "agent": "qd",
+ "op": "rows",
+ "shows": "Every 400 the query bar (and a broken request) can cause: the plugin's `{error: {code, message, at}}`, and the agent's own body for a request that is not an object.",
+ "exchanges": [
+  {
+   "request": {
+    "op": "rows",
+    "query": {
+     "after": 1793098800,
+     "before": 1793102400,
+     "where": [
+      {
+       "key": "body",
+       "op": "regex",
+       "value": "("
+      }
+     ]
+    },
+    "limit": 5,
+    "direction": "backward"
+   },
+   "http": 400,
+   "ms": 1,
+   "answer": {
+    "error": {
+     "code": "invalid_regex",
+     "message": "the regular expression on `body` does not compile: invalid filter pattern: regex parse error:\n    ^(?:()$\n     ^\nerror: unclosed group",
+     "at": "/query/where/0"
+    }
+   }
+  },
+  {
+   "request": {
+    "op": "rows",
+    "query": {
+     "after": 1793098800,
+     "before": 1793102400,
+     "where": [
+      {
+       "key": "attributes.bgp.type",
+       "op": "in",
+       "values": [
+        "A"
+       ]
+      },
+      {
+       "key": "attributes.bgp.type",
+       "op": "not_in",
+       "values": [
+        "B"
+       ]
+      }
+     ]
+    },
+    "limit": 5,
+    "direction": "backward"
+   },
+   "http": 400,
+   "ms": 1,
+   "answer": {
+    "error": {
+     "code": "repeated_condition",
+     "message": "`attributes.bgp.type` has a second `not_in` condition of the same kind",
+     "at": "/query/where/1"
+    }
+   }
+  },
+  {
+   "request": {
+    "op": "rows",
+    "query": {
+     "after": 1793098800,
+     "before": 1793102400,
+     "where": [
+      {
+       "key": "attributes.bgp.peer_asn",
+       "op": "gt",
+       "value": "ab"
+      }
+     ]
+    },
+    "limit": 5,
+    "direction": "backward"
+   },
+   "http": 400,
+   "ms": 1,
+   "answer": {
+    "error": {
+     "code": "invalid_number",
+     "message": "`ab` in the condition on `attributes.bgp.peer_asn` is not a number",
+     "at": "/query/where/0"
+    }
+   }
+  },
+  {
+   "request": {
+    "op": "rows",
+    "query": {
+     "after": 1793098800,
+     "before": 1793102400,
+     "where": [
+      {
+       "key": "level",
+       "op": "gte",
+       "value": "loud"
+      }
+     ]
+    },
+    "limit": 5,
+    "direction": "backward"
+   },
+   "http": 400,
+   "ms": 1,
+   "answer": {
+    "error": {
+     "code": "unknown_level",
+     "message": "`loud` is not a level",
+     "at": "/query/where/0"
+    }
+   }
+  },
+  {
+   "request": {
+    "op": "rows",
+    "query": {
+     "after": 1793098800,
+     "before": 1793102400,
+     "where": [
+      {
+       "key": "level",
+       "op": "contains",
+       "value": "in"
+      }
+     ]
+    },
+    "limit": 5,
+    "direction": "backward"
+   },
+   "http": 400,
+   "ms": 1,
+   "answer": {
+    "error": {
+     "code": "operator_not_allowed",
+     "message": "`level` does not take `contains`",
+     "at": "/query/where/0"
+    }
+   }
+  },
+  {
+   "request": {
+    "op": "rows",
+    "query": {
+     "after": 1793098800,
+     "before": 1793102400,
+     "where": [
+      {
+       "key": "trace_id",
+       "op": "contains",
+       "value": "ab"
+      }
+     ]
+    },
+    "limit": 5,
+    "direction": "backward"
+   },
+   "http": 400,
+   "ms": 1,
+   "answer": {
+    "error": {
+     "code": "operator_not_allowed",
+     "message": "`trace_id` takes only `in`, not `contains`",
+     "at": "/query/where/0"
+    }
+   }
+  },
+  {
+   "request": {
+    "op": "rows",
+    "query": {
+     "after": 1793098800,
+     "before": 1793102400,
+     "where": [
+      {
+       "key": "trace_id",
+       "op": "in",
+       "values": [
+        "xy"
+       ]
+      }
+     ]
+    },
+    "limit": 5,
+    "direction": "backward"
+   },
+   "http": 400,
+   "ms": 1,
+   "answer": {
+    "error": {
+     "code": "invalid_id",
+     "message": "`xy` is not a `trace_id`: 32 hexadecimal digits are expected",
+     "at": "/query/where/0"
+    }
+   }
+  },
+  {
+   "request": {
+    "op": "rows",
+    "query": {
+     "after": 1793098800,
+     "before": 1793102400,
+     "where": [
+      {
+       "key": "attributes.bgp.type",
+       "op": "in",
+       "values": []
+      }
+     ]
+    },
+    "limit": 5,
+    "direction": "backward"
+   },
+   "http": 400,
+   "ms": 1,
+   "answer": {
+    "error": {
+     "code": "no_values",
+     "message": "the condition on `attributes.bgp.type` lists no values",
+     "at": "/query/where/0"
+    }
+   }
+  },
+  {
+   "request": {
+    "op": "rows",
+    "query": {
+     "after": 1793098800,
+     "before": 1793102400,
+     "where": [
+      {
+       "key": "t",
+       "op": "in",
+       "values": [
+        "1"
+       ]
+      }
+     ]
+    },
+    "limit": 5,
+    "direction": "backward"
+   },
+   "http": 400,
+   "ms": 1,
+   "answer": {
+    "error": {
+     "code": "unknown_key",
+     "message": "`t` is not a key that can be filtered",
+     "at": "/query/where/0"
+    }
+   }
+  },
+  {
+   "request": {
+    "op": "rows",
+    "query": {
+     "after": 1793098800,
+     "before": 1793102400,
+     "where": [
+      {
+       "key": "attributes.x",
+       "op": "like",
+       "value": "a"
+      }
+     ]
+    },
+    "limit": 5,
+    "direction": "backward"
+   },
+   "http": 400,
+   "ms": 1,
+   "answer": {
+    "error": {
+     "code": "unknown_operator",
+     "message": "`like` is not an operator; the operators are in, not_in, contains, regex, gt, gte, lt and lte",
+     "at": "/query/where/0/op"
+    }
+   }
+  },
+  {
+   "request": {
+    "op": "rows",
+    "query": {
+     "after": 1793098800,
+     "before": 1793102400,
+     "where": [
+      {
+       "key": "attributes.x",
+       "op": "contains",
+       "value": ""
+      }
+     ]
+    },
+    "limit": 5,
+    "direction": "backward"
+   },
+   "http": 400,
+   "ms": 1,
+   "answer": {
+    "error": {
+     "code": "empty_term",
+     "message": "the `contains` condition on `attributes.x` is empty",
+     "at": "/query/where/0"
+    }
+   }
+  },
+  {
+   "request": {
+    "op": "rows",
+    "query": {
+     "after": 1793098800,
+     "before": 1793102400,
+     "where": [],
+     "text": {
+      "value": "",
+      "match": "contains",
+      "scope": "body"
+     }
+    },
+    "limit": 5,
+    "direction": "backward"
+   },
+   "http": 400,
+   "ms": 1,
+   "answer": {
+    "error": {
+     "code": "empty_term",
+     "message": "the free text is empty",
+     "at": "/query/text"
+    }
+   }
+  },
+  {
+   "request": {
+    "op": "rows",
+    "query": {
+     "after": 1793098800,
+     "before": 1793102400,
+     "where": []
+    },
+    "limit": 0,
+    "direction": "backward"
+   },
+   "http": 400,
+   "ms": 1,
+   "answer": {
+    "error": {
+     "code": "out_of_range",
+     "message": "`limit` must be a whole number from 1 to 500",
+     "at": "/limit"
+    }
+   }
+  },
+  {
+   "request": {
+    "op": "rows",
+    "query": {
+     "after": 1793098800,
+     "before": 1793102400,
+     "where": []
+    },
+    "limit": 5,
+    "direction": "sideways"
+   },
+   "http": 400,
+   "ms": 1,
+   "answer": {
+    "error": {
+     "code": "invalid_request",
+     "message": "`sideways` is not a direction; it is backward or forward",
+     "at": "/direction"
+    }
+   }
+  },
+  {
+   "request": {
+    "op": "rows",
+    "query": {
+     "after": 1793102400,
+     "before": 1793098800,
+     "where": []
+    },
+    "limit": 5,
+    "direction": "backward"
+   },
+   "http": 400,
+   "ms": 1,
+   "answer": {
+    "error": {
+     "code": "invalid_window",
+     "message": "the window [1793102400, 1793098800) is empty",
+     "at": "/query/after"
+    }
+   }
+  },
+  {
+   "request": {
+    "op": "stats",
+    "query": {
+     "after": 1793059200,
+     "before": 1793145600,
+     "where": []
+    },
+    "timeline": {
+     "step": 1,
+     "origin": 0
+    }
+   },
+   "http": 400,
+   "ms": 1,
+   "answer": {
+    "error": {
+     "code": "out_of_range",
+     "message": "the window would have more than 10000 buckets of this step",
+     "at": "/timeline/step"
+    }
+   }
+  },
+  {
+   "request": {
+    "op": "stats",
+    "query": {
+     "after": 1793098800,
+     "before": 1793102400,
+     "where": []
+    }
+   },
+   "http": 400,
+   "ms": 1,
+   "answer": {
+    "error": {
+     "code": "invalid_request",
+     "message": "`stats` asks for a `timeline`, `values`, or both",
+     "at": "/timeline"
+    }
+   }
+  },
+  {
+   "request": {
+    "op": "fields",
+    "after": 1793098800,
+    "before": 1793102400,
+    "limit": 5,
+    "where": [
+     {
+      "key": "attributes.bgp.type",
+      "op": "in",
+      "values": [
+       "A"
+      ]
+     }
+    ]
+   },
+   "http": 400,
+   "ms": 1,
+   "answer": {
+    "error": {
+     "code": "condition_not_allowed",
+     "message": "`fields` takes only `in` and `not_in` on the service name and namespace",
+     "at": "/where/0"
+    }
+   }
+  },
+  {
+   "request": {
+    "op": "rows",
+    "query": {
+     "after": 1793098800,
+     "before": 1793102400,
+     "where": []
+    },
+    "limit": 5,
+    "direction": "backward",
+    "next": {
+     "v": 1,
+     "op": "rows",
+     "query": "0000"
+    }
+   },
+   "http": 400,
+   "ms": 1,
+   "answer": {
+    "error": {
+     "code": "invalid_next",
+     "message": "`next` is not a continuation: missing field `before`",
+     "at": "/next"
+    }
+   }
+  },
+  {
+   "request": {
+    "op": "nope"
+   },
+   "http": 400,
+   "ms": 1,
+   "answer": {
+    "error": {
+     "code": "unknown_op",
+     "message": "`nope` is not an operation; the operations are rows, stats, fields, suggest and record",
+     "at": "/op"
+    }
+   }
+  },
+  {
+   "request": "[1,2]",
+   "http": 400,
+   "ms": 1,
+   "answer": {
+    "status": 400,
+    "errorMessage": "Invalid request: invalid type: integer `1`, expected a boolean at line 1 column 2"
+   }
+  }
+ ]
+}

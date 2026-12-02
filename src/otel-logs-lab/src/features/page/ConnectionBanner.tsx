@@ -8,7 +8,7 @@
 // - "Retry everything" hides every trouble seen before it; a retry that fails again shows it again.
 
 import { useState } from 'react';
-import type { ApiFailure } from '../../api/client';
+import { isTransient, type ApiFailure } from '../../api/client';
 import { Info } from '../../components/Info';
 import { formatSeconds, zoneLabel } from '../../lib/time';
 import { retryAll, useConnection, type ConnectionState, type Trouble } from '../../state/connection';
@@ -23,9 +23,11 @@ export function troubleWords(f: ApiFailure): { title: string; hint: string } {
     case 'unreachable':
       return { title: 'The agent cannot be reached.', hint: 'Check that the Netdata Agent is running and that this page can reach it.' };
     case 'unauthorized':
-      return f.token === 'missing'
-        ? { title: `The agent refused the request (HTTP ${f.status}): this page has no token for it.`, hint: 'Give the page a token for this agent.' }
-        : { title: `The agent refused the token (HTTP ${f.status}).`, hint: 'The token may be wrong or expired. Give the page a new token.' };
+      // The agent answers 412 alike without a token and with one it does not accept: the dev server says which.
+      if (f.token === 'missing') return { title: 'The agent asks for a token, and this page has none.', hint: 'Give the page a token for this agent.' };
+      if (f.token === 'sent')
+        return { title: 'The agent did not accept the token of this page.', hint: 'A token lasts a few hours: it may have expired, or it may be for another agent. Give the page a new token.' };
+      return { title: 'The agent asks you to sign in.', hint: 'Sign in to Netdata Cloud, or open the page through an agent that lets you in.' };
     case 'timeout':
       return { title: 'The agent timed out waiting for the plugin (HTTP 504).', hint: 'The plugin may be overloaded or stopped.' };
     case 'http':
@@ -106,7 +108,8 @@ export function ConnectionBanner() {
           </span>
         );
       })}
-      {severe ? <span>Each part tries again by itself a few times.</span> : null}
+      {/* A refused token or the plugin's own error is not asked again by itself (L3a). */}
+      {severe && troubles.some((t) => isTransient(t.failure)) ? <span>Each part tries again by itself a few times.</span> : null}
       <button
         type="button"
         className={btn}

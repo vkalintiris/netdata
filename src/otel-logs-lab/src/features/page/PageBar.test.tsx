@@ -279,8 +279,10 @@ describe('the connection', () => {
       callOutcomes().report({ op: 'stats', failure: { kind: 'unauthorized', status: 401, token: 'missing' } });
     });
     expect(document.querySelectorAll('[data-testid="connection"]')).toHaveLength(1);
-    expect(q('connection')!.textContent).toContain('this page has no token');
+    expect(q('connection')!.textContent).toContain('this page has none');
     expect(q('connection')!.textContent).toContain('2 requests');
+    // A refused token is not asked again by itself: the line must not say it is (L3a).
+    expect(q('connection')!.textContent).not.toContain('tries again by itself');
     await act(async () => callOutcomes().report({ op: 'stats', failure: null }));
     expect(q('connection')).toBeNull();
   });

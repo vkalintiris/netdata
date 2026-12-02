@@ -102,6 +102,8 @@ export function fakeMiddleware() {
       }
       if (reply.drop) return req.socket.destroy();
       res.statusCode = reply.status;
+      // Lets the page say that the fake answered (`answerSource` in `api/client.ts`).
+      res.setHeader('x-lab-fake', '1');
       for (const [k, v] of Object.entries(reply.headers ?? {})) res.setHeader(k, v);
       res.end(reply.body);
     } catch (e) {

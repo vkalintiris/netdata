@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { ApiError, callFunction, configureClient, type ApiFailure } from './client';
+import { ApiError, answerSource, callFunction, configureClient, isTransient, type ApiFailure } from './client';
 
 function respond(status: number, body: string, headers: Record<string, string> = {}): typeof fetch {
   return async () => new Response(body, { status, headers });
@@ -50,7 +50,24 @@ describe('the client maps failures to types', () => {
     ],
     "the bridge's handler error (R3: a 500 with the error's text)": [
       respond(500, JSON.stringify({ error: 'function handler error: otel-logs: the `rows` operation is not implemented yet; the request is valid', status: 500 })),
-      { kind: 'http', status: 500, message: 'function handler error: otel-logs: the `rows` operation is not implemented yet; the request is valid' },
+      { kind: 'http', status: 500, message: 'function handler error: otel-logs: the `rows` operation is not implemented yet; the request is valid', handler: true },
+    ],
+    // The real agent (L3a): 412 alike without a token and with one it does not accept.
+    "the agent's 412 without a token": [
+      respond(412, JSON.stringify({ status: 412, errorMessage: 'You need to be authenticated' }), { 'x-lab-token': 'missing' }),
+      { kind: 'unauthorized', status: 412, token: 'missing' },
+    ],
+    "the agent's 412 with a token it does not accept": [
+      respond(412, JSON.stringify({ status: 412, errorMessage: 'You need to be authenticated' }), { 'x-lab-token': 'sent' }),
+      { kind: 'unauthorized', status: 412, token: 'sent' },
+    ],
+    "a body the bridge cannot read: the agent's error shape, its text alone": [
+      respond(400, JSON.stringify({ status: 400, errorMessage: 'Invalid request: invalid type: null, expected struct OtelLogsRequest' })),
+      { kind: 'http', status: 400, message: 'Invalid request: invalid type: null, expected struct OtelLogsRequest' },
+    ],
+    "the agent's own 503 is not the plugin's error": [
+      respond(503, JSON.stringify({ status: 503, errorMessage: 'starting' })),
+      { kind: 'http', status: 503, message: 'starting' },
     ],
     'a refusal of the body as a whole, without `at`': [
       respond(400, JSON.stringify({ error: { code: 'invalid_request', message: 'the body must be a JSON object' } })),
@@ -73,5 +90,27 @@ describe('the client maps failures to types', () => {
     expect(seen![0]).toBe('/api/v3/function?function=otel-logs&timeout=3');
     expect(seen![1]!.method).toBe('POST');
     expect((seen![1]!.headers as Record<string, string>)['x-a']).toBe('1');
+  });
+});
+
+describe('which failures retry by themselves', () => {
+  it('retries what can pass, and not the plugin\'s own error', () => {
+    expect(isTransient({ kind: 'http', status: 500, message: 'x' })).toBe(true);
+    expect(isTransient({ kind: 'http', status: 503, message: 'starting' })).toBe(true);
+    expect(isTransient({ kind: 'timeout' })).toBe(true);
+    expect(isTransient({ kind: 'http', status: 500, message: 'function handler error: x', handler: true })).toBe(false);
+    expect(isTransient({ kind: 'unauthorized', status: 412, token: 'sent' })).toBe(false);
+  });
+});
+
+describe('who answered', () => {
+  it('tells the fake from an agent by the dev server\'s marks, failures included', async () => {
+    await failureOf(respond(412, '{}', { 'x-lab-token': 'sent' }));
+    expect(answerSource()).toBe('agent');
+    await failureOf(respond(500, 'x', { 'x-lab-fake': '1' }));
+    expect(answerSource()).toBe('fake');
+    // An answer without either mark changes nothing.
+    await failureOf(respond(500, 'x'));
+    expect(answerSource()).toBe('fake');
   });
 });

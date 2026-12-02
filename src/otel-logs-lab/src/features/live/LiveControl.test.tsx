@@ -74,7 +74,9 @@ function props(p: Partial<LiveViewProps> = {}): LiveViewProps {
 
 describe('the words', () => {
   it('fills the top line in every state, always saying something while live', () => {
-    expect(topLineWords(SNAP, asOf)).toEqual({ text: 'Up to date as of 20:06:10' });
+    // Nothing arrived yet (a node where nothing is written): the line says so.
+    expect(topLineWords(SNAP, asOf)).toEqual({ text: 'Up to date as of 20:06:10 · no new lines yet' });
+    expect(topLineWords({ ...SNAP, delivered: 5 }, asOf)).toEqual({ text: 'Up to date as of 20:06:10' });
     expect(topLineWords({ ...SNAP, waiting: 1 }, asOf)).toEqual({ text: '1 new line', action: 'show' });
     expect(topLineWords({ ...SNAP, waiting: 1234 }, asOf)).toEqual({ text: '1,234 new lines', action: 'show' });
     expect(topLineWords({ ...SNAP, mode: 'head', rate: 1234 }, asOf)).toEqual({

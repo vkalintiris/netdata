@@ -1,0 +1,372 @@
+{
+ "name": "fields-complete",
+ "agent": "qd",
+ "op": "fields",
+ "shows": "The field names of one service over an hour, every part.",
+ "trimmed": [
+  "fields: first 40 of 48"
+ ],
+ "exchanges": [
+  {
+   "request": {
+    "op": "fields",
+    "after": 1793098800,
+    "before": 1793102400,
+    "where": [
+     {
+      "key": "resource.attributes.service.name",
+      "op": "in",
+      "values": [
+       "ripe-ris-live"
+      ]
+     }
+    ],
+    "limit": 1000
+   },
+   "http": 200,
+   "ms": 6,
+   "answer": {
+    "fields": [
+     {
+      "key": "attributes.bgp.host",
+      "kinds": [
+       "str"
+      ],
+      "class": "low",
+      "services": 1
+     },
+     {
+      "key": "attributes.bgp.origin",
+      "kinds": [
+       "str"
+      ],
+      "class": "low",
+      "services": 1
+     },
+     {
+      "key": "attributes.bgp.peer_asn",
+      "kinds": [
+       "str"
+      ],
+      "class": "mid",
+      "services": 1
+     },
+     {
+      "key": "attributes.bgp.type",
+      "kinds": [
+       "str"
+      ],
+      "class": "low",
+      "services": 1
+     },
+     {
+      "key": "body.data.aggregator",
+      "kinds": [
+       "str"
+      ],
+      "class": "high",
+      "services": 1
+     },
+     {
+      "key": "body.data.announcements",
+      "kinds": [
+       "empty_array"
+      ],
+      "class": "low",
+      "services": 1
+     },
+     {
+      "key": "body.data.announcements[].next_hop",
+      "kinds": [
+       "str"
+      ],
+      "class": "high",
+      "services": 1
+     },
+     {
+      "key": "body.data.announcements[].prefixes[]",
+      "kinds": [
+       "str"
+      ],
+      "class": "high",
+      "services": 1
+     },
+     {
+      "key": "body.data.asn",
+      "kinds": [
+       "int"
+      ],
+      "class": "low",
+      "services": 1
+     },
+     {
+      "key": "body.data.capabilities",
+      "kinds": [
+       "empty_kvlist"
+      ],
+      "class": "low",
+      "services": 1
+     },
+     {
+      "key": "body.data.capabilities.1.families[]",
+      "kinds": [
+       "str"
+      ],
+      "class": "low",
+      "services": 1
+     },
+     {
+      "key": "body.data.capabilities.1.name",
+      "kinds": [
+       "str"
+      ],
+      "class": "low",
+      "services": 1
+     },
+     {
+      "key": "body.data.capabilities.128.name",
+      "kinds": [
+       "str"
+      ],
+      "class": "low",
+      "services": 1
+     },
+     {
+      "key": "body.data.capabilities.2.name",
+      "kinds": [
+       "str"
+      ],
+      "class": "low",
+      "services": 1
+     },
+     {
+      "key": "body.data.capabilities.64.name",
+      "kinds": [
+       "str"
+      ],
+      "class": "low",
+      "services": 1
+     },
+     {
+      "key": "body.data.capabilities.64.raw",
+      "kinds": [
+       "str"
+      ],
+      "class": "low",
+      "services": 1
+     },
+     {
+      "key": "body.data.capabilities.65.asn4",
+      "kinds": [
+       "int"
+      ],
+      "class": "low",
+      "services": 1
+     },
+     {
+      "key": "body.data.capabilities.65.name",
+      "kinds": [
+       "str"
+      ],
+      "class": "low",
+      "services": 1
+     },
+     {
+      "key": "body.data.capabilities.69.name",
+      "kinds": [
+       "str"
+      ],
+      "class": "low",
+      "services": 1
+     },
+     {
+      "key": "body.data.capabilities.69.raw",
+      "kinds": [
+       "str"
+      ],
+      "class": "low",
+      "services": 1
+     },
+     {
+      "key": "body.data.capabilities.70.name",
+      "kinds": [
+       "str"
+      ],
+      "class": "low",
+      "services": 1
+     },
+     {
+      "key": "body.data.capabilities.71.name",
+      "kinds": [
+       "str"
+      ],
+      "class": "low",
+      "services": 1
+     },
+     {
+      "key": "body.data.community",
+      "kinds": [
+       "empty_array"
+      ],
+      "class": "low",
+      "services": 1
+     },
+     {
+      "key": "body.data.community[][]",
+      "kinds": [
+       "int"
+      ],
+      "class": "high",
+      "services": 1
+     },
+     {
+      "key": "body.data.direction",
+      "kinds": [
+       "str"
+      ],
+      "class": "low",
+      "services": 1
+     },
+     {
+      "key": "body.data.hold_time",
+      "kinds": [
+       "int"
+      ],
+      "class": "low",
+      "services": 1
+     },
+     {
+      "key": "body.data.id",
+      "kinds": [
+       "str"
+      ],
+      "class": "high",
+      "services": 1
+     },
+     {
+      "key": "body.data.med",
+      "kinds": [
+       "int"
+      ],
+      "class": "mid",
+      "services": 1
+     },
+     {
+      "key": "body.data.notification.code",
+      "kinds": [
+       "int"
+      ],
+      "class": "low",
+      "services": 1
+     },
+     {
+      "key": "body.data.notification.data",
+      "kinds": [
+       "str"
+      ],
+      "class": "low",
+      "services": 1
+     },
+     {
+      "key": "body.data.notification.subcode",
+      "kinds": [
+       "int"
+      ],
+      "class": "low",
+      "services": 1
+     },
+     {
+      "key": "body.data.path",
+      "kinds": [
+       "empty_array"
+      ],
+      "class": "low",
+      "services": 1
+     },
+     {
+      "key": "body.data.path[]",
+      "kinds": [
+       "int"
+      ],
+      "class": "high",
+      "services": 1
+     },
+     {
+      "key": "body.data.path[][]",
+      "kinds": [
+       "int"
+      ],
+      "class": "low",
+      "services": 1
+     },
+     {
+      "key": "body.data.peer",
+      "kinds": [
+       "str"
+      ],
+      "class": "high",
+      "services": 1
+     },
+     {
+      "key": "body.data.router_id",
+      "kinds": [
+       "str"
+      ],
+      "class": "low",
+      "services": 1
+     },
+     {
+      "key": "body.data.state",
+      "kinds": [
+       "str"
+      ],
+      "class": "low",
+      "services": 1
+     },
+     {
+      "key": "body.data.timestamp",
+      "kinds": [
+       "double"
+      ],
+      "class": "high",
+      "services": 1
+     },
+     {
+      "key": "body.data.version",
+      "kinds": [
+       "int"
+      ],
+      "class": "low",
+      "services": 1
+     },
+     {
+      "key": "body.data.withdrawals",
+      "kinds": [
+       "empty_array"
+      ],
+      "class": "low",
+      "services": 1
+     }
+    ],
+    "services": 1,
+    "matched": 48,
+    "truncated": false,
+    "status": {
+     "complete": true,
+     "covered": {
+      "after": 1793098800,
+      "before": 1793102400
+     },
+     "remaining": {
+      "files": 0,
+      "bytes": 0
+     },
+     "settled_before": 1796098135,
+     "searched": [],
+     "issues": [],
+     "took_ms": 1
+    }
+   }
+  }
+ ]
+}

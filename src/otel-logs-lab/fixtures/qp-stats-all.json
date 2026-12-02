@@ -1,0 +1,509 @@
+{
+ "name": "qp-stats-all",
+ "agent": "qp",
+ "op": "stats",
+ "shows": "The whole set by service in hourly buckets, every part.",
+ "exchanges": [
+  {
+   "request": {
+    "op": "stats",
+    "query": {
+     "after": 1795996800,
+     "before": 1796126400,
+     "where": []
+    },
+    "timeline": {
+     "step": 3600,
+     "origin": 1795996800,
+     "by": "resource.attributes.service.name"
+    },
+    "values": [
+     {
+      "key": "resource.attributes.service.name"
+     }
+    ]
+   },
+   "http": 200,
+   "ms": 10,
+   "answer": {
+    "timeline": {
+     "step": 3600,
+     "origin": 1795996800,
+     "by": "resource.attributes.service.name",
+     "buckets": [
+      {
+       "start": 1796061932,
+       "end": 1796065200,
+       "count": 755468,
+       "by": [
+        [
+         "ripe-ris-live",
+         363282
+        ],
+        [
+         "certstream",
+         348412
+        ],
+        [
+         "bluesky-jetstream",
+         43774
+        ]
+       ]
+      },
+      {
+       "start": 1796115600,
+       "end": 1796119200,
+       "count": 9535,
+       "by": [
+        [
+         "github-gharchive",
+         9535
+        ]
+       ]
+      },
+      {
+       "start": 1796119200,
+       "end": 1796122800,
+       "count": 119767,
+       "by": [
+        [
+         "github-gharchive",
+         119767
+        ]
+       ]
+      }
+     ]
+    },
+    "values": [
+     {
+      "key": "resource.attributes.service.name",
+      "countable": true,
+      "matches": 884770,
+      "null": 0,
+      "values": [
+       [
+        "ripe-ris-live",
+        363282
+       ],
+       [
+        "certstream",
+        348412
+       ],
+       [
+        "github-gharchive",
+        129302
+       ],
+       [
+        "bluesky-jetstream",
+        43774
+       ]
+      ],
+      "truncated": false
+     }
+    ],
+    "status": {
+     "complete": false,
+     "covered": {
+      "after": 1796061932,
+      "before": 1796126400
+     },
+     "next": {
+      "v": 1,
+      "op": "stats",
+      "query": "1bfd7b3bcba44838",
+      "before": 1796061932,
+      "files": 4996
+     },
+     "remaining": {
+      "files": 3210,
+      "bytes": 14137084515
+     },
+     "settled_before": 1796098135,
+     "searched": [],
+     "issues": [],
+     "took_ms": 7
+    }
+   }
+  },
+  {
+   "request": {
+    "op": "stats",
+    "query": {
+     "after": 1795996800,
+     "before": 1796126400,
+     "where": []
+    },
+    "timeline": {
+     "step": 3600,
+     "origin": 1795996800,
+     "by": "resource.attributes.service.name"
+    },
+    "values": [
+     {
+      "key": "resource.attributes.service.name"
+     }
+    ],
+    "next": {
+     "v": 1,
+     "op": "stats",
+     "query": "1bfd7b3bcba44838",
+     "before": 1796061932,
+     "files": 4996
+    }
+   },
+   "http": 200,
+   "ms": 111,
+   "answer": {
+    "timeline": {
+     "step": 3600,
+     "origin": 1795996800,
+     "by": "resource.attributes.service.name",
+     "buckets": [
+      {
+       "start": 1796036400,
+       "end": 1796040000,
+       "count": 1878,
+       "by": [
+        [
+         "otelcol-contrib",
+         774
+        ],
+        [
+         "load-generator",
+         220
+        ],
+        [
+         "frontend-proxy",
+         177
+        ],
+        [
+         "product-catalog",
+         130
+        ],
+        [
+         "frontend",
+         114
+        ],
+        [
+         "cart",
+         76
+        ],
+        [
+         "checkout",
+         26
+        ],
+        [
+         "shipping",
+         25
+        ],
+        [
+         "currency",
+         21
+        ],
+        [
+         "recommendation",
+         20
+        ],
+        [
+         "payment",
+         13
+        ],
+        [
+         "ad",
+         11
+        ],
+        [
+         "email",
+         6
+        ],
+        [
+         "quote",
+         6
+        ],
+        [
+         null,
+         259
+        ]
+       ]
+      },
+      {
+       "start": 1796040000,
+       "end": 1796043600,
+       "count": 1020,
+       "by": [
+        [
+         "otelcol-contrib",
+         447
+        ],
+        [
+         "load-generator",
+         122
+        ],
+        [
+         "frontend-proxy",
+         108
+        ],
+        [
+         "product-catalog",
+         63
+        ],
+        [
+         "frontend",
+         71
+        ],
+        [
+         "cart",
+         40
+        ],
+        [
+         "checkout",
+         12
+        ],
+        [
+         "shipping",
+         9
+        ],
+        [
+         "currency",
+         10
+        ],
+        [
+         "recommendation",
+         2
+        ],
+        [
+         "payment",
+         6
+        ],
+        [
+         "ad",
+         4
+        ],
+        [
+         "email",
+         3
+        ],
+        [
+         "quote",
+         3
+        ],
+        [
+         null,
+         120
+        ]
+       ]
+      },
+      {
+       "start": 1796043600,
+       "end": 1796047200,
+       "count": 4627577,
+       "by": [
+        [
+         "ripe-ris-live",
+         2609976
+        ],
+        [
+         "certstream",
+         1803546
+        ],
+        [
+         "bluesky-jetstream",
+         214055
+        ]
+       ]
+      },
+      {
+       "start": 1796047200,
+       "end": 1796050800,
+       "count": 37686544,
+       "by": [
+        [
+         "ripe-ris-live",
+         21037743
+        ],
+        [
+         "certstream",
+         15074991
+        ],
+        [
+         "bluesky-jetstream",
+         1573810
+        ]
+       ]
+      },
+      {
+       "start": 1796050800,
+       "end": 1796054400,
+       "count": 36983770,
+       "by": [
+        [
+         "ripe-ris-live",
+         20459619
+        ],
+        [
+         "certstream",
+         14873956
+        ],
+        [
+         "bluesky-jetstream",
+         1650195
+        ]
+       ]
+      },
+      {
+       "start": 1796054400,
+       "end": 1796058000,
+       "count": 40063375,
+       "by": [
+        [
+         "ripe-ris-live",
+         22705833
+        ],
+        [
+         "certstream",
+         15819048
+        ],
+        [
+         "bluesky-jetstream",
+         1538494
+        ]
+       ]
+      },
+      {
+       "start": 1796058000,
+       "end": 1796061600,
+       "count": 34415328,
+       "by": [
+        [
+         "ripe-ris-live",
+         18200099
+        ],
+        [
+         "certstream",
+         14479377
+        ],
+        [
+         "bluesky-jetstream",
+         1735852
+        ]
+       ]
+      },
+      {
+       "start": 1796061600,
+       "end": 1796061932,
+       "count": 3625947,
+       "by": [
+        [
+         "ripe-ris-live",
+         2186494
+        ],
+        [
+         "certstream",
+         1284014
+        ],
+        [
+         "bluesky-jetstream",
+         155439
+        ]
+       ]
+      }
+     ]
+    },
+    "values": [
+     {
+      "key": "resource.attributes.service.name",
+      "countable": true,
+      "matches": 157405439,
+      "null": 379,
+      "values": [
+       [
+        "ripe-ris-live",
+        87199764
+       ],
+       [
+        "certstream",
+        63334932
+       ],
+       [
+        "bluesky-jetstream",
+        6867845
+       ],
+       [
+        "otelcol-contrib",
+        1221
+       ],
+       [
+        "load-generator",
+        342
+       ],
+       [
+        "frontend-proxy",
+        285
+       ],
+       [
+        "product-catalog",
+        193
+       ],
+       [
+        "frontend",
+        185
+       ],
+       [
+        "cart",
+        116
+       ],
+       [
+        "checkout",
+        38
+       ],
+       [
+        "shipping",
+        34
+       ],
+       [
+        "currency",
+        31
+       ],
+       [
+        "recommendation",
+        22
+       ],
+       [
+        "payment",
+        19
+       ],
+       [
+        "ad",
+        15
+       ],
+       [
+        "email",
+        9
+       ],
+       [
+        "quote",
+        9
+       ]
+      ],
+      "truncated": false
+     }
+    ],
+    "status": {
+     "complete": true,
+     "covered": {
+      "after": 1795996800,
+      "before": 1796061932
+     },
+     "remaining": {
+      "files": 0,
+      "bytes": 0
+     },
+     "settled_before": 1796098135,
+     "searched": [],
+     "issues": [],
+     "took_ms": 108
+    }
+   }
+  }
+ ]
+}
