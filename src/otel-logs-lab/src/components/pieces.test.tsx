@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { Chip } from './Chip';
 import { FieldMark } from './FieldMark';
 import { refusalWords } from './refusal';
-import { Truncate } from './Truncate';
+import { Truncate, cutFront, textWidth } from './Truncate';
 import { Dialog } from './ui/Dialog';
 import { Menu } from './ui/Menu';
 import { Popover } from './ui/Popover';
@@ -111,6 +111,53 @@ describe('Truncate', () => {
     } finally {
       restore();
     }
+  });
+
+  describe('cut at the front', () => {
+    // One pixel per character.
+    const fits = (room: number) => (s: string) => s.length <= room;
+    const name = 'body.commit.record.embed.external.content.items[].text';
+
+    it('keeps the longest tail of whole segments that fits', () => {
+      expect(cutFront(name, fits(100))).toBe(name);
+      expect(cutFront(name, fits(30))).toBe('…external.content.items[].text');
+      expect(cutFront(name, fits(22))).toBe('…content.items[].text');
+      expect(cutFront(name, fits(13))).toBe('…items[].text');
+      expect(cutFront(name, fits(12))).toBe('…text');
+      expect(cutFront(name, fits(6))).toBe('…text');
+    });
+
+    it('cuts the last segment itself only when it does not fit', () => {
+      expect(cutFront(name, fits(4))).toBe('…ext');
+      expect(cutFront('averyveryverylongname', fits(8))).toBe('…ongname');
+      expect(cutFront('x', fits(0))).toBe('…x');
+      expect(cutFront('a/b/c', fits(3))).toBe('…c');
+    });
+
+    it('shows the tail in its box, the whole name for screen readers; whole while nothing is laid out', async () => {
+      const measure = textWidth.measure;
+      textWidth.measure = (_el, t) => t.length * 10;
+      Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 130 });
+      try {
+        await render(
+          <button type="button">
+            <Truncate text="a.b.content.items[].text" from="start" inControl />
+          </button>,
+        );
+        const span = el.querySelector('[data-truncate]') as HTMLElement;
+        expect(span.dataset.cut).toBe('true');
+        expect(span.querySelector('[aria-hidden]')!.textContent).toBe('…items[].text');
+        expect(span.querySelector('.sr-only')!.textContent).toBe('a.b.content.items[].text');
+        // The box keeps the whole name's width, so the room it measures is not the cut text's.
+        expect(span.style.width).toBe('240px');
+      } finally {
+        textWidth.measure = measure;
+        delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;
+      }
+      await render(<Truncate text="a.b.content.items[].text" from="start" />);
+      const span = el.querySelector('[data-truncate]') as HTMLElement;
+      expect([span.textContent, span.hasAttribute('data-cut')]).toEqual(['a.b.content.items[].text', false]);
+    });
   });
 
   it('a label that fits has nothing extra', async () => {
