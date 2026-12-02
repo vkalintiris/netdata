@@ -107,11 +107,6 @@ export interface Marks {
   searched: Set<string>;
   /** The refusal of a condition (its code and the server's message), by the condition's encoding: `Chip`'s `error`. */
   refusals: Map<string, Refusal>;
-  /**
-   * The server's message alone, by the condition's encoding. The former form, kept for the query bar until it
-   * passes `refusals` to its chips; a chip given a bare message shows it as before, not in plain words.
-   */
-  refused: Map<string, string>;
   /** A refusal of the free text. */
   textRefused: string | null;
   /** A refusal that names no condition or text the bar shows. */
@@ -120,17 +115,14 @@ export interface Marks {
 
 /** Marks for the bar's conditions and text from the outcomes that answer them. */
 export function marksFor(where: Condition[], text: Query['text'], all: Iterable<Outcome>): Marks {
-  const m: Marks = { searched: new Set(), refusals: new Map(), refused: new Map(), textRefused: null, other: null };
+  const m: Marks = { searched: new Set(), refusals: new Map(), textRefused: null, other: null };
   for (const o of all) {
     if (!sameConditions(o.query.where, where) || !sameText(o.query.text, text)) continue;
     for (const k of o.searched) m.searched.add(k);
     if (!o.refusal) continue;
     const cond = /^\/query\/where\/(\d+)(?:\/|$)/.exec(o.refusal.at);
     const c = cond ? o.query.where[Number(cond[1])] : undefined;
-    if (c) {
-      m.refusals.set(encodeCondition(c), o.refusal);
-      m.refused.set(encodeCondition(c), o.refusal.message);
-    }
+    if (c) m.refusals.set(encodeCondition(c), o.refusal);
     else if (o.refusal.at.startsWith('/query/text')) m.textRefused = o.refusal.message;
     else m.other = o.refusal.message;
   }

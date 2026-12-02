@@ -12,6 +12,7 @@ import type { Row, RowsAnswer, RowsRequest } from '../../api/wire';
 import { TooltipProvider } from '../../components/ui/Tooltip';
 import { FAKE_HEADERS, type Scenario } from '../../fake/headers';
 import { handle } from '../../fake/plugin';
+import { registeredShortcuts } from '../../state/keys';
 import { rowsStore } from '../../state/rows';
 import { addressStore, useAddressParams } from '../../state/store';
 import { AroundView } from './AroundView';
@@ -479,6 +480,26 @@ describe('around this record, a view over the list', () => {
     expect((q('around-record') as HTMLElement | null)?.dataset.id).toBe(ids[at]);
     expect(q('around-other')).toBeNull();
     expect(callsOf('record')).toEqual([]);
+  });
+
+  it('registers its keys under its own scope; Enter opens the line, Escape goes back to the list', async () => {
+    const acc = loadRows('small');
+    publish(acc);
+    const row = acc.rows[5]!;
+    await open({ rec: row.id });
+    await click(q('open-around'));
+    await until(() => settledSide('older') && settledSide('newer') && el.querySelectorAll('[role="option"]').length > 3, 'both sides');
+    await scrolled();
+    const around = registeredShortcuts().filter((s) => s.scope === 'around');
+    expect(around.map((s) => s.keys.join(' '))).toEqual(['ArrowUp ArrowDown', 'PageUp PageDown', 'Home End', 'Enter', 'Escape']);
+    const ids = [...el.querySelectorAll('[role="option"]')].map((o) => (o as HTMLElement).dataset.id!);
+    const at = ids.indexOf(row.id);
+    await key(q('around-scroll')!, 'ArrowDown');
+    await key(q('around-scroll')!, 'Enter');
+    expect(address().rec).toBe(ids[at + 1]);
+    await key(q('around-scroll')!, 'Escape');
+    await until(() => address().lv === null, 'back to the list');
+    expect(registeredShortcuts().filter((s) => s.scope === 'around')).toEqual([]);
   });
 
   it('goes back to the record the view is around', async () => {

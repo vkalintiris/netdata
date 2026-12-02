@@ -17,6 +17,7 @@ import { messageText } from '../../lib/row';
 import { formatNanos, precisionAmong, zoneLabel, type Zone } from '../../lib/time';
 import { aroundParam, closeAroundView, openRecord } from '../../state/actions';
 import { useLoadedRowsSelector, resolveRows, type LoadedRow, type LoadedRows } from '../../state/rows';
+import { useShortcuts, type Shortcut } from '../../state/keys';
 import { useAddressParams, useOwnParams } from '../../state/store';
 import { aroundRequests, aroundTitle, parseAround, pickSource, sourcesOf, type Source } from './around';
 import { aroundStore, useAroundLines } from './aroundStore';
@@ -29,6 +30,14 @@ export const AROUND_MAX = 5_000;
 const EDGE_PX = 300;
 const LINE_PX = 22;
 const SIDE_PX = 30;
+
+const AROUND_KEYS: readonly Shortcut[] = [
+  { keys: ['ArrowUp', 'ArrowDown'], label: 'Move between the lines', scope: 'around' },
+  { keys: ['PageUp', 'PageDown'], label: 'Move by 20 lines', scope: 'around' },
+  { keys: ['Home', 'End'], label: 'First or last loaded line', scope: 'around' },
+  { keys: ['Enter'], label: 'Open the record of the line', scope: 'around' },
+  { keys: ['Escape'], label: 'Back to the list', scope: 'around' },
+];
 
 export function AroundView() {
   const { rec, around, zone } = useAddressParams('rec', 'around', 'zone');
@@ -214,8 +223,14 @@ function Lines({ centre, sources, source, rec, zone }: { centre: LoadedRow; sour
     if (document.activeElement === document.body || document.activeElement === null) scroller.current?.focus({ preventScroll: true });
   }, []);
 
+  useShortcuts(AROUND_KEYS);
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.altKey || e.ctrlKey || e.metaKey) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeAroundView();
+      return;
+    }
     let to = cursorIndex;
     if (e.key === 'ArrowUp') to--;
     else if (e.key === 'ArrowDown') to++;
@@ -308,7 +323,7 @@ function Lines({ centre, sources, source, rec, zone }: { centre: LoadedRow; sour
         onKeyDown={onKeyDown}
         tabIndex={0}
         role="listbox"
-        aria-label={`${title}. Arrow keys move, Enter opens a line in the record panel.`}
+        aria-label={`${title}. Arrow keys move, Enter opens a line in the record panel, Escape goes back to the list.`}
         aria-activedescendant={rows[cursorIndex] ? `around-line-${cursorIndex}` : undefined}
         className="relative min-h-0 flex-1 overflow-auto font-mono text-xs outline-none focus-visible:ring-2 focus-visible:ring-accent"
         data-testid="around-scroll"

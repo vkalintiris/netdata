@@ -20,18 +20,13 @@ export function Chip({
 }: {
   condition: Condition;
   searched?: boolean;
-  /**
-   * The server's refusal of this condition (`useMarks(...).refusals`): plain words by its code, the message
-   * behind an info mark. A bare message is the former form (`refused`), shown as it was until the query bar
-   * passes the refusal.
-   */
-  error?: Refusal | string;
+  /** The server's refusal of this condition (`useMarks(...).refusals`): plain words by its code, the message behind an info mark. */
+  error?: Refusal;
   onRemove?: () => void;
   onEdit?: () => void;
 }) {
   const d = describeCondition(condition);
-  const refusal = error && typeof error !== 'string' ? error : null;
-  const words = refusal ? refusalWords(refusal.code) : typeof error === 'string' ? error : null;
+  const words = error ? refusalWords(error.code) : null;
   const tip = (
     <span>
       {condition.key}
@@ -68,10 +63,10 @@ export function Chip({
           ) : null}
         </button>
       </Tooltip>
-      {words ? (
+      {error ? (
         <span className="inline-flex min-w-0 items-center gap-1 text-xs text-red-700 dark:text-red-300" data-testid="chip-refusal">
           <span>{words}</span>
-          {refusal ? <Info label="What the agent said">{refusal.message}</Info> : null}
+          <Info label="What the agent said">{error.message}</Info>
         </span>
       ) : null}
       {onRemove ? (

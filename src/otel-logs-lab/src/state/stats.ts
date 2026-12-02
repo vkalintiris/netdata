@@ -173,10 +173,34 @@ interface Group {
   runner: PartsRunner<'stats', StatsAcc>;
   sentAt: number;
   unsubscribe: () => void;
-  /** Live: the head request in flight, if any. */
-  head: { runner: PartsRunner<'stats', StatsAcc>; from: number; to: number; range: number; unsubscribe: () => void } | null;
+  /** Live: the newest head request, in flight or settled. */
+  head: Head | null;
   /** Live: the replaced head and the sliding window, once a head request completed. */
   slide: { from: number; overlay: TimelineAnswer; window: Window; at: number } | null;
+}
+
+interface Head {
+  runner: PartsRunner<'stats', StatsAcc>;
+  from: number;
+  to: number;
+  range: number;
+  unsubscribe: () => void;
+  /** Answered, failed for good, stopped by the 20-second rule, or dropped: a next head may be asked. */
+  settled: boolean;
+  /** Resolves with the request's server time once `settled`. */
+  done: Promise<number>;
+  settle: (usedMs: number) => void;
+}
+
+/** What `refreshHead` did. */
+export interface HeadRefresh {
+  /** A head request of an earlier call is still in flight: nothing was asked, and nothing was aborted. */
+  skipped: boolean;
+  /**
+   * Settles when the head requests in flight after this call settle (answered, failed for good, or dropped by
+   * a changed question), with the longest server time among them; at once when nothing is in flight.
+   */
+  settled: Promise<{ usedMs: number }>;
 }
 
 /** Values sections counted again over `window` (`refreshValues`): one request for the keys of one call. */
@@ -203,10 +227,9 @@ export interface QuestionTotal {
   done: boolean;
   /**
    * The issues of the answers the total comes from (why it is incomplete), without `uncounted`: records a
-   * breakdown could not count are still in the total. Always set by the coordinator;
-   * optional only so that a stand-in built before it existed still type-checks.
+   * breakdown could not count are still in the total.
    */
-  issues?: Issue[];
+  issues: Issue[];
 }
 
 const NO_ISSUES: Issue[] = [];
@@ -348,12 +371,18 @@ export class StatsCoordinator {
    * extra ones combined in), `from` moved down to the
    * start of its bucket. When that request completes, the buckets at or after `from` are replaced by its
    * answer's, buckets that end at or before `to − rangeSeconds` are dropped whole, and the timeline's window
-   * becomes the range its total covers. Values are not asked (they are frozen while live). One head request
-   * per timeline: a newer call aborts the older one; a change of question drops it. A busy or failed head
-   * request keeps the old buckets.
+   * becomes the range its total covers. Values are not asked (they are frozen while live). A busy or failed
+   * head request keeps the old buckets; a change of question drops it.
+   *
+   * While any head request is still in flight the call is skipped (`skipped`), never aborting it: on an
+   * agent slower than live's pace, aborting would leave the counts standing still. The caller paces itself
+   * on `settled` and asks again over the range it could not ask for.
    */
-  refreshHead(from: Seconds, to: Seconds, rangeSeconds: Seconds): void {
-    if (!this.query) return;
+  refreshHead(from: Seconds, to: Seconds, rangeSeconds: Seconds): HeadRefresh {
+    const pending: Promise<number>[] = [];
+    for (const g of this.groups) if (g.head && !g.head.settled) pending.push(g.head.done);
+    if (pending.length > 0) return { skipped: true, settled: longest(pending) };
+    if (!this.query) return { skipped: false, settled: longest([]) };
     this.slid = { after: to - rangeSeconds, before: to };
     for (const g of this.groups) {
       if (g.timeline === null || g.clash) continue;
@@ -361,12 +390,16 @@ export class StatsCoordinator {
       const aligned = tl.origin + Math.floor((from - tl.origin) / tl.step) * tl.step;
       this.dropHead(g);
       const runner = new PartsRunner(statsSpec, { transport: g.transport, ...(this.opts.clock ? { clock: this.opts.clock } : {}) });
-      const head = { runner, from: aligned, to, range: rangeSeconds, unsubscribe: () => {} };
+      let settle: (usedMs: number) => void = () => {};
+      const done = new Promise<number>((r) => (settle = r));
+      const head: Head = { runner, from: aligned, to, range: rangeSeconds, unsubscribe: () => {}, settled: false, done, settle };
       head.unsubscribe = runner.subscribe(() => this.onHead(g, head));
       g.head = head;
+      pending.push(done);
       runner.ask({ op: 'stats', query: { ...g.query, after: aligned, before: to }, timeline: tl });
     }
     this.emit();
+    return { skipped: false, settled: longest(pending) };
   }
 
   /**
@@ -586,9 +619,14 @@ export class StatsCoordinator {
   }
 
   private dropHead(g: Group): void {
-    if (!g.head) return;
-    g.head.unsubscribe();
-    g.head.runner.dispose();
+    const head = g.head;
+    if (!head) return;
+    head.unsubscribe();
+    if (!head.settled) {
+      head.settled = true;
+      head.settle(head.runner.getSnapshot().usedMs);
+    }
+    head.runner.dispose();
     g.head = null;
   }
 
@@ -627,10 +665,16 @@ export class StatsCoordinator {
   }
 
   /** A head request changed: when it is done, its buckets replace the head and the window slides. */
-  private onHead(g: Group, head: NonNullable<Group['head']>): void {
+  private onHead(g: Group, head: Head): void {
     if (g.head !== head) return;
     const snap = head.runner.getSnapshot();
     const done = !snap.hasMore && (snap.state.kind === 'complete' || snap.state.kind === 'incomplete');
+    const st = snap.state;
+    const over = done || (st.kind === 'failed' && st.retryAt === null) || (st.kind === 'counting' && st.waiting !== null);
+    if (over && !head.settled) {
+      head.settled = true;
+      head.settle(snap.usedMs);
+    }
     if (done && snap.data?.timeline) {
       const prev = g.slide;
       const overlay = prev ? replaceFrom(prev.overlay, snap.data.timeline, head.from) : snap.data.timeline;
@@ -794,6 +838,15 @@ export function StatsProvider({ children }: { children: ReactNode }) {
   useEffect(() => coordinator.setQuery(query), [coordinator, query]);
   useEffect(() => () => coordinator.dispose(), [coordinator]);
   return createElement(CoordinatorContext.Provider, { value: coordinator }, children);
+}
+
+/** The longest of some server times, once all are known. */
+function longest(times: Promise<number>[]): Promise<{ usedMs: number }> {
+  return Promise.all(times).then((xs) => {
+    let usedMs = 0;
+    for (const x of xs) if (x > usedMs) usedMs = x;
+    return { usedMs };
+  });
 }
 
 /** The page's coordinator, for live mode's `refreshHead`. */

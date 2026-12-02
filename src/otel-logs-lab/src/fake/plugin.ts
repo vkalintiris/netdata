@@ -74,6 +74,7 @@ export const DISPLAY_MAX_BYTES = 256;
 const FIELDS_FILES = 3000;
 
 export function dataOf(scenario: Scenario): DataName {
+  if (scenario === 'live-slow') return 'live';
   return scenario === 'small' || scenario === 'wide' || scenario === 'empty' || scenario === 'long' || scenario === 'live' ? scenario : 'default';
 }
 
@@ -86,6 +87,19 @@ interface FileView {
   recs: FakeRecord[];
 }
 
+const lastArrivals = new WeakMap<Block, number>();
+
+/** When a file's last record arrives (ms): from then on its visible records no longer depend on the clock. */
+function lastArrival(block: Block): number {
+  let at = lastArrivals.get(block);
+  if (at === undefined) {
+    at = Number.NEGATIVE_INFINITY;
+    for (const r of block.records) if (r.arrivalMs > at) at = r.arrivalMs;
+    lastArrivals.set(block, at);
+  }
+  return at;
+}
+
 /** Files with records visible at `nowMs` in `[afterSec, beforeSec)`, optionally of some services only. */
 function files(ds: Dataset, nowMs: number, afterSec: number, beforeSec: number, svcs?: Set<number>): FileView[] {
   const { first, last } = ds.hours(nowMs);
@@ -96,7 +110,10 @@ function files(ds: Dataset, nowMs: number, afterSec: number, beforeSec: number, 
     for (let svc = 0; svc < ds.services.length; svc++) {
       if (svcs && !svcs.has(svc)) continue;
       const block = ds.block(svc, h);
-      const recs = block.records.filter((r) => r.arrivalMs <= nowMs && r.tSec >= afterSec && r.tSec < beforeSec);
+      const rs = block.records;
+      // A whole file inside the bounds, every record arrived, is shared as it is: callers only read it.
+      const whole = rs.length > 0 && rs[0]!.tSec >= afterSec && rs[rs.length - 1]!.tSec < beforeSec && lastArrival(block) <= nowMs;
+      const recs = whole ? rs : rs.filter((r) => r.arrivalMs <= nowMs && r.tSec >= afterSec && r.tSec < beforeSec);
       if (recs.length > 0) out.push({ block, recs });
     }
   }
@@ -190,7 +207,7 @@ function fileIssues(blocks: Block[], nowMs: number, window: { after: number; bef
   }
   const out: Issue[] = [];
   if (failed > 0) out.push({ kind: 'source_failed', files: failed, detail: 'simulated corruption' });
-  if (remote > 0) out.push({ kind: 'remote_unavailable', files: remote });
+  if (remote > 0) out.push({ kind: 'remote_unavailable', files: remote, detail: 'files in remote storage are not fetched for this operation' });
   return out;
 }
 
@@ -409,9 +426,9 @@ function stats(ds: Dataset, ctx: FakeContext, body: StatsBody): StatsAnswer {
     throw new BadRequest('out_of_range', `at most ${MAX_VALUE_KEYS} value keys`, '/values');
   if (body.timeline) {
     const { step, origin } = body.timeline;
-    if (!Number.isInteger(step) || step <= 0) throw new BadRequest('invalid', 'step must be a positive whole number of seconds', '/timeline/step');
-    if (!Number.isInteger(origin)) throw new BadRequest('invalid', 'origin must be whole seconds', '/timeline/origin');
-    if (Math.ceil((before - after) / step) > 20_000) throw new BadRequest('too_many_buckets', 'more than 20,000 buckets', '/timeline/step');
+    if (!Number.isInteger(step) || step <= 0) throw new BadRequest('out_of_range', 'step must be a positive whole number of seconds', '/timeline/step');
+    if (!Number.isInteger(origin)) throw new BadRequest('out_of_range', 'origin must be whole seconds', '/timeline/origin');
+    if (Math.ceil((before - after) / step) > 10_000) throw new BadRequest('out_of_range', 'the window would have more than 10000 buckets of this step', '/timeline/step');
   }
   let top = before;
   let n = FIRST_FILES;
@@ -511,8 +528,8 @@ function fileGone(ds: Dataset, ctx: FakeContext, p: Pos): boolean {
 function rows(ds: Dataset, ctx: FakeContext, body: RowsBody): RowsAnswer {
   const c = compileQuery(body.query);
   const { after, before } = c.query;
-  if (!Number.isInteger(body.limit) || body.limit < 1 || body.limit > 500) throw new BadRequest('invalid', 'limit is 1 to 500', '/limit');
-  if (body.direction !== 'backward' && body.direction !== 'forward') throw new BadRequest('invalid', 'direction is backward or forward', '/direction');
+  if (!Number.isInteger(body.limit) || body.limit < 1 || body.limit > 500) throw new BadRequest('out_of_range', 'limit is 1 to 500', '/limit');
+  if (body.direction !== 'backward' && body.direction !== 'forward') throw new BadRequest('invalid_request', 'direction is backward or forward', '/direction');
   const back = body.direction === 'backward';
   const maxBytes = body.max_bytes ?? 2 * 1024 * 1024;
   const lo: Pos = { t: BigInt(after) * NS_PER_S, svc: -1, rank: -1 };
@@ -626,7 +643,7 @@ function rows(ds: Dataset, ctx: FakeContext, body: RowsBody): RowsAnswer {
   const issues = fileIssues(fs.slice(0, scanned).map((f) => f.block), ctx.nowMs, c.query, status.covered!, back);
   if (anchorGone)
     issues.push({ kind: 'anchor_gone', detail: "the anchor's record no longer exists (its file is gone); the page continues from its place in the order" });
-  if (issues.length > 0) status.issues = issues;
+  status.issues = issues;
   filesRead = scanned;
   const remainingFiles = fs.slice(scanned);
   status.remaining = { files: remainingFiles.length, bytes: remainingFiles.reduce((x, f) => x + f.block.bytes, 0) };
@@ -744,8 +761,8 @@ interface FieldsBody {
 
 function windowOf(body: { after: unknown; before: unknown }): { after: number; before: number } {
   const { after, before } = body;
-  if (!Number.isInteger(after) || !Number.isInteger(before)) throw new BadRequest('invalid', 'after and before must be whole seconds', '/after');
-  if ((after as number) >= (before as number)) throw new BadRequest('invalid', 'after must be before before', '/after');
+  if (!Number.isInteger(after) || !Number.isInteger(before)) throw new BadRequest('invalid_window', 'after and before must be whole seconds', '/after');
+  if ((after as number) >= (before as number)) throw new BadRequest('invalid_window', 'after must be before before', '/after');
   return { after: after as number, before: before as number };
 }
 
@@ -808,7 +825,7 @@ function fieldsOp(ds: Dataset, ctx: FakeContext, body: FieldsBody): FieldsAnswer
     services: services.size,
     matched: all.length,
     truncated: all.length > body.limit,
-    status: { complete: true, covered: { after, before }, settled_before: settledBefore(ctx.nowMs), issues },
+    status: { complete: true, covered: { after, before }, remaining: { files: 0, bytes: 0 }, settled_before: settledBefore(ctx.nowMs), searched: [], issues },
   };
 }
 
@@ -855,6 +872,43 @@ function cutDisplay(v: string): { text: string; cut: boolean } {
   return { text: v.slice(0, end), cut: true };
 }
 
+interface ListedValue {
+  lower: string;
+  text: string;
+  cut: boolean;
+}
+
+/** A file's distinct values per key, lowercased once: a walk of `suggest` reads the same files call after call. */
+const listedValues = new WeakMap<Block, Map<string, ListedValue[]>>();
+
+/** The distinct values of `key` in a file's records that have arrived by `nowMs`. */
+function valuesOfFile(ds: Dataset, block: Block, key: string, nowMs: number): ListedValue[] {
+  const all = lastArrival(block) <= nowMs;
+  // A file still receiving records answers from what has arrived, which changes with the clock.
+  let byKey = all ? listedValues.get(block) : undefined;
+  const cached = byKey?.get(key);
+  if (cached) return cached;
+  const seen = new Set<string>();
+  const out: ListedValue[] = [];
+  for (const r of block.records) {
+    if (r.arrivalMs > nowMs) continue;
+    for (const v of fieldMap(ds, r).get(key) ?? []) {
+      if (seen.has(v)) continue;
+      seen.add(v);
+      const d = displayOf(v);
+      out.push({ lower: v.toLowerCase(), text: d.text, cut: d.cut });
+    }
+  }
+  if (all) {
+    if (!byKey) {
+      byKey = new Map();
+      listedValues.set(block, byKey);
+    }
+    byKey.set(key, out);
+  }
+  return out;
+}
+
 /**
  * As the plugin's `suggest` (R6): the files reaching into the window, newest record first; each file's values
  * whole (records outside the window included) that contain the term, case ignored, in byte order within a
@@ -865,10 +919,10 @@ function cutDisplay(v: string): { text: string; cut: boolean } {
  */
 function suggest(ds: Dataset, ctx: FakeContext, body: SuggestBody): SuggestAnswer {
   const { after, before } = windowOf(body);
-  if (typeof body.key !== 'string') throw new BadRequest('invalid', 'key is required', '/key');
+  if (typeof body.key !== 'string') throw new BadRequest('invalid_request', 'key is required', '/key');
   if (body.key === 'trace_id' || body.key === 'span_id') throw new BadRequest('key_not_allowed', `\`${body.key}\` has no completion`, '/key');
   if (body.key !== 'level' && !isQueryKey(body.key)) throw new BadRequest('unknown_key', `no such key: ${body.key}`, '/key');
-  if (body.term !== undefined && typeof body.term !== 'string') throw new BadRequest('invalid', 'term is text', '/term');
+  if (body.term !== undefined && typeof body.term !== 'string') throw new BadRequest('invalid_request', 'term is text', '/term');
   const termText = body.term ?? '';
   const limit = body.limit ?? 50;
   if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw new BadRequest('out_of_range', 'limit is 1 to 200', '/limit');
@@ -902,13 +956,9 @@ function suggest(ds: Dataset, ctx: FakeContext, body: SuggestBody): SuggestAnswe
     read++;
     if (block.corrupt || block.remote) continue;
     const mine = new Map<string, boolean>();
-    for (const r of block.records) {
-      if (r.arrivalMs > ctx.nowMs) continue;
-      for (const v of fieldMap(ds, r).get(body.key) ?? []) {
-        if (!v.toLowerCase().includes(term)) continue;
-        const d = displayOf(v);
-        mine.set(d.text, (mine.get(d.text) ?? false) || d.cut);
-      }
+    for (const v of valuesOfFile(ds, block, body.key, ctx.nowMs)) {
+      if (!v.lower.includes(term)) continue;
+      mine.set(v.text, (mine.get(v.text) ?? false) || v.cut);
     }
     const texts = [...mine.keys()].sort();
     for (const t of texts) {
@@ -960,7 +1010,7 @@ function suggest(ds: Dataset, ctx: FakeContext, body: SuggestBody): SuggestAnswe
  * remote-only file, or a record marked `unreadable`).
  */
 function record(ds: Dataset, ctx: FakeContext, body: { id?: unknown }): RecordAnswer {
-  if (typeof body.id !== 'string') throw new BadRequest('invalid', 'id is required', '/id');
+  if (typeof body.id !== 'string') throw new BadRequest('invalid_request', 'id is required', '/id');
   const p = parseId(body.id);
   if (!p) throw new BadRequest('invalid_id', 'not a record id', '/id');
   const hour = Math.floor(tSecOf(p.t) / 3600);
@@ -997,11 +1047,11 @@ function timed<A extends { status: Status }>(answer: A, ms: number, perFileMs = 
 const busyAttempts = new Map<string, number>();
 
 export function handle(raw: unknown, ctx: FakeContext): FakeReply {
-  const delayMs = ctx.scenario === 'slow' ? 1000 : 40;
+  const delayMs = ctx.scenario === 'slow' ? 1000 : ctx.scenario === 'live-slow' ? 3000 : 40;
 
   if (ctx.scenario === 'failing' && ctx.fail) return failure(ctx.fail, delayMs);
 
-  if (typeof raw !== 'object' || raw === null) return json(400, { error: { code: 'invalid', message: 'the body must be a JSON object', at: '' } }, delayMs);
+  if (typeof raw !== 'object' || raw === null) return json(400, { error: { code: 'invalid_request', message: 'the body must be a JSON object' } }, delayMs);
   const body = raw as { op?: unknown; next?: unknown };
   if (body.op === undefined)
     return json(400, { error: { code: 'unsupported', message: 'the fake plugin answers only the new operations (op)', at: '/op' } }, delayMs);
@@ -1082,7 +1132,7 @@ function failure(kind: FailKind, delayMs: number): FakeReply {
     case 'not_json':
       return { status: 200, body: '<html>not json</html>', headers: { 'content-type': 'text/html' }, delayMs };
     case 'bad_request':
-      return json(400, { error: { code: 'invalid', message: 'simulated refusal of the first condition', at: '/query/where/0' } }, delayMs);
+      return json(400, { error: { code: 'invalid_request', message: 'simulated refusal of the first condition', at: '/query/where/0' } }, delayMs);
   }
 }
 
