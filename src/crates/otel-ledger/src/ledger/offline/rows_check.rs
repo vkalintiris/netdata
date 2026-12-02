@@ -46,6 +46,20 @@ pub struct Case {
     /// The rows of a `rows` page, at most 500.
     #[serde(default = "default_limit")]
     pub limit: usize,
+    /// Members merged into every request of the existing request (for
+    /// example `selections` on several keys, the stream selector, `query`).
+    #[serde(default)]
+    pub old: Option<Value>,
+    /// Members merged into the `rows` query (`where`, `text`) asking the
+    /// same as [`Self::old`].
+    #[serde(default)]
+    pub query: Option<Value>,
+    /// Walk only until this many records are held on each side, and compare
+    /// the records of the instants both walks read whole: those nearer the
+    /// start than the nearer of the two walks' last instants. Without it
+    /// both walk to the end of the window.
+    #[serde(default)]
+    pub max_rows: Option<usize>,
 }
 
 fn default_limit() -> usize {
@@ -59,6 +73,9 @@ pub struct Outcome {
     pub new_rows: usize,
     pub old_pages: usize,
     pub new_pages: usize,
+    /// With [`Case::max_rows`]: the records compared (both sides), after the
+    /// cut at the last instant both read whole.
+    pub compared: usize,
     /// Values longer than `rows` returns whole, compared as "long" only.
     pub long_values: usize,
     /// The first difference found, if any.
@@ -249,11 +266,19 @@ pub(crate) async fn check(
         old_base["selections"] = json!({ key: values });
         query["where"] = json!([{"key": key, "op": "in", "values": values}]);
     }
+    merge(&mut old_base, case.old.as_ref());
+    merge(&mut query, case.query.as_ref());
+    let enough = |held: usize| case.max_rows.is_some_and(|max| held >= max);
 
     let mut old_rows = Vec::new();
     let mut old_pages = 0;
+    let mut old_stopped = false;
     let mut anchor = case.anchor_us.map(|us| json!(us));
     loop {
+        if enough(old_rows.len()) {
+            old_stopped = true;
+            break;
+        }
         let mut body = old_base.clone();
         if let Some(anchor) = &anchor {
             body["anchor"] = anchor.clone();
@@ -289,7 +314,12 @@ pub(crate) async fn check(
     // Where the last call started: a call asked from the same place again
     // gives the same answer, so the walk would not move.
     let mut last_place: Option<(Option<Value>, Option<Value>)> = None;
+    let mut new_stopped = false;
     loop {
+        if enough(new_rows.len()) {
+            new_stopped = true;
+            break;
+        }
         let mut body = json!({"op": "rows", "query": query, "limit": case.limit,
                               "direction": direction, "max_bytes": 8 * 1024 * 1024});
         if let Some(anchor) = &anchor {
@@ -319,14 +349,50 @@ pub(crate) async fn check(
         anyhow::ensure!(new_pages < MAX_PAGES, "the rows walk did not end");
     }
 
+    let (old_held, new_held) = (old_rows.len(), new_rows.len());
+    // A walk stopped early read every instant before its last one whole; the
+    // records nearer the start than the nearer of those last instants are
+    // what both read whole.
+    let mut edges = Vec::new();
+    if old_stopped && let Some(last) = old_rows.last() {
+        edges.push(last.ts);
+    }
+    if new_stopped && let Some(last) = new_rows.last() {
+        edges.push(last.ts);
+    }
+    let edge = if case.forward {
+        edges.into_iter().min()
+    } else {
+        edges.into_iter().max()
+    };
+    if let Some(edge) = edge {
+        let before_edge = |rec: &Rec| {
+            if case.forward {
+                rec.ts < edge
+            } else {
+                rec.ts > edge
+            }
+        };
+        old_rows.retain(before_edge);
+        new_rows.retain(before_edge);
+    }
+
     Ok(Outcome {
-        old_rows: old_rows.len(),
-        new_rows: new_rows.len(),
+        old_rows: old_held,
+        new_rows: new_held,
         old_pages,
         new_pages,
+        compared: old_rows.len(),
         long_values,
         difference: difference(&old_rows, &new_rows),
     })
+}
+
+/// Merge the members of `extra` (an object) into `into`.
+pub(crate) fn merge(into: &mut Value, extra: Option<&Value>) {
+    for (key, value) in extra.and_then(Value::as_object).into_iter().flatten() {
+        into[key] = value.clone();
+    }
 }
 
 /// The first way `new` differs from `old`, if any.

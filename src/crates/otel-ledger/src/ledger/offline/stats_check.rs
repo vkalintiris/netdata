@@ -12,10 +12,22 @@
 //! - each facet's values equal the `values` of that key added over the
 //!   calls. Both count under the query without the key's own condition.
 //!
-//! Only what the existing request can express is compared: one `in` on one
-//! field, a histogram field and facets of low or mid class (it leaves out a
-//! facet, and a file's histogram, where the field is of high class). Counts
-//! are compared, never records, so a wide window fits in memory.
+//! Only what the existing request can express is compared: `in` on fields
+//! (one through [`Case::selection`], more through [`Case::old`] and
+//! [`Case::query`]), a histogram field and facets of low or mid class (it
+//! leaves out a facet, and a file's histogram, where the field is of high
+//! class). Counts are compared, never records, so a wide window fits in
+//! memory.
+//!
+//! Where `stats` lists only part of a breakdown by design, less is compared,
+//! and the outcome says so:
+//!
+//! - a bucket piece with `unlisted` (more than 200 values of `by` in a call)
+//!   or `uncounted` records: for that slot, the existing request's values
+//!   added (occurrences and `(unset)`) are compared with `stats`' listed
+//!   values, `null` and `unlisted` added; per value it is not compared;
+//! - `values` of a key that are `truncated` (more than 1,000 in a call) or
+//!   not countable in some call: that key is not compared.
 
 use std::collections::BTreeMap;
 
@@ -47,6 +59,14 @@ pub struct Case {
     /// count the answer judged from its pace, to force more calls.
     #[serde(default)]
     pub files: Option<usize>,
+    /// Members merged into the existing request (for example `selections`
+    /// on several keys, the stream selector).
+    #[serde(default)]
+    pub old: Option<Value>,
+    /// Members merged into the `stats` query (`where`, `text`) asking the
+    /// same as [`Self::old`].
+    #[serde(default)]
+    pub query: Option<Value>,
 }
 
 /// What the two walks gave.
@@ -59,6 +79,10 @@ pub struct Outcome {
     /// Histogram buckets with a match, and facet values, compared.
     pub buckets: usize,
     pub values: usize,
+    /// Slots compared by their added breakdown only (see the module).
+    pub partial_buckets: usize,
+    /// `values` keys not compared (see the module).
+    pub skipped: Vec<String>,
     /// The first difference found, if any.
     pub difference: Option<String>,
 }
@@ -158,6 +182,8 @@ pub(crate) async fn check(
         old_body["selections"] = json!({ key: values });
         query["where"] = json!([{"key": key, "op": "in", "values": values}]);
     }
+    super::rows_check::merge(&mut old_body, case.old.as_ref());
+    super::rows_check::merge(&mut query, case.query.as_ref());
     let OldCounts {
         total: old_total,
         slots: old_slots,
@@ -185,6 +211,10 @@ pub(crate) async fn check(
     let mut new_total = 0;
     let mut new_slots = Slots::new();
     let mut new_facets = Facets::new();
+    // Per slot: the breakdown added (listed values, `null`, `unlisted`).
+    let mut new_added: BTreeMap<i64, u64> = BTreeMap::new();
+    let mut partial_slots = std::collections::BTreeSet::new();
+    let mut skipped = std::collections::BTreeSet::new();
     let mut calls = 0;
     let mut next: Option<Value> = None;
     let mut last_after: Option<u64> = None;
@@ -205,24 +235,28 @@ pub(crate) async fn check(
         );
         last_after = Some(after);
         for bucket in v["timeline"]["buckets"].as_array().into_iter().flatten() {
-            for member in ["uncounted", "unlisted"] {
-                if bucket[member].as_u64().unwrap_or(0) > 0 {
-                    anyhow::bail!("a bucket with {member} records cannot be compared: {bucket}");
-                }
-            }
             let start = bucket["start"].as_i64().unwrap_or_default();
             let slot = start.div_euclid(i64::from(step));
+            let unlisted = bucket["unlisted"].as_u64().unwrap_or(0);
+            if unlisted > 0 || bucket["uncounted"].as_u64().unwrap_or(0) > 0 {
+                partial_slots.insert(slot);
+            }
             new_total += bucket["count"].as_u64().unwrap_or_default();
+            let added = new_added.entry(slot).or_insert(0);
+            *added += unlisted;
             let entry = new_slots.entry(slot).or_default();
             for pair in bucket["by"].as_array().into_iter().flatten() {
                 let value = pair[0].as_str().map(str::to_string);
-                *entry.entry(value).or_insert(0) += pair[1].as_u64().unwrap_or_default();
+                let count = pair[1].as_u64().unwrap_or_default();
+                *entry.entry(value).or_insert(0) += count;
+                *added += count;
             }
         }
         for found in v["values"].as_array().into_iter().flatten() {
             let key = found["key"].as_str().unwrap_or_default().to_string();
             if found["countable"] != true || found["truncated"] == true {
-                anyhow::bail!("values of {key} that are not all counted cannot be compared");
+                skipped.insert(key);
+                continue;
             }
             let entry = new_facets.entry(key).or_default();
             for pair in found["values"].as_array().into_iter().flatten() {
@@ -241,8 +275,24 @@ pub(crate) async fn check(
         anyhow::ensure!(calls < MAX_CALLS, "the stats walk did not end");
     }
     // A facet the existing request left out (a field of high class in some
-    // file) is not compared.
-    new_facets.retain(|key, _| old_facets.contains_key(key));
+    // file) is not compared, nor a key `stats` did not count whole.
+    new_facets.retain(|key, _| old_facets.contains_key(key) && !skipped.contains(key));
+    // The existing request adds facets of its own when none are asked:
+    // only the keys asked of both are compared.
+    let mut old_facets = old_facets;
+    old_facets.retain(|key, _| case.facets.contains(key) && !skipped.contains(key));
+    // Slots `stats` listed in part are compared by their added breakdown.
+    let mut old_slots = old_slots;
+    let mut old_added: BTreeMap<i64, u64> = BTreeMap::new();
+    for slot in &partial_slots {
+        let mut sum = 0;
+        for count in old_slots.remove(slot).unwrap_or_default().values() {
+            sum += count;
+        }
+        old_added.insert(*slot, sum);
+        new_slots.remove(slot);
+    }
+    new_added.retain(|slot, _| partial_slots.contains(slot));
 
     let mut difference = None;
     if old_total != new_total {
@@ -265,6 +315,20 @@ pub(crate) async fn check(
                 new_slots.get(&slot)
             )
         });
+    } else if old_added != new_added {
+        let mut first = None;
+        for slot in old_added.keys() {
+            if old_added.get(slot) != new_added.get(slot) {
+                first = Some(*slot);
+                break;
+            }
+        }
+        difference = Some(format!(
+            "the added breakdown of the bucket at {:?}: {:?} from the existing request, {:?} from stats",
+            first.map(|slot| slot * i64::from(step)),
+            first.and_then(|slot| old_added.get(&slot)),
+            first.and_then(|slot| new_added.get(&slot)),
+        ));
     } else if old_facets != new_facets {
         let mut first = None;
         for key in old_facets.keys() {
@@ -286,6 +350,8 @@ pub(crate) async fn check(
         new_total,
         buckets: old_slots.len(),
         values,
+        partial_buckets: partial_slots.len(),
+        skipped: skipped.into_iter().collect(),
         difference,
     })
 }
