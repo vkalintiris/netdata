@@ -165,6 +165,27 @@ describe('the record panel', () => {
     expect(callsOf('record')).toEqual([]);
   });
 
+  it('holds what it lays out of view inside its scrolling part, so the panel over a narrow list never scrolls away', async () => {
+    const acc = loadRows('small');
+    publish(acc);
+    await open({ rec: acc.rows[3]!.id });
+    // The hidden words for screen readers (`sr-only`) are positioned: the tab panel must be their containing
+    // block, else they stretch the frame's overlay, which then scrolls the whole panel out of view.
+    const panel = el.querySelector('[data-testid="record-panel"] [role="tabpanel"]')!;
+    expect(panel.querySelector('.sr-only')).not.toBeNull();
+    expect(panel.classList.contains('relative')).toBe(true);
+  });
+
+  it("wraps the facts' values, the time included, so the panel at its least never scrolls sideways", async () => {
+    const acc = loadRows('small');
+    publish(acc);
+    await open({ rec: acc.rows[3]!.id });
+    // The emulation has no layout: the rules are read from the classes. The time and its zone have no space
+    // between them: the time wraps before its zone, and a value wraps anywhere.
+    const facts = q('record-facts')!.classList;
+    expect(['[&_dd]:[overflow-wrap:anywhere]', '[&_time]:inline-flex', '[&_time]:flex-wrap'].filter((c) => !facts.contains(c))).toEqual([]);
+  });
+
   it('moves through the loaded rows with the arrow keys and the buttons', async () => {
     const acc = loadRows('small');
     publish(acc);

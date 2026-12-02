@@ -5,7 +5,9 @@ import type { PartState } from '../../api/parts';
 import type { Direction, Window } from '../../api/wire';
 import { refusalWords } from '../../components/refusal';
 import { leftWords, num, pauseWords } from '../../lib/coverage';
-import { formatSeconds, zoneLabel, type Zone } from '../../lib/time';
+import { formatNanos, formatSeconds, zoneLabel, type Zone } from '../../lib/time';
+import { precisionOf } from './anchor';
+import type { Outside } from './useListSession';
 
 export type EdgeAction = 'stop' | 'continue' | 'retry';
 
@@ -34,6 +36,15 @@ export interface EdgeInput {
   empty?: boolean;
   /** The time of the row held at this end (nanoseconds as text), for an end that live mode moved on. */
   edgeT?: string | null;
+}
+
+/** The note for a place the list dropped because it lies outside the range. */
+export function outsideWords(note: Outside, order: 'newest' | 'oldest', zone: Zone): string {
+  const end = `the list shows the range from its ${order} end.`;
+  if (!note.at) return `The list's place is outside the range: ${end}`;
+  const { ns, place } = note.at;
+  const at = `${formatNanos(ns, zone, { precision: precisionOf(ns) })} ${zoneLabel(zone, Number(ns / 1_000_000n))}`;
+  return `The list's place, ${at}, is ${place === 'before' ? 'before the start' : 'after the end'} of the range: ${end}`;
 }
 
 /** A second of the window in the zone of display, with the date when the window is longer than a day. */

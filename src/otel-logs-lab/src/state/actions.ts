@@ -103,10 +103,12 @@ export function showServiceLogs(service: string | null): void {
   const s = addressStore();
   // Coming from another view is not a change of conditions under a place: the list opens at its start,
   // not at a place kept from an earlier look at the logs.
+  // It ends the views over the list also when the conditions stay as they were (Q-D36).
   s.setMany({
-    frame: { main: 'logs' },
+    frame: { main: 'logs', lv: null },
     query: { w: onlyThis(s.get().address.w, SERVICE_KEY, service) },
     list: { anchor: null },
+    record: { around: null },
   });
 }
 

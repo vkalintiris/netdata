@@ -36,6 +36,11 @@ export function goToRegion(r: Region, doc: Document = document): boolean {
   return true;
 }
 
+/** Escape in a query box with nothing left to close or undo: the focus goes to the list (the services when shown). */
+export function leaveBoxForList(): boolean {
+  return goToRegion(addressStore().get().address.main === 'services' ? 'services' : 'list');
+}
+
 export function focusFreeText(doc: Document = document): boolean {
   const el = doc.querySelector<HTMLInputElement>('[data-region="query"] [data-testid="query-text"]');
   if (!el) {
@@ -75,6 +80,13 @@ export function runAction(action: PageAction, h: PageHandlers, narrow: boolean):
       const next = addressStore().get().address.main === 'logs' ? 'services' : 'logs';
       showView(next);
       announce(next === 'logs' ? 'Showing the logs.' : 'Showing the services.');
+      // The switch may take away the region that had the focus, which then falls to the document: once the
+      // view is drawn, the focus goes to the one now shown.
+      setTimeout(() => {
+        const active = document.activeElement;
+        if (active && active !== document.body && active.isConnected) return;
+        goToRegion(next === 'logs' ? 'list' : 'services');
+      }, 0);
       return true;
     }
     case 'region:fields':

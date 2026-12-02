@@ -80,11 +80,11 @@ describe('the words', () => {
     expect(topLineWords({ ...SNAP, waiting: 1 }, asOf)).toEqual({ text: '1 new line', action: 'show' });
     expect(topLineWords({ ...SNAP, waiting: 1234 }, asOf)).toEqual({ text: '1,234 new lines', action: 'show' });
     expect(topLineWords({ ...SNAP, mode: 'head', rate: 1234 }, asOf)).toEqual({
-      text: 'about 1,230 lines a second: showing the newest 500 at each update; add a filter to follow every line',
+      text: 'about 1,230 lines a second: showing the newest 500 at each update; add a filter to see every line',
     });
     expect(topLineWords({ ...SNAP, mode: 'head', rate: 300, waiting: 900 }, asOf)?.action).toBe('show');
     // Under a filter it does not ask for one.
-    expect(topLineWords({ ...SNAP, mode: 'head', rate: 1234 }, asOf, true)?.text).toBe('about 1,230 lines a second: showing the newest 500 at each update; a narrower filter follows every line');
+    expect(topLineWords({ ...SNAP, mode: 'head', rate: 1234 }, asOf, true)?.text).toBe('about 1,230 lines a second: showing the newest 500 at each update; narrow the filter to see every line');
     expect(topLineWords({ ...SNAP, phase: 'busy' }, asOf)).toEqual({ text: 'Live: the plugin is busy; asking again' });
     expect(topLineWords({ ...SNAP, phase: 'failing', message: 'HTTP 500', intervalMs: 60_000 }, asOf)).toEqual({
       text: 'Live: updates fail. HTTP 500. Trying every 60 s.',

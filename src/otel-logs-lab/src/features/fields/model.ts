@@ -190,6 +190,7 @@ export const SERVICE_NAME = 'resource.attributes.service.name';
 
 /** "in 14 of 120 services" */
 export function servicesWords(n: number, total: number): string {
+  if (total === 1 && n === 1) return 'in the only service';
   return total > 0 ? `in ${num(n)} of ${plural(total, 'service')}` : `in ${plural(n, 'service')}`;
 }
 
@@ -200,7 +201,7 @@ export function servicesWords(n: number, total: number): string {
 export function servicesInfo(key: string, n: number, total: number): { short: string; long: string } {
   if (key === SERVICE_NAME) {
     const unnamed = Math.max(0, total - n);
-    if (unnamed === 0) return { short: 'all', long: `every one of the ${plural(total, 'service')} sends a name` };
+    if (unnamed === 0) return { short: 'all', long: total === 1 ? 'the only service sends a name' : `every one of the ${plural(total, 'service')} sends a name` };
     return {
       short: `${num(unnamed)} unnamed`,
       long: `${unnamed === 1 ? 'one service sends' : `${num(unnamed)} services send`} records without a service name`,

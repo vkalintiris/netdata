@@ -2,7 +2,7 @@
 // list and the record. Each region is a named slot that features fill (see `slots.ts`); an empty slot
 // shows the foundation's own placeholder, which proves the plumbing end to end.
 
-import type { ComponentType } from 'react';
+import { useLayoutEffect, useState, type ComponentType } from 'react';
 import { addressStore, useAddressState } from '../state/store';
 import { Dialog, DialogContent, DialogTrigger } from '../components/ui/Dialog';
 import { Popover, PopoverContent, PopoverTrigger } from '../components/ui/Popover';
@@ -88,6 +88,28 @@ function ColoursButton() {
   );
 }
 
+/**
+ * While `hold`, the tallest height the element has had (0 otherwise): a notice that goes leaves its place, so
+ * that what is below (an open record) does not move under the reader.
+ */
+function useHeldHeight(hold: boolean): [(el: HTMLElement | null) => void, number] {
+  const [el, setEl] = useState<HTMLElement | null>(null);
+  const [held, setHeld] = useState(0);
+  useLayoutEffect(() => {
+    if (!el || !hold || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver((entries) => {
+      const height = entries[0]?.contentRect.height ?? 0;
+      setHeld((prev) => Math.max(prev, height));
+    });
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      setHeld(0);
+    };
+  }, [el, hold]);
+  return [setEl, hold ? held : 0];
+}
+
 /** On narrow windows the tools are one menu button. */
 function ToolsMenu({ probe }: { probe: boolean }) {
   if (FILLED.tools.length === 0 && !probe) return null;
@@ -121,6 +143,7 @@ export function Frame() {
   const services = frame.main === 'services';
   const listView = frame.lv === null || probe ? null : (FILLED.listview.find((c) => c.view === frame.lv) ?? null);
   useListViewShown(listView !== null && !services);
+  const [noticeRef, noticeHeld] = useHeldHeight(recordOpen && !services);
 
   return (
     // The page never scrolls as a whole: only its regions do (`overflow: clip` here and on the root).
@@ -177,8 +200,10 @@ export function Frame() {
       <div className="shrink-0 border-b border-line px-3 py-2 outline-none" data-slot="query" {...region('query', 'Query')}>
         <Slot name="query" probe={probe} />
       </div>
-      <div className="shrink-0 outline-none empty:hidden" data-slot="notice" {...region('notice', 'Notices')}>
-        <Slot name="notice" probe={probe} />
+      <div className="shrink-0 outline-none" style={noticeHeld > 0 ? { minHeight: `${noticeHeld}px` } : undefined} data-slot="notice" {...region('notice', 'Notices')}>
+        <div ref={noticeRef}>
+          <Slot name="notice" probe={probe} />
+        </div>
       </div>
       {services ? (
         <main className="relative min-h-0 flex-1 overflow-auto outline-none" data-slot="services" {...region('services', 'Services')}>

@@ -192,6 +192,7 @@ describe('the download panel', () => {
   it('offers exact values for CSV, said in one line', async () => {
     await open({ w: 'in,level,fatal' });
     await act(async () => (q('format-csv') as HTMLInputElement).click());
+    expect(q('download-exact')!.closest('label')!.textContent).toBe('Exact values (no apostrophe before =, +, - or @)');
     expect(q('download-exact-words')!.textContent).toBe('A value that starts with =, +, - or @ gets a leading apostrophe, so that a spreadsheet does not run it as a formula.');
     await act(async () => (q('download-exact') as HTMLInputElement).click());
     expect(q('download-exact-words')!.textContent).toMatch(/^Values are written exactly as sent\./);
@@ -256,7 +257,8 @@ describe('the download panel', () => {
     await open({ range: '15m' });
     expect(q('download-what')!.textContent).toContain('Range: the last 15 minutes up to the moment you start, fixed then.');
     expect(q('download-live')!.textContent).toBe('The page follows live: lines that arrive after you start are not in the file.');
-    expect(q('download-count')!.textContent).toBe('Count: not known for the moment you start.');
+    await until(() => /^Count: [\d,]+ records? match now/.test(q('download-count')!.textContent!), 'the count now');
+    expect(q('download-count')!.textContent).toMatch(/^Count: [\d,]+ records? match now( \(still counting\))?\. Lines that arrive before you start are in the file too\.$/);
   });
 
   it('a failure says so and saves nothing when nothing was collected', async () => {

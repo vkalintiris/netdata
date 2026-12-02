@@ -44,7 +44,7 @@ and 0.5 % more than a minute late.
 update than a page (500), or more than 5,000 lines in the last minute plus the time since the last update
 (about 80 a second). No fake scenario reaches it; the unit tests show it both ways
 (`poller.test.ts`, "the high-rate rule"). Seen against a busy agent (`qp` with its three streams, L3d-a), the top line reads "about N lines a
-second: showing the newest 500 at each update; add a filter to follow every line" (N from the times of the
+second: showing the newest 500 at each update; add a filter to see every line" (N from the times of the
 rows of the last pages, a median of five updates), and returns to "Up to date as of …" once a filter or a
 quieter time brings the rate down. Scrolled down in that mode, the line reads "Newer lines arrived · …" with
 "Show" (no count: each update fetches only a page, so a count would count pages). Between two pages of
@@ -103,7 +103,7 @@ that mode the lines that did not fit are not in the list (the top line says so);
 
 ## Usability pass 2
 
-1. Live at a high rate with a condition (or text): the top line reads "…; a narrower filter follows every
+1. Live at a high rate with a condition (or text): the top line reads "…; narrow the filter to see every
    line", not "add a filter".
 2. While live, the range box names the range ("Last 1 hour") without times, and says "following live" to a
    screen reader; paused, it shows the times again.
