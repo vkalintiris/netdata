@@ -605,6 +605,9 @@ pub struct RowsWalk {
     spans: Vec<(i64, i64)>,
     keys: Vec<RecordId>,
     state: Vec<State>,
+    /// The positions `0..leading` of `order`: the files whose nearest
+    /// identity is in the leading second, the second of the first file.
+    leading: usize,
     /// The first position of `order` not yet handed out.
     next: usize,
     /// The positions of the files handed out by the last
@@ -665,6 +668,14 @@ impl RowsWalk {
             anchor_gone |= in_window && !found;
         }
 
+        let mut leading = 0;
+        if let Some(first) = keys.first() {
+            let second = seconds_floor(first.timestamp_ns);
+            while leading < keys.len() && seconds_floor(keys[leading].timestamp_ns) == second {
+                leading += 1;
+            }
+        }
+
         let state = vec![State::Pending; order.len()];
         RowsWalk {
             shared: Arc::new(WalkShared {
@@ -683,6 +694,7 @@ impl RowsWalk {
             spans,
             keys,
             state,
+            leading,
             next: 0,
             wave: HashMap::new(),
             waves: 0,
@@ -705,6 +717,20 @@ impl RowsWalk {
 
     pub fn is_empty(&self) -> bool {
         self.order.is_empty()
+    }
+
+    /// Whether every file of the leading second is read, failed, or found
+    /// unable to contribute. From then on [`finish`](Self::finish) covers
+    /// at least that second (or the page is full), so a caller that reads
+    /// until then whatever its budget moves the question on with every
+    /// call (decision Q-D27).
+    pub fn leading_read(&self) -> bool {
+        for state in &self.state[..self.leading] {
+            if *state == State::Pending {
+                return false;
+            }
+        }
+        true
     }
 
     /// The next files to read, at most `max`, as indices of descriptions;

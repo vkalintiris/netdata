@@ -230,6 +230,12 @@ fn work(shared: &Shared, index: usize) {
     }
 }
 
+/// The number of workers of the process-wide pool: what a caller sizes a
+/// batch of files by.
+pub fn worker_threads() -> usize {
+    Pool::shared().threads()
+}
+
 /// Lock `mutex`, ignoring poisoning: every holder of the pool's lock leaves
 /// the line consistent between its own statements, and a worker must keep
 /// serving after a panic elsewhere.
