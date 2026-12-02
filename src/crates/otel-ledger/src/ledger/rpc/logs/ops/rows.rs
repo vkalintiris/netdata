@@ -1,6 +1,7 @@
 //! The answer of `rows` from the engine's page: the rows on the wire, the
 //! shared tables of resources and scopes, the cut of long values and the
-//! byte budget (design 2.3).
+//! byte budget (design 2.3); and the answer of `record`, cut only when it
+//! would pass its own budget.
 //!
 //! The page is counted as it is built, in page order: a row's bytes and the
 //! bytes of the resource and scope it adds to the shared tables. The page
@@ -9,7 +10,7 @@
 
 use std::collections::HashMap;
 
-use super::wire::{RowWire, ScopeWire};
+use super::wire::{Issue, RecordAnswer, RowWire, ScopeWire};
 
 /// Values longer than this many bytes are cut.
 pub(crate) const CUT_BYTES: usize = 16 * 1024;
@@ -52,31 +53,31 @@ struct Shared<T> {
     bytes: usize,
 }
 
-fn resource_entry(resource: &[(String, String)]) -> Shared<Vec<(String, String)>> {
+fn resource_entry(resource: &[(String, String)], max: usize) -> Shared<Vec<(String, String)>> {
     let mut cut = Vec::new();
     let mut entry = Vec::with_capacity(resource.len());
     for (key, value) in resource {
         let path = format!("resource.attributes.{key}");
-        entry.push((key.clone(), cut_value(&path, value, CUT_BYTES, &mut cut)));
+        entry.push((key.clone(), cut_value(&path, value, max, &mut cut)));
     }
     let bytes = json_len(&entry);
     Shared { entry, cut, bytes }
 }
 
-fn scope_entry(scope: &sfsq::logs::RowScope) -> Shared<ScopeWire> {
+fn scope_entry(scope: &sfsq::logs::RowScope, max: usize) -> Shared<ScopeWire> {
     let mut cut = Vec::new();
     let name = scope
         .name
         .as_deref()
-        .map(|v| cut_value("scope.name", v, CUT_BYTES, &mut cut));
+        .map(|v| cut_value("scope.name", v, max, &mut cut));
     let version = scope
         .version
         .as_deref()
-        .map(|v| cut_value("scope.version", v, CUT_BYTES, &mut cut));
+        .map(|v| cut_value("scope.version", v, max, &mut cut));
     let mut attributes = Vec::with_capacity(scope.attributes.len());
     for (key, value) in &scope.attributes {
         let path = format!("scope.attributes.{key}");
-        attributes.push((key.clone(), cut_value(&path, value, CUT_BYTES, &mut cut)));
+        attributes.push((key.clone(), cut_value(&path, value, max, &mut cut)));
     }
     let entry = ScopeWire {
         name,
@@ -160,23 +161,86 @@ fn row_wire(
     }
 }
 
-/// A record on the wire for `record`, with its resource and scope beside
-/// it: every value whole and moved, not copied, so a long body is copied
-/// only when the answer is serialized. `resource` and `scope` are 0, the
-/// answer's one resource and scope.
-pub(crate) fn whole_row(row: sfsq::logs::LogRow) -> (RowWire, Vec<(String, String)>, ScopeWire) {
-    let mut wire = row_head(&row, 0, 0);
-    wire.severity_text = row.severity_text;
-    wire.severity_number = row.severity_number;
-    wire.event_name = row.event_name;
-    wire.body = row.body;
-    wire.fields = row.fields;
-    let scope = ScopeWire {
-        name: row.scope.name,
-        version: row.scope.version,
-        attributes: row.scope.attributes,
-    };
-    (wire, row.resource, scope)
+/// The answer of `record`: the record with its resource and scope beside
+/// it (`resource` and `scope` are 0), whole when that fits `max_bytes` as
+/// serialized. Past it every value is cut at the longest length that fits,
+/// and marked as a row's cuts are; when even values cut to nothing do not
+/// fit (the keys alone pass it), a `too_large` issue.
+pub(crate) fn record_answer(row: &sfsq::logs::LogRow, max_bytes: usize) -> RecordAnswer {
+    let whole = record_cut_at(row, usize::MAX);
+    let whole_bytes = json_len(&whole);
+    if whole_bytes <= max_bytes {
+        return whole;
+    }
+    drop(whole);
+
+    let mut fits = record_cut_at(row, 0);
+    if json_len(&fits) > max_bytes {
+        let detail = format!(
+            "the record takes {whole_bytes} bytes as JSON, more than the {max_bytes} an answer \
+             may take even with every value cut"
+        );
+        return RecordAnswer::NotAnswered {
+            issues: vec![Issue::TooLarge {
+                bytes: whole_bytes as u64,
+                detail,
+            }],
+        };
+    }
+    // Cut at `lo` the answer fits; at `hi` it does not: there no value is
+    // cut, or the longest keeps at least `max_bytes` of its bytes. The size
+    // grows with the length cut at, except where a cut's mark outweighs the
+    // bytes it saves, so the length found fits but may not be the longest
+    // that does.
+    let mut lo = 0;
+    let mut hi = longest_value(row).min(max_bytes);
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        let answer = record_cut_at(row, mid);
+        if json_len(&answer) <= max_bytes {
+            lo = mid;
+            fits = answer;
+        } else {
+            hi = mid;
+        }
+    }
+    fits
+}
+
+/// `record`'s answer with every value cut at `max` bytes.
+fn record_cut_at(row: &sfsq::logs::LogRow, max: usize) -> RecordAnswer {
+    let resource = resource_entry(&row.resource, max);
+    let scope = scope_entry(&row.scope, max);
+    let mut shared_cut = resource.cut;
+    shared_cut.extend(scope.cut);
+    RecordAnswer::Found {
+        record: Box::new(row_wire(row, 0, 0, &shared_cut, max)),
+        resource: resource.entry,
+        scope: scope.entry,
+    }
+}
+
+/// The length in bytes of the longest value of `row`, its resource and
+/// scope.
+fn longest_value(row: &sfsq::logs::LogRow) -> usize {
+    let mut longest = 0;
+    let named = [
+        &row.severity_text,
+        &row.severity_number,
+        &row.event_name,
+        &row.body,
+        &row.scope.name,
+        &row.scope.version,
+    ];
+    for value in named.into_iter().flatten() {
+        longest = longest.max(value.len());
+    }
+    for pairs in [&row.fields, &row.resource, &row.scope.attributes] {
+        for (_, value) in pairs {
+            longest = longest.max(value.len());
+        }
+    }
+    longest
 }
 
 /// The rows of `page` that fit `max_bytes`, with their tables. The caller
@@ -195,7 +259,7 @@ pub(crate) fn build(page: &[sfsq::logs::LogRow], max_bytes: usize) -> Built {
         let new_resource = match resource_of.get(row.resource.as_slice()) {
             Some(&i) => (i, None),
             None => {
-                let entry = resource_entry(&row.resource);
+                let entry = resource_entry(&row.resource, CUT_BYTES);
                 added += entry.bytes + 1;
                 (built.resources.len(), Some(entry))
             }
@@ -203,7 +267,7 @@ pub(crate) fn build(page: &[sfsq::logs::LogRow], max_bytes: usize) -> Built {
         let new_scope = match scope_of.get(&row.scope) {
             Some(&i) => (i, None),
             None => {
-                let entry = scope_entry(&row.scope);
+                let entry = scope_entry(&row.scope, CUT_BYTES);
                 added += entry.bytes + 1;
                 (built.scopes.len(), Some(entry))
             }

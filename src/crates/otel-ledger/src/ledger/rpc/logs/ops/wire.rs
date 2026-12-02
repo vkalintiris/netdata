@@ -69,8 +69,20 @@ pub(crate) const STATS_VALUES_MAX: usize = 1_000;
 pub(crate) const STATS_VALUES_KEY_BYTES: usize = 128 * 1024;
 pub(crate) const FIELDS_LIMIT_DEFAULT: usize = 1_000;
 pub(crate) const FIELDS_LIMIT_MAX: usize = 50_000;
+/// The most bytes the list of a `fields` answer takes, as serialized; past
+/// it the list is cut as at `limit`. A page's 20,000 names of the usual
+/// length take about 2.5 MiB.
+pub(crate) const FIELDS_LIST_BYTES: usize = 8 * 1024 * 1024;
+/// The longest name `fields` lists; a longer one is left out and the list
+/// marked truncated, so that every name listed can be asked for. Real paths
+/// take a few hundred bytes at most.
+pub(crate) const FIELDS_NAME_MAX_BYTES: usize = 1024;
 pub(crate) const SUGGEST_LIMIT_DEFAULT: usize = 50;
 pub(crate) const SUGGEST_LIMIT_MAX: usize = 200;
+/// The most bytes a `record` answer takes, as serialized: past it every
+/// value is cut at the longest length that fits, and marked as `rows` marks
+/// its cuts.
+pub(crate) const RECORD_MAX_BYTES: usize = 8 * 1024 * 1024;
 /// The most conditions a `where` holds. Each `regex` or `contains` one is a
 /// compiled program of up to about 12 MiB that every worker reading a file
 /// builds; a page asks a handful.
@@ -96,12 +108,33 @@ pub(crate) const MAX_FILES_PER_CALL: usize = 65_536;
 //   request gives them, each twice (in its section and in an `uncounted`
 //   issue; keys of 250 bytes in the test). Without `by`, 10,000 buckets
 //   take 1.4 MiB.
-// - fields: 50,000 names of about 130 bytes each besides the name, which is
-//   the data's own and not cut: 6.2 MiB plus the names, so names of more
-//   than about 200 bytes on average can pass the link.
+// - fields: the list at most `FIELDS_LIST_BYTES`, 8 MiB, counted as
+//   serialized; no name over `FIELDS_NAME_MAX_BYTES`, so one entry takes at
+//   most about 6.2 KiB escaped (the test
+//   `the_largest_fields_answer_fits_the_link`: 8,404,123 bytes with 50,000
+//   names of 1 KiB of control characters, the list 8,387,061).
 // - suggest: 200 values cut at 256 bytes: under 0.4 MiB.
-// - record: one record whole, as the data holds it, no value cut: its size
-//   is the record's own (six times its bytes at worst once escaped).
+// - record: at most `RECORD_MAX_BYTES`, 8 MiB, counted as serialized (the
+//   test `a_record_too_large_to_answer_whole_is_cut_or_said`: a body of
+//   20 MiB answered in exactly 8 MiB); past it a `too_large` issue of under
+//   300 bytes.
+
+/// How many of `items`, from the first, fit `budget` bytes as a serialized
+/// list: its opening bracket, then each entry with the comma or the bracket
+/// after it.
+pub(crate) fn fitting<T: Serialize>(items: &[T], budget: usize) -> usize {
+    let mut bytes = 1;
+    for (i, item) in items.iter().enumerate() {
+        bytes += serde_json::to_vec(item)
+            .expect("serializing strings and numbers to work")
+            .len()
+            + 1;
+        if bytes > budget {
+            return i;
+        }
+    }
+    items.len()
+}
 
 // ── Errors ──────────────────────────────────────────────────────────
 
@@ -1206,6 +1239,13 @@ pub(crate) enum Issue {
     /// The file of a `rows` anchor is gone (retention); the page continued
     /// from the anchor's identity.
     AnchorGone { detail: String },
+    /// A `record` whose answer would pass [`RECORD_MAX_BYTES`] even with
+    /// every value cut to nothing: its keys alone are too many.
+    TooLarge {
+        /// The whole answer's size, as serialized.
+        bytes: u64,
+        detail: String,
+    },
 }
 
 /// The answer to a call over the limit of calls in flight: no data.
@@ -1237,8 +1277,11 @@ pub(crate) struct FieldsAnswer {
     pub(crate) fields: Vec<FieldInfo>,
     /// The services of the covered files.
     pub(crate) services: usize,
-    /// How many names matched `term` before `limit` cut the list.
+    /// How many names matched `term` before `limit` or
+    /// [`FIELDS_LIST_BYTES`] cut the list, those too long to list
+    /// ([`FIELDS_NAME_MAX_BYTES`]) included.
     pub(crate) matched: usize,
+    /// Fewer names listed than matched.
     pub(crate) truncated: bool,
     pub(crate) status: Status,
 }
@@ -1409,9 +1452,10 @@ pub(crate) enum RecordAnswer {
         /// Always true.
         gone: bool,
     },
-    /// The record's file exists but could not be read: a `source_failed`
-    /// or `remote_unavailable` issue says why.
-    Unreadable { issues: Vec<Issue> },
+    /// The record exists but is not answered: its file could not be read
+    /// (`source_failed`, `remote_unavailable`), or its answer would pass
+    /// [`RECORD_MAX_BYTES`] even with every value cut (`too_large`).
+    NotAnswered { issues: Vec<Issue> },
 }
 
 /// An answer of the operations.
