@@ -36,14 +36,21 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 type Next = (err?: unknown) => void;
 
-/** Requests the fake received, per operation: first requests of a question apart from continuations. */
-const counts: Record<string, { first: number; continued: number }> = {};
+/**
+ * Requests the fake received, per operation: first requests of a question apart from continuations, and
+ * those the page aborted before the answer.
+ */
+const counts: Record<string, { first: number; continued: number; aborted: number }> = {};
+
+function countOf(body: unknown): { first: number; continued: number; aborted: number } | null {
+  if (typeof body !== 'object' || body === null) return null;
+  return (counts[String((body as { op?: unknown }).op)] ??= { first: 0, continued: 0, aborted: 0 });
+}
 
 function count(body: unknown): void {
-  if (typeof body !== 'object' || body === null) return;
-  const { op, next } = body as { op?: unknown; next?: unknown };
-  const c = (counts[String(op)] ??= { first: 0, continued: 0 });
-  if (next === undefined) c.first++;
+  const c = countOf(body);
+  if (!c) return;
+  if ((body as { next?: unknown }).next === undefined) c.first++;
   else c.continued++;
 }
 
@@ -77,7 +84,7 @@ export function fakeMiddleware() {
       } catch {
         res.statusCode = 400;
         res.setHeader('content-type', 'application/json');
-        return res.end(JSON.stringify({ error: { code: 'invalid', message: 'the body is not JSON', at: '' } }));
+        return res.end(JSON.stringify({ error: { code: 'invalid_request', message: 'the body is not JSON' } }));
       }
       const ctx = contextOf(req);
       if (isTruth) {
@@ -88,7 +95,11 @@ export function fakeMiddleware() {
       const reply = handle(body, ctx);
       await sleep(reply.delayMs);
       // The page aborted the call meanwhile.
-      if (res.destroyed) return;
+      if (res.destroyed) {
+        const c = countOf(body);
+        if (c) c.aborted++;
+        return;
+      }
       if (reply.drop) return req.socket.destroy();
       res.statusCode = reply.status;
       for (const [k, v] of Object.entries(reply.headers ?? {})) res.setHeader(k, v);

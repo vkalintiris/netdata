@@ -84,7 +84,7 @@ describe('the fake over HTTP', () => {
     await globalThis.fetch(`${base}/__fake/counts?reset=1`);
     await callFunction('fields', fieldsReq, { headers: headers('small') });
     await callFunction('fields', { ...fieldsReq, next: { edge: 1 } } as typeof fieldsReq, { headers: headers('small') }).catch(() => {});
-    expect(await (await globalThis.fetch(`${base}/__fake/counts`)).json()).toEqual({ fields: { first: 1, continued: 1 } });
+    expect(await (await globalThis.fetch(`${base}/__fake/counts`)).json()).toEqual({ fields: { first: 1, continued: 1, aborted: 0 } });
   });
 
   it('answers 404 for another Function and leaves other paths alone', async () => {
@@ -92,11 +92,15 @@ describe('the fake over HTTP', () => {
     expect((await globalThis.fetch(`${base}/index.html`)).status).toBe(404);
   });
 
-  it('survives a call aborted while it waits', async () => {
+  it('survives a call aborted while it waits, and counts it as aborted', async () => {
+    await globalThis.fetch(`${base}/__fake/counts?reset=1`);
     const ctrl = new AbortController();
     const p = callFunction('fields', fieldsReq, { headers: headers('slow'), signal: ctrl.signal });
     setTimeout(() => ctrl.abort(), 100);
     await expect(p).rejects.toMatchObject({ detail: { kind: 'aborted' } });
     expect(await callFunction('fields', fieldsReq, { headers: headers('small') })).toHaveProperty('fields');
+    // The aborted call's wait ends within the slow scenario's second.
+    await new Promise((r) => setTimeout(r, 1000));
+    expect(await (await globalThis.fetch(`${base}/__fake/counts`)).json()).toEqual({ fields: { first: 2, continued: 0, aborted: 1 } });
   });
 });

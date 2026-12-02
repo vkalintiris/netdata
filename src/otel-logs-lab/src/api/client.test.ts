@@ -31,7 +31,31 @@ describe('the client maps failures to types', () => {
     ],
     'a 400 without it': [respond(400, 'bad'), { kind: 'http', status: 400, message: 'bad' }],
     'not JSON': [respond(200, '<html>'), { kind: 'not_json', message: '<html>' }],
-    drift: [respond(200, JSON.stringify({ fields: [], status: { complete: true } })), { kind: 'drift', problems: ['.services: missing', '.matched: missing', '.truncated: missing', '.status.settled_before: missing'] }],
+    drift: [
+      respond(200, JSON.stringify({ fields: [], status: { complete: true } })),
+      {
+        kind: 'drift',
+        problems: [
+          '.services: missing',
+          '.matched: missing',
+          '.truncated: missing',
+          '.status.covered: missing',
+          '.status.remaining: missing',
+          '.status.took_ms: missing',
+          '.status.settled_before: missing',
+          '.status.searched: missing',
+          '.status.issues: missing',
+        ],
+      },
+    ],
+    "the bridge's handler error (R3: a 500 with the error's text)": [
+      respond(500, JSON.stringify({ error: 'function handler error: otel-logs: the `rows` operation is not implemented yet; the request is valid', status: 500 })),
+      { kind: 'http', status: 500, message: 'function handler error: otel-logs: the `rows` operation is not implemented yet; the request is valid' },
+    ],
+    'a refusal of the body as a whole, without `at`': [
+      respond(400, JSON.stringify({ error: { code: 'invalid_request', message: 'the body must be a JSON object' } })),
+      { kind: 'rejected', error: { code: 'invalid_request', message: 'the body must be a JSON object' } },
+    ],
   };
   for (const [name, [f, want]] of Object.entries(cases)) it(name, async () => expect(await failureOf(f)).toEqual(want));
 

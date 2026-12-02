@@ -147,6 +147,8 @@ export function issueWords(issue: Issue, key: string | null = null): string | nu
     case 'source_failed':
       return `${files(issue.files)} could not be read${issue.detail ? ` (${issue.detail})` : ''}`;
     case 'remote_unavailable':
+      // No file counted: the list of the files in remote storage could not be read at all.
+      if (issue.files === 0) return `the files in remote storage could not be listed${issue.detail ? ` (${issue.detail})` : ''}`;
       return `${files(issue.files)} only in remote storage could not be fetched${issue.detail ? ` (${issue.detail})` : ''}`;
     case 'uncounted':
       if (key !== null && issue.key !== key) return null;
@@ -172,13 +174,14 @@ export function unreadableWords(issues: readonly Issue[]): string {
   return `${what}${details.length > 0 ? ` (${details.join('; ')})` : ''}. It still exists: try again in a moment.`;
 }
 
-/** What a set of issues is about: the files of the counted range, or the files the list has read so far. */
-export type IssueScope = 'counted' | 'listed' | 'names';
+/** What a set of issues is about: the files of the counted range, or the files a walk has read so far. */
+export type IssueScope = 'counted' | 'listed' | 'names' | 'downloaded';
 
 const SCOPE_WORDS: Record<IssueScope, string> = {
   counted: 'In the counted range',
   listed: 'Among the files the list has read',
   names: 'Among the files read for the field names',
+  downloaded: 'Among the files the download has read',
 };
 
 /**

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { validateAnswer } from './validate';
 
-const status = { complete: true, covered: { after: 0, before: 100 }, settled_before: 0, issues: [] as unknown[] };
+const status = { complete: true, covered: { after: 0, before: 100 }, remaining: { files: 0, bytes: 0 }, took_ms: 3, settled_before: 0, searched: [], issues: [] as unknown[] };
 const stats = (timeline: unknown, issues: unknown[] = []) => ({ timeline, status: { ...status, issues } });
 
 describe('the stats answer as the plugin built it (R5)', () => {
@@ -55,7 +55,7 @@ describe('the stats answer as the plugin built it (R5)', () => {
 });
 
 describe('the suggest and record answers as the plugin built them (R6)', () => {
-  const st = { complete: true, covered: { after: 0, before: 10 }, settled_before: 0, searched: [], issues: [] };
+  const st = { complete: true, covered: { after: 0, before: 10 }, remaining: { files: 0, bytes: 0 }, took_ms: 0, settled_before: 0, searched: [], issues: [] };
   it('suggest: `truncated` always, `cut` only when not empty and within `values`, a full list complete', () => {
     expect(validateAnswer('suggest', { values: ['a', 'b'], truncated: false, cut: [1], status: st })).toEqual([]);
     expect(validateAnswer('suggest', { values: ['a'], status: st })).toEqual(['.truncated: missing']);
@@ -68,5 +68,34 @@ describe('the suggest and record answers as the plugin built them (R6)', () => {
   it('record: found, gone, or the issues of a file that cannot be read', () => {
     expect(validateAnswer('record', { gone: true })).toEqual([]);
     expect(validateAnswer('record', { issues: [{ kind: 'remote_unavailable', files: 1, detail: 'the download failed' }] })).toEqual([]);
+  });
+});
+
+describe('what every answer of the plugin carries (R3, as built)', () => {
+  it('requires every member of `status` but `next`', () => {
+    const answer = { fields: [], services: 0, matched: 0, truncated: false, status: { complete: true, settled_before: 0 } };
+    expect(validateAnswer('fields', answer)).toEqual([
+      '.status.covered: missing',
+      '.status.remaining: missing',
+      '.status.took_ms: missing',
+      '.status.searched: missing',
+      '.status.issues: missing',
+    ]);
+  });
+
+  it("requires an issue's detail, as the plugin always sends one", () => {
+    const tl = { step: 10, origin: 0, buckets: [] };
+    for (const kind of ['source_failed', 'remote_unavailable']) {
+      expect(validateAnswer('stats', stats(tl, [{ kind, files: 1, detail: 'why' }]))).toEqual([]);
+      expect(validateAnswer('stats', stats(tl, [{ kind, files: 1 }]))).toEqual(['.status.issues[0].detail: missing']);
+    }
+    expect(validateAnswer('stats', stats(tl, [{ kind: 'budget' }]))).toEqual(['.status.issues[0].detail: missing']);
+    // Unreadable catalogs: one issue that counts no file.
+    expect(validateAnswer('stats', stats(tl, [{ kind: 'remote_unavailable', files: 0, detail: 'the catalog could not be read' }]))).toEqual([]);
+  });
+
+  it('takes no "no value" among counted values: it is in `null`', () => {
+    const answer = { values: [{ key: 'a', countable: true, matches: 5, null: 1, values: [[null, 1]], truncated: false }], status };
+    expect(validateAnswer('stats', answer)).toEqual(['.values[0].values[0][0]: expected string, got null']);
   });
 });

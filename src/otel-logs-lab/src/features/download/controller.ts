@@ -21,6 +21,7 @@ export class DownloadController {
   private listeners = new Set<() => void>();
   private ctrl: AbortController | null = null;
   private held: { promise: Promise<void>; release: () => void } | null = null;
+  private last: DownloadSpec['format'] | null = null;
 
   subscribe = (l: () => void) => {
     this.listeners.add(l);
@@ -29,11 +30,17 @@ export class DownloadController {
 
   get = (): DownloadState => this.state;
 
+  /** The format of the last download started, for the next setup; `null` before the first. */
+  lastFormat(): DownloadSpec['format'] | null {
+    return this.last;
+  }
+
   /** Starts a download into `sink`; one at a time. Resolves when it ends. */
   async start(spec: DownloadSpec, sink: Sink, transport: Transport): Promise<void> {
     if (this.state.kind === 'running') throw new Error('a download is already running');
     const ctrl = new AbortController();
     this.ctrl = ctrl;
+    this.last = spec.format;
     const info = { kind: sink.kind, name: sink.name };
     this.set({ kind: 'running', spec, sink: info, progress: emptyProgress(), paused: false });
     const { end, progress } = await runDownload(spec, {

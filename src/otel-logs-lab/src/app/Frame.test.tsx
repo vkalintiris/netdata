@@ -49,6 +49,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it } from 'vitest';
 import { TooltipProvider } from '../components/ui/Tooltip';
 import { openListView } from '../state/actions';
+import { registeredShortcuts, registerShortcut } from '../state/keys';
 import { rowsStore } from '../state/rows';
 import { addressStore } from '../state/store';
 import { Frame } from './Frame';
@@ -115,6 +116,18 @@ describe('a view over the list', () => {
     expect(listLife.mounts).toBe(1);
     expect(q('test-list')!.closest('[inert]')).not.toBeNull();
     expect(addressStore().get().address.lv).toBe('test');
+  });
+
+  it("while it is shown, the list's keys are not active and not listed", async () => {
+    const listKey = { keys: ['ArrowDown'], label: 'Next row', scope: 'list' as const };
+    const off = registerShortcut(listKey);
+    await open('?v=1');
+    expect(registeredShortcuts()).toContain(listKey);
+    await act(async () => openListView('test'));
+    expect(registeredShortcuts()).not.toContain(listKey);
+    await act(async () => openListView(null));
+    expect(registeredShortcuts()).toContain(listKey);
+    off();
   });
 
   it('an unknown view leaves the list shown', async () => {
