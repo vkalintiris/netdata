@@ -102,8 +102,10 @@ Read the console at every step: an error there fails the step.
 ## 6. Issues and cut values
 
 1. Download over `THREE` with no condition.
-   - Below the end, amber "incomplete:" lines name the files that could not be read and those only in
-     remote storage; a line says how many values are cut at 16 KiB in the file.
+   - Below the end, amber lines name the files that could not be read and those only in remote storage,
+     each starting "Among the files the download has read: …"; a line says how many values are cut at 16
+     KiB in the file.
+2. Click "New download": the format chosen for the download before (CSV, say) is chosen again.
 
 ## 7. Narrow, keyboard, themes
 

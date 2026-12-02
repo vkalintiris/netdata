@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Condition } from '../api/wire';
-import { describeCondition, exclude, include, onlyThis, operatorsFor, setCondition } from './query';
+import { describeCondition, exclude, include, onlyThis, operatorsFor, replaceCondition } from './query';
 
 const K = 'attributes.http.route';
 
@@ -37,7 +37,7 @@ describe('the value menu edits', () => {
     },
     'contains and regex are different families': {
       from: [{ key: K, op: 'contains', value: 'api' }],
-      act: (w) => setCondition(w, { key: K, op: 'regex', value: '/api/.*' }),
+      act: (w) => replaceCondition(w, { key: K, op: 'regex', value: '/api/.*' }),
       to: [
         { key: K, op: 'contains', value: 'api' },
         { key: K, op: 'regex', value: '/api/.*' },
@@ -45,7 +45,7 @@ describe('the value menu edits', () => {
     },
     'a range is two conditions': {
       from: [{ key: 'attributes.n', op: 'gte', value: '1' }],
-      act: (w) => setCondition(setCondition(w, { key: 'attributes.n', op: 'lt', value: '9' }), { key: 'attributes.n', op: 'gt', value: '2' }),
+      act: (w) => replaceCondition(replaceCondition(w, { key: 'attributes.n', op: 'lt', value: '9' }), { key: 'attributes.n', op: 'gt', value: '2' }),
       to: [
         { key: 'attributes.n', op: 'gt', value: '2' },
         { key: 'attributes.n', op: 'lt', value: '9' },

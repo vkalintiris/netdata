@@ -53,12 +53,12 @@ export interface Compiled {
 
 /** Checks a query as the plugin would, answering 400 with `at` for the first mistake. */
 export function compileQuery(q: unknown, at = '/query'): { query: Query; where: Compiled[]; text: TextQuery | null } {
-  if (typeof q !== 'object' || q === null) throw new BadRequest('invalid', 'the query must be an object', at);
+  if (typeof q !== 'object' || q === null) throw new BadRequest('invalid_request', 'the query must be an object', at);
   const query = q as Query;
   if (!Number.isInteger(query.after) || !Number.isInteger(query.before))
-    throw new BadRequest('invalid', 'after and before must be whole seconds', `${at}/after`);
-  if (query.after >= query.before) throw new BadRequest('invalid', 'after must be before before', `${at}/after`);
-  if (!Array.isArray(query.where)) throw new BadRequest('invalid', 'where must be a list', `${at}/where`);
+    throw new BadRequest('invalid_window', 'after and before must be whole seconds', `${at}/after`);
+  if (query.after >= query.before) throw new BadRequest('invalid_window', 'after must be before before', `${at}/after`);
+  if (!Array.isArray(query.where)) throw new BadRequest('invalid_request', 'where must be a list', `${at}/where`);
   // As the plugin's filter: condition by condition, the key, then a second condition of its family on that
   // key, then the values; the first mistake is the answer.
   const seen = new Set<string>();
@@ -74,9 +74,9 @@ export function compileQuery(q: unknown, at = '/query'): { query: Query; where: 
   let text: TextQuery | null = null;
   if (query.text !== undefined) {
     const t = query.text;
-    if (typeof t.value !== 'string' || t.value === '') throw new BadRequest('invalid', 'the text is empty', `${at}/text/value`);
-    if (t.match !== 'contains' && t.match !== 'equals') throw new BadRequest('invalid', 'match is contains or equals', `${at}/text/match`);
-    if (t.scope !== 'body' && t.scope !== 'all') throw new BadRequest('invalid', 'scope is body or all', `${at}/text/scope`);
+    if (typeof t.value !== 'string' || t.value === '') throw new BadRequest('empty_term', 'the text is empty', `${at}/text`);
+    if (t.match !== 'contains' && t.match !== 'equals') throw new BadRequest('invalid_request', 'match is contains or equals', `${at}/text/match`);
+    if (t.scope !== 'body' && t.scope !== 'all') throw new BadRequest('invalid_request', 'scope is body or all', `${at}/text/scope`);
     text = t;
   }
   return { query, where, text };

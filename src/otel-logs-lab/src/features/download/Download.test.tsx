@@ -136,6 +136,29 @@ describe('the download panel', () => {
     expect(lines[1]).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{9}Z,fatal,/);
   });
 
+  it('starts a new download from the format of the last one', async () => {
+    await open({ w: 'in,level,fatal' });
+    expect((q('format-ndjson') as HTMLInputElement).checked).toBe(true);
+    await act(async () => (q('format-csv') as HTMLInputElement).click());
+    await act(async () => q('download-start')!.click());
+    await until(ended, 'the end');
+    await act(async () => q('download-again')!.click());
+    expect((q('format-csv') as HTMLInputElement).checked).toBe(true);
+    expect(q('download-columns')).not.toBeNull();
+  });
+
+  it('names what its issue lines speak of, as the page does, with a capital letter', async () => {
+    await open({ range: `${NOW_S - 3 * 86400}-${NOW_S + 1}`, w: 'in,level,fatal' });
+    await act(async () => q('download-start')!.click());
+    await until(ended, 'the end');
+    // In the order the walk met them, which depends on its pages: sorted here (by text).
+    const lines = [...q('download-issues')!.querySelectorAll('li')].map((li) => li.textContent).sort();
+    expect(lines).toEqual([
+      expect.stringMatching(/^Among the files the download has read: [\d,]+ files? only in remote storage could not be fetched \(files in remote storage are not fetched for this operation\)$/),
+      expect.stringMatching(/^Among the files the download has read: [\d,]+ files? could not be read \(simulated corruption\)$/),
+    ]);
+  });
+
   it('offers exact values for CSV, said in one line', async () => {
     await open({ w: 'in,level,fatal' });
     await act(async () => (q('format-csv') as HTMLInputElement).click());

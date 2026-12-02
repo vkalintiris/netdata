@@ -153,6 +153,9 @@ whole (`document.scrollingElement.scrollTop` stays 0).
     - The panel closes; the view stays. "← Back to the list" then goes back to the list.
 13. Focus the lines (Tab) and use Arrow Up and Down, Page Up and Down, Home, End, then Enter.
     - A cursor line moves; Enter opens it in the panel.
+    - Press `?`: the sheet lists these keys and Escape under "In the lines around a record", and no keys "In
+      the list". Close the sheet; Escape on the lines goes back to the list, and `?` then lists the list's
+      keys again.
 14. Open the record of the service without a name (its resource has no `service.name`) and click "Around
     this record".
     - The title reads "Lines of <its first source> …"; the last source reads "no service name". Lines

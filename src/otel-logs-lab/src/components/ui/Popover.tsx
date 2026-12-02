@@ -1,9 +1,15 @@
 // A popover on Radix's: comboboxes and editors that float over the page.
 
 import * as P from '@radix-ui/react-popover';
-import type { ReactNode } from 'react';
+import type { ComponentProps, ReactNode } from 'react';
+import { useShortcuts } from '../../state/keys';
+import { CLOSE_KEYS } from './keys';
 
-export const Popover = P.Root;
+/** Radix's popover root; a popover closes on Escape like a dialog, and registers the same entry. */
+export function Popover(props: ComponentProps<typeof P.Root>) {
+  useShortcuts(CLOSE_KEYS);
+  return <P.Root {...props} />;
+}
 export const PopoverTrigger = P.Trigger;
 export const PopoverAnchor = P.Anchor;
 

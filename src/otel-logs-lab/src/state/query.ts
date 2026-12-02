@@ -84,15 +84,6 @@ export function replaceCondition(where: readonly Condition[], next: Condition, e
   return base;
 }
 
-/**
- * Adds or replaces the condition with the same key and family, in place. Kept under this name only for
- * `features/similar/actions.ts`, until it uses `closeListViewAddingCondition`: new code calls
- * `replaceCondition` or `placeCondition`.
- */
-export function setCondition(where: Condition[], c: Condition): Condition[] {
-  return replaceCondition(where, c);
-}
-
 export function removeCondition(where: Condition[], c: Condition): Condition[] {
   return where.filter((x) => !sameSlot(x, c));
 }

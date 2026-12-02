@@ -21,6 +21,7 @@ import { ListPlaceholder } from './placeholders/ListPlaceholder';
 import { RecordPlaceholder } from './placeholders/RecordPlaceholder';
 import { ServicesPlaceholder } from './placeholders/ServicesPlaceholder';
 import { useOwnParams } from '../state/store';
+import { useListViewShown } from '../state/keys';
 
 const PLACEHOLDERS: Record<SlotName, ComponentType> = {
   bar: BarPlaceholder,
@@ -112,6 +113,7 @@ export function Frame() {
   const [frame, setFrame] = useOwnParams('frame');
   const services = frame.main === 'services';
   const listView = frame.lv === null || probe ? null : (FILLED.listview.find((c) => c.view === frame.lv) ?? null);
+  useListViewShown(listView !== null && !services);
 
   return (
     // The page never scrolls as a whole: only its regions do (`overflow: clip` here and on the root).

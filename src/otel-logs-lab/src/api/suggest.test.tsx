@@ -23,6 +23,8 @@ const part = (values: string[], covered: [number, number], o: { cut?: number[]; 
     complete: !o.more,
     covered: { after: covered[0], before: covered[1] },
     ...(o.more ? { next: next(covered[0]) } : {}),
+    remaining: { files: o.more ? 1 : 0, bytes: 0 },
+    took_ms: 0,
     settled_before: 0,
     searched: [],
     issues: o.issues ?? (o.more ? [{ kind: 'budget', detail: 'the walk stopped at its deadline; `next` continues it' }] : []),
@@ -105,12 +107,12 @@ function until(runner: PartsRunner<'suggest', SuggestAcc>, ok: (s: PartsSnapshot
 
 describe('the view of a suggest question', () => {
   it('continues with the same request plus `next`; `budget` is progress, not an issue', async () => {
-    const { transport, calls } = scripted([part(['a'], [60, 100], { more: true }), part(['b'], [0, 60], { issues: [{ kind: 'remote_unavailable', files: 1 }] })]);
+    const { transport, calls } = scripted([part(['a'], [60, 100], { more: true }), part(['b'], [0, 60], { issues: [{ kind: 'remote_unavailable', files: 1, detail: 'files in remote storage are not fetched for this operation' }] })]);
     const runner = new PartsRunner(suggestSpec, { transport });
     runner.ask(REQ);
     const snap = await until(runner, (s) => s.state.kind === 'incomplete' || s.state.kind === 'complete');
     expect(calls[1]).toEqual({ ...REQ, next: next(60) });
-    expect(snap.issues).toEqual([{ kind: 'remote_unavailable', files: 1 }]);
+    expect(snap.issues).toEqual([{ kind: 'remote_unavailable', files: 1, detail: 'files in remote storage are not fetched for this operation' }]);
     const v = suggestView(REQ, snap);
     expect(v).toMatchObject({ values: [{ value: 'a', cut: false }, { value: 'b', cut: false }], searching: false, hasMore: false, completeFrom: 0, full: false, refused: null });
   });

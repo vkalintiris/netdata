@@ -25,7 +25,7 @@ You can also set these address parameters:
 
 | Parameter | Values | Effect |
 |---|---|---|
-| `fake` | `default`, `small`, `wide`, `slow`, `failing`, `busy`, `empty`, `drift`, `long`, `live` | The data and the behaviour. `slow`: each part takes one second. `failing`: continuations fail. `busy`: each request is busy twice. `empty`: a node that never received logs. `drift`: every answer has an unknown member and `status.complete` as text. `long`: 95 days in which each file costs 2 ms of server time, so a 90-day count passes the 20-second rule. `live`: 6 hours of 4 services; `checkout` writes every 2 s, half of it warnings and errors. |
+| `fake` | `default`, `small`, `wide`, `slow`, `failing`, `busy`, `empty`, `drift`, `long`, `live`, `live-slow` | The data and the behaviour. `slow`: each part takes one second. `failing`: continuations fail. `busy`: each request is busy twice. `empty`: a node that never received logs. `drift`: every answer has an unknown member and `status.complete` as text. `long`: 95 days in which each file costs 2 ms of server time, so a 90-day count passes the 20-second rule. `live`: 6 hours of 4 services; `checkout` writes every 2 s, half of it warnings and errors. `live-slow`: the data of `live`, each answer taking 3 seconds: slower than live's 2-second pace. |
 | `fail` | `http500`, `unreachable`, `unauthorized`, `forbidden`, `timeout`, `not_json`, `bad_request` | With `fake=failing`: every call fails this way. |
 | `seed` | a number | Other data. |
 | `fakenow` | milliseconds since the epoch | Freezes the fake's clock. The check lists use it. |
@@ -252,7 +252,7 @@ hold no `:`, so the id (which may) is the rest. `aroundParam(source, id)` builds
     `placeCondition(c, editing?)` writes only when placed.
   - `replaceCondition(where, next, editing?)` drops the other condition of the slot. It is for callers that
     mean to replace: the value menu's Include, Exclude, "Only this" and "This level and above" (also in the
-    chart's legend), and `showServiceLogs`. `setCondition` is the old name, kept for `features/similar`.
+    chart's legend), and `showServiceLogs`.
   - `combineConditions(base, extra)` adds conditions to others by family: `in` with `in` keeps the values in
     both, `not_in` with `not_in` the values of either, `in` with `not_in` the included values not excluded;
     two lower or two upper bounds keep the stricter (`level` by the order of the levels). It gives
@@ -265,7 +265,7 @@ hold no `:`, so the id (which may) is the rest. `aroundParam(source, id)` builds
   - `Chip`'s `error` takes the refusal (`useMarks(...).refusals.get(encoding)`): the chip says what is wrong
     in plain words by the refusal's `code` (`refusalWords(code)`, `src/components/refusal.ts`), and the
     plugin's own message is behind an `Info` mark. A code it does not know reads "The agent refused this
-    condition." A bare message (`useMarks(...).refused`, the former form) still shows as it is.
+    condition."
   - `<FieldMark path silent />` says nothing to screen readers, for an option or row whose name already
     says the level; without `silent` they hear the level's name.
 - The Radix wrappers in `src/components/ui/` for menus, tooltips, popovers and dialogs.
@@ -327,8 +327,15 @@ one request.
     start before `to − rangeSeconds`) to `to`. Draw that first bucket as partial.
   - `head` on the `SectionView` gives `{ at, state }`: when the head was last replaced (page clock, ms) and
     the head request's state. A busy or failed head request keeps the old buckets.
-  - One head request per timeline: a newer call aborts the older one. A change of question drops it and
-    forgets the slid window.
+  - A head request is never aborted by the next call. While any head request is still in flight,
+    `refreshHead` asks nothing and returns `{ skipped: true, settled }`; otherwise `{ skipped: false,
+    settled }`. `settled` resolves with `{ usedMs }` (the longest server time) once the head requests in
+    flight are answered, fail for good, or are dropped. A change of question drops them and forgets the
+    slid window.
+  - Live mode follows one rule for every request it sends: it waits for the answer, and the next comes
+    `max(2 s, 5 × its server time)` later. In the list, a head count skipped because the one before is still
+    in flight is not lost: the next one reaches back to where it would have started. Where no list is shown
+    (the services view), each update waits for its head count's `settled`.
 - Values are counted again, for one field or a few, with `coordinator.refreshValues(keys, window?)`:
   - `window` defaults to the range live mode slid to (`[to − rangeSeconds, to)` of the last `refreshHead`),
     else the question's window. Keys that are not registered are ignored.
@@ -342,7 +349,8 @@ one request.
     registered, call `refreshValues(openedKeys)`, and word the counts from `view.window` ("counts from 14:02
     to 14:08"). It needs no `addressStore().refresh()`, so the chart and the list do not jump.
 - The development server counts the requests the fake receives: `GET /__fake/counts` (`?reset=1` zeroes
-  the counters).
+  the counters) gives `{ first, continued, aborted }` per operation; `aborted` counts the requests the page
+  aborted before the answer.
 
 ### The `stats` operation as the plugin answers it (R5), and how it adds up
 
@@ -453,6 +461,11 @@ parameter pushes, and replaces otherwise.
   - Each trouble has the failure (its `kind` and details), `since`, `last` and `calls`.
 - Drift: in development every answer is checked against `wire.ts`. A mismatch is reported here as an
   understanding trouble, and the answer is still used. Production builds do not check.
+  - The check holds the plugin to what it sends (R3 to R6, and `otel-ledger`'s `ops/wire.rs`): every member
+    of `status` but `next`, a `detail` on every issue that has one, and no "no value" among counted values.
+    `wire.ts` keeps some of these optional, so that the page reads stand-ins.
+  - A failed call whose body is the bridge's `{"error": "<text>", "status": <code>}` (a handler error, HTTP
+    500) shows the text alone.
 - `retryAll()` re-asks every failed question in parts and every failed single call, at once.
 
 ### What the answers say about the query (`src/state/outcome.ts`)
@@ -461,7 +474,7 @@ parameter pushes, and replaces otherwise.
   coordinator publishes by itself under `stats`.
 - The query bar reads `useMarks(where, text)`, which returns:
   - `searched`: the keys from `status.searched`, and `text` for the free text;
-  - `refused`: the server's message per condition, keyed by the condition's encoding;
+  - `refusals`: the refusal (`{ code, message, at }`) per condition, keyed by the condition's encoding: `Chip`'s `error`;
   - `textRefused`, and `other` for a refusal that names no condition or text.
 - An `Outcome` is `{ query, searched, refusal: { code, message, at } | null, failure? }`. It applies only
   while the bar shows the same conditions and text.
@@ -512,6 +525,12 @@ parameter pushes, and replaces otherwise.
   constant of `{ keys, label, scope }`. Outside React, `registerShortcut(s)` returns the removal.
 - The page's sheet reads `useRegisteredShortcuts()`. `clashes(list)` finds two entries that act on one key
   press.
+- A shortcut registered by several mounted pieces is listed once, until the last of them removes it. So
+  `Menu`, `Dialog` and `Popover` in `src/components/ui/` register their own keys (`menu`: the arrows, Enter
+  and Escape; `dialog`: Escape, for dialogs and popovers alike), however many are on the page.
+- A view over the list is a scope of its own: `around` and `similar`. While one is shown (the frame calls
+  `useListViewShown(shown)`), the hidden list's keys (`list`) are not active: `useRegisteredShortcuts()`
+  leaves them out. The view registers its own keys under its scope while it is mounted.
 
 ### Shared row helpers (`src/lib/row.ts`, `src/lib/otlp.ts`)
 
@@ -528,7 +547,8 @@ parameter pushes, and replaces otherwise.
   and drops a set condition that only includes levels (`atLeastLevel` in `src/state/query.ts`).
 - Issues name what they cover: `scopedIssueWords(issue, scope)` and `scopedIssueLines(issues, scope, key)`
   (`src/lib/coverage.ts`). The scope `counted` gives "In the counted range: …", `listed` gives "Among the
-  files the list has read: …", and `names` gives "Among the files read for the field names: …".
+  files the list has read: …", `names` gives "Among the files read for the field names: …", and
+  `downloaded` gives "Among the files the download has read: …".
 - `plural(n, noun)` is the one helper for "1 row", "2 rows".
 
 - `ValueMenu` with `actions="copy"` offers only "Copy", for values that are not query keys (times,

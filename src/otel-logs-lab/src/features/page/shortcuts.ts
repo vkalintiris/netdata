@@ -1,6 +1,5 @@
 // The page's shortcuts (design 3.10): the keys the page itself handles, registered in `state/keys.ts` like
-// every feature's: its single keys, its saved searches, and the keys of the shared menus and dialogs, which
-// the page describes for them. Page keys are single characters without modifiers and never act while the
+// every feature's: its single keys and its saved searches. Page keys are single characters without modifiers and never act while the
 // user types.
 
 import type { Scope, Shortcut } from '../../state/keys';
@@ -37,10 +36,8 @@ export const PAGE_SHORTCUTS: readonly PageShortcut[] = [
   { keys: ['y'], label: 'Copy a link to this view', scope: 'page', action: 'link' },
 ];
 
-/** The saved searches (the page's own), and the shared menus and dialogs, as the page registers them. */
-export const OTHER_SHORTCUTS: readonly Shortcut[] = [
-  { keys: ['ArrowUp', 'ArrowDown', 'Enter'], label: 'Choose in a menu; a letter jumps to an item', scope: 'menu' },
-  { keys: ['Escape'], label: 'Close the menu, panel or dialog', scope: 'dialog' },
+/** The keys of the saved searches, the page's own dialog. The shared menus and dialogs register theirs. */
+export const SAVED_SHORTCUTS: readonly Shortcut[] = [
   { keys: ['ArrowUp', 'ArrowDown'], label: 'Move between saved searches', scope: 'saved' },
   { keys: ['F2'], label: 'Rename the saved search', scope: 'saved' },
   { keys: ['Delete'], label: 'Delete the saved search', scope: 'saved' },
@@ -64,6 +61,8 @@ export function keyWords(key: string): string {
 export const SCOPE_WORDS: Record<Scope, string> = {
   page: 'Anywhere (not while typing)',
   list: 'In the list',
+  around: 'In the lines around a record',
+  similar: 'In similar lines',
   record: 'In the record',
   fields: 'In the fields',
   query: 'In the query bar, writing a condition',

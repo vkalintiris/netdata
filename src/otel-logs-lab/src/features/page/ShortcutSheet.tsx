@@ -5,7 +5,7 @@ import { DialogContent } from '../../components/ui/Dialog';
 import { clashes, useRegisteredShortcuts, type Scope } from '../../state/keys';
 import { keyWords, SCOPE_WORDS } from './shortcuts';
 
-const SCOPES: Scope[] = ['page', 'list', 'record', 'fields', 'query', 'text', 'chart', 'services', 'saved', 'menu', 'dialog'];
+const SCOPES: Scope[] = ['page', 'list', 'around', 'similar', 'record', 'fields', 'query', 'text', 'chart', 'services', 'saved', 'menu', 'dialog'];
 
 function Keys({ keys }: { keys: readonly string[] }) {
   return (

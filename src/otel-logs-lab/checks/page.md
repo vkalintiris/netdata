@@ -144,8 +144,9 @@ Click an empty part of the page first, so that no box has the focus.
 1. Press `?`.
    - "Keyboard shortcuts" opens: "Anywhere (not while typing)" with `?`, `/`, `b`, `q`, `c`, `f`, `l`, `r`,
      `v`, `s`, `y` (and live mode's `p` once live registers it); then the keys of the list, the record, the
-     fields, the query bar, the free-text box, the chart's field picker, the saved searches, menus and
-     dialogs. No "Keys used twice" line.
+     fields, the query bar, the free-text box, the chart's field picker, the saved searches, menus ("Choose
+     in a menu…", "Close the menu") and dialogs ("Close the panel or dialog"), each line once. No "Keys used
+     twice" line.
    - `?` again, or Escape, closes it.
 2. Press `l`: the list's rows have the focus; ↓ moves the cursor. `c`, `f`, `q`, `b`: the chart, the
    fields, the query bar and the bar take the focus (an outline or the next Tab lands inside).

@@ -9,7 +9,7 @@ import { usePartsEnv } from '../../api/useParts';
 import type { Direction, Query } from '../../api/wire';
 import { TimeText } from '../../components/TimeText';
 import { Dialog, DialogContent } from '../../components/ui/Dialog';
-import { issueWords, num, plural } from '../../lib/coverage';
+import { num, plural, scopedIssueLines } from '../../lib/coverage';
 import { shortName } from '../../lib/fieldpath';
 import { formatSeconds, zoneLabel, type Zone } from '../../lib/time';
 import { resolveRange, type Address } from '../../state/address';
@@ -102,7 +102,8 @@ function Setup({ controller, save, disk }: { controller: DownloadController; sav
   const { zone, order, cols } = address;
   const total = useQuestionTotal();
   const { transport } = usePartsEnv();
-  const [format, setFormat] = useState<Format>('ndjson');
+  // A new download starts from the format of the last one.
+  const [format, setFormat] = useState<Format>(() => controller.lastFormat() ?? 'ndjson');
   const [direction, setDirection] = useState<Direction>(order === 'oldest' ? 'forward' : 'backward');
   const [exact, setExact] = useState(false);
   const [off, setOff] = useState<ReadonlySet<string>>(() => new Set());
@@ -247,7 +248,7 @@ function Setup({ controller, save, disk }: { controller: DownloadController; sav
 function Status({ state, controller }: { state: Exclude<DownloadState, { kind: 'idle' }>; controller: DownloadController }) {
   const { zone } = useAddress();
   const p = state.progress;
-  const issues = p.issues.map((i) => issueWords(i)).filter((x): x is string => x !== null);
+  const issues = scopedIssueLines(p.issues, 'downloaded');
   const waiting = p.waiting;
   const running = state.kind === 'running';
   const paused = running && state.paused;
@@ -315,7 +316,7 @@ function Status({ state, controller }: { state: Exclude<DownloadState, { kind: '
       {issues.length > 0 ? (
         <ul className="text-xs text-amber-800 dark:text-amber-300" data-testid="download-issues" aria-label="Incomplete">
           {issues.map((i) => (
-            <li key={i}>incomplete: {i}</li>
+            <li key={i}>{i}</li>
           ))}
         </ul>
       ) : null}

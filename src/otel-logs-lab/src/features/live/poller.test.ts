@@ -7,10 +7,11 @@ import { describe, expect, it } from 'vitest';
 import { ApiError, type Transport } from '../../api/client';
 import { rowsSpec, type Clock } from '../../api/parts';
 import { validateAnswer } from '../../api/validate';
-import type { Query, RowsAnswer, RowsRequest } from '../../api/wire';
+import type { Query, RowsAnswer, RowsRequest, StatsAnswer, StatsRequest, TimelineAnswer } from '../../api/wire';
 import { dataset } from '../../fake/data';
 import { handle, type FakeContext } from '../../fake/plugin';
 import { resolveRows, type LoadedRow } from '../../state/rows';
+import { sectionKey, StatsCoordinator } from '../../state/stats';
 import { RowWindow } from '../list/window';
 import {
   HIDDEN_JUMP_MS,
@@ -22,6 +23,7 @@ import {
   PAGE_ROWS,
   type LiveList,
   type LiveQuestion,
+  type PollerEnv,
 } from './poller';
 import { topLineWords } from './words';
 
@@ -199,7 +201,9 @@ function script(patch: Partial<Script> = {}): Script {
 
 const query = (before: number, rangeSeconds: number, extra: Partial<Query> = {}): Query => ({ after: before - rangeSeconds, before, where: [], ...extra });
 
-function setup(opts: { transport?: (c: ManualClock) => Transport; s?: Script; list?: FakeList; rangeSeconds?: number } = {}) {
+function setup(
+  opts: { transport?: (c: ManualClock) => Transport; s?: Script; list?: FakeList; rangeSeconds?: number; refreshHead?: (c: ManualClock) => PollerEnv['refreshHead'] } = {},
+) {
   const clock = new ManualClock();
   const s = opts.s ?? script();
   const list = opts.list ?? new FakeList();
@@ -207,12 +211,16 @@ function setup(opts: { transport?: (c: ManualClock) => Transport; s?: Script; li
   const heads: [number, number, number][] = [];
   const rangeSeconds = opts.rangeSeconds ?? 3600;
   const q: LiveQuestion = { query: query(T0S + 1, rangeSeconds), rangeSeconds };
+  const own = opts.refreshHead?.(clock);
   const poller = new LivePoller({
     transport: opts.transport ? opts.transport(clock) : scripted(clock, s),
     clock,
     wallNow: () => T0 + clock.now(),
     list,
-    refreshHead: (from, to, range) => heads.push([from, to, range]),
+    refreshHead: (from, to, range) => {
+      heads.push([from, to, range]);
+      return own ? own(from, to, range) : { skipped: false, settled: Promise.resolve({ usedMs: 0 }) };
+    },
     jumpToNow: () => jumps.push(clock.now()),
     random: () => 0.5,
   });
@@ -796,5 +804,93 @@ describe('a tab left open', () => {
     poller.dispose();
     expect(clock.pending()).toBe(0);
     expect(list.listeners.size).toBe(0);
+  });
+});
+
+describe('an agent slower than live pace (head counts that take 5 s)', () => {
+  const TL = { timeline: { step: 1, origin: 0 } };
+  const SLOW_MS = 5000;
+
+  /** The page's coordinator over a `stats` transport whose head counts answer `SLOW_MS` later on the clock. */
+  function slowCoordinator(clock: ManualClock) {
+    const heads: { request: StatsRequest; signal: AbortSignal; sentAt: number }[] = [];
+    let first = true;
+    const transport = ((_op: string, request: StatsRequest, signal: AbortSignal) =>
+      new Promise((resolve, reject) => {
+        const a: StatsAnswer = {
+          status: { complete: true, covered: { after: request.query.after, before: request.query.before }, settled_before: 0 },
+          timeline: { step: 1, origin: 0, buckets: [{ start: request.query.before - 1, end: request.query.before, count: 1 }] },
+        };
+        signal.addEventListener('abort', () => reject(new ApiError({ kind: 'aborted' })), { once: true });
+        // The question's own first count answers at once; every head count takes 5 s.
+        if (first) {
+          first = false;
+          return resolve(a);
+        }
+        heads.push({ request, signal, sentAt: clock.now() });
+        clock.setTimeout(() => resolve(a), SLOW_MS);
+      })) as unknown as Transport;
+    const c = new StatsCoordinator({ transport, clock, publishOutcome: false, pageNow: () => T0 + clock.now() });
+    c.setQuery(query(T0S + 1, 3600));
+    c.register(TL);
+    return { c, heads };
+  }
+
+  it('where no list is shown, each update waits for its answer and the next follows at 5 × its time', async () => {
+    let slow!: ReturnType<typeof slowCoordinator>;
+    const { clock, poller } = setup({
+      list: { ...new FakeList(), current: () => null } as unknown as FakeList,
+      refreshHead: (clk) => {
+        slow = slowCoordinator(clk);
+        return (from, to, range) => slow.c.refreshHead(from, to, range);
+      },
+    });
+    await flush();
+    poller.setEnabled(true);
+    await flush();
+    expect(slow.heads).toHaveLength(1);
+    expect(poller.getSnapshot().phase).toBe('polling');
+    // No update while the first is unanswered, so nothing is aborted.
+    await clock.advance(SLOW_MS - 1);
+    expect(slow.heads).toHaveLength(1);
+    await clock.advance(1);
+    expect(slow.c.view<TimelineAnswer>(sectionKey(TL)).head).toMatchObject({ at: T0 + SLOW_MS, state: { kind: 'complete' } });
+    expect(poller.getSnapshot()).toMatchObject({ phase: 'waiting', intervalMs: 5 * SLOW_MS, lastTookMs: SLOW_MS });
+    await clock.advance(5 * SLOW_MS - 1);
+    expect(slow.heads).toHaveLength(1);
+    await clock.advance(1);
+    expect(slow.heads.map((h) => h.sentAt)).toEqual([0, 6 * SLOW_MS]);
+    expect(slow.heads[1]!.request.query).toMatchObject({ after: T0S + 1 - MARGIN_S, before: T0S + 6 * 5 + 1 });
+    expect(slow.heads.some((h) => h.signal.aborted)).toBe(false);
+    poller.dispose();
+    expect(clock.pending()).toBe(1);
+    await clock.advance(SLOW_MS);
+    expect(clock.pending()).toBe(0);
+  });
+
+  it('in the list, polls keep their pace; a head count still in flight is skipped, and the next reaches back', async () => {
+    const s = script({ records: steady(T0 - 120_000, T0 + 30_000, 1000) });
+    const list = new FakeList(s.records.filter((r) => r.arrivalMs <= T0).reverse().map(toLoaded));
+    let slow!: ReturnType<typeof slowCoordinator>;
+    const { clock, poller, heads } = setup({
+      s,
+      list,
+      refreshHead: (clk) => {
+        slow = slowCoordinator(clk);
+        return (from, to, range) => slow.c.refreshHead(from, to, range);
+      },
+    });
+    await flush();
+    poller.setEnabled(true);
+    await clock.advance(12_000);
+    // Rows are polled at their own pace (2 s: the scripted answers take 50 ms).
+    expect(s.calls.map((c) => c.request.query.before)).toEqual([0, 2, 4, 6, 8, 10, 12].map((x) => T0S + 1 + x));
+    // The poller asked after every poll; the coordinator sent at 0, then at the first poll after each answer.
+    expect(heads).toHaveLength(7);
+    expect(slow.heads.map((h) => h.sentAt)).toEqual([0, 6000, 12_000]);
+    // The count at 6 s reaches back to where the one skipped at 2 s would have started.
+    expect(slow.heads[1]!.request.query).toEqual({ ...query(T0S + 7, 0), after: T0S + 1 - MARGIN_S });
+    expect(slow.heads.some((h) => h.signal.aborted)).toBe(false);
+    poller.dispose();
   });
 });

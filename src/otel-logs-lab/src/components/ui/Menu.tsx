@@ -1,9 +1,20 @@
 // A menu on Radix's dropdown, styled once for the whole page.
 
 import * as DM from '@radix-ui/react-dropdown-menu';
-import type { ReactNode } from 'react';
+import type { ComponentProps, ReactNode } from 'react';
+import { useShortcuts, type Shortcut } from '../../state/keys';
 
-export const Menu = DM.Root;
+const MENU_KEYS: readonly Shortcut[] = [
+  { keys: ['ArrowUp', 'ArrowDown', 'Enter'], label: 'Choose in a menu; a letter jumps to an item', scope: 'menu' },
+  { keys: ['Escape'], label: 'Close the menu', scope: 'menu' },
+];
+
+/** Radix's menu root; every menu on the page registers the menu's keys, listed once however many there are. */
+export function Menu(props: ComponentProps<typeof DM.Root>) {
+  useShortcuts(MENU_KEYS);
+  return <DM.Root {...props} />;
+}
+
 export const MenuTrigger = DM.Trigger;
 
 export function MenuContent({

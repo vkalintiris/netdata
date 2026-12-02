@@ -185,7 +185,7 @@ describe('services at a glance', () => {
         by: SERVICE_KEY,
         buckets: [{ start: r.query.before - 3600, end: r.query.before, count: 10, by: [['cart', 6], ['pay', 4]] }],
       },
-      status: { complete: false, covered: { after: r.query.before - 3600, before: r.query.before }, settled_before: 0, next: { v: 1 } },
+      status: { complete: false, covered: { after: r.query.before - 3600, before: r.query.before }, remaining: { files: 1, bytes: 0 }, took_ms: 0, settled_before: 0, searched: [], issues: [], next: { v: 1 } },
     });
     hangContinuations = true;
     await open({ range: days(1) });
@@ -261,7 +261,7 @@ describe('services at a glance', () => {
       const listed = by.reduce((s, [, n]) => s + n, 0);
       return {
         timeline: { step: r.timeline!.step, origin: r.timeline!.origin, by: SERVICE_KEY, buckets: [{ start: r.query.after, end: r.query.after + r.timeline!.step, count: listed + 50, by }] },
-        status: { complete: true, covered: { after: r.query.after, before: r.query.before }, settled_before: 0 },
+        status: { complete: true, covered: { after: r.query.after, before: r.query.before }, remaining: { files: 0, bytes: 0 }, took_ms: 0, settled_before: 0, searched: [], issues: [] },
       };
     };
     await open({ range: days(1) });
