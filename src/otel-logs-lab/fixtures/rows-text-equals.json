@@ -1,0 +1,339 @@
+{
+ "name": "rows-text-equals",
+ "agent": "qd",
+ "op": "rows",
+ "shows": "Free text `equals` over every field (a whole value, a BGP message type).",
+ "exchanges": [
+  {
+   "request": {
+    "op": "rows",
+    "query": {
+     "after": 1793098800,
+     "before": 1793102400,
+     "where": [],
+     "text": {
+      "value": "WZKKKWVKQXXW",
+      "match": "equals",
+      "scope": "all"
+     }
+    },
+    "limit": 5,
+    "direction": "backward"
+   },
+   "http": 200,
+   "ms": 118,
+   "answer": {
+    "rows": [
+     {
+      "id": "1793102397260000000:00000000000000000000000000000001-00000000000000000000000000000002-00000-0000027260-b429603693dd422f:161",
+      "t": "1793102397260000000",
+      "t_source": "record",
+      "resource": 0,
+      "scope": 0,
+      "severity_text": "INFO",
+      "severity_number": "9",
+      "level": "info",
+      "observed": "1793102400740524531",
+      "event_name": "NOTIFICATION",
+      "fields": [
+       [
+        "body.data.id",
+        "0.26.59.8-00v50v4q5z7w002z"
+       ],
+       [
+        "body.data.notification.code",
+        "6"
+       ],
+       [
+        "body.data.notification.data",
+        "\u0006\u0005"
+       ],
+       [
+        "body.data.notification.subcode",
+        "5"
+       ],
+       [
+        "body.data.peer",
+        "0.15.47.4"
+       ],
+       [
+        "body.data.timestamp",
+        "2084265215.66"
+       ],
+       [
+        "body.type",
+        "qxx_vjkqwkk"
+       ],
+       [
+        "attributes.bgp.host",
+        "vxz09.qqkk.vvw"
+       ],
+       [
+        "attributes.bgp.peer_asn",
+        "57137"
+       ],
+       [
+        "attributes.bgp.type",
+        "WZKKKWVKQXXW"
+       ]
+      ]
+     },
+     {
+      "id": "1793102394170000128:00000000000000000000000000000001-00000000000000000000000000000002-00000-0000027260-b429603693dd422f:31",
+      "t": "1793102394170000128",
+      "t_source": "record",
+      "resource": 0,
+      "scope": 0,
+      "severity_text": "INFO",
+      "severity_number": "9",
+      "level": "info",
+      "observed": "1793102397932454013",
+      "event_name": "NOTIFICATION",
+      "fields": [
+       [
+        "body.data.id",
+        "240.944.370.200-09w85j2x678q0087"
+       ],
+       [
+        "body.data.notification.code",
+        "6"
+       ],
+       [
+        "body.data.notification.data",
+        "\u0006\u0005"
+       ],
+       [
+        "body.data.notification.subcode",
+        "5"
+       ],
+       [
+        "body.data.peer",
+        "240.716.466.185"
+       ],
+       [
+        "body.data.timestamp",
+        "2099639627.40"
+       ],
+       [
+        "body.type",
+        "qxx_vjkqwkk"
+       ],
+       [
+        "attributes.bgp.host",
+        "zjz88.vkvk.jvz"
+       ],
+       [
+        "attributes.bgp.peer_asn",
+        "7811"
+       ],
+       [
+        "attributes.bgp.type",
+        "WZKKKWVKQXXW"
+       ]
+      ]
+     },
+     {
+      "id": "1793102389640000000:00000000000000000000000000000001-00000000000000000000000000000002-00000-0000027260-b429603693dd422f:3",
+      "t": "1793102389640000000",
+      "t_source": "record",
+      "resource": 0,
+      "scope": 0,
+      "severity_text": "INFO",
+      "severity_number": "9",
+      "level": "info",
+      "observed": "1793102392560188825",
+      "event_name": "NOTIFICATION",
+      "fields": [
+       [
+        "body.data.id",
+        "10.481.61.72-00w86k9v86451469"
+       ],
+       [
+        "body.data.notification.code",
+        "6"
+       ],
+       [
+        "body.data.notification.data",
+        "\u0006\u0005"
+       ],
+       [
+        "body.data.notification.subcode",
+        "5"
+       ],
+       [
+        "body.data.peer",
+        "10.347.79.23"
+       ],
+       [
+        "body.data.timestamp",
+        "9148902341.92"
+       ],
+       [
+        "body.type",
+        "qxx_vjkqwkk"
+       ],
+       [
+        "attributes.bgp.host",
+        "zzv71.wqxv.zvk"
+       ],
+       [
+        "attributes.bgp.peer_asn",
+        "87626"
+       ],
+       [
+        "attributes.bgp.type",
+        "WZKKKWVKQXXW"
+       ]
+      ]
+     },
+     {
+      "id": "1793102383600000000:00000000000000000000000000000001-00000000000000000000000000000002-00000-0000027260-b429603693dd422f:0",
+      "t": "1793102383600000000",
+      "t_source": "record",
+      "resource": 0,
+      "scope": 0,
+      "severity_text": "INFO",
+      "severity_number": "9",
+      "level": "info",
+      "observed": "1793102395432117070",
+      "event_name": "NOTIFICATION",
+      "fields": [
+       [
+        "body.data.id",
+        "10.751.845.913-01j46j9x01w09330"
+       ],
+       [
+        "body.data.notification.code",
+        "2"
+       ],
+       [
+        "body.data.notification.data",
+        "**V***3v"
+       ],
+       [
+        "body.data.notification.subcode",
+        "2"
+       ],
+       [
+        "body.data.peer",
+        "10.872.310.228"
+       ],
+       [
+        "body.data.timestamp",
+        "8971623603.1"
+       ],
+       [
+        "body.type",
+        "qxx_vjkqwkk"
+       ],
+       [
+        "attributes.bgp.host",
+        "vkk03.jwwz.vqk"
+       ],
+       [
+        "attributes.bgp.peer_asn",
+        "334499"
+       ],
+       [
+        "attributes.bgp.type",
+        "WZKKKWVKQXXW"
+       ]
+      ]
+     },
+     {
+      "id": "1793102379589999872:00000000000000000000000000000001-00000000000000000000000000000002-00000-0000027260-b429603693dd422f:5",
+      "t": "1793102379589999872",
+      "t_source": "record",
+      "resource": 0,
+      "scope": 0,
+      "severity_text": "INFO",
+      "severity_number": "9",
+      "level": "info",
+      "observed": "1793102382803782752",
+      "event_name": "NOTIFICATION",
+      "fields": [
+       [
+        "body.data.id",
+        "240.921.688.310-08j41w6qkv124415"
+       ],
+       [
+        "body.data.notification.code",
+        "6"
+       ],
+       [
+        "body.data.notification.data",
+        "\u0006\u0005"
+       ],
+       [
+        "body.data.notification.subcode",
+        "5"
+       ],
+       [
+        "body.data.peer",
+        "240.231.422.929"
+       ],
+       [
+        "body.data.timestamp",
+        "4995971960.56"
+       ],
+       [
+        "body.type",
+        "qxx_vjkqwkk"
+       ],
+       [
+        "attributes.bgp.host",
+        "vkk03.jwwz.vqk"
+       ],
+       [
+        "attributes.bgp.peer_asn",
+        "63309"
+       ],
+       [
+        "attributes.bgp.type",
+        "WZKKKWVKQXXW"
+       ]
+      ]
+     }
+    ],
+    "resources": [
+     [
+      [
+       "service.name",
+       "ripe-ris-live"
+      ]
+     ]
+    ],
+    "scopes": [
+     {
+      "name": "ris-live-otel-bridge",
+      "version": "0.5.3",
+      "attributes": []
+     }
+    ],
+    "status": {
+     "complete": false,
+     "covered": {
+      "after": 1793102380,
+      "before": 1793102400
+     },
+     "next": {
+      "v": 1,
+      "op": "rows",
+      "query": "61d19100a7a10c19",
+      "at": "1793102379589999872:00000000000000000000000000000001-00000000000000000000000000000002-00000-0000027260-b429603693dd422f:5",
+      "before": 1793102380,
+      "files": 158
+     },
+     "remaining": {
+      "files": 86,
+      "bytes": 2080598458
+     },
+     "settled_before": 1796098134,
+     "searched": [],
+     "issues": [],
+     "took_ms": 113
+    }
+   }
+  }
+ ]
+}

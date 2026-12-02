@@ -1051,7 +1051,10 @@ export function handle(raw: unknown, ctx: FakeContext): FakeReply {
 
   if (ctx.scenario === 'failing' && ctx.fail) return failure(ctx.fail, delayMs);
 
-  if (typeof raw !== 'object' || raw === null) return json(400, { error: { code: 'invalid_request', message: 'the body must be a JSON object' } }, delayMs);
+  // The plugin's bridge refuses a body it cannot read as a request before the plugin sees it, in the agent's
+  // error shape (L3a, fixture `refusals`).
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw))
+    return json(400, { status: 400, errorMessage: `Invalid request: invalid type: ${raw === null ? 'null' : Array.isArray(raw) ? 'sequence' : typeof raw}, expected struct OtelLogsRequest` }, delayMs);
   const body = raw as { op?: unknown; next?: unknown };
   if (body.op === undefined)
     return json(400, { error: { code: 'unsupported', message: 'the fake plugin answers only the new operations (op)', at: '/op' } }, delayMs);
@@ -1117,14 +1120,23 @@ function answer(raw: unknown, op: unknown, ctx: FakeContext, delayMs: number): F
   }
 }
 
+const SSO_MESSAGE =
+  'You need to be authenticated via Netdata Cloud Single-Sign-On (SSO) to access this feature. Sign-in on this dashboard, or access your Netdata via https://app.netdata.cloud.';
+
 function failure(kind: FailKind, delayMs: number): FakeReply {
   switch (kind) {
     case 'http500':
       return { status: 500, body: 'simulated failure', delayMs };
     case 'unreachable':
       return { status: 0, body: '', drop: true, delayMs };
+    // The agent answers 412 with this body both without a token and with one it does not accept (L3a); the
+    // dev server's `x-lab-token` tells the two apart.
     case 'unauthorized':
-      return { status: 401, body: 'unauthorized', delayMs };
+      return { ...json(412, { status: 412, errorMessage: SSO_MESSAGE }, delayMs), headers: { 'content-type': 'application/json', 'x-lab-token': 'sent' } };
+    case 'no_token':
+      return { ...json(412, { status: 412, errorMessage: SSO_MESSAGE }, delayMs), headers: { 'content-type': 'application/json', 'x-lab-token': 'missing' } };
+    case 'handler':
+      return json(500, { error: 'function handler error: otel-logs: the store could not be read', status: 500 }, delayMs);
     case 'forbidden':
       return { status: 403, body: 'forbidden', delayMs };
     case 'timeout':
