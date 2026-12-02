@@ -3,7 +3,7 @@
 //! the `uncounted` issues.
 
 use super::wire::{
-    BucketWire, Issue, STATS_VALUES_KEY_BYTES, StatsRequest, TimelineWire, ValuesWire,
+    BucketWire, Issue, STATS_VALUES_KEY_BYTES, StatsRequest, TimelineWire, ValuesWire, fitting,
 };
 
 /// The sections of a `stats` answer and its `uncounted` issues.
@@ -63,7 +63,7 @@ pub(super) fn build(request: &StatsRequest, stats: sfsq::logs::Stats) -> Built {
                     mut truncated,
                     uncounted,
                 } => {
-                    let fit = fitting(&values);
+                    let fit = fitting(&values, STATS_VALUES_KEY_BYTES);
                     if fit < values.len() {
                         values.truncate(fit);
                         cut.retain(|&i| i < fit);
@@ -111,21 +111,4 @@ pub(super) fn build(request: &StatsRequest, stats: sfsq::logs::Stats) -> Built {
         values,
         issues,
     }
-}
-
-/// How many of `values`, from the first, fit [`STATS_VALUES_KEY_BYTES`] as
-/// a serialized list: its opening bracket, then each entry with the comma
-/// or the bracket after it.
-pub(super) fn fitting(values: &[(String, u64)]) -> usize {
-    let mut bytes = 1;
-    for (i, value) in values.iter().enumerate() {
-        bytes += serde_json::to_vec(value)
-            .expect("serializing a value and its count to work")
-            .len()
-            + 1;
-        if bytes > STATS_VALUES_KEY_BYTES {
-            return i;
-        }
-    }
-    values.len()
 }

@@ -1369,6 +1369,195 @@ async fn fields_lists_the_names_of_the_window_by_how_many_services_carry_them() 
     }
 }
 
+/// A name as the files' metadata gives it to `fields`.
+fn tallied(name: String, services: usize) -> sfsq::logs::TalliedField {
+    sfsq::logs::TalliedField {
+        name,
+        tier: sfst::FieldTier::Low,
+        kinds: sfst::ValueKinds::default(),
+        services,
+    }
+}
+
+// The list ends at `limit` or at its byte budget, whichever comes first, in
+// the same order; a name too long to list is left out and the list marked
+// truncated, never cut.
+#[test]
+fn fields_lists_what_fits_its_byte_budget_and_no_name_it_would_cut() {
+    use super::handler::listed_fields;
+    use super::wire::{FIELDS_LIST_BYTES, FIELDS_NAME_MAX_BYTES};
+
+    let long = |c: &str, bytes: usize| format!("attributes.{}", c.repeat(bytes - 11));
+    // Names of 1,000 bytes, more services first: past the budget well
+    // before 10,000.
+    let mut many = Vec::new();
+    for i in 0..10_000 {
+        let name = format!("attributes.{i:04}{}", "x".repeat(1_000 - 15));
+        many.push(tallied(name, 10_000 - i));
+    }
+    let many_keys: Vec<String> = many.iter().map(|f| f.name.clone()).collect();
+
+    struct Case {
+        fields: Vec<sfsq::logs::TalliedField>,
+        term: Option<&'static str>,
+        limit: usize,
+        /// The keys listed, how many matched, whether truncated.
+        expected: (Vec<String>, usize, bool),
+    }
+    let cases: HashMap<&str, Case> = HashMap::from([
+        (
+            "names that fit, in the order of services then name",
+            Case {
+                fields: vec![
+                    tallied("b".to_string(), 1),
+                    tallied("a".to_string(), 1),
+                    tallied("c".to_string(), 2),
+                ],
+                term: None,
+                limit: 10,
+                expected: (
+                    vec!["c".to_string(), "a".to_string(), "b".to_string()],
+                    3,
+                    false,
+                ),
+            },
+        ),
+        (
+            "a name at the bound is listed, one past it is left out",
+            Case {
+                fields: vec![
+                    tallied(long("x", FIELDS_NAME_MAX_BYTES), 1),
+                    tallied(long("y", FIELDS_NAME_MAX_BYTES + 1), 3),
+                    tallied("short".to_string(), 2),
+                ],
+                term: None,
+                limit: 10,
+                expected: (
+                    vec!["short".to_string(), long("x", FIELDS_NAME_MAX_BYTES)],
+                    3,
+                    true,
+                ),
+            },
+        ),
+        (
+            "a name too long left out under a term",
+            Case {
+                fields: vec![
+                    tallied(long("y", FIELDS_NAME_MAX_BYTES + 1), 3),
+                    tallied("attributes.yes".to_string(), 1),
+                    tallied("attributes.no".to_string(), 2),
+                ],
+                term: Some("y"),
+                limit: 10,
+                expected: (vec!["attributes.yes".to_string()], 2, true),
+            },
+        ),
+        (
+            "the limit ends the list before the budget",
+            Case {
+                fields: many.clone(),
+                term: None,
+                limit: 100,
+                expected: (many_keys[..100].to_vec(), 10_000, true),
+            },
+        ),
+        (
+            "the budget ends the list before the limit",
+            Case {
+                fields: many.clone(),
+                term: None,
+                limit: 10_000,
+                expected: (many_keys[..7_973].to_vec(), 10_000, true),
+            },
+        ),
+    ]);
+    for (name, case) in cases {
+        let (listed, matched, truncated) = listed_fields(&case.fields, case.term, case.limit);
+        let keys: Vec<String> = listed.iter().map(|f| f.key.clone()).collect();
+        assert_eq!((keys, matched, truncated), case.expected, "{name}");
+        let bytes = serde_json::to_vec(&listed).unwrap().len();
+        assert!(bytes <= FIELDS_LIST_BYTES, "{name}: {bytes} bytes");
+    }
+}
+
+// The largest `fields` answer the limits allow: the most names, each of the
+// longest length listed and escaped at six bytes a byte, every kind, the
+// largest counts, and a status of every kind of issue.
+#[test]
+fn the_largest_fields_answer_fits_the_link() {
+    use super::handler::listed_fields;
+    use super::wire::{
+        Covered, FIELDS_LIMIT_MAX, FIELDS_LIST_BYTES, FIELDS_NAME_MAX_BYTES, FieldsAnswer, Issue,
+        Next, RemainingWire, Status,
+    };
+
+    let mut fields = Vec::new();
+    for i in 0..FIELDS_LIMIT_MAX {
+        let name = format!("{i:05}{}", "\u{1}".repeat(FIELDS_NAME_MAX_BYTES - 5));
+        fields.push(sfsq::logs::TalliedField {
+            name,
+            tier: sfst::FieldTier::High,
+            kinds: sfst::ValueKinds::LEAF_ORDER.into_iter().collect(),
+            services: usize::MAX,
+        });
+    }
+    let (listed, matched, truncated) = listed_fields(&fields, None, FIELDS_LIMIT_MAX);
+    let list_bytes = serde_json::to_vec(&listed).unwrap().len();
+    assert!(truncated && matched == FIELDS_LIMIT_MAX && list_bytes <= FIELDS_LIST_BYTES);
+
+    let detail = "x".repeat(4096);
+    let answer = FieldsAnswer {
+        fields: listed,
+        services: usize::MAX,
+        matched: usize::MAX,
+        truncated,
+        status: Status {
+            complete: false,
+            covered: Covered {
+                after: u32::MAX,
+                before: u32::MAX,
+            },
+            next: Some(Next {
+                v: u32::MAX,
+                op: "fields".to_string(),
+                query: "f".repeat(16),
+                at: None,
+                after: None,
+                before: u32::MAX,
+                files: usize::MAX,
+            }),
+            remaining: RemainingWire {
+                files: u64::MAX,
+                bytes: u64::MAX,
+            },
+            settled_before: u32::MAX,
+            searched: Vec::new(),
+            issues: vec![
+                Issue::SourceFailed {
+                    files: u64::MAX,
+                    detail: detail.clone(),
+                },
+                Issue::RemoteUnavailable {
+                    files: u64::MAX,
+                    detail: detail.clone(),
+                },
+                Issue::RemoteUnavailable {
+                    files: u64::MAX,
+                    detail: detail.clone(),
+                },
+                Issue::Budget { detail },
+            ],
+            took_ms: u64::MAX,
+        },
+    };
+    let bytes = serde_json::to_vec(&answer).unwrap().len();
+    eprintln!("the largest fields answer: {bytes} bytes (its list {list_bytes})");
+    assert!(
+        bytes < otel_bridge::IPC_MAX_MESSAGE_SIZE,
+        "{bytes} bytes do not fit the link"
+    );
+}
+
 // A question answered in parts: each part says what it covered and what
 // remains, its continuation is accepted, the parts join, and a file
 // spanning parts (cart's late record) is read by each part it reaches.
