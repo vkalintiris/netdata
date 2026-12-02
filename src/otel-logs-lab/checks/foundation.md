@@ -71,18 +71,18 @@ contents, also when features fill the slots.
    - The chart line briefly reads "waiting: the plugin is busy (attempt 1)" or "(attempt 2)", then
      counting, then done. The parts' retries do not all happen at the same moment.
 2. Open the same link with `fake=failing`.
-   - The first part arrives (a total is shown). Then the line reads "failed: The agent answered HTTP 500:
+   - The first part arrives (a total is shown). Then the line reads "failed: The agent answered with an error:
      simulated failure …" with a "Retry" button. The total from the first part stays. After a while it
      retries by itself.
 3. In the bottom panel, choose `failing`, then each "every call" kind in turn.
    - `unreachable`: "failed: The agent cannot be reached."
-   - `unauthorized`: "failed: The agent did not accept the token (HTTP 412): it may have expired." (the
+   - `unauthorized`: "failed: The agent did not accept the token of this page: it may have expired." (the
      real agent's answer to a token it does not accept); `no_token`: "failed: The agent asks for a token, and
-     none is configured (HTTP 412)."; `forbidden`: "failed: The agent did not accept the token (HTTP 403): it
-     may have expired."
-   - `handler`: "failed: The plugin could not answer (HTTP 500): function handler error: …", with "Retry" and
+     this page has none."; `forbidden`: "failed: The agent did not accept the token of this page: it may have
+     expired." No line names a status code.
+   - `handler`: "failed: The plugin could not answer: function handler error: …", with "Retry" and
      no retry by itself (the plugin's own error will not pass when asked again).
-   - `timeout`: "failed: The agent timed out waiting for the plugin (HTTP 504)."
+   - `timeout`: "failed: The agent timed out waiting for the plugin."
    - `not_json`: "failed: The agent answered with something that is not JSON."
    - `bad_request`: "failed: simulated refusal of the first condition (at /query/where/0)", with no retry
      by itself.
@@ -90,7 +90,7 @@ contents, also when features fill the slots.
 
 4. Open `BASE/__fake/counts?reset=1`, then `BASE/?v=1&probe=1&fake=failing&fail=http500&fakenow=1796020496789&range=1795761296-1796020497`,
    and wait 30 seconds.
-   - The list reads "failed: The agent answered HTTP 500 …" with Retry.
+   - The list reads "failed: The agent answered with an error …" with Retry.
    - `BASE/__fake/counts` shows `stats.first` at 5, and `rows` and `fields` at 5 or 6 (strict mode may add
      an aborted first request). After ten more seconds, the numbers have not grown: automatic retries stop
      after five attempts.

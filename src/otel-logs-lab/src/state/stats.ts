@@ -26,6 +26,10 @@
 //   buckets that left the sliding range are dropped whole, and values are not asked again.
 // - A values section may be counted again over another window (`refreshValues`, the fields panel's
 //   "Refresh counts" while live): its own request; the question and every other section stay as they are.
+// - With free text in the question, the list goes first: the list's search and the counts would scan the
+//   same files at once, and the rows a user looks for would come about twice as late. While a list is
+//   mounted, no request of such a question is sent until the list's search rests (`listRested`); the views
+//   say `afterList` meanwhile. Without free text, or without a list (the services view), nothing waits.
 
 import { createContext, createElement, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { ApiError, type Transport } from '../api/client';
@@ -121,6 +125,8 @@ export interface SectionView<T> {
   sharedWith: string[];
   /** Live: when the head was last replaced (page clock, ms) and the state of the head request; else `null`. */
   head: { at: number | null; state: PartState } | null;
+  /** The question has free text and its counts wait until the list's search rests. */
+  afterList: boolean;
   /**
    * Values counted again (`refreshValues`): the window asked, when that count completed (page clock, ms;
    * `null` while it runs) and its state; else `null`. Until it completes the view shows the earlier counts;
@@ -152,6 +158,7 @@ function pendingView<T>(question: string | null): SectionView<T> {
     settledBefore: null,
     hasMore: false,
     sharedWith: [],
+    afterList: false,
     head: null,
     refresh: null,
     stop: noop,
@@ -230,20 +237,40 @@ export interface QuestionTotal {
    * breakdown could not count are still in the total.
    */
   issues: Issue[];
+  /** The count waits until the list's search rests (free text in the question). */
+  afterList: boolean;
 }
 
 const NO_ISSUES: Issue[] = [];
-const pendingTotals = new Map<string | null, QuestionTotal>();
+const pendingTotals = new Map<string, QuestionTotal>();
 
-/** The total before anything is counted: one object per question. */
-function pendingTotal(question: string | null): QuestionTotal {
-  let t = pendingTotals.get(question);
+/** The total before anything is counted: one object per question (and whether it waits for the list). */
+function pendingTotal(question: string | null, afterList = false): QuestionTotal {
+  const k = JSON.stringify([question, afterList]);
+  let t = pendingTotals.get(k);
   if (!t) {
     if (pendingTotals.size > 16) pendingTotals.clear();
-    t = { question, state: { kind: question ? 'loading' : 'idle' }, total: null, window: null, covered: null, done: false, issues: NO_ISSUES };
-    pendingTotals.set(question, t);
+    t = { question, state: { kind: question ? 'loading' : 'idle' }, total: null, window: null, covered: null, done: false, issues: NO_ISSUES, afterList };
+    pendingTotals.set(k, t);
   }
   return t;
+}
+
+/**
+ * The list's search rests: a full page or the end (complete, incomplete), a pause (the 20-second rule, or
+ * stopped), or a failure. Loading, counting on and busy do not.
+ */
+export function searchRests(state: PartState): boolean {
+  switch (state.kind) {
+    case 'complete':
+    case 'incomplete':
+    case 'failed':
+      return true;
+    case 'counting':
+      return state.waiting !== null;
+    default:
+      return false;
+  }
 }
 
 export interface CoordinatorOptions {
@@ -277,8 +304,14 @@ export class StatsCoordinator {
       refresh: Refresh | null;
       refreshSnap: PartsSnapshot<StatsAcc> | null;
       refreshAt: number | null;
+      held: boolean;
+      registered: boolean;
     }
   >();
+  /** Lists mounted now (`listMounted`); with none, nothing waits for a list. */
+  private lists = 0;
+  /** The question whose list search has rested (`listRested`). */
+  private rested: string | null = null;
   private refreshes: Refresh[] = [];
   /** Live: the range the last `refreshHead` slid to, `[to − rangeSeconds, to)`; `null` before. */
   private slid: Window | null = null;
@@ -343,6 +376,9 @@ export class StatsCoordinator {
     const refresh = this.refreshOf(key);
     const refreshSnap = refresh ? refresh.runner.getSnapshot() : null;
     const refreshAt = refresh?.at ?? null;
+    const held = this.held();
+    // A view read before its section registered says no question; registering must not keep that one.
+    const registered = this.registered.has(key);
     const cached = this.views.get(key);
     if (
       cached &&
@@ -353,17 +389,49 @@ export class StatsCoordinator {
       cached.slide === slide &&
       cached.refresh === refresh &&
       cached.refreshSnap === refreshSnap &&
-      cached.refreshAt === refreshAt
+      cached.refreshAt === refreshAt &&
+      cached.held === held &&
+      cached.registered === registered
     )
       return cached.view as SectionView<T>;
-    const view = group && snap ? this.makeView(key, group, snap, refresh) : pendingView(this.registered.has(key) ? this.question : null);
-    this.views.set(key, { snap, group, question: this.question, view, headSnap, slide, refresh, refreshSnap, refreshAt });
+    let view: SectionView<unknown>;
+    if (group && snap) view = this.makeView(key, group, snap, refresh);
+    else {
+      const question = registered ? this.question : null;
+      view = question !== null && held ? { ...pendingView(question), afterList: true } : pendingView(question);
+    }
+    this.views.set(key, { snap, group, question: this.question, view, headSnap, slide, refresh, refreshSnap, refreshAt, held, registered });
     return view as SectionView<T>;
   }
 
   /** The sections of each request in flight or done, for diagnostics and tests. */
   requests(): string[][] {
     return this.groups.map((g) => g.sections.slice());
+  }
+
+  /** A list is on the page (its counts may wait for it); returns the removal. */
+  listMounted(): () => void {
+    this.lists++;
+    this.requestFlush();
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      this.lists--;
+      this.requestFlush();
+    };
+  }
+
+  /** The list's search for `question` (`questionKeyOf`) rests: the counts of that question may start. */
+  listRested(question: string): void {
+    if (this.rested === question) return;
+    this.rested = question;
+    if (question === this.question) this.requestFlush();
+  }
+
+  /** The current question's counts wait for the list (free text, a list mounted, its search not at rest). */
+  held(): boolean {
+    return !!this.query?.text?.value && this.lists > 0 && this.rested !== this.question;
   }
 
   /**
@@ -382,7 +450,7 @@ export class StatsCoordinator {
     const pending: Promise<number>[] = [];
     for (const g of this.groups) if (g.head && !g.head.settled) pending.push(g.head.done);
     if (pending.length > 0) return { skipped: true, settled: longest(pending) };
-    if (!this.query) return { skipped: false, settled: longest([]) };
+    if (!this.query || this.held()) return { skipped: false, settled: longest([]) };
     this.slid = { after: to - rangeSeconds, before: to };
     for (const g of this.groups) {
       if (g.timeline === null || g.clash) continue;
@@ -413,7 +481,7 @@ export class StatsCoordinator {
    */
   refreshValues(keys: string | readonly string[], window?: Window): void {
     const q = this.query;
-    if (!q) return;
+    if (!q || this.held()) return;
     const w = window ?? this.slid ?? { after: q.after, before: q.before };
     const sections: string[] = [];
     for (const k of typeof keys === 'string' ? [keys] : keys) {
@@ -442,23 +510,24 @@ export class StatsCoordinator {
   total(): QuestionTotal {
     const key = this.totalKey();
     const view = key ? this.view<TimelineAnswer>(key) : null;
+    const held = this.held();
     const c = this.totalCache;
-    if (c && c.view === view && c.question === this.question) return c.total;
+    if (c && c.view === view && c.question === this.question && c.held === held) return c.total;
     let total: QuestionTotal;
-    if (!view || view.question === null) total = pendingTotal(this.question);
+    if (!view || view.question === null) total = pendingTotal(this.question, held && view !== null);
     else {
       const done = view.state.kind === 'complete' || view.state.kind === 'incomplete';
       const sum = view.data && (view.parts > 0 || view.head?.at) ? view.data.buckets.reduce((n, b) => n + b.count, 0) : null;
       // Records the breakdown could not count are still counted: they leave the total exact.
       const issues = view.issues.filter((i) => i.kind !== 'uncounted');
       const state = issues.length === view.issues.length ? view.state : sectionState(view.state, issues);
-      total = { question: view.question, state, total: sum, window: view.window, covered: view.covered, done, issues };
+      total = { question: view.question, state, total: sum, window: view.window, covered: view.covered, done, issues, afterList: view.afterList };
     }
-    this.totalCache = { view, question: this.question, total };
+    this.totalCache = { view, question: this.question, total, held };
     return total;
   }
 
-  private totalCache: { view: SectionView<TimelineAnswer> | null; question: string | null; total: QuestionTotal } | null = null;
+  private totalCache: { view: SectionView<TimelineAnswer> | null; question: string | null; total: QuestionTotal; held: boolean } | null = null;
 
   /** `total()` bound, for `useSyncExternalStore`. */
   totalSnapshot = (): QuestionTotal => this.total();
@@ -512,6 +581,7 @@ export class StatsCoordinator {
     this.groups = this.groups.filter((g) => g.sections.some(needed));
     for (const r of this.refreshes) r.sections = r.sections.filter((sk) => this.registered.has(sk));
     this.pruneRefreshes();
+    if (this.held()) return this.emit();
 
     const served = new Set(this.groups.flatMap((g) => g.sections));
     const waiting = [...this.registered.keys()].filter((k) => needed(k) && !served.has(k)).sort();
@@ -739,6 +809,7 @@ export class StatsCoordinator {
       settledBefore: snap.settledBefore,
       hasMore: snap.hasMore,
       sharedWith: group.sections.filter((s) => s !== TOTAL),
+      afterList: false,
       head,
       refresh: null,
       stop: () => runner.stop(),
@@ -847,6 +918,20 @@ function longest(times: Promise<number>[]): Promise<{ usedMs: number }> {
     for (const x of xs) if (x > usedMs) usedMs = x;
     return { usedMs };
   });
+}
+
+/**
+ * The list's part of "the list goes first": while mounted, the counts of a question with free text wait
+ * until `rested` is true for that question. Without a `StatsProvider` above (a list alone in a test) it does
+ * nothing.
+ */
+export function useListGoesFirst(query: Query, rested: boolean): void {
+  const c = useContext(CoordinatorContext);
+  const question = questionKeyOf(query);
+  useEffect(() => (c ? c.listMounted() : undefined), [c]);
+  useEffect(() => {
+    if (c && rested) c.listRested(question);
+  }, [c, rested, question]);
 }
 
 /** The page's coordinator, for live mode's `refreshHead`. */

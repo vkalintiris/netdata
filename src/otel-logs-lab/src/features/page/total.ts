@@ -26,5 +26,5 @@ export function useStableQuestionTotal(): QuestionTotal {
     return t;
   };
   const t = useSyncExternalStore(c.subscribe, read, read);
-  return t.question === question ? t : { question, state: { kind: 'loading' }, total: null, window: null, covered: null, done: false, issues: [] };
+  return t.question === question ? t : { question, state: { kind: 'loading' }, total: null, window: null, covered: null, done: false, issues: [], afterList: false };
 }

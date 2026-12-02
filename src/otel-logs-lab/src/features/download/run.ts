@@ -209,19 +209,37 @@ function aborted(signal: AbortSignal): Promise<void> {
   });
 }
 
+export interface TimeLeft {
+  ms: number;
+  /** Judged from the part of the range walked, not from a known count. */
+  rough: boolean;
+  /** The ceiling the file will stop at, when the records go beyond the first one reached; else `null`. */
+  stopsAt: { which: 'rows' | 'bytes'; rows: number } | null;
+}
+
 /**
- * The time left, honestly: from the rows still to write at the rate so far when the count is known (the
- * total, or the ceiling when it is lower); else from the part of the window still to walk at the rate so
- * far, which is rougher (`rough`). `null` before two pages or when nothing is known.
+ * The time left, honestly, toward whichever comes first: the end of the matching records, the row ceiling,
+ * or the byte ceiling (in rows, from the bytes written per row so far). The records to come are the count
+ * when it is known; else the rows so far scaled by the part of the window still to walk, which is rougher
+ * (`rough`). `null` before two pages or when nothing is known.
  */
-export function timeLeft(p: Progress, spec: Pick<DownloadSpec, 'query' | 'total'>, ceiling: Ceiling): { ms: number; rough: boolean } | null {
+export function timeLeft(p: Progress, spec: Pick<DownloadSpec, 'query' | 'total'>, ceiling: Ceiling): TimeLeft | null {
   if (p.pages < 2 || p.activeMs <= 0) return null;
-  if (spec.total !== null && p.rows > 0) {
-    const goal = Math.min(spec.total, ceiling.rows);
-    return { ms: (Math.max(0, goal - p.rows) * p.activeMs) / p.rows, rough: false };
+  let goal: number;
+  let rough = false;
+  if (spec.total !== null && p.rows > 0) goal = spec.total;
+  else {
+    const span = spec.query.before - spec.query.after;
+    const walked = p.covered ? p.covered.before - p.covered.after : 0;
+    if (walked <= 0 || span <= 0) return null;
+    // Nothing written yet: no rate of rows, only of the range.
+    if (p.rows === 0) return { ms: (Math.max(0, span - walked) * p.activeMs) / walked, rough: true, stopsAt: null };
+    goal = (p.rows * span) / walked;
+    rough = true;
   }
-  const span = spec.query.before - spec.query.after;
-  const walked = p.covered ? p.covered.before - p.covered.after : 0;
-  if (walked <= 0 || span <= 0) return null;
-  return { ms: (Math.max(0, span - walked) * p.activeMs) / walked, rough: true };
+  const byBytes = Math.floor(ceiling.bytes / (p.bytes / p.rows));
+  const cap = Math.min(ceiling.rows, byBytes);
+  const stopsAt = goal > cap ? { which: byBytes < ceiling.rows ? ('bytes' as const) : ('rows' as const), rows: cap } : null;
+  const target = stopsAt ? cap : goal;
+  return { ms: (Math.max(0, target - p.rows) * p.activeMs) / p.rows, rough, stopsAt };
 }

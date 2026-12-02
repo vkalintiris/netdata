@@ -273,7 +273,7 @@ function Status({ state, controller }: { state: Exclude<DownloadState, { kind: '
       </p>
       {running ? (
         <p className="text-xs text-muted" data-testid="download-left">
-          {paused ? 'Paused before the next page. What was written stays; the file stays open.' : leftWordsOf(left)}
+          {paused ? 'Paused before the next page. What was written stays; the file stays open.' : leftWordsOf(left, p, state.sink.kind)}
         </p>
       ) : null}
       {running && waiting && !paused ? (

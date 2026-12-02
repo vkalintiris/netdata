@@ -191,8 +191,8 @@ whole (`document.scrollingElement.scrollTop` stays 0).
    list loads it; if it shows at once, close it, reload, and open the link before the list answers).
    - "The agent is busy; asking again (attempt 1)…", then the record.
 2. Open `BASE/?v=1&fake=failing&fail=http500&R3&rec=<the same id>&lv=around&around=service:<the same id>`.
-   - The panel reads "Could not load the record (… HTTP 500 …); trying again (attempt N)…", then "Could not
-     load the record: … HTTP 500 …" with "Retry"; the view says the same of the record it is around. No
+   - The panel reads "Could not load the record (… answered with an error …); trying again (attempt N)…", then "Could not
+     load the record: … answered with an error …" with "Retry"; the view says the same of the record it is around. No
      earlier record's fields show.
 3. In the view with `fake=slow`, each side reads "loading older lines…" for a second, then the lines.
 

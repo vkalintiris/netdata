@@ -2,8 +2,8 @@
 // the crossing of owners stays visible and in one place. An action that writes several owners writes them
 // as one history step (`AddressStore.setMany`).
 
-import type { Condition, NanosText } from '../api/wire';
-import { PARAM_NAMES, PARAMS, paramEquals, type Address, type Owner, type Range } from './address';
+import { nanosToSeconds, parseNanos, type Condition, type NanosText } from '../api/wire';
+import { encodeAddress, linkAddress, PARAM_NAMES, PARAMS, paramEquals, type Address, type Owner, type Range } from './address';
 import { combineConditions, onlyThis, replaceCondition, type Combination } from './query';
 import { addressStore, type ManyPatch } from './store';
 
@@ -104,6 +104,14 @@ export function showServiceLogs(service: string | null): void {
   s.setMany({ frame: { main: 'logs' }, query: { w: onlyThis(s.get().address.w, SERVICE_KEY, service) } });
 }
 
+/**
+ * The free text is searched in every field, not only the body (a body search that found nothing: an id is
+ * more often in an attribute). The scope is the query bar's `qs`; one history step.
+ */
+export function searchAllFields(): void {
+  addressStore().setMany({ query: { qs: 'all' } });
+}
+
 /** Switches the main area between the logs and services at a glance (replaces the step). */
 export function showView(main: Address['main']): void {
   addressStore().set('frame', { main });
@@ -162,8 +170,26 @@ export function closeListViewAddingCondition(condition: Condition, how: 'combine
  * the shared address (absolute range) with `rec` and `anchor=t:<ns>`.
  */
 export function recordLink(id: string, t: NanosText): string {
-  const patch: Partial<Address> = { rec: id, anchor: `t:${t}` };
-  return addressStore().linkWith(patch);
+  const s = addressStore().get();
+  return encodeAddress(recordLinkAddress(s.address, s.resolvedAt, { id, t }), s.unknown);
+}
+
+/** The range a link gives a record outside the page's window: an hour on each side of it. */
+export const LINK_MARGIN = 3600;
+
+/**
+ * The address to share: the range made absolute and the list anchored at the record's time (so the list
+ * opens around it, also when the record is gone; design 3.7). When the record is outside the page's window
+ * (opened from a link, from the view around a record, or arrived while live slid the window past the
+ * question's), the range becomes an hour on each side of it.
+ */
+export function recordLinkAddress(a: Address, resolvedAtMs: number, row: { id: string; t: NanosText }): Address {
+  const linked = linkAddress({ ...a, rec: row.id }, resolvedAtMs, `t:${row.t}`);
+  const s = nanosToSeconds(parseNanos(row.t));
+  const r = linked.range;
+  if (r.kind === 'absolute' && (s < r.after || s >= r.before))
+    return { ...linked, range: { kind: 'absolute', after: s - LINK_MARGIN, before: s + LINK_MARGIN + 1 } };
+  return linked;
 }
 
 // ---------------------------------------------------------------------------

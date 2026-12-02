@@ -239,6 +239,22 @@ describe('the table', () => {
   });
 });
 
+describe('the table, its message column', () => {
+  it('shows the message by the list rule: a map body msg leaf, else its pairs, never "no value"', async () => {
+    await open({ range: '6h', view: 'table' });
+    await until(() => loaded().length > 0, 'rows');
+    expect($$('[role="columnheader"]').map((h) => h.querySelector('[data-truncate]')?.textContent ?? h.textContent)).toEqual(['time', 'level', 'service.name', 'message']);
+    const withMsg = loaded().find((r) => r.row.body === undefined && r.row.fields.some(([k]) => k === 'body.msg'));
+    const pairsOnly = loaded().find((r) => r.row.body === undefined && r.row.fields.some(([k]) => k === 'body.summary'));
+    expect(withMsg && pairsOnly).toBeTruthy();
+    const msg = withMsg!.row.fields.find(([k]) => k === 'body.msg')![1];
+    expect($(`[data-row-id="${withMsg!.row.id}"] [data-path="body.msg"]`)!.textContent).toBe(msg);
+    const cells = $(`[data-row-id="${pairsOnly!.row.id}"]`)!;
+    expect(cells.textContent).not.toContain('no value');
+    expect(cells.querySelector('[data-path="body.summary"]')).not.toBeNull();
+  });
+});
+
 describe('loading', () => {
   it('asks the next page by more() near the end, and publishes the rows in page order', async () => {
     await open({ range: '1h' });
@@ -283,11 +299,32 @@ describe('loading', () => {
     expect([...$('[data-testid="list-edge-bottom"]')!.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Continue']);
   });
 
+  it('offers "Search all fields" when a body search ends or pauses with nothing found; one history step', async () => {
+    await open({ range: '1h', q: 'no such text anywhere zq' });
+    await until(() => $('[data-testid="list-search-all"]') !== null, 'the offer');
+    expect($('[data-testid="list-search-all"]')!.textContent).toBe('The text was searched in the body only.Search all fields');
+    const before = window.history.length;
+    await act(async () => $('[data-testid="list-search-all"] button')!.click());
+    expect(addressStore().get().address.qs).toBe('all');
+    expect(window.history.length).toBe(before + 1);
+    await until(() => $('[data-testid="list-edge-bottom"]')?.dataset.state !== 'loading', 'the new search');
+    await until(() => loaded().length > 0 || /No records match/.test(scroller().textContent ?? ''), 'the all-fields answer');
+    // Already over all fields: nothing to offer.
+    expect($('[data-testid="list-search-all"]')).toBeNull();
+  });
+
+  it('offers "Search all fields" under a paused body search with nothing found', async () => {
+    ctx = { ...ctx, scenario: 'long' };
+    await open({ range: '90d', q: 'no such text anywhere zq' });
+    await until(() => $('[data-testid="list-edge-bottom"]')?.textContent?.includes('Continue') ?? false, 'the pause', 15000);
+    expect($('[data-testid="list-search-all"]')!.textContent).toBe('Nothing found in the body so far.Search all fields');
+  }, 20000);
+
   it('shows a failure with retry', async () => {
     ctx = { ...ctx, scenario: 'failing', fail: 'http500' };
     await open({ range: '1h' });
     await until(() => $('[data-testid="list-edge-bottom"]')?.dataset.state === 'failed', 'the failure');
-    expect($('[data-testid="list-edge-bottom"]')!.textContent).toMatch(/Could not load rows: The agent answered HTTP 500.*Retry/);
+    expect($('[data-testid="list-edge-bottom"]')!.textContent).toMatch(/Could not load rows: The agent answered with an error.*Retry/);
     expect(loaded()).toEqual([]);
   });
 });
@@ -471,7 +508,7 @@ describe('the second visit', () => {
     ctx = { ...ctx, scenario: 'failing', fail: 'http500' };
     await act(async () => addressStore().set('time', { range: { kind: 'absolute', after: NOW_S - 3500, before: NOW_S + 101 } }));
     await until(() => $('[data-testid="list-edge-top"]')?.dataset.state === 'stale', 'the stale line');
-    expect($('[data-testid="list-edge-top"]')!.textContent).toMatch(/^As of .+: could not refresh\. The agent answered HTTP 500.*Retry$/);
+    expect($('[data-testid="list-edge-top"]')!.textContent).toMatch(/^As of .+: could not refresh\. The agent answered with an error.*Retry$/);
     expect(loaded().map((r) => r.row.id)).toEqual(held);
     // A changed question never shows the old rows.
     await act(async () => addressStore().set('query', { q: 'cart' }));

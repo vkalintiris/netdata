@@ -13,7 +13,7 @@ import { precisionAmong, zoneLabel } from '../../lib/time';
 import { mergeIssues } from '../../api/parts';
 import { plural, scopedIssueLines } from '../../lib/coverage';
 import { SERVICE_KEY, rowText, valuesOrNone, type CopyShape } from '../../lib/row';
-import { openListAt, openRecord } from '../../state/actions';
+import { openListAt, openRecord, searchAllFields } from '../../state/actions';
 import { useShortcuts, type Shortcut } from '../../state/keys';
 import { announce } from '../../state/announce';
 import { rowsStore } from '../../state/rows';
@@ -547,6 +547,10 @@ export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
     if (ownFailure) announce(ownFailure);
   }, [ownFailure]);
   const empty = !stale && rows.length === 0 && session.window.ends.bottom && isAtRest(bottom.state) && session.window.ends.top;
+  // A body search that ended or paused with nothing found: an id is more often in an attribute.
+  const text = session.query.text;
+  const pausedEmpty = !stale && rows.length === 0 && bottom.state.kind === 'counting' && bottom.state.waiting !== null;
+  const offerAll = !!text && text.value !== '' && text.scope === 'body' && (empty || pausedEmpty);
   const anchorNote = session.anchorGone ? 'The record of this link no longer exists; the list opens where it was.' : ls.note;
   const firstMs = rows[0] ? Number(parseNanos(rows[0].row.t) / 1_000_000n) : session.query.before * 1000;
 
@@ -613,7 +617,15 @@ export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
         data-testid="list-scroller"
       >
         {table ? <TableHeader cols={cols} defaults={defaults} onRemove={(c) => ls.setOwn({ cols: ls.cols.filter((x) => x !== c) })} /> : null}
-        {empty ? <p className="px-3 py-4 text-muted">No records match in this range.</p> : null}
+        {empty ? <p className="px-3 pt-4 text-muted">No records match in this range.</p> : null}
+        {offerAll ? (
+          <p className="flex flex-wrap items-center gap-2 px-3 pt-2 text-muted" data-testid="list-search-all">
+            {empty ? 'The text was searched in the body only.' : 'Nothing found in the body so far.'}
+            <button type="button" className="rounded border border-line px-1.5 leading-5 text-fg" onClick={searchAllFields}>
+              Search all fields
+            </button>
+          </p>
+        ) : null}
         <div style={{ height: virtualizer.getTotalSize() - scrollMargin, position: 'relative', minWidth: table ? 'max-content' : undefined }}>
           {items.map((it) => {
             const lr = rows[it.index]!;

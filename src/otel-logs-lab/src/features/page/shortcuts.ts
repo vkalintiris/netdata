@@ -8,12 +8,12 @@ export type PageAction =
   | 'help'
   | 'text'
   | 'region:bar'
-  | 'region:query'
   | 'region:chart'
   | 'region:fields'
   | 'region:list'
   | 'region:record'
   | 'view'
+  | 'condition'
   | 'saved'
   | 'link';
 
@@ -26,7 +26,7 @@ export const PAGE_SHORTCUTS: readonly PageShortcut[] = [
   { keys: ['?'], label: 'Show the shortcuts', scope: 'page', action: 'help' },
   { keys: ['/'], label: 'Search the text (the free-text box)', scope: 'page', action: 'text' },
   { keys: ['b'], label: 'Go to the bar of time and actions', scope: 'page', action: 'region:bar' },
-  { keys: ['q'], label: 'Go to the query bar', scope: 'page', action: 'region:query' },
+  { keys: ['q'], label: 'Write a condition (the condition box of the query bar)', scope: 'page', action: 'condition' },
   { keys: ['c'], label: 'Go to the chart', scope: 'page', action: 'region:chart' },
   { keys: ['f'], label: 'Go to the fields (on a narrow window: open or close the drawer)', scope: 'page', action: 'region:fields' },
   { keys: ['l'], label: 'Go to the list', scope: 'page', action: 'region:list' },

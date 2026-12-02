@@ -20,7 +20,7 @@ import { useQuery } from '../../state/query';
 import type { LoadedRow } from '../../state/rows';
 import { useAddressParams } from '../../state/store';
 import { linesCondition, replacedCondition } from './actions';
-import { groupRows, PatternCache, type PatternGroup } from './group';
+import { groupingNote, groupRows, PatternCache, type PatternGroup } from './group';
 import { fixedText } from './pattern';
 import { MAX_SAMPLE, useSample, type Sample } from './sample';
 
@@ -50,6 +50,7 @@ export function SimilarView() {
   // One cache per question: ids of another question are not worth keeping.
   const cache = useMemo(() => new PatternCache(), [query, order]); // eslint-disable-line react-hooks/exhaustive-deps
   const grouping = useMemo(() => groupRows(rows, cache), [rows, cache]);
+  const note = groupingNote(grouping);
   const byId = useMemo(() => new Map(rows.map((r) => [r.row.id, r])), [rows]);
   const [selected, setSelected] = useState<string | null>(null);
   const chosen = selected === null ? null : (grouping.groups.find((g) => g.pattern === selected) ?? null);
@@ -81,6 +82,11 @@ export function SimilarView() {
         placeholders. The message is a text body, or the body&apos;s field named message, msg or text; a record without one is
         grouped by the names of its fields.
       </p>
+      {note ? (
+        <p className="text-xs" data-testid="similar-note">
+          {note}
+        </p>
+      ) : null}
       {n > 0 ? <GroupList groups={grouping.groups} total={n} zone={zone} selected={selected} onSelect={setSelected} /> : null}
       {chosen ? (
         <GroupRows group={chosen} total={n} zone={zone} byId={byId} where={w} onClose={() => setSelected(null)} />

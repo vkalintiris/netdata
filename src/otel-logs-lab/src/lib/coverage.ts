@@ -102,10 +102,16 @@ export interface ProgressInput {
   hasData: boolean;
   /** "counted" by default; "searched" for the list's search for rare rows. */
   verb?: string;
+  /** The count waits until the list's search rests (free text in the question; `state/stats.ts`). */
+  afterList?: boolean;
 }
 
+/** The line of a count that waits for the list's search (free text in the question). */
+export const AFTER_LIST_WORDS = 'Counting after the list';
+
 /** The line under a part that loads in pieces: "counted the newest 12 of 90 days; about 40 s left". */
-export function progressWords({ state, window, covered, estimateMs, hasData, verb = 'counted' }: ProgressInput): string {
+export function progressWords({ state, window, covered, estimateMs, hasData, verb = 'counted', afterList = false }: ProgressInput): string {
+  if (afterList && state.kind === 'loading') return AFTER_LIST_WORDS;
   const so = coverageWords(window, covered, verb);
   const left = estimateMs !== null ? `; ${leftWords(estimateMs)}` : '';
   switch (state.kind) {

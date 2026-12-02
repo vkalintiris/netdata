@@ -2,9 +2,8 @@
 // the filter of the panel's search box, the facts in words, and the link to the record.
 
 import type { ApiFailure } from '../../api/client';
-import { linkAddress, type Address } from '../../state/address';
 import { shortName } from '../../lib/fieldpath';
-import { nanosToSeconds, parseNanos, type Pair, type Resource, type Row, type Scope, type TimeSource } from '../../api/wire';
+import { type Pair, type Resource, type Row, type Scope, type TimeSource } from '../../api/wire';
 import { levelOfNumber, levelOfText } from '../../lib/level';
 
 // ---------------------------------------------------------------------------
@@ -197,22 +196,8 @@ export function bytesText(n: number): string {
 // ---------------------------------------------------------------------------
 // A link to this record
 
-/** The range a link gives a record outside the page's window: an hour on each side of it. */
-export const LINK_MARGIN = 3600;
-
-/**
- * The address to share: the range made absolute and the list anchored at the record's time (so the list
- * opens around it, also when the record is gone; design 3.7). When the record is outside the page's window
- * (opened from a link or from the view around a record), the range becomes an hour on each side of it.
- */
-export function recordLinkAddress(a: Address, resolvedAtMs: number, row: Row): Address {
-  const linked = linkAddress({ ...a, rec: row.id }, resolvedAtMs, `t:${row.t}`);
-  const s = nanosToSeconds(parseNanos(row.t));
-  const r = linked.range;
-  if (r.kind === 'absolute' && (s < r.after || s >= r.before))
-    return { ...linked, range: { kind: 'absolute', after: s - LINK_MARGIN, before: s + LINK_MARGIN + 1 } };
-  return linked;
-}
+// The rule lives with the shared action (`recordLink`), so that every link to a record follows it.
+export { LINK_MARGIN, recordLinkAddress } from '../../state/actions';
 
 /**
  * The words for a record that failed because its id is not one the agent can read (`invalid_id`): a link
