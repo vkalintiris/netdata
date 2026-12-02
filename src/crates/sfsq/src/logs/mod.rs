@@ -60,6 +60,9 @@
 //! - suggest — the completion of one key's values for the new `suggest`
 //!   operation ([`SuggestWalk`]): the traces engine's suggestion mechanism
 //!   with the logs rule for matching and order. Not used by [`run`].
+//! - fields — the field names of the new `fields` operation
+//!   ([`tally_fields`]): every file's names from its metadata, on the worker
+//!   pool. Not used by [`run`].
 //! - record — one record by its identity, whole ([`read_record`]), for the
 //!   new `record` operation. Not used by [`run`].
 //! - identity — [`RecordId`]: a record's identity, stable from a WAL's tail
@@ -81,6 +84,7 @@ mod aggregate;
 mod cursor;
 mod engine;
 mod evaluate;
+mod fields;
 mod fileset;
 mod filter;
 mod identity;
@@ -99,9 +103,10 @@ mod workers;
 pub use aggregate::LogsShard;
 pub use cursor::{Cursor, Part};
 pub use engine::{LogSource, SfstCandidate, Source, WalTail, run};
+pub use fields::{FieldsError, FieldsTally, TalliedField, read_fields, tally_fields};
 pub use fileset::{
     FileDesc, FileField, FileKind, FileSource, IndexedPart, ReadFieldsError, Remaining, Selection,
-    TailPart, files_for_budget, read_fields, select_newest,
+    TailPart, files_for_budget, select_newest,
 };
 pub use filter::{
     Answered, At, Condition, ConditionMatch, FilterError, FilterErrorCode, FilterEvalError,
@@ -122,3 +127,4 @@ pub use stats::{
 };
 pub use suggest::{SuggestError, SuggestWalk, SuggestedValue, Suggestions, suggest_levels};
 pub use wal_scan::{FlattenedScanError, RowColumns, WalScan};
+pub use workers::worker_threads;
