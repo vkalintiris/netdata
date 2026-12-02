@@ -3,7 +3,8 @@
 // identity, so patterns are remembered per id: a publish that adds a page computes only the new rows.
 
 import { LEVELS, parseNanos, type Level } from '../../api/wire';
-import { serviceOf } from '../../lib/row';
+import { messageOf, serviceOf } from '../../lib/row';
+import { num } from '../../lib/coverage';
 import type { LoadedRow } from '../../state/rows';
 import { patternOfRow } from './pattern';
 
@@ -110,6 +111,31 @@ export function groupRows(rows: readonly LoadedRow[], cache: PatternCache = new 
   }
   groups.sort((x, y) => y.count - x.count || (x.pattern < y.pattern ? -1 : x.pattern > y.pattern ? 1 : 0));
   return { total, groups };
+}
+
+/**
+ * One sentence that says what the patterns group, when more than half of them are the field names of records
+ * without a message, or hold a single line (seen on map bodies: the shapes of events, one pattern per post).
+ * `null` otherwise, and with fewer than four patterns, where the list says it plainly.
+ */
+export function groupingNote(g: Grouping): string | null {
+  const n = g.groups.length;
+  if (n < 4) return null;
+  let fields = 0;
+  let single = 0;
+  for (const p of g.groups) {
+    const f = messageOf(p.example.row) === null;
+    const s = p.count === 1;
+    // Counted once: a single line without a message is a shape of fields.
+    if (f) fields++;
+    else if (s) single++;
+  }
+  if ((fields + single) * 2 <= n) return null;
+  const of = (k: number) => `${num(k)} of the ${num(n)} patterns`;
+  const fieldsWords = 'are the field names of records without a message (the shape of an event)';
+  if (fields > 0 && single > 0) return `These lines repeat few messages: ${of(fields)} ${fieldsWords}, and ${num(single)} more hold a single line.`;
+  if (fields > 0) return `These lines repeat few messages: ${of(fields)} ${fieldsWords}.`;
+  return `These lines repeat few messages: ${of(single)} hold a single line.`;
 }
 
 function compareService(a: string | null, b: string | null): number {

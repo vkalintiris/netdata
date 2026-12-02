@@ -4,7 +4,7 @@
 
 import type { PartState } from '../../api/parts';
 import type { Issue, Window } from '../../api/wire';
-import { pauseWords, progressWords, scopedIssueWords, type IssueScope } from '../../lib/coverage';
+import { AFTER_LIST_WORDS, pauseWords, progressWords, scopedIssueWords, type IssueScope } from '../../lib/coverage';
 
 export interface StatusView {
   state: PartState;
@@ -12,6 +12,8 @@ export interface StatusView {
   covered: Window | null;
   estimateMs: number | null;
   issues: Issue[];
+  /** The count waits until the list's search rests (free text in the question). */
+  afterList?: boolean;
   stop(): void;
   continue(): void;
   retry(): void;
@@ -68,6 +70,10 @@ export function PartStatus({
     case 'idle':
       break;
     case 'loading':
+      if (view.afterList) {
+        words = AFTER_LIST_WORDS;
+        break;
+      }
       words = verb === 'counted' && progress ? progress : 'loading…';
       action = { label: 'Stop', run: view.stop };
       break;

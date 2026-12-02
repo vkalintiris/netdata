@@ -1,0 +1,366 @@
+{
+ "name": "live-stats-head",
+ "agent": "live",
+ "op": "stats",
+ "shows": "The head count of live mode: the last two minutes by service in 10-second buckets, while records arrive.",
+ "exchanges": [
+  {
+   "request": {
+    "op": "stats",
+    "query": {
+     "after": 1796190616,
+     "before": 1796190737,
+     "where": []
+    },
+    "timeline": {
+     "step": 10,
+     "origin": 1796190616,
+     "by": "resource.attributes.service.name"
+    }
+   },
+   "http": 200,
+   "ms": 42,
+   "answer": {
+    "timeline": {
+     "step": 10,
+     "origin": 1796190616,
+     "by": "resource.attributes.service.name",
+     "buckets": [
+      {
+       "start": 1796190622,
+       "end": 1796190626,
+       "count": 33793,
+       "by": [
+        [
+         "ripe-ris-live",
+         17117
+        ],
+        [
+         "certstream",
+         15207
+        ],
+        [
+         "bluesky-jetstream",
+         1469
+        ]
+       ]
+      },
+      {
+       "start": 1796190626,
+       "end": 1796190636,
+       "count": 97169,
+       "by": [
+        [
+         "ripe-ris-live",
+         55067
+        ],
+        [
+         "certstream",
+         39180
+        ],
+        [
+         "bluesky-jetstream",
+         2922
+        ]
+       ]
+      },
+      {
+       "start": 1796190636,
+       "end": 1796190646,
+       "count": 99521,
+       "by": [
+        [
+         "ripe-ris-live",
+         45850
+        ],
+        [
+         "certstream",
+         49600
+        ],
+        [
+         "bluesky-jetstream",
+         4071
+        ]
+       ]
+      },
+      {
+       "start": 1796190646,
+       "end": 1796190656,
+       "count": 107908,
+       "by": [
+        [
+         "ripe-ris-live",
+         56813
+        ],
+        [
+         "certstream",
+         48003
+        ],
+        [
+         "bluesky-jetstream",
+         3092
+        ]
+       ]
+      },
+      {
+       "start": 1796190656,
+       "end": 1796190666,
+       "count": 96405,
+       "by": [
+        [
+         "ripe-ris-live",
+         37801
+        ],
+        [
+         "certstream",
+         55448
+        ],
+        [
+         "bluesky-jetstream",
+         3156
+        ]
+       ]
+      },
+      {
+       "start": 1796190666,
+       "end": 1796190676,
+       "count": 96610,
+       "by": [
+        [
+         "ripe-ris-live",
+         36978
+        ],
+        [
+         "certstream",
+         56469
+        ],
+        [
+         "bluesky-jetstream",
+         3163
+        ]
+       ]
+      },
+      {
+       "start": 1796190676,
+       "end": 1796190686,
+       "count": 89817,
+       "by": [
+        [
+         "ripe-ris-live",
+         44608
+        ],
+        [
+         "certstream",
+         41505
+        ],
+        [
+         "bluesky-jetstream",
+         3704
+        ]
+       ]
+      },
+      {
+       "start": 1796190686,
+       "end": 1796190696,
+       "count": 83348,
+       "by": [
+        [
+         "ripe-ris-live",
+         44596
+        ],
+        [
+         "certstream",
+         35283
+        ],
+        [
+         "bluesky-jetstream",
+         3469
+        ]
+       ]
+      },
+      {
+       "start": 1796190696,
+       "end": 1796190706,
+       "count": 84077,
+       "by": [
+        [
+         "ripe-ris-live",
+         46320
+        ],
+        [
+         "certstream",
+         34397
+        ],
+        [
+         "bluesky-jetstream",
+         3360
+        ]
+       ]
+      },
+      {
+       "start": 1796190706,
+       "end": 1796190716,
+       "count": 93064,
+       "by": [
+        [
+         "ripe-ris-live",
+         54951
+        ],
+        [
+         "certstream",
+         33769
+        ],
+        [
+         "bluesky-jetstream",
+         4344
+        ]
+       ]
+      },
+      {
+       "start": 1796190716,
+       "end": 1796190726,
+       "count": 87056,
+       "by": [
+        [
+         "ripe-ris-live",
+         52262
+        ],
+        [
+         "certstream",
+         31357
+        ],
+        [
+         "bluesky-jetstream",
+         3437
+        ]
+       ]
+      },
+      {
+       "start": 1796190726,
+       "end": 1796190736,
+       "count": 76487,
+       "by": [
+        [
+         "ripe-ris-live",
+         37974
+        ],
+        [
+         "certstream",
+         35191
+        ],
+        [
+         "bluesky-jetstream",
+         3322
+        ]
+       ]
+      },
+      {
+       "start": 1796190736,
+       "end": 1796190737,
+       "count": 1244,
+       "by": [
+        [
+         "certstream",
+         1070
+        ],
+        [
+         "bluesky-jetstream",
+         174
+        ]
+       ]
+      }
+     ]
+    },
+    "status": {
+     "complete": false,
+     "covered": {
+      "after": 1796190622,
+      "before": 1796190737
+     },
+     "next": {
+      "v": 1,
+      "op": "stats",
+      "query": "02538d9024e356ee",
+      "before": 1796190622,
+      "files": 922
+     },
+     "remaining": {
+      "files": 6,
+      "bytes": 35452787
+     },
+     "settled_before": 1796104336,
+     "searched": [],
+     "issues": [],
+     "took_ms": 39
+    }
+   }
+  },
+  {
+   "request": {
+    "op": "stats",
+    "query": {
+     "after": 1796190616,
+     "before": 1796190737,
+     "where": []
+    },
+    "timeline": {
+     "step": 10,
+     "origin": 1796190616,
+     "by": "resource.attributes.service.name"
+    },
+    "next": {
+     "v": 1,
+     "op": "stats",
+     "query": "02538d9024e356ee",
+     "before": 1796190622,
+     "files": 922
+    }
+   },
+   "http": 200,
+   "ms": 39,
+   "answer": {
+    "timeline": {
+     "step": 10,
+     "origin": 1796190616,
+     "by": "resource.attributes.service.name",
+     "buckets": [
+      {
+       "start": 1796190616,
+       "end": 1796190622,
+       "count": 59785,
+       "by": [
+        [
+         "ripe-ris-live",
+         33749
+        ],
+        [
+         "certstream",
+         23770
+        ],
+        [
+         "bluesky-jetstream",
+         2266
+        ]
+       ]
+      }
+     ]
+    },
+    "status": {
+     "complete": true,
+     "covered": {
+      "after": 1796190616,
+      "before": 1796190622
+     },
+     "remaining": {
+      "files": 0,
+      "bytes": 0
+     },
+     "settled_before": 1796104336,
+     "searched": [],
+     "issues": [],
+     "took_ms": 36
+    }
+   }
+  }
+ ]
+}

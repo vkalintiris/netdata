@@ -90,9 +90,10 @@ export function parseAround(value: string | null, rec: string | null): AroundPar
 }
 
 /** "Lines of pod checkout-7f9 around 14:02:07 UTC+02:00, whatever the filters". */
-export function aroundTitle(source: Source, row: Row, zone: Zone): string {
+export function aroundTitle(source: Source, row: Row, zone: Zone, precision: 'ms' | 'ns' = 'ms'): string {
   const ns = parseNanos(row.t);
-  const at = `${formatNanos(ns, zone, { precision: 's' })} ${zoneLabel(zone, Number(ns / 1_000_000n))}`;
+  // At the precision of the centre's own line, so that the title names the line it is about.
+  const at = `${formatNanos(ns, zone, { precision })} ${zoneLabel(zone, Number(ns / 1_000_000n))}`;
   const of = source.key === 'service' && source.value === null ? 'Lines without a service name' : `Lines of ${source.label}`;
   return `${of} around ${at}, whatever the filters`;
 }

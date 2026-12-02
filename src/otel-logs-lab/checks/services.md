@@ -88,7 +88,7 @@ Read the console at every step: an error there fails the step. Watch the request
 1. Open the page of 1.1 with `&fake=busy`.
    - Both lines read "waiting: the plugin is busy (attempt 1)", then "(attempt 2)"; the totals end as in 1.1.
 2. Open it with `&fake=failing`.
-   - The first part shows rows, grey; then both lines read "failed: The agent answered HTTP 500: …" with
+   - The first part shows rows, grey; then both lines read "failed: The agent answered with an error: …" with
      "Retry". The counted rows stay grey; the total says "in the newest …".
 3. Open it with `&fake=failing&fail=unreachable`.
    - No rows; "no count" and "…" for Errors; "failed: The agent cannot be reached."

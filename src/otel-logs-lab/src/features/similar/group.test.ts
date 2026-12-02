@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Level, Row } from '../../api/wire';
 import type { LoadedRow } from '../../state/rows';
-import { groupRows, PatternCache } from './group';
+import { groupingNote, groupRows, PatternCache } from './group';
 
 function lr(id: string, t: number, level: Level, service: string | null, body: string): LoadedRow {
   const row: Row = { id, t: String(t), t_source: 'record', resource: 0, scope: 0, level, body, fields: [] };
@@ -99,5 +99,42 @@ describe('groupRows', () => {
     // Bounds guard against a quadratic grouping, not against a loaded machine.
     expect(cold).toBeLessThan(500);
     expect(warm).toBeLessThan(100);
+  });
+});
+
+describe('groupingNote', () => {
+  const mapRow = (id: string, keys: string[]): LoadedRow => {
+    const row: Row = { id, t: '1', t_source: 'record', resource: 0, scope: 0, level: 'info', fields: keys.map((k) => [`body.${k}`, 'x']) };
+    return { row, resource: [], scope: { name: '', version: '', attributes: [] } };
+  };
+
+  it('says what the patterns group when more than half are shapes of fields or single lines', () => {
+    const rows = [
+      mapRow('m1', ['kind', 'did']),
+      mapRow('m2', ['kind', 'did']),
+      mapRow('m3', ['kind', 'commit']),
+      lr('a', 5, 'info', 's', 'one post about the weather'),
+      lr('b', 4, 'info', 's', 'another post with other words'),
+      lr('c', 3, 'info', 's', 'GET /x 200'),
+      lr('d', 2, 'info', 's', 'GET /x 404'),
+    ];
+    expect(groupingNote(groupRows(rows))).toBe(
+      'These lines repeat few messages: 2 of the 5 patterns are the field names of records without a message (the shape of an event), and 2 more hold a single line.',
+    );
+  });
+
+  it('says nothing when most patterns repeat a message, or when there are fewer than four', () => {
+    const rows = [
+      lr('a', 9, 'info', 's', 'GET /a 200'),
+      lr('b', 8, 'info', 's', 'GET /a 404'),
+      lr('c', 7, 'info', 's', 'refused 1'),
+      lr('d', 6, 'info', 's', 'refused 2'),
+      lr('e', 5, 'info', 's', 'timeout 1'),
+      lr('f', 4, 'info', 's', 'timeout 2'),
+      lr('g', 3, 'info', 's', 'a single line'),
+      lr('h', 2, 'info', 's', 'another single'),
+    ];
+    expect(groupingNote(groupRows(rows))).toBeNull();
+    expect(groupingNote(groupRows([lr('a', 1, 'info', 's', 'one'), lr('b', 2, 'info', 's', 'two words')]))).toBeNull();
   });
 });

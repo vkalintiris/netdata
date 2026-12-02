@@ -87,10 +87,10 @@ Read the console at every step: an error there fails the step.
 1. `&fake=busy` with `range=ONE&w=in,level,error`: "waiting: the plugin is busy (attempt 1)", "(attempt 2)",
    then complete with 245 rows.
 2. `&fake=failing` with `range=THREE`: the first page is written, then "retrying after a failure (attempt
-   1)" … "(attempt 4)", then "Failed: The agent answered HTTP 500: … The file is partial: 500 rows (…)
+   1)" … "(attempt 4)", then "Failed: The agent answered with an error: … The file is partial: 500 rows (…)
    written to the file. What was written stays valid: every row in it is whole." The file holds 500 whole
    rows.
-3. `&fake=failing&fail=unauthorized`: "Failed: The agent did not accept the token (HTTP 412): it may have expired. The file is partial:
+3. `&fake=failing&fail=unauthorized`: "Failed: The agent did not accept the token of this page: it may have expired. The file is partial:
    0 rows …".
 4. `BASE/?v=1&range=15m&zone=utc&fake=live` (live on), open "Download".
    - "Range: the last 15 minutes up to the moment you start, fixed then.", "The page follows live: lines that

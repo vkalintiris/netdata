@@ -84,7 +84,8 @@ export function topLineWords(s: LiveSnapshot, asOf: (ms: number) => string): Top
   const lines = newLinesWords(s.waiting);
   if (s.mode === 'head') {
     const text = `${rateWords(s.rate)}: showing the newest ${num(PAGE_ROWS)} at each update; add a filter to follow every line`;
-    return lines ? { text: `${lines} · ${text}`, action: 'show' } : { text };
+    // Each update fetches only a page, so a count of new lines would count pages, not lines (seen on `qp`).
+    return s.waiting > 0 ? { text: `Newer lines arrived · ${text}`, action: 'show' } : { text };
   }
   if (lines) return { text: lines, action: 'show' };
   if (s.upToDateAt === null) return { text: 'Live: waiting for the newest lines' };

@@ -76,7 +76,7 @@ export function Chart() {
   const s = v.state;
   const hasData = v.data !== null;
   const total = hasData && model ? model.total : null;
-  const running = s.kind === 'loading' || s.kind === 'busy' || (s.kind === 'counting' && s.waiting === null);
+  const running = (s.kind === 'loading' && !v.afterList) || s.kind === 'busy' || (s.kind === 'counting' && s.waiting === null);
   const waiting = s.kind === 'counting' && s.waiting !== null;
   const done = s.kind === 'complete' || s.kind === 'incomplete';
   const issues = issueLines(v.issues, by);
@@ -189,7 +189,7 @@ export function Chart() {
       </div>
 
       <div className="flex flex-wrap items-center gap-2 text-xs text-muted" data-testid="chart-line" data-waiting={s.kind === 'counting' ? (s.waiting ?? '') : ''}>
-        <span>{progressWords({ state: s, window: lineWindow, covered, estimateMs: v.estimateMs, hasData })}</span>
+        <span>{progressWords({ state: s, window: lineWindow, covered, estimateMs: v.estimateMs, hasData, afterList: v.afterList })}</span>
         {running ? (
           <button type="button" className="rounded border border-line px-1 text-fg" onClick={v.stop}>
             Stop

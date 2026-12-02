@@ -36,6 +36,33 @@ export const PAGE_ROWS = 500;
 export const PAGE_BYTES = 2 * 1024 * 1024;
 /** Failed polls back off up to this. */
 export const MAX_FAIL_INTERVAL_MS = 60_000;
+/** The rate shown in head mode is the median of this many polls. */
+const RATE_READS = 5;
+
+function median(xs: readonly number[]): number {
+  const s = xs.slice().sort((a, b) => a - b);
+  const m = Math.floor(s.length / 2);
+  return s.length % 2 === 1 ? s[m]! : (s[m - 1]! + s[m]!) / 2;
+}
+
+/**
+ * The rate of a page that did not reach back over its window: from the times of its newest and oldest rows.
+ * Whole seconds would cap it at a page a second (seen on `qp`: "about 500 lines a second" for thousands).
+ * `covered` (seconds) when the rows span no time.
+ */
+export function pageRate(rows: readonly LoadedRow[], covered: number): number {
+  if (rows.length < 2) return rows.length / covered;
+  let lo = BigInt(rows[0]!.row.t);
+  let hi = lo;
+  for (const lr of rows) {
+    const t = BigInt(lr.row.t);
+    if (t < lo) lo = t;
+    if (t > hi) hi = t;
+  }
+  const span = Number(hi - lo) / 1e9;
+  return span > 0 ? (rows.length - 1) / span : rows.length / covered;
+}
+
 /** A tab hidden at least this long jumps to now when shown again; a shorter absence is one poll's work. */
 export const HIDDEN_JUMP_MS = MARGIN_S * 1000;
 /** How long a notice ("… showing now") stays. */
@@ -183,6 +210,8 @@ export class LivePoller {
   private frontier = 0;
   /** Ids seen at or after `frontier - MARGIN_S`, with their times, so the margin is not delivered twice. */
   private seen = new Map<string, bigint>();
+  /** Head mode: the rates of the last polls (`RATE_READS`). */
+  private rates: number[] = [];
   /** The list had let go of its top at the last look: when it reloads its top, live seeds again. */
   private topWasLetGo = false;
   private inflight: { request: RowsRequest; mode: Mode; from: number } | null = null;
@@ -474,14 +503,21 @@ export class LivePoller {
         nextMode = 'head';
         // Not caught up: the rows found cover only the newest part of the window.
         const covered = s.covered ? Math.max(1, before - s.covered.after) : since;
-        rate = caughtUp ? unseen.length / since : rows.length / covered;
+        rate = caughtUp ? unseen.length / since : pageRate(rows, covered);
       } else rate = unseen.length / since;
     } else {
       const covered = s.covered ? Math.max(1, before - s.covered.after) : since;
-      rate = caughtUp ? unseen.length / since : rows.length / covered;
+      rate = caughtUp ? unseen.length / since : pageRate(rows, covered);
       // Back to every line when a poll's new rows fit and a poll with the margin would fit its bound.
       if (caughtUp && rate * (MARGIN_S + base / 1000) <= MAX_POLL_ROWS / 2) nextMode = 'all';
     }
+
+    // The rate of one page swings with the bursts of the stream; the median of the last few reads steadily.
+    if (nextMode === 'head') {
+      this.rates.push(rate);
+      if (this.rates.length > RATE_READS) this.rates.shift();
+      rate = median(this.rates);
+    } else this.rates = [];
 
     for (const lr of unseen) this.seen.set(lr.row.id, BigInt(lr.row.t));
     this.frontier = before;
@@ -548,6 +584,7 @@ export class LivePoller {
     this.aside = null;
     this.headEnd = null;
     this.seen.clear();
+    this.rates = [];
     this.frontier = 0;
     this.topWasLetGo = false;
   }

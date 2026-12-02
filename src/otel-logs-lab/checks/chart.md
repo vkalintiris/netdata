@@ -183,7 +183,7 @@ are 2, 3, 6 or 12 hours of the zone's clock, or days, always starting at the zon
 ## 9. Failing, busy, themes, narrow
 
 1. Open `BASE/?v=1&fakenow=1796020496789&range=THREE&zone=utc&fake=failing`.
-   - The first part shows. Then the line reads "failed: The agent answered HTTP 500: … ; counted the newest
+   - The first part shows. Then the line reads "failed: The agent answered with an error: … ; counted the newest
      … of 3 days" with "Retry". The total keeps "N in the newest … of 3 days".
 2. Add `&fail=bad_request`.
    - The line reads "failed: …simulated refusal…"; the plot is hatched whole; the total reads "no count".

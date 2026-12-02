@@ -259,7 +259,9 @@ function Lines({ centre, sources, source, rec, zone }: { centre: LoadedRow; sour
   const otherHeld = otherOpen && rows.some((r) => r.row.id === rec);
   // A wider source shows each line's own narrowest source, so that lines of other pods can be told apart.
   const column = source.key !== sources[0]!.key && sources[0]!.key !== 'service' ? sources[0]!.key : null;
-  const title = aroundTitle(source, centre.row, zone);
+  const before = rows[centreIndex - 1];
+  const after = rows[centreIndex + 1];
+  const title = aroundTitle(source, centre.row, zone, precisionAmong(before && parseNanos(before.row.t), parseNanos(centre.row.t), after && parseNanos(after.row.t)));
   const btn = 'rounded border border-line px-1.5 py-0.5 disabled:opacity-40';
 
   return (
