@@ -382,6 +382,18 @@ thread_local! {
 /// Decode one checksummed frame into `out` (at most `at_most` bytes) with
 /// this thread's zstd context.
 fn decode_frame(frame: &[u8], out: &mut Vec<u8>, at_most: usize, what: &str) -> Result<(), Error> {
+    decode_checked(frame, out, at_most)?.map_err(|e| corrupt(format!("{what} frame {e}")))
+}
+
+/// [`crate::high_index::decode_checked_frame`] with this thread's zstd
+/// context, shared by every framed chunk this thread decodes: the outer
+/// error is a context that could not be made, the inner one what is wrong
+/// with the frame.
+pub(crate) fn decode_checked(
+    frame: &[u8],
+    out: &mut Vec<u8>,
+    at_most: usize,
+) -> Result<Result<(), String>, Error> {
     DECOMPRESSOR.with(|cell| {
         let mut slot = cell.borrow_mut();
         let zstd = match &mut *slot {
@@ -389,8 +401,9 @@ fn decode_frame(frame: &[u8], out: &mut Vec<u8>, at_most: usize, what: &str) -> 
             None => slot
                 .insert(zstd::bulk::Decompressor::new().map_err(|e| Error::Zstd(e.to_string()))?),
         };
-        crate::high_index::decode_checked_frame(zstd, frame, out, at_most)
-            .map_err(|e| corrupt(format!("{what} frame {e}")))
+        Ok(crate::high_index::decode_checked_frame(
+            zstd, frame, out, at_most,
+        ))
     })
 }
 

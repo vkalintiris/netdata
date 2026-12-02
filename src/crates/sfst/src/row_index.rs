@@ -92,6 +92,11 @@ pub struct RowIndex<'a> {
     /// skipped when the file has no set trace id. The logs path leaves it
     /// `false`.
     pub write_trace_id_bloom: bool,
+    /// Producer signal: write the list of multi-valued fields (`MVAL`), which
+    /// lets the logs operations count the records holding a field without a
+    /// union of its value bitmaps. Logs indexing sets it; traces indexing
+    /// leaves it `false`, since nothing of traces reads it.
+    pub write_multi_valued: bool,
     /// Span event structure accumulator (`EVNB` chunk; traces indexing only).
     /// When present it MUST have exactly one ended row per
     /// [`row`](RowIndex::row) call ([`crate::Error::ColumnLengthMismatch`] at
@@ -134,6 +139,7 @@ impl<'a> RowIndex<'a> {
             durations: None,
             write_trace_id_index: false,
             write_trace_id_bloom: false,
+            write_multi_valued: false,
             events: None,
             links: None,
             trace_rollup: None,
