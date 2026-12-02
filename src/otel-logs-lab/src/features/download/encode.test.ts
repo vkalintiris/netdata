@@ -20,6 +20,7 @@ describe('csvField', () => {
     'an at sign': ['@SUM(A1)', "'@SUM(A1)"],
     'the apostrophe inside the quotes': ['=A1,B1', '"\'=A1,B1"'],
     'a sign later in the value': ['a=b', 'a=b'],
+    'a leading tab or carriage return counts as a formula start': ['\t=1+1', "'\t=1+1"],
     'exact: a formula as sent': ['=1+1', '=1+1', true],
     'exact: a minus as sent': ['-5', '-5', true],
   };
@@ -60,6 +61,10 @@ describe('CSV rows', () => {
 
   it('has a header with the columns, time in UTC', () => {
     expect(csvHeader(columns)).toBe('time (UTC),level,service,message,attributes.tags,resource.attributes.host.name,attributes.missing\r\n');
+  });
+
+  it('guards a column title that starts like a formula: a field name is text chosen by whoever sent it', () => {
+    expect(csvHeader(['time', { path: '=cmd' }])).toBe("time (UTC),'=cmd\r\n");
   });
 
   it('writes one record per line with RFC 4180 escaping; several values as a JSON array; no value empty', () => {
