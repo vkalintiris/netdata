@@ -392,25 +392,20 @@ export interface SuggestAcc {
   items: SuggestedValue[];
   /** More values match than `limit` (the one call's `truncated`): the list is final for the whole window. */
   full: boolean;
-  /**
-   * Deprecated: the whole values of `items` only (cut ones left out, so that they cannot reach an `in`), for
-   * features that still read `useParts(suggestSpec, …)`; `useSuggest` replaces it.
-   */
-  values: string[];
   /** The request's `limit`. */
   limit: number;
 }
 
 export const suggestSpec: PartSpec<'suggest', SuggestAcc> = {
   op: 'suggest',
-  empty: (r) => ({ items: [], full: false, values: [], limit: r.limit }),
+  empty: (r) => ({ items: [], full: false, limit: r.limit }),
   add(acc, answer) {
     const limit = acc.limit;
     const at = new Map<string, number>();
     const items = acc.items.slice();
     for (let i = 0; i < items.length; i++) at.set(items[i]!.value, i);
     const cut = new Set(answer.cut ?? []);
-    let full = acc.full || answer.truncated === true;
+    let full = acc.full || answer.truncated;
     for (let i = 0; i < answer.values.length; i++) {
       const value = answer.values[i]!;
       const isCut = cut.has(i);
@@ -427,9 +422,7 @@ export const suggestSpec: PartSpec<'suggest', SuggestAcc> = {
       at.set(value, items.length);
       items.push({ value, cut: isCut });
     }
-    const values: string[] = [];
-    for (const item of items) if (!item.cut) values.push(item.value);
-    return { items, full, values, limit };
+    return { items, full, limit };
   },
   window: (r) => ({ after: r.after, before: r.before }),
   // A full list is final: continuing could not change it.

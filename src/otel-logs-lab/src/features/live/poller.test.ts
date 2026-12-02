@@ -170,7 +170,7 @@ function scripted(clock: ManualClock, s: Script): Transport {
         status: {
           complete,
           covered: { after: complete ? after : Math.floor(page[page.length - 1]!.tMs / 1000), before },
-          ...(complete ? {} : { next: { offset: offset + page.length } }),
+          ...(complete ? {} : { next: { v: 1, offset: offset + page.length } }),
           settled_before: before - DAY,
           took_ms: s.tookMs,
         },

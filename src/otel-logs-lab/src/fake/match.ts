@@ -2,7 +2,7 @@
 // where it can; the fake reads every record, and states as `searched` what the real one would read.
 
 import { isQueryKey } from '../lib/fieldpath';
-import { LEVELS, levelRank } from '../lib/level';
+import { levelRank } from '../lib/level';
 import { OPS, SET_OPS, type Condition, type Query, type TextQuery } from '../api/wire';
 import type { Dataset, FakeRecord } from './data';
 
@@ -59,13 +59,17 @@ export function compileQuery(q: unknown, at = '/query'): { query: Query; where: 
     throw new BadRequest('invalid', 'after and before must be whole seconds', `${at}/after`);
   if (query.after >= query.before) throw new BadRequest('invalid', 'after must be before before', `${at}/after`);
   if (!Array.isArray(query.where)) throw new BadRequest('invalid', 'where must be a list', `${at}/where`);
-  const where = query.where.map((c, i) => compileCondition(c, `${at}/where/${i}`));
-  const families = new Set<string>();
+  // As the plugin's filter: condition by condition, the key, then a second condition of its family on that
+  // key, then the values; the first mistake is the answer.
+  const seen = new Set<string>();
+  const where: Compiled[] = [];
   query.where.forEach((c, i) => {
-    const f = `${c.key}\u0000${family(c.op)}`;
-    if (families.has(f))
-      throw new BadRequest('duplicate', `more than one condition of this kind on ${c.key}`, `${at}/where/${i}`);
-    families.add(f);
+    const here = `${at}/where/${i}`;
+    checkShape(c, here);
+    const slot = `${c.key}\u0000${family(c.op)}`;
+    if (seen.has(slot)) throw new BadRequest('repeated_condition', `\`${c.key}\` has a second \`${c.op}\` condition of the same kind`, here);
+    seen.add(slot);
+    where.push(compileCondition(c, here));
   });
   let text: TextQuery | null = null;
   if (query.text !== undefined) {
@@ -96,19 +100,25 @@ export function family(op: string): string {
   }
 }
 
+/** What the plugin checks before the family: an object, a key it can filter, a known operator. */
+function checkShape(c: Condition, at: string): void {
+  if (typeof c !== 'object' || c === null) throw new BadRequest('invalid_request', 'a condition must be an object', at);
+  if (typeof c.key !== 'string' || !isQueryKey(c.key)) throw new BadRequest('unknown_key', `\`${String(c.key)}\` is not a key that can be filtered`, at);
+  if (!(OPS as readonly string[]).includes(c.op)) throw new BadRequest('unknown_operator', `no such operator: ${String(c.op)}`, `${at}/op`);
+}
+
 function compileCondition(c: Condition, at: string): Compiled {
-  if (typeof c !== 'object' || c === null) throw new BadRequest('invalid', 'a condition must be an object', at);
-  if (typeof c.key !== 'string' || !isQueryKey(c.key)) throw new BadRequest('unknown_key', `no such key: ${String(c.key)}`, `${at}/key`);
-  if (!(OPS as readonly string[]).includes(c.op)) throw new BadRequest('unknown_op', `no such operator: ${String(c.op)}`, `${at}/op`);
   if ((c.key === 'trace_id' || c.key === 'span_id') && c.op !== 'in')
-    throw new BadRequest('unsupported', `${c.key} accepts only "in"`, `${at}/op`);
+    throw new BadRequest('operator_not_allowed', `\`${c.key}\` takes only \`in\`, not \`${c.op}\``, at);
+  if (c.key === 'level' && (c.op === 'contains' || c.op === 'regex'))
+    throw new BadRequest('operator_not_allowed', `\`level\` does not take \`${c.op}\``, at);
 
   if ((SET_OPS as readonly string[]).includes(c.op)) {
-    if (!('values' in c) || !Array.isArray(c.values) || c.values.length === 0)
-      throw new BadRequest('invalid', 'values must be a non-empty list', `${at}/values`);
+    if (!('values' in c) || !Array.isArray(c.values)) throw new BadRequest('invalid_request', 'values must be a list', `${at}/values`);
     c.values.forEach((v, i) => {
-      if (v !== null && typeof v !== 'string') throw new BadRequest('invalid', 'a value is a string or null', `${at}/values/${i}`);
+      if (v !== null && typeof v !== 'string') throw new BadRequest('invalid_request', 'a value is a string or null', `${at}/values/${i}`);
     });
+    if (c.values.length === 0) throw new BadRequest('no_values', `the condition on \`${c.key}\` lists no values`, at);
     const listed = new Set(c.values.filter((v): v is string => v !== null));
     const missing = c.values.includes(null);
     const isIn = (values: string[] | undefined) =>
@@ -116,7 +126,7 @@ function compileCondition(c: Condition, at: string): Compiled {
     return { cond: c, test: c.op === 'in' ? isIn : (values) => !isIn(values) };
   }
 
-  if (!('value' in c) || typeof c.value !== 'string') throw new BadRequest('invalid', 'value must be a string', `${at}/value`);
+  if (!('value' in c) || typeof c.value !== 'string') throw new BadRequest('invalid_request', 'value must be a string', `${at}/value`);
   const value = c.value;
   switch (c.op) {
     case 'contains': {
@@ -128,7 +138,7 @@ function compileCondition(c: Condition, at: string): Compiled {
       try {
         re = new RegExp(`^(?:${value})$`, 'u');
       } catch (e) {
-        throw new BadRequest('invalid_regex', `the regular expression does not compile: ${(e as Error).message}`, `${at}/value`);
+        throw new BadRequest('invalid_regex', `the regular expression on \`${c.key}\` does not compile: ${(e as Error).message}`, at);
       }
       return { cond: c, test: (vs) => !!vs?.some((v) => re.test(v)) };
     }
@@ -136,7 +146,7 @@ function compileCondition(c: Condition, at: string): Compiled {
       const cmp = comparator(c.op);
       if (c.key === 'level') {
         const want = levelRank(value);
-        if (want === null) throw new BadRequest('invalid', `not a level: ${value}; levels are ${LEVELS.join(', ')}`, `${at}/value`);
+        if (want === null) throw new BadRequest('unknown_level', `\`${value}\` is not a level`, at);
         return {
           cond: c,
           test: (vs) => !!vs?.some((v) => {
@@ -146,7 +156,7 @@ function compileCondition(c: Condition, at: string): Compiled {
         };
       }
       const want = Number(value);
-      if (value.trim() === '' || !Number.isFinite(want)) throw new BadRequest('invalid', `not a number: ${value}`, `${at}/value`);
+      if (value.trim() === '' || !Number.isFinite(want)) throw new BadRequest('invalid_number', `\`${value}\` in the condition on \`${c.key}\` is not a number`, at);
       return {
         cond: c,
         test: (vs) => !!vs?.some((v) => {

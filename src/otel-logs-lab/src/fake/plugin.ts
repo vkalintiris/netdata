@@ -214,7 +214,7 @@ function byCount(x: Count, y: Count): number {
 // what the call needs: `before` (backward) or `after` (forward) in whole seconds, `at` (the last row's id),
 // `files` (the next part's size).
 
-type NextFields = { [k: string]: unknown };
+type NextFields = { v: number; [k: string]: unknown };
 
 function fingerprint(q: unknown): string {
   let h = 2166136261;
@@ -223,11 +223,11 @@ function fingerprint(q: unknown): string {
 }
 
 /** Tests may build a continuation as the fake would; the page never does. */
-export function fakeNext(op: string, q: unknown, fields: NextFields): NextFields {
+export function fakeNext(op: string, q: unknown, fields: Record<string, unknown>): NextFields {
   return makeNext(op, q, fields);
 }
 
-function makeNext(op: string, q: unknown, fields: NextFields): NextFields {
+function makeNext(op: string, q: unknown, fields: Record<string, unknown>): NextFields {
   return { v: 1, op, query: fingerprint(q), ...fields };
 }
 

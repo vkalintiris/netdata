@@ -238,7 +238,8 @@ export const PARAMS = {
   /** The "around this record" view; its format belongs to the record feature. */
   around: nullableText('record', 'replace'),
   // services at a glance
-  ss: choice('services', 'replace', ['volume', 'name'] as const, 'volume'),
+  /** The order of the services: by records, by name, by errors, or by the errors' share of the records. */
+  ss: choice('services', 'replace', ['volume', 'name', 'errors', 'errorShare'] as const, 'volume'),
   sd: choice('services', 'replace', ['desc', 'asc'] as const, 'desc'),
   sq: text('services', 'replace'),
   /** Expanded rows by service name; `null` is the row of records with no service name. */

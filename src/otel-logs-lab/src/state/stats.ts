@@ -15,7 +15,10 @@
 //
 // Three additions follow the same rules:
 // - A section may add conditions to the page's (`also`, the services view's chart of one service): such
-//   sections share requests only with sections of the same extra conditions.
+//   sections share requests only with sections of the same extra conditions. The extra conditions are
+//   combined with the page's by family (`combineConditions`), because the plugin refuses two conditions of
+//   one family on one key; a combination that matches nothing is answered here, with zero, and one that
+//   cannot be made fails the section with words (and throws in development, where the section is made).
 // - The question's total (`useQuestionTotal`) registers a hidden section. It rides on a registered
 //   timeline when there is one; otherwise it is a timeline of few buckets in the page's request. It never
 //   shows in `sharedWith`.
@@ -25,7 +28,7 @@
 //   "Refresh counts" while live): its own request; the question and every other section stay as they are.
 
 import { createContext, createElement, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
-import type { Transport } from '../api/client';
+import { ApiError, type Transport } from '../api/client';
 import {
   PartsRunner,
   SettledCache,
@@ -39,9 +42,9 @@ import {
 } from '../api/parts';
 import { dropBefore, replaceFrom } from '../api/parts';
 import { usePartsEnv } from '../api/useParts';
-import type { Condition, Issue, Query, Seconds, StatsRequest, TimelineAnswer, TimelineRequest, Window } from '../api/wire';
+import type { Condition, Issue, Query, Seconds, StatsAnswer, StatsRequest, TimelineAnswer, TimelineRequest, Window } from '../api/wire';
 import { encodeCondition } from './address';
-import { useQuery } from './query';
+import { combineConditions, useQuery, type Combination } from './query';
 import { addressStore } from './store';
 import { outcomeOf, outcomeStore, type Outcome } from './outcome';
 
@@ -162,6 +165,11 @@ interface Group {
   timeline: string | null;
   /** The extra conditions of every section of the group (`''` for none). */
   also: string;
+  /** The question's query with the extra conditions combined in, and who answers it (`baseOf`). */
+  query: Query;
+  transport: Transport;
+  /** The extra conditions cannot be combined with the page's: nothing to refresh. */
+  clash: boolean;
   runner: PartsRunner<'stats', StatsAcc>;
   sentAt: number;
   unsubscribe: () => void;
@@ -336,7 +344,8 @@ export class StatsCoordinator {
   }
 
   /**
-   * Live: asks the timelines again over `[from, to)` with the question's conditions, `from` moved down to the
+   * Live: asks every timeline again over `[from, to)` with its own conditions (the question's, and a section's
+   * extra ones combined in), `from` moved down to the
    * start of its bucket. When that request completes, the buckets at or after `from` are replaced by its
    * answer's, buckets that end at or before `to − rangeSeconds` are dropped whole, and the timeline's window
    * becomes the range its total covers. Values are not asked (they are frozen while live). One head request
@@ -347,15 +356,15 @@ export class StatsCoordinator {
     if (!this.query) return;
     this.slid = { after: to - rangeSeconds, before: to };
     for (const g of this.groups) {
-      if (g.timeline === null || g.also !== '') continue;
+      if (g.timeline === null || g.clash) continue;
       const tl = this.timelineOf(g.timeline);
       const aligned = tl.origin + Math.floor((from - tl.origin) / tl.step) * tl.step;
       this.dropHead(g);
-      const runner = new PartsRunner(statsSpec, { transport: this.opts.transport, ...(this.opts.clock ? { clock: this.opts.clock } : {}) });
+      const runner = new PartsRunner(statsSpec, { transport: g.transport, ...(this.opts.clock ? { clock: this.opts.clock } : {}) });
       const head = { runner, from: aligned, to, range: rangeSeconds, unsubscribe: () => {} };
       head.unsubscribe = runner.subscribe(() => this.onHead(g, head));
       g.head = head;
-      runner.ask({ op: 'stats', query: { ...this.query, after: aligned, before: to }, timeline: tl });
+      runner.ask({ op: 'stats', query: { ...g.query, after: aligned, before: to }, timeline: tl });
     }
     this.emit();
   }
@@ -496,7 +505,7 @@ export class StatsCoordinator {
         const sections = [...young.sections, ...(joinTimeline !== undefined ? [joinTimeline] : []), ...values.splice(0, Math.max(0, room))];
         young.sections = sections;
         young.timeline = young.timeline ?? joinTimeline ?? null;
-        young.runner.ask(this.requestOf(sections));
+        young.runner.ask(this.requestOf(young.query, sections));
       }
     }
 
@@ -508,15 +517,19 @@ export class StatsCoordinator {
   }
 
   private start(sections: string[], also: string): void {
+    const base = this.baseOf(also);
     const runner = new PartsRunner(statsSpec, {
-      transport: this.opts.transport,
-      ...(this.opts.cache ? { cache: this.opts.cache } : {}),
+      transport: base.transport,
+      ...(this.opts.cache && base.transport === this.opts.transport ? { cache: this.opts.cache } : {}),
       ...(this.opts.clock ? { clock: this.opts.clock } : {}),
     });
     const group: Group = {
       sections,
       timeline: sections.find(isTimelineKey) ?? null,
       also,
+      query: base.query,
+      transport: base.transport,
+      clash: base.clash,
       runner,
       sentAt: this.now(),
       unsubscribe: runner.subscribe(() => this.emit()),
@@ -524,7 +537,20 @@ export class StatsCoordinator {
       slide: null,
     };
     this.groups.push(group);
-    runner.ask(this.requestOf(sections));
+    runner.ask(this.requestOf(group.query, sections));
+  }
+
+  /**
+   * The query a group of extra conditions asks, and who answers it: the plugin, or this page when the
+   * combination matches nothing (zero) or cannot be made (a failure in words).
+   */
+  private baseOf(also: string): { query: Query; transport: Transport; clash: boolean } {
+    const q = this.query!;
+    const extra = also === '' ? [] : (this.alsoOf.get(also) ?? []);
+    if (extra.length === 0) return { query: q, transport: this.opts.transport, clash: false };
+    const combined = combineConditions(q.where, extra);
+    if (combined.kind === 'where') return { query: { ...q, where: combined.where }, transport: this.opts.transport, clash: false };
+    return { query: q, transport: combined.kind === 'nothing' ? NOTHING_TRANSPORT : clashTransport(combined), clash: combined.kind === 'clash' };
   }
 
   /** The timeline a timeline section asks; the total's own is a few buckets over the window. */
@@ -534,10 +560,8 @@ export class StatsCoordinator {
     return { step: Math.max(1, Math.ceil((q.before - q.after) / TOTAL_BUCKETS)), origin: q.after };
   }
 
-  private requestOf(sections: string[]): StatsRequest {
-    const extra = this.alsoConditions(sections);
-    const q = this.query!;
-    const req: StatsRequest = { op: 'stats', query: extra.length > 0 ? { ...q, where: [...q.where, ...extra] } : q };
+  private requestOf(query: Query, sections: string[]): StatsRequest {
+    const req: StatsRequest = { op: 'stats', query };
     const keys: string[] = [];
     for (const s of sections) {
       if (isTimelineKey(s)) req.timeline = this.timelineOf(s);
@@ -548,11 +572,6 @@ export class StatsCoordinator {
   }
 
   private alsoOf = new Map<string, Condition[]>();
-
-  private alsoConditions(sections: string[]): Condition[] {
-    const a = sections.length > 0 ? alsoOfKey(sections[0]!) : '';
-    return a === '' ? [] : (this.alsoOf.get(a) ?? []);
-  }
 
   /** Remembers the conditions of an `also` key (the key alone is their encoding). */
   noteAlso(also: Condition[] | undefined): void {
@@ -715,6 +734,32 @@ export class StatsCoordinator {
 const OUTCOME_SOURCE = 'stats';
 
 /**
+ * Answers a request whose conditions match nothing (an empty intersection): no bucket, no value, complete.
+ * Only timelines carry extra conditions; a values section would be counted without its own key's conditions,
+ * so it is answered with zero only because none asks here.
+ */
+const NOTHING_TRANSPORT = (async (_op: string, request: StatsRequest) => {
+  const q = request.query;
+  const answer: StatsAnswer = { status: { complete: true, covered: { after: q.after, before: q.before }, settled_before: 0, took_ms: 0, issues: [] } };
+  if (request.timeline) answer.timeline = { step: request.timeline.step, origin: request.timeline.origin, ...(request.timeline.by !== undefined ? { by: request.timeline.by } : {}), buckets: [] };
+  if (request.values) answer.values = request.values.map(({ key }) => ({ key, countable: true as const, matches: 0, null: 0, values: [], truncated: false }));
+  return answer;
+}) as unknown as Transport;
+
+/** The words of extra conditions that cannot be combined with the page's. */
+export function clashWords(c: Extract<Combination, { kind: 'clash' }>): string {
+  const unsupported = c.family === 'contains' || c.family === 'regex' ? ' Extra conditions of the `contains` and `regex` families are not supported.' : '';
+  return `This count cannot be made: ${c.message}.${unsupported}`;
+}
+
+/** Fails every request of a group whose extra conditions cannot be combined with the page's. */
+function clashTransport(c: Extract<Combination, { kind: 'clash' }>): Transport {
+  return (async () => {
+    throw new ApiError({ kind: 'rejected', error: { code: 'not_combinable', message: clashWords(c) } });
+  }) as unknown as Transport;
+}
+
+/**
  * The issues of one section of a shared request: an `uncounted` issue belongs to the timeline (section
  * `timeline`) or to the values of its key (section `values`), never to the other sections. `values` is the
  * section's key, `null` for a timeline. Issues without a section (written before R5) go to every section.
@@ -765,7 +810,13 @@ function useCoordinator(): StatsCoordinator {
 function useSection<T>(section: StatsSection | null): SectionView<T> {
   const c = useCoordinator();
   const key = section ? sectionKey(section) : null;
-  const question = questionKeyOf(useQuery());
+  const query = useQuery();
+  const question = questionKeyOf(query);
+  if (import.meta.env?.DEV && section?.also) {
+    // A developer's mistake: in production the section fails with the same words.
+    const combined = combineConditions(query.where, section.also);
+    if (combined.kind === 'clash') throw new Error(`useStatsTimeline: ${clashWords(combined)}`);
+  }
   // The key alone is the encoding of extra conditions; the coordinator keeps the conditions themselves.
   if (section) c.noteAlso(section.also);
   useEffect(() => (key ? c.registerKey(key) : undefined), [c, key]);

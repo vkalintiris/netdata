@@ -2,7 +2,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { decodeAddress } from './address';
 import {
+  closeAroundView,
+  closeListViewAddingCondition,
+  goToTimeAsHistoryStep,
   onOpenConditionBuilder,
+  openAroundView,
   openAddressAsHistoryStep,
   openConditionBuilder,
   openListAt,
@@ -132,3 +136,78 @@ describe('named actions, round 4', () => {
   });
 });
 
+
+describe('named actions, round 10', () => {
+  it('goes to a time outside the range: the range and the place in one write, one history step', () => {
+    at('?v=1&range=1000-2000');
+    modes = [];
+    goToTimeAsHistoryStep({ kind: 'absolute', after: 500, before: 2000 }, 't:600000000000');
+    expect(modes).toEqual(['push']);
+    expect(address()).toMatchObject({ range: { kind: 'absolute', after: 500, before: 2000 }, anchor: 't:600000000000' });
+    expect(addressStore().get().window).toEqual({ after: 500, before: 2000 });
+  });
+
+  it('goes to a time under the same range: resolved again, the place replaces the step', () => {
+    goToTimeAsHistoryStep({ kind: 'relative', seconds: 900 }, 't:1796020400000000000');
+    expect(modes).toEqual(['replace']);
+    expect(address().anchor).toBe('t:1796020400000000000');
+  });
+
+  it('opens the view around a record: lv and around in one step, opened by around', () => {
+    at('?v=1&rec=r1');
+    modes = [];
+    openAroundView('k8s.pod.name', '17.0.1:x');
+    expect(modes).toEqual(['push']);
+    expect(address()).toMatchObject({ lv: 'around', around: 'k8s.pod.name:17.0.1:x', rec: 'r1' });
+    expect(window.history.state).toEqual({ opener: 'around' });
+  });
+
+  it('opens the view around a record and closes the panel in the same step (narrow windows)', () => {
+    at('?v=1&rec=r1');
+    modes = [];
+    openAroundView('service', 'r1', true);
+    expect(modes).toEqual(['push']);
+    expect(address()).toMatchObject({ lv: 'around', around: 'service:r1', rec: null });
+  });
+
+  it('closes the view around a record by going back when its step is on top, keeping what changed since', () => {
+    const back = vi.spyOn(window.history, 'back').mockImplementation(() => {});
+    openAroundView('host.name', 'r2');
+    closeAroundView();
+    expect(back).toHaveBeenCalledTimes(1);
+    expect(address()).toMatchObject({ lv: null, around: null });
+  });
+
+  it('closes a view over the list while adding a condition: one step', () => {
+    at('?v=1&lv=similar&w=in,level,error');
+    modes = [];
+    const r = closeListViewAddingCondition({ key: 'body', op: 'contains', value: 'timeout' });
+    expect(r).toEqual({ kind: 'where', where: [{ key: 'level', op: 'in', values: ['error'] }, { key: 'body', op: 'contains', value: 'timeout' }] });
+    expect(modes).toEqual(['push']);
+    expect(address()).toMatchObject({ lv: null, w: r.kind === 'where' ? r.where : [] });
+  });
+
+  it('combines with the page’s condition of the same slot, and writes nothing when it cannot', () => {
+    at('?v=1&lv=similar&w=in,level,error,warn&w=contains,body,old');
+    modes = [];
+    expect(closeListViewAddingCondition({ key: 'level', op: 'in', values: ['warn', 'info'] })).toMatchObject({ kind: 'where' });
+    expect(address().w[0]).toEqual({ key: 'level', op: 'in', values: ['warn'] });
+    at('?v=1&lv=similar&w=contains,body,old');
+    modes = [];
+    expect(closeListViewAddingCondition({ key: 'body', op: 'contains', value: 'new' })).toMatchObject({ kind: 'clash', family: 'contains' });
+    expect(closeListViewAddingCondition({ key: 'level', op: 'in', values: ['warn'] })).toMatchObject({ kind: 'where' });
+    at('?v=1&lv=similar&w=in,level,error');
+    modes = [];
+    expect(closeListViewAddingCondition({ key: 'level', op: 'in', values: ['warn'] })).toEqual({ kind: 'nothing', key: 'level' });
+    expect(modes).toEqual([]);
+    expect(address().lv).toBe('similar');
+  });
+
+  it('replaces the page’s condition of the slot when asked to', () => {
+    at('?v=1&lv=similar&w=contains,body,old');
+    modes = [];
+    closeListViewAddingCondition({ key: 'body', op: 'contains', value: 'new' }, 'replace');
+    expect(modes).toEqual(['push']);
+    expect(address()).toMatchObject({ lv: null, w: [{ key: 'body', op: 'contains', value: 'new' }] });
+  });
+});
