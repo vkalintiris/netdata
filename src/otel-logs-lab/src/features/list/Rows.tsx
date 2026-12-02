@@ -11,6 +11,7 @@ import { formatNanos, zoneLabel, type Zone } from '../../lib/time';
 import type { LoadedRow } from '../../state/rows';
 import { SERVICE_KEY, messageOf, pairsOf, serviceOf, valuesOrNone } from '../../lib/row';
 import { clip, pairsWithin, searches, segments, type Highlight } from './text';
+import { Truncate } from '../../components/Truncate';
 
 export interface RowLook {
   lr: LoadedRow;
@@ -232,7 +233,7 @@ export function TableHeader({ cols, defaults, onRemove }: { cols: readonly strin
       {cols.map((c) => (
         <span key={c} role="columnheader" className="flex min-w-0 items-center gap-1" title={c}>
           <FieldMark path={c} />
-          <span className="truncate">{shortName(c)}</span>
+          <Truncate text={shortName(c)} from="start" inControl tip={false} className="flex-1" />
           {defaults ? null : (
             <button type="button" className="px-0.5 text-muted hover:text-fg" aria-label={`Remove the column ${shortName(c)}`} onClick={() => onRemove(c)}>
               ×

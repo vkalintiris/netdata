@@ -10,6 +10,7 @@ import { FieldMark } from './FieldMark';
 import { Info } from './Info';
 import { refusalWords } from './refusal';
 import { Tooltip } from './ui/Tooltip';
+import { Truncate } from './Truncate';
 
 export function Chip({
   condition,
@@ -45,7 +46,9 @@ export function Chip({
       <Tooltip content={tip}>
         <button type="button" className="inline-flex min-w-0 items-center gap-1 text-left" onClick={onEdit}>
           <FieldMark path={condition.key} />
-          <span className="font-medium">{d.name}</span>
+          <span className="min-w-0 max-w-[16rem]">
+            <Truncate text={d.name} from="start" inControl tip={false} className="font-medium" />
+          </span>
           <span className="text-muted">{d.verb}</span>
           {d.values.length > 0 ? (
             <span className="truncate">

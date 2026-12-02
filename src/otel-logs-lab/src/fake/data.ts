@@ -9,7 +9,7 @@ import type { Level, Pair, Resource, Scope, TimeSource } from '../api/wire';
 export type FakePair = [key: string, value: string | number | boolean];
 import { hash, hex, int, mulberry32, pick, type Rng } from './rng';
 
-export type DataName = 'small' | 'default' | 'wide' | 'empty' | 'long' | 'live';
+export type DataName = 'small' | 'default' | 'wide' | 'empty' | 'long' | 'live' | 'old';
 
 export interface DataSpec {
   name: DataName;
@@ -23,6 +23,8 @@ export interface DataSpec {
   perFileMs?: number;
   /** One service writes this many records per hour, half of them warnings and errors (live mode). */
   steady?: { service: number; perHour: number };
+  /** The history ends this many hours before now: a node that stopped receiving logs long ago. */
+  endsHoursAgo?: number;
 }
 
 export const DATA_SPECS: Record<DataName, DataSpec> = {
@@ -32,6 +34,7 @@ export const DATA_SPECS: Record<DataName, DataSpec> = {
   empty: { name: 'empty', services: 0, historyHours: 0, ratePerHour: 0, wide: false },
   long: { name: 'long', services: 6, historyHours: 95 * 24, ratePerHour: 2, wide: false, perFileMs: 2 },
   live: { name: 'live', services: 4, historyHours: 6, ratePerHour: 30, wide: false, steady: { service: 0, perHour: 1800 } },
+  old: { name: 'old', services: 3, historyHours: 24, ratePerHour: 40, wide: false, endsHoursAgo: 35 * 24 },
 };
 
 export const NS_PER_S = 1_000_000_000n;
@@ -164,7 +167,7 @@ export class Dataset {
 
   /** The hours that hold data at `nowMs`: the history slides with time, like retention. */
   hours(nowMs: number): { first: number; last: number } {
-    const last = Math.floor(nowMs / 3_600_000);
+    const last = Math.floor(nowMs / 3_600_000) - (this.spec.endsHoursAgo ?? 0);
     return { first: last - this.spec.historyHours + 1, last };
   }
 

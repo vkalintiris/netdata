@@ -82,6 +82,11 @@ export class ListSession {
   private seeded: boolean;
   /** The row the view opens at: the first row placed below the anchor, or the row kept at the top by a zoom. */
   pivot: string | null = null;
+  /**
+   * The top's first answer has been placed (or the top has nothing to place). Until then the view cannot
+   * be at its pivot for good: rows still to arrive above it move it (seen when the bottom answers first).
+   */
+  topStarted = true;
   /** A list opened at a row whose record is gone (the issue `anchor_gone`) opens where it was, and says so. */
   anchorGone = false;
   /** Ids added by live mode, shown as new. */
@@ -113,6 +118,7 @@ export class ListSession {
       this.ask('bottom');
       return;
     }
+    this.topStarted = false;
     if (start.kind === 'time') {
       // A time anchor is a place before or after the rows of its instant, the same place for both
       // walks: `inclusive` puts those rows on the backward side. They belong to the bottom.
@@ -165,6 +171,10 @@ export class ListSession {
     // The plugin says so of the start anchor; a row that exists but no longer matches is not "gone".
     if (f.fromStart && this.start.kind === 'id' && !this.anchorGone && view.issues.some((i) => i.kind === 'anchor_gone')) {
       this.anchorGone = true;
+      changed = true;
+    }
+    if (side === 'top' && !this.topStarted && (view.data !== null || view.state.kind === 'failed' || isAtRest(view.state))) {
+      this.topStarted = true;
       changed = true;
     }
     if (!this.seeded) {

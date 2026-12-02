@@ -132,7 +132,16 @@ For each `X` open `A&range=6h&fake=failing&fail=X`.
 3. Open `A&range=6h&q=zzzzzz`.
    - The same line with "Clear the search text"; clicking it clears the box.
 4. Open `A&range=1700000000-1700086400`.
-   - "No logs arrived in this range. This node has logs from other times." with "Widen the range to 7d".
+   - "No logs arrived in this range. This node has logs from other times." with "Go to the newest logs
+     (<date and time of the newest record>)" and "Widen the range to 7d" (the newest record lies after this
+     range, so older records may lie before it).
+   - One `rows` call of limit 1 over all time (`after` 1), newest first, asks for the newest record.
+4b. Open `BASE/?v=1&fake=old&range=1h` (no `fakenow`: the fake's data ends five weeks before now).
+   - "No logs arrived in this range. This node has logs from other times." with "Go to the newest logs (…)"
+     and no "Widen the range": a wider range ending now cannot reach records five weeks old. With
+     `range=90d` there is no empty line (the range holds the records).
+   - Click "Go to the newest logs": the range is the hour ending at the first whole minute after the newest
+     record, as one history step; the list shows that record at its top. Back returns to the empty hour.
 5. Open `A&fake=empty`.
    - "This node has not received any OpenTelemetry logs yet." with the three environment variables, and an
      "i" that explains the Collector and the listener.

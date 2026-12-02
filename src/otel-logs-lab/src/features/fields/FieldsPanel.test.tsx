@@ -9,7 +9,7 @@ import type { Transport } from '../../api/client';
 import { configureClient, transportWith } from '../../api/client';
 import { SettledCache } from '../../api/parts';
 import { PartsEnvProvider } from '../../api/useParts';
-import type { Condition, RowsAnswer, StatsRequest, ValuesAnswer } from '../../api/wire';
+import type { Condition, FieldInfo, FieldsRequest, RowsAnswer, StatsRequest, ValuesAnswer } from '../../api/wire';
 import { TooltipProvider } from '../../components/ui/Tooltip';
 import { FAKE_HEADERS } from '../../fake/headers';
 import { handle, truth } from '../../fake/plugin';
@@ -331,6 +331,66 @@ describe('the fields panel', () => {
     expect(q('[data-testid="values-state"] [aria-label="Issues"]')).toBeNull();
     expect(q('[data-testid="value-search"]')).not.toBeNull();
     expect(all('[data-testid="value-row"]').map((r) => r.textContent)).toEqual(['u15', 'u23', 'no value2']);
+  });
+});
+
+describe('names the shared answer does not hold', () => {
+  const info = (key: string): FieldInfo => ({ key, kinds: ['str'], class: 'low', services: 1 });
+  const listed = ['attributes.http.route', 'body.commit.record.name'].map(info);
+  const missed = info('body.commit.record.content.items[].text');
+
+  it('says the list misses names, and a typed term asks the plugin, which finds them', async () => {
+    giveLayout();
+    const asked: FieldsRequest[] = [];
+    const scripted: Transport = async (op, request, signal) => {
+      if (op !== 'fields') return fakeTransport(op, request, signal);
+      const r = request as FieldsRequest;
+      asked.push(r);
+      const status = { complete: true, covered: { after: r.after, before: r.before }, settled_before: 0, searched: [], issues: [] };
+      if (r.term === undefined) return { fields: listed, services: 1, matched: 30_000, truncated: true, status } as never;
+      const fields = [...listed, missed].filter((f) => f.key.includes(r.term!));
+      return { fields, services: 1, matched: fields.length, truncated: false, status } as never;
+    };
+    await open({}, scripted);
+    await click(q('[data-testid="all-section"] h2 button')!);
+    await until(() => q('[data-testid="names-truncated"]') !== null, 'the names');
+    expect(q('[data-testid="names-truncated"]')!.textContent).toBe(
+      'Not every name is listed: some files hold more names than one answer gives (20,000). Type part of a name above to search them all.',
+    );
+    await type(q('[data-testid="fields-filter"]') as HTMLInputElement, 'record');
+    await until(() => q('[data-testid="names-truncated"]')!.textContent === 'Every name was searched for “record”.', 'the search');
+    expect(asked.filter((r) => r.term !== undefined).map((r) => [r.term, r.limit])).toEqual([['record', 1000]]);
+    expect(all('[data-testid="all-fields-list"] [data-testid="field-row"]').map((r) => r.dataset.path)).toEqual([
+      'body.commit.record.name',
+      'body.commit.record.content.items[].text',
+    ]);
+  });
+
+  it('asks the plugin nothing when the shared answer holds every name', async () => {
+    giveLayout();
+    await open({});
+    await click(q('[data-testid="all-section"] h2 button')!);
+    await until(() => (q('[data-testid="all-fields-summary"]')?.textContent ?? '') !== '', 'the names');
+    await type(q('[data-testid="fields-filter"]') as HTMLInputElement, 'http');
+    await act(async () => new Promise((r) => setTimeout(r, 30)));
+    expect(firsts('fields').map((c) => c.body.term)).toEqual([undefined]);
+    expect(q('[data-testid="names-truncated"]')).toBeNull();
+  });
+});
+
+describe('pinned fields under the filter', () => {
+  it('obey it while one is typed, and say when none matches', async () => {
+    await open({ pin: ['level', 'resource.attributes.service.name'] });
+    publishRows();
+    const pinnedPaths = () => all('[data-testid="pinned-section"] [data-testid="field-row"]').map((r) => r.dataset.path);
+    await until(() => pinnedPaths().length === 2, 'the pinned fields');
+    await type(q('[data-testid="fields-filter"]') as HTMLInputElement, 'service');
+    expect(pinnedPaths()).toEqual(['resource.attributes.service.name']);
+    await type(q('[data-testid="fields-filter"]') as HTMLInputElement, 'no-such-name');
+    expect(pinnedPaths()).toEqual([]);
+    expect(q('[data-testid="pins-filtered"]')!.textContent).toBe('No pinned field matches “no-such-name”.');
+    await type(q('[data-testid="fields-filter"]') as HTMLInputElement, '');
+    expect(pinnedPaths()).toEqual(['level', 'resource.attributes.service.name']);
   });
 });
 

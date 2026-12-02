@@ -160,7 +160,7 @@ describe('words', () => {
     // Held in live mode, the sentence carries the time of its counts.
     expect(presenceWords({ ...base, held: true, heldIn: 'from 14:02:10 to 14:03:10', pageTotal: 40_000 })).toBe('In 31,000 of 31,395 records that matched from 14:02:10 to 14:03:10 (99%).');
     expect(presenceWords({ ...user, carrying: 0, unknown: 33_206 })).toBe(
-      'None of the counted records has it; for 33,206 of the 94,438 matching records it is not known.',
+      'Too many different values to count. Search its values below, or see those of the loaded rows. It can be only in the 33,206 of 94,438 matching records that could not be counted; the others have no value.',
     );
   });
 

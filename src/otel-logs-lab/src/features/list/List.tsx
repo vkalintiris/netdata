@@ -287,6 +287,8 @@ export function List({ virtual }: { virtual?: VirtualOverrides } = {}) {
     const i = session.window.indexOf(session.pivot);
     if (i === null) return;
     const r = virtualizer.range;
+    // At the top of the list it is in view, but rows still to come above it would move it.
+    if (i === 0 && !session.topStarted) return;
     if (i === 0 || (r && i >= r.startIndex && i <= r.endIndex)) {
       revealed.current = session;
       return;

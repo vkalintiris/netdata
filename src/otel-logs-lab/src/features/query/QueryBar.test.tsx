@@ -24,8 +24,19 @@ const NOW = Date.UTC(2026, 10, 30, 6, 34, 56, 789);
 const status = { complete: true, settled_before: 0 };
 
 const calls: { op: OpName; request: Requests[OpName] }[] = [];
+/** The shared answer cut at its limit: names beyond it are found only by a search with a term. */
+let namesCut = false;
 const transport: Transport = async (op, request) => {
   calls.push({ op, request });
+  if (op === 'fields' && namesCut) {
+    const term = (request as Requests['fields']).term;
+    const all = [
+      { key: 'attributes.http.route', kinds: ['str'], class: 'mid', services: 2 },
+      { key: 'body.commit.record.content.items[].text', kinds: ['str'], class: 'high', services: 1 },
+    ] satisfies FieldsAnswer['fields'];
+    const fields = term === undefined ? all.slice(0, 1) : all.filter((f) => f.key.includes(term));
+    return { fields, services: 3, matched: term === undefined ? 30_000 : fields.length, truncated: term === undefined, status } as never;
+  }
   if (op === 'fields') {
     const a: FieldsAnswer = {
       fields: [
@@ -123,6 +134,24 @@ async function key(target: HTMLElement, k: string) {
 }
 
 describe('QueryBar', () => {
+  it('completes a name the shared answer does not hold by asking the plugin, once typing pauses', async () => {
+    namesCut = true;
+    try {
+      await open('');
+      await act(async () => input().focus());
+      await settle();
+      expect(document.body.textContent).toContain('Not every name is listed: type part of a name to search them all.');
+      await type(input(), 'ite');
+      await type(input(), 'items');
+      await settle(SUGGEST_DEBOUNCE_MS + 20);
+      const terms = calls.filter((c) => c.op === 'fields').map((c) => (c.request as Requests['fields']).term);
+      expect(terms).toEqual([undefined, 'items']);
+      expect(options()).toEqual(['Bcommit.record.content.items[].textin 1 of 3 services']);
+    } finally {
+      namesCut = false;
+    }
+  });
+
   it('builds a condition from the keyboard alone and writes it as a history step', async () => {
     await open('');
     expect(calls).toEqual([]);

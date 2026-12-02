@@ -372,6 +372,9 @@ export const fieldsSpec: PartSpec<'fields', FieldsAcc> = {
     };
   },
   window: (r) => ({ after: r.after, before: r.before }),
+  // The plugin walks the files in parts, each stopped by its budget with this issue: the normal walk,
+  // said by `next` (seen on a day of 2,000 files: two parts, the first with `budget`).
+  quiet: (issue) => issue.kind === 'budget',
 };
 
 /** A value of `suggest`. */

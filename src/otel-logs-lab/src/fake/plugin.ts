@@ -71,11 +71,12 @@ export const SUGGEST_FILES = 300;
 const SUGGEST_DEADLINE_MS = 250;
 /** Suggested values longer than this are listed cut, at a character boundary (R6). */
 export const DISPLAY_MAX_BYTES = 256;
-const FIELDS_FILES = 3000;
+/** Files one `fields` call reads before its budget (the plugin's walk stops at a time budget). */
+const FIELDS_FILES = 1200;
 
 export function dataOf(scenario: Scenario): DataName {
   if (scenario === 'live-slow') return 'live';
-  return scenario === 'small' || scenario === 'wide' || scenario === 'empty' || scenario === 'long' || scenario === 'live' ? scenario : 'default';
+  return scenario === 'small' || scenario === 'wide' || scenario === 'empty' || scenario === 'long' || scenario === 'live' || scenario === 'old' ? scenario : 'default';
 }
 
 // ---------------------------------------------------------------------------
@@ -757,6 +758,8 @@ interface FieldsBody {
   where?: unknown[];
   term?: string;
   limit: number;
+  tenant?: string;
+  next?: unknown;
 }
 
 function windowOf(body: { after: unknown; before: unknown }): { after: number; before: number } {
@@ -793,12 +796,20 @@ function fieldsOp(ds: Dataset, ctx: FakeContext, body: FieldsBody): FieldsAnswer
     if (!serviceKey || (c.op !== 'in' && c.op !== 'not_in'))
       throw new BadRequest('condition_not_allowed', 'fields takes only in/not_in on the service name and namespace', `/where/${i}`);
   });
-  let fs = files(ds, ctx.nowMs, after, before, servicesOf(ds, body.where));
+  // As the plugin: the files newest first, a part of them per call; the rest through `next`, with a
+  // `budget` issue. Each call lists at most `limit` names of its own files.
+  const fq = { after, before, tenant: body.tenant ?? null, where: body.where ?? [], term: body.term ?? null, limit };
+  const nx = readNext(body.next, 'fields', fq);
+  const top = nx ? (nx.before as number) : before;
+  if (!Number.isInteger(top) || top <= after || top > before) throw new BadRequest('invalid_next', 'next is not a continuation of this query', '/next');
+  const newest = new Map<Block, number>();
+  for (const f of files(ds, ctx.nowMs, after, top, servicesOf(ds, body.where))) newest.set(f.block, f.recs[f.recs.length - 1]!.tSec);
+  const all = [...newest.keys()].sort((a, b) => newest.get(b)! - newest.get(a)! || a.svc - b.svc || a.hour - b.hour);
+  const fs = all.slice(0, FIELDS_FILES).map((block) => ({ block }));
+  const rest = all.slice(FIELDS_FILES);
+  const complete = rest.length === 0;
+  const coveredAfter = complete ? after : newest.get(rest[0]!)! + 1;
   const issues: Issue[] = [];
-  if (fs.length > FIELDS_FILES) {
-    fs = fs.sort((a, b) => b.block.hour - a.block.hour).slice(0, FIELDS_FILES);
-    issues.push({ kind: 'budget', detail: `read the metadata of the newest ${FIELDS_FILES} files only` });
-  }
   const per = new Map<string, { kinds: Set<ValueKind>; distinct: number; services: Set<number> }>();
   const services = new Set<number>();
   for (const f of fs) {
@@ -816,17 +827,23 @@ function fieldsOp(ds: Dataset, ctx: FakeContext, body: FieldsBody): FieldsAnswer
   if (remote > 0) issues.push({ kind: 'remote_unavailable', files: remote, detail: 'files in remote storage are not fetched for this operation' });
   // The plugin matches `term` as a case-insensitive substring of the path.
   const term = body.term?.toLowerCase();
-  const all: FieldInfo[] = [...per.entries()]
+  const names: FieldInfo[] = [...per.entries()]
     .filter(([k]) => term === undefined || k.toLowerCase().includes(term))
     .map(([key, p]) => ({ key, kinds: [...p.kinds].sort(), class: classOf(p.distinct), services: p.services.size }) satisfies FieldInfo)
     .sort((a, b) => b.services - a.services || (a.key < b.key ? -1 : 1));
-  return {
-    fields: all.slice(0, body.limit),
-    services: services.size,
-    matched: all.length,
-    truncated: all.length > body.limit,
-    status: { complete: true, covered: { after, before }, remaining: { files: 0, bytes: 0 }, settled_before: settledBefore(ctx.nowMs), searched: [], issues },
+  const status: Status = {
+    complete,
+    covered: { after: coveredAfter, before: top },
+    remaining: { files: rest.length, bytes: rest.reduce((x, b) => x + b.bytes, 0) },
+    settled_before: settledBefore(ctx.nowMs),
+    searched: [],
+    issues,
   };
+  if (!complete) {
+    status.next = makeNext('fields', fq, { before: coveredAfter, files: FIELDS_FILES });
+    issues.push({ kind: 'budget', detail: 'the walk stopped at its budget; `next` continues it' });
+  }
+  return { fields: names.slice(0, limit), services: services.size, matched: names.length, truncated: names.length > limit, status };
 }
 
 /** The fake's scale for the plugin's classes: "many" values (above MANY) is high. */

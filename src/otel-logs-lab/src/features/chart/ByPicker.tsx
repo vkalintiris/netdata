@@ -6,6 +6,7 @@ import { FieldMark } from '../../components/FieldMark';
 import { Popover, PopoverContent, PopoverTrigger } from '../../components/ui/Popover';
 import { shortName } from '../../lib/fieldpath';
 import { useFieldNames, type FieldName } from '../../state/fieldnames';
+import { Truncate } from '../../components/Truncate';
 
 const SHOWN = 40;
 
@@ -29,7 +30,9 @@ export function ByPicker({ by, onPick }: { by: string; onPick(by: string): void 
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger className="rounded border border-line px-2 py-0.5 text-xs" aria-label={`Chart by ${shortName(by)}; change`} data-testid="chart-by">
-        by {shortName(by)} ▾
+        <span className="inline-flex max-w-[18rem] items-center gap-1">
+          by <Truncate text={shortName(by)} from="start" inControl className="min-w-0" /> ▾
+        </span>
       </PopoverTrigger>
       <PopoverContent label="Chart by">
         <div className="flex w-72 flex-col gap-1">
@@ -61,7 +64,7 @@ export function ByPicker({ by, onPick }: { by: string; onPick(by: string): void 
                   onClick={() => pick(n.key)}
                 >
                   <FieldMark path={n.key} />
-                  <span className="min-w-0 flex-1 truncate">{n.short}</span>
+                  <Truncate text={n.short} from="start" inControl tip={false} className="flex-1" />
                   <span className="text-xs text-muted">in {n.services} services</span>
                 </button>
               </li>

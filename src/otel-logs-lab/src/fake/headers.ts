@@ -14,9 +14,10 @@ export const FAKE_HEADERS = {
  * 20-second rule. `live`: 4 services over 6 hours; the first writes every two seconds, half of it warnings
  * and errors. `live-slow`: `live`, each answer taking 3 seconds, slower than live's 2-second pace.
  * `empty`: a node that never received logs. `drift`: answers with an unknown member and a member of the
- * wrong type, as a plugin of another version might send.
+ * wrong type, as a plugin of another version might send. `old`: 3 services over 24 hours that end five
+ * weeks before now, so a relative range is empty.
  */
-export const SCENARIOS = ['default', 'small', 'wide', 'slow', 'failing', 'busy', 'empty', 'drift', 'long', 'live', 'live-slow'] as const;
+export const SCENARIOS = ['default', 'small', 'wide', 'slow', 'failing', 'busy', 'empty', 'drift', 'long', 'live', 'live-slow', 'old'] as const;
 export type Scenario = (typeof SCENARIOS)[number];
 
 /** How every call fails, in the `failing` scenario; without one, only continuations fail. */
