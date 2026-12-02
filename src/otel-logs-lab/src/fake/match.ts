@@ -3,7 +3,7 @@
 
 import { isQueryKey } from '../lib/fieldpath';
 import { levelRank } from '../lib/level';
-import { OPS, SET_OPS, type Condition, type Query, type TextQuery } from '../api/wire';
+import { CONDITIONS_MAX, OPS, SET_OPS, type Condition, type Query, type TextQuery } from '../api/wire';
 import type { Dataset, FakeRecord } from './data';
 import { numberOf } from '../lib/number';
 
@@ -60,6 +60,7 @@ export function compileQuery(q: unknown, at = '/query'): { query: Query; where: 
     throw new BadRequest('invalid_window', 'after and before must be whole seconds', `${at}/after`);
   if (query.after >= query.before) throw new BadRequest('invalid_window', 'after must be before before', `${at}/after`);
   if (!Array.isArray(query.where)) throw new BadRequest('invalid_request', 'where must be a list', `${at}/where`);
+  if (query.where.length > CONDITIONS_MAX) throw new BadRequest('out_of_range', `\`where\` takes at most ${CONDITIONS_MAX} conditions`, `${at}/where`);
   // As the plugin's filter: condition by condition, the key, then a second condition of its family on that
   // key, then the values; the first mistake is the answer.
   const seen = new Set<string>();

@@ -115,6 +115,7 @@ export function LiveControl() {
       live={live}
       narrow={narrow}
       lastNew={snap.lastNew}
+      mode={snap.mode}
       unfiltered={!hasServiceCondition(address.w)}
       follows={address.main === 'services' ? 'counts' : 'lines'}
       onToggle={() => setOwn({ paused: !own.paused })}
@@ -127,6 +128,8 @@ export interface LiveViewProps {
   live: boolean;
   narrow: boolean;
   lastNew: number;
+  /** High-rate mode announces itself once, not a count per update. */
+  mode?: LiveSnapshot['mode'];
   unfiltered: boolean;
   /** The services view shows no list: live follows only its counts. */
   follows?: Follows;
@@ -134,7 +137,7 @@ export interface LiveViewProps {
 }
 
 /** What is drawn, from plain inputs. On a narrow window the state is a mark with its words for screen readers. */
-export function LiveView({ notLive, live, narrow, lastNew, unfiltered, follows = 'lines', onToggle }: LiveViewProps) {
+export function LiveView({ notLive, live, narrow, lastNew, mode = 'all', unfiltered, follows = 'lines', onToggle }: LiveViewProps) {
   if (notLive !== null)
     return (
       <span className="inline-flex items-center gap-1 text-xs text-muted" data-testid="live-off">
@@ -161,7 +164,7 @@ export function LiveView({ notLive, live, narrow, lastNew, unfiltered, follows =
         ))}
       </Info>
       <span className="sr-only" aria-live="polite" data-testid="live-announce">
-        {live ? announceWords(lastNew) : ''}
+        {live ? announceWords(lastNew, mode) : ''}
       </span>
     </span>
   );

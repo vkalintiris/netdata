@@ -10,7 +10,7 @@ import { openDialog } from './ui';
 
 /** Copies a link of `kind`, then confirms it or offers it to copy by hand. */
 export async function copyLink(kind: LinkKind): Promise<boolean> {
-  const url = linkUrl(linkSearch(addressStore().get(), kind));
+  const url = linkUrl(linkSearch(addressStore().get(), kind, addressStore().now()));
   const copied = await copyText(url);
   if (copied) notify(kind === 'exact' ? 'Link copied: it opens this range and this place in the list.' : 'Link copied with the live range.');
   else openDialog({ kind: 'link', url });

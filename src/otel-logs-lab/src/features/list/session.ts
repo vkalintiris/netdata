@@ -91,6 +91,14 @@ export class ListSession {
   anchorGone = false;
   /** Ids added by live mode, shown as new. */
   readonly fresh = new Set<string>();
+  /**
+   * Ids of rows that follow lines the list skipped: live's high-rate mode put a page newer than the
+   * question's window at the head, and the rows below it continue from the window's end. A separator is
+   * drawn above each.
+   */
+  readonly gaps = new Set<string>();
+  /** The bottom was asked from the window's end past a head newer than the window: its first row follows a gap. */
+  private gapNext = false;
   /** Grows on every change the page must render. */
   version = 0;
   private listeners = new Set<() => void>();
@@ -219,7 +227,14 @@ export class ListSession {
     if (!f.request) {
       const edge = this.window.edge(side);
       if (!edge) return 'none';
-      this.ask(side, { id: edge.row.id });
+      // A row newer than the question's window (a high-rate head of live mode) is no anchor the plugin takes:
+      // the bottom continues from the window's end, and the lines between are skipped.
+      if (side === 'bottom' && this.order === 'newest' && BigInt(edge.row.t) >= BigInt(this.query.before) * 1_000_000_000n) {
+        this.gapNext = true;
+        // The window's last nanosecond, inclusive: every row of the window, asked as a new question (the
+        // opening one's rows were handed over and forgotten). The plugin refuses an anchor at `before` itself.
+        this.ask(side, { time: String(BigInt(this.query.before) * 1_000_000_000n - 1n), inclusive: true });
+      } else this.ask(side, { id: edge.row.id });
       this.changed();
       return 'asked';
     }
@@ -261,6 +276,8 @@ export class ListSession {
     for (const r of now) if (this.fresh.has(r.row.id) || !wasHeld.has(r.row.id)) fresh.add(r.row.id);
     this.fresh.clear();
     for (const id of fresh) this.fresh.add(id);
+    this.gaps.clear();
+    this.gapNext = false;
     // The old walks continue from rows no longer held; the bottom is asked again from the new last row.
     this.feeders.top = idle();
     this.feeders.bottom = idle();
@@ -273,6 +290,11 @@ export class ListSession {
 
   private place(side: Side, walk: LoadedRow[]): void {
     const r = this.window.add(side, walk);
+    if (side === 'bottom' && this.gapNext && r.added > 0) {
+      const first = walk.find((lr) => this.window.has(lr.row.id));
+      if (first) this.gaps.add(first.row.id);
+      this.gapNext = false;
+    }
     if (this.pivot === null && side === 'bottom' && this.start.kind !== 'end' && r.added > 0)
       this.pivot = walk.find((lr) => this.window.has(lr.row.id))!.row.id;
     // The far end's feeder starts afresh from the row then at that end, when the view returns there.

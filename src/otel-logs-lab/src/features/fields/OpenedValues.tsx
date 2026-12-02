@@ -112,6 +112,7 @@ function Counted({
     return list;
   }, [data, selection]);
   const filtered = useMemo(() => filterValues(all, term), [all, term]);
+  const cutValues = useMemo(() => new Set(data.cut ?? []), [data.cut]);
   const visible = filtered.slice(0, shown);
   // With nothing counted, the presence line already leads with why: said once.
   const partial = carrying > 0 ? uncountedWords(data.uncounted, data.matches, data.distinctAtLeast) : null;
@@ -128,8 +129,8 @@ function Counted({
       ) : null}
       {data.truncated ? (
         <div className="text-xs text-amber-800 dark:text-amber-200" data-testid="truncated-note">
-          Not every value is listed: some parts of the range have more than 1,000 values, and their rarest values are
-          left out. Search all its values below.
+          Not every value is listed: some parts of the range have more values than the agent lists in one answer
+          (1,000, or fewer long ones), and their rarest values are left out. Search all its values below.
         </div>
       ) : null}
       {partial ? (
@@ -156,6 +157,7 @@ function Counted({
             key={value === null ? '\u0000null' : `=${value}`}
             fieldKey={fieldKey}
             value={value}
+            cut={value !== null && cutValues.has(value)}
             count={count}
             whole={data.matches}
             selected={selection.get(value) ?? null}
@@ -180,12 +182,15 @@ const MARK: Record<Selection, { sign: string; words: string }> = {
 function ValueRow({
   fieldKey,
   value,
+  cut,
   count,
   whole,
   selected,
 }: {
   fieldKey: string;
   value: string | null;
+  /** Only the first 256 bytes of longer values (R10): no exact condition can be made from it. */
+  cut: boolean;
   count: number;
   whole: number;
   selected: Selection | null;
@@ -205,13 +210,15 @@ function ValueRow({
           </>
         ) : null}
       </span>
-      <ValueMenu fieldKey={fieldKey} value={value} fieldActions={false}>
+      <ValueMenu fieldKey={fieldKey} value={value} cut={cut} fieldActions={false}>
         <button
           type="button"
           className={`relative min-w-0 flex-1 truncate text-left focus-visible:outline-2 focus-visible:outline-accent ${value === null ? 'italic text-muted' : ''}`}
-          title={valueLabel(fieldKey, value)}
+          title={cut ? `${valueLabel(fieldKey, value)}… (the start of values longer than 256 bytes)` : valueLabel(fieldKey, value)}
+          data-cut={cut || undefined}
         >
           {valueLabel(fieldKey, value)}
+          {cut ? '…' : ''}
         </button>
       </ValueMenu>
       <span className="relative shrink-0 tabular-nums" title={`${percent(count, whole)} of the matching records`}>

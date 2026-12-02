@@ -25,6 +25,15 @@ describe('copy link', () => {
     expect(decoded.problems).toEqual([]);
   });
 
+  it('while live, the exact link takes the range at the page\'s now, not at the instant the question was asked', () => {
+    const later = NOW + 600_000;
+    const before = Math.floor(later / 1000) + 1;
+    expect(decodeAddress(linkSearch(state(a), 'exact', later)).address.range).toEqual({ kind: 'absolute', after: before - 900, before });
+    // Paused (or oldest first), the page shows the question's window: the link keeps it.
+    const asked = Math.floor(NOW / 1000) + 1;
+    expect(decodeAddress(linkSearch(state({ ...a, paused: true }), 'exact', later)).address.range).toEqual({ kind: 'absolute', after: asked - 900, before: asked });
+  });
+
   it('with a live range keeps the range relative and leaves the anchor out', () => {
     expect(hasLiveChoice(state(a))).toBe(true);
     expect(decodeAddress(linkSearch(state(a), 'live')).address).toEqual({ ...defaults(), ...a, anchor: null });

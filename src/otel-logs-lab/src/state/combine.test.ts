@@ -5,7 +5,7 @@
 // already filters level or service, live included.
 
 import { describe, expect, it, vi } from 'vitest';
-import { ApiError, type Transport } from '../api/client';
+import { ApiError, pageShape, type Transport } from '../api/client';
 import type { Clock } from '../api/parts';
 import { validateAnswer } from '../api/validate';
 import type { Condition, Query, StatsAnswer, StatsRequest, TimelineAnswer, TimelineRequest } from '../api/wire';
@@ -232,7 +232,7 @@ describe('the services view’s counts under a page that filters level or servic
       const body = JSON.parse(r.body);
       expect(validateAnswer(op, body)).toEqual([]);
       body.status.took_ms = 0;
-      return body;
+      return pageShape(op, body) as never;
     };
   }
 

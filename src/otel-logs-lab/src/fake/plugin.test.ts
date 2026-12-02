@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 // Long windows over generated data; a loaded machine must not turn slow into failed.
 vi.setConfig({ testTimeout: 60_000 });
-import { ApiError, type Transport } from '../api/client';
+import { ApiError, pageShape, type Transport } from '../api/client';
 import { PartsRunner, rowsSpec, statsSpec, type MergedValues, type PartOp, type PartSpec, type PartsSnapshot, type RowsAcc } from '../api/parts';
 import { StatsCoordinator } from '../state/stats';
 import { validateAnswer, validateErrorBody } from '../api/validate';
@@ -26,7 +26,7 @@ function fakeTransport(c: FakeContext): Transport {
     const body = JSON.parse(r.body);
     const problems = validateAnswer(op, body);
     if (problems.length > 0) throw new ApiError({ kind: 'drift', problems });
-    return body;
+    return pageShape(op, body) as never;
   };
 }
 
@@ -735,4 +735,43 @@ describe('the live-slow scenario', () => {
     expect(a.status.took_ms).toBe(3000);
     expect({ ...a, status: { ...a.status, took_ms: 0 } }).toEqual({ ...b, status: { ...b.status, took_ms: 0 } });
   });
+});
+
+describe('the unreadable-rows scenario (R10: a file whose rows cannot be read)', () => {
+  const c = ctx({ scenario: 'unreadable-rows' });
+  const ds = dataset('small', 7);
+  const badHour = ds.hours(NOW).last - 1;
+
+  /** Walks a question by `next` alone, as the page does. */
+  function walk(direction: 'backward' | 'forward') {
+    const request = { op: 'rows', query: { ...W(6), where: [] }, limit: 50, direction };
+    const pages: { rows: { id: string; t: string }[]; issues: { kind: string; detail?: string }[]; next?: unknown }[] = [];
+    let next: unknown;
+    for (let i = 0; i < 500; i++) {
+      const a = JSON.parse(handle(next ? { ...request, next } : request, c).body);
+      expect(validateAnswer('rows', a)).toEqual([]);
+      pages.push({ rows: a.rows, issues: a.status.issues, next: a.status.next });
+      next = a.status.next;
+      if (!next) break;
+    }
+    return pages;
+  }
+
+  for (const direction of ['backward', 'forward'] as const)
+    it(`walks ${direction}: every other row once, in order; pages that lost rows are short and name the file`, () => {
+      const pages = walk(direction);
+      expect(pages.at(-1)!.next).toBeUndefined();
+      const ids = pages.flatMap((p) => p.rows.map((r) => r.id));
+      const want: string[] = [];
+      for (let h = ds.hours(NOW).first; h <= ds.hours(NOW).last; h++)
+        for (let svc = 0; svc < ds.services.length; svc++)
+          for (const r of ds.block(svc, h).records)
+            if (r.arrivalMs <= NOW && r.tSec >= W(6).after && r.tSec < W(6).before && !(svc === 1 && h === badHour)) want.push(r.id);
+      expect(new Set(ids).size).toBe(ids.length);
+      expect(ids.sort()).toEqual(want.sort());
+      const naming = pages.filter((p) => p.issues.some((i) => i.kind === 'source_failed' && /cannot read its rows/.test(i.detail ?? '')));
+      expect(naming.length).toBeGreaterThan(1);
+      // A page that lost rows is short, yet the walk goes on.
+      expect(naming.some((p) => p.rows.length < 50 && p.next !== undefined)).toBe(true);
+    });
 });

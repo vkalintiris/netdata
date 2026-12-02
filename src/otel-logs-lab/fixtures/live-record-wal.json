@@ -7,197 +7,77 @@
   {
    "request": {
     "op": "record",
-    "id": "1796190735839000064:00000000000000000000000000000001-00000000000000000000000000000002-00000-0000004202-f962d3235a340c97:54"
+    "id": "1796196907333493000:00000000000000000000000000000001-00000000000000000000000000000002-00000-0000005465-057a7ee3714a707c:0"
    },
    "http": 200,
-   "ms": 48,
+   "ms": 56,
    "answer": {
     "record": {
-     "id": "1796190735839000064:00000000000000000000000000000001-00000000000000000000000000000002-00000-0000004202-f962d3235a340c97:54",
-     "t": "1796190735839000064",
+     "id": "1796196907333493000:00000000000000000000000000000001-00000000000000000000000000000002-00000-0000005465-057a7ee3714a707c:0",
+     "t": "1796196907333493000",
      "t_source": "record",
      "resource": 0,
      "scope": 0,
      "severity_text": "INFO",
      "severity_number": "9",
      "level": "info",
-     "observed": "1796190735840507494",
-     "event_name": "certificate_update",
+     "observed": "1796196907513873432",
+     "event_name": "commit",
      "fields": [
       [
-       "body.data.cert_index",
-       "600087312"
+       "body.commit.record.$type",
+       "qwq.jqvq.vwvjj.wxzjwk"
       ],
       [
-       "body.data.cert_link",
-       "https://zqzqxx.jw.vqjzjvqk.jvw/8424k1/qz/x9/zwk-zvzvwxq?vqqkz=985963240&wxk=418855686"
+       "body.commit.record.createdAt",
+       "5693-25-03Z09:82:09.988Z"
       ],
       [
-       "body.data.leaf_cert.all_domains[]",
-       "kvw.142kkw.wzk"
+       "body.commit.record.subject",
+       "did:plc:1vkkkwvjjzxxjvj1xxqqv65v"
       ],
       [
-       "body.data.leaf_cert.extensions.authorityInfoAccess",
-       "QVX:http://vz1.v.wqzzx.zxz/"
+       "body.cursor",
+       "33082614149"
       ],
       [
-       "body.data.leaf_cert.extensions.authorityKeyIdentifier",
-       "jvqxz:xw:94:wv:51:0z:xv:j1:q9:2x:q4:1x:04:2j:k4:2x:77:14:x5:vv:q1"
+       "attributes.bluesky.did",
+       "did:plc:qjx8jkxxvzqvw80zxjxv7qk1"
       ],
       [
-       "body.data.leaf_cert.extensions.basicConstraints",
-       "JK:JWZKJ"
+       "attributes.bluesky.event.kind",
+       "zqkzvw"
       ],
       [
-       "body.data.leaf_cert.extensions.certificatePolicies",
-       "Wjwkzx: 8.84.181.3.6.4\n"
+       "attributes.bluesky.commit.operation",
+       "qwqkxk"
       ],
       [
-       "body.data.leaf_cert.extensions.keyUsage",
-       "Vvjjxxz Xxxxvxxkx"
+       "attributes.bluesky.commit.collection",
+       "qwq.jqvq.vwvjj.wxzjwk"
       ],
       [
-       "body.data.leaf_cert.extensions.subjectAltName",
-       "WJJ:jxw.857xjk.kjw"
+       "attributes.bluesky.commit.rkey",
+       "4j2xqwqjvqv1v"
       ],
       [
-       "body.data.leaf_cert.extensions.subjectKeyIdentifier",
-       "kkqkk:k3:81:x1:07:11:1k:4z:28:vx:v6:35:z9:82:k8:00:w8:k1:k2:4v:43"
+       "attributes.bluesky.commit.rev",
+       "8q6vkvxkjjw6v"
       ],
       [
-       "body.data.leaf_cert.fingerprint",
-       "21:9Z:2X:V3:0J:X8:J0:37:KQ:W0:KQ:J7:Z7:12:3W:KK:73:68:K0:X5"
-      ],
-      [
-       "body.data.leaf_cert.is_ca",
-       "false"
-      ],
-      [
-       "body.data.leaf_cert.issuer.C",
-       "US"
-      ],
-      [
-       "body.data.leaf_cert.issuer.CN",
-       "VW8"
-      ],
-      [
-       "body.data.leaf_cert.issuer.L",
-       ""
-      ],
-      [
-       "body.data.leaf_cert.issuer.O",
-       "Xxv'q Zqjqqzj"
-      ],
-      [
-       "body.data.leaf_cert.issuer.OU",
-       ""
-      ],
-      [
-       "body.data.leaf_cert.issuer.ST",
-       ""
-      ],
-      [
-       "body.data.leaf_cert.issuer.aggregated",
-       "/Q=ZW/VX=ZZ1/Q=Xvx'k Xkvvjvv"
-      ],
-      [
-       "body.data.leaf_cert.issuer.email_address",
-       ""
-      ],
-      [
-       "body.data.leaf_cert.not_after",
-       "2171937332"
-      ],
-      [
-       "body.data.leaf_cert.not_before",
-       "7329295365"
-      ],
-      [
-       "body.data.leaf_cert.serial_number",
-       "072K6402VV16782J9X3KQ070167V427VZX8V"
-      ],
-      [
-       "body.data.leaf_cert.sha1",
-       "21:9Z:2X:V3:0J:X8:J0:37:KQ:W0:KQ:J7:Z7:12:3W:KK:73:68:K0:X5"
-      ],
-      [
-       "body.data.leaf_cert.sha256",
-       "Z6:X6:9Q:1X:W5:68:68:6W:75:59:QX:7X:0K:81:J8:XQ:Q9:91:JK:1Q:68:66:Z9:99:5X:8J:Z7:3V:85:06:6J:6W"
-      ],
-      [
-       "body.data.leaf_cert.signature_algorithm",
-       "vxkjz, qww708"
-      ],
-      [
-       "body.data.leaf_cert.subject.C",
-       ""
-      ],
-      [
-       "body.data.leaf_cert.subject.CN",
-       "kvw.142kkw.wzk"
-      ],
-      [
-       "body.data.leaf_cert.subject.L",
-       ""
-      ],
-      [
-       "body.data.leaf_cert.subject.O",
-       ""
-      ],
-      [
-       "body.data.leaf_cert.subject.OU",
-       ""
-      ],
-      [
-       "body.data.leaf_cert.subject.ST",
-       ""
-      ],
-      [
-       "body.data.leaf_cert.subject.aggregated",
-       "/JQ=vqv.221wxv.kjj"
-      ],
-      [
-       "body.data.leaf_cert.subject.email_address",
-       ""
-      ],
-      [
-       "body.data.seen",
-       "5959302016.640"
-      ],
-      [
-       "body.data.source.name",
-       "KjwxJqzz Kwvvvv7522v7"
-      ],
-      [
-       "body.data.source.timestamp",
-       "6301056544.90"
-      ],
-      [
-       "body.data.source.type",
-       "jwj3579"
-      ],
-      [
-       "body.data.source.url",
-       "https://vwjvwk.jk.jvwwjwjj.xzx/6216x4"
-      ],
-      [
-       "body.data.update_type",
-       "X607JjvZkkwq"
-      ],
-      [
-       "body.message_type",
-       "xxqxqvwxvkx_jqjkjx"
+       "attributes.bluesky.commit.cid",
+       "kxxvqvzwjwkzqx5z8xxzzxqj68qwq8zqxkjzqv94vqvvxqw1zxxkjwzzzjw"
       ]
      ]
     },
     "resource": [
      [
       "service.name",
-      "certstream"
+      "bluesky-jetstream"
      ]
     ],
     "scope": {
-     "name": "certstream-otel-bridge",
+     "name": "jetstream-otel-bridge",
      "version": "0.5.3",
      "attributes": []
     }

@@ -166,6 +166,9 @@ describe('QueryBar', () => {
     expect([...document.querySelectorAll('[role=listbox] [role=group]')].map((g) => document.getElementById(g.getAttribute('aria-labelledby')!)?.textContent)).toEqual(['Record attributes', 'Body']);
     await key(input(), 'Enter');
     expect(options()).toEqual(['is one of', 'is not (or is missing)', 'contains', 'matches the regular expression', 'is greater than', 'is at least', 'is less than', 'is at most']);
+    // No operator is highlighted until the user types or moves with the arrows (a second Enter does nothing).
+    expect(active()).toBeUndefined();
+    await key(input(), 'ArrowDown');
     await key(input(), 'Enter');
 
     await type(input(), '/');
@@ -195,6 +198,36 @@ describe('QueryBar', () => {
     expect(chips()).toEqual(['in,attributes.http.route,/pay,/cart']);
     // Names were read once for the range, whatever was typed.
     expect(calls.filter((c) => c.op === 'fields')).toHaveLength(1);
+  });
+
+  it('starts nothing on a second Enter after a condition was added', async () => {
+    await open('');
+    await act(async () => input().focus());
+    await type(input(), 'rou');
+    await key(input(), 'Enter');
+    await key(input(), 'ArrowDown');
+    await key(input(), 'Enter');
+    await type(input(), '/pay');
+    await key(input(), 'Enter');
+    expect(w()).toEqual(['in,attributes.http.route,/pay']);
+    await key(input(), 'Enter');
+    expect(el.querySelector('[data-testid=draft]')).toBeNull();
+    expect(active()).toBeUndefined();
+  });
+
+  it('stops at 64 conditions, the most the agent takes, and says so', async () => {
+    const many = Array.from({ length: 64 }, (_, i) => `&w=in,attributes.k${i},a`).join('');
+    await open(many);
+    await act(async () => input().focus());
+    await type(input(), 'rou');
+    expect(document.querySelector('[data-testid=builder-note]')?.textContent).toContain('The query holds 64 conditions, the most the agent takes: remove one to add another.');
+    await key(input(), 'Enter');
+    await key(input(), 'ArrowDown');
+    await key(input(), 'Enter');
+    await type(input(), '/pay');
+    await key(input(), 'Enter');
+    expect(w()).toHaveLength(64);
+    expect(el.querySelector('[role=alert]')?.textContent).toBe('The query holds 64 conditions, the most the agent takes: remove one to add another.');
   });
 
   it('edits the last chip with Backspace, cancels with Escape, and removes', async () => {
@@ -230,6 +263,7 @@ describe('QueryBar', () => {
     await act(async () => input().focus());
     await type(input(), 'level');
     await key(input(), 'Enter');
+    await key(input(), 'ArrowDown');
     await key(input(), 'Enter');
     expect(options()).toEqual(['trace', 'debug', 'info', 'warn', 'error', 'fatal', 'unknown', 'no value']);
     await key(input(), 'ArrowUp');
@@ -310,6 +344,8 @@ describe('QueryBar', () => {
       const keyNow = (k: string) => input().dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
       typeNow('service.name');
       keyNow('Enter');
+      // Nothing is highlighted until an arrow moves: the first operator is taken with ArrowDown.
+      keyNow('ArrowDown');
       keyNow('Enter');
       for (let i = 1; i <= 'gateway'.length; i++) typeNow('gateway'.slice(0, i));
       keyNow('Enter');
@@ -345,6 +381,7 @@ describe('QueryBar', () => {
     await act(async () => input().focus());
     await type(input(), 'rou');
     await key(input(), 'Enter');
+    await key(input(), 'ArrowDown');
     await key(input(), 'Enter');
     const note = () => document.querySelector('[data-testid=builder-note]')?.textContent ?? '';
     await type(input(), 'slow');
@@ -363,6 +400,7 @@ describe('QueryBar', () => {
     await type(input(), 'http.route');
     await key(input(), 'Enter');
     // "is not" by keyboard: the condition of the family opens under it, its values kept, and the line says so.
+    await key(input(), 'ArrowDown');
     await key(input(), 'ArrowDown');
     await key(input(), 'Enter');
     expect(chips()).toEqual([]);
@@ -397,6 +435,7 @@ describe('QueryBar', () => {
     await act(async () => input().focus());
     await type(input(), 'trace_id');
     await key(input(), 'Enter');
+    await key(input(), 'ArrowDown');
     await key(input(), 'Enter');
     await settle(SUGGEST_DEBOUNCE_MS + 20);
     expect(document.querySelector('[data-testid=builder-note]')?.textContent).toContain('Values of this field are not offered: paste or type the whole value.');
