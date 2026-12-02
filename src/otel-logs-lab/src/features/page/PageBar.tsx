@@ -13,7 +13,7 @@ import { densityStore, useDensity } from './density';
 import { EmptyState } from './EmptyState';
 import { SavedPanel, useSaved, type Renaming } from './SavedSearches';
 import { ShortcutSheet } from './ShortcutSheet';
-import { OTHER_SHORTCUTS, PAGE_SHORTCUTS } from './shortcuts';
+import { SAVED_SHORTCUTS, PAGE_SHORTCUTS } from './shortcuts';
 import { currentDialog, openDialog, usePageDialog } from './ui';
 import { useKeyboard } from './useKeyboard';
 
@@ -92,7 +92,7 @@ function PageDialogs() {
 
 export function PageNotices() {
   useShortcuts(PAGE_SHORTCUTS);
-  useShortcuts(OTHER_SHORTCUTS);
+  useShortcuts(SAVED_SHORTCUTS);
   const density = useDensity();
   useEffect(() => {
     document.documentElement.dataset.density = density;

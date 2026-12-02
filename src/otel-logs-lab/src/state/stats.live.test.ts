@@ -59,30 +59,60 @@ describe('refreshing the head of a timeline (live)', () => {
     expect(calls).toHaveLength(2);
   });
 
-  it('keeps the old buckets while a head request is busy or fails, and a newer refresh aborts the older', async () => {
+  it('keeps the old buckets while a head request is busy, and skips a newer refresh rather than abort it', async () => {
     const { c, calls } = scripted();
     c.setQuery({ after: 1000, before: 1500, where: [] });
     c.register(TL);
     await settle();
     await calls[0]!.answer({ status: done(), timeline: tl([[1300, 4], [1400, 5]]) });
-    c.refreshHead(1400, 1600, 500);
-    c.refreshHead(1450, 1650, 500);
-    expect(calls[1]!.signal.aborted).toBe(true);
-    await calls[2]!.answer({ status: { busy: true, retry_after_ms: 1000 } } as never);
+    const first = c.refreshHead(1400, 1600, 500);
+    expect(first.skipped).toBe(false);
+    const second = c.refreshHead(1450, 1650, 500);
+    expect(second.skipped).toBe(true);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]!.signal.aborted).toBe(false);
+    let settledWith: { usedMs: number } | null = null;
+    void second.settled.then((x) => (settledWith = x));
+    await calls[1]!.answer({ status: { busy: true, retry_after_ms: 1000 } } as never);
     expect(counts(c.view<TimelineAnswer>(KEY))).toEqual([[1300, 4], [1400, 5]]);
     expect(c.view<TimelineAnswer>(KEY).head!.state.kind).toBe('busy');
+    // Busy is still in flight: the runner asks again by itself.
+    expect(settledWith).toBeNull();
+    expect(c.refreshHead(1450, 1650, 500).skipped).toBe(true);
   });
 
-  it('drops a head request in flight when the question changes', async () => {
+  it('says when the head requests in flight settle, with their longest server time; the next is then asked', async () => {
+    const { c, calls } = scripted();
+    c.setQuery({ after: 1000, before: 1500, where: [] });
+    c.register(TL);
+    c.register({ timeline: TL.timeline, also: [{ key: 'level', op: 'gte', value: 'error' }] });
+    await settle();
+    await calls[0]!.answer({ status: done(), timeline: tl([[1400, 5]]) });
+    await calls[1]!.answer({ status: done(), timeline: tl([[1400, 1]]) });
+    const r = c.refreshHead(1400, 1600, 500);
+    let settledWith: { usedMs: number } | null = null;
+    void r.settled.then((x) => (settledWith = x));
+    expect(calls).toHaveLength(4);
+    await calls[2]!.answer({ status: { ...done(), took_ms: 30 }, timeline: tl([[1500, 2]]) });
+    expect(settledWith).toBeNull();
+    expect(c.refreshHead(1500, 1700, 500).skipped).toBe(true);
+    await calls[3]!.answer({ status: { ...done(), took_ms: 70 }, timeline: tl([[1500, 1]]) });
+    expect(settledWith).toEqual({ usedMs: 70 });
+    expect(c.refreshHead(1500, 1700, 500).skipped).toBe(false);
+    expect(calls).toHaveLength(6);
+  });
+
+  it('drops a head request in flight when the question changes, and that settles it', async () => {
     const { c, calls } = scripted();
     c.setQuery({ after: 1000, before: 1500, where: [] });
     c.register(TL);
     await settle();
     await calls[0]!.answer({ status: done(), timeline: tl([[1400, 5]]) });
-    c.refreshHead(1400, 1600, 500);
+    const r = c.refreshHead(1400, 1600, 500);
     c.setQuery({ after: 1000, before: 1500, where: [{ key: 'level', op: 'in', values: ['error'] }] });
     expect(calls[1]!.signal.aborted).toBe(true);
     expect(c.view<TimelineAnswer>(KEY).head).toBeNull();
+    await expect(r.settled).resolves.toEqual({ usedMs: 0 });
   });
 });
 

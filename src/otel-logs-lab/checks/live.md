@@ -91,3 +91,8 @@ second: showing the newest 500 at each update; add a filter to follow every line
 2. A refused query (`w=regex,attributes.user.id,(`) while live.
    - The top line reads "Live: waiting, because the agent refuses the query (the query bar says why)." and
      nothing is asked again until the query changes.
+3. An agent slower than live's pace: `BASE/?v=1&fake=live-slow&range=15m&main=services` (each answer takes
+   3 s), keep acting on the tab, reset the counters first.
+   - The counts of `checkout` move about every 18 s (3 s for the answer, then 5 × 3 s); `/__fake/counts`
+     shows no aborted `stats` request (`stats.aborted` stays 0) and no `rows`.
+   - Back to Logs on the same scenario: the list polls about every 18 s too; the chart's head follows.

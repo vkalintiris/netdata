@@ -12,11 +12,18 @@
 // and only the latest page is kept aside until "Show".
 // After every successful poll the chart's head is counted again over the same margin. Where no list is shown
 // (the services view) nothing is polled: each update only counts the heads again, so that the counts move.
+//
+// One rule paces every request live sends: it is never aborted to send the next one. A poll waits for its
+// answer, and the next comes `max(2 s, 5 × its server time)` after it. A head count still in flight when the
+// next is due is not asked again (the coordinator skips it); the next one reaches back to where the skipped
+// one would have started. Where the head count is the update itself (the services view), the next update
+// waits for its answer and follows the same pace.
 
 import { PartsRunner, rowsSpec, type Clock, type PartsSnapshot, type RowsAcc } from '../../api/parts';
 import type { Transport } from '../../api/client';
 import type { Query, RowsRequest } from '../../api/wire';
 import { resolveRows, type LoadedRow } from '../../state/rows';
+import type { HeadRefresh } from '../../state/stats';
 
 /** Late records within this many seconds of the frontier still appear (Q-D23: one constant of the page). */
 export const MARGIN_S = 60;
@@ -59,8 +66,11 @@ export interface PollerEnv {
   /** The page's clock (milliseconds since the epoch): `fakenow` or the real time. */
   wallNow(): number;
   list: LiveList;
-  /** The statistics coordinator's `refreshHead`: count the chart's head again over `[from, to)`. */
-  refreshHead(from: number, to: number, rangeSeconds: number): void;
+  /**
+   * The statistics coordinator's `refreshHead`: count the chart's head again over `[from, to)`. Skipped while
+   * an earlier head count is in flight; `settled` says when the counts in flight are done.
+   */
+  refreshHead(from: number, to: number, rangeSeconds: number): HeadRefresh;
   /** Resolve the relative range again: the list opens at the new newest end, the statistics recount. */
   jumpToNow(): void;
   random?: () => number;
@@ -191,6 +201,10 @@ export class LivePoller {
   private headEnd: number | null = null;
   /** Seconds: where no list is shown, the end of the last head counted again; `null` while a list is shown. */
   private headsFrontier: number | null = null;
+  /** Seconds: the start of the oldest head count skipped since the last one asked; the next reaches back to it. */
+  private headFrom: number | null = null;
+  /** Where no list is shown: bumped to forget a head count the update waits for. */
+  private headWait = 0;
 
   constructor(private readonly env: PollerEnv) {
     // Counted here so that busy answers and failed attempts count as requests too.
@@ -209,7 +223,10 @@ export class LivePoller {
   getSnapshot = (): LiveSnapshot => this.snap;
 
   setQuestion(q: LiveQuestion): void {
-    if (this.question && this.question.query !== q.query) this.headsFrontier = null;
+    if (this.question && this.question.query !== q.query) {
+      this.headsFrontier = null;
+      this.headFrom = null;
+    }
     this.question = q;
   }
 
@@ -278,6 +295,7 @@ export class LivePoller {
     this.hidden = false;
     this.hiddenAt = null;
     this.headsFrontier = null;
+    this.headFrom = null;
     this.set(INITIAL);
   }
 
@@ -315,6 +333,8 @@ export class LivePoller {
   private tick = (): void => {
     this.timer = null;
     if (!this.enabled || this.hidden || this.inflight) return;
+    // An update of the counts alone waits for its answer; the answer schedules the next.
+    this.headWait++;
     if (!this.question) return this.set({ phase: 'starting' });
     const cur = this.env.list.current();
     if (!cur) return this.refreshHeadsOnly();
@@ -325,8 +345,9 @@ export class LivePoller {
 
   /**
    * No list is shown: the heads of the timelines are counted again from the last one (a minute back, as a
-   * poll would ask), at the pace of the last poll. Nothing is seeded: a list shown again is seeded afresh,
-   * since it reloads from its window without the rows live added before.
+   * poll would ask). The update waits for that count's answer (or for the count still in flight), and the
+   * next follows at `max(2 s, 5 × its server time)`, the pace of a poll. Nothing is seeded: a list shown
+   * again is seeded afresh, since it reloads from its window without the rows live added before.
    */
   private refreshHeadsOnly(): void {
     const q = this.question!;
@@ -335,11 +356,24 @@ export class LivePoller {
     const start = this.headsFrontier ?? q.query.before;
     const from = Math.min(Math.max(start - MARGIN_S, before - q.rangeSeconds), before - 1);
     this.headsFrontier = before;
-    this.env.refreshHead(from, before, q.rangeSeconds);
-    const intervalMs = Math.max(MIN_INTERVAL_MS, this.snap.intervalMs);
-    // `upToDateAt` speaks of the list's lines, which nothing here read.
-    this.set({ phase: 'waiting', failures: 0, message: null, intervalMs, lastNew: 0, polls: this.snap.polls + 1 });
-    this.schedule(intervalMs);
+    const asked = this.countHead(from, before);
+    const wait = this.headWait;
+    this.set({ phase: 'polling', failures: 0, message: null, lastNew: 0, polls: this.snap.polls + 1 });
+    void asked.settled.then(({ usedMs }) => {
+      if (wait !== this.headWait || !this.enabled || this.hidden) return;
+      const intervalMs = Math.max(MIN_INTERVAL_MS, INTERVAL_FACTOR * usedMs);
+      // `upToDateAt` speaks of the list's lines, which nothing here read.
+      this.set({ phase: 'waiting', intervalMs, lastTookMs: usedMs });
+      this.schedule(intervalMs);
+    });
+  }
+
+  /** Counts the heads again over `[from, before)`, reaching back to a count skipped since the last one asked. */
+  private countHead(from: number, before: number): HeadRefresh {
+    const start = this.headFrom === null ? from : Math.min(from, this.headFrom);
+    const r = this.env.refreshHead(start, before, this.question!.rangeSeconds);
+    this.headFrom = r.skipped ? start : null;
+    return r;
   }
 
   /** Takes the list's rows as seen. Needs the list to show its head, or to be empty at its end. */
@@ -491,16 +525,16 @@ export class LivePoller {
       lastNew: unseen.length,
       delivered: this.snap.delivered + unseen.length,
     });
-    this.env.refreshHead(from, before, this.question!.rangeSeconds);
+    this.countHead(from, before);
     this.schedule(base);
   }
 
   /** Back to now: the page resolves its range again, the list reopens at the newest end, live seeds again. */
   private jump(notice: string | null): void {
-    this.abortPoll();
-    this.clearTimer();
+    this.halt();
     this.resetQuestionState();
     this.headsFrontier = null;
+    this.headFrom = null;
     this.noticeAt = notice ? this.env.wallNow() : null;
     this.set({ phase: this.enabled && !this.hidden ? 'starting' : this.snap.phase, waiting: 0, mode: 'all', rate: null, message: null, notice, failures: 0 });
     this.env.jumpToNow();
@@ -521,6 +555,7 @@ export class LivePoller {
   private halt(): void {
     this.abortPoll();
     this.clearTimer();
+    this.headWait++;
   }
 
   /** The runner drops the answer of a question it no longer asks. */

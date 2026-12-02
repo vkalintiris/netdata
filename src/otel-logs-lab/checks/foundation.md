@@ -199,7 +199,18 @@ contents, also when features fill the slots.
 5. Filter `attributes.lab.case is json-body`, open a record: its body is a JSON text. Filter
    `attributes.lab.case is formula-values`: the record has values starting with `=`, `+`, `-` and `@`.
 6. In the query bar, add `body matches (` (an invalid regular expression). The chip is red and says what is
-   wrong. (In plain words with the plugin's message behind the "i" once the query bar passes
-   `useMarks(...).refusals` to its chips; until then it shows the plugin's message.)
+   wrong in plain words, with the plugin's message behind the "i".
 7. "Go to time" with an instant before the range: the range widens and the list opens there; one Back
    returns to the range and the place before.
+
+## 12. Round 11: the leftovers
+
+1. `BASE/?v=1&fake=live-slow&range=15m&main=services` (each answer takes 3 s), counters reset, acting on the
+   tab for a minute: the counts move about every 18 s; no `stats` request is aborted and none is sent while
+   one is in flight.
+2. Press `?` on the default page: menus ("Choose in a menu…", "Close the menu") and dialogs ("Close the panel
+   or dialog") are listed once each. Open a record's "Around this record" and press `?`: "In the lines
+   around a record" lists its keys and Escape; no "In the list". Escape on the lines closes the view; `?`
+   lists the list's keys again.
+3. A download over three days of `fatal` records: the lines under the end start "Among the files the
+   download has read: …". "New download" keeps the format chosen before.

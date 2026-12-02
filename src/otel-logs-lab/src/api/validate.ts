@@ -93,27 +93,30 @@ const window = obj({ after: num, before: num });
 const pair = tuple(str, str);
 const valueCount = tuple(nullable(str), count);
 
+// The plugin always sends `detail` (R3: the first reason, with "(and N more)").
 const issue = by('kind', {
-  source_failed: obj({ kind: literal('source_failed'), files: count, 'detail?': str }),
+  source_failed: obj({ kind: literal('source_failed'), files: count, detail: str }),
   uncounted: obj({ kind: literal('uncounted'), section: literal('timeline', 'values'), key: str, records: count, files: count }),
-  remote_unavailable: obj({ kind: literal('remote_unavailable'), files: count, 'detail?': str }),
-  budget: obj({ kind: literal('budget'), 'detail?': str }),
-  anchor_gone: obj({ kind: literal('anchor_gone'), 'detail?': str }),
+  remote_unavailable: obj({ kind: literal('remote_unavailable'), files: count, detail: str }),
+  budget: obj({ kind: literal('budget'), detail: str }),
+  anchor_gone: obj({ kind: literal('anchor_gone'), detail: str }),
 });
 
+// Every member but `next` is always sent (R3's `Status`). `wire.ts` keeps some optional so that the page
+// reads stand-ins and older answers; the check holds the plugin to what it sends.
 const statusShape = obj({
   complete: bool,
-  'covered?': window,
+  covered: window,
   // Opaque to the page: only its version is checked.
   'next?': (v, p, o) => {
     if (!isObject(v)) return fail(o, p, 'object', v);
     if (typeof v.v !== 'number') o.push(`${p}.v: missing`);
   },
-  'remaining?': obj({ files: count, bytes: count }),
-  'took_ms?': num,
+  remaining: obj({ files: count, bytes: count }),
+  took_ms: count,
   settled_before: num,
-  'searched?': arr(str),
-  'issues?': arr(issue),
+  searched: arr(str),
+  issues: arr(issue),
 });
 
 /** `next` is present exactly when `complete` is false. */
@@ -124,11 +127,6 @@ const status: Check = (v, p, o) => {
   if (v.complete === true && 'next' in v) o.push(`${p}.next: present while complete is true`);
 };
 
-/** Window operations must say what they covered. */
-const windowStatus: Check = (v, p, o) => {
-  status(v, p, o);
-  if (isObject(v) && !('covered' in v)) o.push(`${p}.covered: missing`);
-};
 
 const level = nullable(literal(...LEVELS, 'unknown'));
 
@@ -155,7 +153,7 @@ const scope = obj({ name: nullable(str), version: nullable(str), attributes: arr
 const resource = arr(pair);
 
 const rowsAnswer: Check = (v, p, o) => {
-  obj({ rows: arr(row), resources: arr(resource), scopes: arr(scope), status: windowStatus })(v, p, o);
+  obj({ rows: arr(row), resources: arr(resource), scopes: arr(scope), status })(v, p, o);
   if (!isObject(v) || !Array.isArray(v.rows)) return;
   const nRes = Array.isArray(v.resources) ? v.resources.length : 0;
   const nScopes = Array.isArray(v.scopes) ? v.scopes.length : 0;
@@ -169,14 +167,15 @@ const rowsAnswer: Check = (v, p, o) => {
 const bucket = obj({ start: num, end: num, count, 'by?': arr(valueCount), 'uncounted?': count, 'unlisted?': count });
 
 const values = by('countable', {
-  true: obj({ key: str, countable: literal(true), matches: count, null: count, values: arr(valueCount), truncated: bool }),
+  // Records without the key are in `null`, never among the values.
+  true: obj({ key: str, countable: literal(true), matches: count, null: count, values: arr(tuple(str, count)), truncated: bool }),
   false: obj({ key: str, countable: literal(false), distinct_at_least: count }),
 });
 
 const statsShape = obj({
   'timeline?': obj({ step: num, origin: num, 'by?': str, buckets: arr(bucket) }),
   'values?': arr(values),
-  status: windowStatus,
+  status,
 });
 
 /**
@@ -214,7 +213,7 @@ const fieldsAnswer = obj({
 
 /** R6: `cut` holds indices into `values`, present only when not empty; a full list is complete. */
 const suggestAnswer: Check = (v, p, o) => {
-  obj({ values: arr(str), truncated: bool, 'cut?': arr(count), status: windowStatus })(v, p, o);
+  obj({ values: arr(str), truncated: bool, 'cut?': arr(count), status })(v, p, o);
   if (!isObject(v)) return;
   const n = Array.isArray(v.values) ? v.values.length : 0;
   if (Array.isArray(v.cut)) {

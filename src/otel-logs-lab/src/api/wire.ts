@@ -66,6 +66,7 @@ export type Next = { readonly v: number; readonly [key: string]: unknown };
 // ---------------------------------------------------------------------------
 // What every answer carries (2.2)
 
+/** The plugin always sends `detail` where the type has one: the first reason, with "(and N more)". */
 export type Issue =
   | { kind: 'source_failed'; files: number; detail?: string }
   /**
@@ -74,6 +75,7 @@ export type Issue =
    * exactly over calls; `files` are the call's, so a file a walk reads in two calls counts in both.
    */
   | { kind: 'uncounted'; key: string; records: number; files: number; section: 'timeline' | 'values' }
+  /** `files` is 0 when the list of remote files itself could not be read (R3). */
   | { kind: 'remote_unavailable'; files: number; detail?: string }
   | { kind: 'budget'; detail?: string }
   /** `rows`: the anchor's file is gone (retention); the page continued from the anchor's place. */
@@ -87,6 +89,10 @@ export interface Remaining {
   bytes: number;
 }
 
+/**
+ * The plugin sends every member but `next` on every answer (R3), and `validate.ts` holds it to that. The
+ * optional ones stay optional here so that the page reads stand-ins built by tests and by the coordinator.
+ */
 export interface Status {
   complete: boolean;
   /** The part of the window this answer is exact for. */

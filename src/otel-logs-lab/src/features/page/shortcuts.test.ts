@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import { clashes } from '../../state/keys';
-import { isTypingTarget, keyWords, OTHER_SHORTCUTS, PAGE_SHORTCUTS, pageShortcutOf, type KeyPress } from './shortcuts';
+import { isTypingTarget, keyWords, SAVED_SHORTCUTS, PAGE_SHORTCUTS, pageShortcutOf, type KeyPress } from './shortcuts';
 
 function press(key: string, target: EventTarget | null = document.body, extra: Partial<KeyPress> = {}): KeyPress {
   return { key, ctrlKey: false, metaKey: false, altKey: false, defaultPrevented: false, target, ...extra };
@@ -9,7 +9,7 @@ function press(key: string, target: EventTarget | null = document.body, extra: P
 
 describe('the keys the page registers', () => {
   it('use no key twice where both would act', () => {
-    expect(clashes([...PAGE_SHORTCUTS, ...OTHER_SHORTCUTS])).toEqual([]);
+    expect(clashes([...PAGE_SHORTCUTS, ...SAVED_SHORTCUTS])).toEqual([]);
   });
 
   it('are shown as people read them', () => {

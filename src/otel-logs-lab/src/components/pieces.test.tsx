@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 // Small shared pieces: a refused chip in plain words with the server's message behind the info mark;
-// `FieldMark` silent for screen readers; `Truncate` inside a control (no Tab stop, no name of its own).
+// `FieldMark` silent for screen readers; `Truncate` inside a control (no Tab stop, no name of its own); the
+// keys of menus, dialogs and popovers, registered once however many are mounted.
 
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -9,7 +10,11 @@ import { Chip } from './Chip';
 import { FieldMark } from './FieldMark';
 import { refusalWords } from './refusal';
 import { Truncate } from './Truncate';
+import { Dialog } from './ui/Dialog';
+import { Menu } from './ui/Menu';
+import { Popover } from './ui/Popover';
 import { TooltipProvider } from './ui/Tooltip';
+import { registeredShortcuts } from '../state/keys';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -44,12 +49,6 @@ describe('a refused chip', () => {
   it('a code it does not know reads neutrally, with the message behind the mark', async () => {
     await render(<Chip condition={RE} error={{ code: 'something_new', message: 'raw words', at: '' }} />);
     expect(el.querySelector('[data-testid=chip-refusal]')!.textContent).toBe('The agent refused this condition.i');
-  });
-
-  it('a bare message (the former form) shows as it was', async () => {
-    await render(<Chip condition={RE} error="raw words" />);
-    expect(el.querySelector('[data-testid=chip-refusal]')!.textContent).toBe('raw words');
-    expect(el.querySelector('button[aria-label="What the agent said"]')).toBeNull();
   });
 
   it('has words for the codes of conditions the plugin refuses', () => {
@@ -118,5 +117,25 @@ describe('Truncate', () => {
     await render(<Truncate text="short" />);
     const span = el.querySelector('span') as HTMLElement;
     expect([span.hasAttribute('data-cut'), span.hasAttribute('tabindex'), span.hasAttribute('aria-label')]).toEqual([false, false, false]);
+  });
+});
+
+describe('the keys of menus, dialogs and popovers', () => {
+  it('are registered by the pieces themselves, each entry once however many are mounted', async () => {
+    const labels = () => registeredShortcuts().map((s) => `${s.scope}: ${s.label}`);
+    await render(
+      <>
+        <Menu />
+        <Menu />
+        <Dialog />
+        <Dialog />
+        <Popover />
+      </>,
+    );
+    expect(labels()).toEqual(['menu: Choose in a menu; a letter jumps to an item', 'menu: Close the menu', 'dialog: Close the panel or dialog']);
+    await act(async () => root!.render(<TooltipProvider><Popover /></TooltipProvider>));
+    expect(labels()).toEqual(['dialog: Close the panel or dialog']);
+    await act(async () => root!.render(<TooltipProvider>{null}</TooltipProvider>));
+    expect(labels()).toEqual([]);
   });
 });

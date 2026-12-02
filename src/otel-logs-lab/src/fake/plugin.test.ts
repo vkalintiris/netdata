@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 // Long windows over generated data; a loaded machine must not turn slow into failed.
 vi.setConfig({ testTimeout: 60_000 });
 import { ApiError, type Transport } from '../api/client';
-import { PartsRunner, rowsSpec, statsSpec, type MergedValues, type PartOp, type PartSpec, type PartsSnapshot } from '../api/parts';
+import { PartsRunner, rowsSpec, statsSpec, type MergedValues, type PartOp, type PartSpec, type PartsSnapshot, type RowsAcc } from '../api/parts';
 import { StatsCoordinator } from '../state/stats';
 import { validateAnswer, validateErrorBody } from '../api/validate';
 import { issueWords } from '../lib/coverage';
@@ -256,7 +256,11 @@ describe('stats parts add up to the truth', () => {
   });
 
   it('reports each failed file once, so the issues summed over parts are the truth', async () => {
-    const request = { op: 'stats' as const, query: { ...W(72), where: [] }, timeline: { step: 3600, origin: 0 } };
+    // Files are reported whatever the conditions match, so a selective question walks every file of three
+    // days in a few dozen pages instead of the 180 of every record: pages that end on a row and pages that
+    // end at the file budget both occur.
+    const query: Query = { ...W(72), where: [{ key: 'level', op: 'in', values: ['error', 'fatal'] }] };
+    const request = { op: 'stats' as const, query, timeline: { step: 3600, origin: 0 } };
     const s = await runToEnd(statsSpec, request);
     expect(s.parts).toBeGreaterThan(3);
     const fileIssues = (xs: { kind: string }[]) => xs.filter((i) => i.kind !== 'uncounted');
@@ -274,11 +278,13 @@ describe('stats parts add up to the truth', () => {
           const snap = runner.getSnapshot();
           if (!snap.hasMore && snap.state.kind !== 'loading' && snap.state.kind !== 'counting') resolve(snap);
         });
-        runner.ask({ op: 'rows', query: { ...W(72), where: [] }, limit: 500, direction }, { target: Number.POSITIVE_INFINITY });
+        runner.ask({ op: 'rows', query, limit: 500, direction }, { target: Number.POSITIVE_INFINITY });
       });
+      expect(walked.parts, direction).toBeGreaterThan(3);
+      expect((walked.data as RowsAcc).rows.length, direction).toBeGreaterThan(500);
       expect(fileIssues(walked.issues), direction).toEqual(fileIssues(s.issues));
     }
-  }, 30_000);
+  });
 
   it('lists at most 200 values of the timeline field per call, in its order; the rest is unlisted on every bucket', async () => {
     const request = { op: 'stats' as const, query: { ...W(24), where: [] }, timeline: { step: 3600, origin: 0, by: 'attributes.shard' } };
@@ -679,5 +685,18 @@ describe('the other operations and the failures', () => {
     expect(new Set(all.map((r) => r.severity_text).filter(Boolean)).size).toBeGreaterThan(8);
     expect(all.some((r) => r.level === null)).toBe(true);
     expect(new Set(def.resources.map((r) => r.find(([k]) => k === 'service.name')?.[1] ?? null))).toContain(null);
+  });
+});
+
+describe('the live-slow scenario', () => {
+  it("answers as `live` does, each answer taking 3 seconds, which its server time says", () => {
+    const request = { op: 'stats' as const, query: { ...W(1), where: [] }, timeline: { step: 60, origin: 0 } };
+    const live = handle(request, ctx({ scenario: 'live' }));
+    const slow = handle(request, ctx({ scenario: 'live-slow' }));
+    expect(slow.delayMs).toBe(3000);
+    const a = JSON.parse(slow.body) as StatsAnswer;
+    const b = JSON.parse(live.body) as StatsAnswer;
+    expect(a.status.took_ms).toBe(3000);
+    expect({ ...a, status: { ...a.status, took_ms: 0 } }).toEqual({ ...b, status: { ...b.status, took_ms: 0 } });
   });
 });

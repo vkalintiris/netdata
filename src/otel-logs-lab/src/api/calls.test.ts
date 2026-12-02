@@ -6,7 +6,7 @@ import type { Transport } from './client';
 import { ApiError } from './client';
 
 const respond = (status: number, body: string): typeof fetch => async () => new Response(body, { status });
-const ok = JSON.stringify({ status: { complete: true, covered: { after: 0, before: 1 }, settled_before: 0 }, timeline: { step: 1, origin: 0, buckets: [] } });
+const ok = JSON.stringify({ status: { complete: true, covered: { after: 0, before: 1 }, remaining: { files: 0, bytes: 0 }, took_ms: 1, settled_before: 0, searched: [], issues: [] }, timeline: { step: 1, origin: 0, buckets: [] } });
 const req = { op: 'stats' as const, query: { after: 0, before: 1, where: [] }, timeline: { step: 1, origin: 0 } };
 
 afterEach(() => {

@@ -22,7 +22,6 @@ describe('outcomes for the query bar', () => {
     expect(refused.refusal).toEqual({ code: 'invalid_regex', message: 'bad', at: '/query/where/0/value' });
     const m = marksFor(Q.where, undefined, [refused]);
     expect([...m.searched]).toEqual(['attributes.a', 'text']);
-    expect([...m.refused.values()]).toEqual(['bad']);
     expect([...m.refusals.values()]).toEqual([{ code: 'invalid_regex', message: 'bad', at: '/query/where/0/value' }]);
     expect(marksFor([], undefined, [refused]).searched.size).toBe(0);
   });
@@ -63,7 +62,7 @@ describe('outcomes for the query bar', () => {
     c2.setQuery(Q);
     await settle();
     await settle();
-    expect(marksFor(Q.where, undefined, outcomeStore.all()).refused.size).toBe(1);
+    expect(marksFor(Q.where, undefined, outcomeStore.all()).refusals.size).toBe(1);
     c.dispose();
     c2.dispose();
   });

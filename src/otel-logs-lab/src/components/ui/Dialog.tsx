@@ -1,9 +1,15 @@
 // A dialog on Radix's; `side` makes it a drawer (the fields panel on narrow windows).
 
 import * as D from '@radix-ui/react-dialog';
-import type { ReactNode } from 'react';
+import type { ComponentProps, ReactNode } from 'react';
+import { useShortcuts } from '../../state/keys';
+import { CLOSE_KEYS } from './keys';
 
-export const Dialog = D.Root;
+/** Radix's dialog root; every dialog registers Escape, listed once however many there are. */
+export function Dialog(props: ComponentProps<typeof D.Root>) {
+  useShortcuts(CLOSE_KEYS);
+  return <D.Root {...props} />;
+}
 export const DialogTrigger = D.Trigger;
 export const DialogClose = D.Close;
 

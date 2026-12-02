@@ -186,7 +186,18 @@ function failureOf(response: Response, text: string): ApiFailure {
       // Not the structured body: reported as a plain HTTP failure below.
     }
   }
-  return { kind: 'http', status, message: text.slice(0, 200) };
+  return { kind: 'http', status, message: errorText(text).slice(0, 200) };
+}
+
+/** The bridge answers a handler error with `{"error": "<text>", "status": <code>}`: its text alone. */
+function errorText(text: string): string {
+  try {
+    const body: unknown = JSON.parse(text);
+    if (typeof body === 'object' && body !== null && typeof (body as { error?: unknown }).error === 'string') return (body as { error: string }).error;
+  } catch {
+    // Not JSON: the text as it came.
+  }
+  return text;
 }
 
 export const rows = (r: Requests['rows'], o?: CallOptions) => callFunction('rows', r, o);
