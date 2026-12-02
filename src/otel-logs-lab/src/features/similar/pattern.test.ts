@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Row } from '../../api/wire';
-import { MAX_CHARS, patternOfRow, patternOfText } from './pattern';
+import { fixedText, MAX_CHARS, patternOfRow, patternOfText } from './pattern';
 
 const cases: Record<string, [line: string, pattern: string]> = {
   'route, status and duration': ['GET /api/items/4821 200 in 37ms', 'GET /api/items/<num> <num> in <num>ms'],
@@ -69,4 +69,17 @@ describe('patternOfRow', () => {
   for (const [name, [r, pattern]] of Object.entries(cases)) {
     it(name, () => expect(patternOfRow(row(r))).toBe(pattern));
   }
+});
+
+describe('fixedText', () => {
+  const cases: Record<string, [line: string | null, want: string | null]> = {
+    'the longest run between placeholders': ['GET /api/items/4821 200 in 37ms', 'GET /api/items/'],
+    'a line with no variable part': ['payment failed: timeout', 'payment failed: timeout'],
+    'as written in the line, not as the pattern cased it': ['Connection refused to 10.0.0.1:5432', 'Connection refused to'],
+    'runs too short or without a letter': ['12 34 5', null],
+    'the pattern collapsed spaces the line has: the next run that the line holds': ['job   started for u-12 in pool alpha', 'in pool alpha'],
+    'a record without a text message': [null, null],
+  };
+  for (const [name, [line, want]] of Object.entries(cases))
+    it(name, () => expect(fixedText(line === null ? 'msg=<*>' : patternOfText(line), line)).toBe(want));
 });

@@ -2,10 +2,13 @@
 // the service name, their volume over time folded into a few columns for a small chart, the order and the
 // search of the table, and what the answer cannot attribute to a listed service.
 
-import type { Bucket, Seconds, TimelineAnswer, Window } from '../../api/wire';
+import type { Bucket, Condition, Seconds, TimelineAnswer, Window } from '../../api/wire';
 import { STEPS } from '../../lib/time';
 
-export const SERVICE_KEY = 'resource.attributes.service.name';
+export { SERVICE_KEY } from '../../lib/row';
+
+/** The errors column counts the records at level error or above, under the page's conditions. */
+export const ERRORS: Condition[] = [{ key: 'level', op: 'gte', value: 'error' }];
 
 /** Columns of a row's small chart. */
 export const COLUMNS = 48;
@@ -18,6 +21,12 @@ export interface ServiceRow {
   share: number;
   /** The service's records per column, oldest first. */
   columns: number[];
+  /** Its records at level error or above; `null` before the errors count has a first part. */
+  errors: number | null;
+  /** Errors over its records, 0 to 1; `null` with no errors count or no records. */
+  errorShare: number | null;
+  /** Its errors per column, oldest first; empty with no errors count. */
+  errorColumns: number[];
 }
 
 export interface ServicesModel {
@@ -36,6 +45,8 @@ export interface ServicesModel {
   uncounted: number;
   /** Some bucket's services add to more than its count: a record with several service names. */
   overlap: boolean;
+  /** The errors of the matches: the sum of the errors timeline's counts; `null` without it. */
+  errors: number | null;
 }
 
 /**
@@ -62,7 +73,29 @@ export function columnsFor(w: Window, step: Seconds): number {
 
 const nameKey = (v: string | null) => (v === null ? '\u0000' : `=${v}`);
 
-export function buildServices(timeline: TimelineAnswer | null, w: Window): ServicesModel {
+/** Per service, its errors and their columns, from the timeline by service under `ERRORS`. */
+function errorsByName(errors: TimelineAnswer, w: Window, n: number): { byName: Map<string, { count: number; columns: number[] }>; total: number } {
+  const byName = new Map<string, { count: number; columns: number[] }>();
+  let total = 0;
+  for (const b of errors.buckets) {
+    total += b.count;
+    const col = columnOf(b.start, w, n);
+    for (const [value, count] of b.by ?? []) {
+      const k = nameKey(value);
+      let e = byName.get(k);
+      if (!e) byName.set(k, (e = { count: 0, columns: new Array<number>(n).fill(0) }));
+      e.count += count;
+      e.columns[col]! += count;
+    }
+  }
+  return { byName, total };
+}
+
+/**
+ * The rows from the timeline by service; with `errors` (the same timeline under `ERRORS`), each row's errors
+ * and error share. A service with no record in the errors count has 0 errors once that count has an answer.
+ */
+export function buildServices(timeline: TimelineAnswer | null, w: Window, errors: TimelineAnswer | null = null): ServicesModel {
   const n = timeline ? columnsFor(w, timeline.step) : 1;
   const byName = new Map<string, ServiceRow>();
   const totals = new Array<number>(n).fill(0);
@@ -79,7 +112,7 @@ export function buildServices(timeline: TimelineAnswer | null, w: Window): Servi
       listed += count;
       const k = nameKey(value);
       let row = byName.get(k);
-      if (!row) byName.set(k, (row = { name: value, count: 0, share: 0, columns: new Array<number>(n).fill(0) }));
+      if (!row) byName.set(k, (row = { name: value, count: 0, share: 0, columns: new Array<number>(n).fill(0), errors: null, errorShare: null, errorColumns: [] }));
       row.count += count;
       row.columns[col]! += count;
     }
@@ -90,11 +123,20 @@ export function buildServices(timeline: TimelineAnswer | null, w: Window): Servi
     else if (rest < 0) overlap = true;
   }
   const rows = [...byName.values()];
-  for (const r of rows) r.share = total > 0 ? r.count / total : 0;
-  return { rows: sortServices(rows, 'volume', 'desc'), total, columns: n, totals, unlisted, uncounted, overlap };
+  const errs = errors ? errorsByName(errors, w, n) : null;
+  for (const r of rows) {
+    r.share = total > 0 ? r.count / total : 0;
+    if (!errs) continue;
+    const e = errs.byName.get(nameKey(r.name));
+    r.errors = e?.count ?? 0;
+    r.errorColumns = e?.columns ?? new Array<number>(n).fill(0);
+    r.errorShare = r.count > 0 ? Math.min(1, r.errors / r.count) : null;
+  }
+  return { rows: sortServices(rows, 'volume', 'desc'), total, columns: n, totals, unlisted, uncounted, overlap, errors: errs ? errs.total : null };
 }
 
-export type SortKey = 'volume' | 'name';
+/** `volume` and `name` are kept in the address (`ss`); the two error orders are not yet (see the report). */
+export type SortKey = 'volume' | 'name' | 'errors' | 'errorShare';
 export type SortDir = 'asc' | 'desc';
 
 /** "No service name" sorts after every name, whatever the direction, so that it is found in one place. */
@@ -109,8 +151,12 @@ function compareNames(a: string | null, b: string | null): number {
 
 export function sortServices(rows: readonly ServiceRow[], key: SortKey, dir: SortDir): ServiceRow[] {
   const sign = dir === 'asc' ? 1 : -1;
+  // A row without a number yet sorts after the rows with one, whatever the direction.
+  const byNumber = (x: number | null, y: number | null) => (x === null ? (y === null ? 0 : 1) : y === null ? -1 : sign * (x - y));
   return [...rows].sort((a, b) => {
     if (key === 'volume') return sign * (a.count - b.count) || compareNames(a.name, b.name);
+    if (key === 'errors') return byNumber(a.errors, b.errors) || sign * (a.count - b.count) || compareNames(a.name, b.name);
+    if (key === 'errorShare') return byNumber(a.errorShare, b.errorShare) || byNumber(a.errors, b.errors) || compareNames(a.name, b.name);
     if (a.name === null || b.name === null) return compareNames(a.name, b.name);
     return sign * compareNames(a.name, b.name);
   });

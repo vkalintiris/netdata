@@ -15,26 +15,51 @@ export interface ProgressView {
   retry(): void;
 }
 
-export function Progress({ view, window, hasData, issueKey, testid, shared }: { view: ProgressView; window: Window; hasData: boolean; issueKey: string; testid: string; shared?: string | null }) {
+export function Progress({
+  view,
+  window,
+  hasData,
+  issueKey,
+  testid,
+  shared,
+  label,
+  except,
+  controls = true,
+}: {
+  view: ProgressView;
+  window: Window;
+  hasData: boolean;
+  issueKey: string;
+  testid: string;
+  shared?: string | null;
+  /** Names the count when a part has two ("Errors:"). */
+  label?: string;
+  /** Issue lines already said by another count's line. */
+  except?: readonly ProgressView[];
+  /** False when another line's buttons act on this count too. */
+  controls?: boolean;
+}) {
   const s = view.state;
   const running = s.kind === 'loading' || s.kind === 'busy' || (s.kind === 'counting' && s.waiting === null);
   const waiting = s.kind === 'counting' && s.waiting !== null;
-  const issues = view.issues.map((i) => issueWords(i, issueKey)).filter((x): x is string => x !== null);
+  const said = new Set(except?.flatMap((o) => wordsOf(o, issueKey)) ?? []);
+  const issues = wordsOf(view, issueKey).filter((x) => !said.has(x));
   return (
     <>
       <div className="flex flex-wrap items-center gap-2 text-xs text-muted" data-testid={testid} data-state={s.kind} data-waiting={s.kind === 'counting' ? (s.waiting ?? '') : ''}>
+        {label ? <span className="font-semibold">{label}</span> : null}
         <span>{progressWords({ state: s, window, covered: view.covered, estimateMs: view.estimateMs, hasData })}</span>
-        {running ? (
+        {controls && running ? (
           <button type="button" className="rounded border border-line px-1 text-fg" onClick={view.stop}>
             Stop
           </button>
         ) : null}
-        {waiting ? (
+        {controls && waiting ? (
           <button type="button" className="rounded border border-line px-1 text-fg" onClick={view.continue}>
             Continue
           </button>
         ) : null}
-        {s.kind === 'failed' ? (
+        {controls && s.kind === 'failed' ? (
           <button type="button" className="rounded border border-line px-1 text-fg" onClick={view.retry}>
             Retry
           </button>
@@ -50,4 +75,8 @@ export function Progress({ view, window, hasData, issueKey, testid, shared }: { 
       ) : null}
     </>
   );
+}
+
+function wordsOf(view: ProgressView, issueKey: string): string[] {
+  return view.issues.map((i) => issueWords(i, issueKey)).filter((x): x is string => x !== null);
 }

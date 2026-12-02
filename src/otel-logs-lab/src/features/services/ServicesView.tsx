@@ -1,20 +1,25 @@
-// Services at a glance (design 3.11, inventory U43): the services of the range with their volume over time,
-// from one timeline broken down by the service name, asked through the stats coordinator. A table that
-// sorts by name or volume, searches, and is drawn virtually; a row leads into the logs with that service
-// filtered, and can be expanded to its own chart by level.
+// Services at a glance (design 3.11, inventory U43): the services of the range with their volume over time
+// and their errors, from two timelines broken down by the service name, asked through the stats coordinator:
+// one under the page's conditions, one under those and "level is at least error" (one request for every
+// service, not one per service). A table that sorts by name, records, errors or error share, searches, and is
+// drawn virtually; a row leads into the logs with that service filtered, and can be expanded to its own
+// chart by level. Sort, direction, search and expanded rows live in the address (`ss`, `sd`, `sq`, `sx`).
 
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ValueMenu } from '../../components/ValueMenu';
 import { num, totalWords } from '../../lib/coverage';
 import { offsetSeconds } from '../../lib/time';
+import { showServiceLogs } from '../../state/actions';
+import { announce } from '../../state/announce';
+import { useNarrow } from '../../state/frame';
 import { useQuery } from '../../state/query';
 import { useStatsTimeline } from '../../state/stats';
-import { useAddress } from '../../state/store';
-import { showServiceLogs } from './actions';
+import { addressStore, useAddress, useOwnParams } from '../../state/store';
 import { Expanded, EXPANDED_PX } from './Expanded';
 import {
   buildServices,
+  ERRORS,
   filterServices,
   labelOf,
   SERVICE_KEY,
@@ -25,7 +30,7 @@ import {
   type SortDir,
   type SortKey,
 } from './model';
-import { Progress } from './Progress';
+import { Progress, type ProgressView } from './Progress';
 import { Spark } from './Spark';
 
 const ROW_PX = 32;
@@ -33,46 +38,121 @@ const LIST_PX = 560;
 
 const keyOf = (name: string | null) => (name === null ? '\u0000' : `=${name}`);
 
-function percent(share: number): string {
+export function percent(share: number): string {
   if (share > 0 && share < 0.001) return '<0.1%';
   return `${(share * 100).toLocaleString('en-US', { maximumFractionDigits: 1 })}%`;
 }
 
+/** A count that may still grow: grey, with "+", so that it never reads as final. */
+function Count({ n, final, what }: { n: number | null; final: boolean; what: string }) {
+  if (n === null) return <span className="text-muted" title={`${what}: not counted yet`}>…</span>;
+  if (final) return <>{num(n)}</>;
+  return (
+    <span className="italic text-muted" title={`${what}: at least ${num(n)}, the count is not finished`}>
+      {num(n)}+
+    </span>
+  );
+}
+
+/** A share of two counts that may still move: grey, with "≈". */
+function Share({ share, final, what }: { share: number | null; final: boolean; what: string }) {
+  if (share === null) return <span className="text-muted" title={`${what}: not counted yet`}>…</span>;
+  if (final) return <>{percent(share)}</>;
+  return (
+    <span className="italic text-muted" title={`${what}: from the part counted so far, not final`}>
+      ≈{percent(share)}
+    </span>
+  );
+}
+
+const DEFAULT_DIR: Record<SortKey, SortDir> = { volume: 'desc', name: 'asc', errors: 'desc', errorShare: 'desc' };
+
 export function ServicesView() {
   const query = useQuery();
   const { zone } = useAddress();
-  const grid = useMemo(() => servicesGrid(query, offsetSeconds(zone, query.before * 1000)), [query, zone]);
-  const v = useStatsTimeline({ ...grid, by: SERVICE_KEY });
-  const model = useMemo(() => buildServices(v.data, query), [v.data, query]);
+  const narrow = useNarrow();
+  const timeline = useMemo(() => ({ ...servicesGrid(query, offsetSeconds(zone, query.before * 1000)), by: SERVICE_KEY }), [query, zone]);
+  const v = useStatsTimeline(timeline);
+  const e = useStatsTimeline(timeline, ERRORS);
+  const model = useMemo(() => buildServices(v.data, query, e.data), [v.data, e.data, query]);
   const done = v.state.kind === 'complete' || v.state.kind === 'incomplete';
+  const errorsDone = e.state.kind === 'complete' || e.state.kind === 'incomplete';
   const notCounted = uncountedColumns(query, v.covered, done, model.columns);
 
-  const [term, setTerm] = useState('');
-  const [sort, setSort] = useState<{ key: SortKey; dir: SortDir }>({ key: 'volume', dir: 'desc' });
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
-  const rows = useMemo(() => sortServices(filterServices(model.rows, term), sort.key, sort.dir), [model.rows, term, sort]);
+  const [own, setOwn] = useOwnParams('services');
+  // The address keeps the orders by name and records; the two error orders stay in the page until it
+  // takes them (see the report).
+  const [errorSort, setErrorSort] = useState<{ key: 'errors' | 'errorShare'; dir: SortDir } | null>(null);
+  const sort: { key: SortKey; dir: SortDir } = errorSort ?? { key: own.ss, dir: own.sd };
+  const expanded = useMemo(() => new Set(own.sx.map(keyOf)), [own.sx]);
+  const rows = useMemo(() => sortServices(filterServices(model.rows, own.sq), sort.key, sort.dir), [model.rows, own.sq, sort.key, sort.dir]);
 
-  const toggleSort = (key: SortKey) =>
-    setSort((s) => (s.key === key ? { key, dir: s.dir === 'asc' ? 'desc' : 'asc' } : { key, dir: key === 'name' ? 'asc' : 'desc' }));
-  const toggle = (name: string | null) =>
-    setExpanded((e) => {
-      const n = new Set(e);
-      const k = keyOf(name);
-      if (n.has(k)) n.delete(k);
-      else n.add(k);
-      return n;
-    });
+  const toggleSort = (key: SortKey) => {
+    const dir = sort.key === key ? (sort.dir === 'asc' ? 'desc' : 'asc') : DEFAULT_DIR[key];
+    if (key === 'errors' || key === 'errorShare') setErrorSort({ key, dir });
+    else {
+      setErrorSort(null);
+      setOwn({ ss: key, sd: dir });
+    }
+  };
+  // Read at the click, so that two quick toggles do not overwrite each other.
+  const toggle = (name: string | null) => {
+    const sx = addressStore().get().address.sx;
+    setOwn({ sx: sx.includes(name) ? sx.filter((n) => n !== name) : [...sx, name] });
+  };
+
+  // Said once when the count of a question ends; the numbers themselves are not a live region.
+  const said = useRef<string | null>(null);
+  const questionKey = `${query.after}-${query.before}-${JSON.stringify(query.where)}-${query.text?.value ?? ''}`;
+  useEffect(() => {
+    if (!done || !errorsDone || said.current === questionKey) return;
+    said.current = questionKey;
+    announce(`Services counted: ${num(model.rows.length)} ${model.rows.length === 1 ? 'service' : 'services'}, ${num(model.total)} records, ${num(model.errors ?? 0)} errors.`);
+  }, [done, errorsDone, questionKey, model.rows.length, model.total, model.errors]);
 
   const total = v.data ? model.total : null;
   const ariaSort = (key: SortKey) => (sort.key === key ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none');
+  const arrow = (key: SortKey) => (sort.key === key ? (sort.dir === 'asc' ? ' ▲' : ' ▼') : '');
+  const errorsOfMatches = model.errors !== null && model.total > 0 ? model.errors / model.total : null;
+  const cols = { narrow };
+  // While both counts are in the same state, the records line's buttons act on both, so one click does.
+  const together = v.state.kind === e.state.kind && (v.state.kind !== 'counting' || e.state.kind !== 'counting' || v.state.waiting === e.state.waiting);
+  const both = useMemo(
+    () => ({
+      ...v,
+      stop: () => {
+        v.stop();
+        e.stop();
+      },
+      continue: () => {
+        v.continue();
+        e.continue();
+      },
+      retry: () => {
+        v.retry();
+        e.retry();
+      },
+    }),
+    [v, e],
+  );
 
   return (
-    <div className="flex flex-col gap-2 p-3" data-testid="services" data-state={v.state.kind}>
+    <div className="flex flex-col gap-2 p-3" data-testid="services" data-state={v.state.kind} data-errors-state={e.state.kind}>
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <h2 className="font-semibold">Services</h2>
         <span className="text-xs text-muted">Matches</span>
-        <span className="text-lg font-semibold tabular-nums" data-testid="services-total" aria-live="polite">
+        <span className="text-lg font-semibold tabular-nums" data-testid="services-total">
           {totalWords(total, v.state, query, v.covered)}
+        </span>
+        <span className="text-xs text-muted">Errors</span>
+        <span className="tabular-nums" data-testid="services-errors" title="Records at level error or above, under the page's conditions">
+          <Count n={model.errors} final={errorsDone} what="Errors" />
+          {errorsOfMatches !== null ? (
+            <span className="text-xs text-muted">
+              {' '}
+              (<Share share={errorsOfMatches} final={errorsDone && done} what="Errors of the matches" /> of the matches)
+            </span>
+          ) : null}
         </span>
         {v.data ? (
           <span className="text-xs text-muted" data-testid="services-count">
@@ -81,12 +161,13 @@ export function ServicesView() {
           </span>
         ) : null}
       </div>
-      <Progress view={v} window={query} hasData={v.data !== null} issueKey={SERVICE_KEY} testid="services-line" />
+      <Progress view={together ? both : v} window={query} hasData={v.data !== null} issueKey={SERVICE_KEY} testid="services-line" label="Records:" />
+      <Progress view={e} window={query} hasData={e.data !== null} issueKey={SERVICE_KEY} testid="services-errors-line" label="Errors:" except={[v]} controls={!together} />
       {model.unlisted > 0 ? (
         <p className="text-xs text-amber-800 dark:text-amber-300" data-testid="services-unlisted">
-          More services exist than are listed: the plugin names at most 200 services per bar, and{' '}
-          {num(model.unlisted)} {model.unlisted === 1 ? 'record belongs' : 'records belong'} to services beyond them. They
-          are in the total but in no row.
+          More services exist than are listed: in each part of the count, the services not among the 200 with the most records are counted
+          together. {num(model.unlisted)} {model.unlisted === 1 ? 'record belongs' : 'records belong'} to them: they are in the total but in no
+          row.
         </p>
       ) : null}
       {model.uncounted > 0 ? (
@@ -103,19 +184,22 @@ export function ServicesView() {
       <div className="flex flex-wrap items-center gap-2">
         <input
           type="search"
-          value={term}
-          onChange={(e) => setTerm(e.target.value)}
+          value={own.sq}
+          onChange={(ev) => setOwn({ sq: ev.target.value })}
           placeholder="Search services"
-          aria-label="Search services"
+          aria-label="Search services by name"
           className="w-64 rounded border border-line bg-panel px-1.5 py-0.5"
           data-testid="services-search"
         />
-        {term.trim() !== '' && v.data ? (
-          <span className="text-xs text-muted">
+        {own.sq.trim() !== '' && v.data ? (
+          <span className="text-xs text-muted" data-testid="services-found">
             {num(rows.length)} of {num(model.rows.length)}
           </span>
         ) : null}
-        <span className="text-xs text-muted">Each small chart is scaled to its own peak; shaded: not counted yet.</span>
+        <span className="text-xs text-muted">
+          Errors: records at level error or above. Each small chart is scaled to its own peak, errors in red at the foot;{' '}
+          {done && errorsDone ? 'shaded: not counted.' : 'grey numbers are not final; shaded: not counted yet.'}
+        </span>
       </div>
 
       <div role="table" aria-label="Services of the range" aria-rowcount={rows.length + 1} className="flex min-w-0 flex-col text-sm">
@@ -123,42 +207,55 @@ export function ServicesView() {
           <span role="columnheader" className="w-5" aria-label="Expand" />
           <span role="columnheader" aria-sort={ariaSort('name')} className="min-w-0 flex-1">
             <button type="button" onClick={() => toggleSort('name')} data-testid="sort-name">
-              Service {sort.key === 'name' ? (sort.dir === 'asc' ? '▲' : '▼') : ''}
+              Service{arrow('name')}
             </button>
           </span>
           <span role="columnheader" aria-sort={ariaSort('volume')} className="w-24 text-right">
             <button type="button" onClick={() => toggleSort('volume')} data-testid="sort-volume">
-              Records {sort.key === 'volume' ? (sort.dir === 'asc' ? '▲' : '▼') : ''}
+              Records{arrow('volume')}
             </button>
           </span>
-          <span role="columnheader" className="w-16 text-right">
-            Share
+          {!cols.narrow ? (
+            <span role="columnheader" className="w-16 text-right">
+              Share
+            </span>
+          ) : null}
+          <span role="columnheader" aria-sort={ariaSort('errors')} className="w-20 text-right">
+            <button type="button" onClick={() => toggleSort('errors')} data-testid="sort-errors">
+              Errors{arrow('errors')}
+            </button>
           </span>
-          <span role="columnheader" className="w-36">
-            Over time
+          <span role="columnheader" aria-sort={ariaSort('errorShare')} className="w-24 text-right">
+            <button type="button" onClick={() => toggleSort('errorShare')} data-testid="sort-error-share" title="Errors over the service's records">
+              Error share{arrow('errorShare')}
+            </button>
           </span>
+          {!cols.narrow ? (
+            <span role="columnheader" className="ml-2 w-36">
+              Over time
+            </span>
+          ) : null}
           <span role="columnheader" className="w-24" aria-label="Logs" />
         </div>
         {v.data && rows.length === 0 ? (
-          <div className="px-1 py-2 text-xs text-muted">{term.trim() !== '' ? `No service name contains “${term.trim()}”.` : 'No records match in the range.'}</div>
+          <div className="px-1 py-2 text-xs text-muted">{own.sq.trim() !== '' ? `No service name contains “${own.sq.trim()}”.` : 'No records match in the range.'}</div>
         ) : null}
-        <VirtualRows rows={rows} expanded={expanded} onToggle={toggle} notCounted={notCounted} />
+        <VirtualRows rows={rows} expanded={expanded} onToggle={toggle} page={v} notCounted={notCounted} final={done} errorsFinal={errorsDone} narrow={cols.narrow} />
       </div>
     </div>
   );
 }
 
-function VirtualRows({
-  rows,
-  expanded,
-  onToggle,
-  notCounted,
-}: {
-  rows: ServiceRow[];
-  expanded: ReadonlySet<string>;
-  onToggle: (name: string | null) => void;
+interface LineProps {
+  /** The records count, whose issue lines an expanded chart does not repeat. */
+  page: ProgressView;
   notCounted: number;
-}) {
+  final: boolean;
+  errorsFinal: boolean;
+  narrow: boolean;
+}
+
+function VirtualRows({ rows, expanded, onToggle, ...line }: { rows: ServiceRow[]; expanded: ReadonlySet<string>; onToggle: (name: string | null) => void } & LineProps) {
   const parentRef = useRef<HTMLDivElement>(null);
   // The lab does not run the React Compiler, so its warning about memoizing this hook does not apply.
   // eslint-disable-next-line react-hooks/incompatible-library
@@ -190,8 +287,8 @@ function VirtualRows({
               data-testid="service-row"
               data-name={r.name ?? ''}
             >
-              <ServiceLine row={r} open={open} onToggle={() => onToggle(r.name)} notCounted={notCounted} />
-              {open ? <Expanded service={r.name} /> : null}
+              <ServiceLine row={r} open={open} onToggle={() => onToggle(r.name)} {...line} />
+              {open ? <Expanded service={r.name} page={line.page} /> : null}
             </div>
           );
         })}
@@ -200,8 +297,9 @@ function VirtualRows({
   );
 }
 
-function ServiceLine({ row: r, open, onToggle, notCounted }: { row: ServiceRow; open: boolean; onToggle: () => void; notCounted: number }) {
+function ServiceLine({ row: r, open, onToggle, page: _page, notCounted, final, errorsFinal, narrow }: { row: ServiceRow; open: boolean; onToggle: () => void } & LineProps) {
   const label = labelOf(r.name);
+  const errorsWords = r.errors === null ? '' : `, ${num(r.errors)} errors${errorsFinal ? '' : ' so far'}`;
   return (
     <div className="flex items-center gap-2 px-1" style={{ height: ROW_PX }}>
       <span role="cell" className="w-5">
@@ -223,17 +321,33 @@ function ServiceLine({ row: r, open, onToggle, notCounted }: { row: ServiceRow; 
           </button>
         </ValueMenu>
       </span>
-      <span role="cell" className="w-24 text-right tabular-nums">
-        {num(r.count)}
+      <span role="cell" className="w-24 text-right tabular-nums" data-testid="service-records">
+        <Count n={r.count} final={final} what="Records" />
       </span>
-      <span role="cell" className="w-16 text-right tabular-nums text-muted">
-        {percent(r.share)}
+      {!narrow ? (
+        <span role="cell" className="w-16 text-right tabular-nums text-muted">
+          <Share share={r.share} final={final} what="Share of the matches" />
+        </span>
+      ) : null}
+      <span role="cell" className="w-20 text-right tabular-nums" data-testid="service-errors">
+        <Count n={r.errors} final={errorsFinal} what="Errors" />
       </span>
-      <span role="cell" className="w-36">
-        <Spark values={r.columns} notCounted={notCounted} label={`${label}: ${num(r.count)} records over the range`} />
+      <span role="cell" className="w-24 text-right tabular-nums" data-testid="service-error-share">
+        <Share share={r.errorShare} final={final && errorsFinal} what="Error share" />
       </span>
+      {!narrow ? (
+        <span role="cell" className="ml-2 w-36">
+          <Spark values={r.columns} errors={r.errorColumns} notCounted={notCounted} label={`${label}: ${num(r.count)} records${errorsWords} over the range`} />
+        </span>
+      ) : null}
       <span role="cell" className="w-24 text-right">
-        <button type="button" className="rounded border border-line px-1.5 text-xs" onClick={() => showServiceLogs(r.name)} data-testid="service-logs">
+        <button
+          type="button"
+          className="rounded border border-line px-1.5 text-xs"
+          onClick={() => showServiceLogs(r.name)}
+          aria-label={`Show the logs of ${label}`}
+          data-testid="service-logs"
+        >
           Show logs
         </button>
       </span>

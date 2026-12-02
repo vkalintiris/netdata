@@ -60,7 +60,7 @@ describe('words', () => {
         'memory',
         'Stopped at the ceiling of 100,000 rows: the file is partial. 1,200 rows (2.4 MB) saved. Narrow the range or the conditions to get the rest.',
       ],
-      failed: [{ kind: 'failed', message: 'The agent cannot be reached.' }, 'disk', 'Failed: The agent cannot be reached. The file is partial: 1,200 rows (2.4 MB) written to the file.'],
+      failed: [{ kind: 'failed', message: 'The agent cannot be reached.' }, 'disk', 'Failed: The agent cannot be reached. The file is partial: 1,200 rows (2.4 MB) written to the file. What was written stays valid: every row in it is whole.'],
     };
     for (const [name, [end, kind, want]] of Object.entries(cases)) expect(endWords(end, p, kind), name).toBe(want);
     expect(endWords({ kind: 'failed', message: 'x.' }, emptyProgress(), 'memory')).toBe('Failed: x. The file is partial: 0 rows (0 B) collected, so no file was saved.');

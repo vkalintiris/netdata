@@ -1,7 +1,7 @@
 // The download's words: where the file goes, the ceiling, the progress and an honest end.
 
 import type { Direction } from '../../api/wire';
-import { num, plural } from '../../lib/coverage';
+import { leftWords, num, plural } from '../../lib/coverage';
 import type { End, Progress } from './run';
 import { CEILINGS, type Sink } from './sinks';
 
@@ -23,9 +23,19 @@ export function ceilingWords(kind: Sink['kind']): string {
 }
 
 export function wayWords(kind: Sink['kind']): string {
+  const at = `It stops at ${ceilingWords(kind)}: the file then holds the rows up to that point, and the end says it is partial.`;
   return kind === 'disk'
-    ? `Rows are written to a file you choose, page by page as they arrive. It stops at ${ceilingWords('disk')}.`
-    : `This browser cannot write a file as rows arrive, so rows are collected in memory and saved as one file when the download ends. It stops at ${ceilingWords('memory')}.`;
+    ? `Rows are written to a file you choose, page by page as they arrive. ${at}`
+    : `This browser cannot write a file as rows arrive, so rows are collected in memory and saved as one file when the download ends. ${at}`;
+}
+
+/** The count of the question in words, with what the ceiling will do to it. */
+export function countWords(total: number | null, done: boolean, kind: Sink['kind']): string {
+  if (total === null) return 'The number of matching records is not counted yet.';
+  const c = CEILINGS[kind].rows;
+  if (!done) return `At least ${plural(total, 'record')} match (still counting).${total > c ? ` That is more than the ceiling: the file will stop at ${num(c)} rows.` : ''}`;
+  if (total > c) return `${plural(total, 'record')} match: more than the ceiling, so the file will stop at ${num(c)} rows.`;
+  return `${plural(total, 'record')} match.`;
 }
 
 export function directionWords(d: Direction): string {
@@ -48,6 +58,27 @@ export function endWords(end: End, p: Progress, kind: Sink['kind']): string {
     case 'ceiling':
       return `Stopped at the ceiling of ${end.which === 'rows' ? `${num(CEILINGS[kind].rows)} rows` : bytesWords(CEILINGS[kind].bytes)}: the file is partial. ${what} ${saved}. Narrow the range or the conditions to get the rest.`;
     case 'failed':
-      return `Failed: ${end.message} The file is partial: ${what} ${saved}.`;
+      return `Failed: ${end.message} The file is partial: ${what} ${saved}.${p.rows > 0 ? ' What was written stays valid: every row in it is whole.' : ''}`;
   }
+}
+
+/** The end in a few words, for the toast (the dialog may be closed). */
+export function endNotice(end: End, p: Progress): string {
+  const rows = plural(p.rows, 'row');
+  switch (end.kind) {
+    case 'complete':
+      return `Download complete: ${rows}.`;
+    case 'stopped':
+      return `Download stopped: ${rows}, the file is partial.`;
+    case 'ceiling':
+      return `Download stopped at its ceiling: ${rows}, the file is partial.`;
+    case 'failed':
+      return `Download failed after ${rows}: the file is partial.`;
+  }
+}
+
+/** The time left: rows at the rate so far, or (rough) the range still to walk. */
+export function leftWordsOf(left: { ms: number; rough: boolean } | null): string {
+  if (left === null) return 'time left: not known yet';
+  return left.rough ? `${leftWords(left.ms)}, judged from the part of the range walked so far` : leftWords(left.ms);
 }

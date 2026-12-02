@@ -11,8 +11,9 @@ import { PartsEnvProvider } from '../../api/useParts';
 import type { RowsRequest } from '../../api/wire';
 import { FAKE_HEADERS, type FailKind, type Scenario } from '../../fake/headers';
 import { handle, truth } from '../../fake/plugin';
-import { DownloadController } from './controller';
-import { DownloadPanel } from './Download';
+import { StatsProvider } from '../../state/stats';
+import { DownloadController, openDownloadDialog } from './controller';
+import { DownloadButton, DownloadDialog, DownloadPanel } from './Download';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
@@ -43,6 +44,7 @@ afterAll(() => configureClient({ fetch: (...a) => globalThis.fetch(...a), drift:
 let root: Root | null = null;
 let el: HTMLElement;
 let saved: { name: string; text: string }[] = [];
+let controller: DownloadController;
 
 async function open(params: Record<string, string>, headers: Record<string, string> = {}) {
   const sp = new URLSearchParams({ v: '1', fakenow: String(NOW), range: RANGE, ...params });
@@ -52,12 +54,14 @@ async function open(params: Record<string, string>, headers: Record<string, stri
   document.body.append(el);
   root = createRoot(el);
   const env = { transport: transportWith({ [FAKE_HEADERS.scenario]: 'default', ...headers }), cache: new SettledCache() };
-  const controller = new DownloadController();
+  controller = new DownloadController();
   const save = (name: string, blob: Blob) => void blob.text().then((text) => saved.push({ name, text }));
   await act(async () =>
     root!.render(
       <PartsEnvProvider env={env}>
-        <DownloadPanel controller={controller} save={save} disk={false} />
+        <StatsProvider>
+          <DownloadPanel controller={controller} save={save} disk={false} />
+        </StatsProvider>
       </PartsEnvProvider>,
     ),
   );
@@ -84,8 +88,18 @@ const ended = () => q('download-status')?.dataset.state === 'ended' && saved.len
 
 describe('the download panel', () => {
   it('says it collects in memory, then saves every matching record once as NDJSON', async () => {
-    await open({ w: 'in,level,error' });
-    expect(q('download-way')?.textContent).toMatch(/collected in memory and saved as one file when the download ends\. It stops at 100,000 rows or 100 MB\./);
+    await open({ w: 'in,level,error', zone: 'utc' });
+    expect(q('download-way')?.textContent).toMatch(
+      /collected in memory and saved as one file when the download ends\. It stops at 100,000 rows or 100 MB: the file then holds the rows up to that point, and the end says it is partial\./,
+    );
+    // What will be downloaded, in words, with the count once the page has it.
+    await until(() => /^Count: [\d,]+ records? match\.$/.test(q('download-count')?.textContent ?? ''), 'the count');
+    const what = q('download-what')!.textContent!;
+    expect(what).toContain(`Range: ${new Date((NOW_S - 3600) * 1000).toISOString().slice(0, 19).replace('T', ' ')} UTC to `);
+    expect(what).toContain('fixed when you start.');
+    expect(what).toContain('Conditions: level is error.');
+    expect(what).toContain('File: NDJSON, newest first.');
+    expect(q('download-live')).toBeNull();
     await act(async () => q('download-start')!.click());
     await until(ended, 'the end');
     expect(q('download-status')?.dataset.end).toBe('complete');
@@ -95,26 +109,101 @@ describe('the download panel', () => {
     const lines = saved[0]!.text.split('\n').filter((l) => l !== '');
     expect(saved[0]!.name).toBe(`otel-logs-${NOW_S - 3600}-${NOW_S + 1}.ndjson`);
     expect(lines).toHaveLength(matches);
+    expect(q('download-count')).toBeNull();
+    expect(q('download-what-running')!.textContent).toContain(`${matches.toLocaleString('en-US')} records match`);
+    // NDJSON keeps the types OTLP gives them: the severity number is a number.
+    const rec = JSON.parse(lines[0]!).resourceLogs[0].scopeLogs[0].logRecords[0];
+    expect(typeof rec.severityNumber).toBe('number');
     const times = lines.map((l) => {
       const rec = JSON.parse(l).resourceLogs[0].scopeLogs[0].logRecords[0];
       return BigInt(rec.timeUnixNano ?? rec.observedTimeUnixNano ?? 0);
     });
     expect(times.every((t, i) => i === 0 || t <= times[i - 1]! || t === 0n)).toBe(true);
-    expect(q('download-end')?.textContent).toBe(`Complete: every matching record, ${matches.toLocaleString('en-US')} rows (${q('download-progress')!.textContent!.split(', ')[1]!.split(';')[0]}), saved.`);
+    expect(q('download-end')?.textContent).toBe(`Complete: every matching record, ${matches.toLocaleString('en-US')} rows (${q('download-progress')!.textContent!.split(', ')[1]!.split(' written')[0]}), saved.`);
     expect(rowsCalls.every((r) => r.direction === 'backward' && r.limit === 500)).toBe(true);
   });
 
   it('follows the list’s order and offers its columns for CSV', async () => {
     await open({ order: 'oldest', cols: 'resource.attributes.host.name', w: 'in,level,fatal' });
     await act(async () => (q('format-csv') as HTMLInputElement).click());
-    const labels = [...q('download-columns')!.querySelectorAll('label')].map((l) => l.textContent);
+    const labels = [...q('download-column-list')!.querySelectorAll('label')].map((l) => l.textContent);
     expect(labels).toEqual(['time (UTC)', 'level', 'service', 'message', 'host.name']);
     await act(async () => q('download-start')!.click());
     await until(ended, 'the end');
     expect(rowsCalls[0]!.direction).toBe('forward');
     const lines = saved[0]!.text.split('\r\n');
     expect(lines[0]).toBe('time (UTC),level,service,message,resource.attributes.host.name');
-    expect(lines[1]).toMatch(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{9},fatal,/);
+    expect(lines[1]).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{9}Z,fatal,/);
+  });
+
+  it('offers exact values for CSV, said in one line', async () => {
+    await open({ w: 'in,level,fatal' });
+    await act(async () => (q('format-csv') as HTMLInputElement).click());
+    expect(q('download-exact-words')!.textContent).toBe('A value that starts with =, +, - or @ gets a leading apostrophe, so that a spreadsheet does not run it as a formula.');
+    await act(async () => (q('download-exact') as HTMLInputElement).click());
+    expect(q('download-exact-words')!.textContent).toMatch(/^Values are written exactly as sent\./);
+    await act(async () => q('download-start')!.click());
+    await until(ended, 'the end');
+    expect(q('download-what-running')!.textContent).toContain('CSV, exact values');
+  });
+
+  it('pauses between pages and resumes', async () => {
+    await open({ range: `${NOW_S - 3 * 86400}-${NOW_S + 1}` });
+    await act(async () => q('download-start')!.click());
+    await until(() => q('download-pause') !== null, 'the start');
+    await act(async () => q('download-pause')!.click());
+    await until(() => q('download-status')?.dataset.paused === 'true', 'the pause');
+    expect(q('download-left')!.textContent).toBe('Paused before the next page. What was written stays; the file stays open.');
+    const asked = rowsCalls.length;
+    await act(async () => new Promise((r) => setTimeout(r, 50)));
+    // At most the page in flight when paused was asked.
+    expect(rowsCalls.length).toBeLessThanOrEqual(asked + 1);
+    const held = rowsCalls.length;
+    await act(async () => new Promise((r) => setTimeout(r, 50)));
+    expect(rowsCalls.length).toBe(held);
+    await act(async () => q('download-resume')!.click());
+    await until(() => rowsCalls.length > held, 'more pages');
+    await act(async () => q('download-stop')!.click());
+    await until(() => q('download-status')?.dataset.state === 'ended', 'the end');
+    expect(q('download-status')?.dataset.end).toBe('stopped');
+  });
+
+  it('the tools button opens the wide dialog, which lives apart from it', async () => {
+    await open({});
+    await act(async () =>
+      root!.render(
+        <PartsEnvProvider env={{ transport: transportWith({}), cache: new SettledCache() }}>
+          <StatsProvider>
+            <DownloadButton />
+            <DownloadDialog />
+          </StatsProvider>
+        </PartsEnvProvider>,
+      ),
+    );
+    expect(q('download-open')!.textContent).toBe('Download');
+    await act(async () => q('download-open')!.click());
+    expect(document.querySelector('[role=dialog]')?.textContent).toContain('Download the matching records');
+    expect(document.querySelector('[data-testid=download-setup]')).not.toBeNull();
+    // The button can go (the narrow windows' menu closing); the dialog stays.
+    await act(async () =>
+      root!.render(
+        <PartsEnvProvider env={{ transport: transportWith({}), cache: new SettledCache() }}>
+          <StatsProvider>
+            <DownloadDialog />
+          </StatsProvider>
+        </PartsEnvProvider>,
+      ),
+    );
+    expect(document.querySelector('[data-testid=download-setup]')).not.toBeNull();
+    await act(async () => openDownloadDialog(false));
+    expect(document.querySelector('[data-testid=download-setup]')).toBeNull();
+  });
+
+  it('while the page follows live, says the range is fixed at the start and that later lines are not in the file', async () => {
+    await open({ range: '15m' });
+    expect(q('download-what')!.textContent).toContain('Range: the last 15 minutes up to the moment you start, fixed then.');
+    expect(q('download-live')!.textContent).toBe('The page follows live: lines that arrive after you start are not in the file.');
+    expect(q('download-count')!.textContent).toBe('Count: not known for the moment you start.');
   });
 
   it('a failure says so and saves nothing when nothing was collected', async () => {
