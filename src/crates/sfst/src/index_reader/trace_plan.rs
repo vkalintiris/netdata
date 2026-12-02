@@ -104,6 +104,9 @@
 //! each side re-deriving the same file-vs-bounds agreement. Budget
 //! exhaustion is not an error: it is the `Ok(None)` above.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use super::{BitmapFilter, FieldLocation, IndexReader, KvId, KvIdSet, PosSet, Union};
 
 /// How a [`PlanTerm::Fields`] term selects dictionary tokens.
@@ -512,27 +515,70 @@ enum ValueTest<'m> {
     Contains(Option<crate::ContainsMatcher>),
 }
 
+/// The most compiled matchers a thread keeps; past it the cache is emptied.
+const MATCHER_CACHE_MAX: usize = 256;
+
+thread_local! {
+    // A plan is compiled per file, and building a matcher's searchers can
+    // cost more than walking a file's dictionary: each thread keeps the
+    // matchers it built, by source.
+    static PATTERNS: RefCell<HashMap<String, regex::bytes::Regex>> = RefCell::new(HashMap::new());
+    static CONTAINS: RefCell<HashMap<String, crate::ContainsMatcher>> = RefCell::new(HashMap::new());
+}
+
+/// [`crate::query::compile_pattern`], kept per thread.
+fn cached_pattern(src: &str) -> Result<regex::bytes::Regex, crate::Error> {
+    PATTERNS.with(|cache| {
+        if let Some(regex) = cache.borrow().get(src) {
+            return Ok(regex.clone());
+        }
+        let regex = crate::query::compile_pattern(src)?;
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= MATCHER_CACHE_MAX {
+            cache.clear();
+        }
+        cache.insert(src.to_string(), regex.clone());
+        Ok(regex)
+    })
+}
+
+/// [`crate::ContainsMatcher::new`] of a non-empty term, kept per thread.
+fn cached_contains(term: &str) -> Result<crate::ContainsMatcher, crate::Error> {
+    CONTAINS.with(|cache| {
+        if let Some(matcher) = cache.borrow().get(term) {
+            return Ok(matcher.clone());
+        }
+        let matcher = crate::ContainsMatcher::new(term).ok_or_else(|| {
+            crate::Error::InvalidPattern(format!(
+                "contains term of {} bytes does not compile",
+                term.len()
+            ))
+        })?;
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= MATCHER_CACHE_MAX {
+            cache.clear();
+        }
+        cache.insert(term.to_string(), matcher.clone());
+        Ok(matcher)
+    })
+}
+
 impl<'m> ValueTest<'m> {
     fn new(matcher: &'m PlanMatcher) -> Result<Self, crate::Error> {
         Ok(match matcher {
-            PlanMatcher::Tokens { exact, patterns } => ValueTest::Tokens {
-                exact,
-                patterns: patterns
-                    .iter()
-                    .map(|p| crate::query::compile_pattern(p))
-                    .collect::<Result<Vec<_>, _>>()?,
-            },
+            PlanMatcher::Tokens { exact, patterns } => {
+                let mut compiled = Vec::with_capacity(patterns.len());
+                for pattern in patterns {
+                    compiled.push(cached_pattern(pattern)?);
+                }
+                ValueTest::Tokens {
+                    exact,
+                    patterns: compiled,
+                }
+            }
             PlanMatcher::Number { cmp, values } => ValueTest::Number { cmp: *cmp, values },
             PlanMatcher::Contains(term) if term.is_empty() => ValueTest::Contains(None),
-            PlanMatcher::Contains(term) => {
-                let matcher = crate::ContainsMatcher::new(term).ok_or_else(|| {
-                    crate::Error::InvalidPattern(format!(
-                        "contains term of {} bytes does not compile",
-                        term.len()
-                    ))
-                })?;
-                ValueTest::Contains(Some(matcher))
-            }
+            PlanMatcher::Contains(term) => ValueTest::Contains(Some(cached_contains(term)?)),
         })
     }
 
@@ -561,6 +607,112 @@ impl<'m> ValueTest<'m> {
             ValueTest::Contains(matcher) => matcher.as_ref().is_some_and(|m| m.is_match(value)),
         }
     }
+
+    /// The keys a dictionary walk selects, ascending, from the keys laid
+    /// end to end in `blob` at `offsets` (one more than the keys); every key
+    /// starts with a `field=` prefix of `prefix_len` bytes, which is not
+    /// tested.
+    fn hits_in_keys(&self, blob: &[u8], offsets: &[u32], prefix_len: usize) -> Vec<usize> {
+        if let ValueTest::Contains(matcher) = self {
+            return match matcher {
+                Some(m) => contains_in_keys(m, blob, offsets, prefix_len),
+                None => Vec::new(),
+            };
+        }
+        let mut hits = Vec::new();
+        for local in 0..offsets.len().saturating_sub(1) {
+            let (start, end) = (offsets[local] as usize, offsets[local + 1] as usize);
+            if let Some(value) = blob.get(start + prefix_len..end)
+                && self.hits(value)
+            {
+                hits.push(local);
+            }
+        }
+        hits
+    }
+}
+
+/// What a walk of a high-card dictionary found: its key count, the keys
+/// selected with their masks, and the masks of all keys together.
+struct HighWalk {
+    len: usize,
+    hits: Vec<(usize, u8)>,
+    all_mask: u8,
+}
+
+impl IndexReader<'_> {
+    /// Walk every key of the high-card field `idx` with `test`: a framed
+    /// dictionary a block at a time, any other decoded whole, neither
+    /// deserialized into a [`crate::HighField`]. The key bytes are charged to
+    /// `work.dict_bytes`.
+    fn walk_high_field(
+        &self,
+        idx: u16,
+        test: &ValueTest<'_>,
+        prefix_len: usize,
+        work: &mut ScanWork,
+    ) -> Result<HighWalk, crate::Error> {
+        let mut walked = HighWalk {
+            len: 0,
+            hits: Vec::new(),
+            all_mask: 0,
+        };
+        let mut visit = |first: u32, keys: &[u8], offsets: &[u32], masks: &[u8]| {
+            work.dict_bytes += keys.len() as u64;
+            walked.len += masks.len();
+            for local in test.hits_in_keys(keys, offsets, prefix_len) {
+                walked.hits.push((first as usize + local, masks[local]));
+            }
+            for m in masks {
+                walked.all_mask |= m;
+            }
+        };
+        match self.sfst.high_field_dict(idx)? {
+            Some(dict) => dict.for_each_block(visit)?,
+            None => {
+                let keys = self.sfst.high_field_keys(idx)?;
+                visit(0, keys.keys_blob(), keys.offsets(), keys.masks());
+            }
+        }
+        Ok(walked)
+    }
+}
+
+/// The keys of `blob` (laid end to end at `offsets`, one more than the
+/// keys) whose value, the bytes after a prefix of `prefix_len`, `matcher`
+/// matches: one search over the whole blob instead of one per key. A match
+/// that starts in a prefix or runs into the next key is not a hit; the
+/// search resumes where a hit in that key could still start, so no hit is
+/// hidden behind it.
+fn contains_in_keys(
+    matcher: &crate::ContainsMatcher,
+    blob: &[u8],
+    offsets: &[u32],
+    prefix_len: usize,
+) -> Vec<usize> {
+    let mut hits = Vec::new();
+    // The key under the search.
+    let mut key = 0usize;
+    let mut from = 0usize;
+    while from < blob.len() {
+        let Some(found) = matcher.find_at(blob, from) else {
+            break;
+        };
+        while offsets[key + 1] as usize <= found.start {
+            key += 1;
+        }
+        let (key_start, key_end) = (offsets[key] as usize, offsets[key + 1] as usize);
+        let value_start = key_start + prefix_len;
+        if found.start < value_start {
+            from = value_start;
+        } else if found.end <= key_end {
+            hits.push(key);
+            from = key_end;
+        } else {
+            from = found.start + 1;
+        }
+    }
+    hits
 }
 
 /// A [`PlanMatcher`] compiled to test one value at a time: the comparator
@@ -1227,29 +1379,37 @@ impl IndexReader<'_> {
                     };
                     return Ok((matched, None));
                 }
-                let hf = self.sfst.high_field(idx)?;
                 let base = self.high_kv_id(idx, 0).0;
-                let mut targets = KvIdSet::new(base, hf.len() as u32);
+                let walked = match test.exact_only() {
+                    Some(exact) => {
+                        // Exact-only terms keep the pinned KvId fast path
+                        // (binary search per value, uncharged).
+                        let hf = self.sfst.high_field(idx)?;
+                        let mut hits = Vec::new();
+                        for value in exact {
+                            let kv = format!("{field}={value}");
+                            if let Ok(local) = hf.binary_search(kv.as_bytes()) {
+                                hits.push((local, hf.masks[local]));
+                            }
+                        }
+                        let mut all_mask = 0u8;
+                        for m in &hf.masks {
+                            all_mask |= m;
+                        }
+                        HighWalk {
+                            len: hf.len(),
+                            hits,
+                            all_mask,
+                        }
+                    }
+                    // Everything else walks the dictionary once.
+                    None => self.walk_high_field(idx, test, prefix_len, work)?,
+                };
+                let mut targets = KvIdSet::new(base, walked.len as u32);
                 let mut mask: u8 = 0;
-                if let Some(exact) = test.exact_only() {
-                    // Exact-only terms keep the pinned KvId fast path
-                    // (binary search per value, uncharged); everything
-                    // else walks the dictionary once.
-                    for value in exact {
-                        let kv = format!("{field}={value}");
-                        if let Ok(local) = hf.binary_search(kv.as_bytes()) {
-                            targets.insert(KvId(base + local as u32));
-                            mask |= hf.masks[local];
-                        }
-                    }
-                } else {
-                    for (local, key) in hf.keys().enumerate() {
-                        work.dict_bytes += key.len() as u64;
-                        if test.hits(&key[prefix_len..]) {
-                            targets.insert(KvId(base + local as u32));
-                            mask |= hf.masks[local];
-                        }
-                    }
+                for &(local, m) in &walked.hits {
+                    targets.insert(KvId(base + local as u32));
+                    mask |= m;
                 }
                 let matched = if targets.is_empty() {
                     // Nothing to find: skip the scan for this part.
@@ -1261,13 +1421,11 @@ impl IndexReader<'_> {
                 let presence = if want_presence {
                     // Presence = any KvId of the field: a full-range
                     // target set probed in the same shared pass.
-                    let mut all = KvIdSet::new(base, hf.len() as u32);
-                    let mut all_mask: u8 = 0;
-                    for (local, m) in hf.masks.iter().enumerate() {
+                    let mut all = KvIdSet::new(base, walked.len as u32);
+                    for local in 0..walked.len {
                         all.insert(KvId(base + local as u32));
-                        all_mask |= m;
                     }
-                    probes.push((all, all_mask));
+                    probes.push((all, walked.all_mask));
                     Some(Part::Probe(probes.len() - 1))
                 } else {
                     None
@@ -1472,3 +1630,6 @@ impl CompiledTracePlan {
         out
     }
 }
+
+#[cfg(test)]
+mod tests;

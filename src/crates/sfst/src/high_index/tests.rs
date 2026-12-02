@@ -21,7 +21,7 @@ use std::ops::ControlFlow;
 use bumpalo::Bump;
 
 use super::*;
-use crate::reader::{ChunkReader, decode_high_field};
+use crate::reader::{ChunkReader, decode_high_field, decode_high_field_keys};
 use crate::{IndexWriter, RowIndex, ZSTD_LEVEL_DEFAULT};
 
 /// The field of sorted `keys`, mask of key `i` = `i % 256`.
@@ -105,6 +105,71 @@ fn framed_payloads_decode_whole_to_the_same_bytes() {
         if name == "one block" {
             assert_eq!(blocks, 1);
         }
+    }
+}
+
+// The keys read in place from a decoded payload, framed or not, and block
+// by block from a framed one, are the field's: the same key bytes, lengths
+// and masks.
+#[test]
+fn keys_read_in_place_are_the_fields_keys() {
+    for (name, f, limit) in cases() {
+        let plain = crate::writer::pack(&f, ZSTD_LEVEL_DEFAULT).unwrap();
+        let (payload, index) = framed(&f, limit);
+        for (layout, payload) in [("plain", &plain), ("framed", &payload)] {
+            let keys = decode_high_field_keys(payload).unwrap();
+            let mut offsets = vec![0u32];
+            for &len in f.key_lens() {
+                offsets.push(offsets.last().unwrap() + len);
+            }
+            assert_eq!(
+                (keys.keys_blob(), keys.offsets(), keys.masks()),
+                (f.keys_blob(), &offsets[..], &f.masks[..]),
+                "{name}, {layout}"
+            );
+        }
+        // Block by block, a framed field gives the same keys and masks.
+        let dict = open(&payload, &index).unwrap();
+        let (mut blob, mut masks, mut ordinals) = (Vec::new(), Vec::new(), Vec::new());
+        dict.for_each_block(|first, keys, offsets, block_masks| {
+            ordinals.push(first);
+            assert_eq!(offsets.len(), block_masks.len() + 1, "{name}");
+            assert_eq!(offsets[block_masks.len()] as usize, keys.len(), "{name}");
+            blob.extend_from_slice(keys);
+            masks.extend_from_slice(block_masks);
+        })
+        .unwrap();
+        assert_eq!(
+            (&blob[..], &masks[..]),
+            (f.keys_blob(), &f.masks[..]),
+            "{name}"
+        );
+        assert_eq!(ordinals, index.first_ordinals, "{name}");
+    }
+}
+
+// A payload whose sections disagree is corrupt, never a panic.
+#[test]
+fn keys_of_a_payload_that_disagrees_with_itself_are_corrupt() {
+    let pack = |bytes: &[u8]| zstd::encode_all(bytes, ZSTD_LEVEL_DEFAULT).unwrap();
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        ("empty", vec![]),
+        ("keys longer than the payload", vec![9, b'f', b'=']),
+        (
+            "lengths summing past the keys",
+            vec![3, b'f', b'=', b'a', 1, 4, 1, 0],
+        ),
+        ("a mask short", vec![3, b'f', b'=', b'a', 1, 3, 0]),
+        ("a length cut short", vec![3, b'f', b'=', b'a', 1, 251, 3]),
+    ];
+    for (name, bytes) in cases {
+        assert!(
+            matches!(
+                decode_high_field_keys(&pack(&bytes)),
+                Err(Error::CorruptIndex(_))
+            ),
+            "{name}"
+        );
     }
 }
 

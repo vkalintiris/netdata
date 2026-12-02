@@ -176,6 +176,112 @@ pub(crate) fn decode_high_field(raw: &[u8]) -> Result<HighField, Error> {
     Ok(high)
 }
 
+/// A high-card field chunk decompressed but not deserialized: its key
+/// bytes and masks read in place from the decompressed payload, its key
+/// lengths decoded into the offsets of the keys. A walk of every key (a substring or a pattern over the
+/// values) needs nothing more; building a [`HighField`] copies the keys
+/// again and visits every length through serde.
+pub(crate) struct HighFieldKeys {
+    decoded: Vec<u8>,
+    keys: std::ops::Range<usize>,
+    masks: std::ops::Range<usize>,
+    /// Key `i` is `keys_blob()[offsets[i]..offsets[i + 1]]`.
+    offsets: Vec<u32>,
+}
+
+impl HighFieldKeys {
+    /// All keys concatenated, in sorted order.
+    pub(crate) fn keys_blob(&self) -> &[u8] {
+        &self.decoded[self.keys.clone()]
+    }
+
+    /// The prefix sums of the key lengths: one more than the keys.
+    pub(crate) fn offsets(&self) -> &[u32] {
+        &self.offsets
+    }
+
+    /// Per-key stream-batch bitmask, parallel to the keys.
+    pub(crate) fn masks(&self) -> &[u8] {
+        &self.decoded[self.masks.clone()]
+    }
+}
+
+/// The bincode varint (standard config) at `bytes[*at..]`, moving `at`
+/// past it.
+fn read_varint(bytes: &[u8], at: &mut usize) -> Option<u64> {
+    let tag = *bytes.get(*at)?;
+    let (value, width) = match tag {
+        0..=250 => (u64::from(tag), 1),
+        251 => (
+            u64::from(u16::from_le_bytes(
+                bytes.get(*at + 1..*at + 3)?.try_into().ok()?,
+            )),
+            3,
+        ),
+        252 => (
+            u64::from(u32::from_le_bytes(
+                bytes.get(*at + 1..*at + 5)?.try_into().ok()?,
+            )),
+            5,
+        ),
+        253 => (
+            u64::from_le_bytes(bytes.get(*at + 1..*at + 9)?.try_into().ok()?),
+            9,
+        ),
+        _ => return None,
+    };
+    *at += width;
+    Some(value)
+}
+
+/// Decode a whole `HF{i}` payload, framed or not, into [`HighFieldKeys`]:
+/// the same bytes [`decode_high_field`] deserializes (the keys, the key
+/// lengths, the masks, each with its bincode length), checked the same way
+/// and also for one mask per key.
+pub(crate) fn decode_high_field_keys(raw: &[u8]) -> Result<HighFieldKeys, Error> {
+    let decoded = decompress(raw, None)?;
+    let corrupt =
+        || Error::CorruptIndex("high-card field chunk does not decode as its layout".into());
+    let section = |at: &mut usize| -> Option<std::ops::Range<usize>> {
+        let len = usize::try_from(read_varint(&decoded, at)?).ok()?;
+        let start = *at;
+        let end = start.checked_add(len).filter(|&end| end <= decoded.len())?;
+        *at = end;
+        Some(start..end)
+    };
+    let mut at = 0;
+    let keys = section(&mut at).ok_or_else(corrupt)?;
+    let count = read_varint(&decoded, &mut at)
+        .and_then(|count| usize::try_from(count).ok())
+        .ok_or_else(corrupt)?;
+    // Each length takes at least a byte, which bounds the reservation.
+    let mut offsets = Vec::with_capacity(count.min(decoded.len()) + 1);
+    offsets.push(0u32);
+    let mut sum = 0u32;
+    for _ in 0..count {
+        let len = read_varint(&decoded, &mut at)
+            .and_then(|len| u32::try_from(len).ok())
+            .ok_or_else(corrupt)?;
+        sum = sum.checked_add(len).ok_or_else(corrupt)?;
+        offsets.push(sum);
+    }
+    let masks = section(&mut at).ok_or_else(corrupt)?;
+    if sum as usize != keys.len() {
+        return Err(Error::CorruptIndex(
+            "high-card field chunk key lengths disagree with its key blob".into(),
+        ));
+    }
+    if masks.len() != count {
+        return Err(corrupt());
+    }
+    Ok(HighFieldKeys {
+        decoded,
+        keys,
+        masks,
+        offsets,
+    })
+}
+
 /// The FST of a packed [`PrefixMap`](crate::PrefixMap) payload. The
 /// payload serializes the FST bytes first (a bincode length, then the
 /// bytes) and the values after them, so decompression streams only up
@@ -454,6 +560,12 @@ impl<'a> ChunkReader<'a> {
     /// chunks to decompress when materialising matching log positions.
     pub(crate) fn high_field(&self, index: u16) -> Result<HighField, Error> {
         decode_high_field(self.high_field_raw(index)?)
+    }
+
+    /// A high-card field's keys, key lengths and masks without building a
+    /// [`HighField`] ([`HighFieldKeys`]): for a walk of every key.
+    pub(crate) fn high_field_keys(&self, index: u16) -> Result<HighFieldKeys, Error> {
+        decode_high_field_keys(self.high_field_raw(index)?)
     }
 
     /// Raw compressed bytes of a high-card field chunk (crc32-verified).
