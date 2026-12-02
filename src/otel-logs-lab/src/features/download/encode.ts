@@ -3,6 +3,7 @@
 // apart from the network and the disk.
 
 import { parseNanos } from '../../api/wire';
+import { guardFormula } from '../../lib/csv';
 import { otlpOf } from '../../lib/otlp';
 import { messageText, SERVICE_KEY, valuesAt } from '../../lib/row';
 import { formatNanos } from '../../lib/time';
@@ -22,11 +23,10 @@ export function ndjsonLine(lr: LoadedRow): string {
 
 /**
  * A field quoted when it holds a quote, a comma, a line break or edge spaces; quotes are doubled. Unless
- * `exact`, a value that starts with `=`, `+`, `-` or `@` gets a leading apostrophe: a spreadsheet would run
- * it as a formula, and log values are text chosen by whoever sent them.
+ * `exact`, a value that a spreadsheet would run as a formula gets a leading apostrophe (`guardFormula`).
  */
 export function csvField(value: string, exact = false): string {
-  const v = !exact && /^[=+\-@]/.test(value) ? `'${value}` : value;
+  const v = exact ? value : guardFormula(value);
   return /[",\r\n]|^\s|\s$/.test(v) ? `"${v.replaceAll('"', '""')}"` : v;
 }
 
@@ -72,8 +72,9 @@ export function csvValues(lr: LoadedRow, columns: readonly Column[]): string[] {
   });
 }
 
+/** The header line. Always guarded: the choice of exact values is about values, and a title is a field's name. */
 export function csvHeader(columns: readonly Column[]): string {
-  return csvLine(columns.map(columnTitle), true);
+  return csvLine(columns.map(columnTitle));
 }
 
 export function csvRow(lr: LoadedRow, columns: readonly Column[], exact = false): string {
