@@ -320,3 +320,126 @@ async fn record_fetches_remote_files_and_says_when_a_file_cannot_be_read() {
     assert_eq!(got["issues"][0]["kind"], "source_failed", "{got}");
     assert_eq!(got["issues"][0]["files"], 1);
 }
+
+// A record whose answer would pass the link is answered in the operation's
+// own terms: every value cut at the longest length that fits the answer's
+// budget, and marked as `rows` marks its cuts; or, when its keys alone pass
+// the budget, a `too_large` issue with its size.
+#[tokio::test]
+async fn a_record_too_large_to_answer_whole_is_cut_or_said() {
+    use super::super::wire::RECORD_MAX_BYTES;
+
+    const MB20: usize = 20 * 1024 * 1024;
+    // Two values in one record: a write-ahead frame holds at most 32 MiB.
+    const MB12: usize = 12 * 1024 * 1024;
+    let id = sfsq::logs::RecordId {
+        timestamp_ns: ((T + 60) * NS) as i64,
+        file: file_id(&payments(), 7),
+        rank: 0,
+    }
+    .encode();
+    let head = |cut: Value| {
+        json!({"id": id, "t": ((T + 60) * NS).to_string(), "t_source": "record",
+               "resource": 0, "scope": 0, "level": null, "cut": cut})
+    };
+    let resource = json!([["service.name", "payments"], ["service.namespace", "prod"]]);
+    let scope = json!({"name": null, "version": null, "attributes": []});
+    /// What a case answers.
+    enum Expected {
+        /// The record with these values of this length cut, all at the
+        /// length that makes the answer take exactly the budget (every byte
+        /// is one in JSON).
+        Cut(Vec<&'static str>, usize),
+        /// The `too_large` issue.
+        TooLarge,
+    }
+    let fitted = |cut_keys: &[&str], len: usize| {
+        let build = |n: usize| {
+            let mut cut = Vec::new();
+            for key in cut_keys {
+                cut.push(json!([key, len]));
+            }
+            let mut record = head(json!(cut));
+            record["body"] = json!("x".repeat(n));
+            let mut fields = vec![json!(["attributes.n", "1"])];
+            if cut_keys.contains(&"attributes.big") {
+                fields.push(json!(["attributes.big", "y".repeat(n)]));
+            }
+            record["fields"] = json!(fields);
+            json!({"record": record, "resource": resource, "scope": scope})
+        };
+        let empty = serde_json::to_vec(&build(0)).unwrap().len();
+        build((RECORD_MAX_BYTES - empty) / cut_keys.len())
+    };
+    let too_large = |got: &Value| {
+        let bytes = got["issues"][0]["bytes"].as_u64().unwrap_or(0);
+        assert!(bytes > RECORD_MAX_BYTES as u64, "{bytes}");
+        json!({"issues": [{"kind": "too_large", "bytes": bytes,
+            "detail": format!("the record takes {bytes} bytes as JSON, more than the \
+                {RECORD_MAX_BYTES} an answer may take even with every value cut")}]})
+    };
+    let mut long_keys = Vec::new();
+    for i in 0..100 {
+        let key: &'static str =
+            Box::leak(format!("k{i:03}{}", "k".repeat(90_000)).into_boxed_str());
+        long_keys.push((key, s("v")));
+    }
+    let cases: HashMap<&str, (Rec, Expected)> = HashMap::from([
+        (
+            "a body of 20 MB",
+            (
+                Rec {
+                    at: 60,
+                    ns: 0,
+                    attributes: vec![("n", Av::IntValue(1))],
+                    body: Some("x".repeat(MB20)),
+                },
+                Expected::Cut(vec!["body"], MB20),
+            ),
+        ),
+        (
+            "two values of 12 MB, cut at one length",
+            (
+                Rec {
+                    at: 60,
+                    ns: 0,
+                    attributes: vec![("n", Av::IntValue(1)), ("big", s(&"y".repeat(MB12)))],
+                    body: Some("x".repeat(MB12)),
+                },
+                Expected::Cut(vec!["body", "attributes.big"], MB12),
+            ),
+        ),
+        (
+            "keys that alone pass the budget",
+            (
+                Rec {
+                    at: 60,
+                    ns: 0,
+                    attributes: long_keys,
+                    body: None,
+                },
+                Expected::TooLarge,
+            ),
+        ),
+    ]);
+    for (name, (record, expected)) in cases {
+        let mut tr = registries();
+        install_wal(&mut tr, &payments(), 7, vec![vec![record]]);
+        let registries = Arc::new(RwLock::new(tr));
+        let handler = handler_over(&registries, u64::MAX);
+        let got = answer(&handler, json!({"op": "record", "id": id}))
+            .await
+            .unwrap();
+        let bytes = serde_json::to_vec(&got).unwrap().len();
+        assert!(bytes <= RECORD_MAX_BYTES, "{name}: {bytes} bytes");
+        // A failure prints sizes, not megabytes of values.
+        let expected = match expected {
+            Expected::Cut(keys, len) => fitted(&keys, len),
+            Expected::TooLarge => too_large(&got),
+        };
+        assert!(
+            got == expected,
+            "{name}: the answer differs ({bytes} bytes)"
+        );
+    }
+}

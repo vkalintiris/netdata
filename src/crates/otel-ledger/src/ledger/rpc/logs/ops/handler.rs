@@ -18,11 +18,12 @@ use otel_logs_identity::ServiceStream;
 use super::admission::{Admission, RETRY_AFTER_MS};
 use super::fileset::{FileSets, Opened, RemotePolicy, StreamFilter, UnreadReason, WindowFiles};
 use super::wire::{
-    Anchor, BusyAnswer, BusyStatus, Covered, Direction, FieldInfo, FieldsAnswer, FieldsRequest,
-    Issue, MAX_FILES_PER_CALL, NEXT_VERSION, Next, Op, OpRequest, OpResponse, RecordAnswer,
-    RecordRequest, RemainingWire, RowsAnswer, RowsRequest, STATS_BY_VALUES_MAX, STATS_VALUES_MAX,
-    StatsAnswer, StatsRequest, Status, SuggestAnswer, SuggestRequest, class_word, kind_word,
-    parse_request, tenant_id,
+    Anchor, BusyAnswer, BusyStatus, Covered, Direction, FIELDS_LIST_BYTES, FIELDS_NAME_MAX_BYTES,
+    FieldInfo, FieldsAnswer, FieldsRequest, Issue, MAX_FILES_PER_CALL, NEXT_VERSION, Next, Op,
+    OpRequest, OpResponse, RECORD_MAX_BYTES, RecordAnswer, RecordRequest, RemainingWire,
+    RowsAnswer, RowsRequest, STATS_BY_VALUES_MAX, STATS_VALUES_MAX, StatsAnswer, StatsRequest,
+    Status, SuggestAnswer, SuggestRequest, class_word, fitting, kind_word, parse_request,
+    tenant_id,
 };
 
 /// The wall time a bounded call aims at (design 2.2): what a continuation's
@@ -812,7 +813,7 @@ impl LogsOpsHandler {
                     detail: reason.clone(),
                 },
             };
-            return Ok(OpResponse::Record(RecordAnswer::Unreadable {
+            return Ok(OpResponse::Record(RecordAnswer::NotAnswered {
                 issues: vec![issue],
             }));
         }
@@ -825,19 +826,15 @@ impl LogsOpsHandler {
             let _held = held;
             // A fetched remote file stays in the cache while read.
             let _pins = pins;
-            sfsq::logs::read_record(&source, &id)
+            let row = sfsq::logs::read_record(&source, &id)?;
+            Ok::<_, sfsq::logs::RecordError>(
+                row.map(|row| super::rows::record_answer(&row, RECORD_MAX_BYTES)),
+            )
         })
         .await
         .map_err(|e| handler_error(format!("the record task failed: {e}")))?;
         let answer = match read {
-            Ok(Some(row)) => {
-                let (record, resource, scope) = super::rows::whole_row(row);
-                RecordAnswer::Found {
-                    record: Box::new(record),
-                    resource,
-                    scope,
-                }
-            }
+            Ok(Some(answer)) => answer,
             Ok(None) => RecordAnswer::Gone { gone: true },
             Err(e) => {
                 // The file may have been removed or evicted after `open`.
@@ -857,7 +854,7 @@ impl LogsOpsHandler {
                 }
                 match issues.is_empty() {
                     true => RecordAnswer::Gone { gone: true },
-                    false => RecordAnswer::Unreadable { issues },
+                    false => RecordAnswer::NotAnswered { issues },
                 }
             }
         };
@@ -1034,17 +1031,24 @@ fn summary(first: &str, count: usize) -> String {
 
 /// The names of `fields` matching `term` (a lower-case substring of the
 /// path, which ends with the short name), most services first, cut at
-/// `limit`; with how many matched and whether the list was cut.
-fn listed_fields(
+/// `limit` or where the list would pass [`FIELDS_LIST_BYTES`]; with how many
+/// matched and whether the list was cut. A name longer than
+/// [`FIELDS_NAME_MAX_BYTES`] matches but is never listed.
+pub(super) fn listed_fields(
     fields: &[sfsq::logs::TalliedField],
     term: Option<&str>,
     limit: usize,
 ) -> (Vec<FieldInfo>, usize, bool) {
     let mut out = Vec::new();
+    let mut too_long = 0;
     for field in fields {
         if let Some(term) = term
             && !field.name.to_lowercase().contains(term)
         {
+            continue;
+        }
+        if field.name.len() > FIELDS_NAME_MAX_BYTES {
+            too_long += 1;
             continue;
         }
         let mut kinds = Vec::new();
@@ -1059,9 +1063,11 @@ fn listed_fields(
         });
     }
     out.sort_by(|a, b| b.services.cmp(&a.services).then_with(|| a.key.cmp(&b.key)));
-    let matched = out.len();
+    let matched = out.len() + too_long;
     out.truncate(limit);
-    (out, matched, matched > limit)
+    out.truncate(fitting(&out, FIELDS_LIST_BYTES));
+    let truncated = out.len() < matched;
+    (out, matched, truncated)
 }
 
 #[async_trait]
