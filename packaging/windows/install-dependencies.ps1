@@ -59,7 +59,23 @@ function Install-MSYS2 {
     Check-FileHash $installer_path
 
     Write-Host "Installing"
-    & $installer_path in --confirm-command --accept-messages --root C:/msys64
+    # Out-Host keeps the installer's console output out of this function's return value.
+    & $installer_path in --confirm-command --accept-messages --root C:/msys64 | Out-Host
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "The MSYS2 installer failed with exit code $LASTEXITCODE."
+        exit 1
+    }
+
+    # A fresh MSYS2 has no pacman keyring until its first login shell; pacman cannot verify packages without one.
+    # Stop the gpg-agent this starts, so it does not outlive the script and hold its console open.
+    $bash = 'C:\msys64\usr\bin\bash.exe'
+    & $bash -lc 'pacman-key --init && pacman-key --populate msys2' | Out-Host
+    $keyringExitCode = $LASTEXITCODE
+    & $bash -lc 'gpgconf --homedir /etc/pacman.d/gnupg --kill gpg-agent' | Out-Host
+    if ($keyringExitCode -ne 0) {
+        Write-Host "Initializing the MSYS2 pacman keyring failed with exit code $keyringExitCode."
+        exit 1
+    }
 
     return "C:\msys64"
 }
