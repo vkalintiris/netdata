@@ -38,16 +38,20 @@ function(netdata_bundle_jsonc)
         set(repo https://github.com/json-c/json-c)
         set(tag b4c371fa0cbc4dcbaccc359ce9e957a22988fb34) # json-c-0.17-20230812
 
+        # GIT_SUBMODULES "": the pinned sources need no submodules, and git runs its submodule step through sh, which
+        # a Windows host with only MSYS2 UCRT64 does not have on PATH.
         if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.28)
                 FetchContent_Declare(json-c
                         GIT_REPOSITORY ${repo}
                         GIT_TAG ${tag}
+                        GIT_SUBMODULES ""
                         EXCLUDE_FROM_ALL
                 )
         else()
                 FetchContent_Declare(json-c
                         GIT_REPOSITORY ${repo}
                         GIT_TAG ${tag}
+                        GIT_SUBMODULES ""
                 )
         endif()
 

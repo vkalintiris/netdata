@@ -25,9 +25,12 @@ function(netdata_bundle_libbacktrace)
                 if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.18)
                         list(APPEND _backtrace_fetch_only_options SOURCE_SUBDIR _netdata_fetch_only)
                 endif()
+                # GIT_SUBMODULES "": the pinned sources need no submodules, and git runs its submodule step through sh, which
+                # a Windows host with only MSYS2 UCRT64 does not have on PATH.
                 FetchContent_Declare(netdata_libbacktrace_source
                         GIT_REPOSITORY https://github.com/ianlancetaylor/libbacktrace.git
                         GIT_TAG 0b9b49cf4a2c9229fc052d6716e1528b2f23e91a
+                        GIT_SUBMODULES ""
                         ${_backtrace_fetch_only_options})
                 FetchContent_Populate_Only(netdata_libbacktrace_source)
 

@@ -44,10 +44,13 @@ function(netdata_bundle_protobuf)
                         )
                 endif()
 
+                # GIT_SUBMODULES "": the pinned sources need no submodules, and git runs its submodule step through sh, which
+                # a Windows host with only MSYS2 UCRT64 does not have on PATH.
                 if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.28)
                     FetchContent_Declare(absl
                             GIT_REPOSITORY ${absl_repo}
                             GIT_TAG ${ABSL_TAG}
+                            GIT_SUBMODULES ""
                             SOURCE_DIR ${absl_SOURCE_DIR}
                             ${_nd_absl_patch_args}
                             CMAKE_ARGS ${NETDATA_PROPAGATE_TOOLCHAIN_ARGS}
@@ -57,6 +60,7 @@ function(netdata_bundle_protobuf)
                     FetchContent_Declare(absl
                             GIT_REPOSITORY ${absl_repo}
                             GIT_TAG ${ABSL_TAG}
+                            GIT_SUBMODULES ""
                             SOURCE_DIR ${absl_SOURCE_DIR}
                             ${_nd_absl_patch_args}
                             CMAKE_ARGS ${NETDATA_PROPAGATE_TOOLCHAIN_ARGS}
@@ -107,12 +111,14 @@ function(netdata_bundle_protobuf)
                 FetchContent_Declare(protobuf
                         GIT_REPOSITORY ${protobuf_repo}
                         GIT_TAG ${PROTOBUF_TAG}
+                        GIT_SUBMODULES ""
                         EXCLUDE_FROM_ALL
                 )
         else()
                 FetchContent_Declare(protobuf
                         GIT_REPOSITORY ${protobuf_repo}
                         GIT_TAG ${PROTOBUF_TAG}
+                        GIT_SUBMODULES ""
                 )
         endif()
         FetchContent_MakeAvailable_NoInstall(protobuf)

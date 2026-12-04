@@ -45,10 +45,13 @@ if(ENABLE_NETDATA_JOURNAL_FILE_READER OR ENABLE_PLUGIN_OTEL OR ENABLE_PLUGIN_NET
     unset(_nd_rustc_version)
 
     include(FetchContent)
+    # GIT_SUBMODULES "": the pinned sources need no submodules, and git runs its submodule step through sh, which
+    # a Windows host with only MSYS2 UCRT64 does not have on PATH.
     FetchContent_Declare(
         Corrosion
         GIT_REPOSITORY https://github.com/netdata/corrosion.git
         GIT_TAG f3b91559efca32c6b54837866ef35ba98ff5b2ca # stable/v0.5
+        GIT_SUBMODULES ""
     )
     FetchContent_MakeAvailable(Corrosion)
 
