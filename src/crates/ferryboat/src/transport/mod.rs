@@ -18,13 +18,11 @@
 //! codebase the otel-plugin supervisor does it with `SocketGuard`
 //! (otel-plugin/src/supervisor.rs).
 //!
-//! Platform asymmetry: `unix` exports one `ConnectionStream` (UnixStream)
-//! shared by both connection ends, and its `accept` takes `&self`; `windows`
-//! exports separate `ServerStream`/`ClientStream` named-pipe types and its
-//! `accept` takes `&mut self` because it swaps in a fresh pipe instance per
-//! client. `lib.rs` and `mux.rs` reference `ConnectionStream`
-//! unconditionally, so as written only the Unix selection provides the name
-//! the crate's use sites need.
+//! Both submodules export a `ConnectionStream` used by both connection ends:
+//! on Unix the symmetric `UnixStream`; on Windows an enum over the named-pipe
+//! server and client ends, which are distinct types. Unix `accept` takes
+//! `&self`; Windows `accept` takes `&mut self` because it swaps in a fresh
+//! pipe instance per client.
 //!
 //! Crate-private (`mod transport` in `lib.rs`): used only by `lib.rs` and
 //! `mux.rs`. External ferryboat users (the otel-plugin supervisor and its
