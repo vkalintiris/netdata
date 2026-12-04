@@ -19,9 +19,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use memmap2::Mmap;
-#[cfg(unix)]
-use memmap2::UncheckedAdvice;
+use memmap2::{Mmap, UncheckedAdvice};
 
 /// Where an SFST candidate's bytes come from.
 ///
@@ -134,7 +132,6 @@ fn map_file(path: &Path) -> Result<Mmap, MapError> {
 /// `sfst::IndexReader::cold_region`; it is aligned **inward** to whole
 /// pages so the advice never frees a hot-prefix edge page (e.g. the
 /// primary FST's tail), then released in a single `madvise` call.
-#[cfg(unix)]
 pub(crate) fn release_cold_region(mapping: &Mmap, region: (usize, usize)) {
     let (offset, len) = region;
     let page = page_size();
@@ -155,13 +152,7 @@ pub(crate) fn release_cold_region(mapping: &Mmap, region: (usize, usize)) {
     }
 }
 
-/// Windows has no counterpart for dropping clean pages of a file-backed view,
-/// so the hint is skipped; the cold pages stay cached until the OS evicts them.
-#[cfg(not(unix))]
-pub(crate) fn release_cold_region(_mapping: &Mmap, _region: (usize, usize)) {}
-
 /// The process's memory-page size, cached after the first lookup.
-#[cfg(unix)]
 fn page_size() -> usize {
     use std::sync::OnceLock;
     static PAGE_SIZE: OnceLock<usize> = OnceLock::new();

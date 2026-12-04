@@ -138,17 +138,8 @@ async fn run_worker(kind: WorkerKind) -> anyhow::Result<()> {
     // them from killing the worker — it stays in the plugin's process group, so
     // a cgroup-wide or terminal-group signal reaches it — and a worker that
     // never exits is SIGKILLed by the supervisor's `ChildGuard`.
-    #[cfg(unix)]
-    let _stop_signals = (
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()),
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()),
-    );
-    // A console's Ctrl+C and Ctrl+Break reach every process attached to it.
-    #[cfg(windows)]
-    let _stop_signals = (
-        tokio::signal::windows::ctrl_c(),
-        tokio::signal::windows::ctrl_break(),
-    );
+    let _sigint = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt());
+    let _sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate());
 
     match kind {
         WorkerKind::Ingestor { socket } => otel_ingestor::run_worker(&socket)

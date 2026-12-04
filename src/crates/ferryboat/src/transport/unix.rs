@@ -47,8 +47,11 @@ use tokio::net::{UnixListener, UnixStream};
 
 /// The stream type behind every IPC `Connection`: a connected Unix-domain
 /// socket. A single alias suffices because `UnixStream` is symmetric — both
-/// ends of a link have the same type; the Windows transport wraps its distinct
-/// named-pipe ends in an enum of the same name.
+/// ends of a link have the same type — unlike the Windows transport, whose
+/// named-pipe server and client are distinct types (`ServerStream` /
+/// `ClientStream` in `windows.rs`). `lib.rs` and `mux.rs` name this alias
+/// unconditionally in their `Framed<ConnectionStream, _>` plumbing, which
+/// therefore resolves on Unix only today.
 pub type ConnectionStream = UnixStream;
 
 /// Server half of a Unix-socket IPC link: a bound listening socket plus the

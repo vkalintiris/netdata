@@ -44,10 +44,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::process::Command;
-#[cfg(unix)]
 use tokio::signal::unix::{Signal, SignalKind};
-#[cfg(windows)]
-use tokio::signal::windows::{CtrlBreak, CtrlC};
 use tokio::time::Interval;
 
 /// Maximum time to wait for a worker to connect after spawning.
@@ -166,13 +163,11 @@ impl Worker {
 
 /// SIGINT and SIGTERM: the signals that ask the plugin to stop. This is the
 /// one place that names them.
-#[cfg(unix)]
 struct StopSignals {
     sigint: Signal,
     sigterm: Signal,
 }
 
-#[cfg(unix)]
 impl StopSignals {
     /// From this call on the process no longer dies of these signals: someone
     /// must wait in [`StopSignals::recv`]. So this is called where the wait
@@ -192,37 +187,6 @@ impl StopSignals {
         tokio::select! {
             _ = self.sigint.recv() => "received SIGINT",
             _ = self.sigterm.recv() => "received SIGTERM",
-        }
-    }
-}
-
-// Windows has no signals: the agent stops plugins by terminating their job
-// object, and asks for a clean stop with QUIT or by closing stdin. Only a
-// console run receives these, as Ctrl+C or Ctrl+Break.
-#[cfg(windows)]
-struct StopSignals {
-    ctrl_c: CtrlC,
-    ctrl_break: CtrlBreak,
-}
-
-#[cfg(windows)]
-impl StopSignals {
-    /// As on Unix: from this call on, the console events no longer end the
-    /// process; someone must wait in [`StopSignals::recv`].
-    fn register() -> anyhow::Result<Self> {
-        Ok(Self {
-            ctrl_c: tokio::signal::windows::ctrl_c()
-                .context("failed to register the Ctrl+C handler")?,
-            ctrl_break: tokio::signal::windows::ctrl_break()
-                .context("failed to register the Ctrl+Break handler")?,
-        })
-    }
-
-    /// Wait for one of the console events, and say which one came.
-    async fn recv(&mut self) -> &'static str {
-        tokio::select! {
-            _ = self.ctrl_c.recv() => "received Ctrl+C",
-            _ = self.ctrl_break.recv() => "received Ctrl+Break",
         }
     }
 }
