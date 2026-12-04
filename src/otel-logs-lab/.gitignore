@@ -1,6 +1,0 @@
-node_modules/
-dist/
-# Bearer token for the agent the dev server forwards to.
-.agent-token
-test-results/
-*.tsbuildinfo
