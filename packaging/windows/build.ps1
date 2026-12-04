@@ -95,6 +95,8 @@ if ($tlsSection) {
 $stdout = Join-Path $buildDir 'netdata-buildinfo.out'
 $stderr = Join-Path $buildDir 'netdata-buildinfo.err'
 $process = Start-Process -FilePath $agent -ArgumentList @('-W', 'buildinfo') -PassThru -NoNewWindow -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+# ExitCode stays empty unless the process handle is opened before the process exits.
+$null = $process.Handle
 if (-not $process.WaitForExit(60000)) {
     Stop-Process -Id $process.Id -Force
     Write-Warning 'netdata.exe -W buildinfo exceeded 60 seconds; the build artifact is present.'
