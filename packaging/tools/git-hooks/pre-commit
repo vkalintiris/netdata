@@ -47,8 +47,8 @@ fi
 if (( ${#unformatted[@]} )); then
     echo "pre-commit: these staged Rust files are not formatted:" >&2
     printf '  %s\n' "${unformatted[@]}" >&2
-    echo "pre-commit: run 'cargo fmt' in their workspace (src/crates, src/crates/jf or" >&2
-    echo "            src/crates/treight/fuzz), stage the result, and commit again." >&2
+    echo "pre-commit: run 'cargo fmt' in their workspace (src/crates, src/crates/jf," >&2
+    echo "            src/crates/rust-demo or src/crates/treight/fuzz), stage the result, and commit again." >&2
 fi
 echo "pre-commit: 'git commit --no-verify' skips this check." >&2
 exit 1

@@ -6,6 +6,10 @@
 #include "common.h"
 #include "buildinfo.h"
 
+#ifdef HAVE_RUST_DEMO
+#include "rust_demo.h"
+#endif
+
 typedef enum __attribute__((packed)) {
     BIB_PACKAGING_NETDATA_VERSION,
     BIB_PACKAGING_INSTALL_TYPE,
@@ -80,6 +84,7 @@ typedef enum __attribute__((packed)) {
     BIB_LIB_LIBYAML,
     BIB_LIB_LIBMNL,
     BIB_LIB_STACKTRACE,
+    BIB_LIB_RUST_DEMO,
     BIB_PLUGIN_APPS,
     BIB_PLUGIN_LINUX_CGROUPS,
     BIB_PLUGIN_LINUX_CGROUP_NETWORK,
@@ -746,6 +751,14 @@ static struct {
             .json = "stacktraces",
             .value = NULL,
         },
+        [BIB_LIB_RUST_DEMO] = {
+            .category = BIC_LIBS,
+            .type = BIT_STRING,
+            .analytics = NULL,
+            .print = "rust-demo (in-process Rust FFI smoke test)",
+            .json = "rust_demo",
+            .value = NULL,
+        },
         [BIB_PLUGIN_APPS] = {
                 .category = BIC_PLUGINS,
                 .type = BIT_BOOLEAN,
@@ -1312,6 +1325,14 @@ __attribute__((constructor)) void initialize_build_info(void) {
 #endif
 #ifdef HAVE_STACKTRACE
     build_info_set_value(BIB_LIB_STACKTRACE, stacktrace_backend());
+#endif
+#ifdef HAVE_RUST_DEMO
+    {
+        // Calls into the Rust staticlib, so buildinfo proves the FFI path works, not just that it linked.
+        char rust_demo[64];
+        snprintfz(rust_demo, sizeof(rust_demo), "%s, nd_rust_add(2, 3) = %d", nd_rust_version(), nd_rust_add(2, 3));
+        build_info_set_value_strdupz(BIB_LIB_RUST_DEMO, rust_demo);
+    }
 #endif
 
 #ifdef ENABLE_PLUGIN_APPS

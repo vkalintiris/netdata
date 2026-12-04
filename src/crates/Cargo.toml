@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-exclude = ["jf"]
+exclude = ["jf", "rust-demo"]
 members = [
     # Shared Rust plugin SDK: the pluginsd protocol, the plugin runtime,
     # derived-metrics charts and the value types any Netdata Rust plugin builds

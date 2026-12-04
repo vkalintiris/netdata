@@ -216,4 +216,10 @@ target_link_libraries(netdata PRIVATE
         "$<$<BOOL:${OS_WINDOWS}>:odbc32;setupapi;user32;winspool>"
 )
 
+if(ENABLE_RUST_DEMO)
+        target_compile_definitions(netdata PRIVATE HAVE_RUST_DEMO)
+        target_include_directories(netdata PRIVATE "${CMAKE_SOURCE_DIR}/src/crates/rust-demo")
+        target_link_libraries(netdata PRIVATE rust_demo)
+endif()
+
 netdata_add_protobuf(netdata)
