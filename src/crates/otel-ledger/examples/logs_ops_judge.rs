@@ -7,13 +7,14 @@
 //!
 //! ```text
 //! cargo build --profile profiling -p otel-ledger --example logs_ops_judge
-//! logs_ops_judge --wal-dir <dir> --sfst-dir <dir> [--tenant <t>] [--paced] [--repeat N] [--max-calls N] --request <file>...
+//! logs_ops_judge --wal-dir <dir> --sfst-dir <dir> [--tenant <t>] [--paced] [--unmasked] [--repeat N] [--max-calls N] --request <file>...
 //! ```
 //!
 //! Without `--paced` the operations' budgets are fixed so that answers do
 //! not depend on the machine's pace (the corpus); with it they are the
 //! plugin's (timings). stdout gets the recorded answers of the last round,
-//! one line per call; stderr gets one line per call,
+//! one line per call (with `--unmasked`, as they were given: a continuation
+//! taken from such an answer keeps its pace); stderr gets one line per call,
 //! `ops q=<file> round=<r> call=<n> wall_ms=<ms> bytes=<len> files=<n> ...`,
 //! and one per question and round, `ops q=<file> round=<r> calls=<n>
 //! first_ms=<ms> whole_ms=<ms> bytes=<len> files=<n>` (`files`: what the
@@ -43,6 +44,9 @@ struct Args {
     /// The plugin's budgets instead of the fixed ones of the corpus.
     #[arg(long)]
     paced: bool,
+    /// Print the answers as they were given, with nothing masked.
+    #[arg(long)]
+    unmasked: bool,
     /// Walk each question this many times in one process.
     #[arg(long, default_value_t = 1)]
     repeat: u32,
@@ -142,7 +146,11 @@ fn run(args: &Args) -> anyhow::Result<()> {
                     status["covered"],
                     status["issues"],
                 );
-                recorded.push(call.bytes.clone());
+                // A refusal and the existing request have no parsed answer.
+                let given = (args.unmasked && !call.answer.is_null())
+                    .then(|| serde_json::to_vec(&call.answer).ok())
+                    .flatten();
+                recorded.push(given.unwrap_or_else(|| call.bytes.clone()));
             }));
             // A walk that fails (one that stops moving, a refused call) is
             // said, and the next question is walked.

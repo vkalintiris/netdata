@@ -30,12 +30,15 @@
 //! the existing request (the `logs_rows_check` example), [`stats_check`]
 //! compares the `stats` operation with it (the `logs_stats_check` example),
 //! [`record_check`] reads rows of `rows` again with `record` (the
-//! `logs_record_check` example), and [`ops_judge`] walks the questions of
-//! the operations' reference corpus (the `logs_ops_judge` example).
+//! `logs_record_check` example), [`search_check`] compares the `search`
+//! operation with `rows` and `stats` (the `logs_search_check` example), and
+//! [`ops_judge`] walks the questions of the operations' reference corpus
+//! (the `logs_ops_judge` example).
 
 pub mod ops_judge;
 pub mod record_check;
 pub mod rows_check;
+pub mod search_check;
 pub mod stats_check;
 
 use std::path::{Path, PathBuf};
@@ -81,6 +84,25 @@ pub struct LogsAnswer {
 pub struct LogsJudge {
     handler: OtelLogsHandler,
     ops: super::rpc::LogsOpsHandler,
+    registries: Arc<RwLock<TenantRegistries>>,
+    chunk_cache: Arc<ChunkCache>,
+}
+
+/// The operations over the registries, with the plugin's budgets.
+fn ops_over(
+    registries: &Arc<RwLock<TenantRegistries>>,
+    chunk_cache: &Arc<ChunkCache>,
+) -> super::rpc::LogsOpsHandler {
+    super::rpc::LogsOpsHandler::new(
+        super::rpc::FileSets::new(
+            Arc::clone(registries),
+            Arc::clone(chunk_cache),
+            super::pipeline::CHUNK_MIN_ENTRIES,
+            None,
+        ),
+        // The ingest's default acceptance age.
+        std::time::Duration::from_secs(24 * 3600),
+    )
 }
 
 impl LogsJudge {
@@ -112,23 +134,22 @@ impl LogsJudge {
 
         let registries = Arc::new(RwLock::new(tr));
         let chunk_cache = Arc::new(ChunkCache::new(super::CHUNK_CACHE_BYTES));
-        let ops = super::rpc::LogsOpsHandler::new(
-            super::rpc::FileSets::new(
-                Arc::clone(&registries),
-                Arc::clone(&chunk_cache),
-                super::pipeline::CHUNK_MIN_ENTRIES,
-                None,
-            ),
-            // The ingest's default acceptance age.
-            std::time::Duration::from_secs(24 * 3600),
-        );
+        let ops = ops_over(&registries, &chunk_cache);
         let handler = OtelLogsHandler::new(
-            registries,
-            chunk_cache,
+            Arc::clone(&registries),
+            Arc::clone(&chunk_cache),
             super::pipeline::CHUNK_MIN_ENTRIES,
             None,
         );
-        Ok((Self { handler, ops }, stats))
+        Ok((
+            Self {
+                handler,
+                ops,
+                registries,
+                chunk_cache,
+            },
+            stats,
+        ))
     }
 
     /// The same judge with the operations' budgets fixed so that the parts of
@@ -174,6 +195,24 @@ impl LogsJudge {
         case: &stats_check::Case,
     ) -> anyhow::Result<stats_check::Outcome> {
         stats_check::check(&self.handler, &self.ops, case).await
+    }
+
+    /// Ask one question with `search` under the case's budget and compare
+    /// it with `rows` and `stats` under fixed budgets ([`search_check`]).
+    pub async fn check_search(
+        &self,
+        case: &search_check::Case,
+    ) -> anyhow::Result<search_check::Outcome> {
+        let fixed = |budget| {
+            ops_over(&self.registries, &self.chunk_cache)
+                .with_budget(budget)
+                .with_stats_first_files(usize::MAX)
+        };
+        let asked = match case.budget.fixed() {
+            Some(budget) => fixed(budget),
+            None => ops_over(&self.registries, &self.chunk_cache),
+        };
+        search_check::check(&asked, &fixed(FIXED_BUDGET), case).await
     }
 
     /// Answer one `otel-logs` request payload. An `Err` is a request the
