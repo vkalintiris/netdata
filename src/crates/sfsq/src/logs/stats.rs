@@ -174,18 +174,7 @@ pub fn count(
     query: &StatsQuery,
     cancel: &CancellationToken,
 ) -> Result<Stats, StatsError> {
-    let part = query.part.clone();
-    let shared = Arc::new(Shared {
-        plan: query
-            .plan
-            .with_window(i64::from(part.start) * NS_PER_S..i64::from(part.end) * NS_PER_S),
-        slots: query
-            .timeline
-            .as_ref()
-            .map(|t| Slots::new(part.clone(), t.step, t.origin)),
-        by: query.timeline.as_ref().and_then(|t| t.by.clone()),
-        keys: query.values.clone(),
-    });
+    let shared = Arc::new(Shared::new(query));
 
     let mut acc = Acc::new(shared.keys.len());
     if !sources.is_empty() {
@@ -217,12 +206,32 @@ pub fn count(
     Ok(finish(acc, query, &shared))
 }
 
-/// What every unit of a call reads.
-struct Shared {
+/// What every unit of a call reads. The modules beside this one can count
+/// parts they evaluated themselves: each with [`count_part`] into an
+/// [`Acc`], then [`finish`].
+pub(super) struct Shared {
+    /// The query's plan over the call's part.
     plan: FilterPlan,
     slots: Option<Slots>,
     by: Option<String>,
     keys: Vec<String>,
+}
+
+impl Shared {
+    pub(super) fn new(query: &StatsQuery) -> Shared {
+        let part = query.part.clone();
+        Shared {
+            plan: query
+                .plan
+                .with_window(i64::from(part.start) * NS_PER_S..i64::from(part.end) * NS_PER_S),
+            slots: query
+                .timeline
+                .as_ref()
+                .map(|t| Slots::new(part.clone(), t.step, t.origin)),
+            by: query.timeline.as_ref().and_then(|t| t.by.clone()),
+            keys: query.values.clone(),
+        }
+    }
 }
 
 /// The slots of the grid that hold seconds of the call's part.
@@ -320,7 +329,7 @@ fn merge_slots(into: &mut PerSlot, from: PerSlot) {
 }
 
 /// The counts gathered by a worker, or from one file.
-struct Acc {
+pub(super) struct Acc {
     counts: PerSlot,
     series: HashMap<String, PerSlot>,
     null: PerSlot,
@@ -344,7 +353,7 @@ struct ValuesAcc {
 }
 
 impl Acc {
-    fn new(keys: usize) -> Acc {
+    pub(super) fn new(keys: usize) -> Acc {
         let mut values = Vec::with_capacity(keys);
         for _ in 0..keys {
             values.push(ValuesAcc::default());
@@ -361,7 +370,7 @@ impl Acc {
         }
     }
 
-    fn merge(&mut self, other: Acc) {
+    pub(super) fn merge(&mut self, other: Acc) {
         merge_slots(&mut self.counts, other.counts);
         for (value, slots) in other.series {
             merge_slots(self.series.entry(value).or_default(), slots);
@@ -479,7 +488,7 @@ fn read_file(
 }
 
 /// A part of a file as the counting reads it.
-enum Part<'p, 'r> {
+pub(super) enum Part<'p, 'r> {
     Indexed(&'p sfst::IndexReader<'r>),
     Tail(&'p WalScan),
 }
@@ -725,8 +734,12 @@ fn levels<'c>(
     Ok(cache.as_deref().expect("filled above"))
 }
 
-/// Count one part's matches into `acc`; `file` is the file's index.
-fn count_part(
+/// Count one part's matches into `acc`; `file` is the file's index. `found`
+/// must be the part's matches over the window of `shared`'s plan, evaluated
+/// over it or narrowed to it ([`PartMatch::narrow_indexed`],
+/// [`PartMatch::narrow_tail`]): the values of a key and the files named as
+/// uncounted are of every position of `found`, also one outside that window.
+pub(super) fn count_part(
     acc: &mut Acc,
     file: usize,
     part: &Part<'_, '_>,
@@ -864,7 +877,7 @@ fn shown<T>(values: HashMap<String, T>, merge: impl Fn(&mut T, T)) -> HashMap<St
 }
 
 /// The answer from what the workers counted.
-fn finish(acc: Acc, query: &StatsQuery, shared: &Shared) -> Stats {
+pub(super) fn finish(acc: Acc, query: &StatsQuery, shared: &Shared) -> Stats {
     let timeline = shared.slots.as_ref().map(|slots| {
         let series = shown(acc.series, merge_slots);
         // The listed values: the most matches in this call, then by value.
