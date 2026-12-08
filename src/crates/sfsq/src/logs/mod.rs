@@ -119,7 +119,8 @@ pub use query::{Anchor, Direction, LogsQuery, LogsQueryBuilder};
 pub use record::{RecordError, read_record};
 pub use result::LogsData;
 pub use rows::{
-    LogRow, RowLevel, RowScope, RowsAnchor, RowsError, RowsPage, RowsQuery, RowsWalk, TimeSource,
+    LogRow, RowLevel, RowScope, RowsAnchor, RowsCounts, RowsError, RowsPage, RowsQuery, RowsWalk,
+    TimeSource,
 };
 pub use stats::{
     BucketCounts, KeyValues, Stats, StatsError, StatsQuery, TimelineAsk, TimelineCounts, Uncounted,

@@ -26,6 +26,10 @@
 //!   could precede in page order are returned, cut at whole seconds so that
 //!   the next call, which covers the rest of the window, starts at a second.
 //!
+//! A walk made with [`RowsWalk::counting`] also gives the counts of `stats`
+//! for the part its page covers, from the same evaluation of each file (see
+//! `rows/counts.rs`).
+//!
 //! The existing request's page (`page.rs`, `engine.rs`) is not used: it
 //! orders by a cursor that changes as files change stage and computes the
 //! statistics of every file it opens. What is shared is below it: the worker
@@ -47,8 +51,14 @@ use super::filter::{Answered, At, FilterPlan, Level, level_of_number, level_of_t
 use super::identity::{FileRows, PartTimes, RecordId, RowAt};
 use super::open::{self, Opened};
 use super::query::Direction;
+use super::stats::Stats;
 use super::wal_scan::WalScan;
 use super::workers::{Job, Pool, Taken, Units, lock, panic_message};
+
+mod counts;
+
+pub use counts::RowsCounts;
+use counts::{Counting, KeptFile, PageCounts};
 
 /// Where a page starts: a place in the order of rows.
 ///
@@ -285,6 +295,8 @@ pub struct RowsPage {
     pub opened: usize,
     direction: Direction,
     window: Range<u32>,
+    /// What a counting walk kept, until [`count`](Self::count) uses it.
+    counts: Option<PageCounts>,
 }
 
 impl RowsPage {
@@ -315,6 +327,21 @@ impl RowsPage {
         let dropped = &self.dropped;
         self.rows_failed
             .retain(|(file, _)| dropped.iter().any(|(_, f)| f == file));
+    }
+
+    /// The counts of the part the page covers, for a walk made with
+    /// [`RowsWalk::counting`]: what [`count`](super::count) gives over
+    /// `covered` for the files the walk read. `None` for any other walk.
+    ///
+    /// Call it once, after [`keep`](Self::keep): the counts are of `covered`
+    /// as it is then, and what the walk kept for them is used up. A file
+    /// that could not be counted is in [`Stats::failed`], by index of
+    /// description.
+    pub fn count(&mut self, cancel: &CancellationToken) -> Result<Option<Stats>, RowsError> {
+        match self.counts.take() {
+            Some(counts) => counts.count(self.covered.clone(), cancel).map(Some),
+            None => Ok(None),
+        }
     }
 }
 
@@ -522,7 +549,7 @@ struct Slot {
 /// part, read again for its rows (with its description, for a failure), or
 /// the rows of a tail, taken from its scan.
 enum Held {
-    Indexed(Opened, String),
+    Indexed(Arc<Opened>, String),
     Tail(HashMap<u32, LogRow>),
 }
 
@@ -600,6 +627,8 @@ struct FileRead {
     candidates: Vec<(RecordId, Slot)>,
     held: Vec<((usize, usize), Held)>,
     searched: Vec<At>,
+    /// For a walk that counts: what the file left to count.
+    kept: Option<KeptFile>,
 }
 
 /// What the walk's workers share.
@@ -609,6 +638,8 @@ struct WalkShared {
     limit: usize,
     page: Mutex<RunningPage>,
     opened: AtomicUsize,
+    /// For a walk that counts.
+    counting: Option<Counting>,
 }
 
 /// Where a file of the walk order is.
@@ -647,9 +678,45 @@ pub struct RowsWalk {
 }
 
 impl RowsWalk {
+    /// The most files a walk that counts keeps the matches of (see
+    /// [`counting`](Self::counting)).
+    pub const KEPT_FILES_MAX: usize = counts::KEPT_FILES_MAX;
+
     /// The walk over `files`, the descriptions of every file of the call's
     /// window.
     pub fn new(files: &[FileDesc], query: RowsQuery) -> RowsWalk {
+        RowsWalk::over(files, query, None)
+    }
+
+    /// The walk of the default list (newest first from the end of `window`,
+    /// no anchor) that also counts `counts` over the part its page covers:
+    /// see [`RowsPage::count`]. Only for this list is the covered part one
+    /// the files read were evaluated over whole.
+    ///
+    /// The walk keeps the matches of the files it reads until the page is
+    /// counted. Once it keeps those of [`KEPT_FILES_MAX`](Self::KEPT_FILES_MAX)
+    /// files it starts no further file, the files of its leading second
+    /// apart: the call ends as at its budget, and the counts are of the
+    /// smaller part the page then covers.
+    pub fn counting(
+        files: &[FileDesc],
+        plan: FilterPlan,
+        window: Range<u32>,
+        limit: usize,
+        counts: RowsCounts,
+    ) -> RowsWalk {
+        let query = RowsQuery {
+            plan,
+            window,
+            direction: Direction::Backward,
+            anchor: None,
+            after: None,
+            limit,
+        };
+        RowsWalk::over(files, query, Some(Counting::new(counts)))
+    }
+
+    fn over(files: &[FileDesc], query: RowsQuery, counting: Option<Counting>) -> RowsWalk {
         let side = PageSide::new(&query);
 
         let mut entries: Vec<(RecordId, usize, (i64, i64))> = Vec::new();
@@ -715,6 +782,7 @@ impl RowsWalk {
                 plan: query.plan,
                 limit: query.limit.max(1),
                 opened: AtomicUsize::new(0),
+                counting,
             }),
             order,
             spans,
@@ -771,6 +839,9 @@ impl RowsWalk {
     /// a filter that matches rarely is read in parallel.
     pub fn next_wave(&mut self, max: usize) -> Vec<usize> {
         self.wave.clear();
+        if self.kept_full() {
+            return Vec::new();
+        }
         let (boundary, found, bound) = {
             let page = lock(&self.shared.page);
             (page.boundary(), page.slots.len(), page.bound())
@@ -828,6 +899,17 @@ impl RowsWalk {
         wave
     }
 
+    /// Whether a walk that counts keeps as much as it may: it then reads no
+    /// further file, and the files left pending end the page as a budget
+    /// does. The files of the leading second are read all the same, so that
+    /// every call covers at least that second.
+    fn kept_full(&self) -> bool {
+        match &self.shared.counting {
+            Some(counting) => counting.full() && self.leading_read(),
+            None => false,
+        }
+    }
+
     /// Read the files of the last wave: `sources` are those made readable,
     /// `unread` those that could not be (the caller reports them). Files are
     /// read on the engine's worker pool; none is started once `deadline` has
@@ -856,6 +938,8 @@ impl RowsWalk {
         }
         let job = Arc::new(WaveJob {
             walk: Arc::clone(&self.shared),
+            // No file of the leading second is in this wave.
+            capped: self.shared.counting.is_some() && self.leading_read(),
             sources,
             done,
             failed: Mutex::new(Vec::new()),
@@ -909,6 +993,11 @@ impl RowsWalk {
             let held = std::mem::take(&mut page.held);
             (page.in_page_order(), held, page.limit)
         };
+        let counts = self
+            .shared
+            .counting
+            .as_ref()
+            .map(|counting| counting.page(self.shared.plan.clone()));
         let opened = self.shared.opened.load(Ordering::Relaxed);
         // The page has a boundary: files beyond it were skipped and the files
         // read were not searched past it.
@@ -982,6 +1071,7 @@ impl RowsWalk {
             opened,
             direction,
             window: self.window,
+            counts,
         })
     }
 }
@@ -989,6 +1079,8 @@ impl RowsWalk {
 /// One wave of files on the worker pool: a unit per file.
 struct WaveJob {
     walk: Arc<WalkShared>,
+    /// The cap on what a walk that counts keeps stops this wave.
+    capped: bool,
     sources: Vec<(usize, FileSource)>,
     /// Per unit: read, failed, or found unable to contribute.
     done: Vec<AtomicBool>,
@@ -1005,6 +1097,12 @@ impl Job for WaveJob {
     fn take(&self) -> Option<Taken> {
         if let Some(deadline) = self.deadline
             && Instant::now() >= deadline
+        {
+            self.stop.cancel();
+        }
+        if self.capped
+            && let Some(counting) = &self.walk.counting
+            && counting.full()
         {
             self.stop.cancel();
         }
@@ -1041,14 +1139,20 @@ impl WaveJob {
             return Ok(());
         }
         walk.opened.fetch_add(1, Ordering::Relaxed);
-        let read = read_file(
+        let mut read = read_file(
             &walk.side,
             &walk.plan,
             walk.limit + 1,
             index,
             source,
             boundary,
+            walk.counting.as_ref(),
         )?;
+        if let Some(counting) = &walk.counting
+            && let Some(kept) = read.kept.take()
+        {
+            counting.keep(kept);
+        }
         lock(&self.searched).extend(read.searched.iter().copied());
         lock(&walk.page).add(read);
         Ok(())
@@ -1056,7 +1160,8 @@ impl WaveJob {
 }
 
 /// Read one file: its matches on the page's side, nearest the anchor first,
-/// at most `bound` per part, with their identities.
+/// at most `bound` per part, with their identities; and for a walk that
+/// counts, what each part's evaluation left to count.
 fn read_file(
     side: &PageSide,
     plan: &FilterPlan,
@@ -1064,9 +1169,11 @@ fn read_file(
     index: usize,
     source: &FileSource,
     boundary: Option<RecordId>,
+    counting: Option<&Counting>,
 ) -> Result<FileRead, String> {
     let plan = plan.with_window(side.evaluation_window(boundary));
     let mut out = FileRead::default();
+    let mut kept = counting.map(|_| KeptFile::new(index, &source.file));
     // A chunk's rank counts the rows of its time in the chunks before it and
     // a tail's in every chunk, so a write-ahead file needs every chunk's
     // times; a sealed file's only when it has a match.
@@ -1076,12 +1183,12 @@ fn read_file(
     // when it has a match.
     let mut matches: Vec<Vec<u32>> = Vec::with_capacity(source.indexed.len());
     let mut times_of: Vec<Option<sfst::TimeColumn>> = Vec::with_capacity(source.indexed.len());
-    let mut opens: Vec<Option<(Opened, String)>> = Vec::with_capacity(source.indexed.len());
+    let mut opens: Vec<Option<(Arc<Opened>, String)>> = Vec::with_capacity(source.indexed.len());
     for part in &source.indexed {
         let describe = || part.source.describe();
         let opened = open::try_open(&part.source)
             .map_err(|e| format!("{}: cannot open: {e}", describe()))?;
-        let (matched, times) = {
+        let (matched, times, counted) = {
             let contents = opened
                 .read()
                 .map_err(|e| format!("{}: cannot read: {e}", describe()))?;
@@ -1104,9 +1211,24 @@ fn read_file(
             } else {
                 None
             };
-            (matched, times)
+            let counted = counting.map(|c| c.of_part(found, !matched.is_empty()));
+            (matched, times, counted)
         };
-        opens.push((!matched.is_empty()).then(|| (opened, describe().into_owned())));
+        let held = !matched.is_empty();
+        let counts = matches!(&counted, Some((_, Some(_))));
+        let opened = (held || counts).then(|| Arc::new(opened));
+        if let Some(kept) = &mut kept
+            && let Some((searched, found)) = counted
+        {
+            let matches = found
+                .zip(opened.clone())
+                .map(|(found, opened)| (opened, describe().into_owned(), found));
+            kept.indexed(&part.summary, searched, matches);
+        }
+        opens.push(match opened {
+            Some(opened) if held => Some((opened, describe().into_owned())),
+            _ => None,
+        });
         matches.push(matched);
         times_of.push(times);
     }
@@ -1121,10 +1243,21 @@ fn read_file(
                 .map_err(|e| format!("{}: the write-ahead tail: {e}", tail.path.display()))?;
             let matched = found.matched().to_vec();
             let times = scan.timestamps();
+            // Shared with what a walk that counts keeps of the tail.
+            let scan = Arc::new(scan);
+            if let Some(kept) = &mut kept
+                && let Some(counting) = counting
+                && let (_, Some(found)) = counting.of_part(found, !matched.is_empty())
+            {
+                let description = format!("{}: the write-ahead tail", tail.path.display());
+                kept.tail(Arc::clone(&scan), description, found);
+            }
             Some((scan, matched, times))
         }
         None => None,
     };
+
+    out.kept = kept;
 
     let mut any = false;
     for matched in &matches {
@@ -1339,7 +1472,7 @@ fn materialize(
 struct PartJob {
     /// The index of the file's description.
     file: usize,
-    opened: Opened,
+    opened: Arc<Opened>,
     description: String,
     rows: PartRows,
 }
