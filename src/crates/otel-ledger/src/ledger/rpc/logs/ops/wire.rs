@@ -15,6 +15,7 @@ use serde_json::{Map, Value};
 pub(crate) enum Op {
     Rows,
     Stats,
+    Search,
     Fields,
     Suggest,
     Record,
@@ -25,6 +26,7 @@ impl Op {
         match self {
             Op::Rows => "rows",
             Op::Stats => "stats",
+            Op::Search => "search",
             Op::Fields => "fields",
             Op::Suggest => "suggest",
             Op::Record => "record",
@@ -35,6 +37,7 @@ impl Op {
         match name {
             "rows" => Some(Op::Rows),
             "stats" => Some(Op::Stats),
+            "search" => Some(Op::Search),
             "fields" => Some(Op::Fields),
             "suggest" => Some(Op::Suggest),
             "record" => Some(Op::Record),
@@ -108,6 +111,19 @@ pub(crate) const MAX_FILES_PER_CALL: usize = 65_536;
 //   request gives them, each twice (in its section and in an `uncounted`
 //   issue; keys of 250 bytes in the test). Without `by`, 10,000 buckets
 //   take 1.4 MiB.
+// - search: the members of a `rows` answer and of a `stats` answer, which
+//   at their largest (8 MiB and 14.7 MiB) would pass the link together, so
+//   the two are bounded together when the request is parsed
+//   (`search_rows_bytes`): the lines get what the link leaves once the
+//   most this request's statistics can take (`sections_bytes_max`, from
+//   its own buckets, `by` and keys) and `SEARCH_REST_BYTES` are set aside,
+//   and never more than `max_bytes`. The largest statistics the limits
+//   allow, with keys of 250 bytes, can take 15,790,544 bytes by that
+//   measure, which leaves the lines 921,136 (the test
+//   `the_largest_search_answer_fits_the_link`: an answer of 16,312,073
+//   bytes); a request whose statistics leave less than
+//   `ROWS_MAX_BYTES_MIN` (keys of tens of KiB) is refused. A page's
+//   request (a few hundred buckets, a few keys) keeps its `max_bytes`.
 // - fields: the list at most `FIELDS_LIST_BYTES`, 8 MiB, counted as
 //   serialized; no name over `FIELDS_NAME_MAX_BYTES`, so one entry takes at
 //   most about 6.2 KiB escaped (the test
@@ -198,12 +214,13 @@ fn filter_error_code(code: sfsq::logs::FilterErrorCode) -> &'static str {
 pub(crate) enum OpRequest {
     Rows(RowsRequest),
     Stats(StatsRequest),
+    Search(SearchRequest),
     Fields(FieldsRequest),
     Suggest(SuggestRequest),
     Record(RecordRequest),
 }
 
-/// The query `rows` and `stats` share (design 2.1), validated.
+/// The query `rows`, `stats` and `search` share (design 2.1), validated.
 #[derive(Debug, Clone)]
 pub(crate) struct Query {
     pub(crate) window: Range<u32>,
@@ -270,6 +287,24 @@ pub(crate) struct StatsRequest {
     pub(crate) fingerprint: String,
 }
 
+/// The default list of `rows` (newest first from the end of the window, no
+/// anchor) with the sections of `stats`, both answered from one reading of
+/// the files.
+#[derive(Debug, Clone)]
+pub(crate) struct SearchRequest {
+    /// The list, as the `rows` request it is: backward, without an anchor.
+    /// Its `max_bytes` is no more than the link leaves beside the
+    /// statistics (`search_rows_bytes`).
+    /// Its `next` is the continuation of `search`; its fingerprint is the
+    /// one `rows` ties a continuation of the same list to (`then.rows`).
+    pub(crate) rows: RowsRequest,
+    pub(crate) timeline: Option<Timeline>,
+    pub(crate) values: Vec<String>,
+    /// What this request's continuation is tied to: what a `stats` request
+    /// of the same query and sections ties its own to (`then.stats`).
+    pub(crate) fingerprint: String,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct FieldsRequest {
     pub(crate) window: Range<u32>,
@@ -312,8 +347,8 @@ pub(crate) struct Next {
     pub(crate) op: String,
     /// [`fingerprint`] of the question: the window, the tenant, the
     /// conditions and the text, and the operation's parameters that change
-    /// the meaning of a part (`stats`: the grid and the value keys; `rows`:
-    /// the direction).
+    /// the meaning of a part (`stats` and `search`: the grid and the value
+    /// keys; `rows`: the direction).
     pub(crate) query: String,
     /// `rows`: the identity of the last row of the page before (its id
     /// text), or past it that of a row the page left out with a file whose
@@ -445,13 +480,14 @@ pub(crate) fn parse_request(body: &Value) -> Result<OpRequest, WireError> {
             "unknown_op",
             "/op",
             format!(
-                "`{op_name}` is not an operation; the operations are rows, stats, fields, suggest and record"
+                "`{op_name}` is not an operation; the operations are rows, stats, search, fields, suggest and record"
             ),
         ));
     };
     let request = match op {
         Op::Rows => OpRequest::Rows(parse_rows(&mut fields)?),
         Op::Stats => OpRequest::Stats(parse_stats(&mut fields)?),
+        Op::Search => OpRequest::Search(parse_search(&mut fields)?),
         Op::Fields => OpRequest::Fields(parse_fields(&mut fields)?),
         Op::Suggest => OpRequest::Suggest(parse_suggest(&mut fields)?),
         Op::Record => OpRequest::Record(parse_record(&mut fields)?),
@@ -930,11 +966,7 @@ fn parse_rows(fields: &mut Fields<'_>) -> Result<RowsRequest, WireError> {
         ROWS_MAX_BYTES_DEFAULT,
         ROWS_MAX_BYTES_MIN..=ROWS_MAX_BYTES_MAX,
     )?;
-    let direction_word = match direction {
-        Direction::Backward => "backward",
-        Direction::Forward => "forward",
-    };
-    let fingerprint = fingerprint(&serde_json::json!([query.fingerprint(), direction_word]));
+    let fingerprint = rows_fingerprint(&query, direction);
     let next = next(fields, Op::Rows, &fingerprint, &query.window)?;
     Ok(RowsRequest {
         query,
@@ -945,6 +977,15 @@ fn parse_rows(fields: &mut Fields<'_>) -> Result<RowsRequest, WireError> {
         next,
         fingerprint,
     })
+}
+
+/// What a continuation of a list of `query` in `direction` is tied to.
+fn rows_fingerprint(query: &Query, direction: Direction) -> String {
+    let direction_word = match direction {
+        Direction::Backward => "backward",
+        Direction::Forward => "forward",
+    };
+    fingerprint(&serde_json::json!([query.fingerprint(), direction_word]))
 }
 
 /// Nanoseconds written as decimal digits, with an optional minus sign.
@@ -974,8 +1015,14 @@ fn statistic_key(key: &str, at: String) -> Result<String, WireError> {
     }
 }
 
-fn parse_stats(fields: &mut Fields<'_>) -> Result<StatsRequest, WireError> {
-    let query = query(fields)?;
+/// The sections of statistics a request of `op` asks over `query`
+/// (`timeline`, `values`; at least one), and what a continuation of them is
+/// tied to.
+fn sections(
+    fields: &mut Fields<'_>,
+    query: &Query,
+    op: Op,
+) -> Result<(Option<Timeline>, Vec<String>, String), WireError> {
     let timeline = match fields.optional_object("timeline")? {
         None => None,
         Some(mut t) => {
@@ -1069,7 +1116,7 @@ fn parse_stats(fields: &mut Fields<'_>) -> Result<StatsRequest, WireError> {
     if timeline.is_none() && values.is_empty() {
         return Err(WireError::shape(
             fields.path("timeline"),
-            "`stats` asks for a `timeline`, `values`, or both",
+            format!("`{}` asks for a `timeline`, `values`, or both", op.name()),
         ));
     }
     // The parts of one question add only under one grid and one set of
@@ -1078,12 +1125,160 @@ fn parse_stats(fields: &mut Fields<'_>) -> Result<StatsRequest, WireError> {
         .as_ref()
         .map(|t| serde_json::json!([t.step, t.origin, t.by]));
     let fingerprint = fingerprint(&serde_json::json!([query.fingerprint(), grid, values]));
+    Ok((timeline, values, fingerprint))
+}
+
+fn parse_stats(fields: &mut Fields<'_>) -> Result<StatsRequest, WireError> {
+    let query = query(fields)?;
+    let (timeline, values, fingerprint) = sections(fields, &query, Op::Stats)?;
     let next = next(fields, Op::Stats, &fingerprint, &query.window)?;
     Ok(StatsRequest {
         query,
         timeline,
         values,
         next,
+        fingerprint,
+    })
+}
+
+/// What a `search` answer may take besides its lines and its statistics:
+/// the rest of `status` (its issues name one file each), the two
+/// continuations of `then` and the names of the members.
+const SEARCH_REST_BYTES: usize = 64 * 1024;
+
+/// The most bytes the statistics of this request can take in an answer, as
+/// serialized: its sections with every list full, every count at its
+/// largest and every text escaped at six bytes a byte, and their
+/// `uncounted` issues.
+fn sections_bytes_max(
+    window: &Range<u32>,
+    timeline: Option<&Timeline>,
+    values: &[String],
+) -> usize {
+    fn len<T: Serialize>(value: &T) -> usize {
+        serde_json::to_vec(value)
+            .expect("serializing strings and numbers to work")
+            .len()
+    }
+    let uncounted = |section: &'static str, key: &str| {
+        let issue = Issue::Uncounted {
+            section,
+            key: key.to_string(),
+            records: u64::MAX,
+            files: u64::MAX,
+        };
+        len(&issue) + 1
+    };
+
+    let mut bytes = 0;
+    if let Some(timeline) = timeline {
+        let series = match timeline.by {
+            Some(_) => STATS_BY_VALUES_MAX + 1,
+            None => 0,
+        };
+        let head = TimelineWire {
+            step: timeline.step,
+            origin: timeline.origin,
+            by: timeline.by.clone(),
+            series: timeline.by.as_ref().map(|_| Vec::new()),
+            cut: (0..series).collect(),
+            buckets: Vec::new(),
+        };
+        let bucket = BucketWire {
+            start: u32::MAX,
+            end: u32::MAX,
+            count: u64::MAX,
+            by: timeline
+                .by
+                .as_ref()
+                .map(|_| vec![(STATS_BY_VALUES_MAX, u64::MAX); series]),
+            uncounted: Some(u64::MAX),
+            unlisted: Some(u64::MAX),
+        };
+        // The slots of the grid that touch the window: one more than its
+        // width holds when it does not start on the grid.
+        let width = u64::from(window.end - window.start);
+        let buckets = width.div_ceil(u64::from(timeline.step)) as usize + 1;
+        // A series' text is cut by the engine; with its quotes and comma.
+        let text = sfsq::logs::DISPLAY_MAX_BYTES * 6 + 3;
+        bytes += len(&head) + series * text + buckets * (len(&bucket) + 1);
+        if let Some(key) = &timeline.by {
+            bytes += uncounted("timeline", key);
+        }
+    }
+    for key in values {
+        let head = ValuesWire::Countable {
+            key: key.clone(),
+            countable: true,
+            matches: u64::MAX,
+            null: u64::MAX,
+            values: Vec::new(),
+            cut: (0..STATS_VALUES_MAX).collect(),
+            truncated: false,
+        };
+        bytes += len(&head) + 1 + STATS_VALUES_KEY_BYTES + uncounted("values", key);
+    }
+    bytes
+}
+
+/// The byte budget of the lines of a `search` answer: `max_bytes`, or what
+/// the link leaves beside the most the statistics can take when that is
+/// less, so that the answer fits the link whatever the files hold. The
+/// statistics are counted after the lines are cut, so their real size
+/// cannot bound the lines; their largest can.
+fn search_rows_bytes(
+    query: &Query,
+    timeline: Option<&Timeline>,
+    values: &[String],
+    max_bytes: usize,
+) -> Result<usize, WireError> {
+    let mut beside = sections_bytes_max(&query.window, timeline, values) + SEARCH_REST_BYTES;
+    // `status.searched` can name every condition's key.
+    for condition in &query.filter.conditions {
+        beside += condition.key.len() * 6 + 3;
+    }
+    let link = otel_bridge::IPC_MAX_MESSAGE_SIZE;
+    let left = link.saturating_sub(beside);
+    if left < ROWS_MAX_BYTES_MIN {
+        return Err(WireError {
+            code: "out_of_range",
+            message: format!(
+                "the statistics of this request can take {beside} of the {link} bytes an answer \
+                 may take, which leaves no room for lines; ask fewer buckets (a larger \
+                 `timeline.step`), no `timeline.by`, fewer `values`, or shorter keys"
+            ),
+            at: None,
+        });
+    }
+    Ok(max_bytes.min(left))
+}
+
+/// `direction` and `anchor` are not read, so they are refused as any member
+/// a request does not have: `search` answers the default list only.
+fn parse_search(fields: &mut Fields<'_>) -> Result<SearchRequest, WireError> {
+    let query = query(fields)?;
+    let limit = fields.optional_count("limit", ROWS_LIMIT_DEFAULT, 1..=ROWS_LIMIT_MAX)?;
+    let max_bytes = fields.optional_count(
+        "max_bytes",
+        ROWS_MAX_BYTES_DEFAULT,
+        ROWS_MAX_BYTES_MIN..=ROWS_MAX_BYTES_MAX,
+    )?;
+    let (timeline, values, fingerprint) = sections(fields, &query, Op::Search)?;
+    let max_bytes = search_rows_bytes(&query, timeline.as_ref(), &values, max_bytes)?;
+    let next = next(fields, Op::Search, &fingerprint, &query.window)?;
+    let direction = Direction::Backward;
+    Ok(SearchRequest {
+        rows: RowsRequest {
+            fingerprint: rows_fingerprint(&query, direction),
+            query,
+            limit,
+            direction,
+            anchor: None,
+            max_bytes,
+            next,
+        },
+        timeline,
+        values,
         fingerprint,
     })
 }
@@ -1187,7 +1382,8 @@ fn parse_record(fields: &mut Fields<'_>) -> Result<RecordRequest, WireError> {
 pub(crate) struct Status {
     pub(crate) complete: bool,
     pub(crate) covered: Covered,
-    /// Present exactly when `complete` is false.
+    /// Present exactly when `complete` is false; a `search` answer that
+    /// carries `then` has none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) next: Option<Next>,
     pub(crate) remaining: RemainingWire,
@@ -1425,6 +1621,37 @@ pub(crate) struct StatsAnswer {
     pub(crate) status: Status,
 }
 
+/// The answer of `search`: the members of a `rows` answer and of a `stats`
+/// answer, both for the one part `status.covered`: every matching line of
+/// it is in `rows`, and `timeline` and `values` count exactly its records.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct SearchAnswer {
+    pub(crate) rows: Vec<RowWire>,
+    pub(crate) resources: Vec<Vec<(String, String)>>,
+    pub(crate) scopes: Vec<ScopeWire>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) timeline: Option<TimelineWire>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) values: Option<Vec<ValuesWire>>,
+    pub(crate) status: Status,
+    /// Present when the list is full or its byte budget cut it: `search`
+    /// does not go on, and `status.next` is absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) then: Option<Then>,
+}
+
+/// How a question goes on once `search` has filled its list: the list with
+/// `rows` and the counts with `stats`, each from its own place. Each is the
+/// `next` of a request of that operation with the same `query` (and, for
+/// `stats`, the same `timeline` and `values`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct Then {
+    /// After the last line of the list.
+    pub(crate) rows: Next,
+    /// Below the part counted.
+    pub(crate) stats: Next,
+}
+
 /// The values of `suggest`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct SuggestAnswer {
@@ -1466,6 +1693,7 @@ pub(crate) enum OpResponse {
     Fields(FieldsAnswer),
     Rows(RowsAnswer),
     Stats(StatsAnswer),
+    Search(Box<SearchAnswer>),
     Suggest(SuggestAnswer),
     Record(RecordAnswer),
 }
