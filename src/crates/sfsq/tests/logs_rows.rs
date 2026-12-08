@@ -9,6 +9,8 @@
 //!   does not reach the present never reads a write-ahead file's tail.
 //! - Under a budget that lets each call read one wave, the calls' parts join
 //!   without gap or overlap and their rows are the rows of one call.
+//! - A call stopped at its budget with a full page and a file unread loses
+//!   no row to the calls chained from it.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -767,6 +769,116 @@ fn a_file_whose_rows_cannot_be_read_leaves_the_page() {
             }
             walked.insert(name, (rows, named, joined, ended));
         }
+    }
+    assert_eq!(walked, expected);
+}
+
+/// A call that stops at its budget once its page is full, with a file still
+/// unread, loses no row: the calls chained from it return the rows of one
+/// call, and no call's part holds a row that was not returned. Files skipped
+/// as beyond the page's boundary were not read for the rows past the page's
+/// last one, so the part must not reach past that row.
+#[test]
+fn a_budget_stop_with_a_full_page_loses_no_row() {
+    const T: i64 = 1_700_000_000;
+    let window = T as u32..(T + 200) as u32;
+    // Per file: its records' seconds after `T`, and whether each carries the
+    // rare value. Backward as written; forward mirrored within the window.
+    // In walk order: the file that fills the page; one that gives the row
+    // that makes the boundary; one skipped as beyond the boundary, holding a
+    // rare row (60) nearer the anchor than the last file's; one never read.
+    let layout: [&[(i64, bool)]; 4] = [
+        &[(102, true), (102, true), (102, true)],
+        &[(10, true), (101, false)],
+        &[(40, false), (60, true), (100, false)],
+        &[(5, false), (45, true)],
+    ];
+
+    let mut walked = BTreeMap::new();
+    let mut expected = BTreeMap::new();
+    for direction in [Direction::Backward, Direction::Forward] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut wals = Vec::new();
+        for (k, records) in layout.iter().enumerate() {
+            let mut frame = Vec::new();
+            for (second, _) in records.iter() {
+                let second = match direction {
+                    Direction::Backward => *second,
+                    Direction::Forward => 200 - *second,
+                };
+                frame.push((T + second) * NS);
+            }
+            wals.push(write_wal(
+                &dir.path().join(format!("f{k}")),
+                0x300 + k as u128,
+                &[frame],
+                &|n| records[n].1,
+            ));
+        }
+        let files: Vec<FileDesc> = wals.iter().map(|w| w.desc(true)).collect();
+        let source = |i: usize| wals[i].source(None, dir.path());
+        let query = |window: std::ops::Range<u32>, after, limit| RowsQuery {
+            plan: plan(&window, true),
+            window,
+            direction,
+            anchor: None,
+            after,
+            limit,
+        };
+        let second = |id: &RecordId| id.timestamp_ns / NS - T;
+
+        let (whole, _) = call(&files, &source, query(window.clone(), None, 100), false);
+        assert!(whole.complete, "{direction:?}");
+        let mut all = Vec::new();
+        for row in &whole.rows {
+            all.push((second(&row.id), row.id));
+        }
+
+        // The first call: the deadline passes in the second wave, after the
+        // file that is skipped and before the last file starts.
+        let mut walk = RowsWalk::new(&files, query(window.clone(), None, 3));
+        let cancel = CancellationToken::new();
+        assert_eq!(walk.next_wave(4), [0], "{direction:?}");
+        walk.read_wave(vec![(0, source(0))], &[], None, &cancel)
+            .unwrap();
+        assert!(walk.leading_read(), "{direction:?}");
+        assert_eq!(walk.next_wave(4), [1, 2, 3], "{direction:?}");
+        walk.read_wave(vec![(1, source(1))], &[], None, &cancel)
+            .unwrap();
+        walk.read_wave(vec![(2, source(2))], &[], None, &cancel)
+            .unwrap();
+        let mut page = walk.finish(&files).unwrap();
+        assert_eq!(page.opened, 2, "{direction:?}: the third file was skipped");
+
+        // Then the calls `next` chains, each without a budget. Per call: the
+        // rows of the question in its part, and those of them returned so far.
+        let mut rows = Vec::new();
+        let mut stated: Vec<Vec<i64>> = Vec::new();
+        let mut returned: Vec<Vec<i64>> = Vec::new();
+        let mut after = None;
+        for _ in 0..10 {
+            for row in &page.rows {
+                rows.push((second(&row.id), row.id));
+            }
+            let in_part = |(_, id): &&(i64, RecordId)| {
+                page.covered.contains(&((id.timestamp_ns / NS) as u32))
+            };
+            stated.push(all.iter().filter(in_part).map(|r| r.0).collect());
+            returned.push(rows.iter().filter(in_part).map(|r| r.0).collect());
+            if page.complete {
+                break;
+            }
+            after = page.ends_at.or(after);
+            let rest = match direction {
+                Direction::Backward => window.start..page.covered.start,
+                Direction::Forward => page.covered.end..window.end,
+            };
+            page = call(&files, &source, query(rest, after, 3), false).0;
+        }
+        assert!(page.complete, "{direction:?}: the question ended");
+
+        walked.insert(direction == Direction::Forward, (rows, returned));
+        expected.insert(direction == Direction::Forward, (all, stated));
     }
     assert_eq!(walked, expected);
 }

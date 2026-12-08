@@ -910,6 +910,9 @@ impl RowsWalk {
             (page.in_page_order(), held, page.limit)
         };
         let opened = self.shared.opened.load(Ordering::Relaxed);
+        // The page has a boundary: files beyond it were skipped and the files
+        // read were not searched past it.
+        let bounded = slots.len() > limit;
 
         let mut kept: Vec<(RecordId, Slot)> = Vec::with_capacity(slots.len());
         for (id, slot) in slots {
@@ -935,7 +938,10 @@ impl RowsWalk {
             Direction::Backward => self.window.start..anchor_end,
             Direction::Forward => anchor_end..self.window.end,
         };
-        let (covered, complete, budget_stopped) = if kept.len() > limit {
+        // A full page ends at its last row. That holds for a walk stopped at
+        // its budget too: nothing past the boundary is known, so the part
+        // cannot reach the unread file's second.
+        let (covered, complete, budget_stopped) = if bounded && kept.len() >= limit {
             kept.truncate(limit);
             let t = kept[limit - 1].0.timestamp_ns;
             (covered_to_row(direction, &whole, t), false, false)
