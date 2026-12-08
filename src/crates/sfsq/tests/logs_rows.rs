@@ -11,6 +11,10 @@
 //!   without gap or overlap and their rows are the rows of one call.
 //! - A call stopped at its budget with a full page and a file unread loses
 //!   no row to the calls chained from it.
+//! - A walk that counts ([`RowsWalk::counting`]) gives, for the part each
+//!   call covers, what `stats` counts over that part, and the parts of a
+//!   question add up to one count; also when the walk stops because it keeps
+//!   as much as it may.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -22,8 +26,9 @@ use opentelemetry_proto::tonic::common::v1::{AnyValue, KeyValue, any_value::Valu
 use opentelemetry_proto::tonic::logs::v1::{LogRecord, ResourceLogs, ScopeLogs};
 use opentelemetry_proto::tonic::resource::v1::Resource;
 use sfsq::logs::{
-    Direction, FileDesc, FileKind, FileSource, IndexedPart, LogsFilter, RecordId, RowsAnchor,
-    RowsPage, RowsQuery, RowsWalk, TailPart,
+    Direction, FileDesc, FileKind, FileSource, IndexedPart, KeyValues, LogsFilter, RecordId,
+    RowsAnchor, RowsCounts, RowsPage, RowsQuery, RowsWalk, Stats, StatsQuery, TailPart,
+    TimelineAsk,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -881,4 +886,505 @@ fn a_budget_stop_with_a_full_page_loses_no_row() {
         expected.insert(direction == Direction::Forward, (all, stated));
     }
     assert_eq!(walked, expected);
+}
+
+// ---------------------------------------------------------------------------
+// The counts of a walk against `stats` (`sfsq::logs::count`)
+// ---------------------------------------------------------------------------
+
+/// What the walks below count: a timeline by `by`, and the values of the key
+/// the query has its condition on, of a key of many values and of one of one.
+fn counts(by: Option<&str>) -> RowsCounts {
+    RowsCounts {
+        timeline: Some(TimelineAsk {
+            step: 7,
+            origin: 3,
+            by: by.map(str::to_string),
+        }),
+        values: vec![
+            "attributes.rare".to_string(),
+            "attributes.n".to_string(),
+            "resource.attributes.service.name".to_string(),
+        ],
+        by_limit: 100_000,
+        values_limit: 100_000,
+    }
+}
+
+/// What `stats` counts over `part`: `count` over the files that overlap it.
+fn stats_of(
+    files: &[FileDesc],
+    source: &dyn Fn(usize) -> FileSource,
+    plan: &sfsq::logs::FilterPlan,
+    part: &std::ops::Range<u32>,
+    counts: &RowsCounts,
+) -> Stats {
+    let mut sources = Vec::new();
+    for (i, file) in files.iter().enumerate() {
+        if file_registry::range_overlaps(part, file.min_s, file.max_s) {
+            sources.push((i, source(i)));
+        }
+    }
+    let query = StatsQuery {
+        plan: plan.clone(),
+        part: part.clone(),
+        timeline: counts.timeline.clone(),
+        values: counts.values.clone(),
+        by_limit: counts.by_limit,
+        values_limit: counts.values_limit,
+    };
+    sfsq::logs::count(sources, &query, &CancellationToken::new()).unwrap()
+}
+
+/// A part of a question: what was counted over it.
+type Counted = (std::ops::Range<u32>, Stats);
+
+/// One counting call over `window`, as [`call`]: its page, and the counts of
+/// the part the page covers.
+fn counting_call(
+    files: &[FileDesc],
+    source: &dyn Fn(usize) -> FileSource,
+    plan: &sfsq::logs::FilterPlan,
+    window: std::ops::Range<u32>,
+    limit: usize,
+    counts: &RowsCounts,
+    one_wave: bool,
+) -> (RowsPage, Stats) {
+    let mut walk = RowsWalk::counting(files, plan.clone(), window, limit, counts.clone());
+    let cancel = CancellationToken::new();
+    loop {
+        let wave = walk.next_wave(4);
+        if wave.is_empty() {
+            break;
+        }
+        let mut sources = Vec::new();
+        for &i in &wave {
+            sources.push((i, source(i)));
+        }
+        walk.read_wave(sources, &[], None, &cancel).unwrap();
+        if one_wave {
+            break;
+        }
+    }
+    let mut page = walk.finish(files).unwrap();
+    let stats = page.count(&cancel).unwrap().expect("the walk counts");
+    assert!(page.count(&cancel).unwrap().is_none(), "counted once");
+    (page, stats)
+}
+
+/// A question asked as the operation will ask it: counting calls while a
+/// call stops at its budget, each over the window the call before left;
+/// once a call's page is full, the rest of the window by `stats`. Returns
+/// what the calls counted and what `stats` counts over the same parts.
+fn counted_question(
+    files: &[FileDesc],
+    source: &dyn Fn(usize) -> FileSource,
+    plan: &sfsq::logs::FilterPlan,
+    window: &std::ops::Range<u32>,
+    limit: usize,
+    counts: &RowsCounts,
+    one_wave: bool,
+) -> (Vec<Counted>, Vec<Counted>) {
+    let mut got = Vec::new();
+    let mut expected = Vec::new();
+    let mut call_window = window.clone();
+    for _ in 0..1_000 {
+        let (page, stats) = counting_call(
+            files,
+            source,
+            plan,
+            call_window.clone(),
+            limit,
+            counts,
+            one_wave,
+        );
+        assert_eq!(page.covered.end, call_window.end, "the parts join");
+        expected.push((
+            page.covered.clone(),
+            stats_of(files, source, plan, &page.covered, counts),
+        ));
+        got.push((page.covered.clone(), stats));
+        if page.complete {
+            return (got, expected);
+        }
+        let rest = window.start..page.covered.start;
+        if !page.budget_stopped {
+            // The page is full: the list goes on by `rows`, the count by
+            // `stats` over what is left.
+            let stats = stats_of(files, source, plan, &rest, counts);
+            got.push((rest.clone(), stats.clone()));
+            expected.push((rest, stats));
+            return (got, expected);
+        }
+        assert!(
+            rest.end - rest.start < call_window.end - call_window.start,
+            "a call covered nothing"
+        );
+        call_window = rest;
+    }
+    panic!("the question did not end");
+}
+
+/// What the parts of a question add up to: per slot of the grid its count
+/// and its breakdown; per key its matches, those without the key, and its
+/// counts by value.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Added {
+    slots: BTreeMap<i64, (u64, BTreeMap<Option<String>, u64>)>,
+    keys: BTreeMap<String, (u64, u64, BTreeMap<String, u64>)>,
+}
+
+fn add_up(parts: &[Counted], counts: &RowsCounts) -> Added {
+    let ask = counts.timeline.as_ref().unwrap();
+    let mut added = Added::default();
+    for (_, stats) in parts {
+        let timeline = stats.timeline.as_ref().unwrap();
+        assert_eq!(timeline.uncounted, None, "every file counts the field");
+        for bucket in &timeline.buckets {
+            let k = (i64::from(bucket.start) - ask.origin).div_euclid(i64::from(ask.step));
+            let slot = added.slots.entry(k).or_default();
+            slot.0 += bucket.count;
+            for (i, count) in &bucket.by {
+                *slot.1.entry(timeline.series[*i].clone()).or_insert(0) += count;
+            }
+        }
+        for values in &stats.values {
+            let KeyValues::Counted {
+                key,
+                matches,
+                null,
+                values,
+                uncounted: None,
+                ..
+            } = values
+            else {
+                panic!("every file counts the key: {values:?}");
+            };
+            let entry = added.keys.entry(key.clone()).or_default();
+            entry.0 += matches;
+            entry.1 += null;
+            for (value, count) in values {
+                *entry.2.entry(value.clone()).or_insert(0) += count;
+            }
+        }
+    }
+    added
+}
+
+/// For every way a question is asked below: the counts of each call equal
+/// what `stats` counts over the part the call covers, and the parts add up
+/// to one `stats` call over the window.
+#[test]
+fn a_walk_counts_what_stats_counts_over_each_part() {
+    let m = minutes();
+    // The present's file, which cannot be read, is outside this window.
+    let minutes_window = MINUTE0 as u32..(MINUTE0 + 60 * 20) as u32;
+
+    let dir = tempfile::tempdir().unwrap();
+    let never = |_: usize| false;
+    let third = |n: usize| n.is_multiple_of(3);
+    let a = write_wal(&dir.path().join("a"), 0xa1, &busy_frames(4), &third);
+    let b = write_wal(&dir.path().join("b"), 0xb2, &busy_frames(5), &never);
+    let sealed_dir = dir.path().join("sealed");
+    std::fs::create_dir_all(&sealed_dir).unwrap();
+    let busy_window = (T0 / NS - 5) as u32..(T0 / NS + 200) as u32;
+
+    // Per scenario: the files, how each is read, the window.
+    type Read<'a> = Box<dyn Fn(usize) -> FileSource + 'a>;
+    let mut scenarios: Vec<(String, Vec<FileDesc>, Read, std::ops::Range<u32>)> = vec![(
+        "twenty sealed minutes".to_string(),
+        m.files[..20].to_vec(),
+        Box::new(|i| m.source(i)),
+        minutes_window,
+    )];
+    // Two files of the same seconds: all tail, chunks and a tail, sealed.
+    for (stage, chunks_a, chunks_b) in [
+        ("tails", Some(0), Some(0)),
+        ("chunks and tails", Some(3), Some(5)),
+        ("a tail and a sealed file", Some(1), None),
+        ("sealed", None, None),
+    ] {
+        let (a, b, sealed_dir) = (&a, &b, &sealed_dir);
+        scenarios.push((
+            format!("two busy files: {stage}"),
+            vec![a.desc(chunks_a.is_none()), b.desc(chunks_b.is_none())],
+            Box::new(move |i| match i {
+                0 => a.source(chunks_a, sealed_dir),
+                _ => b.source(chunks_b, sealed_dir),
+            }),
+            busy_window.clone(),
+        ));
+    }
+
+    let mut checked = 0;
+    let mut counted_parts = 0;
+    for (name, files, source, window) in &scenarios {
+        for rare in [true, false] {
+            let plan = plan(window, rare);
+            for by in [None, Some("attributes.rare"), Some("attributes.n")] {
+                let counts = counts(by);
+                let whole = vec![(
+                    window.clone(),
+                    stats_of(files, source, &plan, window, &counts),
+                )];
+                // To the end in one call; a page that fills; a wave per call.
+                for (limit, one_wave) in [(100_000, false), (7, false), (500, true), (7, true)] {
+                    let at = format!("{name}: rare {rare}, by {by:?}, limit {limit}, {one_wave}");
+                    let (got, expected) =
+                        counted_question(files, source, &plan, window, limit, &counts, one_wave);
+                    assert_eq!(got, expected, "{at}");
+                    assert_eq!(add_up(&got, &counts), add_up(&whole, &counts), "{at}");
+                    checked += 1;
+                    for (_, stats) in &got {
+                        // The first key is the condition's: its matches are
+                        // the records of the part.
+                        let KeyValues::Counted { matches, .. } = &stats.values[0] else {
+                            panic!("{at}: counted");
+                        };
+                        if *matches > 0 {
+                            counted_parts += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(checked, scenarios.len() * 2 * 3 * 4);
+    // The equalities are not held by parts without records alone.
+    assert!(
+        counted_parts > checked,
+        "{counted_parts} parts hold records"
+    );
+}
+
+/// The four files of [`a_budget_stop_with_a_full_page_loses_no_row`], read
+/// file by file in walk order and stopped before each file in turn: whatever
+/// the page then covers, the walk counts what `stats` counts over it. A file
+/// skipped as beyond the page's boundary is not counted, so the part must
+/// not reach its records.
+#[test]
+fn a_walk_stopped_before_any_file_counts_the_part_it_covers() {
+    const T: u32 = 1_700_000_000;
+    let window = T..T + 200;
+    let layout: [&[(i64, bool)]; 4] = [
+        &[(102, true), (102, true), (102, true)],
+        &[(10, true), (101, false)],
+        &[(40, false), (60, true), (100, false)],
+        &[(5, false), (45, true)],
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let mut wals = Vec::new();
+    for (k, records) in layout.iter().enumerate() {
+        let mut frame = Vec::new();
+        for (second, _) in records.iter() {
+            frame.push((i64::from(T) + second) * NS);
+        }
+        wals.push(write_wal(
+            &dir.path().join(format!("f{k}")),
+            0x300 + k as u128,
+            &[frame],
+            &|n| records[n].1,
+        ));
+    }
+    let files: Vec<FileDesc> = wals.iter().map(|w| w.desc(true)).collect();
+    let source = |i: usize| wals[i].source(None, dir.path());
+    let plan = plan(&window, true);
+    let counts = counts(Some("attributes.n"));
+    let cancel = CancellationToken::new();
+
+    // Per limit and number of files offered before the stop: the seconds
+    // after `T` where the covered part starts. With a page of three rows the
+    // second file gives the row that makes the boundary, and the third is
+    // skipped as beyond it.
+    let starts: BTreeMap<(usize, usize), u32> = BTreeMap::from([
+        ((3, 1), 102),
+        ((3, 2), 103),
+        ((3, 3), 103),
+        ((3, 4), 103),
+        ((100, 1), 102),
+        ((100, 2), 101),
+        ((100, 3), 46),
+        ((100, 4), 0),
+    ]);
+    let mut got = BTreeMap::new();
+    let mut expected = BTreeMap::new();
+    for (&(limit, stop), &start) in &starts {
+        let mut walk =
+            RowsWalk::counting(&files, plan.clone(), window.clone(), limit, counts.clone());
+        let mut offered = 0;
+        'walk: loop {
+            let wave = walk.next_wave(4);
+            if wave.is_empty() {
+                break;
+            }
+            for i in wave {
+                if offered == stop {
+                    break 'walk;
+                }
+                walk.read_wave(vec![(i, source(i))], &[], None, &cancel)
+                    .unwrap();
+                offered += 1;
+            }
+        }
+        let mut page = walk.finish(&files).unwrap();
+        let stats = page.count(&cancel).unwrap().unwrap();
+        got.insert((limit, stop), (page.covered.clone(), stats));
+        let covered = T + start..T + 200;
+        let stats = stats_of(&files, &source, &plan, &covered, &counts);
+        expected.insert((limit, stop), (covered, stats));
+    }
+    assert_eq!(got, expected);
+}
+
+/// More files than a walk that counts may keep the matches of, each with
+/// two records a second apart; in every tenth file one carries the rare
+/// value. With `together`, every file's newest record is in one second.
+fn many_files(dir: &Path, together: bool) -> (Vec<Wal>, std::ops::Range<u32>) {
+    const T: i64 = 1_700_000_000;
+    let n = RowsWalk::KEPT_FILES_MAX + 12;
+    let last = 10 * n as i64 + 5;
+    let mut wals = Vec::new();
+    for k in 0..n {
+        let older = (T + 10 * k as i64) * NS;
+        let newer = match together {
+            true => (T + last) * NS,
+            false => older + NS,
+        };
+        wals.push(write_wal(
+            &dir.join(format!("f{k}")),
+            0x400 + k as u128,
+            &[vec![older, newer]],
+            &|r| r == 0 && k.is_multiple_of(10),
+        ));
+    }
+    (wals, T as u32..(T + last + 1) as u32)
+}
+
+/// A walk that counts stops reading once it keeps the matches of as many
+/// files as it may, as it stops at its budget: its page covers less, its
+/// counts are those of `stats` over that part, and the question's parts
+/// still add up. The values of a key the query has a condition on make
+/// every file one to keep.
+#[test]
+fn a_walk_that_keeps_all_it_may_ends_its_part_and_counts_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (wals, window) = many_files(dir.path(), false);
+    let files: Vec<FileDesc> = wals.iter().map(|w| w.desc(true)).collect();
+    let source = |i: usize| wals[i].source(None, dir.path());
+    let plan = plan(&window, true);
+    let counts = counts(Some("attributes.n"));
+    let max = RowsWalk::KEPT_FILES_MAX;
+
+    let (page, stats) = counting_call(&files, &source, &plan, window.clone(), 50, &counts, false);
+    // A wave of four was being read when the cap was reached.
+    assert!(
+        (max..max + 4).contains(&page.opened),
+        "{} files read",
+        page.opened
+    );
+    // Newest first: the part starts past the newest second of the first
+    // file not read.
+    let unread = files.len() - 1 - page.opened;
+    let covered = files[unread].max_s + 1..window.end;
+    assert_eq!(
+        (
+            page.complete,
+            page.budget_stopped,
+            page.covered.clone(),
+            stats
+        ),
+        (
+            false,
+            true,
+            covered.clone(),
+            stats_of(&files, &source, &plan, &covered, &counts)
+        )
+    );
+
+    let (got, expected) = counted_question(&files, &source, &plan, &window, 50, &counts, false);
+    assert_eq!(got, expected);
+    assert_eq!(got.len(), 2, "the second call reads the rest");
+    let whole = vec![(
+        window.clone(),
+        stats_of(&files, &source, &plan, &window, &counts),
+    )];
+    assert_eq!(add_up(&got, &counts), add_up(&whole, &counts));
+}
+
+/// The files of the leading second are read whatever the walk keeps, so
+/// that every call covers at least that second (decision Q-D27).
+#[test]
+fn a_walk_that_keeps_all_it_may_still_reads_its_leading_second() {
+    let dir = tempfile::tempdir().unwrap();
+    let (wals, window) = many_files(dir.path(), true);
+    let files: Vec<FileDesc> = wals.iter().map(|w| w.desc(true)).collect();
+    let source = |i: usize| wals[i].source(None, dir.path());
+    let plan = plan(&window, true);
+    let counts = counts(None);
+
+    let (page, stats) = counting_call(&files, &source, &plan, window.clone(), 50, &counts, false);
+    assert_eq!(
+        (
+            page.complete,
+            page.budget_stopped,
+            page.opened,
+            page.covered.clone(),
+            stats
+        ),
+        (
+            true,
+            false,
+            files.len(),
+            window.clone(),
+            stats_of(&files, &source, &plan, &window, &counts)
+        )
+    );
+}
+
+/// A file the walk read whose bytes cannot be read again when the page is
+/// counted is named by the counts and counts nothing; the other files count
+/// as `stats` counts them.
+#[test]
+fn a_file_that_cannot_be_read_again_is_named_and_not_counted() {
+    const LOST: usize = 7;
+    let m = minutes();
+    let window = MINUTE0 as u32..(MINUTE0 + 60 * 20) as u32;
+    let files = &m.files[..20];
+    let plan = plan(&window, true);
+    let counts = counts(Some("attributes.n"));
+    let cancel = CancellationToken::new();
+
+    // What `stats` counts in the other files, while every file is whole.
+    let others = |i: usize| match i {
+        LOST => FileSource {
+            file: files[LOST].clone(),
+            indexed: Vec::new(),
+            tail: None,
+        },
+        _ => m.source(i),
+    };
+    let mut expected = stats_of(files, &others, &plan, &window, &counts);
+    expected.failed = vec![(LOST, String::new())];
+
+    let mut walk = RowsWalk::counting(files, plan, window.clone(), 100_000, counts);
+    loop {
+        let wave = walk.next_wave(4);
+        if wave.is_empty() {
+            break;
+        }
+        let sources = wave.iter().map(|&i| (i, m.source(i))).collect();
+        walk.read_wave(sources, &[], None, &cancel).unwrap();
+    }
+    let mut page = walk.finish(files).unwrap();
+    assert_eq!((page.complete, page.rows.len()), (true, 100));
+
+    // The walk holds the file open: emptied, it reads nothing.
+    let path = m.dir.path().join(m.wals[LOST].file.to_filename("sfst"));
+    std::fs::File::create(&path).unwrap();
+    let mut got = page.count(&cancel).unwrap().unwrap();
+    for (_, reason) in &mut got.failed {
+        assert!(reason.contains("sfst"), "the file is described: {reason}");
+        reason.clear();
+    }
+    assert_eq!(got, expected);
 }
