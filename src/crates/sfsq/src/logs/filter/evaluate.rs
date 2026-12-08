@@ -11,6 +11,8 @@
 //! those sets into each condition's set, which holds the meaning of `null`,
 //! of `not_in` and of `level`, is one function for both.
 
+use std::ops::Range;
+
 use super::level::{Level, LevelSet, level_of_number, level_of_text};
 use super::model::{At, FilterPlan, PlannedText, Target};
 use crate::logs::WalScan;
@@ -85,6 +87,40 @@ impl PartMatch {
             set.and_assign(&text.positions);
         }
         set
+    }
+
+    /// Narrow the matches of an indexed part to `window_ns`, a window inside
+    /// the one they were evaluated over: they become what evaluating the
+    /// plan over `window_ns` finds in `reader`, the part they are of. One
+    /// evaluation can then serve a caller that learns its window only after
+    /// reading the part.
+    pub fn narrow_indexed(
+        &mut self,
+        reader: &sfst::IndexReader<'_>,
+        window_ns: Range<i64>,
+    ) -> Result<(), FilterEvalError> {
+        let (lo, hi) = reader.range_positions(window_ns)?;
+        self.narrow(&sfst::PositionSet::range(lo, hi, self.scope.universe()));
+        Ok(())
+    }
+
+    /// [`narrow_indexed`](Self::narrow_indexed) for the matches of a tail
+    /// scan.
+    pub fn narrow_tail(&mut self, scan: &WalScan, window_ns: Range<i64>) {
+        self.narrow(&tail_scope(scan, &window_ns));
+    }
+
+    /// Every set is the positions of the window that meet a test of the
+    /// record alone, so the positions of a window inside it are its
+    /// intersection with that window's positions.
+    fn narrow(&mut self, scope: &sfst::PositionSet) {
+        self.scope.and_assign(scope);
+        for condition in &mut self.conditions {
+            condition.positions.and_assign(scope);
+        }
+        if let Some(text) = &mut self.text {
+            text.positions.and_assign(scope);
+        }
     }
 
     /// How each condition and the text were answered in this part.
@@ -272,16 +308,8 @@ impl FilterPlan {
     /// Evaluate over a WAL tail scan. Conditions on `trace_id` or `span_id`
     /// need a scan that kept the ids.
     pub fn evaluate_tail(&self, scan: &WalScan) -> Result<PartMatch, FilterEvalError> {
-        let rows = scan.num_rows();
-        let universe = u32::try_from(rows).expect("a tail holds under 2^32 rows");
-        let window = self.window_ns();
-        let mut in_window = Vec::new();
-        for position in 0..rows {
-            if window.contains(&scan.time_of_row(position)) {
-                in_window.push(position as u32);
-            }
-        }
-        let scope = sfst::PositionSet::from_sorted(in_window, universe);
+        let scope = tail_scope(scan, &self.window_ns());
+        let universe = scope.universe();
         let lowered = Lowered::new(self);
         let sets = resolve_tail(scan, &lowered.primitives, universe)?;
         let answered = vec![Answered::Rows; self.conditions.len()];
@@ -295,6 +323,19 @@ impl FilterPlan {
             text_answered,
         ))
     }
+}
+
+/// The rows of a tail scan whose time is in `window_ns`.
+fn tail_scope(scan: &WalScan, window_ns: &Range<i64>) -> sfst::PositionSet {
+    let rows = scan.num_rows();
+    let universe = u32::try_from(rows).expect("a tail holds under 2^32 rows");
+    let mut in_window = Vec::new();
+    for position in 0..rows {
+        if window_ns.contains(&scan.time_of_row(position)) {
+            in_window.push(position as u32);
+        }
+    }
+    sfst::PositionSet::from_sorted(in_window, universe)
 }
 
 /// How an indexed part answers one condition: by rows when one of its

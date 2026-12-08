@@ -1172,6 +1172,113 @@ fn the_plan_equals_a_plain_scan_at_every_stage() {
     }
 }
 
+/// Everything a part's match holds, as positions.
+#[derive(Debug, PartialEq, Eq)]
+struct Whole {
+    universe: u32,
+    scope: Vec<u32>,
+    found: Found,
+    answers: Vec<(At, Answered)>,
+}
+
+fn whole(query: &LogsFilter, m: &PartMatch) -> Whole {
+    Whole {
+        universe: m.scope().universe(),
+        scope: m.scope().to_vec(),
+        found: found(query, m),
+        answers: m.answers(),
+    }
+}
+
+/// A window inside `within`, in nanoseconds: with edges on whole seconds
+/// where `within` holds them (what a page covers) or anywhere.
+fn draw_window(rng: &mut Rng, within: &std::ops::Range<i64>) -> std::ops::Range<i64> {
+    let span = (within.end - within.start) as usize;
+    let mut edges = [0i64; 2];
+    let whole_seconds = rng.below(2) == 0;
+    for edge in &mut edges {
+        let at = within.start + rng.below(span + 1) as i64;
+        *edge = if whole_seconds {
+            (at.div_euclid(NS) * NS).max(within.start)
+        } else {
+            at
+        };
+    }
+    edges[0].min(edges[1])..edges[0].max(edges[1])
+}
+
+/// What the page of `search` rests on: a part evaluated once over a window
+/// and narrowed to a window inside it holds what evaluating it over the
+/// inner window finds, set by set, for every case and every part.
+#[test]
+fn a_match_narrowed_to_an_inner_window_is_the_match_of_that_window() {
+    let fixture = write_fixture();
+    let mut cases = cases();
+    cases.insert("no condition", query(Vec::new(), None));
+    // The records span T0 - 10 s to T0 + 60 s.
+    let all = (T0_S - 12) * NS..(T0_S + 62) * NS;
+    let mut rng = Rng(0x2545_F491_4F6C_DD1D);
+    let mut narrowings = 0;
+    let mut not_empty = 0;
+    for (stage, parts) in stages(&fixture) {
+        for (p, part) in parts.iter().enumerate() {
+            let reader = match part {
+                Part::Indexed(bytes) => Some(IndexReader::open(bytes).unwrap()),
+                Part::Tail(_) => None,
+            };
+            let evaluate = |plan: &sfsq::logs::FilterPlan| match part {
+                Part::Indexed(_) => plan.evaluate_indexed(reader.as_ref().unwrap()).unwrap(),
+                Part::Tail(scan) => plan.evaluate_tail(scan).unwrap(),
+            };
+            for (name, query) in &cases {
+                let plan = query.plan().unwrap();
+                // The case's own window, then drawn ones.
+                let mut outers = vec![plan.window_ns()];
+                for _ in 0..4 {
+                    outers.push(draw_window(&mut rng, &all));
+                }
+                for outer in outers {
+                    let over_outer = evaluate(&plan.with_window(outer.clone()));
+                    // The window itself, nothing of it, its last second
+                    // (what a page that ends there leaves), then drawn ones.
+                    let mut inners = vec![
+                        outer.clone(),
+                        outer.end..outer.end,
+                        (outer.end - NS).max(outer.start)..outer.end,
+                    ];
+                    for _ in 0..6 {
+                        inners.push(draw_window(&mut rng, &outer));
+                    }
+                    for inner in inners {
+                        let mut narrowed = over_outer.clone();
+                        match part {
+                            Part::Indexed(_) => narrowed
+                                .narrow_indexed(reader.as_ref().unwrap(), inner.clone())
+                                .unwrap(),
+                            Part::Tail(scan) => narrowed.narrow_tail(scan, inner.clone()),
+                        }
+                        let expected = evaluate(&plan.with_window(inner.clone()));
+                        narrowings += 1;
+                        if !expected.matched().is_empty() {
+                            not_empty += 1;
+                        }
+                        assert_eq!(
+                            whole(query, &narrowed),
+                            whole(query, &expected),
+                            "{stage}, part {p}: {name}: {outer:?} narrowed to {inner:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    // The property is not held by empty sets alone.
+    assert!(
+        not_empty * 4 > narrowings,
+        "{not_empty} of {narrowings} narrowings have a match"
+    );
+}
+
 #[test]
 fn the_parts_cover_every_field_class_and_value_kind() {
     let fixture = write_fixture();
