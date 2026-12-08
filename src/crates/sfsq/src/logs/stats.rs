@@ -391,10 +391,20 @@ impl Acc {
         }
         self.failed.extend(other.failed);
         for at in other.searched {
-            if !self.searched.contains(&at) {
-                self.searched.push(at);
-            }
+            self.searched(at);
         }
+    }
+
+    /// Note that an indexed part answered `at` by reading rows.
+    pub(super) fn searched(&mut self, at: At) {
+        if !self.searched.contains(&at) {
+            self.searched.push(at);
+        }
+    }
+
+    /// Note that `file` could not be read, with why.
+    pub(super) fn failed(&mut self, file: usize, reason: String) {
+        self.failed.push((file, reason));
     }
 }
 
@@ -425,11 +435,11 @@ impl Job for StatsJob {
             let mut acc = lock(&self.accs[worker]);
             match read {
                 Ok(Ok(())) => acc.merge(file),
-                Ok(Err(reason)) => acc.failed.push((*index, reason)),
-                Err(payload) => acc.failed.push((
+                Ok(Err(reason)) => acc.failed(*index, reason),
+                Err(payload) => acc.failed(
                     *index,
                     format!("reading it panicked: {}", panic_message(&*payload)),
-                )),
+                ),
             }
         }
         self.units.finish();
@@ -465,8 +475,8 @@ fn read_file(
             .evaluate_indexed(&reader)
             .map_err(|e| format!("{}: {e}", describe()))?;
         for (at, answered) in found.answers() {
-            if answered == Answered::Rows && !acc.searched.contains(&at) {
-                acc.searched.push(at);
+            if answered == Answered::Rows {
+                acc.searched(at);
             }
         }
         count_part(acc, index, &Part::Indexed(&reader), &found, shared)

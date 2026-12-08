@@ -22,6 +22,10 @@
 //! breakdown by a field or `level`, and per key its values under the query
 //! without the key's conditions, at every stage and over parts of the window
 //! (which add up to the whole).
+//!
+//! The counts of a rows walk (`sfsq::logs::RowsWalk::counting`) are checked
+//! against those statistics: for every case, at every stage, whatever part
+//! the page covers.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -36,8 +40,8 @@ use opentelemetry_proto::tonic::logs::v1::{LogRecord, ResourceLogs, ScopeLogs};
 use opentelemetry_proto::tonic::resource::v1::Resource;
 use sfsq::logs::{
     Answered, At, BucketCounts, Condition, FileDesc, FileKind, FileSource, IndexedPart, KeyValues,
-    LogsFilter, Operator, PartMatch, Stats, StatsQuery, TailPart, Text, TextMatch, TextScope,
-    TimelineAsk, TimelineCounts, Uncounted, WalScan,
+    LogsFilter, Operator, PartMatch, RowsCounts, RowsWalk, Stats, StatsQuery, TailPart, Text,
+    TextMatch, TextScope, TimelineAsk, TimelineCounts, Uncounted, WalScan,
 };
 use sfst::{FieldTier, IndexReader};
 
@@ -2228,4 +2232,142 @@ fn the_statistics_cases_reach_every_shape_of_the_answer() {
     expected.insert(format!("chunks and tail: {equals}"), vec!["not countable"]);
     expected.insert(format!("sealed: {equals}"), vec!["not countable"]);
     assert_eq!(shapes, expected);
+}
+
+// ---------------------------------------------------------------------------
+// The counts of a rows walk (`RowsWalk::counting`) against the statistics
+// ---------------------------------------------------------------------------
+
+/// The page of a walk that counts `case` over the window, read to its end
+/// over the one file; with `halve`, cut to half its rows as a byte budget
+/// cuts it. Returns the part the page covers and the counts of it.
+fn walk_counts(
+    source: &FileSource,
+    case: &StatsCase,
+    limit: usize,
+    halve: bool,
+) -> (std::ops::Range<u32>, Stats) {
+    let query = case.query((AFTER, BEFORE));
+    let files = [source.file.clone()];
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let mut walk = RowsWalk::counting(
+        &files,
+        query.plan,
+        query.part,
+        limit,
+        RowsCounts {
+            timeline: query.timeline,
+            values: query.values,
+            by_limit: query.by_limit,
+            values_limit: query.values_limit,
+        },
+    );
+    assert_eq!(walk.next_wave(4), [0]);
+    walk.read_wave(vec![(0, clone_source(source))], &[], None, &cancel)
+        .unwrap();
+    assert_eq!(walk.next_wave(4), [0usize; 0]);
+    let mut page = walk.finish(&files).unwrap();
+    assert_eq!(page.failed, Vec::new());
+    if halve {
+        page.keep(page.rows.len() / 2, &files);
+    }
+    let stats = page.count(&cancel).unwrap().expect("the walk counts");
+    (page.covered.clone(), stats)
+}
+
+/// `count` over `part` as a `stats` call makes it: over the file when it can
+/// hold a record of the part.
+fn count_part_of(source: &FileSource, case: &StatsCase, part: (i64, i64)) -> Stats {
+    let query = case.query(part);
+    let mut sources = Vec::new();
+    if file_registry::range_overlaps(&query.part, source.file.min_s, source.file.max_s) {
+        sources.push((0, clone_source(source)));
+    }
+    sfsq::logs::count(sources, &query, &tokio_util::sync::CancellationToken::new()).unwrap()
+}
+
+/// What `search` rests on: a rows walk that counts gives, for the part its
+/// page covers, the statistics of that part, whole (the conditions read by
+/// rows and the files not counted included), and with the statistics of the
+/// rest of the window it adds up to those of the window. For the statistics
+/// cases and for every filter case, at every stage, for pages that end in
+/// the window's last second, further in, at a byte budget, and at the
+/// window's start.
+#[test]
+fn a_walk_counts_the_statistics_of_the_part_its_page_covers() {
+    const MANY: usize = 100_000;
+    let fixture = write_fixture();
+    let mut all: Vec<(String, StatsCase)> = Vec::new();
+    for (name, case) in stats_cases() {
+        all.push((format!("statistics: {name}"), case));
+    }
+    // Every filter case, by level, with the values of the keys it has
+    // conditions on (counted without them) and of a key it has none on.
+    for (name, filter) in cases() {
+        let mut values = vec!["attributes.code"];
+        for condition in &filter.conditions {
+            let key: &'static str = condition.key.clone().leak();
+            if !values.contains(&key) {
+                values.push(key);
+            }
+        }
+        all.push((
+            format!("filter: {name}"),
+            StatsCase {
+                filter,
+                step: 5,
+                origin: 2,
+                by: Some("level"),
+                values,
+                by_limit: MANY,
+                values_limit: MANY,
+            },
+        ));
+    }
+
+    // Per kind of page, how many of them cover a part with a match.
+    let mut with_matches: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut pages = 0;
+    for (stage, source) in &file_sources(&fixture) {
+        for (name, case) in &all {
+            let whole = count_part_of(source, case, (AFTER, BEFORE));
+            for (kind, limit, halve) in [
+                ("one row", 1, false),
+                ("forty rows", 40, false),
+                ("seven hundred rows", 700, false),
+                ("cut at its bytes", 700, true),
+                ("every row", 5000, false),
+            ] {
+                let at = format!("{stage}: {name}: {kind}");
+                let (covered, got) = walk_counts(source, case, limit, halve);
+                let part = (i64::from(covered.start), i64::from(covered.end));
+                assert_eq!(part.1, BEFORE, "{at}");
+                assert_eq!(got, count_part_of(source, case, part), "{at}");
+                pages += 1;
+                if !got.timeline.as_ref().unwrap().buckets.is_empty() {
+                    *with_matches.entry(kind).or_insert(0) += 1;
+                }
+                if case.by_limit < MANY {
+                    // A cut breakdown is not additive by series.
+                    continue;
+                }
+                let rest = count_part_of(source, case, (AFTER, part.0));
+                assert_eq!(
+                    add_calls(&[got, rest], case.step, case.origin),
+                    add_calls(std::slice::from_ref(&whole), case.step, case.origin),
+                    "{at}"
+                );
+            }
+        }
+    }
+    // The equality is not held by empty parts alone: but for the pages of
+    // one and of forty rows, which end near the window's end, most pages
+    // cover a part with a match.
+    let most = pages / 5 * 3 / 4;
+    assert!(
+        with_matches["seven hundred rows"] > most
+            && with_matches["cut at its bytes"] > most
+            && with_matches["every row"] > most,
+        "{with_matches:?} of {pages} pages"
+    );
 }
