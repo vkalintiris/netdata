@@ -100,6 +100,7 @@ mod suggest;
 mod wal_scan;
 mod workers;
 
+pub use crate::suggest::DISPLAY_MAX_BYTES;
 pub use aggregate::LogsShard;
 pub use cursor::{Cursor, Part};
 pub use engine::{LogSource, SfstCandidate, Source, WalTail, run};

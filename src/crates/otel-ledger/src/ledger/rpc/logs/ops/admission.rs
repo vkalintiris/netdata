@@ -4,7 +4,7 @@
 //! The limits are sized so that one page never reaches them by itself: it
 //! has at most one `rows` and one `stats` call in flight per question, and a
 //! few light calls (`fields`, `suggest`, `record`). A second tab or user
-//! shares them.
+//! shares them. A `search` call is a `rows` walk and takes a place of `rows`.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -72,7 +72,7 @@ impl Admission {
     /// `None` when none freed within the wait: the call is answered busy.
     pub(super) async fn admit(&self, op: Op) -> Option<Place> {
         let semaphore = match op {
-            Op::Rows => &self.rows,
+            Op::Rows | Op::Search => &self.rows,
             Op::Stats => &self.stats,
             Op::Fields => &self.fields,
             Op::Suggest => &self.suggest,
@@ -122,6 +122,24 @@ mod tests {
         let started = std::time::Instant::now();
         assert!(admission.admit(Op::Stats).await.is_none());
         assert!(started.elapsed() >= wait, "refused after the wait");
+    }
+
+    // A `search` call is a rows walk: it shares the places of `rows`, and
+    // leaves those of `stats` alone.
+    #[tokio::test]
+    async fn a_search_call_takes_a_place_of_rows() {
+        let admission = Admission::with_limit(1, Duration::from_millis(20));
+        let held = admission.admit(Op::Search).await.expect("admitted");
+        let admitted = (
+            admission.admit(Op::Rows).await.is_some(),
+            admission.admit(Op::Search).await.is_some(),
+            admission.admit(Op::Stats).await.is_some(),
+        );
+        drop(held);
+        assert_eq!(
+            (admitted, admission.admit(Op::Rows).await.is_some()),
+            ((false, false, true), true)
+        );
     }
 
     // One page in flight: one rows, one stats and the light calls of a page

@@ -167,7 +167,7 @@ struct OpenOnce {
 /// What [`FileSets::open`] does with the remote files a call took.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RemotePolicy {
-    /// Taken by `rows`, `stats` and `record`.
+    /// Taken by `rows`, `stats`, `search` and `record`.
     Fetch,
     Skip,
 }
