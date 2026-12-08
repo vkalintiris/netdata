@@ -4,16 +4,19 @@
 //!
 //! A question file is a request body, or `{"pages": N, "request": <body>}`:
 //! at most N calls, each the same body plus the previous answer's `next`
-//! (0: until the question is complete). A body with `op` goes to the
-//! operations; a body without it is the existing request, answered once and
-//! recorded as it is. A refusal (HTTP 400) is recorded as its body.
+//! (0: until the question is complete, or a `search` answer hands over with
+//! `then`: the walk does not follow its two continuations). A body with `op`
+//! goes to the operations; a body without it is the existing request,
+//! answered once and recorded as it is. A refusal (HTTP 400) is recorded as
+//! its body.
 //!
 //! Masked to 0 in every answer's `status`:
 //!
 //! - `took_ms`: the clock;
 //! - `settled_before`: now minus the ingest's acceptance age;
 //! - `next.files`: judged from the call's pace (the walk continues with the
-//!   unmasked `next`);
+//!   unmasked `next`), and the same member of the two continuations of a
+//!   `search` answer's `then`;
 //! - `remaining.bytes`: the files' sizes on disk, which differ between two
 //!   layouts of the same data.
 //!
@@ -105,6 +108,11 @@ pub fn mask(answer: &mut Value) {
     if let Some(v) = status.get_mut("remaining").and_then(|r| r.get_mut("bytes")) {
         *v = json!(0);
     }
+    for op in ["rows", "stats"] {
+        if let Some(v) = answer.get_mut("then").and_then(|t| t[op].get_mut("files")) {
+            *v = json!(0);
+        }
+    }
 }
 
 fn ctx(progress: &ProgressState) -> FunctionCallContext {
@@ -172,8 +180,10 @@ pub async fn walk(
             status["busy"] != true,
             "call {calls} was answered busy; calls are made one at a time"
         );
-        // `record` has no status: one call.
-        let complete = !status.is_object() || status["complete"] == true;
+        // `record` has no status: one call. A `search` answer with `then`
+        // ends its series: `rows` and `stats` go on from there.
+        let complete =
+            !status.is_object() || status["complete"] == true || answer.get("then").is_some();
         let last = complete || calls >= cap;
         let following = status["next"].clone();
         let mut masked = answer.clone();
