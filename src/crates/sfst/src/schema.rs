@@ -1132,16 +1132,25 @@ macro_rules! scalar_column {
 scalar_column!(
     /// Per-row observed timestamps (`OBTS` chunk). The record's *resolved* timestamp
     /// lives in `TIMS`; this carries the raw `observed_time_unix_nano` for losslessness.
-    ObservedTimestamps, i64, "observed_ts", ColumnType::I64
+    ObservedTimestamps,
+    i64,
+    "observed_ts",
+    ColumnType::I64
 );
 scalar_column!(
     /// Per-row OTLP `LogRecord.flags` (`FLAG` chunk) — a `fixed32`; the W3C trace
     /// flags occupy the low byte, the remaining 24 bits are reserved per the spec.
-    Flags, u32, "flags", ColumnType::U32
+    Flags,
+    u32,
+    "flags",
+    ColumnType::U32
 );
 scalar_column!(
     /// Per-row OTLP `LogRecord.dropped_attributes_count` (`DRAC` chunk).
-    DroppedAttributeCounts, u32, "dropped_attributes_count", ColumnType::U32
+    DroppedAttributeCounts,
+    u32,
+    "dropped_attributes_count",
+    ColumnType::U32
 );
 scalar_column!(
     /// Per-row span duration in nanoseconds (`DURN` chunk) — OTLP
@@ -1150,7 +1159,10 @@ scalar_column!(
     /// Producers MUST clamp to `0` when the end time is unset (`0`) or precedes
     /// the start (clock skew); this storage type holds a raw `i64` and does not
     /// enforce non-negativity. Traces-only; logs never write it.
-    Durations, i64, "duration", ColumnType::I64
+    Durations,
+    i64,
+    "duration",
+    ColumnType::I64
 );
 
 /// One per-row column's static descriptor: its manifest [`name`](Self::name),
