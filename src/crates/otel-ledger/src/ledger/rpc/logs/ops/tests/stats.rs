@@ -100,7 +100,7 @@ async fn stats_answers_buckets_values_and_status() {
 
 /// The buckets of `answers` added by grid slot (step 10, origin 0), and
 /// their values added by key.
-fn added(answers: &[Value]) -> (BTreeMap<u64, (u64, Value)>, BTreeMap<String, Value>) {
+pub(super) fn added(answers: &[Value]) -> (BTreeMap<u64, (u64, Value)>, BTreeMap<String, Value>) {
     let mut buckets: BTreeMap<u64, (u64, BTreeMap<String, u64>)> = BTreeMap::new();
     let mut values: BTreeMap<String, (u64, u64, BTreeMap<String, u64>)> = BTreeMap::new();
     for v in answers {
@@ -431,20 +431,24 @@ async fn long_values_are_cut_and_marked() {
     assert_eq!(answer(&handler, body).await, Ok(expected));
 }
 
-// The largest `stats` answer the limits allow fits the link: every count at
-// its largest, every text escaped at six bytes a byte, every list full.
-#[test]
-fn the_largest_stats_answer_fits_the_link() {
+/// The largest sections the limits allow for `buckets` slots, the keys
+/// `keys` (the first also the timeline's `by`), with their `uncounted`
+/// issues: every count at its largest, every text escaped at six bytes a
+/// byte, every list full.
+pub(super) fn largest_sections(
+    buckets: u64,
+    keys: &[String],
+) -> (
+    super::super::wire::TimelineWire,
+    Vec<super::super::wire::ValuesWire>,
+    Vec<super::super::wire::Issue>,
+) {
     use super::super::wire::{
-        BucketWire, Covered, Issue, RemainingWire, STATS_BY_VALUES_MAX, STATS_CELLS_MAX,
-        STATS_VALUES_KEY_BYTES, STATS_VALUES_KEYS_MAX, StatsAnswer, Status, TimelineWire,
-        ValuesWire,
+        BucketWire, Issue, STATS_BY_VALUES_MAX, STATS_VALUES_KEY_BYTES, TimelineWire, ValuesWire,
     };
 
     // A text of 256 control characters, each escaped as `\u0001`.
     let text = |i: usize| format!("{i:03}{}", "\u{1}".repeat(253));
-    let key = |i: usize| format!("attributes.{}{i:03}", "k".repeat(240));
-    let buckets = STATS_CELLS_MAX / STATS_BY_VALUES_MAX as u64;
     let series_count = STATS_BY_VALUES_MAX + 1;
     let mut series = Vec::new();
     for i in 0..STATS_BY_VALUES_MAX {
@@ -469,7 +473,7 @@ fn the_largest_stats_answer_fits_the_link() {
     // Each key's list as long as its byte budget allows.
     let mut values = Vec::new();
     let mut issues = Vec::new();
-    for k in 0..STATS_VALUES_KEYS_MAX {
+    for key in keys {
         let mut list = Vec::new();
         let mut bytes = 0;
         for i in 0.. {
@@ -481,7 +485,7 @@ fn the_largest_stats_answer_fits_the_link() {
             list.push(entry);
         }
         values.push(ValuesWire::Countable {
-            key: key(k),
+            key: key.clone(),
             countable: true,
             matches: u64::MAX,
             null: u64::MAX,
@@ -491,26 +495,45 @@ fn the_largest_stats_answer_fits_the_link() {
         });
         issues.push(Issue::Uncounted {
             section: "values",
-            key: key(k),
+            key: key.clone(),
             records: u64::MAX,
             files: u64::MAX,
         });
     }
     issues.push(Issue::Uncounted {
         section: "timeline",
-        key: key(0),
+        key: keys[0].clone(),
         records: u64::MAX,
         files: u64::MAX,
     });
+    let timeline = TimelineWire {
+        step: u32::MAX,
+        origin: i64::MIN,
+        by: Some(keys[0].clone()),
+        series: Some(series),
+        cut: (0..STATS_BY_VALUES_MAX).collect(),
+        buckets: out_buckets,
+    };
+    (timeline, values, issues)
+}
+
+// The largest `stats` answer the limits allow fits the link: every count at
+// its largest, every text escaped at six bytes a byte, every list full.
+#[test]
+fn the_largest_stats_answer_fits_the_link() {
+    use super::super::wire::{
+        Covered, RemainingWire, STATS_BY_VALUES_MAX, STATS_CELLS_MAX, STATS_VALUES_KEYS_MAX,
+        StatsAnswer, Status,
+    };
+
+    let mut keys = Vec::new();
+    for i in 0..STATS_VALUES_KEYS_MAX {
+        keys.push(format!("attributes.{}{i:03}", "k".repeat(240)));
+    }
+    let buckets = STATS_CELLS_MAX / STATS_BY_VALUES_MAX as u64;
+    let (timeline, values, issues) = largest_sections(buckets, &keys);
     let answer = StatsAnswer {
-        timeline: Some(TimelineWire {
-            step: u32::MAX,
-            origin: i64::MIN,
-            by: Some(key(0)),
-            series: Some(series),
-            cut: (0..STATS_BY_VALUES_MAX).collect(),
-            buckets: out_buckets,
-        }),
+        timeline: Some(timeline),
         values: Some(values),
         status: Status {
             complete: true,
