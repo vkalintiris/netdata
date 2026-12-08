@@ -1,9 +1,9 @@
 //! The `stats` answer on the wire, from the engine's counts
 //! ([`sfsq::logs::Stats`]): the timeline's buckets, the values per key and
-//! the `uncounted` issues.
+//! the `uncounted` issues. `search` builds its sections with it too.
 
 use super::wire::{
-    BucketWire, Issue, STATS_VALUES_KEY_BYTES, StatsRequest, TimelineWire, ValuesWire, fitting,
+    BucketWire, Issue, STATS_VALUES_KEY_BYTES, Timeline, TimelineWire, ValuesWire, fitting,
 };
 
 /// The sections of a `stats` answer and its `uncounted` issues.
@@ -13,10 +13,16 @@ pub(super) struct Built {
     pub(super) issues: Vec<Issue>,
 }
 
-pub(super) fn build(request: &StatsRequest, stats: sfsq::logs::Stats) -> Built {
+/// The sections for the `timeline` and the keys of `values` a request
+/// asked.
+pub(super) fn build(
+    timeline: Option<&Timeline>,
+    values: &[String],
+    stats: sfsq::logs::Stats,
+) -> Built {
     let mut issues = Vec::new();
 
-    let timeline = match (&request.timeline, stats.timeline) {
+    let timeline = match (timeline, stats.timeline) {
         (Some(asked), Some(counted)) => {
             let by_asked = asked.by.is_some();
             let mut buckets = Vec::with_capacity(counted.buckets.len());
@@ -50,7 +56,7 @@ pub(super) fn build(request: &StatsRequest, stats: sfsq::logs::Stats) -> Built {
         _ => None,
     };
 
-    let values = (!request.values.is_empty()).then(|| {
+    let values = (!values.is_empty()).then(|| {
         let mut out = Vec::with_capacity(stats.values.len());
         for found in stats.values {
             let (key, uncounted, wire) = match found {

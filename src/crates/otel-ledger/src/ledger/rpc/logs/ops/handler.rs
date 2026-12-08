@@ -15,15 +15,15 @@ use netdata_plugin_protocol::FunctionDeclaration;
 use otel_bridge::function::{FunctionCallContext, FunctionHandler};
 use otel_logs_identity::ServiceStream;
 
-use super::admission::{Admission, RETRY_AFTER_MS};
+use super::admission::{Admission, Place, RETRY_AFTER_MS};
 use super::fileset::{FileSets, Opened, RemotePolicy, StreamFilter, UnreadReason, WindowFiles};
 use super::wire::{
     Anchor, BusyAnswer, BusyStatus, Covered, Direction, FIELDS_LIST_BYTES, FIELDS_NAME_MAX_BYTES,
     FieldInfo, FieldsAnswer, FieldsRequest, Issue, MAX_FILES_PER_CALL, NEXT_VERSION, Next, Op,
     OpRequest, OpResponse, RECORD_MAX_BYTES, RecordAnswer, RecordRequest, RemainingWire,
-    RowsAnswer, RowsRequest, STATS_BY_VALUES_MAX, STATS_VALUES_MAX, StatsAnswer, StatsRequest,
-    Status, SuggestAnswer, SuggestRequest, class_word, fitting, kind_word, parse_request,
-    tenant_id,
+    RowsAnswer, RowsRequest, STATS_BY_VALUES_MAX, STATS_VALUES_MAX, SearchAnswer, SearchRequest,
+    StatsAnswer, StatsRequest, Status, SuggestAnswer, SuggestRequest, Then, class_word, fitting,
+    kind_word, parse_request, tenant_id,
 };
 
 /// The wall time a bounded call aims at (design 2.2): what a continuation's
@@ -238,16 +238,39 @@ impl LogsOpsHandler {
         let Some(place) = self.admission.admit(Op::Rows).await else {
             return Ok(busy());
         };
+        let streams = StreamFilter::from_conditions(&request.query.filter.conditions);
+        let read = self
+            .rows_page(ctx, &request, &streams, None, place, started)
+            .await?;
+        Ok(OpResponse::Rows(RowsAnswer {
+            rows: read.built.rows,
+            resources: read.built.resources,
+            scopes: read.built.scopes,
+            status: read.status,
+        }))
+    }
 
+    /// The page of `request` over the files `streams` leaves, and its
+    /// `status` as `rows` states it. With `counts`, the walk is the one of
+    /// the default list that also counts the part its page covers
+    /// (`search`): `request` is then backward and has no anchor.
+    async fn rows_page(
+        &self,
+        ctx: &FunctionCallContext,
+        request: &RowsRequest,
+        streams: &StreamFilter,
+        counts: Option<sfsq::logs::RowsCounts>,
+        place: Place,
+        started: Instant,
+    ) -> netdata_plugin_error::Result<PageRead> {
         let tenant = tenant_id(request.query.tenant.as_deref());
         let window = match &request.next {
             Some(next) => next.window(&request.query.window),
             None => request.query.window.clone(),
         };
-        let streams = StreamFilter::from_conditions(&request.query.filter.conditions);
         let set = Arc::new(
             self.file_sets
-                .describe(&tenant, window.clone(), &streams)
+                .describe(&tenant, window.clone(), streams)
                 .await
                 .map_err(handler_error)?,
         );
@@ -266,17 +289,26 @@ impl LogsOpsHandler {
                 inclusive: *inclusive,
             },
         });
-        let mut walk = sfsq::logs::RowsWalk::new(
-            &set.files,
-            sfsq::logs::RowsQuery {
-                plan: request.query.plan.clone(),
-                window: window.clone(),
-                direction,
-                anchor,
-                after: request.next.as_ref().and_then(Next::at_id),
-                limit: request.limit,
-            },
-        );
+        let mut walk = match counts {
+            Some(counts) => sfsq::logs::RowsWalk::counting(
+                &set.files,
+                request.query.plan.clone(),
+                window.clone(),
+                request.limit,
+                counts,
+            ),
+            None => sfsq::logs::RowsWalk::new(
+                &set.files,
+                sfsq::logs::RowsQuery {
+                    plan: request.query.plan.clone(),
+                    window: window.clone(),
+                    direction,
+                    anchor,
+                    after: request.next.as_ref().and_then(Next::at_id),
+                    limit: request.limit,
+                },
+            ),
+        };
         ctx.progress.set_total(walk.len());
         let done = ctx.progress.done_counter();
 
@@ -343,12 +375,16 @@ impl LogsOpsHandler {
         let max_bytes = request.max_bytes;
         let files = Arc::clone(&set);
         let held = Arc::clone(&place);
-        let (mut page, built) = tokio::task::spawn_blocking(move || {
+        let cancel = ctx.cancellation.clone();
+        let (mut page, built, mut counted) = tokio::task::spawn_blocking(move || {
             let _held = held;
             let mut page = walk.finish(&files.files)?;
             let built = super::rows::build(&page.rows, max_bytes);
             page.keep(built.rows.len(), &files.files);
-            Ok::<_, sfsq::logs::RowsError>((page, built))
+            // The part the page covers is final only here; a walk that does
+            // not count has nothing to count.
+            let counted = page.count(&cancel)?;
+            Ok::<_, sfsq::logs::RowsError>((page, built, counted))
         })
         .await
         .map_err(|e| handler_error(format!("the rows task failed: {e}")))?
@@ -377,13 +413,33 @@ impl LogsOpsHandler {
             lost_rows.insert(u.file);
         }
         unread_all.extend(rows_moved);
-        let status = self.rows_status(&request, &set, &page, &unread_all, &lost_rows, started);
-        Ok(OpResponse::Rows(RowsAnswer {
-            rows: built.rows,
-            resources: built.resources,
-            scopes: built.scopes,
+        // A file the walk read but could not read again to count is missing
+        // from this part's counts: it is named by this call, as a file whose
+        // rows left the page is, and once when it is both.
+        if let Some(counted) = &mut counted {
+            let (failed, moved) = self
+                .file_sets
+                .settle_failures(&set, std::mem::take(&mut counted.failed))
+                .await
+                .map_err(handler_error)?;
+            for (i, reason) in failed {
+                if lost_rows.insert(i) {
+                    page.rows_failed.push((i, reason));
+                }
+            }
+            for u in moved {
+                if lost_rows.insert(u.file) {
+                    unread_all.push(u);
+                }
+            }
+        }
+        let status = self.rows_status(request, &set, &page, &unread_all, &lost_rows, started);
+        Ok(PageRead {
+            page,
+            built,
+            counted,
             status,
-        }))
+        })
     }
 
     /// The `status` of a `rows` call.
@@ -509,15 +565,7 @@ impl LogsOpsHandler {
             Some(next) => (next.window(&request.query.window), next.files),
             None => (request.query.window.clone(), self.stats_first_files),
         };
-        // The values of a key are counted without its conditions, so a
-        // service condition on a key of `values` cannot leave files out.
-        let mut choosing = Vec::with_capacity(request.query.filter.conditions.len());
-        for condition in &request.query.filter.conditions {
-            if !request.values.contains(&condition.key) {
-                choosing.push(condition.clone());
-            }
-        }
-        let streams = StreamFilter::from_conditions(&choosing);
+        let streams = counted_streams(&request.query.filter.conditions, &request.values);
         let set = self
             .file_sets
             .describe(&tenant, window.clone(), &streams)
@@ -576,7 +624,7 @@ impl LogsOpsHandler {
         unread.extend(moved);
         let mut issues = file_issues(&set, &selection, &request.query.window, &unread, &failed);
         let searched = searched_names(&request.query.plan, &stats.searched);
-        let built = super::stats::build(&request, stats);
+        let built = super::stats::build(request.timeline.as_ref(), &request.values, stats);
         issues.extend(built.issues);
         let status = CallStatus {
             op: Op::Stats,
@@ -601,6 +649,99 @@ impl LogsOpsHandler {
             status,
         }))
     }
+
+    /// The default list and the statistics of the part it covers, from one
+    /// reading of the files: the walk of `rows`, which keeps what it
+    /// evaluated and counts it once the page is cut.
+    ///
+    /// The call goes on with its own `next` while it stops at its budget.
+    /// Once the list is full, or the byte budget cut it, the answer carries
+    /// `then` instead: the list goes on with `rows` after its last line, the
+    /// counts with `stats` below the part counted.
+    async fn search(
+        &self,
+        ctx: &FunctionCallContext,
+        request: SearchRequest,
+    ) -> netdata_plugin_error::Result<OpResponse> {
+        let started = Instant::now();
+        let Some(place) = self.admission.admit(Op::Search).await else {
+            return Ok(busy());
+        };
+        // The files are those `stats` would count, so that the counts are
+        // its counts; the files this adds hold no line of the list.
+        let streams = counted_streams(&request.rows.query.filter.conditions, &request.values);
+        let counts = sfsq::logs::RowsCounts {
+            timeline: request.timeline.as_ref().map(|t| sfsq::logs::TimelineAsk {
+                step: t.step,
+                origin: t.origin,
+                by: t.by.clone(),
+            }),
+            values: request.values.clone(),
+            by_limit: STATS_BY_VALUES_MAX,
+            values_limit: STATS_VALUES_MAX,
+        };
+        let PageRead {
+            page,
+            built: rows,
+            counted,
+            mut status,
+        } = self
+            .rows_page(ctx, &request.rows, &streams, Some(counts), place, started)
+            .await?;
+        let counted = counted.ok_or_else(|| handler_error("the walk of search did not count"))?;
+
+        // `status` is that of the `rows` call this walk is: its `next`
+        // continues the list after its last line.
+        let mut then = None;
+        if let Some(rows_next) = status.next.take() {
+            let before = rows_next.before;
+            let files = rows_next.files;
+            let continuation = |op: Op| Next {
+                v: NEXT_VERSION,
+                op: op.name().to_string(),
+                query: request.fingerprint.clone(),
+                at: None,
+                after: None,
+                before,
+                files,
+            };
+            if page.budget_stopped {
+                // The lines returned end at a whole second, where the part
+                // counted ends too: one place continues both.
+                status.next = Some(continuation(Op::Search));
+            } else {
+                then = Some(Then {
+                    rows: rows_next,
+                    stats: continuation(Op::Stats),
+                });
+            }
+        }
+
+        let built = super::stats::build(request.timeline.as_ref(), &request.values, counted);
+        status.issues.extend(built.issues);
+        Ok(OpResponse::Search(Box::new(SearchAnswer {
+            rows: rows.rows,
+            resources: rows.resources,
+            scopes: rows.scopes,
+            timeline: built.timeline,
+            values: built.values,
+            status,
+            then,
+        })))
+    }
+}
+
+/// The condition on streams that chooses the files of a call that counts the
+/// values of the keys `values`. The values of a key are counted without its
+/// conditions, so a service condition on such a key cannot leave files out.
+fn counted_streams(conditions: &[sfsq::logs::Condition], values: &[String]) -> StreamFilter {
+    let mut choosing = Vec::with_capacity(conditions.len());
+    for condition in conditions {
+        if !values.contains(&condition.key) {
+            choosing.push(condition.clone());
+        }
+    }
+    StreamFilter::from_conditions(&choosing)
 }
 
 impl LogsOpsHandler {
@@ -862,6 +1003,16 @@ impl LogsOpsHandler {
     }
 }
 
+/// What [`LogsOpsHandler::rows_page`] read.
+struct PageRead {
+    /// The page as the walk ended it, after the byte budget.
+    page: sfsq::logs::RowsPage,
+    built: super::rows::Built,
+    /// The counts of the part the page covers, for a walk that counts.
+    counted: Option<sfsq::logs::Stats>,
+    status: Status,
+}
+
 /// The names `status.searched` gives the conditions and the text a call
 /// read rows for: the condition's key, or `text`; each once.
 fn searched_names(plan: &sfsq::logs::FilterPlan, ats: &[sfsq::logs::At]) -> Vec<String> {
@@ -1085,6 +1236,7 @@ impl FunctionHandler for LogsOpsHandler {
             OpRequest::Fields(request) => self.fields(&ctx, request).await,
             OpRequest::Rows(request) => self.rows(&ctx, request).await,
             OpRequest::Stats(request) => self.stats(&ctx, request).await,
+            OpRequest::Search(request) => self.search(&ctx, request).await,
             OpRequest::Suggest(request) => self.suggest(&ctx, request).await,
             OpRequest::Record(request) => self.record(&ctx, request).await,
         }

@@ -16,7 +16,7 @@ fn both(tr: TenantRegistries) -> (OtelLogsHandler, LogsOpsHandler) {
     (OtelLogsHandler::new(registries, chunk_cache, 2, None), ops)
 }
 
-fn id(stream: &ServiceStream, seq: u64, at: u64, rank: u32) -> String {
+pub(super) fn id(stream: &ServiceStream, seq: u64, at: u64, rank: u32) -> String {
     sfsq::logs::RecordId {
         timestamp_ns: ((T + at) * NS) as i64,
         file: file_id(stream, seq),
@@ -535,7 +535,7 @@ async fn pages_both_ways_from_one_anchor_partition_the_rows() {
 /// Three files (two sealed, one write-ahead with chunks and a tail) whose
 /// records crowd one nanosecond (second 50) and one second (51, at
 /// nanoseconds that repeat across the files).
-fn crowded() -> TenantRegistries {
+pub(super) fn crowded() -> TenantRegistries {
     let mut tr = registries();
     let records = |file: i64| -> Vec<Rec> {
         let mut out = Vec::new();

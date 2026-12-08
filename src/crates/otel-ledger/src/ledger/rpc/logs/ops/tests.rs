@@ -575,7 +575,7 @@ async fn requests_that_cannot_be_understood_are_refused_with_where_and_why() {
                 refusal(
                     "unknown_op",
                     "/op",
-                    "`list` is not an operation; the operations are rows, stats, fields, suggest and record",
+                    "`list` is not an operation; the operations are rows, stats, search, fields, suggest and record",
                 ),
             ),
         ),
@@ -1679,6 +1679,7 @@ async fn a_continuation_of_another_question_is_refused() {
 
 mod record;
 mod rows;
+mod search;
 mod stage;
 mod stats;
 mod suggest;
