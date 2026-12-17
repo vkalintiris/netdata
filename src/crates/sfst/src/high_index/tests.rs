@@ -16,7 +16,6 @@
 //!   `HF{i}`, and the declared index count is enforced.
 
 use std::io::Cursor;
-use std::ops::ControlFlow;
 
 use bumpalo::Bump;
 
@@ -207,20 +206,22 @@ fn block_primitives_agree_with_the_whole_dictionary() {
         let (payload, index) = framed(&f, limit);
         let dict = open(&payload, &index).unwrap();
         assert_eq!(dict.len(), whole.len(), "{name}");
-        let mut dec = BlockDecoder::new().unwrap();
+        let mut dec = BlockDecoder::default();
         let mut block = DictBlock::default();
 
         // Every key in order, one block at a time.
         let mut seen = Vec::new();
-        dict.for_each(|ord, key, mask| {
-            seen.push((ord, key.to_vec(), mask));
-            ControlFlow::Continue(())
+        dict.for_each_block(|first, keys, offsets, masks| {
+            for (i, &mask) in masks.iter().enumerate() {
+                let key = &keys[offsets[i] as usize..offsets[i + 1] as usize];
+                seen.push((first + i as u32, key.to_vec(), mask));
+            }
         })
         .unwrap();
         let want: Vec<(u32, Vec<u8>, u8)> = (0..whole.len())
             .map(|i| (i as u32, whole.key(i).to_vec(), whole.masks[i]))
             .collect();
-        assert_eq!(seen, want, "{name}: for_each");
+        assert_eq!(seen, want, "{name}: for_each_block");
 
         // Every key found and every ordinal resolved, the first and last of
         // each block among them.
@@ -277,15 +278,6 @@ fn block_primitives_agree_with_the_whole_dictionary() {
                 String::from_utf8_lossy(key)
             );
         }
-
-        // Stopping early visits nothing more.
-        let mut visits = 0;
-        dict.for_each(|_, _, _| {
-            visits += 1;
-            ControlFlow::Break(())
-        })
-        .unwrap();
-        assert_eq!(visits, 1);
     }
 }
 
@@ -321,8 +313,8 @@ fn assert_corrupt(result: Result<impl Sized, Error>, what: &str) {
 
 /// Every block decoded and every key looked up through `dict`.
 fn read_all(dict: &FramedDict<'_>) -> Result<(), Error> {
-    dict.for_each(|_, _, _| ControlFlow::Continue(()))?;
-    let mut dec = BlockDecoder::new()?;
+    dict.for_each_block(|_, _, _, _| {})?;
+    let mut dec = BlockDecoder::default();
     let mut block = DictBlock::default();
     for ord in 0..dict.len() as u32 {
         dict.key_at(ord, &mut dec, &mut block)?;
@@ -504,7 +496,7 @@ fn a_block_that_disagrees_with_itself_is_corrupt() {
         let mut bad = index.clone();
         let bad_payload = replace_frame(&payload, &mut bad, section, 1, &plain);
         let dict = open(&bad_payload, &bad).unwrap_or_else(|e| panic!("{what}: {e}"));
-        let mut dec = BlockDecoder::new().unwrap();
+        let mut dec = BlockDecoder::default();
         let mut block = DictBlock::default();
         assert_corrupt(dict.decode_block(1, &mut dec, &mut block), what);
         // The other blocks still read.
@@ -533,7 +525,7 @@ fn a_block_that_disagrees_with_itself_is_corrupt() {
         }
     }
     let dict = open(&bad_payload, &bad).unwrap();
-    let mut dec = BlockDecoder::new().unwrap();
+    let mut dec = BlockDecoder::default();
     assert_corrupt(
         dict.decode_block(1, &mut dec, &mut DictBlock::default()),
         "a frame without its checksum",
@@ -546,7 +538,7 @@ fn a_block_that_disagrees_with_itself_is_corrupt() {
     let mut bad_payload = payload.clone();
     bad_payload[start..start + 4].copy_from_slice(b"junk");
     let dict = open(&bad_payload, &index).unwrap();
-    let mut dec = BlockDecoder::new().unwrap();
+    let mut dec = BlockDecoder::default();
     assert_corrupt(
         dict.decode_block(1, &mut dec, &mut DictBlock::default()),
         "junk",
@@ -572,7 +564,7 @@ fn a_flipped_frame_byte_fails_only_its_block() {
         let mut bad = payload.clone();
         bad[frame.end - 5] ^= 0x01;
         let dict = open(&bad, &index).unwrap();
-        let mut dec = BlockDecoder::new().unwrap();
+        let mut dec = BlockDecoder::default();
         let mut block = DictBlock::default();
         assert_corrupt(
             dict.decode_block(1, &mut dec, &mut block),
@@ -629,7 +621,7 @@ fn a_flipped_byte_in_a_file_is_caught_on_both_paths() {
             "section {section}: the whole path checks the chunk crc32"
         );
         let dict = reader.high_field_dict(0).unwrap().unwrap();
-        let mut dec = BlockDecoder::new().unwrap();
+        let mut dec = BlockDecoder::default();
         let mut block = DictBlock::default();
         assert_eq!(
             dict.find(whole.key(5), &mut dec, &mut block).unwrap(),
@@ -809,7 +801,7 @@ fn a_crafted_index_does_not_size_allocations() {
     }
     let dict = open(&payload, &keys).unwrap();
     let (got, largest) = crate::tests::alloc_probe::largest_during(|| {
-        let mut dec = BlockDecoder::new()?;
+        let mut dec = BlockDecoder::default();
         let mut block = DictBlock::default();
         dict.decode_block(0, &mut dec, &mut block)
     });

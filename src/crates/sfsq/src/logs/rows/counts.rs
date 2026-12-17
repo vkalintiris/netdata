@@ -321,11 +321,8 @@ fn count_file(
     window: &Range<i64>,
 ) -> Result<(), String> {
     for part in file.indexed {
-        // As in `stats`: a chunk wholly outside the part holds nothing to
-        // count and is not read.
-        let min_ns = i64::from(part.seconds.0) * NS_PER_S;
-        let max_ns = (i64::from(part.seconds.1) + 1) * NS_PER_S;
-        if max_ns <= window.start || min_ns >= window.end {
+        // A chunk wholly outside the part is not read.
+        if stats::outside(part.seconds.0, part.seconds.1, window) {
             continue;
         }
         for at in part.searched {
@@ -334,16 +331,16 @@ fn count_file(
         let Some((opened, description, mut found)) = part.matches else {
             continue;
         };
-        let contents = opened
-            .read()
-            .map_err(|e| format!("{description}: cannot read: {e}"))?;
-        let reader = sfst::IndexReader::open_bytes(contents.bytes())
-            .map_err(|e| format!("{description}: {e}"))?;
-        found
-            .narrow_indexed(&reader, window.clone())
-            .map_err(|e| format!("{description}: {e}"))?;
-        count_part(acc, file.index, &Part::Indexed(&reader), &found, shared)
-            .map_err(|e| format!("{description}: {e}"))?;
+        opened.with_reader(
+            || &description,
+            |reader| {
+                found
+                    .narrow_indexed(reader, window.clone())
+                    .map_err(|e| format!("{description}: {e}"))?;
+                count_part(acc, file.index, &Part::Indexed(reader), &found, shared)
+                    .map_err(|e| format!("{description}: {e}"))
+            },
+        )?;
     }
     if let Some(mut tail) = file.tail {
         tail.found.narrow_tail(&tail.scan, window.clone());

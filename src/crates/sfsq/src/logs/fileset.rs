@@ -24,10 +24,8 @@ use super::Source;
 pub enum FileKind {
     /// A sealed file on local disk.
     Sealed,
-    /// A write-ahead file still being written or not yet indexed. Its
-    /// record-time range in nanoseconds lets a part that does not reach it
-    /// skip it without decoding its tail.
-    Wal { min_ns: u64, max_ns: u64 },
+    /// A write-ahead file still being written or not yet indexed.
+    Wal,
     /// A sealed file that exists only in remote storage.
     Remote,
 }
@@ -63,6 +61,20 @@ impl FileDesc {
 pub struct Remaining {
     pub files: u64,
     pub bytes: u64,
+}
+
+impl Remaining {
+    /// What those of `files` that can hold records in `rest` hold.
+    pub(super) fn of<'f>(files: impl IntoIterator<Item = &'f FileDesc>, rest: &Range<u32>) -> Self {
+        let mut remaining = Remaining::default();
+        for file in files {
+            if file.overlaps(rest) {
+                remaining.files += 1;
+                remaining.bytes += file.bytes;
+            }
+        }
+        remaining
+    }
 }
 
 /// The files one call reads and what that makes exact.
@@ -138,14 +150,7 @@ pub fn select_newest(files: &[FileDesc], window: Range<u32>, n: usize) -> Select
         };
     };
     let edge = files[first_left].newest_in(&window) + 1;
-    let rest = window.start..edge;
-    let mut remaining = Remaining::default();
-    for &i in &order {
-        if files[i].overlaps(&rest) {
-            remaining.files += 1;
-            remaining.bytes += files[i].bytes;
-        }
-    }
+    let remaining = Remaining::of(order.iter().map(|&i| &files[i]), &(window.start..edge));
     order.truncate(taken);
     Selection {
         taken: order,
@@ -180,25 +185,17 @@ pub struct IndexedPart {
 pub struct TailPart {
     pub path: PathBuf,
     pub range: wal::FrameRange,
-    /// The file, opened while it was registered: when set, the tail is read
-    /// through it, so a file sealed and unlinked during the call still reads
-    /// (its frames never change). `None`: opened by `path` when scanned.
-    pub file: Option<std::sync::Arc<std::fs::File>>,
+    /// The file, opened while it was registered: the tail is read through
+    /// it, so a file sealed and unlinked during the call still reads (its
+    /// frames never change).
+    pub file: std::sync::Arc<std::fs::File>,
 }
 
 impl TailPart {
     /// Scan the tail, keeping the per-row columns when `keep_ids`.
     pub fn scan(&self, keep_ids: bool) -> Result<super::WalScan, super::FlattenedScanError> {
-        match &self.file {
-            Some(file) => {
-                let file = file.try_clone().map_err(wal::Error::from)?;
-                super::WalScan::scan_flattened_range_file(file, self.range, keep_ids)
-            }
-            None if keep_ids => {
-                super::WalScan::scan_flattened_range_with_ids(&self.path, self.range)
-            }
-            None => super::WalScan::scan_flattened_range(&self.path, self.range),
-        }
+        let file = self.file.try_clone().map_err(wal::Error::from)?;
+        super::WalScan::scan_flattened_range_file(file, self.range, keep_ids)
     }
 }
 
@@ -211,16 +208,6 @@ pub struct FileSource {
     pub file: FileDesc,
     pub indexed: Vec<IndexedPart>,
     pub tail: Option<TailPart>,
-}
-
-/// One field of a file, from its metadata: the highest tier any part of
-/// the file gives it and the kinds of values its parts hold.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileField {
-    pub name: String,
-    pub tier: sfst::FieldTier,
-    /// Empty for a field only a tail holds: a tail's scan keeps no kinds.
-    pub kinds: sfst::ValueKinds,
 }
 
 /// Why a file's fields could not be read.

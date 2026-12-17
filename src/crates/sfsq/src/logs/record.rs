@@ -37,18 +37,14 @@ pub fn read_record(file: &FileSource, id: &RecordId) -> Result<Option<LogRow>, R
             continue;
         }
         let describe = || part.source.describe();
-        let opened = open::try_open(&part.source)
-            .map_err(|e| RecordError(format!("{}: cannot open: {e}", describe())))?;
-        let timestamps = {
-            let contents = opened
-                .read()
-                .map_err(|e| RecordError(format!("{}: cannot read: {e}", describe())))?;
-            let reader = sfst::IndexReader::open_bytes(contents.bytes())
-                .map_err(|e| RecordError(format!("{}: {e}", describe())))?;
-            reader
-                .time_column()
-                .map_err(|e| RecordError(format!("{}: {e}", describe())))?
-        };
+        let opened = open::try_open_described(&part.source, describe).map_err(RecordError)?;
+        let timestamps = opened
+            .with_reader(describe, |reader| {
+                reader
+                    .time_column()
+                    .map_err(|e| format!("{}: {e}", describe()))
+            })
+            .map_err(RecordError)?;
         opens.push(Some(opened));
         times.push(Some(timestamps));
     }

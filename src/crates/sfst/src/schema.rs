@@ -860,17 +860,6 @@ pub struct StreamBatch {
     row_offsets: Vec<u32>,
 }
 
-/// The serialized fields of [`StreamBatch`], owned.
-#[derive(Deserialize)]
-#[serde(rename = "StreamBatch")]
-struct StreamBatchWire {
-    /// `serde_bytes` decodes this in one bulk copy instead of serde's
-    /// per-byte `Vec<u8>` seq path; wire-identical under bincode.
-    #[serde(with = "serde_bytes")]
-    kv_bytes: Vec<u8>,
-    row_lens: Vec<u32>,
-}
-
 /// The serialized fields of [`StreamBatch`], `kv_bytes` borrowed from the
 /// bytes they are decoded from.
 #[derive(Deserialize)]
@@ -887,14 +876,6 @@ impl Serialize for StreamBatch {
         s.serialize_field("kv_bytes", serde_bytes::Bytes::new(self.kv_bytes()))?;
         s.serialize_field("row_lens", &self.row_lens)?;
         s.end()
-    }
-}
-
-impl<'de> Deserialize<'de> for StreamBatch {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let wire = StreamBatchWire::deserialize(deserializer)?;
-        let kv = 0..wire.kv_bytes.len();
-        Ok(Self::from_decoded(wire.kv_bytes, kv, wire.row_lens))
     }
 }
 

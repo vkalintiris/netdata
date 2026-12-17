@@ -9,6 +9,7 @@ use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use sfsq::logs::{Direction, RowsAnchor, TimelineAsk};
 
 /// The request kinds, by the value of `op`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -229,58 +230,22 @@ pub(crate) struct Query {
     pub(crate) plan: sfsq::logs::FilterPlan,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Direction {
-    Backward,
-    Forward,
-}
-
-/// Where a `rows` page starts. An anchor is a place in the order of rows.
-///
-/// - `{"id"}`: the place of that identity (it compares by time, file and
-///   rank even when its record is gone). A page does not include the anchor
-///   row unless `inclusive`.
-/// - `{"time": t}`: the place before the rows of instant `t`; with
-///   `inclusive`, the place after them. A backward page takes the rows
-///   before the place, a forward page those after it: backward `< t` and
-///   forward `>= t`, or with `inclusive` backward `<= t` and forward `> t`.
-///
-/// So a backward and a forward page from the same anchor partition the rows
-/// around it: for a time anchor with the same `inclusive`, for an id anchor
-/// with `inclusive` on exactly one of them.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Anchor {
-    Id {
-        id: sfsq::logs::RecordId,
-        inclusive: bool,
-    },
-    /// An instant in nanoseconds.
-    Time { ns: i64, inclusive: bool },
-}
-
 #[derive(Debug, Clone)]
 pub(crate) struct RowsRequest {
     pub(crate) query: Query,
     pub(crate) limit: usize,
     pub(crate) direction: Direction,
-    pub(crate) anchor: Option<Anchor>,
+    pub(crate) anchor: Option<RowsAnchor>,
     pub(crate) max_bytes: usize,
     pub(crate) next: Option<Next>,
     /// What this request's continuation is tied to.
     pub(crate) fingerprint: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Timeline {
-    pub(crate) step: u32,
-    pub(crate) origin: i64,
-    pub(crate) by: Option<String>,
-}
-
 #[derive(Debug, Clone)]
 pub(crate) struct StatsRequest {
     pub(crate) query: Query,
-    pub(crate) timeline: Option<Timeline>,
+    pub(crate) timeline: Option<TimelineAsk>,
     pub(crate) values: Vec<String>,
     pub(crate) next: Option<Next>,
     /// What this request's continuation is tied to.
@@ -298,7 +263,7 @@ pub(crate) struct SearchRequest {
     /// Its `next` is the continuation of `search`; its fingerprint is the
     /// one `rows` ties a continuation of the same list to (`then.rows`).
     pub(crate) rows: RowsRequest,
-    pub(crate) timeline: Option<Timeline>,
+    pub(crate) timeline: Option<TimelineAsk>,
     pub(crate) values: Vec<String>,
     /// What this request's continuation is tied to: what a `stats` request
     /// of the same query and sections ties its own to (`then.stats`).
@@ -382,14 +347,6 @@ pub(crate) fn fingerprint(parts: &Value) -> String {
     format!("{hash:016x}")
 }
 
-/// What a request's continuation must carry: its op, the fingerprint of its
-/// query and its window.
-struct Expected<'a> {
-    op: Op,
-    fingerprint: &'a str,
-    window: &'a Range<u32>,
-}
-
 impl Next {
     /// The window of the call this continuation asks for.
     pub(crate) fn window(&self, query_window: &Range<u32>) -> Range<u32> {
@@ -401,7 +358,15 @@ impl Next {
         sfsq::logs::RecordId::decode(self.at.as_deref()?)
     }
 
-    fn validate(value: &Value, at: &str, expected: Expected<'_>) -> Result<Next, WireError> {
+    /// Parse `value`, the continuation of a request of `op` whose query has
+    /// `fingerprint` and `window`, refusing one that belongs elsewhere.
+    fn validate(
+        value: &Value,
+        at: &str,
+        op: Op,
+        fingerprint: &str,
+        window: &Range<u32>,
+    ) -> Result<Next, WireError> {
         let mut next: Next = serde_json::from_value(value.clone()).map_err(|e| {
             WireError::new(
                 "invalid_next",
@@ -413,14 +378,14 @@ impl Next {
         if next.v != NEXT_VERSION {
             return refuse("`next` is of another version; ask the question again");
         }
-        if next.op != expected.op.name() || next.query != expected.fingerprint {
+        if next.op != op.name() || next.query != fingerprint {
             return refuse("`next` belongs to another question");
         }
-        if next.before <= expected.window.start || next.before > expected.window.end {
+        if next.before <= window.start || next.before > window.end {
             return refuse("`next` continues outside the window of the query");
         }
         if let Some(after) = next.after
-            && (after < expected.window.start || after >= next.before)
+            && (after < window.start || after >= next.before)
         {
             return refuse("`next` continues outside the window of the query");
         }
@@ -432,15 +397,15 @@ impl Next {
         next.files = next.files.min(MAX_FILES_PER_CALL);
         if let Some(text) = &next.at {
             let at_pointer = format!("{at}/at");
-            if expected.op != Op::Rows {
+            if op != Op::Rows {
                 return Err(WireError::new(
                     "invalid_next",
                     at_pointer,
                     "`at` continues a page of rows only",
                 ));
             }
-            let window_ns = i64::from(expected.window.start) * 1_000_000_000
-                ..i64::from(expected.window.end) * 1_000_000_000;
+            let window_ns =
+                i64::from(window.start) * 1_000_000_000..i64::from(window.end) * 1_000_000_000;
             match sfsq::logs::RecordId::decode(text) {
                 Some(id) if window_ns.contains(&id.timestamp_ns) => {}
                 Some(_) => {
@@ -800,12 +765,6 @@ fn query(fields: &mut Fields<'_>) -> Result<Query, WireError> {
     })
 }
 
-/// The tenant a request reads, by the query-side rule of the existing
-/// request: omitted, empty or invalid is the default tenant.
-pub(crate) fn tenant_id(tenant: Option<&str>) -> file_registry::TenantId {
-    file_registry::TenantId::resolve_query(tenant)
-}
-
 fn condition_parts(conditions: &[sfsq::logs::Condition]) -> Value {
     let mut parts = Vec::with_capacity(conditions.len());
     for c in conditions {
@@ -842,7 +801,7 @@ impl Query {
         fingerprint(&serde_json::json!([
             self.window.start,
             self.window.end,
-            tenant_id(self.tenant.as_deref()).as_str(),
+            file_registry::TenantId::resolve_query(self.tenant.as_deref()).as_str(),
             condition_parts(&self.filter.conditions),
             text,
         ]))
@@ -856,7 +815,7 @@ impl SuggestRequest {
         fingerprint(&serde_json::json!([
             self.window.start,
             self.window.end,
-            tenant_id(self.tenant.as_deref()).as_str(),
+            file_registry::TenantId::resolve_query(self.tenant.as_deref()).as_str(),
             self.key,
             self.term,
             self.limit,
@@ -869,7 +828,7 @@ impl FieldsRequest {
         fingerprint(&serde_json::json!([
             self.window.start,
             self.window.end,
-            tenant_id(self.tenant.as_deref()).as_str(),
+            file_registry::TenantId::resolve_query(self.tenant.as_deref()).as_str(),
             condition_parts(&self.conditions),
         ]))
     }
@@ -884,16 +843,7 @@ fn next(
     let at = fields.path("next");
     match fields.get("next") {
         None => Ok(None),
-        Some(value) => Next::validate(
-            value,
-            &at,
-            Expected {
-                op,
-                fingerprint,
-                window,
-            },
-        )
-        .map(Some),
+        Some(value) => Next::validate(value, &at, op, fingerprint, window).map(Some),
     }
 }
 
@@ -925,7 +875,7 @@ fn parse_rows(fields: &mut Fields<'_>) -> Result<RowsRequest, WireError> {
                             "`id` is not the identity of a record",
                         )
                     })?;
-                    Anchor::Id { id, inclusive }
+                    RowsAnchor::Id { id, inclusive }
                 }
                 (None, Some(time)) => {
                     let ns = parse_ns(time).ok_or_else(|| {
@@ -935,7 +885,7 @@ fn parse_rows(fields: &mut Fields<'_>) -> Result<RowsRequest, WireError> {
                             "`time` must be nanoseconds since the epoch, as a string of digits",
                         )
                     })?;
-                    Anchor::Time { ns, inclusive }
+                    RowsAnchor::Time { ns, inclusive }
                 }
                 _ => {
                     return Err(WireError::new(
@@ -947,8 +897,8 @@ fn parse_rows(fields: &mut Fields<'_>) -> Result<RowsRequest, WireError> {
             };
             anchor.finish()?;
             let ns = match &parsed {
-                Anchor::Id { id, .. } => id.timestamp_ns,
-                Anchor::Time { ns, .. } => *ns,
+                RowsAnchor::Id { id, .. } => id.timestamp_ns,
+                RowsAnchor::Time { ns, .. } => *ns,
             };
             let window_ns = query.plan.window_ns();
             if !window_ns.contains(&ns) {
@@ -1022,7 +972,7 @@ fn sections(
     fields: &mut Fields<'_>,
     query: &Query,
     op: Op,
-) -> Result<(Option<Timeline>, Vec<String>, String), WireError> {
+) -> Result<(Option<TimelineAsk>, Vec<String>, String), WireError> {
     let timeline = match fields.optional_object("timeline")? {
         None => None,
         Some(mut t) => {
@@ -1078,7 +1028,7 @@ fn sections(
                     ),
                 ));
             }
-            Some(Timeline { step, origin, by })
+            Some(TimelineAsk { step, origin, by })
         }
     };
     let values_at = fields.path("values");
@@ -1152,7 +1102,7 @@ const SEARCH_REST_BYTES: usize = 64 * 1024;
 /// `uncounted` issues.
 fn sections_bytes_max(
     window: &Range<u32>,
-    timeline: Option<&Timeline>,
+    timeline: Option<&TimelineAsk>,
     values: &[String],
 ) -> usize {
     fn len<T: Serialize>(value: &T) -> usize {
@@ -1228,7 +1178,7 @@ fn sections_bytes_max(
 /// cannot bound the lines; their largest can.
 fn search_rows_bytes(
     query: &Query,
-    timeline: Option<&Timeline>,
+    timeline: Option<&TimelineAsk>,
     values: &[String],
     max_bytes: usize,
 ) -> Result<usize, WireError> {

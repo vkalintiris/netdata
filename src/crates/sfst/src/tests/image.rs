@@ -110,9 +110,11 @@ fn transcript(data: chunk_file::Bytes<'_>) -> String {
                     Ok(None) => writeln!(t, "high dict {i}: none").unwrap(),
                     Ok(Some(dict)) => {
                         let mut keys = Vec::new();
-                        let walked = dict.for_each(|ordinal, key, mask| {
-                            keys.push((ordinal, key.to_vec(), mask));
-                            std::ops::ControlFlow::Continue(())
+                        let walked = dict.for_each_block(|first, blob, offsets, masks| {
+                            for (i, &mask) in masks.iter().enumerate() {
+                                let key = &blob[offsets[i] as usize..offsets[i + 1] as usize];
+                                keys.push((first + i as u32, key.to_vec(), mask));
+                            }
                         });
                         writeln!(t, "high dict {i}: {walked:?} {keys:?}").unwrap();
                     }

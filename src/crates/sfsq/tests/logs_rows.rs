@@ -188,10 +188,7 @@ impl Wal {
             kind: if sealed {
                 FileKind::Sealed
             } else {
-                FileKind::Wal {
-                    min_ns: min as u64,
-                    max_ns: max as u64,
-                }
+                FileKind::Wal
             },
         }
     }
@@ -238,7 +235,7 @@ impl Wal {
             tail: (tail_begin < end).then(|| TailPart {
                 path: self.path.clone(),
                 range: wal::FrameRange::new(tail_begin, end),
-                file: None,
+                file: Arc::new(std::fs::File::open(&self.path).unwrap()),
             }),
         }
     }
@@ -470,10 +467,7 @@ fn minutes() -> Minutes {
         min_s: (present / NS) as u32,
         max_s: (present / NS) as u32 + 30,
         bytes: 1,
-        kind: FileKind::Wal {
-            min_ns: present as u64,
-            max_ns: present as u64 + 30 * NS as u64,
-        },
+        kind: FileKind::Wal,
     });
     Minutes { files, wals, dir }
 }
@@ -488,7 +482,9 @@ impl Minutes {
                 tail: Some(TailPart {
                     path: self.dir.path().join("missing.wal"),
                     range: wal::FrameRange::new(HEADER, HEADER + 100),
-                    file: None,
+                    file: Arc::new(
+                        std::fs::File::create(self.dir.path().join("missing.wal")).unwrap(),
+                    ),
                 }),
             },
         }

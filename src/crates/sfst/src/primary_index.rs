@@ -16,7 +16,7 @@
 //! Either way the values are not copied one by one: a value is a
 //! [`BitmapRef`] into the decoded bytes that hold it.
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::OnceCell;
 use std::ops::Range;
 
 use fst::{IntoStreamer, Streamer};
@@ -263,29 +263,21 @@ fn pack_primary_at(
     }
     let groups = group_starts.len();
 
-    let zstd_err = |e: std::io::Error| Error::Zstd(e.to_string());
-    let mut compressor = zstd::bulk::Compressor::new(level).map_err(zstd_err)?;
-    // Each frame checks itself on decode, so a reader of one group need
-    // not hash the whole chunk.
-    compressor.include_checksum(true).map_err(zstd_err)?;
-    let mut payload = compressor
-        .compress(&serialized[..tree.values_start])
-        .map_err(zstd_err)?;
-    let mut group_frames = Vec::with_capacity(groups + 1);
     let mut value_byte_starts = Vec::with_capacity(groups + 1);
-    for g in 0..groups {
-        let first = value_start(group_starts[g]);
-        let last = value_start(group_starts.get(g + 1).copied().unwrap_or(tree.count));
-        group_frames.push(payload.len() as u64);
-        value_byte_starts.push((first - tree.values_start) as u64);
-        payload.extend_from_slice(
-            &compressor
-                .compress(&serialized[first..last])
-                .map_err(zstd_err)?,
-        );
+    for &first in &group_starts {
+        value_byte_starts.push((value_start(first) - tree.values_start) as u64);
     }
-    group_frames.push(payload.len() as u64);
     value_byte_starts.push((end - tree.values_start) as u64);
+    let values = &serialized[tree.values_start..];
+    let group_values = value_byte_starts
+        .windows(2)
+        .map(|w| &values[w[0] as usize..w[1] as usize]);
+    // The tree is a frame of its own, before the groups'.
+    let (payload, mut group_frames) = crate::high_index::checksummed_frames(
+        std::iter::once(&serialized[..tree.values_start]).chain(group_values),
+        level,
+    )?;
+    group_frames.remove(0);
 
     let index = PrimaryIndex {
         key_count,
@@ -371,40 +363,11 @@ struct Framed<'a> {
     groups: Vec<OnceCell<Group>>,
 }
 
-thread_local! {
-    // A zstd context is about a hundred kilobytes: one per thread serves
-    // every frame that thread decodes, instead of one per decode or per
-    // open file.
-    static DECOMPRESSOR: RefCell<Option<zstd::bulk::Decompressor<'static>>> =
-        const { RefCell::new(None) };
-}
-
 /// Decode one checksummed frame into `out` (at most `at_most` bytes) with
 /// this thread's zstd context.
 fn decode_frame(frame: &[u8], out: &mut Vec<u8>, at_most: usize, what: &str) -> Result<(), Error> {
-    decode_checked(frame, out, at_most)?.map_err(|e| corrupt(format!("{what} frame {e}")))
-}
-
-/// [`crate::high_index::decode_checked_frame`] with this thread's zstd
-/// context, shared by every framed chunk this thread decodes: the outer
-/// error is a context that could not be made, the inner one what is wrong
-/// with the frame.
-pub(crate) fn decode_checked(
-    frame: &[u8],
-    out: &mut Vec<u8>,
-    at_most: usize,
-) -> Result<Result<(), String>, Error> {
-    DECOMPRESSOR.with(|cell| {
-        let mut slot = cell.borrow_mut();
-        let zstd = match &mut *slot {
-            Some(zstd) => zstd,
-            None => slot
-                .insert(zstd::bulk::Decompressor::new().map_err(|e| Error::Zstd(e.to_string()))?),
-        };
-        Ok(crate::high_index::decode_checked_frame(
-            zstd, frame, out, at_most,
-        ))
-    })
+    crate::high_index::decode_checked(frame, out, at_most)?
+        .map_err(|e| corrupt(format!("{what} frame {e}")))
 }
 
 fn corrupt(what: String) -> Error {

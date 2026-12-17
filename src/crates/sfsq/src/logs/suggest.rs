@@ -44,7 +44,7 @@ use std::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::fileset::{FileDesc, FileSource, Selection, select_newest};
-use super::filter::Level;
+use super::filter::level_value_name;
 use super::open;
 use super::workers::{Job, Pool, Taken, Units, lock, panic_message};
 use crate::suggest::{Bounded, Clock, ValueScan, scan_dictionary, scan_values};
@@ -63,14 +63,8 @@ pub struct SuggestedValue {
 /// the six levels in their order, then `unknown`. No file is read.
 pub fn suggest_levels(term: &str) -> Vec<&'static str> {
     let matcher = sfst::ContainsMatcher::new(term);
-    let mut names = Vec::with_capacity(Level::ALL.len() + 1);
-    for level in Level::ALL {
-        names.push(level.name());
-    }
-    names.push("unknown");
-
     let mut out = Vec::new();
-    for name in names {
+    for name in (0..).map_while(level_value_name) {
         if matcher.as_ref().is_none_or(|m| m.is_match(name.as_bytes())) {
             out.push(name);
         }
@@ -440,8 +434,7 @@ fn read_file(
         // Once the list is full the rest of this file is read whole: a
         // later part may hold values that rank before listed ones.
         clock.armed = may_stop && !set.truncated;
-        let opened = open::try_open(&part.source)
-            .map_err(|e| format!("{}: cannot open: {e}", describe()))?;
+        let opened = open::try_open_described(&part.source, describe)?;
         let contents = opened
             .read()
             .map_err(|e| format!("{}: cannot read: {e}", describe()))?;

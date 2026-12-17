@@ -52,32 +52,6 @@ fn high_field_arena_round_trips() {
     assert_eq!(decoded.masks, vec![0b0000_0001, 0b0000_0011, 0b1000_0000]);
 }
 
-/// The stream-batch fixed-width arena (`StreamBatch`, the `SB{i}` chunk
-/// body) round-trips through bincode and its rows read back after
-/// `rebuild_offsets`. `KvId(70_000)` pins the fixed 4-byte little-endian
-/// stride (a value past two bytes); the empty and single-id rows pin the
-/// row-length extremes.
-#[test]
-fn stream_batch_arena_round_trips() {
-    use crate::KvId;
-    let rows = vec![vec![KvId(0), KvId(1), KvId(70_000)], vec![], vec![KvId(5)]];
-    let batch = crate::StreamBatch::for_write(&rows);
-
-    let bytes = bincode::serde::encode_to_vec(&batch, bincode::config::standard()).unwrap();
-    let (mut decoded, _): (crate::StreamBatch, _) =
-        bincode::serde::decode_from_slice(&bytes, bincode::config::standard()).unwrap();
-    assert!(decoded.rebuild_offsets(), "consistent chunk rebuilds");
-
-    assert_eq!(decoded, batch);
-    assert_eq!(decoded.num_rows(), 3);
-    assert_eq!(
-        decoded.row(0).collect::<Vec<_>>(),
-        vec![KvId(0), KvId(1), KvId(70_000)]
-    );
-    assert!(decoded.row(1).next().is_none());
-    assert_eq!(decoded.row(2).collect::<Vec<_>>(), vec![KvId(5)]);
-}
-
 /// `#[serde(with = "serde_bytes")]` on the blob fields changes only the
 /// decode path (one bulk copy vs serde's per-byte seq loop), never the
 /// on-disk bytes: under bincode both paths encode `[varint len][raw
@@ -559,8 +533,7 @@ fn inconsistent_arenas_fail_the_offset_rebuild() {
     use crate::KvId;
     let batch = crate::StreamBatch::for_write(&[vec![KvId(1)], vec![KvId(2)]]);
     let bytes = bincode::serde::encode_to_vec(&batch, bincode::config::standard()).unwrap();
-    let (mut decoded, _): (crate::StreamBatch, _) =
-        bincode::serde::decode_from_slice(&bytes, bincode::config::standard()).unwrap();
+    let mut decoded = crate::StreamBatch::decode(bytes).unwrap();
     decoded.row_lens[0] = 7;
     assert!(!decoded.rebuild_offsets(), "length mismatch is corruption");
     decoded.row_lens[0] = u32::MAX;
