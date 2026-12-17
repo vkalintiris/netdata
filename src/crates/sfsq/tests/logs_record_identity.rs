@@ -14,9 +14,6 @@
 //!   identity again leads to the same record;
 //! - many records of one nanosecond, written in many frames and spread over
 //!   several chunks and the tail, keep distinct identities in arrival order;
-//! - paging by identity, in both directions, over two files whose stages
-//!   change between pages (more chunks indexed, then sealed), returns every
-//!   record once, in identity order;
 //! - two files with the same sequence number from different process
 //!   instances give different identities.
 
@@ -29,7 +26,7 @@ use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
 use opentelemetry_proto::tonic::common::v1::{AnyValue, KeyValue, any_value::Value};
 use opentelemetry_proto::tonic::logs::v1::{LogRecord, ResourceLogs, ScopeLogs};
 use opentelemetry_proto::tonic::resource::v1::Resource;
-use sfsq::logs::{Direction, FileRows, PartTimes, RecordId, RowAt, WalScan};
+use sfsq::logs::{FileRows, PartTimes, RecordId, RowAt, WalScan};
 use sfst::IndexReader;
 
 const NS: i64 = 1_000_000_000;
@@ -533,150 +530,4 @@ fn same_sequence_from_two_instances_gives_two_identities() {
     assert_ne!(id_a.encode(), id_b.encode());
     assert_eq!(read_a.rows().locate(&id_b).unwrap(), None);
     assert_eq!(read_b.rows().locate(&id_a).unwrap(), None);
-}
-
-/// The next page after `anchor` (exclusive) over `files`: identities and
-/// record numbers, in page order. A file whose bounds lie wholly on the
-/// anchor's side is not read.
-fn page(
-    files: &[(&Read, &sfst::Summary)],
-    anchor: Option<RecordId>,
-    direction: Direction,
-    limit: usize,
-) -> Vec<(RecordId, u32)> {
-    let mut candidates: Vec<(RecordId, usize)> = Vec::new();
-    for (f, (read, summary)) in files.iter().enumerate() {
-        let bounds = RecordId::bounds(read.file, summary).unwrap();
-        if let Some(anchor) = anchor {
-            let beyond = match direction {
-                Direction::Forward => *bounds.end() <= anchor,
-                Direction::Backward => *bounds.start() >= anchor,
-            };
-            if beyond {
-                continue;
-            }
-        }
-
-        let rows = read.rows();
-        for (part, stored) in read.parts.iter().enumerate() {
-            match stored {
-                Part::Indexed { times, .. } => {
-                    let len = times.len() as u32;
-                    let positions = match anchor {
-                        None => 0..len,
-                        Some(anchor) => {
-                            let around = rows.around(part, &anchor).unwrap().unwrap();
-                            match direction {
-                                Direction::Forward => around.end..len,
-                                Direction::Backward => 0..around.start,
-                            }
-                        }
-                    };
-                    for position in positions {
-                        let id = rows.id(RowAt { part, position }).unwrap().unwrap();
-                        candidates.push((id, f));
-                    }
-                }
-                Part::Tail { .. } => {
-                    for id in rows.part_ids(part).unwrap().unwrap() {
-                        let wanted = match (anchor, direction) {
-                            (None, _) => true,
-                            (Some(anchor), Direction::Forward) => id > anchor,
-                            (Some(anchor), Direction::Backward) => id < anchor,
-                        };
-                        if wanted {
-                            candidates.push((id, f));
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    candidates.sort();
-    if direction == Direction::Backward {
-        candidates.reverse();
-    }
-    candidates.truncate(limit);
-
-    // The page's rows, fetched one by one from their identities.
-    let mut page = Vec::new();
-    for (id, f) in candidates {
-        let read = files[f].0;
-        let at = read.rows().locate(&id).unwrap().unwrap();
-        page.push((id, read.number(at)));
-    }
-    page
-}
-
-#[test]
-fn paging_by_identity_returns_every_row_once_while_files_change_stage() {
-    let dir = tempfile::tempdir().unwrap();
-    let a = write_wal(&dir.path().join("a"), 0xa1, &frames(4));
-    let b = write_wal(&dir.path().join("b"), 0xb2, &frames(5));
-    assert_eq!(a.file.seq, b.file.seq);
-
-    // The stages a WAL goes through: all tail, one more chunk indexed at a
-    // time, then sealed.
-    let stages = |wal: &Wal| {
-        let all = wal.frame_ends.len();
-        let mut stages = Vec::new();
-        for chunks in 0..=12 {
-            stages.push(Stage::Active {
-                frames: all,
-                chunks,
-            });
-        }
-        stages.push(Stage::Sealed);
-        stages
-    };
-    let (stages_a, stages_b) = (stages(&a), stages(&b));
-    let sealed_summary = |wal: &Wal| {
-        let sfst_path = dir.path().join(format!("{}.summary.sfst", wal.file));
-        ng_index::index_logs_file(&wal.path, &sfst_path, &ng_index::Metrics::new())
-            .unwrap()
-            .0
-    };
-    let (summary_a, summary_b) = (sealed_summary(&a), sealed_summary(&b));
-
-    let mut expected: Vec<(RecordId, u32)> = Vec::new();
-    for wal in [&a, &b] {
-        for (n, id) in wal.expected(wal.times.len()) {
-            expected.push((id, n));
-        }
-    }
-    expected.sort();
-    let mut expected_backward = expected.clone();
-    expected_backward.reverse();
-    let expected = BTreeMap::from([("forward", expected), ("backward", expected_backward)]);
-
-    let mut walked = BTreeMap::new();
-    for (name, direction) in [
-        ("forward", Direction::Forward),
-        ("backward", Direction::Backward),
-    ] {
-        let mut rows: Vec<(RecordId, u32)> = Vec::new();
-        let mut anchor = None;
-        for p in 0.. {
-            // The two files move through their stages at different paces,
-            // so the walk crosses every transition inside the run of `T0`.
-            let stage_a = stages_a[(p / 4).min(stages_a.len() - 1)];
-            let stage_b = stages_b[(p / 6).min(stages_b.len() - 1)];
-            let read_a = read(&a, stage_a, dir.path());
-            let read_b = read(&b, stage_b, dir.path());
-            let next = page(
-                &[(&read_a, &summary_a), (&read_b, &summary_b)],
-                anchor,
-                direction,
-                9,
-            );
-            let Some(&(last, _)) = next.last() else {
-                break;
-            };
-            anchor = Some(last);
-            rows.extend(next);
-        }
-        walked.insert(name, rows);
-    }
-    assert_eq!(walked, expected);
 }

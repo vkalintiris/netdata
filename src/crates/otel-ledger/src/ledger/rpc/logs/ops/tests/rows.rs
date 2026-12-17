@@ -604,7 +604,7 @@ async fn next_alone_continues_through_a_crowded_second() {
 // (decision Q-D27).
 #[tokio::test]
 async fn with_no_budget_a_crowded_second_is_read_whole_by_one_call() {
-    let files = sfsq::logs::RowsWalk::wave_size() * 2 + 1;
+    let files = sfsq::logs::worker_threads() * 2 + 1;
     let mut tr = registries();
     for k in 0..files {
         let records = vec![

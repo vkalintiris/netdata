@@ -622,6 +622,26 @@ impl<'a> ChunkReader<'a> {
             .map(Some)
     }
 
+    /// Visit every key of the high-card field `index`: a framed dictionary
+    /// a block at a time, any other decoded whole as one block, neither
+    /// deserialized into a [`HighField`]. `visit` takes the ordinal of the
+    /// block's first key, its keys laid end to end, their offsets in them
+    /// (one more than the keys) and their masks.
+    pub(crate) fn for_each_high_block(
+        &self,
+        index: u16,
+        mut visit: impl FnMut(u32, &[u8], &[u32], &[u8]),
+    ) -> Result<(), Error> {
+        match self.high_field_dict(index)? {
+            Some(dict) => dict.for_each_block(visit),
+            None => {
+                let keys = self.high_field_keys(index)?;
+                visit(0, keys.keys_blob(), keys.offsets(), keys.masks());
+                Ok(())
+            }
+        }
+    }
+
     // ── Per-log timestamps ───────────────────────────────────────────
 
     /// Decompress and deserialize the per-log timestamps chunk.

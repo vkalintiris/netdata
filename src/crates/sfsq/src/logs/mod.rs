@@ -104,10 +104,10 @@ pub use crate::suggest::DISPLAY_MAX_BYTES;
 pub use aggregate::LogsShard;
 pub use cursor::{Cursor, Part};
 pub use engine::{LogSource, SfstCandidate, Source, WalTail, run};
-pub use fields::{FieldsError, FieldsTally, TalliedField, read_fields, tally_fields};
+pub use fields::{FieldsError, FieldsTally, TalliedField, tally_fields};
 pub use fileset::{
-    FileDesc, FileField, FileKind, FileSource, IndexedPart, ReadFieldsError, Remaining, Selection,
-    TailPart, files_for_budget, select_newest,
+    FileDesc, FileKind, FileSource, IndexedPart, ReadFieldsError, Remaining, Selection, TailPart,
+    files_for_budget, select_newest,
 };
 pub use filter::{
     Answered, At, Condition, ConditionMatch, FilterError, FilterErrorCode, FilterEvalError,

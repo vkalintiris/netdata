@@ -68,12 +68,11 @@ pub(super) struct Candidates {
     pub(super) rows: RowSource,
 }
 
-/// Evaluate one source; with `page` also its page candidates. Every
-/// failure is logged and degrades only the part it hits (see [`sfst`] and
-/// [`tail`]).
-pub(super) fn source(source: &LogSource, query: &LogsQuery, page: Option<&PageWork>) -> Evaluated {
+/// Evaluate one source and its page candidates. Every failure is logged
+/// and degrades only the part it hits (see [`sfst`] and [`tail`]).
+pub(super) fn source(source: &LogSource, query: &LogsQuery, page: &PageWork) -> Evaluated {
     match source {
-        LogSource::Sfst(candidate) => sfst(candidate, query, page),
+        LogSource::Sfst(candidate) => sfst(candidate, query, Some(page)),
         LogSource::Tail(wal_tail) => tail(wal_tail, query, page),
     }
 }
@@ -269,7 +268,7 @@ fn sfst_candidates(
 /// the page if one makes it. A scan that fails contributes nothing; a
 /// failure computing the candidates skips them. A tail has no summary to
 /// place it in time, so only the no-match rule applies to it.
-fn tail(tail: &WalTail, query: &LogsQuery, page: Option<&PageWork>) -> Evaluated {
+fn tail(tail: &WalTail, query: &LogsQuery, work: &PageWork) -> Evaluated {
     let scan = match WalScan::scan_flattened_range(&tail.path, tail.range) {
         Ok(scan) => scan,
         Err(e) => {
@@ -284,9 +283,6 @@ fn tail(tail: &WalTail, query: &LogsQuery, page: Option<&PageWork>) -> Evaluated
     };
     let shard = scan.evaluate(query);
 
-    let Some(work) = page else {
-        return Evaluated { shard, page: None };
-    };
     if shard.matched == 0 {
         return Evaluated { shard, page: None };
     }

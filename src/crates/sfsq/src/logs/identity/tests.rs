@@ -114,38 +114,6 @@ fn order_is_time_then_file_then_rank() {
     );
 }
 
-#[test]
-fn bounds_cover_the_file_seconds() {
-    let f = file(7, 1);
-    let summary = |min, max, count| sfst::Summary {
-        min_timestamp_s: min,
-        max_timestamp_s: max,
-        record_count: count,
-        content_meta: Vec::new(),
-    };
-    let cases: BTreeMap<&str, (sfst::Summary, Option<RangeInclusive<RecordId>>)> =
-        BTreeMap::from([
-            (
-                "one second",
-                (
-                    summary(5, 5, 3),
-                    Some(id(5_000_000_000, f, 0)..=id(5_999_999_999, f, u32::MAX)),
-                ),
-            ),
-            (
-                "a range",
-                (
-                    summary(5, 9, 3),
-                    Some(id(5_000_000_000, f, 0)..=id(9_999_999_999, f, u32::MAX)),
-                ),
-            ),
-            ("no rows", (summary(5, 9, 0), None)),
-        ]);
-    for (name, (summary, expected)) in cases {
-        assert_eq!(RecordId::bounds(f, &summary), expected, "{name}");
-    }
-}
-
 /// The times of an indexed part as a reader holds them: whole, or in blocks
 /// of `blocks` rows.
 fn column(times: &[i64], blocks: Option<u32>) -> sfst::TimeColumn {
@@ -252,46 +220,5 @@ fn locate_misses_what_the_file_does_not_hold() {
         for at in missing {
             assert_eq!(rows.id(at).unwrap(), None, "{layout:?} {at:?}");
         }
-    }
-}
-
-#[test]
-fn around_splits_an_indexed_part_at_the_anchor() {
-    // File `f` sorts between `lower` and `higher`.
-    let (lower, f, higher) = (file(6, 1), file(7, 1), file(8, 1));
-    let (chunk0, chunk1, tail) = ([5, 10, 10], [10, 10, 10, 12], [10]);
-    // Chunk 1 holds ranks 2, 3 and 4 of time 10, at positions 0 to 2.
-    let cases: BTreeMap<&str, (RecordId, Range<u32>)> = BTreeMap::from([
-        ("rank in an earlier chunk", (id(10, f, 1), 0..0)),
-        ("first rank of the chunk", (id(10, f, 2), 0..1)),
-        ("middle rank", (id(10, f, 3), 1..2)),
-        ("last rank of the chunk", (id(10, f, 4), 2..3)),
-        ("rank in the tail", (id(10, f, 5), 3..3)),
-        ("earlier time", (id(7, f, 0), 0..0)),
-        ("later time", (id(11, f, 0), 3..3)),
-        ("after the last row", (id(13, f, 0), 4..4)),
-        ("same time, lower file", (id(10, lower, 9), 0..0)),
-        ("same time, higher file", (id(10, higher, 0), 3..3)),
-    ]);
-    for layout in LAYOUTS {
-        let (c0, c1) = (column(&chunk0, layout), column(&chunk1, layout));
-        let rows = wal_rows(f, &c0, &c1, &tail);
-        for (name, (anchor, expected)) in &cases {
-            assert_eq!(
-                rows.around(1, anchor).unwrap(),
-                Some(expected.clone()),
-                "{layout:?} {name}"
-            );
-        }
-        assert_eq!(
-            rows.around(2, &id(10, f, 5)).unwrap(),
-            None,
-            "{layout:?} tail"
-        );
-        assert_eq!(
-            rows.around(3, &id(10, f, 5)).unwrap(),
-            None,
-            "{layout:?} no such part"
-        );
     }
 }

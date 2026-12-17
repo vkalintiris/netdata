@@ -142,7 +142,7 @@ pub enum FilterEvalError {
     #[error(transparent)]
     Index(#[from] sfst::Error),
     /// A condition on `trace_id` or `span_id` over a tail scan made without
-    /// its ids ([`WalScan::scan_flattened_range_with_ids`]).
+    /// its ids ([`WalScan::scan_flattened_range_file`]).
     #[error("the tail scan did not keep the trace and span ids")]
     NoIds,
 }
@@ -496,13 +496,7 @@ fn resolve_indexed(
             (Primitive::TraceIds(ids), None) => {
                 vec![reader.compile_trace_ids(ids, range)?.into_positions()]
             }
-            (Primitive::LevelClasses { field }, None) => {
-                let mut classify = |value: &[u8]| level_class(field, value);
-                let classes = reader.classify_values(field, Level::ALL.len(), &mut classify)?;
-                let mut sets = classes.classes;
-                sets.push(classes.presence);
-                sets
-            }
+            (Primitive::LevelClasses { field }, None) => level_classes_indexed(reader, field)?,
             _ => unreachable!("every other primitive is a trace plan"),
         };
         sets.push(resolved);
@@ -735,13 +729,22 @@ pub(in crate::logs) fn level_sets_indexed(
 ) -> Result<Vec<sfst::PositionSet>, FilterEvalError> {
     let mut classes = Vec::with_capacity(2);
     for field in [SEVERITY_NUMBER, SEVERITY_TEXT] {
-        let mut classify = |value: &[u8]| level_class(field, value);
-        let found = reader.classify_values(field, Level::ALL.len(), &mut classify)?;
-        let mut sets = found.classes;
-        sets.push(found.presence);
-        classes.push(sets);
+        classes.push(level_classes_indexed(reader, field)?);
     }
     Ok(level_sets(scope, &classes[0], &classes[1]))
+}
+
+/// The positions of an indexed part per level class of the severity
+/// `field`, then those that have the field at all.
+fn level_classes_indexed(
+    reader: &sfst::IndexReader<'_>,
+    field: &str,
+) -> Result<Vec<sfst::PositionSet>, sfst::Error> {
+    let mut classify = |value: &[u8]| level_class(field, value);
+    let found = reader.classify_values(field, Level::ALL.len(), &mut classify)?;
+    let mut sets = found.classes;
+    sets.push(found.presence);
+    Ok(sets)
 }
 
 /// [`level_sets_indexed`] for a tail scan.

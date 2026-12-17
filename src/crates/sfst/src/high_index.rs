@@ -12,7 +12,7 @@
 //! length prefix is a tiny frame of its own, so a block's three frames hold
 //! that block's data and nothing else.
 
-use std::ops::ControlFlow;
+use std::cell::RefCell;
 
 use serde::{Deserialize, Serialize};
 
@@ -238,18 +238,7 @@ fn frame_high_field(
         pieces.push(take(starts[b + 1] - starts[b]));
     }
 
-    let zstd_err = |e: std::io::Error| Error::Zstd(e.to_string());
-    let mut compressor = zstd::bulk::Compressor::new(level).map_err(zstd_err)?;
-    // Each frame checks itself on decode, so a reader of one block need
-    // not hash the whole chunk.
-    compressor.include_checksum(true).map_err(zstd_err)?;
-    let mut payload = Vec::new();
-    let mut offsets = Vec::with_capacity(pieces.len() + 1);
-    for piece in &pieces {
-        offsets.push(payload.len() as u64);
-        payload.extend_from_slice(&compressor.compress(piece).map_err(zstd_err)?);
-    }
-    offsets.push(payload.len() as u64);
+    let (payload, offsets) = checksummed_frames(pieces, level)?;
 
     // pieces: [keys prefix][keys × blocks][count][lens × blocks][count][masks × blocks]
     let keys_frames = offsets[1..blocks + 2].to_vec();
@@ -349,36 +338,73 @@ impl DictBlock {
     }
 }
 
-/// The zstd context and scratch space block decodes reuse.
+/// The scratch space block decodes reuse.
+#[derive(Default)]
 pub(crate) struct BlockDecoder {
-    zstd: zstd::bulk::Decompressor<'static>,
     lens_bytes: Vec<u8>,
     lens: Vec<u32>,
 }
 
-impl BlockDecoder {
-    pub(crate) fn new() -> Result<Self, Error> {
-        Ok(Self {
-            zstd: zstd::bulk::Decompressor::new().map_err(|e| Error::Zstd(e.to_string()))?,
-            lens_bytes: Vec::new(),
-            lens: Vec::new(),
-        })
-    }
+/// Decode `frame` into `out`, verifying the frame's content checksum.
+/// The decoder writes into `out`'s capacity only, reserved for `at_most`
+/// bytes, so a frame that claims more fails instead of allocating what it
+/// claims; callers check the length.
+fn decode_frame(frame: &[u8], out: &mut Vec<u8>, at_most: usize, what: &str) -> Result<(), Error> {
+    decode_checked(frame, out, at_most)?.map_err(|e| corrupt(format!("{what} frame {e}")))
+}
 
-    /// Decode `frame` into `out`, verifying the frame's content checksum.
-    /// The decoder writes into `out`'s capacity only, reserved here for
-    /// `at_most` bytes, so a frame that claims more fails instead of
-    /// allocating what it claims; callers check the length.
-    fn frame(
-        &mut self,
-        frame: &[u8],
-        out: &mut Vec<u8>,
-        at_most: usize,
-        what: &str,
-    ) -> Result<(), Error> {
-        decode_checked_frame(&mut self.zstd, frame, out, at_most)
-            .map_err(|e| corrupt(format!("{what} frame {e}")))
+/// Compress each of `pieces` as a zstd frame of its own, end to end: the
+/// payload, and the offset of each frame then the payload's end. Every
+/// frame carries its content checksum: a framed payload is not hashed as a
+/// chunk, so [`decode_checked`] refuses a frame without one.
+pub(crate) fn checksummed_frames<'p>(
+    pieces: impl IntoIterator<Item = &'p [u8]>,
+    level: i32,
+) -> Result<(Vec<u8>, Vec<u64>), Error> {
+    let pieces = pieces.into_iter();
+    let zstd_err = |e: std::io::Error| Error::Zstd(e.to_string());
+    let mut compressor = zstd::bulk::Compressor::new(level).map_err(zstd_err)?;
+    compressor.include_checksum(true).map_err(zstd_err)?;
+    let mut payload = Vec::new();
+    let mut offsets = Vec::with_capacity(pieces.size_hint().0 + 1);
+    for piece in pieces {
+        offsets.push(payload.len() as u64);
+        let frame = compressor.compress(piece).map_err(zstd_err)?;
+        if payload.is_empty() {
+            payload = frame;
+        } else {
+            payload.extend_from_slice(&frame);
+        }
     }
+    offsets.push(payload.len() as u64);
+    Ok((payload, offsets))
+}
+
+thread_local! {
+    // A zstd context is about a hundred kilobytes: one per thread serves
+    // every frame that thread decodes, instead of one per decode or per
+    // open file.
+    static DECOMPRESSOR: RefCell<Option<zstd::bulk::Decompressor<'static>>> =
+        const { RefCell::new(None) };
+}
+
+/// [`decode_checked_frame`] with this thread's zstd context, shared by
+/// every framed chunk this thread decodes: the outer error is a context
+/// that could not be made, the inner one what is wrong with the frame.
+pub(crate) fn decode_checked(
+    frame: &[u8],
+    out: &mut Vec<u8>,
+    at_most: usize,
+) -> Result<Result<(), String>, Error> {
+    DECOMPRESSOR.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let zstd = match &mut *slot {
+            Some(zstd) => zstd,
+            None => slot
+                .insert(zstd::bulk::Decompressor::new().map_err(|e| Error::Zstd(e.to_string()))?),
+        };
+        Ok(decode_checked_frame(zstd, frame, out, at_most))
+    })
 }
 
 /// The most bytes a zstd frame of `len` bytes can decode to: a block takes
@@ -396,7 +422,7 @@ fn frame_capacity(len: usize) -> usize {
 /// output arrives. Up to that, the decoder writes into `out`'s capacity
 /// only, so a frame that claims more fails; callers check the length. The
 /// error completes a sentence that starts with the frame's name.
-pub(crate) fn decode_checked_frame(
+fn decode_checked_frame(
     zstd: &mut zstd::bulk::Decompressor<'static>,
     frame: &[u8],
     out: &mut Vec<u8>,
@@ -629,7 +655,7 @@ impl<'a> FramedDict<'a> {
             usize::try_from(self.index.key_byte_starts[b + 1] - self.index.key_byte_starts[b])
                 .map_err(|_| corrupt("block key bytes".into()))?;
 
-        dec.frame(
+        decode_frame(
             Self::frame(payload, &self.index.keys_frames, b)?,
             &mut out.keys,
             key_bytes,
@@ -638,15 +664,12 @@ impl<'a> FramedDict<'a> {
         if out.keys.len() != key_bytes {
             return Err(corrupt("a block's keys disagree with the index".into()));
         }
-        let mut lens_bytes = std::mem::take(&mut dec.lens_bytes);
-        let lens = dec.frame(
+        decode_frame(
             Self::frame(payload, &self.index.lens_frames, b)?,
-            &mut lens_bytes,
+            &mut dec.lens_bytes,
             count * 5,
             "key lengths",
-        );
-        dec.lens_bytes = lens_bytes;
-        lens?;
+        )?;
         dec.lens.clear();
         if decode_lens(&dec.lens_bytes, &mut dec.lens).is_none() || dec.lens.len() != count {
             return Err(corrupt(
@@ -668,7 +691,7 @@ impl<'a> FramedDict<'a> {
             ));
         }
         if with_masks {
-            dec.frame(
+            decode_frame(
                 Self::frame(payload, &self.index.masks_frames, b)?,
                 &mut out.masks,
                 count,
@@ -743,33 +766,11 @@ impl<'a> FramedDict<'a> {
     ) -> Result<(), Error> {
         // A walk reads every frame: the payload is read at once.
         let payload = chunk_file::Bytes::Slice(self.payload.read()?);
-        let mut dec = BlockDecoder::new()?;
+        let mut dec = BlockDecoder::default();
         let mut block = DictBlock::default();
         for b in 0..self.num_blocks() {
             self.decode_block_in(payload, b, &mut dec, &mut block, true)?;
             visit(block.first, &block.keys, &block.offsets, &block.masks);
-        }
-        Ok(())
-    }
-
-    /// Visit every key with its ordinal and mask, in order, one block at a
-    /// time. `visit` breaks to stop early.
-    pub(crate) fn for_each(
-        &self,
-        mut visit: impl FnMut(u32, &[u8], u8) -> ControlFlow<()>,
-    ) -> Result<(), Error> {
-        // A walk reads every frame: the payload is read at once rather than
-        // a frame at a time.
-        let payload = chunk_file::Bytes::Slice(self.payload.read()?);
-        let mut dec = BlockDecoder::new()?;
-        let mut block = DictBlock::default();
-        for b in 0..self.num_blocks() {
-            self.decode_block_in(payload, b, &mut dec, &mut block, true)?;
-            for i in 0..block.len() {
-                if visit(block.first + i as u32, block.key(i), block.masks[i]).is_break() {
-                    return Ok(());
-                }
-            }
         }
         Ok(())
     }

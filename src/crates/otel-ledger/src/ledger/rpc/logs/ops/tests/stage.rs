@@ -171,12 +171,38 @@ async fn a_tail_opened_by_a_call_reads_after_its_file_is_unlinked() {
         .open(&set, &[wal], RemotePolicy::Skip, &CancellationToken::new())
         .await
         .unwrap();
-    let before = sfsq::logs::read_fields(&opened.files[0].1).unwrap();
+    // `tally_fields` takes its sources: each read gets a copy that shares
+    // the held tail file.
+    let names = |s: &sfsq::logs::FileSource| {
+        let copy = sfsq::logs::FileSource {
+            file: s.file.clone(),
+            indexed: s
+                .indexed
+                .iter()
+                .map(|p| sfsq::logs::IndexedPart {
+                    summary: p.summary.clone(),
+                    source: p.source.clone(),
+                })
+                .collect(),
+            tail: s.tail.as_ref().map(|t| sfsq::logs::TailPart {
+                path: t.path.clone(),
+                range: t.range,
+                file: t.file.clone(),
+            }),
+        };
+        let tally =
+            sfsq::logs::tally_fields(vec![(0, 0, copy)], &CancellationToken::new()).unwrap();
+        assert_eq!(tally.failed, Vec::new());
+        let mut fields = tally.fields;
+        fields.sort_by(|a, b| a.name.cmp(&b.name));
+        fields
+    };
+    let before = names(&opened.files[0].1);
 
     seal_and_unlink(&mut *registries.write().await, &payments(), 3);
     let source = &opened.files[0].1;
     assert!(!source.tail.as_ref().unwrap().path.exists());
-    assert_eq!(sfsq::logs::read_fields(source).unwrap(), before);
+    assert_eq!(names(source), before);
     assert_eq!(
         source.tail.as_ref().unwrap().scan(true).unwrap().num_rows(),
         1

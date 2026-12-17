@@ -166,31 +166,16 @@ fn pack_timestamps_at(
     let serialized = bincode::serde::encode_to_vec(timestamps, bincode::config::standard())?;
     let prefix = varint_len(timestamps.len() as u64);
 
-    let zstd_err = |e: std::io::Error| Error::Zstd(e.to_string());
-    let mut compressor = zstd::bulk::Compressor::new(level).map_err(zstd_err)?;
-    // Each frame checks itself on decode, so a reader of one block need
-    // not hash the whole chunk.
-    compressor.include_checksum(true).map_err(zstd_err)?;
-    let mut payload = compressor
-        .compress(&serialized[..prefix])
-        .map_err(zstd_err)?;
     let blocks = timestamps.len().div_ceil(block_rows as usize);
     let mut first_times = Vec::with_capacity(blocks);
     let mut byte_starts = Vec::with_capacity(blocks + 1);
-    let mut frames = Vec::with_capacity(blocks + 1);
     let mut at = prefix;
     for block in timestamps.chunks(block_rows as usize) {
-        let start = at;
+        first_times.push(block[0]);
+        byte_starts.push((at - prefix) as u64);
         for &t in block {
             at += varint_len(zigzag(t));
         }
-        let bytes = serialized.get(start..at).ok_or_else(|| {
-            Error::WriterMisuse("timestamps do not serialize as the framing expects".into())
-        })?;
-        first_times.push(block[0]);
-        byte_starts.push((start - prefix) as u64);
-        frames.push(payload.len() as u64);
-        payload.extend_from_slice(&compressor.compress(bytes).map_err(zstd_err)?);
     }
     if at != serialized.len() {
         return Err(Error::WriterMisuse(
@@ -198,7 +183,16 @@ fn pack_timestamps_at(
         ));
     }
     byte_starts.push((at - prefix) as u64);
-    frames.push(payload.len() as u64);
+    let values = &serialized[prefix..];
+    let block_values = byte_starts
+        .windows(2)
+        .map(|w| &values[w[0] as usize..w[1] as usize]);
+    // The length prefix is a frame of its own, before the blocks'.
+    let (payload, mut frames) = crate::high_index::checksummed_frames(
+        std::iter::once(&serialized[..prefix]).chain(block_values),
+        level,
+    )?;
+    frames.remove(0);
 
     let index = TimeIndex {
         count,
@@ -453,7 +447,7 @@ impl Blocks {
         let start = b as u32 * index.block_rows;
         let rows = index.block_rows.min(index.count - start) as usize;
         let mut bytes = Vec::new();
-        crate::primary_index::decode_checked(frame, &mut bytes, size)?
+        crate::high_index::decode_checked(frame, &mut bytes, size)?
             .map_err(|e| corrupt(format!("block {b} frame {e}")))?;
         let times = (bytes.len() == size)
             .then(|| decode_times(&bytes, rows))
