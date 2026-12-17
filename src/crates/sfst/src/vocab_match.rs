@@ -54,7 +54,7 @@ impl ContainsMatcher {
 
     /// [`Self::new`] when its compiled program fits `size_limit` bytes (the
     /// regex crate's measure); `None` also when it does not.
-    pub(crate) fn within(term: &str, size_limit: usize) -> Option<Self> {
+    pub fn within(term: &str, size_limit: usize) -> Option<Self> {
         Self::build(term, Some(size_limit))
     }
 

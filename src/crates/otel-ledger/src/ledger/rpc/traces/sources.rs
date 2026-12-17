@@ -469,7 +469,7 @@ impl TracesSourceSupplier {
             // joins its indexing or indexes it. (seq, index) keys never
             // collide with logs because seqs are process-global (one
             // shared highwater).
-            let init = index_chunk(ng_index::index_traces_range, wal.path.clone(), *chunk);
+            let init = index_chunk(ng_index::index_traces_range, wal.path.clone(), *chunk, ());
             match self.chunk_cache.get_or_index(seq, chunk.index, init).await {
                 Ok(indexed) => chunks.push(ResolvedChunk {
                     index: chunk.index,

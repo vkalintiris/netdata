@@ -65,13 +65,16 @@ pub fn compile_pattern(src: &str) -> Result<regex::bytes::Regex, crate::Error> {
 }
 
 /// [`compile_pattern`] when the compiled program fits `size_limit` bytes
-/// (the regex crate's measure); `None` when it does not, or does not
-/// compile at all.
-pub(crate) fn compile_pattern_within(src: &str, size_limit: usize) -> Option<regex::bytes::Regex> {
+/// (the regex crate's measure, which [`compile_pattern`] holds to 10 MiB);
+/// an error when it does not, or does not compile at all.
+pub fn compile_pattern_within(
+    src: &str,
+    size_limit: usize,
+) -> Result<regex::bytes::Regex, crate::Error> {
     regex::bytes::RegexBuilder::new(&anchored(src))
         .size_limit(size_limit)
         .build()
-        .ok()
+        .map_err(|e| crate::Error::InvalidPattern(e.to_string()))
 }
 
 /// `src` full-value-anchored: the single place the anchoring is applied.

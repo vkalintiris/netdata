@@ -159,8 +159,7 @@ fn a_thread_keeps_little_after_compiling_large_matchers() {
     let large = resident_bytes().saturating_sub(before);
 
     let words = longest_kept(|n| {
-        crate::query::compile_pattern_within(&format!(r"\w{{{n}}}x99"), CACHED_PROGRAM_MAX)
-            .is_some()
+        crate::query::compile_pattern_within(&format!(r"\w{{{n}}}x99"), CACHED_PROGRAM_MAX).is_ok()
     });
     let letters = longest_kept(|n| {
         ContainsMatcher::within(&format!("99{}", "k".repeat(n * 64)), CACHED_PROGRAM_MAX).is_some()

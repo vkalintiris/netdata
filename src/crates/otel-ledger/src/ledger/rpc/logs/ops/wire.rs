@@ -103,7 +103,8 @@ pub(crate) const MAX_FILES_PER_CALL: usize = 65_536;
 // KiB besides (its issues name one file each, with a count):
 //
 // - rows: at most `max_bytes`, 8 MiB, counted as serialized; the first row
-//   alone is cut further until it fits.
+//   alone is cut further until it fits, its resource and scope with it, and
+//   given without its pairs when its keys alone do not (`too_large`).
 // - stats: 14.7 MiB with every count at its largest (20 digits) and every
 //   text escaped at six bytes a byte (the test
 //   `the_largest_stats_answer_fits_the_link`): with `by`, 2,000 buckets of
@@ -1384,8 +1385,10 @@ pub(crate) enum Issue {
     /// The file of a `rows` anchor is gone (retention); the page continued
     /// from the anchor's identity.
     AnchorGone { detail: String },
-    /// A `record` whose answer would pass [`RECORD_MAX_BYTES`] even with
-    /// every value cut to nothing: its keys alone are too many.
+    /// A `record` whose answer would pass [`RECORD_MAX_BYTES`], or the only
+    /// row of a page that would pass `max_bytes`, even with every value cut
+    /// to nothing: its keys alone are too many. The row is then given
+    /// without its pairs.
     TooLarge {
         /// The whole answer's size, as serialized.
         bytes: u64,
@@ -1432,6 +1435,11 @@ pub(crate) struct FieldsAnswer {
 /// A value on the wire: stored text, `None` for "no value".
 pub(crate) type WireValue = Option<String>;
 
+/// A value given cut (at 16 KiB, or shorter where the answer's bytes ask
+/// it): its key, its full length in bytes, and which of the key's values it
+/// is, from 0.
+pub(crate) type Cut = (String, u64, u32);
+
 /// One record of `rows` and `record` (design 2.3). Defined here for the
 /// steps that fill it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1468,9 +1476,8 @@ pub(crate) struct RowWire {
     /// The record's own fields as pairs, several for a field of several
     /// values.
     pub(crate) fields: Vec<(String, String)>,
-    /// Values cut at 16 KiB: the key and the full length in bytes.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub(crate) cut: Vec<(String, u64)>,
+    pub(crate) cut: Vec<Cut>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
