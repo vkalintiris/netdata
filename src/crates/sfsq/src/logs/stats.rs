@@ -703,14 +703,11 @@ struct TailCounts {
 }
 
 impl TailCounts {
-    /// Each value with a record, and its counts.
-    fn into_values(mut self) -> (Vec<(String, Vec<(usize, u64)>)>, Vec<u64>) {
-        let mut out = Vec::new();
-        for run in self.counts.chunk_by(|a, b| a.0 == b.0) {
-            let slots = run.iter().map(|&(_, slot, count)| (slot, count)).collect();
-            out.push((std::mem::take(&mut self.values[run[0].0]), slots));
-        }
-        (out, self.with_field)
+    /// The counts of each value that has a record, by value.
+    fn by_value(&self) -> impl Iterator<Item = (&str, &[(usize, usize, u64)])> {
+        self.counts
+            .chunk_by(|a, b| a.0 == b.0)
+            .map(|run| (self.values[run[0].0].as_str(), run))
     }
 }
 
@@ -840,14 +837,13 @@ pub(super) fn count_part(
                     add_without(&mut acc.null, first, &counts, &found_values.with_field);
                 }
                 Counted::Tail(found) => {
-                    let (values, with_field) = found.into_values();
-                    for (value, slots) in values {
-                        let series = acc.series.entry(value).or_default();
-                        for (slot, count) in slots {
+                    for (value, slots) in found.by_value() {
+                        let series = acc.series.entry(value.to_string()).or_default();
+                        for &(_, slot, count) in slots {
                             *series.entry(first + slot).or_insert(0) += count;
                         }
                     }
-                    add_without(&mut acc.null, first, &counts, &with_field);
+                    add_without(&mut acc.null, first, &counts, &found.with_field);
                 }
                 Counted::File(sfst::FieldCounts::Uncountable { .. }) => {
                     add_slots(&mut acc.uncounted, first, &counts);
@@ -899,12 +895,11 @@ pub(super) fn count_part(
             }
             Counted::Tail(found) => {
                 values.counted = true;
-                let (found, with_field) = found.into_values();
-                for (value, slots) in found {
-                    let count: u64 = slots.iter().map(|&(_, count)| count).sum();
-                    *values.counts.entry(value).or_insert(0) += count;
+                for (value, slots) in found.by_value() {
+                    let count: u64 = slots.iter().map(|&(_, _, count)| count).sum();
+                    *values.counts.entry(value.to_string()).or_insert(0) += count;
                 }
-                values.null += n - with_field[0];
+                values.null += n - found.with_field[0];
             }
             Counted::File(sfst::FieldCounts::Uncountable { distinct }) => {
                 values.uncounted_records += n;

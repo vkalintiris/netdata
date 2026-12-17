@@ -2,7 +2,7 @@
 //! WALs written by the shared fixtures.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use file_lifecycle::chunk::ChunkCache;
@@ -88,19 +88,20 @@ async fn indexed_chunks_carry_their_records_and_summary() {
 // chunk is being indexed gives its place back only when the indexing ends.
 #[tokio::test]
 async fn a_dropped_call_keeps_its_permit_while_the_indexing_runs() {
-    static GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     static STARTED: AtomicUsize = AtomicUsize::new(0);
+    static MAY_END: AtomicBool = AtomicBool::new(false);
     let (path, frames) = five_frame_wal(4).await;
     let end = frames.last().unwrap().end_offset;
     let chunk = WalPrefixes::new(3).chunks(4, &path, end).await.unwrap()[0];
 
     let permits = Arc::new(Semaphore::new(1));
     let permit = index_permit(&permits).await;
-    let closed = GATE.lock().unwrap();
     let call = tokio::spawn(index_chunk(
         |path, range| {
             STARTED.fetch_add(1, Ordering::SeqCst);
-            drop(GATE.lock().unwrap());
+            while !MAY_END.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
             ng_index::index_traces_range(path, range)
         },
         path,
@@ -113,10 +114,9 @@ async fn a_dropped_call_keeps_its_permit_while_the_indexing_runs() {
     call.abort();
     assert!(call.await.is_err_and(|e| e.is_cancelled()));
     assert_eq!(permits.available_permits(), 0);
-    drop(closed);
-    tokio::time::timeout(Duration::from_secs(10), index_permit(&permits))
-        .await
-        .expect("the place is free once the indexing ended");
+    MAY_END.store(true, Ordering::SeqCst);
+    let free = tokio::time::timeout(Duration::from_secs(10), index_permit(&permits)).await;
+    assert!(free.is_ok(), "the place is free once the indexing ended");
 }
 
 /// Whether chunk `index` of WAL `seq` is cached: chunk indexing that
