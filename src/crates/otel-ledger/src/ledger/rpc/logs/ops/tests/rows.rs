@@ -390,7 +390,7 @@ async fn a_page_ends_at_its_byte_budget_and_cuts_long_values() {
         }
     };
 
-    let cut = json!([["attributes.big", 20_000]]);
+    let cut = json!([["attributes.big", 20_000, 0]]);
     // 16 KiB of two-byte characters: 8,192 of them.
     let whole = vec![vec![
         (3, 16_384, cut.clone()),
@@ -758,4 +758,85 @@ async fn a_file_whose_rows_cannot_be_read_leaves_the_pages() {
             assert_eq!(issue, ("source_failed".to_string(), 1, true), "{direction}");
         }
     }
+}
+
+fn log_row(resource: Vec<(String, String)>, fields: Vec<(String, String)>) -> sfsq::logs::LogRow {
+    sfsq::logs::LogRow {
+        id: sfsq::logs::RecordId {
+            timestamp_ns: (T * NS) as i64,
+            file: file_id(&checkout(), 1),
+            rank: 0,
+        },
+        time_source: sfsq::logs::TimeSource::Record,
+        observed_ns: None,
+        trace_id: None,
+        span_id: None,
+        flags: None,
+        level: None,
+        resource,
+        scope: sfsq::logs::RowScope::default(),
+        severity_text: None,
+        severity_number: None,
+        event_name: None,
+        body: None,
+        fields,
+    }
+}
+
+// The page's bytes hold whatever its first row is: a resource of many long
+// values is cut with the row's own; a row whose keys alone pass them comes
+// without its pairs, and the page says so. The next rows wait for their page.
+#[test]
+fn a_first_row_never_passes_the_page_bytes() {
+    let max_bytes = 2 * 1024 * 1024;
+    let pairs = |key: usize, value: usize| {
+        let mut out = Vec::new();
+        for i in 0..250 {
+            out.push((format!("{i:0key$}"), "\u{1}".repeat(value)));
+        }
+        out
+    };
+    let after = log_row(Vec::new(), Vec::new());
+    for (name, key, value, whole) in [
+        ("a wide resource", 4, 16 * 1024, true),
+        ("keys alone", 20_000, 1, false),
+    ] {
+        let row = log_row(pairs(key, value), vec![("attributes.a".into(), "1".into())]);
+        let built = super::super::rows::build(&[row, after.clone()], max_bytes);
+        let bytes = serde_json::to_vec(&(&built.rows, &built.resources, &built.scopes))
+            .unwrap()
+            .len();
+        assert!(bytes <= max_bytes, "{name}: {bytes}");
+        assert_eq!(built.rows.len(), 1, "{name}");
+        assert_eq!(built.too_large.is_none(), whole, "{name}");
+        assert_eq!(built.resources[0].len(), if whole { 250 } else { 0 });
+        assert_eq!(built.rows[0].cut.len(), if whole { 250 } else { 0 });
+        // What the page leaves is used.
+        assert_eq!(bytes > max_bytes - 4096, whole, "{name}: {bytes}");
+    }
+}
+
+// Of several values of one key, the cut says which it cut.
+#[test]
+fn a_cut_names_the_value_it_cut() {
+    let long = "x".repeat(20_000);
+    let pair = |k: &str, v: &str| (k.to_string(), v.to_string());
+    let row = log_row(
+        vec![pair("a", &long)],
+        vec![
+            pair("attributes.tags", "short"),
+            pair("attributes.b", &long),
+            pair("attributes.tags", &long),
+            pair("attributes.tags", "last"),
+        ],
+    );
+    let built = super::super::rows::build(&[row], 2 * 1024 * 1024);
+    assert_eq!(
+        json!(built.rows[0].cut),
+        json!([
+            ["attributes.b", 20_000, 0],
+            ["attributes.tags", 20_000, 1],
+            ["resource.attributes.a", 20_000, 0],
+        ])
+    );
 }

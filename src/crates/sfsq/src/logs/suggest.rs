@@ -429,7 +429,7 @@ fn read_file(
     may_stop: bool,
     clock: &mut Clock,
 ) -> Result<bool, String> {
-    for part in &source.indexed {
+    for (i, part) in source.indexed.iter().enumerate() {
         let describe = || part.source.describe();
         // Once the list is full the rest of this file is read whole: a
         // later part may hold values that rank before listed ones.
@@ -444,10 +444,11 @@ fn read_file(
             offer(set, matcher, position, value)
         })
         .map_err(|e| format!("{}: {e}", describe()))?;
-        // A part stopped once the list is full lost nothing: its values
-        // come in byte order, so the rest rank after every listed one.
+        // The first part stopped once the list is full lost nothing: its
+        // values come in byte order, so the rest rank after every listed
+        // one. A later part's may rank before the values of those read.
         if let ValueScan::Interrupted = scan
-            && !set.truncated
+            && !(i == 0 && set.truncated)
         {
             return Ok(false);
         }
@@ -463,7 +464,7 @@ fn read_file(
             let values = values.into_iter().map(str::as_bytes);
             let scan = scan_values(values, clock, |value| offer(set, matcher, position, value));
             if let ValueScan::Interrupted = scan
-                && !set.truncated
+                && !(source.indexed.is_empty() && set.truncated)
             {
                 return Ok(false);
             }

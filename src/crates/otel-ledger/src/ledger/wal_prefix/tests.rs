@@ -74,7 +74,7 @@ async fn indexed_chunks_carry_their_records_and_summary() {
     let (path, frames) = five_frame_wal(3).await;
     let end = frames.last().unwrap().end_offset;
     let chunk = WalPrefixes::new(3).chunks(3, &path, end).await.unwrap()[0];
-    let indexed = index_chunk(ng_index::index_traces_range, path, chunk)
+    let indexed = index_chunk(ng_index::index_traces_range, path, chunk, ())
         .await
         .unwrap();
     assert_eq!(u64::from(indexed.summary.record_count), chunk.entry_count);
@@ -82,6 +82,41 @@ async fn indexed_chunks_carry_their_records_and_summary() {
         sfst::IndexReader::open(&indexed.bytes).unwrap().summary(),
         &indexed.summary
     );
+}
+
+// The permit bounds the blocking work, not the call: a call dropped while its
+// chunk is being indexed gives its place back only when the indexing ends.
+#[tokio::test]
+async fn a_dropped_call_keeps_its_permit_while_the_indexing_runs() {
+    static GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    static STARTED: AtomicUsize = AtomicUsize::new(0);
+    let (path, frames) = five_frame_wal(4).await;
+    let end = frames.last().unwrap().end_offset;
+    let chunk = WalPrefixes::new(3).chunks(4, &path, end).await.unwrap()[0];
+
+    let permits = Arc::new(Semaphore::new(1));
+    let permit = index_permit(&permits).await;
+    let closed = GATE.lock().unwrap();
+    let call = tokio::spawn(index_chunk(
+        |path, range| {
+            STARTED.fetch_add(1, Ordering::SeqCst);
+            drop(GATE.lock().unwrap());
+            ng_index::index_traces_range(path, range)
+        },
+        path,
+        chunk,
+        permit,
+    ));
+    while STARTED.load(Ordering::SeqCst) == 0 {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    call.abort();
+    assert!(call.await.is_err_and(|e| e.is_cancelled()));
+    assert_eq!(permits.available_permits(), 0);
+    drop(closed);
+    tokio::time::timeout(Duration::from_secs(10), index_permit(&permits))
+        .await
+        .expect("the place is free once the indexing ended");
 }
 
 /// Whether chunk `index` of WAL `seq` is cached: chunk indexing that

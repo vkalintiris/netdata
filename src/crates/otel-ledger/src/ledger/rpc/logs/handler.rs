@@ -34,7 +34,7 @@ use super::wire::{
     CatalogFileEntry, FilesResponse, InfoResponse, OtelLogsRequest, OtelLogsResponse,
     SfstFileEntry, StreamId, TenantFiles, WalFileEntry,
 };
-use crate::ledger::wal_prefix::{ChunkIndexFn, index_chunk};
+use crate::ledger::wal_prefix::{ChunkIndexFn, index_chunk, index_permit};
 use file_lifecycle::chunk::ChunkCache;
 use file_lifecycle::registry::{TenantRegistries, WalDesc};
 use wal::prefix::{chunk_boundaries, tail_start};
@@ -149,7 +149,7 @@ pub(crate) struct OtelLogsHandler {
     index_range: ChunkIndexFn,
     /// One permit per CPU available to the process: chunk indexing is CPU-bound
     /// work on the blocking pool, shared by every call of this handler.
-    index_permits: Semaphore,
+    index_permits: Arc<Semaphore>,
 }
 
 impl OtelLogsHandler {
@@ -166,7 +166,7 @@ impl OtelLogsHandler {
             min_entries,
             remote,
             index_range: ng_index::index_logs_range,
-            index_permits: Semaphore::new(cpus),
+            index_permits: Arc::new(Semaphore::new(cpus)),
         }
     }
 
@@ -175,7 +175,7 @@ impl OtelLogsHandler {
     #[cfg(test)]
     fn with_indexing(mut self, index_range: ChunkIndexFn, permits: usize) -> Self {
         self.index_range = index_range;
-        self.index_permits = Semaphore::new(permits);
+        self.index_permits = Arc::new(Semaphore::new(permits));
         self
     }
 
@@ -240,8 +240,9 @@ impl OtelLogsHandler {
         let scan_path = wal.path.clone();
         let valid_up_to = wal.valid_up_to;
         let frames = {
-            let _permit = self.index_permits.acquire().await;
+            let permit = index_permit(&self.index_permits).await;
             tokio::task::spawn_blocking(move || {
+                let _permit = permit;
                 wal::scan_frame_boundaries(&scan_path, wal::FrameRange::new(header, valid_up_to))
             })
             .await
@@ -265,13 +266,13 @@ impl OtelLogsHandler {
         let indexings = chunks.iter().map(|&chunk| {
             let (path, refused) = (wal.path.clone(), &refused);
             async move {
-                let _permit = self.index_permits.acquire().await;
+                let permit = index_permit(&self.index_permits).await;
                 if cancel.is_cancelled() || refused.load(Ordering::Relaxed) {
                     return None;
                 }
                 // Runs at most once per (seq, index) — singleflight;
                 // skipped on a cache hit.
-                let init = index_chunk(self.index_range, path, chunk);
+                let init = index_chunk(self.index_range, path, chunk, permit);
                 match self.chunk_cache.get_or_index(seq, chunk.index, init).await {
                     Ok(indexed) => Some(SfstCandidate {
                         summary: indexed.summary.clone(),

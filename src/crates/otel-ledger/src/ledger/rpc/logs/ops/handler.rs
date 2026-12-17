@@ -365,7 +365,7 @@ impl LogsOpsHandler {
         let files = Arc::clone(&set);
         let held = Arc::clone(&place);
         let cancel = ctx.cancellation.clone();
-        let (mut page, built, mut counted) = tokio::task::spawn_blocking(move || {
+        let (mut page, mut built, mut counted) = tokio::task::spawn_blocking(move || {
             let _held = held;
             let mut page = walk.finish(&files.files)?;
             let built = super::rows::build(&page.rows, max_bytes);
@@ -422,7 +422,8 @@ impl LogsOpsHandler {
                 }
             }
         }
-        let status = self.rows_status(request, &set, &page, &unread_all, &lost_rows, started);
+        let mut status = self.rows_status(request, &set, &page, &unread_all, &lost_rows, started);
+        status.issues.extend(built.too_large.take());
         Ok(PageRead {
             page,
             built,
@@ -1210,7 +1211,12 @@ impl FunctionHandler for LogsOpsHandler {
         ctx: FunctionCallContext,
         request: Self::Request,
     ) -> netdata_plugin_error::Result<Self::Response> {
-        let request = parse_request(&request).map_err(|e| e.into_plugin_error())?;
+        // Off the runtime's threads: checking a request's patterns compiles
+        // them.
+        let request = tokio::task::spawn_blocking(move || parse_request(&request))
+            .await
+            .map_err(|e| handler_error(format!("the parse task failed: {e}")))?
+            .map_err(|e| e.into_plugin_error())?;
         match request {
             OpRequest::Fields(request) => self.fields(&ctx, request).await,
             OpRequest::Rows(request) => self.rows(&ctx, request).await,

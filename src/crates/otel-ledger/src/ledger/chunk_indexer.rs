@@ -139,7 +139,7 @@ async fn run(
                 if cancel.is_cancelled() {
                     return;
                 }
-                let indexing = index_chunk(index_range, path.clone(), chunk);
+                let indexing = index_chunk(index_range, path.clone(), chunk, ());
                 if let Err(e) = chunk_cache.get_or_index(seq, chunk.index, indexing).await {
                     tracing::debug!(seq, index = chunk.index, "chunk indexing failed: {e}");
                     break;
