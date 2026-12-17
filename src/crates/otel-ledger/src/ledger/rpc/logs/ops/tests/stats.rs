@@ -23,7 +23,7 @@ fn both(tr: TenantRegistries, budget: Duration, first: usize) -> (OtelLogsHandle
 
 fn status(covered: (u64, u64), issues: Value) -> Value {
     json!({"complete": true, "covered": {"after": T + covered.0, "before": T + covered.1},
-           "remaining": {"files": 0, "bytes": 0}, "settled_before": 0, "searched": [],
+           "remaining": {"files": 0}, "settled_before": 0, "searched": [],
            "issues": issues, "took_ms": 0})
 }
 
@@ -534,10 +534,7 @@ fn the_largest_stats_answer_fits_the_link() {
                 before: u32::MAX,
             },
             next: None,
-            remaining: RemainingWire {
-                files: u64::MAX,
-                bytes: u64::MAX,
-            },
+            remaining: RemainingWire { files: u64::MAX },
             settled_before: u32::MAX,
             searched: Vec::new(),
             issues,

@@ -30,13 +30,12 @@ fn rows_fingerprint(direction: &str) -> String {
     super::super::wire::fingerprint(&json!([query, direction]))
 }
 
-/// `v` with what depends on this machine's pace or the files' sizes set to
-/// zero: the continuation's file count and the remaining bytes.
+/// `v` with what depends on this machine's pace set to zero: the
+/// continuation's file count.
 fn paced(mut v: Value) -> Value {
     if let Some(next) = v["status"].get_mut("next") {
         next["files"] = json!(0);
     }
-    v["status"]["remaining"]["bytes"] = json!(0);
     v
 }
 
@@ -65,7 +64,7 @@ async fn rows_answers_a_page_with_shared_resources_and_scopes() {
             "covered": {"after": T + 43, "before": T + 100},
             "next": {"v": 1, "op": "rows", "query": rows_fingerprint("backward"),
                      "at": id(&payments(), 3, 42, 0), "before": T + 43, "files": 0},
-            "remaining": {"files": 4, "bytes": 0},
+            "remaining": {"files": 4},
             "settled_before": 0,
             "searched": [],
             "issues": [],

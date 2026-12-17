@@ -163,7 +163,7 @@ fn complete(values: Vec<String>, truncated: bool, window: (u64, u64), issues: Va
         "values": values,
         "truncated": truncated,
         "status": {"complete": true, "covered": {"after": window.0, "before": window.1},
-                   "remaining": {"files": 0, "bytes": 0}, "settled_before": 0, "searched": [],
+                   "remaining": {"files": 0}, "settled_before": 0, "searched": [],
                    "issues": issues, "took_ms": 0},
     })
 }

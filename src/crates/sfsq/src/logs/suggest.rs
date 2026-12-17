@@ -325,7 +325,7 @@ impl SuggestWalk {
                 let selection = Selection {
                     taken,
                     covered: self.window.clone(),
-                    remaining: super::fileset::Remaining::default(),
+                    remaining_files: 0,
                 };
                 (selection, false)
             }

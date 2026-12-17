@@ -37,8 +37,6 @@ pub struct TalliedField {
 pub struct FieldsTally {
     /// In no particular order.
     pub fields: Vec<TalliedField>,
-    /// The services of the files read.
-    pub services: usize,
     /// Files whose names could not be read, by index of description, with
     /// why; none of their names is tallied.
     pub failed: Vec<(usize, String)>,
@@ -93,11 +91,7 @@ pub fn tally_fields(
     }
     let mut failed = tally.failed;
     failed.sort_by_key(|(i, _)| *i);
-    Ok(FieldsTally {
-        fields,
-        services: count_bits(&tally.services),
-        failed,
-    })
+    Ok(FieldsTally { fields, failed })
 }
 
 /// Set bit `n` of a set of service numbers.
@@ -138,8 +132,6 @@ struct NameTally {
 #[derive(Default)]
 struct Tally {
     names: FxHashMap<String, NameTally>,
-    /// A bit per service number of a file read.
-    services: Vec<u64>,
     failed: Vec<(usize, String)>,
 }
 
@@ -171,7 +163,6 @@ impl Tally {
                 }
             }
         }
-        or_bits(&mut self.services, &other.services);
         self.failed.extend(other.failed);
     }
 }
@@ -339,7 +330,6 @@ impl Job for FieldsJob {
             let Worker { tally, names } = &mut *worker;
             match catch_unwind(AssertUnwindSafe(|| names.read(source))) {
                 Ok(Ok(())) => {
-                    set_bit(&mut tally.services, *service);
                     for found in &names.found {
                         tally.add(names.name(found), found.tier, found.kinds, *service);
                     }
