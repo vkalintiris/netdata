@@ -106,7 +106,7 @@ pub use cursor::{Cursor, Part};
 pub use engine::{LogSource, SfstCandidate, Source, WalTail, run};
 pub use fields::{FieldsError, FieldsTally, TalliedField, tally_fields};
 pub use fileset::{
-    FileDesc, FileKind, FileSource, IndexedPart, ReadFieldsError, Remaining, Selection, TailPart,
+    FileDesc, FileKind, FileSource, IndexedPart, ReadFieldsError, Selection, TailPart,
     files_for_budget, select_newest,
 };
 pub use filter::{

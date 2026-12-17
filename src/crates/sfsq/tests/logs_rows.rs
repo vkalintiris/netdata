@@ -184,7 +184,6 @@ impl Wal {
             id: self.file,
             min_s: (min / NS) as u32,
             max_s: (max / NS) as u32,
-            bytes: 1,
             kind: if sealed {
                 FileKind::Sealed
             } else {
@@ -466,7 +465,6 @@ fn minutes() -> Minutes {
         id: FileId::new(identity(0x999), 0, 1, 0),
         min_s: (present / NS) as u32,
         max_s: (present / NS) as u32 + 30,
-        bytes: 1,
         kind: FileKind::Wal,
     });
     Minutes { files, wals, dir }

@@ -1471,7 +1471,6 @@ fn file_sources(fixture: &Fixture) -> Vec<(&'static str, FileSource)> {
         ),
         min_s: (T0_S - 10) as u32,
         max_s: (T0_S + 60) as u32,
-        bytes: len,
         kind: FileKind::Sealed,
     };
 

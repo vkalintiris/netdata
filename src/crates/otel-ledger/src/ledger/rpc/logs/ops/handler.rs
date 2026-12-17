@@ -220,7 +220,6 @@ impl LogsOpsHandler {
             listed_fields(&read.fields, request.term.as_deref(), request.limit);
         Ok(OpResponse::Fields(FieldsAnswer {
             fields,
-            services: read.services,
             matched,
             truncated,
             status,
@@ -525,8 +524,7 @@ impl LogsOpsHandler {
             },
             next,
             remaining: RemainingWire {
-                files: page.remaining.files,
-                bytes: page.remaining.bytes,
+                files: page.remaining_files,
             },
             settled_before: self.settled_before(),
             searched,
@@ -773,7 +771,7 @@ impl LogsOpsHandler {
             let selection = sfsq::logs::Selection {
                 taken: Vec::new(),
                 covered: window,
-                remaining: sfsq::logs::Remaining::default(),
+                remaining_files: 0,
             };
             return Ok(OpResponse::Suggest(SuggestAnswer {
                 values,
@@ -1067,8 +1065,7 @@ impl CallStatus<'_> {
             },
             next,
             remaining: RemainingWire {
-                files: self.selection.remaining.files,
-                bytes: self.selection.remaining.bytes,
+                files: self.selection.remaining_files,
             },
             settled_before: self.settled_before,
             searched: self.searched,

@@ -29,8 +29,8 @@ fn rows_fingerprint() -> String {
     super::super::wire::fingerprint(&json!([query, "backward"]))
 }
 
-/// `v` with what depends on this machine's pace or the files' sizes set to
-/// zero: the file count of every continuation and the remaining bytes.
+/// `v` with what depends on this machine's pace set to zero: the file count
+/// of every continuation.
 fn paced(mut v: Value) -> Value {
     if let Some(next) = v["status"].get_mut("next") {
         next["files"] = json!(0);
@@ -39,7 +39,6 @@ fn paced(mut v: Value) -> Value {
         then["rows"]["files"] = json!(0);
         then["stats"]["files"] = json!(0);
     }
-    v["status"]["remaining"]["bytes"] = json!(0);
     v
 }
 
@@ -82,7 +81,7 @@ async fn search_answers_the_lines_and_the_counts_of_the_part_they_cover() {
         "status": {
             "complete": false,
             "covered": {"after": T + 43, "before": T + 100},
-            "remaining": {"files": 4, "bytes": 0},
+            "remaining": {"files": 4},
             "settled_before": 0,
             "searched": [],
             "issues": [],
@@ -123,7 +122,7 @@ async fn search_answers_the_lines_and_the_counts_of_the_part_they_cover() {
             "covered": {"after": T + 32, "before": T + 100},
             "next": {"v": 1, "op": "search", "query": fingerprint(grid.clone(), keys.clone()),
                      "before": T + 32, "files": 0},
-            "remaining": {"files": 3, "bytes": 0},
+            "remaining": {"files": 3},
             "settled_before": 0,
             "searched": [],
             "issues": [{"kind": "budget",
@@ -170,7 +169,7 @@ async fn search_answers_the_lines_and_the_counts_of_the_part_they_cover() {
         "status": {
             "complete": true,
             "covered": {"after": T + 30, "before": T + 40},
-            "remaining": {"files": 0, "bytes": 0},
+            "remaining": {"files": 0},
             "settled_before": 0,
             "searched": [],
             "issues": [],
@@ -924,10 +923,7 @@ fn the_largest_search_answer_fits_the_link() {
                     before: u32::MAX,
                 },
                 next: None,
-                remaining: RemainingWire {
-                    files: u64::MAX,
-                    bytes: u64::MAX,
-                },
+                remaining: RemainingWire { files: u64::MAX },
                 settled_before: u32::MAX,
                 searched: Vec::new(),
                 issues,

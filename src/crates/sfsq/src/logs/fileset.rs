@@ -37,9 +37,6 @@ pub struct FileDesc {
     /// The seconds of its oldest and newest record, inclusive.
     pub min_s: u32,
     pub max_s: u32,
-    /// Its size on disk or in remote storage (a write-ahead file: its
-    /// durable bytes).
-    pub bytes: u64,
     pub kind: FileKind,
 }
 
@@ -56,25 +53,18 @@ impl FileDesc {
     }
 }
 
-/// What the files not yet covered hold.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Remaining {
-    pub files: u64,
-    pub bytes: u64,
-}
-
-impl Remaining {
-    /// What those of `files` that can hold records in `rest` hold.
-    pub(super) fn of<'f>(files: impl IntoIterator<Item = &'f FileDesc>, rest: &Range<u32>) -> Self {
-        let mut remaining = Remaining::default();
-        for file in files {
-            if file.overlaps(rest) {
-                remaining.files += 1;
-                remaining.bytes += file.bytes;
-            }
+/// How many of `files` can hold records in `rest`.
+pub(super) fn files_in<'f>(
+    files: impl IntoIterator<Item = &'f FileDesc>,
+    rest: &Range<u32>,
+) -> u64 {
+    let mut n = 0;
+    for file in files {
+        if file.overlaps(rest) {
+            n += 1;
         }
-        remaining
     }
+    n
 }
 
 /// The files one call reads and what that makes exact.
@@ -85,9 +75,9 @@ pub struct Selection {
     /// The part of the window the taken files answer exactly: from the
     /// lower edge (or the window's start) to the window's end.
     pub covered: Range<u32>,
-    /// The files that can hold records in the part not covered, which the
+    /// How many files can hold records in the part not covered, which the
     /// next calls open (a taken file reaching below the edge among them).
-    pub remaining: Remaining,
+    pub remaining_files: u64,
 }
 
 impl Selection {
@@ -146,16 +136,16 @@ pub fn select_newest(files: &[FileDesc], window: Range<u32>, n: usize) -> Select
         return Selection {
             taken: order,
             covered: window,
-            remaining: Remaining::default(),
+            remaining_files: 0,
         };
     };
     let edge = files[first_left].newest_in(&window) + 1;
-    let remaining = Remaining::of(order.iter().map(|&i| &files[i]), &(window.start..edge));
+    let remaining_files = files_in(order.iter().map(|&i| &files[i]), &(window.start..edge));
     order.truncate(taken);
     Selection {
         taken: order,
         covered: edge..window.end,
-        remaining,
+        remaining_files,
     }
 }
 

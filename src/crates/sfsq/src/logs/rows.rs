@@ -46,7 +46,7 @@ use std::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::cursor::NS_PER_S;
-use super::fileset::{FileDesc, FileSource, Remaining};
+use super::fileset::{FileDesc, FileSource, files_in};
 use super::filter::{Answered, At, FilterPlan, Level, level_of_number, level_of_text};
 use super::identity::{FileRows, PartTimes, RecordId, RowAt};
 use super::open::{self, Opened};
@@ -264,9 +264,9 @@ pub struct RowsPage {
     pub covered: Range<u32>,
     /// The window's far end was reached: no row remains.
     pub complete: bool,
-    /// The files that can hold rows in the part of the call's window not
+    /// How many files can hold rows in the part of the call's window not
     /// covered.
-    pub remaining: Remaining,
+    pub remaining_files: u64,
     /// The walk stopped before every file it needed was read.
     pub budget_stopped: bool,
     /// The file of the id anchor, or of the identity the call continues
@@ -314,7 +314,7 @@ impl RowsPage {
         self.covered = covered_to_row(self.direction, &self.covered, last.timestamp_ns);
         self.complete = false;
         self.budget_stopped = false;
-        self.remaining = remaining(files, self.direction, &self.window, &self.covered);
+        self.remaining_files = remaining_files(files, self.direction, &self.window, &self.covered);
         self.ends_at = Some(last);
         // A file stays named only while a row it lost is still on the page's
         // side of its new end.
@@ -368,18 +368,18 @@ fn seconds_ceil(ns: i64) -> u32 {
     }
 }
 
-/// The files that can hold rows in the part of `window` not covered.
-fn remaining(
+/// How many files can hold rows in the part of `window` not covered.
+fn remaining_files(
     files: &[FileDesc],
     direction: Direction,
     window: &Range<u32>,
     covered: &Range<u32>,
-) -> Remaining {
+) -> u64 {
     let rest = match direction {
         Direction::Backward => window.start..covered.start,
         Direction::Forward => covered.end..window.end,
     };
-    Remaining::of(files, &rest)
+    files_in(files, &rest)
 }
 
 /// The rows a page can take: the call's window, narrowed by the anchor and
@@ -1034,7 +1034,7 @@ impl RowsWalk {
 
         let ends_at = kept.last().map(|(id, _)| *id);
         let read = materialize(kept, held)?;
-        let remaining = remaining(files, direction, &self.window, &covered);
+        let remaining_files = remaining_files(files, direction, &self.window, &covered);
         let mut failed = self.failed;
         failed.sort_by_key(|(i, _)| *i);
         let mut searched = self.searched;
@@ -1043,7 +1043,7 @@ impl RowsWalk {
             rows: read.rows,
             covered,
             complete,
-            remaining,
+            remaining_files,
             budget_stopped,
             anchor_gone: self.anchor_gone,
             failed,

@@ -1357,7 +1357,6 @@ pub(crate) struct Covered {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub(crate) struct RemainingWire {
     pub(crate) files: u64,
-    pub(crate) bytes: u64,
 }
 
 /// One thing that makes an answer less than the whole truth.
@@ -1421,8 +1420,6 @@ pub(crate) struct FieldInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct FieldsAnswer {
     pub(crate) fields: Vec<FieldInfo>,
-    /// The services of the covered files.
-    pub(crate) services: usize,
     /// How many names matched `term` before `limit` or
     /// [`FIELDS_LIST_BYTES`] cut the list, those too long to list
     /// ([`FIELDS_NAME_MAX_BYTES`]) included.

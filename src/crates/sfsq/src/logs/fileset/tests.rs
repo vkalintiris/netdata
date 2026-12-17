@@ -12,7 +12,6 @@ fn sealed(seq: u64, min_s: u32, max_s: u32) -> FileDesc {
         id: id(seq),
         min_s,
         max_s,
-        bytes: seq * 100,
         kind: FileKind::Sealed,
     }
 }
@@ -43,7 +42,7 @@ fn select_newest_takes_the_newest_files_and_covers_what_they_make_exact() {
                 expected: Selection {
                     taken: Vec::new(),
                     covered: 100..200,
-                    remaining: Remaining::default(),
+                    remaining_files: 0,
                 },
             },
         ),
@@ -56,7 +55,7 @@ fn select_newest_takes_the_newest_files_and_covers_what_they_make_exact() {
                 expected: Selection {
                     taken: vec![2, 1, 0],
                     covered: 100..200,
-                    remaining: Remaining::default(),
+                    remaining_files: 0,
                 },
             },
         ),
@@ -69,10 +68,7 @@ fn select_newest_takes_the_newest_files_and_covers_what_they_make_exact() {
                 expected: Selection {
                     taken: vec![2],
                     covered: 151..200,
-                    remaining: Remaining {
-                        files: 2,
-                        bytes: 300,
-                    },
+                    remaining_files: 2,
                 },
             },
         ),
@@ -89,10 +85,7 @@ fn select_newest_takes_the_newest_files_and_covers_what_they_make_exact() {
                 expected: Selection {
                     taken: vec![0],
                     covered: 181..200,
-                    remaining: Remaining {
-                        files: 3,
-                        bytes: 600,
-                    },
+                    remaining_files: 3,
                 },
             },
         ),
@@ -109,10 +102,7 @@ fn select_newest_takes_the_newest_files_and_covers_what_they_make_exact() {
                 expected: Selection {
                     taken: vec![1, 2],
                     covered: 151..200,
-                    remaining: Remaining {
-                        files: 2,
-                        bytes: 300,
-                    },
+                    remaining_files: 2,
                 },
             },
         ),
@@ -125,10 +115,7 @@ fn select_newest_takes_the_newest_files_and_covers_what_they_make_exact() {
                 expected: Selection {
                     taken: vec![0, 1],
                     covered: 121..200,
-                    remaining: Remaining {
-                        files: 2,
-                        bytes: 400,
-                    },
+                    remaining_files: 2,
                 },
             },
         ),
@@ -141,7 +128,7 @@ fn select_newest_takes_the_newest_files_and_covers_what_they_make_exact() {
                 expected: Selection {
                     taken: vec![1],
                     covered: 100..200,
-                    remaining: Remaining::default(),
+                    remaining_files: 0,
                 },
             },
         ),
@@ -154,10 +141,7 @@ fn select_newest_takes_the_newest_files_and_covers_what_they_make_exact() {
                 expected: Selection {
                     taken: vec![1],
                     covered: 111..200,
-                    remaining: Remaining {
-                        files: 1,
-                        bytes: 100,
-                    },
+                    remaining_files: 1,
                 },
             },
         ),
@@ -170,7 +154,7 @@ fn select_newest_takes_the_newest_files_and_covers_what_they_make_exact() {
                 expected: Selection {
                     taken: Vec::new(),
                     covered: 150..150,
-                    remaining: Remaining::default(),
+                    remaining_files: 0,
                 },
             },
         ),

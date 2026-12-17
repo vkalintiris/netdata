@@ -1279,7 +1279,7 @@ fn status(covered: (u64, u64), issues: Value) -> Value {
     json!({
         "complete": true,
         "covered": {"after": covered.0, "before": covered.1},
-        "remaining": {"files": 0, "bytes": 0},
+        "remaining": {"files": 0},
         "settled_before": 0,
         "searched": [],
         "issues": issues,
@@ -1315,7 +1315,6 @@ async fn fields_lists_the_names_of_the_window_by_how_many_services_carry_them() 
                 json!({"op": "fields", "after": T, "before": T + 100}),
                 json!({
                     "fields": all_fields,
-                    "services": 4,
                     "matched": 9,
                     "truncated": false,
                     "status": status((T, T + 100), remote_issue.clone()),
@@ -1328,7 +1327,6 @@ async fn fields_lists_the_names_of_the_window_by_how_many_services_carry_them() 
                 json!({"op": "fields", "after": T, "before": T + 100, "term": "SERVICE", "limit": 1}),
                 json!({
                     "fields": [field("resource.attributes.service.name", &["str"], "low", 4)],
-                    "services": 4,
                     "matched": 2,
                     "truncated": true,
                     "status": status((T, T + 100), remote_issue.clone()),
@@ -1349,7 +1347,6 @@ async fn fields_lists_the_names_of_the_window_by_how_many_services_carry_them() 
                         field("attributes.pid", &["str"], "low", 1),
                         field("resource.attributes.service.namespace", &["str"], "low", 1),
                     ],
-                    "services": 2,
                     "matched": 6,
                     "truncated": false,
                     "status": status((T, T + 100), json!([])),
@@ -1501,7 +1498,6 @@ fn the_largest_fields_answer_fits_the_link() {
     let detail = "x".repeat(4096);
     let answer = FieldsAnswer {
         fields: listed,
-        services: usize::MAX,
         matched: usize::MAX,
         truncated,
         status: Status {
@@ -1519,10 +1515,7 @@ fn the_largest_fields_answer_fits_the_link() {
                 before: u32::MAX,
                 files: usize::MAX,
             }),
-            remaining: RemainingWire {
-                files: u64::MAX,
-                bytes: u64::MAX,
-            },
+            remaining: RemainingWire { files: u64::MAX },
             settled_before: u32::MAX,
             searched: Vec::new(),
             issues: vec![
@@ -1570,15 +1563,18 @@ async fn fields_continues_a_question_part_by_part() {
         let v = answer(&handler, body).await.unwrap();
         let status = &v["status"];
         let mut keys: Vec<String> = Vec::new();
+        // The name every service carries is counted once per service read.
+        let mut services = 0;
         for f in v["fields"].as_array().unwrap() {
             keys.push(f["key"].as_str().unwrap().to_string());
+            services = services.max(f["services"].as_u64().unwrap());
         }
         keys.sort();
         parts.push((
             status["covered"]["after"].as_u64().unwrap() - T,
             status["covered"]["before"].as_u64().unwrap() - T,
             status["remaining"]["files"].as_u64().unwrap(),
-            v["services"].as_u64().unwrap(),
+            services,
             status["issues"].as_array().unwrap().len(),
         ));
         if status["complete"] == true {
