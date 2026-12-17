@@ -36,7 +36,7 @@ use tokio::sync::{RwLock, Semaphore};
 use tokio_util::sync::CancellationToken;
 
 use super::wire::{SERVICE_NAME, SERVICE_NAMESPACE};
-use crate::ledger::wal_prefix::{ChunkIndexFn, index_chunk};
+use crate::ledger::wal_prefix::{ChunkIndexFn, index_chunk, index_permit};
 
 const NS_PER_S: u64 = 1_000_000_000;
 
@@ -207,7 +207,7 @@ pub(crate) struct FileSets {
     index_range: ChunkIndexFn,
     /// Chunk indexing is CPU-bound work on the blocking pool: one permit per
     /// CPU, shared by every call of the operations.
-    index_permits: Semaphore,
+    index_permits: Arc<Semaphore>,
     #[cfg(test)]
     between: std::sync::Mutex<Option<BetweenHook>>,
 }
@@ -226,7 +226,7 @@ impl FileSets {
             min_entries,
             remote,
             index_range: ng_index::index_logs_range,
-            index_permits: Semaphore::new(cpus),
+            index_permits: Arc::new(Semaphore::new(cpus)),
             #[cfg(test)]
             between: std::sync::Mutex::new(None),
         }
@@ -645,10 +645,14 @@ impl FileSets {
     ) -> Result<(Vec<sfsq::logs::IndexedPart>, Option<sfsq::logs::TailPart>), String> {
         let header = wal::HEADER_SIZE as u64;
         let frames = {
-            let _permit = self.index_permits.acquire().await;
+            let permit = index_permit(&self.index_permits).await;
             let path = wal.path.clone();
             let range = wal::FrameRange::new(header, wal.valid_up_to);
-            tokio::task::spawn_blocking(move || wal::scan_frame_boundaries(&path, range)).await
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                wal::scan_frame_boundaries(&path, range)
+            })
+            .await
         };
         let frames = match frames {
             Ok(Ok(frames)) => frames,
@@ -662,8 +666,8 @@ impl FileSets {
             if cancel.is_cancelled() {
                 return Err("the call was cancelled".to_string());
             }
-            let _permit = self.index_permits.acquire().await;
-            let init = index_chunk(self.index_range, wal.path.clone(), *chunk);
+            let permit = index_permit(&self.index_permits).await;
+            let init = index_chunk(self.index_range, wal.path.clone(), *chunk, permit);
             match self
                 .chunk_cache
                 .get_or_index(wal.id.seq, chunk.index, init)

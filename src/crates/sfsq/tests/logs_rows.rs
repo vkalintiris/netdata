@@ -15,6 +15,8 @@
 //!   call covers, what `stats` counts over that part, and the parts of a
 //!   question add up to one count; also when the walk stops because it keeps
 //!   as much as it may.
+//! - A `suggest` stopped inside a later part of a file does not give its list
+//!   as the window's.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -27,8 +29,8 @@ use opentelemetry_proto::tonic::logs::v1::{LogRecord, ResourceLogs, ScopeLogs};
 use opentelemetry_proto::tonic::resource::v1::Resource;
 use sfsq::logs::{
     Direction, FileDesc, FileKind, FileSource, IndexedPart, KeyValues, LogsFilter, RecordId,
-    RowsAnchor, RowsCounts, RowsPage, RowsQuery, RowsWalk, Stats, StatsQuery, TailPart,
-    TimelineAsk,
+    RowsAnchor, RowsCounts, RowsPage, RowsQuery, RowsWalk, Stats, StatsQuery, SuggestWalk,
+    Suggestions, TailPart, TimelineAsk,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -1381,4 +1383,48 @@ fn a_file_that_cannot_be_read_again_is_named_and_not_counted() {
         reason.clear();
     }
     assert_eq!(got, expected);
+}
+
+// The values of a file's parts are not in one order: once the first part
+// filled the list, the values a stopped tail did not give can still rank
+// before the listed ones.
+#[test]
+fn a_suggest_stopped_in_the_tail_of_a_file_is_not_final() {
+    let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let newest = write_wal(dirs[0].path(), 1, &[vec![T0 + 100 * NS]], &|_| false);
+    // The chunk's numbers (0 to 999) fill the list; the tail's (1000 to
+    // 1099) come before most of them as text.
+    let frames = [vec![T0; 1000], vec![T0 + NS; 100]];
+    let older = write_wal(dirs[1].path(), 2, &frames, &|_| false);
+    let files = [newest.desc(false), older.desc(false)];
+    let start = (T0 / NS) as u32;
+    let far = std::time::Instant::now() + std::time::Duration::from_secs(3600);
+
+    let ask = |after_values: Option<usize>| -> Suggestions {
+        let window = start..start + 200;
+        let mut walk = SuggestWalk::new(&files, window, "attributes.n", "", 1000).unwrap();
+        if let Some(n) = after_values {
+            walk = walk.deadline_after_values(n);
+        }
+        loop {
+            let batch = walk.next_batch(4, far);
+            if batch.is_empty() {
+                return walk.finish(&files);
+            }
+            let mut sources = Vec::new();
+            for i in batch {
+                let wal = [&newest, &older][i];
+                let source = wal.source(Some(1), dirs[0].path());
+                assert_eq!((source.indexed.len(), source.tail.is_some()), (i, true));
+                sources.push((i, source));
+            }
+            walk.read_batch(sources, &[], far, &CancellationToken::new())
+                .unwrap();
+        }
+    };
+    let whole = ask(None);
+    assert!(whole.truncated && !whole.deadline_stopped);
+    assert!(whole.values.iter().any(|v| v.text == "1099"));
+    // Past the chunk's 1,000 values and inside the tail's 100.
+    assert!(ask(Some(1001)).deadline_stopped);
 }

@@ -322,6 +322,15 @@ fn add_slots(map: &mut PerSlot, first: usize, counts: &[u64]) {
     }
 }
 
+/// Per slot, the records of `counts` that are not of `with`.
+fn add_without(map: &mut PerSlot, first: usize, counts: &[u64], with: &[u64]) {
+    let mut without = Vec::with_capacity(with.len());
+    for (count, with) in counts.iter().zip(with) {
+        without.push(count - with);
+    }
+    add_slots(map, first, &without);
+}
+
 fn merge_slots(into: &mut PerSlot, from: PerSlot) {
     for (slot, count) in from {
         *into.entry(slot).or_insert(0) += count;
@@ -663,16 +672,45 @@ impl Part<'_, '_> {
         field: &str,
         set: &sfst::PositionSet,
         grid: &Grid,
-    ) -> Result<sfst::FieldCounts, String> {
+    ) -> Result<Counted, String> {
         match (self, grid) {
             (Part::Indexed(reader), Grid::Ranges { ranges, .. }) => reader
                 .count_values(field, set, ranges)
+                .map(Counted::File)
                 .map_err(|e| e.to_string()),
             (Part::Tail(scan), Grid::Rows { len, slot_of, .. }) => {
-                Ok(tail_counts(scan, field, set, *len, slot_of))
+                Ok(Counted::Tail(tail_counts(scan, field, set, *len, slot_of)))
             }
             _ => unreachable!("a part's grid is of its kind"),
         }
+    }
+}
+
+/// The values of one field of one part, counted per slot of its grid.
+enum Counted {
+    File(sfst::FieldCounts),
+    Tail(TailCounts),
+}
+
+/// What [`sfst::ValueCounts`] is for a tail. A tail can hold thousands of
+/// values, each in a few slots, so only those slots are kept.
+struct TailCounts {
+    values: Vec<String>,
+    /// (index in `values`, slot, records), in this order.
+    counts: Vec<(usize, usize, u64)>,
+    /// Per slot, the records that hold any value.
+    with_field: Vec<u64>,
+}
+
+impl TailCounts {
+    /// Each value with a record, and its counts.
+    fn into_values(mut self) -> (Vec<(String, Vec<(usize, u64)>)>, Vec<u64>) {
+        let mut out = Vec::new();
+        for run in self.counts.chunk_by(|a, b| a.0 == b.0) {
+            let slots = run.iter().map(|&(_, slot, count)| (slot, count)).collect();
+            out.push((std::mem::take(&mut self.values[run[0].0]), slots));
+        }
+        (out, self.with_field)
     }
 }
 
@@ -684,21 +722,21 @@ fn tail_counts(
     set: &sfst::PositionSet,
     len: usize,
     slot_of: &[Option<u32>],
-) -> sfst::FieldCounts {
+) -> TailCounts {
     let mut index: HashMap<&str, usize> = HashMap::new();
-    let mut names: Vec<String> = Vec::new();
+    let mut values: Vec<String> = Vec::new();
     let mut value_of: HashMap<u32, usize> = HashMap::new();
     for &token in scan.tokens_of_field(field) {
         let value = scan.pair(token).1;
-        let next = names.len();
+        let next = values.len();
         let v = *index.entry(value).or_insert_with(|| {
-            names.push(value.to_string());
+            values.push(value.to_string());
             next
         });
         value_of.insert(token, v);
     }
 
-    let mut counts = vec![0u64; names.len() * len];
+    let mut hits: Vec<(usize, usize)> = Vec::new();
     let mut with_field = vec![0u64; len];
     let mut seen: Vec<usize> = Vec::new();
     for position in set.to_vec() {
@@ -713,7 +751,7 @@ fn tail_counts(
                 && !seen.contains(&v)
             {
                 seen.push(v);
-                counts[v * len + slot] += 1;
+                hits.push((v, slot));
             }
         }
         if !seen.is_empty() {
@@ -721,20 +759,17 @@ fn tail_counts(
         }
     }
 
-    let mut values = Vec::new();
-    let mut kept = Vec::new();
-    for (v, name) in names.into_iter().enumerate() {
-        let row = &counts[v * len..(v + 1) * len];
-        if row.iter().any(|&c| c > 0) {
-            values.push(name);
-            kept.extend_from_slice(row);
-        }
+    hits.sort_unstable();
+    let mut counts = Vec::new();
+    for run in hits.chunk_by(|a, b| a == b) {
+        let (v, slot) = run[0];
+        counts.push((v, slot, run.len() as u64));
     }
-    sfst::FieldCounts::Counted(sfst::ValueCounts {
+    TailCounts {
         values,
-        counts: kept,
+        counts,
         with_field,
-    })
+    }
 }
 
 /// The level sets of a part, computed on first use.
@@ -793,7 +828,7 @@ pub(super) fn count_part(
                 }
             }
             Some(field) => match part.field_counts(field, &matched, &grid)? {
-                sfst::FieldCounts::Counted(found_values) => {
+                Counted::File(sfst::FieldCounts::Counted(found_values)) => {
                     let n = grid.len();
                     for (v, value) in found_values.values.into_iter().enumerate() {
                         add_slots(
@@ -802,13 +837,19 @@ pub(super) fn count_part(
                             &found_values.counts[v * n..(v + 1) * n],
                         );
                     }
-                    let mut null = Vec::with_capacity(n);
-                    for (count, with) in counts.iter().zip(&found_values.with_field) {
-                        null.push(count - with);
-                    }
-                    add_slots(&mut acc.null, first, &null);
+                    add_without(&mut acc.null, first, &counts, &found_values.with_field);
                 }
-                sfst::FieldCounts::Uncountable { .. } => {
+                Counted::Tail(found) => {
+                    let (values, with_field) = found.into_values();
+                    for (value, slots) in values {
+                        let series = acc.series.entry(value).or_default();
+                        for (slot, count) in slots {
+                            *series.entry(first + slot).or_insert(0) += count;
+                        }
+                    }
+                    add_without(&mut acc.null, first, &counts, &with_field);
+                }
+                Counted::File(sfst::FieldCounts::Uncountable { .. }) => {
                     add_slots(&mut acc.uncounted, first, &counts);
                     acc.uncounted_files.insert(file);
                 }
@@ -849,14 +890,23 @@ pub(super) fn count_part(
         let values = &mut acc.values[k];
         values.matches += n;
         match counted {
-            sfst::FieldCounts::Counted(found_values) => {
+            Counted::File(sfst::FieldCounts::Counted(found_values)) => {
                 values.counted = true;
                 for (value, count) in found_values.values.into_iter().zip(found_values.counts) {
                     *values.counts.entry(value).or_insert(0) += count;
                 }
                 values.null += n - found_values.with_field[0];
             }
-            sfst::FieldCounts::Uncountable { distinct } => {
+            Counted::Tail(found) => {
+                values.counted = true;
+                let (found, with_field) = found.into_values();
+                for (value, slots) in found {
+                    let count: u64 = slots.iter().map(|&(_, count)| count).sum();
+                    *values.counts.entry(value).or_insert(0) += count;
+                }
+                values.null += n - with_field[0];
+            }
+            Counted::File(sfst::FieldCounts::Uncountable { distinct }) => {
                 values.uncounted_records += n;
                 values.uncounted_files.insert(file);
                 values.distinct_at_least = values.distinct_at_least.max(distinct);

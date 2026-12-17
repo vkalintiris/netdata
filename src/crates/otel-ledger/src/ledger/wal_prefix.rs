@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use file_lifecycle::chunk::IndexedChunk;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use wal::prefix::{ChunkBoundary, ChunkFold};
 
 /// Indexes one WAL byte range into an SFST image (the signal's range
@@ -95,15 +96,30 @@ impl WalPrefixes {
     }
 }
 
+/// A place among the scans and indexings of a handler, for the blocking work
+/// to hold.
+pub(crate) async fn index_permit(permits: &Arc<Semaphore>) -> OwnedSemaphorePermit {
+    Arc::clone(permits)
+        .acquire_owned()
+        .await
+        .expect("the semaphore is never closed")
+}
+
 /// Index `chunk` of the WAL at `path` with `index_range` on a blocking thread,
-/// cross-checking the indexed record count against the scan's.
+/// cross-checking the indexed record count against the scan's. The work holds
+/// `held` to its end: it runs on when the call that asked it is dropped.
 pub(crate) async fn index_chunk(
     index_range: ChunkIndexFn,
     path: PathBuf,
     chunk: ChunkBoundary,
+    held: impl Send + 'static,
 ) -> Result<Arc<IndexedChunk>, String> {
     let (range, expected) = (chunk.range, chunk.entry_count);
-    match tokio::task::spawn_blocking(move || index_range(&path, range)).await {
+    let indexing = tokio::task::spawn_blocking(move || {
+        let _held = held;
+        index_range(&path, range)
+    });
+    match indexing.await {
         Ok(Ok((summary, bytes))) => {
             if u64::from(summary.record_count) != expected {
                 Err(format!(

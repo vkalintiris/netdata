@@ -106,6 +106,7 @@ fn expected_record(
     for cut in cuts.as_array().ok_or("`cut` is not a list")? {
         let key = cut[0].as_str().ok_or("a cut has no key")?;
         let len = cut[1].as_u64().ok_or("a cut has no length")? as usize;
+        let nth = cut[2].as_u64().ok_or("a cut has no place")? as usize;
         let whole = |given: &mut Value, full: &Value| -> Result<(), String> {
             let full = full
                 .as_str()
@@ -143,12 +144,12 @@ fn expected_record(
                 (&mut row["fields"], &record["record"]["fields"], key)
             };
         let pairs = pairs.as_array_mut().ok_or("no pairs to hold a cut value")?;
-        for (i, pair) in pairs.iter_mut().enumerate() {
-            if pair[0] == name {
-                whole(&mut pair[1], &whole_pairs[i][1])?;
-                long += 1;
-            }
-        }
+        let named = pairs.iter_mut().enumerate().filter(|(_, p)| p[0] == name);
+        let (i, pair) = { named }
+            .nth(nth)
+            .ok_or_else(|| format!("{key}: no value {nth}"))?;
+        whole(&mut pair[1], &whole_pairs[i][1])?;
+        long += 1;
     }
     let expected = json!({"record": row, "resource": resource, "scope": scope});
     Ok((expected, long))
@@ -423,7 +424,7 @@ async fn a_record_too_large_to_answer_whole_is_cut_or_said() {
         let build = |n: usize| {
             let mut cut = Vec::new();
             for key in cut_keys {
-                cut.push(json!([key, len]));
+                cut.push(json!([key, len, 0]));
             }
             let mut record = head(json!(cut));
             record["body"] = json!("x".repeat(n));

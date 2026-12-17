@@ -282,3 +282,24 @@ fn levels_follow_the_number_then_the_text() {
         assert_eq!(level_of_text(value), level, "text {value:?}");
     }
 }
+
+// The patterns and `contains` terms of a filter share the size one may have:
+// each is compiled for every file read.
+#[test]
+fn many_patterns_take_no_more_than_one_may() {
+    let many = |n: usize, operator: &dyn Fn() -> Operator| {
+        let mut conditions = Vec::new();
+        for i in 0..n {
+            conditions.push(condition(&format!("attributes.a{i}"), operator()));
+        }
+        filter(conditions).plan().map(|_| ()).map_err(|e| e.code)
+    };
+    let large = || Operator::Regex(r"\w{200}".into());
+    let small = || Operator::Regex("time.*out|refused".into());
+    let long = || Operator::Contains("e".repeat(20_000));
+    assert_eq!(many(1, &large), Ok(()));
+    assert_eq!(many(64, &large), Err(FilterErrorCode::InvalidRegex));
+    assert_eq!(many(64, &small), Ok(()));
+    assert_eq!(many(1, &long), Ok(()));
+    assert_eq!(many(64, &long), Err(FilterErrorCode::EmptyTerm));
+}

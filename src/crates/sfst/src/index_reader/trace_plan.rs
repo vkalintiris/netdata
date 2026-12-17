@@ -550,11 +550,11 @@ fn cached_pattern(src: &str) -> Result<regex::bytes::Regex, crate::Error> {
             return Ok(regex.clone());
         }
         match crate::query::compile_pattern_within(src, CACHED_PROGRAM_MAX) {
-            Some(regex) => {
+            Ok(regex) => {
                 keep(cache, src, regex.clone());
                 Ok(regex)
             }
-            None => crate::query::compile_pattern(src),
+            Err(_) => crate::query::compile_pattern(src),
         }
     })
 }

@@ -147,6 +147,12 @@ impl FilterPlan {
     }
 }
 
+/// The most the compiled patterns and `contains` terms of one filter take
+/// together, in the regex crate's measure: what the crate allows one. They
+/// are compiled for every file read, so a filter of many costs no more than
+/// a filter of one may.
+const PATTERNS_MAX_BYTES: usize = 10 * 1024 * 1024;
+
 #[derive(Debug, Clone)]
 pub(super) struct Planned {
     pub(super) key: String,
@@ -309,6 +315,7 @@ impl LogsFilter {
             }
         };
 
+        let pattern_bytes = PATTERNS_MAX_BYTES / self.patterns().max(1);
         let mut seen: Vec<(&str, Family)> = Vec::new();
         let mut conditions = Vec::with_capacity(self.conditions.len());
         for (i, condition) in self.conditions.iter().enumerate() {
@@ -334,7 +341,7 @@ impl LogsFilter {
             }
             seen.push((key, family));
             let target = match kind {
-                KeyKind::Field => field_target(at, key, &condition.operator)?,
+                KeyKind::Field => field_target(at, key, &condition.operator, pattern_bytes)?,
                 KeyKind::TraceId => {
                     let ids = id_values::<16>(at, key, &condition.operator)?;
                     Target::TraceIds(ids.into_iter().map(sfst::TraceId::from).collect())
@@ -366,19 +373,21 @@ impl LogsFilter {
                     TextScope::All => (Vec::new(), vec![String::new()]),
                 };
                 let matcher = match text.matching {
-                    TextMatch::Contains => sfst::PlanMatcher::Contains(text.value.clone()),
+                    TextMatch::Contains => {
+                        if sfst::ContainsMatcher::within(&text.value, pattern_bytes).is_none() {
+                            return Err(error(
+                                At::Text,
+                                FilterErrorCode::EmptyTerm,
+                                "the free text cannot be searched",
+                            ));
+                        }
+                        sfst::PlanMatcher::Contains(text.value.clone())
+                    }
                     TextMatch::Equals => sfst::PlanMatcher::Tokens {
                         exact: vec![text.value.clone()],
                         patterns: Vec::new(),
                     },
                 };
-                if sfst::PlanValueTest::new(&matcher).is_err() {
-                    return Err(error(
-                        At::Text,
-                        FilterErrorCode::EmptyTerm,
-                        "the free text cannot be searched",
-                    ));
-                }
                 Some(PlannedText {
                     exact,
                     prefixes,
@@ -392,6 +401,19 @@ impl LogsFilter {
             conditions,
             text,
         })
+    }
+
+    /// How many regular expressions and `contains` terms the filter has.
+    fn patterns(&self) -> usize {
+        let mut n = 0;
+        for condition in &self.conditions {
+            n += usize::from(matches!(
+                condition.operator,
+                Operator::Regex(_) | Operator::Contains(_)
+            ));
+        }
+        let text = self.text.as_ref();
+        n + usize::from(text.is_some_and(|t| matches!(t.matching, TextMatch::Contains)))
     }
 }
 
@@ -411,7 +433,13 @@ fn membership<'o>(
     Ok(values)
 }
 
-fn field_target(at: At, key: &str, operator: &Operator) -> Result<Target, FilterError> {
+/// `pattern_bytes`: the most a compiled pattern or term may take.
+fn field_target(
+    at: At,
+    key: &str,
+    operator: &Operator,
+    pattern_bytes: usize,
+) -> Result<Target, FilterError> {
     let (matcher, missing, negated) = match operator {
         Operator::In(values) | Operator::NotIn(values) => {
             let mut exact = Vec::new();
@@ -437,7 +465,7 @@ fn field_target(at: At, key: &str, operator: &Operator) -> Result<Target, Filter
                 ));
             }
             let matcher = sfst::PlanMatcher::Contains(term.clone());
-            if sfst::PlanValueTest::new(&matcher).is_err() {
+            if sfst::ContainsMatcher::within(term, pattern_bytes).is_none() {
                 return Err(error(
                     at,
                     FilterErrorCode::EmptyTerm,
@@ -447,7 +475,7 @@ fn field_target(at: At, key: &str, operator: &Operator) -> Result<Target, Filter
             (Some(matcher), false, false)
         }
         Operator::Regex(source) => {
-            if let Err(e) = sfst::compile_pattern(source) {
+            if let Err(e) = sfst::compile_pattern_within(source, pattern_bytes) {
                 return Err(error(
                     at,
                     FilterErrorCode::InvalidRegex,
