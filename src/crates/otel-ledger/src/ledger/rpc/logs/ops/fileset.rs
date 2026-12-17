@@ -302,7 +302,7 @@ impl FileSets {
                             max_s: seconds(max_ns),
                             // A write-ahead file's size is set when it closes.
                             bytes: f.size.as_u64().max(durable),
-                            kind: sfsq::logs::FileKind::Wal { min_ns, max_ns },
+                            kind: sfsq::logs::FileKind::Wal,
                         },
                         stream,
                         Origin::Wal(WalDesc {
@@ -691,7 +691,7 @@ impl FileSets {
         let tail = sfsq::logs::TailPart {
             path: wal.path.clone(),
             range: wal::FrameRange::new(tail_begin, wal.valid_up_to),
-            file: Some(Arc::new(file)),
+            file: Arc::new(file),
         };
         Ok((indexed, Some(tail)))
     }

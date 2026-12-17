@@ -19,10 +19,7 @@ fn sealed(seq: u64, min_s: u32, max_s: u32) -> FileDesc {
 
 fn wal(seq: u64, min_s: u32, max_s: u32) -> FileDesc {
     FileDesc {
-        kind: FileKind::Wal {
-            min_ns: u64::from(min_s) * 1_000_000_000,
-            max_ns: u64::from(max_s) * 1_000_000_000 + 5,
-        },
+        kind: FileKind::Wal,
         ..sealed(seq, min_s, max_s)
     }
 }

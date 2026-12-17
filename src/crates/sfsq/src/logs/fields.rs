@@ -6,12 +6,11 @@
 //! A file's names are read in one walk of each part's schema tree, its
 //! paths rendered into one buffer (a parent precedes its children), and
 //! added to the worker's tally by reference: a name already tallied costs
-//! no allocation. What a name gets is the rule of [`read_fields`]: the
-//! paths of the part's leaves that carry storage stats, each with the
-//! highest tier its leaves give it and the kinds of every leaf at that
-//! path; a tail's names with their tiers and no kinds.
+//! no allocation. What a name gets: the paths of the part's leaves that
+//! carry storage stats, each with the highest tier its leaves give it and
+//! the kinds of every leaf at that path; a tail's names with their tiers
+//! and no kinds.
 
-use std::collections::BTreeMap;
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
@@ -20,7 +19,7 @@ use rustc_hash::FxHashMap;
 use tokio_util::sync::CancellationToken;
 
 use super::Source;
-use super::fileset::{FileField, FileSource, ReadFieldsError};
+use super::fileset::{FileSource, ReadFieldsError};
 use super::workers::{Job, Pool, Taken, Units, lock, panic_message};
 
 /// One name of the files read: the highest tier and the kinds any of them
@@ -99,31 +98,6 @@ pub fn tally_fields(
         services: count_bits(&tally.services),
         failed,
     })
-}
-
-/// The fields of a file, from the metadata at the front of each indexed
-/// part (no position bitmap, no row) and the scan of its tail, sorted by
-/// name.
-pub fn read_fields(file: &FileSource) -> Result<Vec<FileField>, ReadFieldsError> {
-    let mut names = FileNames::default();
-    names.read(file)?;
-    let mut fields: BTreeMap<&str, (sfst::FieldTier, sfst::ValueKinds)> = BTreeMap::new();
-    for found in &names.found {
-        let entry = fields
-            .entry(names.name(found))
-            .or_insert((found.tier, sfst::ValueKinds::default()));
-        entry.0 = entry.0.max(found.tier);
-        entry.1 = entry.1.union(found.kinds);
-    }
-    let mut out = Vec::with_capacity(fields.len());
-    for (name, (tier, kinds)) in fields {
-        out.push(FileField {
-            name: name.to_string(),
-            tier,
-            kinds,
-        });
-    }
-    Ok(out)
 }
 
 /// Set bit `n` of a set of service numbers.

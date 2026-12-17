@@ -280,7 +280,7 @@ impl KvResolver {
                 i,
                 BlockPlan {
                     dict,
-                    decoder: BlockDecoder::new()?,
+                    decoder: BlockDecoder::default(),
                     remaining,
                     blocks: HashMap::new(),
                 },

@@ -2,9 +2,7 @@
 //! ([`sfsq::logs::Stats`]): the timeline's buckets, the values per key and
 //! the `uncounted` issues. `search` builds its sections with it too.
 
-use super::wire::{
-    BucketWire, Issue, STATS_VALUES_KEY_BYTES, Timeline, TimelineWire, ValuesWire, fitting,
-};
+use super::wire::{BucketWire, Issue, STATS_VALUES_KEY_BYTES, TimelineWire, ValuesWire, fitting};
 
 /// The sections of a `stats` answer and its `uncounted` issues.
 pub(super) struct Built {
@@ -16,7 +14,7 @@ pub(super) struct Built {
 /// The sections for the `timeline` and the keys of `values` a request
 /// asked.
 pub(super) fn build(
-    timeline: Option<&Timeline>,
+    timeline: Option<&sfsq::logs::TimelineAsk>,
     values: &[String],
     stats: sfsq::logs::Stats,
 ) -> Built {

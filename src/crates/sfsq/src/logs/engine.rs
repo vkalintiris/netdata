@@ -398,7 +398,7 @@ impl QueryJob {
             bound: self.bound,
             boundary: &boundary,
         };
-        let evaluated = evaluate::source(source, &self.query, Some(&work));
+        let evaluated = evaluate::source(source, &self.query, &work);
 
         // The source's index, not its place in the evaluation order: the
         // field table's tier rule is defined over source order.

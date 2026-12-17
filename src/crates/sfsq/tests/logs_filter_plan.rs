@@ -475,8 +475,9 @@ fn stages(fixture: &Fixture) -> Vec<(&'static str, Vec<Part>)> {
     let chunks = wal::prefix::chunk_boundaries(&boundaries, HEADER, MIN_ENTRIES);
     assert!(chunks.len() >= 2, "the fixture spans several chunks");
 
+    let open = || std::fs::File::open(&fixture.path).unwrap();
     let all_tail =
-        WalScan::scan_flattened_range_with_ids(&fixture.path, wal::FrameRange::new(HEADER, len))
+        WalScan::scan_flattened_range_file(open(), wal::FrameRange::new(HEADER, len), true)
             .unwrap();
 
     let mut chunked = Vec::new();
@@ -487,11 +488,8 @@ fn stages(fixture: &Fixture) -> Vec<(&'static str, Vec<Part>)> {
     let tail_begin = wal::prefix::tail_start(&chunks, HEADER);
     assert!(tail_begin < len, "the fixture leaves a tail");
     chunked.push(Part::Tail(
-        WalScan::scan_flattened_range_with_ids(
-            &fixture.path,
-            wal::FrameRange::new(tail_begin, len),
-        )
-        .unwrap(),
+        WalScan::scan_flattened_range_file(open(), wal::FrameRange::new(tail_begin, len), true)
+            .unwrap(),
     ));
 
     let sealed_path = fixture.scratch.join("sealed.sfst");
@@ -1504,7 +1502,7 @@ fn file_sources(fixture: &Fixture) -> Vec<(&'static str, FileSource)> {
                 tail: Some(TailPart {
                     path: fixture.path.clone(),
                     range: wal::FrameRange::new(HEADER, len),
-                    file: None,
+                    file: Arc::new(std::fs::File::open(&fixture.path).unwrap()),
                 }),
             },
         ),
@@ -1516,7 +1514,7 @@ fn file_sources(fixture: &Fixture) -> Vec<(&'static str, FileSource)> {
                 tail: Some(TailPart {
                     path: fixture.path.clone(),
                     range: wal::FrameRange::new(tail_begin, len),
-                    file: None,
+                    file: Arc::new(std::fs::File::open(&fixture.path).unwrap()),
                 }),
             },
         ),
@@ -2002,7 +2000,7 @@ fn clone_source(file: &FileSource) -> FileSource {
         tail: file.tail.as_ref().map(|t| TailPart {
             path: t.path.clone(),
             range: t.range,
-            file: None,
+            file: Arc::new(std::fs::File::open(&t.path).unwrap()),
         }),
     }
 }

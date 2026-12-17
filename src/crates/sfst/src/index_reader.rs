@@ -1609,23 +1609,16 @@ impl<'a> IndexReader<'a> {
                     let base = self.high_kv_id(ti, 0).0;
                     // A framed dictionary is matched a block at a time, so
                     // the search never holds a whole one.
-                    if let Some(dict) = self.sfst.high_field_dict(ti)? {
-                        dict.for_each(|local, key, mask| {
-                            if query.is_match(key) {
-                                targets.insert(KvId(base + local));
-                                combined_mask |= mask;
+                    self.sfst
+                        .for_each_high_block(ti, |first, keys, offsets, masks| {
+                            for (i, &mask) in masks.iter().enumerate() {
+                                let key = &keys[offsets[i] as usize..offsets[i + 1] as usize];
+                                if query.is_match(key) {
+                                    targets.insert(KvId(base + first + i as u32));
+                                    combined_mask |= mask;
+                                }
                             }
-                            ControlFlow::Continue(())
                         })?;
-                        continue;
-                    }
-                    let hf = self.sfst.high_field(ti)?;
-                    for (local, key) in hf.keys().enumerate() {
-                        if query.is_match(key) {
-                            targets.insert(KvId(base + local as u32));
-                            combined_mask |= hf.masks[local];
-                        }
-                    }
                 }
             }
         }
@@ -1659,7 +1652,7 @@ impl<'a> IndexReader<'a> {
         if let Some(dict) = self.sfst.high_field_dict(idx)? {
             let mut targets = KvIdSet::new(base, dict.len() as u32);
             let mut mask: u8 = 0;
-            let mut decoder = crate::high_index::BlockDecoder::new()?;
+            let mut decoder = crate::high_index::BlockDecoder::default();
             let mut block = crate::high_index::DictBlock::default();
             // In key order, values that share a block decode it once.
             let mut kvs = Vec::with_capacity(exacts.len());
@@ -1674,13 +1667,15 @@ impl<'a> IndexReader<'a> {
                 }
             }
             if !patterns.is_empty() {
-                dict.for_each(|local, key, m| {
-                    let value = &key[prefix_len..];
-                    if patterns.iter().any(|regex| regex.is_match(value)) {
-                        targets.insert(KvId(base + local));
-                        mask |= m;
+                dict.for_each_block(|first, keys, offsets, masks| {
+                    for (i, &m) in masks.iter().enumerate() {
+                        let value =
+                            &keys[offsets[i] as usize + prefix_len..offsets[i + 1] as usize];
+                        if patterns.iter().any(|regex| regex.is_match(value)) {
+                            targets.insert(KvId(base + first + i as u32));
+                            mask |= m;
+                        }
                     }
-                    ControlFlow::Continue(())
                 })?;
             }
             return Ok((targets, mask));

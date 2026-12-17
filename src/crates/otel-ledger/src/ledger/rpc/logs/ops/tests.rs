@@ -1048,14 +1048,7 @@ fn described(set: &super::fileset::WindowFiles) -> Vec<Described> {
     for f in &set.files {
         let kind = match f.kind {
             sfsq::logs::FileKind::Sealed => "sealed",
-            sfsq::logs::FileKind::Wal { min_ns, max_ns } => {
-                assert_eq!(
-                    (min_ns, max_ns),
-                    (u64::from(f.min_s) * NS, u64::from(f.max_s) * NS),
-                    "a write-ahead file keeps its record-time range"
-                );
-                "wal"
-            }
+            sfsq::logs::FileKind::Wal => "wal",
             sfsq::logs::FileKind::Remote => "remote",
         };
         out.push((f.id.seq, f.min_s - T as u32, f.max_s - T as u32, kind));

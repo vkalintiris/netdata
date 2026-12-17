@@ -31,11 +31,9 @@
 //! row in chunk `k` or in the tail needs the timestamps of the parts before
 //! it.
 
-use std::ops::{Range, RangeInclusive};
+use std::ops::Range;
 
 use rustc_hash::FxHashMap;
-
-use super::cursor::NS_PER_S;
 
 /// The identity of one log record. Ordered by time, then file, then rank:
 /// the order the rows of a page are returned in.
@@ -78,31 +76,6 @@ impl RecordId {
             rank,
         };
         (id.encode() == s).then_some(id)
-    }
-
-    /// The lowest and highest identities a file can hold, from its time
-    /// range in whole seconds. A file whose range is wholly on one side of an
-    /// anchor holds no row on the other side, so a page need not open it.
-    /// `None` for a file with no rows.
-    pub fn bounds(
-        file: file_registry::FileId,
-        summary: &sfst::Summary,
-    ) -> Option<RangeInclusive<RecordId>> {
-        if summary.record_count == 0 {
-            return None;
-        }
-
-        let lowest = RecordId {
-            timestamp_ns: i64::from(summary.min_timestamp_s) * NS_PER_S,
-            file,
-            rank: 0,
-        };
-        let highest = RecordId {
-            timestamp_ns: i64::from(summary.max_timestamp_s) * NS_PER_S + (NS_PER_S - 1),
-            file,
-            rank: u32::MAX,
-        };
-        Some(lowest..=highest)
     }
 }
 
@@ -173,10 +146,6 @@ impl<'a> FileRows<'a> {
     /// the rows after it wrong ranks.
     pub fn new(file: file_registry::FileId, parts: Vec<PartTimes<'a>>) -> Self {
         Self { file, parts }
-    }
-
-    pub fn file(&self) -> file_registry::FileId {
-        self.file
     }
 
     /// Rows of time `ts` in the parts before `part`.
@@ -292,41 +261,6 @@ impl<'a> FileRows<'a> {
             }
         }
         Ok(None)
-    }
-
-    /// For an indexed part, the positions whose identity equals `anchor`
-    /// (one, or none): the positions before the range sort before the
-    /// anchor, those from its end sort after it. This is where a page that
-    /// continues after the anchor, exclusive, starts in either direction.
-    /// `None` for a tail, whose rows are not in time order
-    /// ([`part_ids`](Self::part_ids) compares them one by one), and for a
-    /// part that does not exist.
-    pub fn around(
-        &self,
-        part: usize,
-        anchor: &RecordId,
-    ) -> Result<Option<Range<u32>>, sfst::Error> {
-        let Some(&PartTimes::Indexed(sorted)) = self.parts.get(part) else {
-            return Ok(None);
-        };
-
-        let run = equal_run(sorted, anchor.timestamp_ns)?;
-        let range = match self.file.cmp(&anchor.file) {
-            // Every row of this file at the anchor's time sorts before it.
-            std::cmp::Ordering::Less => run.end..run.end,
-            std::cmp::Ordering::Greater => run.start..run.start,
-            std::cmp::Ordering::Equal => {
-                // The ranks of this part's rows at that time start here.
-                let first = self.before(part, anchor.timestamp_ns)?;
-                let count = run.end - run.start;
-                match anchor.rank.checked_sub(first) {
-                    None => run.start..run.start,
-                    Some(local) if local < count => run.start + local..run.start + local + 1,
-                    Some(_) => run.end..run.end,
-                }
-            }
-        };
-        Ok(Some(range))
     }
 }
 

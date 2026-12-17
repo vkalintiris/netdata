@@ -369,28 +369,28 @@ pub fn suggest(
         // answer is not empty for lack of time once one is reached.
         clock.armed = visited_files > 0;
         let visit = match source {
-            TraceSource::Sfst(c) if pruned(query.window, &c.summary) => Visit::Absent,
+            TraceSource::Sfst(c) if pruned(query.window, &c.summary) => Ok(ValueScan::Absent),
             TraceSource::Sfst(c) => visit_sfst(c, &target, &matcher, &mut set, &mut clock),
             TraceSource::Tail(t) => visit_tail(t, &target, &matcher, &mut set, &mut clock),
             TraceSource::Unavailable(u) => {
                 if !pruned(query.window, &u.summary) {
                     status.add(PartialReason::RemoteUnavailable);
                 }
-                Visit::Absent
+                Ok(ValueScan::Absent)
             }
         };
         progress.fetch_add(1, Ordering::Relaxed);
         match visit {
-            Visit::Absent => {}
-            Visit::Failed(e) => {
+            Ok(ValueScan::Absent) => {}
+            Err(e) => {
                 tracing::warn!("sfsq traces: suggest: source {}: {e}", source.source_id());
                 status.add(PartialReason::SourceFailure);
             }
-            Visit::Scanned { changed } => {
+            Ok(ValueScan::Scanned { changed }) => {
                 visited_files += 1;
                 stale = if changed { 0 } else { stale + 1 };
             }
-            Visit::Interrupted => {
+            Ok(ValueScan::Interrupted) => {
                 // The source was cut short: it counts as not visited, but
                 // its progress tick is already in.
                 stop = Some((i, PartialReason::Deadline, i + 1));
@@ -445,29 +445,9 @@ enum Resolved {
     Values(String),
 }
 
-/// What one source contributed.
-enum Visit {
-    /// Pruned by the window, unavailable, or (values) without the key:
-    /// no work.
-    Absent,
-    Failed(String),
-    /// Scanned to the end; `changed` when the set took a new suggestion.
-    Scanned {
-        changed: bool,
-    },
-    /// The deadline passed mid-scan.
-    Interrupted,
-}
-
-impl From<ValueScan> for Visit {
-    fn from(scan: ValueScan) -> Self {
-        match scan {
-            ValueScan::Absent => Visit::Absent,
-            ValueScan::Scanned { changed } => Visit::Scanned { changed },
-            ValueScan::Interrupted => Visit::Interrupted,
-        }
-    }
-}
+/// What one source contributed, or why it failed. [`ValueScan::Absent`]
+/// also stands for a source pruned by the window or unavailable.
+type Visit = Result<ValueScan, String>;
 
 fn visit_sfst(
     c: &super::sources::TraceSfstCandidate,
@@ -478,22 +458,22 @@ fn visit_sfst(
 ) -> Visit {
     let mapped = match map_source(&c.source) {
         Ok(m) => m,
-        Err(e) => return Visit::Failed(format!("map: {e}")),
+        Err(e) => return Err(format!("map: {e}")),
     };
     let meta = match sfst::MetaReader::open(mapped.bytes()) {
         Ok(m) => m,
-        Err(e) => return Visit::Failed(format!("open: {e}")),
+        Err(e) => return Err(format!("open: {e}")),
     };
     let storage = match target {
         Resolved::Values(storage) => storage,
         Resolved::Keys => {
             let fields = match meta.field_table() {
                 Ok(fields) => fields,
-                Err(e) => return Visit::Failed(format!("field table: {e}")),
+                Err(e) => return Err(format!("field table: {e}")),
             };
             let kinds: BTreeMap<String, sfst::ValueKinds> = match meta.metadata() {
                 Ok(metadata) => metadata.tree.derive_leaf_kinds().into_iter().collect(),
-                Err(e) => return Visit::Failed(format!("metadata: {e}")),
+                Err(e) => return Err(format!("metadata: {e}")),
             };
             let mut changed = false;
             for field in fields.iter() {
@@ -506,13 +486,11 @@ fn visit_sfst(
                     changed |= offer_key(set, matcher, owner, &key, info);
                 }
             }
-            return Visit::Scanned { changed };
+            return Ok(ValueScan::Scanned { changed });
         }
     };
-    match scan_dictionary(&meta, storage, clock, |value| offer(set, matcher, value)) {
-        Err(e) => Visit::Failed(format!("read {storage}: {e}")),
-        Ok(scan) => Visit::from(scan),
-    }
+    scan_dictionary(&meta, storage, clock, |value| offer(set, matcher, value))
+        .map_err(|e| format!("read {storage}: {e}"))
 }
 
 fn visit_tail(
@@ -524,7 +502,7 @@ fn visit_tail(
 ) -> Visit {
     let scan = match TraceWalScan::scan_range(&t.path, t.coverage.range) {
         Ok(scan) => scan,
-        Err(e) => return Visit::Failed(format!("scan: {e}")),
+        Err(e) => return Err(format!("scan: {e}")),
     };
     let storage = match target {
         Resolved::Values(storage) => storage,
@@ -543,14 +521,14 @@ fn visit_tail(
                     changed |= offer_key(set, matcher, owner, &key, info);
                 }
             }
-            return Visit::Scanned { changed };
+            return Ok(ValueScan::Scanned { changed });
         }
     };
     let Some(values) = scan.pair_table().get(storage.as_str()) else {
-        return Visit::Absent;
+        return Ok(ValueScan::Absent);
     };
     let values = values.iter().map(|value| value.as_bytes());
-    Visit::from(scan_values(values, clock, |value| {
+    Ok(scan_values(values, clock, |value| {
         offer(set, matcher, value)
     }))
 }

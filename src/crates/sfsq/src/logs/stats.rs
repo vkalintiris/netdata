@@ -446,6 +446,15 @@ impl Job for StatsJob {
     }
 }
 
+/// Whether a chunk of the whole seconds `min_s..=max_s` lies wholly outside
+/// `window`, the call's part in nanoseconds: it holds nothing to count.
+/// The search counts use the same rule, so that they equal `stats`.
+pub(super) fn outside(min_s: u32, max_s: u32, window: &Range<i64>) -> bool {
+    let min_ns = i64::from(min_s) * NS_PER_S;
+    let max_ns = (i64::from(max_s) + 1) * NS_PER_S;
+    max_ns <= window.start || min_ns >= window.end
+}
+
 /// Count every part of one file into `acc`.
 fn read_file(
     acc: &mut Acc,
@@ -455,32 +464,28 @@ fn read_file(
 ) -> Result<(), String> {
     let window = shared.plan.window_ns();
     for part in &source.indexed {
-        // A chunk of a write-ahead file wholly outside the call's part
-        // holds nothing to count.
-        let min_ns = i64::from(part.summary.min_timestamp_s) * NS_PER_S;
-        let max_ns = (i64::from(part.summary.max_timestamp_s) + 1) * NS_PER_S;
-        if max_ns <= window.start || min_ns >= window.end {
+        if outside(
+            part.summary.min_timestamp_s,
+            part.summary.max_timestamp_s,
+            &window,
+        ) {
             continue;
         }
         let describe = || part.source.describe();
-        let opened = open::try_open(&part.source)
-            .map_err(|e| format!("{}: cannot open: {e}", describe()))?;
-        let contents = opened
-            .read()
-            .map_err(|e| format!("{}: cannot read: {e}", describe()))?;
-        let reader = sfst::IndexReader::open_bytes(contents.bytes())
-            .map_err(|e| format!("{}: {e}", describe()))?;
-        let found = shared
-            .plan
-            .evaluate_indexed(&reader)
-            .map_err(|e| format!("{}: {e}", describe()))?;
-        for (at, answered) in found.answers() {
-            if answered == Answered::Rows {
-                acc.searched(at);
+        let opened = open::try_open_described(&part.source, describe)?;
+        opened.with_reader(describe, |reader| {
+            let found = shared
+                .plan
+                .evaluate_indexed(reader)
+                .map_err(|e| format!("{}: {e}", describe()))?;
+            for (at, answered) in found.answers() {
+                if answered == Answered::Rows {
+                    acc.searched(at);
+                }
             }
-        }
-        count_part(acc, index, &Part::Indexed(&reader), &found, shared)
-            .map_err(|e| format!("{}: {e}", describe()))?;
+            count_part(acc, index, &Part::Indexed(reader), &found, shared)
+                .map_err(|e| format!("{}: {e}", describe()))
+        })?;
     }
     if let Some(tail) = &source.tail {
         let describe = || format!("{}: the write-ahead tail", tail.path.display());
@@ -992,11 +997,7 @@ pub(super) fn finish(acc: Acc, query: &StatsQuery, shared: &Shared) -> Stats {
     let mut failed = acc.failed;
     failed.sort_by_key(|(i, _)| *i);
     let mut searched = acc.searched;
-    searched.sort_by_key(|at| match at {
-        At::Window => 0,
-        At::Condition(i) => i + 1,
-        At::Text => usize::MAX,
-    });
+    searched.sort();
     Stats {
         timeline,
         values,

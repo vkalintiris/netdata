@@ -527,7 +527,7 @@ async fn checked(tr: &dyn Fn() -> TenantRegistries, body: &Value, budget: Durati
 /// all hold a record at second 10. A call with no budget reads its first two
 /// waves, which hold the files of second 50, and stops with files unread.
 fn crowded_leading_second() -> TenantRegistries {
-    let wave = sfsq::logs::RowsWalk::wave_size();
+    let wave = sfsq::logs::worker_threads();
     let crowded = wave * 2 + 1;
     let mut tr = registries();
     for k in 0..crowded + wave * 8 {

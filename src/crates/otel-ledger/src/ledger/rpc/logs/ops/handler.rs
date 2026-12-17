@@ -18,12 +18,12 @@ use otel_logs_identity::ServiceStream;
 use super::admission::{Admission, Place, RETRY_AFTER_MS};
 use super::fileset::{FileSets, Opened, RemotePolicy, StreamFilter, UnreadReason, WindowFiles};
 use super::wire::{
-    Anchor, BusyAnswer, BusyStatus, Covered, Direction, FIELDS_LIST_BYTES, FIELDS_NAME_MAX_BYTES,
-    FieldInfo, FieldsAnswer, FieldsRequest, Issue, MAX_FILES_PER_CALL, NEXT_VERSION, Next, Op,
-    OpRequest, OpResponse, RECORD_MAX_BYTES, RecordAnswer, RecordRequest, RemainingWire,
-    RowsAnswer, RowsRequest, STATS_BY_VALUES_MAX, STATS_VALUES_MAX, SearchAnswer, SearchRequest,
-    StatsAnswer, StatsRequest, Status, SuggestAnswer, SuggestRequest, Then, class_word, fitting,
-    kind_word, parse_request, tenant_id,
+    BusyAnswer, BusyStatus, Covered, FIELDS_LIST_BYTES, FIELDS_NAME_MAX_BYTES, FieldInfo,
+    FieldsAnswer, FieldsRequest, Issue, MAX_FILES_PER_CALL, NEXT_VERSION, Next, Op, OpRequest,
+    OpResponse, RECORD_MAX_BYTES, RecordAnswer, RecordRequest, RemainingWire, RowsAnswer,
+    RowsRequest, STATS_BY_VALUES_MAX, STATS_VALUES_MAX, SearchAnswer, SearchRequest, StatsAnswer,
+    StatsRequest, Status, SuggestAnswer, SuggestRequest, Then, class_word, fitting, kind_word,
+    parse_request,
 };
 
 /// The wall time a bounded call aims at (design 2.2): what a continuation's
@@ -128,7 +128,7 @@ impl LogsOpsHandler {
             return Ok(busy());
         };
 
-        let tenant = tenant_id(request.tenant.as_deref());
+        let tenant = file_registry::TenantId::resolve_query(request.tenant.as_deref());
         let (window, files) = match &request.next {
             Some(next) => (next.window(&request.window), next.files),
             None => (request.window.clone(), FIELDS_FIRST_FILES),
@@ -263,7 +263,7 @@ impl LogsOpsHandler {
         place: Place,
         started: Instant,
     ) -> netdata_plugin_error::Result<PageRead> {
-        let tenant = tenant_id(request.query.tenant.as_deref());
+        let tenant = file_registry::TenantId::resolve_query(request.query.tenant.as_deref());
         let window = match &request.next {
             Some(next) => next.window(&request.query.window),
             None => request.query.window.clone(),
@@ -275,20 +275,7 @@ impl LogsOpsHandler {
                 .map_err(handler_error)?,
         );
 
-        let direction = match request.direction {
-            Direction::Backward => sfsq::logs::Direction::Backward,
-            Direction::Forward => sfsq::logs::Direction::Forward,
-        };
-        let anchor = request.anchor.as_ref().map(|anchor| match anchor {
-            Anchor::Id { id, inclusive } => sfsq::logs::RowsAnchor::Id {
-                id: *id,
-                inclusive: *inclusive,
-            },
-            Anchor::Time { ns, inclusive } => sfsq::logs::RowsAnchor::Time {
-                ns: *ns,
-                inclusive: *inclusive,
-            },
-        });
+        let (direction, anchor) = (request.direction, request.anchor);
         let mut walk = match counts {
             Some(counts) => sfsq::logs::RowsWalk::counting(
                 &set.files,
@@ -317,7 +304,7 @@ impl LogsOpsHandler {
         // call. After that no wave starts once the budget is used, and inside
         // a wave no file starts after it.
         let deadline = started + self.budget;
-        let wave_size = sfsq::logs::RowsWalk::wave_size();
+        let wave_size = sfsq::logs::worker_threads();
         let mut unread_all = Vec::new();
         let mut first = true;
         loop {
@@ -457,7 +444,7 @@ impl LogsOpsHandler {
             Some(next) => next.window(question),
             None => question.clone(),
         };
-        let forward = request.direction == Direction::Forward;
+        let forward = request.direction == sfsq::logs::Direction::Forward;
 
         // A file is reported by the call whose covered part holds its record
         // nearest the start of the question in the page's direction.
@@ -560,7 +547,7 @@ impl LogsOpsHandler {
             return Ok(busy());
         };
 
-        let tenant = tenant_id(request.query.tenant.as_deref());
+        let tenant = file_registry::TenantId::resolve_query(request.query.tenant.as_deref());
         let (window, files) = match &request.next {
             Some(next) => (next.window(&request.query.window), next.files),
             None => (request.query.window.clone(), self.stats_first_files),
@@ -591,11 +578,7 @@ impl LogsOpsHandler {
         let query = sfsq::logs::StatsQuery {
             plan: request.query.plan.clone(),
             part: selection.covered.clone(),
-            timeline: request.timeline.as_ref().map(|t| sfsq::logs::TimelineAsk {
-                step: t.step,
-                origin: t.origin,
-                by: t.by.clone(),
-            }),
+            timeline: request.timeline.clone(),
             values: request.values.clone(),
             by_limit: STATS_BY_VALUES_MAX,
             values_limit: STATS_VALUES_MAX,
@@ -671,11 +654,7 @@ impl LogsOpsHandler {
         // its counts; the files this adds hold no line of the list.
         let streams = counted_streams(&request.rows.query.filter.conditions, &request.values);
         let counts = sfsq::logs::RowsCounts {
-            timeline: request.timeline.as_ref().map(|t| sfsq::logs::TimelineAsk {
-                step: t.step,
-                origin: t.origin,
-                by: t.by.clone(),
-            }),
+            timeline: request.timeline.clone(),
             values: request.values.clone(),
             by_limit: STATS_BY_VALUES_MAX,
             values_limit: STATS_VALUES_MAX,
@@ -801,7 +780,7 @@ impl LogsOpsHandler {
             }));
         }
 
-        let tenant = tenant_id(request.tenant.as_deref());
+        let tenant = file_registry::TenantId::resolve_query(request.tenant.as_deref());
         let set = Arc::new(
             self.file_sets
                 .describe(&tenant, window.clone(), &StreamFilter::default())
@@ -920,7 +899,7 @@ impl LogsOpsHandler {
         let Some(end) = second.checked_add(1) else {
             return gone();
         };
-        let tenant = tenant_id(request.tenant.as_deref());
+        let tenant = file_registry::TenantId::resolve_query(request.tenant.as_deref());
         let set = self
             .file_sets
             .describe(&tenant, second..end, &StreamFilter::default())

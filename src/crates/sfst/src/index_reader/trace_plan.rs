@@ -657,10 +657,8 @@ struct HighWalk {
 }
 
 impl IndexReader<'_> {
-    /// Walk every key of the high-card field `idx` with `test`: a framed
-    /// dictionary a block at a time, any other decoded whole, neither
-    /// deserialized into a [`crate::HighField`]. The key bytes are charged to
-    /// `work.dict_bytes`.
+    /// Walk every key of the high-card field `idx` with `test`. The key
+    /// bytes are charged to `work.dict_bytes`.
     fn walk_high_field(
         &self,
         idx: u16,
@@ -673,23 +671,17 @@ impl IndexReader<'_> {
             hits: Vec::new(),
             all_mask: 0,
         };
-        let mut visit = |first: u32, keys: &[u8], offsets: &[u32], masks: &[u8]| {
-            work.dict_bytes += keys.len() as u64;
-            walked.len += masks.len();
-            for local in test.hits_in_keys(keys, offsets, prefix_len) {
-                walked.hits.push((first as usize + local, masks[local]));
-            }
-            for m in masks {
-                walked.all_mask |= m;
-            }
-        };
-        match self.sfst.high_field_dict(idx)? {
-            Some(dict) => dict.for_each_block(visit)?,
-            None => {
-                let keys = self.sfst.high_field_keys(idx)?;
-                visit(0, keys.keys_blob(), keys.offsets(), keys.masks());
-            }
-        }
+        self.sfst
+            .for_each_high_block(idx, |first, keys, offsets, masks| {
+                work.dict_bytes += keys.len() as u64;
+                walked.len += masks.len();
+                for local in test.hits_in_keys(keys, offsets, prefix_len) {
+                    walked.hits.push((first as usize + local, masks[local]));
+                }
+                for m in masks {
+                    walked.all_mask |= m;
+                }
+            })?;
         Ok(walked)
     }
 }
@@ -747,12 +739,6 @@ impl<'m> PlanValueTest<'m> {
     /// Whether a stored value (the bytes after `field=`) is selected.
     pub fn hits(&self, value: &[u8]) -> bool {
         self.0.hits(value)
-    }
-
-    /// Whether the matcher is exact values only, which a high-class
-    /// field answers by lookups instead of a walk of its dictionary.
-    pub fn is_exact_only(&self) -> bool {
-        self.0.exact_only().is_some()
     }
 }
 

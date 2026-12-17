@@ -379,14 +379,7 @@ fn remaining(
         Direction::Backward => window.start..covered.start,
         Direction::Forward => covered.end..window.end,
     };
-    let mut remaining = Remaining::default();
-    for file in files {
-        if file_registry::range_overlaps(&rest, file.min_s, file.max_s) {
-            remaining.files += 1;
-            remaining.bytes += file.bytes;
-        }
-    }
-    remaining
+    Remaining::of(files, &rest)
 }
 
 /// The rows a page can take: the call's window, narrowed by the anchor and
@@ -799,11 +792,6 @@ impl RowsWalk {
         }
     }
 
-    /// How many files a wave takes at most: the engine's worker count.
-    pub fn wave_size() -> usize {
-        Pool::shared().threads()
-    }
-
     /// The files that can hold a row on the page's side, in walk order.
     pub fn len(&self) -> usize {
         self.order.len()
@@ -1035,12 +1023,11 @@ impl RowsWalk {
             let t = kept[limit - 1].0.timestamp_ns;
             (covered_to_row(direction, &whole, t), false, false)
         } else if let Some(edge) = &edge {
-            let second = seconds_floor(edge.timestamp_ns);
-            let covered = match direction {
-                Direction::Backward => (second + 1).min(whole.end)..whole.end,
-                Direction::Forward => whole.start..second.max(whole.start),
-            };
-            (covered, false, true)
+            (
+                covered_to_row(direction, &whole, edge.timestamp_ns),
+                false,
+                true,
+            )
         } else {
             (whole, true, false)
         };
@@ -1051,11 +1038,7 @@ impl RowsWalk {
         let mut failed = self.failed;
         failed.sort_by_key(|(i, _)| *i);
         let mut searched = self.searched;
-        searched.sort_by_key(|at| match at {
-            At::Window => 0,
-            At::Condition(i) => i + 1,
-            At::Text => usize::MAX,
-        });
+        searched.sort();
         Ok(RowsPage {
             rows: read.rows,
             covered,
@@ -1186,16 +1169,10 @@ fn read_file(
     let mut opens: Vec<Option<(Arc<Opened>, String)>> = Vec::with_capacity(source.indexed.len());
     for part in &source.indexed {
         let describe = || part.source.describe();
-        let opened = open::try_open(&part.source)
-            .map_err(|e| format!("{}: cannot open: {e}", describe()))?;
-        let (matched, times, counted) = {
-            let contents = opened
-                .read()
-                .map_err(|e| format!("{}: cannot read: {e}", describe()))?;
-            let reader = sfst::IndexReader::open_bytes(contents.bytes())
-                .map_err(|e| format!("{}: {e}", describe()))?;
+        let opened = open::try_open_described(&part.source, describe)?;
+        let (matched, times, counted) = opened.with_reader(describe, |reader| {
             let found = plan
-                .evaluate_indexed(&reader)
+                .evaluate_indexed(reader)
                 .map_err(|e| format!("{}: {e}", describe()))?;
             for (at, answered) in found.answers() {
                 if answered == Answered::Rows {
@@ -1212,8 +1189,8 @@ fn read_file(
                 None
             };
             let counted = counting.map(|c| c.of_part(found, !matched.is_empty()));
-            (matched, times, counted)
-        };
+            Ok((matched, times, counted))
+        })?;
         let held = !matched.is_empty();
         let counts = matches!(&counted, Some((_, Some(_))));
         let opened = (held || counts).then(|| Arc::new(opened));

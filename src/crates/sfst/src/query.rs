@@ -54,14 +54,13 @@ pub enum Matcher {
 
 /// Compile a [`Matcher::Pattern`] source full-value-anchored as `^(?:src)$`.
 ///
-/// The single place the anchoring is applied. A bad source is a hard
-/// [`crate::Error::InvalidPattern`].
+/// A bad source is a hard [`crate::Error::InvalidPattern`].
 pub fn compile_pattern(src: &str) -> Result<regex::bytes::Regex, crate::Error> {
     // `bytes::Regex` matches the index's `&[u8]` `field=value` keys
     // directly, skipping the `str::from_utf8` validation on every key —
     // the keys are UTF-8 by construction. Unicode mode is on by default,
     // so on valid UTF-8 this matches identically to `regex::Regex`.
-    regex::bytes::Regex::new(&format!("^(?:{src})$"))
+    regex::bytes::Regex::new(&anchored(src))
         .map_err(|e| crate::Error::InvalidPattern(e.to_string()))
 }
 
@@ -69,10 +68,15 @@ pub fn compile_pattern(src: &str) -> Result<regex::bytes::Regex, crate::Error> {
 /// (the regex crate's measure); `None` when it does not, or does not
 /// compile at all.
 pub(crate) fn compile_pattern_within(src: &str, size_limit: usize) -> Option<regex::bytes::Regex> {
-    regex::bytes::RegexBuilder::new(&format!("^(?:{src})$"))
+    regex::bytes::RegexBuilder::new(&anchored(src))
         .size_limit(size_limit)
         .build()
         .ok()
+}
+
+/// `src` full-value-anchored: the single place the anchoring is applied.
+fn anchored(src: &str) -> String {
+    format!("^(?:{src})$")
 }
 
 /// Compile a field-less full-text `query` regex — matched **unanchored**

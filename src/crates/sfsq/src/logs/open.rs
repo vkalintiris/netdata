@@ -38,19 +38,9 @@ pub(super) enum Contents<'f> {
 /// Open a candidate's [`Source`], logging and returning `None` on failure:
 /// callers swap in an empty shard or skip the source.
 pub(super) fn open(source: &Source) -> Option<Opened> {
-    match source {
-        Source::File(path) => match File::open(path) {
-            Ok(file) => {
-                advise_random(&file);
-                Some(Opened::File(file))
-            }
-            Err(e) => {
-                tracing::warn!("sfsq: failed to open {}: {e}", path.display());
-                None
-            }
-        },
-        Source::Memory(bytes) => Some(Opened::Memory(Arc::clone(bytes))),
-    }
+    try_open(source)
+        .inspect_err(|e| tracing::warn!("sfsq: failed to open {}: {e}", source.describe()))
+        .ok()
 }
 
 /// Open a [`Source`] for the new operations, which report a failure in their
@@ -64,6 +54,16 @@ pub(super) fn try_open(source: &Source) -> std::io::Result<Opened> {
         }
         Source::Memory(bytes) => Ok(Opened::Memory(Arc::clone(bytes))),
     }
+}
+
+/// [`try_open`], a failure said as an issue detail of the source
+/// `describe` names. `describe` runs on failure only: naming a file
+/// allocates.
+pub(super) fn try_open_described<D: std::fmt::Display>(
+    source: &Source,
+    describe: impl Fn() -> D,
+) -> Result<Opened, String> {
+    try_open(source).map_err(|e| format!("{}: cannot open: {e}", describe()))
 }
 
 /// Tell the kernel not to read ahead around this file's reads: a query
@@ -86,6 +86,22 @@ impl Opened {
             Opened::File(file) => chunk_file::Image::read(file).map(Contents::Image),
             Opened::Memory(bytes) => Ok(Contents::Memory(bytes)),
         }
+    }
+
+    /// Read and parse the part, and run `f` on its reader. A failure to
+    /// read or parse is said as an issue detail of the part `describe`
+    /// names, which runs on failure only.
+    pub(super) fn with_reader<T, D: std::fmt::Display>(
+        &self,
+        describe: impl Fn() -> D,
+        f: impl FnOnce(&sfst::IndexReader<'_>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let contents = self
+            .read()
+            .map_err(|e| format!("{}: cannot read: {e}", describe()))?;
+        let reader = sfst::IndexReader::open_bytes(contents.bytes())
+            .map_err(|e| format!("{}: {e}", describe()))?;
+        f(&reader)
     }
 }
 

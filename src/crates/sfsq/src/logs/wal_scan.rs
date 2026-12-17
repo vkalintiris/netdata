@@ -140,7 +140,7 @@ pub struct WalScan {
     /// indexer applies (distinct pairs per field vs. the threshold).
     fields: FieldTable,
     /// Each row's per-row columns, parallel to `rows`, when the scan was
-    /// asked to keep them ([`scan_flattened_range_with_ids`](Self::scan_flattened_range_with_ids)).
+    /// asked to keep them ([`scan_flattened_range_file`](Self::scan_flattened_range_file)).
     columns: Option<Vec<RowColumns>>,
 }
 
@@ -185,21 +185,13 @@ impl WalScan {
         Self::drain_flattened(wal::Reader::open_range(path, range)?, false)
     }
 
-    /// [`scan_flattened_range`](Self::scan_flattened_range) that also keeps
-    /// each row's per-row columns: the trace and span id, which the logs
-    /// filter plan reads ([`row_ids`](Self::row_ids)), and the observed time
-    /// and flags a returned row carries ([`row_columns`](Self::row_columns)).
-    pub fn scan_flattened_range_with_ids(
-        path: &Path,
-        range: wal::FrameRange,
-    ) -> Result<WalScan, FlattenedScanError> {
-        Self::drain_flattened(wal::Reader::open_range(path, range)?, true)
-    }
-
     /// [`scan_flattened_range`](Self::scan_flattened_range) over a file
     /// already open (read from its start, whatever its cursor), keeping the
-    /// per-row columns when `keep_ids`: the scan of a tail whose file was
-    /// opened while it was still registered, which an unlink cannot fail.
+    /// per-row columns when `keep_ids`: the trace and span id, which the logs
+    /// filter plan reads ([`row_ids`](Self::row_ids)), and the observed time
+    /// and flags a returned row carries ([`row_columns`](Self::row_columns)).
+    /// The scan of a tail whose file was opened while it was still
+    /// registered, which an unlink cannot fail.
     pub fn scan_flattened_range_file(
         file: std::fs::File,
         range: wal::FrameRange,

@@ -75,8 +75,9 @@ pub enum TextScope {
 }
 
 /// The part of a query a validation error, or an answer of how a part was
-/// evaluated, refers to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// evaluated, refers to. Ordered as an answer lists them: the window, the
+/// conditions in order, then the text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum At {
     Window,
     /// The condition at this index of [`LogsFilter::conditions`].
