@@ -144,8 +144,8 @@ fn expected_record(
                 (&mut row["fields"], &record["record"]["fields"], key)
             };
         let pairs = pairs.as_array_mut().ok_or("no pairs to hold a cut value")?;
-        let named = pairs.iter_mut().enumerate().filter(|(_, p)| p[0] == name);
-        let (i, pair) = { named }
+        let mut named = pairs.iter_mut().enumerate().filter(|(_, p)| p[0] == name);
+        let (i, pair) = named
             .nth(nth)
             .ok_or_else(|| format!("{key}: no value {nth}"))?;
         whole(&mut pair[1], &whole_pairs[i][1])?;
