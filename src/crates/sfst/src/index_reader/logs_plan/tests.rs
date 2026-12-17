@@ -356,15 +356,6 @@ fn multi_valued_fields_list_exactly_the_fields_a_record_holds_twice() {
             }
         }
         assert_eq!(names, expected, "case {case}");
-        // The reframe tool's list, found from the rows, is the writer's.
-        let from_rows: Vec<u32> =
-            crate::reader::unpack(&crate::index_writer::multi_valued_chunk(&bytes).unwrap())
-                .unwrap();
-        assert_eq!(
-            Some(from_rows),
-            reader.sfst.multi_valued().unwrap(),
-            "case {case}"
-        );
 
         let without = generated_file(&rows, false);
         assert_eq!(

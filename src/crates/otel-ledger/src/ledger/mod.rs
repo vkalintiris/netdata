@@ -28,7 +28,6 @@ mod chunk_indexer;
 mod cleaner;
 mod indexer;
 mod ingestor;
-pub mod offline;
 mod pipeline;
 mod retention;
 mod rpc;
