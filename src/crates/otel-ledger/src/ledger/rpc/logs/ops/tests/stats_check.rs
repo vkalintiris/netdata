@@ -12,15 +12,13 @@
 //! - each facet's values equal the `values` of that key added over the
 //!   calls. Both count under the query without the key's own condition.
 //!
-//! Only what the existing request can express is compared: `in` on fields
-//! (one through [`Case::selection`], more through [`Case::old`] and
-//! [`Case::query`]), a histogram field and facets of low or mid class (it
+//! Only what the existing request can express is compared: `in` on a field
+//! ([`Case::selection`]), a histogram field and facets of low or mid class (it
 //! leaves out a facet, and a file's histogram, where the field is of high
 //! class). Counts are compared, never records, so a wide window fits in
 //! memory.
 //!
-//! Where `stats` lists only part of a breakdown by design, less is compared,
-//! and the outcome says so:
+//! Where `stats` lists only part of a breakdown by design, less is compared:
 //!
 //! - a bucket piece with `unlisted` (more than 200 values of `by` in a call)
 //!   or `uncounted` records: for that slot, the existing request's values
@@ -31,10 +29,9 @@
 
 use std::collections::BTreeMap;
 
-use otel_bridge::function::{FunctionCallContext, FunctionHandler, ProgressState};
 use serde_json::{Value, json};
-use tokio_util::sync::CancellationToken;
 
+use super::rows_check::{answer_old, answer_op};
 use crate::ledger::OtelLogsHandler;
 use crate::ledger::rpc::LogsOpsHandler;
 
@@ -42,66 +39,29 @@ use crate::ledger::rpc::LogsOpsHandler;
 const MAX_CALLS: usize = 100_000;
 
 /// One question both can ask.
-#[derive(Debug, Clone, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Case {
+#[derive(Debug, Clone)]
+pub(super) struct Case {
     pub after: u32,
     pub before: u32,
     /// `in` on one field: a selection of the existing request.
-    #[serde(default)]
     pub selection: Option<(String, Vec<String>)>,
     /// The histogram's field: `timeline.by`.
     pub by: String,
     /// The facets: the keys of `values`.
-    #[serde(default)]
     pub facets: Vec<String>,
-    /// When set, every continuation asks this many files instead of the
-    /// count the answer judged from its pace, to force more calls.
-    #[serde(default)]
-    pub files: Option<usize>,
-    /// Members merged into the existing request (for example `selections`
-    /// on several keys, the stream selector).
-    #[serde(default)]
-    pub old: Option<Value>,
-    /// Members merged into the `stats` query (`where`, `text`) asking the
-    /// same as [`Self::old`].
-    #[serde(default)]
-    pub query: Option<Value>,
 }
 
 /// What the two walks gave.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Outcome {
+pub(super) struct Outcome {
     pub calls: usize,
-    /// The existing request's `items.matched` and the sum of the buckets.
+    /// The existing request's `items.matched`.
     pub old_total: u64,
-    pub new_total: u64,
     /// Histogram buckets with a match, and facet values, compared.
     pub buckets: usize,
     pub values: usize,
-    /// Slots compared by their added breakdown only (see the module).
-    pub partial_buckets: usize,
-    /// `values` keys not compared (see the module).
-    pub skipped: Vec<String>,
     /// The first difference found, if any.
     pub difference: Option<String>,
-}
-
-fn ctx() -> FunctionCallContext {
-    FunctionCallContext::new(
-        "stats-check".to_string(),
-        ProgressState::new(),
-        CancellationToken::new(),
-    )
-}
-
-async fn answer_old(old: &OtelLogsHandler, body: Value) -> anyhow::Result<Value> {
-    let request: <OtelLogsHandler as FunctionHandler>::Request = serde_json::from_value(body)?;
-    let response = old
-        .on_call(ctx(), request)
-        .await
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
-    Ok(serde_json::to_value(response)?)
 }
 
 /// Per slot of the grid: per value (`None` for no value) its count.
@@ -170,7 +130,7 @@ fn old_counts(v: &Value) -> anyhow::Result<OldCounts> {
 }
 
 /// Walk `case` with the existing request and with `stats`, and compare.
-pub(crate) async fn check(
+pub(super) async fn check(
     old: &OtelLogsHandler,
     ops: &LogsOpsHandler,
     case: &Case,
@@ -182,8 +142,6 @@ pub(crate) async fn check(
         old_body["selections"] = json!({ key: values });
         query["where"] = json!([{"key": key, "op": "in", "values": values}]);
     }
-    super::rows_check::merge(&mut old_body, case.old.as_ref());
-    super::rows_check::merge(&mut query, case.query.as_ref());
     let OldCounts {
         total: old_total,
         slots: old_slots,
@@ -223,7 +181,7 @@ pub(crate) async fn check(
         if let Some(next) = &next {
             call["next"] = next.clone();
         }
-        let v = super::rows_check::answer_op(ops, call).await?;
+        let v = answer_op(ops, call).await?;
         calls += 1;
         let status = &v["status"];
         let after = status["covered"]["after"].as_u64().unwrap_or_default();
@@ -269,11 +227,7 @@ pub(crate) async fn check(
         if status["complete"] == true {
             break;
         }
-        let mut continuation = status["next"].clone();
-        if let Some(files) = case.files {
-            continuation["files"] = json!(files);
-        }
-        next = Some(continuation);
+        next = Some(status["next"].clone());
         anyhow::ensure!(calls < MAX_CALLS, "the stats walk did not end");
     }
     // A facet the existing request left out (a field of high class in some
@@ -349,11 +303,8 @@ pub(crate) async fn check(
     Ok(Outcome {
         calls,
         old_total,
-        new_total,
         buckets: old_slots.len(),
         values,
-        partial_buckets: partial_slots.len(),
-        skipped: skipped.into_iter().collect(),
         difference,
     })
 }

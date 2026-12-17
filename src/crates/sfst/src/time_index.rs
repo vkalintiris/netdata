@@ -135,24 +135,6 @@ pub(crate) fn pack_timestamps(
     pack_timestamps_at(timestamps, level, time_block_rows())
 }
 
-/// The `TIMS` and `TIMX` payloads of a reframed timestamps chunk.
-#[cfg(feature = "test-util")]
-pub type ReframedTimestamps = (Vec<u8>, Vec<u8>);
-
-/// Repack a `TIMS` payload `raw` framed in blocks of `block_rows`
-/// timestamps, at the level the writer uses: the new `TIMS` and `TIMX`
-/// payloads, or `None` when the chunk is one block. For the `reframe`
-/// development tool, which rewrites existing files.
-#[cfg(feature = "test-util")]
-pub fn reframe_timestamps(
-    raw: &[u8],
-    block_rows: u32,
-) -> Result<Option<ReframedTimestamps>, Error> {
-    let timestamps: Vec<i64> = crate::reader::unpack(raw)?;
-    let (payload, index) = pack_timestamps_at(&timestamps, crate::ZSTD_LEVEL_DEFAULT, block_rows)?;
-    Ok(index.map(|index| (payload, index)))
-}
-
 fn pack_timestamps_at(
     timestamps: &[i64],
     level: i32,

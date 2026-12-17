@@ -167,17 +167,9 @@ pub(crate) use schema::{ALL_COLUMNS, ColumnSpec};
 // The chunk-level reader/writer surface, exposed only for test fixtures and
 // raw-format introspection (the `inspect` example).
 #[cfg(feature = "test-util")]
-pub use high_index::{BLOCK_KEY_BYTES, Reframed, reframe_high_field};
-#[cfg(feature = "test-util")]
-pub use index_writer::multi_valued_chunk;
-#[cfg(feature = "test-util")]
-pub use primary_index::{GROUP_VALUE_BYTES, ReframedPrimary, reframe_primary};
-#[cfg(feature = "test-util")]
 pub use reader::{ChunkReader, decompress};
 #[cfg(feature = "test-util")]
-pub use time_index::{
-    ReframedTimestamps, TIME_BLOCK_ROWS, reframe_timestamps, with_time_block_rows,
-};
+pub use time_index::{TIME_BLOCK_ROWS, with_time_block_rows};
 #[cfg(feature = "test-util")]
 pub use writer::{ChunkCounts, ChunkExtras, ChunkWriter, ColumnsPresent, PackedPrimary};
 

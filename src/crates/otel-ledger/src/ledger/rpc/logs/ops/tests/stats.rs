@@ -276,50 +276,42 @@ async fn with_one_file_a_call_reads_its_newest_second_whole() {
 #[tokio::test]
 async fn stats_parts_add_up_to_what_the_existing_request_counts() {
     let (old, ops) = both(generated().0, Duration::ZERO, 1);
-    let case = |after: u64, before: u64, by: &str, facets: &[&str]| {
-        crate::ledger::offline::stats_check::Case {
-            after: (T + after) as u32,
-            before: (T + before) as u32,
-            selection: None,
-            by: by.to_string(),
-            facets: facets.iter().map(|f| f.to_string()).collect(),
-            files: None,
-            old: None,
-            query: None,
-        }
+    let case = |after: u64, before: u64, by: &str, facets: &[&str]| stats_check::Case {
+        after: (T + after) as u32,
+        before: (T + before) as u32,
+        selection: None,
+        by: by.to_string(),
+        facets: facets.iter().map(|f| f.to_string()).collect(),
     };
     let route = "attributes.http.route";
     let service = "resource.attributes.service.name";
-    let cases: HashMap<&str, (crate::ledger::offline::stats_check::Case, u64, usize)> =
-        HashMap::from([
+    let cases: HashMap<&str, (stats_check::Case, u64, usize)> = HashMap::from([
+        (
+            "the window by route",
+            (case(0, 60, route, &[route, "attributes.user.id"]), 28, 4),
+        ),
+        (
+            "a wider window by service",
+            (case(0, 120, service, &[service, route]), 28, 4),
+        ),
+        (
+            "a route selected",
             (
-                "the window by route",
-                (case(0, 60, route, &[route, "attributes.user.id"]), 28, 4),
+                stats_check::Case {
+                    selection: Some((route.to_string(), vec!["/cart".to_string()])),
+                    ..case(0, 60, service, &[route, service])
+                },
+                15,
+                4,
             ),
-            (
-                "a wider window by service",
-                (case(0, 120, service, &[service, route]), 28, 4),
-            ),
-            (
-                "a route selected",
-                (
-                    crate::ledger::offline::stats_check::Case {
-                        selection: Some((route.to_string(), vec!["/cart".to_string()])),
-                        ..case(0, 60, service, &[route, service])
-                    },
-                    15,
-                    4,
-                ),
-            ),
-            (
-                "a cut window",
-                (case(4, 24, route, &[route, "attributes.code"]), 11, 2),
-            ),
-        ]);
+        ),
+        (
+            "a cut window",
+            (case(4, 24, route, &[route, "attributes.code"]), 11, 2),
+        ),
+    ]);
     for (name, (case, total, calls)) in cases {
-        let outcome = crate::ledger::offline::stats_check::check(&old, &ops, &case)
-            .await
-            .unwrap();
+        let outcome = stats_check::check(&old, &ops, &case).await.unwrap();
         assert_eq!(
             (outcome.difference, outcome.old_total, outcome.calls),
             (None, total, calls),

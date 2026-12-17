@@ -268,51 +268,6 @@ fn multi_valued_fields(row_index: &RowIndex) -> Vec<u32> {
     fields
 }
 
-/// The `MVAL` payload an indexing operation of the rows of the SFST `data`
-/// would write: the same list as [`multi_valued_fields`], found from the
-/// file's stream batches (a record holding two distinct ids of one low- or
-/// mid-card field) instead of the producer's slots. For the `reframe`
-/// development tool, which rewrites files without the WAL they came from.
-#[cfg(any(test, feature = "test-util"))]
-pub fn multi_valued_chunk(data: &[u8]) -> Result<Vec<u8>, Error> {
-    let reader = crate::IndexReader::open(data)?;
-    // The ids of field `f` are `starts[f]..starts[f + 1]`: ids are assigned
-    // in field-table order, each field taking as many as its cardinality.
-    let mut starts = vec![0u32];
-    let mut counted = 0;
-    for field in reader.field_table().iter() {
-        let end = starts[starts.len() - 1] + field.cardinality;
-        starts.push(end);
-        if field.tier != FieldTier::High {
-            counted += 1;
-        }
-    }
-    let mut multi = vec![false; counted];
-    for row in reader.load_all_stream_entries()? {
-        let mut seen: Vec<(usize, u32)> = Vec::new();
-        for id in row {
-            let field = starts
-                .partition_point(|&start| start <= id.0)
-                .saturating_sub(1);
-            if field >= counted {
-                continue;
-            }
-            match seen.iter().find(|&&(f, _)| f == field) {
-                Some(&(_, other)) if other != id.0 => multi[field] = true,
-                Some(_) => {}
-                None => seen.push((field, id.0)),
-            }
-        }
-    }
-    let mut fields = Vec::new();
-    for (position, &is_multi) in multi.iter().enumerate() {
-        if is_multi {
-            fields.push(position as u32);
-        }
-    }
-    crate::writer::pack(&fields, crate::ZSTD_LEVEL_DEFAULT)
-}
-
 /// Pack and stream the secondary FST chunks: one per mid-cardinality
 /// field (`MF{hi}{lo}` in `FORMAT.md`), with the entry buffer reused
 /// across fields.

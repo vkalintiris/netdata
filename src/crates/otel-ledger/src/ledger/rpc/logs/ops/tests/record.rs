@@ -82,18 +82,84 @@ async fn walk_rows(handler: &LogsOpsHandler) -> Vec<PageRow> {
     panic!("the walk did not end");
 }
 
+/// What `record` must answer for `row` of a `rows` page, which references
+/// `resource` and `scope`: the same row, every value whole, with its
+/// resource and scope beside it. A value the page cut (listed in its `cut`
+/// with its full length) must come back at that length, starting with what
+/// the page gave, and is then taken from `record`'s answer. With the number
+/// of such values.
+fn expected_record(
+    row: &Value,
+    resource: &Value,
+    scope: &Value,
+    record: &Value,
+) -> Result<(Value, usize), String> {
+    let mut row = row.clone();
+    let mut resource = resource.clone();
+    let mut scope = scope.clone();
+    let object = row.as_object_mut().ok_or("a row is not an object")?;
+    let cuts = object.remove("cut").unwrap_or(json!([]));
+    object.insert("resource".to_string(), json!(0));
+    object.insert("scope".to_string(), json!(0));
+
+    let mut long = 0;
+    for cut in cuts.as_array().ok_or("`cut` is not a list")? {
+        let key = cut[0].as_str().ok_or("a cut has no key")?;
+        let len = cut[1].as_u64().ok_or("a cut has no length")? as usize;
+        let whole = |given: &mut Value, full: &Value| -> Result<(), String> {
+            let full = full
+                .as_str()
+                .ok_or_else(|| format!("{key}: no whole value"))?;
+            let shown = given.as_str().ok_or_else(|| format!("{key}: no value"))?;
+            if full.len() != len || !full.starts_with(shown) {
+                return Err(format!(
+                    "{key}: the whole value ({} bytes) is not the cut one ({len} bytes)",
+                    full.len()
+                ));
+            }
+            *given = json!(full);
+            Ok(())
+        };
+        // Where the cut value is: a member of the row, its resource or scope
+        // (keys without their prefix there), or its fields.
+        let (pairs, whole_pairs, name) =
+            if let Some(rest) = key.strip_prefix("resource.attributes.") {
+                (&mut resource, &record["resource"], rest)
+            } else if let Some(rest) = key.strip_prefix("scope.attributes.") {
+                (
+                    &mut scope["attributes"],
+                    &record["scope"]["attributes"],
+                    rest,
+                )
+            } else if let Some(rest) = key.strip_prefix("scope.") {
+                whole(&mut scope[rest], &record["scope"][rest])?;
+                long += 1;
+                continue;
+            } else if let Some(given) = row.get_mut(key) {
+                whole(given, &record["record"][key])?;
+                long += 1;
+                continue;
+            } else {
+                (&mut row["fields"], &record["record"]["fields"], key)
+            };
+        let pairs = pairs.as_array_mut().ok_or("no pairs to hold a cut value")?;
+        for (i, pair) in pairs.iter_mut().enumerate() {
+            if pair[0] == name {
+                whole(&mut pair[1], &whole_pairs[i][1])?;
+                long += 1;
+            }
+        }
+    }
+    let expected = json!({"record": row, "resource": resource, "scope": scope});
+    Ok((expected, long))
+}
+
 /// `record` of every row of `pages` through `handler` gives that row whole.
 async fn check_records(handler: &LogsOpsHandler, pages: &[PageRow], stage: &str) {
     for page in pages {
         let body = json!({"op": "record", "id": page.row["id"]});
         let got = answer(handler, body).await.unwrap();
-        let (expected, _) = crate::ledger::offline::record_check::expected_record(
-            &page.row,
-            &page.resource,
-            &page.scope,
-            &got,
-        )
-        .unwrap();
+        let (expected, _) = expected_record(&page.row, &page.resource, &page.scope, &got).unwrap();
         assert_eq!(got, expected, "{stage}: {}", page.row["id"]);
     }
 }
