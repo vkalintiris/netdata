@@ -1672,9 +1672,11 @@ async fn a_continuation_of_another_question_is_refused() {
 
 mod record;
 mod rows;
+mod rows_check;
 mod search;
 mod stage;
 mod stats;
+mod stats_check;
 mod suggest;
 
 // A continuation's file count is the client's to send back: one larger than

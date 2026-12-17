@@ -140,22 +140,6 @@ pub(crate) fn pack_high_field(
     pack_high_field_at(field, level, block_key_bytes())
 }
 
-/// The `HF{i}` and `HX{i}` payloads of a reframed dictionary.
-#[cfg(feature = "test-util")]
-pub type Reframed = (Vec<u8>, Vec<u8>);
-
-/// Repack a `HF{i}` payload `raw` framed in blocks of `block_key_bytes`
-/// key bytes, at the level the writer uses: the new `HF{i}` and `HX{i}`
-/// payloads, or `None` when the field is too small to frame. For the
-/// `reframe` development tool, which rewrites existing files.
-#[cfg(feature = "test-util")]
-pub fn reframe_high_field(raw: &[u8], block_key_bytes: usize) -> Result<Option<Reframed>, Error> {
-    let field = crate::reader::decode_high_field(raw)?;
-    let (payload, index) =
-        pack_high_field_at(&field, crate::ZSTD_LEVEL_DEFAULT, block_key_bytes.max(1))?;
-    Ok(index.map(|index| (payload, index)))
-}
-
 fn pack_high_field_at(
     field: &HighField,
     level: i32,

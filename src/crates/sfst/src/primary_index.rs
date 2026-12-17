@@ -183,24 +183,6 @@ pub(crate) fn pack_primary(
     pack_primary_at(map, level, group_value_bytes())
 }
 
-/// The `PRIM` and `PRIX` payloads of a reframed primary chunk.
-#[cfg(feature = "test-util")]
-pub type ReframedPrimary = (Vec<u8>, Vec<u8>);
-
-/// Repack a `PRIM` payload `raw` framed in groups of `group_value_bytes`
-/// value bytes, at the level the writer uses: the new `PRIM` and `PRIX`
-/// payloads, or `None` when the chunk is too small to frame. For the
-/// `reframe` development tool, which rewrites existing files.
-#[cfg(feature = "test-util")]
-pub fn reframe_primary(
-    raw: &[u8],
-    group_value_bytes: usize,
-) -> Result<Option<ReframedPrimary>, Error> {
-    let map: PrefixMap<BitmapValue> = crate::reader::unpack(raw)?;
-    let (payload, index) = pack_primary_at(&map, crate::ZSTD_LEVEL_FST, group_value_bytes)?;
-    Ok(index.map(|index| (payload, index)))
-}
-
 fn pack_primary_at(
     map: &PrefixMap<BitmapValue>,
     level: i32,

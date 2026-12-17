@@ -12,10 +12,11 @@
 
 use std::collections::BTreeMap;
 
-use otel_bridge::function::{FunctionCallContext, FunctionHandler, ProgressState};
+use otel_bridge::function::FunctionHandler;
 use serde_json::{Value, json};
-use tokio_util::sync::CancellationToken;
 
+use super::super::rows::CUT_BYTES;
+use super::ctx;
 use crate::ledger::OtelLogsHandler;
 use crate::ledger::rpc::LogsOpsHandler;
 
@@ -23,61 +24,36 @@ const NS_PER_US: i64 = 1_000;
 const NS_PER_S: i64 = 1_000_000_000;
 /// The rows of the existing request's pages.
 const OLD_PAGE: usize = 100;
-/// Values longer than this are cut by `rows`; such values are compared as
-/// "long" only.
-const CUT_BYTES: usize = 16 * 1024;
 /// A walk longer than this is a bug of the walk.
 const MAX_PAGES: usize = 1_000_000;
 
 /// One question both can ask.
-#[derive(Debug, Clone, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Case {
+#[derive(Debug, Clone)]
+pub(super) struct Case {
     pub after: u32,
     pub before: u32,
     /// `in` on one field: a selection of the existing request.
-    #[serde(default)]
     pub selection: Option<(String, Vec<String>)>,
-    #[serde(default)]
     pub forward: bool,
     /// An instant in microseconds, the existing request's unit.
-    #[serde(default)]
     pub anchor_us: Option<u64>,
     /// The rows of a `rows` page, at most 500.
-    #[serde(default = "default_limit")]
     pub limit: usize,
-    /// Members merged into every request of the existing request (for
-    /// example `selections` on several keys, the stream selector, `query`).
-    #[serde(default)]
-    pub old: Option<Value>,
-    /// Members merged into the `rows` query (`where`, `text`) asking the
-    /// same as [`Self::old`].
-    #[serde(default)]
-    pub query: Option<Value>,
     /// Walk only until this many records are held on each side, and compare
     /// the records of the instants both walks read whole: those nearer the
     /// start than the nearer of the two walks' last instants. Without it
     /// both walk to the end of the window.
-    #[serde(default)]
     pub max_rows: Option<usize>,
-}
-
-fn default_limit() -> usize {
-    500
 }
 
 /// What the walks gave.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Outcome {
+pub(super) struct Outcome {
     pub old_rows: usize,
     pub new_rows: usize,
-    pub old_pages: usize,
-    pub new_pages: usize,
     /// With [`Case::max_rows`]: the records compared (both sides), after the
     /// cut at the last instant both read whole.
     pub compared: usize,
-    /// Values longer than `rows` returns whole, compared as "long" only.
-    pub long_values: usize,
     /// The first difference found, if any.
     pub difference: Option<String>,
 }
@@ -89,16 +65,8 @@ struct Rec {
     values: BTreeMap<String, String>,
 }
 
-fn ctx() -> FunctionCallContext {
-    FunctionCallContext::new(
-        "rows-check".to_string(),
-        ProgressState::new(),
-        CancellationToken::new(),
-    )
-}
-
 /// The operations' answer to `body` as JSON.
-pub(crate) async fn answer_op(ops: &LogsOpsHandler, body: Value) -> anyhow::Result<Value> {
+pub(super) async fn answer_op(ops: &LogsOpsHandler, body: Value) -> anyhow::Result<Value> {
     match ops.on_call(ctx(), body).await {
         Ok(response) => Ok(serde_json::to_value(response)?),
         Err(netdata_plugin_error::NetdataPluginError::BadRequestJson { body }) => {
@@ -108,7 +76,7 @@ pub(crate) async fn answer_op(ops: &LogsOpsHandler, body: Value) -> anyhow::Resu
     }
 }
 
-async fn answer_old(old: &OtelLogsHandler, body: Value) -> anyhow::Result<Value> {
+pub(super) async fn answer_old(old: &OtelLogsHandler, body: Value) -> anyhow::Result<Value> {
     let request: <OtelLogsHandler as FunctionHandler>::Request = serde_json::from_value(body)?;
     let response = old
         .on_call(ctx(), request)
@@ -171,10 +139,9 @@ fn old_page(v: &Value, forward: bool) -> anyhow::Result<Vec<(Rec, String)>> {
 }
 
 /// The records of one `rows` answer, in page order, with their ids.
-fn new_page(v: &Value) -> anyhow::Result<(Vec<(Rec, String)>, usize)> {
+fn new_page(v: &Value) -> anyhow::Result<Vec<(Rec, String)>> {
     let resources = v["resources"].as_array().cloned().unwrap_or_default();
     let scopes = v["scopes"].as_array().cloned().unwrap_or_default();
-    let mut long = 0;
     let mut out = Vec::new();
     for row in v["rows"].as_array().into_iter().flatten() {
         let id = row["id"].as_str().unwrap_or_default().to_string();
@@ -218,7 +185,6 @@ fn new_page(v: &Value) -> anyhow::Result<(Vec<(Rec, String)>, usize)> {
                 cut.push(key);
             }
         }
-        long += cut.len();
 
         // A field's distinct values in stored order, joined as the existing
         // table joins them.
@@ -247,11 +213,11 @@ fn new_page(v: &Value) -> anyhow::Result<(Vec<(Rec, String)>, usize)> {
             id,
         ));
     }
-    Ok((out, long))
+    Ok(out)
 }
 
 /// Walk `case` with the existing request and with `rows`, and compare.
-pub(crate) async fn check(
+pub(super) async fn check(
     old: &OtelLogsHandler,
     ops: &LogsOpsHandler,
     case: &Case,
@@ -266,8 +232,6 @@ pub(crate) async fn check(
         old_base["selections"] = json!({ key: values });
         query["where"] = json!([{"key": key, "op": "in", "values": values}]);
     }
-    merge(&mut old_base, case.old.as_ref());
-    merge(&mut query, case.query.as_ref());
     let enough = |held: usize| case.max_rows.is_some_and(|max| held >= max);
 
     let mut old_rows = Vec::new();
@@ -310,7 +274,6 @@ pub(crate) async fn check(
     let mut next: Option<Value> = None;
     let mut new_rows = Vec::new();
     let mut new_pages = 0;
-    let mut long_values = 0;
     // Where the last call started: a call asked from the same place again
     // gives the same answer, so the walk would not move.
     let mut last_place: Option<(Option<Value>, Option<Value>)> = None;
@@ -336,8 +299,7 @@ pub(crate) async fn check(
         last_place = Some(place);
         let v = answer_op(ops, body).await?;
         new_pages += 1;
-        let (page, long) = new_page(&v)?;
-        long_values += long;
+        let page = new_page(&v)?;
         for (rec, _) in page {
             new_rows.push(rec);
         }
@@ -380,19 +342,9 @@ pub(crate) async fn check(
     Ok(Outcome {
         old_rows: old_held,
         new_rows: new_held,
-        old_pages,
-        new_pages,
         compared: old_rows.len(),
-        long_values,
         difference: difference(&old_rows, &new_rows),
     })
-}
-
-/// Merge the members of `extra` (an object) into `into`.
-pub(crate) fn merge(into: &mut Value, extra: Option<&Value>) {
-    for (key, value) in extra.and_then(Value::as_object).into_iter().flatten() {
-        into[key] = value.clone();
-    }
 }
 
 /// The first way `new` differs from `old`, if any.

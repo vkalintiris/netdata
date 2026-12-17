@@ -89,20 +89,18 @@ async fn rows_answers_a_page_with_shared_resources_and_scopes() {
 }
 
 // The existing request is the oracle: walked page by page to the end of the
-// window, both give the same records (see `offline::rows_check`, which
+// window, both give the same records (see `rows_check`, which
 // continues with the answer's `next` alone).
 #[tokio::test]
 async fn rows_walked_page_by_page_return_what_the_existing_request_returns() {
     let (old, ops) = both(generated().0);
-    let case = |after: u64, before: u64, forward: bool| crate::ledger::offline::rows_check::Case {
+    let case = |after: u64, before: u64, forward: bool| rows_check::Case {
         after: (T + after) as u32,
         before: (T + before) as u32,
         selection: None,
         forward,
         anchor_us: None,
         limit: 2,
-        old: None,
-        query: None,
         max_rows: None,
     };
     let route = Some((
@@ -111,13 +109,13 @@ async fn rows_walked_page_by_page_return_what_the_existing_request_returns() {
     ));
     let at_us = |at: u64| Some((T + at) * 1_000_000);
 
-    let cases: HashMap<&str, (crate::ledger::offline::rows_check::Case, usize)> = HashMap::from([
+    let cases: HashMap<&str, (rows_check::Case, usize)> = HashMap::from([
         ("the window, backward", (case(0, 100, false), 28)),
         ("the window, forward", (case(0, 100, true), 28)),
         (
             "a route, backward",
             (
-                crate::ledger::offline::rows_check::Case {
+                rows_check::Case {
                     selection: route.clone(),
                     ..case(0, 100, false)
                 },
@@ -127,7 +125,7 @@ async fn rows_walked_page_by_page_return_what_the_existing_request_returns() {
         (
             "a route, forward",
             (
-                crate::ledger::offline::rows_check::Case {
+                rows_check::Case {
                     selection: route,
                     ..case(0, 100, true)
                 },
@@ -139,7 +137,7 @@ async fn rows_walked_page_by_page_return_what_the_existing_request_returns() {
         (
             "from an instant, backward",
             (
-                crate::ledger::offline::rows_check::Case {
+                rows_check::Case {
                     anchor_us: at_us(25),
                     ..case(0, 100, false)
                 },
@@ -149,7 +147,7 @@ async fn rows_walked_page_by_page_return_what_the_existing_request_returns() {
         (
             "from an instant, forward",
             (
-                crate::ledger::offline::rows_check::Case {
+                rows_check::Case {
                     anchor_us: at_us(5),
                     ..case(0, 100, true)
                 },
@@ -158,9 +156,7 @@ async fn rows_walked_page_by_page_return_what_the_existing_request_returns() {
         ),
     ]);
     for (name, (case, records)) in cases {
-        let outcome = crate::ledger::offline::rows_check::check(&old, &ops, &case)
-            .await
-            .unwrap();
+        let outcome = rows_check::check(&old, &ops, &case).await.unwrap();
         assert_eq!(
             (outcome.old_rows, outcome.new_rows, outcome.difference),
             (records, records, None),
@@ -171,13 +167,11 @@ async fn rows_walked_page_by_page_return_what_the_existing_request_returns() {
     // Walks stopped at a number of records compare the instants both read
     // whole: the existing request's pages hold more than `rows`' pages of two.
     for forward in [false, true] {
-        let case = crate::ledger::offline::rows_check::Case {
+        let case = rows_check::Case {
             max_rows: Some(9),
             ..case(0, 100, forward)
         };
-        let outcome = crate::ledger::offline::rows_check::check(&old, &ops, &case)
-            .await
-            .unwrap();
+        let outcome = rows_check::check(&old, &ops, &case).await.unwrap();
         assert_eq!(
             (outcome.old_rows, outcome.new_rows, outcome.difference),
             (28, 10, None),
@@ -576,20 +570,16 @@ pub(super) fn crowded() -> TenantRegistries {
 async fn next_alone_continues_through_a_crowded_second() {
     let (old, ops) = both(crowded());
     for forward in [false, true] {
-        let case = crate::ledger::offline::rows_check::Case {
+        let case = rows_check::Case {
             after: T as u32,
             before: (T + 100) as u32,
             selection: None,
             forward,
             anchor_us: None,
             limit: 2,
-            old: None,
-            query: None,
             max_rows: None,
         };
-        let outcome = crate::ledger::offline::rows_check::check(&old, &ops, &case)
-            .await
-            .unwrap();
+        let outcome = rows_check::check(&old, &ops, &case).await.unwrap();
         assert_eq!(
             (outcome.old_rows, outcome.new_rows, outcome.difference),
             (72, 72, None),
