@@ -805,7 +805,7 @@ impl RowsWalk {
     /// unable to contribute. From then on [`finish`](Self::finish) covers
     /// at least that second (or the page is full), so a caller that reads
     /// until then whatever its budget moves the question on with every
-    /// call (decision Q-D27).
+    /// call.
     pub fn leading_read(&self) -> bool {
         for state in &self.state[..self.leading] {
             if *state == State::Pending {

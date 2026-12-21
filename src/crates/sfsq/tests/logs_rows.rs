@@ -1308,7 +1308,7 @@ fn a_walk_that_keeps_all_it_may_ends_its_part_and_counts_it() {
 }
 
 /// The files of the leading second are read whatever the walk keeps, so
-/// that every call covers at least that second (decision Q-D27).
+/// that every call covers at least that second.
 #[test]
 fn a_walk_that_keeps_all_it_may_still_reads_its_leading_second() {
     let dir = tempfile::tempdir().unwrap();

@@ -589,8 +589,7 @@ async fn next_alone_continues_through_a_crowded_second() {
 
 // More files than a wave reads hold the oldest and the newest second: with
 // no budget every call still reads the files of its leading second, covers
-// at least one more second, and the parts give what one call gives
-// (decision Q-D27).
+// at least one more second, and the parts give what one call gives.
 #[tokio::test]
 async fn with_no_budget_a_crowded_second_is_read_whole_by_one_call() {
     let files = sfsq::logs::worker_threads() * 2 + 1;

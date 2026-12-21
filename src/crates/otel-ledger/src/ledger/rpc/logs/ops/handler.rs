@@ -301,10 +301,10 @@ impl LogsOpsHandler {
         ctx.progress.set_total(walk.len());
         let done = ctx.progress.done_counter();
 
-        // Every call moves the question on (decision Q-D27): until the files
-        // of the walk's leading second are read the budget does not end the
-        // call. After that no wave starts once the budget is used, and inside
-        // a wave no file starts after it.
+        // Every call moves the question on, or a crowded second would be asked
+        // again forever: until the files of the walk's leading second are
+        // read the budget does not end the call. After that no wave starts once
+        // the budget is used, and inside a wave no file starts after it.
         let deadline = started + self.budget;
         let wave_size = sfsq::logs::worker_threads();
         let mut unread_all = Vec::new();

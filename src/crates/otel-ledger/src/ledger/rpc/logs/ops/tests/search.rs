@@ -363,7 +363,7 @@ async fn search_refuses_what_is_not_the_default_list_with_statistics() {
 
 /// A question asked with `search` until it is complete or hands over: the
 /// answers in order. Each call must end in exactly one way; one that goes on
-/// with `next` must have covered at least one more second (decision Q-D27),
+/// with `next` must have covered at least one more second,
 /// and the parts must follow each other down from the window's end.
 async fn series(handler: &LogsOpsHandler, body: &Value) -> Vec<Value> {
     let mut answers: Vec<Value> = Vec::new();
