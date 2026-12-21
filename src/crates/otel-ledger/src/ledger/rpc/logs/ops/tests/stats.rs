@@ -199,7 +199,7 @@ async fn stats_continues_a_question_part_by_part() {
 // More files than a round of the pool end at one second: with no budget
 // and one file asked per call, each call still reads the files of its
 // newest second whole, covers at least that second, and the parts add up
-// to one call's answer (decision Q-D27).
+// to one call's answer.
 #[tokio::test]
 async fn with_one_file_a_call_reads_its_newest_second_whole() {
     // More files than a round of the pool end at second 50, the others at

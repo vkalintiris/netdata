@@ -36,7 +36,7 @@ use crate::logs::wal_scan::WalScan;
 use crate::logs::workers::{Job, Pool, Taken, Units, lock, panic_message};
 
 /// The most files a walk keeps the matches of, the files of its leading
-/// second apart (a call reads those whatever it holds, decision Q-D27).
+/// second apart (a call reads those whatever it holds).
 ///
 /// A kept sealed file holds a descriptor and one set of positions per
 /// condition; a kept write-ahead file holds its chunks and the scan of its
