@@ -1,17 +1,19 @@
-//! Reading remote files by pieces: a file is read over the pieces of it that
-//! are in memory, the pieces the reading lacked are fetched for many files
-//! together, and those files are read again.
+//! What the readings of a call's remote files lacked, fetched for many files
+//! together: more pieces of a file, or all of it when it needs most of itself.
 
-use std::collections::VecDeque;
+use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use chunk_file::Held;
 use futures::StreamExt;
 use otel_catalog::CatalogEntry;
+use sfsq::logs::{FetchPieces, Fetched, Lacking};
 use tokio_util::sync::CancellationToken;
 
-use super::fileset::{FileSets, Unread, WindowFiles, not_downloaded};
+use super::fileset::{
+    FileSetError, FileSets, Opened, RemotePolicy, Unread, WindowFiles, not_downloaded,
+};
 
 /// The remote files a call reads by pieces at a time: with [`HELD_BYTES`],
 /// bounds what it holds.
@@ -25,160 +27,280 @@ pub(crate) const FIRST_PIECE: usize = 128 << 10;
 /// bytes between them.
 const GAP: usize = 64 << 10;
 
-/// The bytes a call may hold of the files it reads by pieces: those of the
-/// files that wait, and the pieces that the round fetches. A file alone may
-/// exceed it, by half of its size at the most.
+/// The bytes a call may hold of the files that lack pieces: what they have, and
+/// what a round fetches. A file alone may exceed it, by half of its size at the
+/// most.
 const HELD_BYTES: usize = 96 << 20;
 
 /// The rounds of pieces after which a file is read whole: each is a wait.
 const ROUNDS_MAX: usize = 8;
 
-/// A remote file being read by pieces.
-pub(crate) struct PieceFile {
-    /// Its index among the call's files.
-    pub(crate) file: usize,
-    entry: CatalogEntry,
-    held: Arc<Held>,
-    /// What to fetch before the next reading.
-    want: Vec<Range<usize>>,
-    rounds: usize,
+/// Fetches what the readings of one call lacked, for the engine.
+pub(crate) struct RemotePieces {
+    sets: Arc<FileSets>,
+    /// The files of the call, by whose index it is asked.
+    set: Arc<WindowFiles>,
+    cancel: CancellationToken,
+    runtime: tokio::runtime::Handle,
+    state: Mutex<State>,
 }
 
-impl PieceFile {
-    /// Nothing held; its first `first` bytes wanted, or all of a file not
-    /// much larger.
-    pub(super) fn new(file: usize, entry: CatalogEntry, first: usize) -> PieceFile {
-        let len = usize::try_from(entry.size.as_u64()).unwrap_or(usize::MAX);
-        let wanted = 0..if len / 2 <= first { len } else { first };
-        PieceFile {
-            file,
-            entry,
-            held: Arc::new(Held::new(len)),
-            want: vec![wanted],
-            rounds: 0,
-        }
-    }
-
-    fn wanted_bytes(&self) -> usize {
-        self.want.iter().map(Range::len).sum()
-    }
-
-    /// The file as one that the store did not give.
-    pub(crate) fn unread(&self) -> Unread {
-        not_downloaded(self.file)
-    }
-
-    /// The file as a reading takes it.
-    pub(crate) fn source(&self, set: &WindowFiles) -> sfsq::logs::FileSource {
-        sfsq::logs::FileSource {
-            file: set.files[self.file].clone(),
-            indexed: vec![sfsq::logs::IndexedPart {
-                summary: self.entry.summary(),
-                source: sfsq::Source::Held(Arc::clone(&self.held)),
-            }],
-            tail: None,
-        }
-    }
-
-    /// Take what the last reading lacked as the next pieces to fetch; `false`
-    /// when the file is better read whole.
-    pub(crate) fn ask_missing(&mut self) -> bool {
-        self.want = self.held.missing(GAP);
-        let bytes = self.held.held_bytes() + self.wanted_bytes();
-        self.rounds < ROUNDS_MAX && bytes <= self.held.len() / 2
-    }
-}
-
-/// What [`FileSets::fetch_round`] did. Of a cancelled call it is empty.
 #[derive(Default)]
-pub(crate) struct Round {
-    /// The files to read over what they now hold.
-    pub(crate) files: Vec<PieceFile>,
-    /// The files of which a piece could not be fetched.
-    pub(crate) unread: Vec<Unread>,
-    /// The store gave nothing to any of the files and does not answer: another
-    /// round would wait as long for nothing.
-    pub(crate) unavailable: bool,
+struct State {
+    /// The files read by pieces: a file may have gone to the store only after
+    /// it was described.
+    entries: HashMap<usize, CatalogEntry>,
+    /// The rounds of pieces each file had.
+    rounds: HashMap<usize, usize>,
+    /// Keep downloaded files in the cache until they are read: those of the
+    /// last round, which are read when the next is asked for.
+    pins: Vec<file_cache::CachedFile>,
+    unread: Vec<Unread>,
+    /// The store does not answer: it is asked for nothing more.
+    unavailable: bool,
+    error: Option<FileSetError>,
 }
 
-/// Take the files of the next round from the front of `waiting`: at least one,
-/// and no more than keep what is held, by the files left too, within `limit`.
-fn cut_round(waiting: &mut VecDeque<PieceFile>, limit: usize) -> Vec<PieceFile> {
-    let mut round = Vec::new();
-    let mut bytes: usize = waiting.iter().map(|file| file.held.held_bytes()).sum();
-    while let Some(file) = waiting.pop_front() {
-        bytes += file.wanted_bytes();
-        if bytes > limit && !round.is_empty() {
-            waiting.push_front(file);
-            break;
-        }
-        round.push(file);
+/// What to do with one file in a round.
+#[derive(Debug, PartialEq)]
+enum Plan {
+    Pieces(Vec<Range<usize>>),
+    Whole,
+    Later,
+}
+
+/// What a file wants next: the ranges that its reading lacked, at first
+/// `first` bytes; `None` when the file is better read whole.
+fn wanted(held: &Held, rounds: usize, first: usize) -> Option<Vec<Range<usize>>> {
+    if held.held_bytes() == 0 {
+        // All of a file not much larger.
+        let whole = held.len() / 2 <= first;
+        return Some(vec![Range {
+            start: 0,
+            end: if whole { held.len() } else { first },
+        }]);
     }
-    round
+    let want = held.missing(GAP);
+    let bytes = held.held_bytes() + total(&want);
+    (rounds < ROUNDS_MAX && bytes <= held.len() / 2).then_some(want)
 }
 
-impl FileSets {
-    /// Take the files of a round from the front of `waiting` and fetch the
-    /// pieces they want, all together. A cancelled call returns at once.
-    ///
-    /// A file read again goes back to the front, so that those begun end
-    /// first.
-    pub(crate) async fn fetch_round(
-        &self,
-        waiting: &mut VecDeque<PieceFile>,
-        cancel: &CancellationToken,
-    ) -> Round {
-        let Some(remote) = &self.remote else {
-            unreachable!("files read by pieces come from a remote store");
-        };
-        let files = cut_round(waiting, HELD_BYTES);
-        #[cfg(test)]
-        for file in &files {
-            self.pieces_read
-                .fetch_add(file.want.len(), std::sync::atomic::Ordering::Relaxed);
-        }
-        let at_once = files.len().max(1);
-        let fetched = futures::stream::iter(files)
-            .map(|mut file| async move {
-                let want = std::mem::take(&mut file.want);
-                match remote.read_pieces(&file.entry, want).await {
-                    Ok(pieces) => {
-                        file.held = Arc::new(file.held.with(pieces));
-                        file.rounds += 1;
-                        Ok(file)
-                    }
-                    Err(e) => Err((file, e)),
-                }
-            })
-            .buffer_unordered(at_once)
-            .collect::<Vec<_>>();
-        let fetched = tokio::select! {
-            biased;
-            _ = cancel.cancelled() => return Round::default(),
-            fetched = fetched => fetched,
-        };
-        let mut round = Round::default();
-        let mut failed = Vec::new();
-        for file in fetched {
-            match file {
-                Ok(file) => round.files.push(file),
-                Err((file, e)) => {
-                    round.unread.push(file.unread());
-                    failed.push((file, e));
+fn total(ranges: &[Range<usize>]) -> usize {
+    ranges.iter().map(Range::len).sum()
+}
+
+/// Plan a round over files that hold and want so much, in their order: pieces
+/// for the first of them, at least one file's and no more than keep what all of
+/// them hold within `limit`; the files to read whole only once none wants
+/// pieces, because they wait for room in the cache.
+fn plan(files: Vec<(usize, Option<Vec<Range<usize>>>)>, limit: usize) -> Vec<Plan> {
+    let mut bytes: usize = files.iter().map(|(held, _)| held).sum();
+    let mut taken = 0;
+    let mut full = false;
+    let mut plans = Vec::with_capacity(files.len());
+    for (_, want) in files {
+        plans.push(match want {
+            None => Plan::Whole,
+            Some(want) => {
+                bytes += total(&want);
+                full |= taken == FILES_AT_ONCE || bytes > limit && taken > 0;
+                if full {
+                    Plan::Later
+                } else {
+                    taken += 1;
+                    Plan::Pieces(want)
                 }
             }
+        });
+    }
+    if taken > 0 {
+        for plan in &mut plans {
+            if *plan == Plan::Whole {
+                *plan = Plan::Later;
+            }
+        }
+    }
+    plans
+}
+
+impl RemotePieces {
+    pub(crate) fn new(
+        sets: &Arc<FileSets>,
+        set: &Arc<WindowFiles>,
+        cancel: &CancellationToken,
+    ) -> Arc<RemotePieces> {
+        Arc::new(RemotePieces {
+            sets: Arc::clone(sets),
+            set: Arc::clone(set),
+            cancel: cancel.clone(),
+            runtime: tokio::runtime::Handle::current(),
+            state: Mutex::default(),
+        })
+    }
+
+    /// The call reads `opened` next: serve its files, and keep those of them
+    /// that the cache holds there.
+    pub(crate) fn serve(&self, opened: &mut Opened) {
+        let mut state = self.state();
+        state.entries.extend(opened.by_pieces.drain(..));
+        state.pins = std::mem::take(&mut opened.pins);
+    }
+
+    /// What was opened is read. While a call waits for room in the cache it
+    /// must hold none of it, or two calls could wait for each other.
+    pub(crate) fn release(&self) {
+        self.state().pins.clear();
+    }
+
+    /// The files that could not be got since this was last asked, or what ends
+    /// the call.
+    pub(crate) fn take_unread(&self) -> Result<Vec<Unread>, FileSetError> {
+        let mut state = self.state();
+        match state.error.take() {
+            Some(e) => Err(e),
+            None => {
+                let mut unread = std::mem::take(&mut state.unread);
+                unread.sort_by_key(|u| u.file);
+                unread.dedup_by_key(|u| u.file);
+                Ok(unread)
+            }
+        }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The pieces `wants` of the files at those places of `lacking`, all
+    /// together, into `out`.
+    async fn fetch_round(
+        &self,
+        state: &mut State,
+        lacking: &[Lacking],
+        wants: Vec<(usize, Vec<Range<usize>>)>,
+        out: &mut [Fetched],
+    ) {
+        let Some(remote) = &self.sets.remote else {
+            unreachable!("files read by pieces come from a remote store");
+        };
+        #[cfg(test)]
+        self.sets.count_pieces(&wants);
+        let mut failed = Vec::new();
+        let files = wants.len();
+        let entries = &state.entries;
+        let mut fetched = futures::stream::iter(wants)
+            .map(|(k, want)| async move {
+                let entry = &entries[&lacking[k].file];
+                (k, remote.read_pieces(entry, want).await)
+            })
+            .buffer_unordered(files.max(1));
+        while let Some((k, read)) = fetched.next().await {
+            let Lacking { file, held } = &lacking[k];
+            match read {
+                Ok(pieces) => {
+                    *state.rounds.entry(*file).or_default() += 1;
+                    let held = Arc::new(held.with(pieces));
+                    out[k] = Fetched::Source(sfsq::Source::Held(held));
+                }
+                Err(e) => failed.push((*file, e)),
+            }
+        }
+        for (file, _) in &failed {
+            state.unread.push(not_downloaded(*file));
         }
         // The store's own words are for the journal, once for the round.
         if let Some((file, e)) = failed.first() {
             tracing::warn!(
                 "cannot read pieces of {} remote files, among them {}: {}",
                 failed.len(),
-                file.entry.remote_key,
+                state.entries[file].remote_key,
                 e.text
             );
-            round.unavailable = round.files.is_empty() && failed.iter().all(|(_, e)| e.unavailable);
+            state.unavailable = failed.len() == files && failed.iter().all(|(_, e)| e.unavailable);
         }
-        round
+    }
+
+    /// A batch of the files `whole`, places of `lacking`, through the download
+    /// cache, into `out`.
+    async fn fetch_whole(
+        &self,
+        state: &mut State,
+        lacking: &[Lacking],
+        whole: &[usize],
+        out: &mut [Fetched],
+    ) {
+        let files: Vec<usize> = whole.iter().map(|&k| lacking[k].file).collect();
+        let batch = self.sets.batches(&self.set, &files, RemotePolicy::Fetch)[0];
+        let opened = self
+            .sets
+            .open(&self.set, batch, RemotePolicy::Fetch, &self.cancel)
+            .await;
+        for &k in &whole[..batch.len()] {
+            out[k] = Fetched::Unread;
+        }
+        match opened {
+            Ok(opened) => {
+                for (file, source) in opened.files {
+                    let place = files.iter().position(|&i| i == file);
+                    let part = source.indexed.into_iter().next();
+                    if let (Some(place), Some(part)) = (place, part) {
+                        out[whole[place]] = Fetched::Source(part.source);
+                    }
+                }
+                state.unread.extend(opened.unread);
+                state.pins = opened.pins;
+            }
+            Err(e) => state.error = Some(e),
+        }
+    }
+}
+
+impl FetchPieces for RemotePieces {
+    fn fetch(&self, lacking: &[Lacking]) -> Vec<Fetched> {
+        let mut state = self.state();
+        state.pins.clear();
+        let mut out: Vec<Fetched> = lacking.iter().map(|_| Fetched::Unread).collect();
+        if state.unavailable {
+            for Lacking { file, .. } in lacking {
+                state.unread.push(not_downloaded(*file));
+            }
+            return out;
+        }
+        if state.error.is_some() || self.cancel.is_cancelled() {
+            return out;
+        }
+
+        let files = lacking.iter().map(|Lacking { file, held }| {
+            let rounds = state.rounds.get(file).copied().unwrap_or(0);
+            let want = wanted(held, rounds, self.sets.first_piece);
+            (held.held_bytes(), want)
+        });
+        let mut pieces = Vec::new();
+        let mut whole = Vec::new();
+        for (k, plan) in plan(files.collect(), HELD_BYTES).into_iter().enumerate() {
+            match plan {
+                Plan::Pieces(want) => pieces.push((k, want)),
+                Plan::Whole => whole.push(k),
+                Plan::Later => out[k] = Fetched::Later,
+            }
+        }
+        self.runtime.block_on(async {
+            if whole.is_empty() {
+                let fetch = self.fetch_round(&mut state, lacking, pieces, &mut out);
+                tokio::select! {
+                    biased;
+                    _ = self.cancel.cancelled() => {}
+                    _ = fetch => {}
+                }
+            } else {
+                for &k in &whole {
+                    out[k] = Fetched::Later;
+                }
+                self.fetch_whole(&mut state, lacking, &whole, &mut out)
+                    .await;
+            }
+        });
+        out
     }
 }
 
@@ -186,54 +308,69 @@ impl FileSets {
 mod tests {
     use super::*;
 
+    fn one(range: Range<usize>) -> Vec<Range<usize>> {
+        std::iter::once(range).collect()
+    }
+
     #[test]
-    fn a_round_holds_no_more_than_its_limit() {
-        let file = |file: usize, held: usize, want: usize| {
-            let entry = CatalogEntry {
-                id: file_registry::FileId::new(
-                    file_registry::Identity::new(
-                        file_registry::MachineId::new(uuid::Uuid::from_u128(1)).unwrap(),
-                        file_registry::InstanceId::new(uuid::Uuid::from_u128(2)).unwrap(),
-                    ),
-                    0,
-                    file as u64,
-                    0,
-                ),
-                remote_key: String::new(),
-                min_timestamp_s: 0,
-                max_timestamp_s: 0,
-                record_count: 0,
-                content_meta: Default::default(),
-                size: file_registry::ByteSize(1 << 20),
-                uploaded_at_ns: file_registry::TimestampNs(0),
-                remote_etag: None,
-            };
-            let mut made = PieceFile::new(file, entry, 1);
-            made.held = Arc::new(made.held.with(vec![(0, vec![0; held])]));
-            made.want = std::iter::once(held..held + want).collect();
-            made
-        };
-        // The files, each with what it holds and wants, and the rounds.
-        for (files, rounds) in [
+    fn a_round_keeps_what_is_held_within_its_limit() {
+        let pieces = |want: usize| Plan::Pieces(one(0..want));
+        // The files, each with what it holds and wants (nothing: read whole).
+        for (files, plans) in [
             (
-                vec![(10, 20), (0, 30), (40, 1), (0, 100)],
-                vec![vec![0, 1], vec![2], vec![3]],
+                vec![(10, Some(20)), (0, Some(30)), (40, Some(1))],
+                vec![pieces(20), pieces(30), Plan::Later],
             ),
             // What the third holds while it waits leaves room for one.
-            (vec![(10, 20), (0, 30), (60, 1)], vec![vec![0], vec![1, 2]]),
+            (
+                vec![(10, Some(20)), (0, Some(30)), (60, Some(1))],
+                vec![pieces(20), Plan::Later, Plan::Later],
+            ),
             // The first is over the limit alone, and is read alone.
-            (vec![(90, 50), (0, 10)], vec![vec![0], vec![1]]),
+            (
+                vec![(90, Some(50)), (0, Some(1))],
+                vec![pieces(50), Plan::Later],
+            ),
+            (
+                vec![(10, None), (0, Some(30))],
+                vec![Plan::Later, pieces(30)],
+            ),
+            (vec![(90, None), (90, None)], vec![Plan::Whole, Plan::Whole]),
         ] {
-            let mut waiting = VecDeque::new();
-            for (i, (held, want)) in files.into_iter().enumerate() {
-                waiting.push_back(file(i, held, want));
+            let mut asked = Vec::new();
+            for (held, want) in files {
+                asked.push((held, want.map(|want| one(0..want))));
             }
-            let mut got = Vec::new();
-            while !waiting.is_empty() {
-                let round = cut_round(&mut waiting, 100);
-                got.push(round.iter().map(|file| file.file).collect::<Vec<_>>());
-            }
-            assert_eq!(got, rounds);
+            assert_eq!(plan(asked, 100), plans);
         }
+    }
+
+    #[test]
+    fn a_file_that_needs_most_of_itself_is_read_whole() {
+        let empty = Held::new(1_000);
+        assert_eq!(wanted(&empty, 0, 100), Some(one(0..100)));
+        assert_eq!(wanted(&empty, 0, 500), Some(one(0..1_000)));
+        let mut large = Held::new(10 << 20).with(vec![(0, vec![0; 100])]);
+        // Two reads close together are one piece.
+        for start in [1 << 20, (1 << 20) + 4_000] {
+            assert!(
+                chunk_file::Bytes::from(&large)
+                    .get(start..start + 10)
+                    .unwrap()
+                    .read()
+                    .is_err()
+            );
+        }
+        assert_eq!(
+            wanted(&large, 1, 100),
+            Some(one(1 << 20..(1 << 20) + 4_010))
+        );
+        assert_eq!(wanted(&large, ROUNDS_MAX, 100), None);
+        large = large.with(Vec::new());
+        let most = chunk_file::Bytes::from(&large)
+            .get(1 << 20..7 << 20)
+            .unwrap();
+        assert!(most.read().is_err());
+        assert_eq!(wanted(&large, 1, 100), None);
     }
 }

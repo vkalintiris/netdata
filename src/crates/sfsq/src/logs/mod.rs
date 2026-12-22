@@ -91,6 +91,7 @@ mod identity;
 pub(crate) mod merge;
 mod open;
 mod page;
+mod pieces;
 mod query;
 mod record;
 mod result;
@@ -116,6 +117,7 @@ pub use filter::{
 };
 pub use identity::{FileRows, PartTimes, RecordId, RowAt};
 pub use page::PageShard;
+pub use pieces::{FetchPieces, Fetched, Lacking};
 pub use query::{Anchor, Direction, LogsQuery, LogsQueryBuilder};
 pub use record::{RecordError, read_record};
 pub use result::LogsData;

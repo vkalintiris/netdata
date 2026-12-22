@@ -30,6 +30,10 @@
 //! for the part its page covers, from the same evaluation of each file (see
 //! `rows/counts.rs`).
 //!
+//! Each of the three readings (the waves, the rows of the page, its counts)
+//! goes in rounds when a remote file is read by pieces
+//! ([`RowsWalk::with_pieces`], `pieces.rs`).
+//!
 //! The existing request's page (`page.rs`, `engine.rs`) is not used: it
 //! orders by a cursor that changes as files change stage and computes the
 //! statistics of every file it opens. What is shared is below it: the worker
@@ -39,7 +43,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -50,10 +54,12 @@ use super::fileset::{FileDesc, FileSource, files_in};
 use super::filter::{Answered, At, FilterPlan, Level, level_of_number, level_of_text};
 use super::identity::{FileRows, PartTimes, RecordId, RowAt};
 use super::open::{self, Opened};
+use super::pieces::{FetchPieces, ReadByPieces, Waiting};
 use super::query::Direction;
 use super::stats::Stats;
 use super::wal_scan::WalScan;
-use super::workers::{Job, Pool, Taken, Units, lock, panic_message};
+use super::workers::{Job, Pool, Taken, Units, in_order, lock, panic_message};
+use crate::source::Source;
 
 mod counts;
 
@@ -668,6 +674,7 @@ pub struct RowsWalk {
     searched: Vec<At>,
     anchor_gone: bool,
     window: Range<u32>,
+    pieces: Option<Arc<dyn FetchPieces>>,
 }
 
 impl RowsWalk {
@@ -789,7 +796,17 @@ impl RowsWalk {
             searched: Vec::new(),
             anchor_gone,
             window: query.window,
+            pieces: None,
         }
+    }
+
+    /// Read remote files by the pieces that `pieces` gets. A file it cannot
+    /// get gives no row, and only `pieces` names it; one that already gave a
+    /// row to the page is also in [`RowsPage::rows_failed`], and one whose
+    /// matches were to be counted in [`Stats::failed`].
+    pub fn with_pieces(mut self, pieces: Arc<dyn FetchPieces>) -> RowsWalk {
+        self.pieces = Some(pieces);
+        self
     }
 
     /// The files that can hold a row on the page's side, in walk order.
@@ -928,7 +945,10 @@ impl RowsWalk {
     /// that could not be (the caller reports them). Files are
     /// read on the engine's worker pool; none is started once `deadline` has
     /// passed, and those left unread keep the walk from covering what they
-    /// could hold. Returns [`RowsError::Cancelled`] when `cancel` fired.
+    /// could hold. A remote file read by pieces is read again until it lacks
+    /// none or the page no longer needs it; one begun before the deadline is
+    /// finished after it, or the next call would fetch the same pieces again.
+    /// Returns [`RowsError::Cancelled`] when `cancel` fired.
     pub fn read_wave(
         &mut self,
         sources: Vec<(usize, FileSource)>,
@@ -941,21 +961,58 @@ impl RowsWalk {
                 self.state[position] = State::Done;
             }
         }
+        let mut ready = sources;
+        let mut waiting = Waiting::new(self.pieces.clone());
+        let mut begun = false;
+        loop {
+            let starts_by = if begun { None } else { deadline };
+            let lacking = self.read_once(ready, starts_by, cancel)?;
+            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                if !begun {
+                    return Ok(());
+                }
+                waiting.retain(|_| false);
+            }
+            waiting.add(lacking);
+            let files: Vec<usize> = waiting.files().collect();
+            let needed: HashSet<usize> = self.still_needed(&files).into_iter().collect();
+            waiting.retain(|(i, _)| needed.contains(i));
+            if waiting.is_empty() {
+                return Ok(());
+            }
+            begun = true;
+            let unread;
+            (ready, unread) = waiting.fetch();
+            for (i, _) in unread {
+                if let Some(&position) = self.wave.get(&i) {
+                    self.state[position] = State::Done;
+                }
+            }
+        }
+    }
+
+    /// Read those of `sources` that lack no piece, and return the others.
+    fn read_once(
+        &mut self,
+        sources: Vec<(usize, FileSource)>,
+        deadline: Option<Instant>,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<(usize, FileSource)>, RowsError> {
+        if cancel.is_cancelled() {
+            return Err(RowsError::Cancelled);
+        }
         if sources.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
 
         let total = sources.len();
-        let mut done = Vec::with_capacity(total);
-        for _ in 0..total {
-            done.push(AtomicBool::new(false));
-        }
         let job = Arc::new(WaveJob {
             walk: Arc::clone(&self.shared),
             // No file of the leading second is in this wave.
             capped: self.shared.counting.is_some() && self.leading_read(),
-            sources,
-            done,
+            sources: sources.into_iter().map(|s| Mutex::new(Some(s))).collect(),
+            done: Mutex::new(Vec::new()),
+            lacking: Mutex::new(Vec::new()),
             failed: Mutex::new(Vec::new()),
             searched: Mutex::new(Vec::new()),
             deadline,
@@ -969,10 +1026,8 @@ impl RowsWalk {
             return Err(RowsError::Cancelled);
         }
 
-        for (unit, (i, _)) in job.sources.iter().enumerate() {
-            if job.done[unit].load(Ordering::Relaxed)
-                && let Some(&position) = self.wave.get(i)
-            {
+        for i in lock(&job.done).iter() {
+            if let Some(&position) = self.wave.get(i) {
                 self.state[position] = State::Done;
             }
         }
@@ -982,7 +1037,7 @@ impl RowsWalk {
                 self.searched.push(at);
             }
         }
-        Ok(())
+        Ok(in_order(&job.lacking))
     }
 
     /// The page: its rows read, and what it covers. `files` are the
@@ -1011,7 +1066,7 @@ impl RowsWalk {
             .shared
             .counting
             .as_ref()
-            .map(|counting| counting.page(self.shared.plan.clone()));
+            .map(|counting| counting.page(self.shared.plan.clone(), self.pieces.clone()));
         let opened = self.shared.opened.load(Ordering::Relaxed);
         // The page has a boundary: files beyond it were skipped and the files
         // read were not searched past it.
@@ -1059,7 +1114,7 @@ impl RowsWalk {
         };
 
         let ends_at = kept.last().map(|(id, _)| *id);
-        let read = materialize(kept, held)?;
+        let read = materialize(kept, held, self.pieces)?;
         let remaining_files = remaining_files(files, direction, &self.window, &covered);
         let mut failed = self.failed;
         failed.sort_by_key(|(i, _)| *i);
@@ -1090,9 +1145,12 @@ struct WaveJob {
     walk: Arc<WalkShared>,
     /// The cap on what a walk that counts keeps stops this wave.
     capped: bool,
-    sources: Vec<(usize, FileSource)>,
-    /// Per unit: read, failed, or found unable to contribute.
-    done: Vec<AtomicBool>,
+    /// Per unit, until it runs.
+    sources: Vec<Mutex<Option<(usize, FileSource)>>>,
+    /// The files read, failed, or found unable to contribute.
+    done: Mutex<Vec<usize>>,
+    /// The files that asked for pieces not in memory, with their units.
+    lacking: Mutex<Vec<(usize, (usize, FileSource))>>,
     failed: Mutex<Vec<(usize, String)>>,
     searched: Mutex<Vec<At>>,
     deadline: Option<Instant>,
@@ -1119,24 +1177,39 @@ impl Job for WaveJob {
     }
 
     fn run(&self, unit: usize, _worker: usize) {
-        if !self.cancel.is_cancelled() {
-            let (index, source) = &self.sources[unit];
-            match catch_unwind(AssertUnwindSafe(|| self.read(*index, source))) {
-                Ok(Ok(())) => {}
+        let file = lock(&self.sources[unit]).take();
+        if !self.cancel.is_cancelled()
+            && let Some(file) = file
+        {
+            let (index, source) = &file;
+            let read = catch_unwind(AssertUnwindSafe(|| self.read(*index, source)));
+            // Whatever the reading returned: a failed read of a piece may
+            // have been taken for something else on its way here.
+            if file.lacking().is_some() {
+                lock(&self.lacking).push((unit, file));
+                self.units.finish();
+                return;
+            }
+            if !matches!(read, Ok(Ok(None))) {
+                self.walk.opened.fetch_add(1, Ordering::Relaxed);
+            }
+            match read {
+                Ok(Ok(read)) => self.take_in(read),
                 Ok(Err(reason)) => lock(&self.failed).push((*index, reason)),
                 Err(payload) => lock(&self.failed).push((
                     *index,
                     format!("reading it panicked: {}", panic_message(&*payload)),
                 )),
             }
-            self.done[unit].store(true, Ordering::Relaxed);
+            lock(&self.done).push(*index);
         }
         self.units.finish();
     }
 }
 
 impl WaveJob {
-    fn read(&self, index: usize, source: &FileSource) -> Result<(), String> {
+    /// What the file gives, `None` for one beyond the page.
+    fn read(&self, index: usize, source: &FileSource) -> Result<Option<FileRead>, String> {
         let walk = &self.walk;
         let boundary = lock(&walk.page).boundary();
         if let Some(boundary) = &boundary
@@ -1145,10 +1218,9 @@ impl WaveJob {
                 .side
                 .beyond(&walk.side.key(&source.file, span), boundary)
         {
-            return Ok(());
+            return Ok(None);
         }
-        walk.opened.fetch_add(1, Ordering::Relaxed);
-        let mut read = read_file(
+        read_file(
             &walk.side,
             &walk.plan,
             walk.limit + 1,
@@ -1156,7 +1228,16 @@ impl WaveJob {
             source,
             boundary,
             walk.counting.as_ref(),
-        )?;
+        )
+        .map(Some)
+    }
+
+    /// Add to the page what a file gave.
+    fn take_in(&self, read: Option<FileRead>) {
+        let Some(mut read) = read else {
+            return;
+        };
+        let walk = &self.walk;
         if let Some(counting) = &walk.counting
             && let Some(kept) = read.kept.take()
         {
@@ -1164,7 +1245,6 @@ impl WaveJob {
         }
         lock(&self.searched).extend(read.searched.iter().copied());
         lock(&walk.page).add(read);
-        Ok(())
     }
 }
 
@@ -1396,6 +1476,7 @@ struct ReadRows {
 fn materialize(
     kept: Vec<(RecordId, Slot)>,
     mut held: HashMap<(usize, usize), Held>,
+    pieces: Option<Arc<dyn FetchPieces>>,
 ) -> Result<ReadRows, RowsError> {
     // The rows of each indexed part, read at once on the pool.
     let mut groups: Vec<((usize, usize), PartRows)> = Vec::new();
@@ -1417,12 +1498,13 @@ fn materialize(
         };
         jobs.push(PartJob {
             file: key.0,
-            opened,
+            // What a walk that counts kept is of the same source.
+            opened: opened.apart(),
             description,
             rows,
         });
     }
-    let read = ReadJob::run(jobs)?;
+    let read = read_parts(jobs, pieces);
 
     let mut failed: Vec<(usize, String)> = Vec::new();
     let mut by_id: HashMap<RecordId, LogRow> = HashMap::with_capacity(kept.len());
@@ -1483,49 +1565,72 @@ struct PartJob {
 /// The rows of one part, or why they could not be read.
 type PartRead = Result<Vec<LogRow>, String>;
 
+impl ReadByPieces for PartJob {
+    fn file(&self) -> usize {
+        self.file
+    }
+
+    fn lacking(&self) -> Option<Arc<chunk_file::Held>> {
+        self.opened.lacking()
+    }
+
+    fn read_from(&mut self, source: Source) -> std::io::Result<()> {
+        self.opened = Arc::new(open::try_open(&source)?);
+        Ok(())
+    }
+}
+
+/// Per part, in no order: its file and its rows, or why they could not be
+/// read.
+fn read_parts(parts: Vec<PartJob>, pieces: Option<Arc<dyn FetchPieces>>) -> Vec<(usize, PartRead)> {
+    let mut read = Vec::with_capacity(parts.len());
+    let mut ready = parts;
+    let mut waiting = Waiting::new(pieces);
+    loop {
+        waiting.add(ReadJob::run(ready, &mut read));
+        if waiting.is_empty() {
+            return read;
+        }
+        let unread;
+        (ready, unread) = waiting.fetch();
+        for part in unread {
+            let reason = "its rows could not be fetched from the remote store";
+            read.push((part.file, Err(format!("{}: {reason}", part.description))));
+        }
+    }
+}
+
 /// The rows of the page's indexed parts, read on the worker pool: a unit per
 /// part.
 struct ReadJob {
-    parts: Vec<PartJob>,
-    /// Per part, once read.
-    results: Vec<Mutex<Option<PartRead>>>,
+    /// Per unit, until it runs.
+    parts: Vec<Mutex<Option<PartJob>>>,
+    read: Mutex<Vec<(usize, PartRead)>>,
+    /// The parts that asked for pieces not in memory, with their units.
+    lacking: Mutex<Vec<(usize, PartJob)>>,
     cancel: CancellationToken,
     units: Units,
 }
 
 impl ReadJob {
-    /// Per part, in order: its file and its rows, or why they could not be
-    /// read.
-    fn run(parts: Vec<PartJob>) -> Result<Vec<(usize, PartRead)>, RowsError> {
+    /// Add to `read` the rows of those of `parts` that lack no piece, and
+    /// return the others.
+    fn run(parts: Vec<PartJob>, read: &mut Vec<(usize, PartRead)>) -> Vec<PartJob> {
         if parts.is_empty() {
-            return Ok(Vec::new());
+            return Vec::new();
         }
         let total = parts.len();
-        let mut results = Vec::with_capacity(total);
-        for _ in 0..total {
-            results.push(Mutex::new(None));
-        }
         let job = Arc::new(ReadJob {
-            parts,
-            results,
+            parts: parts.into_iter().map(|p| Mutex::new(Some(p))).collect(),
+            read: Mutex::new(Vec::with_capacity(total)),
+            lacking: Mutex::new(Vec::new()),
             cancel: CancellationToken::new(),
             units: Units::new(total),
         });
         Pool::shared().submit(Arc::clone(&job) as Arc<dyn Job>);
         job.units.wait();
-
-        let mut out = Vec::with_capacity(total);
-        for (part, result) in job.parts.iter().zip(&job.results) {
-            match lock(result).take() {
-                Some(read) => out.push((part.file, read)),
-                None => {
-                    return Err(RowsError::Materialize(
-                        "a part of the page was not read".to_string(),
-                    ));
-                }
-            }
-        }
-        Ok(out)
+        read.append(&mut lock(&job.read));
+        in_order(&job.lacking)
     }
 }
 
@@ -1535,16 +1640,23 @@ impl Job for ReadJob {
     }
 
     fn run(&self, unit: usize, _worker: usize) {
-        let part = &self.parts[unit];
-        let result = match catch_unwind(AssertUnwindSafe(|| read_rows(&part.opened, &part.rows))) {
-            Ok(result) => result.map_err(|e| e.to_string()),
-            Err(payload) => Err(format!(
-                "reading the rows panicked: {}",
-                panic_message(&*payload)
-            )),
-        };
-        let result = result.map_err(|e| format!("{}: cannot read its rows: {e}", part.description));
-        *lock(&self.results[unit]) = Some(result);
+        if let Some(part) = lock(&self.parts[unit]).take() {
+            let result =
+                match catch_unwind(AssertUnwindSafe(|| read_rows(&part.opened, &part.rows))) {
+                    Ok(result) => result.map_err(|e| e.to_string()),
+                    Err(payload) => Err(format!(
+                        "reading the rows panicked: {}",
+                        panic_message(&*payload)
+                    )),
+                };
+            if part.lacking().is_some() {
+                lock(&self.lacking).push((unit, part));
+            } else {
+                let result =
+                    result.map_err(|e| format!("{}: cannot read its rows: {e}", part.description));
+                lock(&self.read).push((part.file, result));
+            }
+        }
         self.units.finish();
     }
 }
@@ -1574,25 +1686,28 @@ pub(super) fn read_rows(
     for (id, position) in rows {
         at.push((*position, id.timestamp_ns));
     }
-    let materialized = reader.materialize_rows_at(&at)?;
-
+    // Everything is asked for before anything fails, so that one reading over
+    // the pieces of a remote file names all it can.
+    let materialized = reader.materialize_rows_at(&at);
     let table = reader.columns_table();
-    let observed = match table.contains(sfst::ObservedTimestamps::NAME) {
-        true => Some(reader.observed_timestamps()?),
-        false => None,
-    };
-    let trace_ids = match table.contains(sfst::TraceIds::NAME) {
-        true => Some(reader.trace_ids()?),
-        false => None,
-    };
-    let span_ids = match table.contains(sfst::SpanIds::NAME) {
-        true => Some(reader.span_ids()?),
-        false => None,
-    };
-    let flags = match table.contains(sfst::Flags::NAME) {
-        true => Some(reader.flags()?),
-        false => None,
-    };
+    let observed = table
+        .contains(sfst::ObservedTimestamps::NAME)
+        .then(|| reader.observed_timestamps())
+        .transpose();
+    let trace_ids = table
+        .contains(sfst::TraceIds::NAME)
+        .then(|| reader.trace_ids())
+        .transpose();
+    let span_ids = table
+        .contains(sfst::SpanIds::NAME)
+        .then(|| reader.span_ids())
+        .transpose();
+    let flags = table
+        .contains(sfst::Flags::NAME)
+        .then(|| reader.flags())
+        .transpose();
+    let materialized = materialized?;
+    let (observed, trace_ids, span_ids, flags) = (observed?, trace_ids?, span_ids?, flags?);
 
     let mut out = Vec::with_capacity(rows.len());
     for ((id, position), row) in rows.iter().zip(materialized) {

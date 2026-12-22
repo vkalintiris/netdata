@@ -30,10 +30,12 @@ use super::RowsError;
 use crate::logs::cursor::NS_PER_S;
 use crate::logs::fileset::FileDesc;
 use crate::logs::filter::{Answered, At, FilterPlan, PartMatch};
-use crate::logs::open::Opened;
+use crate::logs::open::{self, Opened};
+use crate::logs::pieces::{FetchPieces, ReadByPieces, Waiting};
 use crate::logs::stats::{self, Acc, Part, Shared, Stats, StatsQuery, TimelineAsk, count_part};
 use crate::logs::wal_scan::WalScan;
-use crate::logs::workers::{Job, Pool, Taken, Units, lock, panic_message};
+use crate::logs::workers::{Job, Pool, Taken, Units, in_order, lock, panic_message};
+use crate::source::Source;
 
 /// The most files a walk keeps the matches of, the files of its leading
 /// second apart (a call reads those whatever it holds).
@@ -118,11 +120,16 @@ impl Counting {
     }
 
     /// What was kept, for the page of the walk over `plan`.
-    pub(super) fn page(&self, plan: FilterPlan) -> PageCounts {
+    pub(super) fn page(
+        &self,
+        plan: FilterPlan,
+        pieces: Option<Arc<dyn FetchPieces>>,
+    ) -> PageCounts {
         PageCounts {
             plan,
             ask: self.ask.clone(),
             kept: std::mem::take(&mut *lock(&self.kept)),
+            pieces,
         }
     }
 }
@@ -194,11 +201,32 @@ impl KeptFile {
     }
 }
 
+impl ReadByPieces for KeptFile {
+    fn file(&self) -> usize {
+        self.index
+    }
+
+    fn lacking(&self) -> Option<Arc<chunk_file::Held>> {
+        let mut matches = self.indexed.iter().filter_map(|part| part.matches.as_ref());
+        matches.find_map(|(opened, _, _)| opened.lacking())
+    }
+
+    fn read_from(&mut self, source: Source) -> std::io::Result<()> {
+        // A remote file is one sealed part.
+        let matches = self.indexed.first_mut().and_then(|p| p.matches.as_mut());
+        if let Some((opened, _, _)) = matches {
+            *opened = Arc::new(open::try_open(&source)?);
+        }
+        Ok(())
+    }
+}
+
 /// What a page's walk kept to count, until the page's part is final.
 pub(super) struct PageCounts {
     plan: FilterPlan,
     ask: RowsCounts,
     kept: Vec<KeptFile>,
+    pieces: Option<Arc<dyn FetchPieces>>,
 }
 
 impl std::fmt::Debug for PageCounts {
@@ -233,12 +261,13 @@ impl PageCounts {
         let mut files = Vec::new();
         for file in self.kept {
             if file_registry::range_overlaps(&covered, file.seconds.0, file.seconds.1) {
-                files.push(Mutex::new(Some(file)));
+                files.push(file);
             }
         }
 
         let mut acc = Acc::new(keys);
-        if !files.is_empty() {
+        let mut waiting = Waiting::new(self.pieces);
+        while !files.is_empty() || !waiting.is_empty() {
             let threads = Pool::shared().threads();
             let mut accs = Vec::with_capacity(threads);
             for _ in 0..threads {
@@ -249,7 +278,8 @@ impl PageCounts {
                 shared: Arc::clone(&shared),
                 window: i64::from(covered.start) * NS_PER_S..i64::from(covered.end) * NS_PER_S,
                 keys,
-                files,
+                files: files.into_iter().map(|f| Mutex::new(Some(f))).collect(),
+                lacking: Mutex::new(Vec::new()),
                 accs,
                 cancel: cancel.clone(),
                 units: Units::new(total),
@@ -261,6 +291,13 @@ impl PageCounts {
             }
             for worker in &job.accs {
                 acc.merge(std::mem::replace(&mut *lock(worker), Acc::new(keys)));
+            }
+            waiting.add(in_order(&job.lacking));
+            let unread;
+            (files, unread) = waiting.fetch();
+            for file in unread {
+                let reason = "it could not be fetched from the remote store to be counted";
+                acc.failed(file.index, reason.to_string());
             }
         }
         Ok(stats::finish(acc, &query, &shared))
@@ -276,6 +313,8 @@ struct CountJob {
     keys: usize,
     /// Per unit, until it runs: a file is dropped as soon as it is counted.
     files: Vec<Mutex<Option<KeptFile>>>,
+    /// The files that asked for pieces not in memory, with their units.
+    lacking: Mutex<Vec<(usize, KeptFile)>>,
     /// Per worker: what its units counted.
     accs: Vec<Mutex<Acc>>,
     cancel: CancellationToken,
@@ -290,15 +329,20 @@ impl Job for CountJob {
     fn run(&self, unit: usize, worker: usize) {
         let file = lock(&self.files[unit]).take();
         if !self.cancel.is_cancelled()
-            && let Some(file) = file
+            && let Some(mut file) = file
         {
             let index = file.index;
             // A file counts whole or not at all, as in `stats`: its parts
             // are gathered apart and added only once every part is counted.
             let mut counted = Acc::new(self.keys);
             let read = catch_unwind(AssertUnwindSafe(|| {
-                count_file(&mut counted, file, &self.shared, &self.window)
+                count_file(&mut counted, &mut file, &self.shared, &self.window)
             }));
+            if file.lacking().is_some() {
+                lock(&self.lacking).push((unit, file));
+                self.units.finish();
+                return;
+            }
             let mut acc = lock(&self.accs[worker]);
             match read {
                 Ok(Ok(())) => acc.merge(counted),
@@ -313,22 +357,24 @@ impl Job for CountJob {
     }
 }
 
-/// Count every kept part of one file into `acc`, each narrowed to `window`.
+/// Count every kept part of one file into `acc`, each narrowed to `window`:
+/// to narrow it again changes nothing, so a file that lacked pieces is counted
+/// again as it is.
 fn count_file(
     acc: &mut Acc,
-    file: KeptFile,
+    file: &mut KeptFile,
     shared: &Shared,
     window: &Range<i64>,
 ) -> Result<(), String> {
-    for part in file.indexed {
+    for part in &mut file.indexed {
         // A chunk wholly outside the part is not read.
         if stats::outside(part.seconds.0, part.seconds.1, window) {
             continue;
         }
-        for at in part.searched {
-            acc.searched(at);
+        for at in &part.searched {
+            acc.searched(*at);
         }
-        let Some((opened, description, mut found)) = part.matches else {
+        let Some((opened, description, found)) = &mut part.matches else {
             continue;
         };
         opened.with_reader(
@@ -337,12 +383,12 @@ fn count_file(
                 found
                     .narrow_indexed(reader, window.clone())
                     .map_err(|e| format!("{description}: {e}"))?;
-                count_part(acc, file.index, &Part::Indexed(reader), &found, shared)
+                count_part(acc, file.index, &Part::Indexed(reader), found, shared)
                     .map_err(|e| format!("{description}: {e}"))
             },
         )?;
     }
-    if let Some(mut tail) = file.tail {
+    if let Some(tail) = &mut file.tail {
         tail.found.narrow_tail(&tail.scan, window.clone());
         count_part(
             acc,

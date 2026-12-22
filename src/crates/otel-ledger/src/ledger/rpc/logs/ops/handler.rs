@@ -16,7 +16,10 @@ use otel_bridge::function::{FunctionCallContext, FunctionHandler};
 use otel_logs_identity::ServiceStream;
 
 use super::admission::{Admission, Place, RETRY_AFTER_MS};
-use super::fileset::{FileSets, Opened, RemotePolicy, StreamFilter, UnreadReason, WindowFiles};
+use super::fileset::{
+    FileSets, Opened, RemotePolicy, StreamFilter, Unread, UnreadReason, WindowFiles,
+};
+use super::pieces::{FILES_AT_ONCE, RemotePieces};
 use super::wire::{
     BusyAnswer, BusyStatus, Covered, FIELDS_LIST_BYTES, FIELDS_NAME_MAX_BYTES, FieldInfo,
     FieldsAnswer, FieldsRequest, Issue, MAX_FILES_PER_CALL, NEXT_VERSION, Next, Op, OpRequest,
@@ -34,7 +37,9 @@ pub(crate) const CALL_BUDGET: Duration = Duration::from_millis(1_500);
 /// metadata costs little; the pace of the first call sets the rest.
 const FIELDS_FIRST_FILES: usize = 1_024;
 
-/// The rounds of the pool a `rows` wave after the first may hold.
+/// The rounds of the pool a `rows` wave after the first may hold; one over
+/// files read by pieces grows on, to [`FILES_AT_ONCE`], since it waits for the
+/// store and not for the pool.
 const WAVE_ROUNDS: usize = 8;
 
 /// The wall time of a `suggest` call (design 2.6): completion answers while
@@ -44,7 +49,7 @@ const SUGGEST_DEADLINE: Duration = Duration::from_millis(250);
 const NS_PER_S: i64 = 1_000_000_000;
 
 pub(crate) struct LogsOpsHandler {
-    file_sets: FileSets,
+    file_sets: Arc<FileSets>,
     admission: Admission,
     /// The wall time a bounded call aims at: [`CALL_BUDGET`].
     budget: Duration,
@@ -64,7 +69,7 @@ pub(crate) struct LogsOpsHandler {
 impl LogsOpsHandler {
     pub(crate) fn new(file_sets: FileSets, ingest_max_age: Duration) -> Self {
         Self {
-            file_sets,
+            file_sets: Arc::new(file_sets),
             admission: Admission::new(),
             budget: CALL_BUDGET,
             stats_first_files: sfsq::logs::first_call_files(),
@@ -90,7 +95,8 @@ impl LogsOpsHandler {
 
     #[cfg(test)]
     pub(crate) fn with_first_piece(mut self, bytes: usize) -> Self {
-        self.file_sets = self.file_sets.with_first_piece(bytes);
+        let sets = Arc::into_inner(self.file_sets).expect("no call runs yet");
+        self.file_sets = Arc::new(sets.with_first_piece(bytes));
         self
     }
 
@@ -167,9 +173,8 @@ impl LogsOpsHandler {
         let Opened {
             files: readable,
             unread,
-            pieces: _,
-            gone: _,
             pins: _pins,
+            ..
         } = opened;
         // The services of the files read, numbered.
         let mut services: HashMap<&ServiceStream, usize> = HashMap::new();
@@ -305,6 +310,9 @@ impl LogsOpsHandler {
                 },
             ),
         };
+        let remote = remote_policy(&request.query.plan);
+        let pieces = RemotePieces::new(&self.file_sets, &set, &ctx.cancellation);
+        walk = walk.with_pieces(Arc::clone(&pieces) as _);
         ctx.progress.set_total(walk.len());
         let done = ctx.progress.done_counter();
 
@@ -315,7 +323,11 @@ impl LogsOpsHandler {
         let deadline = started + self.budget;
         let wave_size = sfsq::logs::worker_threads();
         let mut unread_all = Vec::new();
-        let mut first = true;
+        let mut wave_max = wave_size;
+        let largest_wave = match remote == RemotePolicy::Pieces && set.any_remote() {
+            true => FILES_AT_ONCE.max(wave_size * WAVE_ROUNDS),
+            false => wave_size * WAVE_ROUNDS,
+        };
         // The parts of the last wave still to read: the download cache may
         // not hold its remote files together.
         let mut parts: VecDeque<Vec<usize>> = VecDeque::new();
@@ -329,13 +341,9 @@ impl LogsOpsHandler {
             // their files are read in walk order, each tested against the
             // page's boundary first, and a wave costs a join of the pool.
             if parts.is_empty() {
-                let max = match first {
-                    true => wave_size,
-                    false => wave_size * WAVE_ROUNDS,
-                };
-                first = false;
-                let wave = walk.next_wave(max);
-                for part in self.file_sets.batches(&set, &wave, RemotePolicy::Fetch) {
+                let wave = walk.next_wave(wave_max);
+                wave_max = (wave_max * WAVE_ROUNDS).min(largest_wave);
+                for part in self.file_sets.batches(&set, &wave, remote) {
                     parts.push_back(part.to_vec());
                 }
             }
@@ -350,31 +358,25 @@ impl LogsOpsHandler {
                 done.fetch_add(part.len(), std::sync::atomic::Ordering::Relaxed);
                 continue;
             }
-            let Opened {
-                files,
-                unread,
-                pieces: _,
-                gone,
-                pins,
-            } = self
+            let mut opened = self
                 .file_sets
-                .open(&set, &needed, RemotePolicy::Fetch, &ctx.cancellation)
+                .open(&set, &needed, remote, &ctx.cancellation)
                 .await
                 .map_err(handler_error)?;
+            pieces.serve(&mut opened);
             // A file gone since it was described holds no rows: done.
-            let mut unread_files = gone;
-            for u in &unread {
+            let mut unread_files = opened.gone;
+            for u in &opened.unread {
                 unread_files.push(u.file);
             }
-            unread_all.extend(unread);
+            unread_all.extend(opened.unread);
+            let files = opened.files;
 
             let cancel = ctx.cancellation.clone();
             let wave_deadline = bounded.then_some(deadline);
             let held = Arc::clone(&place);
             let read = tokio::task::spawn_blocking(move || {
                 let _held = held;
-                // The fetched remote files stay in the cache while read.
-                let _pins = pins;
                 let read = walk.read_wave(files, &unread_files, wave_deadline, &cancel);
                 (walk, read)
             })
@@ -382,8 +384,11 @@ impl LogsOpsHandler {
             .map_err(|e| handler_error(format!("the rows task failed: {e}")))?;
             walk = read.0;
             read.1.map_err(handler_error)?;
+            pieces.release();
             done.fetch_add(part.len(), std::sync::atomic::Ordering::Relaxed);
         }
+
+        unread_all.extend(pieces.take_unread().map_err(handler_error)?);
 
         let max_bytes = request.max_bytes;
         let files = Arc::clone(&set);
@@ -410,12 +415,28 @@ impl LogsOpsHandler {
             .map_err(handler_error)?;
         page.failed = failed;
         unread_all.extend(moved);
-        let (rows_failed, rows_moved) = self
+        // The files that gave a row, or matches to count, and could not be
+        // fetched for it: their reasons are the store's.
+        let mut unfetched = Vec::new();
+        for u in pieces.take_unread().map_err(handler_error)? {
+            let named = page.rows_failed.len() + counted.as_ref().map_or(0, |c| c.failed.len());
+            page.rows_failed.retain(|(i, _)| *i != u.file);
+            if let Some(counted) = &mut counted {
+                counted.failed.retain(|(i, _)| *i != u.file);
+            }
+            let left = page.rows_failed.len() + counted.as_ref().map_or(0, |c| c.failed.len());
+            // One whose rows the byte budget cut from the page is not named.
+            if left < named {
+                unfetched.push(u);
+            }
+        }
+        let (rows_failed, mut rows_moved) = self
             .file_sets
             .settle_failures(&set, std::mem::take(&mut page.rows_failed))
             .await
             .map_err(handler_error)?;
         page.rows_failed = rows_failed;
+        rows_moved.extend(unfetched);
         // A file whose rows left the page is named by the page itself, not
         // only by the call that holds its first record.
         let mut lost_rows = HashSet::new();
@@ -584,12 +605,9 @@ impl LogsOpsHandler {
             .describe(&tenant, window.clone(), &streams)
             .await
             .map_err(handler_error)?;
+        let set = Arc::new(set);
         let mut selection = sfsq::logs::select_newest(&set.files, window.clone(), files);
-        // Free text reads about half of a file: then whole files.
-        let remote = match request.query.plan.has_text() {
-            true => RemotePolicy::Fetch,
-            false => RemotePolicy::Pieces,
-        };
+        let remote = remote_policy(&request.query.plan);
         if remote == RemotePolicy::Fetch {
             // A call downloads one batch and leaves the rest to `next`. The
             // files that share the edge's second come with it, whatever their
@@ -608,72 +626,24 @@ impl LogsOpsHandler {
             by_limit: STATS_BY_VALUES_MAX,
             values_limit: STATS_VALUES_MAX,
         };
-        let mut run = sfsq::logs::StatsRun::new(query);
+        let pieces = RemotePieces::new(&self.file_sets, &set, &ctx.cancellation);
+        let mut run = sfsq::logs::StatsRun::new(query).with_pieces(Arc::clone(&pieces) as _);
         let mut unread = Vec::new();
-        // The files that turned out to need much of their bytes.
-        let mut whole = Vec::new();
-        // Once the store does not answer, the call asks it for nothing more.
-        let mut unavailable = false;
         let done = ctx.progress.done_counter();
         for batch in self.file_sets.batches(&set, &selection.taken, remote) {
-            let opened = self
+            let mut opened = self
                 .file_sets
                 .open(&set, batch, remote, &ctx.cancellation)
                 .await
                 .map_err(handler_error)?;
-            unread.extend(opened.unread);
             ctx.progress.set_total(selection.taken.len());
-            (run, _) = count(run, opened.files, opened.pins, ctx, &place).await?;
-
-            let mut waiting = std::collections::VecDeque::from(opened.pieces);
-            while !waiting.is_empty() {
-                if unavailable {
-                    unread.extend(waiting.drain(..).map(|file| file.unread()));
-                    break;
-                }
-                let round = self
-                    .file_sets
-                    .fetch_round(&mut waiting, &ctx.cancellation)
-                    .await;
-                if ctx.cancellation.is_cancelled() {
-                    return Err(handler_error(sfsq::logs::StatsError::Cancelled));
-                }
-                unread.extend(round.unread);
-                unavailable = round.unavailable;
-                let mut sources = Vec::with_capacity(round.files.len());
-                for file in &round.files {
-                    sources.push((file.file, file.source(&set)));
-                }
-                let lacking;
-                (run, lacking) = count(run, sources, Vec::new(), ctx, &place).await?;
-                let lacking: std::collections::HashSet<usize> = lacking.into_iter().collect();
-                for mut file in round.files {
-                    if !lacking.contains(&file.file) {
-                        continue;
-                    }
-                    if file.ask_missing() {
-                        waiting.push_front(file);
-                    } else {
-                        whole.push(file.file);
-                    }
-                }
-            }
+            pieces.serve(&mut opened);
+            unread.extend(opened.unread);
+            run = count(run, opened.files, ctx, &place).await?;
+            pieces.release();
             done.fetch_add(batch.len(), std::sync::atomic::Ordering::Relaxed);
         }
-        if unavailable {
-            unread.extend(whole.drain(..).map(super::fileset::not_downloaded));
-        }
-        if !whole.is_empty() {
-            for batch in self.file_sets.batches(&set, &whole, RemotePolicy::Fetch) {
-                let opened = self
-                    .file_sets
-                    .open(&set, batch, RemotePolicy::Fetch, &ctx.cancellation)
-                    .await
-                    .map_err(handler_error)?;
-                unread.extend(opened.unread);
-                (run, _) = count(run, opened.files, opened.pins, ctx, &place).await?;
-            }
-        }
+        unread.extend(pieces.take_unread().map_err(handler_error)?);
         let mut stats = run.finish();
 
         let (failed, moved) = self
@@ -787,30 +757,36 @@ impl LogsOpsHandler {
     }
 }
 
-/// Count `files` too, on the blocking pool; `pins` keep the downloaded ones in
-/// the cache while they are read, and `place` is held until the reading ends,
-/// also when the call is dropped. Returns the files that lacked pieces.
+/// Count `files` too, on the blocking pool; `place` is held until the reading
+/// ends, also when the call is dropped.
 async fn count(
     mut run: sfsq::logs::StatsRun,
     files: Vec<(usize, sfsq::logs::FileSource)>,
-    pins: Vec<file_cache::CachedFile>,
     ctx: &FunctionCallContext,
     place: &super::admission::Place,
-) -> netdata_plugin_error::Result<(sfsq::logs::StatsRun, Vec<usize>)> {
+) -> netdata_plugin_error::Result<sfsq::logs::StatsRun> {
     if files.is_empty() {
-        return Ok((run, Vec::new()));
+        return Ok(run);
     }
     let cancel = ctx.cancellation.clone();
     let held = Arc::clone(place);
     tokio::task::spawn_blocking(move || {
         let _held = held;
-        let _pins = pins;
-        let lacking = run.read(files, &cancel)?;
-        Ok::<_, sfsq::logs::StatsError>((run, lacking))
+        run.read(files, &cancel)?;
+        Ok::<_, sfsq::logs::StatsError>(run)
     })
     .await
     .map_err(|e| handler_error(format!("the stats task failed: {e}")))?
     .map_err(handler_error)
+}
+
+/// How a call that evaluates `plan` reads remote files: free text needs about
+/// half of the bytes of a file, so then whole.
+fn remote_policy(plan: &sfsq::logs::FilterPlan) -> RemotePolicy {
+    match plan.has_text() {
+        true => RemotePolicy::Fetch,
+        false => RemotePolicy::Pieces,
+    }
 }
 
 /// The condition on streams that chooses the files of a call that counts the
@@ -917,9 +893,9 @@ impl LogsOpsHandler {
             let Opened {
                 files,
                 unread,
-                pieces: _,
                 gone,
                 pins: _pins,
+                ..
             } = self
                 .file_sets
                 .open(&set, &batch, RemotePolicy::Skip, &ctx.cancellation)
@@ -1013,51 +989,49 @@ impl LogsOpsHandler {
             return gone();
         };
 
-        let Opened {
-            files,
-            unread,
-            pieces: _,
-            gone: retired,
-            pins,
-        } = self
+        let set = Arc::new(set);
+        let mut opened = self
             .file_sets
-            .open(&set, &[index], RemotePolicy::Fetch, &ctx.cancellation)
+            .open(&set, &[index], RemotePolicy::Pieces, &ctx.cancellation)
             .await
             .map_err(handler_error)?;
-        if !retired.is_empty() {
+        if !opened.gone.is_empty() {
             return gone();
         }
-        if let Some(u) = unread.first() {
-            let issue = match &u.reason {
-                UnreadReason::Failed(reason) => Issue::SourceFailed {
-                    files: 1,
-                    detail: reason.clone(),
-                },
-                UnreadReason::RemoteUnavailable(reason) => Issue::RemoteUnavailable {
-                    files: 1,
-                    detail: reason.clone(),
-                },
+        let not_read = |u: Unread| {
+            let issue = match u.reason {
+                UnreadReason::Failed(detail) => Issue::SourceFailed { files: 1, detail },
+                UnreadReason::RemoteUnavailable(detail) => {
+                    Issue::RemoteUnavailable { files: 1, detail }
+                }
             };
-            return Ok(OpResponse::Record(RecordAnswer::NotAnswered {
+            Ok(OpResponse::Record(RecordAnswer::NotAnswered {
                 issues: vec![issue],
-            }));
+            }))
+        };
+        let pieces = RemotePieces::new(&self.file_sets, &set, &ctx.cancellation);
+        pieces.serve(&mut opened);
+        if let Some(u) = opened.unread.pop() {
+            return not_read(u);
         }
-        let Some((_, source)) = files.into_iter().next() else {
+        let Some(file) = opened.files.pop() else {
             return Err(handler_error("the call was cancelled"));
         };
 
         let held = Arc::clone(&place);
+        let fetcher = Arc::clone(&pieces) as _;
         let read = tokio::task::spawn_blocking(move || {
             let _held = held;
-            // A fetched remote file stays in the cache while read.
-            let _pins = pins;
-            let row = sfsq::logs::read_record(&source, &id)?;
+            let row = sfsq::logs::read_record(file, &id, Some(fetcher))?;
             Ok::<_, sfsq::logs::RecordError>(
                 row.map(|row| super::rows::record_answer(&row, RECORD_MAX_BYTES)),
             )
         })
         .await
         .map_err(|e| handler_error(format!("the record task failed: {e}")))?;
+        if let Some(u) = pieces.take_unread().map_err(handler_error)?.pop() {
+            return not_read(u);
+        }
         let answer = match read {
             Ok(Some(answer)) => answer,
             Ok(None) => RecordAnswer::Gone { gone: true },

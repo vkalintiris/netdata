@@ -243,6 +243,14 @@ pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// What the units of a job left in `made`, each with its unit, in the order of
+/// the units.
+pub(super) fn in_order<T>(made: &Mutex<Vec<(usize, T)>>) -> Vec<T> {
+    let mut made = std::mem::take(&mut *lock(made));
+    made.sort_unstable_by_key(|(unit, _)| *unit);
+    made.into_iter().map(|(_, made)| made).collect()
+}
+
 /// The message of a caught panic, for the log.
 pub(super) fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
     if let Some(message) = payload.downcast_ref::<&str>() {
