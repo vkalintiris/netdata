@@ -104,6 +104,16 @@ pub struct RemoteFetch {
     pub pins: Vec<CachedFile>,
 }
 
+/// Why [`RemoteRead::read_pieces`] failed.
+#[derive(Debug)]
+pub struct PiecesError {
+    /// For the journal; without credentials.
+    pub text: String,
+    /// The store does not answer, or says that it cannot now: another object
+    /// would fare the same.
+    pub unavailable: bool,
+}
+
 /// The query path's handle to remote storage: the storage client and the
 /// download cache that materializes evicted files back to local disk. Cheap
 /// to clone (both halves are `Arc`-backed); generic over [`Storage`] so
@@ -151,20 +161,29 @@ impl<S: Storage> RemoteRead<S> {
 
     /// Read the pieces `ranges` of the object of `entry`, together, each with
     /// its start; the download cache is not involved. The ranges MUST lie
-    /// within the entry's size. The error is the text of the first piece that
-    /// failed, without credentials.
+    /// within the entry's size. Each piece has the time that a download of its
+    /// size has; the error is that of the first that failed.
     pub async fn read_pieces(
         &self,
         entry: &CatalogEntry,
         ranges: Vec<Range<usize>>,
-    ) -> Result<Vec<(usize, Vec<u8>)>, String> {
+    ) -> Result<Vec<(usize, Vec<u8>)>, PiecesError> {
         let reads = ranges.into_iter().map(|range| async move {
             // The semaphore is never closed.
             let _permit = self.pieces.acquire().await.ok();
             let bytes = range.start as u64..range.end as u64;
-            match self.storage.read_range(&entry.remote_key, bytes).await {
-                Ok(bytes) => Ok((range.start, bytes)),
-                Err(e) => Err(e.to_string()),
+            let deadline = download_deadline(range.len() as u64);
+            let read = self.storage.read_range(&entry.remote_key, bytes);
+            match tokio::time::timeout(deadline, read).await {
+                Ok(Ok(bytes)) => Ok((range.start, bytes)),
+                Ok(Err(e)) => Err(PiecesError {
+                    text: e.to_string(),
+                    unavailable: matches!(e, StorageError::Unavailable(_)),
+                }),
+                Err(_) => Err(PiecesError {
+                    text: format!("not read within {} s", deadline.as_secs()),
+                    unavailable: true,
+                }),
             }
         });
         futures::future::try_join_all(reads).await

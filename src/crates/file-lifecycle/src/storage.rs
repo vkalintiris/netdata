@@ -50,6 +50,9 @@ use std::future::Future;
 use std::ops::Range;
 use std::time::Duration;
 
+use futures::TryStreamExt;
+use tokio::time::timeout;
+
 use crate::redact::redact;
 
 /// Metadata returned by a successful [`Storage::write`].
@@ -81,6 +84,10 @@ pub struct WriteMeta {
 #[derive(Debug)]
 pub enum StorageError {
     NotFound,
+    /// Only from [`Storage::read_range`]: the store did not answer, or said
+    /// that it cannot now, on every attempt. Another object would fare the
+    /// same.
+    Unavailable(anyhow::Error),
     Other(anyhow::Error),
 }
 
@@ -88,7 +95,9 @@ impl std::fmt::Display for StorageError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             StorageError::NotFound => write!(f, "not found"),
-            StorageError::Other(e) => write!(f, "{}", redact(&format!("{e:#}"))),
+            StorageError::Unavailable(e) | StorageError::Other(e) => {
+                write!(f, "{}", redact(&format!("{e:#}")))
+            }
         }
     }
 }
@@ -131,10 +140,11 @@ pub trait Storage: Send + Sync + 'static {
     fn read(&self, key: &str) -> impl Future<Output = Result<Vec<u8>, StorageError>> + Send;
 
     /// Read the bytes `range` of the object at `key`, for a query that waits
-    /// for them: bounded in time ([`piece_deadline`] per attempt,
-    /// [`PIECE_ATTEMPTS`] of them), unlike [`read`](Self::read). The caller
-    /// bounds `range` by the object's size: backends answer differently past
-    /// it. Exactly the bytes asked for, or an error.
+    /// for them: a store that does not answer is given up within seconds,
+    /// unlike by [`read`](Self::read). A read that goes on slowly is not; the
+    /// caller bounds the whole. The caller also bounds `range` by the object's
+    /// size: backends answer differently past it. Exactly the bytes asked for,
+    /// or an error.
     fn read_range(
         &self,
         key: &str,
@@ -146,19 +156,21 @@ pub trait Storage: Send + Sync + 'static {
     fn stat(&self, key: &str) -> impl Future<Output = Result<(), StorageError>> + Send;
 }
 
-/// How often a piece of an object is asked for before the read fails.
-const PIECE_ATTEMPTS: u32 = 3;
-/// The pause before the second attempt; it doubles for each one after.
-const PIECE_PAUSE: Duration = Duration::from_millis(50);
-/// One attempt may take this long, and the piece's size at
-/// [`PIECE_MIN_RATE_BYTES_PER_S`].
-const PIECE_DEADLINE_BASE: Duration = Duration::from_secs(2);
-const PIECE_MIN_RATE_BYTES_PER_S: u64 = 1024 * 1024;
-
-/// How long one attempt at a piece of `size` bytes may take.
-fn piece_deadline(size: u64) -> Duration {
-    PIECE_DEADLINE_BASE + Duration::from_secs(size.div_ceil(PIECE_MIN_RATE_BYTES_PER_S))
-}
+/// The pauses between the attempts at a piece of an object, one attempt more
+/// than pauses: a store that asks for fewer requests gets about two seconds.
+/// Each pause is cut at random by up to half, because pieces are asked for by
+/// the hundred and would all come back together.
+const PIECE_PAUSES: [Duration; 3] = [
+    Duration::from_millis(100),
+    Duration::from_millis(400),
+    Duration::from_millis(1600),
+];
+/// An attempt is given up when no byte came for this long. The attempt as a
+/// whole has no limit here: hundreds of pieces share the link, and how fast one
+/// of them comes says nothing about the store.
+const PIECE_STALL: Duration = Duration::from_secs(5);
+/// So many attempts without a byte end the read, whatever pauses are left.
+const PIECE_STALLS_MAX: usize = 2;
 
 /// Sentinel key for the startup reachability probe. Never written; a `stat` on
 /// it round-trips to the backend and exercises credentials.
@@ -199,6 +211,23 @@ pub struct OpendalStorage {
     /// The same backend without the retry layer, whose first pause alone is
     /// longer than a query can wait for a piece.
     pieces: opendal::Operator,
+    /// [`PIECE_STALL`]; shorter in tests.
+    piece_stall: Duration,
+}
+
+/// Why one attempt at a piece failed.
+enum PieceFailure {
+    /// No byte came for the time given.
+    Stalled,
+    /// This many bytes came instead of those asked for.
+    Length(usize),
+    Store(opendal::Error),
+}
+
+impl From<opendal::Error> for PieceFailure {
+    fn from(e: opendal::Error) -> Self {
+        PieceFailure::Store(e)
+    }
 }
 
 impl OpendalStorage {
@@ -236,7 +265,11 @@ impl OpendalStorage {
         let pieces =
             opendal::Operator::from_uri(uri).map_err(|e| std::io::Error::other(e.to_string()))?;
         let op = pieces.clone().layer(retry_layer);
-        Ok(Self { op, pieces })
+        Ok(Self {
+            op,
+            pieces,
+            piece_stall: PIECE_STALL,
+        })
     }
 
     /// Wrap an existing operator without a retry layer — for tests that drive a
@@ -246,6 +279,31 @@ impl OpendalStorage {
         Self {
             pieces: op.clone(),
             op,
+            piece_stall: PIECE_STALL,
+        }
+    }
+
+    /// One attempt at the bytes `range` of `key`.
+    async fn read_piece(&self, key: &str, range: Range<u64>) -> Result<Vec<u8>, PieceFailure> {
+        let size = (range.end - range.start) as usize;
+        let open = async { self.pieces.reader(key).await?.into_stream(range).await };
+        let stalled = |_| PieceFailure::Stalled;
+        let mut stream = timeout(self.piece_stall, open).await.map_err(stalled)??;
+        let mut bytes = Vec::with_capacity(size);
+        while let Some(part) = timeout(self.piece_stall, stream.try_next())
+            .await
+            .map_err(stalled)??
+        {
+            for chunk in part {
+                bytes.extend_from_slice(&chunk);
+            }
+            if bytes.len() > size {
+                break;
+            }
+        }
+        match bytes.len() == size {
+            true => Ok(bytes),
+            false => Err(PieceFailure::Length(bytes.len())),
         }
     }
 }
@@ -286,38 +344,31 @@ impl Storage for OpendalStorage {
     }
 
     async fn read_range(&self, key: &str, range: Range<u64>) -> Result<Vec<u8>, StorageError> {
-        let size = range.end.saturating_sub(range.start);
-        let deadline = piece_deadline(size);
-        let mut pause = PIECE_PAUSE;
-        let mut attempt = 1;
+        let mut pauses = PIECE_PAUSES.iter();
+        let mut stalls = 0;
         loop {
-            let read = self.pieces.read_with(key).range(range.clone());
-            let error = match tokio::time::timeout(deadline, read).await {
-                Ok(Ok(bytes)) if bytes.len() as u64 == size => return Ok(bytes.to_vec()),
-                Ok(Ok(bytes)) => {
+            let error = match self.read_piece(key, range.clone()).await {
+                Ok(bytes) => return Ok(bytes),
+                Err(PieceFailure::Length(got)) => {
                     return Err(StorageError::Other(anyhow::anyhow!(
-                        "{} bytes instead of the {size} from {} on",
-                        bytes.len(),
-                        range.start
+                        "{got} bytes instead of {}..{}",
+                        range.start,
+                        range.end
                     )));
                 }
-                Ok(Err(e)) if !e.is_temporary() => return Err(e.into()),
-                Ok(Err(e)) => e.into(),
-                Err(_) => StorageError::Other(anyhow::anyhow!(
-                    "no answer within {} s",
-                    deadline.as_secs()
-                )),
+                Err(PieceFailure::Store(e)) if !e.is_temporary() => return Err(e.into()),
+                Err(PieceFailure::Store(e)) => StorageError::Unavailable(e.into()),
+                Err(PieceFailure::Stalled) => {
+                    stalls += 1;
+                    let waited = self.piece_stall.as_secs_f64();
+                    StorageError::Unavailable(anyhow::anyhow!("no data for {waited} s"))
+                }
             };
-            if attempt == PIECE_ATTEMPTS {
+            let Some(pause) = pauses.next().filter(|_| stalls < PIECE_STALLS_MAX) else {
                 return Err(error);
-            }
-            tracing::debug!(
-                attempt,
-                "remote read of a piece failed, trying again: {error}"
-            );
-            tokio::time::sleep(pause).await;
-            pause *= 2;
-            attempt += 1;
+            };
+            tracing::debug!("remote read of a piece failed, trying again: {error}");
+            tokio::time::sleep(pause.mul_f64(1.0 - fastrand::f64() / 2.0)).await;
         }
     }
 
@@ -574,11 +625,27 @@ mod storage_tests {
         ));
     }
 
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Answer {
+        /// This status; a 206 with the bytes asked for.
+        Status(u16),
+        /// Nothing at all.
+        Silence,
+        /// The bytes asked for, in parts 100 ms apart.
+        Slow,
+        /// Half of the bytes asked for, then nothing.
+        Stuck,
+        /// Half of the bytes asked for, then the end of the connection.
+        Cut,
+    }
+
+    /// Longer than the pause between two parts of a slow answer, shorter than
+    /// the whole answer.
+    const TEST_STALL: Duration = Duration::from_millis(300);
+
     /// A stand-in for an S3 server that answers one request a connection:
-    /// `answers[k]` is the status of request `k`, `None` for no answer at all,
-    /// and the last one of every request after. A 206 carries the range asked
-    /// for of `object`.
-    async fn s3(object: Vec<u8>, answers: Vec<Option<u16>>) -> (OpendalStorage, Arc<AtomicUsize>) {
+    /// request `k` with `answers[k]`, and every request after with the last.
+    async fn s3(object: Vec<u8>, answers: Vec<Answer>) -> (OpendalStorage, Arc<AtomicUsize>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let asked = Arc::new(AtomicUsize::new(0));
@@ -595,8 +662,10 @@ mod storage_tests {
                         request.push(stream.read_u8().await.unwrap());
                     }
                     let request = String::from_utf8(request).unwrap().to_lowercase();
-                    let Some(status) = answer else {
-                        return std::future::pending().await;
+                    let status = match answer {
+                        Answer::Silence => return std::future::pending().await,
+                        Answer::Status(status) => status,
+                        _ => 206,
                     };
                     let (start, end) = request
                         .split_once("range: bytes=")
@@ -616,51 +685,72 @@ mod storage_tests {
                         object.len()
                     );
                     stream.write_all(head.as_bytes()).await.unwrap();
-                    stream.write_all(body).await.unwrap();
+                    let (first, rest) = body.split_at(body.len() / 2);
+                    match answer {
+                        Answer::Slow => {
+                            for part in body.chunks(body.len() / 5) {
+                                stream.write_all(part).await.unwrap();
+                                stream.flush().await.unwrap();
+                                tokio::time::sleep(Duration::from_millis(100)).await;
+                            }
+                        }
+                        Answer::Stuck => {
+                            stream.write_all(first).await.unwrap();
+                            std::future::pending::<()>().await;
+                        }
+                        Answer::Cut => stream.write_all(first).await.unwrap(),
+                        _ => {
+                            stream.write_all(first).await.unwrap();
+                            stream.write_all(rest).await.unwrap();
+                        }
+                    }
                 });
             }
         });
-        let storage = OpendalStorage::new(&format!(
+        let mut storage = OpendalStorage::new(&format!(
             "s3://bucket/?endpoint=http://{address}&region=here&access_key_id=a\
              &secret_access_key=b&disable_config_load=true&disable_ec2_metadata=true"
         ))
         .unwrap();
+        storage.piece_stall = TEST_STALL;
         (storage, asked)
     }
 
     #[tokio::test]
     async fn a_piece_is_asked_again_after_a_passing_failure() {
+        use Answer::{Cut, Silence, Slow, Status, Stuck};
         let object: Vec<u8> = (0..200).collect();
-        for (answers, requests, works) in [
-            (vec![Some(206)], 1, true),
-            (vec![Some(503), Some(503), Some(206)], 3, true),
-            (vec![Some(503)], 3, false),
-            (vec![Some(403)], 1, false),
-            (vec![Some(404)], 1, false),
-        ] {
-            let (storage, asked) = s3(object.clone(), answers.clone()).await;
-            let started = std::time::Instant::now();
-            let got = storage.read_range("a/b", 50..70).await;
-            assert_eq!(asked.load(Ordering::SeqCst), requests, "{answers:?}");
-            assert!(started.elapsed() < Duration::from_secs(1), "{answers:?}");
-            match got {
-                Ok(bytes) => assert_eq!((works, &bytes[..]), (true, &object[50..70])),
-                Err(e) => {
-                    assert!(!works, "{e}");
-                    let missing = matches!(e, StorageError::NotFound);
-                    assert_eq!(missing, answers == [Some(404)], "{e}");
-                }
+        // What the server answers, the requests it gets, and the outcome.
+        let cases = [
+            (vec![Status(206)], 1, "read"),
+            (vec![Slow], 1, "read"),
+            (vec![Status(503), Status(429), Status(206)], 3, "read"),
+            (vec![Cut, Status(206)], 2, "read"),
+            (vec![Silence, Status(206)], 2, "read"),
+            (vec![Stuck, Status(206)], 2, "read"),
+            (vec![Status(503)], 4, "unavailable"),
+            (vec![Silence], 2, "unavailable"),
+            (vec![Status(403)], 1, "refused"),
+            (vec![Status(404)], 1, "missing"),
+        ];
+        let cases = cases.map(|(answers, requests, outcome)| {
+            let object = object.clone();
+            async move {
+                let (storage, asked) = s3(object.clone(), answers.clone()).await;
+                let got = match storage.read_range("a/b", 50..70).await {
+                    Ok(bytes) => {
+                        assert_eq!(&bytes[..], &object[50..70], "{answers:?}");
+                        "read"
+                    }
+                    Err(StorageError::Unavailable(_)) => "unavailable",
+                    Err(StorageError::Other(_)) => "refused",
+                    Err(StorageError::NotFound) => "missing",
+                };
+                let asked = asked.load(Ordering::SeqCst);
+                assert_eq!((asked, got), (requests, outcome), "{answers:?}");
             }
-        }
-    }
-
-    #[tokio::test]
-    async fn a_piece_without_an_answer_is_asked_again() {
-        let object: Vec<u8> = (0..200).collect();
-        let (storage, asked) = s3(object.clone(), vec![None, Some(206)]).await;
-        let got = storage.read_range("a/b", 50..70).await.unwrap();
-        assert_eq!(got, &object[50..70]);
-        assert_eq!(asked.load(Ordering::SeqCst), 2);
+        });
+        futures::future::join_all(cases).await;
     }
 
     #[tokio::test]

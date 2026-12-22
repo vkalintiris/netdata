@@ -64,16 +64,18 @@ fn over(tr: TenantRegistries, dir: &Path, held: f64) -> (LogsOpsHandler, file_ca
     .unwrap();
     let storage =
         file_lifecycle::storage::OpendalStorage::new(&format!("fs://{}", dir.display())).unwrap();
+    let handler = over_remote(tr, RemoteRead::new(storage, cache.clone()));
+    (handler, cache)
+}
+
+fn over_remote(tr: TenantRegistries, remote: RemoteRead) -> LogsOpsHandler {
     let sets = FileSets::new(
         Arc::new(RwLock::new(tr)),
         Arc::new(file_lifecycle::chunk::ChunkCache::new(64 * 1024 * 1024)),
         2,
-        Some(RemoteRead::new(storage, cache.clone())),
+        Some(remote),
     );
-    (
-        LogsOpsHandler::new(sets, Duration::from_secs(24 * 3600)),
-        cache,
-    )
+    LogsOpsHandler::new(sets, Duration::from_secs(24 * 3600))
 }
 
 fn query() -> Value {
@@ -467,6 +469,51 @@ async fn a_file_that_cannot_be_read_by_pieces_is_named_once() {
             (&json!(kind), &json!(1))
         );
     }
+}
+
+// The files of one second, more than one round takes: the rounds after the
+// first would each wait for nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_store_that_does_not_answer_is_asked_for_one_round() {
+    let files = super::super::pieces::FILES_AT_ONCE + 44;
+    let mut tr = registries();
+    for f in 1..=files as u64 {
+        let entry = otel_catalog::CatalogEntry {
+            id: file_id(&archive(), f),
+            remote_key: format!("{f}"),
+            min_timestamp_s: T as u32,
+            max_timestamp_s: T as u32,
+            record_count: 1,
+            content_meta: Default::default(),
+            size: ByteSize(1 << 20),
+            uploaded_at_ns: TimestampNs(0),
+            remote_etag: None,
+        };
+        crate::test_helpers::track_catalog_entry(&mut tr, "default", entry);
+    }
+    // The address of a listener that is gone.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    let storage = file_lifecycle::storage::OpendalStorage::new(&format!(
+        "s3://bucket/?endpoint=http://{address}&region=here&access_key_id=a\
+         &secret_access_key=b&disable_config_load=true&disable_ec2_metadata=true"
+    ))
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let cache = file_cache::FileCache::open(dir.path().to_path_buf(), 1 << 20).unwrap();
+    let handler = over_remote(tr, RemoteRead::new(storage, cache));
+    let body = json!({"op": "stats", "query": query(), "timeline": {"step": 1_000}});
+    let got = answer(&handler, body).await.unwrap();
+    assert_eq!(
+        got["status"]["issues"],
+        json!([{"kind": "remote_unavailable", "files": files,
+                "detail": "the download failed (and 299 more)"}])
+    );
+    assert_eq!(
+        handler.file_sets().pieces_read(),
+        super::super::pieces::FILES_AT_ONCE
+    );
 }
 
 // A file already in the download cache is read from it.
