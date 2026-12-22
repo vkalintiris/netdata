@@ -41,6 +41,7 @@ use otel_logs_identity::ServiceStream;
 use tokio::sync::{RwLock, Semaphore};
 use tokio_util::sync::CancellationToken;
 
+use super::pieces::{self, PieceFile};
 use super::wire::{SERVICE_NAME, SERVICE_NAMESPACE};
 use crate::ledger::wal_prefix::{ChunkIndexFn, index_chunk, index_permit};
 
@@ -167,6 +168,8 @@ pub(crate) struct Opened {
     /// description.
     pub(crate) files: Vec<(usize, sfsq::logs::FileSource)>,
     pub(crate) unread: Vec<Unread>,
+    /// With [`RemotePolicy::Pieces`], the remote files to read by pieces.
+    pub(crate) pieces: Vec<PieceFile>,
     /// Files that left the registries since they were described (retention):
     /// their records no longer exist, so they are no issue.
     pub(crate) gone: Vec<usize>,
@@ -180,14 +183,18 @@ struct OpenOnce {
     files: Vec<(usize, sfsq::logs::FileSource)>,
     unread: Vec<Unread>,
     retry: Vec<Unread>,
+    pieces: Vec<PieceFile>,
     pins: Vec<file_cache::CachedFile>,
 }
 
 /// What [`FileSets::open`] does with the remote files a call took.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RemotePolicy {
-    /// Taken by `rows`, `stats`, `search` and `record`.
+    /// Whole files, through the download cache.
     Fetch,
+    /// Those the download cache holds are read from it, the others are left
+    /// to the caller to read by pieces ([`Opened::pieces`]).
+    Pieces,
     Skip,
 }
 
@@ -222,13 +229,18 @@ pub(crate) struct FileSets {
     /// Minimum records per chunk: the existing request's, so both find the
     /// same chunks in the cache.
     min_entries: u64,
-    remote: Option<RemoteRead>,
+    pub(super) remote: Option<RemoteRead>,
+    /// How much of a file read by pieces is fetched first.
+    first_piece: usize,
     index_range: ChunkIndexFn,
     /// Chunk indexing is CPU-bound work on the blocking pool: one permit per
     /// CPU, shared by every call of the operations.
     index_permits: Arc<Semaphore>,
     #[cfg(test)]
     between: std::sync::Mutex<Option<BetweenHook>>,
+    /// Tests: the pieces asked of the remote store.
+    #[cfg(test)]
+    pub(super) pieces_read: std::sync::atomic::AtomicUsize,
 }
 
 impl FileSets {
@@ -244,10 +256,13 @@ impl FileSets {
             chunk_cache,
             min_entries,
             remote: remote.map(|read| read.with_downloads_at_once(DOWNLOADS_AT_ONCE)),
+            first_piece: pieces::FIRST_PIECE,
             index_range: ng_index::index_logs_range,
             index_permits: Arc::new(Semaphore::new(cpus)),
             #[cfg(test)]
             between: std::sync::Mutex::new(None),
+            #[cfg(test)]
+            pieces_read: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -359,28 +374,53 @@ impl FileSets {
         Ok(set)
     }
 
+    /// Tests: how much of a file read by pieces is fetched first.
+    #[cfg(test)]
+    pub(crate) fn with_first_piece(mut self, bytes: usize) -> Self {
+        self.first_piece = bytes;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pieces_read(&self) -> usize {
+        self.pieces_read.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// `taken` in its order, cut into the parts a call opens one after
-    /// another: the remote files of a part take at most a share of the
-    /// download cache ([`BATCH_SHARE`]), or are one larger file.
-    pub(crate) fn batches<'t>(&self, set: &WindowFiles, taken: &'t [usize]) -> Vec<&'t [usize]> {
+    /// another. The remote files of a part take at most a share of the
+    /// download cache ([`BATCH_SHARE`]), or are one larger file; read by
+    /// pieces, they are at most [`pieces::FILES_AT_ONCE`].
+    pub(crate) fn batches<'t>(
+        &self,
+        set: &WindowFiles,
+        taken: &'t [usize],
+        remote: RemotePolicy,
+    ) -> Vec<&'t [usize]> {
         let Some(read) = &self.remote else {
             return vec![taken];
         };
-        let share = read.cache().capacity() / BATCH_SHARE;
+        let by_pieces = remote == RemotePolicy::Pieces;
+        let share = match by_pieces {
+            true => pieces::FILES_AT_ONCE as u64,
+            false => read.cache().capacity() / BATCH_SHARE,
+        };
         let mut batches = Vec::new();
         let mut start = 0;
-        let mut bytes = 0u64;
+        let mut used = 0u64;
         for (k, &i) in taken.iter().enumerate() {
             let Origin::Remote(entry) = &set.origins[i] else {
                 continue;
             };
-            let size = entry.size.as_u64();
-            if bytes > 0 && bytes.saturating_add(size) > share {
+            let size = match by_pieces {
+                true => 1,
+                false => entry.size.as_u64(),
+            };
+            if used > 0 && used.saturating_add(size) > share {
                 batches.push(&taken[start..k]);
                 start = k;
-                bytes = 0;
+                used = 0;
             }
-            bytes = bytes.saturating_add(size);
+            used = used.saturating_add(size);
         }
         batches.push(&taken[start..]);
         batches
@@ -417,6 +457,7 @@ impl FileSets {
         let first = self.open_once(set, taken, remote, None, cancel).await?;
         let mut files = first.files;
         let mut unread = first.unread;
+        let mut pieces = first.pieces;
         let mut pins = first.pins;
         if first.retry.is_empty() || cancel.is_cancelled() {
             unread.extend(first.retry);
@@ -424,6 +465,7 @@ impl FileSets {
             return Ok(Opened {
                 files,
                 unread,
+                pieces,
                 gone: Vec::new(),
                 pins,
             });
@@ -459,6 +501,10 @@ impl FileSets {
             source.file = set.files[u.file].clone();
             files.push((u.file, source));
         }
+        for mut file in second.pieces {
+            file.file = original_of[&file.file].file;
+            pieces.push(file);
+        }
         for failed in second.unread.into_iter().chain(second.retry) {
             unread.push(Unread {
                 file: original_of[&failed.file].file,
@@ -478,6 +524,7 @@ impl FileSets {
         Ok(Opened {
             files,
             unread,
+            pieces,
             gone,
             pins,
         })
@@ -511,12 +558,16 @@ impl FileSets {
             let current = now.files.iter().find(|f| f.id == set.files[i].id);
             match current.map(|f| f.kind) {
                 None => {}
-                Some(sfsq::logs::FileKind::Remote) => moved.push(Unread {
-                    file: i,
-                    reason: UnreadReason::RemoteUnavailable(
-                        "moved to remote storage during the call; not read".to_string(),
-                    ),
-                }),
+                Some(sfsq::logs::FileKind::Remote)
+                    if set.files[i].kind != sfsq::logs::FileKind::Remote =>
+                {
+                    moved.push(Unread {
+                        file: i,
+                        reason: UnreadReason::RemoteUnavailable(
+                            "moved to remote storage during the call; not read".to_string(),
+                        ),
+                    })
+                }
                 Some(_) => kept.push((i, reason)),
             }
         }
@@ -541,10 +592,16 @@ impl FileSets {
 
         let mut wals = Vec::new();
         let mut remote_entries = Vec::new();
+        let mut pieces = Vec::new();
         for &i in taken {
             match &set.origins[i] {
                 Origin::Wal(wal) => wals.push((i, wal)),
-                Origin::Remote(entry) => remote_entries.push((i, entry.clone())),
+                Origin::Remote(entry) => match &self.remote {
+                    Some(read) if remote == RemotePolicy::Pieces && !read.is_cached(entry) => {
+                        pieces.push(PieceFile::new(i, entry.clone(), self.first_piece));
+                    }
+                    _ => remote_entries.push((i, entry.clone())),
+                },
                 Origin::Sealed { .. } => {}
             }
         }
@@ -573,7 +630,9 @@ impl FileSets {
         let mut fetched: HashMap<usize, (PathBuf, sfst::Summary)> = HashMap::new();
         let mut pins = Vec::new();
         match (&self.remote, remote) {
-            (Some(read), RemotePolicy::Fetch) if !remote_entries.is_empty() => {
+            (Some(read), RemotePolicy::Fetch | RemotePolicy::Pieces)
+                if !remote_entries.is_empty() =>
+            {
                 let entries: Vec<otel_catalog::CatalogEntry> =
                     remote_entries.iter().map(|(_, e)| e.clone()).collect();
                 let progress = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -696,6 +755,7 @@ impl FileSets {
             files,
             unread,
             retry,
+            pieces,
             pins,
         })
     }

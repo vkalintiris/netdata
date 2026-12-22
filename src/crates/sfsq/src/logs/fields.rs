@@ -229,6 +229,9 @@ impl FileNames {
                     sfst::MetaReader::open_bytes(chunk_file::Bytes::from(&image))?
                 }
                 Source::Memory(bytes) => sfst::MetaReader::open(bytes)?,
+                Source::Held(held) => {
+                    sfst::MetaReader::open_bytes(chunk_file::Bytes::from(&**held))?
+                }
             };
             self.add_tree(&meta.metadata()?.tree);
         }

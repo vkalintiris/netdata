@@ -21,6 +21,8 @@ bytesize = { workspace = true }
 chrono = { workspace = true }
 ferryboat = { workspace = true }
 # `join_all`: the active WALs of a logs query resolve concurrently.
+# The pieces held of a remote file.
+chunk-file = { workspace = true }
 futures = { workspace = true }
 file-cache = { workspace = true }
 file-lifecycle = { workspace = true }
@@ -62,5 +64,3 @@ treight = { workspace = true }
 # flattened into trace frames) to cover the chunk/tail resolution path.
 ng-flatten = { workspace = true }
 opentelemetry-proto = { workspace = true }
-# The operations' tests damage one chunk of a sealed file.
-chunk-file = { workspace = true }

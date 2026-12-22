@@ -141,6 +141,12 @@ impl FilterPlan {
         }
     }
 
+    /// Whether the query has free text: a file is then searched through its
+    /// dictionaries, about half of its bytes.
+    pub fn has_text(&self) -> bool {
+        self.text.is_some()
+    }
+
     /// The key of each condition, in the order of the query.
     pub fn keys(&self) -> impl Iterator<Item = &str> {
         self.conditions.iter().map(|c| c.key.as_str())

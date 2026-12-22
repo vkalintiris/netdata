@@ -89,6 +89,12 @@ impl LogsOpsHandler {
     }
 
     #[cfg(test)]
+    pub(crate) fn with_first_piece(mut self, bytes: usize) -> Self {
+        self.file_sets = self.file_sets.with_first_piece(bytes);
+        self
+    }
+
+    #[cfg(test)]
     pub(crate) fn with_suggest_deadline(mut self, deadline: Duration) -> Self {
         self.suggest_deadline = deadline;
         self
@@ -161,6 +167,7 @@ impl LogsOpsHandler {
         let Opened {
             files: readable,
             unread,
+            pieces: _,
             gone: _,
             pins: _pins,
         } = opened;
@@ -328,7 +335,7 @@ impl LogsOpsHandler {
                 };
                 first = false;
                 let wave = walk.next_wave(max);
-                for part in self.file_sets.batches(&set, &wave) {
+                for part in self.file_sets.batches(&set, &wave, RemotePolicy::Fetch) {
                     parts.push_back(part.to_vec());
                 }
             }
@@ -346,6 +353,7 @@ impl LogsOpsHandler {
             let Opened {
                 files,
                 unread,
+                pieces: _,
                 gone,
                 pins,
             } = self
@@ -577,12 +585,19 @@ impl LogsOpsHandler {
             .await
             .map_err(handler_error)?;
         let mut selection = sfsq::logs::select_newest(&set.files, window.clone(), files);
-        // A call downloads one batch and leaves the rest to `next`. The files
-        // that share the edge's second come with it, whatever their size: they
-        // are the batches after the first.
-        let first = self.file_sets.batches(&set, &selection.taken)[0].len();
-        if first < selection.taken.len() {
-            selection = sfsq::logs::select_newest(&set.files, window, first);
+        // Free text reads about half of a file: then whole files.
+        let remote = match request.query.plan.has_text() {
+            true => RemotePolicy::Fetch,
+            false => RemotePolicy::Pieces,
+        };
+        if remote == RemotePolicy::Fetch {
+            // A call downloads one batch and leaves the rest to `next`. The
+            // files that share the edge's second come with it, whatever their
+            // size: they are the batches after the first.
+            let first = self.file_sets.batches(&set, &selection.taken, remote)[0].len();
+            if first < selection.taken.len() {
+                selection = sfsq::logs::select_newest(&set.files, window, first);
+            }
         }
 
         let query = sfsq::logs::StatsQuery {
@@ -595,29 +610,59 @@ impl LogsOpsHandler {
         };
         let mut run = sfsq::logs::StatsRun::new(query);
         let mut unread = Vec::new();
+        // The files that turned out to need much of their bytes.
+        let mut whole = Vec::new();
         let done = ctx.progress.done_counter();
-        for batch in self.file_sets.batches(&set, &selection.taken) {
+        for batch in self.file_sets.batches(&set, &selection.taken, remote) {
             let opened = self
                 .file_sets
-                .open(&set, batch, RemotePolicy::Fetch, &ctx.cancellation)
+                .open(&set, batch, remote, &ctx.cancellation)
                 .await
                 .map_err(handler_error)?;
             unread.extend(opened.unread);
             ctx.progress.set_total(selection.taken.len());
-            let (readable, pins) = (opened.files, opened.pins);
-            let cancel = ctx.cancellation.clone();
-            let held = Arc::clone(&place);
-            run = tokio::task::spawn_blocking(move || {
-                let _held = held;
-                // The fetched remote files stay in the cache while read.
-                let _pins = pins;
-                run.read(readable, &cancel)?;
-                Ok::<_, sfsq::logs::StatsError>(run)
-            })
-            .await
-            .map_err(|e| handler_error(format!("the stats task failed: {e}")))?
-            .map_err(handler_error)?;
+            (run, _) = count(run, opened.files, opened.pins, ctx, &place).await?;
+
+            let mut waiting = std::collections::VecDeque::from(opened.pieces);
+            while !waiting.is_empty() {
+                let (fetched, failed) = self
+                    .file_sets
+                    .fetch_round(&mut waiting, &ctx.cancellation)
+                    .await;
+                if ctx.cancellation.is_cancelled() {
+                    return Err(handler_error(sfsq::logs::StatsError::Cancelled));
+                }
+                unread.extend(failed);
+                let mut sources = Vec::with_capacity(fetched.len());
+                for file in &fetched {
+                    sources.push((file.file, file.source(&set)));
+                }
+                let lacking;
+                (run, lacking) = count(run, sources, Vec::new(), ctx, &place).await?;
+                let lacking: std::collections::HashSet<usize> = lacking.into_iter().collect();
+                for mut file in fetched {
+                    if !lacking.contains(&file.file) {
+                        continue;
+                    }
+                    if file.ask_missing() {
+                        waiting.push_front(file);
+                    } else {
+                        whole.push(file.file);
+                    }
+                }
+            }
             done.fetch_add(batch.len(), std::sync::atomic::Ordering::Relaxed);
+        }
+        if !whole.is_empty() {
+            for batch in self.file_sets.batches(&set, &whole, RemotePolicy::Fetch) {
+                let opened = self
+                    .file_sets
+                    .open(&set, batch, RemotePolicy::Fetch, &ctx.cancellation)
+                    .await
+                    .map_err(handler_error)?;
+                unread.extend(opened.unread);
+                (run, _) = count(run, opened.files, opened.pins, ctx, &place).await?;
+            }
         }
         let mut stats = run.finish();
 
@@ -732,6 +777,32 @@ impl LogsOpsHandler {
     }
 }
 
+/// Count `files` too, on the blocking pool; `pins` keep the downloaded ones in
+/// the cache while they are read, and `place` is held until the reading ends,
+/// also when the call is dropped. Returns the files that lacked pieces.
+async fn count(
+    mut run: sfsq::logs::StatsRun,
+    files: Vec<(usize, sfsq::logs::FileSource)>,
+    pins: Vec<file_cache::CachedFile>,
+    ctx: &FunctionCallContext,
+    place: &super::admission::Place,
+) -> netdata_plugin_error::Result<(sfsq::logs::StatsRun, Vec<usize>)> {
+    if files.is_empty() {
+        return Ok((run, Vec::new()));
+    }
+    let cancel = ctx.cancellation.clone();
+    let held = Arc::clone(place);
+    tokio::task::spawn_blocking(move || {
+        let _held = held;
+        let _pins = pins;
+        let lacking = run.read(files, &cancel)?;
+        Ok::<_, sfsq::logs::StatsError>((run, lacking))
+    })
+    .await
+    .map_err(|e| handler_error(format!("the stats task failed: {e}")))?
+    .map_err(handler_error)
+}
+
 /// The condition on streams that chooses the files of a call that counts the
 /// values of the keys `values`. The values of a key are counted without its
 /// conditions, so a service condition on such a key cannot leave files out.
@@ -836,6 +907,7 @@ impl LogsOpsHandler {
             let Opened {
                 files,
                 unread,
+                pieces: _,
                 gone,
                 pins: _pins,
             } = self
@@ -934,6 +1006,7 @@ impl LogsOpsHandler {
         let Opened {
             files,
             unread,
+            pieces: _,
             gone: retired,
             pins,
         } = self

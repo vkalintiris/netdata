@@ -22,17 +22,20 @@ use std::sync::Arc;
 
 use crate::source::Source;
 
-/// A source opened: a sealed file, or an in-memory chunk image.
+/// A source opened: a sealed file, an in-memory chunk image, or the pieces
+/// held of a remote file.
 pub(super) enum Opened {
     File(File),
     Memory(Arc<Vec<u8>>),
+    Held(Arc<chunk_file::Held>),
 }
 
-/// What an [`Opened`] source reads through: an image of the file, or the
-/// in-memory bytes.
+/// What an [`Opened`] source reads through: an image of the file, the
+/// in-memory bytes, or the pieces.
 pub(super) enum Contents<'f> {
     Image(chunk_file::Image<'f>),
     Memory(&'f [u8]),
+    Held(&'f chunk_file::Held),
 }
 
 /// Open a candidate's [`Source`], logging and returning `None` on failure:
@@ -53,6 +56,7 @@ pub(super) fn try_open(source: &Source) -> std::io::Result<Opened> {
             Ok(Opened::File(file))
         }
         Source::Memory(bytes) => Ok(Opened::Memory(Arc::clone(bytes))),
+        Source::Held(held) => Ok(Opened::Held(Arc::clone(held))),
     }
 }
 
@@ -91,6 +95,7 @@ impl Opened {
         match self {
             Opened::File(file) => chunk_file::Image::read(file).map(Contents::Image),
             Opened::Memory(bytes) => Ok(Contents::Memory(bytes)),
+            Opened::Held(held) => Ok(Contents::Held(held)),
         }
     }
 
@@ -116,6 +121,7 @@ impl Contents<'_> {
         match self {
             Contents::Image(image) => chunk_file::Bytes::from(image),
             Contents::Memory(bytes) => chunk_file::Bytes::Slice(bytes),
+            Contents::Held(held) => chunk_file::Bytes::from(*held),
         }
     }
 }

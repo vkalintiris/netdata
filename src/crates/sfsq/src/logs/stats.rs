@@ -183,15 +183,19 @@ impl StatsRun {
     }
 
     /// Count `sources` too, on the engine's worker pool: files made readable,
-    /// each with its index among the call's descriptions, and each handed
-    /// over once.
+    /// each with its index among the call's descriptions.
+    ///
+    /// Returns the indices of the files that asked for pieces not in memory
+    /// ([`Source::Held`](crate::Source)), in no order: nothing of them is
+    /// counted, and each is to be handed over again with those pieces. Any
+    /// other file is handed over once.
     pub fn read(
         &mut self,
         sources: Vec<(usize, FileSource)>,
         cancel: &CancellationToken,
-    ) -> Result<(), StatsError> {
+    ) -> Result<Vec<usize>, StatsError> {
         if sources.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let shared = &self.shared;
         let threads = Pool::shared().threads();
@@ -204,6 +208,7 @@ impl StatsRun {
             shared: Arc::clone(shared),
             sources,
             accs,
+            lacking: Mutex::new(Vec::new()),
             cancel: cancel.clone(),
             units: Units::new(total),
         });
@@ -218,7 +223,7 @@ impl StatsRun {
                 Acc::new(shared.keys.len()),
             ));
         }
-        Ok(())
+        Ok(std::mem::take(&mut *lock(&job.lacking)))
     }
 
     /// The statistics of every file read.
@@ -444,6 +449,8 @@ struct StatsJob {
     sources: Vec<(usize, FileSource)>,
     /// Per worker: what its units counted.
     accs: Vec<Mutex<Acc>>,
+    /// The files that asked for pieces not in memory.
+    lacking: Mutex<Vec<usize>>,
     cancel: CancellationToken,
     units: Units,
 }
@@ -462,6 +469,13 @@ impl Job for StatsJob {
             let read = catch_unwind(AssertUnwindSafe(|| {
                 read_file(&mut file, *index, source, &self.shared)
             }));
+            // Whatever the reading returned: a failed read of a piece may
+            // have been taken for something else on its way here.
+            if source.indexed.iter().any(|part| part.source.lacks_pieces()) {
+                lock(&self.lacking).push(*index);
+                self.units.finish();
+                return;
+            }
             let mut acc = lock(&self.accs[worker]);
             match read {
                 Ok(Ok(())) => acc.merge(file),

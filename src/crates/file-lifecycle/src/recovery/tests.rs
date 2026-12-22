@@ -2226,6 +2226,13 @@ impl crate::storage::Storage for HangingStorage {
     async fn read(&self, _key: &str) -> Result<Vec<u8>, crate::storage::StorageError> {
         std::future::pending().await
     }
+    async fn read_range(
+        &self,
+        _key: &str,
+        _range: std::ops::Range<u64>,
+    ) -> Result<Vec<u8>, crate::storage::StorageError> {
+        unreachable!("the recovery reads whole objects")
+    }
     async fn stat(&self, _key: &str) -> Result<(), crate::storage::StorageError> {
         std::future::pending().await
     }
@@ -2259,6 +2266,13 @@ impl crate::storage::Storage for RecoveringStorage {
     }
     async fn read(&self, _key: &str) -> Result<Vec<u8>, crate::storage::StorageError> {
         unreachable!("an empty listing has nothing to download")
+    }
+    async fn read_range(
+        &self,
+        _key: &str,
+        _range: std::ops::Range<u64>,
+    ) -> Result<Vec<u8>, crate::storage::StorageError> {
+        unreachable!("the recovery reads whole objects")
     }
     async fn stat(&self, _key: &str) -> Result<(), crate::storage::StorageError> {
         unreachable!("the start-up sync probes nothing")
@@ -2767,6 +2781,13 @@ impl crate::storage::Storage for PartialFailStorage {
             return Err(crate::storage::StorageError::Other(anyhow::anyhow!("boom")));
         }
         std::future::pending().await
+    }
+    async fn read_range(
+        &self,
+        _key: &str,
+        _range: std::ops::Range<u64>,
+    ) -> Result<Vec<u8>, crate::storage::StorageError> {
+        unreachable!("the recovery reads whole objects")
     }
     async fn stat(&self, _key: &str) -> Result<(), crate::storage::StorageError> {
         std::future::pending().await
