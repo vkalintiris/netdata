@@ -455,6 +455,9 @@ async fn a_file_that_cannot_be_read_by_pieces_is_named_once() {
         assert_eq!(counted, 8_000, "{damage}");
         let issues = got["status"]["issues"].as_array().unwrap();
         assert_eq!(issues.len(), 1, "{damage}: {issues:?}");
+        if damage != "changed" {
+            assert_eq!(issues[0]["detail"], "the download failed");
+        }
         let kind = match damage {
             "changed" => "source_failed",
             _ => "remote_unavailable",
