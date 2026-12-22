@@ -21,6 +21,13 @@ export LDFLAGS
 export PKG_CONFIG="pkg-config --static"
 export PKG_CONFIG_PATH="/openssl-static/lib64/pkgconfig"
 
+ca_options=(
+    --with-ca-bundle=/opt/netdata/etc/ssl/certs/ca-certificates.crt
+    --with-ca-path=/opt/netdata/etc/ssl/certs
+)
+# With a path of its own, libcurl ignores SSL_CERT_FILE, which nd-manager sets.
+[ -z "${NETDATA_RELEASE_TREE:-}" ] || ca_options=(--without-ca-bundle --without-ca-path)
+
 if [ "${CACHE_HIT:-0}" -eq 0 ]; then
     run autoreconf -fi
 
@@ -44,8 +51,7 @@ if [ "${CACHE_HIT:-0}" -eq 0 ]; then
         --enable-cookies \
         --with-ca-fallback \
         --with-openssl \
-        --with-ca-bundle=/opt/netdata/etc/ssl/certs/ca-certificates.crt \
-        --with-ca-path=/opt/netdata/etc/ssl/certs \
+        "${ca_options[@]}" \
         --without-brotli \
         --disable-dependency-tracking
 

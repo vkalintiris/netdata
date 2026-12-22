@@ -20,6 +20,9 @@ pub struct Command<'a> {
     pub groups: &'a [libc::gid_t],
     pub capabilities: CapSet,
     pub no_new_privs: bool,
+    /// Lock SECBIT_NOROOT, left clear, so the program can prove its privileges came from us and not from its file. Set
+    /// for setuid entries, which run without no_new_privs; see `nd_secure_getenv` on the plugin side.
+    pub lock_securebits: bool,
     /// Whether the program and all it starts can never have more than `capabilities`.
     pub limit_children: bool,
     /// Where the program starts, if its user can enter it, and the root directory otherwise.
@@ -30,6 +33,9 @@ pub struct Command<'a> {
 
 /// The first number that is never one of the child's own descriptors.
 const FIRST_SPARE_FD: RawFd = (REQUEST_FDS - 1 + MAX_EXTRA_FDS) as RawFd;
+
+/// The lock bit of SECBIT_NOROOT. Fixed kernel ABI; the libc crate does not expose it.
+const SECBIT_NOROOT_LOCKED: libc::c_ulong = 1 << 1;
 
 pub struct Spawned {
     pub pid: libc::pid_t,
@@ -169,6 +175,22 @@ unsafe fn child_setup(cmd: &Command, parent: libc::pid_t) -> Result<(), u8> {
             libc::chdir(cmd.directory.as_ptr()) == 0 || libc::chdir(c"/".as_ptr()) == 0,
             3,
         )?;
+
+        // Mark the exec as privileged by us: lock SECBIT_NOROOT (left clear) while we still hold CAP_SETPCAP, before
+        // capset drops it. A setuid entry runs without no_new_privs, so this is how it tells our start from an
+        // unprivileged exec of a setuid file, whose securebits an attacker cannot set.
+        if cmd.lock_securebits {
+            let secbits = prctl(libc::PR_GET_SECUREBITS, 0, 0);
+            step(
+                secbits >= 0
+                    && prctl(
+                        libc::PR_SET_SECUREBITS,
+                        secbits as libc::c_ulong | SECBIT_NOROOT_LOCKED,
+                        0,
+                    ) == 0,
+                4,
+            )?;
+        }
 
         let bits = cmd.capabilities.bits();
         let half = |b: u64| CapData {

@@ -147,6 +147,15 @@ POPEN_INSTANCE *spawn_popen_run(const char *cmd) {
 }
 
 #if defined(SPAWN_SERVER_MANAGER_CLIENT)
+POPEN_INSTANCE *spawn_popen_run_managed_argv(const char *program, const char **args) {
+    SPAWN_INSTANCE *si = spawn_manager_exec(program, args, nd_log_collectors_fd());
+    if(!si) return NULL;
+
+    POPEN_INSTANCE *pi = callocz(1, sizeof(*pi));
+    pi->si = si;
+    return pi;
+}
+
 POPEN_INSTANCE *spawn_popen_run_managed(const char *program, const char *arguments) {
     bool shell_syntax = false;
     const char **args = arguments_split(arguments, &shell_syntax);
@@ -161,15 +170,16 @@ POPEN_INSTANCE *spawn_popen_run_managed(const char *program, const char *argumen
                "SPAWN MANAGER: the command options of '%s' use shell syntax, such as variables or redirections. "
                "nd-manager starts programs without a shell, so these are passed to it as plain text.", program);
 
-    SPAWN_INSTANCE *si = spawn_manager_exec(program, args, nd_log_collectors_fd());
+    POPEN_INSTANCE *pi = spawn_popen_run_managed_argv(program, args);
     freez(args);
-    if(!si) return NULL;
-
-    POPEN_INSTANCE *pi = callocz(1, sizeof(*pi));
-    pi->si = si;
     return pi;
 }
 #else
+POPEN_INSTANCE *spawn_popen_run_managed_argv(const char *program __maybe_unused, const char **args __maybe_unused) {
+    errno = ENOTSUP;
+    return NULL;
+}
+
 POPEN_INSTANCE *spawn_popen_run_managed(const char *program __maybe_unused, const char *arguments __maybe_unused) {
     errno = ENOTSUP;
     return NULL;

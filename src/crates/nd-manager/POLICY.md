@@ -17,7 +17,8 @@ checks that the systemd unit allows what they need.
   some, and a program must not lose all its metrics for the part that needs the one that is missing.
 - `dac_override` is the second choice after `dac_read_search`, because Docker gives a container only `dac_override`.
 - The Agent passes variables only if `caller_env` lists them. No variable with a path is accepted for a program with
-  privileges: `nd-manager` sets `NETDATA_*_DIR`, `PATH`, `HOME`, `TZ` and `LC_ALL` itself, from its own environment.
+  privileges: `nd-manager` sets `NETDATA_*_DIR`, `PATH`, `SSL_CERT_FILE`, `HOME`, `TZ` and `LC_ALL` itself, from its
+  own environment.
 - `stop_seconds` stays at the default for plugins: they have nothing to save. It means nothing for `netdata`: the Agent
   may need long to save its database, and the service manager has a limit that an administrator can change.
 
@@ -40,6 +41,13 @@ What remains:
   drop-in file of the unit.
 
 `service_env` is refused for entries with uid 0.
+
+## CA certificates
+
+The OpenSSL of a release has no certificates of its own to fall back on, and does not read the `openssl.cnf` of the
+system, which can have settings that only the OpenSSL of the system knows. So `nd-manager` sets `SSL_CERT_FILE` for all
+programs: to the bundle of the system if it finds one, or else to that of the release. If the administrator set
+`SSL_CERT_FILE` or `SSL_CERT_DIR` in the unit, it sets nothing.
 
 ## Files of setuid plugins
 

@@ -18,6 +18,47 @@ const char *netdata_configured_varlib_dir          = VARLIB_DIR;
 const char *netdata_configured_cloud_dir           = VARLIB_DIR "/cloud.d";
 const char *netdata_configured_home_dir            = VARLIB_DIR;
 const char *netdata_configured_host_prefix         = NULL;
+const char *netdata_stock_plugins_dir              = PLUGINS_DIR;
+
+// ----------------------------------------------------------------------------
+// releases
+
+#if defined(OS_LINUX)
+static const char *dir_of_release(const char *release, const char *dir) {
+    char path[FILENAME_MAX + 1];
+    snprintfz(path, FILENAME_MAX, "%s%s", release, dir);
+    return strdupz(path);
+}
+
+void nd_runtime_paths_follow_executable(void) {
+    FUNCTION_RUN_ONCE();
+
+    CLEAN_CHAR_P *release = os_get_process_path();
+    char *name = release ? strrchr(release, '/') : NULL;
+    if(!name)
+        return;
+    *name = '\0';
+
+    size_t len = strlen(release), bin_len = strlen(NETDATA_BIN_DIR);
+    if(len <= bin_len || strcmp(&release[len - bin_len], NETDATA_BIN_DIR) != 0)
+        return;
+    release[len - bin_len] = '\0';
+
+    // The program alone may have been copied.
+    const char *plugins_dir = dir_of_release(release, PLUGINS_DIR);
+    if(access(plugins_dir, X_OK) != 0) {
+        freez((void *)plugins_dir);
+        return;
+    }
+
+    netdata_stock_plugins_dir = netdata_configured_primary_plugins_dir = plugins_dir;
+    netdata_configured_stock_config_dir = dir_of_release(release, LIBCONFIG_DIR);
+    netdata_configured_stock_data_dir   = dir_of_release(release, STOCK_DATA_DIR);
+    netdata_configured_web_dir          = dir_of_release(release, WEB_DIR);
+}
+#else
+void nd_runtime_paths_follow_executable(void) { ; }
+#endif
 
 // ----------------------------------------------------------------------------
 // netdata.conf loaders

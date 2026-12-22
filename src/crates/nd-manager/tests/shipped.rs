@@ -235,6 +235,8 @@ fn run_once(release: &str, name: &str, policy: &Value, after_kill: bool) -> (Ite
     for file in fs::read_dir("/dev/shm").unwrap().flatten() {
         fs::remove_file(file.path()).unwrap();
     }
+    // With it, the collector for SMBIOS tables runs even if it cannot read them.
+    let _ = fs::remove_file("/var/lib/netdata/smbios-memory.json");
     // Files that a setuid plugin wrote belong to root, and the same plugin cannot write to them as another user.
     let state = ["/var/cache/netdata", "/var/lib/netdata", "/var/log/netdata"];
     let owned = Command::new("chown")

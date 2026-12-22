@@ -3,7 +3,8 @@
 #include "log2journal.h"
 
 static void config_dir_print_available(void) {
-    const char *path = LOG2JOURNAL_CONFIG_PATH;
+    char path[FILENAME_MAX + 1];
+    snprintfz(path, FILENAME_MAX, "%s/" LOG2JOURNAL_CONFIG_SUBDIR, netdata_configured_stock_config_dir);
     DIR *dir;
     struct dirent *entry;
 

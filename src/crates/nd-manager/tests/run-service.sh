@@ -30,7 +30,8 @@ container="nd-manager-service-$$"
 trap 'docker rm -f "${container}" >/dev/null 2>&1 || true' EXIT
 trap 'exit 1' INT TERM
 
-docker run -d --name "${container}" --network=none --memory=1g --pids-limit=1000 "${caps[@]}" \
+# systemd gives the unit 15 % of the limit of processes. The Agent alone needs more than 100.
+docker run -d --name "${container}" --network=none --memory=1g --pids-limit=4000 "${caps[@]}" \
   --cgroupns private --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
   --security-opt writable-cgroups=true \
   -v "${agent}:/src/agent:ro" -v "${manager}:/src/nd-manager:ro" -v "${tests}:/src/tests:ro" \

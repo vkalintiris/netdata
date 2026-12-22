@@ -196,6 +196,7 @@ USAGE: ${PROGRAM} [options]
 
   --install-prefix <path>    Install netdata in <path>. Ex. --install-prefix /opt will put netdata in /opt/netdata.
   --windows-path-prefix <path> Override NETDATA_WINDOWS_PATH_PREFIX for the CMake build.
+  --stage-files-only <path>  Only build, and put the files below <path>. Nothing else on this system is changed.
   --dont-start-it            Do not (re)start netdata after installation.
   --dont-wait                Run installation in non-interactive mode.
   --stable-channel           Use packages from GitHub release pages instead of nightly updates.
@@ -291,6 +292,7 @@ ENABLE_DEM=0
 FORCE_LEGACY_CXX=0
 NETDATA_CMAKE_OPTIONS="${NETDATA_CMAKE_OPTIONS-}"
 REMOVE_BUILD=1
+STAGE_DIR=
 
 RELEASE_CHANNEL="nightly" # valid values are 'nightly', 'stable' and 'preview'
 IS_NETDATA_STATIC_BINARY="${IS_NETDATA_STATIC_BINARY:-"no"}"
@@ -400,6 +402,11 @@ while [ -n "${1}" ]; do
       ;;
     "--install-no-prefix")
       NETDATA_PREFIX="${2}"
+      shift 1
+      ;;
+    "--stage-files-only")
+      # For builds of releases: put the files below this directory and change nothing else on the system.
+      STAGE_DIR="${2}"
       shift 1
       ;;
     "--prepare-only")
@@ -862,6 +869,13 @@ fi
 
 # -----------------------------------------------------------------------------
 progress "Install netdata"
+
+if [ -n "${STAGE_DIR}" ]; then
+  # Exported only here, because builds of bundled libraries would follow it too.
+  export DESTDIR="${STAGE_DIR}"
+  cmake_install "${NETDATA_BUILD_DIR}" || fatal "Failed to install Netdata." I000C
+  exit 0
+fi
 
 # Enrolled installations verify the companion before the first live write.
 # The ordinary no-runtime installation keeps the existing CMake install path.

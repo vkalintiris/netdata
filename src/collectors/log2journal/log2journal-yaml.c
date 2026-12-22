@@ -204,7 +204,8 @@ bool yaml_parse_config(const char *config_name, LOG_JOB *jb) {
 
     char filename[FILENAME_MAX + 1];
 
-    int length = snprintf(filename, sizeof(filename), "%s/%s.yaml", LOG2JOURNAL_CONFIG_PATH, config_name);
+    int length = snprintf(filename, sizeof(filename), "%s/" LOG2JOURNAL_CONFIG_SUBDIR "/%s.yaml",
+                          netdata_configured_stock_config_dir, config_name);
     if(length < 0) {
         l2j_log("failed to generate yaml configuration filename.");
         return false;

@@ -4,14 +4,14 @@
 # Makes a throwaway virtual machine into the system that tests/shipped.rs checks the policy on. It changes the machine
 # for good, so never run it anywhere else.
 #
-# usage: prepare-shipped.sh PLUGINS BINARIES
-#   PLUGINS   a plugins.d directory of a release
-#   BINARIES  a directory with the static nd-manager, shipped and nd-run, and the netdata of a static release
+# usage: prepare-shipped.sh TREE BINARIES
+#   TREE      the tree of a release. It is moved
+#   BINARIES  a directory with the static nd-manager and shipped
 
 set -uo pipefail
 
-plugins=${1:?usage: prepare-shipped.sh PLUGINS BINARIES}
-binaries=${2:?usage: prepare-shipped.sh PLUGINS BINARIES}
+tree=${1:?usage: prepare-shipped.sh TREE BINARIES}
+binaries=${2:?usage: prepare-shipped.sh TREE BINARIES}
 systemd-detect-virt --vm -q || { echo "this is not a virtual machine" >&2; exit 1; }
 
 note() { echo "prepare: $*"; }
@@ -21,12 +21,21 @@ release=${root}/release
 id netdata >/dev/null 2>&1 || useradd --system --home-dir /var/lib/netdata --shell /usr/sbin/nologin netdata
 id workload >/dev/null 2>&1 || useradd --system --home-dir / --shell /usr/sbin/nologin workload
 install -d -o netdata -g netdata -m 0755 /etc/netdata /var/lib/netdata /var/cache/netdata /var/log/netdata /run/netdata
-install -d -m 0755 "${root}" "${release}/usr/sbin" "${release}/usr/libexec/netdata"
-[ -d "${release}/usr/libexec/netdata/plugins.d" ] || cp -r "${plugins}" "${release}/usr/libexec/netdata/plugins.d"
+install -d -m 0755 "${root}"
+# A machine that was used before has the programs of that time, which would be tested instead of these.
+systemctl stop nd-agent 2>/dev/null
+rm -rf /srv/nd/release /srv/nd/agent
+[ ! -L /opt/netdata ] || rm /opt/netdata
+chown -R root:root "${tree}"
+chmod -R u=rwX,go=rX "${tree}"
+mv "${tree}" "${release}"
+# The real Agent finds its files by its own place, so it stays in a tree. The manager starts its stand-in, so this one
+# has another name.
+cp -al "${release}" "${root}/agent"
+mv "${root}/agent/usr/sbin/netdata" "${root}/agent/usr/sbin/agent"
 install -m 0755 "${binaries}/nd-manager" "${release}/nd-manager"
+rm -f "${release}/usr/sbin/netdata"
 install -m 0755 "${binaries}/shipped" "${release}/usr/sbin/netdata"
-chown -R root:root "${root}"
-chmod -R u=rwX,go=rX "${release}"
 
 # A user whose processes only privileged programs can look into.
 cat > "${root}/workload.py" <<'PY'
@@ -124,8 +133,7 @@ fi
 systemctl start chrony varnish 2>/dev/null
 
 # go.d.plugin: one job for each privilege.
-if [ -x "${binaries}/nd-run" ]; then
-  install -m 0755 "${binaries}/nd-run" /usr/sbin/nd-run
+if [ -x "${release}/usr/libexec/netdata/plugins.d/go.d.plugin" ]; then
   getent group nd-mail >/dev/null || groupadd --system nd-mail
   printf -- '-Queue ID-  --Size-- ----Arrival Time----\n-- 5 Kbytes in 3 Requests.\n' > "${root}/mail-queue"
   chgrp nd-mail "${root}/mail-queue" && chmod 0640 "${root}/mail-queue"
@@ -151,35 +159,29 @@ YAML
   job wireguard ''
   job snmp_traps $'    listen:\n      endpoints:\n        - protocol: udp\n          address: 127.0.0.1\n          port: 162\n    versions: [v2c]\n'
 fi
-# The eBPF plugins read these from the directories they were built with.
 if [ -d "${release}/usr/lib/netdata/conf.d/ebpf.d" ]; then
-  ln -sfn "${release}" /opt/netdata
-  install -d "${release}/etc" && ln -sfn /etc/netdata "${release}/etc/netdata"
   sed 's/^\( *apps =\| *cgroups =\) no/\1 yes/; /^\[ebpf programs\]/,$ s/= no/= yes/' "${release}/usr/lib/netdata/conf.d/ebpf.d.conf" > /etc/netdata/ebpf.d.conf
 fi
 
-# An Agent of its own accord, not under the manager, that tells the eBPF plugins about services. The manager starts its
-# stand-in, so this one has another name.
-if [ -x "${binaries}/netdata" ]; then
-  install -m 0755 "${binaries}/netdata" "${root}/agent"
+# An Agent of its own accord, not under the manager, that tells the eBPF plugins about services.
+agent=${root}/agent/usr/sbin/agent
+if [ -x "${agent}" ]; then
   # SELinux does not let systemd run what has the label of data.
-  command -v chcon >/dev/null && chcon -t bin_t "${root}/agent" 2>/dev/null
-  install -d "${root}/agent.conf" "${release}/usr/share/netdata/web"
-  install -d "${release}"/var/{lib/netdata/{registry,cloud.d},cache/netdata,log/netdata}
-  chown -R netdata: "${release}"/var/*/netdata
+  command -v chcon >/dev/null && chcon -t bin_t "${agent}" 2>/dev/null
+  install -d "${root}/agent.conf"
   {
     printf '[db]\n  mode = ram\n[ml]\n  enabled = no\n[web]\n  mode = none\n[health]\n  enabled = no\n'
     printf '[directories]\n  config = %s\n[plugins]\n  enable running new plugins = no\n' "${root}/agent.conf"
     printf '  %s = no\n' proc diskspace tc idlejitter statsd profile timex
   } > "${root}/agent.conf/netdata.conf"
-  systemctl is-active -q nd-agent || {
-    systemctl reset-failed nd-agent 2>/dev/null
-    systemd-run -q --unit nd-agent -p User=netdata -E NETDATA_INVOCATION_ID=11111111-2222-3333-4444-555555555555 \
-      -E DISABLE_TELEMETRY=1 \
-      "${root}/agent" -D -c "${root}/agent.conf/netdata.conf"
-  }
+  systemctl reset-failed nd-agent 2>/dev/null
+  systemd-run -q --unit nd-agent -p User=netdata -E NETDATA_INVOCATION_ID=11111111-2222-3333-4444-555555555555 \
+    -E DISABLE_TELEMETRY=1 \
+    "${agent}" -D -c "${root}/agent.conf/netdata.conf"
   for _ in $(seq 60); do [ -S /run/netdata/cgroups-snapshot.sock ] && break; sleep 1; done
-  [ -S /run/netdata/cgroups-snapshot.sock ] || note "the Agent does not start"
+  [ -S /run/netdata/cgroups-snapshot.sock ] || { echo "prepare: the Agent does not start" >&2; exit 1; }
+  # It knows which control groups are services only after about 30 seconds, and a check does not wait that long.
+  sleep 45
 fi
 
 # A pipeline that listens on the port, below 1024, that the environment of the service names.

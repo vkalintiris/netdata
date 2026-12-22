@@ -1,10 +1,11 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Makes the tree of a release from an installed static build.
+# Makes the tree of a release from the files of a static build with the prefix /. packaging/makeself/build-static.sh
+# runs it when it builds for a release.
 #
 # usage: release-tree.sh INSTALLED POLICY OUT
-#   INSTALLED  the install path of the static build, such as /opt/netdata. It is not changed
+#   INSTALLED  the directory that the build was installed into. It is not changed
 #   POLICY     src/crates/nd-manager/policy.json
 #   OUT        a new directory
 #
@@ -12,44 +13,32 @@
 # needs a decision here or in components.json.
 
 set -eu
+umask 022
 
-[ $# -eq 3 ] || { sed -n 's/^# \{0,1\}//; 5,8p' "$0" >&2; exit 2; }
+[ $# -eq 3 ] || { sed -n 's/^# \{0,1\}//; 6,9p' "$0" >&2; exit 2; }
 installed=$1
 policy=$2
 out=$3
 
-[ -d "${installed}/usr/libexec/netdata/plugins.d" ] || { echo >&2 "${installed} is not an installed static build"; exit 1; }
+if [ ! -f "${installed}/usr/sbin/netdata" ] || [ -L "${installed}/usr/sbin" ] || [ -e "${installed}/bin/srv" ]; then
+  # In a build for /opt/netdata, the programs would look there for their files.
+  echo >&2 "${installed} is not a static build for a release"
+  exit 1
+fi
 [ -f "${policy}" ] || { echo >&2 "${policy} is not a file"; exit 1; }
 mkdir "${out}"
 
 # Keeps the owners, for the checks, but not file capabilities.
 cp -dpR "${installed}/." "${out}/"
-mkdir -p "${out}/usr/sbin" "${out}/usr/share/netdata/ssl" "${out}/usr/lib/netdata/nd-manager"
+mkdir -p "${out}/usr/share/netdata/ssl" "${out}/usr/lib/netdata/nd-manager"
 cp "${policy}" "${out}/usr/lib/netdata/nd-manager/policy.json"
-cd "${out}"
+CDPATH='' cd -- "${out}"
 
-# The static installer hides the Agent behind a wrapper that knows its absolute path. nd-manager starts it directly.
-if [ -f bin/srv/netdata ]; then
-  rm -f bin/netdata bin/srv/netdata-claim.sh
-  mv bin/srv/netdata usr/sbin/netdata
-  rmdir bin/srv
-fi
+# On some systems this is a link to a file that only they have.
+cp -L share/ssl/certs/ca-certificates.crt usr/share/netdata/ssl/ca-certificates.crt
 
-# Only what must come before the programs of the system in PATH stays in bin/.
-for name in log2journal nd-mcp nd-run netdata netdata-claim.sh netdata-support-bundle netdatacli systemd-cat-native \
-  topology-ip-intel-downloader; do
-  if [ -f "bin/${name}" ]; then
-    mv "bin/${name}" "usr/sbin/${name}"
-  fi
-done
-
-if [ -f share/ssl/certs/ca-certificates.crt ]; then
-  # On some systems this is a link to a file that only they have.
-  cp -L share/ssl/certs/ca-certificates.crt usr/share/netdata/ssl/ca-certificates.crt
-fi
-
-# Configuration and state, which stay outside of releases, the static installer, and documentation of bash.
-rm -rf etc var system share bin/bashbug
+# Configuration and state, which stay outside of releases, and what bash installs for its users.
+rm -rf etc var share bin/bashbug
 
 # What the package and nd-manager do instead: services, updates, removal.
 rm -rf usr/lib/netdata/system

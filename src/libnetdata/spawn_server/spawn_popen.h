@@ -28,6 +28,9 @@ POPEN_INSTANCE *spawn_popen_run_variadic(const char *cmd, ...);
 // If nd-manager dies, spawn_popen_timedwait() returns SPAWN_TIMEDWAIT_ERROR and the functions that
 // return a code return -1. The program has then lost its pipes, but may still be running.
 POPEN_INSTANCE *spawn_popen_run_managed(const char *program, const char *arguments);
+
+// The same with separate arguments, without the name of the program. The last one is NULL.
+POPEN_INSTANCE *spawn_popen_run_managed_argv(const char *program, const char **args);
 int spawn_popen_wait(POPEN_INSTANCE *pi);
 
 // Wait for the child for up to timeout_ms. A non-positive timeout_ms performs a single, minimal

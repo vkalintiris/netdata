@@ -23,7 +23,7 @@ inline size_t pluginsd_initialize_plugin_directories()
 
     // Get the configuration entry
     if (likely(!plugins_dir_list)) {
-        snprintfz(plugins_dirs, FILENAME_MAX * 2, "\"%s\" \"%s/custom-plugins.d\"", PLUGINS_DIR, CONFIG_DIR);
+        snprintfz(plugins_dirs, FILENAME_MAX * 2, "\"%s\" \"%s/custom-plugins.d\"", netdata_stock_plugins_dir, CONFIG_DIR);
         plugins_dir_list = strdupz(inicfg_get_quoted_path_list(&netdata_config, CONFIG_SECTION_DIRECTORIES, "plugins", plugins_dirs));
     }
 
@@ -284,11 +284,11 @@ static void pluginsd_main_cleanup(void *pptr) {
 // nd-manager runs its own copy of a stock plugin. A plugin with the same name in another directory is a
 // custom one, and must run as itself.
 static bool is_stock_directory(const char *directory) {
-    if(strcmp(directory, PLUGINS_DIR) == 0)
+    if(strcmp(directory, netdata_stock_plugins_dir) == 0)
         return true;
 
     struct stat a, b;
-    return stat(directory, &a) == 0 && stat(PLUGINS_DIR, &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+    return stat(directory, &a) == 0 && stat(netdata_stock_plugins_dir, &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
 }
 
 static bool is_plugin(char *dst, size_t dst_size, const char *filename) {

@@ -41,8 +41,11 @@ case "${BUILDARCH}" in
         ;;
 esac
 
+install_to=(--install-prefix "${NETDATA_INSTALL_PARENT}")
+[ -z "${NETDATA_RELEASE_TREE:-}" ] || install_to=(--install-no-prefix "" --stage-files-only "${NETDATA_INSTALL_PATH}")
+
 run ./netdata-installer.sh \
-  --install-prefix "${NETDATA_INSTALL_PARENT}" \
+  "${install_to[@]}" \
   --dont-wait \
   --dont-start-it \
   --disable-exporting-mongodb \

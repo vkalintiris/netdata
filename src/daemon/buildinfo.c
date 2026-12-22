@@ -1712,9 +1712,8 @@ void build_info_features(BUFFER *b) {
 }
 
 void print_build_info_cmake_cache(void) {
-        const char *path = NETDATA_RUNTIME_PREFIX "/"
-                           BUILD_INFO_CMAKE_CACHE_ARCHIVE_PATH "/"
-                           BUILD_INFO_CMAKE_CACHE_ARCHIVE_NAME;
+        char path[FILENAME_MAX + 1];
+        snprintfz(path, FILENAME_MAX, "%s/" BUILD_INFO_CMAKE_CACHE_ARCHIVE_NAME, netdata_configured_stock_data_dir);
 
         gzFile f = gzopen(path, "rb");
         if (!f) {

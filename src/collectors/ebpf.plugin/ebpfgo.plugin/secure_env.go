@@ -92,6 +92,15 @@ func sameDir(a, b string) bool {
 // conditions are re-evaluated instead, from /proc/self/status, which stays world
 // readable either way.
 func gainedPrivilegesAtExec() bool {
+	// nd-manager marks the programs it starts with a locked, clear SECBIT_NOROOT.
+	// Only a privileged caller can leave that marker, and it cannot be forged against
+	// the host, so when it is present our privileges came from the caller, not our
+	// file, and the caller's environment is trusted. This answers the same question
+	// as nd_started_by_root() on the C side.
+	if trustedByCaller() {
+		return false
+	}
+
 	// a setuid or setgid binary
 	if os.Geteuid() != os.Getuid() || os.Getegid() != os.Getgid() {
 		return true

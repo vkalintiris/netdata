@@ -1042,7 +1042,9 @@ static bool ebpf_same_dir(const char *a, const char *b)
  * Note this is the normal case, not an attack: the daemon drops to its own user
  * before spawning us, so the exec is privileged on every start. It costs nothing
  * because the daemon derives what it exports from the same install prefix these
- * defaults come from - the values normally match. What we no longer follow is a
+ * defaults come from - the values normally match. Under nd-manager they do not, and
+ * nd_secure_getenv() trusts them, because nd-manager marks the exec as privileged by its
+ * caller (a locked, clear SECBIT_NOROOT). What we no longer follow is a
  * netdata.conf [directories] override pointing somewhere else, which is exactly the
  * redirection we must refuse, so the operator is told when it happens.
  *

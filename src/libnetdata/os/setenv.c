@@ -85,7 +85,36 @@ static bool nd_secure_execution(void) {
 
 #endif // !HAVE_SECURE_GETENV
 
+#if defined(OS_LINUX)
+#include <sys/prctl.h>
+#ifndef PR_GET_SECUREBITS
+#define PR_GET_SECUREBITS 27
+#endif
+#ifndef SECBIT_NOROOT
+#define SECBIT_NOROOT        (1 << 0)
+#endif
+#ifndef SECBIT_NOROOT_LOCKED
+#define SECBIT_NOROOT_LOCKED (1 << 1)
+#endif
+
+// A privileged caller (nd-manager) marks the programs it starts by locking SECBIT_NOROOT while leaving it clear. Only
+// CAP_SETPCAP can set it, it survives exec and can never be cleared afterwards, so its value is the one the caller
+// chose at exec, not anything the file or the process can arrange. An ordinary user cannot forge it against the host:
+// inside a user namespace they may lock it, but their uid 0 there carries no privilege outside the namespace. "Locked
+// and not NOROOT" is the marker, because hardening that locks NOROOT also turns it on. When it is present, the process
+// is privileged because its caller was, not because of its file, so the environment is as trustworthy as that caller.
+static bool nd_started_by_root(void) {
+    int bits = prctl(PR_GET_SECUREBITS, 0, 0, 0, 0);
+    return bits != -1 && (bits & SECBIT_NOROOT_LOCKED) && !(bits & SECBIT_NOROOT);
+}
+#else
+static bool nd_started_by_root(void) { return false; }
+#endif
+
 char *nd_secure_getenv(const char *name) {
+    if(nd_started_by_root())
+        return getenv(name);
+
 #if defined(HAVE_SECURE_GETENV)
     // libc answers this from AT_SECURE too; prefer it where it exists so we match
     // whatever else in the process is reading the environment through libc.

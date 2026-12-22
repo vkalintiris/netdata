@@ -44,7 +44,11 @@ pub fn play(part: &str, args: &[String]) {
 }
 
 pub fn own_status() -> String {
-    fs::read_to_string("/proc/self/status").unwrap()
+    let mut status = fs::read_to_string("/proc/self/status").unwrap();
+    // Securebits are not in /proc/self/status; append them so a check can read the marker with the same field helper.
+    let bits = unsafe { libc::prctl(libc::PR_GET_SECUREBITS, 0, 0, 0, 0) };
+    status.push_str(&format!("Securebits:\t0x{bits:x}\n"));
+    status
 }
 
 fn file_limit() -> (u64, u64) {

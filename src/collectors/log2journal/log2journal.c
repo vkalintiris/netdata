@@ -589,6 +589,7 @@ int log_job_run(LOG_JOB *jb) {
 int main(int argc, char *argv[]) {
     LOG_JOB log_job;
 
+    nd_runtime_paths_follow_executable();
     log_job_init(&log_job);
 
     if(!log_job_command_line_parse_parameters(&log_job, argc, argv))

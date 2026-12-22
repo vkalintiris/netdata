@@ -50,7 +50,7 @@ static inline int compare_keys(struct hashed_key *k1, struct hashed_key *k2);
 #define JOURNAL_MAX_KEY_LEN 64              // according to systemd-journald
 #define JOURNAL_MAX_VALUE_LEN (48 * 1024)   // according to systemd-journald
 
-#define LOG2JOURNAL_CONFIG_PATH LIBCONFIG_DIR "/log2journal.d"
+#define LOG2JOURNAL_CONFIG_SUBDIR "log2journal.d"
 
 // ----------------------------------------------------------------------------
 // character conversion for journal keys

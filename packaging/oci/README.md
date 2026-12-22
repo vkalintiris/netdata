@@ -12,14 +12,17 @@ The program is part of `src/crates/nd-release` and no package ships it:
 cargo build --release --locked --manifest-path src/crates/Cargo.toml -p nd-release --features builder --bin nd-build-release
 ```
 
-On each platform, after the static build and as the user who made it:
+On each platform:
 
 ```sh
-packaging/oci/release-tree.sh /opt/netdata src/crates/nd-manager/policy.json tree
-nd-build-release archive --tree tree --platform linux/amd64 --version v2.14.0 --commit "${COMMIT}" --out linux-amd64
+packaging/makeself/build-static.sh x86_64 release
+nd-build-release archive --tree artifacts/release-tree-x86_64 --platform linux/amd64 --version v2.14.0 --commit "${COMMIT}" --out linux-amd64
 ```
 
-This prints the digest of `linux-amd64/platform.json`, which has the digests of all archives. Hand it to the next job as an
+The first command is the static build with the prefix `/`. It needs what every static build needs, runs `release-tree.sh`,
+and makes no installer. To try the result, use `run-release.sh` in `src/crates/nd-manager/tests`.
+
+The second prints the digest of `linux-amd64/platform.json`, which has the digests of all archives. Hand it to the next job as an
 output of this one, and not as a file next to the archives.
 
 Then in one place, with the directories and the digests of all platforms:
@@ -147,5 +150,6 @@ files of another owner than the tree itself, links that are absolute, broken, le
 may not be installed, names that do not fit, programs for another processor, programs and scripts that cannot be executed,
 scripts for an interpreter that systems may lack, and `etc`, `var` and `run`.
 
-It cannot see paths that were compiled in. A build with the prefix `/opt/netdata` looks there for its configuration, state
-and certificates, so releases need a build with the prefix `/`.
+It cannot see paths that were compiled in. `release-tree.sh` refuses a build for `/opt/netdata`. Programs of a release find
+its files by their own place or by what `nd-manager` sets, because the directory of a release has its version in the name.
+New programs must do the same: `run-release.sh` reports messages that name other paths.

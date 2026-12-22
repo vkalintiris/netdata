@@ -94,3 +94,34 @@ func TestRewriteWindowsPaths(t *testing.T) {
 		})
 	}
 }
+
+func TestRewriteReleasePaths(t *testing.T) {
+	originalUser, originalStock, originalData := UserConfigDir, StockConfigDir, StockDataDir
+	originalPlugins, originalBin := PluginsDir, NetdataBinDir
+	t.Cleanup(func() {
+		UserConfigDir, StockConfigDir, StockDataDir = originalUser, originalStock, originalData
+		PluginsDir, NetdataBinDir = originalPlugins, originalBin
+	})
+	const release = "/var/lib/releases/v2/tree"
+	for name, tc := range map[string]struct {
+		exec string
+		want string
+	}{
+		"a plugin of a release":       {exec: release + "/usr/libexec/netdata/plugins.d", want: release},
+		"a command of a release":      {exec: release + "/usr/sbin", want: release},
+		"a plugin of a package":       {exec: "/usr/libexec/netdata/plugins.d"},
+		"a program in another layout": {exec: "/home/dev/build"},
+		"unknown":                     {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			UserConfigDir, StockConfigDir, StockDataDir = "/etc/netdata", "/usr/lib/netdata/conf.d", "/usr/share/netdata"
+			PluginsDir, NetdataBinDir = "/usr/libexec/netdata/plugins.d", "/usr/sbin"
+			rewriteReleasePaths(tc.exec)
+			assert.Equal(t, "/etc/netdata", UserConfigDir)
+			assert.Equal(t, tc.want+"/usr/lib/netdata/conf.d", StockConfigDir)
+			assert.Equal(t, tc.want+"/usr/share/netdata", StockDataDir)
+			assert.Equal(t, tc.want+"/usr/libexec/netdata/plugins.d", PluginsDir)
+			assert.Equal(t, tc.want+"/usr/sbin", NetdataBinDir)
+		})
+	}
+}

@@ -37,9 +37,12 @@ run() { # MODES [DOCKER OPTION...]
     -v "${test_binary}:/src/privileged:ro" -v "${plugins}:/src/plugins:ro" -e MODES="${modes}" \
     "${image}" sh -uc '
       set -e
-      conf=/opt/netdata/usr/lib/netdata/conf.d
-      mkdir -p /opt/t "${conf}"
-      cp /src/plugins/apps_groups.conf "${conf}/"
+      # Where a build for /opt/netdata looks for it, and one for a release.
+      for conf in /opt/netdata/usr/lib/netdata/conf.d /usr/lib/netdata/conf.d; do
+        mkdir -p "${conf}"
+        cp /src/plugins/apps_groups.conf "${conf}/"
+      done
+      mkdir -p /opt/t
       install -m 0755 /src/privileged /src/plugins/apps.plugin /src/plugins/ndsudo /opt/t/
       printf "#!/bin/sh\necho fake nvme uid \$(id -u) args \$*\n" > /usr/sbin/nvme
       chmod 0755 /usr/sbin/nvme

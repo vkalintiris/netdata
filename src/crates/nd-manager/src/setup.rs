@@ -36,6 +36,19 @@ const RELEASE: [(&str, &str); 3] = [
     ("NETDATA_STOCK_DATA_DIR", "usr/share/netdata"),
 ];
 
+/// Where systems keep their CA certificates: the list of Go, for which `/etc/ssl/certs` would need no variable. The
+/// OpenSSL of a release has no path of its own, because the configuration next to it is for the OpenSSL of the system.
+const SYSTEM_CERTIFICATES: [&str; 6] = [
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+    "/etc/ssl/ca-bundle.pem",
+    "/etc/pki/tls/cacert.pem",
+    "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+    "/etc/ssl/cert.pem",
+];
+
+const RELEASE_CERTIFICATES: &str = "usr/share/netdata/ssl/ca-certificates.crt";
+
 /// Reads the policy of the release in `dir`, which can be a link to it. The configuration names the directory itself, so
 /// an update that moves the link does not mix two releases.
 pub fn configure(dir: &Path, user: &str) -> Result<Config, String> {
@@ -48,7 +61,10 @@ pub fn configure(dir: &Path, user: &str) -> Result<Config, String> {
     let service_env: Variables = std::env::vars_os()
         .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
         .collect();
-    let env = environment(&service_env, &release, &home);
+    let mut env = environment(&service_env, &release, &home);
+    if let Some(file) = certificates(&service_env, &SYSTEM_CERTIFICATES, &release) {
+        env.insert("SSL_CERT_FILE".into(), file);
+    }
     Ok(Config {
         policy,
         netdata,
@@ -73,13 +89,17 @@ fn environment(service: &Variables, release: &Path, home: &str) -> Variables {
     // With glibc, more arenas make the plugins that have threads larger and no faster.
     put("MALLOC_ARENA_MAX", "1".into());
 
-    let own = Some(release.join("bin")).filter(|dir| dir.is_dir());
-    let own = own.map(|dir| format!("{}:", dir.display()));
+    // First, so that scripts never mix the commands of two releases, or of a package that was installed before.
+    let own = ["bin", "usr/sbin"].map(|dir| release.join(dir));
+    let own: String = own
+        .iter()
+        .filter(|dir| dir.is_dir())
+        .map(|dir| format!("{}:", dir.display()))
+        .collect();
     put(
         "PATH",
         format!(
-            "{}{}:/sbin:/usr/sbin:/usr/local/bin:/usr/local/sbin",
-            own.unwrap_or_default(),
+            "{own}{}:/sbin:/usr/sbin:/usr/local/bin:/usr/local/sbin",
             set("PATH").unwrap_or_else(|| "/bin:/usr/bin".into())
         ),
     );
@@ -102,6 +122,20 @@ fn environment(service: &Variables, release: &Path, home: &str) -> Variables {
         }
     }
     env
+}
+
+/// The file with the CA certificates that the programs trust, unless the administrator named one: that of the system,
+/// or else that of the release.
+fn certificates(service: &Variables, system: &[&str], release: &Path) -> Option<String> {
+    let set = |name: &str| service.get(name).is_some_and(|value| !value.is_empty());
+    if set("SSL_CERT_FILE") || set("SSL_CERT_DIR") {
+        return None;
+    }
+    let usable = |path: &PathBuf| std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > 0);
+    let mut files = system.iter().map(PathBuf::from);
+    let file = files.find(usable);
+    let file = file.or_else(|| Some(release.join(RELEASE_CERTIFICATES)).filter(usable))?;
+    Some(file.display().to_string())
 }
 
 /// The ids of a user and its home directory.
@@ -205,6 +239,28 @@ mod tests {
         }
         assert!(!env.contains_key("SECRET") && !env.contains_key("LD_PRELOAD"));
         assert!(!env.contains_key("NETDATA_HOST_PREFIX"));
+    }
+
+    #[test]
+    fn certificates_come_from_the_administrator_the_system_or_the_release() {
+        let release = std::env::temp_dir().join(format!("nd-manager-certs-{}", std::process::id()));
+        let own = release.join(RELEASE_CERTIFICATES);
+        let system = release.join("system.pem");
+        let empty = release.join("empty.pem");
+        std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+        std::fs::write(&empty, "").unwrap();
+        let list = [empty.to_str().unwrap(), system.to_str().unwrap()];
+        let find = |service: &[(&str, &str)]| certificates(&variables(service), &list, &release);
+
+        assert_eq!(find(&[]), None);
+        std::fs::write(&own, "x").unwrap();
+        assert_eq!(find(&[]).as_deref(), own.to_str());
+        std::fs::write(&system, "x").unwrap();
+        assert_eq!(find(&[]).as_deref(), system.to_str());
+        assert_eq!(find(&[("SSL_CERT_FILE", "")]).as_deref(), system.to_str());
+        assert_eq!(find(&[("SSL_CERT_FILE", "/mine.pem")]), None);
+        assert_eq!(find(&[("SSL_CERT_DIR", "/mine")]), None);
+        std::fs::remove_dir_all(&release).unwrap();
     }
 
     #[test]

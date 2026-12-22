@@ -179,6 +179,7 @@
 #cmakedefine STOCK_DATA_DIR "@STOCK_DATA_DIR@"
 #cmakedefine LOG_DIR "@LOG_DIR@"
 #cmakedefine PLUGINS_DIR "@PLUGINS_DIR@"
+#cmakedefine NETDATA_BIN_DIR "@NETDATA_BIN_DIR@"
 #cmakedefine WEB_DIR "@WEB_DIR@"
 #cmakedefine VARLIB_DIR "@VARLIB_DIR@"
 

@@ -22,10 +22,11 @@
 
 # -----------------------------------------------------------------------------
 
-# the system path is cleared by cgroup-network
+# the system path is cleared by cgroup-network, or is that of a release, whose commands the profile does not know
+NETDATA_CALLER_PATH="${PATH}"
 # shellcheck source=/dev/null
 [ -f /etc/profile ] && source /etc/profile
-export PATH="${PATH}:@sbindir_POST@"
+export PATH="${PATH}:@sbindir_POST@:${NETDATA_CALLER_PATH}"
 
 export LC_ALL=C
 

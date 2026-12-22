@@ -14,6 +14,11 @@ while [ -n "${1}" ]; do
       export NETDATA_BUILD_WITH_DEBUG=1
       ;;
 
+    # The tree of a release, for the prefix /, instead of the installer for /opt/netdata.
+    release)
+      export NETDATA_RELEASE_TREE=1
+      ;;
+
     *) ;;
 
   esac

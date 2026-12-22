@@ -10,6 +10,9 @@ static char env_netdata_host_prefix[FILENAME_MAX + 50] = "";
 static char env_netdata_log_method[FILENAME_MAX + 50] = "";
 static char env_netdata_log_format[FILENAME_MAX + 50] = "";
 static char env_netdata_log_level[FILENAME_MAX + 50] = "";
+// Where our helper is. A release of Netdata is not in the directory it was built for.
+static const char *plugins_dir = PLUGINS_DIR;
+
 static char *environment[] = {
         "PATH=/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin:/usr/local/sbin",
         env_netdata_host_prefix,
@@ -631,17 +634,20 @@ void detect_veth_interfaces_spawn(pid_t pid) {
 void call_the_helper(pid_t pid, const char *cgroup) {
     char command[CGROUP_NETWORK_INTERFACE_MAX_LINE + 1];
     if(cgroup)
-        snprintfz(command, CGROUP_NETWORK_INTERFACE_MAX_LINE, "exec " PLUGINS_DIR "/cgroup-network-helper.sh --cgroup '%s'", cgroup);
+        snprintfz(command, CGROUP_NETWORK_INTERFACE_MAX_LINE, "exec %s/cgroup-network-helper.sh --cgroup '%s'", plugins_dir, cgroup);
     else
-        snprintfz(command, CGROUP_NETWORK_INTERFACE_MAX_LINE, "exec " PLUGINS_DIR "/cgroup-network-helper.sh --pid %d", pid);
+        snprintfz(command, CGROUP_NETWORK_INTERFACE_MAX_LINE, "exec %s/cgroup-network-helper.sh --pid %d", plugins_dir, pid);
 
     nd_log(NDLS_COLLECTORS, NDLP_DEBUG, "running: %s", command);
+
+    char helper[FILENAME_MAX + 1];
+    snprintfz(helper, sizeof(helper) - 1, "%s/cgroup-network-helper.sh", plugins_dir);
 
     SPAWN_INSTANCE *si;
 
     if(cgroup) {
         const char *argv[] = {
-            PLUGINS_DIR "/cgroup-network-helper.sh",
+            helper,
             "--cgroup",
             cgroup,
             NULL,
@@ -652,7 +658,7 @@ void call_the_helper(pid_t pid, const char *cgroup) {
         char buffer[100];
         snprintfz(buffer, sizeof(buffer) - 1, "%d", pid);
         const char *argv[] = {
-            PLUGINS_DIR "/cgroup-network-helper.sh",
+            helper,
             "--pid",
             buffer,
             NULL,
@@ -818,10 +824,22 @@ int main(int argc, const char **argv) {
     // ------------------------------------------------------------------------
     // build a safe environment for our script
 
-    // the first environment variable is a fixed PATH=
+    // the first environment variable is a fixed PATH=, except when a caller with our privileges, such as nd-manager,
+    // gave us another: a release has its own bash, which the script needs and some systems lack
     snprintfz(env_netdata_host_prefix, sizeof(env_netdata_host_prefix) - 1, "NETDATA_HOST_PREFIX=%s", netdata_configured_host_prefix);
 
     char *s;
+
+    s = nd_secure_getenv("NETDATA_PLUGINS_DIR");
+    if (s && *s)
+        plugins_dir = strdupz(s);
+
+    s = nd_secure_getenv("PATH");
+    if (s && *s) {
+        size_t size = strlen(s) + sizeof("PATH=");
+        environment[0] = mallocz(size);
+        snprintfz(environment[0], size, "PATH=%s", s);
+    }
 
     s = getenv("NETDATA_LOG_METHOD");
     snprintfz(env_netdata_log_method, sizeof(env_netdata_log_method) - 1, "NETDATA_LOG_METHOD=%s", nd_log_method_for_external_plugins(s));

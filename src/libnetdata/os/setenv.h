@@ -19,6 +19,10 @@ void nd_setenv(const char *name, const char *value, int overwrite);
 // default instead. When the process is not privileged this is plain getenv().
 // Use it for every environment variable that names something the process then
 // loads, reads, writes or executes.
+// The environment is also trusted when the process carries nd-manager's marker:
+// a locked SECBIT_NOROOT that is left clear, which only a privileged caller can
+// set and which cannot be forged against the host. The privileges then came from
+// the caller, not the file, so the caller's environment is trusted.
 char *nd_secure_getenv(const char *name);
 
 #endif //NETDATA_SETENV_H

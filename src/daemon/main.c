@@ -372,6 +372,8 @@ int netdata_main(int argc, char **argv) {
     // moved to their respective subsystems in a follow-up.
     nd_thread_register_cleanup(service_exits);
 
+    nd_runtime_paths_follow_executable();
+
     netdata_start_time = now_realtime_sec();
     usec_t started_ut = now_monotonic_usec();
     usec_t last_ut = started_ut;

@@ -20,7 +20,12 @@ build_dir="${OPENSSL_VERSION}"
 fetch_git "${build_dir}" "${OPENSSL_SOURCE}" "${OPENSSL_VERSION}" "${cache_key}"
 
 if [ "${CACHE_HIT:-0}" -eq 0 ]; then
-  COMMON_CONFIG="-static threads no-tests --prefix=/openssl-static --openssldir=/opt/netdata/etc/ssl"
+  openssl_dir="/opt/netdata/etc/ssl"
+  # No system has files there. The openssl.cnf of a system can have settings that only its own OpenSSL knows, and with
+  # "config_diagnostics = 1", the default of OpenSSL 3, one of them makes every connection fail. nd-manager says where
+  # the certificates are, and OPENSSL_CONF still names a configuration.
+  [ -z "${NETDATA_RELEASE_TREE:-}" ] || openssl_dir="/usr/share/netdata/ssl"
+  COMMON_CONFIG="-static threads no-tests --prefix=/openssl-static --openssldir=${openssl_dir}"
 
   # With -static, Configure disables threads; keep them, Netdata uses OpenSSL from multiple threads.
   sed -i "s/disable('static', 'pic', 'threads');/disable('static', 'pic');/" Configure

@@ -380,6 +380,10 @@ fn agent(mode: Option<&str>) {
             setuid_entry,
         ),
         (
+            "only setuid entries carry the securebits marker",
+            securebits_marker,
+        ),
+        (
             "missing required capabilities refuse the start",
             required_capabilities,
         ),
@@ -614,6 +618,27 @@ fn setuid_entry(channel: &Channel) {
 fn required_capabilities(channel: &Channel) {
     let reason = refused(channel, request("needy", &["status"]));
     assert!(reason.ends_with(": sys_module"), "{reason}");
+}
+
+/// Only setuid entries carry nd-manager's marker: SECBIT_NOROOT_LOCKED set while SECBIT_NOROOT stays clear. Those run
+/// with effective uid 0 and so without no_new_privs; the marker is how their helper code tells our privileged start
+/// from an unprivileged exec of a setuid file. No netdata entry (go.d's shape included), nor a root one, carries it.
+fn securebits_marker(channel: &Channel) {
+    const NOROOT: u64 = 1 << 0;
+    const NOROOT_LOCKED: u64 = 1 << 1;
+    let marked = |program| {
+        let (status, _) = run(channel, program, &["status"]);
+        let bits =
+            u64::from_str_radix(field(&status, "Securebits").trim_start_matches("0x"), 16).unwrap();
+        bits & NOROOT_LOCKED != 0 && bits & NOROOT == 0
+    };
+    // "owner" is the one setuid entry whose program plays "status" (the real ndsudo, also setuid, does not).
+    assert!(marked("owner"), "a setuid entry must carry the marker");
+    // The marker is tied to the setuid user, not to no_new_privs, so a netdata entry (go.d.plugin's shape) and a
+    // root one must both lack it.
+    for program in ["probe", "plain", "rooted"] {
+        assert!(!marked(program), "{program} must not carry the marker");
+    }
 }
 
 fn agent_is_plain(_: &Channel) {

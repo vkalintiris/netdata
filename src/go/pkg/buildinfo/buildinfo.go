@@ -77,11 +77,29 @@ func Info() string {
 }
 
 func init() {
-	if runtime.GOOS != "windows" {
+	switch runtime.GOOS {
+	case "windows":
+		rewriteWindowsPaths(executable.Directory)
+	case "linux":
+		rewriteReleasePaths(executable.Directory)
+	}
+}
+
+// rewriteReleasePaths makes the paths of stock files follow a release of Netdata, which is built for the prefix / and
+// lives in a versioned directory. Configuration and state are outside of it, and stay where they are.
+func rewriteReleasePaths(execDir string) {
+	for _, dir := range []string{PluginsDir, NetdataBinDir} {
+		release, ok := strings.CutSuffix(execDir, dir)
+		if !ok || release == "" || dir == "" {
+			continue
+		}
+		for _, path := range []*string{&StockConfigDir, &StockDataDir, &PluginsDir, &NetdataBinDir} {
+			if *path != "" {
+				*path = filepath.Join(release, *path)
+			}
+		}
 		return
 	}
-
-	rewriteWindowsPaths(executable.Directory)
 }
 
 func rewriteWindowsPaths(execDir string) {

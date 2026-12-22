@@ -26,6 +26,16 @@ extern const char *netdata_configured_cloud_dir;
 extern const char *netdata_configured_home_dir;
 extern const char *netdata_configured_host_prefix;
 
+// The plugins of this installation, whatever netdata.conf says.
+extern const char *netdata_stock_plugins_dir;
+
+// A release of Netdata is built for the prefix / and lives in a versioned
+// directory. This moves the directories of stock files there, if this program
+// was started from one. Call it before any configuration is loaded. The
+// directories of configuration and state stay, and so do all of them in other
+// installations.
+void nd_runtime_paths_follow_executable(void);
+
 // Re-resolve the directory globals from the loaded netdata_config.
 // Values absent from the config keep their compile-time defaults.
 // Idempotent.

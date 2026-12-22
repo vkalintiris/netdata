@@ -427,6 +427,7 @@ extern SIMPLE_PATTERN *systemd_services_cgroups;
 extern SIMPLE_PATTERN *entrypoint_parent_process_comm;
 
 extern const char *cgroups_network_interface_script;
+extern bool cgroups_network_interface_managed;
 
 extern int cgroups_check;
 

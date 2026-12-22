@@ -102,6 +102,9 @@ pub fn start(
         capabilities,
         // Older kernels take effective uid 0 away at exec when no_new_privs is on and the real uid is another.
         no_new_privs: program.no_new_privs && program.user != RunAs::Setuid,
+        // A setuid entry keeps effective uid 0 and so runs without no_new_privs. Mark it instead, so its helper code
+        // can tell our privileged start from an unprivileged exec of a setuid file and trust the environment we give.
+        lock_securebits: program.user == RunAs::Setuid,
         limit_children: program.no_new_privs,
         directory: CString::new(shared.config.directory.as_os_str().as_bytes())
             .map_err(|e| e.to_string())?,

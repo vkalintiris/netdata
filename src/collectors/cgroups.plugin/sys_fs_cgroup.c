@@ -48,6 +48,7 @@ SIMPLE_PATTERN *enabled_cgroup_renames = NULL;
 SIMPLE_PATTERN *systemd_services_cgroups = NULL;
 SIMPLE_PATTERN *entrypoint_parent_process_comm = NULL;
 const char *cgroups_network_interface_script = NULL;
+bool cgroups_network_interface_managed = false; // nd-manager starts it, with its privileges
 int cgroups_check = 0;
 uint32_t Read_hash = 0;
 uint32_t Write_hash = 0;
@@ -424,6 +425,8 @@ void read_cgroup_plugin_configuration() {
 
     snprintfz(filename, FILENAME_MAX, "%s/cgroup-network", netdata_configured_primary_plugins_dir);
     cgroups_network_interface_script = inicfg_get(&netdata_config, "plugin:cgroups", "script to get cgroup network interfaces", filename);
+    cgroups_network_interface_managed =
+        strcmp(cgroups_network_interface_script, filename) == 0 && spawn_manager_offers("cgroup-network");
 
     enabled_cgroup_renames = simple_pattern_create(
             inicfg_get(&netdata_config, "plugin:cgroups", "run script to rename cgroups matching",
