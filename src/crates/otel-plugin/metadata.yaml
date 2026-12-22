@@ -251,8 +251,8 @@ modules:
               required: false
             # Cache and download claims are file-lifecycle behavior: the shared
             # `{base_dir}/remote-read` cache and the 30s + 1 MiB/s (5 min cap)
-            # deadline are the file-lifecycle crate's remote-read path; the
-            # schemes select opendal backends.
+            # deadline are the file-lifecycle crate's remote-read path; fs/s3
+            # select opendal backends.
             - name: remote_storage.enabled
               description: Upload retained OpenTelemetry logs and traces to configured remote object storage.
               detailed_description: |
@@ -260,9 +260,9 @@ modules:
               default_value: false
               required: false
             - name: remote_storage.uri
-              description: Remote storage URI. Supported schemes are `fs`, `s3`, `gcs` (Google Cloud Storage) and `azblob` (Azure Blob Storage).
+              description: Remote storage URI. Supported schemes are `fs` and `s3`.
               detailed_description: |
-                Put non-secret backend options in the query string. Never put credentials in this file or URI. For S3, use the standard AWS environment, credentials file, or instance-role mechanisms available to the Netdata service account. For Google Cloud Storage, set `GOOGLE_APPLICATION_CREDENTIALS` to the path of a credentials file, or use the service account of the virtual machine. For Azure Blob Storage, set `AZURE_STORAGE_ACCOUNT_NAME` and `AZURE_STORAGE_ACCOUNT_KEY`, or `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_CLIENT_SECRET`, and put the `endpoint` of the storage account in the query string.
+                Put non-secret backend options in the query string. Never put credentials in this file or URI. For S3, use the standard AWS environment, credentials file, or instance-role mechanisms available to the Netdata service account.
               default_value: "fs:///var/log/netdata/otel/v2/remote"
               required: false
             - name: remote_storage.read_cache_max_size

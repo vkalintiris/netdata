@@ -173,24 +173,17 @@ remote_storage:
 
   # NEVER put credentials in this file or in the URI below. Credentials are
   # read from the netdata process environment and the standard cloud
-  # locations:
-  #   S3: AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY, ~/.aws/credentials, or an
-  #     attached instance role (nothing to configure).
-  #   Google Cloud Storage: GOOGLE_APPLICATION_CREDENTIALS (the path of a
-  #     credentials file), or the service account of the virtual machine.
-  #   Azure Blob Storage: AZURE_STORAGE_ACCOUNT_NAME / AZURE_STORAGE_ACCOUNT_KEY,
-  #     or AZURE_TENANT_ID / AZURE_CLIENT_ID / AZURE_CLIENT_SECRET.
+  # locations — for S3: AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY,
+  # ~/.aws/credentials, or an attached instance role (nothing to configure).
   # To pass environment variables to the netdata service, use a root-only
   # systemd EnvironmentFile.
 
   # Remote storage location, required when enabled is true. The scheme
-  # selects the backend (fs, s3, gcs, azblob); non-secret backend options go in
-  # the query string. Examples:
+  # selects the backend (fs, s3); non-secret backend options go in the query
+  # string. Examples:
   #   fs:///var/lib/netdata/otel/remote
   #   s3://bucket/prefix?region=us-east-1
   #   s3://bucket/prefix?region=us-east-1&endpoint=https://minio.example:9000
-  #   gcs://bucket/prefix
-  #   azblob://container/prefix?endpoint=https://account.blob.core.windows.net
   uri: "fs://@logdir_POST@/otel/v2/remote"
 
   # Data deleted from local disk by retention but still in remote storage is

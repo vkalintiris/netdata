@@ -161,12 +161,10 @@ http-body-util = "0.1"
 tokio-rustls = "0.26"
 
 # reqwest-rustls-tls is load-bearing: without a TLS backend, reqwest rejects
-# every https:// URL in-process (no cloud store is reachable). Guarded by
+# every https:// URL in-process (S3/STS never reachable). Guarded by
 # file-lifecycle's TLS-capability test.
 opendal = { version = "0.59", default-features = false, features = [
-  "services-azblob",
   "services-fs",
-  "services-gcs",
   "services-s3",
   "executors-tokio",
   "layers-retry",
