@@ -16,6 +16,7 @@ pub mod service;
 pub mod setup;
 mod spawn;
 mod start;
+pub mod state;
 mod sys;
 
 /// Never fails or waits: neither a closed nor a full log may stop the manager.

@@ -2,7 +2,7 @@
 
 //! Linux capability sets, by kernel number (linux/capability.h).
 
-use crate::sys::{bounding_set, permitted_set};
+use crate::sys::{bounding_set, permitted_set, prctl};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::io;
@@ -99,6 +99,12 @@ impl CapSet {
     pub fn contains(self, cap: u32) -> bool {
         cap < 64 && self.0 & (1 << cap) != 0
     }
+}
+
+/// Whether the kernel can give capabilities to programs that do not run as uid 0. Linux can since 4.3.
+pub fn has_ambient_set() -> bool {
+    let is_set = libc::PR_CAP_AMBIENT_IS_SET as libc::c_ulong;
+    prctl(libc::PR_CAP_AMBIENT, is_set, 0) >= 0
 }
 
 impl TryFrom<Vec<String>> for CapSet {

@@ -29,23 +29,33 @@ container="nd-manager-test-$$"
 trap 'docker rm -f "${container}" >/dev/null 2>&1 || true' EXIT
 trap 'exit 1' INT TERM
 
-docker run --rm --init --name "${container}" --network=none --memory=1g \
-  --cap-add=SYS_PTRACE --cap-add=DAC_READ_SEARCH --cap-add=SYS_RAWIO \
-  -v "${test_binary}:/src/privileged:ro" -v "${plugins}:/src/plugins:ro" \
-  "${image}" sh -uc '
-    set -e
-    conf=/opt/netdata/usr/lib/netdata/conf.d
-    mkdir -p /opt/t "${conf}"
-    cp /src/plugins/apps_groups.conf "${conf}/"
-    install -m 0755 /src/privileged /src/plugins/apps.plugin /src/plugins/ndsudo /opt/t/
-    printf "#!/bin/sh\necho fake nvme uid \$(id -u) args \$*\n" > /usr/sbin/nvme
-    chmod 0755 /usr/sbin/nvme
-    set +e
-    failed=0
-    for mode in checks dies stops killed powerless traced; do
-      /opt/t/privileged driver "${mode}" || { echo "FAIL driver ${mode}"; failed=1; }
-    done
-    exit "${failed}"
-  ' &
-# In the background, so a signal runs the trap at once.
-wait $!
+run() { # MODES [DOCKER OPTION...]
+  local modes=$1
+  shift
+  docker run --rm --init --name "${container}" --network=none --memory=1g \
+    --cap-add=SYS_PTRACE --cap-add=DAC_READ_SEARCH --cap-add=SYS_RAWIO "$@" \
+    -v "${test_binary}:/src/privileged:ro" -v "${plugins}:/src/plugins:ro" -e MODES="${modes}" \
+    "${image}" sh -uc '
+      set -e
+      conf=/opt/netdata/usr/lib/netdata/conf.d
+      mkdir -p /opt/t "${conf}"
+      cp /src/plugins/apps_groups.conf "${conf}/"
+      install -m 0755 /src/privileged /src/plugins/apps.plugin /src/plugins/ndsudo /opt/t/
+      printf "#!/bin/sh\necho fake nvme uid \$(id -u) args \$*\n" > /usr/sbin/nvme
+      chmod 0755 /usr/sbin/nvme
+      set +e
+      failed=0
+      for mode in ${MODES}; do
+        /opt/t/privileged driver "${mode}" || { echo "FAIL driver ${mode}"; failed=1; }
+      done
+      exit "${failed}"
+    ' &
+  # In the background, so a signal runs the trap at once.
+  wait $!
+}
+
+failed=0
+run "checks dies stops slow killed powerless traced state" || failed=1
+# Answers prctl(PR_CAP_AMBIENT) with EINVAL, as Linux before 4.3 does.
+run "old-kernel" --security-opt "seccomp=${PWD}/tests/old-kernel.json" || failed=1
+exit "${failed}"

@@ -2,9 +2,10 @@
 
 //! What a compromised process of the Netdata account can try against the manager, and the checks that it fails.
 
-use crate::{GRACE, UID, field, null, read_line, refused, request, run, start};
+use crate::{GRACE, UID, caps, field, null, read_line, refused, request, run, start};
 use nd_manager::client::Channel;
 use nd_manager::proto::Status;
+use std::ffi::CStr;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -14,6 +15,8 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 const SOON: Duration = Duration::from_secs(2);
+/// Longer than the manager waits for a program that it killed.
+pub const TRACED_FOR: Duration = Duration::from_secs(20);
 
 /// Hands over a status socket that is already full, and keeps making it a blocking one.
 pub fn unread_status(channel: &Channel) {
@@ -205,39 +208,86 @@ fn leaves_nothing(channel: &Channel, program: &str) {
 }
 
 /// As a mail program does to deliver in the background.
-pub fn escaped_setuid_child(channel: &Channel) {
-    let mut mailer = Command::new("/opt/t/setuid")
-        .arg("escape")
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let pid = read_line(mailer.stdout.as_mut().unwrap());
-    mailer.kill().unwrap();
-    mailer.wait().unwrap();
+pub fn escaped_children_of_files(channel: &Channel) {
+    let cases = [
+        ("/opt/t/setuid", "background", "7001 0 0 0"),
+        ("/opt/t/setuid", "demoted", "1 1 1 1"),
+        ("/opt/t/filecaps", "background", "7001 7001 7001 7001"),
+    ];
+    let left = cases.map(|(program, part, _)| {
+        let output = Command::new(program).arg(part).output().unwrap();
+        String::from_utf8(output.stdout).unwrap().trim().to_string()
+    });
+    // The exit of any program makes the manager look for orphans.
     for _ in 0..3 {
         run(channel, "plain", &["exit", "0"]);
     }
     std::thread::sleep(Duration::from_millis(100));
-    let pid: libc::pid_t = pid.parse().unwrap();
-    let status = fs::read_to_string(format!("/proc/{pid}/status")).expect("it was killed");
-    assert_eq!(field(&status, "Uid"), "7001 0 0 0");
-    assert_ne!(field(&status, "PPid"), std::process::id().to_string());
-    assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+    for ((program, part, uid), pid) in cases.iter().zip(left) {
+        let status = fs::read_to_string(format!("/proc/{pid}/status"));
+        let status = status.unwrap_or_else(|_| panic!("{program} {part} was killed"));
+        assert_eq!(field(&status, "Uid"), *uid);
+        assert_ne!(caps(&status, "CapPrm"), 0);
+        assert_ne!(field(&status, "PPid"), std::process::id().to_string());
+        // The one of another user cannot be killed from here, and ends by itself.
+        unsafe { libc::kill(pid.parse().unwrap(), libc::SIGKILL) };
+    }
 }
 
 /// Leaves a grandchild in a session of its own and prints its pid.
 pub fn escape() {
-    unsafe {
-        if libc::fork() == 0 {
-            assert!(libc::setsid() > 0);
-            if libc::fork() != 0 {
-                libc::_exit(0);
-            }
-            libc::signal(libc::SIGTERM, libc::SIG_IGN);
-            println!("{}", libc::getpid());
-        }
-    }
+    leave_grandchild();
     std::thread::sleep(Duration::from_secs(600));
+}
+
+/// The grandchild closes the output, for a caller that waits until everything was printed.
+pub fn escape_and_exit() {
+    if leave_grandchild() {
+        unsafe { (0..3).for_each(|fd| _ = libc::close(fd)) };
+        std::thread::sleep(Duration::from_secs(20));
+    }
+}
+
+/// As a daemon that a setuid program starts for another user, with one capability left.
+pub fn escape_as_another_user() {
+    let net_raw = 1u32 << 13;
+    let header = [0x2008_0522u32, 0];
+    let sets = [net_raw, net_raw, 0, 0, 0, 0];
+    unsafe {
+        assert_eq!(libc::prctl(libc::PR_SET_KEEPCAPS, 1, 0, 0, 0), 0);
+        assert_eq!(libc::setresuid(1, 1, 1), 0);
+        let set = libc::syscall(libc::SYS_capset, header.as_ptr(), sets.as_ptr());
+        assert_eq!(set, 0);
+    }
+    escape_and_exit();
+}
+
+/// Returns whether this is the grandchild.
+fn leave_grandchild() -> bool {
+    unsafe {
+        let child = libc::fork();
+        if child != 0 {
+            libc::waitpid(child, std::ptr::null_mut(), 0);
+            return false;
+        }
+        assert!(libc::setsid() > 0);
+        if libc::fork() != 0 {
+            libc::_exit(0);
+        }
+        libc::signal(libc::SIGTERM, libc::SIG_IGN);
+        println!("{}", libc::getpid());
+    }
+    true
+}
+
+/// Gives a file CAP_NET_RAW, permitted and effective, as setcap(8) does.
+pub fn set_net_raw(file: &str) {
+    let (version_2, effective, net_raw) = (0x0200_0000u32, 1, 1 << 13);
+    let value: Vec<u8> = [version_2 | effective, net_raw, 0, 0, 0]
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+    set_attribute(file, c"security.capability", &value);
 }
 
 /// Someone else's directory is on the way to the program, though the program itself is root's.
@@ -265,21 +315,26 @@ pub fn grant(dir: &str) {
         list.extend(access.to_le_bytes());
         list.extend(id.to_le_bytes());
     }
-    let dir = std::ffi::CString::new(dir).unwrap();
-    let name = c"system.posix_acl_access";
+    set_attribute(dir, c"system.posix_acl_access", &list);
+}
+
+fn set_attribute(file: &str, name: &CStr, value: &[u8]) {
+    let path = std::ffi::CString::new(file).unwrap();
     let set = unsafe {
         libc::setxattr(
-            dir.as_ptr(),
+            path.as_ptr(),
             name.as_ptr(),
-            list.as_ptr().cast(),
-            list.len(),
+            value.as_ptr().cast(),
+            value.len(),
             0,
         )
     };
-    assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
+    let error = std::io::Error::last_os_error();
+    assert_eq!(set, 0, "{file}: {error}");
 }
 
-/// Lets another process trace this one. The kernel then reports this one's death to the tracer, not to the manager.
+/// Has another process trace this one, and sleeps. The kernel reports the death of this one to the tracer, not to the
+/// manager.
 pub fn be_traced() {
     unsafe { libc::prctl(libc::PR_SET_PTRACER, libc::PR_SET_PTRACER_ANY, 0, 0, 0) };
     let mut tracer = Command::new("/proc/self/exe")
@@ -288,6 +343,8 @@ pub fn be_traced() {
         .spawn()
         .unwrap();
     assert_eq!(read_line(tracer.stdout.as_mut().unwrap()), "tracing");
+    println!("traced");
+    std::thread::sleep(Duration::from_secs(600));
 }
 
 /// A program that makes the manager its tracer and stops neither passes for one that ended, nor hides others.
@@ -322,5 +379,5 @@ pub fn trace(pid: libc::pid_t) {
         assert_eq!(libc::ptrace(libc::PTRACE_SEIZE, pid, 0, 0), 0);
     }
     println!("tracing");
-    std::thread::sleep(Duration::from_secs(15));
+    std::thread::sleep(TRACED_FOR);
 }

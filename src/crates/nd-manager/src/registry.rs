@@ -5,10 +5,9 @@
 //! Every signal is sent, and every program reaped, with the registry locked. So a pid found here belongs to a program
 //! that was not reaped, and neither it nor its process group can have been reused. Nothing blocks while it is locked.
 
-use crate::caps::CapSet;
 use crate::launcher::Config;
 use crate::orphans;
-use crate::policy::Program;
+use crate::policy::{Available, Program};
 use crate::sys::{bounding_set, check, retry};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -27,14 +26,13 @@ pub const WAKE_SIGNAL: libc::c_int = libc::SIGURG;
 
 pub struct Shared {
     pub config: Config,
-    /// The capabilities the manager can give away.
-    pub available: CapSet,
+    pub available: Available,
     registry: Mutex<Registry>,
 }
 
 impl Shared {
     /// The children this process already has are none of the launcher's business.
-    pub fn new(config: Config, available: CapSet) -> Arc<Self> {
+    pub fn new(config: Config, available: Available) -> Arc<Self> {
         let registry = Registry {
             foreign: orphans::children(),
             manager_limit: bounding_set(),
@@ -74,13 +72,16 @@ pub struct Child {
     pub caller: Option<(Id, Arc<Inbox>)>,
     /// The inbox of the thread that serves its own channel.
     pub channel: Option<Arc<Inbox>>,
-    pub grace: Duration,
+    /// How long it gets to exit. Without one, only a service manager ends the wait.
+    pub grace: Option<Duration>,
     pub stop: Stop,
 }
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Stop {
     No,
+    /// Asked to exit, with no limit.
+    Asked,
     KillAt(Instant),
     Killed(Instant),
     /// Killed long ago and still there.
@@ -125,19 +126,13 @@ impl Registry {
         self.last_id
     }
 
-    /// Whether the program is still worth waiting for.
-    pub fn is_running(&self, id: Id) -> bool {
-        self.children
-            .get(&id)
-            .is_some_and(|c| c.stop != Stop::Stuck)
-    }
-
+    /// How many programs are still worth waiting for.
     pub fn running(&self) -> usize {
         let children = self.children.values();
         children.filter(|c| c.stop != Stop::Stuck).count()
     }
 
-    /// Asks a program to exit. Returns when it will be killed if it has not.
+    /// Asks a program to exit. Returns when it will be killed if it has not, unless it has no limit.
     pub fn stop(&mut self, id: Id) -> Option<Instant> {
         self.children.get_mut(&id).and_then(Child::stop)
     }
@@ -181,7 +176,7 @@ impl Registry {
         children
             .filter_map(|c| match c.stop {
                 Stop::KillAt(at) | Stop::Killed(at) => Some(at),
-                Stop::No | Stop::Stuck => None,
+                Stop::No | Stop::Asked | Stop::Stuck => None,
             })
             .min()
     }
@@ -253,7 +248,10 @@ impl Child {
     fn stop(&mut self) -> Option<Instant> {
         if self.stop == Stop::No {
             signal_group(self.pid, libc::SIGTERM);
-            self.stop = Stop::KillAt(Instant::now() + self.grace);
+            self.stop = match self.grace {
+                Some(grace) => Stop::KillAt(Instant::now() + grace),
+                None => Stop::Asked,
+            };
         }
         match self.stop {
             Stop::KillAt(at) => Some(at),

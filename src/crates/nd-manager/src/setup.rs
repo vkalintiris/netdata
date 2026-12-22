@@ -105,18 +105,22 @@ fn environment(service: &Variables, release: &Path, home: &str) -> Variables {
 }
 
 /// The ids of a user and its home directory.
-fn account(name: &str) -> Result<(Account, String), String> {
+pub fn account(name: &str) -> Result<(Account, String), String> {
     let c_name = CString::new(name).map_err(|e| e.to_string())?;
     // SAFETY: getpwnam() returns NULL or a record that is valid until the next such call, and no other thread exists
     // yet. getgrouplist() gets the size of the list it fills.
     unsafe {
         let user = libc::getpwnam(c_name.as_ptr());
         if user.is_null() {
-            return Err(format!("the user '{name}' does not exist"));
+            return Err(format!(
+                "the user '{name}' does not exist: create it as a system user, or name another one with --user"
+            ));
         }
         let (uid, gid) = ((*user).pw_uid, (*user).pw_gid);
         if uid == 0 || gid == 0 {
-            return Err(format!("the user '{name}' has the privileges of root"));
+            return Err(format!(
+                "the user '{name}' has the privileges of root, and the Agent runs without them: name another one with --user"
+            ));
         }
         let home = CStr::from_ptr((*user).pw_dir)
             .to_string_lossy()
@@ -212,6 +216,7 @@ mod tests {
     #[test]
     fn accounts_with_root_privileges_are_refused() {
         assert!(account("root").is_err_and(|e| e.contains("privileges of root")));
-        assert!(account("no-such-user").is_err_and(|e| e.contains("does not exist")));
+        let missing = account("no-such-user").err().unwrap();
+        assert!(missing.contains("does not exist") && missing.contains("--user"));
     }
 }

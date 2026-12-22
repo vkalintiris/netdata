@@ -14,7 +14,12 @@ use std::time::{Duration, Instant};
 pub struct Service {
     notify: Option<(UnixDatagram, OsString)>,
     watchdog: Option<Watchdog>,
+    /// What it did not accept yet, and when to try again.
+    unsent: Option<(&'static str, Instant)>,
 }
+
+/// The queue of the service manager is short and can be full, above all while the system starts.
+const TRY_AGAIN: Duration = Duration::from_millis(500);
 
 struct Watchdog {
     every: Duration,
@@ -37,39 +42,63 @@ impl Service {
                 every: Duration::from_micros(usec) / 3,
                 next: Instant::now(),
             }),
+            unsent: None,
         })
     }
 
-    pub fn ready(&self) {
-        self.send("READY=1");
+    pub fn ready(&mut self) {
+        self.announce("READY=1");
     }
 
-    pub fn stopping(&self) {
-        self.send("STOPPING=1");
+    pub fn stopping(&mut self) {
+        self.announce("STOPPING=1");
     }
 
-    /// Feeds the watchdog when it is time to. Returns when to call it next.
+    /// Feeds the watchdog when it is time to, and repeats what was not accepted. Returns when to call it next.
     pub fn alive(&mut self, now: Instant) -> Option<Instant> {
-        let watchdog = self.watchdog.as_mut()?;
-        let due = watchdog.next <= now;
-        if due {
-            watchdog.next = now + watchdog.every;
+        if let Some((state, _)) = self.unsent.filter(|(_, at)| *at <= now) {
+            self.unsent = self
+                .send(state)
+                .is_err()
+                .then_some((state, now + TRY_AGAIN));
         }
-        let next = watchdog.next;
-        if due {
-            self.send("WATCHDOG=1");
+        let feed = self.watchdog.as_mut().map(|watchdog| {
+            let due = watchdog.next <= now;
+            if due {
+                watchdog.next = now + watchdog.every;
+            }
+            (due, watchdog.next)
+        });
+        if let Some((true, _)) = feed {
+            let _ = self
+                .send("WATCHDOG=1")
+                .inspect_err(|e| complain("WATCHDOG=1", e));
         }
-        Some(next)
+        let again = self.unsent.map(|(_, at)| at);
+        feed.map(|(_, next)| next).into_iter().chain(again).min()
     }
 
-    fn send(&self, state: &str) {
-        let Some((socket, address)) = &self.notify else {
-            return;
-        };
-        if let Err(e) = send_to(socket, address.as_bytes(), state.as_bytes()) {
-            crate::log(&format!("cannot tell the service manager {state}: {e}"));
+    /// Only the latest state matters, so a later one replaces what was not accepted.
+    fn announce(&mut self, state: &'static str) {
+        let refused = self
+            .send(state)
+            .inspect_err(|e| complain(state, e))
+            .is_err();
+        self.unsent = refused.then(|| (state, Instant::now() + TRY_AGAIN));
+    }
+
+    fn send(&self, state: &str) -> io::Result<()> {
+        match &self.notify {
+            Some((socket, address)) => send_to(socket, address.as_bytes(), state.as_bytes()),
+            None => Ok(()),
         }
     }
+}
+
+fn complain(state: &str, error: &io::Error) {
+    crate::log(&format!(
+        "cannot tell the service manager {state} now: {error}"
+    ));
 }
 
 #[cfg(test)]
@@ -142,7 +171,48 @@ mod tests {
         service("/nowhere", &[]).ready();
         service(&"x".repeat(500), &[]).ready();
         let _socket = abstract_socket("nd-full");
-        let full = service(&format!("@nd-full-{}", std::process::id()), &[]);
-        (0..600).for_each(|_| full.ready());
+        let mut full = service(&format!("@nd-full-{}", std::process::id()), &[]);
+        while full.send("X=1").is_ok() {}
+        full.ready();
+    }
+
+    #[test]
+    fn what_a_full_queue_refused_is_repeated() {
+        let socket = abstract_socket("nd-late");
+        let address = format!("@nd-late-{}", std::process::id());
+        // Each sender also has a limit of its own, so it takes several.
+        let fill = || {
+            let mut others = Vec::new();
+            while others.last().is_none_or(|(sent, _)| *sent > 0) {
+                let other = service(&address, &[]);
+                let sent = (0..1000).take_while(|_| other.send("X=1").is_ok()).count();
+                others.push((sent, other));
+            }
+        };
+        let drain = || while next(&socket).is_some() {};
+
+        let mut service = service(&address, &[("WATCHDOG_USEC", "30000000")]);
+        fill();
+        service.ready();
+        let now = Instant::now();
+        // Soon, not only when the watchdog is due.
+        let at = service.alive(now).unwrap();
+        assert!(at > now && at <= now + TRY_AGAIN);
+        assert!(service.alive(at).unwrap() <= at + TRY_AGAIN);
+        drain();
+        let at = service.alive(at + TRY_AGAIN).unwrap();
+        assert_eq!(next(&socket).as_deref(), Some("READY=1"));
+        assert_eq!(next(&socket), None);
+        assert_eq!(service.alive(now + TRY_AGAIN * 4), Some(at));
+        assert_eq!(next(&socket), None);
+
+        // A manager that stops before it was heard is not ready any more.
+        fill();
+        service.ready();
+        service.stopping();
+        drain();
+        service.alive(Instant::now() + TRY_AGAIN);
+        assert_eq!(next(&socket).as_deref(), Some("STOPPING=1"));
+        assert_eq!(next(&socket), None);
     }
 }

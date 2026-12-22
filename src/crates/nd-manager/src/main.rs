@@ -22,6 +22,7 @@ mod linux {
     use nd_manager::proto::Request;
     use nd_manager::service::Service;
     use nd_manager::setup::{configure, exit_code, prepare_process};
+    use nd_manager::state;
     use std::collections::BTreeMap;
     use std::os::fd::AsFd;
     use std::path::PathBuf;
@@ -33,6 +34,7 @@ mod linux {
         let options = Options::parse(std::env::args().skip(1))?;
         let config = configure(&options.release, &options.user)?;
         prepare_process().map_err(|e| e.to_string())?;
+        state::prepare(&config.env, &config.netdata);
         let mut service = Service::from_env(|name| std::env::var_os(name))
             .map_err(|e| format!("cannot reach the service manager: {e}"))?;
         let stdio = [
@@ -50,10 +52,9 @@ mod linux {
             env: BTreeMap::new(),
         };
         let agent = launcher.start(&request, [stdin, stdout, stderr])?;
-        service.ready();
         let status = launcher
             .run(agent, &mut service)
-            .map_err(|e| format!("the Agent cannot be stopped: {e}"))?;
+            .map_err(|e| format!("cannot watch the Agent: {e}"))?;
         Ok(exit_code(status))
     }
 

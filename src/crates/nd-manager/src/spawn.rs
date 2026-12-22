@@ -181,7 +181,9 @@ unsafe fn child_setup(cmd: &Command, parent: libc::pid_t) -> Result<(), u8> {
             libc::syscall(libc::SYS_capset, &CAP_HEADER, data.as_ptr()) == 0,
             4,
         )?;
-        for cap in (0..64).filter(|cap| cmd.capabilities.contains(*cap)) {
+        // Uid 0 needs none: at exec it gets what the bounding set leaves. So it works on kernels without them.
+        let ambient = (0..64).filter(|cap| cmd.uid != 0 && cmd.capabilities.contains(*cap));
+        for cap in ambient {
             step(
                 prctl(
                     libc::PR_CAP_AMBIENT,

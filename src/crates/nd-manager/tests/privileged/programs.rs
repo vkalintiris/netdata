@@ -25,6 +25,10 @@ pub fn play(part: &str, args: &[String]) {
         "exit" => std::process::exit(args[2].parse().unwrap()),
         "stubborn" => stubborn(),
         "escape" => hostile::escape(),
+        "background" => hostile::escape_and_exit(),
+        "demoted" => hostile::escape_as_another_user(),
+        "files" => println!("{} {}", file_limit().0, file_limit().1),
+        "traced" => hostile::be_traced(),
         "nested" => nested(),
         "crowd" => crowd(),
         "tables" => descriptor_tables(&args[2]),
@@ -41,6 +45,14 @@ pub fn play(part: &str, args: &[String]) {
 
 pub fn own_status() -> String {
     fs::read_to_string("/proc/self/status").unwrap()
+}
+
+fn file_limit() -> (u64, u64) {
+    unsafe {
+        let mut limit: libc::rlimit = std::mem::zeroed();
+        assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit), 0);
+        (limit.rlim_cur, limit.rlim_max)
+    }
 }
 
 fn list_fds() {

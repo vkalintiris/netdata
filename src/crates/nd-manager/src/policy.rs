@@ -24,6 +24,25 @@ pub enum RunAs {
     Setuid,
 }
 
+/// What the system lets the manager give away.
+#[derive(Clone, Copy, Debug)]
+pub struct Available {
+    pub capabilities: CapSet,
+    /// See [`crate::caps::has_ambient_set`].
+    pub ambient: bool,
+}
+
+impl Available {
+    /// Uid 0 has what its bounding set leaves. Any other user keeps only ambient capabilities at exec.
+    pub fn to(&self, user: RunAs) -> CapSet {
+        if self.ambient || user != RunAs::Netdata {
+            self.capabilities
+        } else {
+            CapSet::EMPTY
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Program {
@@ -67,7 +86,8 @@ pub struct Program {
     /// How many programs this one may have running at once.
     #[serde(default = "default_max_children")]
     pub max_children: usize,
-    /// How long the program gets to exit before it is killed. The manager's default applies when absent.
+    /// How long the program gets to exit before it is killed. The manager's default applies when absent. Not for the
+    /// Agent, which the service manager limits.
     pub stop_seconds: Option<u32>,
 }
 
@@ -285,6 +305,23 @@ mod tests {
             ),
         ] {
             assert_eq!(program.granted(set(available)), granted, "{available:?}");
+        }
+    }
+
+    #[test]
+    fn only_uid_0_keeps_capabilities_without_ambient_ones() {
+        let capabilities = CapSet::from_names(&["bpf"]).unwrap();
+        for (ambient, user, expected) in [
+            (true, RunAs::Netdata, capabilities),
+            (false, RunAs::Netdata, CapSet::EMPTY),
+            (false, RunAs::Root, capabilities),
+            (false, RunAs::Setuid, capabilities),
+        ] {
+            let available = Available {
+                capabilities,
+                ambient,
+            };
+            assert_eq!(available.to(user), expected, "{ambient} {user:?}");
         }
     }
 

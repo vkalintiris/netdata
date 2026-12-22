@@ -79,7 +79,8 @@ int spawn_manager_init(void) {
 
 #if defined(PR_CAP_AMBIENT)
         // nd-manager can only grant ambient capabilities, which every program we execute would inherit.
-        if(prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) != 0)
+        // Kernels before 4.3 answer EINVAL: they have none, so there is nothing to keep.
+        if(prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) != 0 && errno != EINVAL)
             nd_log(NDLS_DAEMON, NDLP_ERR, "SPAWN MANAGER: cannot keep the capabilities of this process from its children.");
 #endif
     }

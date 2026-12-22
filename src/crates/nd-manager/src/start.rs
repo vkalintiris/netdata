@@ -58,8 +58,14 @@ pub fn start(
             program.extra_fds
         ));
     }
-    let capabilities = program.granted(shared.available).map_err(|missing| {
-        format!("'{name}' needs capabilities the manager does not have: {missing}")
+    let available = shared.available.to(program.user);
+    let capabilities = program.granted(available).map_err(|missing| {
+        let why = if available == shared.available.capabilities {
+            "the manager does not have"
+        } else {
+            "this kernel gives only to root"
+        };
+        format!("'{name}' needs capabilities {why}: {missing}")
     })?;
     // The resolved path: links in the original one may be replaced between the check and exec.
     let path = trusted_path(&shared.config.release.join(&program.path))?;
@@ -107,9 +113,12 @@ pub fn start(
         program: name.clone(),
         caller: caller.map(|c| (c.id, c.inbox.clone())),
         channel: inbox.clone(),
-        grace: program
-            .stop_seconds
-            .map_or(shared.config.stop_grace, |s| Duration::from_secs(s.into())),
+        // The Agent may have much to save. How long that may take is for the service manager to say, where the
+        // administrator can change it.
+        grace: caller.map(|_| {
+            let own = program.stop_seconds.map(|s| Duration::from_secs(s.into()));
+            own.unwrap_or(shared.config.stop_grace)
+        }),
         stop: Stop::No,
     };
 

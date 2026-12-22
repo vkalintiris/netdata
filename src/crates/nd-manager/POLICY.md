@@ -9,6 +9,8 @@ checks that the systemd unit allows what they need.
 - `path` is relative to the release that `nd-manager` was started with. It resolves `--release` once, so a manager that
   runs keeps its release when the link to the active one moves.
 - Nothing is setuid and no file has capabilities. A program that runs as `netdata` gets its capabilities as ambient ones.
+- Before Linux 4.3 there are no ambient capabilities. There the programs that run as `netdata` get none, as if the system
+  had none to give, and only the entries with uid 0 work in full. `nd-manager` says so in its log.
 - `capabilities` must all be there, or the program does not start. `optional_capabilities` are given as far as the system
   has them. Of `first_of`, the first set that the system has is given. An empty last set makes it optional.
 - A capability is required only if the program does nothing useful without it. Containers and hardened units often lack
@@ -16,7 +18,8 @@ checks that the systemd unit allows what they need.
 - `dac_override` is the second choice after `dac_read_search`, because Docker gives a container only `dac_override`.
 - The Agent passes variables only if `caller_env` lists them. No variable with a path is accepted for a program with
   privileges: `nd-manager` sets `NETDATA_*_DIR`, `PATH`, `HOME`, `TZ` and `LC_ALL` itself, from its own environment.
-- `stop_seconds` stays at the default for plugins: they have nothing to save.
+- `stop_seconds` stays at the default for plugins: they have nothing to save. It means nothing for `netdata`: the Agent
+  may need long to save its database, and the service manager has a limit that an administrator can change.
 
 ## Variables of the service: `service_env`
 
@@ -44,11 +47,15 @@ What a plugin wrote while it was setuid belongs to root, and it cannot change it
 to receive SNMP traps, for example. An installation that had setuid plugins, which is every Docker image and those where
 `setcap` did not work, has to give the directories under `/var/cache`, `/var/lib` and `/var/log` to `netdata` once.
 
+At each start, `nd-manager` creates those of the four directories (cache, lib, log and run) that are missing, and gives
+the first three to `netdata` if they belong to root. It touches nothing in them, follows no links, and does nothing below
+a directory that others than root can change, such as `/var/log` on Ubuntu, which the group `syslog` can write to.
+
 ## Programs
 
 | Program | Why it needs what it has |
 |---|---|
-| `netdata` | `net_bind_service` for ports below 1024. `no_new_privs` is off because alert notifications start setuid mail programs and `sudo`. 150 seconds to stop, to save its database |
+| `netdata` | `net_bind_service` for ports below 1024. `no_new_privs` is off because alert notifications start setuid mail programs and `sudo` |
 | `apps.plugin` | `dac_read_search` for `/proc/PID/fd` and `io` of other users, `sys_ptrace` for the same files, which also check for it |
 | `debugfs.plugin` | `dac_read_search` for `/sys/kernel/debug`, `audit_control` for the state of the audit subsystem |
 | `slabinfo.plugin` | `dac_read_search` for `/proc/slabinfo` |
@@ -56,7 +63,7 @@ to receive SNMP traps, for example. An installation that had setuid plugins, whi
 | `systemd-journal.plugin` | `dac_read_search` for journal files |
 | `network-viewer.plugin` | As `apps.plugin`, to find the process of a socket, and `sys_admin` to enter network namespaces |
 | `nfacct.plugin` | `net_admin` for netlink |
-| `ipmi.plugin` | `dac_override`: `/dev/ipmi0` belongs to root, and is opened for writing. It replaces `freeipmi.plugin`, which has no entry |
+| `ipmi.plugin` | `dac_override`: `/dev/ipmi0` belongs to root, and is opened for writing. It is optional, because a BMC on the network needs no privileges. It replaces `freeipmi.plugin`, which has no entry |
 | `wmi.plugin` | `net_raw` for `ping: yes` |
 | `go.d.plugin` | `dac_read_search` for files such as SMBIOS tables, `net_raw` for ping, `net_admin` for WireGuard, `net_bind_service` for SNMP traps. `no_new_privs` is off because it starts tools that are setuid or setgid themselves, such as `postqueue` |
 | `local-listeners` | As `apps.plugin`, to find the process of a socket. `go.d.plugin` does not ask for other namespaces, so no `sys_admin` |

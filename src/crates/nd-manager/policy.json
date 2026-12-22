@@ -18,7 +18,6 @@
       "max_args": 32,
       "max_running": 1,
       "max_children": 100,
-      "stop_seconds": 150,
       "may_start": [
         "apps.plugin",
         "cgroup-network",
@@ -87,7 +86,7 @@
     "ipmi.plugin": {
       "path": "usr/libexec/netdata/plugins.d/ipmi.plugin",
       "user": "netdata",
-      "capabilities": ["dac_override"],
+      "optional_capabilities": ["dac_override"],
       "service_env": true,
       "max_args": 32
     },

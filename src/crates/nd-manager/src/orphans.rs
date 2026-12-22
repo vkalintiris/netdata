@@ -60,8 +60,12 @@ fn children_by_parent() -> BTreeSet<libc::pid_t> {
 /// Whether a process has privileges that came from the policy.
 ///
 /// The others are left alone: a mail program that alert notifications run may finish its delivery in the background,
-/// and with a setuid file. Such files work only for programs with no_new_privs off, whose bounding set is still
-/// `manager_limit`, that of the manager. The two together give them away.
+/// and with a setuid file or one with capabilities. Such files work only for programs with no_new_privs off, whose
+/// bounding set is still `manager_limit`, that of the manager. The two together give them away, whatever user they are
+/// now: the few programs that the manager starts like that keep their capabilities from what they execute.
+///
+/// What such a file started looks like ours if it then turned no_new_privs on or made its bounding set smaller, as
+/// `setpriv` can. Nothing tells the two apart, and it is killed: a program of ours that nobody watches is worse.
 pub fn has_our_privileges(pid: libc::pid_t, manager_limit: u64) -> bool {
     status(pid).is_some_and(|s| ours(&s, manager_limit))
 }
@@ -71,9 +75,8 @@ fn ours(status: &str, manager_limit: u64) -> bool {
     let has_capabilities =
         field(status, "CapPrm").is_some_and(|set| set.bytes().any(|digit| digit != b'0'));
     let limit = field(status, "CapBnd").and_then(|set| u64::from_str_radix(set, 16).ok());
-    let from_setuid_file =
-        is_root && field(status, "NoNewPrivs") == Some("0") && limit == Some(manager_limit);
-    (is_root || has_capabilities) && !from_setuid_file
+    let from_a_file = field(status, "NoNewPrivs") == Some("0") && limit == Some(manager_limit);
+    (is_root || has_capabilities) && !from_a_file
 }
 
 fn status(pid: libc::pid_t) -> Option<String> {
@@ -104,7 +107,7 @@ mod tests {
     }
 
     #[test]
-    fn privileges_from_setuid_files_are_not_ours() {
+    fn privileges_from_files_are_not_ours() {
         let status = |uid: &str, caps: &str, no_new_privs: u8, limit: u64| {
             format!(
                 "Name:\tx\nUid:\t{uid}\nCapPrm:\t{caps}\nCapBnd:\t{limit:016x}\nNoNewPrivs:\t{no_new_privs}\n"
@@ -116,7 +119,9 @@ mod tests {
             ("7\t7\t7\t7", none, 1, trimmed, false),
             ("7\t7\t7\t7", none, 0, full, false),
             ("7\t7\t7\t7", some, 1, trimmed, true),
-            ("7\t7\t7\t7", some, 0, full, true),
+            // A file with capabilities, or a setuid program that became another user.
+            ("7\t7\t7\t7", some, 0, full, false),
+            ("7\t7\t7\t7", some, 0, trimmed, true),
             ("0\t0\t0\t0", none, 1, trimmed, true),
             ("7\t0\t0\t0", some, 1, trimmed, true),
             ("7\t0\t0\t0", some, 0, full, false),

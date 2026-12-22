@@ -2,6 +2,7 @@
 
 //! The caller's side of a channel, for programs the manager started.
 
+use crate::caps::has_ambient_set;
 use crate::proto::{CHANNEL_ENV, MAX_REQUEST, PROGRAMS_ENV, Request, Status};
 use crate::sys::{check, prctl, send_packet, socketpair};
 use std::collections::BTreeSet;
@@ -111,6 +112,9 @@ impl Process {
 /// capabilities, which are inherited, unlike those of a file; and it cannot prevent that, because the kernel would then
 /// not give them to the first program either. Call it before creating threads: it changes only the calling one.
 pub fn keep_capabilities_private() -> io::Result<()> {
+    if !has_ambient_set() {
+        return Ok(());
+    }
     let clear = libc::PR_CAP_AMBIENT_CLEAR_ALL as libc::c_ulong;
     check(prctl(libc::PR_CAP_AMBIENT, clear, 0)).map(|_| ())
 }

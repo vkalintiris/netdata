@@ -1,0 +1,11 @@
+{
+  "defaultAction": "SCMP_ACT_ALLOW",
+  "syscalls": [
+    {
+      "names": ["prctl"],
+      "action": "SCMP_ACT_ERRNO",
+      "errnoRet": 22,
+      "args": [{ "index": 0, "value": 47, "op": "SCMP_CMP_EQ" }]
+    }
+  ]
+}

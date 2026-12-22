@@ -5,7 +5,7 @@
 #![cfg(target_os = "linux")]
 
 use nd_manager::caps::CapSet;
-use nd_manager::policy::{Policy, RunAs};
+use nd_manager::policy::{Policy, Program, RunAs};
 
 const POLICY: &str = include_str!("../policy.json");
 const UNIT: &str = include_str!("../../../../system/systemd/netdata.service.nd-manager.in");
@@ -45,30 +45,98 @@ fn the_unit_allows_what_the_policy_gives() {
 
 #[test]
 fn the_unit_waits_for_the_manager() {
-    let policy = policy();
-    let agent = policy.programs["netdata"].stop_seconds.unwrap();
-    let others = policy
-        .programs
-        .iter()
-        .filter(|(name, _)| *name != "netdata");
-    let slowest = others.filter_map(|(_, p)| p.stop_seconds).max().unwrap();
-    // The manager also waits 5 seconds each for killed programs and for orphans.
-    assert!(seconds("TimeoutStopSec") > agent + slowest + 10);
+    let programs = policy().programs;
+    let slowest = programs
+        .values()
+        .filter_map(|p| p.stop_seconds)
+        .max()
+        .unwrap();
+    // The Agent had 150 seconds before there was a manager. That one also waits 5 seconds each for killed programs and
+    // for orphans.
+    assert!(seconds("TimeoutStopSec") > 150 + slowest + 10);
+    // Only the manager may get the signal, because it stops the others in order.
+    assert!(setting("KillMode").eq(["mixed"]));
+    // The manager would ignore it.
+    assert_eq!(programs["netdata"].stop_seconds, None);
 }
 
 #[test]
-fn few_programs_can_gain_privileges_or_have_uid_0() {
+fn the_unit_replaces_a_frozen_manager() {
+    assert!(setting("Type").eq(["notify"]));
+    assert!((1..=300).contains(&seconds("WatchdogSec")));
+    assert!(setting("Restart").eq(["on-failure"]));
+}
+
+#[test]
+fn few_programs_are_powerful() {
     let policy = policy();
-    let names = |wanted: fn(&nd_manager::policy::Program) -> bool| -> Vec<&str> {
+    let names = |wanted: &dyn Fn(&Program) -> bool| -> Vec<&str> {
         let found = policy.programs.iter().filter(|(_, p)| wanted(p));
         found.map(|(name, _)| name.as_str()).collect()
     };
-    assert_eq!(names(|p| !p.no_new_privs), ["go.d.plugin", "netdata"]);
-    assert_eq!(names(|p| p.user == RunAs::Root), ["cgroup-network"]);
+    let having = |names: &[&str]| {
+        let wanted = CapSet::from_names(names).unwrap();
+        move |p: &Program| !p.all_capabilities().intersection(wanted).is_empty()
+    };
+    // These are as good as root, whatever the user.
     assert_eq!(
-        names(|p| p.user == RunAs::Setuid),
+        names(&having(&["sys_admin", "sys_module", "setfcap"])),
+        [
+            "cgroup-network",
+            "ebpf-go.plugin",
+            "ebpf.plugin",
+            "ndsudo",
+            "network-viewer.plugin",
+            "perf.plugin"
+        ]
+    );
+    assert_eq!(names(&having(&["setuid", "setgid"])), ["ndsudo"]);
+    assert_eq!(names(&|p| !p.no_new_privs), ["go.d.plugin", "netdata"]);
+    assert_eq!(names(&|p| p.user == RunAs::Root), ["cgroup-network"]);
+    assert_eq!(
+        names(&|p| p.user == RunAs::Setuid),
         ["ebpf-go.plugin", "ebpf.plugin", "ndsudo"]
     );
+}
+
+/// It talks to the network and runs what users wrote, so it has nothing but the ports it listens on.
+#[test]
+fn the_agent_has_no_access_to_the_system() {
+    let agent = policy().programs["netdata"].all_capabilities();
+    assert_eq!(agent, CapSet::from_names(&["net_bind_service"]).unwrap());
+}
+
+/// Whoever may start `ndsudo` runs commands as root.
+#[test]
+fn ndsudo_is_for_one_caller() {
+    let policy = policy();
+    let callers = policy.programs.iter();
+    let callers: Vec<_> = callers
+        .filter(|(_, p)| p.may_start.contains("ndsudo"))
+        .collect();
+    assert_eq!(callers.len(), 1);
+    assert_eq!(callers[0].0, "go.d.plugin");
+    // One call for each disk or volume: a lower limit loses metrics on large systems.
+    assert!(policy.programs["ndsudo"].max_running >= callers[0].1.max_children);
+}
+
+/// They cannot choose what a program with more privileges reads, writes or runs. See what reads a variable before adding
+/// it here.
+#[test]
+fn callers_set_only_harmless_variables() {
+    let policy = policy();
+    let of_programs = policy.programs.values().flat_map(|p| &p.caller_env);
+    for name in policy.caller_env.iter().chain(of_programs) {
+        let about_logs = name.starts_with("NETDATA_LOG_") || name.starts_with("NETDATA_ERRORS_");
+        let others = [
+            "NETDATA_HOSTNAME",
+            "NETDATA_INTERNALS_MONITORING",
+            "NETDATA_INVOCATION_ID",
+            "NETDATA_REGISTRY_UNIQUE_ID",
+            "NETDATA_SYSLOG_FACILITY",
+        ];
+        assert!(about_logs || others.contains(&name.as_str()), "{name}");
+    }
 }
 
 /// The Agent asks for what it is told it may start. An entry nobody may start would hide a mistake.
@@ -81,6 +149,24 @@ fn every_program_has_a_caller() {
             callers.into_iter().any(|p| p.may_start.contains(name)),
             "{name}"
         );
+    }
+}
+
+/// Docker gives a container `dac_override` alone, which is enough to read everything.
+#[test]
+fn reading_has_a_substitute() {
+    let set = |names: &[&str]| CapSet::from_names(names).unwrap();
+    let everything = policy()
+        .programs
+        .values()
+        .fold(CapSet::EMPTY, |all, p| all.union(p.all_capabilities()));
+    let (reading, substitute) = (set(&["dac_read_search"]), set(&["dac_override"]));
+    for (name, program) in policy().programs {
+        let granted = program.granted(everything).unwrap();
+        if !granted.intersection(reading).is_empty() {
+            let instead = program.granted(everything.difference(reading)).unwrap();
+            assert_eq!(instead.intersection(substitute), substitute, "{name}");
+        }
     }
 }
 

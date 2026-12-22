@@ -4,9 +4,9 @@
 //!
 //! It touches no descriptor that comes from a program, and waits for nothing but signals and deadlines.
 
-use crate::caps::CapSet;
+use crate::caps::{CapSet, has_ambient_set};
 use crate::orphans::adopt_orphans;
-use crate::policy::{Policy, Program};
+use crate::policy::{Available, Policy, Program};
 use crate::proto::Request;
 use crate::registry::{Id, KILL_WAIT, Shared, WAKE_SIGNAL};
 use crate::service::Service;
@@ -56,21 +56,32 @@ const OWN_CAPABILITIES: [&str; 4] = ["kill", "setgid", "setuid", "setpcap"];
 /// How long the first program may take to start.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// SIGTERM and the others a terminal or an administrator sends ask the manager to stop. SIGHUP is ignored: by default
-/// it would end the manager and leave its programs behind.
+/// What a service manager, a terminal or an administrator sends to stop the manager.
 const STOP_SIGNALS: [libc::c_int; 3] = [libc::SIGTERM, libc::SIGINT, libc::SIGQUIT];
+
+/// These mean something to the Agent, and may reach the manager with it or in its place. By default they would end the
+/// manager and leave its programs behind.
+const IGNORED_SIGNALS: [libc::c_int; 3] = [libc::SIGHUP, libc::SIGUSR1, libc::SIGUSR2];
 
 impl Launcher {
     /// Takes over the signals of this process. Call it, start() and run() on the same thread, before starting others:
     /// they inherit the blocked signals, and programs are stopped when the thread that started them ends.
     pub fn new(config: Config) -> Result<Self, String> {
-        let available = CapSet::available().map_err(|e| e.to_string())?;
-        let missing = CapSet::from_names(&OWN_CAPABILITIES)?.difference(available);
+        let available = Available {
+            capabilities: CapSet::available().map_err(|e| e.to_string())?,
+            ambient: has_ambient_set(),
+        };
+        let missing = CapSet::from_names(&OWN_CAPABILITIES)?.difference(available.capabilities);
         if !missing.is_empty() {
             return Err(format!("the manager needs these capabilities: {missing}"));
         }
+        if !available.ambient {
+            crate::log(
+                "this kernel gives capabilities only to root (Linux 4.3 can do more): other programs run without them, or not at all",
+            );
+        }
         for (name, program) in &config.policy.programs {
-            if let Some(limits) = limits(program, available) {
+            if let Some(limits) = limits(program, available.to(program.user)) {
                 crate::log(&format!("'{name}' {limits}"));
             }
         }
@@ -101,10 +112,11 @@ impl Launcher {
         }
     }
 
-    /// Runs until `root` exits or a signal asks the manager to stop, then stops everything. Returns the wait status of
-    /// `root`, or an error if it could not even be killed. Each round tells `service` that the manager works: it takes
-    /// the lock the other threads use, so one that is stuck with it shows too.
+    /// Runs until `root` has exited, by itself or because a signal asked the manager to stop, then stops everything.
+    /// Returns the wait status of `root`. Each round tells `service` that the manager works: it takes the lock the other
+    /// threads use, so one that is stuck with it shows too.
     pub fn run(&mut self, root: Root, service: &mut Service) -> io::Result<i32> {
+        service.ready();
         let mut root_status = None;
         let mut stopping = false;
         let mut give_up_at = None;
@@ -118,14 +130,7 @@ impl Launcher {
                     }
                 }
                 registry.expire(Instant::now());
-                if registry.is_running(root.0) {
-                    if stopping && !registry.closing {
-                        service.stopping();
-                        // The Agent stops its own plugins, so it goes first and the rest follow once it has gone.
-                        registry.closing = true;
-                        registry.stop(root.0);
-                    }
-                } else {
+                if let Some(status) = root_status {
                     registry.closing = true;
                     registry.stop_all();
                     if registry.running() == 0 {
@@ -136,9 +141,14 @@ impl Launcher {
                             crate::log(&format!("{orphans} orphans were killed but do not exit"));
                         }
                         if orphans == 0 || now >= give_up_at {
-                            return root_status.ok_or_else(|| io::ErrorKind::TimedOut.into());
+                            return Ok(status);
                         }
                     }
+                } else if stopping && !registry.closing {
+                    service.stopping();
+                    // The Agent stops its own plugins, so it goes first and the rest follow once it has gone.
+                    registry.closing = true;
+                    registry.stop(root.0);
                 }
                 registry.next_deadline().or(give_up_at)
             };
@@ -215,7 +225,8 @@ fn receive_signals() -> io::Result<OwnedFd> {
         libc::sigemptyset(&mut set);
         for signal in STOP_SIGNALS
             .into_iter()
-            .chain([libc::SIGCHLD, libc::SIGHUP])
+            .chain(IGNORED_SIGNALS)
+            .chain([libc::SIGCHLD])
         {
             libc::sigaddset(&mut set, signal);
         }

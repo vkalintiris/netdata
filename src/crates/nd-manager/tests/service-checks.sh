@@ -55,9 +55,9 @@ install -m 0755 /src/agent/apps.plugin /src/agent/slabinfo.plugin "${plugins}/"
 install -m 0644 /src/apps_groups.conf "${tree}/usr/lib/netdata/conf.d/"
 install -m 0644 /src/policy.json "${tree}/usr/lib/netdata/nd-manager/"
 install -m 0755 /src/nd-manager /usr/sbin/nd-manager
-mkdir -p "${custom}" ${prefix}/var/{cache,lib,log}/netdata
+# The directory for logs exists and belongs to root, and those for the cache and the state are missing.
+mkdir -p "${custom}" ${prefix}/var/{cache,lib,log/netdata}
 ln -s ${releases}/current/usr ${prefix}/usr
-chown -R netdata: ${prefix}/var
 cat > ${prefix}/etc/netdata/netdata.conf <<'CONF'
 [db]
   mode = ram
@@ -108,6 +108,8 @@ agent=$(process netdata)
 report "the Agent is not root" "$([ "$(status "${agent}" Uid | cut -f1 -d' ')" = "$(id -u netdata)" ]; echo $?)"
 report "the Agent runs from the release, not the link" \
   "$([ "$(readlink "/proc/${agent}/exe")" = "${tree}/usr/sbin/netdata" ]; echo $?)"
+owners=$(stat -c %U ${prefix}/var/{cache,lib,log}/netdata | tr '\n' ' ')
+report "the Agent has its directories" "$([ "${owners}" = "netdata netdata netdata " ]; echo $?)" "${owners}"
 curl -sf --max-time 5 http://localhost:81/api/v1/info >/dev/null
 report "the Agent listens below port 1024" $?
 tr '\0' '\n' < "/proc/${agent}/environ" | grep -q '^ND_SERVICE_SECRET=from-the-administrator$'
@@ -147,6 +149,17 @@ report "slabinfo.plugin delivers to the Agent" $?
 kill -KILL "$(process apps.plugin)"
 within 100 eval '[ -n "$(process apps.plugin)" ] && [ "$(process apps.plugin)" != "'"${apps}"'" ]'
 report "a plugin that was killed comes back" $?
+
+# ---------------------------------------------------------------------------------------------------------------------
+# They mean something to the Agent, and reach the manager too. They end some plugins, which come back.
+old=$(manager)
+old_agent=$(process netdata)
+for signal in HUP USR1 USR2; do
+  systemctl kill -s "${signal}" netdata
+  sleep 1
+done
+report "signals for the Agent do not end the manager" \
+  "$([ "$(manager)" = "${old}" ] && [ "$(process netdata)" = "${old_agent}" ] && active; echo $?)"
 
 # ---------------------------------------------------------------------------------------------------------------------
 fed=$(property WatchdogTimestampMonotonic)
