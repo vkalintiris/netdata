@@ -119,6 +119,17 @@ impl Counting {
         self.holding.load(Ordering::Relaxed) >= KEPT_FILES_MAX
     }
 
+    /// How many more files reach the cap, when of `read` so many are kept; no
+    /// limit once it is reached: then only the leading second is still read.
+    pub(super) fn files_to_full(&self, read: usize) -> usize {
+        let holding = self.holding.load(Ordering::Relaxed);
+        match KEPT_FILES_MAX.saturating_sub(holding) {
+            0 => usize::MAX,
+            _ if holding == 0 => usize::MAX,
+            room => (room * read).div_ceil(holding).max(1),
+        }
+    }
+
     /// What was kept, for the page of the walk over `plan`.
     pub(super) fn page(
         &self,

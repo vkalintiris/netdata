@@ -360,7 +360,7 @@ impl LogsOpsHandler {
             }
             let mut opened = self
                 .file_sets
-                .open(&set, &needed, remote, &ctx.cancellation)
+                .open(&set, &needed, pieces.policy(remote), &ctx.cancellation)
                 .await
                 .map_err(handler_error)?;
             pieces.serve(&mut opened);
@@ -494,11 +494,24 @@ impl LogsOpsHandler {
         };
         let forward = request.direction == sfsq::logs::Direction::Forward;
 
-        // A file is reported by the call whose covered part holds its record
+        // The seconds the page answers for: those covered, and the one in which
+        // it ends on a row.
+        let mut part = page.covered.clone();
+        if let Some(id) = page.ends_at
+            && let Ok(second) = u32::try_from(id.timestamp_ns.div_euclid(NS_PER_S))
+        {
+            part.start = part.start.min(second);
+            part.end = part.end.max(second + 1);
+        }
+        // The home of a file is the call whose covered part holds its record
         // nearest the start of the question in the page's direction.
+        let mut named = HashSet::new();
         let mut homes = HashSet::new();
         let mut consider = |i: usize| {
             let file = &set.files[i];
+            if file_registry::range_overlaps(&part, file.min_s, file.max_s) {
+                named.insert(i);
+            }
             let first = if forward {
                 file.min_s.max(question.start)
             } else {
@@ -514,7 +527,7 @@ impl LogsOpsHandler {
         for (i, _) in &page.failed {
             consider(*i);
         }
-        homes.extend(lost_rows.iter().copied());
+        named.extend(lost_rows.iter().copied());
         let mut failed = page.failed.clone();
         failed.extend(page.rows_failed.iter().cloned());
         let starts_question = if forward {
@@ -522,7 +535,7 @@ impl LogsOpsHandler {
         } else {
             window.end == question.end && page.covered.end == window.end
         };
-        let mut issues = issues_of_files(set, &homes, starts_question, unread, &failed);
+        let mut issues = issues_of_files(set, &named, &homes, starts_question, unread, &failed);
         if page.budget_stopped {
             issues.push(Issue::Budget {
                 detail: "the walk stopped at its budget; `next` continues it".to_string(),
@@ -633,7 +646,7 @@ impl LogsOpsHandler {
         for batch in self.file_sets.batches(&set, &selection.taken, remote) {
             let mut opened = self
                 .file_sets
-                .open(&set, batch, remote, &ctx.cancellation)
+                .open(&set, batch, pieces.policy(remote), &ctx.cancellation)
                 .await
                 .map_err(handler_error)?;
             ctx.progress.set_total(selection.taken.len());
@@ -1000,10 +1013,16 @@ impl LogsOpsHandler {
         }
         let not_read = |u: Unread| {
             let issue = match u.reason {
-                UnreadReason::Failed(detail) => Issue::SourceFailed { files: 1, detail },
-                UnreadReason::RemoteUnavailable(detail) => {
-                    Issue::RemoteUnavailable { files: 1, detail }
-                }
+                UnreadReason::Failed(detail) => Issue::SourceFailed {
+                    files: 1,
+                    again: 0,
+                    detail,
+                },
+                UnreadReason::RemoteUnavailable(detail) => Issue::RemoteUnavailable {
+                    files: 1,
+                    again: 0,
+                    detail,
+                },
             };
             Ok(OpResponse::Record(RecordAnswer::NotAnswered {
                 issues: vec![issue],
@@ -1044,11 +1063,19 @@ impl LogsOpsHandler {
                     .map_err(handler_error)?;
                 let mut issues = Vec::new();
                 for (_, detail) in failed {
-                    issues.push(Issue::SourceFailed { files: 1, detail });
+                    issues.push(Issue::SourceFailed {
+                        files: 1,
+                        again: 0,
+                        detail,
+                    });
                 }
                 for u in moved {
                     if let UnreadReason::RemoteUnavailable(detail) = u.reason {
-                        issues.push(Issue::RemoteUnavailable { files: 1, detail });
+                        issues.push(Issue::RemoteUnavailable {
+                            files: 1,
+                            again: 0,
+                            detail,
+                        });
                     }
                 }
                 match issues.is_empty() {
@@ -1153,10 +1180,10 @@ impl CallStatus<'_> {
     }
 }
 
-/// The issues about the files of one call: each file reported only by its
-/// home call (`Selection::home`), so that a question reports it once; the
-/// unreadable catalogs by the call that starts the question (its part ends
-/// at the window's end).
+/// The issues about the files of one call: every file it took and could not
+/// read, since the call before or after it may have read the same file; the
+/// unreadable catalogs by the call that starts the question (its part ends at
+/// the window's end).
 pub(crate) fn file_issues(
     set: &WindowFiles,
     selection: &sfsq::logs::Selection,
@@ -1164,6 +1191,7 @@ pub(crate) fn file_issues(
     unread: &[super::fileset::Unread],
     failed: &[(usize, String)],
 ) -> Vec<Issue> {
+    let named = selection.taken.iter().copied().collect();
     let homes: HashSet<usize> = selection
         .taken
         .iter()
@@ -1171,13 +1199,15 @@ pub(crate) fn file_issues(
         .filter_map(|(&i, home)| home.then_some(i))
         .collect();
     let starts_question = selection.covered.end == window.end;
-    issues_of_files(set, &homes, starts_question, unread, failed)
+    issues_of_files(set, &named, &homes, starts_question, unread, failed)
 }
 
-/// The issues about the files a call read, reported for the files of
-/// `homes` only; the unreadable catalogs when the call starts the question.
+/// The issues about the files of `named` that a call could not read, and how
+/// many of them have their home (`homes`) in another call, which may name them
+/// too; the unreadable catalogs when the call starts the question.
 fn issues_of_files(
     set: &WindowFiles,
+    named: &HashSet<usize>,
     homes: &HashSet<usize>,
     starts_question: bool,
     unread: &[super::fileset::Unread],
@@ -1185,18 +1215,27 @@ fn issues_of_files(
 ) -> Vec<Issue> {
     let mut source_failed: Vec<&str> = Vec::new();
     let mut remote_unavailable: Vec<&str> = Vec::new();
+    let (mut failed_again, mut unavailable_again) = (0, 0);
     for u in unread {
-        if !homes.contains(&u.file) {
+        if !named.contains(&u.file) {
             continue;
         }
+        let again = u64::from(!homes.contains(&u.file));
         match &u.reason {
-            UnreadReason::Failed(reason) => source_failed.push(reason),
-            UnreadReason::RemoteUnavailable(reason) => remote_unavailable.push(reason),
+            UnreadReason::Failed(reason) => {
+                source_failed.push(reason);
+                failed_again += again;
+            }
+            UnreadReason::RemoteUnavailable(reason) => {
+                remote_unavailable.push(reason);
+                unavailable_again += again;
+            }
         }
     }
     for (i, reason) in failed {
-        if homes.contains(i) {
+        if named.contains(i) {
             source_failed.push(reason);
+            failed_again += u64::from(!homes.contains(i));
         }
     }
 
@@ -1204,6 +1243,7 @@ fn issues_of_files(
     if let Some(first) = source_failed.first() {
         issues.push(Issue::SourceFailed {
             files: source_failed.len() as u64,
+            again: failed_again,
             detail: summary(first, source_failed.len()),
         });
     }
@@ -1215,6 +1255,7 @@ fn issues_of_files(
     if catalogs > 0 {
         issues.push(Issue::RemoteUnavailable {
             files: 0,
+            again: 0,
             detail: format!(
                 "{catalogs} catalog(s) of remote files could not be read; the files they list are unknown"
             ),
@@ -1223,6 +1264,7 @@ fn issues_of_files(
     if let Some(first) = remote_unavailable.first() {
         issues.push(Issue::RemoteUnavailable {
             files: remote_unavailable.len() as u64,
+            again: unavailable_again,
             detail: summary(first, remote_unavailable.len()),
         });
     }

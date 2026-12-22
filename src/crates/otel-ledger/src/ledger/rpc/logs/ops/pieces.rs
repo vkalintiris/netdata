@@ -15,8 +15,7 @@ use super::fileset::{
     FileSetError, FileSets, Opened, RemotePolicy, Unread, WindowFiles, not_downloaded,
 };
 
-/// The remote files a call reads by pieces at a time: with [`HELD_BYTES`],
-/// bounds what it holds.
+/// The remote files a call fetches pieces of in one round.
 pub(crate) const FILES_AT_ONCE: usize = 256;
 
 /// The first piece of a file: with it, most files need no other for a count
@@ -29,7 +28,8 @@ const GAP: usize = 64 << 10;
 
 /// The bytes a call may hold of the files that lack pieces: what they have, and
 /// what a round fetches. A file alone may exceed it, by half of its size at the
-/// most.
+/// most. Beside them a page keeps the pieces of the files that gave its rows,
+/// and a walk that counts those of the files whose matches it keeps.
 const HELD_BYTES: usize = 96 << 20;
 
 /// The rounds of pieces after which a file is read whole: each is a wait.
@@ -144,6 +144,15 @@ impl RemotePieces {
         let mut state = self.state();
         state.entries.extend(opened.by_pieces.drain(..));
         state.pins = std::mem::take(&mut opened.pins);
+        state.unavailable |= opened.unavailable;
+    }
+
+    /// How the call opens its next files when it asked for `remote`.
+    pub(crate) fn policy(&self, remote: RemotePolicy) -> RemotePolicy {
+        match remote {
+            RemotePolicy::Fetch if self.state().unavailable => RemotePolicy::Cached,
+            _ => remote,
+        }
     }
 
     /// What was opened is read. While a call waits for room in the cache it
@@ -249,6 +258,7 @@ impl RemotePieces {
                 }
                 state.unread.extend(opened.unread);
                 state.pins = opened.pins;
+                state.unavailable = opened.unavailable;
             }
             Err(e) => state.error = Some(e),
         }

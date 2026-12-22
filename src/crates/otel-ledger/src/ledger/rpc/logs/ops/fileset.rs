@@ -185,6 +185,8 @@ pub(crate) struct Opened {
     /// Keep the fetched remote files in the download cache: hold them
     /// until the files are read.
     pub(crate) pins: Vec<file_cache::CachedFile>,
+    /// The store did not answer: it is not worth asking again in this call.
+    pub(crate) unavailable: bool,
 }
 
 /// One attempt of [`FileSets::open`].
@@ -194,6 +196,7 @@ struct OpenOnce {
     retry: Vec<Unread>,
     by_pieces: Vec<(usize, CatalogEntry)>,
     pins: Vec<file_cache::CachedFile>,
+    unavailable: bool,
 }
 
 /// What [`FileSets::open`] does with the remote files a call took.
@@ -204,6 +207,8 @@ pub(crate) enum RemotePolicy {
     /// Those the download cache holds are read from it, the others by pieces,
     /// of which none is fetched yet ([`pieces::RemotePieces`]).
     Pieces,
+    /// The store did not answer this call: only those the download cache holds.
+    Cached,
     Skip,
 }
 
@@ -477,6 +482,7 @@ impl FileSets {
                 by_pieces,
                 gone: Vec::new(),
                 pins,
+                unavailable: first.unavailable,
             });
         }
 
@@ -535,6 +541,7 @@ impl FileSets {
             by_pieces,
             gone,
             pins,
+            unavailable: first.unavailable || second.unavailable,
         })
     }
 
@@ -608,6 +615,9 @@ impl FileSets {
                     Some(read) if remote == RemotePolicy::Pieces && !read.is_cached(entry) => {
                         by_pieces.insert(i, entry.clone());
                     }
+                    Some(read) if remote == RemotePolicy::Cached && !read.is_cached(entry) => {
+                        unread.push(not_downloaded(i));
+                    }
                     _ => remote_entries.push((i, entry.clone())),
                 },
                 Origin::Sealed { .. } => {}
@@ -637,8 +647,9 @@ impl FileSets {
 
         let mut fetched: HashMap<usize, (PathBuf, sfst::Summary)> = HashMap::new();
         let mut pins = Vec::new();
+        let mut unavailable = false;
         match (&self.remote, remote) {
-            (Some(read), RemotePolicy::Fetch | RemotePolicy::Pieces)
+            (Some(read), RemotePolicy::Fetch | RemotePolicy::Pieces | RemotePolicy::Cached)
                 if !remote_entries.is_empty() =>
             {
                 let entries: Vec<CatalogEntry> =
@@ -669,10 +680,12 @@ impl FileSets {
                                 Some(file) => {
                                     fetched.insert(*i, (file.path.clone(), file.summary.clone()));
                                 }
+                                None if fetch.unavailable => unread.push(not_downloaded(*i)),
                                 None => retry.push(not_downloaded(*i)),
                             }
                         }
                         pins = fetch.pins;
+                        unavailable = fetch.unavailable;
                     }
                     Some(Err(file_cache::CacheError::Cancelled)) => {}
                     Some(Err(file_cache::CacheError::TooLarge {
@@ -765,6 +778,7 @@ impl FileSets {
             retry,
             by_pieces: by_pieces.into_iter().collect(),
             pins,
+            unavailable,
         })
     }
 

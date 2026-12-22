@@ -1365,9 +1365,17 @@ pub(crate) struct RemainingWire {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum Issue {
     /// Files that could not be read. In `rows` also the files whose rows
-    /// could not be read once chosen for the page: their rows are left out,
-    /// and every page that would have held some of them names them.
-    SourceFailed { files: u64, detail: String },
+    /// could not be read once chosen for the page: their rows are left out.
+    /// Every call that lost something names the files it lost it with; another
+    /// call may have read them. `again` of them belong to another call of the
+    /// question, which names them too if it lost something: the others add up
+    /// over the calls.
+    SourceFailed {
+        files: u64,
+        #[serde(skip_serializing_if = "is_zero")]
+        again: u64,
+        detail: String,
+    },
     /// Records that matched but could not be attributed to a value of
     /// `key`, in the `section` of a `stats` answer (`timeline` or
     /// `values`): the same key can be in both, counted under different
@@ -1378,8 +1386,14 @@ pub(crate) enum Issue {
         records: u64,
         files: u64,
     },
-    /// Files that exist only in remote storage and were not fetched.
-    RemoteUnavailable { files: u64, detail: String },
+    /// Files that exist only in remote storage and were not fetched; `again` as
+    /// for `source_failed`.
+    RemoteUnavailable {
+        files: u64,
+        #[serde(skip_serializing_if = "is_zero")]
+        again: u64,
+        detail: String,
+    },
     /// A walk that ended at its budget.
     Budget { detail: String },
     /// The file of a `rows` anchor is gone (retention); the page continued
@@ -1394,6 +1408,10 @@ pub(crate) enum Issue {
         bytes: u64,
         detail: String,
     },
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// The answer to a call over the limit of calls in flight: no data.

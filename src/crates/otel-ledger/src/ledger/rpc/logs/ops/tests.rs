@@ -1532,14 +1532,17 @@ fn the_largest_fields_answer_fits_the_link() {
             issues: vec![
                 Issue::SourceFailed {
                     files: u64::MAX,
+                    again: 0,
                     detail: detail.clone(),
                 },
                 Issue::RemoteUnavailable {
                     files: u64::MAX,
+                    again: 0,
                     detail: detail.clone(),
                 },
                 Issue::RemoteUnavailable {
                     files: u64::MAX,
+                    again: 0,
                     detail: detail.clone(),
                 },
                 Issue::Budget { detail },
@@ -1587,6 +1590,7 @@ async fn fields_continues_a_question_part_by_part() {
             status["remaining"]["files"].as_u64().unwrap(),
             services,
             status["issues"].as_array().unwrap().len(),
+            status["issues"][0]["again"].as_u64(),
         ));
         if status["complete"] == true {
             assert!(status.get("next").is_none());
@@ -1600,10 +1604,14 @@ async fn fields_continues_a_question_part_by_part() {
     // Part 1: the WAL and the unnamed stream, down to cart's newest record.
     // Part 2: cart and the remote file (not fetched: one issue, plus the
     // budget). Part 3: checkout, and cart and the remote file again for
-    // their late records; the remote file is not reported a second time.
+    // their late records; the remote file is reported as named before.
     assert_eq!(
         parts,
-        vec![(30, 100, 3, 2, 1), (10, 30, 3, 1, 2), (0, 10, 0, 2, 0)]
+        vec![
+            (30, 100, 3, 2, 1, None),
+            (10, 30, 3, 1, 2, None),
+            (0, 10, 0, 2, 1, Some(1))
+        ]
     );
 }
 

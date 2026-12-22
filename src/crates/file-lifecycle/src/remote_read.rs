@@ -102,6 +102,9 @@ pub struct RemoteFetch {
     /// them until every file has been read; dropping them lets the cache
     /// evict the files.
     pub pins: Vec<CachedFile>,
+    /// Every download the fetch made ran out of its time: another object would
+    /// fare the same.
+    pub unavailable: bool,
 }
 
 /// Why [`RemoteRead::read_pieces`] failed.
@@ -245,6 +248,7 @@ impl<S: Storage> RemoteRead<S> {
             Some(downloads) => Arc::clone(downloads),
             None => Arc::new(Semaphore::new(1)),
         };
+        let (made, timed_out) = (AtomicUsize::new(0), AtomicUsize::new(0));
         let pins = self
             .cache
             .acquire_with(
@@ -255,14 +259,16 @@ impl<S: Storage> RemoteRead<S> {
                     // Captured by reference: `Storage` has no `Clone`
                     // bound, and the future lives only for this call.
                     let (storage, progress) = (&self.storage, &progress);
+                    let (made, timed_out) = (&made, &timed_out);
                     async move {
                         // Unreachable arm: the cache only invokes this closure
                         // for names this call planned, and all of them are in
                         // `objects`.
                         let result = match object {
-                            Some((key, size)) => download(storage, key, size).await,
+                            Some((key, size)) => download(storage, key, size, timed_out).await,
                             None => Err(anyhow::anyhow!("no remote key for cache entry")),
                         };
+                        made.fetch_add(1, Ordering::Relaxed);
                         progress.fetch_add(1, Ordering::Relaxed);
                         result
                     }
@@ -288,26 +294,37 @@ impl<S: Storage> RemoteRead<S> {
                 None => failed.push(entry.clone()),
             }
         }
+        let (made, timed_out) = (made.into_inner(), timed_out.into_inner());
         Ok(RemoteFetch {
             files,
             failed,
             pins,
+            unavailable: made > 0 && timed_out == made,
         })
     }
 }
 
 /// Download one object under its deadline. `size` is the catalog's declared
 /// size and only sets the deadline — the cache separately checks the
-/// returned byte count against `Want::size`.
-async fn download<S: Storage>(storage: &S, key: &str, size: u64) -> anyhow::Result<Vec<u8>> {
+/// returned byte count against `Want::size`. One that runs out of its time is
+/// counted in `timed_out`.
+async fn download<S: Storage>(
+    storage: &S,
+    key: &str,
+    size: u64,
+    timed_out: &AtomicUsize,
+) -> anyhow::Result<Vec<u8>> {
     let deadline = download_deadline(size);
     match tokio::time::timeout(deadline, storage.read(key)).await {
         Ok(Ok(bytes)) => Ok(bytes),
         Ok(Err(e)) => Err(read_error_to_anyhow(key, e)),
-        Err(_) => Err(anyhow::anyhow!(
-            "remote read of {key} timed out after {} s",
-            deadline.as_secs()
-        )),
+        Err(_) => {
+            timed_out.fetch_add(1, Ordering::Relaxed);
+            Err(anyhow::anyhow!(
+                "remote read of {key} timed out after {} s",
+                deadline.as_secs()
+            ))
+        }
     }
 }
 
