@@ -225,7 +225,7 @@ fn policy() -> String {
         ),
         entry(
             "ndsudo",
-            r#""user":"setuid","capabilities":["setuid","setgid"],"extra_fds":3"#,
+            r#""user":"setuid","capabilities":["setuid","setgid"],"extra_fds":2"#,
         ),
     ];
     format!(r#"{{"programs":{{{}}}}}"#, entries.join(","))
@@ -773,9 +773,7 @@ fn tegrastats(channel: &Channel) {
         .start(
             &request("ndsudo", &["tegrastats"]),
             [null.as_fd(), null.as_fd(), std::io::stderr().as_fd()],
-            // The last one is a workaround: ndsudo linked with musl refuses to run when it has only the other two,
-            // because close_unrelated() sees the EINVAL that strtol() sets for the entry "." of /proc/self/fd.
-            &[control.as_fd(), status.as_fd(), null.as_fd()],
+            &[control.as_fd(), status.as_fd()],
         )
         .unwrap();
     drop((control, status));

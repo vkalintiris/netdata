@@ -79,8 +79,8 @@ static bool close_unrelated(void) {
         return false;
     struct dirent *entry;
     bool ok = true;
-    errno = 0;
-    while ((entry = readdir(fds))) {
+    // Only readdir() may leave errno set: musl's strtol() sets it for "." and "..".
+    while ((errno = 0, entry = readdir(fds))) {
         char *end;
         long fd = strtol(entry->d_name, &end, 10);
         if (*end || fd <= STATUS_FD || fd > INT_MAX || fd == dirfd(fds))
@@ -89,7 +89,6 @@ static bool close_unrelated(void) {
             ok = false;
             break;
         }
-        errno = 0;
     }
     if (errno)
         ok = false;

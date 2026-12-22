@@ -4,7 +4,7 @@
 # Runs the privileged tests as root in a throwaway container.
 #
 # usage: run-privileged.sh DIR [IMAGE]
-#   DIR    holds an apps.plugin, apps_groups.conf and ndsudo from a static build
+#   DIR    holds an apps.plugin, apps_groups.conf and ndsudo from a static build of this tree
 #   IMAGE  defaults to debian:13
 #
 # TEST_BINARY names a test binary that is already built, such as the one of static-test-binary.sh, for images with an older C
