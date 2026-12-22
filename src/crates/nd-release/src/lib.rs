@@ -45,7 +45,7 @@ pub use document::{Document, DocumentError, Platform};
 pub use files::FileChange;
 pub use layout::{Layout, LayoutError, SignedDocument};
 pub use release::{BadReleaseId, Release, ReleaseError, ReleaseId, SelectError, Selection};
-pub use signature::{KeyError, KeyRing, SignatureError};
+pub use signature::{KeyError, KeyRing, MAX_SIZE as MAX_SIGNATURE_SIZE, SignatureError};
 pub use store::{Installed, Store, StoreError};
 pub use sys::IoError;
 pub use unpack::{EntryError, UnpackError};

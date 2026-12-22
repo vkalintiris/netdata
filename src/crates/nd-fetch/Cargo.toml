@@ -1,0 +1,46 @@
+[package]
+name = "nd-fetch"
+description = "Downloads releases of the Netdata Agent from OCI registries, in a process without privileges"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+base64 = "0.23"
+httpdate = "1"
+nd-release = { path = "../nd-release" }
+oci-spec = { version = "0.10", default-features = false, features = ["image"] }
+percent-encoding = "2.3"
+rustix = { version = "1", features = ["event", "net", "pipe", "process", "thread", "try_close"] }
+# Not from the workspace, whose features include the ring provider.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-native-certs = "0.8"
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+sha2 = "0.11"
+thiserror = { workspace = true }
+# 3.6 needs a later rustls than the other plugins of this workspace are locked to.
+ureq = { version = "3.5.2", default-features = false, features = ["rustls-no-provider"] }
+
+[dev-dependencies]
+nd-release = { path = "../nd-release", features = ["builder"] }
+pgp = { version = "0.23", default-features = false }
+proptest = { workspace = true }
+rand = "0.10"
+rcgen = { workspace = true }
+tempfile = { workspace = true }
+
+# Needs a registry in a container: see tests/run-registry.sh.
+[[test]]
+name = "registry"
+harness = false
+
+# Runs as root in a container: see tests/run-privileged.sh.
+[[test]]
+name = "privileged"
+harness = false

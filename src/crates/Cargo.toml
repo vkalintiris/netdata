@@ -52,6 +52,9 @@ members = [
 
     # Signed releases of the Agent: verification, unpacking and the store on disk.
     "nd-release",
+
+    # Downloads those releases without privileges.
+    "nd-fetch",
 ]
 
 [workspace.package]
