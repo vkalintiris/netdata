@@ -4,7 +4,7 @@
 //!
 //! Runs in a container, see run-privileged.sh, which provides the small file systems.
 
-use nd_release::builder::{Builder, sign};
+use nd_release::builder::{Builder, sign, steps};
 use nd_release::document::{Artifact, Component, Document, FORMAT, Install, TYPE};
 use nd_release::*;
 use pgp::composed::{KeyType, SecretKeyParamsBuilder, SignedSecretKey};
@@ -363,7 +363,49 @@ fn a_release_in_the_image_cannot_be_removed(context: &Context, _: &Path) {
 
 type Test = fn(&Context, &Path);
 
-const TESTS: [(&str, Test); 6] = [
+/// The static build runs as root, and so does its check that the Agent runs.
+fn what_a_build_as_root_leaves_is_refused(_: &Context, temp: &Path) {
+    let tree = temp.join("tree");
+    fs::create_dir(&tree).unwrap();
+    let definition = temp.join("components.json");
+    let text = r#"{
+        "minimum_manager": "v2.14.0", "oldest_rollback": "v2.14.0",
+        "platforms": { "linux/amd64": { "absent": [] } },
+        "components": { "agent": { "description": "Agent", "install": "required",
+            "files": ["capable", "foreign", "usr/lib/netdata/nd-manager/policy.json"] } }
+    }"#;
+    fs::write(&definition, text).unwrap();
+    let policy = tree.join("usr/lib/netdata/nd-manager/policy.json");
+    fs::create_dir_all(policy.parent().unwrap()).unwrap();
+    fs::write(policy, r#"{ "programs": {} }"#).unwrap();
+    let (capable, foreign) = (tree.join("capable"), tree.join("foreign"));
+    fs::write(&capable, "").unwrap();
+    fs::write(&foreign, "").unwrap();
+    let archive = |out: &str| {
+        let platform = "linux/amd64".to_owned().try_into().unwrap();
+        let version = "v2.14.0".parse().unwrap();
+        let out = temp.join(out);
+        steps::archive(&tree, &platform, version, &definition, 1, 1, &out)
+    };
+    archive("plain").unwrap();
+
+    // Version 2, cap_net_raw=ep.
+    let mut capability = [0; 20];
+    capability[..8].copy_from_slice(&[1, 0, 0, 2, 0, 0x20, 0, 0]);
+    let flags = rustix::fs::XattrFlags::empty();
+    rustix::fs::setxattr(&capable, "security.capability", &capability, flags).unwrap();
+    chown(&foreign, Some(NOBODY), None).unwrap();
+    let error = archive("changed").unwrap_err().to_string();
+    assert_eq!(error.lines().count(), 3, "{error}");
+    assert!(error.contains("capable: file capabilities"), "{error}");
+    assert!(
+        error.contains("foreign: it belongs to uid 65534"),
+        "{error}"
+    );
+    assert!(!temp.join("changed").exists());
+}
+
+const TESTS: [(&str, Test); 7] = [
     ("files_belong_to_root", files_belong_to_root),
     (
         "owners_in_an_archive_are_ignored",
@@ -376,7 +418,12 @@ const TESTS: [(&str, Test); 6] = [
     ),
     ("a_small_disk_is_noticed", a_small_disk_is_noticed),
     ("a_full_disk_can_be_cleared", a_full_disk_can_be_cleared),
+    (
+        "what_a_build_as_root_leaves_is_refused",
+        what_a_build_as_root_leaves_is_refused,
+    ),
 ];
+
 fn main() {
     if !rustix::process::geteuid().is_root() {
         println!("privileged: not run, needs root; use nd-release/tests/run-privileged.sh");

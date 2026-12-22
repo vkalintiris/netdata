@@ -1,0 +1,263 @@
+{
+  "minimum_manager": "v2.13.0-724-nightly",
+  "oldest_rollback": "v2.13.0-724-nightly",
+  "platforms": {
+    "linux/amd64": { "absent": [] },
+    "linux/arm64": {
+      "absent": [
+        "usr/lib/netdata/conf.d/ebpf.d.conf",
+        "usr/lib/netdata/conf.d/ebpf.d/",
+        "usr/libexec/netdata/plugins.d/ebpf-go.plugin",
+        "usr/libexec/netdata/plugins.d/ebpf.d/",
+        "usr/libexec/netdata/plugins.d/ebpf.plugin"
+      ]
+    },
+    "linux/arm/v7": {
+      "absent": [
+        "usr/lib/netdata/conf.d/ebpf.d.conf",
+        "usr/lib/netdata/conf.d/ebpf.d/",
+        "usr/libexec/netdata/plugins.d/ebpf-go.plugin",
+        "usr/libexec/netdata/plugins.d/ebpf.d/",
+        "usr/libexec/netdata/plugins.d/ebpf.plugin",
+        "usr/sbin/topology-ip-intel-downloader"
+      ]
+    },
+    "linux/arm/v6": {
+      "absent": [
+        "usr/lib/netdata/conf.d/ebpf.d.conf",
+        "usr/lib/netdata/conf.d/ebpf.d/",
+        "usr/lib/netdata/conf.d/netflow.yaml",
+        "usr/lib/netdata/conf.d/otel.d/",
+        "usr/lib/netdata/conf.d/otel.yaml",
+        "usr/lib/netdata/conf.d/topology-ip-intel.yaml",
+        "usr/libexec/netdata/plugins.d/ebpf-go.plugin",
+        "usr/libexec/netdata/plugins.d/ebpf.d/",
+        "usr/libexec/netdata/plugins.d/ebpf.plugin",
+        "usr/libexec/netdata/plugins.d/netflow-plugin",
+        "usr/libexec/netdata/plugins.d/otel-plugin",
+        "usr/libexec/netdata/plugins.d/systemd-journal.plugin",
+        "usr/sbin/topology-ip-intel-downloader"
+      ]
+    }
+  },
+  "components": {
+    "netdata": {
+      "description": "The Netdata Agent: database, alerts, streaming, API and the helpers of all plugins",
+      "install": "required",
+      "files": [
+        "bin/bash",
+        "bin/curl",
+        "usr/lib/netdata/conf.d/exporting.conf",
+        "usr/lib/netdata/conf.d/health.d/",
+        "usr/lib/netdata/conf.d/health_alarm_notify.conf",
+        "usr/lib/netdata/conf.d/health_email_recipients.conf",
+        "usr/lib/netdata/conf.d/log2journal.d/",
+        "usr/lib/netdata/conf.d/netdata.conf",
+        "usr/lib/netdata/conf.d/schema.d/",
+        "usr/lib/netdata/conf.d/statsd.d/",
+        "usr/lib/netdata/conf.d/stream.conf",
+        "usr/lib/netdata/conf.d/vnodes/",
+        "usr/lib/netdata/nd-manager/policy.json",
+        "usr/libexec/netdata/plugins.d/alarm-notify.sh",
+        "usr/libexec/netdata/plugins.d/cgroup-name",
+        "usr/libexec/netdata/plugins.d/cgroup-network",
+        "usr/libexec/netdata/plugins.d/cgroup-network-helper.sh",
+        "usr/libexec/netdata/plugins.d/get-kubernetes-labels.sh",
+        "usr/libexec/netdata/plugins.d/local-listeners",
+        "usr/libexec/netdata/plugins.d/loopsleepms.sh.inc",
+        "usr/libexec/netdata/plugins.d/ndsudo",
+        "usr/libexec/netdata/plugins.d/system-info.sh",
+        "usr/libexec/netdata/plugins.d/tc-qos-helper.sh",
+        "usr/sbin/log2journal",
+        "usr/sbin/nd-run",
+        "usr/sbin/netdata",
+        "usr/sbin/netdata-claim.sh",
+        "usr/sbin/netdata-support-bundle",
+        "usr/sbin/netdatacli",
+        "usr/sbin/systemd-cat-native",
+        "usr/share/netdata/build-info-cmake-cache.gz",
+        "usr/share/netdata/ssl/ca-certificates.crt",
+        "usr/share/netdata/web/netdata-swagger.json",
+        "usr/share/netdata/web/netdata-swagger.yaml"
+      ]
+    },
+    "dashboard": {
+      "description": "The local dashboard, which needs no internet access",
+      "install": "default",
+      "files": ["usr/share/netdata/web/"]
+    },
+    "apps": {
+      "description": "Metrics and the Processes function per application, user and group",
+      "install": "default",
+      "files": [
+        "usr/lib/netdata/conf.d/apps_groups.conf",
+        "usr/libexec/netdata/plugins.d/apps.plugin"
+      ]
+    },
+    "chartsd": {
+      "description": "Collectors written in shell: Libreswan and OpenSIPS",
+      "install": { "detected": [{ "command": "ipsec" }, { "command": "opensipsctl" }] },
+      "files": [
+        "usr/lib/netdata/conf.d/charts.d.conf",
+        "usr/lib/netdata/conf.d/charts.d/",
+        "usr/libexec/netdata/charts.d/",
+        "usr/libexec/netdata/plugins.d/charts.d.dryrun-helper.sh",
+        "usr/libexec/netdata/plugins.d/charts.d.plugin"
+      ]
+    },
+    "pythond": {
+      "description": "Collectors written in Python, which run with the Python 3 of the system",
+      "install": { "detected": [{ "command": "python3" }] },
+      "files": [
+        "usr/lib/netdata/conf.d/python.d.conf",
+        "usr/lib/netdata/conf.d/python.d/",
+        "usr/libexec/netdata/plugins.d/python.d.plugin",
+        "usr/libexec/netdata/python.d/"
+      ]
+    },
+    "go": {
+      "description": "Collectors for databases, web servers, containers, network devices and other applications",
+      "install": "default",
+      "files": [
+        "usr/lib/netdata/conf.d/go.d.conf",
+        "usr/lib/netdata/conf.d/go.d/",
+        "usr/libexec/netdata/plugins.d/go.d.plugin",
+        "usr/libexec/netdata/plugins.d/snmp-trap-profile-gen",
+        "usr/sbin/nd-mcp"
+      ]
+    },
+    "debugfs": {
+      "description": "Kernel metrics from debugfs, hardware sensors and power usage",
+      "install": "default",
+      "files": [
+        "usr/lib/netdata/conf.d/sensors3.conf",
+        "usr/libexec/netdata/plugins.d/debugfs.plugin"
+      ]
+    },
+    "slabinfo": {
+      "description": "Kernel slab allocator metrics, off until netdata.conf turns them on",
+      "install": "default",
+      "files": ["usr/libexec/netdata/plugins.d/slabinfo.plugin"]
+    },
+    "perf": {
+      "description": "Hardware performance counters of the processors, off until netdata.conf turns them on",
+      "install": "default",
+      "files": ["usr/libexec/netdata/plugins.d/perf.plugin"]
+    },
+    "nfacct": {
+      "description": "Netfilter accounting objects and connection tracking metrics",
+      "install": "default",
+      "files": ["usr/libexec/netdata/plugins.d/nfacct.plugin"]
+    },
+    "ebpf": {
+      "description": "Kernel metrics per application and cgroup, collected with eBPF",
+      "install": "default",
+      "files": [
+        "usr/lib/netdata/conf.d/ebpf.d.conf",
+        "usr/lib/netdata/conf.d/ebpf.d/",
+        "usr/libexec/netdata/plugins.d/ebpf-go.plugin",
+        "usr/libexec/netdata/plugins.d/ebpf.plugin"
+      ]
+    },
+    "ebpf-code-legacy": {
+      "description": "eBPF programs for kernels without BTF type information",
+      "install": "default",
+      "requires": ["ebpf"],
+      "files": ["usr/libexec/netdata/plugins.d/ebpf.d/"]
+    },
+    "systemd-journal": {
+      "description": "Exploration of the systemd journal",
+      "install": { "detected": [{ "path": "/run/log/journal" }, { "path": "/var/log/journal" }] },
+      "files": ["usr/libexec/netdata/plugins.d/systemd-journal.plugin"]
+    },
+    "network-viewer": {
+      "description": "The network connections of all processes and containers",
+      "install": "default",
+      "files": ["usr/libexec/netdata/plugins.d/network-viewer.plugin"]
+    },
+    "scripts": {
+      "description": "Nagios plugins and custom scripts as collectors",
+      "install": "default",
+      "files": [
+        "usr/lib/netdata/conf.d/scripts.d.conf",
+        "usr/lib/netdata/conf.d/scripts.d/",
+        "usr/libexec/netdata/plugins.d/scripts.d.plugin"
+      ]
+    },
+    "otel": {
+      "description": "Receives and stores OpenTelemetry metrics, logs and traces",
+      "install": "default",
+      "files": [
+        "usr/lib/netdata/conf.d/otel.d/",
+        "usr/lib/netdata/conf.d/otel.yaml",
+        "usr/libexec/netdata/plugins.d/otel-plugin"
+      ]
+    },
+    "otelcol": {
+      "description": "Runs pipelines of the OpenTelemetry Collector",
+      "install": "default",
+      "files": [
+        "usr/lib/netdata/conf.d/otelcol.conf",
+        "usr/lib/netdata/conf.d/otelcol/",
+        "usr/libexec/netdata/plugins.d/netdata-otelcol",
+        "usr/libexec/netdata/plugins.d/otelcol.plugin"
+      ]
+    },
+    "dem": {
+      "description": "Digital experience monitoring: real users and synthetic checks (experimental)",
+      "install": "default",
+      "requires": ["ip-intel-data"],
+      "files": [
+        "usr/lib/netdata/conf.d/dem.conf",
+        "usr/lib/netdata/conf.d/dem/",
+        "usr/libexec/netdata/netdata-dem-runtime.sh",
+        "usr/libexec/netdata/plugins.d/dem.plugin"
+      ]
+    },
+    "wmi": {
+      "description": "Metrics of Windows systems without an agent, over WMI",
+      "install": "default",
+      "files": [
+        "usr/lib/netdata/conf.d/wmi.conf",
+        "usr/lib/netdata/conf.d/wmi/",
+        "usr/libexec/netdata/plugins.d/wmi.plugin"
+      ]
+    },
+    "ha": {
+      "description": "Shares collection jobs between several Agents (experimental)",
+      "install": "default",
+      "files": [
+        "usr/lib/netdata/conf.d/ha.conf",
+        "usr/lib/netdata/conf.d/ha/",
+        "usr/libexec/netdata/plugins.d/ha.plugin"
+      ]
+    },
+    "ipmi": {
+      "description": "Hardware sensors of local and remote systems over IPMI",
+      "install": {
+        "detected": [{ "path": "/dev/ipmi0" }, { "path": "/dev/ipmi/0" }, { "path": "/dev/ipmidev/0" }]
+      },
+      "files": [
+        "usr/lib/netdata/conf.d/ipmi.conf",
+        "usr/lib/netdata/conf.d/ipmi/",
+        "usr/libexec/netdata/plugins.d/ipmi.plugin"
+      ]
+    },
+    "netflow": {
+      "description": "Receives, stores and analyzes NetFlow, IPFIX and sFlow",
+      "install": "manual",
+      "requires": ["ip-intel-data"],
+      "files": [
+        "usr/lib/netdata/conf.d/netflow.yaml",
+        "usr/lib/netdata/conf.d/topology-ip-intel.yaml",
+        "usr/libexec/netdata/plugins.d/netflow-plugin",
+        "usr/sbin/topology-ip-intel-downloader"
+      ]
+    },
+    "ip-intel-data": {
+      "description": "Databases of the networks and countries of IP addresses, for netflow and dem",
+      "install": "manual",
+      "files": ["usr/share/netdata/topology-ip-intel/"]
+    }
+  }
+}

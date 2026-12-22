@@ -3,6 +3,13 @@
 //! Creates releases, for the build system and for tests.
 //!
 //! The same files give the same archives: entries are sorted, and owners and dates are left out.
+//!
+//! [`Builder`] makes a release of any files. The build system uses it through the `steps` module and the program
+//! `nd-build-release`, which know what a release of Netdata consists of.
+
+mod definition;
+pub mod steps;
+mod tree;
 
 use crate::digest::Digest;
 use crate::document::{Artifact, Document, DocumentError, Platform};
@@ -28,7 +35,7 @@ use std::path::{Path, PathBuf};
 use tar::{EntryType, Header};
 
 /// Archives are made once and unpacked everywhere, so this is close to the best that the window allows.
-const LEVEL: i32 = 19;
+pub const LEVEL: i32 = 19;
 
 #[derive(Debug, thiserror::Error)]
 pub enum BuildError {
@@ -42,6 +49,23 @@ pub enum BuildError {
     Oci(#[from] OciSpecError),
     #[error("cannot sign: {0}")]
     Sign(String),
+    #[error("{0}")]
+    Refused(String),
+    #[error("{what}:{}", list(.problems))]
+    Problems { what: String, problems: Vec<String> },
+}
+
+fn list(problems: &[String]) -> String {
+    /// A tree of the wrong kind can have thousands.
+    const MOST: usize = 50;
+    let mut text = String::new();
+    for problem in problems.iter().take(MOST) {
+        text += &format!("\n  {problem}");
+    }
+    if problems.len() > MOST {
+        text += &format!("\n  and {} more", problems.len() - MOST);
+    }
+    text
 }
 
 type Result<T> = std::result::Result<T, BuildError>;
@@ -64,7 +88,7 @@ impl Builder {
 
     /// Packs a directory as a component for one platform. The result belongs into the release document.
     pub fn component(&mut self, name: &str, platform: &Platform, tree: &Path) -> Result<Artifact> {
-        let (archive, unpacked_size, entries) = pack(tree)?;
+        let (archive, unpacked_size, entries) = pack(tree, &walk(tree)?, LEVEL)?;
         self.archive(name, platform, &archive, unpacked_size, entries)
     }
 
@@ -194,14 +218,14 @@ pub fn sign(key: &SignedSecretKey, data: &[u8]) -> Result<Vec<u8>> {
     sign().map_err(|e: pgp::errors::Error| BuildError::Sign(e.to_string()))
 }
 
-/// The compressed archive, the size of its files, and the number of its entries.
-fn pack(tree: &Path) -> Result<(Vec<u8>, u64, u64)> {
-    let mut encoder = zstd::Encoder::new(Vec::new(), LEVEL)?;
+/// Packs these entries of a directory, which must be sorted. Returns the compressed archive, the size of its files, and
+/// the number of its entries.
+fn pack(tree: &Path, names: &[PathBuf], level: i32) -> Result<(Vec<u8>, u64, u64)> {
+    let mut encoder = zstd::Encoder::new(Vec::new(), level)?;
     encoder.window_log(WINDOW_LOG)?;
     let mut archive = tar::Builder::new(encoder);
     let mut size = 0;
-    let names = walk(tree)?;
-    for name in &names {
+    for name in names {
         let path = tree.join(name);
         let meta = path.symlink_metadata()?;
         let refuse = |reason: &str| BuildError::File {
@@ -299,14 +323,16 @@ mod tests {
         let old = File::options().write(true).open(&two.1).unwrap();
         old.set_modified(SystemTime::UNIX_EPOCH).unwrap();
         fs::set_permissions(&two.1, PermissionsExt::from_mode(0o600)).unwrap();
-        let packed = pack(one.0.path()).unwrap();
+        let pack = |tree: &Path| pack(tree, &walk(tree).unwrap(), LEVEL).unwrap();
+        let packed = pack(one.0.path());
         assert_eq!((packed.1, packed.2), (1, 3));
-        assert_eq!(packed, pack(two.0.path()).unwrap());
+        assert_eq!(packed, pack(two.0.path()));
     }
 
     #[test]
     fn what_no_store_accepts_is_not_packed() {
         let temp = tempfile::tempdir().unwrap();
+        let pack = |tree: &Path| pack(tree, &walk(tree).unwrap(), LEVEL);
         let refused = |reason: &str| match pack(temp.path()) {
             Err(BuildError::File { reason: r, .. }) => assert!(r.contains(reason), "{r}"),
             other => panic!("{other:?}"),

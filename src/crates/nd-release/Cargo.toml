@@ -12,9 +12,10 @@ workspace = true
 
 [features]
 # Creates and signs releases, for the build system and for tests. The manager does not need it.
-builder = ["dep:rand"]
+builder = ["dep:clap", "dep:rand"]
 
 [dependencies]
+clap = { workspace = true, optional = true }
 oci-spec = { version = "0.10", default-features = false, features = ["image"] }
 pgp = { version = "0.23", default-features = false }
 rand = { version = "0.10", optional = true }
@@ -25,6 +26,10 @@ sha2 = "0.11"
 tar = { version = "0.4.47", default-features = false }
 thiserror = { workspace = true }
 zstd = { workspace = true }
+
+[[bin]]
+name = "nd-build-release"
+required-features = ["builder"]
 
 [dev-dependencies]
 proptest = { workspace = true }

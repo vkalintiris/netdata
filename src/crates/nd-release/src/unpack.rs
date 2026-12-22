@@ -378,7 +378,7 @@ fn copy(
 }
 
 /// The parts of a path, if it is one that can be read in only one way.
-fn split(path: &[u8], directory: bool) -> Option<Vec<&str>> {
+pub(crate) fn split(path: &[u8], directory: bool) -> Option<Vec<&str>> {
     let path = std::str::from_utf8(path).ok()?;
     let path = if directory {
         path.strip_suffix('/').unwrap_or(path)
@@ -394,7 +394,7 @@ fn split(path: &[u8], directory: bool) -> Option<Vec<&str>> {
 ///
 /// `..` may only come first. There it climbs real directories, whose number is known. After a name it would climb from
 /// wherever that name leads, if it is a link: `a/b/c -> ../../x` makes `a/b/c/../..` a place above the tree.
-fn stays_inside(target: &[u8], depth: usize) -> bool {
+pub(crate) fn stays_inside(target: &[u8], depth: usize) -> bool {
     let Ok(target) = std::str::from_utf8(target) else {
         return false;
     };

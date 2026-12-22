@@ -1,0 +1,95 @@
+# Releases as OCI artifacts
+
+`nd-build-release` turns installed trees of the Netdata Agent into one signed release for all platforms.
+`components.json` says which files belong to which component, and `release-tree.sh` prepares the tree of a static build.
+JSON has no comments, so this file explains `components.json`: change the two together.
+
+## Build a release
+
+The program is part of `src/crates/nd-release` and no package ships it:
+
+```sh
+cargo build --release --locked --manifest-path src/crates/Cargo.toml -p nd-release --features builder --bin nd-build-release
+```
+
+On each platform, after the static build and as the user who made it:
+
+```sh
+packaging/oci/release-tree.sh /opt/netdata src/crates/nd-manager/policy.json tree
+nd-build-release archive --tree tree --platform linux/amd64 --version v2.14.0 --out linux-amd64
+```
+
+Then in one place, with the directories of all platforms:
+
+```sh
+nd-build-release combine --created "${BUILD_STARTED}" --out release.json linux-*
+gpg --local-user "${FINGERPRINT}" --output release.json.sig --detach-sign release.json
+nd-build-release finish --document release.json --signature release.json.sig --public-key key.asc \
+  --fingerprint "${FINGERPRINT}" --out release --archive release.tar linux-*
+```
+
+- All steps need the same commit: the definition is part of what they compare.
+- `--created` orders builds of the same version, so take the start of the pipeline, the same in a repeated job.
+- The signature must be binary, over the bytes of the file, and made by the primary key.
+- `finish` installs every platform from its result into a temporary directory next to `--out`, which must be on a file
+  system with space for one unpacked platform, about 1.5 GB.
+- The same input gives the same bytes. Only signatures differ.
+- An output that exists is an error, and a step that fails removes what it wrote.
+- `--partial` accepts missing platforms and `--secret-key` signs without gpg. Both are for tests.
+
+## Rules of `components.json`
+
+- `files` has files and directories. A directory ends with `/` and stands for all it holds. The longest entry for a file
+  wins, so `netdata` has two files in a directory of `dashboard`.
+- A file without a component is an error, and so is an entry without a file. This is how a new plugin gets noticed.
+  Never list `plugins.d/`, `conf.d/` or `usr/sbin/` as a directory: nothing in them would be noticed any more.
+- `absent` has the entries that a platform is built without. If one is there after all, that is an error too. A
+  component whose entries are all absent does not exist on that platform.
+- Every program in the policy of `nd-manager` must be an entry by its full name. It must be in the tree, or `absent`.
+- `install` is `required`, `default`, `manual` or `detected`, which has a list of paths and commands: any one is enough.
+- `requires` is for what a component cannot do without. It is installed along, whatever its own `install` says.
+- `minimum_manager` is the oldest `netdata` package that can run the release. Raise it with every change of the policy or
+  of the document that older managers do not know.
+- `oldest_rollback` is the oldest version that can still read the databases after this release has run. Raise it when
+  their format changes. Until the first release, both are only placeholders.
+
+## Components
+
+They are the native packages of today, without `netdata-` and `netdata-plugin-`, so that an installation with packages can
+be converted by name. What the main package depends on or recommends is `default`, and what it suggests is `detected`.
+These differ, or need a reason:
+
+| Component | Reason |
+|---|---|
+| `netdata` | Has what static builds have for systems that lack it: `bin/bash`, `bin/curl` and the CA certificates. `bin/` comes first in `PATH`, so nothing else belongs there. Also has the API description from the directory of the dashboard, because the Agent does not start if that directory is missing |
+| `chartsd` | Detected by `ipsec` and `opensipsctl`, which its two collectors need. A user with own `charts.d` modules has to ask for it |
+| `pythond` | Detected by `python3`: it uses the Python of the system |
+| `systemd-journal` | Detected by the two directories that journald uses |
+| `ipmi` | Detected by the devices of a local BMC. For remote ones a user has to ask for it |
+| `nfacct` | Default: it also shows connection tracking, for which there is nothing to detect |
+| `netflow` | Manual: no package pulls it in today |
+| `ip-intel-data` | Manual, but `dem` is a default and requires it, as its package does |
+
+`debugfs` has `sensors3.conf` and `go` has `nd-mcp`, as in DEB packages. RPM packages have them elsewhere.
+
+## What releases do not have
+
+| | Today in | Reason |
+|---|---|---|
+| `xenstat`, `freeipmi`, `cups`, `systemd-units`, `ibm`, the MongoDB exporter | Native packages only | They need libraries that static builds do not have. `ipmi` replaces `freeipmi` |
+| `statsd` plugin, `ebpf-dev` | Nothing, off by default | |
+| Units, init scripts, logrotate, updater, uninstaller | Both | The `netdata` package and `nd-manager` do this |
+| `/etc/netdata` with `edit-config`, `/var` | Both | Configuration and state are not part of a release |
+| Documentation of bash, `bashbug` | Static builds | Nobody needs it |
+
+eBPF is built only for x86_64. ARMv7 lacks `topology-ip-intel-downloader`, and ARMv6 also lacks `systemd-journal`, `otel`
+and `netflow`.
+
+## What a tree must be like
+
+`nd-build-release archive` checks what clients would refuse or lose: files of other kinds, setuid bits, file capabilities,
+files of another owner than the tree itself, links that are absolute, broken or leave the tree, names that do not fit,
+programs for another processor, scripts for an interpreter that systems may lack, and `etc`, `var` and `run`.
+
+It cannot see paths that were compiled in. A build with the prefix `/opt/netdata` looks there for its configuration, state
+and certificates, so releases need a build with the prefix `/`.
