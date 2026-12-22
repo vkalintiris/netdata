@@ -23,6 +23,7 @@ path = "src/lib.rs"
 anyhow = { workspace = true }
 otel-bridge = { workspace = true }
 chrono = { workspace = true }
+fastrand = { workspace = true }
 ferryboat = { workspace = true }
 file-cache = { workspace = true }
 file-registry = { workspace = true }

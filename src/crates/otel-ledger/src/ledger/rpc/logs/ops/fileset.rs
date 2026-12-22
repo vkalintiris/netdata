@@ -60,8 +60,13 @@ const DOWNLOADS_AT_ONCE: usize = 4;
 /// two such calls could wait for each other's room for ever.
 const FETCH_WHILE_HOLDING: Duration = Duration::from_secs(30);
 
-/// What an answer says of a remote file that could not be read from the store.
-pub(super) const DOWNLOAD_FAILED: &str = "the download failed";
+/// The remote file `file` as one that could not be read from the store.
+pub(super) fn not_downloaded(file: usize) -> Unread {
+    Unread {
+        file,
+        reason: UnreadReason::RemoteUnavailable("the download failed".to_string()),
+    }
+}
 
 /// Which part of a stream a condition is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -664,12 +669,7 @@ impl FileSets {
                                 Some(file) => {
                                     fetched.insert(*i, (file.path.clone(), file.summary.clone()));
                                 }
-                                None => retry.push(Unread {
-                                    file: *i,
-                                    reason: UnreadReason::RemoteUnavailable(
-                                        DOWNLOAD_FAILED.to_string(),
-                                    ),
-                                }),
+                                None => retry.push(not_downloaded(*i)),
                             }
                         }
                         pins = fetch.pins;

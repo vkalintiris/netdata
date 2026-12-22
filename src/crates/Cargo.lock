@@ -1112,6 +1112,7 @@ dependencies = [
  "bytesize",
  "chrono",
  "chunk-file",
+ "fastrand",
  "ferryboat",
  "file-cache",
  "file-registry",

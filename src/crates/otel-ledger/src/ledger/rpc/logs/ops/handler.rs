@@ -612,6 +612,8 @@ impl LogsOpsHandler {
         let mut unread = Vec::new();
         // The files that turned out to need much of their bytes.
         let mut whole = Vec::new();
+        // Once the store does not answer, the call asks it for nothing more.
+        let mut unavailable = false;
         let done = ctx.progress.done_counter();
         for batch in self.file_sets.batches(&set, &selection.taken, remote) {
             let opened = self
@@ -625,22 +627,27 @@ impl LogsOpsHandler {
 
             let mut waiting = std::collections::VecDeque::from(opened.pieces);
             while !waiting.is_empty() {
-                let (fetched, failed) = self
+                if unavailable {
+                    unread.extend(waiting.drain(..).map(|file| file.unread()));
+                    break;
+                }
+                let round = self
                     .file_sets
                     .fetch_round(&mut waiting, &ctx.cancellation)
                     .await;
                 if ctx.cancellation.is_cancelled() {
                     return Err(handler_error(sfsq::logs::StatsError::Cancelled));
                 }
-                unread.extend(failed);
-                let mut sources = Vec::with_capacity(fetched.len());
-                for file in &fetched {
+                unread.extend(round.unread);
+                unavailable = round.unavailable;
+                let mut sources = Vec::with_capacity(round.files.len());
+                for file in &round.files {
                     sources.push((file.file, file.source(&set)));
                 }
                 let lacking;
                 (run, lacking) = count(run, sources, Vec::new(), ctx, &place).await?;
                 let lacking: std::collections::HashSet<usize> = lacking.into_iter().collect();
-                for mut file in fetched {
+                for mut file in round.files {
                     if !lacking.contains(&file.file) {
                         continue;
                     }
@@ -652,6 +659,9 @@ impl LogsOpsHandler {
                 }
             }
             done.fetch_add(batch.len(), std::sync::atomic::Ordering::Relaxed);
+        }
+        if unavailable {
+            unread.extend(whole.drain(..).map(super::fileset::not_downloaded));
         }
         if !whole.is_empty() {
             for batch in self.file_sets.batches(&set, &whole, RemotePolicy::Fetch) {
