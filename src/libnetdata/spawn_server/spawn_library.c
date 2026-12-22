@@ -75,6 +75,11 @@ const char **arguments_split(const char *line, bool *shell_syntax) {
         }
 
         bool word_start = !in_word;
+        if(word_start && *s == '#') { // a comment, up to the end of the line
+            while(s[1] && s[1] != '\n') s++;
+            continue;
+        }
+
         if(word_start) {
             words[count++] = d;
             in_word = true;
@@ -88,8 +93,8 @@ const char **arguments_split(const char *line, bool *shell_syntax) {
         // Within double quotes, a backslash escapes only these characters.
         if(*s == '\\' && s[1] && quote != '\'' && (!quote || strchr("$`\"\\", s[1])))
             s++;
-        else if((!quote && strchr("$`|&;<>()*?[", *s)) || (quote == '"' && strchr("$`", *s)) ||
-                (word_start && !quote && strchr("#~", *s)))
+        else if((!quote && strchr("$`|&;<>()*?[{", *s)) || (quote == '"' && strchr("$`", *s)) ||
+                (word_start && !quote && *s == '~'))
             *shell_syntax = true;
 
         *d++ = *s;

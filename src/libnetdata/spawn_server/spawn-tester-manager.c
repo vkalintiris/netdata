@@ -583,6 +583,53 @@ static void client_manager_dies(void) {
     require(now_monotonic_usec() - began < 4 * USEC_PER_SEC);
 }
 
+static size_t count_fds(void) {
+    size_t n = 0;
+    for(int fd = 0; fd < 1024 ;fd++) n += fcntl(fd, F_GETFD) != -1;
+    return n;
+}
+
+static void client_descriptors(void) {
+    require(spawn_popen_wait(start("exit 0")) == 0);
+    size_t before = count_fds();
+    char byte;
+
+    for(size_t i = 0; i < 20 ;i++) {
+        require(!spawn_popen_run_managed("refused.plugin", ""));
+        require(!spawn_popen_run_managed("good.plugin", "'"));
+        require(spawn_popen_kill(start("cat"), 0) >= -1);
+
+        POPEN_INSTANCE *pi = start("exit 0");
+        for(int fd = 5; fd < 1024 ;fd++) { // the test itself opened the lower ones
+            int flags = fcntl(fd, F_GETFD);
+            require(flags == -1 || flags & FD_CLOEXEC);
+        }
+        // Once the program is gone, no copy of its pipe ends may be left with us.
+        struct pollfd pfd = { .fd = spawn_popen_read_fd(pi), .events = POLLIN };
+        require(poll(&pfd, 1, 5000) == 1 && read(pfd.fd, &byte, 1) == 0);
+        require(write(spawn_popen_write_fd(pi), "x", 1) == -1 && errno == EPIPE);
+        require(spawn_popen_wait(pi) == 0);
+    }
+    require(count_fds() == before);
+}
+
+static void cancelled_start(void *arg) {
+    require(!spawn_popen_run_managed("good.plugin", ""));
+    *(usec_t *)arg = now_monotonic_usec();
+}
+
+// The start would otherwise wait for its full 10 seconds.
+static void client_cancelled(void) {
+    usec_t returned = 0;
+    ND_THREAD *thread = nd_thread_create("CANCELLED", NETDATA_THREAD_OPTION_DEFAULT, cancelled_start, &returned);
+    require(thread);
+    sleep_usec(300 * USEC_PER_MS);
+    usec_t cancelled = now_monotonic_usec();
+    nd_thread_signal_cancel(thread);
+    nd_thread_join(thread);
+    require(returned >= cancelled && returned - cancelled < 2 * USEC_PER_SEC);
+}
+
 static void client_no_answer(void) {
     spawn_manager_start_timeout_ut = 300 * USEC_PER_MS;
     usec_t began = now_monotonic_usec();
@@ -615,6 +662,11 @@ static void client_queue_stays_full(void) {
     client_no_answer();
 }
 
+static void client_queue_full_cancelled(void) {
+    test_fill_channel();
+    client_cancelled();
+}
+
 // --------------------------------------------------------------------------------------------------------------------
 
 static const struct {
@@ -633,6 +685,7 @@ static const struct {
     { "input, output and arguments", peer_launcher, client_io, NULL },
     { "stop and timeouts", peer_launcher, client_stop, NULL },
     { "refusals", peer_launcher, client_refused, NULL },
+    { "descriptors", peer_launcher, client_descriptors, NULL },
     { "concurrent callers", peer_launcher, run_concurrent_callers, NULL },
     { "malformed status", peer_malformed, client_malformed, NULL },
     { "split and merged status", peer_split, client_split, NULL },
@@ -644,6 +697,8 @@ static const struct {
     { "manager never answers", peer_never_answers, client_no_answer, NULL },
     { "full queue", peer_starts_late, client_queue_full, NULL },
     { "queue stays full", peer_never_reads, client_queue_stays_full, NULL },
+    { "cancelled while waiting for the answer", peer_never_answers, client_cancelled, NULL },
+    { "cancelled while the queue is full", peer_never_reads, client_queue_full_cancelled, NULL },
 };
 
 int spawn_manager_test_program(int argc, const char **argv) {
@@ -668,7 +723,8 @@ static void test_arguments_split(void) {
         { "'' \"\" x''", "[][][x]", false }, { "'a\\b'", "[a\\b]", false }, { "a\\ b \\'c", "[a b]['c]", false },
         { "\"a\\\"b\\\\c\\d\\$e\"", "[a\"b\\c\\d$e]", false }, { "a\\\nb", "[ab]", false }, { "a\\", "[a\\]", false },
         { "'it''s' \"it's\"", "[its][it's]", false }, { "a b c", "[a][b][c]", false },
-        { "'$x > `y`' \\$x", "[$x > `y`][$x]", false }, { "x#y ~z", "[x#y][~z]", true }, { "x#y z~", "[x#y][z~]", false },
+        { "'$x > `y`' \\$x", "[$x > `y`][$x]", false }, { "x#y ~z", "[x#y][~z]", true }, { "a # don't $x", "[a]", false }, { "#a", "", false },
+        { "a #b\nc", "[a][c]", false }, { "'#a' \\#b \"\"#c", "[#a][#b][#c]", false }, { "{a,b}", "[{a,b}]", true }, { "x#y z~", "[x#y][z~]", false },
         { "$HOME", "[$HOME]", true }, { "\"$HOME\"", "[$HOME]", true }, { "x 2>/dev/null", "[x][2>/dev/null]", true },
         { "a; b", "[a;][b]", true }, { "'a", NULL, false }, { "a \"b", NULL, false }, { "\"a\\\"", NULL, false },
     };

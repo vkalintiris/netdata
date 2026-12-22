@@ -9,6 +9,9 @@
 #define SPAWN_MANAGER_MAX_REQUEST (64 * 1024)
 #define SPAWN_MANAGER_MAX_STATUS_LINE (64 * 1024)
 
+// How often a waiting start checks whether its thread must stop.
+#define SPAWN_MANAGER_CANCEL_CHECK_MS 100
+
 // How long a start may take, from sending the request to the answer.
 usec_t spawn_manager_start_timeout_ut = 10 * USEC_PER_SEC;
 
@@ -334,6 +337,10 @@ static bool spawn_manager_send(const char *data, size_t size, const int fds[SPAW
         if(!queue_full && !no_resources)
             return false;
 
+        if(nd_thread_signaled_to_cancel()) {
+            errno = ECANCELED;
+            return false;
+        }
         if(now_monotonic_usec() >= deadline_ut) {
             errno = ETIMEDOUT;
             return false;
@@ -342,7 +349,7 @@ static bool spawn_manager_send(const char *data, size_t size, const int fds[SPAW
             sleep_usec(10 * USEC_PER_MS);
         else {
             struct pollfd pfd = { .fd = manager.fd, .events = POLLOUT };
-            if(poll(&pfd, 1, 100) < 0 && errno != EINTR)
+            if(poll(&pfd, 1, SPAWN_MANAGER_CANCEL_CHECK_MS) < 0 && errno != EINTR)
                 return false;
         }
     }
@@ -359,8 +366,13 @@ static pid_t spawn_manager_wait_started(SPAWN_INSTANCE *si, usec_t deadline_ut) 
             error = "it did not answer in time";
             break;
         }
+        if(nd_thread_signaled_to_cancel()) {
+            error = "this thread is stopping";
+            break;
+        }
         struct pollfd pfd = { .fd = si->sock, .events = POLLIN };
-        if(poll(&pfd, 1, (int)((deadline_ut - now + USEC_PER_MS - 1) / USEC_PER_MS)) < 0 && errno != EINTR) {
+        int left_ms = (int)((deadline_ut - now + USEC_PER_MS - 1) / USEC_PER_MS);
+        if(poll(&pfd, 1, MIN(left_ms, SPAWN_MANAGER_CANCEL_CHECK_MS)) < 0 && errno != EINTR) {
             error = "cannot wait for its answer";
             break;
         }
