@@ -663,16 +663,18 @@ mod storage_tests {
         assert_eq!(asked.load(Ordering::SeqCst), 2);
     }
 
-    // The locations that `otel.yaml` names: each needs a feature of opendal.
+    // The kinds of location that `otel.yaml` names: each needs a feature of
+    // opendal. Opening a folder creates it, hence the temporary one.
     #[tokio::test]
     async fn the_documented_locations_open() {
+        let dir = tempfile::tempdir().unwrap();
         for uri in [
-            "fs:///var/lib/netdata/otel/remote",
+            format!("fs://{}/remote", dir.path().display()).as_str(),
             "s3://bucket/prefix?region=us-east-1",
             "gcs://bucket/prefix",
             "azblob://container/prefix?endpoint=https://account.blob.core.windows.net",
         ] {
-            assert!(OpendalStorage::new(uri).is_ok(), "{uri}");
+            OpendalStorage::new(uri).unwrap();
         }
     }
 
