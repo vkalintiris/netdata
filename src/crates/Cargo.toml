@@ -49,6 +49,9 @@ members = [
 
     # Starts and manages the Agent on Linux.
     "nd-manager",
+
+    # Signed releases of the Agent: verification, unpacking and the store on disk.
+    "nd-release",
 ]
 
 [workspace.package]

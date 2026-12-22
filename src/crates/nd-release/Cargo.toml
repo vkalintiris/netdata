@@ -1,0 +1,38 @@
+[package]
+name = "nd-release"
+description = "Verifies, unpacks and stores signed releases of the Netdata Agent on Linux"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+# Creates and signs releases, for the build system and for tests. The manager does not need it.
+builder = ["dep:rand"]
+
+[dependencies]
+oci-spec = { version = "0.10", default-features = false, features = ["image"] }
+pgp = { version = "0.23", default-features = false }
+rand = { version = "0.10", optional = true }
+rustix = { version = "1", features = ["fs", "process", "system"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true, features = ["raw_value"] }
+sha2 = "0.11"
+tar = { version = "0.4.47", default-features = false }
+thiserror = { workspace = true }
+zstd = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+rand = "0.10"
+tempfile = { workspace = true }
+
+# Runs as root in a container: see tests/run-privileged.sh.
+[[test]]
+name = "privileged"
+harness = false
+required-features = ["builder"]

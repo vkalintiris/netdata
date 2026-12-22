@@ -1,0 +1,336 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Creates releases, for the build system and for tests.
+//!
+//! The same files give the same archives: entries are sorted, and owners and dates are left out.
+
+use crate::digest::Digest;
+use crate::document::{Artifact, Document, DocumentError, Platform};
+use crate::layout::{
+    ARCHIVE_TYPE, COMPONENT_ANNOTATION, COMPONENT_TYPE, DOCUMENT_TYPE, NAME_ANNOTATION,
+    RELEASE_ANNOTATION, RELEASE_TYPE, SIGNATURE_TYPE,
+};
+use crate::unpack::WINDOW_LOG;
+use oci_spec::OciSpecError;
+use oci_spec::image::{
+    Descriptor, DescriptorBuilder, ImageIndexBuilder, ImageManifestBuilder, MediaType,
+    PlatformBuilder,
+};
+use pgp::composed::{DetachedSignature, SignedSecretKey};
+use pgp::crypto::hash::HashAlgorithm;
+use pgp::ser::Serialize as _;
+use pgp::types::Password;
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use tar::{EntryType, Header};
+
+/// Archives are made once and unpacked everywhere, so this is close to the best that the window allows.
+const LEVEL: i32 = 19;
+
+#[derive(Debug, thiserror::Error)]
+pub enum BuildError {
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    #[error("{}: {reason}", .path.display())]
+    File { path: PathBuf, reason: String },
+    #[error(transparent)]
+    Document(#[from] DocumentError),
+    #[error(transparent)]
+    Oci(#[from] OciSpecError),
+    #[error("cannot sign: {0}")]
+    Sign(String),
+}
+
+type Result<T> = std::result::Result<T, BuildError>;
+
+/// Writes one release into a new OCI layout directory.
+pub struct Builder {
+    root: PathBuf,
+    manifests: Vec<Descriptor>,
+}
+
+impl Builder {
+    pub fn new(root: &Path) -> Result<Self> {
+        fs::create_dir_all(root.join("blobs/sha256"))?;
+        fs::write(root.join("oci-layout"), r#"{"imageLayoutVersion":"1.0.0"}"#)?;
+        Ok(Builder {
+            root: root.to_owned(),
+            manifests: Vec::new(),
+        })
+    }
+
+    /// Packs a directory as a component for one platform. The result belongs into the release document.
+    pub fn component(&mut self, name: &str, platform: &Platform, tree: &Path) -> Result<Artifact> {
+        let (archive, unpacked_size, entries) = pack(tree)?;
+        self.archive(name, platform, &archive, unpacked_size, entries)
+    }
+
+    /// Adds an archive that is already packed, with the limits it was packed for.
+    pub fn archive(
+        &mut self,
+        name: &str,
+        platform: &Platform,
+        archive: &[u8],
+        unpacked_size: u64,
+        entries: u64,
+    ) -> Result<Artifact> {
+        let layer = self.blob(archive, ARCHIVE_TYPE.into())?;
+        let mut manifest = self.manifest(COMPONENT_TYPE, vec![layer])?;
+        let platform = platform.to_string();
+        let mut parts = platform.split('/');
+        let mut builder = PlatformBuilder::default()
+            .os(parts.next().unwrap_or_default())
+            .architecture(parts.next().unwrap_or_default());
+        if let Some(variant) = parts.next() {
+            builder = builder.variant(variant);
+        }
+        manifest.set_platform(Some(builder.build()?));
+        manifest.set_annotations(annotate(COMPONENT_ANNOTATION, name));
+        self.manifests.push(manifest);
+        Ok(Artifact {
+            digest: Digest::of(archive),
+            size: archive.len() as u64,
+            unpacked_size,
+            entries,
+        })
+    }
+
+    /// Signs the document and completes the layout. The caller signs, because the key may be in the care of another
+    /// program, which has to make a binary detached signature: `gpg --detach-sign`.
+    pub fn finish(
+        mut self,
+        document: &Document,
+        sign: impl FnOnce(&[u8]) -> Result<Vec<u8>>,
+    ) -> Result<()> {
+        let data = serde_json::to_vec_pretty(document).map_err(OciSpecError::from)?;
+        // What no manager would accept must not be signed.
+        Document::parse(&data, document.minimum_manager)?;
+        let signature = sign(&data)?;
+        let layers = vec![
+            self.blob(&data, DOCUMENT_TYPE.into())?,
+            self.blob(&signature, SIGNATURE_TYPE.into())?,
+        ];
+        let name = &document.version.to_string();
+        let mut release = self.manifest(RELEASE_TYPE, layers)?;
+        release.set_annotations(annotate(RELEASE_ANNOTATION, name));
+        self.manifests.insert(0, release);
+        let index = ImageIndexBuilder::default()
+            .schema_version(2u32)
+            .media_type(MediaType::ImageIndex)
+            .artifact_type(RELEASE_TYPE)
+            .manifests(std::mem::take(&mut self.manifests))
+            .build()?;
+        let mut index = self.blob(index.to_string()?.as_bytes(), MediaType::ImageIndex)?;
+        index.set_annotations(annotate(NAME_ANNOTATION, name));
+        let layout = ImageIndexBuilder::default()
+            .schema_version(2u32)
+            .manifests(vec![index])
+            .build()?;
+        fs::write(self.root.join("index.json"), layout.to_string()?)?;
+        Ok(())
+    }
+
+    fn manifest(&self, artifact_type: &str, layers: Vec<Descriptor>) -> Result<Descriptor> {
+        let manifest = ImageManifestBuilder::default()
+            .schema_version(2u32)
+            .media_type(MediaType::ImageManifest)
+            .artifact_type(artifact_type)
+            .config(self.blob(b"{}", MediaType::EmptyJSON)?)
+            .layers(layers)
+            .build()?;
+        let mut descriptor =
+            self.blob(manifest.to_string()?.as_bytes(), MediaType::ImageManifest)?;
+        descriptor.set_artifact_type(Some(artifact_type.into()));
+        Ok(descriptor)
+    }
+
+    fn blob(&self, data: &[u8], media_type: MediaType) -> Result<Descriptor> {
+        let digest = Digest::of(data);
+        fs::write(self.root.join("blobs/sha256").join(digest.hex()), data)?;
+        let digest: oci_spec::image::Digest = digest.to_string().parse()?;
+        Ok(DescriptorBuilder::default()
+            .media_type(media_type)
+            .digest(digest)
+            .size(data.len() as u64)
+            .build()?)
+    }
+}
+
+fn annotate(name: &str, value: &str) -> Option<HashMap<String, String>> {
+    Some([(name.to_owned(), value.to_owned())].into())
+}
+
+/// Packs a layout directory into one file, to carry it to a system without a network.
+pub fn export(layout: &Path, file: &Path) -> Result<()> {
+    let mut archive = tar::Builder::new(File::create(file)?);
+    for name in walk(layout)? {
+        let path = layout.join(&name);
+        if path.is_file() {
+            let mut header = header(&path, &name, EntryType::Regular)?;
+            header.set_size(path.metadata()?.len());
+            header.set_cksum();
+            archive.append(&header, File::open(&path)?)?;
+        }
+    }
+    archive.into_inner()?.sync_all()?;
+    Ok(())
+}
+
+/// Signs with a secret key that has no password.
+pub fn sign(key: &SignedSecretKey, data: &[u8]) -> Result<Vec<u8>> {
+    let sign = || {
+        DetachedSignature::sign_binary_data(
+            &mut rand::rng(),
+            &key.primary_key,
+            &Password::empty(),
+            HashAlgorithm::Sha512,
+            data,
+        )?
+        .to_bytes()
+    };
+    sign().map_err(|e: pgp::errors::Error| BuildError::Sign(e.to_string()))
+}
+
+/// The compressed archive, the size of its files, and the number of its entries.
+fn pack(tree: &Path) -> Result<(Vec<u8>, u64, u64)> {
+    let mut encoder = zstd::Encoder::new(Vec::new(), LEVEL)?;
+    encoder.window_log(WINDOW_LOG)?;
+    let mut archive = tar::Builder::new(encoder);
+    let mut size = 0;
+    let names = walk(tree)?;
+    for name in &names {
+        let path = tree.join(name);
+        let meta = path.symlink_metadata()?;
+        let refuse = |reason: &str| BuildError::File {
+            path: path.clone(),
+            reason: reason.into(),
+        };
+        if meta.is_dir() {
+            let mut header = header(&path, name, EntryType::Directory)?;
+            header.set_mode(0o755);
+            header.set_cksum();
+            archive.append(&header, io::empty())?;
+        } else if meta.is_symlink() {
+            let mut header = header(&path, name, EntryType::Symlink)?;
+            header
+                .set_link_name_literal(fs::read_link(&path)?.as_os_str().as_encoded_bytes())
+                .map_err(|e| refuse(&e.to_string()))?;
+            header.set_cksum();
+            archive.append(&header, io::empty())?;
+        } else if meta.is_file() {
+            let mode = meta.permissions().mode();
+            // Dropping these in silence would ship a program that does not work.
+            if mode & 0o7000 != 0 {
+                return Err(refuse(
+                    "setuid, setgid and sticky files cannot be in a release",
+                ));
+            }
+            let mut header = header(&path, name, EntryType::Regular)?;
+            header.set_mode(if mode & 0o100 != 0 { 0o755 } else { 0o644 });
+            header.set_size(meta.len());
+            header.set_cksum();
+            archive.append(&header, File::open(&path)?.take(meta.len()))?;
+            size += meta.len();
+        } else {
+            return Err(refuse(
+                "only files, directories and symbolic links can be in a release",
+            ));
+        }
+    }
+    let archive = archive.into_inner()?.finish()?;
+    // An archive without contents is allowed, but a limit of zero is not.
+    Ok((archive, size.max(1), names.len() as u64))
+}
+
+fn header(path: &Path, name: &Path, kind: EntryType) -> Result<Header> {
+    let mut header = Header::new_ustar();
+    header.set_entry_type(kind);
+    header.set_mode(0o644);
+    header.set_path(name).map_err(|e| BuildError::File {
+        path: path.to_owned(),
+        reason: format!("its name does not fit into an archive: {e}"),
+    })?;
+    header.set_uid(0);
+    header.set_gid(0);
+    header.set_mtime(0);
+    header.set_size(0);
+    Ok(header)
+}
+
+/// Everything below a directory, sorted, so that directories come before what they hold.
+fn walk(root: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    let mut pending = vec![PathBuf::new()];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(root.join(&dir))? {
+            let entry = entry?;
+            let name = dir.join(entry.file_name());
+            if entry.file_type()?.is_dir() {
+                pending.push(name.clone());
+            }
+            found.push(name);
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::document::tests::document;
+    use std::os::unix::fs::symlink;
+    use std::time::SystemTime;
+
+    #[test]
+    fn equal_files_give_equal_archives() {
+        let make = || {
+            let temp = tempfile::tempdir().unwrap();
+            fs::create_dir(temp.path().join("dir")).unwrap();
+            let file = temp.path().join("dir/file");
+            fs::write(&file, "x").unwrap();
+            symlink("dir", temp.path().join("link")).unwrap();
+            (temp, file)
+        };
+        let (one, two) = (make(), make());
+        let old = File::options().write(true).open(&two.1).unwrap();
+        old.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+        fs::set_permissions(&two.1, PermissionsExt::from_mode(0o600)).unwrap();
+        let packed = pack(one.0.path()).unwrap();
+        assert_eq!((packed.1, packed.2), (1, 3));
+        assert_eq!(packed, pack(two.0.path()).unwrap());
+    }
+
+    #[test]
+    fn what_no_store_accepts_is_not_packed() {
+        let temp = tempfile::tempdir().unwrap();
+        let refused = |reason: &str| match pack(temp.path()) {
+            Err(BuildError::File { reason: r, .. }) => assert!(r.contains(reason), "{r}"),
+            other => panic!("{other:?}"),
+        };
+        let file = temp.path().join("file");
+        fs::write(&file, "x").unwrap();
+        fs::set_permissions(&file, PermissionsExt::from_mode(0o4755)).unwrap();
+        refused("setuid");
+        fs::remove_file(&file).unwrap();
+        fs::write(temp.path().join("n".repeat(101)), "x").unwrap();
+        refused("does not fit");
+    }
+
+    #[test]
+    fn an_invalid_document_is_not_signed() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut document = document("v2.14.0");
+        document.components.clear();
+        let result = Builder::new(temp.path())
+            .unwrap()
+            .finish(&document, |_| panic!("signed"));
+        assert!(matches!(
+            result,
+            Err(BuildError::Document(DocumentError::Invalid(_)))
+        ));
+    }
+}
