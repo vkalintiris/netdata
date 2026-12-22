@@ -887,6 +887,31 @@ impl RowsWalk {
         wave
     }
 
+    /// Of `files`, files of the last wave not read yet, those the page still
+    /// needs: a caller that reads a wave in parts asks before it fetches the
+    /// next one. The others are done: beyond the page's boundary. None is
+    /// needed once the walk keeps as much as it may; those stay pending.
+    pub fn still_needed(&mut self, files: &[usize]) -> Vec<usize> {
+        if self.kept_full() {
+            return Vec::new();
+        }
+        let boundary = lock(&self.shared.page).boundary();
+        let mut needed = Vec::with_capacity(files.len());
+        for &i in files {
+            let Some(&position) = self.wave.get(&i) else {
+                continue;
+            };
+            if let Some(boundary) = &boundary
+                && self.shared.side.beyond(&self.keys[position], boundary)
+            {
+                self.state[position] = State::Done;
+            } else {
+                needed.push(i);
+            }
+        }
+        needed
+    }
+
     /// Whether a walk that counts keeps as much as it may: it then reads no
     /// further file, and the files left pending end the page as a budget
     /// does. The files of the leading second are read all the same, so that
@@ -898,8 +923,9 @@ impl RowsWalk {
         }
     }
 
-    /// Read the files of the last wave: `sources` are those made readable,
-    /// `unread` those that could not be (the caller reports them). Files are
+    /// Read the files of the last wave, or a part of them (a wave may be read
+    /// in several calls): `sources` are those made readable, `unread` those
+    /// that could not be (the caller reports them). Files are
     /// read on the engine's worker pool; none is started once `deadline` has
     /// passed, and those left unread keep the walk from covering what they
     /// could hold. Returns [`RowsError::Cancelled`] when `cancel` fired.

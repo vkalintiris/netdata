@@ -54,7 +54,7 @@
 //! - rows — the page-only walk of the new `rows` operation ([`RowsWalk`]):
 //!   files in the page's direction, each tested against the page's boundary
 //!   before it is read, rows by identity. Not used by [`run`].
-//! - stats — the statistics of the new `stats` operation ([`count`]): the
+//! - stats — the statistics of the new `stats` operation ([`StatsRun`]): the
 //!   matches over time and the values of keys, in one pass over a call's
 //!   files. Not used by [`run`].
 //! - suggest — the completion of one key's values for the new `suggest`
@@ -124,8 +124,8 @@ pub use rows::{
     TimeSource,
 };
 pub use stats::{
-    BucketCounts, KeyValues, Stats, StatsError, StatsQuery, TimelineAsk, TimelineCounts, Uncounted,
-    count, first_call_files,
+    BucketCounts, KeyValues, Stats, StatsError, StatsQuery, StatsRun, TimelineAsk, TimelineCounts,
+    Uncounted, first_call_files,
 };
 pub use suggest::{SuggestError, SuggestWalk, SuggestedValue, Suggestions, suggest_levels};
 pub use wal_scan::{FlattenedScanError, RowColumns, WalScan};

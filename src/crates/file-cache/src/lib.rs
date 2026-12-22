@@ -117,6 +117,7 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use file_registry::durable::{self, TMP_SUFFIX};
+use futures::StreamExt;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
@@ -625,7 +626,8 @@ impl FileCache {
     /// bounded by `MAX_ATTEMPTS`). Single-flight coalesces concurrent demand.
     /// Misses reserved by this query are fetched sequentially, one object at a
     /// time, so concurrent remote load is bounded by concurrent `acquire` calls,
-    /// not by the object count. A fetch that errors, or returns the wrong number
+    /// not by the object count; [`acquire_at_once`](Self::acquire_at_once)
+    /// fetches several together. A fetch that errors, or returns the wrong number
     /// of bytes, **degrades**: that object is omitted from the result (the
     /// caller treats it as a missing source) rather than failing the whole call.
     /// The only `Err`s are [`CacheError::TooLarge`]
@@ -649,7 +651,7 @@ impl FileCache {
     /// already-fetched object runs to completion on a detached blocking thread
     /// before the next cancellation check. This is bounded by local disk speed
     /// and never leaks budget, but a
-    /// cancelled call may finish one in-flight write after its reservation is
+    /// cancelled call may finish its in-flight writes after their reservations are
     /// released — and because that clears the single-flight marker, a second
     /// call can re-admit the same filename and write the same temp path
     /// concurrently. The losing writer's bytes are discarded by the atomic
@@ -661,6 +663,23 @@ impl FileCache {
     pub async fn acquire<F, Fut>(
         &self,
         items: &[Want],
+        fetch: F,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<CachedFile>, CacheError>
+    where
+        F: Fn(&str) -> Fut + Send,
+        Fut: std::future::Future<Output = anyhow::Result<Vec<u8>>> + Send,
+    {
+        self.acquire_at_once(items, 1, fetch, cancel).await
+    }
+
+    /// [`acquire`](Self::acquire), with up to `at_once` of this call's misses
+    /// fetched together. Each object is whole in memory while it is fetched
+    /// and written, so `at_once` bounds what a call holds.
+    pub async fn acquire_at_once<F, Fut>(
+        &self,
+        items: &[Want],
+        at_once: usize,
         fetch: F,
         cancel: &CancellationToken,
     ) -> Result<Vec<CachedFile>, CacheError>
@@ -740,16 +759,26 @@ impl FileCache {
             // explicitly released, on every exit path (the release is idempotent —
             // see `State::release_unfetched` — so success and degrade are safe).
             let guard = ReserveGuard::new(self.shared.clone(), plan.mine);
-            for want in guard.items() {
-                if cancel.is_cancelled() {
-                    return Err(CacheError::Cancelled);
-                }
-                match self.fetch_one(&fetch, want, cancel).await {
+            let mut fetches = futures::stream::iter(guard.items().to_vec())
+                .map(|want| {
+                    let fetch = &fetch;
+                    async move {
+                        if cancel.is_cancelled() {
+                            return (want, FetchOutcome::Cancelled);
+                        }
+                        let outcome = self.fetch_one(fetch, &want, cancel).await;
+                        (want, outcome)
+                    }
+                })
+                .buffer_unordered(at_once.max(1));
+            while let Some((want, outcome)) = fetches.next().await {
+                match outcome {
                     FetchOutcome::Ready(file) => result.push(file),
-                    FetchOutcome::Degrade => guard.release(want),
+                    FetchOutcome::Degrade => guard.release(&want),
                     FetchOutcome::Cancelled => return Err(CacheError::Cancelled),
                 }
             }
+            drop(fetches);
             drop(guard);
 
             if cancel.is_cancelled() {
@@ -1106,6 +1135,42 @@ mod tests {
             1,
             "exactly one fetch for two callers"
         );
+    }
+
+    #[tokio::test]
+    async fn fetches_as_many_at_once_as_asked() {
+        for at_once in [1, 3] {
+            let dir = tempdir().unwrap();
+            let cache = FileCache::open(dir.path(), 1024).unwrap();
+            let (running, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+            let items: Vec<Want> = (0..7).map(|i| want(&format!("f{i}"), 10)).collect();
+            let files = cache
+                .acquire_at_once(
+                    &items,
+                    at_once,
+                    |name| {
+                        let fails = name == "f2";
+                        let (running, most) = (&running, &most);
+                        async move {
+                            most.fetch_max(
+                                running.fetch_add(1, Ordering::SeqCst) + 1,
+                                Ordering::SeqCst,
+                            );
+                            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                            running.fetch_sub(1, Ordering::SeqCst);
+                            anyhow::ensure!(!fails, "no such object");
+                            Ok(vec![b'x'; 10])
+                        }
+                    },
+                    &CancellationToken::new(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(files.len(), 6, "the failed one alone is missing");
+            assert_eq!(cache.total_bytes(), 60);
+            assert_eq!(cache.shared.lock().reserved, 0);
+            assert_eq!(most.load(Ordering::SeqCst), at_once);
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

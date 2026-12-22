@@ -885,7 +885,7 @@ fn a_budget_stop_with_a_full_page_loses_no_row() {
 }
 
 // ---------------------------------------------------------------------------
-// The counts of a walk against `stats` (`sfsq::logs::count`)
+// The counts of a walk against `stats` (`sfsq::logs::StatsRun`)
 // ---------------------------------------------------------------------------
 
 /// What the walks below count: a timeline by `by`, and the values of the key
@@ -929,7 +929,13 @@ fn stats_of(
         by_limit: counts.by_limit,
         values_limit: counts.values_limit,
     };
-    sfsq::logs::count(sources, &query, &CancellationToken::new()).unwrap()
+    let mut run = sfsq::logs::StatsRun::new(query);
+    // In two parts: a call hands its files over in as many as it likes.
+    let rest = sources.split_off(sources.len() / 2);
+    for part in [rest, sources] {
+        run.read(part, &CancellationToken::new()).unwrap();
+    }
+    run.finish()
 }
 
 /// A part of a question: what was counted over it.

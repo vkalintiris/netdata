@@ -1667,6 +1667,7 @@ async fn a_continuation_of_another_question_is_refused() {
 }
 
 mod record;
+mod remote;
 mod rows;
 mod rows_check;
 mod search;
