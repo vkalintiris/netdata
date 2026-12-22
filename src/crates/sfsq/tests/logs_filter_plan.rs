@@ -17,7 +17,7 @@
 //! text's, the AND of all, and the AND without each key equal the reference;
 //! and in the sealed file, which conditions read rows.
 //!
-//! The statistics of the `stats` operation (`sfsq::logs::count`) are checked
+//! The statistics of the `stats` operation (`sfsq::logs::StatsRun`) are checked
 //! against the same reference: per slot of a grid the matches and their
 //! breakdown by a field or `level`, and per key its values under the query
 //! without the key's conditions, at every stage and over parts of the window
@@ -1453,7 +1453,7 @@ fn a_tail_without_ids_refuses_an_id_condition() {
 }
 
 // ---------------------------------------------------------------------------
-// The statistics over the plan (`sfsq::logs::count`) against the reference
+// The statistics over the plan (`sfsq::logs::StatsRun`) against the reference
 // ---------------------------------------------------------------------------
 
 /// Each stage of [`stages`] as the one file the statistics read.
@@ -1976,13 +1976,15 @@ fn the_statistics_equal_a_plain_scan_at_every_stage() {
     }
 }
 
-/// `count` over one file (it takes its sources, so a copy).
+/// The statistics of one file (a run takes its sources, so a copy).
 fn count_one(
     file: &FileSource,
     query: &StatsQuery,
     cancel: &tokio_util::sync::CancellationToken,
 ) -> Stats {
-    sfsq::logs::count(vec![(0, clone_source(file))], query, cancel).unwrap()
+    let mut run = sfsq::logs::StatsRun::new(query.clone());
+    run.read(vec![(0, clone_source(file))], cancel).unwrap();
+    run.finish()
 }
 
 fn clone_source(file: &FileSource) -> FileSource {
@@ -2272,7 +2274,7 @@ fn walk_counts(
     (page.covered.clone(), stats)
 }
 
-/// `count` over `part` as a `stats` call makes it: over the file when it can
+/// The statistics of `part` as a `stats` call makes them: over the file when it can
 /// hold a record of the part.
 fn count_part_of(source: &FileSource, case: &StatsCase, part: (i64, i64)) -> Stats {
     let query = case.query(part);
@@ -2280,7 +2282,10 @@ fn count_part_of(source: &FileSource, case: &StatsCase, part: (i64, i64)) -> Sta
     if file_registry::range_overlaps(&query.part, source.file.min_s, source.file.max_s) {
         sources.push((0, clone_source(source)));
     }
-    sfsq::logs::count(sources, &query, &tokio_util::sync::CancellationToken::new()).unwrap()
+    let mut run = sfsq::logs::StatsRun::new(query);
+    run.read(sources, &tokio_util::sync::CancellationToken::new())
+        .unwrap();
+    run.finish()
 }
 
 /// What `search` rests on: a rows walk that counts gives, for the part its

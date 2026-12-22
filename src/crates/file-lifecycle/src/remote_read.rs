@@ -29,10 +29,10 @@
 //! durable write runs under `spawn_blocking` inside file-cache.
 //! [`migrate_read_cache`] is blocking std-fs work, run once at startup.
 //!
-//! Downloads are sequential (the cache fetches one reserved object at a
-//! time) and each runs under its own deadline (`download_deadline`): the
-//! storage client's retry layer alone can spend minutes on one object, and
-//! a query should not wait that out. Every object gets its own attempt: a
+//! Downloads of a fetch are sequential unless the handle was made with
+//! [`RemoteRead::with_downloads_at_once`], and each runs under its own
+//! deadline (`download_deadline`): the storage client's retry layer alone
+//! can spend minutes on one object, and a query should not wait that out. Every object gets its own attempt: a
 //! failure of any kind — missing object, storage error, timeout, size
 //! mismatch, failed cache write — costs only that object, so the query
 //! still answers from the others. An object another query is already
@@ -42,7 +42,8 @@
 //!
 //! Consumers (grep-verified, all `otel-ledger/src/ledger/`): `pipeline.rs`
 //! and `traces_pipeline.rs` build each signal's handler a `RemoteRead` when
-//! remote storage is enabled; `rpc/logs/handler.rs` and
+//! remote storage is enabled; `rpc/logs/handler.rs`,
+//! `rpc/logs/ops/fileset.rs` (in batches a share of the cache's size) and
 //! `rpc/traces/sources.rs` call [`RemoteRead::fetch`] — the traces capture
 //! also reads [`RemoteRead::cache`]'s capacity to bound planning via
 //! `RemotePlanInput::plan_within` — and hold the returned pins across their
@@ -60,6 +61,7 @@ use std::time::Duration;
 use file_cache::{CacheError, CachedFile, FileCache, Want};
 use file_registry::SelectedFile;
 use otel_catalog::CatalogEntry;
+use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
 use crate::remote_keys::SFST_EXT;
@@ -105,11 +107,36 @@ pub struct RemoteFetch {
 pub struct RemoteRead<S: Storage = OpendalStorage> {
     storage: S,
     cache: FileCache,
+    /// `None`: a fetch downloads one object at a time.
+    downloads: Option<Downloads>,
+}
+
+/// The downloads a handle and its clones may run at once.
+#[derive(Clone)]
+struct Downloads {
+    at_once: usize,
+    permits: Arc<Semaphore>,
 }
 
 impl<S: Storage> RemoteRead<S> {
     pub fn new(storage: S, cache: FileCache) -> Self {
-        Self { storage, cache }
+        Self {
+            storage,
+            cache,
+            downloads: None,
+        }
+    }
+
+    /// The handle with up to `at_once` downloads together, over every fetch
+    /// of it and of its clones: an object is whole in memory while it
+    /// downloads, so the limit is on all of them and not per fetch.
+    pub fn with_downloads_at_once(mut self, at_once: usize) -> Self {
+        let at_once = at_once.max(1);
+        self.downloads = Some(Downloads {
+            at_once,
+            permits: Arc::new(Semaphore::new(at_once)),
+        });
+        self
     }
 
     /// The download cache (its capacity is the largest remote footprint one
@@ -173,14 +200,22 @@ impl<S: Storage> RemoteRead<S> {
 
         let pins = self
             .cache
-            .acquire(
+            .acquire_at_once(
                 &wants,
+                self.downloads.as_ref().map_or(1, |d| d.at_once),
                 |filename| {
                     let object = objects.get(filename).copied();
                     // Captured by reference: `Storage` has no `Clone`
                     // bound, and the future lives only for this call.
                     let (storage, progress) = (&self.storage, &progress);
+                    let downloads = self.downloads.as_ref();
                     async move {
+                        // Before the download's deadline starts. The
+                        // semaphore is never closed.
+                        let _permit = match downloads {
+                            Some(d) => d.permits.acquire().await.ok(),
+                            None => None,
+                        };
                         // Unreachable arm: the cache only invokes this closure
                         // for names this call planned, and all of them are in
                         // `objects`.

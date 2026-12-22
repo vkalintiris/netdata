@@ -167,17 +167,33 @@ pub fn first_call_files() -> usize {
     Pool::shared().threads() * 2
 }
 
-/// Count `query` over `sources`, the call's files made readable (each with
-/// its index among the call's descriptions), on the engine's worker pool.
-pub fn count(
-    sources: Vec<(usize, FileSource)>,
-    query: &StatsQuery,
-    cancel: &CancellationToken,
-) -> Result<Stats, StatsError> {
-    let shared = Arc::new(Shared::new(query));
+/// The counting of one `stats` call over its files, handed over in parts: a
+/// call may have more remote files than the download cache holds together.
+pub struct StatsRun {
+    query: StatsQuery,
+    shared: Arc<Shared>,
+    acc: Acc,
+}
 
-    let mut acc = Acc::new(shared.keys.len());
-    if !sources.is_empty() {
+impl StatsRun {
+    pub fn new(query: StatsQuery) -> StatsRun {
+        let shared = Arc::new(Shared::new(&query));
+        let acc = Acc::new(shared.keys.len());
+        StatsRun { query, shared, acc }
+    }
+
+    /// Count `sources` too, on the engine's worker pool: files made readable,
+    /// each with its index among the call's descriptions, and each handed
+    /// over once.
+    pub fn read(
+        &mut self,
+        sources: Vec<(usize, FileSource)>,
+        cancel: &CancellationToken,
+    ) -> Result<(), StatsError> {
+        if sources.is_empty() {
+            return Ok(());
+        }
+        let shared = &self.shared;
         let threads = Pool::shared().threads();
         let mut accs = Vec::with_capacity(threads);
         for _ in 0..threads {
@@ -185,7 +201,7 @@ pub fn count(
         }
         let total = sources.len();
         let job = Arc::new(StatsJob {
-            shared: Arc::clone(&shared),
+            shared: Arc::clone(shared),
             sources,
             accs,
             cancel: cancel.clone(),
@@ -197,13 +213,18 @@ pub fn count(
             return Err(StatsError::Cancelled);
         }
         for worker in &job.accs {
-            acc.merge(std::mem::replace(
+            self.acc.merge(std::mem::replace(
                 &mut *lock(worker),
                 Acc::new(shared.keys.len()),
             ));
         }
+        Ok(())
     }
-    Ok(finish(acc, query, &shared))
+
+    /// The statistics of every file read.
+    pub fn finish(self) -> Stats {
+        finish(self.acc, &self.query, &self.shared)
+    }
 }
 
 /// What every unit of a call reads. The modules beside this one can count

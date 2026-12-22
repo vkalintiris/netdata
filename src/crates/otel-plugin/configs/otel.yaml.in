@@ -188,6 +188,7 @@ remote_storage:
 
   # Data deleted from local disk by retention but still in remote storage is
   # downloaded back into a local cache (<base_dir>/remote-read) when a query
-  # needs it. One cache serves logs and traces; a query needing more than it
-  # holds fails with a narrow-the-range error. Cap for that cache:
+  # needs it. One cache serves logs and traces. Some logs queries read their
+  # files in parts and can use more data than the cache holds. The other
+  # queries fail with a narrow-the-range error. Cap for that cache:
   read_cache_max_size: "1GB"

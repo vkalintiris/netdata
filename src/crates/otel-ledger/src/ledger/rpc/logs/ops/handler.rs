@@ -5,7 +5,7 @@
 //! refusal (HTTP 400 with `{"error": {"code", "message", "at"}}`) never
 //! follows work. Then a call is admitted (`super::admission`) and runs.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -309,6 +309,9 @@ impl LogsOpsHandler {
         let wave_size = sfsq::logs::worker_threads();
         let mut unread_all = Vec::new();
         let mut first = true;
+        // The parts of the last wave still to read: the download cache may
+        // not hold its remote files together.
+        let mut parts: VecDeque<Vec<usize>> = VecDeque::new();
         loop {
             let bounded = walk.leading_read();
             if bounded && Instant::now() >= deadline {
@@ -318,14 +321,27 @@ impl LogsOpsHandler {
             // files fill opens no more. Later waves may hold several rounds:
             // their files are read in walk order, each tested against the
             // page's boundary first, and a wave costs a join of the pool.
-            let max = match first {
-                true => wave_size,
-                false => wave_size * WAVE_ROUNDS,
-            };
-            first = false;
-            let wave = walk.next_wave(max);
-            if wave.is_empty() {
+            if parts.is_empty() {
+                let max = match first {
+                    true => wave_size,
+                    false => wave_size * WAVE_ROUNDS,
+                };
+                first = false;
+                let wave = walk.next_wave(max);
+                for part in self.file_sets.batches(&set, &wave) {
+                    parts.push_back(part.to_vec());
+                }
+            }
+            let part = parts.pop_front().unwrap_or_default();
+            if part.is_empty() {
                 break;
+            }
+            // The parts before it may have filled the page: a file beyond it
+            // is not downloaded.
+            let needed = walk.still_needed(&part);
+            if needed.is_empty() {
+                done.fetch_add(part.len(), std::sync::atomic::Ordering::Relaxed);
+                continue;
             }
             let Opened {
                 files,
@@ -334,7 +350,7 @@ impl LogsOpsHandler {
                 pins,
             } = self
                 .file_sets
-                .open(&set, &wave, RemotePolicy::Fetch, &ctx.cancellation)
+                .open(&set, &needed, RemotePolicy::Fetch, &ctx.cancellation)
                 .await
                 .map_err(handler_error)?;
             // A file gone since it was described holds no rows: done.
@@ -358,7 +374,7 @@ impl LogsOpsHandler {
             .map_err(|e| handler_error(format!("the rows task failed: {e}")))?;
             walk = read.0;
             read.1.map_err(handler_error)?;
-            done.fetch_add(wave.len(), std::sync::atomic::Ordering::Relaxed);
+            done.fetch_add(part.len(), std::sync::atomic::Ordering::Relaxed);
         }
 
         let max_bytes = request.max_bytes;
@@ -560,22 +576,14 @@ impl LogsOpsHandler {
             .describe(&tenant, window.clone(), &streams)
             .await
             .map_err(handler_error)?;
-        let selection = sfsq::logs::select_newest(&set.files, window, files);
-        let Opened {
-            files: readable,
-            mut unread,
-            gone: _,
-            pins,
-        } = self
-            .file_sets
-            .open(
-                &set,
-                &selection.taken,
-                RemotePolicy::Fetch,
-                &ctx.cancellation,
-            )
-            .await
-            .map_err(handler_error)?;
+        let mut selection = sfsq::logs::select_newest(&set.files, window.clone(), files);
+        // A call downloads one batch and leaves the rest to `next`. The files
+        // that share the edge's second come with it, whatever their size: they
+        // are the batches after the first.
+        let first = self.file_sets.batches(&set, &selection.taken)[0].len();
+        if first < selection.taken.len() {
+            selection = sfsq::logs::select_newest(&set.files, window, first);
+        }
 
         let query = sfsq::logs::StatsQuery {
             plan: request.query.plan.clone(),
@@ -585,21 +593,33 @@ impl LogsOpsHandler {
             by_limit: STATS_BY_VALUES_MAX,
             values_limit: STATS_VALUES_MAX,
         };
-        let read = readable.len();
-        ctx.progress.set_total(read);
+        let mut run = sfsq::logs::StatsRun::new(query);
+        let mut unread = Vec::new();
         let done = ctx.progress.done_counter();
-        let cancel = ctx.cancellation.clone();
-        let held = Arc::clone(&place);
-        let mut stats = tokio::task::spawn_blocking(move || {
-            let _held = held;
-            // The fetched remote files stay in the cache while read.
-            let _pins = pins;
-            sfsq::logs::count(readable, &query, &cancel)
-        })
-        .await
-        .map_err(|e| handler_error(format!("the stats task failed: {e}")))?
-        .map_err(handler_error)?;
-        done.fetch_add(read, std::sync::atomic::Ordering::Relaxed);
+        for batch in self.file_sets.batches(&set, &selection.taken) {
+            let opened = self
+                .file_sets
+                .open(&set, batch, RemotePolicy::Fetch, &ctx.cancellation)
+                .await
+                .map_err(handler_error)?;
+            unread.extend(opened.unread);
+            ctx.progress.set_total(selection.taken.len());
+            let (readable, pins) = (opened.files, opened.pins);
+            let cancel = ctx.cancellation.clone();
+            let held = Arc::clone(&place);
+            run = tokio::task::spawn_blocking(move || {
+                let _held = held;
+                // The fetched remote files stay in the cache while read.
+                let _pins = pins;
+                run.read(readable, &cancel)?;
+                Ok::<_, sfsq::logs::StatsError>(run)
+            })
+            .await
+            .map_err(|e| handler_error(format!("the stats task failed: {e}")))?
+            .map_err(handler_error)?;
+            done.fetch_add(batch.len(), std::sync::atomic::Ordering::Relaxed);
+        }
+        let mut stats = run.finish();
 
         let (failed, moved) = self
             .file_sets

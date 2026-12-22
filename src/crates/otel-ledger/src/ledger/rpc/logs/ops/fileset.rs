@@ -16,6 +16,11 @@
 //!    not, by the caller's policy). What cannot be made readable is said
 //!    per file, never dropped silently.
 //!
+//! The download cache admits the files of one `open` all together or not at
+//! all, so a call that fetches opens its files in the parts
+//! [`FileSets::batches`] cuts: it can read more remote files than the cache
+//! holds.
+//!
 //! The existing request's snapshot (`super::super::handler`) is not used:
 //! it drops what these steps need (a file's size, a write-ahead file's
 //! record-time range and stream, the full file identity of a chunk). The
@@ -27,6 +32,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use file_lifecycle::chunk::ChunkCache;
 use file_lifecycle::registry::{TenantRegistries, WalDesc};
@@ -39,6 +45,19 @@ use super::wire::{SERVICE_NAME, SERVICE_NAMESPACE};
 use crate::ledger::wal_prefix::{ChunkIndexFn, index_chunk, index_permit};
 
 const NS_PER_S: u64 = 1_000_000_000;
+
+/// The share of the download cache one batch of remote files may take, as a
+/// divisor: the batches of four calls fit together.
+const BATCH_SHARE: u64 = 4;
+
+/// Downloads running at once over every call of the operations. Each holds
+/// its file whole in memory.
+const DOWNLOADS_AT_ONCE: usize = 4;
+
+/// How long the second attempt of [`FileSets::open`] may take to fetch its
+/// files. It holds the files of the first attempt in the download cache, so
+/// two such calls could wait for each other's room for ever.
+const FETCH_WHILE_HOLDING: Duration = Duration::from_secs(30);
 
 /// Which part of a stream a condition is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -224,7 +243,7 @@ impl FileSets {
             registries,
             chunk_cache,
             min_entries,
-            remote,
+            remote: remote.map(|read| read.with_downloads_at_once(DOWNLOADS_AT_ONCE)),
             index_range: ng_index::index_logs_range,
             index_permits: Arc::new(Semaphore::new(cpus)),
             #[cfg(test)]
@@ -340,6 +359,33 @@ impl FileSets {
         Ok(set)
     }
 
+    /// `taken` in its order, cut into the parts a call opens one after
+    /// another: the remote files of a part take at most a share of the
+    /// download cache ([`BATCH_SHARE`]), or are one larger file.
+    pub(crate) fn batches<'t>(&self, set: &WindowFiles, taken: &'t [usize]) -> Vec<&'t [usize]> {
+        let Some(read) = &self.remote else {
+            return vec![taken];
+        };
+        let share = read.cache().capacity() / BATCH_SHARE;
+        let mut batches = Vec::new();
+        let mut start = 0;
+        let mut bytes = 0u64;
+        for (k, &i) in taken.iter().enumerate() {
+            let Origin::Remote(entry) = &set.origins[i] else {
+                continue;
+            };
+            let size = entry.size.as_u64();
+            if bytes > 0 && bytes.saturating_add(size) > share {
+                batches.push(&taken[start..k]);
+                start = k;
+                bytes = 0;
+            }
+            bytes = bytes.saturating_add(size);
+        }
+        batches.push(&taken[start..]);
+        batches
+    }
+
     /// Make the files at `taken` (indices into `set.files`) readable, in
     /// that order. A cancelled call returns what it had made readable; the
     /// caller is about to discard it.
@@ -368,7 +414,7 @@ impl FileSets {
             }
         }
 
-        let first = self.open_once(set, taken, remote, cancel).await?;
+        let first = self.open_once(set, taken, remote, None, cancel).await?;
         let mut files = first.files;
         let mut unread = first.unread;
         let mut pins = first.pins;
@@ -406,7 +452,8 @@ impl FileSets {
                 None => gone.push(u.file),
             }
         }
-        let second = self.open_once(&now, &again, remote, cancel).await?;
+        let limit = (!pins.is_empty()).then_some(FETCH_WHILE_HOLDING);
+        let second = self.open_once(&now, &again, remote, limit, cancel).await?;
         for (j, mut source) in second.files {
             let u = &original_of[&j];
             source.file = set.files[u.file].clone();
@@ -478,12 +525,15 @@ impl FileSets {
 
     /// One attempt of [`Self::open`]: the readable files, those that cannot
     /// be read for a reason that holds whatever their stage (`unread`), and
-    /// those that could not be opened as described (`retry`).
+    /// those that could not be opened as described (`retry`). The remote
+    /// files are given up when fetching them takes longer than
+    /// `fetch_limit`.
     async fn open_once(
         &self,
         set: &WindowFiles,
         taken: &[usize],
         remote: RemotePolicy,
+        fetch_limit: Option<Duration>,
         cancel: &CancellationToken,
     ) -> Result<OpenOnce, FileSetError> {
         let mut unread = Vec::new();
@@ -527,8 +577,24 @@ impl FileSets {
                 let entries: Vec<otel_catalog::CatalogEntry> =
                     remote_entries.iter().map(|(_, e)| e.clone()).collect();
                 let progress = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-                match read.fetch(entries, cancel, progress).await {
-                    Ok(fetch) => {
+                let fetch = read.fetch(entries, cancel, progress);
+                let fetched_all = match fetch_limit {
+                    Some(limit) => tokio::time::timeout(limit, fetch).await.ok(),
+                    None => Some(fetch.await),
+                };
+                match fetched_all {
+                    None => {
+                        for (i, _) in &remote_entries {
+                            unread.push(Unread {
+                                file: *i,
+                                reason: UnreadReason::RemoteUnavailable(format!(
+                                    "not downloaded within {} s",
+                                    FETCH_WHILE_HOLDING.as_secs()
+                                )),
+                            });
+                        }
+                    }
+                    Some(Ok(fetch)) => {
                         let by_id: HashMap<file_registry::FileId, &file_registry::SelectedFile> =
                             fetch.files.iter().map(|f| (f.id, f)).collect();
                         for (i, entry) in &remote_entries {
@@ -546,21 +612,21 @@ impl FileSets {
                         }
                         pins = fetch.pins;
                     }
-                    Err(file_cache::CacheError::Cancelled) => {}
-                    Err(file_cache::CacheError::TooLarge {
+                    Some(Err(file_cache::CacheError::Cancelled)) => {}
+                    Some(Err(file_cache::CacheError::TooLarge {
                         footprint,
                         capacity,
-                    }) => {
+                    })) => {
                         for (i, _) in &remote_entries {
                             unread.push(Unread {
                                 file: *i,
                                 reason: UnreadReason::RemoteUnavailable(format!(
-                                    "the call's remote files ({footprint} bytes) exceed the read cache ({capacity} bytes)"
+                                    "{footprint} bytes of remote files to read together exceed the read cache ({capacity} bytes)"
                                 )),
                             });
                         }
                     }
-                    Err(file_cache::CacheError::EvictionFailed) => {
+                    Some(Err(file_cache::CacheError::EvictionFailed)) => {
                         return Err(FileSetError::EvictionFailed);
                     }
                 }

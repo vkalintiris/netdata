@@ -50,6 +50,7 @@ wal = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 # test-support: the readable form of the chart text in the chart tests.
 netdata-plugin-protocol = { workspace = true, features = ["test-support"] }
 # test-util exposes the chunk-level writer for the hand-built SFST fixtures in

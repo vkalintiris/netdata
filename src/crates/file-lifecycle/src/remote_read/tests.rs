@@ -231,6 +231,36 @@ async fn a_timed_out_download_costs_only_its_own_file() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn downloads_at_once_are_limited_over_every_fetch() {
+    let objects: Vec<(u64, u64)> = (1..=8).map(|seq| (seq, 10)).collect();
+    // Two fetches of four objects, together; each download takes 10 s.
+    for (at_once, seconds) in [(None, 40), (Some(4), 20), (Some(8), 10)] {
+        let mut storage = storage_with(&objects);
+        for (seq, _) in &objects {
+            storage
+                .read_delays
+                .insert(format!("key-{seq}"), Duration::from_secs(10));
+        }
+        let mut one = remote(storage, MIB);
+        if let Some(at_once) = at_once {
+            one = one.with_downloads_at_once(at_once);
+        }
+        let other = one.clone();
+        let entries = |seqs: std::ops::Range<u64>| seqs.map(|seq| entry(seq, 10)).collect();
+        let started = tokio::time::Instant::now();
+        let ((a, _), (b, _)) =
+            tokio::join!(fetch(&one, entries(1..5)), fetch(&other, entries(5..9)));
+        assert_eq!(fetched_seqs(&a), [1, 2, 3, 4]);
+        assert_eq!(fetched_seqs(&b), [5, 6, 7, 8]);
+        assert_eq!(
+            started.elapsed(),
+            Duration::from_secs(seconds),
+            "{at_once:?}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_slow_download_within_its_size_allowance_succeeds() {
     // 2 MiB may take 32 s: slower than the 30 s base, still in time.
     let mut storage = storage_with(&[(1, 2 * MIB)]);
