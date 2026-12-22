@@ -185,7 +185,16 @@ pub fn freeze_new_processes() {
 
 /// What a program leaves behind in another session keeps its privileges, and must not outlive it.
 pub fn escaped_child(channel: &Channel) {
-    let (process, mut out) = start(channel, "private", &["escape"]);
+    leaves_nothing(channel, "private");
+}
+
+/// It has uid 0 without no_new_privs, as what a setuid file started would.
+pub fn escaped_child_of_setuid_entry(channel: &Channel) {
+    leaves_nothing(channel, "owner");
+}
+
+fn leaves_nothing(channel: &Channel, program: &str) {
+    let (process, mut out) = start(channel, program, &["escape"]);
     let pid = read_line(&mut out);
     process.stop().unwrap();
     // The pipe closes only when both are gone.

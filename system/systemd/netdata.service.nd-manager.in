@@ -1,0 +1,102 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Unit]
+Description=Netdata, full-stack observability: the AI SRE that learns your stack!
+
+# append here other services you want netdata to wait for them to start
+After=systemd-tmpfiles-setup.service network.target network-online.target nss-lookup.target
+Wants=systemd-tmpfiles-setup.service network-online.target nss-lookup.target
+
+[Service]
+LogNamespace=netdata
+User=root
+Group=netdata
+RuntimeDirectory=netdata
+RuntimeDirectoryMode=0775
+
+# nd-manager starts the Agent and the privileged plugins from the active release. The arguments after its own are those
+# of the Agent.
+ExecStart=@sbindir_POST@/nd-manager --release @releasesdir_POST@/current -P /run/netdata/netdata.pid -D
+
+# Variables for the Agent and its plugins, such as those that ${env:NAME} refers to, are set here in a drop-in file.
+Environment=NETDATA_USER_CONFIG_DIR=@configdir_POST@
+Environment=NETDATA_CACHE_DIR=@cachedir_POST@
+Environment=NETDATA_LIB_DIR=@varlibdir_POST@
+Environment=NETDATA_LOG_DIR=@logdir_POST@
+Environment=NETDATA_RUN_DIR=/run/netdata
+
+# nd-manager says when the Agent runs, and then that it still works itself. A frozen one is replaced. It is killed without
+# a core dump, which would hold the variables of this service.
+Type=notify
+NotifyAccess=main
+WatchdogSec=60
+WatchdogSignal=SIGKILL
+
+# On stop, nd-manager alone gets the signal. It stops the Agent, which stops its plugins, and then what is left.
+KillMode=mixed
+# The Agent has 150 seconds, because saving a big db on slow disks may need some time. This adds what comes after it.
+TimeoutStopSec=180
+# nd-manager exits with the status of the Agent, or 128 and the number of the signal that ended it.
+SuccessExitStatus=143
+
+# restart netdata if it crashes
+Restart=on-failure
+RestartSec=30
+
+# Valid policies: other (the system default) | batch | idle | fifo | rr
+# To give netdata the max priority, set CPUSchedulingPolicy=rr and CPUSchedulingPriority=99
+CPUSchedulingPolicy=batch
+
+# This sets the scheduling priority (for policies: rr and fifo).
+# Priority gets values 1 (lowest) to 99 (highest).
+#CPUSchedulingPriority=1
+
+# For scheduling policy 'other' and 'batch', this sets the lowest niceness of netdata (-20 highest to 19 lowest).
+Nice=0
+
+# Capabilities
+# nd-manager gives each program only those that its policy lists. This is the most that all of them can have.
+# are required for nd-manager, to start programs as another user, with fewer capabilities, and to stop them
+CapabilityBoundingSet=CAP_KILL CAP_SETGID CAP_SETUID CAP_SETPCAP
+# are required for ndsudo and ipmi.plugin, and are what containers have in place of CAP_DAC_READ_SEARCH
+CapabilityBoundingSet=CAP_DAC_OVERRIDE
+# is required for the plugins that read files and processes of other users
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+# is required for debugfs.plugin, to read the state of the audit subsystem
+CapabilityBoundingSet=CAP_AUDIT_CONTROL
+# is required for ndsudo, for tools that query RAID controllers and disks
+CapabilityBoundingSet=CAP_SYS_RAWIO
+# are required for perf.plugin (CAP_SYS_ADMIN only on kernels before 5.8), and CAP_SYS_ADMIN for network-viewer.plugin,
+# cgroup-network, ndsudo and the eBPF plugins
+CapabilityBoundingSet=CAP_PERFMON CAP_SYS_ADMIN
+# is required for the plugins that look into processes of other users
+CapabilityBoundingSet=CAP_SYS_PTRACE
+# is required for the eBPF plugins
+CapabilityBoundingSet=CAP_SYS_RESOURCE
+# is required for go.d.plugin and wmi.plugin, to ping
+CapabilityBoundingSet=CAP_NET_RAW
+# is required for listening on ports below 1024: the Agent, go.d.plugin for SNMP traps, and netdata-otelcol
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+# is required for cgroup-network
+CapabilityBoundingSet=CAP_SYS_CHROOT
+# is required for nfacct.plugin, go.d.plugin and ndsudo
+CapabilityBoundingSet=CAP_NET_ADMIN
+# are required for the setuid programs that alert notifications start, such as sudo and mail programs
+CapabilityBoundingSet=CAP_CHOWN CAP_FOWNER
+
+# Sandboxing
+ProtectSystem=full
+ProtectHome=read-only
+# PrivateTmp break netdatacli functionality. See - https://github.com/netdata/netdata/issues/7587
+#PrivateTmp=true
+ProtectControlGroups=on
+# We whitelist this because it's the standard location to listen on a UNIX socket.
+ReadWriteDirectories=/run/netdata
+# This is needed to make email-based alert deliver work if Postfix is the email provider on the system.
+ReadWriteDirectories=-/var/spool/postfix/maildrop
+# LXCFS directories (https://github.com/lxc/lxcfs#lxcfs)
+# If we don't set them explicitly, systemd mounts procfs from the host. See https://github.com/netdata/netdata/issues/14238.
+BindReadOnlyPaths=-/proc/cpuinfo -/proc/diskstats -/proc/loadavg -/proc/meminfo
+BindReadOnlyPaths=-/proc/stat -/proc/swaps -/proc/uptime -/proc/slabinfo
+
+[Install]
+WantedBy=multi-user.target

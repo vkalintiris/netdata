@@ -6,15 +6,17 @@
 
 use crate::caps::CapSet;
 use crate::orphans::adopt_orphans;
-use crate::policy::Policy;
+use crate::policy::{Policy, Program};
 use crate::proto::Request;
 use crate::registry::{Id, KILL_WAIT, Shared, WAKE_SIGNAL};
+use crate::service::Service;
 use crate::spawn::{Progress, progress};
 use crate::start::start;
 use crate::sys::{check, close_inherited_on_exec, retry};
 use std::collections::BTreeMap;
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -26,9 +28,15 @@ pub struct Account {
 
 pub struct Config {
     pub policy: Policy,
+    /// The directory the paths of the policy are relative to.
+    pub release: PathBuf,
     pub netdata: Account,
     /// The environment every program starts with.
     pub env: BTreeMap<String, String>,
+    /// The environment of the service, for the programs whose policy entry asks for it.
+    pub service_env: BTreeMap<String, String>,
+    /// The working directory of every program.
+    pub directory: PathBuf,
     /// How long a program gets to exit, unless its policy entry says otherwise.
     pub stop_grace: Duration,
 }
@@ -62,11 +70,8 @@ impl Launcher {
             return Err(format!("the manager needs these capabilities: {missing}"));
         }
         for (name, program) in &config.policy.programs {
-            let missing = program.optional_capabilities.difference(available);
-            if !missing.is_empty() {
-                crate::log(&format!(
-                    "'{name}' will run without these capabilities, which the manager does not have: {missing}"
-                ));
+            if let Some(limits) = limits(program, available) {
+                crate::log(&format!("'{name}' {limits}"));
             }
         }
         close_inherited_on_exec();
@@ -97,8 +102,9 @@ impl Launcher {
     }
 
     /// Runs until `root` exits or a signal asks the manager to stop, then stops everything. Returns the wait status of
-    /// `root`, or an error if it could not even be killed.
-    pub fn run(&mut self, root: Root) -> io::Result<i32> {
+    /// `root`, or an error if it could not even be killed. Each round tells `service` that the manager works: it takes
+    /// the lock the other threads use, so one that is stuck with it shows too.
+    pub fn run(&mut self, root: Root, service: &mut Service) -> io::Result<i32> {
         let mut root_status = None;
         let mut stopping = false;
         let mut give_up_at = None;
@@ -113,7 +119,8 @@ impl Launcher {
                 }
                 registry.expire(Instant::now());
                 if registry.is_running(root.0) {
-                    if stopping {
+                    if stopping && !registry.closing {
+                        service.stopping();
                         // The Agent stops its own plugins, so it goes first and the rest follow once it has gone.
                         registry.closing = true;
                         registry.stop(root.0);
@@ -135,7 +142,8 @@ impl Launcher {
                 }
                 registry.next_deadline().or(give_up_at)
             };
-            wait(&self.signals, deadline)?;
+            let next_sign = service.alive(Instant::now());
+            wait(&self.signals, deadline.into_iter().chain(next_sign).min())?;
         }
     }
 
@@ -164,6 +172,37 @@ impl Launcher {
             }
         }
     }
+}
+
+/// What the administrator should know about a program that cannot get all it is meant to.
+fn limits(program: &Program, available: CapSet) -> Option<String> {
+    let granted = match program.granted(available) {
+        Ok(granted) => granted,
+        Err(missing) => {
+            return Some(format!(
+                "cannot start without these capabilities: {missing}"
+            ));
+        }
+    };
+    let best = program.first_of.first().copied().unwrap_or_default();
+    let missing = program
+        .optional_capabilities
+        .union(best)
+        .difference(granted);
+    let instead = granted.difference(
+        program
+            .capabilities
+            .union(program.optional_capabilities)
+            .union(best),
+    );
+    if missing.is_empty() {
+        return None;
+    }
+    let mut text = format!("runs without these capabilities: {missing}");
+    if !instead.is_empty() {
+        text += &format!("; it gets these instead: {instead}");
+    }
+    Some(text)
 }
 
 /// Blocks the signals the manager handles and returns a descriptor to read them from.
@@ -217,4 +256,34 @@ fn wait(fd: &OwnedFd, deadline: Option<Instant>) -> io::Result<()> {
         unsafe { check(libc::poll(&mut poll, 1, timeout)) }
     })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_capabilities_are_explained() {
+        let set = |names: &[&str]| CapSet::from_names(names).unwrap();
+        let policy = Policy::from_json(
+            r#"{"programs":{"p":{"path":"p","user":"netdata","optional_capabilities":["net_raw"],
+            "first_of":[["perfmon"],["sys_admin"]]}}}"#,
+        );
+        let program = &policy.unwrap().programs["p"];
+        for (available, expected) in [
+            (&["net_raw", "perfmon", "sys_admin"][..], None),
+            (
+                &["sys_admin"],
+                Some(
+                    "runs without these capabilities: net_raw, perfmon; it gets these instead: sys_admin",
+                ),
+            ),
+            (
+                &["net_raw"],
+                Some("cannot start without these capabilities: perfmon, or sys_admin"),
+            ),
+        ] {
+            assert_eq!(limits(program, set(available)).as_deref(), expected);
+        }
+    }
 }

@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The main process of the Netdata service on Linux.
+
+#[cfg(not(target_os = "linux"))]
+fn main() {}
+
+#[cfg(target_os = "linux")]
+fn main() {
+    std::process::exit(match linux::run() {
+        Ok(code) => code,
+        Err(e) => {
+            nd_manager::log(&e);
+            1
+        }
+    });
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use nd_manager::launcher::Launcher;
+    use nd_manager::proto::Request;
+    use nd_manager::service::Service;
+    use nd_manager::setup::{configure, exit_code, prepare_process};
+    use std::collections::BTreeMap;
+    use std::os::fd::AsFd;
+    use std::path::PathBuf;
+
+    const USAGE: &str = "usage: nd-manager --release DIR [--user NAME] [ARGUMENT OF THE AGENT]...";
+    const AGENT: &str = "netdata";
+
+    pub fn run() -> Result<i32, String> {
+        let options = Options::parse(std::env::args().skip(1))?;
+        let config = configure(&options.release, &options.user)?;
+        prepare_process().map_err(|e| e.to_string())?;
+        let mut service = Service::from_env(|name| std::env::var_os(name))
+            .map_err(|e| format!("cannot reach the service manager: {e}"))?;
+        let stdio = [
+            std::io::stdin().as_fd().try_clone_to_owned(),
+            std::io::stdout().as_fd().try_clone_to_owned(),
+            std::io::stderr().as_fd().try_clone_to_owned(),
+        ];
+        let [Ok(stdin), Ok(stdout), Ok(stderr)] = stdio else {
+            return Err("standard input, output and error must be open".into());
+        };
+        let mut launcher = Launcher::new(config)?;
+        let request = Request {
+            program: AGENT.into(),
+            args: options.agent,
+            env: BTreeMap::new(),
+        };
+        let agent = launcher.start(&request, [stdin, stdout, stderr])?;
+        service.ready();
+        let status = launcher
+            .run(agent, &mut service)
+            .map_err(|e| format!("the Agent cannot be stopped: {e}"))?;
+        Ok(exit_code(status))
+    }
+
+    struct Options {
+        release: PathBuf,
+        user: String,
+        agent: Vec<String>,
+    }
+
+    impl Options {
+        fn parse(mut args: impl Iterator<Item = String>) -> Result<Self, String> {
+            let (mut release, mut user) = (None, "netdata".to_string());
+            let mut agent = Vec::new();
+            while let Some(arg) = args.next() {
+                match arg.as_str() {
+                    "--release" => release = Some(args.next().ok_or(USAGE)?),
+                    "--user" => user = args.next().ok_or(USAGE)?,
+                    _ => {
+                        agent = [arg].into_iter().chain(args.by_ref()).collect();
+                    }
+                }
+            }
+            Ok(Self {
+                release: release.ok_or(USAGE)?.into(),
+                user,
+                agent,
+            })
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn parse(line: &str) -> Result<Options, String> {
+            Options::parse(line.split(' ').map(String::from))
+        }
+
+        #[test]
+        fn arguments_after_the_first_unknown_one_are_the_agents() {
+            let options = parse("--user nd --release /r -D --user x").unwrap();
+            assert_eq!(options.release, PathBuf::from("/r"));
+            assert_eq!(options.user, "nd");
+            assert_eq!(options.agent, ["-D", "--user", "x"]);
+            assert!(parse("-D").is_err() && parse("--release").is_err());
+        }
+    }
+}

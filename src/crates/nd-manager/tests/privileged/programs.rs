@@ -15,6 +15,7 @@ pub fn play(part: &str, args: &[String]) {
         "status" => print!("{}", own_status()),
         "env" => std::env::vars().for_each(|(k, v)| println!("{k}={v}")),
         "exe" => println!("{} {}", args[0], std::env::current_exe().unwrap().display()),
+        "cwd" => println!("{}", std::env::current_dir().unwrap().display()),
         "fds" => list_fds(),
         "cat" => drop(std::io::copy(&mut stdin(), &mut stdout()).unwrap()),
         "copy-extra" => copy_extra(),

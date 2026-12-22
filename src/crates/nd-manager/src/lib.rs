@@ -12,12 +12,14 @@ mod orphans;
 pub mod policy;
 pub mod proto;
 mod registry;
+pub mod service;
+pub mod setup;
 mod spawn;
 mod start;
 mod sys;
 
 /// Never fails or waits: neither a closed nor a full log may stop the manager.
-fn log(message: &str) {
+pub fn log(message: &str) {
     use std::io::Write;
     use std::os::fd::AsRawFd;
     let stderr = std::io::stderr();

@@ -5,6 +5,7 @@
 use std::io::{self, IoSliceMut};
 use std::mem::{size_of, size_of_val, zeroed};
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::net::UnixDatagram;
 use std::ptr;
 
 pub fn check(ret: libc::c_int) -> io::Result<libc::c_int> {
@@ -147,6 +148,38 @@ pub fn send_now(socket: BorrowedFd, data: &[u8]) -> io::Result<usize> {
     // SAFETY: data is valid for the length given.
     let n = unsafe { libc::send(socket.as_raw_fd(), data.as_ptr().cast(), data.len(), flags) };
     usize::try_from(n).map_err(|_| io::Error::last_os_error())
+}
+
+/// Sends one datagram to a Unix socket named as in NOTIFY_SOCKET: a path, or `@` and an abstract name. Never blocks.
+pub fn send_to(socket: &UnixDatagram, address: &[u8], data: &[u8]) -> io::Result<()> {
+    // SAFETY: sockaddr_un is plain data, and the length given covers only what was copied into it.
+    unsafe {
+        let mut to: libc::sockaddr_un = zeroed();
+        // The last byte stays zero, because a path must end with one.
+        if address.len() >= to.sun_path.len() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        to.sun_family = libc::AF_UNIX as _;
+        ptr::copy_nonoverlapping(
+            address.as_ptr(),
+            to.sun_path.as_mut_ptr().cast(),
+            address.len(),
+        );
+        if to.sun_path[0] == b'@' as libc::c_char {
+            to.sun_path[0] = 0;
+        }
+        let size = std::mem::offset_of!(libc::sockaddr_un, sun_path) + address.len();
+        let flags = libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL;
+        let sent = libc::sendto(
+            socket.as_raw_fd(),
+            data.as_ptr().cast(),
+            data.len(),
+            flags,
+            (&raw const to).cast(),
+            size as _,
+        );
+        check(sent as libc::c_int).map(|_| ())
+    }
 }
 
 /// Whether this is a Unix stream socket. Never blocks, whatever the descriptor is.

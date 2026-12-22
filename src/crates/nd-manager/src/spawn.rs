@@ -20,6 +20,10 @@ pub struct Command<'a> {
     pub groups: &'a [libc::gid_t],
     pub capabilities: CapSet,
     pub no_new_privs: bool,
+    /// Whether the program and all it starts can never have more than `capabilities`.
+    pub limit_children: bool,
+    /// Where the program starts, if its user can enter it, and the root directory otherwise.
+    pub directory: CString,
     /// The child gets these as descriptors 0, 1, 2 and so on, and no others.
     pub fds: Vec<BorrowedFd<'a>>,
 }
@@ -148,7 +152,7 @@ unsafe fn child_setup(cmd: &Command, parent: libc::pid_t) -> Result<(), u8> {
             libc::signal(signal, libc::SIG_DFL);
         }
 
-        if cmd.no_new_privs {
+        if cmd.limit_children {
             for cap in 0..64 {
                 let present = prctl(libc::PR_CAPBSET_READ, cap, 0);
                 if present == 1 && !cmd.capabilities.contains(cap as u32) {
@@ -161,6 +165,10 @@ unsafe fn child_setup(cmd: &Command, parent: libc::pid_t) -> Result<(), u8> {
 
         step(prctl(libc::PR_SET_KEEPCAPS, 1, 0) == 0, 3)?;
         step(set_ids(cmd), 3)?;
+        step(
+            libc::chdir(cmd.directory.as_ptr()) == 0 || libc::chdir(c"/".as_ptr()) == 0,
+            3,
+        )?;
 
         let bits = cmd.capabilities.bits();
         let half = |b: u64| CapData {

@@ -76,6 +76,12 @@ int spawn_manager_init(void) {
     else {
         const char *programs = getenv(SPAWN_MANAGER_PROGRAMS_ENV);
         manager.programs = strdupz(programs ? programs : "");
+
+#if defined(PR_CAP_AMBIENT)
+        // nd-manager can only grant ambient capabilities, which every program we execute would inherit.
+        if(prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) != 0)
+            nd_log(NDLS_DAEMON, NDLP_ERR, "SPAWN MANAGER: cannot keep the capabilities of this process from its children.");
+#endif
     }
 
     unsetenv(SPAWN_MANAGER_FD_ENV);

@@ -60,16 +60,19 @@ fn children_by_parent() -> BTreeSet<libc::pid_t> {
 /// Whether a process has privileges that came from the policy.
 ///
 /// The others are left alone: a mail program that alert notifications run may finish its delivery in the background,
-/// and with a setuid file. Such files work only for programs with no_new_privs off, which gives the two away.
-pub fn has_our_privileges(pid: libc::pid_t) -> bool {
-    status(pid).is_some_and(|s| ours(&s))
+/// and with a setuid file. Such files work only for programs with no_new_privs off, whose bounding set is still
+/// `manager_limit`, that of the manager. The two together give them away.
+pub fn has_our_privileges(pid: libc::pid_t, manager_limit: u64) -> bool {
+    status(pid).is_some_and(|s| ours(&s, manager_limit))
 }
 
-fn ours(status: &str) -> bool {
+fn ours(status: &str, manager_limit: u64) -> bool {
     let is_root = field(status, "Uid").is_some_and(|ids| ids.split('\t').any(|id| id == "0"));
     let has_capabilities =
         field(status, "CapPrm").is_some_and(|set| set.bytes().any(|digit| digit != b'0'));
-    let from_setuid_file = is_root && field(status, "NoNewPrivs") == Some("0");
+    let limit = field(status, "CapBnd").and_then(|set| u64::from_str_radix(set, 16).ok());
+    let from_setuid_file =
+        is_root && field(status, "NoNewPrivs") == Some("0") && limit == Some(manager_limit);
     (is_root || has_capabilities) && !from_setuid_file
 }
 
@@ -102,23 +105,29 @@ mod tests {
 
     #[test]
     fn privileges_from_setuid_files_are_not_ours() {
-        let status = |uid: &str, caps: &str, no_new_privs: u8| {
-            format!("Name:\tx\nUid:\t{uid}\nCapPrm:\t{caps}\nNoNewPrivs:\t{no_new_privs}\n")
+        let status = |uid: &str, caps: &str, no_new_privs: u8, limit: u64| {
+            format!(
+                "Name:\tx\nUid:\t{uid}\nCapPrm:\t{caps}\nCapBnd:\t{limit:016x}\nNoNewPrivs:\t{no_new_privs}\n"
+            )
         };
         let (none, some) = ("0000000000000000", "0000000000000004");
-        for (ids, caps, no_new_privs, expected) in [
-            ("7\t7\t7\t7", none, 1, false),
-            ("7\t7\t7\t7", none, 0, false),
-            ("7\t7\t7\t7", some, 1, true),
-            ("7\t7\t7\t7", some, 0, true),
-            ("0\t0\t0\t0", none, 1, true),
-            ("7\t0\t0\t0", some, 1, true),
-            ("7\t0\t0\t0", some, 0, false),
-            ("0\t0\t0\t0", none, 0, false),
-            ("70\t10\t100\t70", none, 1, false),
+        let (full, trimmed) = (0x1ff, 0x4);
+        for (ids, caps, no_new_privs, limit, expected) in [
+            ("7\t7\t7\t7", none, 1, trimmed, false),
+            ("7\t7\t7\t7", none, 0, full, false),
+            ("7\t7\t7\t7", some, 1, trimmed, true),
+            ("7\t7\t7\t7", some, 0, full, true),
+            ("0\t0\t0\t0", none, 1, trimmed, true),
+            ("7\t0\t0\t0", some, 1, trimmed, true),
+            ("7\t0\t0\t0", some, 0, full, false),
+            ("0\t0\t0\t0", none, 0, full, false),
+            // From a 'setuid' entry, which runs without no_new_privs.
+            ("7\t0\t0\t0", some, 0, trimmed, true),
+            ("0\t0\t0\t0", some, 0, trimmed, true),
+            ("70\t10\t100\t70", none, 1, trimmed, false),
         ] {
-            let status = status(ids, caps, no_new_privs);
-            assert_eq!(ours(&status), expected, "{status}");
+            let status = status(ids, caps, no_new_privs, limit);
+            assert_eq!(ours(&status, full), expected, "{status}");
         }
     }
 }

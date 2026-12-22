@@ -19,3 +19,8 @@ serde_json = { workspace = true }
 [[test]]
 name = "privileged"
 harness = false
+
+# Runs the real programs with the shipped policy: see tests/run-shipped.sh.
+[[test]]
+name = "shipped"
+harness = false

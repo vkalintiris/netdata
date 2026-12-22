@@ -9,7 +9,7 @@ use crate::caps::CapSet;
 use crate::launcher::Config;
 use crate::orphans;
 use crate::policy::Program;
-use crate::sys::{check, retry};
+use crate::sys::{bounding_set, check, retry};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -37,6 +37,7 @@ impl Shared {
     pub fn new(config: Config, available: CapSet) -> Arc<Self> {
         let registry = Registry {
             foreign: orphans::children(),
+            manager_limit: bounding_set(),
             ..Registry::default()
         };
         Arc::new(Self {
@@ -62,6 +63,8 @@ pub struct Registry {
     channels: BTreeMap<String, usize>,
     /// Children of this process from before the launcher.
     foreign: BTreeSet<libc::pid_t>,
+    /// The bounding set of this process.
+    manager_limit: u64,
 }
 
 pub struct Child {
@@ -232,7 +235,7 @@ impl Registry {
         let orphans = children
             .iter()
             .filter(|pid| !known.contains(pid) && !self.foreign.contains(pid))
-            .filter(|pid| orphans::has_our_privileges(**pid));
+            .filter(|pid| orphans::has_our_privileges(**pid, self.manager_limit));
         orphans
             // SAFETY: kill() has no memory effects. Only this thread reaps, so the pid still belongs to that child.
             .inspect(|pid| _ = unsafe { libc::kill(**pid, libc::SIGKILL) })

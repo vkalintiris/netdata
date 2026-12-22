@@ -8,6 +8,7 @@ use crate::proto::{CHANNEL_ENV, CHANNEL_FD, PROGRAMS_ENV, Request};
 use crate::registry::{ChannelSlot, Child, Id, Inbox, Shared, Stop};
 use crate::spawn::{Command, Spawned, spawn};
 use crate::sys::socketpair;
+use std::collections::BTreeMap;
 use std::ffi::{CString, OsString};
 use std::io;
 use std::os::fd::{AsFd, OwnedFd};
@@ -57,14 +58,11 @@ pub fn start(
             program.extra_fds
         ));
     }
-    let missing = program.capabilities.difference(shared.available);
-    if !missing.is_empty() {
-        return Err(format!(
-            "'{name}' needs capabilities the manager does not have: {missing}"
-        ));
-    }
+    let capabilities = program.granted(shared.available).map_err(|missing| {
+        format!("'{name}' needs capabilities the manager does not have: {missing}")
+    })?;
     // The resolved path: links in the original one may be replaced between the check and exec.
-    let path = trusted_path(&program.path)?;
+    let path = trusted_path(&shared.config.release.join(&program.path))?;
     let path = CString::new(path.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
     let mut argv = vec![path.clone()];
     for arg in &request.args {
@@ -86,7 +84,7 @@ pub fn start(
     let command = Command {
         path,
         argv,
-        envp: environment(shared, program, request)?,
+        envp: environment(shared, program, request, caller.is_none())?,
         real_uid,
         uid,
         gid,
@@ -95,10 +93,12 @@ pub fn start(
         } else {
             &account.groups
         },
-        capabilities: program
-            .capabilities
-            .union(program.optional_capabilities.intersection(shared.available)),
-        no_new_privs: program.no_new_privs,
+        capabilities,
+        // Older kernels take effective uid 0 away at exec when no_new_privs is on and the real uid is another.
+        no_new_privs: program.no_new_privs && program.user != RunAs::Setuid,
+        limit_children: program.no_new_privs,
+        directory: CString::new(shared.config.directory.as_os_str().as_bytes())
+            .map_err(|e| e.to_string())?,
         fds: fds.iter().chain(&theirs).map(|fd| fd.as_fd()).collect(),
     };
     let inbox = ours.as_ref().map(|_| Arc::new(Inbox::default()));
@@ -134,11 +134,22 @@ fn environment(
     shared: &Shared,
     program: &Program,
     request: &Request,
+    is_agent: bool,
 ) -> Result<Vec<CString>, String> {
-    let mut env = shared.config.env.clone();
+    let mut env = BTreeMap::new();
+    if program.service_env {
+        let service = shared.config.service_env.iter();
+        let kept =
+            service.filter(|(name, _)| !is_for_manager(name) && (is_agent || !changes_code(name)));
+        env.extend(kept.map(|(name, value)| (name.clone(), value.clone())));
+    }
+    env.extend(shared.config.env.clone());
     // Callers cannot know the list, so they send what they have and the rest is dropped.
     let allowed = request.env.iter();
-    for (name, value) in allowed.filter(|(name, _)| program.caller_env.contains(*name)) {
+    let common = &shared.config.policy.caller_env;
+    for (name, value) in
+        allowed.filter(|(name, _)| program.caller_env.contains(*name) || common.contains(*name))
+    {
         env.insert(name.clone(), value.clone());
     }
     env.remove(CHANNEL_ENV);
@@ -155,9 +166,24 @@ fn environment(
         .collect()
 }
 
+/// What the service manager tells the manager alone. With these, a program could speak for it.
+fn is_for_manager(name: &str) -> bool {
+    ["NOTIFY_SOCKET", "MAINPID"].contains(&name)
+        || name.starts_with("WATCHDOG_")
+        || name.starts_with("LISTEN_")
+}
+
+/// What makes the C library or a shell load code or change how it works. Meant for the Agent, if the administrator set
+/// it: the kernel had the loader ignore it for programs with setuid or file capabilities.
+fn changes_code(name: &str) -> bool {
+    ["GLIBC_TUNABLES", "GCONV_PATH", "BASH_ENV", "ENV"].contains(&name)
+        || name.starts_with("LD_")
+        || name.starts_with("MALLOC_")
+}
+
 /// Resolves a path and refuses it if someone other than root can change what it leads to. Every part of the result is
 /// then under root's control, so it still leads to the same file when it is run.
-fn trusted_path(path: &Path) -> Result<PathBuf, String> {
+pub fn trusted_path(path: &Path) -> Result<PathBuf, String> {
     let error = |path: &Path, e: io::Error| format!("{}: {e}", path.display());
     let parts = |path: &Path| -> Vec<OsString> { path.iter().rev().map(Into::into).collect() };
     let mut real = PathBuf::new();

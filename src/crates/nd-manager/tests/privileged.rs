@@ -12,6 +12,7 @@ use nd_manager::client::{Channel, Process};
 use nd_manager::launcher::{Account, Config, Launcher};
 use nd_manager::policy::Policy;
 use nd_manager::proto::{CHANNEL_ENV, PROGRAMS_ENV, Request, Status};
+use nd_manager::service::Service;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -32,7 +33,7 @@ const OTHER_UID: u32 = 7100;
 
 /// Where run-privileged.sh installs this binary, and the names the policy knows it by.
 const HOME: &str = "/opt/t";
-const NAMES: [&str; 14] = [
+const NAMES: [&str; 17] = [
     "agent",
     "probe",
     "rooted",
@@ -47,6 +48,18 @@ const NAMES: [&str; 14] = [
     "private",
     "hostile",
     "inspector",
+    "fallback",
+    "service",
+    "owner",
+];
+/// What an administrator could give to the service, and what a service manager adds.
+const SERVICE_ENV: [(&str, &str); 6] = [
+    ("DB_PASSWORD", "administrator"),
+    ("PATH", "/service"),
+    ("LD_BIND_NOW", "1"),
+    ("GLIBC_TUNABLES", "glibc.malloc.arena_max=1"),
+    ("NOTIFY_SOCKET", "/run/systemd/notify"),
+    ("WATCHDOG_USEC", "1"),
 ];
 const GRACE: Duration = Duration::from_millis(500);
 /// Longer than any mode of the driver takes. A manager that hangs fails the run instead of blocking it.
@@ -87,6 +100,7 @@ fn driver(mode: &str) {
 
     let config = Config {
         policy: Policy::from_json(&policy()).unwrap(),
+        release: "/".into(),
         netdata: Account {
             uid: UID,
             gid: GID,
@@ -97,6 +111,8 @@ fn driver(mode: &str) {
             ("NETDATA_FIXED".into(), "manager".into()),
             ("NETDATA_TEST".into(), "manager".into()),
         ]),
+        service_env: BTreeMap::from(SERVICE_ENV.map(|(n, v)| (n.into(), v.into()))),
+        directory: HOME.into(),
         stop_grace: GRACE,
     };
     if mode == "powerless" {
@@ -129,7 +145,7 @@ fn driver(mode: &str) {
         .start(&request("agent", &["agent", mode]), stdio())
         .unwrap();
     let began = Instant::now();
-    let status = launcher.run(root);
+    let status = launcher.run(root, &mut Service::default());
     assert!(
         other_user.try_wait().unwrap().is_none(),
         "the launcher touched a process it did not start"
@@ -187,16 +203,17 @@ fn install(me: &str) {
 
 fn policy() -> String {
     let entry = |name: &str, more: &str| {
-        format!(r#""{name}": {{"path":"{HOME}/{name}","max_args":9,{more}}}"#)
+        let home = &HOME[1..];
+        format!(r#""{name}": {{"path":"{home}/{name}","max_args":9,{more}}}"#)
     };
     let entries = [
         entry(
             "agent",
-            r#""user":"netdata","no_new_privs":false,"max_running":1,
+            r#""user":"netdata","no_new_privs":false,"max_running":1,"service_env":true,
             "may_start":["probe","rooted","plain","nested","roomy","needy","pair","patient","extra","private",
-                "hostile","inspector","linked","granted","rootlink","program","missing","apps.plugin","ndsudo"]"#,
+                "hostile","inspector","fallback","service","owner","linked","granted","rootlink","program","missing","apps.plugin","ndsudo"]"#,
         ),
-        r#""probe": {"path":"/opt/t/probe","user":"netdata","max_args":2,"caller_env":["NETDATA_TEST"],
+        r#""probe": {"path":"opt/t/probe","user":"netdata","max_args":2,"caller_env":["NETDATA_TEST"],
             "capabilities":["dac_read_search","sys_ptrace"]}"#
             .into(),
         entry("rooted", r#""user":"root","capabilities":["sys_rawio"]"#),
@@ -222,11 +239,17 @@ fn policy() -> String {
             "inspector",
             r#""user":"root","capabilities":["dac_read_search","sys_ptrace"]"#,
         ),
-        r#""linked": {"path":"/opt/links/linked","user":"netdata","max_args":2}"#.into(),
-        r#""granted": {"path":"/opt/granted/granted","user":"netdata","max_args":2}"#.into(),
-        r#""rootlink": {"path":"/opt/chain/../chain/rootlink","user":"netdata","max_args":2}"#.into(),
-        r#""program": {"path":"/opt/writable/program","user":"root"}"#.into(),
-        r#""missing": {"path":"/opt/missing","user":"root"}"#.into(),
+        entry(
+            "fallback",
+            r#""user":"netdata","first_of":[["sys_module"],["net_raw"],["dac_read_search"]]"#,
+        ),
+        entry("service", r#""user":"netdata","service_env":true"#),
+        entry("owner", r#""user":"setuid","capabilities":["dac_read_search"]"#),
+        r#""linked": {"path":"opt/links/linked","user":"netdata","max_args":2}"#.into(),
+        r#""granted": {"path":"opt/granted/granted","user":"netdata","max_args":2}"#.into(),
+        r#""rootlink": {"path":"opt/chain/rootlink","user":"netdata","max_args":2}"#.into(),
+        r#""program": {"path":"opt/writable/program","user":"root"}"#.into(),
+        r#""missing": {"path":"opt/missing","user":"root"}"#.into(),
         entry(
             "apps.plugin",
             r#""user":"netdata","capabilities":["dac_read_search","sys_ptrace"]"#,
@@ -310,6 +333,14 @@ fn agent(mode: Option<&str>) {
             optional_capabilities,
         ),
         (
+            "a missing capability has a substitute",
+            substitute_capabilities,
+        ),
+        (
+            "setuid entries are root for their caller, within limits",
+            setuid_entry,
+        ),
+        (
             "missing required capabilities refuse the start",
             required_capabilities,
         ),
@@ -328,6 +359,11 @@ fn agent(mode: Option<&str>) {
         ("only standard descriptors are inherited", descriptors),
         ("sessions and signals start clean", clean_process),
         ("environment comes from the manager", environment),
+        (
+            "the environment of the service reaches those it is for",
+            service_environment,
+        ),
+        ("programs start in the configured directory", directory),
         ("callers learn what they may start", program_names),
         ("requests outside the policy are refused", refusals),
         ("malformed requests are harmless", malformed),
@@ -353,6 +389,10 @@ fn agent(mode: Option<&str>) {
         (
             "privileged orphans die with their program",
             hostile::escaped_child,
+        ),
+        (
+            "orphans of setuid entries die with their program",
+            hostile::escaped_child_of_setuid_entry,
         ),
         (
             "orphans of setuid files are left alone",
@@ -489,6 +529,23 @@ fn limited_root(channel: &Channel) {
 fn optional_capabilities(channel: &Channel) {
     let (status, _) = run(channel, "roomy", &["status"]);
     assert_caps(&status, 1 << 2 | 1 << 19);
+}
+
+fn substitute_capabilities(channel: &Channel) {
+    let (status, _) = run(channel, "fallback", &["status"]);
+    assert_caps(&status, 1 << 13);
+}
+
+/// Effective uid 0 has to survive exec, and setuid files that it runs must not lift its limits.
+fn setuid_entry(channel: &Channel) {
+    for args in [&["status"][..], &["run", "/opt/t/setuid"]] {
+        let (status, _) = run(channel, "owner", args);
+        assert_eq!(field(&status, "Uid"), format!("{UID} 0 0 0"));
+        assert_eq!(field(&status, "Gid"), format!("{GID} {GID} {GID} {GID}"));
+        for set in ["CapPrm", "CapEff", "CapBnd"] {
+            assert_eq!(caps(&status, set), 1 << 2, "{set}");
+        }
+    }
 }
 
 fn required_capabilities(channel: &Channel) {
@@ -629,10 +686,29 @@ fn environment(channel: &Channel) {
     );
 }
 
+fn service_environment(channel: &Channel) {
+    let mut request = request("service", &["env"]);
+    request.env.insert("DB_PASSWORD".into(), "caller".into());
+    let (out, _) = run_request(channel, &request);
+    assert_eq!(
+        out,
+        "DB_PASSWORD=administrator\nNETDATA_FIXED=manager\nNETDATA_TEST=manager\nPATH=/usr/sbin:/usr/bin:/sbin:/bin\n"
+    );
+    assert!(!run(channel, "plain", &["env"]).0.contains("DB_PASSWORD"));
+    // The Agent also gets what changes the C library, but nothing that is for the manager.
+    let has = |name| std::env::var_os(name).is_some();
+    assert!(has("DB_PASSWORD") && has("LD_BIND_NOW") && has("GLIBC_TUNABLES"));
+    assert!(!has("NOTIFY_SOCKET") && !has("WATCHDOG_USEC"));
+}
+
+fn directory(channel: &Channel) {
+    assert_eq!(run(channel, "plain", &["cwd"]).0, format!("{HOME}\n"));
+}
+
 fn program_names(channel: &Channel) {
     let names = channel.programs();
     assert!(names.contains("apps.plugin") && names.contains("ndsudo"));
-    assert!(!names.contains("helper") && names.len() == 19, "{names:?}");
+    assert!(!names.contains("helper") && names.len() == 22, "{names:?}");
     assert!(std::env::var_os(CHANNEL_ENV).is_none() && std::env::var_os(PROGRAMS_ENV).is_none());
     let (out, _) = run(channel, "nested", &["env"]);
     assert!(
