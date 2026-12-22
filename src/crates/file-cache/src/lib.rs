@@ -19,15 +19,12 @@
 //! - **Hard byte cap.** The *accounted* total never exceeds the configured
 //!   capacity. A query atomically *reserves* the footprint it needs before
 //!   fetching, so concurrent queries share one budget rather than each blowing
-//!   past it. Actual bytes on disk can exceed the cap only in two windows:
-//!   orphans from a write whose parent call was cancelled/dropped mid-write —
-//!   the durable write runs on a detached blocking thread and may complete
-//!   after the reservation is released, leaving an unaccounted file — and the
-//!   best-effort evict-back when recovery starts over a shrunken capacity
-//!   (a failed unlink leaves the cache over cap until later evictions heal it).
-//!   Orphans are reconciled into the accounting (or overwritten) by the next
-//!   [`FileCache::open`] recovery sweep or a re-fetch of the same filename; see
-//!   [`FileCache::acquire`].
+//!   past it. A reservation lives until its file is registered or the fetch is
+//!   over, the write included, even when the call is dropped meanwhile. Actual
+//!   bytes on disk can exceed the cap only by the best-effort evict-back when
+//!   recovery starts over a shrunken capacity (a failed unlink leaves the cache
+//!   over cap until later evictions heal it), and by evicted files a reader
+//!   still has open.
 //! - **Deadlock-free admission.** A query commits to *all* of its files at once or
 //!   waits holding nothing. Because a consumer typically needs every file of a
 //!   query available together, partial holds would deadlock; atomic all-or-nothing
@@ -118,7 +115,7 @@ use std::time::SystemTime;
 
 use file_registry::durable::{self, TMP_SUFFIX};
 use futures::StreamExt;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, Semaphore};
 use tokio_util::sync::CancellationToken;
 
 /// An object the caller wants present locally: its cache **filename** (the key)
@@ -626,8 +623,8 @@ impl FileCache {
     /// bounded by `MAX_ATTEMPTS`). Single-flight coalesces concurrent demand.
     /// Misses reserved by this query are fetched sequentially, one object at a
     /// time, so concurrent remote load is bounded by concurrent `acquire` calls,
-    /// not by the object count; [`acquire_at_once`](Self::acquire_at_once)
-    /// fetches several together. A fetch that errors, or returns the wrong number
+    /// not by the object count; [`acquire_with`](Self::acquire_with) fetches
+    /// several together. A fetch that errors, or returns the wrong number
     /// of bytes, **degrades**: that object is omitted from the result (the
     /// caller treats it as a missing source) rather than failing the whole call.
     /// The only `Err`s are [`CacheError::TooLarge`]
@@ -648,18 +645,11 @@ impl FileCache {
     ///
     /// Cancellation is honored while each object downloads (the fetch races the
     /// token) and between objects, not mid-write: the durable write of an
-    /// already-fetched object runs to completion on a detached blocking thread
-    /// before the next cancellation check. This is bounded by local disk speed
-    /// and never leaks budget, but a
-    /// cancelled call may finish its in-flight writes after their reservations are
-    /// released — and because that clears the single-flight marker, a second
-    /// call can re-admit the same filename and write the same temp path
-    /// concurrently. The losing writer's bytes are discarded by the atomic
-    /// rename, but interleaved writes can leave a malformed file; the reader
-    /// degrades on a parse failure (the source is skipped, no crash) and the
-    /// next clean fetch overwrites it. This is an accepted degraded mode for the
-    /// rare cancel-mid-write-then-refetch-same-file race, not a guaranteed
-    /// invariant; a per-filename write lock would close it if it ever matters.
+    /// already-fetched object runs to completion on a detached blocking thread,
+    /// also when the call is dropped. The write owns the object's reservation
+    /// and in-flight marker until it ends, and registers the file itself: a
+    /// dropped call's file is cached and unpinned, and another call that wants
+    /// it meanwhile awaits it.
     pub async fn acquire<F, Fut>(
         &self,
         items: &[Want],
@@ -670,16 +660,18 @@ impl FileCache {
         F: Fn(&str) -> Fut + Send,
         Fut: std::future::Future<Output = anyhow::Result<Vec<u8>>> + Send,
     {
-        self.acquire_at_once(items, 1, fetch, cancel).await
+        self.acquire_with(items, &Arc::new(Semaphore::new(1)), fetch, cancel)
+            .await
     }
 
-    /// [`acquire`](Self::acquire), with up to `at_once` of this call's misses
-    /// fetched together. Each object is whole in memory while it is fetched
-    /// and written, so `at_once` bounds what a call holds.
-    pub async fn acquire_at_once<F, Fut>(
+    /// [`acquire`](Self::acquire), with as many of the misses fetched together
+    /// as `downloads` has permits. A permit is held from before the fetch to
+    /// the end of the write, while the object is whole in memory: a semaphore
+    /// shared by several calls bounds what all of them hold.
+    pub async fn acquire_with<F, Fut>(
         &self,
         items: &[Want],
-        at_once: usize,
+        downloads: &Arc<Semaphore>,
         fetch: F,
         cancel: &CancellationToken,
     ) -> Result<Vec<CachedFile>, CacheError>
@@ -754,32 +746,27 @@ impl FileCache {
                 result.push(self.handle(name, path));
             }
 
-            // Phase 2a — fetch the objects this query reserved. The guard releases
-            // the reservation of any object that is neither registered nor
-            // explicitly released, on every exit path (the release is idempotent —
-            // see `State::release_unfetched` — so success and degrade are safe).
-            let guard = ReserveGuard::new(self.shared.clone(), plan.mine);
-            let mut fetches = futures::stream::iter(guard.items().to_vec())
-                .map(|want| {
-                    let fetch = &fetch;
-                    async move {
-                        if cancel.is_cancelled() {
-                            return (want, FetchOutcome::Cancelled);
-                        }
-                        let outcome = self.fetch_one(fetch, &want, cancel).await;
-                        (want, outcome)
-                    }
-                })
-                .buffer_unordered(at_once.max(1));
-            while let Some((want, outcome)) = fetches.next().await {
+            // Phase 2a — fetch the objects this query reserved. Each fetch owns its
+            // object's reservation, which is given back when the fetch ends without
+            // registering the file, on every exit path. All are started: they queue
+            // for a permit in order.
+            let mine: Vec<Reserved> = plan
+                .mine
+                .into_iter()
+                .map(|want| Reserved::new(self.shared.clone(), want))
+                .collect();
+            let at_once = mine.len().max(1);
+            let mut fetches = futures::stream::iter(mine)
+                .map(|reserved| self.fetch_one(&fetch, reserved, downloads, cancel))
+                .buffer_unordered(at_once);
+            while let Some(outcome) = fetches.next().await {
                 match outcome {
                     FetchOutcome::Ready(file) => result.push(file),
-                    FetchOutcome::Degrade => guard.release(&want),
+                    FetchOutcome::Degrade => {}
                     FetchOutcome::Cancelled => return Err(CacheError::Cancelled),
                 }
             }
             drop(fetches);
-            drop(guard);
 
             if cancel.is_cancelled() {
                 return Err(CacheError::Cancelled);
@@ -814,16 +801,24 @@ impl FileCache {
     async fn fetch_one<F, Fut>(
         &self,
         fetch: &F,
-        want: &Want,
+        reserved: Reserved,
+        downloads: &Arc<Semaphore>,
         cancel: &CancellationToken,
     ) -> FetchOutcome
     where
         F: Fn(&str) -> Fut + Send,
         Fut: std::future::Future<Output = anyhow::Result<Vec<u8>>> + Send,
     {
-        let bytes = tokio::select! {
-            r = fetch(&want.filename) => r,
+        let want = reserved.want.clone();
+        let downloaded = async {
+            // The semaphore is never closed.
+            let permit = Arc::clone(downloads).acquire_owned().await.ok();
+            (permit, fetch(&want.filename).await)
+        };
+        let (permit, bytes) = tokio::select! {
+            biased;
             _ = cancel.cancelled() => return FetchOutcome::Cancelled,
+            r = downloaded => r,
         };
         let bytes = match bytes {
             Ok(b) => b,
@@ -844,14 +839,23 @@ impl FileCache {
             );
             return FetchOutcome::Degrade;
         }
-        if let Err(e) = self.write_atomic(&want.filename, bytes).await {
-            tracing::warn!("file-cache: write failed for {}: {e}", want.filename);
-            return FetchOutcome::Degrade;
+        // Off the async runtime, and to its end whatever becomes of this call:
+        // the reservation goes with it.
+        let write = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            reserved.write(bytes)
+        });
+        match write.await {
+            Ok(Ok(file)) => FetchOutcome::Ready(file),
+            Ok(Err(e)) => {
+                tracing::warn!("file-cache: write failed for {}: {e}", want.filename);
+                FetchOutcome::Degrade
+            }
+            Err(e) => {
+                tracing::warn!("file-cache: write failed for {}: {e}", want.filename);
+                FetchOutcome::Degrade
+            }
         }
-        self.shared.lock().register(&want.filename, want.size);
-        self.shared.notify.notify_waiters();
-        let path = self.shared.dir.join(&want.filename);
-        FetchOutcome::Ready(self.handle(want.filename.clone(), path))
     }
 
     /// Await an object being fetched by another query: pin it once present, or
@@ -896,31 +900,6 @@ impl FileCache {
         }
     }
 
-    /// Write `bytes` to `filename` durably (temp + fsync + atomic rename +
-    /// parent-dir fsync) via the workspace's shared [`file_registry::durable`]
-    /// helper, off the async runtime via `spawn_blocking`.
-    async fn write_atomic(&self, filename: &str, bytes: Vec<u8>) -> std::io::Result<()> {
-        let final_path = self.shared.dir.join(filename);
-        let task = tokio::task::spawn_blocking(move || {
-            let r = durable::write_atomic(&final_path, &bytes);
-            if r.is_err() {
-                // `durable::write_atomic` fsyncs the parent dir AFTER the rename,
-                // so an error can still leave the final file in place. Since the
-                // caller degrades (never registers it), remove it so an untracked
-                // file can't linger and break the byte cap. Best-effort: if the
-                // remove ALSO fails the cache dir is failing every op (the
-                // documented broken-dir case), and the next room-needing acquire
-                // surfaces it as EvictionFailed.
-                let _ = std::fs::remove_file(&final_path);
-            }
-            r
-        });
-        match task.await {
-            Ok(io_result) => io_result,
-            Err(e) => Err(std::io::Error::other(e)),
-        }
-    }
-
     fn handle(&self, filename: String, path: PathBuf) -> CachedFile {
         CachedFile {
             shared: self.shared.clone(),
@@ -935,8 +914,6 @@ impl FileCache {
     }
 
     /// Accounted bytes on disk — the sum of registered entries' sizes.
-    /// Unaccounted orphans from writes interrupted after their reservation was
-    /// released are excluded (see the crate docs).
     pub fn total_bytes(&self) -> u64 {
         self.shared.lock().total
     }
@@ -959,43 +936,60 @@ enum FetchOutcome {
     Cancelled,
 }
 
-/// Releases the reservation + in-flight marker of any object not yet fetched,
-/// on every exit path (error, cancellation, drop), so a query can never leak
-/// reserved budget.
-struct ReserveGuard {
+/// One object's reservation and in-flight marker, from admission until its
+/// file is registered. Dropped before that, it gives them back, once: the
+/// name may be reserved again by another call right after.
+struct Reserved {
     shared: Arc<Shared>,
-    items: Vec<Want>,
+    want: Want,
+    registered: bool,
 }
 
-impl ReserveGuard {
-    fn new(shared: Arc<Shared>, items: Vec<Want>) -> Self {
-        Self { shared, items }
+impl Reserved {
+    fn new(shared: Arc<Shared>, want: Want) -> Self {
+        Self {
+            shared,
+            want,
+            registered: false,
+        }
     }
 
-    fn items(&self) -> &[Want] {
-        &self.items
-    }
-
-    /// Hand a degraded object's reservation back promptly. Idempotent with the
-    /// final drop-time sweep and with [`State::register`].
-    fn release(&self, want: &Want) {
+    /// Write `bytes` durably (temp + fsync + atomic rename + parent-dir fsync,
+    /// the workspace's shared [`file_registry::durable`] helper), then register
+    /// and pin the file. Blocking.
+    fn write(mut self, bytes: Vec<u8>) -> std::io::Result<CachedFile> {
+        let path = self.shared.dir.join(&self.want.filename);
+        if let Err(e) = durable::write_atomic(&path, &bytes) {
+            // `durable::write_atomic` fsyncs the parent dir AFTER the rename, so
+            // an error can still leave the final file in place. It is not
+            // registered, so remove it, or an untracked file could linger and
+            // break the byte cap. Best-effort: if the remove ALSO fails the cache
+            // dir is failing every op (the documented broken-dir case), and the
+            // next room-needing acquire surfaces it as EvictionFailed.
+            let _ = std::fs::remove_file(&path);
+            return Err(e);
+        }
         self.shared
             .lock()
-            .release_unfetched(&want.filename, want.size);
+            .register(&self.want.filename, self.want.size);
+        self.registered = true;
         self.shared.notify.notify_waiters();
+        Ok(CachedFile {
+            shared: self.shared.clone(),
+            filename: self.want.filename.clone(),
+            path,
+        })
     }
 }
 
-impl Drop for ReserveGuard {
+impl Drop for Reserved {
     fn drop(&mut self) {
-        {
-            let mut state = self.shared.lock();
-            for want in &self.items {
-                // No-op for objects already registered or released (their
-                // in-flight marker is gone); releases only what is still pending.
-                state.release_unfetched(&want.filename, want.size);
-            }
+        if self.registered {
+            return;
         }
+        self.shared
+            .lock()
+            .release_unfetched(&self.want.filename, self.want.size);
         self.shared.notify.notify_waiters();
     }
 }
@@ -1145,9 +1139,9 @@ mod tests {
             let (running, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
             let items: Vec<Want> = (0..7).map(|i| want(&format!("f{i}"), 10)).collect();
             let files = cache
-                .acquire_at_once(
+                .acquire_with(
                     &items,
-                    at_once,
+                    &Arc::new(Semaphore::new(at_once)),
                     |name| {
                         let fails = name == "f2";
                         let (running, most) = (&running, &most);
@@ -1171,6 +1165,102 @@ mod tests {
             assert_eq!(cache.shared.lock().reserved, 0);
             assert_eq!(most.load(Ordering::SeqCst), at_once);
         }
+    }
+
+    // The call is dropped once its files are being written: each still ends
+    // registered or not at all, and a call that wants them meanwhile gets them
+    // without a second fetch.
+    #[tokio::test]
+    async fn a_dropped_call_leaves_no_uncounted_file() {
+        let dir = tempdir().unwrap();
+        let cache = FileCache::open(dir.path(), 4 << 20).unwrap();
+        let (fetched, fetch) = counting_fetch(1 << 20);
+        let cancel = CancellationToken::new();
+        let downloads = Arc::new(Semaphore::new(4));
+        for call in 0..5 {
+            let items: Vec<Want> = (0..4)
+                .map(|i| want(&format!("{call}-{i}"), 1 << 20))
+                .collect();
+            let mut dropped = Box::pin(cache.acquire_with(&items, &downloads, &fetch, &cancel));
+            // The first poll fetches, and hands every file to its write.
+            assert!(futures::poll!(dropped.as_mut()).is_pending());
+            drop(dropped);
+
+            let files = cache
+                .acquire_with(&items, &downloads, &fetch, &cancel)
+                .await
+                .unwrap();
+            assert_eq!(files.len(), 4);
+            for file in &files {
+                assert_eq!(std::fs::metadata(file.path()).unwrap().len(), 1 << 20);
+            }
+            assert_eq!(fetched.load(Ordering::SeqCst), 4 * (call + 1));
+            let on_disk: u64 = std::fs::read_dir(dir.path())
+                .unwrap()
+                .map(|file| file.unwrap().metadata().unwrap().len())
+                .sum();
+            assert_eq!((on_disk, cache.total_bytes()), (4 << 20, 4 << 20));
+            assert_eq!(cache.shared.lock().reserved, 0);
+        }
+    }
+
+    // An object that failed for one call is reserved again by a call that waited
+    // for it: the end of the first call leaves that reservation alone.
+    #[tokio::test]
+    async fn a_failed_fetch_gives_its_room_back_once() {
+        let dir = tempdir().unwrap();
+        let cache = FileCache::open(dir.path(), 100).unwrap();
+        let cancel = CancellationToken::new();
+        let (y_may_end, x_may_end) = (Notify::new(), Notify::new());
+        let x_again = Notify::new();
+
+        let (both, x) = ([want("x", 40), want("y", 10)], [want("x", 40)]);
+        let downloads = Arc::new(Semaphore::new(4));
+        let first = cache.acquire_with(
+            &both,
+            &downloads,
+            |name| {
+                let (fails, y_may_end) = (name == "x", &y_may_end);
+                async move {
+                    anyhow::ensure!(!fails, "no such object");
+                    y_may_end.notified().await;
+                    Ok(vec![0; 10])
+                }
+            },
+            &cancel,
+        );
+        let second = cache.acquire(
+            &x,
+            |_: &str| async {
+                x_again.notify_one();
+                x_may_end.notified().await;
+                Ok(vec![0; 40])
+            },
+            &cancel,
+        );
+        let steps = async {
+            x_again.notified().await;
+            y_may_end.notify_one();
+            while !cache.is_cached("y") {
+                tokio::task::yield_now().await;
+            }
+            // The first call ends on its next turns.
+            for _ in 0..10 {
+                tokio::task::yield_now().await;
+            }
+            let reserved = {
+                let state = cache.shared.lock();
+                (state.reserved, state.inflight.contains("x"))
+            };
+            x_may_end.notify_one();
+            reserved
+        };
+        let (first, second, reserved) = tokio::join!(first, second, steps);
+        assert_eq!(first.unwrap().len(), 1);
+        assert_eq!(second.unwrap().len(), 1);
+        assert_eq!(reserved, (40, true));
+        assert_eq!(cache.total_bytes(), 50);
+        assert_eq!(cache.shared.lock().reserved, 0);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

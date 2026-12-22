@@ -107,15 +107,9 @@ pub struct RemoteFetch {
 pub struct RemoteRead<S: Storage = OpendalStorage> {
     storage: S,
     cache: FileCache,
-    /// `None`: a fetch downloads one object at a time.
-    downloads: Option<Downloads>,
-}
-
-/// The downloads a handle and its clones may run at once.
-#[derive(Clone)]
-struct Downloads {
-    at_once: usize,
-    permits: Arc<Semaphore>,
+    /// The downloads the handle and its clones may run at once; `None`: each
+    /// fetch downloads one object at a time.
+    downloads: Option<Arc<Semaphore>>,
 }
 
 impl<S: Storage> RemoteRead<S> {
@@ -128,14 +122,10 @@ impl<S: Storage> RemoteRead<S> {
     }
 
     /// The handle with up to `at_once` downloads together, over every fetch
-    /// of it and of its clones: an object is whole in memory while it
-    /// downloads, so the limit is on all of them and not per fetch.
+    /// of it and of its clones: an object is whole in memory until it is
+    /// written, so the limit is on all of them and not per fetch.
     pub fn with_downloads_at_once(mut self, at_once: usize) -> Self {
-        let at_once = at_once.max(1);
-        self.downloads = Some(Downloads {
-            at_once,
-            permits: Arc::new(Semaphore::new(at_once)),
-        });
+        self.downloads = Some(Arc::new(Semaphore::new(at_once.max(1))));
         self
     }
 
@@ -198,24 +188,21 @@ impl<S: Storage> RemoteRead<S> {
             })
             .collect();
 
+        let downloads = match &self.downloads {
+            Some(downloads) => Arc::clone(downloads),
+            None => Arc::new(Semaphore::new(1)),
+        };
         let pins = self
             .cache
-            .acquire_at_once(
+            .acquire_with(
                 &wants,
-                self.downloads.as_ref().map_or(1, |d| d.at_once),
+                &downloads,
                 |filename| {
                     let object = objects.get(filename).copied();
                     // Captured by reference: `Storage` has no `Clone`
                     // bound, and the future lives only for this call.
                     let (storage, progress) = (&self.storage, &progress);
-                    let downloads = self.downloads.as_ref();
                     async move {
-                        // Before the download's deadline starts. The
-                        // semaphore is never closed.
-                        let _permit = match downloads {
-                            Some(d) => d.permits.acquire().await.ok(),
-                            None => None,
-                        };
                         // Unreachable arm: the cache only invokes this closure
                         // for names this call planned, and all of them are in
                         // `objects`.
