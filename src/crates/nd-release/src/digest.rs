@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::fmt;
+use std::io::{self, Read};
 use std::str::FromStr;
 
 /// Written as `sha256:` and 64 lowercase hexadecimal digits, the only algorithm releases use.
@@ -19,6 +20,20 @@ pub struct BadDigest(String);
 impl Digest {
     pub fn of(data: &[u8]) -> Self {
         Digest(Sha256::digest(data).into())
+    }
+
+    /// Reads to the end.
+    pub(crate) fn of_reader(mut data: impl Read) -> io::Result<Self> {
+        let mut hasher = Sha256::new();
+        let mut buf = vec![0; 128 * 1024];
+        loop {
+            match data.read(&mut buf) {
+                Ok(0) => return Ok(hasher.into()),
+                Ok(n) => hasher.update(&buf[..n]),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
     }
 
     /// Without the algorithm: the name of a file in an OCI layout and of a directory in the store.

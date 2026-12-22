@@ -100,7 +100,7 @@ impl Layout {
         let source = match (real.parent(), real.file_name()) {
             (Some(parent), Some(name)) if !real.is_dir() => {
                 let file = Dir::open(parent)?.open_file(name)?;
-                let files = list(&file)?;
+                let files = list(&file, MAX_FILES)?;
                 Source::Tar { file, files }
             }
             _ => Source::Dir(Dir::open(&real)?),
@@ -299,7 +299,7 @@ fn one<'a>(
 
 /// Finds the files of a layout in a tar file. Tools that write such files may add headers of GNU or PAX. They are
 /// skipped: the names in a layout are short, and a wrong one only makes a file missing or damaged.
-fn list(file: &File) -> Result<HashMap<String, Range>> {
+fn list(file: &File, most: usize) -> Result<HashMap<String, Range>> {
     let broken = |e: io::Error| LayoutError::NotALayout(e.to_string());
     let mut archive = tar::Archive::new(file);
     let mut files = HashMap::new();
@@ -309,7 +309,7 @@ fn list(file: &File) -> Result<HashMap<String, Range>> {
         .raw(true)
         .enumerate()
     {
-        if i == MAX_FILES {
+        if i == most {
             return Err(LayoutError::NotALayout("it has too many files".into()));
         }
         let entry = entry.map_err(broken)?;

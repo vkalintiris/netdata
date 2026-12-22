@@ -12,6 +12,7 @@ use pgp::types::KeyDetails;
 use std::collections::BTreeSet;
 use std::ffi::CString;
 use std::fs;
+use std::io::Write;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, chown, symlink};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -50,6 +51,17 @@ impl Context {
 
     /// A signed release in a layout, whose agent has this archive, or a small tree.
     fn layout(&self, path: &Path, archive: Option<&[u8]>, resize: impl FnOnce(&mut Artifact)) {
+        self.build(path, 0, archive, resize);
+    }
+
+    /// Later builds of the same version are newer releases, with their own files.
+    fn build(
+        &self,
+        path: &Path,
+        number: u64,
+        archive: Option<&[u8]>,
+        resize: impl FnOnce(&mut Artifact),
+    ) {
         let mut builder = Builder::new(path).unwrap();
         let mut artifact = match archive {
             Some(archive) => builder
@@ -61,7 +73,7 @@ impl Context {
                 let program = tree.join("usr/bin/program");
                 fs::write(&program, "#!/bin/sh\necho works\n").unwrap();
                 fs::set_permissions(&program, PermissionsExt::from_mode(0o775)).unwrap();
-                fs::write(tree.join("usr/data"), "data").unwrap();
+                fs::write(tree.join("usr/data"), format!("data {number}")).unwrap();
                 symlink("usr/bin", tree.join("bin")).unwrap();
                 chown(&program, Some(NOBODY), Some(NOBODY)).unwrap();
                 builder.component("agent", &self.platform, &tree).unwrap()
@@ -80,7 +92,7 @@ impl Context {
             format: FORMAT,
             version,
             channel: Channel::Stable,
-            created: 1_798_000_000,
+            created: 1_798_000_000 + number,
             oldest_rollback: version,
             minimum_manager: version,
             components: [("agent".to_owned(), agent)].into(),
@@ -104,7 +116,7 @@ impl Context {
             &id,
             Wanted {
                 channel: Channel::Stable,
-                rollback: false,
+                rollback: None,
             },
         )?;
         Ok(store.active()?.unwrap().tree)
@@ -164,6 +176,17 @@ fn files_belong_to_root(context: &Context, temp: &Path) {
         .output()
         .unwrap();
     assert_eq!(output.stdout, b"works\n");
+
+    // Whoever owns a program that root starts is root.
+    let opened = Store::open(&store, context.manager).unwrap();
+    let id = opened.active().unwrap().unwrap().id;
+    assert_eq!(opened.verify(&id).unwrap(), []);
+    chown(tree.join("usr/bin/program"), Some(NOBODY), None).unwrap();
+    chown(tree.join("usr"), None, Some(NOBODY)).unwrap();
+    assert_eq!(
+        opened.verify(&id).unwrap(),
+        ["usr", "usr/bin/program"].map(|path| FileChange::Changed(path.into()))
+    );
 }
 
 /// The archive names other owners. It could not be changed like this without the signing key.
@@ -257,26 +280,117 @@ fn a_small_disk_is_noticed(context: &Context, temp: &Path) {
     ));
 }
 
+/// A process died during an activation, and then the disk was filled to the last byte.
+fn a_full_disk_can_be_cleared(context: &Context, temp: &Path) {
+    let store = Path::new("/small/full");
+    for number in 0..3 {
+        let layout = temp.join(format!("layout-{number}"));
+        context.build(&layout, number, None, |_| {});
+        context.install(&layout, store).unwrap();
+    }
+    let record = store.join("state.json");
+    let mut state: serde_json::Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    let id = Store::read_active(store, context.manager)
+        .unwrap()
+        .unwrap()
+        .id;
+    state["pending"] = serde_json::json!({"release": id.as_str(), "then": state["now"]});
+    fs::write(&record, state.to_string()).unwrap();
+
+    let mut file = fs::File::create("/small/fill").unwrap();
+    for size in [1 << 20, 4096, 1] {
+        while file.write_all(&vec![1; size]).is_ok() {}
+    }
+    let new = fs::write("/small/new", "x").unwrap_err();
+    assert_eq!(new.raw_os_error(), Some(28));
+    fs::remove_file("/small/new").unwrap();
+
+    let mut opened = Store::open(store, context.manager).unwrap();
+    assert_eq!(opened.releases().unwrap().len(), 3);
+    assert_eq!(fs::read_to_string(&record).unwrap(), state.to_string());
+    opened.prune(&[]).unwrap();
+    assert_eq!(opened.releases().unwrap().len(), 2);
+    drop(opened);
+    // There is space for the record again.
+    drop(Store::open(store, context.manager).unwrap());
+    assert!(
+        fs::read_to_string(&record)
+            .unwrap()
+            .contains("\"pending\": null")
+    );
+    fs::remove_file("/small/fill").unwrap();
+}
+
+const IN_IMAGE: &str = "/image/store";
+
+/// Installs three releases where the next container finds them in its image.
+fn fill_image(context: &Context) {
+    for number in 0..3 {
+        let layout = PathBuf::from(format!("/image/layout-{number}"));
+        fs::create_dir_all("/image").unwrap();
+        context.build(&layout, number, None, |_| {});
+        context.install(&layout, Path::new(IN_IMAGE)).unwrap();
+    }
+}
+
+fn a_release_in_the_image_cannot_be_removed(context: &Context, _: &Path) {
+    let path = Path::new(IN_IMAGE);
+    let before = Store::read_active(path, context.manager).unwrap().unwrap();
+    let mut store = Store::open(path, context.manager).unwrap();
+    match store.prune(&[]) {
+        Err(e @ StoreError::NotOnVolume(_)) => {
+            let text = e.to_string();
+            assert!(text.starts_with("/image/store/releases/v2.14.0-"), "{text}");
+            assert!(
+                text.contains("keep the whole installation on a volume"),
+                "{text}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(store.releases().unwrap().len(), 3);
+    for id in store.releases().unwrap() {
+        assert_eq!(store.verify(&id).unwrap(), []);
+    }
+    assert_eq!(store.active().unwrap().unwrap().id, before.id);
+    drop(store);
+    // Updates work, only the space is not freed.
+    context.build(Path::new("/work/layout"), 3, None, |_| {});
+    context.install(Path::new("/work/layout"), path).unwrap();
+    let after = Store::read_active(path, context.manager).unwrap().unwrap();
+    assert_ne!(after.id, before.id);
+}
+
+type Test = fn(&Context, &Path);
+
+const TESTS: [(&str, Test); 6] = [
+    ("files_belong_to_root", files_belong_to_root),
+    (
+        "owners_in_an_archive_are_ignored",
+        owners_in_an_archive_are_ignored,
+    ),
+    ("root_is_not_led_astray", root_is_not_led_astray),
+    (
+        "a_store_of_someone_else_is_refused",
+        a_store_of_someone_else_is_refused,
+    ),
+    ("a_small_disk_is_noticed", a_small_disk_is_noticed),
+    ("a_full_disk_can_be_cleared", a_full_disk_can_be_cleared),
+];
 fn main() {
     if !rustix::process::geteuid().is_root() {
         println!("privileged: not run, needs root; use nd-release/tests/run-privileged.sh");
         return;
     }
     let context = Context::new();
-    type Test = fn(&Context, &Path);
-    let tests: [(&str, Test); 5] = [
-        ("files_belong_to_root", files_belong_to_root),
-        (
-            "owners_in_an_archive_are_ignored",
-            owners_in_an_archive_are_ignored,
-        ),
-        ("root_is_not_led_astray", root_is_not_led_astray),
-        (
-            "a_store_of_someone_else_is_refused",
-            a_store_of_someone_else_is_refused,
-        ),
-        ("a_small_disk_is_noticed", a_small_disk_is_noticed),
-    ];
+    let tests: &[(&str, Test)] = match std::env::args().nth(1).as_deref() {
+        Some("fill-image") => return fill_image(&context),
+        Some("use-image") => &[(
+            "a_release_in_the_image_cannot_be_removed",
+            a_release_in_the_image_cannot_be_removed,
+        )],
+        _ => &TESTS,
+    };
     for (name, test) in tests {
         let temp = Path::new("/work").join(name);
         fs::create_dir_all(&temp).unwrap();

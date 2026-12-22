@@ -13,7 +13,7 @@
 //! let layout = Layout::open("/var/lib/netdata-manager/staging".as_ref())?;
 //! let release = Release::verify(layout.signed_document(None)?, keys, manager, std::time::SystemTime::now())?;
 //! let selection = release.select(chosen, &Platform::of_this_system())?;
-//! let wanted = Wanted { channel: Channel::Stable, rollback: false };
+//! let wanted = Wanted { channel: Channel::Stable, rollback: None };
 //!
 //! let mut store = Store::open("/opt/netdata".as_ref(), manager)?;
 //! store.check(&release, wanted)?;
@@ -31,6 +31,7 @@
 pub mod builder;
 mod digest;
 pub mod document;
+mod files;
 pub mod layout;
 mod release;
 mod signature;
@@ -41,10 +42,11 @@ mod version;
 
 pub use digest::{BadDigest, Digest};
 pub use document::{Document, DocumentError, Platform};
+pub use files::FileChange;
 pub use layout::{Layout, LayoutError, SignedDocument};
 pub use release::{BadReleaseId, Release, ReleaseError, ReleaseId, SelectError, Selection};
 pub use signature::{KeyError, KeyRing, SignatureError};
 pub use store::{Installed, Store, StoreError};
 pub use sys::IoError;
 pub use unpack::{EntryError, UnpackError};
-pub use version::{BadVersion, Channel, Refused, Version, Wanted, admit};
+pub use version::{BadVersion, Build, Channel, Refused, Version, Wanted, admit};

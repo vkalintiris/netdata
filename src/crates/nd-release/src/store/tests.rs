@@ -33,12 +33,15 @@ fn manager() -> Version {
 
 const UPDATE: Wanted = Wanted {
     channel: Channel::Stable,
-    rollback: false,
+    rollback: None,
 };
-const ROLLBACK: Wanted = Wanted {
-    rollback: true,
-    ..UPDATE
-};
+
+fn back_to(sample: &Sample) -> Wanted {
+    Wanted {
+        rollback: Some(sample.release.document().version),
+        ..UPDATE
+    }
+}
 
 type Files = BTreeMap<PathBuf, String>;
 
@@ -56,7 +59,10 @@ fn read_tree(root: &Path) -> Files {
                 let target = fs::read_link(&path).unwrap();
                 files.insert(name, format!("link {}", target.display()));
             } else {
-                files.insert(name, format!("file {}", fs::read_to_string(&path).unwrap()));
+                files.insert(
+                    name,
+                    format!("file {}", fs::read(&path).unwrap().escape_ascii()),
+                );
             }
         }
     }
@@ -178,73 +184,84 @@ fn open(path: &Path) -> Store {
     Store::open(path, manager()).unwrap()
 }
 
+fn names(dir: &Path) -> BTreeSet<String> {
+    let entries = fs::read_dir(dir).unwrap();
+    entries
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect()
+}
+
+/// What the archive with this digest holds.
+fn files_of(digest: &Digest) -> &'static Files {
+    let found = SAMPLES.iter().find_map(|sample| {
+        let components = &sample.release.document().components;
+        let name = components
+            .iter()
+            .find(|(_, c)| c.platforms.values().any(|a| a.digest == *digest));
+        name.map(|(name, _)| &sample.trees[name])
+    });
+    found.expect("an archive of a sample")
+}
+
 /// Checks every invariant of the module documentation that a look at the disk can, after these releases were active.
 fn assert_invariants(path: &Path, activated: &[&Sample]) {
+    assert_archives(path);
+    assert_releases(path, activated);
+}
+
+fn assert_archives(path: &Path) {
     let store = open(path);
-    let names = |dir: &str| -> BTreeSet<String> {
-        let entries = fs::read_dir(path.join(dir)).unwrap();
-        entries
-            .map(|e| e.unwrap().file_name().into_string().unwrap())
-            .collect()
-    };
-    let mut expected: BTreeSet<_> = [LOCK, RELEASES, COMPONENTS, STAGING]
+    for name in names(&path.join(COMPONENTS)) {
+        let digest = Digest::from_hex(&name).unwrap();
+        let found = read_tree(&path.join(COMPONENTS).join(&name).join(TREE));
+        assert_eq!(&found, files_of(&digest));
+        assert!(store.is_reusable(&digest));
+    }
+    for digest in store.archives_of(&store.releases().unwrap()).unwrap() {
+        assert!(store.components.kind(digest.hex()).unwrap().is_some());
+    }
+}
+
+fn assert_releases(path: &Path, activated: &[&Sample]) {
+    let store = open(path);
+    let state = store.read_state().unwrap().unwrap();
+    let active = store.active().unwrap();
+    let mut expected: BTreeSet<_> = [LOCK, RELEASES, COMPONENTS, STAGING, STATE]
         .map(String::from)
         .into();
-    let state = store.read_state().unwrap();
-    let active = store.active().unwrap();
-    expected.extend(state.is_some().then(|| STATE.to_owned()));
     expected.extend(active.is_some().then(|| CURRENT.to_owned()));
-    assert_eq!(names(""), expected);
-    assert!(names(STAGING).is_empty());
+    assert_eq!(names(path), expected);
+    assert!(names(&path.join(STAGING)).is_empty());
 
-    // 1. Everything is complete.
-    let contents = |digest: &str| {
-        SAMPLES.iter().find_map(|sample| {
-            let components = &sample.release.document().components;
-            let name = components
-                .iter()
-                .find(|(_, c)| c.platforms.values().any(|a| a.digest.hex() == digest));
-            name.map(|(name, _)| &sample.trees[name])
-        })
-    };
-    for component in names(COMPONENTS) {
-        let found = read_tree(&path.join(COMPONENTS).join(&component));
-        assert_eq!(Some(&found), contents(&component));
-    }
-    for id in names(RELEASES) {
-        let release = load(&store.root, &id.parse().unwrap(), manager()).unwrap();
-        let mut expected = Files::new();
-        for artifact in release.components.values() {
-            assert!(names(COMPONENTS).contains(&artifact.digest.hex()));
-            expected.extend(contents(&artifact.digest.hex()).unwrap().clone());
-        }
+    for id in store.releases().unwrap() {
+        let release = load(&store.root, &id, manager()).unwrap();
+        let files = release.components.values().map(files_of);
+        let expected: Files = files
+            .flatten()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
         assert_eq!(read_tree(&release.tree), expected);
-        let signature = fs::read(path.join(RELEASES).join(&id).join(SIGNATURE)).unwrap();
-        verify(
-            &fs::read(path.join(RELEASES).join(&id).join(DOCUMENT)).unwrap(),
-            signature,
-        )
-        .unwrap();
+        assert_eq!(store.verify(&id).unwrap(), []);
+        let file = |name| fs::read(path.join(RELEASES).join(id.as_str()).join(name)).unwrap();
+        let sample = SAMPLES
+            .iter()
+            .find(|s| s.release.document().version == id.version());
+        let signed = &sample.unwrap().release.signed;
+        assert!(file(DOCUMENT) == signed.document && file(SIGNATURE) == signed.signature);
     }
 
-    // 2. store.active() has read the release that `current` leads to.
-    // 3. The floor holds.
-    let now = state.map(|s| {
-        assert_eq!(s.pending, None);
-        s.now
-    });
-    let now = now.unwrap_or_default();
+    assert_eq!(state.pending, None);
+    let now = state.now;
     let floors = activated
         .iter()
         .map(|s| s.release.document().oldest_rollback);
     assert_eq!(now.floor, floors.max());
     if let Some(active) = &active {
-        assert!(now.floor <= Some(active.document.version));
-        assert!(now.floor >= Some(active.document.oldest_rollback));
+        assert!(now.floor <= Some(active.build.version));
+        assert!(now.floor >= Some(active.oldest_rollback));
     }
-    // 4. The rollback target is there.
     if let Some(previous) = now.previous {
-        assert!(names(RELEASES).contains(previous.as_str()));
+        assert!(store.releases().unwrap().contains(&previous));
         assert!(active.is_some_and(|a| a.id != previous));
     }
 }
@@ -307,7 +324,7 @@ fn a_release_is_installed_updated_and_rolled_back() {
         store.activate(&back, UPDATE),
         Err(StoreError::Refused(Refused::Older { .. }))
     ));
-    store.activate(&back, ROLLBACK).unwrap();
+    store.activate(&back, back_to(one)).unwrap();
     assert_eq!(active(&path), Some(back));
     assert!(
         store.rollback_target().unwrap().is_none(),
@@ -328,10 +345,10 @@ fn the_floor_survives_a_rollback() {
     for sample in [one, two, three] {
         sample.update(&mut store, &[], UPDATE).unwrap();
     }
-    store.activate(&two.id(&[]), ROLLBACK).unwrap();
+    store.activate(&two.id(&[]), back_to(two)).unwrap();
     // The second version could return to the first, but the third has changed the data since.
     let floor = "v2.13.0".parse().unwrap();
-    for wanted in [UPDATE, ROLLBACK] {
+    for wanted in [UPDATE, back_to(one)] {
         match store.activate(&one.id(&[]), wanted) {
             Err(StoreError::Refused(Refused::BelowFloor { floor: found, .. })) => {
                 assert_eq!(found, floor);
@@ -358,10 +375,20 @@ fn a_change_of_components_keeps_the_rollback_target() {
     two.update(&mut store, &["plugins"], UPDATE).unwrap();
     assert_eq!(store.active().unwrap().unwrap().components.len(), 2);
     assert_eq!(store.rollback_target().unwrap().unwrap().id, one.id(&[]));
+    // Whoever asked for the first one must not be told that all is well.
+    for result in [
+        store.check(&two.release, back_to(one)),
+        store.activate(&two.id(&[]), back_to(one)),
+    ] {
+        assert!(matches!(
+            result,
+            Err(StoreError::Refused(Refused::OtherVersion { .. }))
+        ));
+    }
     // And without a request, although the system follows another channel now.
     let nightly = Wanted {
         channel: Channel::Nightly,
-        rollback: false,
+        rollback: None,
     };
     store.activate(&two.id(&[]), nightly).unwrap();
     assert!(matches!(
@@ -390,7 +417,7 @@ fn pruning_keeps_what_is_needed() {
     // Of the four archives, those of the first agent and of the plugins are gone.
     assert_eq!(store.components.entries().unwrap().len(), 2);
     assert!(matches!(
-        store.activate(&in_use, ROLLBACK),
+        store.activate(&in_use, back_to(one)),
         Err(StoreError::NotInstalled(id)) if id == in_use
     ));
     drop(store);
@@ -483,7 +510,7 @@ fn a_crash_during_a_rollback() {
             two.update(store, &[], UPDATE).unwrap();
             three.update(store, &[], UPDATE).unwrap();
         },
-        |store| store.activate(&two.id(&[]), ROLLBACK),
+        |store| store.activate(&two.id(&[]), back_to(two)),
         (Some(three.id(&[])), &[two, three]),
         (Some(two.id(&[])), &[two, three]),
     );
@@ -680,53 +707,6 @@ fn a_directory_that_others_can_write_is_refused() {
 }
 
 #[test]
-fn damage_is_reported() {
-    let one = &SAMPLES[0];
-    let prepared = || {
-        let temp = tempdir();
-        one.update(&mut open(temp.path()), &[], UPDATE).unwrap();
-        temp
-    };
-    let reopen = |temp: &TempDir| Store::open(temp.path(), manager()).map(drop);
-    let is_damaged = |result: Result<()>, file: &str, reason: &str| match result {
-        Err(StoreError::Damaged { path, reason: r }) => {
-            assert!(path.ends_with(file) && r.contains(reason), "{path:?}: {r}");
-        }
-        other => panic!("{other:?}"),
-    };
-
-    let temp = prepared();
-    fs::remove_file(temp.path().join(STATE)).unwrap();
-    is_damaged(reopen(&temp), STATE, "missing");
-    // The Agent still starts.
-    assert!(active(temp.path()).is_some());
-
-    let temp = prepared();
-    fs::write(temp.path().join(STATE), "{").unwrap();
-    is_damaged(reopen(&temp), STATE, "EOF");
-    fs::write(temp.path().join(STATE), r#"{"format":2}"#).unwrap();
-    assert!(matches!(reopen(&temp), Err(StoreError::TooNew(_))));
-
-    let temp = prepared();
-    fs::remove_dir_all(temp.path().join(RELEASES).join(one.id(&[]).as_str())).unwrap();
-    is_damaged(reopen(&temp), CURRENT, "is not there");
-    let result = Store::read_active(temp.path(), manager()).map(drop);
-    is_damaged(result, CURRENT, "is not there");
-
-    for target in [
-        "/etc",
-        "releases",
-        "releases/../../etc/tree",
-        "releases//x/tree",
-    ] {
-        let temp = prepared();
-        fs::remove_file(temp.path().join(CURRENT)).unwrap();
-        symlink(target, temp.path().join(CURRENT)).unwrap();
-        is_damaged(reopen(&temp), CURRENT, "which is not a release");
-    }
-}
-
-#[test]
 fn space_is_checked_before_anything_is_written() {
     let artifact = |unpacked_size, entries| Artifact {
         digest: Digest::of(b""),
@@ -758,3 +738,6 @@ fn space_is_checked_before_anything_is_written() {
         Err(StoreError::NoInodes { .. })
     ));
 }
+
+mod damage;
+mod power;

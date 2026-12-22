@@ -23,12 +23,32 @@ fi
 [ -x "${test_binary}" ] || { echo "cannot build the test binary" >&2; exit 1; }
 
 # A client that is killed, as by timeout, leaves its container running.
-container="nd-release-test-$$"
-trap 'docker rm -f "${container}" >/dev/null 2>&1 || true' EXIT
+name="nd-release-test-$$"
+trap 'docker rm -f "${name}" >/dev/null 2>&1 || true; docker rmi "${name}" >/dev/null 2>&1 || true' EXIT
 trap 'exit 1' INT TERM
 
-docker run --rm --init --name "${container}" --network=none --memory=1g \
-  --tmpfs /work:exec,mode=0755 --tmpfs /small:size=100m,mode=0755 --tmpfs /few:nr_inodes=200,mode=0755 \
-  -v "${test_binary}:/privileged:ro" "${image}" /privileged &
-# In the background, so a signal runs the trap at once.
-wait $!
+# usage: run DOCKER_ARGS... -- IMAGE [TEST_ARGS...]
+run() {
+  local docker_args=()
+  while [ "$1" != "--" ]; do docker_args+=("$1"); shift; done
+  shift
+  local from=$1
+  shift
+  docker run --init --name "${name}" --network=none --memory=1g --tmpfs /work:exec,mode=0755 \
+    -v "${test_binary}:/privileged:ro" "${docker_args[@]}" "${from}" /privileged "$@" &
+  # In the background, so a signal runs the trap at once.
+  wait $!
+}
+
+run --rm --tmpfs /small:size=100m,mode=0755 --tmpfs /few:nr_inodes=200,mode=0755 -- "${image}"
+
+# A store that came with the image of its container.
+case $(docker info --format '{{.Driver}}') in
+overlay*)
+  run -- "${image}" fill-image
+  docker commit "${name}" "${name}" >/dev/null
+  docker rm "${name}" >/dev/null
+  run --rm -- "${name}" use-image
+  ;;
+*) echo "not run: a_release_in_the_image_cannot_be_removed needs overlayfs" ;;
+esac

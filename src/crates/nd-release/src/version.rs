@@ -116,8 +116,26 @@ impl fmt::Display for Channel {
 #[derive(Clone, Copy, Debug)]
 pub struct Wanted {
     pub channel: Channel,
-    /// Accept a release older than the active one. Only on an administrator's explicit request.
-    pub rollback: bool,
+    /// The version an administrator asked to return to. Only that one is accepted then, and may be older than the active
+    /// one. A mere permission to go back would let whoever serves the downloads choose the version.
+    pub rollback: Option<Version>,
+}
+
+impl Wanted {
+    pub(crate) fn check_version(&self, version: Version) -> Result<(), Refused> {
+        match self.rollback {
+            Some(wanted) if wanted != version => Err(Refused::OtherVersion { version, wanted }),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// What orders releases. A version built twice is ordered by date.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Build {
+    pub version: Version,
+    /// Seconds since 1970.
+    pub created: u64,
 }
 
 /// Why a valid release may not become the active one.
@@ -131,8 +149,10 @@ pub enum Refused {
         found: Channel,
         wanted: Channel,
     },
+    #[error("a rollback to {wanted} was asked for, but this is release {version}")]
+    OtherVersion { version: Version, wanted: Version },
     #[error(
-        "release {version} is older than the active {active}: ask for a rollback to install it"
+        "release {version} is older than the active {active}: ask for a rollback to {version} to install it"
     )]
     Older { version: Version, active: Version },
     #[error(
@@ -146,10 +166,11 @@ pub enum Refused {
 pub fn admit(
     candidate: &Document,
     wanted: Wanted,
-    active: Option<&Document>,
+    active: Option<Build>,
     floor: Option<Version>,
 ) -> Result<(), Refused> {
     let version = candidate.version;
+    wanted.check_version(version)?;
     if candidate.channel != wanted.channel {
         return Err(Refused::OtherChannel {
             version,
@@ -161,9 +182,7 @@ pub fn admit(
         return Err(Refused::BelowFloor { version, floor });
     }
     if let Some(active) = active {
-        // A version built twice is ordered by date.
-        let older = (version, candidate.created) < (active.version, active.created);
-        if older && !wanted.rollback {
+        if candidate.build() < active && wanted.rollback.is_none() {
             return Err(Refused::Older {
                 version,
                 active: active.version,
@@ -248,26 +267,51 @@ mod tests {
 
     const STABLE: Wanted = Wanted {
         channel: Channel::Stable,
-        rollback: false,
+        rollback: None,
     };
-    const ROLLBACK: Wanted = Wanted {
-        rollback: true,
-        ..STABLE
-    };
+
+    fn rollback(version: &str) -> Wanted {
+        Wanted {
+            rollback: Some(v(version)),
+            ..STABLE
+        }
+    }
 
     #[test]
     fn older_releases_need_a_request() {
         let (old, new) = (document("v2.13.0"), document("v2.14.0"));
         assert_eq!(admit(&old, STABLE, None, None), Ok(()));
-        assert_eq!(admit(&new, STABLE, Some(&old), None), Ok(()));
+        assert_eq!(admit(&new, STABLE, Some(old.build()), None), Ok(()));
         assert_eq!(
-            admit(&old, STABLE, Some(&new), None),
+            admit(&old, STABLE, Some(new.build()), None),
             Err(Refused::Older {
                 version: old.version,
                 active: new.version
             })
         );
-        assert_eq!(admit(&old, ROLLBACK, Some(&new), None), Ok(()));
+        let back = rollback("v2.13.0");
+        assert_eq!(admit(&old, back, Some(new.build()), None), Ok(()));
+    }
+
+    #[test]
+    fn a_rollback_is_to_the_named_version() {
+        let active = Some(document("v2.14.0").build());
+        let wanted = rollback("v2.13.0");
+        // Neither an older, nor a newer, nor the active one will do.
+        for other in ["v2.12.0", "v2.13.1", "v2.14.0", "v2.15.0"] {
+            assert_eq!(
+                admit(&document(other), wanted, active, None),
+                Err(Refused::OtherVersion {
+                    version: v(other),
+                    wanted: v("v2.13.0")
+                })
+            );
+        }
+        // An older build of that version is still that version.
+        let mut old = document("v2.13.0");
+        let new = old.build();
+        old.created -= 1;
+        assert_eq!(admit(&old, wanted, Some(new), None), Ok(()));
     }
 
     #[test]
@@ -275,9 +319,9 @@ mod tests {
         let new = document("v2.14.0");
         let mut old = new.clone();
         old.created -= 1;
-        assert_eq!(admit(&new, STABLE, Some(&old), None), Ok(()));
+        assert_eq!(admit(&new, STABLE, Some(old.build()), None), Ok(()));
         assert!(matches!(
-            admit(&old, STABLE, Some(&new), None),
+            admit(&old, STABLE, Some(new.build()), None),
             Err(Refused::Older { .. })
         ));
     }
@@ -290,12 +334,17 @@ mod tests {
             version: old.version,
             floor,
         });
-        for wanted in [STABLE, ROLLBACK] {
-            assert_eq!(admit(&old, wanted, Some(&new), Some(floor)), refused);
+        for wanted in [STABLE, rollback("v2.13.0")] {
+            assert_eq!(admit(&old, wanted, Some(new.build()), Some(floor)), refused);
             assert_eq!(admit(&old, wanted, None, Some(floor)), refused);
         }
         assert_eq!(
-            admit(&document("v2.13.1"), ROLLBACK, Some(&new), Some(floor)),
+            admit(
+                &document("v2.13.1"),
+                rollback("v2.13.1"),
+                Some(new.build()),
+                Some(floor)
+            ),
             Ok(())
         );
     }
@@ -304,7 +353,7 @@ mod tests {
     fn channels_do_not_mix() {
         let nightly = document("v2.14.0-5-nightly");
         assert_eq!(
-            admit(&nightly, STABLE, Some(&document("v2.14.0")), None),
+            admit(&nightly, STABLE, Some(document("v2.14.0").build()), None),
             Err(Refused::OtherChannel {
                 version: nightly.version,
                 found: Channel::Nightly,
@@ -313,11 +362,11 @@ mod tests {
         );
         // After a change of channel, the last stable release still counts as older than the nightly.
         assert!(matches!(
-            admit(&document("v2.14.1"), STABLE, Some(&nightly), None),
+            admit(&document("v2.14.1"), STABLE, Some(nightly.build()), None),
             Err(Refused::Older { .. })
         ));
         assert_eq!(
-            admit(&document("v2.15.0"), STABLE, Some(&nightly), None),
+            admit(&document("v2.15.0"), STABLE, Some(nightly.build()), None),
             Ok(())
         );
     }

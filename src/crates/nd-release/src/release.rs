@@ -133,6 +133,11 @@ impl ReleaseId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    pub fn version(&self) -> Version {
+        let version = self.0.rsplit_once('-').and_then(|(v, _)| v.parse().ok());
+        version.expect("both ways to make one start with a version")
+    }
 }
 
 impl FromStr for ReleaseId {
@@ -278,6 +283,7 @@ pub(crate) mod tests {
         assert_ne!(id(&first, &[]), id(&second, &[]));
         let id = id(&first, &[]);
         assert_eq!(id.as_str().parse::<ReleaseId>().unwrap(), id);
+        assert_eq!(id.version(), first.version);
         for bad in [
             "",
             "..",

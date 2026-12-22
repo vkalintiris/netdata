@@ -344,3 +344,24 @@ fn ambiguous_and_oversized_parts_are_refused() {
         "is not a SHA-256 digest",
     );
 }
+
+#[test]
+fn a_tar_file_with_too_many_entries_is_refused() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("layout.tar");
+    let mut archive = tar::Builder::new(File::create(&path).unwrap());
+    for i in 0..3 {
+        let mut header = tar::Header::new_ustar();
+        header.set_size(0);
+        header.set_cksum();
+        let name = format!("file-{i}");
+        archive.append_data(&mut header, name, io::empty()).unwrap();
+    }
+    archive.finish().unwrap();
+    let list = |most| super::list(&File::open(&path).unwrap(), most);
+    assert_eq!(list(3).unwrap().len(), 3);
+    match list(2) {
+        Err(LayoutError::NotALayout(reason)) => assert!(reason.contains("too many files")),
+        other => panic!("{other:?}"),
+    }
+}

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
+use crate::files::Files;
 use proptest::prelude::*;
 use std::io::Write;
 use std::os::unix::fs::MetadataExt;
@@ -91,7 +92,12 @@ fn unpack_as(blob: &[u8], artifact: &Artifact) -> Unpacked {
         .unwrap()
         .make_dir("into", 0o755)
         .unwrap();
-    let result = unpack(blob, artifact, &into);
+    let mut list = Vec::new();
+    let result = unpack(blob, artifact, &into, &mut list);
+    if result.is_ok() {
+        let files: Files = str::from_utf8(&list).unwrap().parse().unwrap();
+        assert_eq!(files.changes(&into).unwrap(), []);
+    }
     // Nothing may appear next to the directory, whatever was in the archive.
     assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 1);
     Unpacked { result, temp }
@@ -471,7 +477,12 @@ fn read_errors_are_reported() {
     let blob = compress(&sample().end());
     let temp = tempfile::tempdir().unwrap();
     let into = Dir::open(temp.path()).unwrap();
-    let result = unpack((&blob[..20]).chain(Broken), &describe(&blob), &into);
+    let result = unpack(
+        (&blob[..20]).chain(Broken),
+        &describe(&blob),
+        &into,
+        &mut Vec::new(),
+    );
     match result {
         Err(UnpackError::Read(e)) => assert_eq!(e.raw_os_error(), Some(5)),
         other => panic!("{other:?}"),
@@ -557,5 +568,17 @@ proptest! {
         // With the magic number of zstd it gets further.
         let blob = [&[0x28, 0xb5, 0x2f, 0xfd][..], &blob].concat();
         prop_assert!(unpack_blob(&blob).result.is_err());
+    }
+}
+
+#[test]
+fn a_list_that_cannot_be_written_is_an_error() {
+    let blob = compress(&sample().end());
+    let temp = tempfile::tempdir().unwrap();
+    let into = Dir::open(temp.path()).unwrap();
+    let mut full = &mut [0u8; 20][..];
+    match unpack(&blob[..], &describe(&blob), &into, &mut full) {
+        Err(UnpackError::Write(e)) => assert!(e.to_string().contains("list of files"), "{e}"),
+        other => panic!("{other:?}"),
     }
 }

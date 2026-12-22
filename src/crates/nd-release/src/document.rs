@@ -14,7 +14,7 @@
 //! `annotations`.
 
 use crate::digest::Digest;
-use crate::version::{Channel, Version};
+use crate::version::{Build, Channel, Version};
 use serde::de::{Error as _, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::{RawValue, Value};
@@ -140,9 +140,31 @@ struct Header {
     minimum_manager: Value,
 }
 
-impl Document {
-    /// Reads a document and checks that this manager can honour it. The caller must have verified its signature.
-    pub(crate) fn parse(data: &[u8], manager: Version) -> Result<Self, DocumentError> {
+/// What starting an installed release takes. It ignores all other fields, so it can be read from every document of this
+/// format, and a release still starts after the 'netdata' package was replaced by an older one.
+#[derive(Debug, Deserialize)]
+pub(crate) struct Essentials {
+    pub version: Version,
+    pub created: u64,
+    pub oldest_rollback: Version,
+    pub minimum_manager: String,
+    pub policy: Box<RawValue>,
+}
+
+impl Essentials {
+    pub fn parse(data: &[u8]) -> Result<Self, DocumentError> {
+        Header::parse(data)?;
+        serde_json::from_slice(data).map_err(|e| DocumentError::Invalid(e.to_string()))
+    }
+}
+
+/// A version this code cannot read is of a kind that came later.
+pub(crate) fn needs_newer(needed: &str, manager: Version) -> bool {
+    needed.parse().map_or(true, |v: Version| v > manager)
+}
+
+impl Header {
+    fn parse(data: &[u8]) -> Result<Self, DocumentError> {
         if data.len() as u64 > MAX_SIZE {
             return Err(DocumentError::TooLarge);
         }
@@ -152,26 +174,40 @@ impl Document {
             .then(|| serde_json::from_slice::<Header>(data).ok())
             .flatten();
         let found = header.as_ref().and_then(|h| h.r#type.as_str());
-        let Some(header) = header.as_ref().filter(|_| found == Some(TYPE)) else {
-            let found = found.map(|t| t.chars().take(100).collect());
+        let found = found.map(|t| t.chars().take(100).collect::<String>());
+        let Some(header) = header.filter(|_| found.as_deref() == Some(TYPE)) else {
             return Err(DocumentError::WrongType { found });
         };
         if let Some(found) = header.format.as_u64().filter(|f| *f != FORMAT) {
             return Err(DocumentError::UnknownFormat { found });
         }
-        if let Some(needed) = header.minimum_manager.as_str() {
-            // A version this code cannot read is of a kind that came later.
-            if needed.parse().map_or(true, |v: Version| v > manager) {
-                return Err(DocumentError::ManagerTooOld {
-                    needed: needed.escape_debug().take(100).collect(),
-                    installed: manager,
-                });
-            }
+        Ok(header)
+    }
+}
+
+impl Document {
+    /// Reads a document and checks that this manager can honour it. The caller must have verified its signature.
+    pub(crate) fn parse(data: &[u8], manager: Version) -> Result<Self, DocumentError> {
+        let header = Header::parse(data)?;
+        if let Some(needed) = header.minimum_manager.as_str()
+            && needs_newer(needed, manager)
+        {
+            return Err(DocumentError::ManagerTooOld {
+                needed: needed.escape_debug().take(100).collect(),
+                installed: manager,
+            });
         }
         let document: Document =
             serde_json::from_slice(data).map_err(|e| DocumentError::Invalid(e.to_string()))?;
         document.check().map_err(DocumentError::Invalid)?;
         Ok(document)
+    }
+
+    pub fn build(&self) -> Build {
+        Build {
+            version: self.version,
+            created: self.created,
+        }
     }
 
     fn check(&self) -> Result<(), String> {

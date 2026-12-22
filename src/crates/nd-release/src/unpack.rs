@@ -14,11 +14,12 @@
 
 use crate::digest::Digest;
 use crate::document::Artifact;
+use crate::files::{Entry, Line, file_mode};
 use crate::sys::{DIR_MODE, Dir, IoError};
 use rustix::io::Errno;
 use sha2::{Digest as _, Sha256};
 use std::ffi::OsStr;
-use std::io::{self, BufRead, BufReader, Read};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use tar::EntryType;
 
 /// 8 MiB, what zstd uses at most without `--ultra` or `--long`.
@@ -85,14 +86,20 @@ pub enum EntryError {
     Contents,
 }
 
-/// Unpacks an archive into an empty directory. What is there after an error is for the caller to remove.
-pub(crate) fn unpack(blob: impl Read, artifact: &Artifact, into: &Dir) -> Result<(), UnpackError> {
+/// Unpacks an archive into an empty directory and writes the list of its files. What is there after an error is for the
+/// caller to remove.
+pub(crate) fn unpack(
+    blob: impl Read,
+    artifact: &Artifact,
+    into: &Dir,
+    list: &mut impl Write,
+) -> Result<(), UnpackError> {
     let mut source = Source {
         blob,
         left: artifact.size,
         hasher: Sha256::new(),
     };
-    let result = extract(&mut source, artifact, into);
+    let result = extract(&mut source, artifact, into, list);
     if matches!(result, Err(UnpackError::Write(_))) {
         return result;
     }
@@ -182,6 +189,7 @@ fn extract(
     source: &mut Source<impl Read>,
     artifact: &Artifact,
     into: &Dir,
+    list: &mut impl Write,
 ) -> Result<(), UnpackError> {
     let compression = |e: io::Error| UnpackError::Compression(e.to_string());
     let mut decoder = Decoder::new(source).map_err(compression)?.single_frame();
@@ -195,7 +203,8 @@ fn extract(
         error: None,
     };
 
-    let result = write_entries(&mut stream, artifact, into).and_then(|()| read_end(&mut stream));
+    let result =
+        write_entries(&mut stream, artifact, into, list).and_then(|()| read_end(&mut stream));
     match stream.error {
         Some(error) => Err(error),
         None => {
@@ -232,6 +241,7 @@ fn write_entries(
     stream: &mut impl Read,
     artifact: &Artifact,
     into: &Dir,
+    list: &mut impl Write,
 ) -> Result<(), UnpackError> {
     let mut archive_reader = tar::Archive::new(stream);
     let mut entries = 0;
@@ -248,12 +258,17 @@ fn write_entries(
         if bytes > artifact.unpacked_size {
             return Err(UnpackError::TooLarge(artifact.unpacked_size));
         }
-        write_entry(&mut entry, into)?;
+        let (path, entry) = write_entry(&mut entry, into)?;
+        writeln!(list, "{}", Line(&path, &entry))
+            .map_err(|e| IoError::new("write the list of files of", into.path(), e))?;
     }
     Ok(())
 }
 
-fn write_entry(entry: &mut tar::Entry<impl Read>, into: &Dir) -> Result<(), UnpackError> {
+fn write_entry(
+    entry: &mut tar::Entry<impl Read>,
+    into: &Dir,
+) -> Result<(String, Entry), UnpackError> {
     let header = entry.header();
     let raw = header.path_bytes().into_owned();
     let refuse = |reason| UnpackError::Entry {
@@ -300,27 +315,29 @@ fn write_entry(entry: &mut tar::Entry<impl Read>, into: &Dir) -> Result<(), Unpa
         }
     };
 
-    match kind {
+    let written = match kind {
         EntryType::Directory => {
             if mode != DIR_MODE {
                 return Err(refuse(EntryError::Mode));
             }
             parent.make_dir(name, DIR_MODE).map_err(taken)?;
+            Entry::Dir
         }
         EntryType::Regular => {
             // Not only what is refused below matters: a setuid bit here is a mistake the publisher should hear of.
             if !matches!(mode, 0o644 | 0o755) {
                 return Err(refuse(EntryError::Mode));
             }
-            let mut unread = None;
+            let mut copied = None;
             parent
                 .write_file(name, mode, |file| {
-                    unread = copy(entry, file)?;
+                    copied = Some(copy(entry, file)?);
                     Ok(())
                 })
                 .map_err(taken)?;
-            if let Some(e) = unread {
-                return Err(archive(e));
+            Entry::File {
+                program: mode == file_mode(true),
+                digest: copied.expect("the file was written").map_err(archive)?,
             }
         }
         _ => {
@@ -331,30 +348,33 @@ fn write_entry(entry: &mut tar::Entry<impl Read>, into: &Dir) -> Result<(), Unpa
             }
             let target = std::str::from_utf8(&target).map_err(|_| refuse(EntryError::Link))?;
             parent.symlink(OsStr::new(target), name).map_err(taken)?;
+            Entry::Link(target.to_owned())
         }
-    }
-    Ok(())
+    };
+    Ok((parts.join("/"), written))
 }
 
-/// Copies an entry and returns errors of the file as such, but errors of the archive as a value, to tell a full disk
-/// from a broken archive.
+/// Copies an entry and returns the digest of its contents. Returns errors of the file as such, but errors of the archive
+/// as a value, to tell a full disk from a broken archive.
 fn copy(
     entry: &mut tar::Entry<impl Read>,
-    file: &mut impl io::Write,
-) -> io::Result<Option<io::Error>> {
+    file: &mut impl Write,
+) -> io::Result<io::Result<Digest>> {
     let mut left = entry.size();
+    let mut hasher = Sha256::new();
     let mut buf = [0; 16 * 1024];
     while left > 0 {
         match entry.read(&mut buf) {
-            Ok(0) => return Ok(Some(io::Error::other("a file ends early"))),
+            Ok(0) => return Ok(Err(io::Error::other("a file ends early"))),
             Ok(n) => {
                 file.write_all(&buf[..n])?;
+                hasher.update(&buf[..n]);
                 left -= n as u64;
             }
-            Err(e) => return Ok(Some(e)),
+            Err(e) => return Ok(Err(e)),
         }
     }
-    Ok(None)
+    Ok(Ok(hasher.into()))
 }
 
 /// The parts of a path, if it is one that can be read in only one way.

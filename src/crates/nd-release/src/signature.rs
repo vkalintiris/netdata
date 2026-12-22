@@ -188,8 +188,10 @@ pub(crate) mod tests {
     use pgp::composed::{KeyType, SecretKeyParamsBuilder, SignedSecretKey, SubkeyParamsBuilder};
     use pgp::packet::{SignatureConfig, Subpacket, SubpacketData};
     use pgp::ser::Serialize;
+    use pgp::types::SigningKey;
     use pgp::types::{Password, Timestamp};
     use proptest::prelude::*;
+    use sha2::{Digest, Sha256};
     use std::sync::LazyLock;
 
     /// Small keys, because making a large one takes long.
@@ -364,6 +366,59 @@ pub(crate) mod tests {
             parsed.verify(KEY.primary_key.public_key(), DATA).unwrap();
             is_other(verify(&signature), reason);
         }
+    }
+
+    /// The library cannot make this one, so it is put together here: a signature of the format before the current one
+    /// covers the data, its type and its date.
+    #[test]
+    fn signatures_of_version_3_are_refused() {
+        let key = &KEY.primary_key;
+        let now = Timestamp::now();
+        let config = SignatureConfig::v3(
+            SignatureType::Binary,
+            PublicKeyAlgorithm::RSA,
+            HashAlgorithm::Sha256,
+            now,
+            key.legacy_key_id(),
+        );
+        let mut covered = DATA.to_vec();
+        covered.push(SignatureType::Binary.into());
+        covered.extend(now.as_secs().to_be_bytes());
+        let digest = Sha256::digest(&covered);
+        let made = key
+            .sign(&Password::empty(), HashAlgorithm::Sha256, &digest)
+            .unwrap();
+        let signature = Signature::from_config(config, [digest[0], digest[1]], made).unwrap();
+        signature.verify(key.public_key(), DATA).unwrap();
+        is_other(verify(&packet(&signature)), "version V3");
+    }
+
+    #[test]
+    fn other_algorithms_are_refused() {
+        // An obsolete name of RSA, for keys that can only sign. The library treats it as RSA.
+        let key = &KEY.primary_key;
+        let mut config = SignatureConfig::v4(
+            SignatureType::Binary,
+            PublicKeyAlgorithm::RSASign,
+            HashAlgorithm::Sha256,
+        );
+        let date = SubpacketData::SignatureCreationTime(Timestamp::now());
+        config.hashed_subpackets = vec![Subpacket::regular(date).unwrap()];
+        let signature = config.sign(key, &Password::empty(), DATA).unwrap();
+        signature.verify(key.public_key(), DATA).unwrap();
+        is_other(verify(&packet(&signature)), "RSASign");
+
+        let other = SecretKeyParamsBuilder::default()
+            .key_type(KeyType::Ed25519Legacy)
+            .can_sign(true)
+            .primary_user_id("Test <test@example.com>".into())
+            .build()
+            .unwrap()
+            .generate(&mut rand::rng())
+            .unwrap();
+        let (fingerprint, armored) = pin(&other);
+        let error = KeyRing::new(&[(&fingerprint, &armored)]).unwrap_err();
+        assert!(error.to_string().contains("not an RSA key"), "{error}");
     }
 
     #[test]
