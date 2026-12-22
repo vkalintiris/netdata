@@ -626,6 +626,119 @@ async fn a_file_that_lost_a_part_gives_no_wrong_line() {
     assert!(lost[&("changed", "source_failed".to_string())] > 0);
 }
 
+// Nothing of a file read by pieces stays from call to call, so the store may
+// give it to one call and not to the next: that one says what it lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_that_fails_in_a_later_call_is_named_by_it() {
+    let records = (0..2_000).map(|i| rec(i / 2, vec![])).collect::<Vec<_>>();
+    let store = Store::new(&[records]);
+    let object = store.dir.join(&store.entries[0].remote_key);
+    let away = object.with_extension("away");
+    let timeline = json!({"step": 1_000});
+    for (op, then) in [("rows", "rows"), ("search", "rows"), ("search", "stats")] {
+        let (handler, _) = store.by_pieces(super::super::pieces::FIRST_PIECE);
+        let ask = |op: &str| match op {
+            "rows" => json!({"op": op, "query": query(), "limit": 20}),
+            "stats" => json!({"op": op, "query": query(), "timeline": timeline}),
+            _ => json!({"op": op, "query": query(), "limit": 20, "timeline": timeline}),
+        };
+        let first = answer(&handler, ask(op)).await.unwrap();
+        let next = match op {
+            "rows" => first["status"]["next"].clone(),
+            _ => first["then"][then].clone(),
+        };
+        assert_eq!(first["status"]["issues"], json!([]), "{op}");
+        std::fs::rename(&object, &away).unwrap();
+        let mut body = ask(then);
+        body["next"] = next;
+        let got = answer(&handler, body).await.unwrap();
+        std::fs::rename(&away, &object).unwrap();
+        assert_eq!(
+            got["status"]["issues"],
+            json!([{"kind": "remote_unavailable", "files": 1, "again": 1,
+                    "detail": "the download failed"}]),
+            "{op}, {then}"
+        );
+    }
+}
+
+// The page ends inside the second that both files share, on a row of the one
+// that could be read: the other's rows before it are lost to the question.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_that_ends_inside_a_second_names_the_file_it_lacked() {
+    let file = |f: u64| (0..30).map(move |i| rec(999, vec![("n", s(&format!("{f}-{i}")))]));
+    let store = Store::new(&[file(0).collect(), file(1).collect()]);
+    let mut lost = 0;
+    for entry in &store.entries {
+        let object = store.dir.join(&entry.remote_key);
+        let away = object.with_extension("away");
+        let (handler, _) = store.by_pieces(super::super::pieces::FIRST_PIECE);
+        let mut body = json!({"op": "rows", "query": query(), "limit": 20});
+        std::fs::rename(&object, &away).unwrap();
+        let first = answer(&handler, body.clone()).await.unwrap();
+        std::fs::rename(&away, &object).unwrap();
+        assert_eq!(first["status"]["issues"][0]["files"], 1);
+        body["next"] = first["status"]["next"].clone();
+        let mut rows = 20;
+        for got in calls(&handler, body).await {
+            rows += got["rows"].as_array().unwrap().len();
+        }
+        lost += 60 - rows;
+    }
+    assert!(lost > 0);
+}
+
+// Downloads that all run out of their time: the call asks for no other, and
+// not for the same again.
+#[tokio::test(start_paused = true)]
+async fn a_store_that_hangs_on_whole_files_is_asked_for_one_batch() {
+    let store = Store::new(&[
+        vec![rec(999, vec![("message", s("one"))])],
+        vec![rec(999, vec![("message", s("two"))])],
+        vec![rec(999, vec![("message", s("three"))])],
+    ]);
+    // Takes connections, and never answers.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut open = Vec::new();
+        while let Ok((connection, _)) = listener.accept().await {
+            open.push(connection);
+        }
+    });
+    let storage = file_lifecycle::storage::OpendalStorage::new(&s3(address)).unwrap();
+    let largest = store.entries.iter().map(|e| e.size.as_u64()).max().unwrap();
+    let cache =
+        file_cache::FileCache::open(tempfile::tempdir().unwrap().keep(), largest * 5).unwrap();
+    for op in ["rows", "stats"] {
+        let mut tr = registries();
+        for entry in &store.entries {
+            crate::test_helpers::track_catalog_entry(&mut tr, "default", entry.clone());
+        }
+        let handler = over_remote(tr, RemoteRead::new(storage.clone(), cache.clone()));
+        let mut body = json!({"op": op, "query": text_query()});
+        match op {
+            "rows" => body["limit"] = json!(20),
+            _ => body["timeline"] = json!({"step": 1_000}),
+        }
+        let started = tokio::time::Instant::now();
+        let got = answer(&handler, body).await.unwrap();
+        let took = started.elapsed();
+        assert!(took >= Duration::from_secs(30), "{op}: {took:?}");
+        assert!(took < Duration::from_secs(60), "{op}: {took:?}");
+        assert_eq!(got["status"]["issues"][0]["files"], 3, "{op}");
+        assert_eq!(got["status"]["complete"], json!(true), "{op}");
+    }
+}
+
+/// The address of a bucket behind the stand-in server at `address`.
+fn s3(address: std::net::SocketAddr) -> String {
+    format!(
+        "s3://bucket/?endpoint=http://{address}&region=here&access_key_id=a\
+         &secret_access_key=b&disable_config_load=true&disable_ec2_metadata=true"
+    )
+}
+
 // The files of one second, more than one round takes: the rounds after the
 // first would each wait for nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -650,11 +763,7 @@ async fn a_store_that_does_not_answer_is_asked_for_one_round() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     drop(listener);
-    let storage = file_lifecycle::storage::OpendalStorage::new(&format!(
-        "s3://bucket/?endpoint=http://{address}&region=here&access_key_id=a\
-         &secret_access_key=b&disable_config_load=true&disable_ec2_metadata=true"
-    ))
-    .unwrap();
+    let storage = file_lifecycle::storage::OpendalStorage::new(&s3(address)).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let cache = file_cache::FileCache::open(dir.path().to_path_buf(), 1 << 20).unwrap();
     let handler = over_remote(tr, RemoteRead::new(storage, cache));

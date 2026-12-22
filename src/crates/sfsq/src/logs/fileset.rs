@@ -88,9 +88,9 @@ impl Selection {
 
     /// Per taken file, whether this call is its home: the call whose
     /// covered part holds the file's newest record of the question's whole
-    /// `window`. A file spanning several parts is opened by each, and only
-    /// its home call reports a problem with it, so that a question reports
-    /// each file once.
+    /// `window`. A file spanning several parts is opened by each, and a problem
+    /// with it is reported by each that met it: by its home call as new, so
+    /// that the files of a question can be added up.
     pub fn home(&self, files: &[FileDesc], window: &Range<u32>) -> Vec<bool> {
         let mut home = Vec::with_capacity(self.taken.len());
         for &i in &self.taken {

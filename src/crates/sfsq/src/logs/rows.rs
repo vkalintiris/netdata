@@ -841,7 +841,9 @@ impl RowsWalk {
     /// wholly beyond them only up to an allowance: none in the first wave;
     /// later, as many as the rows still missing need at the rate of rows per
     /// file read so far, and `max` when no file read has given a row, so that
-    /// a filter that matches rarely is read in parallel.
+    /// a filter that matches rarely is read in parallel. A walk that counts
+    /// takes no more files than bring it to the cap on what it keeps, at the
+    /// rate so far: what a wave reads beyond the cap is thrown away.
     pub fn next_wave(&mut self, max: usize) -> Vec<usize> {
         self.wave.clear();
         if self.kept_full() {
@@ -853,6 +855,10 @@ impl RowsWalk {
         };
         let side = &self.shared.side;
         let read = self.shared.opened.load(Ordering::Relaxed);
+        let max = match &self.shared.counting {
+            Some(counting) => max.min(counting.files_to_full(read)),
+            None => max,
+        };
         let allowance = if self.waves == 0 {
             1
         } else if found == 0 {
@@ -946,8 +952,9 @@ impl RowsWalk {
     /// read on the engine's worker pool; none is started once `deadline` has
     /// passed, and those left unread keep the walk from covering what they
     /// could hold. A remote file read by pieces is read again until it lacks
-    /// none or the page no longer needs it; one begun before the deadline is
-    /// finished after it, or the next call would fetch the same pieces again.
+    /// none or the page no longer needs it. After the deadline those of the
+    /// round under way are finished, or the next call would fetch the same
+    /// pieces again; those waiting for a later round are left to it.
     /// Returns [`RowsError::Cancelled`] when `cancel` fired.
     pub fn read_wave(
         &mut self,

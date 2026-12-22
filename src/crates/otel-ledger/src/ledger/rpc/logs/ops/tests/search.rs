@@ -889,14 +889,17 @@ fn the_largest_search_answer_fits_the_link() {
         issues.extend([
             Issue::SourceFailed {
                 files: u64::MAX,
+                again: 0,
                 detail: detail.clone(),
             },
             Issue::RemoteUnavailable {
                 files: 0,
+                again: 0,
                 detail: detail.clone(),
             },
             Issue::RemoteUnavailable {
                 files: u64::MAX,
+                again: 0,
                 detail: detail.clone(),
             },
             Issue::Budget { detail },

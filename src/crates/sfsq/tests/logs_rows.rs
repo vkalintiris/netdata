@@ -1313,6 +1313,33 @@ fn a_walk_that_keeps_all_it_may_ends_its_part_and_counts_it() {
     assert_eq!(add_up(&got, &counts), add_up(&whole, &counts));
 }
 
+/// However large its waves, a walk that counts takes no more files than it may
+/// keep the matches of: the matches of the others would be thrown away.
+#[test]
+fn a_wave_of_a_walk_that_counts_ends_at_what_it_may_keep() {
+    let dir = tempfile::tempdir().unwrap();
+    let (wals, window) = many_files(dir.path(), false);
+    let files: Vec<FileDesc> = wals.iter().map(|w| w.desc(true)).collect();
+    let plan = plan(&window, true);
+    let counts = counts(Some("attributes.n"));
+    let mut walk = RowsWalk::counting(&files, plan, window, 50, counts);
+    let cancel = CancellationToken::new();
+    let mut taken = 0;
+    loop {
+        let wave = walk.next_wave(files.len());
+        if wave.is_empty() {
+            break;
+        }
+        taken += wave.len();
+        let mut sources = Vec::new();
+        for i in wave {
+            sources.push((i, wals[i].source(None, dir.path())));
+        }
+        walk.read_wave(sources, &[], None, &cancel).unwrap();
+    }
+    assert_eq!(taken, RowsWalk::KEPT_FILES_MAX);
+}
+
 /// The files of the leading second are read whatever the walk keeps, so
 /// that every call covers at least that second.
 #[test]
