@@ -100,9 +100,21 @@ func RunUnprivilegedWithCmd(log *logger.Logger, timeout time.Duration, binPath s
 // handles SIGPIPE or EPIPE itself. If it has not exited a moment later, the call returns the timeout error anyway and
 // the command is reaped when it ends. From the timeout until it exits, a call with the same command and arguments fails
 // with ErrPreviousRunNotExited instead of starting another one. As with StartNDSudoProcess, a caller allowed to signal
-// root processes also terminates descendants that outlive the command.
+// root processes also terminates descendants that outlive the command. If nd-manager offers ndsudo, it starts the
+// command and stops it at the timeout, so that one that keeps silent ends too.
 func RunNDSudoWithCmd(log *logger.Logger, timeout time.Duration, cmd string, args ...string) ([]byte, string, error) {
 	return runNDSudo(log, timeout, append([]string{cmd}, args...))
+}
+
+// RunManaged runs a program that nd-manager offers, with a timeout. ctx and the timeout end it as described for
+// RunNDSudoWithCmd, except that nd-manager then stops the program; see StartManagedProcess for what it runs with.
+// Returns stdout. On error, wraps the original error and includes a trimmed stderr snippet.
+func RunManaged(ctx context.Context, log *logger.Logger, timeout time.Duration, program string, args ...string) ([]byte, error) {
+	out, _, err := runPrivileged(ctx, log, timeout, "RunManaged", program, args,
+		func(ctx context.Context, opts ProcessOptions) (*Process, error) {
+			return startManagedProcess(ctx, opts, program, args, false)
+		})
+	return out, err
 }
 
 // RunUnprivilegedWithEnv runs binPath via nd-run with a custom environment.

@@ -62,6 +62,11 @@ func (e *localListenersExec) discover(ctx context.Context) ([]byte, error) {
 		"no-namespaces",
 	}
 
+	// nd-run clears capabilities, so a helper without file capabilities finds the owners of sockets only this way.
+	if program := filepath.Base(e.binPath); ndexec.Managed(program) {
+		return ndexec.RunManaged(ctx, nil, e.timeout, program, args...)
+	}
+
 	out, _, _, err := ndexec.RunUnprivilegedWithOptionsUsageContext(
 		ctx,
 		nil,

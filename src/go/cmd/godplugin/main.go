@@ -26,6 +26,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/discovery/sdext"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/ndexec"
 	govnode "github.com/netdata/netdata/go/plugins/plugin/go.d/vnode"
 	"go.uber.org/automaxprocs/maxprocs"
 	"golang.org/x/net/http/httpproxy"
@@ -39,6 +40,8 @@ func init() {
 }
 
 func main() {
+	managerErr := ndexec.InitManager()
+
 	_, _ = maxprocs.Set(maxprocs.Logger(func(s string, args ...any) {}))
 
 	opts := parseCLI()
@@ -95,6 +98,9 @@ func main() {
 	})
 
 	a.Infof("plugin: name=%s, %s", a.Name, buildinfo.Info())
+	if managerErr != nil {
+		a.Errorf("nd-manager: %v", managerErr)
+	}
 	if u, err := user.Current(); err == nil {
 		a.Debugf("current user: name=%s, uid=%s", u.Username, u.Uid)
 	}

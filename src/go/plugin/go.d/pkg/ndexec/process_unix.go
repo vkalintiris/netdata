@@ -22,6 +22,7 @@ func startOwnedProcess(path string, args []string, opts ProcessOptions) (process
 	}
 	cmd := exec.Command(path, args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = opts.Stdin, opts.Stdout, opts.Stderr
+	cmd.ExtraFiles = opts.extraFiles
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Setpgid: true,
 	}

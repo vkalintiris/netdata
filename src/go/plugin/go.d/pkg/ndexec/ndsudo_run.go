@@ -16,15 +16,15 @@ import (
 	"github.com/netdata/netdata/go/plugins/logger"
 )
 
-// ErrPreviousRunNotExited reports that an earlier RunNDSudo call with the same command and arguments timed out and its
-// command has not exited yet. No further instance is started meanwhile.
+// ErrPreviousRunNotExited reports that an earlier RunNDSudo or RunManaged call with the same command and arguments
+// timed out and its command has not exited yet. No further instance is started meanwhile.
 var ErrPreviousRunNotExited = errors.New("a previous run that timed out has not exited")
 
-// ndsudoExitWait bounds two waits of an ndsudo run: for the command to exit after the timeout, and for its output to
+// ndsudoExitWait bounds two waits of a privileged run: for the command to exit after the timeout, and for its output to
 // end after it exits, as for the other Run helpers.
 const ndsudoExitWait = commandWaitDelay
 
-// ndsudoUnreaped counts, per command line, the timed-out ndsudo runs whose commands are still running, so a command
+// ndsudoUnreaped counts, per command line, the timed-out privileged runs whose commands are still running, so a command
 // that hangs on every call does not accumulate root processes.
 var ndsudoUnreaped = struct {
 	mu   sync.Mutex
@@ -34,12 +34,27 @@ var ndsudoUnreaped = struct {
 }
 
 func runNDSudo(log *logger.Logger, timeout time.Duration, argv []string) ([]byte, string, error) {
-	const label = "RunNDSudo"
-	cmdStr := strings.Join(append([]string{defaultRunner.ndSudoPath}, argv...), " ")
+	return runPrivileged(context.Background(), log, timeout, "RunNDSudo", defaultRunner.ndSudoPath, argv,
+		func(ctx context.Context, opts ProcessOptions) (*Process, error) {
+			return startNDSudoProcess(ctx, opts, argv, false)
+		})
+}
+
+// runPrivileged collects the output of a command this process may be unable to signal. path is what the command is
+// called in errors, in the log, and when telling runs of the same command apart.
+func runPrivileged(
+	ctx context.Context,
+	log *logger.Logger,
+	timeout time.Duration,
+	label, path string,
+	argv []string,
+	start func(context.Context, ProcessOptions) (*Process, error),
+) ([]byte, string, error) {
+	cmdStr := strings.Join(append([]string{path}, argv...), " ")
 	if log != nil {
 		log.Debugf("executing: %s", cmdStr)
 	}
-	key := strings.Join(argv, "\x00")
+	key := strings.Join(append([]string{path}, argv...), "\x00")
 	ndsudoUnreaped.mu.Lock()
 	_, unreaped := ndsudoUnreaped.runs[key]
 	ndsudoUnreaped.mu.Unlock()
@@ -47,7 +62,9 @@ func runNDSudo(log *logger.Logger, timeout time.Duration, argv []string) ([]byte
 		return nil, cmdStr, runError(label, cmdStr, ErrPreviousRunNotExited, nil)
 	}
 
-	ctx := context.Background()
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, timeout)
@@ -58,10 +75,10 @@ func runNDSudo(log *logger.Logger, timeout time.Duration, argv []string) ([]byte
 		return nil, cmdStr, runError(label, cmdStr, err, nil)
 	}
 	// Canceling ctx at the timeout terminates the command where the caller may signal it.
-	p, err := StartNDSudoProcess(ctx, ProcessOptions{
+	p, err := start(ctx, ProcessOptions{
 		Stdout: stdout.w,
 		Stderr: stderr.w,
-	}, argv[0], argv[1:]...)
+	})
 	stdout.startCopy()
 	stderr.startCopy()
 	if err != nil {

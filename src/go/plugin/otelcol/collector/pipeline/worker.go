@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/ndexec"
@@ -30,10 +31,16 @@ func (c *Collector) startWorker(ctx context.Context, mode string, stdout *os.Fil
 		return nil, nil, err
 	}
 	defer childInput.Close()
-	p, err := ndexec.StartUnprivilegedProcessWithPreservedEnv(ctx, ndexec.ProcessOptions{
+	opts := ndexec.ProcessOptions{
 		Stdin:  childInput,
 		Stdout: stdout,
-	}, c.worker, mode, c.path)
+	}
+	var p *ndexec.Process
+	if program := filepath.Base(c.worker); ndexec.Managed(program) {
+		p, err = ndexec.StartManagedProcess(ctx, opts, program, mode, c.path)
+	} else {
+		p, err = ndexec.StartUnprivilegedProcessWithPreservedEnv(ctx, opts, c.worker, mode, c.path)
+	}
 	if err != nil {
 		lifetime.Close()
 		return nil, nil, err

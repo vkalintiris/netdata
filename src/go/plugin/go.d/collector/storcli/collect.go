@@ -6,8 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os/exec"
 	"time"
+
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/ndexec"
 )
 
 func (c *Collector) check(ctx context.Context) error {
@@ -91,7 +92,7 @@ func runQuery[T any](ctx context.Context, query func() ([]byte, error)) ([]contr
 	}
 	// StorCLI can exit with an error if one controller has nothing to report, such as an HBA without enclosures. The
 	// output is still complete, and its replies tell which controllers failed.
-	_, exited := errors.AsType[*exec.ExitError](queryErr)
+	_, exited := errors.AsType[ndexec.ExitError](queryErr)
 	if queryErr != nil && !exited {
 		return nil, queryErr
 	}

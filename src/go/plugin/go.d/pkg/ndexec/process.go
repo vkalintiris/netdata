@@ -18,6 +18,32 @@ type ProcessOptions struct {
 	Stdin  *os.File
 	Stdout *os.File
 	Stderr *os.File
+
+	extraFiles []*os.File // the child's descriptors 3 and upwards, on Unix
+}
+
+// withNullDevice replaces nil files with the null device. Call the returned function after the start.
+func (o ProcessOptions) withNullDevice() (ProcessOptions, func(), error) {
+	if o.Stdin != nil && o.Stdout != nil && o.Stderr != nil {
+		return o, func() {}, nil
+	}
+	null, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+	if err != nil {
+		return o, nil, err
+	}
+	for _, file := range []**os.File{&o.Stdin, &o.Stdout, &o.Stderr} {
+		if *file == nil {
+			*file = null
+		}
+	}
+	return o, func() { _ = null.Close() }, nil
+}
+
+// ExitError is the error of a command that ran and ended with a failure: an exec.ExitError, or its equivalent for a
+// program that nd-manager ran. ExitCode is -1 if a signal ended the command.
+type ExitError interface {
+	error
+	ExitCode() int
 }
 
 // Process owns termination and reaping of a command and its contained descendants,
@@ -72,20 +98,48 @@ func StartUnprivilegedProcessWithPreservedEnv(
 // terminated nor reported. Until the command ends, Wait and Close block, so a caller that
 // must not hang bounds its own wait. A caller allowed to signal root processes terminates
 // the command and its descendants as StartUnprivilegedProcess does.
+//
+// If nd-manager offers ndsudo, it starts the command, and termination works: see StartManagedProcess.
 func StartNDSudoProcess(
 	ctx context.Context,
 	opts ProcessOptions,
 	command string,
 	args ...string,
 ) (*Process, error) {
+	return startNDSudoProcess(ctx, opts, append([]string{command}, args...), true)
+}
+
+// ndsudoProgram is the name nd-manager knows ndsudo by.
+const ndsudoProgram = "ndsudo"
+
+// startNDSudoProcess is StartNDSudoProcess. Without awaitStart it does not wait for nd-manager to start the command.
+func startNDSudoProcess(ctx context.Context, opts ProcessOptions, argv []string, awaitStart bool) (*Process, error) {
+	if Managed(ndsudoProgram) {
+		return startManagedProcess(ctx, opts, ndsudoProgram, argv, awaitStart)
+	}
 	signalsDenied := ndsudoSignalsDenied
-	return startProcess(ctx, opts, defaultRunner.ndSudoPath, append([]string{command}, args...),
+	return startProcess(ctx, opts, defaultRunner.ndSudoPath, argv,
 		func(handle processHandle) processHandle {
 			return ndsudoProcess{
 				processHandle: handle,
 				signalsDenied: signalsDenied,
 			}
 		})
+}
+
+// StartManagedProcess starts a program that nd-manager offers, with the ownership of StartUnprivilegedProcess, except
+// that termination gives the program the time nd-manager's policy allows it to exit. nd-manager signals the program's
+// process group with SIGTERM, then with SIGKILL, and terminates descendants that outlive the program.
+//
+// The program's user, capabilities and environment come from nd-manager; of this process's variables it takes only the
+// NETDATA_* ones its policy lists. Wait reports an error of the package ndmanager if nd-manager ends first.
+func StartManagedProcess(
+	ctx context.Context,
+	opts ProcessOptions,
+	program string,
+	args ...string,
+) (*Process, error) {
+	return startManagedProcess(ctx, opts, program, args, true)
 }
 
 // ndsudoSignalsDenied is set by DenyNDSudoSignalsForTests.
@@ -124,22 +178,11 @@ func startProcess(
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if opts.Stdin == nil || opts.Stdout == nil || opts.Stderr == nil {
-		null, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
-		if err != nil {
-			return nil, err
-		}
-		defer null.Close()
-		if opts.Stdin == nil {
-			opts.Stdin = null
-		}
-		if opts.Stdout == nil {
-			opts.Stdout = null
-		}
-		if opts.Stderr == nil {
-			opts.Stderr = null
-		}
+	opts, closeNull, err := opts.withNullDevice()
+	if err != nil {
+		return nil, err
 	}
+	defer closeNull()
 	handle, err := startOwnedProcess(helper, argv, opts)
 	if err != nil {
 		return nil, fmt.Errorf("start owned command: %w", err)
@@ -189,7 +232,7 @@ func (p *Process) stop() error {
 
 // Wait joins leader reaping, termination requests, and the cancellation watcher.
 // It does not independently await each descendant. Repeated calls return the same
-// exit/cleanup error. A nonzero exit is an exec.ExitError.
+// exit/cleanup error. A nonzero exit is an ExitError.
 func (p *Process) Wait() error {
 	<-p.done
 	<-p.watcherDone

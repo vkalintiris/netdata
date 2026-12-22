@@ -9,9 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -19,8 +17,8 @@ const supervisedStartupTimeout = 5 * time.Second
 const supervisedProtocolLimit = 128
 
 type supervisedProcess struct {
-	cmd              *exec.Cmd
-	observer         exitObserver
+	helper           processHandle // its terminate is not used: SIGKILL would lose the cleanup evidence
+	managed          bool          // nd-manager runs the helper
 	control, status  *os.File
 	lease            *acquisitionLease
 	startup          chan string
@@ -59,33 +57,21 @@ func startSupervisedNDSudo(ctx context.Context, opts ProcessOptions, helper, com
 			statusRead.Close()
 		}
 	}()
-	if opts.Stdin == nil || opts.Stdout == nil || opts.Stderr == nil {
-		null, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
-		if err != nil {
-			return nil, err
-		}
-		defer null.Close()
-		if opts.Stdin == nil {
-			opts.Stdin = null
-		}
-		if opts.Stdout == nil {
-			opts.Stdout = null
-		}
-		if opts.Stderr == nil {
-			opts.Stderr = null
-		}
-	}
-	observer, err := newExitObserver()
+	opts, closeNull, err := opts.withNullDevice()
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.Command(helper, command)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = opts.Stdin, opts.Stdout, opts.Stderr
-	cmd.ExtraFiles = []*os.File{controlRead, statusWrite}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := cmd.Start(); err != nil {
-		_ = observer.close()
-		if errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) {
+	defer closeNull()
+	opts.extraFiles = []*os.File{controlRead, statusWrite}
+	managed := Managed(ndsudoProgram)
+	var handle processHandle
+	if managed {
+		handle, err = requestManaged(ctx, opts, ndsudoProgram, []string{command})
+	} else {
+		handle, err = startOwnedProcess(helper, []string{command}, opts)
+	}
+	if err != nil {
+		if !managed && (errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission)) {
 			return nil, errors.Join(ErrSupervisedUnavailable, err)
 		}
 		return nil, fmt.Errorf("start restricted ndsudo: %w", err)
@@ -94,7 +80,7 @@ func startSupervisedNDSudo(ctx context.Context, opts ProcessOptions, helper, com
 	// Close our inherited-end copies before starting any protocol reader/waiter.
 	_ = controlRead.Close()
 	_ = statusWrite.Close()
-	h := &supervisedProcess{cmd: cmd, observer: observer, control: controlWrite, status: statusRead,
+	h := &supervisedProcess{helper: handle, managed: managed, control: controlWrite, status: statusRead,
 		lease: lease, startup: make(chan string, 1), protocolDone: make(chan struct{})}
 	go h.readProtocol()
 	p := ownProcess(ctx, h)
@@ -109,7 +95,9 @@ func startSupervisedNDSudo(ctx context.Context, opts ProcessOptions, helper, com
 		if first == "NDSUP1 started\n" {
 			return p, nil
 		}
-		if !knownSupervisedRefusal(first) && first != "NDSUP1 failed\n" {
+		// A helper that nd-manager did not start says nothing, and Wait knows why.
+		maybeNotStarted := h.managed && first == ""
+		if !knownSupervisedRefusal(first) && first != "NDSUP1 failed\n" && !maybeNotStarted {
 			return abort(errors.New("invalid restricted ndsudo startup protocol"))
 		}
 		// Safe fallback is returned only after helper exit and full private evidence.
@@ -159,7 +147,7 @@ func (p *supervisedProcess) readProtocol() {
 }
 
 func (p *supervisedProcess) observeExit() error {
-	err := p.observer.wait(p.cmd.Process.Pid)
+	err := p.helper.observeExit()
 	// A mismatched helper could leak the status writer. Do not let that prevent
 	// Wait from reporting unverified cleanup after the supervisor has exited.
 	_ = p.status.SetReadDeadline(time.Now().Add(time.Second))
@@ -167,13 +155,17 @@ func (p *supervisedProcess) observeExit() error {
 }
 func (p *supervisedProcess) terminate() error { return p.control.Close() }
 func (p *supervisedProcess) reap() error {
-	p.waitErr = p.cmd.Wait()
+	p.waitErr = p.helper.reap()
 	<-p.protocolDone
 	return p.waitErr
 }
 func (p *supervisedProcess) release() error {
 	defer p.status.Close()
-	defer p.observer.close()
+	defer p.helper.release()
+	if p.managed && managedStartRefused(p.waitErr) {
+		p.lease.release()
+		return nil
+	}
 	if p.readErr != nil {
 		return errors.Join(ErrSupervisedNotDrained, p.readErr)
 	}
@@ -207,7 +199,7 @@ func supervisedExitCode(err error) int {
 	if err == nil {
 		return 0
 	}
-	var exitErr *exec.ExitError
+	var exitErr ExitError
 	if errors.As(err, &exitErr) {
 		return exitErr.ExitCode()
 	}

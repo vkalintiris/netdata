@@ -23,11 +23,14 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/agent/discovery/file"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/policy"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/ndexec"
 	"github.com/netdata/netdata/go/plugins/plugin/otelcol/collector/pipeline"
 	"go.uber.org/automaxprocs/maxprocs"
 )
 
 func main() {
+	managerErr := ndexec.InitManager()
+
 	executable.Name = "otelcol"
 	_, _ = maxprocs.Set(maxprocs.Logger(func(string, ...any) {}))
 
@@ -68,6 +71,9 @@ func main() {
 		RunJob:                    opts.Job,
 		MinUpdateEvery:            opts.UpdateEvery,
 	})
+	if managerErr != nil {
+		a.Errorf("nd-manager: %v", managerErr)
+	}
 	result := agenthost.Run(a)
 	if result.Err != nil {
 		a.Errorf("plugin exiting: %v", result.Err)

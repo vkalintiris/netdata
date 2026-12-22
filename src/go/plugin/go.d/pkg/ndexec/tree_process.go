@@ -172,7 +172,7 @@ func treeCompletion(data []byte, waitErr error) TreeResult {
 func validCommandCompletion(rawText string, waitErr error) bool {
 	actualExit := 0
 	if waitErr != nil {
-		var exitErr *exec.ExitError
+		var exitErr ExitError
 		if !errors.As(waitErr, &exitErr) {
 			return false
 		}

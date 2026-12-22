@@ -475,6 +475,24 @@ Windows callers need an explicit platform path when this Unix privilege-drop beh
 The Unix file secret provider uses the default constructor; the command secret provider uses the preserving constructor.
 Both keep their own bounded output and secret-safe error handling. Windows providers retain direct execution.
 
+On Linux, nd-manager can start this process and offer it privileged programs by name. `ndexec.InitManager`, called first
+in `main`, takes the inherited channel and stops children from inheriting the plugin's capabilities; it works only in
+binaries built without cgo. When nd-manager offers `ndsudo`, every ndsudo entry point above goes through it with the
+same results. For another program, check `ndexec.Managed(name)` and use `RunManaged` or `StartManagedProcess`; use
+`nd-run` only when it is not offered. Never start an offered program directly after a failure: it would run without its
+privileges. Differences from a direct start:
+
+- termination works for root commands too: SIGTERM, then SIGKILL after the time the policy allows;
+- a failed command reports `ndexec.ExitError`, which `*exec.ExitError` also implements; match the interface, not the
+  concrete type;
+- `ndmanager.RefusedError`, `ErrGone`, `ErrProtocol` and `ErrNoAnswer` say why nd-manager did not start a program or
+  will not report its exit. In the restricted route none of them permits an unprivileged fallback;
+- the program gets its environment and working directory from nd-manager, with only the `NETDATA_*` variables of the
+  caller that the policy lists.
+
+Tests use `src/go/pkg/ndmanager/ndmanagertest`, a fake nd-manager that a test scripts or that runs real programs, with
+`ndexec.SetManagerForTests`.
+
 ## Streaming Commands
 
 Use `src/go/plugin/go.d/pkg/streamexec` for a collector that keeps a sampling command running and publishes its latest

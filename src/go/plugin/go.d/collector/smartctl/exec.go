@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os/exec"
 	"slices"
 	"strings"
 	"time"
@@ -158,8 +157,8 @@ func parseOutput(cmdStr string, bs []byte, log *logger.Logger) (*gjson.Result, e
 }
 
 func isExecExitCode(err error, exitCode int) bool {
-	var v *exec.ExitError
-	return errors.As(err, &v) && v.ExitCode() == exitCode
+	v, ok := errors.AsType[ndexec.ExitError](err)
+	return ok && v.ExitCode() == exitCode
 }
 
 // exitStatusHasAnyBit reports whether any of the given bits is set in the
