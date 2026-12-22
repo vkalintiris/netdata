@@ -784,6 +784,11 @@ impl<'a> IndexReader<'a> {
     /// content, not the file's attribute space. Callers should still batch
     /// a page's worth of positions into one call: each touched chunk then
     /// decodes once, and is freed before the next one decodes.
+    ///
+    /// A chunk that cannot be read does not end the reading at once: the
+    /// others that do not depend on it are read too, and then the first error
+    /// is returned. Over a container of which only pieces are held
+    /// ([`chunk_file::Held`]) one reading thus names all it can.
     pub fn materialize_rows(
         &self,
         positions: &[u32],
@@ -831,11 +836,23 @@ impl<'a> IndexReader<'a> {
         // row's KvIds straight from the fixed-width batch.
         let mut batches: Vec<Option<crate::StreamBatch>> =
             (0..self.num_stream_batches()).map(|_| None).collect();
+        let mut wanted = vec![false; batches.len()];
         for &pos in positions {
-            let b = (pos / batch_size) as usize;
-            if pos < total && batches.get(b).is_some_and(Option::is_none) {
-                batches[b] = Some(self.sfst.stream_batch(b as u8)?);
+            if pos < total
+                && let Some(wanted) = wanted.get_mut((pos / batch_size) as usize)
+            {
+                *wanted = true;
             }
+        }
+        let mut failed = None;
+        for (b, _) in wanted.iter().enumerate().filter(|(_, wanted)| **wanted) {
+            match self.sfst.stream_batch(b as u8) {
+                Ok(batch) => batches[b] = Some(batch),
+                Err(e) => failed = failed.or(Some(e)),
+            }
+        }
+        if let Some(e) = failed {
+            return Err(e);
         }
 
         // Resolve only the KvIds these rows reference. Invalid positions are

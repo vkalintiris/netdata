@@ -639,21 +639,15 @@ impl<'a> FramedDict<'a> {
             usize::try_from(self.index.key_byte_starts[b + 1] - self.index.key_byte_starts[b])
                 .map_err(|_| corrupt("block key bytes".into()))?;
 
-        decode_frame(
-            Self::frame(payload, &self.index.keys_frames, b)?,
-            &mut out.keys,
-            key_bytes,
-            "keys",
-        )?;
+        // Both asked for before either fails: over a container of which only
+        // pieces are held, one reading then names both.
+        let keys = Self::frame(payload, &self.index.keys_frames, b);
+        let lens = Self::frame(payload, &self.index.lens_frames, b);
+        decode_frame(keys?, &mut out.keys, key_bytes, "keys")?;
         if out.keys.len() != key_bytes {
             return Err(corrupt("a block's keys disagree with the index".into()));
         }
-        decode_frame(
-            Self::frame(payload, &self.index.lens_frames, b)?,
-            &mut dec.lens_bytes,
-            count * 5,
-            "key lengths",
-        )?;
+        decode_frame(lens?, &mut dec.lens_bytes, count * 5, "key lengths")?;
         dec.lens.clear();
         if decode_lens(&dec.lens_bytes, &mut dec.lens).is_none() || dec.lens.len() != count {
             return Err(corrupt(

@@ -210,6 +210,9 @@ impl KvResolver {
     /// rows that is dozens of multi-MB chunks, which double a page's peak
     /// memory and are returned to the OS and refaulted on every page.
     /// Unsorted ids resolve the same, re-decoding a revisited field.
+    ///
+    /// A chunk that cannot be read ends the resolving only after the others
+    /// were asked for: see [`IndexReader::materialize_rows`].
     pub(crate) fn strings(
         &mut self,
         reader: &IndexReader<'_>,
@@ -219,6 +222,10 @@ impl KvResolver {
         let mut out = HashMap::with_capacity(ids.len());
         let mut key = Vec::new();
         let mut current = None;
+        let mut failed = None;
+        // The field, and the block of its dictionary, that failed last: its
+        // next ids would only fail again.
+        let mut unreadable = None;
         for &id in ids {
             let field = self.field_of(reader, id);
             if let Some(i) = field
@@ -231,20 +238,34 @@ impl KvResolver {
                     plan.blocks.clear();
                 }
             }
-            if let Some(i) = field
-                && let Some(plan) = plans.get_mut(&i)
-            {
-                let offset = id - self.starts[i];
-                if let Some(value) = self.resolve_in_block(plan, offset)? {
-                    out.insert(id, value);
-                }
+            let mut plan = field.and_then(|i| Some((plans.get_mut(&i)?, id - self.starts[i])));
+            let block = plan
+                .as_ref()
+                .and_then(|(plan, offset)| plan.dict.block_of(*offset));
+            if unreadable == Some((field, block)) {
                 continue;
             }
-            if self.key_into(reader, id, &mut key)? {
-                out.insert(id, String::from_utf8_lossy(&key).into_owned());
+            let resolved = match &mut plan {
+                Some((plan, offset)) => self.resolve_in_block(plan, *offset),
+                None => self
+                    .key_into(reader, id, &mut key)
+                    .map(|found| found.then(|| String::from_utf8_lossy(&key).into_owned())),
+            };
+            match resolved {
+                Ok(Some(value)) => {
+                    out.insert(id, value);
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    unreadable = Some((field, block));
+                    failed = failed.or(Some(e));
+                }
             }
         }
-        Ok(out)
+        match failed {
+            Some(e) => Err(e),
+            None => Ok(out),
+        }
     }
 
     /// The framed high-card dictionaries `ids` fall in, each read by block
@@ -266,9 +287,15 @@ impl KvResolver {
             }
         }
         let mut plans = HashMap::new();
+        let mut failed = None;
         for (i, offsets) in offsets {
-            let Some(dict) = reader.sfst.high_field_dict(self.fields[i].chunk)? else {
-                continue;
+            let dict = match reader.sfst.high_field_dict(self.fields[i].chunk) {
+                Ok(Some(dict)) => dict,
+                Ok(None) => continue,
+                Err(e) => {
+                    failed = failed.or(Some(e));
+                    continue;
+                }
             };
             let mut remaining: HashMap<usize, usize> = HashMap::new();
             for offset in offsets {
@@ -286,7 +313,10 @@ impl KvResolver {
                 },
             );
         }
-        Ok(plans)
+        match failed {
+            Some(e) => Err(e),
+            None => Ok(plans),
+        }
     }
 
     /// The key at `offset` of `plan`'s dictionary, decoding its block if it
