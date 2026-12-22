@@ -1,0 +1,21 @@
+[package]
+name = "nd-manager"
+description = "Privileged process that starts and manages the Netdata Agent on Linux"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+libc = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+
+# Runs as root in a container: see tests/run-privileged.sh.
+[[test]]
+name = "privileged"
+harness = false

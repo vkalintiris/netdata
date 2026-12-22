@@ -46,6 +46,9 @@ members = [
 
     # Plugin IPC library, Rust implementation (the C one is src/libnetdata/netipc).
     "netipc",
+
+    # Starts and manages the Agent on Linux.
+    "nd-manager",
 ]
 
 [workspace.package]
