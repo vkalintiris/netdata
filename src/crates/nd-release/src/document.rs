@@ -12,6 +12,17 @@
 //! a field, raise `minimum_manager` to the first version that knows it, and older managers ask for an update of their
 //! package. To change what a field means, or those three, raise `format`. Facts that no manager acts on go into
 //! `annotations`.
+//!
+//! # How components change
+//!
+//! Systems skip versions, so each release tells how every component that any earlier one had goes on. A component lists
+//! in `replaces` the names that it takes over from: one name for a renamed component, several for a merged one. In a split,
+//! several components replace the same name, which may itself go on. `retired` has the names that ended. A name must be
+//! listed wherever it went, because nobody follows it from one component to the next. So a component that is renamed or
+//! split passes its list on, and nothing is ever taken off either list. Between two components that both releases have, a
+//! list that did not grow says that no files moved. [`Release::carry_over`] uses the lists.
+//!
+//! [`Release::carry_over`]: crate::Release::carry_over
 
 use crate::digest::Digest;
 use crate::version::{Build, Channel, Version};
@@ -49,6 +60,11 @@ pub struct Document {
     pub minimum_manager: Version,
     #[serde(deserialize_with = "unique")]
     pub components: BTreeMap<String, Component>,
+    /// Components of earlier releases that ended, and for each a sentence that tells administrators why, or what to use
+    /// now.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(deserialize_with = "unique")]
+    pub retired: BTreeMap<String, String>,
     /// What the manager may start and with which privileges. Its format belongs to the manager, which `minimum_manager`
     /// keeps recent enough to know it.
     pub policy: Box<RawValue>,
@@ -66,6 +82,9 @@ pub struct Component {
     /// Components that this one needs.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub requires: BTreeSet<String>,
+    /// Components of earlier releases whose files, or some of them, this one has now.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub replaces: BTreeSet<String>,
     #[serde(deserialize_with = "unique")]
     pub platforms: BTreeMap<Platform, Artifact>,
 }
@@ -140,8 +159,8 @@ struct Header {
     minimum_manager: Value,
 }
 
-/// What starting an installed release takes. It ignores all other fields, so it can be read from every document of this
-/// format, and a release still starts after the 'netdata' package was replaced by an older one.
+/// What starting and leaving an installed release takes. It ignores all other fields, so it can be read from every
+/// document of this format, and a release still starts after the 'netdata' package was replaced by an older one.
 #[derive(Debug, Deserialize)]
 pub(crate) struct Essentials {
     pub version: Version,
@@ -149,6 +168,14 @@ pub(crate) struct Essentials {
     pub oldest_rollback: Version,
     pub minimum_manager: String,
     pub policy: Box<RawValue>,
+    pub components: BTreeMap<String, Origin>,
+}
+
+/// See [`Component::replaces`].
+#[derive(Clone, Debug, Deserialize)]
+pub(crate) struct Origin {
+    #[serde(default)]
+    pub replaces: BTreeSet<String>,
 }
 
 impl Essentials {
@@ -238,6 +265,18 @@ impl Document {
                 .check(name, self)
                 .map_err(|e| format!("component {name}: {e}"))?;
         }
+        for (name, reason) in &self.retired {
+            if !is_name(name) {
+                return Err(format!("{name:?} is not a component name"));
+            }
+            let mut components = self.components.iter();
+            if components.any(|(other, c)| other == name || c.replaces.contains(name)) {
+                return Err(format!("{name} is retired, but goes on"));
+            }
+            if reason.trim().is_empty() || reason.contains(char::is_control) {
+                return Err(format!("{name} is retired without a plain sentence"));
+            }
+        }
         Ok(())
     }
 }
@@ -250,6 +289,21 @@ impl Component {
             .find(|r| *r == name || !document.components.contains_key(*r))
         {
             return Err(format!("it cannot require {other:?}"));
+        }
+        // Otherwise a system could get neither, and nobody would notice before it asks.
+        for platform in self.platforms.keys() {
+            let built = |other: &&String| {
+                let other = &document.components[*other];
+                other.platforms.contains_key(platform)
+            };
+            if let Some(other) = self.requires.iter().find(|r| !built(r)) {
+                return Err(format!(
+                    "it requires {other}, which is not built for {platform}"
+                ));
+            }
+        }
+        if let Some(other) = self.replaces.iter().find(|r| *r == name || !is_name(r)) {
+            return Err(format!("it cannot replace {other:?}"));
         }
         if let Install::Detected(probes) = &self.install {
             if probes.is_empty() {
@@ -422,6 +476,7 @@ pub(crate) mod tests {
             description: "a component".into(),
             install,
             requires: requires.iter().map(|r| r.to_string()).collect(),
+            replaces: BTreeSet::new(),
             platforms: BTreeMap::clone(&platforms),
         };
         let version: Version = version.parse().unwrap();
@@ -443,6 +498,7 @@ pub(crate) mod tests {
                 ("containers".into(), component(docker, &["go-plugins"])),
             ]
             .into(),
+            retired: BTreeMap::new(),
             policy: RawValue::from_string(r#"{"programs":{}}"#.into()).unwrap(),
             annotations: BTreeMap::new(),
         }
@@ -459,6 +515,14 @@ pub(crate) mod tests {
         serde_json::to_value(document("v2.14.0")).unwrap()
     }
 
+    /// With the names that `containers` replaces, and those that ended.
+    fn changed(replaces: Value, retired: Value) -> Value {
+        let mut document = valid();
+        document["components"]["containers"]["replaces"] = replaces;
+        document["retired"] = retired;
+        document
+    }
+
     fn with(pointer: &str, value: Value) -> Value {
         let mut document = valid();
         let (parent, key) = pointer.rsplit_once('/').unwrap();
@@ -472,6 +536,24 @@ pub(crate) mod tests {
         let document = parse(&valid()).unwrap();
         assert_eq!(serde_json::to_value(&document).unwrap(), valid());
         assert_eq!(document.policy.get(), r#"{"programs":{}}"#);
+    }
+
+    #[test]
+    fn components_that_changed_are_read() {
+        // The name that is replaced may go on, and several components may replace it.
+        let mut value = changed(json!(["agent", "old"]), json!({"perl": "Use 'agent'."}));
+        value["components"]["go-plugins"]["replaces"] = json!(["old"]);
+        let document = parse(&value).unwrap();
+        assert_eq!(serde_json::to_value(&document).unwrap(), value);
+        assert_eq!(document.retired["perl"], "Use 'agent'.");
+        let replaces = &document.components["containers"].replaces;
+        assert!(replaces.iter().eq(["agent", "old"]));
+
+        // Also by whoever cannot read the rest.
+        value["components"]["containers"]["later"] = json!(1);
+        let essentials = Essentials::parse(value.to_string().as_bytes()).unwrap();
+        assert_eq!(&essentials.components["containers"].replaces, replaces);
+        assert!(essentials.components["agent"].replaces.is_empty());
     }
 
     #[test]
@@ -610,6 +692,41 @@ pub(crate) mod tests {
                 "is not a component name",
             ),
             (
+                changed(json!(["containers"]), json!({})),
+                "component containers: it cannot replace \"containers\"",
+            ),
+            (
+                changed(json!(["A"]), json!({})),
+                "component containers: it cannot replace \"A\"",
+            ),
+            (
+                changed(json!([]), json!({"A": "Gone."})),
+                "\"A\" is not a component name",
+            ),
+            (
+                changed(json!([]), json!({"agent": "Gone."})),
+                "agent is retired, but goes on",
+            ),
+            (
+                changed(json!(["old"]), json!({"old": "Gone."})),
+                "old is retired, but goes on",
+            ),
+            (
+                changed(json!([]), json!({"old": " "})),
+                "old is retired without a plain sentence",
+            ),
+            (
+                changed(json!([]), json!({"old": "Gone.\u{1b}[2J"})),
+                "old is retired without a plain sentence",
+            ),
+            (
+                with(
+                    "/components/go-plugins/platforms/linux~1arm64",
+                    valid().pointer(amd64).unwrap().clone(),
+                ),
+                "component go-plugins: it requires agent, which is not built for linux/arm64",
+            ),
+            (
                 with(&format!("{amd64}/size"), json!(0)),
                 "size is not between",
             ),
@@ -649,13 +766,14 @@ pub(crate) mod tests {
 
     #[test]
     fn repeated_keys_are_refused() {
-        let value = valid();
+        let value = changed(json!([]), json!({"perl": "Gone."}));
         let agent = &value["components"]["agent"];
         let build = &agent["platforms"]["linux/amd64"];
         for (once, repeated) in [
             (r#""created":"#, r#""created":1,"#.to_owned()),
             (r#""components":{"#, format!(r#""agent":{agent},"#)),
             (r#""platforms":{"#, format!(r#""linux/amd64":{build},"#)),
+            (r#""retired":{"#, r#""perl":"Gone.","#.to_owned()),
         ] {
             let twice = if once.ends_with('{') {
                 format!("{once}{repeated}")

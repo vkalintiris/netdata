@@ -63,6 +63,7 @@ pub fn build(
             description: name.clone(),
             install: Install::Required,
             requires: Default::default(),
+            replaces: Default::default(),
             platforms: [(platform.clone(), artifact)].into(),
         };
         components.insert(name, component);
@@ -76,6 +77,7 @@ pub fn build(
         oldest_rollback: "v2.14.0".parse().unwrap(),
         minimum_manager: "v2.14.0".parse().unwrap(),
         components,
+        retired: Default::default(),
         policy: serde_json::value::RawValue::from_string("{}".into()).unwrap(),
         annotations: Default::default(),
     };

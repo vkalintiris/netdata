@@ -3,15 +3,19 @@
 //! A release whose signature was verified, and the components chosen from it.
 
 use crate::digest::Digest;
-use crate::document::{Artifact, Document, DocumentError, Install, Platform};
+use crate::document::{Artifact, Component, Document, DocumentError, Install, Origin, Platform};
 use crate::layout::SignedDocument;
 use crate::signature::{KeyRing, SignatureError};
-use crate::version::Version;
+use crate::store::Installed;
+use crate::version::{Build, Version};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 use std::time::SystemTime;
+
+/// The components of a release, and what each replaces.
+type Names<'a> = BTreeMap<&'a String, &'a BTreeSet<String>>;
 
 /// Only [`Release::verify`] makes one, so whoever has one need not ask again.
 #[derive(Clone, Debug)]
@@ -51,36 +55,152 @@ impl Release {
         chosen: &BTreeSet<String>,
         platforms: &[Platform],
     ) -> Result<Selection, SelectError> {
-        let components = &self.document.components;
-        let required = components
-            .iter()
-            .filter(|(_, c)| c.install == Install::Required)
-            .map(|(name, _)| name);
-        let mut pending: Vec<&String> = required.chain(chosen).collect();
+        self.check_platform(platforms)?;
         let mut selection = BTreeMap::new();
-        while let Some(name) = pending.pop() {
-            if selection.contains_key(name) {
-                continue;
-            }
-            let component = components
-                .get(name)
-                .ok_or_else(|| SelectError::Unknown(name.clone()))?;
+        for (name, component) in complete(&self.document, chosen)? {
             let artifact = component
                 .artifact(platforms)
                 .ok_or_else(|| SelectError::NotBuilt {
                     component: name.clone(),
-                    platform: platforms
-                        .first()
-                        .map_or("this kind of system".into(), Platform::to_string),
+                    platform: name_of(platforms),
                 })?;
             selection.insert(name.clone(), artifact.clone());
-            pending.extend(&component.requires);
         }
         Ok(Selection {
             document: Digest::of(&self.signed.document),
             components: selection,
         })
     }
+
+    /// Finds the components of this release that continue those that were chosen from the active one, for an update or
+    /// for the way back to an older release. See the module documentation of [`document`](crate::document).
+    ///
+    /// A name that nothing explains is an error, because a component would be lost without a word. Going back it is not:
+    /// the older release cannot know what came after it.
+    pub fn carry_over(
+        &self,
+        chosen: &BTreeSet<String>,
+        active: &Installed,
+        platforms: &[Platform],
+    ) -> Result<CarriedOver, SelectError> {
+        self.carry_over_from(chosen, active.build, &active.origins, platforms)
+    }
+
+    fn carry_over_from(
+        &self,
+        chosen: &BTreeSet<String>,
+        build: Build,
+        active: &BTreeMap<String, Origin>,
+        platforms: &[Platform],
+    ) -> Result<CarriedOver, SelectError> {
+        self.check_platform(platforms)?;
+        let is_older = self.document.build() < build;
+        let components = &self.document.components;
+        let here: Names = components.iter().map(|(n, c)| (n, &c.replaces)).collect();
+        let there: Names = active.iter().map(|(n, o)| (n, &o.replaces)).collect();
+        let (older, newer) = if is_older {
+            (&here, &there)
+        } else {
+            (&there, &here)
+        };
+        // Whether files moved between the two releases. If both have both components and the list is the same, they were
+        // chosen apart, so one that an administrator declined must not come back.
+        let took_from = |new: &String, old: &String| {
+            newer.get(new).is_some_and(|names| {
+                let is_known = newer.contains_key(old) && older.get(new) == Some(names);
+                names.contains(old) && !is_known
+            })
+        };
+
+        let mut carried = CarriedOver::default();
+        for name in chosen {
+            let continues = |other: &String| {
+                let moved = if is_older {
+                    took_from(name, other)
+                } else {
+                    took_from(other, name)
+                };
+                other == name || moved
+            };
+            let mut is_lost = true;
+            for (other, component) in components.iter().filter(|(n, _)| continues(n)) {
+                is_lost = false;
+                if component.artifact(platforms).is_some() {
+                    carried.chosen.insert(other.clone());
+                } else {
+                    carried.dropped.push(Dropped::NotBuilt {
+                        chosen: name.clone(),
+                        component: other.clone(),
+                        platform: name_of(platforms),
+                    });
+                }
+            }
+            if !is_lost {
+                continue;
+            }
+            carried.dropped.push(match self.document.retired.get(name) {
+                Some(reason) => Dropped::Retired {
+                    chosen: name.clone(),
+                    reason: reason.clone(),
+                },
+                None if is_older && active.contains_key(name) => Dropped::Later {
+                    chosen: name.clone(),
+                },
+                None => return Err(SelectError::Unknown(name.clone())),
+            });
+        }
+
+        let selected = complete(&self.document, &carried.chosen)?;
+        let is_new = |name: &String, component: &Component| {
+            component.artifact(platforms).is_some()
+                && !selected.contains_key(name)
+                && !active.contains_key(name)
+                && !component.replaces.iter().any(|r| active.contains_key(r))
+                && !active.values().any(|o| o.replaces.contains(name))
+        };
+        let new = components.iter().filter(|(name, c)| is_new(name, c));
+        carried.new = new.map(|(name, _)| name.clone()).collect();
+        Ok(carried)
+    }
+
+    fn check_platform(&self, platforms: &[Platform]) -> Result<(), SelectError> {
+        let mut components = self.document.components.values();
+        if components.any(|c| c.install == Install::Required && c.artifact(platforms).is_none()) {
+            return Err(SelectError::Unsupported {
+                platform: name_of(platforms),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// The chosen components, those they need, and those that are always there.
+pub(crate) fn complete<'a>(
+    document: &'a Document,
+    chosen: &BTreeSet<String>,
+) -> Result<BTreeMap<&'a String, &'a Component>, SelectError> {
+    let components = &document.components;
+    let required = components
+        .iter()
+        .filter(|(_, c)| c.install == Install::Required)
+        .map(|(name, _)| name);
+    let mut pending: Vec<&String> = required.chain(chosen).collect();
+    let mut complete = BTreeMap::new();
+    while let Some(name) = pending.pop() {
+        let (name, component) = components
+            .get_key_value(name)
+            .ok_or_else(|| SelectError::Unknown(name.clone()))?;
+        if complete.insert(name, component).is_none() {
+            pending.extend(&component.requires);
+        }
+    }
+    Ok(complete)
+}
+
+fn name_of(platforms: &[Platform]) -> String {
+    platforms
+        .first()
+        .map_or("this kind of system".into(), Platform::to_string)
 }
 
 /// Components of one release, complete with what they need.
@@ -96,6 +216,57 @@ pub enum SelectError {
     Unknown(String),
     #[error("this release has no build of '{component}' for {platform}")]
     NotBuilt { component: String, platform: String },
+    /// A component that every system needs is not built for this one. If an earlier release was, its platform has ended:
+    /// the system stays on the version it has, and no other choice of components can help.
+    #[error("this release is not built for {platform}")]
+    Unsupported { platform: String },
+}
+
+/// What [`Release::carry_over`] made of a choice.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CarriedOver {
+    /// [`Release::select`] takes these names without an error.
+    pub chosen: BTreeSet<String>,
+    /// What this system loses. The administrator has to be told, and it is no reason to wait with an update.
+    pub dropped: Vec<Dropped>,
+    /// Components that the active release does not have under any name, and that nothing chosen needs. Only an
+    /// administrator adds them.
+    pub new: BTreeSet<String>,
+}
+
+/// A chosen component, or a part of it, that a release does not have. It displays as a sentence for administrators.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Dropped {
+    /// Its publisher ended it, and says why.
+    Retired { chosen: String, reason: String },
+    /// The component that continues it is not built for this system. Often it is the same one.
+    NotBuilt {
+        chosen: String,
+        component: String,
+        platform: String,
+    },
+    /// It came after this older release.
+    Later { chosen: String },
+}
+
+impl fmt::Display for Dropped {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Dropped::Retired { chosen, reason } => write!(f, "'{chosen}' has ended: {reason}"),
+            Dropped::NotBuilt {
+                chosen,
+                component,
+                platform,
+            } => {
+                write!(f, "'{component}'")?;
+                if component != chosen {
+                    write!(f, ", which has files of '{chosen}',")?;
+                }
+                write!(f, " is not built for {platform}")
+            }
+            Dropped::Later { chosen } => write!(f, "the older release does not have '{chosen}'"),
+        }
+    }
 }
 
 impl Selection {
@@ -255,14 +426,13 @@ pub(crate) mod tests {
         assert!(select(&[], &["linux/arm/v7", "linux/arm/v6"]).is_ok());
         assert_eq!(
             select(&[], &["linux/riscv64"]),
-            Err(SelectError::NotBuilt {
-                component: "agent".into(),
+            Err(SelectError::Unsupported {
                 platform: "linux/riscv64".into()
             })
         );
         assert!(matches!(
             select(&[], &[]),
-            Err(SelectError::NotBuilt { .. })
+            Err(SelectError::Unsupported { platform }) if platform == "this kind of system"
         ));
     }
 
@@ -297,4 +467,6 @@ pub(crate) mod tests {
             assert!(bad.parse::<ReleaseId>().is_err(), "{bad}");
         }
     }
+
+    mod changes;
 }

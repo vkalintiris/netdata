@@ -207,10 +207,12 @@ impl Small {
                     "description": "eBPF",
                     "install": { "detected": [{ "path": "/sys/kernel/btf/vmlinux" }] },
                     "requires": ["data"],
+                    "replaces": ["bpf"],
                     "files": ["usr/plugins/ebpf"],
                 },
                 "data": { "description": "Data", "install": "manual", "files": ["usr/data/"] },
             },
+            "retired": { "perl": "Use 'data'." },
         });
         let small = Small {
             definition: temp.path().join("components.json"),
@@ -335,7 +337,7 @@ fn journey(
         };
         store.check(&release, wanted).unwrap();
         let id = store.install(&release, &selection, &layout).unwrap();
-        store.activate(&id, wanted).unwrap();
+        store.activate(&id, &chosen, wanted).unwrap();
         assert!(store.verify(&id).unwrap().is_empty());
         let active = store.active().unwrap().unwrap();
         assert_eq!(active.id, id);
@@ -474,6 +476,8 @@ fn the_document_says_what_the_definition_says() {
         json!({ "detected": [{ "path": "/sys/kernel/btf/vmlinux" }] })
     );
     assert_eq!(ebpf["requires"], json!(["data"]));
+    assert_eq!(ebpf["replaces"], json!(["bpf"]));
+    assert_eq!(document["retired"], json!({ "perl": "Use 'data'." }));
     assert!(
         ebpf["platforms"]
             .as_object()
@@ -488,6 +492,7 @@ fn the_document_says_what_the_definition_says() {
             .len(),
         2
     );
+    assert!(document["components"]["data"].get("replaces").is_none());
     // Byte for byte what the tree has.
     let policy = small.path("b-tree0/usr/lib/netdata/nd-manager/policy.json");
     assert!(text.contains(fs::read_to_string(policy).unwrap().trim()));

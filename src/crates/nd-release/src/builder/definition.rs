@@ -23,6 +23,9 @@ pub struct Definition {
     pub platforms: BTreeMap<Platform, Support>,
     #[serde(deserialize_with = "unique")]
     pub components: BTreeMap<String, Part>,
+    /// See [`Document::retired`](crate::Document::retired).
+    #[serde(default, deserialize_with = "unique")]
+    pub retired: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -39,6 +42,8 @@ pub struct Part {
     pub install: Install,
     #[serde(default)]
     pub requires: BTreeSet<String>,
+    #[serde(default)]
+    pub replaces: BTreeSet<String>,
     /// Files, and directories with all they hold, which end with a slash. The longest entry for a file wins.
     pub files: BTreeSet<String>,
 }

@@ -85,6 +85,7 @@ impl Context {
             description: "the agent".into(),
             install: Install::Required,
             requires: BTreeSet::new(),
+            replaces: BTreeSet::new(),
             platforms: [(self.platform.clone(), artifact)].into(),
         };
         let document = Document {
@@ -96,6 +97,7 @@ impl Context {
             oldest_rollback: version,
             minimum_manager: version,
             components: [("agent".to_owned(), agent)].into(),
+            retired: Default::default(),
             policy: serde_json::value::RawValue::from_string("{}".into()).unwrap(),
             annotations: Default::default(),
         };
@@ -114,6 +116,7 @@ impl Context {
         let id = store.install(&release, &selection, &layout)?;
         store.activate(
             &id,
+            &BTreeSet::new(),
             Wanted {
                 channel: Channel::Stable,
                 rollback: None,

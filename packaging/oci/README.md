@@ -53,6 +53,35 @@ nd-build-release finish --document release.json --signature release.json.sig --p
 - `oldest_rollback` is the oldest version that can still read the databases after this release has run. Raise it when
   their format changes. Until the first release, both are only placeholders.
 
+### When components change
+
+Systems skip releases, so every release explains what became of all components that any earlier release had. An update
+stops with an error if a system has one that is not explained. Two lists do this, and **both only grow**:
+
+- `replaces` of a component has the names of the earlier components that its files come from.
+- `retired`, next to `components`, has the names that ended, each with a sentence for administrators: why, or what to use
+  now. Such an update removes the component and shows the sentence.
+
+| Change | What to write |
+|---|---|
+| Rename `a` to `b` | `b` replaces `a` |
+| Split a part of `a` off to `b` | `b` replaces `a`, which goes on |
+| Split `a` into `b` and `c` | Both replace `a` |
+| Merge `a` and `b` into `c`, or `a` into `b` | `c` replaces both, or `b` replaces `a` |
+| Move files from `a` to `b` | `b` replaces `a`, which goes on |
+| Remove `a` | `retired` has `a` and the names that `a` replaces, except those that another component replaces. Who has one of these gets that component |
+
+- Whoever replaces a component also takes over its `replaces`, without its own name. Nobody follows the names from one
+  release to the next.
+- Never use a name again for something else.
+- Systems see that files moved when a list grows. If `b` replaces `a` already and `a` goes on, no more files can move there
+  unnoticed. Give them to a component with a new name.
+- A new component is installed only where an administrator adds it, also if its `install` is `default`. If it has files of
+  an earlier one, it must replace that, or systems lose them without a word. The exceptions are `required` components, and
+  those that an installed one requires.
+- To end a component for one platform only, list its entries as `absent`. Systems of that platform lose it with a message.
+- To end a platform, remove it from `platforms`. Its systems stay on the last release that has it, and say so.
+
 ## Components
 
 They are the native packages of today, without `netdata-` and `netdata-plugin-`, so that an installation with packages can

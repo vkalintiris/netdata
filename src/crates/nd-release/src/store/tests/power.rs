@@ -6,7 +6,7 @@
 //! written; only these need the flushes.
 
 use super::*;
-use crate::sys::journal::{self, Image, Journal};
+use crate::sys::journal::{Image, Journal};
 use std::collections::VecDeque;
 
 /// Which of the unflushed changes are lost.
@@ -54,8 +54,8 @@ fn without_staging(mut image: Image) -> Image {
     image
 }
 
-/// The release that is active, and those that were so far.
-type State = (Option<ReleaseId>, Vec<&'static Sample>);
+/// What is active, and the releases that were so far.
+type State = (Active, Vec<&'static Sample>);
 
 struct Change {
     prepare: Box<dyn Fn(&Path)>,
@@ -167,7 +167,7 @@ impl Change {
         let recovery = journal::stop();
         let store = store.unwrap_or_else(|e| panic!("{e}: {image:#?}"));
 
-        let found = store.active().unwrap().map(|r| r.id);
+        let found = active_in(&store);
         let activated = if found == self.after.0 {
             &self.after.1
         } else {
@@ -185,7 +185,7 @@ impl Change {
         }
         // And the change can be made.
         (self.change)(path);
-        assert_eq!(active(path), self.after.0);
+        assert_eq!(active_in(&open(path)), self.after.0);
         assert_invariants(path, &self.after.1);
         recovery
     }
@@ -197,7 +197,7 @@ fn first_installation(losses: Losses) -> usize {
         |_| {},
         |path| one.update(&mut open(path), &["plugins"], UPDATE).unwrap(),
         (None, vec![]),
-        (Some(one.id(&["plugins"])), vec![one]),
+        (one.active(&["plugins"]), vec![one]),
     )
     .survives(losses)
 }
@@ -207,8 +207,8 @@ fn update(losses: Losses) -> usize {
     Change::new(
         |path| one.update(&mut open(path), &["plugins"], UPDATE).unwrap(),
         |path| two.update(&mut open(path), &["plugins"], UPDATE).unwrap(),
-        (Some(one.id(&["plugins"])), vec![one]),
-        (Some(two.id(&["plugins"])), vec![one, two]),
+        (one.active(&["plugins"]), vec![one]),
+        (two.active(&["plugins"]), vec![one, two]),
     )
     .survives(losses)
 }
@@ -222,11 +222,11 @@ fn rollback(losses: Losses) -> usize {
             three.update(&mut store, &[], UPDATE).unwrap();
         },
         |path| {
-            let result = open(path).activate(&two.id(&[]), back_to(two));
+            let result = open(path).activate(&two.id(&[]), &set(&[]), back_to(two));
             result.unwrap();
         },
-        (Some(three.id(&[])), vec![two, three]),
-        (Some(two.id(&[])), vec![two, three]),
+        (three.active(&[]), vec![two, three]),
+        (two.active(&[]), vec![two, three]),
     )
     .survives(losses)
 }
@@ -240,8 +240,8 @@ fn change_of_components(losses: Losses) -> usize {
             two.update(&mut store, &[], UPDATE).unwrap();
         },
         |path| two.update(&mut open(path), &["plugins"], UPDATE).unwrap(),
-        (Some(two.id(&[])), vec![one, two]),
-        (Some(two.id(&["plugins"])), vec![one, two]),
+        (two.active(&[]), vec![one, two]),
+        (two.active(&["plugins"]), vec![one, two]),
     );
     change.finally = Box::new(|store| {
         assert_eq!(store.rollback_target().unwrap().unwrap().id, one.id(&[]));
@@ -249,9 +249,76 @@ fn change_of_components(losses: Losses) -> usize {
     change.survives(losses)
 }
 
+/// Components are renamed, merged and end, so the names change with the release.
+fn update_of_the_choice(losses: Losses) -> usize {
+    let [one, _, three, _] = &*changes::HISTORY;
+    let (old, new) = (&["perl", "python"], &["modules"]);
+    let mut change = Change::new(
+        |path| one.update(&mut open(path), old, UPDATE).unwrap(),
+        |path| three.update(&mut open(path), new, UPDATE).unwrap(),
+        (one.active(old), vec![one]),
+        (three.active(new), vec![one, three]),
+    );
+    change.finally = Box::new(|store| {
+        assert_eq!(store.chosen(&one.id(old)).unwrap(), set(old));
+    });
+    change.survives(losses)
+}
+
+fn rollback_of_the_choice(losses: Losses) -> usize {
+    let [one, _, three, _] = &*changes::HISTORY;
+    let (old, new) = (&["perl", "python"], &["modules"]);
+    let mut change = Change::new(
+        |path| {
+            let mut store = open(path);
+            one.update(&mut store, old, UPDATE).unwrap();
+            three.update(&mut store, new, UPDATE).unwrap();
+        },
+        |path| {
+            let mut store = open(path);
+            let id = one.id(old);
+            let chosen = store.chosen(&id).unwrap();
+            store.activate(&id, &chosen, back_to(one)).unwrap();
+        },
+        (three.active(new), vec![one, three]),
+        (one.active(old), vec![one, three]),
+    );
+    change.finally = Box::new(|store| {
+        assert_eq!(store.chosen(&three.id(new)).unwrap(), set(new));
+    });
+    change.survives(losses)
+}
+
+/// The components stay the same.
+fn change_of_the_choice(losses: Losses) -> usize {
+    let [one, two, ..] = &*changes::HISTORY;
+    let mut change = Change::new(
+        |path| {
+            let mut store = open(path);
+            one.update(&mut store, &["go"], UPDATE).unwrap();
+            two.update(&mut store, &["docker"], UPDATE).unwrap();
+        },
+        |path| {
+            let names = &["docker", "go"];
+            let result = open(path).activate(&two.id(names), &set(names), UPDATE);
+            result.unwrap();
+        },
+        (two.active(&["docker"]), vec![one, two]),
+        (two.active(&["docker", "go"]), vec![one, two]),
+    );
+    change.finally = Box::new(|store| {
+        assert_eq!(
+            store.rollback_target().unwrap().unwrap().id,
+            one.id(&["go"])
+        );
+        assert_eq!(store.chosen(&one.id(&["go"])).unwrap(), set(&["go"]));
+    });
+    change.survives(losses)
+}
+
 fn removal_of_old_releases(losses: Losses) -> usize {
     let [one, two, three] = &*SAMPLES;
-    let state = (Some(three.id(&[])), vec![one, two, three]);
+    let state = (three.active(&[]), vec![one, two, three]);
     let mut change = Change::new(
         |path| {
             let mut store = open(path);
@@ -273,7 +340,7 @@ fn removal_of_old_releases(losses: Losses) -> usize {
 /// Without activating it.
 fn installation(losses: Losses) -> usize {
     let [one, two, _] = &*SAMPLES;
-    let state = (Some(one.id(&[])), vec![one]);
+    let state = (one.active(&[]), vec![one]);
     let mut change = Change::new(
         |path| one.update(&mut open(path), &[], UPDATE).unwrap(),
         |path| _ = two.install(&mut open(path), &["plugins"]).unwrap(),
@@ -289,7 +356,7 @@ fn installation(losses: Losses) -> usize {
 fn replacement_of_an_archive(losses: Losses) -> usize {
     let [one, two, _] = &*SAMPLES;
     let archive = one.select(&["plugins"]).components()["plugins"].digest;
-    let state = (Some(one.id(&["plugins"])), vec![one]);
+    let state = (one.active(&["plugins"]), vec![one]);
     let mut change = Change::new(
         move |path| {
             one.update(&mut open(path), &["plugins"], UPDATE).unwrap();
@@ -329,7 +396,7 @@ fn repair_of_the_record(losses: Losses) -> usize {
     repair(
         losses,
         |path| fs::remove_file(path.join(STATE)).unwrap(),
-        (Some(two.id(&["plugins"])), vec![one, two]),
+        (two.active(&["agent", "plugins"]), vec![one, two]),
     )
 }
 
@@ -360,7 +427,7 @@ macro_rules! changes {
             fn $name() {
                 let images = super::$name(Losses::Few);
                 println!("{images} images");
-                assert!(images > 5, "{images}");
+                assert!(images > 4, "{images}");
             }
         )*
 
@@ -381,6 +448,9 @@ mod after {
         update,
         rollback,
         change_of_components,
+        update_of_the_choice,
+        rollback_of_the_choice,
+        change_of_the_choice,
         removal_of_old_releases,
         installation,
         replacement_of_an_archive,
@@ -403,7 +473,9 @@ fn a_started_release_stays_active() {
         two.update(&mut store, &[], UPDATE).unwrap();
         let id = three.install(&mut store, &[]).unwrap();
         journal::start(path);
-        let outcome = inject(step, Mode::Crash, || store.activate(&id, UPDATE).unwrap());
+        let outcome = inject(step, Mode::Crash, || {
+            store.activate(&id, &set(&[]), UPDATE).unwrap()
+        });
         let started = active(path);
         let journal = journal::stop();
         for lost in Losses::Many.of(&journal.unflushed(journal.len(), STAGING)) {

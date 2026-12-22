@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! lock                          held by the one process that may change the store
-//! state.json                    the rollback target, the rollback floor, and a change in progress
+//! state.json                    what was chosen, the rollback target and floor, and a change in progress
 //! current -> releases/ID/tree   the active release
 //! releases/ID/release.json      the signed document, and release.sig, its signature
 //! releases/ID/components.json   the components chosen from it, and the digests of their archives
@@ -35,8 +35,10 @@
 //!    missing, until it is installed again.
 //! 5. One process changes the store at a time.
 //! 6. `state.json` is there before anything else, so a store without it has lost it.
+//! 7. The components of the active release are those that were chosen and what these need, and so are those of the
+//!    rollback target. The choice changes in the same step as the release, or alone if the components stay the same.
 //!
-//! Invariants 3 and 4 involve two files, `current` and `state.json`, which cannot change together. So `state.json`
+//! Invariants 3, 4 and 7 involve two files, `current` and `state.json`, which cannot change together. So `state.json`
 //! first records which release is to become active and what will be true then. Whether it did is read from `current`,
 //! when the store is opened and at the start of every change.
 //!
@@ -52,13 +54,14 @@
 //! must be open when things are broken.
 //!
 //! Without `state.json` nobody knows how old a release may still read the data, so nothing is activated until an
-//! administrator asks for [`Store::repair`].
+//! administrator asks for [`Store::repair`]. Nobody knows what was chosen either. All that is installed counts as chosen
+//! then: later releases may keep more than anybody asked for, but lose nothing.
 
 use crate::digest::Digest;
-use crate::document::{self, Artifact, Document, DocumentError, Essentials};
+use crate::document::{self, Artifact, Document, DocumentError, Essentials, Origin};
 use crate::files::{self, FileChange, Files};
 use crate::layout::{Layout, LayoutError};
-use crate::release::{Release, ReleaseId, Selection};
+use crate::release::{Release, ReleaseId, Selection, complete};
 use crate::sys::{self, DIR_MODE, Dir, IoError, Kind, Space};
 use crate::unpack::{UnpackError, unpack};
 use crate::version::{Build, Refused, Version, Wanted, admit};
@@ -134,6 +137,8 @@ pub enum StoreError {
     Conflict { component: String, path: PathBuf },
     #[error("the components were chosen from another release")]
     OtherRelease,
+    #[error("release {0} was not installed for this choice of components")]
+    OtherChoice(ReleaseId),
     #[error("release {0} is not installed")]
     NotInstalled(ReleaseId),
     #[error(transparent)]
@@ -178,9 +183,18 @@ type Result<T> = std::result::Result<T, StoreError>;
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Record {
-    /// The release to return to.
-    previous: Option<ReleaseId>,
+    /// What was asked for of the active release, without what came along. Empty if none is active.
+    chosen: BTreeSet<String>,
+    previous: Option<Previous>,
     floor: Option<Version>,
+}
+
+/// The release to return to, and what was chosen of it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Previous {
+    release: ReleaseId,
+    chosen: BTreeSet<String>,
 }
 
 /// What will be true once a release is active.
@@ -228,6 +242,8 @@ pub struct Installed {
     pub tree: PathBuf,
     /// Of the document.
     digest: Digest,
+    /// All components of the release, also those that are not installed.
+    pub(crate) origins: BTreeMap<String, Origin>,
 }
 
 /// The store, open for changes. Nobody else can open it until this is dropped.
@@ -282,7 +298,8 @@ impl Store {
     ///
     /// It makes a new record from what can still be read. The new floor is never lower than one that is still legible,
     /// than the `oldest_rollback` of any installed release, or than the version of a release whose document cannot be
-    /// read. It may be higher than it was. The rollback target is kept only if the record was intact.
+    /// read. It may be higher than it was. The choice of components and the rollback target are kept only if the record
+    /// was intact. Otherwise all installed components count as chosen.
     ///
     /// If the active release cannot be told or read, none is active afterwards, and the administrator must choose one of
     /// [`Store::releases`]. Installing a release again replaces it if it is damaged.
@@ -309,8 +326,8 @@ impl Store {
                 (Some(pending), Ok(id)) if id.as_ref() == Some(&pending.release) => pending.then,
                 // Nobody knows whether it became active.
                 (Some(pending), Err(_)) => Record {
-                    previous: None,
                     floor: state.now.floor.max(pending.then.floor),
+                    ..Record::default()
                 },
                 _ => state.now,
             },
@@ -319,8 +336,20 @@ impl Store {
             Err(e) => return Err(e),
         };
         now.floor = now.floor.max(active.and_then(|(_, floor)| floor));
+        match &active {
+            None => now.chosen.clear(),
+            // Someone took a record or a link from elsewhere.
+            Some((id, _)) => {
+                if let Ok(document) = store.document(id)
+                    && let installed = store.names_in(id)?
+                    && !is_complete(&document, &now.chosen, &installed)
+                {
+                    now.chosen = installed;
+                }
+            }
+        }
         if let Some(previous) = &now.previous
-            && (active.is_none() || load(&store.root, previous, manager).is_err())
+            && (active.is_none() || load(&store.root, &previous.release, manager).is_err())
         {
             now.previous = None;
         }
@@ -345,10 +374,20 @@ impl Store {
                 Err(_) => id.version(),
             }));
         }
+        let active = link.as_ref().ok().and_then(Option::as_ref);
         Ok(Record {
+            // If it cannot be read, no release stays active.
+            chosen: active
+                .and_then(|id| self.names_in(id).ok())
+                .unwrap_or_default(),
             previous: None,
             floor,
         })
+    }
+
+    fn names_in(&self, id: &ReleaseId) -> Result<BTreeSet<String>> {
+        let components = selected(&release_dir(&self.root, id)?)?;
+        Ok(components.into_keys().collect())
     }
 
     /// The active release, without opening the store for changes, to start the Agent while another process may be
@@ -385,12 +424,28 @@ impl Store {
             .transpose()
     }
 
-    /// The release that was active before this one, if this system may return to it.
+    /// The names that were chosen when an installed release was activated, without what came along because others need it
+    /// or because it is always there. This is known of the active release and of the rollback target. Of any other, all
+    /// installed components count as chosen.
+    pub fn chosen(&self, id: &ReleaseId) -> Result<BTreeSet<String>> {
+        let now = self.recover()?;
+        if current(&self.root)?.as_ref() == Some(id) {
+            return Ok(now.chosen);
+        }
+        match now.previous {
+            Some(previous) if previous.release == *id => Ok(previous.chosen),
+            _ => self.names_in(id),
+        }
+    }
+
+    /// The release that was active before this one, if this system may return to it. It has the components that were
+    /// chosen then: activate it with its own [`Store::chosen`].
     pub fn rollback_target(&self) -> Result<Option<Installed>> {
         let now = self.recover()?;
         let (Some(previous), Some(active)) = (now.previous, self.active()?) else {
             return Ok(None);
         };
+        let previous = previous.release;
         let target = load(&self.root, &previous, self.manager)?;
         // After a rollback, the previous release is the newer one.
         if target.build >= active.build {
@@ -595,20 +650,42 @@ impl Store {
         Ok(())
     }
 
-    /// Makes an installed release the active one. Restarting the Agent is up to the caller.
+    /// Makes an installed release the active one, and records the choice it was installed for. Restarting the Agent is up
+    /// to the caller. For the active release only the choice changes, and nothing has to restart.
     ///
-    /// After an error, [`Store::active`] tells which release is active: the last step may have failed after the switch.
-    pub fn activate(&mut self, id: &ReleaseId, wanted: Wanted) -> Result<()> {
+    /// After an error, [`Store::active`] and [`Store::chosen`] tell what is true: the last step may have failed after the
+    /// change.
+    pub fn activate(
+        &mut self,
+        id: &ReleaseId,
+        chosen: &BTreeSet<String>,
+        wanted: Wanted,
+    ) -> Result<()> {
         let candidate = load(&self.root, id, self.manager)?;
-        let (active, now) = self.admit(&self.document(id)?, candidate.digest, wanted)?;
+        let document = self.document(id)?;
+        let (active, now) = self.admit(&document, candidate.digest, wanted)?;
+        // Otherwise a later release would lose what is installed, or bring what is not.
+        if !is_complete(&document, chosen, candidate.components.keys()) {
+            return Err(StoreError::OtherChoice(id.clone()));
+        }
+        let chosen = chosen.clone();
         let previous = match active {
-            Some(active) if active.id == *id => return Ok(()),
+            Some(active) if active.id == *id => {
+                if chosen != now.chosen {
+                    self.write_state(&State::new(Record { chosen, ..now }, None))?;
+                }
+                return Ok(());
+            }
             // Adding a component must not cost the way back to the release before.
             Some(active) if active.digest == candidate.digest => now.previous.clone(),
-            Some(active) => Some(active.id),
+            Some(active) => Some(Previous {
+                release: active.id,
+                chosen: now.chosen.clone(),
+            }),
             None => None,
         };
         let then = Record {
+            chosen,
             previous,
             floor: now.floor.max(Some(candidate.oldest_rollback)),
         };
@@ -634,7 +711,7 @@ impl Store {
         let now = self.recover()?;
         let mut keep: BTreeSet<ReleaseId> = in_use.iter().cloned().collect();
         keep.extend(current(&self.root)?);
-        keep.extend(now.previous);
+        keep.extend(now.previous.map(|p| p.release));
         let (keep, remove): (BTreeSet<_>, BTreeSet<_>) = self
             .releases()?
             .into_iter()
@@ -755,6 +832,15 @@ impl Store {
         self.root.sync()?;
         Ok(())
     }
+}
+
+/// Whether the installed components are those that were chosen and what these need.
+fn is_complete<'a>(
+    document: &Document,
+    chosen: &BTreeSet<String>,
+    installed: impl IntoIterator<Item = &'a String>,
+) -> bool {
+    complete(document, chosen).is_ok_and(|names| names.into_keys().eq(installed))
 }
 
 fn open_root(path: &Path) -> Result<Dir> {
@@ -888,6 +974,7 @@ fn load(root: &Dir, id: &ReleaseId, manager: Version) -> Result<Installed> {
         components: selected(&dir)?,
         tree: dir.join(TREE),
         digest: Digest::of(&data),
+        origins: document.components,
     })
 }
 

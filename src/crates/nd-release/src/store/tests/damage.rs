@@ -99,10 +99,12 @@ fn a_missing_record_is_damage() {
     assert!(store.active().unwrap().is_none());
     assert_eq!(floor(&store), version("v2.13.0"));
     assert!(matches!(
-        store.activate(&one.id(&[]), back_to(one)),
+        store.activate(&one.id(&[]), &set(&[]), back_to(one)),
         Err(StoreError::Refused(Refused::BelowFloor { .. }))
     ));
-    store.activate(&two.id(&["plugins"]), UPDATE).unwrap();
+    store
+        .activate(&two.id(&["plugins"]), &set(&["plugins"]), UPDATE)
+        .unwrap();
 }
 
 #[test]
@@ -113,7 +115,11 @@ fn an_unreadable_record_is_repaired() {
         let previous = one.id(&[]);
         json!({
             "format": 1,
-            "now": {"previous": previous.as_str(), "floor": floor},
+            "now": {
+                "chosen": ["floor"],
+                "previous": {"release": previous.as_str(), "chosen": []},
+                "floor": floor,
+            },
             "pending": null
         })
     };
@@ -172,7 +178,11 @@ fn the_floor_of_a_pending_change_counts() {
         let id = three.install(&mut store, &[]).unwrap();
         let now = store.recover().unwrap();
         let then = Record {
-            previous: Some(two.id(&["plugins"])),
+            chosen: set(&[]),
+            previous: Some(Previous {
+                release: two.id(&["plugins"]),
+                chosen: set(&["plugins"]),
+            }),
             floor: version("v2.13.0"),
         };
         let pending = Pending { release: id, then };
@@ -271,7 +281,7 @@ fn a_link_that_leads_nowhere_is_repaired() {
         assert!(store.active().unwrap().is_none());
         assert_eq!(floor(&store), version("v2.11.0"), "the record was intact");
         assert_eq!(store.read_state().unwrap().unwrap().now.previous, None);
-        store.activate(&one.id(&[]), UPDATE).unwrap();
+        store.activate(&one.id(&[]), &set(&[]), UPDATE).unwrap();
         drop(store);
         assert_invariants(temp.path(), &[one, two]);
     }
@@ -311,7 +321,7 @@ fn a_damaged_release_is_replaced() {
         };
         is_damaged(Store::read_active(temp.path(), manager()).map(drop));
         let mut store = open(temp.path());
-        is_damaged(store.activate(&one.id(&[]), back_to(one)));
+        is_damaged(store.activate(&one.id(&[]), &set(&[]), back_to(one)));
         // The active one is not touched without a repair.
         is_damaged(two.install(&mut store, &["plugins"]).map(drop));
         drop(store);
@@ -319,7 +329,7 @@ fn a_damaged_release_is_replaced() {
         let mut store = repaired(temp.path());
         assert!(store.active().unwrap().is_none());
         assert_eq!(floor(&store), version("v2.11.0"));
-        is_damaged(store.activate(&id, UPDATE));
+        is_damaged(store.activate(&id, &set(&["plugins"]), UPDATE));
         two.update(&mut store, &["plugins"], UPDATE).unwrap();
         drop(store);
         assert_invariants(temp.path(), &[one, two]);
@@ -344,7 +354,7 @@ fn a_full_disk_can_be_cleared() {
         one.update(&mut store, &["plugins"], UPDATE).unwrap();
         two.update(&mut store, &[], UPDATE).unwrap();
         let id = three.install(&mut store, &[]).unwrap();
-        let result = match inject(step, Mode::Full, || store.activate(&id, UPDATE)) {
+        let result = match inject(step, Mode::Full, || store.activate(&id, &set(&[]), UPDATE)) {
             Outcome::Finished(_) => break,
             Outcome::Failed(result) => result,
             Outcome::Crashed => unreachable!(),
@@ -429,9 +439,11 @@ fn a_release_starts_with_an_older_package() {
     let mut store = Store::open(path, old).unwrap();
     assert_eq!(store.rollback_target().unwrap().unwrap().id, one.id(&[]));
     store.check(&three.release, UPDATE).unwrap();
-    store.activate(&one.id(&[]), back_to(one)).unwrap();
+    store
+        .activate(&one.id(&[]), &set(&[]), back_to(one))
+        .unwrap();
     assert!(store.rollback_target().unwrap().is_none(), "it is newer");
-    let result = store.activate(&two.id(&[]), UPDATE);
+    let result = store.activate(&two.id(&[]), &set(&[]), UPDATE);
     let Err(StoreError::Document { source, .. }) = result else {
         panic!("{result:?}");
     };
@@ -584,7 +596,7 @@ fn a_changed_archive_is_unpacked_again() {
         assert_eq!(read_tree(&archive), two.trees["plugins"]);
         // The release that runs keeps the files it has.
         assert_eq!(read_tree(&path.join(target(&one.id(&["plugins"])))), old);
-        store.activate(&id, UPDATE).unwrap();
+        store.activate(&id, &set(&["plugins"]), UPDATE).unwrap();
         // The next one shares the new files.
         let next = three.install(&mut store, &["plugins"]).unwrap();
         let inode = |id| {
@@ -593,7 +605,9 @@ fn a_changed_archive_is_unpacked_again() {
         };
         assert_eq!(inode(&id), inode(&next));
         // An administrator in trouble gets back, whatever the files are.
-        store.activate(&one.id(&["plugins"]), back_to(one)).unwrap();
+        store
+            .activate(&one.id(&["plugins"]), &set(&["plugins"]), back_to(one))
+            .unwrap();
     }
 }
 

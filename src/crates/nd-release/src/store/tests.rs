@@ -8,6 +8,7 @@ use crate::layout::SignedDocument;
 use crate::release::tests::verify;
 use crate::signature::tests::KEY;
 use crate::sys::fault::{Mode, Outcome, inject};
+use crate::sys::journal;
 use crate::version::Channel;
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
@@ -83,6 +84,15 @@ type Trees<'a> = &'a [(&'a str, &'a [(&'a str, &'a str)])];
 
 /// `-> x` as contents makes a link.
 fn sample(version: &str, floor: &str, trees: Trees) -> Sample {
+    sample_with(version, floor, trees, |_| {})
+}
+
+fn sample_with(
+    version: &str,
+    floor: &str,
+    trees: Trees,
+    edit: impl FnOnce(&mut Document),
+) -> Sample {
     let temp = tempdir();
     let mut builder = Builder::new(&temp.path().join("layout")).unwrap();
     let mut document = document(version);
@@ -110,6 +120,7 @@ fn sample(version: &str, floor: &str, trees: Trees) -> Sample {
         }
         document.components.insert(name.to_string(), component);
     }
+    edit(&mut document);
     builder
         .finish(&document, |data| builder::sign(&KEY, data))
         .unwrap();
@@ -126,11 +137,24 @@ fn sample(version: &str, floor: &str, trees: Trees) -> Sample {
     }
 }
 
+/// The active release and what was chosen of it.
+type Active = Option<(ReleaseId, BTreeSet<String>)>;
+
+fn set(names: &[&str]) -> BTreeSet<String> {
+    names.iter().map(|n| n.to_string()).collect()
+}
+
+fn amd64() -> [Platform; 1] {
+    ["linux/amd64".to_string().try_into().unwrap()]
+}
+
 impl Sample {
     fn select(&self, names: &[&str]) -> Selection {
-        let chosen = names.iter().map(|n| n.to_string()).collect();
-        let platform = ["linux/amd64".to_string().try_into().unwrap()];
-        self.release.select(&chosen, &platform).unwrap()
+        self.release.select(&set(names), &amd64()).unwrap()
+    }
+
+    fn active(&self, names: &[&str]) -> Active {
+        Some((self.id(names), set(names)))
     }
 
     fn id(&self, names: &[&str]) -> ReleaseId {
@@ -143,7 +167,7 @@ impl Sample {
 
     fn update(&self, store: &mut Store, names: &[&str], wanted: Wanted) -> Result<()> {
         let id = self.install(store, names)?;
-        store.activate(&id, wanted)
+        store.activate(&id, &set(names), wanted)
     }
 }
 
@@ -180,6 +204,10 @@ static SAMPLES: LazyLock<[Sample; 3]> = LazyLock::new(|| {
     ]
 });
 
+fn samples() -> impl Iterator<Item = &'static Sample> {
+    SAMPLES.iter().chain(&*changes::HISTORY)
+}
+
 fn open(path: &Path) -> Store {
     Store::open(path, manager()).unwrap()
 }
@@ -193,7 +221,7 @@ fn names(dir: &Path) -> BTreeSet<String> {
 
 /// What the archive with this digest holds.
 fn files_of(digest: &Digest) -> &'static Files {
-    let found = SAMPLES.iter().find_map(|sample| {
+    let found = samples().find_map(|sample| {
         let components = &sample.release.document().components;
         let name = components
             .iter()
@@ -243,9 +271,7 @@ fn assert_releases(path: &Path, activated: &[&Sample]) {
         assert_eq!(read_tree(&release.tree), expected);
         assert_eq!(store.verify(&id).unwrap(), []);
         let file = |name| fs::read(path.join(RELEASES).join(id.as_str()).join(name)).unwrap();
-        let sample = SAMPLES
-            .iter()
-            .find(|s| s.release.document().version == id.version());
+        let sample = samples().find(|s| s.release.document().version == id.version());
         let signed = &sample.unwrap().release.signed;
         assert!(file(DOCUMENT) == signed.document && file(SIGNATURE) == signed.signature);
     }
@@ -260,14 +286,29 @@ fn assert_releases(path: &Path, activated: &[&Sample]) {
         assert!(now.floor <= Some(active.build.version));
         assert!(now.floor >= Some(active.oldest_rollback));
     }
-    if let Some(previous) = now.previous {
-        assert!(store.releases().unwrap().contains(&previous));
-        assert!(active.is_some_and(|a| a.id != previous));
+    let is_complete = |id: &ReleaseId, chosen: &BTreeSet<String>| {
+        let document = store.document(id).unwrap();
+        let names = complete(&document, chosen).unwrap().into_keys();
+        names.eq(load(&store.root, id, manager()).unwrap().components.keys())
+    };
+    match &active {
+        Some(active) => assert!(is_complete(&active.id, &now.chosen), "{:?}", now.chosen),
+        None => assert!(now.chosen.is_empty()),
+    }
+    if let Some(Previous { release, chosen }) = now.previous {
+        assert!(is_complete(&release, &chosen), "{chosen:?}");
+        assert!(active.is_some_and(|a| a.id != release));
     }
 }
 
 fn active(path: &Path) -> Option<ReleaseId> {
     Store::read_active(path, manager()).unwrap().map(|r| r.id)
+}
+
+fn active_in(store: &Store) -> Active {
+    let id = store.active().unwrap()?.id;
+    let chosen = store.chosen(&id).unwrap();
+    Some((id, chosen))
 }
 
 #[test]
@@ -321,16 +362,20 @@ fn a_release_is_installed_updated_and_rolled_back() {
     // Back, which needs a request, and forward again, which does not.
     let back = one.id(&["plugins"]);
     assert!(matches!(
-        store.activate(&back, UPDATE),
+        store.activate(&back, &set(&["plugins"]), UPDATE),
         Err(StoreError::Refused(Refused::Older { .. }))
     ));
-    store.activate(&back, back_to(one)).unwrap();
+    store
+        .activate(&back, &set(&["plugins"]), back_to(one))
+        .unwrap();
     assert_eq!(active(&path), Some(back));
     assert!(
         store.rollback_target().unwrap().is_none(),
         "the previous one is newer"
     );
-    store.activate(&two.id(&["plugins"]), UPDATE).unwrap();
+    store
+        .activate(&two.id(&["plugins"]), &set(&["plugins"]), UPDATE)
+        .unwrap();
 
     three.update(&mut store, &["plugins"], UPDATE).unwrap();
     drop(store);
@@ -345,11 +390,13 @@ fn the_floor_survives_a_rollback() {
     for sample in [one, two, three] {
         sample.update(&mut store, &[], UPDATE).unwrap();
     }
-    store.activate(&two.id(&[]), back_to(two)).unwrap();
+    store
+        .activate(&two.id(&[]), &set(&[]), back_to(two))
+        .unwrap();
     // The second version could return to the first, but the third has changed the data since.
     let floor = "v2.13.0".parse().unwrap();
     for wanted in [UPDATE, back_to(one)] {
-        match store.activate(&one.id(&[]), wanted) {
+        match store.activate(&one.id(&[]), &set(&[]), wanted) {
             Err(StoreError::Refused(Refused::BelowFloor { floor: found, .. })) => {
                 assert_eq!(found, floor);
             }
@@ -378,7 +425,7 @@ fn a_change_of_components_keeps_the_rollback_target() {
     // Whoever asked for the first one must not be told that all is well.
     for result in [
         store.check(&two.release, back_to(one)),
-        store.activate(&two.id(&[]), back_to(one)),
+        store.activate(&two.id(&[]), &set(&[]), back_to(one)),
     ] {
         assert!(matches!(
             result,
@@ -390,7 +437,7 @@ fn a_change_of_components_keeps_the_rollback_target() {
         channel: Channel::Nightly,
         rollback: None,
     };
-    store.activate(&two.id(&[]), nightly).unwrap();
+    store.activate(&two.id(&[]), &set(&[]), nightly).unwrap();
     assert!(matches!(
         store.check(&one.release, nightly),
         Err(StoreError::Refused(Refused::OtherChannel { .. }))
@@ -417,7 +464,7 @@ fn pruning_keeps_what_is_needed() {
     // Of the four archives, those of the first agent and of the plugins are gone.
     assert_eq!(store.components.entries().unwrap().len(), 2);
     assert!(matches!(
-        store.activate(&in_use, back_to(one)),
+        store.activate(&in_use, &set(&["plugins"]), back_to(one)),
         Err(StoreError::NotInstalled(id)) if id == in_use
     ));
     drop(store);
@@ -428,8 +475,8 @@ fn pruning_keeps_what_is_needed() {
 fn crash_everywhere(
     prepare: impl Fn(&mut Store),
     change: impl Fn(&mut Store) -> Result<()>,
-    (before, activated_before): (Option<ReleaseId>, &[&Sample]),
-    (after, activated): (Option<ReleaseId>, &[&Sample]),
+    (before, activated_before): (Active, &[&Sample]),
+    (after, activated): (Active, &[&Sample]),
 ) -> usize {
     let mut switched = false;
     for step in 0.. {
@@ -440,7 +487,7 @@ fn crash_everywhere(
             match inject(step, Mode::Crash, || change(&mut open(path))) {
                 Outcome::Finished(result) => {
                     result.unwrap();
-                    assert_eq!(active(path), after);
+                    assert_eq!(active_in(&open(path)), after);
                     assert_invariants(path, activated);
                     return step;
                 }
@@ -448,27 +495,28 @@ fn crash_everywhere(
                 Outcome::Failed(_) => unreachable!(),
             }
             // The Agent can always be started, even before the recovery.
-            let found = active(path);
-            assert!(found == before || found == after, "step {step}: {found:?}");
-            assert!(!switched || found == after, "step {step} went back");
-            switched = found == after && before != after;
+            let started = active(path);
 
             let recovery = inject(step_of_recovery, Mode::Crash, || {
                 Store::open(path, manager()).map(drop)
             });
+            let found = active_in(&open(path));
+            assert_eq!(
+                found.as_ref().map(|(id, _)| id),
+                started.as_ref(),
+                "recovery does not change the active release"
+            );
+            assert!(found == before || found == after, "step {step}: {found:?}");
+            assert!(!switched || found == after, "step {step} went back");
+            switched = found == after && before != after;
             let so_far = if found == after {
                 activated
             } else {
                 activated_before
             };
             assert_invariants(path, so_far);
-            assert_eq!(
-                active(path),
-                found,
-                "recovery does not change the active release"
-            );
             change(&mut open(path)).unwrap();
-            assert_eq!(active(path), after);
+            assert_eq!(active_in(&open(path)), after);
             assert_invariants(path, activated);
             if matches!(recovery, Outcome::Finished(_)) {
                 break;
@@ -485,7 +533,7 @@ fn a_crash_during_the_first_installation() {
         |_| {},
         |store| one.update(store, &["plugins"], UPDATE),
         (None, &[]),
-        (Some(one.id(&["plugins"])), &[one]),
+        (one.active(&["plugins"]), &[one]),
     );
     assert!(steps > 50, "{steps}");
 }
@@ -496,8 +544,8 @@ fn a_crash_during_an_update() {
     let steps = crash_everywhere(
         |store| one.update(store, &["plugins"], UPDATE).unwrap(),
         |store| two.update(store, &["plugins"], UPDATE),
-        (Some(one.id(&["plugins"])), &[one]),
-        (Some(two.id(&["plugins"])), &[one, two]),
+        (one.active(&["plugins"]), &[one]),
+        (two.active(&["plugins"]), &[one, two]),
     );
     assert!(steps > 30, "{steps}");
 }
@@ -510,9 +558,9 @@ fn a_crash_during_a_rollback() {
             two.update(store, &[], UPDATE).unwrap();
             three.update(store, &[], UPDATE).unwrap();
         },
-        |store| store.activate(&two.id(&[]), back_to(two)),
-        (Some(three.id(&[])), &[two, three]),
-        (Some(two.id(&[])), &[two, three]),
+        |store| store.activate(&two.id(&[]), &set(&[]), back_to(two)),
+        (three.active(&[]), &[two, three]),
+        (two.active(&[]), &[two, three]),
     );
 }
 
@@ -526,8 +574,8 @@ fn a_crash_during_the_removal_of_old_releases() {
             three.update(store, &[], UPDATE).unwrap();
         },
         |store| store.prune(&[]),
-        (Some(three.id(&[])), &[one, two, three]),
-        (Some(three.id(&[])), &[one, two, three]),
+        (three.active(&[]), &[one, two, three]),
+        (three.active(&[]), &[one, two, three]),
     );
     assert!(steps > 10, "{steps}");
 }
@@ -739,5 +787,6 @@ fn space_is_checked_before_anything_is_written() {
     ));
 }
 
+mod changes;
 mod damage;
 mod power;

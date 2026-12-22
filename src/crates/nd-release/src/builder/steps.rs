@@ -240,6 +240,7 @@ pub fn combine(
             description: part.description,
             install: part.install,
             requires: part.requires,
+            replaces: part.replaces,
             platforms,
         };
         components.insert(name, component);
@@ -253,6 +254,7 @@ pub fn combine(
         oldest_rollback: definition.oldest_rollback,
         minimum_manager: definition.minimum_manager,
         components,
+        retired: definition.retired,
         policy: first.policy.clone(),
         annotations: BTreeMap::new(),
     };
@@ -399,7 +401,7 @@ fn read_back(
             let id = store
                 .install(&release, &selection, &layout)
                 .map_err(|e| error(&e))?;
-            store.activate(&id, wanted).map_err(|e| error(&e))
+            store.activate(&id, &chosen, wanted).map_err(|e| error(&e))
         })?;
         fs::remove_dir_all(scratch)?;
     }
