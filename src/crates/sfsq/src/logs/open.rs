@@ -68,15 +68,21 @@ pub(super) fn try_open_described<D: std::fmt::Display>(
 
 /// Tell the kernel not to read ahead around this file's reads: a query
 /// reads a few small ranges of most files, and from a cold disk readahead
-/// read several times what it asked for. A best-effort hint.
+/// read several times what it asked for. A best-effort hint, and a no-op
+/// off Linux: macOS has no `posix_fadvise`.
 fn advise_random(file: &File) {
-    use std::os::fd::AsRawFd;
-    // SAFETY: the descriptor is open for the call; the advice reads no
-    // memory and changes only the kernel's readahead for this open file.
-    let rc = unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_RANDOM) };
-    if rc != 0 {
-        tracing::debug!("sfsq: posix_fadvise(RANDOM) failed: {rc}");
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: the descriptor is open for the call; the advice reads no
+        // memory and changes only the kernel's readahead for this open file.
+        let rc = unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_RANDOM) };
+        if rc != 0 {
+            tracing::debug!("sfsq: posix_fadvise(RANDOM) failed: {rc}");
+        }
     }
+    #[cfg(not(target_os = "linux"))]
+    let _ = file;
 }
 
 impl Opened {
