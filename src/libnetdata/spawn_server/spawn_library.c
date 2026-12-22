@@ -50,3 +50,57 @@ BUFFER *argv_to_cmdline_buffer(const char **argv) {
 
     return wb;
 }
+
+const char **arguments_split(const char *line, bool *shell_syntax) {
+    size_t len = strlen(line);
+    // Words are separated, so there are at most (len + 1) / 2 of them. Their text and terminators fit in len + 1 bytes.
+    size_t max_words = (len + 1) / 2;
+    const char **words = mallocz((max_words + 1) * sizeof(*words) + len + 1);
+    char *d = (char *)&words[max_words + 1];
+    size_t count = 0;
+    char quote = 0;
+    bool in_word = false;
+    *shell_syntax = false;
+
+    for(const char *s = line; *s ;s++) {
+        if(!quote && (*s == ' ' || *s == '\t' || *s == '\n')) {
+            if(in_word) *d++ = '\0';
+            in_word = false;
+            continue;
+        }
+
+        if(*s == '\\' && s[1] == '\n' && quote != '\'') {
+            s++;
+            continue;
+        }
+
+        bool word_start = !in_word;
+        if(word_start) {
+            words[count++] = d;
+            in_word = true;
+        }
+
+        if(quote ? *s == quote : (*s == '\'' || *s == '"')) {
+            quote = quote ? 0 : *s;
+            continue;
+        }
+
+        // Within double quotes, a backslash escapes only these characters.
+        if(*s == '\\' && s[1] && quote != '\'' && (!quote || strchr("$`\"\\", s[1])))
+            s++;
+        else if((!quote && strchr("$`|&;<>()*?[", *s)) || (quote == '"' && strchr("$`", *s)) ||
+                (word_start && !quote && strchr("#~", *s)))
+            *shell_syntax = true;
+
+        *d++ = *s;
+    }
+
+    if(quote) {
+        freez(words);
+        return NULL;
+    }
+
+    if(in_word) *d = '\0';
+    words[count] = NULL;
+    return words;
+}

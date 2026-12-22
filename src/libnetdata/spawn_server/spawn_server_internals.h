@@ -22,6 +22,11 @@
 // #define SPAWN_SERVER_VERSION_POSIX_SPAWN 1
 #endif
 
+// nd-manager exists only on Linux. Its instances share the waiting and termination code of the nofork backend.
+#if defined(OS_LINUX) && defined(SPAWN_SERVER_VERSION_NOFORK)
+#define SPAWN_SERVER_MANAGER_CLIENT 1
+#endif
+
 struct spawn_server {
     size_t request_id;
     const char *name;
@@ -89,6 +94,12 @@ struct spawn_instance {
     const char *cmdline;
 #endif
 
+#if defined(SPAWN_SERVER_MANAGER_CLIENT)
+    // Set when nd-manager started the child, instead of the spawn server. The socket then carries
+    // JSON lines, and cmdline is only the name of the program.
+    struct spawn_manager_status *manager;
+#endif
+
 #if defined(SPAWN_SERVER_VERSION_POSIX_SPAWN)
     const char *cmdline;
     bool exited;
@@ -103,5 +114,30 @@ struct spawn_instance {
     LOG_FORWARDER_TOKEN stderr_log_token;
 #endif
 };
+
+#if defined(SPAWN_SERVER_VERSION_NOFORK)
+void spawn_server_exec_destroy(SPAWN_INSTANCE *instance);
+#endif
+
+#if defined(SPAWN_SERVER_MANAGER_CLIENT)
+typedef enum __attribute__((packed)) {
+    SPAWN_MANAGER_RUNNING = 0,  // no exit has been reported
+    SPAWN_MANAGER_EXITED,       // the exit was reported; spawn_manager_wait_status() returns it
+    SPAWN_MANAGER_FAILED,       // nd-manager died or broke the protocol: the exit will never be known
+} SPAWN_MANAGER_STATE;
+
+// args excludes the program's own name and ends with NULL. Returns NULL, after logging the reason,
+// when the program did not start.
+SPAWN_INSTANCE *spawn_manager_exec(const char *program, const char **args, int stderr_fd);
+extern usec_t spawn_manager_start_timeout_ut; // shortened by the tests
+
+// Reads what nd-manager has reported so far. It never blocks.
+SPAWN_MANAGER_STATE spawn_manager_receive(SPAWN_INSTANCE *si);
+
+// Returns the waitpid() status of the child, or -1 when it is not known.
+int spawn_manager_wait_status(SPAWN_INSTANCE *si, bool block);
+
+void spawn_manager_instance_cleanup(SPAWN_INSTANCE *si);
+#endif
 
 #endif //NETDATA_SPAWN_SERVER_INTERNALS_H

@@ -131,7 +131,8 @@ For example, for `apps.plugin` the following section is available:
 ```
 
 -   `update every` controls the granularity of the external plugin.
--   `command options` allows giving additional command line options to the plugin.
+-   `command options` allows giving additional command line options to the plugin. When `nd-manager` starts the plugin,
+    you can quote options as in a shell, but variables, redirections and other shell syntax are passed as plain text.
 
 Netdata will provide to the external plugins the environment variable `NETDATA_UPDATE_EVERY`, in seconds (the default is 1). This is the **minimum update frequency** for all charts. A plugin that is updating values more frequently than this, is just wasting resources.
 

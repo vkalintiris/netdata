@@ -1591,12 +1591,24 @@ static void spawn_server_log_kill_failure(SPAWN_INSTANCE *instance, int signo) {
     errno = e;
 }
 
+// Whether the process that reaps the child also sends its signals. We then ask for termination by
+// half-closing the request socket, and never signal the pid ourselves.
+static inline bool spawn_instance_is_signalled_by_owner(SPAWN_INSTANCE *instance) {
+#if defined(SPAWN_SERVER_MANAGER_CLIENT)
+    if(instance->manager) return true;
+#endif
+    return instance->process_group;
+}
+
 void spawn_server_exec_destroy(SPAWN_INSTANCE *instance) {
-    if(!instance->process_group && instance->child_pid && kill(instance->child_pid, SIGTERM) != 0)
+    if(!spawn_instance_is_signalled_by_owner(instance) && instance->child_pid && kill(instance->child_pid, SIGTERM) != 0)
         spawn_server_log_kill_failure(instance, SIGTERM);
     if(instance->write_fd != -1) close(instance->write_fd);
     if(instance->read_fd != -1) close(instance->read_fd);
     if(instance->sock != -1) close(instance->sock);
+#if defined(SPAWN_SERVER_MANAGER_CLIENT)
+    spawn_manager_instance_cleanup(instance);
+#endif
     freez((void *)instance->cmdline);
     freez(instance);
 }
@@ -1630,6 +1642,15 @@ static int spawn_server_wait_status(SPAWN_INSTANCE *instance, int timeout_ms, bo
             return -1;
         }
 
+#if defined(SPAWN_SERVER_MANAGER_CLIENT)
+        if(instance->manager) {
+            // A readable socket may hold only part of a status line.
+            SPAWN_MANAGER_STATE state = spawn_manager_receive(instance);
+            if(state != SPAWN_MANAGER_RUNNING)
+                return state == SPAWN_MANAGER_EXITED ? 0 : 2;
+        }
+#endif
+
         usec_t now = now_monotonic_usec();
         if(now >= deadline) {
             errno = ETIMEDOUT;
@@ -1645,6 +1666,10 @@ static int spawn_server_wait_status(SPAWN_INSTANCE *instance, int timeout_ms, bo
                 continue;
             return 2;
         }
+#if defined(SPAWN_SERVER_MANAGER_CLIENT)
+        if(pfd[0].revents && instance->manager)
+            continue;
+#endif
         // Authoritative status takes priority over output from a noisy child.
         if(pfd[0].revents)
             return pfd[0].revents & POLLIN ? 0 : 2;
@@ -1715,6 +1740,13 @@ static int spawn_server_exec_wait_internal(SPAWN_INSTANCE *instance, bool keep_o
     if(instance->write_fd != -1) { close(instance->write_fd); instance->write_fd = -1; }
     if(instance->read_fd != -1) { close(instance->read_fd); instance->read_fd = -1; }
 
+#if defined(SPAWN_SERVER_MANAGER_CLIENT)
+    if(instance->manager) {
+        rc = spawn_manager_wait_status(instance, !keep_on_error);
+        goto done;
+    }
+#endif
+
     // get the result
     struct status_report sr = { 0 };
     ssize_t bytes = keep_on_error ? recv(instance->sock, &sr, sizeof(sr), MSG_DONTWAIT)
@@ -1744,6 +1776,9 @@ static int spawn_server_exec_wait_internal(SPAWN_INSTANCE *instance, bool keep_o
         }
     }
 
+#if defined(SPAWN_SERVER_MANAGER_CLIENT)
+done:
+#endif
     if(rc == -1 && keep_on_error)
         return rc;
 
@@ -1776,14 +1811,15 @@ static int spawn_server_exec_kill_internal(SPAWN_SERVER *server, SPAWN_INSTANCE 
 
     bool wait_before_signalling = timeout_ms > 0 || drain_output;
 
-    if(instance->process_group) {
+    if(spawn_instance_is_signalled_by_owner(instance)) {
         int status;
         if(wait_before_signalling &&
            spawn_server_exec_timedwait_internal(server, instance, timeout_ms, &status, false, drain_output) == SPAWN_TIMEDWAIT_EXITED)
             return status;
 
         // No PID crosses this cancellation boundary. Half-close is nonblocking and leaves
-        // the status direction open while the server terminates its owned group.
+        // the status direction open while the server terminates its owned group, or
+        // nd-manager the program.
         if(signalled) *signalled = true;
         (void)shutdown(instance->sock, SHUT_WR);
         if(spawn_server_exec_timedwait_internal(server, instance, 2 * SPAWN_KILL_DEFAULT_GRACE_MS, &status, false, drain_output) == SPAWN_TIMEDWAIT_EXITED)

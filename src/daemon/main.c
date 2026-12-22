@@ -1233,13 +1233,17 @@ int netdata_main(int argc, char **argv) {
         }
     }
 
+    // before anything can create a thread or a child, or close the descriptor
+    int manager_fd = spawn_manager_init();
+
 #if !defined(FSANITIZE_ADDRESS)
     if (close_open_fds == true) {
         // close all open file descriptors, except the standard ones
         // the caller may have left open files (lxc-attach has this issue)
-        os_close_all_non_std_open_fds_except(NULL, 0, 0);
+        os_close_all_non_std_open_fds_except(&manager_fd, manager_fd == -1 ? 0 : 1, 0);
     }
 #else
+    (void)manager_fd;
     fprintf(stderr, "Running with a Sanitizer, custom allocators are disabled.\n");
     fprintf(stderr, "Running with a Sanitizer, not closing open fds.\n");
 #endif

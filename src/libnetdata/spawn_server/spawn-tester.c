@@ -1,6 +1,10 @@
 #include "libnetdata/libnetdata.h"
 #include "spawn_server_internals.h"
 
+// spawn-tester-manager.c
+int spawn_manager_test_program(int argc, const char **argv);
+void spawn_manager_tests(const char *argv0);
+
 #define ENV_VAR_KEY "SPAWN_TESTER"
 #define ENV_VAR_VALUE "1234567890"
 
@@ -1475,6 +1479,10 @@ int main(int argc, const char **argv) {
     if(argc > 1 && strcmp(argv[1], "plugin-wait-for-signal") == 0)
         return plugin_wait_for_signal();
 #endif
+#if defined(SPAWN_SERVER_MANAGER_CLIENT)
+    if(argc > 2 && strcmp(argv[1], "manager") == 0)
+        return spawn_manager_test_program(argc, argv);
+#endif
     if(argc > 1 && strcmp(argv[1], "plugin-kill-to-stop") == 0)
         return plugin_kill_to_stop();
 
@@ -1509,6 +1517,11 @@ int main(int argc, const char **argv) {
     // returns are the exec'd children. If they came through here they would ignore SIGPIPE
     // themselves, after exec, and test_exec_child_dies_when_stdout_closes() could never fail.
     ignore_sigpipe_like_the_daemon();
+#endif
+
+#if defined(SPAWN_SERVER_MANAGER_CLIENT)
+    fprintf(stderr, "\n\nTESTING nd-manager client\n\n");
+    spawn_manager_tests(argv[0]);
 #endif
 
 #if defined(SPAWN_SERVER_VERSION_NOFORK)

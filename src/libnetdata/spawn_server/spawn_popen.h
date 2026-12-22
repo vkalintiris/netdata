@@ -4,6 +4,7 @@
 #define SPAWN_POPEN_H
 
 #include "../libnetdata.h"
+#include "spawn_manager.h"
 
 extern SPAWN_SERVER *netdata_main_spawn_server;
 bool netdata_main_spawn_server_init(const char *name, int argc, const char **argv);
@@ -19,6 +20,14 @@ POPEN_INSTANCE *spawn_popen_run_argv(const char **argv);
 // Cleanup requires an operational spawn server. Leader exit ends any remaining descendant grace.
 POPEN_INSTANCE *spawn_popen_run_argv_group(const char **argv);
 POPEN_INSTANCE *spawn_popen_run_variadic(const char *cmd, ...);
+
+// Starts a program that spawn_manager_offers(), through nd-manager. The other functions treat the
+// instance like any other. "arguments" excludes the program's name; it is split into words with the quoting
+// rules of the shell, but no shell runs: variables, redirections and the like are passed as plain text.
+// Returns NULL, after logging the reason, when the program did not start.
+// If nd-manager dies, spawn_popen_timedwait() returns SPAWN_TIMEDWAIT_ERROR and the functions that
+// return a code return -1. The program has then lost its pipes, but may still be running.
+POPEN_INSTANCE *spawn_popen_run_managed(const char *program, const char *arguments);
 int spawn_popen_wait(POPEN_INSTANCE *pi);
 
 // Wait for the child for up to timeout_ms. A non-positive timeout_ms performs a single, minimal

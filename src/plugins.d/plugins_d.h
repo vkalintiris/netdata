@@ -17,7 +17,8 @@ struct plugind {
     STRING *id;                         // config node id
     STRING *filename;                   // just the filename
     STRING *fullfilename;               // with path
-    STRING *cmd;                        // the command that it executes
+    STRING *cmd;                        // the command that it executes, or only its arguments when managed
+    bool managed;                       // nd-manager starts it, with the privileges it needs
 
     size_t successful_collections;      // the number of times we have seen
                                         // values collected from this plugin

@@ -257,6 +257,8 @@ set(LIBNETDATA_FILES
         spawn_server/spawn_server.h
         spawn_server/spawn_popen.c
         spawn_server/spawn_popen.h
+        spawn_server/spawn_manager.c
+        spawn_server/spawn_manager.h
         spawn_server/spawn_server_windows.c
         spawn_server/spawn_server_internals.h
         spawn_server/spawn_server_libuv.c

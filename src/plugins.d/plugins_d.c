@@ -130,6 +130,9 @@ static void pluginsd_worker_thread_handle_error(struct plugind *cd, int worker_r
 #undef SERIAL_FAILURES_THRESHOLD
 
 
+#define MANAGED_START_ATTEMPTS 5
+#define MANAGED_START_RETRY_SECONDS 60
+
 static void pluginsd_worker_thread(void *arg) {
     struct plugind *cd = (struct plugind *) arg;
 
@@ -138,14 +141,33 @@ static void pluginsd_worker_thread(void *arg) {
     plugin_set_running(cd);
 
     size_t count = 0;
+    size_t managed_start_failures = 0;
 
     while(service_running(SERVICE_COLLECTORS)) {
-        cd->unsafe.pi = spawn_popen_run(string2str(cd->cmd));
+        cd->unsafe.pi = cd->managed ? spawn_popen_run_managed(string2str(cd->filename), string2str(cd->cmd))
+                                    : spawn_popen_run(string2str(cd->cmd));
         if(!cd->unsafe.pi) {
+            if(cd->managed) {
+                // The reason has been logged. The options are not, because they may carry secrets.
+                // Some refusals pass, such as a limit on running programs.
+                if(++managed_start_failures < MANAGED_START_ATTEMPTS) {
+                    netdata_log_error("PLUGINSD: 'host:%s', nd-manager did not start '%s'. Trying again in %d seconds.",
+                                      rrdhost_hostname(cd->host), string2str(cd->fullfilename),
+                                      MANAGED_START_RETRY_SECONDS);
+                    pluginsd_sleep(MANAGED_START_RETRY_SECONDS);
+                    if(!plugin_is_enabled(cd)) break;
+                    continue;
+                }
+                netdata_log_error("PLUGINSD: 'host:%s', nd-manager did not start '%s' in %zu attempts. "
+                                  "It will not be tried again until Netdata restarts.",
+                                  rrdhost_hostname(cd->host), string2str(cd->fullfilename), managed_start_failures);
+                break;
+            }
             netdata_log_error("PLUGINSD: 'host:%s', cannot popen(\"%s\", \"r\").",
                               rrdhost_hostname(cd->host), string2str(cd->cmd));
             break;
         }
+        managed_start_failures = 0;
         cd->unsafe.pid = spawn_popen_pid(cd->unsafe.pi);
 
         nd_log(NDLS_DAEMON, NDLP_DEBUG,
@@ -257,6 +279,16 @@ static void pluginsd_main_cleanup(void *pptr) {
     static_thread->enabled = NETDATA_MAIN_THREAD_EXITED;
 
     worker_unregister();
+}
+
+// nd-manager runs its own copy of a stock plugin. A plugin with the same name in another directory is a
+// custom one, and must run as itself.
+static bool is_stock_directory(const char *directory) {
+    if(strcmp(directory, PLUGINS_DIR) == 0)
+        return true;
+
+    struct stat a, b;
+    return stat(directory, &a) == 0 && stat(PLUGINS_DIR, &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
 }
 
 static bool is_plugin(char *dst, size_t dst_size, const char *filename) {
@@ -605,9 +637,14 @@ void *pluginsd_main(void *ptr) {
                         const char *def = "";
                         char buf[PLUGINSD_CMD_MAX + 1];
 
-                        snprintfz(
-                            buf, sizeof(buf), "exec %s %d %s", string2str(cd->fullfilename),
-                            cd->update_every, inicfg_get(&netdata_config, string2str(cd->id), "command options", def));
+                        const char *options = inicfg_get(&netdata_config, string2str(cd->id), "command options", def);
+
+                        cd->managed = spawn_manager_offers(string2str(cd->filename)) && is_stock_directory(directory_name);
+                        if(cd->managed)
+                            snprintfz(buf, sizeof(buf), "%d %s", cd->update_every, options);
+                        else
+                            snprintfz(buf, sizeof(buf), "exec %s %d %s", string2str(cd->fullfilename),
+                                      cd->update_every, options);
 
                         string_freez(cd->cmd);
                         cd->cmd = string_strdupz(buf);

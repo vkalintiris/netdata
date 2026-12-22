@@ -8,8 +8,11 @@ static SPINLOCK netdata_main_spawn_server_spinlock = SPINLOCK_INITIALIZER;
 bool netdata_main_spawn_server_init(const char *name, int argc, const char **argv) {
     if(netdata_main_spawn_server == NULL) {
         spinlock_lock(&netdata_main_spawn_server_spinlock);
-        if(netdata_main_spawn_server == NULL)
+        if(netdata_main_spawn_server == NULL) {
+            // children must not inherit the channel to nd-manager, or its variables
+            spawn_manager_init();
             netdata_main_spawn_server = spawn_server_create(SPAWN_SERVER_OPTION_EXEC, name, NULL, argc, argv);
+        }
         spinlock_unlock(&netdata_main_spawn_server_spinlock);
     }
 
@@ -142,6 +145,36 @@ POPEN_INSTANCE *spawn_popen_run(const char *cmd) {
     };
     return spawn_popen_run_argv(argv);
 }
+
+#if defined(SPAWN_SERVER_MANAGER_CLIENT)
+POPEN_INSTANCE *spawn_popen_run_managed(const char *program, const char *arguments) {
+    bool shell_syntax = false;
+    const char **args = arguments_split(arguments, &shell_syntax);
+    if(!args) {
+        nd_log(NDLS_COLLECTORS, NDLP_ERR,
+               "SPAWN MANAGER: cannot start '%s': a quote in its command options is not closed", program);
+        return NULL;
+    }
+
+    if(shell_syntax)
+        nd_log(NDLS_COLLECTORS, NDLP_WARNING,
+               "SPAWN MANAGER: the command options of '%s' use shell syntax, such as variables or redirections. "
+               "nd-manager starts programs without a shell, so these are passed to it as plain text.", program);
+
+    SPAWN_INSTANCE *si = spawn_manager_exec(program, args, nd_log_collectors_fd());
+    freez(args);
+    if(!si) return NULL;
+
+    POPEN_INSTANCE *pi = callocz(1, sizeof(*pi));
+    pi->si = si;
+    return pi;
+}
+#else
+POPEN_INSTANCE *spawn_popen_run_managed(const char *program __maybe_unused, const char *arguments __maybe_unused) {
+    errno = ENOTSUP;
+    return NULL;
+}
+#endif
 
 static int spawn_popen_status_rc(int status, bool strict_status) {
     if(status == -1)

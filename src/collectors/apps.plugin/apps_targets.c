@@ -342,6 +342,7 @@ void apps_managers_and_aggregators_init(void) {
     managed_list_add(&tree.managers, "tini");                       // docker containers (https://github.com/krallin/tini)
     managed_list_add(&tree.managers, "dumb-init");                  // some docker containers use this
     managed_list_add(&tree.managers, "openrc-run.sh");              // openrc
+    managed_list_add(&tree.managers, "nd-manager");                 // starts netdata and its privileged plugins
     managed_list_add(&tree.managers, "crond");                      // linux crond
     managed_list_add(&tree.managers, "gnome-shell");                // gnome user applications
     managed_list_add(&tree.managers, "plasmashell");                // kde user applications
