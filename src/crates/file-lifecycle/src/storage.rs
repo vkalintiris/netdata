@@ -6,7 +6,7 @@
 //! opendal is confined to this module's [`OpendalStorage`] impl and the rest
 //! of the crate stays backend-agnostic and unit-testable with a mock.
 //!
-//! Surface: `write` / `list` / `read` / `stat` and nothing else — there is no
+//! Surface: `write` / `list` / `read` / `read_range` / `stat` and nothing else — there is no
 //! delete. Objects age out through bucket-side lifecycle rules keyed on the
 //! date-bucketed keys `remote_keys` builds (its module docs own the bucket
 //! layout and that rationale). `list` is recursive over the whole `prefix`
@@ -47,6 +47,7 @@
 //! [`Component`]: crate::component::Component
 
 use std::future::Future;
+use std::ops::Range;
 use std::time::Duration;
 
 use crate::redact::redact;
@@ -129,9 +130,34 @@ pub trait Storage: Send + Sync + 'static {
     /// `recovery::startup`'s per-op timeout).
     fn read(&self, key: &str) -> impl Future<Output = Result<Vec<u8>, StorageError>> + Send;
 
+    /// Read the bytes `range` of the object at `key`, for a query that waits
+    /// for them: bounded in time ([`piece_deadline`] per attempt,
+    /// [`PIECE_ATTEMPTS`] of them), unlike [`read`](Self::read). The caller
+    /// bounds `range` by the object's size: backends answer differently past
+    /// it. Exactly the bytes asked for, or an error.
+    fn read_range(
+        &self,
+        key: &str,
+        range: Range<u64>,
+    ) -> impl Future<Output = Result<Vec<u8>, StorageError>> + Send;
+
     /// Probe a single object. `Ok(())` if present; `Err(StorageError::NotFound)`
     /// if absent; `Err(StorageError::Other)` for a transient/other failure.
     fn stat(&self, key: &str) -> impl Future<Output = Result<(), StorageError>> + Send;
+}
+
+/// How often a piece of an object is asked for before the read fails.
+const PIECE_ATTEMPTS: u32 = 3;
+/// The pause before the second attempt; it doubles for each one after.
+const PIECE_PAUSE: Duration = Duration::from_millis(50);
+/// One attempt may take this long, and the piece's size at
+/// [`PIECE_MIN_RATE_BYTES_PER_S`].
+const PIECE_DEADLINE_BASE: Duration = Duration::from_secs(2);
+const PIECE_MIN_RATE_BYTES_PER_S: u64 = 1024 * 1024;
+
+/// How long one attempt at a piece of `size` bytes may take.
+fn piece_deadline(size: u64) -> Duration {
+    PIECE_DEADLINE_BASE + Duration::from_secs(size.div_ceil(PIECE_MIN_RATE_BYTES_PER_S))
 }
 
 /// Sentinel key for the startup reachability probe. Never written; a `stat` on
@@ -170,6 +196,9 @@ pub async fn probe_reachable<S: Storage>(storage: &S) -> Result<(), StorageError
 #[derive(Clone)]
 pub struct OpendalStorage {
     op: opendal::Operator,
+    /// The same backend without the retry layer, whose first pause alone is
+    /// longer than a query can wait for a piece.
+    pieces: opendal::Operator,
 }
 
 impl OpendalStorage {
@@ -204,17 +233,20 @@ impl OpendalStorage {
                     redact(&event.err.to_string()),
                 );
             });
-        let op = opendal::Operator::from_uri(uri)
-            .map_err(|e| std::io::Error::other(e.to_string()))?
-            .layer(retry_layer);
-        Ok(Self { op })
+        let pieces =
+            opendal::Operator::from_uri(uri).map_err(|e| std::io::Error::other(e.to_string()))?;
+        let op = pieces.clone().layer(retry_layer);
+        Ok(Self { op, pieces })
     }
 
     /// Wrap an existing operator without a retry layer — for tests that drive a
     /// real `Fs` backend and want deterministic fast failures.
     #[cfg(test)]
     pub fn from_operator(op: opendal::Operator) -> Self {
-        Self { op }
+        Self {
+            pieces: op.clone(),
+            op,
+        }
     }
 }
 
@@ -251,6 +283,42 @@ impl Storage for OpendalStorage {
     async fn read(&self, key: &str) -> Result<Vec<u8>, StorageError> {
         let buf = self.op.read(key).await?;
         Ok(buf.to_vec())
+    }
+
+    async fn read_range(&self, key: &str, range: Range<u64>) -> Result<Vec<u8>, StorageError> {
+        let size = range.end.saturating_sub(range.start);
+        let deadline = piece_deadline(size);
+        let mut pause = PIECE_PAUSE;
+        let mut attempt = 1;
+        loop {
+            let read = self.pieces.read_with(key).range(range.clone());
+            let error = match tokio::time::timeout(deadline, read).await {
+                Ok(Ok(bytes)) if bytes.len() as u64 == size => return Ok(bytes.to_vec()),
+                Ok(Ok(bytes)) => {
+                    return Err(StorageError::Other(anyhow::anyhow!(
+                        "{} bytes instead of the {size} from {} on",
+                        bytes.len(),
+                        range.start
+                    )));
+                }
+                Ok(Err(e)) if !e.is_temporary() => return Err(e.into()),
+                Ok(Err(e)) => e.into(),
+                Err(_) => StorageError::Other(anyhow::anyhow!(
+                    "no answer within {} s",
+                    deadline.as_secs()
+                )),
+            };
+            if attempt == PIECE_ATTEMPTS {
+                return Err(error);
+            }
+            tracing::debug!(
+                attempt,
+                "remote read of a piece failed, trying again: {error}"
+            );
+            tokio::time::sleep(pause).await;
+            pause *= 2;
+            attempt += 1;
+        }
     }
 
     async fn stat(&self, key: &str) -> Result<(), StorageError> {
@@ -398,6 +466,13 @@ impl Storage for MockStorage {
         Ok(self.read_response.clone())
     }
 
+    async fn read_range(&self, key: &str, range: Range<u64>) -> Result<Vec<u8>, StorageError> {
+        let body = self.read(key).await?;
+        body.get(range.start as usize..range.end as usize)
+            .map(<[u8]>::to_vec)
+            .ok_or_else(|| StorageError::Other(anyhow::anyhow!("past the end")))
+    }
+
     async fn stat(&self, _key: &str) -> Result<(), StorageError> {
         match self.stat {
             MockStat::Found => Ok(()),
@@ -409,6 +484,11 @@ impl Storage for MockStorage {
 
 #[cfg(test)]
 mod storage_tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
     use super::*;
 
     #[test]
@@ -490,6 +570,108 @@ mod storage_tests {
         };
         assert!(matches!(
             s.read("any/key").await,
+            Err(StorageError::NotFound)
+        ));
+    }
+
+    /// A stand-in for an S3 server that answers one request a connection:
+    /// `answers[k]` is the status of request `k`, `None` for no answer at all,
+    /// and the last one of every request after. A 206 carries the range asked
+    /// for of `object`.
+    async fn s3(object: Vec<u8>, answers: Vec<Option<u16>>) -> (OpendalStorage, Arc<AtomicUsize>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let k = count.fetch_add(1, Ordering::SeqCst);
+                let answer = answers[k.min(answers.len() - 1)];
+                let object = object.clone();
+                tokio::spawn(async move {
+                    let mut request = Vec::new();
+                    while !request.ends_with(b"\r\n\r\n") {
+                        request.push(stream.read_u8().await.unwrap());
+                    }
+                    let request = String::from_utf8(request).unwrap().to_lowercase();
+                    let Some(status) = answer else {
+                        return std::future::pending().await;
+                    };
+                    let (start, end) = request
+                        .split_once("range: bytes=")
+                        .and_then(|(_, rest)| rest.split_once("\r\n"))
+                        .and_then(|(range, _)| range.split_once('-'))
+                        .unwrap();
+                    let (start, end): (usize, usize) =
+                        (start.parse().unwrap(), end.parse().unwrap());
+                    let body = match status {
+                        206 => &object[start..=end],
+                        _ => b"",
+                    };
+                    let head = format!(
+                        "HTTP/1.1 {status} x\r\ncontent-length: {}\r\ncontent-range: bytes \
+                         {start}-{end}/{}\r\nconnection: close\r\n\r\n",
+                        body.len(),
+                        object.len()
+                    );
+                    stream.write_all(head.as_bytes()).await.unwrap();
+                    stream.write_all(body).await.unwrap();
+                });
+            }
+        });
+        let storage = OpendalStorage::new(&format!(
+            "s3://bucket/?endpoint=http://{address}&region=here&access_key_id=a\
+             &secret_access_key=b&disable_config_load=true&disable_ec2_metadata=true"
+        ))
+        .unwrap();
+        (storage, asked)
+    }
+
+    #[tokio::test]
+    async fn a_piece_is_asked_again_after_a_passing_failure() {
+        let object: Vec<u8> = (0..200).collect();
+        for (answers, requests, works) in [
+            (vec![Some(206)], 1, true),
+            (vec![Some(503), Some(503), Some(206)], 3, true),
+            (vec![Some(503)], 3, false),
+            (vec![Some(403)], 1, false),
+            (vec![Some(404)], 1, false),
+        ] {
+            let (storage, asked) = s3(object.clone(), answers.clone()).await;
+            let started = std::time::Instant::now();
+            let got = storage.read_range("a/b", 50..70).await;
+            assert_eq!(asked.load(Ordering::SeqCst), requests, "{answers:?}");
+            assert!(started.elapsed() < Duration::from_secs(1), "{answers:?}");
+            match got {
+                Ok(bytes) => assert_eq!((works, &bytes[..]), (true, &object[50..70])),
+                Err(e) => {
+                    assert!(!works, "{e}");
+                    let missing = matches!(e, StorageError::NotFound);
+                    assert_eq!(missing, answers == [Some(404)], "{e}");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_piece_without_an_answer_is_asked_again() {
+        let object: Vec<u8> = (0..200).collect();
+        let (storage, asked) = s3(object.clone(), vec![None, Some(206)]).await;
+        let got = storage.read_range("a/b", 50..70).await.unwrap();
+        assert_eq!(got, &object[50..70]);
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_piece_past_the_end_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a"), [7; 100]).unwrap();
+        let storage = OpendalStorage::new(&format!("fs://{}", dir.path().display())).unwrap();
+        assert_eq!(storage.read_range("a", 90..100).await.unwrap(), [7; 10]);
+        assert!(storage.read_range("a", 90..101).await.is_err());
+        assert!(matches!(
+            storage.read_range("b", 0..1).await,
             Err(StorageError::NotFound)
         ));
     }

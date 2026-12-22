@@ -73,8 +73,10 @@
 
 pub mod bytes;
 pub mod container;
+pub mod held;
 
 pub use bytes::{Bytes, Image};
+pub use held::Held;
 
 use std::collections::VecDeque;
 use std::io::Write;

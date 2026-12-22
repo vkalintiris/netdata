@@ -53,6 +53,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -73,6 +74,10 @@ const DEADLINE_BASE: Duration = Duration::from_secs(30);
 const DEADLINE_MIN_RATE_BYTES_PER_S: u64 = 1024 * 1024;
 /// No download may take longer than this.
 const DEADLINE_CAP: Duration = Duration::from_secs(300);
+
+/// Pieces read at once by a handle and its clones: a wait on the network, not
+/// work, so far more than there are processors.
+const PIECES_AT_ONCE: usize = 256;
 
 /// The deadline of one object's download: 30 s plus its size at 1 MiB/s,
 /// capped at 5 minutes.
@@ -110,6 +115,8 @@ pub struct RemoteRead<S: Storage = OpendalStorage> {
     /// The downloads the handle and its clones may run at once; `None`: each
     /// fetch downloads one object at a time.
     downloads: Option<Arc<Semaphore>>,
+    /// The pieces the handle and its clones may read at once.
+    pieces: Arc<Semaphore>,
 }
 
 impl<S: Storage> RemoteRead<S> {
@@ -118,6 +125,7 @@ impl<S: Storage> RemoteRead<S> {
             storage,
             cache,
             downloads: None,
+            pieces: Arc::new(Semaphore::new(PIECES_AT_ONCE)),
         }
     }
 
@@ -134,6 +142,32 @@ impl<S: Storage> RemoteRead<S> {
     /// reads to bound planning via `RemotePlanInput::plan_within`).
     pub fn cache(&self) -> &FileCache {
         &self.cache
+    }
+
+    /// Whether the download cache holds the whole file of `entry`.
+    pub fn is_cached(&self, entry: &CatalogEntry) -> bool {
+        self.cache.is_cached(&entry.id.to_filename(SFST_EXT))
+    }
+
+    /// Read the pieces `ranges` of the object of `entry`, together, each with
+    /// its start; the download cache is not involved. The ranges MUST lie
+    /// within the entry's size. The error is the text of the first piece that
+    /// failed, without credentials.
+    pub async fn read_pieces(
+        &self,
+        entry: &CatalogEntry,
+        ranges: Vec<Range<usize>>,
+    ) -> Result<Vec<(usize, Vec<u8>)>, String> {
+        let reads = ranges.into_iter().map(|range| async move {
+            // The semaphore is never closed.
+            let _permit = self.pieces.acquire().await.ok();
+            let bytes = range.start as u64..range.end as u64;
+            match self.storage.read_range(&entry.remote_key, bytes).await {
+                Ok(bytes) => Ok((range.start, bytes)),
+                Err(e) => Err(e.to_string()),
+            }
+        });
+        futures::future::try_join_all(reads).await
     }
 
     /// Materialize `entries` in the download cache and return the obtained

@@ -1,5 +1,6 @@
-//! Where a container's bytes come from: a slice already in memory, or an
-//! open file read with `pread` on demand ([`Image`]).
+//! Where a container's bytes come from: a slice already in memory, an open
+//! file read with `pread` on demand ([`Image`]), or the pieces held of one
+//! that lies elsewhere ([`Held`]).
 //!
 //! Readers hold a [`Bytes`] and ask it for the range they are about to
 //! verify or decode. A slice answers with a sub-slice, exactly as slicing
@@ -12,6 +13,8 @@ use std::fs::File;
 use std::ops::Range;
 use std::os::unix::fs::FileExt;
 use std::sync::{Mutex, OnceLock};
+
+use crate::held::Held;
 
 /// How much of a file an [`Image`] reads when it opens: in the sealed
 /// layout the header, the table of contents and the small chunks at the
@@ -120,12 +123,18 @@ impl Drop for Kept {
 }
 
 /// A range of a container's bytes: a slice in memory, or a window of an
-/// [`Image`] that is read when asked for. Copying one reads nothing.
+/// [`Image`] or of a [`Held`] that is read when asked for. Copying one reads
+/// nothing.
 #[derive(Clone, Copy)]
 pub enum Bytes<'a> {
     Slice(&'a [u8]),
     Image {
         image: &'a Image<'a>,
+        start: usize,
+        len: usize,
+    },
+    Held {
+        held: &'a Held,
         start: usize,
         len: usize,
     },
@@ -147,11 +156,21 @@ impl<'a> From<&'a Image<'a>> for Bytes<'a> {
     }
 }
 
+impl<'a> From<&'a Held> for Bytes<'a> {
+    fn from(held: &'a Held) -> Self {
+        Bytes::Held {
+            held,
+            start: 0,
+            len: held.len(),
+        }
+    }
+}
+
 impl<'a> Bytes<'a> {
     pub fn len(&self) -> usize {
         match self {
             Bytes::Slice(slice) => slice.len(),
-            Bytes::Image { len, .. } => *len,
+            Bytes::Image { len, .. } | Bytes::Held { len, .. } => *len,
         }
     }
 
@@ -174,14 +193,26 @@ impl<'a> Bytes<'a> {
                     len: range.len(),
                 })
             }
+            Bytes::Held { held, start, len } => {
+                if range.start > range.end || range.end > len {
+                    return None;
+                }
+                Some(Bytes::Held {
+                    held,
+                    start: start + range.start,
+                    len: range.len(),
+                })
+            }
         }
     }
 
-    /// The bytes themselves: the slice, or the window read from the image.
+    /// The bytes themselves: the slice, or the window read from the image or
+    /// from the pieces held.
     pub fn read(&self) -> std::io::Result<&'a [u8]> {
         match *self {
             Bytes::Slice(slice) => Ok(slice),
             Bytes::Image { image, start, len } => image.range(start..start + len),
+            Bytes::Held { held, start, len } => held.range(start..start + len),
         }
     }
 }

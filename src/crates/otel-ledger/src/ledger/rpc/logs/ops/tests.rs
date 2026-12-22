@@ -42,6 +42,7 @@ const NS: u64 = 1_000_000_000;
 
 /// One record: its second (from `T`), its attributes (string values) and
 /// its body.
+#[derive(Clone)]
 struct Rec {
     at: u64,
     /// Nanoseconds past `at`.

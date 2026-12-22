@@ -38,6 +38,7 @@
 mod admission;
 mod fileset;
 mod handler;
+mod pieces;
 mod route;
 mod rows;
 mod stats;

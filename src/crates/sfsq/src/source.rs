@@ -28,20 +28,30 @@ use memmap2::{Mmap, UncheckedAdvice};
 /// an active WAL (`ng_index::index_logs_range` /
 /// `index_traces_range`); the bytes are shared (`Arc`) so a query
 /// holds them alive even if the producing cache evicts the entry
-/// mid-query.
+/// mid-query. `Held` is a remote file of which some pieces are in memory:
+/// read by the logs operations that fetch the pieces a reading lacked and
+/// read again ([`StatsRun::read`](crate::logs::StatsRun::read)).
 #[derive(Clone)]
 pub enum Source {
     File(PathBuf),
     Memory(Arc<Vec<u8>>),
+    Held(Arc<chunk_file::Held>),
 }
 
 impl Source {
+    /// Whether a reading asked for pieces that are not in memory: what it
+    /// returned is to be thrown away.
+    pub(crate) fn lacks_pieces(&self) -> bool {
+        matches!(self, Source::Held(held) if held.lacks())
+    }
+
     /// A short label for log/error context (used by the logs engine's
     /// parse-failure warnings).
     pub(crate) fn describe(&self) -> std::borrow::Cow<'_, str> {
         match self {
             Source::File(p) => p.display().to_string().into(),
             Source::Memory(_) => "<in-memory chunk>".into(),
+            Source::Held(_) => "<remote file>".into(),
         }
     }
 }
@@ -99,6 +109,8 @@ pub(crate) enum MapError {
         path: PathBuf,
         source: std::io::Error,
     },
+    #[error("a remote file read by pieces cannot be mapped")]
+    Pieces,
 }
 
 /// Obtain a candidate's bytes from its [`Source`]: a `File` is
@@ -109,6 +121,7 @@ pub(crate) fn map_source(source: &Source) -> Result<Mapped, MapError> {
     match source {
         Source::File(path) => map_file(path).map(|m| Mapped::File(Arc::new(m))),
         Source::Memory(bytes) => Ok(Mapped::Memory(Arc::clone(bytes))),
+        Source::Held(_) => Err(MapError::Pieces),
     }
 }
 
