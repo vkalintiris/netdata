@@ -379,6 +379,10 @@ fn agent(mode: Option<&str>) {
         ),
         ("a caller blocks only itself", hostile::blocked_channel),
         (
+            "a program that the manager traces is killed",
+            hostile::tracing_manager,
+        ),
+        (
             "a program frozen before exec blocks nobody",
             hostile::frozen_start,
         ),

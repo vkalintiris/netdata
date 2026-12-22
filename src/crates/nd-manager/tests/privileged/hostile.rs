@@ -290,6 +290,31 @@ pub fn be_traced() {
     assert_eq!(read_line(tracer.stdout.as_mut().unwrap()), "tracing");
 }
 
+/// A program that makes the manager its tracer and stops neither passes for one that ended, nor hides others.
+pub fn tracing_manager(channel: &Channel) {
+    for _ in 0..3 {
+        let (mut process, mut out) = start(channel, "plain", &["trace-me"]);
+        assert_eq!(read_line(&mut out), "stopping");
+        assert_eq!(run(channel, "plain", &["exit", "3"]).1, 3 << 8);
+        assert_eq!(
+            process.next_status().unwrap(),
+            Some(Status::Exited {
+                wait_status: libc::SIGKILL
+            })
+        );
+    }
+}
+
+/// Makes the manager the tracer of this process, and stops.
+pub fn trace_me() {
+    println!("stopping");
+    unsafe {
+        assert_eq!(libc::ptrace(libc::PTRACE_TRACEME, 0, 0, 0), 0);
+        libc::raise(libc::SIGSTOP);
+    }
+    std::thread::sleep(Duration::from_secs(600));
+}
+
 pub fn trace(pid: libc::pid_t) {
     unsafe {
         // Out of reach of the signals sent to the group of the traced process.

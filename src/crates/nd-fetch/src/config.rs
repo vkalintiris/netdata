@@ -22,8 +22,9 @@ pub struct Config {
     /// Where releases come from, in the order in which they are tried. A system without access to the internet lists
     /// only its own mirror. All of them must have the same releases; what they deliver is verified in any case.
     pub sources: Vec<Source>,
-    /// A file in the format of `docker login`, which only root may be able to read. It can also hold the login of the
-    /// proxy, under its `HOST:PORT`.
+    /// A file in the format of `docker login`, which only root may be able to read. An entry is for a registry, or for
+    /// the repositories below a path, such as `quay.io/example`. It can also hold the login of the proxy, under its
+    /// `HOST:PORT`.
     pub credentials_file: Option<PathBuf>,
     pub proxy: Option<Proxy>,
     /// Hosts to reach without the proxy: names, which include their subdomains, addresses, networks such as
@@ -153,7 +154,7 @@ impl Settings {
         }
         let logins = match &config.credentials_file {
             Some(path) => logins(path, &read(path, true)?)?,
-            None => BTreeMap::new(),
+            None => Logins::default(),
         };
         let ca = match &config.ca_file {
             Some(path) => String::from_utf8_lossy(&read(path, false)?).into_owned(),
@@ -165,14 +166,14 @@ impl Settings {
                 .sources
                 .iter()
                 .map(|source| Registry {
-                    login: logins.get(&source.repository.host).cloned(),
+                    login: logins.of(&source.repository),
                     source: source.clone(),
                 })
                 .collect(),
             proxy: config
                 .proxy
                 .as_ref()
-                .map(|proxy| (proxy.clone(), logins.get(&proxy.host).cloned())),
+                .map(|proxy| (proxy.clone(), logins.of_host(&proxy.host))),
             no_proxy: no_proxy
                 .map(|(i, text)| NoProxy::parse(text).ok_or(ConfigError::NoProxy(i + 1)))
                 .collect::<Result<_, _>>()?,
@@ -210,8 +211,32 @@ fn read(path: &Path, private: bool) -> Result<Vec<u8>, ConfigError> {
     Ok(data)
 }
 
+/// Logins by registry, and by the beginning of the repositories they are for. That is empty for the whole registry.
+#[derive(Default)]
+struct Logins(BTreeMap<(Host, String), Login>);
+
+impl Logins {
+    /// The one whose entry says most about the repository, as containers-auth.json(5) wants it.
+    fn of(&self, repository: &Repository) -> Option<Login> {
+        let path = &repository.path[..];
+        let shorter = path.rmatch_indices('/').map(|(at, _)| &path[..at]);
+        [path]
+            .into_iter()
+            .chain(shorter)
+            .chain([""])
+            .find_map(|part| {
+                let key = (repository.host.clone(), part.to_owned());
+                self.0.get(&key).cloned()
+            })
+    }
+
+    fn of_host(&self, host: &Host) -> Option<Login> {
+        self.0.get(&(host.clone(), String::new())).cloned()
+    }
+}
+
 /// The part of Docker's `config.json` that holds logins. Helper programs are not supported.
-fn logins(path: &Path, data: &[u8]) -> Result<BTreeMap<Host, Login>, ConfigError> {
+fn logins(path: &Path, data: &[u8]) -> Result<Logins, ConfigError> {
     #[derive(Deserialize)]
     struct Auths {
         auths: BTreeMap<String, Auth>,
@@ -232,8 +257,15 @@ fn logins(path: &Path, data: &[u8]) -> Result<BTreeMap<Host, Login>, ConfigError
     for (name, auth) in file.auths {
         // Docker writes "https://index.docker.io/v1/" for its own registry.
         let host = name.split_once("://").map_or(&name[..], |(_, rest)| rest);
-        let host = host.split('/').next().unwrap_or_default();
+        let (host, part) = host.split_once('/').unwrap_or((host, ""));
         let host = host.parse().map_err(|_| bad(None))?;
+        let part = match part.trim_end_matches('/') {
+            // Tokens for the website of Docker Hub. A login there with a browser leaves them next to the real entry.
+            "v1/access-token" | "v1/refresh-token" => continue,
+            // The API, not a repository.
+            "v1" | "v2" => "",
+            part => part,
+        };
         let (username, password) = match (auth.auth, auth.username, auth.password) {
             (Some(auth), ..) => {
                 let pair = BASE64_STANDARD.decode(auth).map_err(|_| bad(None))?;
@@ -248,9 +280,9 @@ fn logins(path: &Path, data: &[u8]) -> Result<BTreeMap<Host, Login>, ConfigError
         if username.contains(':') {
             return Err(bad(None));
         }
-        logins.insert(host, Login { username, password });
+        logins.insert((host, part.to_owned()), Login { username, password });
     }
-    Ok(logins)
+    Ok(Logins(logins))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -392,6 +424,38 @@ pub(crate) mod tests {
         assert_eq!(settings.0.proxy.as_ref().unwrap().1, login("p", "q"));
         let shown = format!("{settings:?}");
         assert!(!shown.contains("ret") && !shown.contains("dTpz"), "{shown}");
+    }
+
+    #[test]
+    fn the_entry_that_says_most_wins() {
+        let entry = |name: &str| format!(r#""{name}": {{"username": "u", "password": "{name}"}}"#);
+        let names = [
+            "https://index.docker.io/v1/",
+            "https://index.docker.io/v1/access-token",
+            "https://index.docker.io/v1/refresh-token",
+            "reg/a",
+            "reg/a/b/",
+            "reg/a/b/c/d",
+            "reg/v2/",
+            "other/a",
+        ];
+        let text = format!(r#"{{"auths": {{{}}}}}"#, names.map(entry).join(","));
+        let logins = logins(Path::new("x"), text.as_bytes()).unwrap();
+        for (repository, name) in [
+            ("docker.io/a/b", Some(names[0])),
+            ("reg/a", Some("reg/a")),
+            ("reg/a/x", Some("reg/a")),
+            ("reg/a/b/c", Some("reg/a/b/")),
+            ("reg/a/b/c/d", Some("reg/a/b/c/d")),
+            // The whole registry, not a name that begins alike.
+            ("reg/ab", Some("reg/v2/")),
+            ("other/b", None),
+        ] {
+            let found = logins.of(&repository.parse().unwrap());
+            let found = found.map(|login| login.password);
+            assert_eq!(found.as_deref(), name, "{repository}");
+        }
+        assert!(logins.of_host(&"other".parse().unwrap()).is_none());
     }
 
     #[test]

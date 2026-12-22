@@ -9,11 +9,11 @@
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
-use rustix::net::{AddressFamily, SocketFlags, SocketType, socketpair};
+use rustix::net::{AddressFamily, Shutdown, SocketFlags, SocketType, shutdown, socketpair};
 use rustix::pipe::{PipeFlags, pipe_with};
 use rustix::process::{
-    Gid, Pid, PidfdFlags, Resource, Rlimit, Signal, Uid, geteuid, getrlimit, getuid, pidfd_open,
-    pidfd_send_signal, set_parent_process_death_signal, setrlimit, setsid,
+    Gid, Pid, PidfdFlags, Resource, Rlimit, Signal, Uid, WaitOptions, geteuid, getrlimit, getuid,
+    pidfd_open, pidfd_send_signal, set_parent_process_death_signal, setrlimit, setsid, waitpid,
 };
 use rustix::thread::{
     CapabilitySet, CapabilitySets, capabilities, clear_ambient_capability_set, no_new_privs,
@@ -23,10 +23,10 @@ use rustix::thread::{
 use std::ffi::OsString;
 use std::io;
 use std::os::fd::OwnedFd;
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Whom the downloader runs as. Best a user of its own: processes of the same user share limits, and a downloader that
 /// was taken over could signal them.
@@ -45,9 +45,14 @@ const NO_CAPABILITIES: CapabilitySets = CapabilitySets {
     inheritable: CapabilitySet::empty(),
 };
 
+/// How long to wait for the end of a child that was killed. It takes long only if the child waits for a disk.
+const KILL_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// Killed when dropped.
 pub(crate) struct Process {
     child: Child,
+    /// Once it has ended. Then its number may belong to another process.
+    status: Option<Option<ExitStatus>>,
     pidfd: Option<OwnedFd>,
     /// For the job. The child has the other end as its standard input.
     pub socket: OwnedFd,
@@ -70,6 +75,8 @@ pub(crate) fn start(
     }
     let flags = SocketFlags::CLOEXEC;
     let (socket, job) = socketpair(AddressFamily::UNIX, SocketType::STREAM, flags, None)?;
+    // The child could otherwise send descriptors, which stay in the socket until we have to close them with it.
+    shutdown(&socket, Shutdown::Read)?;
     let (pipe, answers) = pipe_with(PipeFlags::CLOEXEC)?;
     let mut command = Command::new(program);
     command
@@ -134,6 +141,7 @@ pub(crate) fn start(
         pidfd: Pid::from_raw(child.id() as i32)
             .and_then(|pid| pidfd_open(pid, PidfdFlags::empty()).ok()),
         child,
+        status: None,
         socket,
         pipe,
     })
@@ -155,11 +163,46 @@ impl Process {
 
     /// How it ended, if it has. The status is unknown if something else in this process collects all children.
     pub fn ended(&mut self) -> Option<Option<ExitStatus>> {
-        match self.child.try_wait() {
-            Ok(None) => None,
-            Ok(status) => Some(status),
-            Err(_) => Some(None),
+        if self.status.is_none() {
+            // Not `Child::try_wait`: a child can make us its tracer, and then that takes a stop for the end.
+            self.status = match waitpid(Pid::from_raw(self.child.id() as i32), WaitOptions::NOHANG)
+            {
+                Ok(Some((_, status))) if status.exited() || status.signaled() => {
+                    Some(Some(ExitStatus::from_raw(status.as_raw())))
+                }
+                Ok(_) | Err(Errno::INTR) => None,
+                Err(_) => Some(None),
+            };
         }
+        self.status
+    }
+
+    /// Whether it has ended within the time. If somebody else traces it, the kernel tells them first how, and us only
+    /// when they are done.
+    fn wait_for_end(&mut self, time: Duration) -> bool {
+        const STEP: Timespec = Timespec {
+            tv_sec: 0,
+            tv_nsec: 5_000_000,
+        };
+        let end = Instant::now() + time;
+        while self.ended().is_none() {
+            let gone = match &self.pidfd {
+                Some(pidfd) => poll(&mut [PollFd::new(pidfd, PollFlags::IN)], Some(&STEP)) == Ok(1),
+                None => {
+                    std::thread::sleep(Duration::from_millis(5));
+                    false
+                }
+            };
+            if gone {
+                // Usually there is a status now.
+                self.ended();
+                return true;
+            }
+            if Instant::now() >= end {
+                return false;
+            }
+        }
+        true
     }
 }
 
@@ -170,7 +213,8 @@ impl Drop for Process {
                 Some(pidfd) => pidfd_send_signal(pidfd, Signal::KILL).map_err(io::Error::from),
                 None => self.child.kill(),
             };
-            let _ = self.child.wait();
+            // Not for ever, or a child that cannot be killed would take us along.
+            self.wait_for_end(KILL_TIMEOUT);
         }
     }
 }

@@ -31,6 +31,7 @@ pub fn play(part: &str, args: &[String]) {
         "signal" => send_signals(&args[2..]),
         "block" => hostile::block_channel(),
         "freeze" => hostile::freeze_new_processes(),
+        "trace-me" => hostile::trace_me(),
         "trace" => hostile::trace(args[2].parse().unwrap()),
         // Run by ndsudo as tegrastats.
         "--interval" => {}

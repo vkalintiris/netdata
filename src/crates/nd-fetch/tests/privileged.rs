@@ -7,22 +7,27 @@ mod common;
 use common::*;
 use nd_fetch::*;
 use rustix::fs::{FallocateFlags, fallocate};
-use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, recvmsg};
+use rustix::net::sockopt::set_socket_linger;
+use rustix::net::{
+    RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer,
+    SendAncillaryMessage, SendFlags, recvmsg, sendmsg,
+};
 use rustix::process::{Pid, Signal, kill_process};
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::ffi::OsString;
 use std::fs::{self, File, Permissions};
-use std::io::{IoSliceMut, Read, Write};
+use std::io::{IoSlice, IoSliceMut, Read, Write};
 use std::mem::MaybeUninit;
+use std::net::{TcpListener, TcpStream};
 use std::ops::ControlFlow;
-use std::os::fd::{AsFd, AsRawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt, chown};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_nd-fetch");
 const NOBODY: u32 = 65534;
@@ -69,6 +74,11 @@ fn main() {
             "a_downloader_that_takes_data_away",
             a_downloader_that_takes_data_away,
         ),
+        (
+            "a_downloader_that_makes_its_parent_wait",
+            a_downloader_that_makes_its_parent_wait,
+        ),
+        ("a_downloader_that_is_traced", a_downloader_that_is_traced),
         ("a_full_disk", a_full_disk),
         ("not_as_root", not_as_root),
         (
@@ -235,18 +245,21 @@ fn spy(process: &str) {
 
 /// Runs this program as the child, which then does something bad.
 fn hostile_downloader(what: &str) -> Downloader {
-    let source = Source {
-        repository: "127.0.0.1:1/a".parse().unwrap(),
-        plain_http: true,
-        token_service: None,
-    };
     Downloader {
         program: std::env::current_exe().unwrap(),
         args: vec!["hostile".into(), what.into()],
         ..downloader(&Config {
             total_timeout: 10,
-            ..config(vec![source])
+            ..config(vec![nowhere()])
         })
+    }
+}
+
+fn nowhere() -> Source {
+    Source {
+        repository: "127.0.0.1:1/a".parse().unwrap(),
+        plain_http: true,
+        token_service: None,
     }
 }
 
@@ -286,6 +299,8 @@ fn hostile(what: &str) {
     });
     let file = file.unwrap();
     let size = RELEASE.archives[0].size;
+    // Some need a number too.
+    let (what, port) = what.split_once(':').unwrap_or((what, "0"));
     match what {
         "write" => {
             let _ = file.write_all_at(&vec![7; size as usize + 1], 0);
@@ -301,6 +316,35 @@ fn hostile(what: &str) {
             file.set_len(size).unwrap();
             file.set_len(5).unwrap();
         }
+        "linger" => {
+            let sent = send_lingering(stdin.as_fd(), port.parse().unwrap());
+            file.write_all_at(&[b'0' + u8::from(sent)], 0).unwrap();
+            file.set_len(size).unwrap();
+        }
+        "traced-by-parent" | "traced-by-another" => {
+            if what == "traced-by-parent" {
+                assert_eq!(unsafe { libc::ptrace(libc::PTRACE_TRACEME, 0, 0, 0) }, 0);
+            } else {
+                be_traced();
+            }
+            file.set_len(size).unwrap();
+            // A thread that writes until the process is gone. The stop of the first one leaves it alone if only that is
+            // traced.
+            std::thread::spawn(move || {
+                for n in 1..=u64::MAX {
+                    let _ = file.write_all_at(&n.to_le_bytes(), 0);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            });
+            std::thread::sleep(Duration::from_millis(50));
+            if what == "traced-by-parent" {
+                unsafe {
+                    let thread = libc::syscall(libc::SYS_gettid);
+                    libc::syscall(libc::SYS_tkill, thread, libc::SIGSTOP);
+                }
+                std::thread::sleep(Duration::from_secs(60));
+            }
+        }
         "reach" => {
             let done = reach(&file).join(", ");
             file.write_all_at(done.as_bytes(), 0).unwrap();
@@ -310,6 +354,49 @@ fn hostile(what: &str) {
     }
     report(r#""done""#);
     std::thread::sleep(Duration::from_secs(9));
+}
+
+/// Sends its parent a socket whose last close takes 8 seconds, because it has data nobody reads.
+fn send_lingering(parent: BorrowedFd, port: u16) -> bool {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    set_socket_linger(&stream, Some(Duration::from_secs(8))).unwrap();
+    stream.set_nonblocking(true).unwrap();
+    while stream.write(&[0; 65536]).is_ok() {}
+    let files = [stream.as_fd()];
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+    let mut control = SendAncillaryBuffer::new(&mut space);
+    control.push(SendAncillaryMessage::ScmRights(&files));
+    let data = [IoSlice::new(b"x")];
+    let sent = sendmsg(parent, &data, &mut control, SendFlags::NOSIGNAL).is_ok();
+    if !sent {
+        // Closing it would block this process.
+        std::mem::forget(stream);
+    }
+    sent
+}
+
+/// Lets a process of the same user trace this one. The kernel then tells that one of the end of this one first.
+fn be_traced() {
+    unsafe {
+        libc::prctl(libc::PR_SET_DUMPABLE, 1);
+        libc::prctl(libc::PR_SET_PTRACER, libc::PR_SET_PTRACER_ANY);
+        let mut ready = [0; 2];
+        assert_eq!(libc::pipe(ready.as_mut_ptr()), 0);
+        let own = libc::getpid();
+        if libc::fork() == 0 {
+            libc::setsid();
+            // Only the tracing may be what the parent waits for.
+            libc::close(0);
+            libc::close(1);
+            let result = [libc::ptrace(libc::PTRACE_SEIZE, own, 0, 0) as u8];
+            libc::write(ready[1], result.as_ptr().cast(), 1);
+            libc::sleep(20);
+            libc::_exit(0);
+        }
+        let mut result = [1u8];
+        libc::read(ready[0], result.as_mut_ptr().cast(), 1);
+        assert_eq!(result, [0]);
+    }
 }
 
 /// What the child could do that it should not.
@@ -430,6 +517,60 @@ fn a_downloader_that_takes_data_away() {
     let file = staged("shrink");
     let result = hostile_downloader("shrink").archives(&[archive(&file)], 0, &mut quiet);
     assert!(matches!(reason(result), Reason::Downloader(None)));
+}
+
+fn a_downloader_that_makes_its_parent_wait() {
+    let file = staged("linger");
+    // It outlives the child, or the connection would end with that.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let what = format!("linger:{}", listener.local_addr().unwrap().port());
+    let begin = Instant::now();
+    let result = hostile_downloader(&what).archives(&[archive(&file)], 0, &mut quiet);
+    assert!(result.is_ok(), "{result:?}");
+    assert!(
+        begin.elapsed() < Duration::from_secs(6),
+        "{:?}",
+        begin.elapsed()
+    );
+    let mut sent = [0];
+    file.read_exact_at(&mut sent, 0).unwrap();
+    assert_eq!(&sent, b"0");
+}
+
+/// However it is traced, it is dead when its parent goes on.
+fn a_downloader_that_is_traced() {
+    for what in ["traced-by-parent", "traced-by-another"] {
+        let file = staged(what);
+        let begin = Instant::now();
+        let downloader = Downloader {
+            program: std::env::current_exe().unwrap(),
+            args: vec!["hostile".into(), what.into()],
+            ..downloader(&Config {
+                total_timeout: 3,
+                ..config(vec![nowhere()])
+            })
+        };
+        let result = downloader.archives(&[archive(&file)], 0, &mut quiet);
+        let took = begin.elapsed();
+        // The one that is stopped says nothing more.
+        let stopped = what == "traced-by-parent";
+        assert_eq!(
+            matches!(result, Err(Error::Timeout(_))),
+            stopped,
+            "{what}: {result:?}"
+        );
+        assert!(stopped || result.is_ok(), "{what}: {result:?}");
+        assert!(took < Duration::from_secs(8), "{what}: {took:?}");
+        let content = || {
+            let mut content = [0; 8];
+            file.read_exact_at(&mut content, 0).unwrap();
+            u64::from_le_bytes(content)
+        };
+        let before = content();
+        assert_ne!(before, 0, "{what}: it never wrote");
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(content(), before, "{what}: it still writes");
+    }
 }
 
 fn a_full_disk() {

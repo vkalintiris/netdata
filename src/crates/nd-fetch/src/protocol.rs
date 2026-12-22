@@ -2,9 +2,9 @@
 
 //! What the two processes tell each other.
 //!
-//! The parent sends one [`Job`] over a socket, together with the open files, and never reads from that socket: a
-//! process that receives descriptors has to close them, which can take as long as their sender likes. The child answers
-//! over a pipe, which cannot carry any. Its answers are frames: one byte for the kind, four for the length (little
+//! The parent sends one [`Job`] over a socket, together with the open files. Nothing can be sent the other way: a process
+//! that gets descriptors has to close them, even those it never read, which can take as long as their sender likes. The
+//! child answers over a pipe, which cannot carry any. Its answers are frames: one byte for the kind, four for the length (little
 //! endian), and the contents.
 //!
 //! The child may have been taken over by a registry, so the parent believes nothing: each kind of frame has a limit,
