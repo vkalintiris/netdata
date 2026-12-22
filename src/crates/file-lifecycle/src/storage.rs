@@ -663,6 +663,19 @@ mod storage_tests {
         assert_eq!(asked.load(Ordering::SeqCst), 2);
     }
 
+    // The locations that `otel.yaml` names: each needs a feature of opendal.
+    #[tokio::test]
+    async fn the_documented_locations_open() {
+        for uri in [
+            "fs:///var/lib/netdata/otel/remote",
+            "s3://bucket/prefix?region=us-east-1",
+            "gcs://bucket/prefix",
+            "azblob://container/prefix?endpoint=https://account.blob.core.windows.net",
+        ] {
+            assert!(OpendalStorage::new(uri).is_ok(), "{uri}");
+        }
+    }
+
     #[tokio::test]
     async fn a_piece_past_the_end_is_an_error() {
         let dir = tempfile::tempdir().unwrap();

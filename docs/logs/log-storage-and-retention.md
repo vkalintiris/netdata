@@ -142,8 +142,9 @@ the Agent. The full option list is in the [OpenTelemetry plugin reference](/src/
 
 ### Offloading to object storage
 
-With `remote_storage.enabled: true`, every sealed indexed file is also uploaded to `remote_storage.uri`, an `s3://` or
-`fs://` location. Traces are uploaded the same way; how trace queries read them back is in
+With `remote_storage.enabled: true`, every sealed indexed file is also uploaded to `remote_storage.uri`. This is a
+location in Amazon S3 or a compatible store (`s3://`), Google Cloud Storage (`gcs://`), Azure Blob Storage
+(`azblob://`), or a folder (`fs://`). Traces are uploaded the same way; how trace queries read them back is in
 [Trace Storage and Retention](/docs/opentelemetry/trace-storage-and-retention.md#offloading-to-object-storage).
 Uploading changes nothing locally: files stay under local retention, and
 a local file is not deleted by retention until its catalog entry confirms it is in the remote. While an older file
@@ -182,6 +183,12 @@ remote_storage:
   an instance role available to the Netdata service account; to pass environment variables to the `netdata` service,
   use a root-only systemd `EnvironmentFile`. Non-secret backend options such as `region` and `endpoint` go in the query
   string.
+  - For Google Cloud Storage, the location is `gcs://my-bucket/netdata-logs`. Set `GOOGLE_APPLICATION_CREDENTIALS` to
+    the path of a credentials file, or use the service account of the virtual machine.
+  - For Azure Blob Storage, the location is
+    `azblob://my-container/netdata-logs?endpoint=https://myaccount.blob.core.windows.net`. Set
+    `AZURE_STORAGE_ACCOUNT_NAME` and `AZURE_STORAGE_ACCOUNT_KEY`, or `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and
+    `AZURE_CLIENT_SECRET`.
 
   ```bash
   # /etc/systemd/system/netdata.service.d/s3-credentials.conf
@@ -218,7 +225,7 @@ Run the pipeline for a full day, then measure `du -sh` on `<base_dir>/logs/index
 want locally. For long retention there are two shapes: keep everything on local disk, sizing it as one day's index
 size × `max_age`; or keep `max_age` short
 (30 days, say), enable offloading, and size the object storage for one day's index size × the total retention you
-want reachable — older files are then fetched back from S3 through the download cache when queried. Add headroom for
+want reachable — older files are then fetched back from it through the download cache when queried. Add headroom for
 active write-ahead logs (`max_file_size` per stream) and for the download cache when offloading is enabled; logs and
 traces share it. Queries are bounded by their time range and by the Agent's function timeout, so
 on large stores keep the
