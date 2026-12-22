@@ -60,6 +60,9 @@ const DOWNLOADS_AT_ONCE: usize = 4;
 /// two such calls could wait for each other's room for ever.
 const FETCH_WHILE_HOLDING: Duration = Duration::from_secs(30);
 
+/// What an answer says of a remote file that could not be read from the store.
+pub(super) const DOWNLOAD_FAILED: &str = "the download failed";
+
 /// Which part of a stream a condition is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StreamPart {
@@ -664,7 +667,7 @@ impl FileSets {
                                 None => retry.push(Unread {
                                     file: *i,
                                     reason: UnreadReason::RemoteUnavailable(
-                                        "the download failed".to_string(),
+                                        DOWNLOAD_FAILED.to_string(),
                                     ),
                                 }),
                             }

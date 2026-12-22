@@ -132,10 +132,17 @@ impl FileSets {
                         file.rounds += 1;
                         Ok(file)
                     }
-                    Err(reason) => Err(Unread {
-                        file: file.file,
-                        reason: UnreadReason::RemoteUnavailable(reason),
-                    }),
+                    Err(e) => {
+                        // The store's own words are for the journal.
+                        let object = &file.entry.remote_key;
+                        tracing::warn!("cannot read pieces of remote file {object}: {e}");
+                        Err(Unread {
+                            file: file.file,
+                            reason: UnreadReason::RemoteUnavailable(
+                                super::fileset::DOWNLOAD_FAILED.to_string(),
+                            ),
+                        })
+                    }
                 }
             })
             .buffer_unordered(at_once)
