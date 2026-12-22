@@ -36,6 +36,10 @@ proptest = { workspace = true }
 rand = "0.10"
 tempfile = { workspace = true }
 
+[[test]]
+name = "build_release"
+required-features = ["builder"]
+
 # Runs as root in a container: see tests/run-privileged.sh.
 [[test]]
 name = "privileged"

@@ -16,26 +16,42 @@ On each platform, after the static build and as the user who made it:
 
 ```sh
 packaging/oci/release-tree.sh /opt/netdata src/crates/nd-manager/policy.json tree
-nd-build-release archive --tree tree --platform linux/amd64 --version v2.14.0 --out linux-amd64
+nd-build-release archive --tree tree --platform linux/amd64 --version v2.14.0 --commit "${COMMIT}" --out linux-amd64
 ```
 
-Then in one place, with the directories of all platforms:
+This prints the digest of `linux-amd64/platform.json`, which has the digests of all archives. Hand it to the next job as an
+output of this one, and not as a file next to the archives.
+
+Then in one place, with the directories and the digests of all platforms:
 
 ```sh
-nd-build-release combine --created "${BUILD_STARTED}" --out release.json linux-*
-gpg --local-user "${FINGERPRINT}" --output release.json.sig --detach-sign release.json
+nd-build-release combine --created "${BUILD_STARTED}" --digest "${AMD64}" --digest "${ARM64}" --digest "${ARMV7}" \
+  --digest "${ARMV6}" --previous previous.json --previous-components previous-components.json --out release.json linux-*
+gpg --local-user "${FINGERPRINT}!" --output release.json.sig --detach-sign release.json
 nd-build-release finish --document release.json --signature release.json.sig --public-key key.asc \
   --fingerprint "${FINGERPRINT}" --out release --archive release.tar linux-*
 ```
 
-- All steps need the same commit: the definition is part of what they compare.
+- All steps need the same commit. `combine` compares the commit of all platforms and the definition, and writes both into
+  the `annotations` of the document.
+- `combine` trusts nothing but the digests, because the signature vouches for all it writes. It unpacks every archive and
+  applies the rules of `archive` to the contents. A wrong archive with a matching `platform.json` can only be told by
+  the digest that its job reported, so `combine` refuses to go on without.
+- `--previous` is the document of the release before: the last one, stable or nightly, on the way to this commit. Its
+  annotation `commit` tells where its definition is: `git show "${ITS_COMMIT}:packaging/oci/components.json"`. The very first
+  release has `--first-release` instead. See "When components change".
+- `archive` and `combine` list the size of every component on standard error, `combine` with the difference to the release
+  before. A directory counts as there with a single file in it, so look at these numbers.
 - `--created` orders builds of the same version, so take the start of the pipeline, the same in a repeated job.
-- The signature must be binary, over the bytes of the file, and made by the primary key.
-- `finish` installs every platform from its result into a temporary directory next to `--out`, which must be on a file
-  system with space for one unpacked platform, about 1.5 GB.
+- The signature must be binary, over the bytes of the file, and made by the primary key. The `!` after the fingerprint
+  says so: without it, gpg takes a subkey if there is one.
+- `combine` and `finish` unpack every platform into a temporary directory next to `--out`, which must be on a file system
+  with space for one unpacked platform, about 1.5 GB.
 - The same input gives the same bytes. Only signatures differ.
-- An output that exists is an error, and a step that fails removes what it wrote.
-- `--partial` accepts missing platforms and `--secret-key` signs without gpg. Both are for tests.
+- An output that exists is an error, and a step that fails removes what it wrote. Until an output is complete and checked,
+  its name ends with `.new`. A step that is killed leaves that, or a directory that ends with `.check`: delete them.
+- `--archive` must be in a directory that exists, and outside of `--out`.
+- `--partial` accepts missing platforms and digests, and `--secret-key` signs without gpg. Both are for tests.
 
 ## Rules of `components.json`
 
@@ -43,6 +59,8 @@ nd-build-release finish --document release.json --signature release.json.sig --p
   wins, so `netdata` has two files in a directory of `dashboard`.
 - A file without a component is an error, and so is an entry without a file. This is how a new plugin gets noticed.
   Never list `plugins.d/`, `conf.d/` or `usr/sbin/` as a directory: nothing in them would be noticed any more.
+- A directory is there with one file in it. A file in it that must not get lost needs an entry of its own, such as
+  `web/index.html`.
 - `absent` has the entries that a platform is built without. If one is there after all, that is an error too. A
   component whose entries are all absent does not exist on that platform.
 - Every program in the policy of `nd-manager` must be an entry by its full name. It must be in the tree, or `absent`.
@@ -76,11 +94,19 @@ stops with an error if a system has one that is not explained. Two lists do this
 - Never use a name again for something else.
 - Systems see that files moved when a list grows. If `b` replaces `a` already and `a` goes on, no more files can move there
   unnoticed. Give them to a component with a new name.
+- `combine` compares with the release before and refuses what breaks these rules, also files that moved while the lists stayed
+  the same. One case is left to you: a new entry for something in a directory of another component may be a new file or
+  one that moved. `combine` prints a note.
 - A new component is installed only where an administrator adds it, also if its `install` is `default`. If it has files of
   an earlier one, it must replace that, or systems lose them without a word. The exceptions are `required` components, and
   those that an installed one requires.
+- A `required` component stays `required`, and so must everything that takes files from it. Systems record what was chosen,
+  and nobody chose these, so an update would drop them without a word. `combine` refuses this. To make a part of `netdata`
+  optional, `nd-manager` must first learn to carry it over.
+- A component that another one no longer `requires` goes away where nobody chose it.
 - To end a component for one platform only, list its entries as `absent`. Systems of that platform lose it with a message.
-- To end a platform, remove it from `platforms`. Its systems stay on the last release that has it, and say so.
+- To end a platform, move it from `platforms` to `ended`, a list of names. Its systems stay on the last release that has it,
+  and say so.
 
 ## Components
 
@@ -117,8 +143,9 @@ and `netflow`.
 ## What a tree must be like
 
 `nd-build-release archive` checks what clients would refuse or lose: files of other kinds, setuid bits, file capabilities,
-files of another owner than the tree itself, links that are absolute, broken or leave the tree, names that do not fit,
-programs for another processor, scripts for an interpreter that systems may lack, and `etc`, `var` and `run`.
+files of another owner than the tree itself, links that are absolute, broken, leave the tree or lead to a component that
+may not be installed, names that do not fit, programs for another processor, programs and scripts that cannot be executed,
+scripts for an interpreter that systems may lack, and `etc`, `var` and `run`.
 
 It cannot see paths that were compiled in. A build with the prefix `/opt/netdata` looks there for its configuration, state
 and certificates, so releases need a build with the prefix `/`.

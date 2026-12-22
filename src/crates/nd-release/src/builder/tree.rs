@@ -2,20 +2,22 @@
 
 //! Checks a built tree for what a release cannot hold, so that the build fails and not the installation.
 
-use super::{Result, walk};
+use super::{Result, at, walk};
 use crate::document::Platform;
 use crate::unpack::{split, stays_inside};
 use rustix::io::Errno;
 use std::fs::{self, File, Metadata};
 use std::io::{self, Read};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub struct Entry {
     pub path: String,
     pub is_dir: bool,
     /// A file that can be executed.
     pub is_program: bool,
+    /// Where a link leads, from the root of the tree.
+    pub link: Option<PathBuf>,
 }
 
 /// What lives outside of all releases.
@@ -26,7 +28,7 @@ const INTERPRETERS: [&str; 2] = ["/bin/sh", "/usr/bin/env"];
 
 /// Lists a tree, and what is wrong with it.
 pub fn check(root: &Path, platform: &Platform, problems: &mut Vec<String>) -> Result<Vec<Entry>> {
-    let owner = root.metadata()?.uid();
+    let owner = root.metadata().map_err(at(root))?.uid();
     let machine = machine(platform);
     if machine.is_none() {
         problems.push(format!("{platform}: programs for it are not known here"));
@@ -42,7 +44,7 @@ pub fn check(root: &Path, platform: &Platform, problems: &mut Vec<String>) -> Re
             continue;
         }
         let path = root.join(&name);
-        let meta = path.symlink_metadata()?;
+        let meta = path.symlink_metadata().map_err(at(&path))?;
         let shown = name.display();
         let mut problem = |text: String| problems.push(format!("{shown}: {text}"));
         let Some(depth) = split(name.as_os_str().as_encoded_bytes(), false).map(|p| p.len() - 1)
@@ -57,8 +59,9 @@ pub fn check(root: &Path, platform: &Platform, problems: &mut Vec<String>) -> Re
             ));
         }
         let kind = meta.file_type();
+        let mut link = None;
         if kind.is_symlink() {
-            let target = fs::read_link(&path)?;
+            let target = fs::read_link(&path).map_err(at(&path))?;
             if !stays_inside(target.as_os_str().as_encoded_bytes(), depth) {
                 problem(format!(
                     "it links to {}, but a link must be relative and stay in the release",
@@ -69,9 +72,11 @@ pub fn check(root: &Path, platform: &Platform, problems: &mut Vec<String>) -> Re
                     "it links to {}, which is not there",
                     target.display()
                 ));
+            } else {
+                link = Some(leads_to(root, &path, &target).map_err(at(&path))?);
             }
         } else if kind.is_file() {
-            check_file(&path, &meta, machine, &mut problem)?;
+            check_file(&path, &meta, machine, &mut problem).map_err(at(&path))?;
         } else if !kind.is_dir() {
             problem("only files, directories and symbolic links can be in a release".into());
         }
@@ -79,9 +84,21 @@ pub fn check(root: &Path, platform: &Platform, problems: &mut Vec<String>) -> Re
             path: shown.to_string(),
             is_dir: kind.is_dir(),
             is_program: kind.is_file() && meta.permissions().mode() & 0o100 != 0,
+            link,
         });
     }
     Ok(entries)
+}
+
+/// The entry that a link leads to, which may be another link.
+fn leads_to(root: &Path, link: &Path, target: &Path) -> io::Result<PathBuf> {
+    let next = link.with_file_name(target);
+    let found = match (next.parent(), next.file_name()) {
+        (Some(dir), Some(name)) => dir.canonicalize()?.join(name),
+        _ => next.canonicalize()?,
+    };
+    let inside = found.strip_prefix(root.canonicalize()?);
+    inside.map(Path::to_owned).map_err(io::Error::other)
 }
 
 fn check_file(
@@ -114,11 +131,12 @@ fn check_file(
             ));
         }
     }
-    if let Some(found) = elf(&start)
-        && found.1 != EM_BPF
-        && machine.is_some_and(|expected| found != expected)
-    {
+    let program = elf(&start).filter(|found| found.1 != EM_BPF);
+    if program.is_some_and(|found| machine.is_some_and(|expected| found != expected)) {
         problem("it is a program for another kind of processor".into());
+    }
+    if (program.is_some() || start.starts_with(b"#!")) && mode & 0o100 == 0 {
+        problem("it is a program, but it cannot be executed".into());
     }
     Ok(())
 }
@@ -157,6 +175,10 @@ mod tests {
         header
     }
 
+    fn runnable(path: &Path) {
+        fs::set_permissions(path, PermissionsExt::from_mode(0o755)).unwrap();
+    }
+
     /// The problems of a tree with this in it.
     fn problems(platform: &str, fill: impl FnOnce(&Path)) -> Vec<String> {
         let temp = tempfile::tempdir().unwrap();
@@ -184,6 +206,9 @@ mod tests {
             fs::write(tree.join("usr/sh"), "#! /bin/sh -\n").unwrap();
             fs::write(tree.join("usr/kernel.o"), program(2, 247)).unwrap();
             fs::write(tree.join("usr/program"), program(2, 62)).unwrap();
+            for name in ["run", "sh", "program"] {
+                runnable(&tree.join("usr").join(name));
+            }
             fs::write(tree.join("empty"), "").unwrap();
             symlink("../usr/run", tree.join("usr/link")).unwrap();
         };
@@ -220,6 +245,45 @@ mod tests {
     }
 
     #[test]
+    fn links_tell_where_they_lead() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::create_dir_all(root.join("usr/dir")).unwrap();
+        fs::write(root.join("usr/dir/file"), "").unwrap();
+        for (name, target) in [
+            ("usr/a", "dir/file"),
+            ("usr/b", "a"),
+            ("usr/dir/c", "../dir"),
+            ("usr/dir/d", ".."),
+            ("usr/e", "dir"),
+            ("usr/f", "e/file"),
+            ("usr/g", ".."),
+        ] {
+            symlink(target, root.join(name)).unwrap();
+        }
+        let platform = "linux/amd64".to_owned().try_into().unwrap();
+        let mut problems = Vec::new();
+        let entries = check(root, &platform, &mut problems).unwrap();
+        assert_eq!(problems, [""; 0]);
+        let found: Vec<_> = entries
+            .iter()
+            .filter_map(|e| Some((e.path.as_str(), e.link.as_ref()?.to_str()?)))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("usr/a", "usr/dir/file"),
+                ("usr/b", "usr/a"),
+                ("usr/dir/c", "usr/dir"),
+                ("usr/dir/d", "usr"),
+                ("usr/e", "usr/dir"),
+                ("usr/f", "usr/dir/file"),
+                ("usr/g", ""),
+            ]
+        );
+    }
+
+    #[test]
     fn what_a_release_cannot_hold_is_refused() {
         for mode in [0o4755, 0o2755, 0o1755] {
             refused("setuid", |tree| {
@@ -243,7 +307,13 @@ mod tests {
         });
         refused("\"/opt/netdata/bin/bash\"", |tree| {
             fs::write(tree.join("usr/x"), "#!/opt/netdata/bin/bash\n").unwrap();
+            runnable(&tree.join("usr/x"));
         });
+        for program in [program(2, 62), b"#!/bin/sh\n".to_vec()] {
+            refused("cannot be executed", |tree| {
+                fs::write(tree.join("usr/x"), program).unwrap();
+            });
+        }
     }
 
     #[test]
@@ -272,6 +342,7 @@ mod tests {
                 let own = kinds.contains(&(platform, class, machine));
                 let found = problems(platform, |tree| {
                     fs::write(tree.join("usr/x"), program(class, machine)).unwrap();
+                    runnable(&tree.join("usr/x"));
                 });
                 assert_eq!(found.is_empty(), own, "{platform} {machine}: {found:?}");
             }

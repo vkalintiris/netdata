@@ -386,7 +386,8 @@ fn what_a_build_as_root_leaves_is_refused(_: &Context, temp: &Path) {
     fs::write(&foreign, "").unwrap();
     let archive = |out: &str| {
         let platform = "linux/amd64".to_owned().try_into().unwrap();
-        let version = "v2.14.0".parse().unwrap();
+        let commit = "0".repeat(40);
+        let version = ("v2.14.0".parse().unwrap(), &commit[..]);
         let out = temp.join(out);
         steps::archive(&tree, &platform, version, &definition, 1, 1, &out)
     };

@@ -60,8 +60,9 @@
 use crate::digest::Digest;
 use crate::document::{self, Artifact, Document, DocumentError, Essentials, Origin};
 use crate::files::{self, FileChange, Files};
-use crate::layout::{Layout, LayoutError};
+use crate::layout::{Layout, LayoutError, SignedDocument};
 use crate::release::{Release, ReleaseId, Selection, complete};
+use crate::signature::MAX_SIZE as MAX_SIGNATURE_SIZE;
 use crate::sys::{self, DIR_MODE, Dir, IoError, Kind, Space};
 use crate::unpack::{UnpackError, unpack};
 use crate::version::{Build, Refused, Version, Wanted, admit};
@@ -472,6 +473,20 @@ impl Store {
         let dir = release_dir(&self.root, id)?;
         let data = read_in_release(&dir, DOCUMENT, document::MAX_SIZE)?;
         Document::parse(&data, self.manager).map_err(|e| document_error(dir.join(DOCUMENT), e))
+    }
+
+    /// An installed release as it was signed, to change its components without fetching the document again. It counts as
+    /// verified, also when the signature has expired since: see "Changes from outside" in the documentation of this module.
+    ///
+    /// An older manager may not know all that the document asks for. That is an error here, while [`Store::active`] still
+    /// starts the release.
+    pub fn release(&self, id: &ReleaseId) -> Result<Release> {
+        let dir = release_dir(&self.root, id)?;
+        let signed = SignedDocument {
+            document: read_in_release(&dir, DOCUMENT, document::MAX_SIZE)?,
+            signature: read_in_release(&dir, SIGNATURE, MAX_SIGNATURE_SIZE)?,
+        };
+        Release::installed(signed, self.manager).map_err(|e| document_error(dir.join(DOCUMENT), e))
     }
 
     pub fn releases(&self) -> Result<BTreeSet<ReleaseId>> {
@@ -992,7 +1007,7 @@ fn changes(dir: &Dir) -> Result<Vec<FileChange>> {
     Ok(list.changes(&dir.dir(TREE)?)?)
 }
 
-enum MergeError {
+pub(crate) enum MergeError {
     Io(IoError),
     Conflict(PathBuf),
 }
@@ -1005,7 +1020,7 @@ impl From<IoError> for MergeError {
 
 /// Gives the files and links of a component a second name in the tree of a release. Only directories may be there
 /// already.
-fn merge(from: &Dir, to: &Dir, at: &Path) -> std::result::Result<(), MergeError> {
+pub(crate) fn merge(from: &Dir, to: &Dir, at: &Path) -> std::result::Result<(), MergeError> {
     for name in from.entries()? {
         let name: &OsStr = &name;
         let conflict = || MergeError::Conflict(at.join(name));

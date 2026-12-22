@@ -34,7 +34,7 @@ run() {
   shift
   local from=$1
   shift
-  docker run --init --name "${name}" --network=none --memory=1g --tmpfs /work:exec,mode=0755 \
+  docker run --init --name "${name}" --network=none --memory=1g --pids-limit=200 --tmpfs /work:exec,mode=0755 \
     -v "${test_binary}:/privileged:ro" "${docker_args[@]}" "${from}" /privileged "$@" &
   # In the background, so a signal runs the trap at once.
   wait $!

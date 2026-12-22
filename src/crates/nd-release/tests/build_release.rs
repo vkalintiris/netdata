@@ -9,7 +9,9 @@
 //!   --test build_release -- --ignored --nocapture
 //! ```
 
+use nd_release::builder::Builder;
 use nd_release::*;
+use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -117,17 +119,35 @@ fn refused(command: &mut Command, reason: &str) {
     assert!(error.contains(reason), "{error}");
 }
 
+const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+
 fn archive(definition: &Path, tree: &Path, platform: &str, version: &str, out: &Path) -> Command {
     let mut command = command(&["archive", "--platform", platform, "--version", version]);
+    command.args(["--commit", COMMIT]);
     command.arg("--components").arg(definition);
     command.arg("--tree").arg(tree).arg("--out").arg(out);
     command
 }
 
-fn combine(definition: &Path, created: u64, platforms: &[&Path], out: &Path) -> Command {
+/// Of the list as it is now. What builds report is another matter: see `only_what_builds_reported_is_taken`.
+fn digest(dir: &Path) -> String {
+    Digest::of(&fs::read(dir.join("platform.json")).unwrap()).to_string()
+}
+
+/// Without what tells whether this is the first release.
+fn combine_next(definition: &Path, created: u64, platforms: &[&Path], out: &Path) -> Command {
     let mut command = command(&["combine", "--created", &created.to_string()]);
     command.arg("--components").arg(definition);
+    for dir in platforms {
+        command.args(["--digest", &digest(dir)]);
+    }
     command.arg("--out").arg(out).args(platforms);
+    command
+}
+
+fn combine(definition: &Path, created: u64, platforms: &[&Path], out: &Path) -> Command {
+    let mut command = combine_next(definition, created, platforms, out);
+    command.arg("--first-release");
     command
 }
 
@@ -192,7 +212,7 @@ impl Small {
         let temp = tempfile::tempdir().unwrap();
         let definition = json!({
             "minimum_manager": "v2.14.0",
-            "oldest_rollback": "v2.14.0",
+            "oldest_rollback": "v2.12.1",
             "platforms": {
                 "linux/amd64": { "absent": [] },
                 "linux/arm/v6": { "absent": ["usr/plugins/ebpf"] },
@@ -256,6 +276,18 @@ impl Small {
         tree
     }
 
+    /// The names that are not there any more when a step has ended.
+    #[track_caller]
+    fn is_tidy(&self) {
+        for entry in fs::read_dir(self.temp.path()).unwrap() {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            assert!(
+                !name.ends_with(".new") && !name.ends_with(".check"),
+                "{name}"
+            );
+        }
+    }
+
     /// The archives of all platforms, in directories that start with this name.
     fn archives(&self, name: &str, version: &str) -> [PathBuf; 2] {
         [0, 1].map(|i| {
@@ -294,23 +326,27 @@ fn journey(
         }
         let platforms: Vec<&Path> = platforms.iter().map(PathBuf::as_path).collect();
         let document = temp.join(format!("{version}.json"));
-        let mut step = combine(
-            definition,
-            1_800_000_000 + number as u64,
-            &platforms,
-            &document,
-        );
+        let created = 1_800_000_000 + number as u64;
+        let mut step = combine_next(definition, created, &platforms, &document);
+        if number == 0 {
+            step.arg("--first-release");
+        } else {
+            let before = temp.join(format!("{}.json", versions[0].0));
+            step.arg("--previous").arg(before);
+            step.arg("--previous-components").arg(definition);
+        }
         if partial {
             step.arg("--partial");
         }
+        let start = Instant::now();
         run(&mut step);
+        clock("combine", start);
         let signature = gpg.sign(&document);
         let (layout, file) = (temp.join(version), temp.join(format!("{version}.tar")));
         let start = Instant::now();
         let mut step = finish(&gpg, &document, &signature, &platforms, &layout);
         run(step.arg("--archive").arg(&file));
         clock("finish", start);
-        assert!(!temp.join(format!("{version}.check")).exists());
         println!("{version}: {} bytes", file.metadata().unwrap().len());
     }
 
@@ -370,6 +406,7 @@ fn a_release_is_built_installed_updated_and_rolled_back() {
     };
     let versions = [("v2.14.0", trees("one")), ("v2.14.1", trees("two"))];
     journey(&small.definition, small.temp.path(), versions, false, &[]);
+    small.is_tidy();
 }
 
 #[test]
@@ -470,7 +507,12 @@ fn the_document_says_what_the_definition_says() {
     assert_eq!(document["channel"], "nightly");
     assert_eq!(document["created"], 7);
     assert_eq!(document["minimum_manager"], "v2.13.0-1-nightly");
+    assert_eq!(document["oldest_rollback"], "v2.12.1");
+    let definition = Digest::of(&fs::read(&small.definition).unwrap()).to_string();
+    let annotations = json!({ "commit": COMMIT, "components": definition });
+    assert_eq!(document["annotations"], annotations);
     let ebpf = &document["components"]["ebpf"];
+    assert_eq!(ebpf["description"], "eBPF");
     assert_eq!(
         ebpf["install"],
         json!({ "detected": [{ "path": "/sys/kernel/btf/vmlinux" }] })
@@ -527,7 +569,23 @@ fn a_bad_tree_leaves_nothing_behind() {
     assert_eq!(error.lines().count(), 5, "{error}");
     fs::remove_file(tree.join("usr/lib/netdata/nd-manager/policy.json")).unwrap();
     refused(&mut archive(PLATFORMS[0]), "policy.json: No such file");
+    let missing = small.path("nowhere");
+    let mut step = self::archive(&small.definition, &missing, PLATFORMS[0], "v2.14.0", &out);
+    refused(&mut step, "nowhere: No such file");
+    for commit in ["HEAD", "0123456"] {
+        let mut step = command(&[
+            "archive",
+            "--platform",
+            PLATFORMS[0],
+            "--version",
+            "v2.14.0",
+        ]);
+        step.args(["--commit", commit]).arg("--tree").arg(&tree);
+        step.arg("--components").arg(&small.definition);
+        refused(step.arg("--out").arg(&out), "not the full hash");
+    }
     assert!(!out.exists());
+    small.is_tidy();
 
     fs::create_dir(&out).unwrap();
     let whole = small.tree("whole", PLATFORMS[0]);
@@ -574,6 +632,33 @@ fn archives_that_do_not_belong_together_are_refused() {
         "policy for nd-manager differs",
     );
 
+    let edited = |change: &dyn Fn(&mut Value)| {
+        let path = small.path("edited");
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir(&path).unwrap();
+        for entry in fs::read_dir(&arm).unwrap() {
+            let file = entry.unwrap();
+            fs::copy(file.path(), path.join(file.file_name())).unwrap();
+        }
+        edit(&path.join("platform.json"), change);
+        path
+    };
+    let other = edited(&|list| list["commit"] = json!("f".repeat(40)));
+    refused(&mut combine(&[&amd64, &other]), "it was built from ffff");
+    let other = edited(&|list| list["platform"] = json!("linux/386"));
+    refused(
+        &mut combine(&[&amd64, &arm, &other]),
+        "the definition has no platform linux/386",
+    );
+    // More than any file can have, which must not be reserved or overflow.
+    for field in ["size", "unpacked_size", "entries"] {
+        let other = edited(&|list| list["components"]["data"][field] = json!(u64::MAX));
+        refused(
+            &mut combine(&[&amd64, &other]),
+            &format!("{field} is not between"),
+        );
+    }
+
     let list = fs::read_to_string(arm.join("platform.json")).unwrap();
     let mut changed: Value = serde_json::from_str(&list).unwrap();
     changed["components"]
@@ -596,9 +681,11 @@ fn archives_that_do_not_belong_together_are_refused() {
     }
     fs::write(arm.join("data.tar.zst"), data).unwrap();
     assert!(!out.exists());
+    small.is_tidy();
     run(&mut combine(&[&amd64, &arm]));
     refused(&mut combine(&[&amd64, &arm]), "exists already");
 
+    fs::remove_file(&out).unwrap();
     let definition = fs::read_to_string(&small.definition).unwrap();
     fs::write(&small.definition, definition + "\n").unwrap();
     refused(&mut combine(&[&amd64, &arm]), "another definition");
@@ -650,6 +737,7 @@ fn only_what_clients_accept_is_finished() {
         &mut finish(&gpg, &document, &signature, &[&amd64], &out),
         "archives of linux/arm/v6",
     );
+    small.is_tidy();
     let archive = arm.join("agent.tar.zst");
     let data = fs::read(&archive).unwrap();
     fs::write(&archive, [&data[..], b"x"].concat()).unwrap();
@@ -661,8 +749,23 @@ fn only_what_clients_accept_is_finished() {
         with(&signature).arg("--archive").arg(&file),
         "exists already",
     );
+    for place in [out.join("x.tar"), small.path("out.new/x.tar")] {
+        refused(
+            with(&signature).arg("--archive").arg(place),
+            "outside of the layout",
+        );
+    }
     assert!(!out.exists());
-    run(&mut with(&signature));
+    small.is_tidy();
+    let mut slash = out.clone().into_os_string();
+    slash.push("/");
+    run(&mut finish(
+        &gpg,
+        &document,
+        &signature,
+        &both,
+        Path::new(&slash),
+    ));
     refused(&mut with(&signature), "exists already");
     assert!(out.join("index.json").exists());
 }
@@ -686,39 +789,319 @@ fn a_test_can_do_without_a_platform() {
     run(&mut with(&[&arm]));
 }
 
-/// The archives are what the document says, and still nobody could install them.
+/// Replaces the archive of a component with one of this tree, and the list tells so.
+fn replace(small: &Small, dir: &Path, name: &str, tree: &Path) {
+    let layout = small.path("replace");
+    let _ = fs::remove_dir_all(&layout);
+    let mut builder = Builder::new(&layout).unwrap();
+    let platform = PLATFORMS[0].to_owned().try_into().unwrap();
+    let artifact = builder.component(name, &platform, tree).unwrap();
+    let blob = layout.join("blobs/sha256").join(artifact.digest.hex());
+    fs::copy(blob, dir.join(name).with_extension("tar.zst")).unwrap();
+    edit(&dir.join("platform.json"), |list| {
+        list["components"][name] = serde_json::to_value(&artifact).unwrap();
+    });
+}
+
+/// Changes a file of the program. The policy in it stays as it is, byte for byte.
+fn edit(file: &Path, change: impl FnOnce(&mut Value)) {
+    type Fields = BTreeMap<String, Box<RawValue>>;
+    let mut fields: Fields = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+    let policy = fields.remove("policy").unwrap();
+    let mut value = serde_json::to_value(&fields).unwrap();
+    change(&mut value);
+    let mut fields: Fields = serde_json::from_str(&value.to_string()).unwrap();
+    fields.insert("policy".into(), policy);
+    fs::write(file, serde_json::to_vec_pretty(&fields).unwrap()).unwrap();
+}
+
+/// A list with the right digests can lie about everything else.
+#[test]
+fn the_contents_of_archives_are_checked() {
+    const POLICY: &str = "usr/lib/netdata/nd-manager/policy.json";
+    let small = Small::new();
+    let whole = small.tree("whole", PLATFORMS[0]);
+    let policy = fs::read(whole.join(POLICY)).unwrap();
+    let out = small.path("release.json");
+    // The component, what its archive has instead, and what is wrong with that.
+    type Fill<'a> = &'a dyn Fn(&Path);
+    let cases: [(&str, Fill, &str); 10] = [
+        (
+            "data",
+            &|t| write(t, "usr/data/a", ARM, 0o755),
+            "usr/data/a: it is a program for another",
+        ),
+        (
+            "data",
+            &|t| write(t, "usr/data/a", "#!/bin/sh", 0o644),
+            "usr/data/a: it is a program, but",
+        ),
+        (
+            "data",
+            &|t| write(t, "usr/new", "", 0o644),
+            "usr/new: it belongs to no component",
+        ),
+        (
+            "data",
+            &|t| write(t, "etc/x", "", 0o644),
+            "etc/: configuration and state",
+        ),
+        (
+            "data",
+            &|t| fs::create_dir_all(t.join("usr/data")).unwrap(),
+            "usr/data/: it is missing",
+        ),
+        (
+            "data",
+            &|t| write(t, "usr/sbin/agent", "", 0o755),
+            "usr/sbin/agent is in another component too",
+        ),
+        (
+            "agent",
+            &|t| {
+                write(t, POLICY, &policy, 0o644);
+                write(t, "usr/sbin/agent", "", 0o644);
+                symlink("agent", t.join("usr/sbin/link")).unwrap();
+            },
+            "usr/sbin/agent: the policy starts it as agent, but it cannot be executed",
+        ),
+        (
+            "agent",
+            &|t| {
+                write(t, POLICY, r#"{"programs":{}}"#, 0o644);
+                write(t, "usr/sbin/agent", "", 0o755);
+                symlink("agent", t.join("usr/sbin/link")).unwrap();
+            },
+            "platform.json has another policy",
+        ),
+        (
+            "agent",
+            &|t| {
+                write(t, POLICY, &policy, 0o644);
+                write(t, "usr/sbin/agent", "", 0o755);
+            },
+            "usr/sbin/link: it is missing",
+        ),
+        (
+            "ebpf",
+            &|t| {
+                write(t, "usr/plugins/ebpf", "", 0o755);
+                write(t, "usr/data/other", "", 0o644);
+            },
+            "usr/data: ebpf has it, but it belongs to another component",
+        ),
+    ];
+    for (number, (name, fill, reason)) in cases.into_iter().enumerate() {
+        let [amd64, arm] = small.archives(&format!("a{number}"), "v2.14.0");
+        let tree = small.path(&format!("instead{number}"));
+        fs::create_dir(&tree).unwrap();
+        fill(&tree);
+        replace(&small, &amd64, name, &tree);
+        let mut step = combine(&small.definition, 1, &[&amd64, &arm], &out);
+        refused(&mut step, reason);
+        assert!(!out.exists());
+        small.is_tidy();
+    }
+
+    let [amd64, arm] = small.archives("b", "v2.14.0");
+    fs::write(amd64.join("data.tar.zst"), "no archive").unwrap();
+    edit(&amd64.join("platform.json"), |list| {
+        let data = &mut list["components"]["data"];
+        data["digest"] = json!(Digest::of(b"no archive"));
+        data["size"] = json!(10);
+    });
+    let mut step = combine(&small.definition, 1, &[&amd64, &arm], &out);
+    refused(&mut step, "cannot be decompressed");
+    small.is_tidy();
+}
+
+/// The start of a program for 64-bit ARM.
+const ARM: &[u8] = b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0\x02\0\xb7\0";
+
+/// The archives of the wrong build look the same in every other way.
+#[test]
+fn only_what_builds_reported_is_taken() {
+    let small = Small::new();
+    let mut made = Vec::new();
+    for name in ["one", "two"] {
+        let mut reported = Vec::new();
+        let dirs = [0, 1].map(|i| {
+            let tree = small.tree(&format!("{name}-tree{i}"), PLATFORMS[i]);
+            let out = small.path(&format!("{name}{i}"));
+            let mut step = archive(&small.definition, &tree, PLATFORMS[i], "v2.14.0", &out);
+            let output = step.output().unwrap();
+            let summary = String::from_utf8(output.stderr).unwrap();
+            let line = format!("{} data: 5 files and directories, ", PLATFORMS[i]);
+            assert!(summary.contains(&line), "{summary}");
+            // Alone on this channel, for a script.
+            let digest = String::from_utf8(output.stdout).unwrap();
+            reported.push(digest.trim_end().to_owned());
+            out
+        });
+        made.push((dirs, reported));
+    }
+    let combine = |dirs: [&Path; 2], digests: &[&String]| {
+        let mut step = command(&["combine", "--first-release", "--created", "1"]);
+        step.arg("--components").arg(&small.definition);
+        for digest in digests {
+            step.args(["--digest", digest]);
+        }
+        step.arg("--out").arg(small.path("release.json")).args(dirs);
+        step
+    };
+    let (dirs, digests) = &made[0];
+    let (others, _) = &made[1];
+    let both = [dirs[0].as_path(), dirs[1].as_path()];
+    let all = [&digests[0], &digests[1]];
+    for mut step in [
+        combine([&dirs[0], &others[1]], &all),
+        combine(both, &all[..1]),
+        combine(both, &[]),
+    ] {
+        refused(&mut step, "which no build has reported");
+    }
+    let third = Digest::of(b"").to_string();
+    refused(
+        &mut combine(both, &[all[0], all[1], &third]),
+        "no directory has the platform.json with the digest",
+    );
+    // Even a test that names digests means them.
+    refused(
+        combine(both, &all[..1]).arg("--partial"),
+        "which no build has reported",
+    );
+    run(&mut combine(both, &all));
+}
+
+#[test]
+fn the_release_before_is_compared() {
+    let small = Small::new();
+    let first = small.path("first.json");
+    let archives = small.archives("a", "v2.14.0");
+    let dirs = archives.each_ref().map(PathBuf::as_path);
+    let mut step = combine_next(&small.definition, 5, &dirs, &first);
+    let output = step.output().unwrap();
+    assert_eq!(output.status.code(), Some(2), "it must be said");
+    run(step.arg("--first-release"));
+    let before = small.path("before.json");
+    fs::copy(&small.definition, &before).unwrap();
+
+    let next = |name: &str, version: &str, created: u64, definition: &Path| {
+        let archives = small.archives(name, version);
+        let dirs = archives.each_ref().map(PathBuf::as_path);
+        let out = small.path(&format!("{name}.json"));
+        let mut step = combine_next(&small.definition, created, &dirs, &out);
+        step.arg("--previous").arg(&first);
+        step.arg("--previous-components").arg(definition);
+        step
+    };
+    refused(&mut next("b", "v2.14.0", 5, &before), "which is not older");
+    run(&mut next("c", "v2.14.0", 6, &before));
+
+    // Half of the data gets a component of its own, and nobody thinks of those who have it.
+    let mut definition: Value = serde_json::from_slice(&fs::read(&before).unwrap()).unwrap();
+    definition["components"]["ebpf"]["replaces"] = json!([]);
+    definition["components"]["b"] =
+        json!({ "description": "B", "install": "default", "files": ["usr/data/b/c"] });
+    fs::write(&small.definition, definition.to_string()).unwrap();
+    let output = next("d", "v2.14.1", 1, &before).output().unwrap();
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains("ebpf: 'replaces' had bpf"), "{error}");
+    assert_eq!(error.lines().count(), 2, "{error}");
+
+    definition["components"]["ebpf"]["replaces"] = json!(["bpf"]);
+    fs::write(&small.definition, definition.to_string()).unwrap();
+    let output = next("e", "v2.14.1", 1, &before).output().unwrap();
+    let summary = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{summary}");
+    // One directory and one file less.
+    for line in [
+        "linux/amd64 data: 4 files and directories, 16000 bytes (-1 and -8)",
+        "linux/arm/v6 b: 4 files and directories, 8 bytes (new)",
+        "note: linux/amd64: usr/data/b/c: it moved from data to b, which must replace it",
+    ] {
+        assert!(summary.contains(line), "{line}: {summary}");
+    }
+
+    definition["components"]["agent"]["files"] =
+        json!(["usr/lib/netdata/nd-manager/policy.json", "usr/sbin/agent"]);
+    definition["components"]["data"]["files"] = json!(["usr/data/", "usr/sbin/link"]);
+    fs::write(&small.definition, definition.to_string()).unwrap();
+    refused(
+        &mut next("g", "v2.14.1", 1, &before),
+        "linux/amd64: usr/sbin/link: it moved from agent to data, which must be 'required'",
+    );
+
+    refused(
+        &mut next("f", "v2.14.1", 1, &small.definition),
+        &format!("take the one of commit {COMMIT}"),
+    );
+}
+
+/// What `combine` checks could still be wrong in what `finish` made of it, so it installs that, on every platform.
 #[test]
 fn the_result_is_read_back() {
     let small = Small::new();
     let gpg = Gpg::new();
-    let [amd64, arm] = small.archives("a", "v2.14.0");
-    // The program 'agent' is in two components.
-    let archive = |name: &str| amd64.join(name).with_extension("tar.zst");
-    fs::copy(archive("agent"), archive("ebpf")).unwrap();
-    for dir in [&amd64, &arm] {
-        let list = dir.join("platform.json");
-        let mut changed: Value = serde_json::from_slice(&fs::read(&list).unwrap()).unwrap();
-        let components = &mut changed["components"];
-        if let Some(ebpf) = components.get("ebpf") {
-            assert_ne!(ebpf, &components["agent"]);
-            components["ebpf"] = components["agent"].clone();
-        }
-        fs::write(&list, changed.to_string()).unwrap();
+    for (i, platform) in PLATFORMS.iter().enumerate() {
+        let dirs = small.archives(&format!("a{i}"), "v2.14.0");
+        let both = dirs.each_ref().map(PathBuf::as_path);
+        let document = small.path(&format!("release{i}.json"));
+        run(&mut combine(&small.definition, 1, &both, &document));
+        // The program 'agent' is in two components.
+        let tree = small.path(&format!("twice{i}"));
+        write(&tree, "usr/sbin/agent", "", 0o755);
+        replace(&small, &dirs[i], "data", &tree);
+        let list: Value =
+            serde_json::from_slice(&fs::read(dirs[i].join("platform.json")).unwrap()).unwrap();
+        edit(&document, |d| {
+            d["components"]["data"]["platforms"][platform] = list["components"]["data"].clone();
+        });
+        // Its order of keys is not that of the program.
+        let text: Document = serde_json::from_slice(&fs::read(&document).unwrap()).unwrap();
+        fs::write(&document, serde_json::to_vec_pretty(&text).unwrap()).unwrap();
+        let signature = gpg.sign(&document);
+        let out = small.path("out");
+        refused(
+            &mut finish(&gpg, &document, &signature, &both, &out),
+            "cannot be installed",
+        );
+        assert!(!out.exists());
+        small.is_tidy();
     }
-    let document = small.path("release.json");
+}
+
+/// gpg takes a subkey if there is one, and clients only take the primary key.
+#[test]
+fn a_key_with_subkeys_can_sign() {
+    let small = Small::new();
+    let gpg = Gpg::new();
+    gpg.run(&[
+        "--quick-add-key",
+        &gpg.fingerprint,
+        "rsa3072",
+        "sign",
+        "never",
+    ]);
+    fs::write(gpg.public(), gpg.run(&["--armor", "--export"])).unwrap();
+    let [amd64, arm] = small.archives("a", "v2.14.0");
+    let (document, out) = (small.path("release.json"), small.path("out"));
     run(&mut combine(
         &small.definition,
         1,
         &[&amd64, &arm],
         &document,
     ));
-    let signature = gpg.sign(&document);
-    let out = small.path("out");
+    let finish = |signature: &Path| finish(&gpg, &document, signature, &[&amd64, &arm], &out);
     refused(
-        &mut finish(&gpg, &document, &signature, &[&amd64, &arm], &out),
-        "cannot be installed",
+        &mut finish(&gpg.sign(&document)),
+        "--local-user 'FINGERPRINT!'",
     );
-    assert!(!out.exists() && !small.path("out.check").exists());
+    let signature = small.path("primary.sig");
+    let user = format!("{}!", gpg.fingerprint);
+    let (to, from) = (signature.to_str().unwrap(), document.to_str().unwrap());
+    gpg.run(&["--local-user", &user, "--output", to, "--detach-sign", from]);
+    run(&mut finish(&signature));
 }
 
 #[test]

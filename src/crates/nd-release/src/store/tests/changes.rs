@@ -386,3 +386,48 @@ fn a_crash_while_components_change() {
     );
     assert!(steps > 1, "{steps}");
 }
+
+/// The layout has only what the change needs, and the document comes from the store.
+#[test]
+fn a_component_is_added_without_the_document() {
+    let two = &HISTORY[1];
+    let temp = installed(&["docker"]);
+    let mut store = open(temp.path());
+    two.update(&mut store, &["docker"], UPDATE).unwrap();
+    let id = store.active().unwrap().unwrap().id;
+    let file = |name: &str| temp.path().join("releases").join(id.as_str()).join(name);
+
+    // Whatever became of the signature: it was good when the release was installed.
+    fs::write(file("release.sig"), "expired").unwrap();
+    let release = store.release(&id).unwrap();
+    assert_eq!(release.signed.document, two.release.signed.document);
+    assert_eq!(release.signed.signature, b"expired");
+    let chosen = set(&["docker", "snmp"]);
+    let selection = release.select(&chosen, &amd64()).unwrap();
+    let added = store.install(&release, &selection, &two.layout).unwrap();
+    store.activate(&added, &chosen, UPDATE).unwrap();
+    assert_eq!(active_in(&store), two.active(&["docker", "snmp"]));
+    drop(store);
+
+    let old = Store::open(temp.path(), "v2.0.0".parse().unwrap()).unwrap();
+    assert!(matches!(
+        old.release(&id),
+        Err(StoreError::Document {
+            source: DocumentError::ManagerTooOld { .. },
+            ..
+        })
+    ));
+    drop(old);
+    let store = open(temp.path());
+    for name in ["release.sig", "release.json"] {
+        fs::remove_file(file(name)).unwrap();
+        assert!(matches!(
+            store.release(&id),
+            Err(StoreError::DamagedRelease { path, .. }) if path == file(name)
+        ));
+    }
+    assert!(matches!(
+        store.release(&HISTORY[0].id(&["perl"])),
+        Err(StoreError::NotInstalled(_))
+    ));
+}

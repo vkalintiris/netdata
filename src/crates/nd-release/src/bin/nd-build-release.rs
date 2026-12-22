@@ -5,9 +5,10 @@
 //! packaging/oci/README.md describes how to run it.
 
 use clap::{Args, Parser, Subcommand};
-use nd_release::builder::steps::{self, Signature};
+use nd_release::builder::steps::{self, Expected, Signature};
 use nd_release::builder::{BuildError, LEVEL};
-use nd_release::{Platform, Version};
+use nd_release::{Digest, Platform, Version};
+use std::num::NonZero;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -20,7 +21,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Step {
-    /// Make the archives of one platform from a built tree
+    /// Make the archives of one platform from a built tree. Prints the digest that 'combine' asks for
     Archive {
         /// The tree, with everything where a release has it
         #[arg(long)]
@@ -31,6 +32,9 @@ enum Step {
         /// Such as v2.14.0 or v2.14.0-12-nightly
         #[arg(long)]
         version: Version,
+        /// What the tree was built from, as the full hash
+        #[arg(long)]
+        commit: String,
         /// The definition of the components
         #[arg(long, default_value = "packaging/oci/components.json")]
         components: PathBuf,
@@ -52,10 +56,18 @@ enum Step {
         /// The definition of the components
         #[arg(long, default_value = "packaging/oci/components.json")]
         components: PathBuf,
-        /// Accept that platforms are missing: for tests, not for users
+        /// The digest that 'archive' printed, once for each platform. Take them from the jobs and not from the files
+        #[arg(long = "digest")]
+        digests: Vec<Digest>,
+        #[command(flatten)]
+        previous: PreviousArgs,
+        /// The definition of the components that the release before was made with
+        #[arg(long, requires = "previous")]
+        previous_components: Option<PathBuf>,
+        /// Accept that platforms are missing, or their digests: for tests, not for users
         #[arg(long)]
         partial: bool,
-        /// A new file for the document, to be signed with: gpg --detach-sign
+        /// A new file for the document, to be signed with: gpg --local-user 'FINGERPRINT!' --detach-sign
         #[arg(long)]
         out: PathBuf,
         /// The directories that 'archive' made
@@ -89,6 +101,17 @@ enum Step {
 
 #[derive(Args)]
 #[group(required = true, multiple = false)]
+struct PreviousArgs {
+    /// The document of the release before this one
+    #[arg(long, requires = "previous_components")]
+    previous: Option<PathBuf>,
+    /// There is no release before this one
+    #[arg(long)]
+    first_release: bool,
+}
+
+#[derive(Args)]
+#[group(required = true, multiple = false)]
 struct SignatureArgs {
     /// The signature that gpg --detach-sign made of the document
     #[arg(long)]
@@ -114,6 +137,7 @@ fn run(step: Step) -> Result<(), BuildError> {
             tree,
             platform,
             version,
+            commit,
             components,
             level,
             jobs,
@@ -121,17 +145,34 @@ fn run(step: Step) -> Result<(), BuildError> {
         } => {
             let jobs = match jobs {
                 Some(jobs) => jobs,
-                None => std::thread::available_parallelism()?.get(),
+                None => std::thread::available_parallelism().map_or(1, NonZero::get),
             };
-            steps::archive(&tree, &platform, version, &components, level, jobs, &out)
+            let made = (version, commit.as_str());
+            let (digest, summary) =
+                steps::archive(&tree, &platform, made, &components, level, jobs, &out)?;
+            eprint!("{summary}");
+            println!("{digest}");
+            Ok(())
         }
         Step::Combine {
             created,
             components,
+            digests,
+            previous,
+            previous_components,
             partial,
             out,
             platforms,
-        } => steps::combine(&platforms, &components, created, partial, &out),
+        } => {
+            let expected = Expected {
+                lists: digests.into_iter().collect(),
+                previous: previous.previous.zip(previous_components),
+                partial,
+            };
+            let summary = steps::combine(&platforms, &components, created, &expected, &out)?;
+            eprint!("{summary}");
+            Ok(())
+        }
         Step::Finish {
             document,
             signature,

@@ -7,7 +7,8 @@
 //! [`Builder`] makes a release of any files. The build system uses it through the `steps` module and the program
 //! `nd-build-release`, which know what a release of Netdata consists of.
 
-mod definition;
+pub(crate) mod definition;
+pub(crate) mod history;
 pub mod steps;
 mod tree;
 
@@ -39,8 +40,6 @@ pub const LEVEL: i32 = 19;
 
 #[derive(Debug, thiserror::Error)]
 pub enum BuildError {
-    #[error(transparent)]
-    Io(#[from] io::Error),
     #[error("{}: {reason}", .path.display())]
     File { path: PathBuf, reason: String },
     #[error(transparent)]
@@ -70,6 +69,25 @@ fn list(problems: &[String]) -> String {
 
 type Result<T> = std::result::Result<T, BuildError>;
 
+/// Tells which file an error is about, which the system does not.
+fn at(path: &Path) -> impl FnOnce(io::Error) -> BuildError + '_ {
+    |e| BuildError::File {
+        path: path.to_owned(),
+        reason: e.to_string(),
+    }
+}
+
+fn write(path: &Path, data: &[u8]) -> Result<()> {
+    fs::write(path, data).map_err(at(path))
+}
+
+/// Reads a document as the oldest manager does that it is for.
+fn parse_document(data: &[u8]) -> Result<Document> {
+    let document: Document = serde_json::from_slice(data)
+        .map_err(|e| BuildError::Refused(format!("this is not a release document: {e}")))?;
+    Ok(Document::parse(data, document.minimum_manager)?)
+}
+
 /// Writes one release into a new OCI layout directory.
 pub struct Builder {
     root: PathBuf,
@@ -78,8 +96,12 @@ pub struct Builder {
 
 impl Builder {
     pub fn new(root: &Path) -> Result<Self> {
-        fs::create_dir_all(root.join("blobs/sha256"))?;
-        fs::write(root.join("oci-layout"), r#"{"imageLayoutVersion":"1.0.0"}"#)?;
+        let blobs = root.join("blobs/sha256");
+        fs::create_dir_all(&blobs).map_err(at(&blobs))?;
+        write(
+            &root.join("oci-layout"),
+            br#"{"imageLayoutVersion":"1.0.0"}"#,
+        )?;
         Ok(Builder {
             root: root.to_owned(),
             manifests: Vec::new(),
@@ -153,8 +175,10 @@ impl Builder {
             .schema_version(2u32)
             .manifests(vec![index])
             .build()?;
-        fs::write(self.root.join("index.json"), layout.to_string()?)?;
-        Ok(())
+        write(
+            &self.root.join("index.json"),
+            layout.to_string()?.as_bytes(),
+        )
     }
 
     fn manifest(&self, artifact_type: &str, layers: Vec<Descriptor>) -> Result<Descriptor> {
@@ -173,7 +197,7 @@ impl Builder {
 
     fn blob(&self, data: &[u8], media_type: MediaType) -> Result<Descriptor> {
         let digest = Digest::of(data);
-        fs::write(self.root.join("blobs/sha256").join(digest.hex()), data)?;
+        write(&self.root.join("blobs/sha256").join(digest.hex()), data)?;
         let digest: oci_spec::image::Digest = digest.to_string().parse()?;
         Ok(DescriptorBuilder::default()
             .media_type(media_type)
@@ -189,18 +213,22 @@ fn annotate(name: &str, value: &str) -> Option<HashMap<String, String>> {
 
 /// Packs a layout directory into one file, to carry it to a system without a network.
 pub fn export(layout: &Path, file: &Path) -> Result<()> {
-    let mut archive = tar::Builder::new(File::create(file)?);
-    for name in walk(layout)? {
+    // Before there is a file, which would be packed into itself if it were in the layout.
+    let names = walk(layout)?;
+    let mut archive = tar::Builder::new(File::create(file).map_err(at(file))?);
+    for name in names {
         let path = layout.join(&name);
         if path.is_file() {
             let mut header = header(&path, &name, EntryType::Regular)?;
-            header.set_size(path.metadata()?.len());
+            let size = path.metadata().map_err(at(&path))?.len();
+            header.set_size(size);
             header.set_cksum();
-            archive.append(&header, File::open(&path)?)?;
+            let data = File::open(&path).map_err(at(&path))?.take(size);
+            archive.append(&header, data).map_err(at(file))?;
         }
     }
-    archive.into_inner()?.sync_all()?;
-    Ok(())
+    let archive = archive.into_inner().map_err(at(file))?;
+    archive.sync_all().map_err(at(file))
 }
 
 /// Signs with a secret key that has no password.
@@ -221,13 +249,14 @@ pub fn sign(key: &SignedSecretKey, data: &[u8]) -> Result<Vec<u8>> {
 /// Packs these entries of a directory, which must be sorted. Returns the compressed archive, the size of its files, and
 /// the number of its entries.
 fn pack(tree: &Path, names: &[PathBuf], level: i32) -> Result<(Vec<u8>, u64, u64)> {
-    let mut encoder = zstd::Encoder::new(Vec::new(), level)?;
-    encoder.window_log(WINDOW_LOG)?;
+    let failed = |e| at(tree)(e);
+    let mut encoder = zstd::Encoder::new(Vec::new(), level).map_err(failed)?;
+    encoder.window_log(WINDOW_LOG).map_err(failed)?;
     let mut archive = tar::Builder::new(encoder);
     let mut size = 0;
     for name in names {
         let path = tree.join(name);
-        let meta = path.symlink_metadata()?;
+        let meta = path.symlink_metadata().map_err(at(&path))?;
         let refuse = |reason: &str| BuildError::File {
             path: path.clone(),
             reason: reason.into(),
@@ -236,14 +265,15 @@ fn pack(tree: &Path, names: &[PathBuf], level: i32) -> Result<(Vec<u8>, u64, u64
             let mut header = header(&path, name, EntryType::Directory)?;
             header.set_mode(0o755);
             header.set_cksum();
-            archive.append(&header, io::empty())?;
+            archive.append(&header, io::empty()).map_err(at(&path))?;
         } else if meta.is_symlink() {
+            let target = fs::read_link(&path).map_err(at(&path))?;
             let mut header = header(&path, name, EntryType::Symlink)?;
             header
-                .set_link_name_literal(fs::read_link(&path)?.as_os_str().as_encoded_bytes())
+                .set_link_name_literal(target.as_os_str().as_encoded_bytes())
                 .map_err(|e| refuse(&e.to_string()))?;
             header.set_cksum();
-            archive.append(&header, io::empty())?;
+            archive.append(&header, io::empty()).map_err(at(&path))?;
         } else if meta.is_file() {
             let mode = meta.permissions().mode();
             // Dropping these in silence would ship a program that does not work.
@@ -256,7 +286,8 @@ fn pack(tree: &Path, names: &[PathBuf], level: i32) -> Result<(Vec<u8>, u64, u64
             header.set_mode(if mode & 0o100 != 0 { 0o755 } else { 0o644 });
             header.set_size(meta.len());
             header.set_cksum();
-            archive.append(&header, File::open(&path)?.take(meta.len()))?;
+            let data = File::open(&path).map_err(at(&path))?.take(meta.len());
+            archive.append(&header, data).map_err(at(&path))?;
             size += meta.len();
         } else {
             return Err(refuse(
@@ -264,7 +295,8 @@ fn pack(tree: &Path, names: &[PathBuf], level: i32) -> Result<(Vec<u8>, u64, u64
             ));
         }
     }
-    let archive = archive.into_inner()?.finish()?;
+    let encoder = archive.into_inner().map_err(failed)?;
+    let archive = encoder.finish().map_err(failed)?;
     // An archive without contents is allowed, but a limit of zero is not.
     Ok((archive, size.max(1), names.len() as u64))
 }
@@ -285,14 +317,15 @@ fn header(path: &Path, name: &Path, kind: EntryType) -> Result<Header> {
 }
 
 /// Everything below a directory, sorted, so that directories come before what they hold.
-fn walk(root: &Path) -> io::Result<Vec<PathBuf>> {
+fn walk(root: &Path) -> Result<Vec<PathBuf>> {
     let mut found = Vec::new();
     let mut pending = vec![PathBuf::new()];
     while let Some(dir) = pending.pop() {
-        for entry in fs::read_dir(root.join(&dir))? {
-            let entry = entry?;
+        let path = root.join(&dir);
+        for entry in fs::read_dir(&path).map_err(at(&path))? {
+            let entry = entry.map_err(at(&path))?;
             let name = dir.join(entry.file_name());
-            if entry.file_type()?.is_dir() {
+            if entry.file_type().map_err(at(&entry.path()))?.is_dir() {
                 pending.push(name.clone());
             }
             found.push(name);
@@ -327,6 +360,58 @@ mod tests {
         let packed = pack(one.0.path());
         assert_eq!((packed.1, packed.2), (1, 3));
         assert_eq!(packed, pack(two.0.path()));
+        // Nor does it matter who made them.
+        let archive = zstd::decode_all(&packed.0[..]).unwrap();
+        for entry in tar::Archive::new(&archive[..]).entries().unwrap() {
+            let entry = entry.unwrap();
+            let header = entry.header();
+            let found = (header.uid().unwrap(), header.gid().unwrap(), header.mtime());
+            assert_eq!((found.0, found.1, found.2.unwrap()), (0, 0, 0));
+        }
+    }
+
+    /// The highest levels want more memory than clients allow.
+    #[test]
+    fn every_level_fits_into_the_window() {
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(temp.path().join("file"), "x").unwrap();
+        let (archive, unpacked_size, entries) =
+            pack(temp.path(), &walk(temp.path()).unwrap(), 20).unwrap();
+        let artifact = Artifact {
+            digest: Digest::of(&archive),
+            size: archive.len() as u64,
+            unpacked_size,
+            entries,
+        };
+        let into = tempfile::tempdir().unwrap();
+        let dir = crate::sys::Dir::open(into.path()).unwrap();
+        crate::unpack::unpack(&archive[..], &artifact, &dir, &mut io::sink()).unwrap();
+    }
+
+    #[test]
+    fn a_layout_is_not_packed_into_itself() {
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(temp.path().join("file"), "x").unwrap();
+        let file = temp.path().join("layout.tar");
+        export(temp.path(), &file).unwrap();
+        let archive = fs::read(&file).unwrap();
+        let mut archive = tar::Archive::new(&archive[..]);
+        assert_eq!(archive.entries().unwrap().count(), 1);
+    }
+
+    #[test]
+    fn errors_name_the_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let missing = temp.path().join("missing");
+        let errors = [
+            walk(&missing).unwrap_err(),
+            pack(temp.path(), &["missing".into()], 1).unwrap_err(),
+            export(&missing, &temp.path().join("x")).unwrap_err(),
+            export(temp.path(), &missing.join("x")).unwrap_err(),
+        ];
+        for error in errors {
+            assert!(error.to_string().contains("/missing"), "{error}");
+        }
     }
 
     #[test]

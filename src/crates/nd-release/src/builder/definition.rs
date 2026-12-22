@@ -21,6 +21,9 @@ pub struct Definition {
     pub oldest_rollback: Version,
     #[serde(deserialize_with = "unique")]
     pub platforms: BTreeMap<Platform, Support>,
+    /// Platforms of earlier releases that ended on purpose.
+    #[serde(default)]
+    pub ended: BTreeSet<Platform>,
     #[serde(deserialize_with = "unique")]
     pub components: BTreeMap<String, Part>,
     /// See [`Document::retired`](crate::Document::retired).
@@ -87,6 +90,11 @@ impl Definition {
                 }
             }
         }
+        for platform in &self.ended {
+            if self.platforms.contains_key(platform) {
+                problems.push(format!("{platform} is in both platforms and ended"));
+            }
+        }
         for (platform, support) in &self.platforms {
             for entry in &support.absent {
                 if !owners.contains_key(entry) {
@@ -109,7 +117,7 @@ impl Definition {
         problems
     }
 
-    fn absent(&self, platform: &Platform, entry: &str) -> bool {
+    pub fn is_absent(&self, platform: &Platform, entry: &str) -> bool {
         self.platforms
             .get(platform)
             .is_some_and(|p| p.absent.contains(entry))
@@ -119,13 +127,28 @@ impl Definition {
     pub fn built(&self, platform: &Platform) -> BTreeSet<&str> {
         self.components
             .iter()
-            .filter(|(_, part)| part.files.iter().any(|f| !self.absent(platform, f)))
+            .filter(|(_, part)| part.files.iter().any(|f| !self.is_absent(platform, f)))
             .map(|(name, _)| name.as_str())
             .collect()
     }
 
+    /// The components that every system with this one has: it, those that it needs, and those that are always there.
+    pub fn along<'a>(&'a self, name: &'a str) -> BTreeSet<&'a str> {
+        let components = self.components.iter();
+        let required = components.filter(|(_, part)| part.install == Install::Required);
+        let mut pending: Vec<&str> = required.map(|(name, _)| name.as_str()).collect();
+        pending.push(name);
+        let mut found = BTreeSet::new();
+        while let Some(name) = pending.pop() {
+            if let Some(part) = self.components.get(name).filter(|_| found.insert(name)) {
+                pending.extend(part.requires.iter().map(String::as_str));
+            }
+        }
+        found
+    }
+
     /// The entry that a file belongs to, and its component.
-    fn owner(&self, path: &str) -> Option<(&str, &str)> {
+    pub fn owner(&self, path: &str) -> Option<(&str, &str)> {
         let entries = self
             .components
             .iter()
@@ -176,7 +199,10 @@ impl Definition {
         }
         for (name, part) in &self.components {
             for entry in &part.files {
-                match (used.contains(entry.as_str()), self.absent(platform, entry)) {
+                match (
+                    used.contains(entry.as_str()),
+                    self.is_absent(platform, entry),
+                ) {
                     (false, false) => problems.push(format!(
                         "{entry}: it is missing, and {name} is not complete without it"
                     )),
@@ -194,6 +220,29 @@ impl Definition {
         found.into_iter().map(|(name, l)| (name, list(l))).collect()
     }
 
+    /// Finds links that lead nowhere on a system without the component that has their target.
+    pub fn check_links(
+        &self,
+        parts: &BTreeMap<&str, Vec<PathBuf>>,
+        entries: &[Entry],
+        problems: &mut Vec<String>,
+    ) {
+        for entry in entries {
+            let (Some(target), Some((_, name))) = (&entry.link, self.owner(&entry.path)) else {
+                continue;
+            };
+            let along = self.along(name);
+            let holds = |part: &&str| parts.get(part).is_some_and(|names| names.contains(target));
+            if !target.as_os_str().is_empty() && !along.iter().any(holds) {
+                problems.push(format!(
+                    "{}: it links to {}, which is in a component that {name} does not require",
+                    entry.path,
+                    target.display()
+                ));
+            }
+        }
+    }
+
     /// Whether a program that the policy names is a file of a component, or known to be absent.
     pub fn check_program(
         &self,
@@ -207,7 +256,7 @@ impl Definition {
         }
         match entries.iter().find(|e| e.path == path) {
             Some(entry) if !entry.is_program => Err("it cannot be executed".into()),
-            None if !self.absent(platform, path) => Err("it is missing".into()),
+            None if !self.is_absent(platform, path) => Err("it is missing".into()),
             _ => Ok(()),
         }
     }
@@ -259,6 +308,7 @@ mod tests {
                 path: name.trim_end_matches(['/', '*']).to_owned(),
                 is_dir: name.ends_with('/'),
                 is_program: name.ends_with('*'),
+                link: None,
             })
             .collect()
     }
@@ -375,6 +425,32 @@ mod tests {
     }
 
     #[test]
+    fn links_lead_to_what_is_there() {
+        let definition = parse(&definition()).unwrap();
+        let platform = "linux/amd64".to_owned().try_into().unwrap();
+        let check = |from: &str, to: &str| {
+            let mut entries = entries(&TREE);
+            let link = entries.iter_mut().find(|e| e.path == from).unwrap();
+            link.link = Some(to.into());
+            let mut problems = Vec::new();
+            let parts = definition.assign(&platform, &entries, &mut problems);
+            definition.check_links(&parts, &entries, &mut problems);
+            problems
+        };
+        // Its own, what it requires, what is always there, and directories of these.
+        for to in ["lib/extra/x", "lib/web/v3", "bin/agent", "bin", ""] {
+            assert_eq!(check("lib/extra/x", to), [""; 0], "{to}");
+        }
+        assert_eq!(
+            check("lib/web/index.html", "lib/extra/x"),
+            [
+                "lib/web/index.html: it links to lib/extra/x, which is in a component that web does not require"
+            ]
+        );
+        assert_eq!(check("bin/agent", "lib/web/v3").len(), 1);
+    }
+
+    #[test]
     fn programs_of_the_policy_are_known() {
         let definition = parse(&definition()).unwrap();
         let check = |platform: &str, path: &str, names: &[&str]| {
@@ -409,7 +485,7 @@ mod tests {
     #[test]
     fn mistakes_in_the_definition_are_found() {
         type Change = fn(&mut Value);
-        let changes: [(&str, Change); 9] = [
+        let changes: [(&str, Change); 10] = [
             ("not a component name", |d| {
                 d["components"]["../x"] = d["components"]["web"].clone();
                 d["components"]["../x"]["files"] = json!(["x"]);
@@ -434,6 +510,9 @@ mod tests {
             }),
             ("requires web, which is not built for linux/amd64", |d| {
                 d["platforms"]["linux/amd64"]["absent"] = json!(["lib/web/"]);
+            }),
+            ("in both platforms and ended", |d| {
+                d["ended"] = json!(["linux/386", "linux/amd64"]);
             }),
             ("unknown field", |d| {
                 d["components"]["web"]["file"] = json!([])
@@ -469,6 +548,14 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A directory counts as there with one file in it, and this one is what a browser asks for.
+    #[test]
+    fn the_shipped_definition_requires_a_dashboard() {
+        let definition = shipped();
+        let page = "usr/share/netdata/web/index.html";
+        assert_eq!(definition.owner(page), Some((page, "dashboard")));
     }
 
     /// A new plugin or configuration file must need a decision, so these are never listed as a whole.

@@ -84,7 +84,7 @@
     "dashboard": {
       "description": "The local dashboard, which needs no internet access",
       "install": "default",
-      "files": ["usr/share/netdata/web/"]
+      "files": ["usr/share/netdata/web/", "usr/share/netdata/web/index.html"]
     },
     "apps": {
       "description": "Metrics and the Processes function per application, user and group",

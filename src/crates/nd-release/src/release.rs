@@ -17,7 +17,8 @@ use std::time::SystemTime;
 /// The components of a release, and what each replaces.
 type Names<'a> = BTreeMap<&'a String, &'a BTreeSet<String>>;
 
-/// Only [`Release::verify`] makes one, so whoever has one need not ask again.
+/// Only [`Release::verify`] makes one, and [`Store::release`](crate::Store::release) from what was verified when it was
+/// installed, so whoever has one need not ask again.
 #[derive(Clone, Debug)]
 pub struct Release {
     pub(crate) signed: SignedDocument,
@@ -41,6 +42,15 @@ impl Release {
         now: SystemTime,
     ) -> Result<Self, ReleaseError> {
         keys.verify(&signed.document, &signed.signature, now)?;
+        let document = Document::parse(&signed.document, manager)?;
+        Ok(Release { signed, document })
+    }
+
+    /// For the store, which only holds what was verified.
+    pub(crate) fn installed(
+        signed: SignedDocument,
+        manager: Version,
+    ) -> Result<Self, DocumentError> {
         let document = Document::parse(&signed.document, manager)?;
         Ok(Release { signed, document })
     }
