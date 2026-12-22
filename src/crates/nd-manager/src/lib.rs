@@ -8,6 +8,7 @@ pub mod caps;
 mod channel;
 pub mod client;
 pub mod launcher;
+mod orphans;
 pub mod policy;
 pub mod proto;
 mod registry;

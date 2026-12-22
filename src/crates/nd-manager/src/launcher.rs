@@ -5,9 +5,10 @@
 //! It touches no descriptor that comes from a program, and waits for nothing but signals and deadlines.
 
 use crate::caps::CapSet;
+use crate::orphans::adopt_orphans;
 use crate::policy::Policy;
 use crate::proto::Request;
-use crate::registry::{Id, Shared, WAKE_SIGNAL};
+use crate::registry::{Id, KILL_WAIT, Shared, WAKE_SIGNAL};
 use crate::spawn::{Progress, progress};
 use crate::start::start;
 use crate::sys::{check, close_inherited_on_exec, retry};
@@ -69,6 +70,7 @@ impl Launcher {
             }
         }
         close_inherited_on_exec();
+        adopt_orphans().map_err(|e| format!("cannot adopt orphans: {e}"))?;
         Ok(Self {
             signals: receive_signals().map_err(|e| e.to_string())?,
             shared: Shared::new(config, available),
@@ -99,6 +101,7 @@ impl Launcher {
     pub fn run(&mut self, root: Root) -> io::Result<i32> {
         let mut root_status = None;
         let mut stopping = false;
+        let mut give_up_at = None;
         loop {
             stopping |= self.drain_signals()?;
             let deadline = {
@@ -119,10 +122,18 @@ impl Launcher {
                     registry.closing = true;
                     registry.stop_all();
                     if registry.running() == 0 {
-                        return root_status.ok_or_else(|| io::ErrorKind::TimedOut.into());
+                        let orphans = registry.kill_orphans();
+                        let now = Instant::now();
+                        let give_up_at = *give_up_at.get_or_insert(now + KILL_WAIT);
+                        if orphans > 0 && now >= give_up_at {
+                            crate::log(&format!("{orphans} orphans were killed but do not exit"));
+                        }
+                        if orphans == 0 || now >= give_up_at {
+                            return root_status.ok_or_else(|| io::ErrorKind::TimedOut.into());
+                        }
                     }
                 }
-                registry.next_deadline()
+                registry.next_deadline().or(give_up_at)
             };
             wait(&self.signals, deadline)?;
         }

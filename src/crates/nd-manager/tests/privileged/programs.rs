@@ -23,13 +23,13 @@ pub fn play(part: &str, args: &[String]) {
         "sleep" => std::thread::sleep(Duration::from_secs(600)),
         "exit" => std::process::exit(args[2].parse().unwrap()),
         "stubborn" => stubborn(),
+        "escape" => hostile::escape(),
         "nested" => nested(),
         "crowd" => crowd(),
         "tables" => descriptor_tables(&args[2]),
         "signal" => send_signals(&args[2..]),
         "block" => hostile::block_channel(),
         "freeze" => hostile::freeze_new_processes(),
-        "swap" => hostile::swap_link(),
         "trace" => hostile::trace(args[2].parse().unwrap()),
         // Run by ndsudo as tegrastats.
         "--interval" => {}

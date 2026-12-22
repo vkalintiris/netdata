@@ -8,13 +8,17 @@ use crate::proto::{CHANNEL_ENV, CHANNEL_FD, PROGRAMS_ENV, Request};
 use crate::registry::{ChannelSlot, Child, Id, Inbox, Shared, Stop};
 use crate::spawn::{Command, Spawned, spawn};
 use crate::sys::socketpair;
-use std::ffi::CString;
+use std::ffi::{CString, OsString};
+use std::io;
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+
+/// As many as the kernel follows.
+const MAX_LINKS: usize = 40;
 
 pub struct Caller<'a> {
     pub id: Id,
@@ -154,20 +158,37 @@ fn environment(
 /// Resolves a path and refuses it if someone other than root can change what it leads to. Every part of the result is
 /// then under root's control, so it still leads to the same file when it is run.
 fn trusted_path(path: &Path) -> Result<PathBuf, String> {
-    let real = path
-        .canonicalize()
-        .map_err(|e| format!("{}: {e}", path.display()))?;
-    for part in real.ancestors() {
-        let meta = part
-            .symlink_metadata()
-            .map_err(|e| format!("{}: {e}", part.display()))?;
-        // Others can create files in a sticky directory, but not replace those of root.
+    let error = |path: &Path, e: io::Error| format!("{}: {e}", path.display());
+    let parts = |path: &Path| -> Vec<OsString> { path.iter().rev().map(Into::into).collect() };
+    let mut real = PathBuf::new();
+    let mut links = 0;
+    let mut left = parts(path);
+    // One part at a time, because a link must be in a directory of root's as much as what it leads to.
+    while let Some(part) = left.pop() {
+        if part == ".." {
+            real.pop();
+            continue;
+        }
+        let next = real.join(part);
+        let meta = next.symlink_metadata().map_err(|e| error(&next, e))?;
+        // Others can create files in a sticky directory, but not replace those of root. The mode of a link means
+        // nothing. An access list that lets others write shows in the bits of the group.
         let sticky_dir = meta.is_dir() && meta.mode() & 0o1000 != 0;
-        if meta.uid() != 0 || (meta.mode() & 0o022 != 0 && !sticky_dir) {
+        let open = meta.mode() & 0o022 != 0 && !sticky_dir && !meta.is_symlink();
+        if meta.uid() != 0 || open {
             return Err(format!(
                 "{} can be changed by users other than root",
-                part.display()
+                next.display()
             ));
+        }
+        if meta.is_symlink() {
+            links += 1;
+            if links > MAX_LINKS {
+                return Err(error(path, io::Error::from_raw_os_error(libc::ELOOP)));
+            }
+            left.extend(parts(&next.read_link().map_err(|e| error(&next, e))?));
+        } else {
+            real = next;
         }
     }
     Ok(real)

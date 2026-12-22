@@ -7,9 +7,10 @@
 
 use crate::caps::CapSet;
 use crate::launcher::Config;
+use crate::orphans;
 use crate::policy::Program;
 use crate::sys::{check, retry};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -19,7 +20,7 @@ use std::time::{Duration, Instant};
 pub type Id = u64;
 
 /// How long a killed program may take to go. One that is stuck in the kernel never does.
-const KILL_WAIT: Duration = Duration::from_secs(5);
+pub const KILL_WAIT: Duration = Duration::from_secs(5);
 
 /// Interrupts the wait of a channel thread. Ignored by default, so a stray one does nothing anywhere else.
 pub const WAKE_SIGNAL: libc::c_int = libc::SIGURG;
@@ -32,11 +33,16 @@ pub struct Shared {
 }
 
 impl Shared {
+    /// The children this process already has are none of the launcher's business.
     pub fn new(config: Config, available: CapSet) -> Arc<Self> {
+        let registry = Registry {
+            foreign: orphans::children(),
+            ..Registry::default()
+        };
         Arc::new(Self {
             config,
             available,
-            registry: Mutex::default(),
+            registry: Mutex::new(registry),
         })
     }
 
@@ -54,6 +60,8 @@ pub struct Registry {
     children: BTreeMap<Id, Child>,
     /// Channel threads by the program they serve. One can outlive its program.
     channels: BTreeMap<String, usize>,
+    /// Children of this process from before the launcher.
+    foreign: BTreeSet<libc::pid_t>,
 }
 
 pub struct Child {
@@ -178,6 +186,7 @@ impl Registry {
     /// Collects every child of this process that has exited, and stops what those had started.
     pub fn reap(&mut self) -> io::Result<Vec<(Id, i32)>> {
         let mut exits = Vec::new();
+        let mut any = false;
         while let Some(pid) = exited_child()? {
             let known = self.children.iter().find(|(_, c)| c.pid == pid);
             let id = known.map(|(id, _)| *id);
@@ -192,6 +201,8 @@ impl Registry {
             if reaped == 0 {
                 break;
             }
+            any = true;
+            self.foreign.remove(&pid);
             let Some((id, child)) = id.and_then(|id| Some((id, self.children.remove(&id)?))) else {
                 continue;
             };
@@ -207,7 +218,25 @@ impl Registry {
             }
             exits.push((id, wait_status));
         }
+        if any {
+            self.kill_orphans();
+        }
         Ok(exits)
+    }
+
+    /// Kills what kept the privileges of a program that is gone. Returns how many there were. The exit of each brings
+    /// a SIGCHLD, and then its own children are found.
+    pub fn kill_orphans(&self) -> usize {
+        let known: BTreeSet<_> = self.children.values().map(|c| c.pid).collect();
+        let children = orphans::children();
+        let orphans = children
+            .iter()
+            .filter(|pid| !known.contains(pid) && !self.foreign.contains(pid))
+            .filter(|pid| orphans::has_our_privileges(**pid));
+        orphans
+            // SAFETY: kill() has no memory effects. Only this thread reaps, so the pid still belongs to that child.
+            .inspect(|pid| _ = unsafe { libc::kill(**pid, libc::SIGKILL) })
+            .count()
     }
 }
 

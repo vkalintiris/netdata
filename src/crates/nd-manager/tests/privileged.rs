@@ -107,6 +107,13 @@ fn driver(mode: &str) {
         println!("ok   a manager that could not stop programs does not start");
         return;
     }
+    if mode == "stops" || mode == "traced" {
+        // SIGHUP must do nothing, so the Agent sees SIGTERM only after the second one.
+        std::process::Command::new(&me)
+            .args(["signal", &std::process::id().to_string(), "1", "15"])
+            .spawn()
+            .unwrap();
+    }
     let mut launcher = Launcher::new(config).unwrap();
     let own = |fd: BorrowedFd| fd.try_clone_to_owned().unwrap();
     let stdio = || {
@@ -121,13 +128,6 @@ fn driver(mode: &str) {
     let root = launcher
         .start(&request("agent", &["agent", mode]), stdio())
         .unwrap();
-    if mode == "stops" || mode == "traced" {
-        // SIGHUP must do nothing, so the Agent sees SIGTERM only after the second one.
-        std::process::Command::new(&me)
-            .args(["signal", &std::process::id().to_string(), "1", "15"])
-            .spawn()
-            .unwrap();
-    }
     let began = Instant::now();
     let status = launcher.run(root);
     assert!(
@@ -175,6 +175,12 @@ fn install(me: &str) {
     }
     fs::copy(me, "/opt/writable/program").unwrap();
     let _ = symlink(me, "/opt/links/linked");
+    fs::create_dir_all("/opt/granted").unwrap();
+    let _ = symlink(me, "/opt/granted/granted");
+    hostile::grant("/opt/granted");
+    // A link to a directory, then a relative one, then an absolute one, all of root's.
+    let _ = symlink("t", "/opt/chain");
+    let _ = symlink("../t/agent", format!("{HOME}/rootlink"));
     let mut passwd = File::options().append(true).open("/etc/passwd").unwrap();
     writeln!(passwd, "other:x:{OTHER_UID}:{OTHER_UID}::/:/bin/sh").unwrap();
 }
@@ -188,7 +194,7 @@ fn policy() -> String {
             "agent",
             r#""user":"netdata","no_new_privs":false,"max_running":1,
             "may_start":["probe","rooted","plain","nested","roomy","needy","pair","patient","extra","private",
-                "hostile","inspector","linked","program","missing","apps.plugin","ndsudo"]"#,
+                "hostile","inspector","linked","granted","rootlink","program","missing","apps.plugin","ndsudo"]"#,
         ),
         r#""probe": {"path":"/opt/t/probe","user":"netdata","max_args":2,"caller_env":["NETDATA_TEST"],
             "capabilities":["dac_read_search","sys_ptrace"]}"#
@@ -217,6 +223,8 @@ fn policy() -> String {
             r#""user":"root","capabilities":["dac_read_search","sys_ptrace"]"#,
         ),
         r#""linked": {"path":"/opt/links/linked","user":"netdata","max_args":2}"#.into(),
+        r#""granted": {"path":"/opt/granted/granted","user":"netdata","max_args":2}"#.into(),
+        r#""rootlink": {"path":"/opt/chain/../chain/rootlink","user":"netdata","max_args":2}"#.into(),
         r#""program": {"path":"/opt/writable/program","user":"root"}"#.into(),
         r#""missing": {"path":"/opt/missing","user":"root"}"#.into(),
         entry(
@@ -272,6 +280,8 @@ fn agent(mode: Option<&str>) {
     match mode {
         Some("dies") => {
             let (_process, mut out) = start(&channel, "plain", &["stubborn"]);
+            read_line(&mut out);
+            let (_process, mut out) = start(&channel, "private", &["escape"]);
             read_line(&mut out);
             std::process::exit(7);
         }
@@ -336,7 +346,18 @@ fn agent(mode: Option<&str>) {
             "a program frozen before exec blocks nobody",
             hostile::frozen_start,
         ),
-        ("what was checked is what runs", hostile::swapped_link),
+        (
+            "a path others can change is refused",
+            hostile::links_of_others,
+        ),
+        (
+            "privileged orphans die with their program",
+            hostile::escaped_child,
+        ),
+        (
+            "orphans of setuid files are left alone",
+            hostile::escaped_setuid_child,
+        ),
         (
             "the real apps.plugin reads other users' processes",
             apps_plugin,
@@ -611,7 +632,7 @@ fn environment(channel: &Channel) {
 fn program_names(channel: &Channel) {
     let names = channel.programs();
     assert!(names.contains("apps.plugin") && names.contains("ndsudo"));
-    assert!(!names.contains("helper") && names.len() == 17, "{names:?}");
+    assert!(!names.contains("helper") && names.len() == 19, "{names:?}");
     assert!(std::env::var_os(CHANNEL_ENV).is_none() && std::env::var_os(PROGRAMS_ENV).is_none());
     let (out, _) = run(channel, "nested", &["env"]);
     assert!(

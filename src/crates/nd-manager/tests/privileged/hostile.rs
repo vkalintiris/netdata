@@ -2,14 +2,13 @@
 
 //! What a compromised process of the Netdata account can try against the manager, and the checks that it fails.
 
-use crate::{GRACE, null, read_line, request, run, start};
+use crate::{GRACE, UID, field, null, read_line, refused, request, run, start};
 use nd_manager::client::Channel;
 use nd_manager::proto::Status;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
-use std::os::unix::fs::symlink;
 use std::os::unix::net::UnixStream;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -184,40 +183,91 @@ pub fn freeze_new_processes() {
     }
 }
 
-/// The path leads through a directory of the Netdata account, which replaces the link all the time.
-pub fn swapped_link(channel: &Channel) {
-    let (swapper, mut out) = start(channel, "plain", &["swap"]);
-    read_line(&mut out);
-    let mut ran = 0;
-    for _ in 0..300 {
-        let (reader, writer) = std::io::pipe().unwrap();
-        let null = null();
-        let mut process = channel
-            .start(
-                &request("linked", &["exe"]),
-                [null.as_fd(), writer.as_fd(), null.as_fd()],
-                &[],
-            )
-            .unwrap();
-        drop(writer);
-        if let Some(Status::Started { .. }) = process.next_status().unwrap() {
-            let out = std::io::read_to_string(reader).unwrap();
-            assert_eq!(out, "/opt/t/privileged /opt/t/privileged\n");
-            ran += 1;
-        }
-    }
-    assert!(ran > 0);
-    drop(swapper);
+/// What a program leaves behind in another session keeps its privileges, and must not outlive it.
+pub fn escaped_child(channel: &Channel) {
+    let (process, mut out) = start(channel, "private", &["escape"]);
+    let pid = read_line(&mut out);
+    process.stop().unwrap();
+    // The pipe closes only when both are gone.
+    let began = Instant::now();
+    assert!(readable(out.as_fd(), SOON), "{pid} is alive");
+    assert_eq!(out.read(&mut [0]).unwrap(), 0);
+    assert!(began.elapsed() < SOON);
 }
 
-pub fn swap_link() {
-    println!("swapping");
-    loop {
-        for target in ["/opt/writable/program", "/opt/t/privileged"] {
-            symlink(target, "/opt/links/new").unwrap();
-            fs::rename("/opt/links/new", "/opt/links/linked").unwrap();
+/// As a mail program does to deliver in the background.
+pub fn escaped_setuid_child(channel: &Channel) {
+    let mut mailer = Command::new("/opt/t/setuid")
+        .arg("escape")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = read_line(mailer.stdout.as_mut().unwrap());
+    mailer.kill().unwrap();
+    mailer.wait().unwrap();
+    for _ in 0..3 {
+        run(channel, "plain", &["exit", "0"]);
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    let pid: libc::pid_t = pid.parse().unwrap();
+    let status = fs::read_to_string(format!("/proc/{pid}/status")).expect("it was killed");
+    assert_eq!(field(&status, "Uid"), "7001 0 0 0");
+    assert_ne!(field(&status, "PPid"), std::process::id().to_string());
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+}
+
+/// Leaves a grandchild in a session of its own and prints its pid.
+pub fn escape() {
+    unsafe {
+        if libc::fork() == 0 {
+            assert!(libc::setsid() > 0);
+            if libc::fork() != 0 {
+                libc::_exit(0);
+            }
+            libc::signal(libc::SIGTERM, libc::SIG_IGN);
+            println!("{}", libc::getpid());
         }
     }
+    std::thread::sleep(Duration::from_secs(600));
+}
+
+/// Someone else's directory is on the way to the program, though the program itself is root's.
+pub fn links_of_others(channel: &Channel) {
+    for name in ["linked", "granted"] {
+        let reason = refused(channel, request(name, &["exe"]));
+        assert!(reason.contains("other than root"), "{name}: {reason}");
+    }
+    let (out, _) = run(channel, "rootlink", &["exe"]);
+    assert_eq!(out, "/opt/t/privileged /opt/t/privileged\n");
+}
+
+/// Gives the Netdata account write access to a directory of root's with an access list (acl(5)).
+pub fn grant(dir: &str) {
+    let mut list = 2u32.to_le_bytes().to_vec();
+    let anyone = u32::MAX;
+    for (tag, access, id) in [
+        (1u16, 7u16, anyone),
+        (2, 7, UID),
+        (4, 5, anyone),
+        (0x10, 7, anyone),
+        (0x20, 5, anyone),
+    ] {
+        list.extend(tag.to_le_bytes());
+        list.extend(access.to_le_bytes());
+        list.extend(id.to_le_bytes());
+    }
+    let dir = std::ffi::CString::new(dir).unwrap();
+    let name = c"system.posix_acl_access";
+    let set = unsafe {
+        libc::setxattr(
+            dir.as_ptr(),
+            name.as_ptr(),
+            list.as_ptr().cast(),
+            list.len(),
+            0,
+        )
+    };
+    assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
 }
 
 /// Lets another process trace this one. The kernel then reports this one's death to the tracer, not to the manager.
