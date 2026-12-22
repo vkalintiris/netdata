@@ -36,8 +36,9 @@ use super::filter::{
     Answered, At, FilterPlan, PartMatch, level_sets_indexed, level_sets_tail, level_value_name,
 };
 use super::open;
+use super::pieces::{FetchPieces, ReadByPieces, Waiting};
 use super::wal_scan::WalScan;
-use super::workers::{Job, Pool, Taken, Units, lock, panic_message};
+use super::workers::{Job, Pool, Taken, Units, in_order, lock, panic_message};
 
 /// The derived key `level`.
 const LEVEL: &str = "level";
@@ -173,27 +174,56 @@ pub struct StatsRun {
     query: StatsQuery,
     shared: Arc<Shared>,
     acc: Acc,
+    pieces: Option<Arc<dyn FetchPieces>>,
 }
 
 impl StatsRun {
     pub fn new(query: StatsQuery) -> StatsRun {
         let shared = Arc::new(Shared::new(&query));
         let acc = Acc::new(shared.keys.len());
-        StatsRun { query, shared, acc }
+        StatsRun {
+            query,
+            shared,
+            acc,
+            pieces: None,
+        }
+    }
+
+    /// Read remote files by the pieces that `pieces` gets. Those it cannot
+    /// get are not counted, and only it names them.
+    pub fn with_pieces(mut self, pieces: Arc<dyn FetchPieces>) -> StatsRun {
+        self.pieces = Some(pieces);
+        self
     }
 
     /// Count `sources` too, on the engine's worker pool: files made readable,
-    /// each with its index among the call's descriptions.
-    ///
-    /// Returns the indices of the files that asked for pieces not in memory
-    /// ([`Source::Held`](crate::Source)), in no order: nothing of them is
-    /// counted, and each is to be handed over again with those pieces. Any
-    /// other file is handed over once.
+    /// each with its index among the call's descriptions, each handed over
+    /// once. Blocking.
     pub fn read(
         &mut self,
         sources: Vec<(usize, FileSource)>,
         cancel: &CancellationToken,
-    ) -> Result<Vec<usize>, StatsError> {
+    ) -> Result<(), StatsError> {
+        let mut ready = sources;
+        let mut waiting = Waiting::new(self.pieces.clone());
+        loop {
+            waiting.add(self.read_once(ready, cancel)?);
+            if waiting.is_empty() {
+                return Ok(());
+            }
+            (ready, _) = waiting.fetch();
+        }
+    }
+
+    /// Count those of `sources` that lack no piece, and return the others.
+    fn read_once(
+        &mut self,
+        sources: Vec<(usize, FileSource)>,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<(usize, FileSource)>, StatsError> {
+        if cancel.is_cancelled() {
+            return Err(StatsError::Cancelled);
+        }
         if sources.is_empty() {
             return Ok(Vec::new());
         }
@@ -206,7 +236,7 @@ impl StatsRun {
         let total = sources.len();
         let job = Arc::new(StatsJob {
             shared: Arc::clone(shared),
-            sources,
+            sources: sources.into_iter().map(|s| Mutex::new(Some(s))).collect(),
             accs,
             lacking: Mutex::new(Vec::new()),
             cancel: cancel.clone(),
@@ -223,7 +253,7 @@ impl StatsRun {
                 Acc::new(shared.keys.len()),
             ));
         }
-        Ok(std::mem::take(&mut *lock(&job.lacking)))
+        Ok(in_order(&job.lacking))
     }
 
     /// The statistics of every file read.
@@ -446,11 +476,12 @@ impl Acc {
 /// One call's files on the worker pool: a unit per file.
 struct StatsJob {
     shared: Arc<Shared>,
-    sources: Vec<(usize, FileSource)>,
+    /// Per unit, until it runs.
+    sources: Vec<Mutex<Option<(usize, FileSource)>>>,
     /// Per worker: what its units counted.
     accs: Vec<Mutex<Acc>>,
-    /// The files that asked for pieces not in memory.
-    lacking: Mutex<Vec<usize>>,
+    /// The files that asked for pieces not in memory, with their units.
+    lacking: Mutex<Vec<(usize, (usize, FileSource))>>,
     cancel: CancellationToken,
     units: Units,
 }
@@ -461,24 +492,27 @@ impl Job for StatsJob {
     }
 
     fn run(&self, unit: usize, worker: usize) {
-        if !self.cancel.is_cancelled() {
-            let (index, source) = &self.sources[unit];
+        let file = lock(&self.sources[unit]).take();
+        if !self.cancel.is_cancelled()
+            && let Some(file) = file
+        {
+            let (index, source) = &file;
             // A file counts whole or not at all: its parts are gathered
             // apart and added only once every part is read.
-            let mut file = Acc::new(self.shared.keys.len());
+            let mut counted = Acc::new(self.shared.keys.len());
             let read = catch_unwind(AssertUnwindSafe(|| {
-                read_file(&mut file, *index, source, &self.shared)
+                read_file(&mut counted, *index, source, &self.shared)
             }));
             // Whatever the reading returned: a failed read of a piece may
             // have been taken for something else on its way here.
-            if source.indexed.iter().any(|part| part.source.lacks_pieces()) {
-                lock(&self.lacking).push(*index);
+            if file.lacking().is_some() {
+                lock(&self.lacking).push((unit, file));
                 self.units.finish();
                 return;
             }
             let mut acc = lock(&self.accs[worker]);
             match read {
-                Ok(Ok(())) => acc.merge(file),
+                Ok(Ok(())) => acc.merge(counted),
                 Ok(Err(reason)) => acc.failed(*index, reason),
                 Err(payload) => acc.failed(
                     *index,

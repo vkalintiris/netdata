@@ -2,10 +2,13 @@
 //! file at whatever stage the file is in now ([`FileRows::locate`]) and read
 //! whole, as `rows` reads a row ([`LogRow`]), with no value cut.
 
+use std::sync::Arc;
+
 use super::cursor::NS_PER_S;
 use super::fileset::FileSource;
 use super::identity::{FileRows, PartTimes, RecordId};
 use super::open;
+use super::pieces::{FetchPieces, Waiting};
 use super::rows::{LogRow, read_rows, tail_columns};
 
 /// Why a record's file could not be read.
@@ -13,14 +16,36 @@ use super::rows::{LogRow, read_rows, tail_columns};
 #[error("{0}")]
 pub struct RecordError(String);
 
-/// The record `id` of `file`; `None` when the file does not hold it (another
-/// file, or a rank or time the file has no row for).
+/// The record `id` of `file`, given with the index of its description; `None`
+/// when the file does not hold it (another file, or a rank or time the file has
+/// no row for). A remote file is read by the pieces that `pieces` gets; when it
+/// cannot get them the reading fails, and `pieces` has the reason.
 ///
 /// Only the parts whose seconds reach the record's are read for their times:
 /// a part without a row in that second holds no row of its time, so it adds
 /// nothing to its rank. The tail is scanned only when the indexed parts do
 /// not hold the record. Blocking.
-pub fn read_record(file: &FileSource, id: &RecordId) -> Result<Option<LogRow>, RecordError> {
+pub fn read_record(
+    file: (usize, FileSource),
+    id: &RecordId,
+    pieces: Option<Arc<dyn FetchPieces>>,
+) -> Result<Option<LogRow>, RecordError> {
+    let mut file = file;
+    let mut waiting = Waiting::new(pieces);
+    loop {
+        let read = read_once(&file.1, id);
+        if file.1.lacking().is_none() {
+            return read;
+        }
+        waiting.add(vec![file]);
+        match waiting.fetch().0.pop() {
+            Some(ready) => file = ready,
+            None => return Err(RecordError("not fetched from the remote store".to_string())),
+        }
+    }
+}
+
+fn read_once(file: &FileSource, id: &RecordId) -> Result<Option<LogRow>, RecordError> {
     if file.file.id != id.file {
         return Ok(None);
     }

@@ -238,13 +238,24 @@ fn install_remote(
     seq: u64,
     frames: Vec<Vec<Rec>>,
 ) {
+    let entry = store_remote(remote_dir, stream, seq, frames);
+    crate::test_helpers::track_catalog_entry(tr, "default", entry);
+}
+
+/// The sealed file of `stream` at `seq`, put into the store; its catalog entry.
+fn store_remote(
+    remote_dir: &Path,
+    stream: &ServiceStream,
+    seq: u64,
+    frames: Vec<Vec<Rec>>,
+) -> otel_catalog::CatalogEntry {
     let (wal, len, _) = write_wal(stream, frames);
     let (summary, bytes) = seal(&wal, len);
     let remote_key = format!("v2/logs/tenants/default/sfst/seq{seq}.sfst");
     let object = remote_dir.join(&remote_key);
     std::fs::create_dir_all(object.parent().unwrap()).unwrap();
     std::fs::write(&object, &bytes).unwrap();
-    let entry = otel_catalog::CatalogEntry {
+    otel_catalog::CatalogEntry {
         id: file_id(stream, seq),
         remote_key,
         min_timestamp_s: summary.min_timestamp_s,
@@ -254,8 +265,7 @@ fn install_remote(
         size: ByteSize(bytes.len() as u64),
         uploaded_at_ns: TimestampNs(0),
         remote_etag: None,
-    };
-    crate::test_helpers::track_catalog_entry(tr, "default", entry);
+    }
 }
 
 /// The sealed file of the write-ahead file of `stream` at `seq`, made by the

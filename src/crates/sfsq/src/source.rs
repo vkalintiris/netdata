@@ -30,7 +30,7 @@ use memmap2::{Mmap, UncheckedAdvice};
 /// holds them alive even if the producing cache evicts the entry
 /// mid-query. `Held` is a remote file of which some pieces are in memory:
 /// read by the logs operations that fetch the pieces a reading lacked and
-/// read again ([`StatsRun::read`](crate::logs::StatsRun::read)).
+/// read again ([`FetchPieces`](crate::logs::FetchPieces)).
 #[derive(Clone)]
 pub enum Source {
     File(PathBuf),
@@ -39,10 +39,13 @@ pub enum Source {
 }
 
 impl Source {
-    /// Whether a reading asked for pieces that are not in memory: what it
+    /// The pieces of a remote file when a reading asked for others: what it
     /// returned is to be thrown away.
-    pub(crate) fn lacks_pieces(&self) -> bool {
-        matches!(self, Source::Held(held) if held.lacks())
+    pub(crate) fn lacking(&self) -> Option<Arc<chunk_file::Held>> {
+        match self {
+            Source::Held(held) if held.lacks() => Some(Arc::clone(held)),
+            _ => None,
+        }
     }
 
     /// A short label for log/error context (used by the logs engine's

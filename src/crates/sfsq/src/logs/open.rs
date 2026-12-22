@@ -90,6 +90,23 @@ fn advise_random(file: &File) {
 }
 
 impl Opened {
+    /// The pieces of a remote file when a reading asked for others.
+    pub(super) fn lacking(&self) -> Option<Arc<chunk_file::Held>> {
+        match self {
+            Opened::Held(held) if held.lacks() => Some(Arc::clone(held)),
+            _ => None,
+        }
+    }
+
+    /// The source for another reading of its own: what that one lacks is not
+    /// noted here.
+    pub(super) fn apart(self: &Arc<Self>) -> Arc<Opened> {
+        match &**self {
+            Opened::Held(held) => Arc::new(Opened::Held(Arc::new(held.with(Vec::new())))),
+            _ => Arc::clone(self),
+        }
+    }
+
     /// Start reading the source: for a file, its length and its front.
     pub(super) fn read(&self) -> std::io::Result<Contents<'_>> {
         match self {

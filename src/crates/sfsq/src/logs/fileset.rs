@@ -181,6 +181,13 @@ pub struct TailPart {
     pub file: std::sync::Arc<std::fs::File>,
 }
 
+impl FileSource {
+    /// The pieces of a remote file when a reading asked for others.
+    pub(super) fn lacking(&self) -> Option<std::sync::Arc<chunk_file::Held>> {
+        self.indexed.iter().find_map(|part| part.source.lacking())
+    }
+}
+
 impl TailPart {
     /// Scan the tail, keeping the per-row columns when `keep_ids`.
     pub fn scan(&self, keep_ids: bool) -> Result<super::WalScan, super::FlattenedScanError> {

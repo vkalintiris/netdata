@@ -82,8 +82,8 @@ fn query() -> Value {
     json!({"after": T, "before": T + 1_000})
 }
 
-/// The same records, asked with a free text they all have: `stats` then reads
-/// whole files.
+/// The same records, asked with a free text they all have: then whole files
+/// are read.
 fn text_query() -> Value {
     json!({"after": T, "before": T + 1_000, "text": {"value": "message"}})
 }
@@ -110,8 +110,8 @@ async fn calls(handler: &LogsOpsHandler, mut body: Value) -> Vec<Value> {
 }
 
 /// The ids of every row of the window, in the order given.
-async fn row_ids(handler: &LogsOpsHandler, direction: &str) -> Vec<Value> {
-    let body = json!({"op": "rows", "query": query(), "limit": 7, "direction": direction});
+async fn row_ids(handler: &LogsOpsHandler, query: Value, direction: &str) -> Vec<Value> {
+    let body = json!({"op": "rows", "query": query, "limit": 7, "direction": direction});
     let mut ids = Vec::new();
     for got in calls(handler, body).await {
         for row in got["rows"].as_array().unwrap() {
@@ -159,13 +159,13 @@ async fn more_remote_files_than_the_cache_holds_are_all_read() {
         // Batches of two files, and of one that is over the cache's share.
         for held in [8.5, 1.5] {
             let (remote, _) = handler(&files, Some(held));
-            for direction in ["backward", "forward"] {
-                let expected = row_ids(&local, direction).await;
-                assert_eq!(expected.len(), records);
-                let got = row_ids(&remote, direction).await;
-                assert_eq!(got, expected, "{name}, {held}, {direction}");
-            }
             for query in [query(), text_query()] {
+                for direction in ["backward", "forward"] {
+                    let expected = row_ids(&local, query.clone(), direction).await;
+                    assert_eq!(expected.len(), records);
+                    let got = row_ids(&remote, query.clone(), direction).await;
+                    assert_eq!(got, expected, "{name}, {held}, {direction}");
+                }
                 let (buckets, values, _) = counts(&local, query.clone()).await;
                 assert_eq!(values.values().sum::<u64>() as usize, records);
                 let (got_buckets, got_values, _) = counts(&remote, query).await;
@@ -199,16 +199,18 @@ async fn a_stats_call_takes_one_batch_or_the_files_of_a_second() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_search_reads_more_files_than_the_cache_holds() {
     let files = in_one_second(24);
-    let body = json!({"op": "search", "query": query(), "limit": 100, "timeline": {"step": 1_000},
-                      "values": [{"key": "attributes.file"}]});
-    let mut answers = Vec::new();
-    for held in [None, Some(8.5)] {
-        let (handler, _) = handler(&files, held);
-        let mut got = calls(&handler, body.clone()).await;
-        assert_eq!(got.len(), 1, "{held:?}");
-        answers.push(got.remove(0));
+    for query in [query(), text_query()] {
+        let body = json!({"op": "search", "query": query, "limit": 100,
+                          "timeline": {"step": 1_000}, "values": [{"key": "attributes.file"}]});
+        let mut answers = Vec::new();
+        for held in [None, Some(8.5)] {
+            let (handler, _) = handler(&files, held);
+            let mut got = calls(&handler, body.clone()).await;
+            assert_eq!(got.len(), 1, "{held:?}");
+            answers.push(got.remove(0));
+        }
+        assert_eq!(answers[1], answers[0]);
     }
-    assert_eq!(answers[1], answers[0]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -216,12 +218,12 @@ async fn calls_that_share_a_small_cache_all_answer() {
     let files = in_one_second(16);
     let (local, _) = handler(&files, None);
     let (remote, _) = handler(&files, Some(4.5));
-    let rows = row_ids(&local, "backward").await;
+    let rows = row_ids(&local, text_query(), "backward").await;
     let (buckets, values, _) = counts(&local, text_query()).await;
     let all = async {
         tokio::join!(
-            row_ids(&remote, "backward"),
-            row_ids(&remote, "backward"),
+            row_ids(&remote, text_query(), "backward"),
+            row_ids(&remote, text_query(), "backward"),
             counts(&remote, text_query()),
             counts(&remote, text_query()),
         )
@@ -244,7 +246,7 @@ async fn a_file_beyond_the_page_is_not_downloaded() {
         files.push(vec![100 + f]);
     }
     let (handler, cache) = handler(&files, Some(3.5));
-    let body = json!({"op": "rows", "query": query(), "limit": 3});
+    let body = json!({"op": "rows", "query": text_query(), "limit": 3});
     let got = answer(&handler, body).await.unwrap();
     assert_eq!(got["rows"].as_array().unwrap().len(), 3);
     assert_eq!(cache.unwrap().file_count(), 1);
@@ -256,7 +258,7 @@ async fn a_file_larger_than_the_cache_costs_only_itself() {
     // Many seconds, so many times the size of the others.
     files.push((200..1_000).collect());
     let (handler, cache) = handler(&files, Some(0.9));
-    let mut body = json!({"op": "rows", "query": query(), "limit": 50});
+    let mut body = json!({"op": "rows", "query": text_query(), "limit": 50});
     let mut rows = 0;
     let mut unavailable = Vec::new();
     loop {
@@ -356,29 +358,53 @@ fn wide() -> Vec<Vec<Rec>> {
     files
 }
 
-/// A handler that reads the remote files `files` by pieces, the first of
-/// `first` bytes; its cache; and the directory of the store.
-fn by_pieces(files: &[Vec<Rec>], first: usize) -> (LogsOpsHandler, file_cache::FileCache, PathBuf) {
-    let mut tr = registries();
-    let dir = tempfile::tempdir().unwrap().keep();
-    for (f, records) in files.iter().enumerate() {
-        let frames = vec![records.clone()];
-        install_remote(&mut tr, &dir, &archive(), f as u64 + 1, frames);
-    }
-    let (handler, cache) = over(tr, &dir, 8.5);
-    (handler.with_first_piece(first), cache, dir)
+/// Files put into a remote store once, for many handlers.
+struct Store {
+    dir: PathBuf,
+    entries: Vec<otel_catalog::CatalogEntry>,
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn counts_by_pieces_are_those_of_local_files() {
-    let files = wide();
+impl Store {
+    fn new(files: &[Vec<Rec>]) -> Store {
+        let dir = tempfile::tempdir().unwrap().keep();
+        let mut entries = Vec::new();
+        for (f, records) in files.iter().enumerate() {
+            let frames = vec![records.clone()];
+            entries.push(store_remote(&dir, &archive(), f as u64 + 1, frames));
+        }
+        Store { dir, entries }
+    }
+
+    /// A handler that reads the files by pieces, the first of `first` bytes,
+    /// and its cache, which is empty.
+    fn by_pieces(&self, first: usize) -> (LogsOpsHandler, file_cache::FileCache) {
+        let mut tr = registries();
+        for entry in &self.entries {
+            crate::test_helpers::track_catalog_entry(&mut tr, "default", entry.clone());
+        }
+        let (handler, cache) = over(tr, &self.dir, 8.5);
+        (handler.with_first_piece(first), cache)
+    }
+
+    /// The object of the second file.
+    fn second(&self) -> PathBuf {
+        self.dir.join(&self.entries[1].remote_key)
+    }
+}
+
+/// A handler over the same files, local.
+fn all_local(files: &[Vec<Rec>]) -> LogsOpsHandler {
     let mut tr = registries();
     for (f, records) in files.iter().enumerate() {
         install_sealed(&mut tr, &archive(), f as u64 + 1, vec![records.clone()]);
     }
-    let local = ops_handler(tr, None);
+    ops_handler(tr, None)
+}
+
+/// Conditions on the records of [`wide`] that read a file in different ways.
+fn filters() -> [Value; 8] {
     let some_id = format!("{:016x}", 5_000u64.wrapping_mul(0x9e37_79b9_7f4a_7c15));
-    let filters = [
+    [
         json!([]),
         json!([{"key": "attributes.host", "op": "in", "values": ["host-1", "host-4"]}]),
         json!([{"key": "attributes.host", "op": "not_in", "values": ["host-1", null]}]),
@@ -388,9 +414,16 @@ async fn counts_by_pieces_are_those_of_local_files() {
         json!([{"key": "attributes.id", "op": "contains", "value": "abc"}]),
         json!([{"key": "attributes.size", "op": "gt", "value": "850"},
                {"key": "attributes.host", "op": "in", "values": ["host-9"]}]),
-    ];
+    ]
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn counts_by_pieces_are_those_of_local_files() {
+    let files = wide();
+    let local = all_local(&files);
+    let store = Store::new(&files);
     let mut whole = 0;
-    for filter in filters {
+    for filter in filters() {
         // Edges inside files, and slots narrower than a file.
         let query = json!({"after": T + 37, "before": T + 811, "where": filter});
         let body = json!({"op": "stats", "query": query,
@@ -400,7 +433,7 @@ async fn counts_by_pieces_are_those_of_local_files() {
         let expected = answer(&local, body.clone()).await.unwrap();
         assert_eq!(expected["status"]["complete"], json!(true));
         for first in [64, 4 << 10, 32 << 10, 1 << 30] {
-            let (remote, cache, _) = by_pieces(&files, first);
+            let (remote, cache) = store.by_pieces(first);
             let got = answer(&remote, body.clone()).await.unwrap();
             for part in ["timeline", "values"] {
                 assert_eq!(got[part], expected[part], "{filter}, {first}");
@@ -425,8 +458,9 @@ async fn counts_by_pieces_are_those_of_local_files() {
 async fn a_count_asks_for_few_pieces_and_no_whole_file() {
     let body = json!({"op": "stats", "query": query(),
                       "timeline": {"step": 60, "by": "attributes.host"}});
+    let store = Store::new(&wide());
     for (first, requests) in [(4 << 10, 9), (super::super::pieces::FIRST_PIECE, 3)] {
-        let (handler, cache, _) = by_pieces(&wide(), first);
+        let (handler, cache) = store.by_pieces(first);
         calls(&handler, body.clone()).await;
         assert_eq!(cache.file_count(), 0, "{first}");
         assert_eq!(handler.file_sets().pieces_read(), requests, "{first}");
@@ -437,10 +471,12 @@ async fn a_count_asks_for_few_pieces_and_no_whole_file() {
 async fn a_file_that_cannot_be_read_by_pieces_is_named_once() {
     let body = json!({"op": "stats", "query": query(),
                       "timeline": {"step": 60, "by": "attributes.host"}});
+    let store = Store::new(&wide());
+    let object = store.second();
+    let good = std::fs::read(&object).unwrap();
     for damage in ["removed", "cut", "changed"] {
-        let (handler, _, dir) = by_pieces(&wide(), 4 << 10);
-        let object = dir.join("v2/logs/tenants/default/sfst/seq2.sfst");
-        let mut bytes = std::fs::read(&object).unwrap();
+        let (handler, _) = store.by_pieces(4 << 10);
+        let mut bytes = good.clone();
         match damage {
             "removed" => std::fs::remove_file(&object).unwrap(),
             "cut" => std::fs::write(&object, &bytes[..5_000]).unwrap(),
@@ -469,6 +505,125 @@ async fn a_file_that_cannot_be_read_by_pieces_is_named_once() {
             (&json!(kind), &json!(1))
         );
     }
+}
+
+/// An answer without what depends on the pace of the machine.
+fn steady(mut answer: Value) -> Value {
+    for at in ["/status/next", "/then/rows", "/then/stats"] {
+        if let Some(next) = answer.pointer_mut(at).and_then(Value::as_object_mut) {
+            next.remove("files");
+        }
+    }
+    answer
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lines_by_pieces_are_those_of_local_files() {
+    let files = wide();
+    let slow = Duration::from_secs(600);
+    let local = all_local(&files).with_budget(slow);
+    let store = Store::new(&files);
+    for filter in filters() {
+        let query = json!({"after": T + 37, "before": T + 811, "where": filter});
+        let mut bodies = vec![json!({"op": "search", "query": query, "limit": 20,
+                                     "timeline": {"step": 60, "by": "attributes.host"},
+                                     "values": [{"key": "attributes.half"}]})];
+        for direction in ["backward", "forward"] {
+            for limit in [1, 150] {
+                bodies.push(json!({"op": "rows", "query": query, "limit": limit,
+                                   "direction": direction}));
+            }
+        }
+        for mut body in bodies {
+            // The page and the one after it.
+            for page in 0..2 {
+                let expected = steady(answer(&local, body.clone()).await.unwrap());
+                for first in [64, 4 << 10, 32 << 10] {
+                    let (remote, _) = store.by_pieces(first);
+                    let got = answer(&remote.with_budget(slow), body.clone())
+                        .await
+                        .unwrap();
+                    assert_eq!(steady(got), expected, "{body}, {first}, {page}");
+                }
+                let next = answer(&local, body.clone()).await.unwrap()["status"]["next"].clone();
+                if next.is_null() || body["op"] == "search" {
+                    break;
+                }
+                body["next"] = next;
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_record_by_pieces_is_that_of_the_local_file() {
+    let files = wide();
+    let local = all_local(&files);
+    let store = Store::new(&files);
+    let list = json!({"op": "rows", "query": query(), "limit": 3, "direction": "forward"});
+    let list = answer(&local, list).await.unwrap();
+    for row in list["rows"].as_array().unwrap() {
+        let body = json!({"op": "record", "id": row["id"]});
+        let expected = answer(&local, body.clone()).await.unwrap();
+        for first in [64, 4 << 10] {
+            let (remote, _) = store.by_pieces(first);
+            assert_eq!(answer(&remote, body.clone()).await.unwrap(), expected);
+        }
+    }
+}
+
+// Whatever part of a file is gone, the lines given are right, and a file that
+// should have given one and could not is named.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_file_that_lost_a_part_gives_no_wrong_line() {
+    let files = wide();
+    let slow = Duration::from_secs(600);
+    let local = all_local(&files).with_budget(slow);
+    let query = json!({"after": T, "before": T + 1_000, "where": [
+        {"key": "attributes.host", "op": "in", "values": ["host-9"]},
+        {"key": "attributes.size", "op": "gt", "value": "850"}]});
+    let body = json!({"op": "search", "query": query, "limit": 500, "timeline": {"step": 60}});
+    let expected = answer(&local, body.clone()).await.unwrap();
+    assert_eq!(expected["status"]["complete"], json!(true));
+    let expected = expected["rows"].as_array().unwrap();
+    let store = Store::new(&files);
+    let object = store.second();
+    let good = std::fs::read(&object).unwrap();
+    let mut lost = HashMap::new();
+    for part in 0..12 {
+        for damage in ["cut", "changed"] {
+            let (handler, _) = store.by_pieces(4 << 10);
+            let mut bytes = good.clone();
+            let at = bytes.len() * part / 12;
+            let end = bytes.len() * (part + 1) / 12;
+            match damage {
+                "cut" => bytes.truncate(at),
+                _ => bytes[at..end].fill(0x5a),
+            }
+            std::fs::write(&object, &bytes).unwrap();
+            let got = answer(&handler.with_budget(slow), body.clone())
+                .await
+                .unwrap();
+            let rows = got["rows"].as_array().unwrap();
+            for row in rows {
+                assert!(expected.contains(row), "{part}, {damage}: {row}");
+            }
+            let mut named = Vec::new();
+            for issue in got["status"]["issues"].as_array().unwrap() {
+                assert_eq!(issue["files"], 1, "{part}, {damage}");
+                named.push(issue["kind"].as_str().unwrap().to_string());
+            }
+            if rows.len() < expected.len() {
+                assert_eq!(named.len(), 1, "{part}, {damage}: {named:?}");
+            }
+            assert!(named.len() < 2, "{part}, {damage}: {named:?}");
+            for kind in named {
+                *lost.entry((damage, kind)).or_insert(0) += 1;
+            }
+        }
+    }
+    assert!(lost[&("cut", "remote_unavailable".to_string())] > 0);
+    assert!(lost[&("changed", "source_failed".to_string())] > 0);
 }
 
 // The files of one second, more than one round takes: the rounds after the
@@ -519,15 +674,15 @@ async fn a_store_that_does_not_answer_is_asked_for_one_round() {
 // A file already in the download cache is read from it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_cached_file_is_not_asked_for() {
-    let (handler, cache, _) = by_pieces(&wide(), 4 << 10);
-    let list = json!({"op": "rows", "query": query(), "limit": 1});
+    let (handler, cache) = Store::new(&wide()).by_pieces(4 << 10);
+    let list = json!({"op": "rows", "query": text_query(), "limit": 1});
     answer(&handler, list).await.unwrap();
     let cached = cache.file_count();
     assert!(cached > 0);
     let body = json!({"op": "stats", "query": query(), "timeline": {"step": 1_000}});
     let got = answer(&handler, body).await.unwrap();
     assert_eq!(got["timeline"]["buckets"][0]["count"], 12_000);
-    let (other, _, _) = by_pieces(&wide()[..3 - cached], 4 << 10);
+    let (other, _) = Store::new(&wide()[..3 - cached]).by_pieces(4 << 10);
     let body = json!({"op": "stats", "query": query(), "timeline": {"step": 1_000}});
     answer(&other, body).await.unwrap();
     assert_eq!(
