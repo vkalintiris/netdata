@@ -2,7 +2,10 @@
 
 //! Linux capability sets, by kernel number (linux/capability.h).
 
+use crate::sys::{bounding_set, permitted_set};
 use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::io;
 
 const NAMES: [&str; 41] = [
     "chown",
@@ -67,6 +70,28 @@ impl CapSet {
         })
     }
 
+    /// What this process can hand to a program: a capability must be permitted here to be given away, and within the
+    /// bounding set to survive exec. Containers and service units remove capabilities from both.
+    pub fn available() -> io::Result<Self> {
+        Ok(CapSet(permitted_set()? & bounding_set()))
+    }
+
+    pub fn union(self, other: Self) -> Self {
+        CapSet(self.0 | other.0)
+    }
+
+    pub fn intersection(self, other: Self) -> Self {
+        CapSet(self.0 & other.0)
+    }
+
+    pub fn difference(self, other: Self) -> Self {
+        CapSet(self.0 & !other.0)
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
     pub fn bits(self) -> u64 {
         self.0
     }
@@ -93,6 +118,12 @@ impl From<CapSet> for Vec<String> {
     }
 }
 
+impl fmt::Display for CapSet {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(&Vec::from(*self).join(", "))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -105,6 +136,16 @@ mod tests {
             Vec::<String>::from(set),
             ["dac_read_search", "sys_ptrace", "bpf"]
         );
+    }
+
+    #[test]
+    fn sets_combine() {
+        let set = |names: &[&str]| CapSet::from_names(names).unwrap();
+        let (a, b) = (set(&["net_raw", "bpf"]), set(&["bpf", "chown"]));
+        assert_eq!(a.intersection(b), set(&["bpf"]));
+        assert_eq!(a.difference(b), set(&["net_raw"]));
+        assert_eq!(a.union(b).to_string(), "chown, net_raw, bpf");
+        assert!(a.difference(a).is_empty());
     }
 
     #[test]

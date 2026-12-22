@@ -1,0 +1,338 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The programs that exist, shared by the threads that start them and the one that reaps them.
+//!
+//! Every signal is sent, and every program reaped, with the registry locked. So a pid found here belongs to a program
+//! that was not reaped, and neither it nor its process group can have been reused. Nothing blocks while it is locked.
+
+use crate::caps::CapSet;
+use crate::launcher::Config;
+use crate::policy::Program;
+use crate::sys::{check, retry};
+use std::collections::BTreeMap;
+use std::io;
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+/// Identifies a program for as long as the manager runs, unlike a pid.
+pub type Id = u64;
+
+/// How long a killed program may take to go. One that is stuck in the kernel never does.
+const KILL_WAIT: Duration = Duration::from_secs(5);
+
+/// Interrupts the wait of a channel thread. Ignored by default, so a stray one does nothing anywhere else.
+pub const WAKE_SIGNAL: libc::c_int = libc::SIGURG;
+
+pub struct Shared {
+    pub config: Config,
+    /// The capabilities the manager can give away.
+    pub available: CapSet,
+    registry: Mutex<Registry>,
+}
+
+impl Shared {
+    pub fn new(config: Config, available: CapSet) -> Arc<Self> {
+        Arc::new(Self {
+            config,
+            available,
+            registry: Mutex::default(),
+        })
+    }
+
+    /// A thread that panicked must not take the others with it, and no update here is left half done by one.
+    pub fn registry(&self) -> MutexGuard<'_, Registry> {
+        self.registry.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[derive(Default)]
+pub struct Registry {
+    /// Nothing starts any more.
+    pub closing: bool,
+    last_id: Id,
+    children: BTreeMap<Id, Child>,
+    /// Channel threads by the program they serve. One can outlive its program.
+    channels: BTreeMap<String, usize>,
+}
+
+pub struct Child {
+    pub pid: libc::pid_t,
+    pub program: String,
+    /// Who asked for it, and where to report its exit.
+    pub caller: Option<(Id, Arc<Inbox>)>,
+    /// The inbox of the thread that serves its own channel.
+    pub channel: Option<Arc<Inbox>>,
+    pub grace: Duration,
+    pub stop: Stop,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Stop {
+    No,
+    KillAt(Instant),
+    Killed(Instant),
+    /// Killed long ago and still there.
+    Stuck,
+}
+
+impl Registry {
+    /// Whether `caller` may start one more of `name` now.
+    pub fn admit(
+        &self,
+        name: &str,
+        program: &Program,
+        caller: Option<(Id, &Program)>,
+    ) -> Result<(), String> {
+        if self.closing {
+            return Err("the manager is stopping".into());
+        }
+        let running = self.children.values().filter(|c| c.program == name).count();
+        let channels = self.channels.get(name).copied().unwrap_or(0);
+        if running.max(channels) >= program.max_running {
+            return Err(format!(
+                "'{name}' already runs {} times",
+                program.max_running
+            ));
+        }
+        if let Some((id, policy)) = caller {
+            if !self.children.contains_key(&id) {
+                return Err("the caller has exited".into());
+            }
+            let children = self.children.values();
+            let started = children.filter(|c| c.started_by(id)).count();
+            if started >= policy.max_children {
+                return Err(format!("the caller already runs {started} programs"));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn insert(&mut self, child: Child) -> Id {
+        self.last_id += 1;
+        self.children.insert(self.last_id, child);
+        self.last_id
+    }
+
+    /// Whether the program is still worth waiting for.
+    pub fn is_running(&self, id: Id) -> bool {
+        self.children
+            .get(&id)
+            .is_some_and(|c| c.stop != Stop::Stuck)
+    }
+
+    pub fn running(&self) -> usize {
+        let children = self.children.values();
+        children.filter(|c| c.stop != Stop::Stuck).count()
+    }
+
+    /// Asks a program to exit. Returns when it will be killed if it has not.
+    pub fn stop(&mut self, id: Id) -> Option<Instant> {
+        self.children.get_mut(&id).and_then(Child::stop)
+    }
+
+    pub fn stop_all(&mut self) {
+        for child in self.children.values_mut() {
+            child.stop();
+        }
+    }
+
+    pub fn kill(&mut self, id: Id) {
+        if let Some(child) = self.children.get_mut(&id) {
+            signal_group(child.pid, libc::SIGKILL);
+            child.stop = Stop::Killed(Instant::now() + KILL_WAIT);
+        }
+    }
+
+    /// Kills what had its time to exit.
+    pub fn expire(&mut self, now: Instant) {
+        for child in self.children.values_mut() {
+            match child.stop {
+                Stop::KillAt(at) if at <= now => {
+                    signal_group(child.pid, libc::SIGKILL);
+                    child.stop = Stop::Killed(now + KILL_WAIT);
+                }
+                Stop::Killed(at) if at <= now => {
+                    crate::log(&format!(
+                        "'{}' (pid {}) was killed but does not exit",
+                        child.program, child.pid
+                    ));
+                    child.stop = Stop::Stuck;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// When expire() has something to do.
+    pub fn next_deadline(&self) -> Option<Instant> {
+        let children = self.children.values();
+        children
+            .filter_map(|c| match c.stop {
+                Stop::KillAt(at) | Stop::Killed(at) => Some(at),
+                Stop::No | Stop::Stuck => None,
+            })
+            .min()
+    }
+
+    /// Collects every child of this process that has exited, and stops what those had started.
+    pub fn reap(&mut self) -> io::Result<Vec<(Id, i32)>> {
+        let mut exits = Vec::new();
+        while let Some(pid) = exited_child()? {
+            let known = self.children.iter().find(|(_, c)| c.pid == pid);
+            let id = known.map(|(id, _)| *id);
+            if id.is_some() {
+                // Before reaping, while the process group still has its number for certain.
+                signal_group(pid, libc::SIGKILL);
+            }
+            let mut wait_status = 0;
+            // SAFETY: wait_status is valid for writing.
+            let reaped =
+                retry(|| unsafe { check(libc::waitpid(pid, &mut wait_status, libc::WNOHANG)) })?;
+            if reaped == 0 {
+                break;
+            }
+            let Some((id, child)) = id.and_then(|id| Some((id, self.children.remove(&id)?))) else {
+                continue;
+            };
+            if let Some((_, inbox)) = &child.caller {
+                inbox.exited(id, wait_status);
+            }
+            if let Some(inbox) = &child.channel {
+                inbox.close();
+            }
+            // Not left to its channel thread, which the caller may have managed to block.
+            for orphan in self.children.values_mut().filter(|c| c.started_by(id)) {
+                orphan.stop();
+            }
+            exits.push((id, wait_status));
+        }
+        Ok(exits)
+    }
+}
+
+impl Child {
+    fn started_by(&self, id: Id) -> bool {
+        self.caller
+            .as_ref()
+            .is_some_and(|(caller, _)| *caller == id)
+    }
+
+    fn stop(&mut self) -> Option<Instant> {
+        if self.stop == Stop::No {
+            signal_group(self.pid, libc::SIGTERM);
+            self.stop = Stop::KillAt(Instant::now() + self.grace);
+        }
+        match self.stop {
+            Stop::KillAt(at) => Some(at),
+            _ => None,
+        }
+    }
+}
+
+/// A child that has exited and was not reaped, without reaping it.
+fn exited_child() -> io::Result<Option<libc::pid_t>> {
+    // SAFETY: siginfo_t is plain data the kernel fills in.
+    unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+        match retry(|| check(libc::waitid(libc::P_ALL, 0, &mut info, flags))) {
+            Err(e) if e.raw_os_error() == Some(libc::ECHILD) => return Ok(None),
+            other => other?,
+        };
+        Ok(Some(info.si_pid()).filter(|pid| *pid != 0))
+    }
+}
+
+/// Only for children not reaped yet, with the registry locked.
+fn signal_group(pid: libc::pid_t, signal: libc::c_int) {
+    // SAFETY: kill() has no memory effects.
+    unsafe {
+        if libc::kill(-pid, signal) != 0 {
+            // A child that was just forked has no group yet, and no children either.
+            libc::kill(pid, signal);
+        }
+    }
+}
+
+/// Holds one of a program's places for a channel thread, until the thread ends.
+pub struct ChannelSlot {
+    shared: Arc<Shared>,
+    program: String,
+}
+
+impl ChannelSlot {
+    /// The registry must not be locked by this thread.
+    pub fn new(shared: &Arc<Shared>, program: &str) -> Self {
+        let mut registry = shared.registry();
+        *registry.channels.entry(program.into()).or_default() += 1;
+        Self {
+            shared: shared.clone(),
+            program: program.into(),
+        }
+    }
+}
+
+impl Drop for ChannelSlot {
+    fn drop(&mut self) {
+        if let Some(count) = self.shared.registry().channels.get_mut(&self.program) {
+            *count -= 1;
+        }
+    }
+}
+
+/// What the main thread tells a channel thread.
+#[derive(Default)]
+pub struct Inbox {
+    news: Mutex<News>,
+    /// The thread to wake, once it runs.
+    thread: AtomicI32,
+}
+
+#[derive(Default)]
+pub struct News {
+    pub exits: Vec<(Id, i32)>,
+    /// The program this thread serves has exited.
+    pub closed: bool,
+}
+
+impl Inbox {
+    fn news(&self) -> MutexGuard<'_, News> {
+        self.news.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn exited(&self, id: Id, wait_status: i32) {
+        self.news().exits.push((id, wait_status));
+        self.wake();
+    }
+
+    pub fn close(&self) {
+        self.news().closed = true;
+        self.wake();
+    }
+
+    /// Makes the calling thread the one to wake. It must have [`WAKE_SIGNAL`] blocked, except while it waits.
+    pub fn attach(&self) {
+        // SAFETY: gettid() has no preconditions.
+        let thread = unsafe { libc::syscall(libc::SYS_gettid) } as i32;
+        self.thread.store(thread, Ordering::SeqCst);
+    }
+
+    /// Takes the exits. Whether the channel is closed stays set.
+    pub fn take(&self) -> News {
+        let mut news = self.news();
+        News {
+            exits: std::mem::take(&mut news.exits),
+            closed: news.closed,
+        }
+    }
+
+    /// A blocked signal stays pending, so a wait that starts after this returns at once.
+    fn wake(&self) {
+        let thread = self.thread.load(Ordering::SeqCst);
+        if thread != 0 {
+            // SAFETY: this reaches only threads of this process, and the signal does nothing to a wrong one.
+            unsafe { libc::syscall(libc::SYS_tgkill, libc::getpid(), thread, WAKE_SIGNAL) };
+        }
+    }
+}

@@ -2,23 +2,28 @@
 
 //! The caller's side of a channel, for programs the manager started.
 
-use crate::proto::{CHANNEL_ENV, MAX_REQUEST, Request, Status};
-use crate::sys::{check, send_packet, socketpair};
+use crate::proto::{CHANNEL_ENV, MAX_REQUEST, PROGRAMS_ENV, Request, Status};
+use crate::sys::{check, prctl, send_packet, socketpair};
+use std::collections::BTreeSet;
 use std::io::{self, BufRead, BufReader};
 use std::net::Shutdown;
 use std::os::fd::{AsFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 
-pub struct Channel(OwnedFd);
+pub struct Channel {
+    socket: OwnedFd,
+    programs: BTreeSet<String>,
+}
 
 /// A requested program. Dropping it asks the manager to stop the program.
 pub struct Process(BufReader<UnixStream>);
 
 impl Channel {
-    /// Takes the channel this process inherited, or `None` when it was not started by the manager.
+    /// Takes the channel this process inherited, or `None` when it was not started by the manager. Removes its
+    /// variables, which would mislead the processes this one starts.
     ///
     /// # Safety
-    /// Call it once, before anything else in the process can use the descriptor.
+    /// Call it once, before anything else in the process can use the descriptor or the environment.
     pub unsafe fn from_env() -> io::Result<Option<Self>> {
         let Some(value) = std::env::var_os(CHANNEL_ENV) else {
             return Ok(None);
@@ -28,33 +33,61 @@ impl Channel {
             .and_then(|v| v.parse().ok())
             .ok_or(io::ErrorKind::InvalidInput)?;
         unsafe {
+            let programs = std::env::var(PROGRAMS_ENV).unwrap_or_default();
+            std::env::remove_var(CHANNEL_ENV);
+            std::env::remove_var(PROGRAMS_ENV);
             check(libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC))?;
-            Ok(Some(Self(OwnedFd::from_raw_fd(fd))))
+            Ok(Some(Self {
+                socket: OwnedFd::from_raw_fd(fd),
+                programs: programs.split_whitespace().map(String::from).collect(),
+            }))
         }
     }
 
-    pub fn start(&self, request: &Request, stdio: [BorrowedFd; 3]) -> io::Result<Process> {
+    /// The programs the manager starts for this process.
+    pub fn programs(&self) -> &BTreeSet<String> {
+        &self.programs
+    }
+
+    /// The program gets `extra` as fd 3 and upwards, if the policy allows it that many.
+    pub fn start(
+        &self,
+        request: &Request,
+        stdio: [BorrowedFd; 3],
+        extra: &[BorrowedFd],
+    ) -> io::Result<Process> {
         let data = serde_json::to_vec(request)?;
         if data.len() > MAX_REQUEST {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        self.send_raw(&data, stdio)
+        self.send_raw(&data, stdio, extra)
     }
 
     #[doc(hidden)]
-    pub fn send_raw(&self, data: &[u8], stdio: [BorrowedFd; 3]) -> io::Result<Process> {
+    pub fn send_raw(
+        &self,
+        data: &[u8],
+        stdio: [BorrowedFd; 3],
+        extra: &[BorrowedFd],
+    ) -> io::Result<Process> {
         let (ours, theirs) = socketpair(libc::SOCK_STREAM)?;
-        send_packet(
-            self.0.as_fd(),
-            data,
-            &[stdio[0], stdio[1], stdio[2], theirs.as_fd()],
-        )?;
+        let mut fds = stdio.to_vec();
+        fds.push(theirs.as_fd());
+        fds.extend(extra);
+        send_packet(self.socket.as_fd(), data, &fds)?;
         Ok(Process(BufReader::new(ours.into())))
     }
 
     #[doc(hidden)]
     pub fn send_with_fds(&self, data: &[u8], fds: &[BorrowedFd]) -> io::Result<()> {
-        send_packet(self.0.as_fd(), data, fds)
+        send_packet(self.socket.as_fd(), data, fds)
+    }
+}
+
+/// For waiting with a time limit: readable when next_status() has something.
+impl AsFd for Process {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.get_ref().as_fd()
     }
 }
 
@@ -72,4 +105,12 @@ impl Process {
     pub fn stop(&self) -> io::Result<()> {
         self.0.get_ref().shutdown(Shutdown::Write)
     }
+}
+
+/// Keeps the capabilities of this process from the programs it executes. The manager can only grant ambient
+/// capabilities, which are inherited, unlike those of a file; and it cannot prevent that, because the kernel would then
+/// not give them to the first program either. Call it before creating threads: it changes only the calling one.
+pub fn keep_capabilities_private() -> io::Result<()> {
+    let clear = libc::PR_CAP_AMBIENT_CLEAR_ALL as libc::c_ulong;
+    check(prctl(libc::PR_CAP_AMBIENT, clear, 0)).map(|_| ())
 }

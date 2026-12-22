@@ -5,80 +5,71 @@
 //!
 //! The one binary plays every part: the test driver, the Agent, and the programs the Agent starts.
 
+// The manager reaps every child of its process, also those the driver starts.
+#![allow(clippy::zombie_processes)]
+
 use nd_manager::client::{Channel, Process};
 use nd_manager::launcher::{Account, Config, Launcher};
 use nd_manager::policy::Policy;
-use nd_manager::proto::{Request, Status};
+use nd_manager::proto::{CHANNEL_ENV, PROGRAMS_ENV, Request, Status};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-use std::os::unix::fs::{PermissionsExt, chown};
+use std::os::unix::fs::{PermissionsExt, chown, symlink};
 use std::os::unix::process::CommandExt;
 use std::time::{Duration, Instant};
+
+#[path = "privileged/hostile.rs"]
+mod hostile;
+#[path = "privileged/programs.rs"]
+mod programs;
 
 const UID: u32 = 7001;
 const GID: u32 = 7002;
 const EXTRA_GROUP: u32 = 7003;
 const OTHER_UID: u32 = 7100;
 
+/// Where run-privileged.sh installs this binary, and the names the policy knows it by.
+const HOME: &str = "/opt/t";
+const NAMES: [&str; 14] = [
+    "agent",
+    "probe",
+    "rooted",
+    "plain",
+    "nested",
+    "helper",
+    "roomy",
+    "needy",
+    "pair",
+    "patient",
+    "extra",
+    "private",
+    "hostile",
+    "inspector",
+];
+const GRACE: Duration = Duration::from_millis(500);
+/// Longer than any mode of the driver takes. A manager that hangs fails the run instead of blocking it.
+const TIME_LIMIT: u32 = 30;
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
-        Some("status") => print!("{}", fs::read_to_string("/proc/self/status").unwrap()),
-        Some("env") => std::env::vars().for_each(|(k, v)| println!("{k}={v}")),
-        Some("fds") => list_fds(),
-        Some("cat") => drop(std::io::copy(&mut std::io::stdin(), &mut std::io::stdout()).unwrap()),
-        Some("sleep") => std::thread::sleep(Duration::from_secs(600)),
-        Some("exit") => std::process::exit(args[2].parse().unwrap()),
-        Some("stubborn") => stubborn(),
-        Some("nested") => nested(),
         Some("agent") => agent(args.get(2).map(String::as_str)),
         Some("driver") => driver(&args[2]),
-        _ => println!("privileged: not run, needs root; use nd-manager/tests/run-privileged.sh"),
+        Some(part) => programs::play(part, &args),
+        None => println!("privileged: not run, needs root; use nd-manager/tests/run-privileged.sh"),
     }
-}
-
-fn list_fds() {
-    let mut fds: Vec<i32> = fs::read_dir("/proc/self/fd")
-        .unwrap()
-        .map(|e| e.unwrap().file_name().to_str().unwrap().parse().unwrap())
-        .collect();
-    fds.sort();
-    // The directory being read is itself open while it is read.
-    println!("{:?}", &fds[..fds.len() - 1]);
-}
-
-/// Ignores SIGTERM and leaves a child behind that does too.
-fn stubborn() {
-    unsafe { libc::signal(libc::SIGTERM, libc::SIG_IGN) };
-    let child = unsafe { libc::fork() };
-    if child != 0 {
-        println!("{child}");
-    }
-    loop {
-        std::thread::sleep(Duration::from_secs(60));
-    }
-}
-
-/// A plugin that starts a helper through its own channel and may not start anything else.
-fn nested() {
-    let channel = unsafe { Channel::from_env() }.unwrap().expect("a channel");
-    print!("{}", run(&channel, "helper", &["status"]).0);
-    println!("{:?}", refused(&channel, request("probe", &["status"])));
 }
 
 fn driver(mode: &str) {
-    let exe = std::env::current_exe().unwrap();
-    let me = exe.to_str().unwrap();
-    let writable = "/opt/writable/program";
-    fs::create_dir_all("/opt/writable").unwrap();
-    fs::copy(me, writable).unwrap();
-    chown("/opt/writable", Some(UID), Some(GID)).unwrap();
-
-    let mut passwd = File::options().append(true).open("/etc/passwd").unwrap();
-    writeln!(passwd, "other:x:{OTHER_UID}:{OTHER_UID}::/:/bin/sh").unwrap();
-    let mut other_user = std::process::Command::new(me)
+    unsafe { libc::alarm(TIME_LIMIT) };
+    if mode == "killed" {
+        return killed_manager();
+    }
+    let me = format!("{HOME}/privileged");
+    install(&me);
+    let mut other_user = std::process::Command::new(&me)
         .arg("sleep")
         .uid(OTHER_UID)
         .gid(OTHER_UID)
@@ -87,91 +78,271 @@ fn driver(mode: &str) {
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
+    // What a careless parent could hand to the manager.
+    unsafe {
+        libc::signal(libc::SIGUSR2, libc::SIG_IGN);
+        libc::signal(libc::SIGCHLD, libc::SIG_IGN);
+        libc::dup2(0, 20);
+    }
 
-    let policy = format!(
-        r#"{{"programs":{{
-        "agent": {{"path":"{me}","user":"netdata","max_args":9,
-            "may_start":["probe","rooted","plain","nested","writable","missing","apps","apps-plain","ndsudo"]}},
-        "probe": {{"path":"{me}","user":"netdata","max_args":2,"capabilities":["dac_read_search","sys_ptrace"],
-            "caller_env":["NETDATA_TEST"]}},
-        "rooted": {{"path":"{me}","user":"root","max_args":2,"capabilities":["sys_rawio"]}},
-        "plain": {{"path":"{me}","user":"netdata","max_args":2}},
-        "nested": {{"path":"{me}","user":"netdata","max_args":2,"may_start":["helper"]}},
-        "helper": {{"path":"{me}","user":"netdata","max_args":2,"capabilities":["net_raw"]}},
-        "writable": {{"path":"{writable}","user":"root"}},
-        "missing": {{"path":"/opt/missing","user":"root"}},
-        "apps": {{"path":"/opt/t/apps.plugin","user":"netdata","max_args":9,
-            "capabilities":["dac_read_search","sys_ptrace"]}},
-        "apps-plain": {{"path":"/opt/t/apps.plugin","user":"netdata","max_args":9}},
-        "ndsudo": {{"path":"/opt/t/ndsudo","user":"setuid","max_args":9,
-            "capabilities":["setuid","setgid"]}}
-        }}}}"#
-    );
-    let mut launcher = Launcher::new(Config {
-        policy: Policy::from_json(&policy).unwrap(),
+    let config = Config {
+        policy: Policy::from_json(&policy()).unwrap(),
         netdata: Account {
             uid: UID,
             gid: GID,
             groups: vec![EXTRA_GROUP],
         },
-        env: BTreeMap::from([("PATH".into(), "/usr/sbin:/usr/bin:/sbin:/bin".into())]),
-        stop_grace: Duration::from_millis(500),
-    })
-    .unwrap();
+        env: BTreeMap::from([
+            ("PATH".into(), "/usr/sbin:/usr/bin:/sbin:/bin".into()),
+            ("NETDATA_FIXED".into(), "manager".into()),
+            ("NETDATA_TEST".into(), "manager".into()),
+        ]),
+        stop_grace: GRACE,
+    };
+    if mode == "powerless" {
+        let cap_kill: libc::c_ulong = 5;
+        unsafe { libc::prctl(libc::PR_CAPBSET_DROP, cap_kill, 0, 0, 0) };
+        let error = Launcher::new(config).err().expect("an error");
+        assert!(error.ends_with(": kill"), "{error}");
+        println!("ok   a manager that could not stop programs does not start");
+        return;
+    }
+    let mut launcher = Launcher::new(config).unwrap();
     let own = |fd: BorrowedFd| fd.try_clone_to_owned().unwrap();
-    let stdio = [
-        own(std::io::stdin().as_fd()),
-        own(std::io::stdout().as_fd()),
-        own(std::io::stderr().as_fd()),
-    ];
+    let stdio = || {
+        [
+            own(std::io::stdin().as_fd()),
+            own(std::io::stdout().as_fd()),
+            own(std::io::stderr().as_fd()),
+        ]
+    };
+    let error = launcher.start(&request("missing", &[]), stdio());
+    assert!(error.is_err_and(|e| e.contains("No such file")));
     let root = launcher
-        .start(&request("agent", &["agent", mode]), stdio)
+        .start(&request("agent", &["agent", mode]), stdio())
         .unwrap();
-    let status = launcher.run(root).unwrap();
+    if mode == "stops" || mode == "traced" {
+        // SIGHUP must do nothing, so the Agent sees SIGTERM only after the second one.
+        std::process::Command::new(&me)
+            .args(["signal", &std::process::id().to_string(), "1", "15"])
+            .spawn()
+            .unwrap();
+    }
+    let began = Instant::now();
+    let status = launcher.run(root);
     assert!(
         other_user.try_wait().unwrap().is_none(),
         "the launcher touched a process it did not start"
     );
     other_user.kill().unwrap();
     match mode {
-        "checks" => std::process::exit((status != 0) as i32),
+        "checks" => std::process::exit((status.unwrap() != 0) as i32),
         // The Agent died while its plugins ran: none may survive it.
-        _ => {
-            assert_eq!(status, 7 << 8);
-            let left = fs::read_dir("/proc").unwrap().flatten().filter(|e| {
-                fs::read_to_string(e.path().join("cmdline")).is_ok_and(|c| c.contains("stubborn"))
-            });
-            assert_eq!(left.count(), 0, "programs outlived the Agent");
+        "dies" => {
+            assert_eq!(status.unwrap(), 7 << 8);
+            assert_nothing_left();
             println!("ok   nothing outlives the Agent");
         }
+        "stops" => {
+            assert!(began.elapsed() >= Duration::from_millis(900), "SIGHUP");
+            assert_eq!(status.unwrap(), libc::SIGTERM);
+            assert_nothing_left();
+            println!("ok   stopping the manager stops everything");
+        }
+        "traced" => {
+            assert_eq!(status.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+            println!(
+                "ok   a program that cannot be reaped does not keep the manager from stopping"
+            );
+        }
+        _ => panic!("{mode}"),
     }
+}
+
+/// The names of the policy are links to this binary, so one file can have an entry for each purpose.
+fn install(me: &str) {
+    for name in NAMES {
+        let _ = symlink(me, format!("{HOME}/{name}"));
+    }
+    let setuid = format!("{HOME}/setuid");
+    fs::copy(me, &setuid).unwrap();
+    fs::set_permissions(&setuid, fs::Permissions::from_mode(0o4755)).unwrap();
+    // What tegrastats must be for ndsudo to run it: a program, not a link.
+    fs::copy(me, "/usr/bin/tegrastats").unwrap();
+    for dir in ["/opt/writable", "/opt/links"] {
+        fs::create_dir_all(dir).unwrap();
+        chown(dir, Some(UID), Some(GID)).unwrap();
+    }
+    fs::copy(me, "/opt/writable/program").unwrap();
+    let _ = symlink(me, "/opt/links/linked");
+    let mut passwd = File::options().append(true).open("/etc/passwd").unwrap();
+    writeln!(passwd, "other:x:{OTHER_UID}:{OTHER_UID}::/:/bin/sh").unwrap();
+}
+
+fn policy() -> String {
+    let entry = |name: &str, more: &str| {
+        format!(r#""{name}": {{"path":"{HOME}/{name}","max_args":9,{more}}}"#)
+    };
+    let entries = [
+        entry(
+            "agent",
+            r#""user":"netdata","no_new_privs":false,"max_running":1,
+            "may_start":["probe","rooted","plain","nested","roomy","needy","pair","patient","extra","private",
+                "hostile","inspector","linked","program","missing","apps.plugin","ndsudo"]"#,
+        ),
+        r#""probe": {"path":"/opt/t/probe","user":"netdata","max_args":2,"caller_env":["NETDATA_TEST"],
+            "capabilities":["dac_read_search","sys_ptrace"]}"#
+            .into(),
+        entry("rooted", r#""user":"root","capabilities":["sys_rawio"]"#),
+        entry("plain", r#""user":"netdata""#),
+        entry(
+            "nested",
+            r#""user":"netdata","may_start":["helper"],"max_children":2"#,
+        ),
+        entry("helper", r#""user":"netdata","capabilities":["net_raw"]"#),
+        // The container has no sys_module.
+        entry(
+            "roomy",
+            r#""user":"netdata","capabilities":["dac_read_search"],
+            "optional_capabilities":["sys_ptrace","sys_module"]"#,
+        ),
+        entry("needy", r#""user":"netdata","capabilities":["sys_module"]"#),
+        entry("pair", r#""user":"netdata","max_running":2"#),
+        entry("patient", r#""user":"netdata","stop_seconds":1"#),
+        entry("extra", r#""user":"netdata","extra_fds":2"#),
+        entry("private", r#""user":"netdata","capabilities":["dac_read_search"]"#),
+        entry("hostile", r#""user":"netdata","may_start":["plain"]"#),
+        entry(
+            "inspector",
+            r#""user":"root","capabilities":["dac_read_search","sys_ptrace"]"#,
+        ),
+        r#""linked": {"path":"/opt/links/linked","user":"netdata","max_args":2}"#.into(),
+        r#""program": {"path":"/opt/writable/program","user":"root"}"#.into(),
+        r#""missing": {"path":"/opt/missing","user":"root"}"#.into(),
+        entry(
+            "apps.plugin",
+            r#""user":"netdata","capabilities":["dac_read_search","sys_ptrace"]"#,
+        ),
+        entry(
+            "ndsudo",
+            r#""user":"setuid","capabilities":["setuid","setgid"],"extra_fds":3"#,
+        ),
+    ];
+    format!(r#"{{"programs":{{{}}}}}"#, entries.join(","))
+}
+
+/// Nothing can stop the programs of a manager that was killed but the kernel.
+fn killed_manager() {
+    let mut manager = std::process::Command::new(format!("{HOME}/privileged"))
+        .args(["driver", "waits"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    assert_eq!(read_line(manager.stdout.as_mut().unwrap()), "ready");
+    assert!(processes_of_netdata() >= 2);
+    manager.kill().unwrap();
+    assert_nothing_left();
+    println!("ok   nothing outlives a killed manager");
+}
+
+/// A process that was killed takes a moment to go.
+fn assert_nothing_left() {
+    let began = Instant::now();
+    while processes_of_netdata() > 0 {
+        assert!(
+            began.elapsed() < Duration::from_secs(2),
+            "programs are left"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn processes_of_netdata() -> usize {
+    let entries = fs::read_dir("/proc").unwrap().flatten();
+    let processes = entries.filter(|e| e.file_name().to_str().unwrap().parse::<u32>().is_ok());
+    processes
+        .filter_map(|e| fs::read_to_string(e.path().join("status")).ok())
+        .filter(|s| s.contains("\nUid:") && field(s, "Uid").starts_with(&UID.to_string()))
+        .filter(|s| !field(s, "State").starts_with('Z'))
+        .count()
 }
 
 fn agent(mode: Option<&str>) {
     let channel = unsafe { Channel::from_env() }.unwrap().expect("a channel");
-    if mode == Some("dies") {
-        let (_process, mut out) = start(&channel, "plain", &["stubborn"]);
-        read_line(&mut out);
-        std::process::exit(7);
+    match mode {
+        Some("dies") => {
+            let (_process, mut out) = start(&channel, "plain", &["stubborn"]);
+            read_line(&mut out);
+            std::process::exit(7);
+        }
+        Some("stops") => {
+            let (_process, mut out) = start(&channel, "plain", &["stubborn"]);
+            read_line(&mut out);
+            std::thread::sleep(Duration::from_secs(600));
+        }
+        Some("waits") => {
+            let _process = start(&channel, "plain", &["sleep"]);
+            println!("ready");
+            std::thread::sleep(Duration::from_secs(600));
+        }
+        Some("traced") => {
+            hostile::be_traced();
+            std::thread::sleep(Duration::from_secs(600));
+        }
+        _ => {}
     }
     type Check = (&'static str, fn(&Channel));
-    let checks: [Check; 13] = [
+    let checks: &[Check] = &[
         ("exact capabilities as netdata", exact_capabilities),
         ("root limited to its capabilities", limited_root),
+        (
+            "missing optional capabilities are dropped",
+            optional_capabilities,
+        ),
+        (
+            "missing required capabilities refuse the start",
+            required_capabilities,
+        ),
         ("the Agent itself has no privileges", agent_is_plain),
+        (
+            "setuid files work only where the policy allows",
+            setuid_files,
+        ),
+        (
+            "capabilities reach children unless given up",
+            inherited_capabilities,
+        ),
         ("stdio connects caller and program", stdio),
+        ("extra descriptors start at 3", extra_descriptors),
         ("exit status is reported", exit_status),
         ("only standard descriptors are inherited", descriptors),
+        ("sessions and signals start clean", clean_process),
         ("environment comes from the manager", environment),
+        ("callers learn what they may start", program_names),
         ("requests outside the policy are refused", refusals),
         ("malformed requests are harmless", malformed),
+        ("refused requests leak no descriptors", refused_descriptors),
+        ("each program has a limit", program_limit),
+        ("each caller has a limit", caller_limit),
         ("stopping kills the whole group", stopping),
+        ("programs get their own time to stop", own_grace),
         ("helpers start through the plugin's own channel", helpers),
+        (
+            "a status nobody reads does not block",
+            hostile::unread_status,
+        ),
+        ("a caller blocks only itself", hostile::blocked_channel),
+        (
+            "a program frozen before exec blocks nobody",
+            hostile::frozen_start,
+        ),
+        ("what was checked is what runs", hostile::swapped_link),
         (
             "the real apps.plugin reads other users' processes",
             apps_plugin,
         ),
         ("the real ndsudo runs as root without setuid", ndsudo),
+        ("the real ndsudo supervises over fds 3 and 4", tegrastats),
     ];
     let mut failed = 0;
     for (name, check) in checks {
@@ -200,24 +371,34 @@ fn null() -> OwnedFd {
 }
 
 fn start(channel: &Channel, program: &str, args: &[&str]) -> (Process, std::io::PipeReader) {
+    start_request(channel, &request(program, args))
+}
+
+fn start_request(channel: &Channel, request: &Request) -> (Process, std::io::PipeReader) {
     let (reader, writer) = std::io::pipe().unwrap();
     let null = null();
     let mut process = channel
         .start(
-            &request(program, args),
+            request,
             [null.as_fd(), writer.as_fd(), std::io::stderr().as_fd()],
+            &[],
         )
         .unwrap();
     let status = process.next_status().unwrap();
     assert!(
         matches!(status, Some(Status::Started { .. })),
-        "{program}: {status:?}"
+        "{}: {status:?}",
+        request.program
     );
     (process, reader)
 }
 
 fn run(channel: &Channel, program: &str, args: &[&str]) -> (String, i32) {
-    let (mut process, mut reader) = start(channel, program, args);
+    run_request(channel, &request(program, args))
+}
+
+fn run_request(channel: &Channel, request: &Request) -> (String, i32) {
+    let (mut process, mut reader) = start_request(channel, request);
     let mut out = String::new();
     reader.read_to_string(&mut out).unwrap();
     match process.next_status().unwrap() {
@@ -228,7 +409,7 @@ fn run(channel: &Channel, program: &str, args: &[&str]) -> (String, i32) {
 
 fn refused(channel: &Channel, request: Request) -> String {
     let null = null();
-    let mut process = channel.start(&request, [null.as_fd(); 3]).unwrap();
+    let mut process = channel.start(&request, [null.as_fd(); 3], &[]).unwrap();
     match process.next_status().unwrap() {
         Some(Status::Refused { reason }) => reason,
         other => panic!("not refused: {other:?}"),
@@ -257,13 +438,13 @@ fn field(status: &str, name: &str) -> String {
         .join(" ")
 }
 
+fn caps(status: &str, set: &str) -> u64 {
+    u64::from_str_radix(&field(status, set), 16).unwrap()
+}
+
 fn assert_caps(status: &str, expected: u64) {
     for set in ["CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"] {
-        assert_eq!(
-            u64::from_str_radix(&field(status, set), 16).unwrap(),
-            expected,
-            "{set}"
-        );
+        assert_eq!(caps(status, set), expected, "{set}");
     }
     assert_eq!(field(status, "NoNewPrivs"), "1");
 }
@@ -284,10 +465,51 @@ fn limited_root(channel: &Channel) {
     assert_caps(&status, 1 << 17);
 }
 
+fn optional_capabilities(channel: &Channel) {
+    let (status, _) = run(channel, "roomy", &["status"]);
+    assert_caps(&status, 1 << 2 | 1 << 19);
+}
+
+fn required_capabilities(channel: &Channel) {
+    let reason = refused(channel, request("needy", &["status"]));
+    assert!(reason.ends_with(": sys_module"), "{reason}");
+}
+
 fn agent_is_plain(_: &Channel) {
-    let status = fs::read_to_string("/proc/self/status").unwrap();
+    let status = programs::own_status();
+    assert_eq!(field(&status, "Uid"), format!("{UID} {UID} {UID} {UID}"));
+    for set in ["CapInh", "CapPrm", "CapEff", "CapAmb"] {
+        assert_eq!(caps(&status, set), 0, "{set}");
+    }
+}
+
+/// The Agent stands for one whose children use sudo: becoming root is worth nothing without root's capabilities.
+fn setuid_files(channel: &Channel) {
+    let program = format!("{HOME}/setuid");
+    let output = std::process::Command::new(&program).arg("status").output();
+    let status = String::from_utf8(output.unwrap().stdout).unwrap();
+    assert_eq!(field(&status, "Uid"), format!("{UID} 0 0 0"));
+    assert!(caps(&status, "CapEff").count_ones() > 5, "{status}");
+
+    let (status, _) = run(channel, "plain", &["run", &program]);
     assert_eq!(field(&status, "Uid"), format!("{UID} {UID} {UID} {UID}"));
     assert_caps(&status, 0);
+}
+
+/// Shows why the manager cannot prevent this for a program, and that the program itself can.
+fn inherited_capabilities(channel: &Channel) {
+    let split = |mode| {
+        let (out, _) = run(channel, "private", &["child-status", mode]);
+        let (own, child) = out.split_once("--\n").unwrap();
+        (own.to_string(), child.to_string())
+    };
+    let (own, child) = split("shared");
+    assert_caps(&own, 1 << 2);
+    assert_caps(&child, 1 << 2);
+    let (own, child) = split("private");
+    assert_eq!(caps(&own, "CapEff"), 1 << 2);
+    assert_eq!(caps(&child, "CapEff"), 0);
+    assert_eq!(caps(&child, "CapPrm"), 0);
 }
 
 fn stdio(channel: &Channel) {
@@ -301,6 +523,7 @@ fn stdio(channel: &Channel) {
                 out_writer.as_fd(),
                 std::io::stderr().as_fd(),
             ],
+            &[],
         )
         .unwrap();
     drop((in_reader, out_writer));
@@ -318,16 +541,83 @@ fn exit_status(channel: &Channel) {
 
 fn descriptors(channel: &Channel) {
     assert_eq!(run(channel, "plain", &["fds"]).0, "[0, 1, 2]\n");
+    // Not even the Agent, which the main thread starts, gets what the manager's own parent left open.
+    assert!(fs::symlink_metadata("/proc/self/fd/20").is_err());
+}
+
+fn extra_descriptors(channel: &Channel) {
+    let (input, mut to_program) = std::io::pipe().unwrap();
+    let (mut from_program, output) = std::io::pipe().unwrap();
+    let null = null();
+    let mut process = channel
+        .start(
+            &request("extra", &["copy-extra"]),
+            [null.as_fd(); 3],
+            &[input.as_fd(), output.as_fd()],
+        )
+        .unwrap();
+    drop((input, output));
+    assert!(matches!(
+        process.next_status().unwrap(),
+        Some(Status::Started { .. })
+    ));
+    to_program.write_all(b"through 3 and 4").unwrap();
+    drop(to_program);
+    let mut out = String::new();
+    from_program.read_to_string(&mut out).unwrap();
+    assert_eq!(out, "through 3 and 4");
+
+    let fd = null.as_fd();
+    for (program, count) in [("extra", 3), ("plain", 1), ("nested", 1)] {
+        let mut process = channel
+            .start(&request(program, &["fds"]), [fd; 3], &vec![fd; count])
+            .unwrap();
+        let status = process.next_status().unwrap();
+        assert!(
+            matches!(&status, Some(Status::Refused { reason }) if reason.contains("extra descriptors")),
+            "{program}: {status:?}"
+        );
+    }
+}
+
+fn clean_process(channel: &Channel) {
+    let (status, _) = run(channel, "plain", &["status"]);
+    assert_eq!(field(&status, "NSsid"), field(&status, "NSpid"));
+    assert_eq!(caps(&status, "SigBlk"), 0);
+    // The Rust runtime of the program itself ignores SIGPIPE.
+    assert_eq!(caps(&status, "SigIgn"), 1 << (libc::SIGPIPE - 1));
 }
 
 fn environment(channel: &Channel) {
-    let (out, _) = run(channel, "probe", &["env"]);
-    assert_eq!(out, "PATH=/usr/sbin:/usr/bin:/sbin:/bin\n");
-    for name in ["LD_PRELOAD", "PATH", "NETDATA_OTHER"] {
-        let mut bad = request("probe", &["env"]);
-        bad.env.insert(name.into(), "x".into());
-        assert!(refused(channel, bad).contains(name));
+    let mut request = request("probe", &["env"]);
+    for name in [
+        "LD_PRELOAD",
+        "PATH",
+        "NETDATA_OTHER",
+        "NETDATA_FIXED",
+        "NETDATA_TEST",
+        CHANNEL_ENV,
+        PROGRAMS_ENV,
+    ] {
+        request.env.insert(name.into(), "caller".into());
     }
+    let (out, _) = run_request(channel, &request);
+    assert_eq!(
+        out,
+        "NETDATA_FIXED=manager\nNETDATA_TEST=caller\nPATH=/usr/sbin:/usr/bin:/sbin:/bin\n"
+    );
+}
+
+fn program_names(channel: &Channel) {
+    let names = channel.programs();
+    assert!(names.contains("apps.plugin") && names.contains("ndsudo"));
+    assert!(!names.contains("helper") && names.len() == 17, "{names:?}");
+    assert!(std::env::var_os(CHANNEL_ENV).is_none() && std::env::var_os(PROGRAMS_ENV).is_none());
+    let (out, _) = run(channel, "nested", &["env"]);
+    assert!(
+        out.contains("NETDATA_MANAGER_FD=3\nNETDATA_MANAGER_PROGRAMS=helper\n"),
+        "{out}"
+    );
 }
 
 fn refusals(channel: &Channel) {
@@ -335,31 +625,64 @@ fn refusals(channel: &Channel) {
     assert!(refused(channel, request("helper", &["status"])).contains("may not start"));
     assert!(refused(channel, request("probe", &["a", "b", "c"])).contains("at most 2"));
     assert!(refused(channel, request("probe", &["a\0b"])).contains("NUL"));
-    assert!(refused(channel, request("writable", &[])).contains("other than root"));
+    assert!(refused(channel, request("program", &[])).contains("other than root"));
     assert!(refused(channel, request("missing", &[])).contains("No such file"));
+    assert!(refused(channel, request(&"x".repeat(60_000), &[])).ends_with("..."));
 }
 
 fn malformed(channel: &Channel) {
     let null = null();
     let fd = null.as_fd();
-    for data in [&b"{"[..], b"\xff\xfe", b"{\"program\":\"probe\",\"uid\":0}"] {
+    let too_large = vec![b' '; 65 * 1024];
+    for data in [
+        &b"{"[..],
+        b"",
+        b"\xff\xfe",
+        b"{\"program\":\"probe\",\"uid\":0}",
+        &too_large,
+    ] {
         let status = channel
-            .send_raw(data, [fd; 3])
+            .send_raw(data, [fd; 3], &[])
             .unwrap()
             .next_status()
             .unwrap();
         assert!(matches!(status, Some(Status::Refused { .. })), "{status:?}");
     }
-    let status = channel
-        .send_raw(&vec![b' '; 65 * 1024], [fd; 3])
-        .unwrap()
-        .next_status()
-        .unwrap();
-    assert!(matches!(status, Some(Status::Refused { .. })), "{status:?}");
     let valid = serde_json::to_vec(&request("probe", &["status"])).unwrap();
-    channel.send_with_fds(&valid, &[fd]).unwrap();
-    channel.send_with_fds(&valid, &[fd; 9]).unwrap();
+    for count in [0, 1, 4, 9, 253] {
+        channel.send_with_fds(&valid, &vec![fd; count]).unwrap();
+    }
     assert_eq!(run(channel, "plain", &["exit", "0"]).1, 0);
+}
+
+fn refused_descriptors(channel: &Channel) {
+    let open = || run(channel, "inspector", &["tables", "-"]).0;
+    let before = open();
+    let null = null();
+    let fd = null.as_fd();
+    for i in 0..60 {
+        refused(channel, request("needy", &[]));
+        let bad = channel.send_raw(b"{", [fd; 3], &vec![fd; i]).unwrap();
+        drop(bad);
+        channel.send_with_fds(b"{", &vec![fd; i]).unwrap();
+    }
+    assert_eq!(open(), before);
+}
+
+fn program_limit(channel: &Channel) {
+    let first = start(channel, "pair", &["sleep"]);
+    let (mut second, _out) = start(channel, "pair", &["sleep"]);
+    let reason = refused(channel, request("pair", &["sleep"]));
+    assert!(reason.contains("already runs 2 times"), "{reason}");
+    second.stop().unwrap();
+    assert!(second.next_status().unwrap().is_some());
+    assert_eq!(run(channel, "pair", &["exit", "0"]).1, 0);
+    drop(first);
+}
+
+fn caller_limit(channel: &Channel) {
+    let (out, _) = run(channel, "nested", &["crowd"]);
+    assert_eq!(out, "the caller already runs 2 programs\n");
 }
 
 fn stopping(channel: &Channel) {
@@ -380,6 +703,15 @@ fn stopping(channel: &Channel) {
     assert_eq!(out.read(&mut [0]).unwrap(), 0, "{grandchild} is alive");
 }
 
+fn own_grace(channel: &Channel) {
+    let (mut process, mut out) = start(channel, "patient", &["stubborn"]);
+    read_line(&mut out);
+    let began = Instant::now();
+    process.stop().unwrap();
+    process.next_status().unwrap();
+    assert!(began.elapsed() >= Duration::from_millis(950) && GRACE < Duration::from_millis(900));
+}
+
 fn helpers(channel: &Channel) {
     let (out, _) = run(channel, "nested", &["nested"]);
     assert_caps(&out, 1 << 13);
@@ -394,10 +726,9 @@ fn apps_plugin(channel: &Channel) {
         .permissions()
         .mode();
     assert_eq!(mode & 0o7000, 0);
-    assert_eq!(open_files_of_other_user(channel, "apps"), "SET files = 2");
     assert_eq!(
-        open_files_of_other_user(channel, "apps-plain"),
-        "SET files = 0"
+        open_files_of_other_user(channel, "apps.plugin"),
+        "SET files = 2"
     );
 }
 
@@ -409,6 +740,7 @@ fn open_files_of_other_user(channel: &Channel, program: &str) -> String {
         .start(
             &request(program, &["1"]),
             [stdin.as_fd(), stdout.as_fd(), null().as_fd()],
+            &[],
         )
         .unwrap();
     drop(stdout);
@@ -430,4 +762,24 @@ fn ndsudo(channel: &Channel) {
         out.contains("fake nvme uid 0 args list --output-format=json"),
         "{out}"
     );
+}
+
+/// tegrastats takes its control pipe as fd 3 and its status pipe as fd 4.
+fn tegrastats(channel: &Channel) {
+    let (control, _keep_open) = std::io::pipe().unwrap();
+    let (mut answers, status) = std::io::pipe().unwrap();
+    let null = null();
+    let _process = channel
+        .start(
+            &request("ndsudo", &["tegrastats"]),
+            [null.as_fd(), null.as_fd(), std::io::stderr().as_fd()],
+            // The last one is a workaround: ndsudo linked with musl refuses to run when it has only the other two,
+            // because close_unrelated() sees the EINVAL that strtol() sets for the entry "." of /proc/self/fd.
+            &[control.as_fd(), status.as_fd(), null.as_fd()],
+        )
+        .unwrap();
+    drop((control, status));
+    let mut out = String::new();
+    answers.read_to_string(&mut out).unwrap();
+    assert_eq!(out, "NDSUP1 started\nNDSUP1 cleaned 0\n");
 }

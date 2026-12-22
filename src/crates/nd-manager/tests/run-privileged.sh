@@ -6,27 +6,46 @@
 # usage: run-privileged.sh DIR [IMAGE]
 #   DIR    holds an apps.plugin, apps_groups.conf and ndsudo from a static build
 #   IMAGE  defaults to debian:13
+#
+# TEST_BINARY names a test binary that is already built, such as the one of static-test-binary.sh, for images with an older C
+# library than this host's.
 
 set -euo pipefail
 
 plugins=$(realpath "${1:?usage: run-privileged.sh DIR [IMAGE]}")
 image=${2:-debian:13}
+test_binary=${TEST_BINARY:-}
+[ -z "${test_binary}" ] || test_binary=$(realpath "${test_binary}")
 cd "$(dirname "$0")/.."
 
-test_binary=$(cargo test --offline -p nd-manager --test privileged --no-run --message-format=json 2>/dev/null |
-  sed -n 's/.*"name":"privileged".*"executable":"\([^"]*\)".*/\1/p')
+if [ -z "${test_binary}" ]; then
+  test_binary=$(cargo test --offline -p nd-manager --test privileged --no-run --message-format=json 2>/dev/null |
+    sed -n 's/.*"name":"privileged".*"executable":"\([^"]*\)".*/\1/p')
+fi
 [ -x "${test_binary}" ] || { echo "cannot build the test binary" >&2; exit 1; }
 
-docker run --rm --init --network=none --memory=1g \
+# A client that is killed, as by timeout, leaves its container running.
+container="nd-manager-test-$$"
+trap 'docker rm -f "${container}" >/dev/null 2>&1 || true' EXIT
+trap 'exit 1' INT TERM
+
+docker run --rm --init --name "${container}" --network=none --memory=1g \
   --cap-add=SYS_PTRACE --cap-add=DAC_READ_SEARCH --cap-add=SYS_RAWIO \
   -v "${test_binary}:/src/privileged:ro" -v "${plugins}:/src/plugins:ro" \
-  "${image}" sh -euc '
+  "${image}" sh -uc '
+    set -e
     conf=/opt/netdata/usr/lib/netdata/conf.d
     mkdir -p /opt/t "${conf}"
     cp /src/plugins/apps_groups.conf "${conf}/"
     install -m 0755 /src/privileged /src/plugins/apps.plugin /src/plugins/ndsudo /opt/t/
     printf "#!/bin/sh\necho fake nvme uid \$(id -u) args \$*\n" > /usr/sbin/nvme
     chmod 0755 /usr/sbin/nvme
-    /opt/t/privileged driver checks
-    /opt/t/privileged driver dies
-  '
+    set +e
+    failed=0
+    for mode in checks dies stops killed powerless traced; do
+      /opt/t/privileged driver "${mode}" || { echo "FAIL driver ${mode}"; failed=1; }
+    done
+    exit "${failed}"
+  ' &
+# In the background, so a signal runs the trap at once.
+wait $!
