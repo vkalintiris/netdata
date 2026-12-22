@@ -72,7 +72,7 @@ func main() {
 		MinUpdateEvery:            opts.UpdateEvery,
 	})
 	if managerErr != nil {
-		a.Errorf("nd-manager: %v", managerErr)
+		a.Error(managerErr)
 	}
 	result := agenthost.Run(a)
 	if result.Err != nil {

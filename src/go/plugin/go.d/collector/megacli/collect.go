@@ -6,6 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
+
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/ndexec"
 )
 
 func (c *Collector) check(ctx context.Context) error {
@@ -61,7 +64,7 @@ func (c *Collector) queryAdapters(ctx context.Context) (map[string]*adapterInfo,
 	return adapters, nil
 }
 
-// queryBBUs returns no BBUs when the query fails, and does not repeat a failed query.
+// queryBBUs returns no BBUs when the query fails, and does not repeat a failed query unless nd-manager is what failed.
 // Its only error is a cancelled context.
 func (c *Collector) queryBBUs(ctx context.Context) (map[string]*bbuInfo, error) {
 	if c.bbuQueryFailed {
@@ -70,6 +73,10 @@ func (c *Collector) queryBBUs(ctx context.Context) (map[string]*bbuInfo, error) 
 	output, err := c.cli.listBBUs()
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
+	}
+	if ndexec.ManagedRunFailed("ndsudo", err) {
+		c.Limit("megacli:nd-manager", 1, time.Hour).Warningf("BBU query failed: %v", err)
+		return nil, nil
 	}
 	if err != nil {
 		c.bbuQueryFailed = true

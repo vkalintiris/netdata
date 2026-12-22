@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -54,4 +55,50 @@ func TestWorkerThroughManager(t *testing.T) {
 	fake.Die()
 	require.ErrorIs(t, c.Check(t.Context()), ndmanager.ErrGone)
 	require.ErrorIs(t, c.Run(t.Context(), func() {}), ndmanager.ErrGone)
+}
+
+func TestRunCanceledBeforeTheManagerAnswers(t *testing.T) {
+	ndmanagertest.CheckLeaks(t)
+	manager, client := ndmanagertest.New(t, "netdata-otelcol")
+	t.Cleanup(ndexec.SetManagerForTests(client))
+	c := &Collector{
+		worker: "/missing/netdata-otelcol",
+		path:   "/pipelines/a.yaml",
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	began := time.Now()
+
+	err := c.Run(ctx, func() { t.Error("ready") })
+
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Less(t, time.Since(began), 2*time.Second)
+	manager.Accept(t).WaitStop(t)
+}
+
+// A running worker gets time to flush: the end of its input stops it, not nd-manager.
+func TestRunLetsTheWorkerFlush(t *testing.T) {
+	ndmanagertest.CheckLeaks(t)
+	manager, client := ndmanagertest.New(t, "netdata-otelcol")
+	t.Cleanup(ndexec.SetManagerForTests(client))
+	c := &Collector{
+		worker: "/missing/netdata-otelcol",
+		path:   "/pipelines/a.yaml",
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- c.Run(ctx, cancel) }()
+
+	req := manager.Accept(t)
+	req.Started()
+	_, err := req.Files[1].WriteString("READY\n")
+	require.NoError(t, err)
+	n, _ := req.Files[0].Read(make([]byte, 1))
+	assert.Zero(t, n)
+	time.Sleep(50 * time.Millisecond)
+	assert.False(t, req.StopRequested())
+
+	req.Exited(0)
+	require.ErrorIs(t, <-done, context.Canceled)
 }

@@ -24,6 +24,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/agent"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/discovery"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/policy"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/ndexec"
 	"github.com/netdata/netdata/go/plugins/plugin/ha"
 	"go.uber.org/automaxprocs/maxprocs"
 )
@@ -36,6 +37,8 @@ func init() {
 }
 
 func main() {
+	managerErr := ndexec.InitManager()
+
 	_, _ = maxprocs.Set(maxprocs.Logger(func(string, ...any) {}))
 
 	opts, err := cli.Parse(os.Args)
@@ -103,6 +106,9 @@ func main() {
 	})
 
 	a.Infof("plugin: name=%s, %s", a.Name, buildinfo.Info())
+	if managerErr != nil {
+		a.Error(managerErr)
+	}
 	if u, err := user.Current(); err == nil {
 		a.Debugf("current user: name=%s, uid=%s", u.Username, u.Uid)
 	}

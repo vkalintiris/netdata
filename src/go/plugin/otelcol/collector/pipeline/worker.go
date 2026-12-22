@@ -60,8 +60,19 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 
 	// Closing lifetime lets the Collector flush on cancellation or loss of the manager.
 	// The job retains an owned process handle to enforce a deadline on orderly teardown.
-	p, lifetime, err := c.startWorker(context.WithoutCancel(ctx), "managed", childOutput)
+	workerCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancel()
+	answered := func() bool { return true }
+	if ndexec.Managed(filepath.Base(c.worker)) {
+		// nd-manager can take long to answer, and until then there is nothing to flush.
+		answered = context.AfterFunc(ctx, cancel)
+	}
+	p, lifetime, err := c.startWorker(workerCtx, "managed", childOutput)
+	answered()
 	childOutput.Close()
+	if errors.Is(err, context.Canceled) {
+		return ctx.Err()
+	}
 	if err != nil {
 		return err
 	}

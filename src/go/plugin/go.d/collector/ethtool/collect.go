@@ -7,11 +7,14 @@ package ethtool
 import (
 	"context"
 	"errors"
+	"time"
+
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/ndexec"
 )
 
 // pollModules reads every enabled module and returns the readings by interface. The first readings of a module
-// select its charts. A module whose read fails is disabled for the rest of the job; the poll fails only when no
-// module reports readings.
+// select its charts. A module whose read fails is disabled for the rest of the job, unless nd-manager is what failed;
+// the poll fails only when no module reports readings.
 func (c *Collector) pollModules(ctx context.Context) (map[string]moduleDDM, error) {
 	readings := make(map[string]moduleDDM, len(c.modules))
 	for _, mod := range c.modules {
@@ -27,6 +30,10 @@ func (c *Collector) pollModules(ctx context.Context) (map[string]moduleDDM, erro
 		// canceled meanwhile, the result is dropped and the module stays enabled, even if the read failed.
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
+		}
+		if ndexec.ManagedRunFailed("ndsudo", err) {
+			c.Limit("ethtool:nd-manager:"+mod.iface, 1, time.Hour).Warningf("interface %q: %v", mod.iface, err)
+			continue
 		}
 		if err != nil {
 			mod.disabled = true

@@ -15,6 +15,8 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/ndexec"
 )
 
+const localListenersProgram = "local-listeners"
+
 // errLocalListenersNotInstalled means the local-listeners helper is not present.
 // It is built only on Linux (ENABLE_PLUGIN_LOCAL_LISTENERS), so on every other
 // platform this is the expected state, not a failure.
@@ -34,7 +36,7 @@ func newLocalListeners(timeout time.Duration) localListeners {
 	}
 
 	return &localListenersExec{
-		binPath: filepath.Join(dir, "local-listeners"),
+		binPath: filepath.Join(dir, localListenersProgram),
 		timeout: timeout,
 	}
 }
@@ -63,8 +65,8 @@ func (e *localListenersExec) discover(ctx context.Context) ([]byte, error) {
 	}
 
 	// nd-run clears capabilities, so a helper without file capabilities finds the owners of sockets only this way.
-	if program := filepath.Base(e.binPath); ndexec.Managed(program) {
-		return ndexec.RunManaged(ctx, nil, e.timeout, program, args...)
+	if ndexec.Managed(localListenersProgram) {
+		return ndexec.RunManaged(ctx, nil, e.timeout, localListenersProgram, args...)
 	}
 
 	out, _, _, err := ndexec.RunUnprivilegedWithOptionsUsageContext(

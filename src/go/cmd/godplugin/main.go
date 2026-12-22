@@ -99,7 +99,7 @@ func main() {
 
 	a.Infof("plugin: name=%s, %s", a.Name, buildinfo.Info())
 	if managerErr != nil {
-		a.Errorf("nd-manager: %v", managerErr)
+		a.Error(managerErr)
 	}
 	if u, err := user.Current(); err == nil {
 		a.Debugf("current user: name=%s, uid=%s", u.Username, u.Uid)

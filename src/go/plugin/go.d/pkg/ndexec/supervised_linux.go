@@ -162,7 +162,8 @@ func (p *supervisedProcess) reap() error {
 func (p *supervisedProcess) release() error {
 	defer p.status.Close()
 	defer p.helper.release()
-	if p.managed && managedStartRefused(p.waitErr) {
+	if h, managed := p.helper.(managedProcess); managed && p.data == "" && h.startFailed() {
+		// The helper did not run, or was stopped before it started the payload.
 		p.lease.release()
 		return nil
 	}

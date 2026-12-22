@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/facebook/time/ntp/chrony"
+
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/ndexec"
 )
 
 // readings are the replies of one collection.
@@ -88,11 +90,14 @@ func (c *Collector) query(ctx context.Context) (readings, error) {
 		if ctx.Err() != nil {
 			return readings{}, ctx.Err()
 		}
-		if err != nil {
+		switch {
+		case err == nil:
+			c.serverStatsDetected = true
+		case ndexec.ManagedRunFailed("ndsudo", err):
+			c.Limit("chrony:nd-manager", 1, time.Hour).Warningf("collect server stats: %v", err)
+		default:
 			c.Warningf("collect server stats: %v (disabling serverstats)", err)
 			c.chronyc = nil
-		} else {
-			c.serverStatsDetected = true
 		}
 	}
 

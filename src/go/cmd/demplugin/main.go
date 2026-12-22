@@ -28,6 +28,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/agent/policy"
 	"github.com/netdata/netdata/go/plugins/plugin/dem"
 	"github.com/netdata/netdata/go/plugins/plugin/dem/rum/geoip"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/ndexec"
 	"go.uber.org/automaxprocs/maxprocs"
 )
 
@@ -39,6 +40,8 @@ func init() {
 }
 
 func main() {
+	managerErr := ndexec.InitManager()
+
 	_, _ = maxprocs.Set(maxprocs.Logger(func(string, ...any) {}))
 	if len(os.Args) > 1 && os.Args[1] == "runtime" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -114,6 +117,9 @@ func main() {
 		MinUpdateEvery:            opts.UpdateEvery,
 	})
 	a.Infof("plugin: name=%s, %s", a.Name, buildinfo.Info())
+	if managerErr != nil {
+		a.Error(managerErr)
+	}
 	completed := make(chan agenthost.Result, 1)
 	go func() { completed <- agenthost.Run(a) }()
 	var result agenthost.Result

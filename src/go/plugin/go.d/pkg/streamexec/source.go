@@ -192,7 +192,7 @@ func (s *Source[T]) run(ctx context.Context, started func(), obs observer) error
 	if !s.awaitLast(ctx) {
 		return nil
 	}
-	inst, err := s.start(ctx)
+	inst, err := s.startFirst(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil
@@ -233,6 +233,22 @@ func (s *Source[T]) run(ctx context.Context, started func(), obs observer) error
 			if inst, err = s.start(ctx); err == nil {
 				break
 			}
+		}
+	}
+}
+
+// startFirst starts the first instance of a run. A start that nd-manager had not answered when its run ended left no
+// instance for awaitLast, and until the command has exited ndexec refuses to start it again.
+func (s *Source[T]) startFirst(ctx context.Context) (*instance[T], error) {
+	for {
+		inst, err := s.start(ctx)
+		if !errors.Is(err, ndexec.ErrPreviousRunNotExited) {
+			return inst, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, err
+		case <-time.After(s.cfg.Timing.RestartDelayMin):
 		}
 	}
 }

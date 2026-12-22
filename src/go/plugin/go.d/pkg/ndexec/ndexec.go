@@ -112,7 +112,7 @@ func RunNDSudoWithCmd(log *logger.Logger, timeout time.Duration, cmd string, arg
 func RunManaged(ctx context.Context, log *logger.Logger, timeout time.Duration, program string, args ...string) ([]byte, error) {
 	out, _, err := runPrivileged(ctx, log, timeout, "RunManaged", program, args,
 		func(ctx context.Context, opts ProcessOptions) (*Process, error) {
-			return startManagedProcess(ctx, opts, program, args, false)
+			return startManagedProcess(ctx, opts, program, args)
 		})
 	return out, err
 }

@@ -475,18 +475,32 @@ Windows callers need an explicit platform path when this Unix privilege-drop beh
 The Unix file secret provider uses the default constructor; the command secret provider uses the preserving constructor.
 Both keep their own bounded output and secret-safe error handling. Windows providers retain direct execution.
 
-On Linux, nd-manager can start this process and offer it privileged programs by name. `ndexec.InitManager`, called first
-in `main`, takes the inherited channel and stops children from inheriting the plugin's capabilities; it works only in
-binaries built without cgo. When nd-manager offers `ndsudo`, every ndsudo entry point above goes through it with the
-same results. For another program, check `ndexec.Managed(name)` and use `RunManaged` or `StartManagedProcess`; use
-`nd-run` only when it is not offered. Never start an offered program directly after a failure: it would run without its
-privileges. Differences from a direct start:
+On Linux, nd-manager can start this process and offer it privileged programs by name. Every plugin built without cgo
+MUST call `ndexec.InitManager` first in `main`. The exception is scripts.d.plugin: nd-manager gives it neither a channel
+nor capabilities, and the user's checks may rely on ambient capabilities that the user gives the service. The call does
+two things:
+
+- it takes the inherited channel, if there is one. Without a channel, starts of programs work as before;
+- it clears the ambient capabilities, with or without a channel, so that children do not inherit the plugin's
+  capabilities. Without nd-manager this changes something only for a plugin whose service gives it ambient
+  capabilities: the plugin keeps them, and the programs it starts directly no longer get them. In a binary built with
+  cgo it cannot clear them, and reports that.
+
+When nd-manager offers `ndsudo`, every ndsudo entry point above goes through it with the same results. For another
+program, check `ndexec.Managed(name)` and use `RunManaged` or `StartManagedProcess`; use `nd-run` only when it is not
+offered. Never start an offered program directly after a failure: it would run without its privileges. Differences from
+a direct start:
 
 - termination works for root commands too: SIGTERM, then SIGKILL after the time the policy allows;
 - a failed command reports `ndexec.ExitError`, which `*exec.ExitError` also implements; match the interface, not the
   concrete type;
 - `ndmanager.RefusedError`, `ErrGone`, `ErrProtocol` and `ErrNoAnswer` say why nd-manager did not start a program or
   will not report its exit. In the restricted route none of them permits an unprivileged fallback;
+- `ndexec.ManagedRunFailed(name, err)` tells such a failure from one of the program. It can pass, so log it with a rate
+  limit and try again at the next interval; do not disable anything for the rest of the job;
+- a start that was canceled or not answered in time returns after a short wait for the end of the program. If nd-manager
+  has not reported the end by then, further starts of the same command line fail with `ErrPreviousRunNotExited` until it
+  does. `streamexec` waits for that by itself;
 - the program gets its environment and working directory from nd-manager, with only the `NETDATA_*` variables of the
   caller that the policy lists.
 

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sync"
 	"syscall"
 	"time"
 
@@ -22,13 +23,17 @@ type Process struct {
 	program string
 	status  *os.File
 
-	answered chan struct{} // closed once startErr is set
-	startErr error
+	answerOnce sync.Once
+	answered   chan struct{} // closed once startErr is set
+	startErr   error
 
 	done       chan struct{} // closed once waitStatus and err are set
 	waitStatus syscall.WaitStatus
 	err        error
 }
+
+// maxStatusLine is the longest status the client of the Agent accepts too.
+const maxStatusLine = 64 << 10
 
 // follow reads the status of a program on its own goroutine, which ends with the program or with nd-manager. An answer
 // is due by deadline.
@@ -39,23 +44,41 @@ func follow(program string, status *os.File, deadline time.Time) *Process {
 		answered: make(chan struct{}),
 		done:     make(chan struct{}),
 	}
+	// A late answer still counts, because only nd-manager knows whether the program runs. So the status stays open, and
+	// the stop asked for here ends a program that starts after all.
+	late := time.AfterFunc(time.Until(deadline), func() {
+		if p.answer(ErrNoAnswer) {
+			p.Stop()
+		}
+	})
 	go func() {
 		defer close(p.done)
-		// Also makes nd-manager stop a program that it starts too late or that it no longer reports on.
+		// Also makes nd-manager stop a program that it no longer reports on.
 		defer p.status.Close()
+		defer late.Stop()
 		lines := bufio.NewReader(p.status)
-		p.startErr = p.readAnswer(lines, deadline)
-		close(p.answered)
-		if p.err = p.startErr; p.err == nil {
+		p.err = p.readAnswer(lines)
+		p.answer(p.err)
+		if p.err == nil {
 			p.waitStatus, p.err = p.readExit(lines)
 		}
 	}()
 	return p
 }
 
+// answer sets the result of Started and reports whether this call did: only the first one does.
+func (p *Process) answer(err error) (first bool) {
+	p.answerOnce.Do(func() {
+		p.startErr = err
+		close(p.answered)
+		first = true
+	})
+	return first
+}
+
 // Started waits for nd-manager's answer. It returns nil once the program runs, and otherwise a *RefusedError, ErrGone,
-// ErrProtocol or ErrNoAnswer: the program does not run, or is being stopped. It returns the error of ctx if that ends
-// first, which does not stop the program.
+// ErrProtocol or ErrNoAnswer. After ErrNoAnswer the program may still start; it is stopped then, and Wait tells how that
+// ended. Started returns the error of ctx if that ends first, which does not stop the program.
 func (p *Process) Started(ctx context.Context) error {
 	select {
 	case <-p.answered:
@@ -77,21 +100,17 @@ func (p *Process) Stop() {
 // Done is closed when Wait has a result.
 func (p *Process) Done() <-chan struct{} { return p.done }
 
-// Wait returns the wait status of the program once it has exited, as wait(2) would report it. It returns an error of
-// Started if the program was not started, and ErrGone or ErrProtocol if nd-manager will not report the exit.
+// Wait returns the wait status of the program once it has exited, as wait(2) would report it. It returns a *RefusedError
+// if the program was not started, and ErrGone or ErrProtocol if nd-manager will not report the exit. It does not return
+// ErrNoAnswer: it waits until nd-manager says what became of the program, or ends.
 func (p *Process) Wait() (syscall.WaitStatus, error) {
 	<-p.done
 	return p.waitStatus, p.err
 }
 
-func (p *Process) readAnswer(lines *bufio.Reader, deadline time.Time) error {
-	if err := p.status.SetReadDeadline(deadline); err != nil {
-		return err
-	}
+func (p *Process) readAnswer(lines *bufio.Reader) error {
 	st, err := readStatus(lines)
 	switch {
-	case errors.Is(err, os.ErrDeadlineExceeded):
-		return ErrNoAnswer
 	case err != nil:
 		return err
 	case st.kind == statusRefused:
@@ -102,7 +121,7 @@ func (p *Process) readAnswer(lines *bufio.Reader, deadline time.Time) error {
 	case st.kind != statusStarted:
 		return fmt.Errorf("%w: '%s' before '%s'", ErrProtocol, st.kind, statusStarted)
 	}
-	return p.status.SetReadDeadline(time.Time{})
+	return nil
 }
 
 func (p *Process) readExit(lines *bufio.Reader) (syscall.WaitStatus, error) {
@@ -129,17 +148,24 @@ type status struct {
 }
 
 func readStatus(lines *bufio.Reader) (status, error) {
-	line, err := lines.ReadBytes('\n')
-	switch {
-	case errors.Is(err, os.ErrDeadlineExceeded):
-		return status{}, err
-	case errors.Is(err, io.EOF) && len(line) == 0:
-		return status{}, ErrGone
-	case err != nil:
+	var line []byte
+	for {
+		part, err := lines.ReadSlice('\n')
+		if len(line)+len(part) > maxStatusLine {
+			return status{}, fmt.Errorf("%w: a status has more than %d bytes", ErrProtocol, maxStatusLine)
+		}
+		line = append(line, part...)
+		switch {
+		case err == nil:
+			return parseStatus(line)
+		case errors.Is(err, bufio.ErrBufferFull):
+			continue
+		case errors.Is(err, io.EOF) && len(line) == 0:
+			return status{}, ErrGone
+		}
 		// Half a status says nothing for certain.
 		return status{}, fmt.Errorf("%w: read status: %w", ErrGone, err)
 	}
-	return parseStatus(line)
 }
 
 // parseStatus parses {"started":{"pid":N}}, {"refused":{"reason":"..."}} or {"exited":{"wait_status":N}}.
@@ -166,5 +192,5 @@ func parseStatus(line []byte) (status, error) {
 			}
 		}
 	}
-	return status{}, fmt.Errorf("%w: invalid status %q", ErrProtocol, line)
+	return status{}, fmt.Errorf("%w: invalid status %.200q", ErrProtocol, line)
 }

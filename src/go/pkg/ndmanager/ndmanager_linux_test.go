@@ -224,6 +224,11 @@ func TestStatus(t *testing.T) {
 		"no reason":               {sent: []string{`{"refused":{}}` + "\n"}, wantStart: ndmanager.ErrProtocol},
 		"no wait status":          {sent: []string{started, `{"exited":{}}` + "\n"}, wantWait: ndmanager.ErrProtocol},
 		"stopped, not exited":     {sent: []string{started, `{"exited":{"wait_status":4991}}` + "\n"}, wantWait: ndmanager.ErrProtocol},
+		"longest status":          {sent: []string{longStatus(64 << 10), exited}, wantStatus: 1 << 8},
+		"answer is too long":      {sent: []string{longStatus(64<<10 + 1)}, wantStart: ndmanager.ErrProtocol},
+		"exit is too long":        {sent: []string{started, strings.Repeat("x", 64<<10+1)}, wantWait: ndmanager.ErrProtocol},
+		"long garbage":            {sent: []string{strings.Repeat("x", 60<<10) + "\n"}, wantStart: ndmanager.ErrProtocol},
+		"long unknown status":     {sent: []string{`{"` + strings.Repeat("x", 60<<10) + `":{}}` + "\n"}, wantStart: ndmanager.ErrProtocol},
 		"negative wait status":    {sent: []string{started, `{"exited":{"wait_status":-256}}` + "\n"}, wantWait: ndmanager.ErrProtocol},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -241,6 +246,9 @@ func TestStatus(t *testing.T) {
 
 			err = p.Started(t.Context())
 			status, waitErr := p.Wait()
+			if waitErr != nil {
+				assert.Less(t, len(waitErr.Error()), 1000, "the log would get all that was sent")
+			}
 			if tc.wantStart != nil {
 				require.ErrorIs(t, err, tc.wantStart)
 				require.ErrorIs(t, waitErr, tc.wantStart)
@@ -251,6 +259,34 @@ func TestStatus(t *testing.T) {
 			assert.Equal(t, tc.wantStatus, status)
 		})
 	}
+}
+
+// longStatus returns a valid answer of size bytes.
+func longStatus(size int) string {
+	const start, end = `{"started":{"pid":42,"more":"`, `"}}` + "\n"
+	return start + strings.Repeat("x", size-len(start)-len(end)) + end
+}
+
+// A line that never ends must not fill the memory.
+func TestEndlessStatus(t *testing.T) {
+	ndmanagertest.CheckLeaks(t)
+	manager, client := ndmanagertest.New(t, "program")
+	p, err := client.Start(t.Context(), request(t))
+	require.NoError(t, err)
+	req := manager.Accept(t)
+	req.Started()
+	require.NoError(t, p.Started(t.Context()))
+
+	req.Send(strings.Repeat("x", 1<<20))
+
+	select {
+	case <-p.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("still reading")
+	}
+	_, err = p.Wait()
+	require.ErrorIs(t, err, ndmanager.ErrProtocol)
+	req.WaitStop(t)
 }
 
 func TestRefused(t *testing.T) {
@@ -286,23 +322,60 @@ func TestManagerDiesWithTheRequestUnread(t *testing.T) {
 	assert.Nil(t, p)
 }
 
+// An answer that comes too late still tells what became of the program.
 func TestNoAnswer(t *testing.T) {
-	ndmanagertest.CheckLeaks(t)
-	manager, client := ndmanagertest.New(t, "program")
-	client.SetAnswerTimeout(50 * time.Millisecond)
-	p, err := client.Start(t.Context(), request(t))
-	require.NoError(t, err)
-	req := manager.Accept(t)
+	refused := &ndmanager.RefusedError{
+		Program: "program",
+		Reason:  "busy",
+	}
+	for name, tc := range map[string]struct {
+		late       func(*ndmanagertest.Request)
+		wantErr    error
+		wantStatus syscall.WaitStatus
+	}{
+		"refused": {late: func(r *ndmanagertest.Request) { r.Refused("busy") }, wantErr: refused},
+		"started": {
+			late: func(r *ndmanagertest.Request) {
+				r.Started()
+				r.Exited(syscall.WaitStatus(unix.SIGTERM))
+			},
+			wantStatus: syscall.WaitStatus(unix.SIGTERM),
+		},
+		"the rest of an answer": {late: func(r *ndmanagertest.Request) { r.Send(`"busy"}}` + "\n") }, wantErr: refused},
+		"manager dies":          {late: (*ndmanagertest.Request).Close, wantErr: ndmanager.ErrGone},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ndmanagertest.CheckLeaks(t)
+			manager, client := ndmanagertest.New(t, "program")
+			client.SetAnswerTimeoutForTests(50 * time.Millisecond)
+			p, err := client.Start(t.Context(), request(t))
+			require.NoError(t, err)
+			req := manager.Accept(t)
+			if name == "the rest of an answer" {
+				req.Send(`{"refused":{"reason":`)
+			}
 
-	require.ErrorIs(t, p.Started(t.Context()), ndmanager.ErrNoAnswer)
-	_, err = p.Wait()
-	require.ErrorIs(t, err, ndmanager.ErrNoAnswer)
-	req.WaitStop(t)
+			require.ErrorIs(t, p.Started(t.Context()), ndmanager.ErrNoAnswer)
+			req.WaitStop(t)
+			time.Sleep(50 * time.Millisecond)
+			select {
+			case <-p.Done():
+				t.Fatal("nobody can know yet what became of the program")
+			default:
+			}
+
+			tc.late(req)
+			status, err := p.Wait()
+			assert.Equal(t, tc.wantErr, err)
+			assert.Equal(t, tc.wantStatus, status)
+			require.ErrorIs(t, p.Started(t.Context()), ndmanager.ErrNoAnswer, "the answer changed")
+		})
+	}
 }
 
 func TestAnswerTimeoutDoesNotLimitTheProgram(t *testing.T) {
 	manager, client := ndmanagertest.New(t, "program")
-	client.SetAnswerTimeout(100 * time.Millisecond)
+	client.SetAnswerTimeoutForTests(100 * time.Millisecond)
 	p, err := client.Start(t.Context(), request(t))
 	require.NoError(t, err)
 	req := manager.Accept(t)
@@ -320,7 +393,7 @@ func TestAnswerTimeoutDoesNotLimitTheProgram(t *testing.T) {
 func TestFullQueue(t *testing.T) {
 	ndmanagertest.CheckLeaks(t)
 	manager, client := ndmanagertest.New(t, "program")
-	client.SetAnswerTimeout(300 * time.Millisecond)
+	client.SetAnswerTimeoutForTests(300 * time.Millisecond)
 	req := request(t)
 	req.Args = []string{strings.Repeat("x", 30<<10)}
 	var err error
@@ -337,7 +410,7 @@ func TestFullQueue(t *testing.T) {
 	assert.Less(t, time.Since(began), 250*time.Millisecond, "the context did not end the wait")
 
 	// A queue that empties takes requests again.
-	client.SetAnswerTimeout(5 * time.Second)
+	client.SetAnswerTimeoutForTests(5 * time.Second)
 	time.AfterFunc(50*time.Millisecond, func() { manager.Serve(nil) })
 	p, err := client.Start(t.Context(), req)
 	require.NoError(t, err)

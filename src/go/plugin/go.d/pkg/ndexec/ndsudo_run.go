@@ -17,15 +17,16 @@ import (
 )
 
 // ErrPreviousRunNotExited reports that an earlier RunNDSudo or RunManaged call with the same command and arguments
-// timed out and its command has not exited yet. No further instance is started meanwhile.
+// timed out and its command has not exited yet, or that nd-manager has not said yet what became of an earlier start of
+// it. No further instance is started meanwhile.
 var ErrPreviousRunNotExited = errors.New("a previous run that timed out has not exited")
 
-// ndsudoExitWait bounds two waits of a privileged run: for the command to exit after the timeout, and for its output to
-// end after it exits, as for the other Run helpers.
+// ndsudoExitWait bounds two waits of a privileged run: for the command to exit after the timeout or a failed start, and
+// for its output to end after it exits, as for the other Run helpers.
 const ndsudoExitWait = commandWaitDelay
 
-// ndsudoUnreaped counts, per command line, the timed-out privileged runs whose commands are still running, so a command
-// that hangs on every call does not accumulate root processes.
+// ndsudoUnreaped counts, per command line, the privileged commands that nobody waits for any more and that are still
+// running, so a command that hangs on every call does not accumulate root processes.
 var ndsudoUnreaped = struct {
 	mu   sync.Mutex
 	runs map[string]int
@@ -33,10 +34,44 @@ var ndsudoUnreaped = struct {
 	runs: make(map[string]int),
 }
 
+func commandKey(path string, argv []string) string {
+	return strings.Join(append([]string{path}, argv...), "\x00")
+}
+
+func hasUnreaped(key string) bool {
+	ndsudoUnreaped.mu.Lock()
+	defer ndsudoUnreaped.mu.Unlock()
+	return ndsudoUnreaped.runs[key] > 0
+}
+
+// giveUp makes hasUnreaped report a command until exited is closed. The returned function waits for that, but at most
+// ndsudoExitWait.
+func giveUp(key string, exited <-chan struct{}) (awaitExit func()) {
+	ndsudoUnreaped.mu.Lock()
+	ndsudoUnreaped.runs[key]++
+	ndsudoUnreaped.mu.Unlock()
+	released := make(chan struct{})
+	go func() {
+		<-exited
+		ndsudoUnreaped.mu.Lock()
+		if ndsudoUnreaped.runs[key]--; ndsudoUnreaped.runs[key] == 0 {
+			delete(ndsudoUnreaped.runs, key)
+		}
+		ndsudoUnreaped.mu.Unlock()
+		close(released)
+	}()
+	return func() {
+		select {
+		case <-released:
+		case <-time.After(ndsudoExitWait):
+		}
+	}
+}
+
 func runNDSudo(log *logger.Logger, timeout time.Duration, argv []string) ([]byte, string, error) {
 	return runPrivileged(context.Background(), log, timeout, "RunNDSudo", defaultRunner.ndSudoPath, argv,
 		func(ctx context.Context, opts ProcessOptions) (*Process, error) {
-			return startNDSudoProcess(ctx, opts, argv, false)
+			return startNDSudoProcess(ctx, opts, argv)
 		})
 }
 
@@ -54,11 +89,8 @@ func runPrivileged(
 	if log != nil {
 		log.Debugf("executing: %s", cmdStr)
 	}
-	key := strings.Join(append([]string{path}, argv...), "\x00")
-	ndsudoUnreaped.mu.Lock()
-	_, unreaped := ndsudoUnreaped.runs[key]
-	ndsudoUnreaped.mu.Unlock()
-	if unreaped {
+	key := commandKey(path, argv)
+	if hasUnreaped(key) {
 		return nil, cmdStr, runError(label, cmdStr, ErrPreviousRunNotExited, nil)
 	}
 
@@ -84,6 +116,9 @@ func runPrivileged(
 	if err != nil {
 		stdout.close()
 		stderr.close()
+		if errors.Is(err, context.Canceled) {
+			err = contextError(ctx)
+		}
 		return nil, cmdStr, runError(label, cmdStr, err, nil)
 	}
 	var waitErr error
@@ -101,29 +136,12 @@ func runPrivileged(
 		}
 	case <-ctx.Done():
 		// From the timeout until the command exits, runs of the same command line are refused.
-		ndsudoUnreaped.mu.Lock()
-		ndsudoUnreaped.runs[key]++
-		ndsudoUnreaped.mu.Unlock()
-		release := sync.OnceFunc(func() {
-			ndsudoUnreaped.mu.Lock()
-			if ndsudoUnreaped.runs[key]--; ndsudoUnreaped.runs[key] == 0 {
-				delete(ndsudoUnreaped.runs, key)
-			}
-			ndsudoUnreaped.mu.Unlock()
-		})
-		go func() {
-			<-exited
-			release()
-		}()
+		awaitExit := giveUp(key, exited)
 		// A writer that cannot be signaled dies of SIGPIPE at its next write, unless it handles SIGPIPE or EPIPE
 		// itself. The output is cut here, so the run reports the timeout even if the command exits during the wait.
 		stdout.close()
 		stderr.close()
-		select {
-		case <-exited:
-			release()
-		case <-time.After(ndsudoExitWait):
-		}
+		awaitExit()
 		return stdout.buf.Bytes(), cmdStr, runError(label, cmdStr, contextError(ctx), stderr.buf.Bytes())
 	}
 	if waitErr != nil {

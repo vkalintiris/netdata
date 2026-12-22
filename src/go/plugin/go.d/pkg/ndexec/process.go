@@ -106,16 +106,15 @@ func StartNDSudoProcess(
 	command string,
 	args ...string,
 ) (*Process, error) {
-	return startNDSudoProcess(ctx, opts, append([]string{command}, args...), true)
+	return startNDSudoProcess(ctx, opts, append([]string{command}, args...))
 }
 
 // ndsudoProgram is the name nd-manager knows ndsudo by.
 const ndsudoProgram = "ndsudo"
 
-// startNDSudoProcess is StartNDSudoProcess. Without awaitStart it does not wait for nd-manager to start the command.
-func startNDSudoProcess(ctx context.Context, opts ProcessOptions, argv []string, awaitStart bool) (*Process, error) {
+func startNDSudoProcess(ctx context.Context, opts ProcessOptions, argv []string) (*Process, error) {
 	if Managed(ndsudoProgram) {
-		return startManagedProcess(ctx, opts, ndsudoProgram, argv, awaitStart)
+		return startManagedProcess(ctx, opts, ndsudoProgram, argv)
 	}
 	signalsDenied := ndsudoSignalsDenied
 	return startProcess(ctx, opts, defaultRunner.ndSudoPath, argv,
@@ -133,13 +132,17 @@ func startNDSudoProcess(ctx context.Context, opts ProcessOptions, argv []string,
 //
 // The program's user, capabilities and environment come from nd-manager; of this process's variables it takes only the
 // NETDATA_* ones its policy lists. Wait reports an error of the package ndmanager if nd-manager ends first.
+//
+// It returns once the program runs. If the start fails or ctx ends first, it waits a moment until nd-manager says that
+// nothing runs. Without such an answer the program may still be running, and further starts of the same command line fail
+// with ErrPreviousRunNotExited until nd-manager gives it.
 func StartManagedProcess(
 	ctx context.Context,
 	opts ProcessOptions,
 	program string,
 	args ...string,
 ) (*Process, error) {
-	return startManagedProcess(ctx, opts, program, args, true)
+	return startManagedProcess(ctx, opts, program, args)
 }
 
 // ndsudoSignalsDenied is set by DenyNDSudoSignalsForTests.

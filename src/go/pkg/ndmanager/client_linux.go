@@ -36,7 +36,7 @@ var (
 	// ErrProtocol means that nd-manager sent something else than the protocol allows.
 	ErrProtocol = errors.New("nd-manager broke the protocol")
 	// ErrNoAnswer means that nd-manager did not say in time whether it started the program. If it starts the program
-	// later, it also stops it.
+	// later, it also stops it, and Process.Wait returns once that is over.
 	ErrNoAnswer = errors.New("nd-manager did not answer in time")
 )
 
@@ -201,7 +201,7 @@ func statusSocket() (ours, theirs *os.File, err error) {
 	if err != nil {
 		return nil, nil, os.NewSyscallError("socketpair", err)
 	}
-	// Only a non-blocking descriptor gets deadlines from os.File.
+	// Reading a blocking descriptor would take a thread for each program.
 	if err := unix.SetNonblock(fds[0], true); err != nil {
 		_ = unix.Close(fds[0])
 		_ = unix.Close(fds[1])
@@ -251,3 +251,6 @@ func (c *Client) send(ctx context.Context, data []byte, files []*os.File, deadli
 // CloseForTests closes the channel, so that a test does not leak it. A process has no use for that: the channel ends
 // with it.
 func (c *Client) CloseForTests() { _ = c.socket.Close() }
+
+// SetAnswerTimeoutForTests changes how long a start may take. Do not call it while one is under way.
+func (c *Client) SetAnswerTimeoutForTests(d time.Duration) { c.answerTimeout = d }

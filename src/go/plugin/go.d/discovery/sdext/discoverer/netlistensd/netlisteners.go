@@ -20,6 +20,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/discovery/sd/model"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/ndexec"
 )
 
 var (
@@ -163,6 +164,10 @@ func (d *Discoverer) discoverLocalListeners(ctx context.Context, in chan<- []mod
 	tgts, err := d.inspectLocalListeners(ctx)
 	if err != nil {
 		if errors.Is(err, errLocalListenerInspectionCanceled) {
+			return nil
+		}
+		if ndexec.ManagedRunFailed(localListenersProgram, err) {
+			d.Limit("netlistensd:nd-manager", 1, time.Hour).Warningf("%v (trying again every %s)", err, d.interval)
 			return nil
 		}
 		if errors.Is(err, context.DeadlineExceeded) {

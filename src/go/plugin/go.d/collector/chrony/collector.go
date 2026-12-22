@@ -50,7 +50,8 @@ type Collector struct {
 	client    chronydClient // connected on first use, kept until Cleanup
 	newClient func(Config) (chronydClient, error)
 
-	// chronyc is nil for a job that monitors another host, and after serverstats fails.
+	// chronyc is nil for a job that monitors another host, and after serverstats fails
+	// for a reason that lasts.
 	chronyc chronycRunner
 	// serverStatsDetected is set by the first successful serverstats; the packet charts stay from then on.
 	serverStatsDetected bool
