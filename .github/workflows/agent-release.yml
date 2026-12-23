@@ -1,0 +1,626 @@
+---
+# Builds a release of the Netdata Agent as a signed OCI artifact, with the packages that install it, and publishes both.
+#
+# Nothing is published unless the repository has the variable AGENT_RELEASES_REGISTRY. All other runs are trials: they do the
+# same with a key of their own, up to the installation in containers. The scripts are in .github/scripts/agent-release, and
+# run on any Linux system: see README.md there.
+name: Agent Release
+on:
+  pull_request:
+    paths:
+      - .github/workflows/agent-release.yml
+      - .github/scripts/agent-release/**
+      - .github/scripts/gen-matrix-static.py
+      - .github/scripts/get-static-cache-key.sh
+      - .github/scripts/install-rclone.sh
+      - .github/scripts/package-upload.sh
+      - .github/scripts/prepare-topology-ip-intel-stock.sh
+      - .github/data/distros.yml
+      - CMakeLists.txt
+      - packaging/cmake/**
+      - packaging/makeself/**
+      - packaging/manager/**
+      - packaging/oci/**
+      - src/crates/Cargo.lock
+      - src/crates/nd-fetch/**
+      - src/crates/nd-manager/**
+      - src/crates/nd-release/**
+      - system/**
+      - '!**/*.md'
+  workflow_dispatch:
+    inputs:
+      type:
+        description: Build Type
+        default: nightly
+        required: true
+      version:
+        description: Version Tag
+        default: nightly
+        required: true
+      source_sha:
+        description: Frozen Agent commit (defaults to the dispatch commit)
+        required: false
+        type: string
+      companion_run_id:
+        description: Run that published the paired DEM companion (needed to publish)
+        required: false
+        type: string
+      first_release:
+        description: No release was published before this one
+        default: false
+        type: boolean
+concurrency: # A run that publishes must never be stopped halfway by the next one.
+  group: agent-release-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+permissions: {}
+env:
+  DISABLE_TELEMETRY: 1
+  # Pull requests build the Rust plugins without LTO (packaging/cmake/Modules/NetdataRust.cmake); nothing they build ships.
+  NETDATA_RUST_LTO: ${{ github.event_name == 'pull_request' && 'Off' || '' }}
+defaults:
+  run:
+    shell: bash
+jobs:
+  scripts:
+    name: Test the scripts
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install oras
+        run: .github/scripts/agent-release/install-oras.sh "${RUNNER_TEMP}/bin"
+      - name: Install rclone
+        run: bash .github/scripts/install-rclone.sh
+      - name: Build the release builder
+        run: .github/scripts/agent-release/build-tool.sh "${RUNNER_TEMP}/bin/nd-build-release"
+      - name: Test
+        run: .github/scripts/agent-release/tests/run.sh "${RUNNER_TEMP}/bin/nd-build-release"
+
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read # For the time when the run was started.
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+      publish: ${{ steps.plan.outputs.publish }}
+      version: ${{ steps.plan.outputs.version }}
+      channel: ${{ steps.plan.outputs.channel }}
+      commit: ${{ steps.plan.outputs.commit }}
+      created: ${{ steps.plan.outputs.created }}
+      level: ${{ steps.plan.outputs.level }}
+      processors: ${{ steps.plan.outputs.processors }}
+      trees: ${{ steps.plan.outputs.trees }}
+      packages: ${{ steps.plan.outputs.packages }}
+      previous: ${{ steps.plan.outputs.previous }}
+      fingerprint: ${{ steps.plan.outputs.fingerprint }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+          fetch-depth: 0 # The release before this one is found in the history.
+          persist-credentials: false
+      - name: Prepare tools
+        run: |
+          sudo apt-get update || true
+          sudo apt-get install -y python3-ruamel.yaml
+      - name: Plan
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PROJECT: ${{ github.repository }}
+          TYPE: ${{ inputs.type }}
+          VERSION: ${{ inputs.version }}
+          REGISTRY: ${{ vars.AGENT_RELEASES_REGISTRY }}
+          STORAGE: ${{ vars.AGENT_RELEASES_STORAGE }}
+          FIRST: ${{ inputs.first_release }}
+        run: |
+          # Not the time of this attempt: a run that is repeated must make the same document.
+          created="$(gh api "repos/${PROJECT}/actions/runs/${GITHUB_RUN_ID}" --jq '.created_at | fromdateiso8601')"
+          .github/scripts/agent-release/plan.sh plan "event=${EVENT}" "project=${PROJECT}" "type=${TYPE}" "version=${VERSION}" \
+            "created=${created}" "registry=${REGISTRY}" "storage=${STORAGE}" "first=${FIRST}"
+      - name: Store
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: plan
+          path: plan/
+
+  # The same check as in the workflows of today: a release must not be out before the browser runtime that belongs to it.
+  companion:
+    name: Check the DEM companion
+    needs: plan
+    if: needs.plan.outputs.publish == 'true'
+    uses: ./.github/workflows/dem-runtime-companion-check.yml
+    permissions:
+      contents: read
+      actions: read
+    with:
+      source_sha: ${{ needs.plan.outputs.commit }}
+      companion_run_id: ${{ inputs.companion_run_id }}
+      channel: ${{ needs.plan.outputs.channel }}
+      version: ${{ inputs.version }}
+
+  stock:
+    name: Prepare topology-ip-intel stock payload
+    needs: plan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: src/go/go.mod
+          cache: false # What gets signed must not come from a cache that other workflows can write.
+      - name: Prepare synthetic stock payload
+        if: github.event_name == 'pull_request'
+        run: .github/scripts/prepare-topology-ip-intel-stock.sh --mode synthetic --output-dir "${GITHUB_WORKSPACE}/.topology-ip-intel-stock"
+      - name: Prepare release stock payload
+        if: github.event_name != 'pull_request'
+        uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4.0.0
+        with:
+          max_attempts: 3
+          retry_wait_seconds: 30
+          timeout_seconds: 1800
+          command: .github/scripts/prepare-topology-ip-intel-stock.sh --mode release --output-dir "${GITHUB_WORKSPACE}/.topology-ip-intel-stock"
+      - name: Store
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: stock
+          path: .topology-ip-intel-stock/
+          include-hidden-files: true
+
+  tree:
+    name: Build ${{ matrix.arch }}
+    needs: [plan, stock]
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.plan.outputs.trees) }}
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    # Of several jobs that set the same output, GitHub keeps one. So each processor has its own.
+    outputs:
+      digest-x86_64: ${{ steps.archive.outputs.digest-x86_64 }}
+      digest-aarch64: ${{ steps.archive.outputs.digest-aarch64 }}
+      digest-armv7l: ${{ steps.archive.outputs.digest-armv7l }}
+      digest-armv6l: ${{ steps.archive.outputs.digest-armv6l }}
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          fetch-depth: 0 # We need full history for versioning
+          submodules: recursive
+          persist-credentials: false
+      - name: Stamp the exact Agent release identity
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'netdata/netdata'
+        env:
+          SOURCE_SHA: ${{ needs.plan.outputs.commit }}
+          CHANNEL: ${{ needs.plan.outputs.channel }}
+        run: python3 packaging/release_info.py --channel "${CHANNEL}" --source "${SOURCE_SHA}"
+      # Only trials: what gets signed must not come from a cache that other workflows can write.
+      - name: Get Cache Key
+        id: cache-key
+        if: needs.plan.outputs.publish != 'true'
+        run: .github/scripts/get-static-cache-key.sh "${ARCH}"
+      - name: Cache
+        if: needs.plan.outputs.publish != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: artifacts/cache
+          key: release-${{ steps.cache-key.outputs.key }}
+      - name: Set up QEMU
+        if: matrix.qemu
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-user-static
+      - name: Download topology-ip-intel stock payload
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: stock
+          path: .topology-ip-intel-stock
+      - name: Build
+        env:
+          SKIP_EMULATION: ${{ !matrix.qemu && '1' || '' }}
+          NETDATA_TOPOLOGY_IP_INTEL_STOCK_DIR: ${{ github.workspace }}/.topology-ip-intel-stock
+        run: USER="" packaging/makeself/build-static.sh "${ARCH}" release
+      - name: Check the tree
+        run: .github/scripts/agent-release/check-tree.sh "${ARCH}" "artifacts/release-tree-${ARCH}"
+      - name: Build the release builder
+        run: .github/scripts/agent-release/build-tool.sh "${RUNNER_TEMP}/nd-build-release"
+      - name: Make the archives
+        id: archive
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+          LEVEL: ${{ needs.plan.outputs.level }}
+        run: |
+          .github/scripts/agent-release/archive.sh "${RUNNER_TEMP}/nd-build-release" "${ARCH}" "artifacts/release-tree-${ARCH}" \
+            "${VERSION}" "${COMMIT}" "${LEVEL}" "${RUNNER_TEMP}/archives"
+      - name: Store
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: archives-${{ matrix.arch }}
+          path: ${{ runner.temp }}/archives/
+          compression-level: 0
+      - name: Run the tree
+        if: matrix.arch != 'armv6l' # Its static builds have no Rust, so there is no nd-manager for it yet.
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: .github/scripts/agent-release/test-tree.sh "${ARCH}" "artifacts/release-tree-${ARCH}" "${VERSION}" "${RUNNER_TEMP}/test-tree"
+
+  combine:
+    name: Combine
+    needs: [plan, tree]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      digest: ${{ steps.combine.outputs.digest }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - name: Get the plan and the archives
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          # Always more than one: the action leaves out the directory of a single match.
+          pattern: '{plan,archives-*}'
+          path: parts
+      - name: Build the release builder
+        run: .github/scripts/agent-release/build-tool.sh "${RUNNER_TEMP}/nd-build-release"
+      - name: Combine
+        id: combine
+        env:
+          MODE: ${{ needs.plan.outputs.mode }}
+          PROCESSORS: ${{ needs.plan.outputs.processors }}
+          DIGESTS: ${{ toJSON(needs.tree.outputs) }}
+          CREATED: ${{ needs.plan.outputs.created }}
+        run: |
+          .github/scripts/agent-release/combine.sh "${RUNNER_TEMP}/nd-build-release" "${MODE}" "${PROCESSORS}" "${DIGESTS}" \
+            "${CREATED}" parts/plan parts release.json
+      - name: Store
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: document
+          path: release.json
+
+  # No checkout, and nothing of the build: whatever runs here can sign programs for every system.
+  sign:
+    name: Sign
+    needs: [plan, combine]
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Get the document
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: document
+          path: document
+      - name: Sign
+        env:
+          MODE: ${{ needs.plan.outputs.mode }}
+          DIGEST: ${{ needs.combine.outputs.digest }}
+          FINGERPRINT: ${{ needs.plan.outputs.fingerprint }}
+          KEY: ${{ needs.plan.outputs.publish == 'true' && secrets.NETDATABOT_PACKAGE_SIGNING_KEY || '' }}
+        run: |
+          # tests/run.sh runs these lines too.
+          set -euo pipefail
+          # First of all, because a signature that got out cannot be taken back.
+          echo "${DIGEST#sha256:}  document/release.json" | sha256sum --check --strict
+          mkdir signature
+          GNUPGHOME="$(mktemp -d)"
+          export GNUPGHOME
+          trap 'gpgconf --kill all; rm -rf "${GNUPGHOME}"' EXIT
+          if [ "${MODE}" = release ]; then
+            gpg --batch --quiet --import <<< "${KEY}"
+          else
+            # A key for this run. Its programs trust it, and no others.
+            gpg --batch --quiet --passphrase '' --quick-generate-key 'A trial, not a release' rsa3072 sign 2d
+            FINGERPRINT="$(gpg --batch --with-colons --list-keys | awk -F: '$1 == "fpr" { print $10; exit }')"
+            echo "${FINGERPRINT}" > signature/fingerprint
+            gpg --batch --armor --export "${FINGERPRINT}" > signature/key.asc
+          fi
+          gpg --batch --local-user "${FINGERPRINT}!" --output signature/release.json.sig --detach-sign document/release.json
+      - name: Store
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signature
+          path: signature/
+
+  finish:
+    name: Finish
+    needs: [plan, combine, sign]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - name: Get what the other jobs made
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: '{archives-*,document,signature}'
+          path: parts
+      - name: Get the key that nd-manager trusts
+        if: needs.plan.outputs.mode == 'release'
+        run: .github/scripts/agent-release/trusted-key.sh keys
+      - name: Build the release builder
+        run: .github/scripts/agent-release/build-tool.sh "${RUNNER_TEMP}/nd-build-release"
+      - name: Finish
+        env:
+          MODE: ${{ needs.plan.outputs.mode }}
+          PROCESSORS: ${{ needs.plan.outputs.processors }}
+          DIGEST: ${{ needs.combine.outputs.digest }}
+          KEYS: ${{ needs.plan.outputs.mode == 'release' && 'keys' || 'parts/signature' }}
+        run: |
+          .github/scripts/agent-release/finish.sh "${RUNNER_TEMP}/nd-build-release" "${MODE}" "${PROCESSORS}" \
+            parts/document/release.json "${DIGEST}" parts/signature/release.json.sig "${KEYS}" parts "${RUNNER_TEMP}/release"
+      - name: Store
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: ${{ runner.temp }}/release/release.tar
+          compression-level: 0
+
+  # Not here yet: the self-extracting archive for systems without our packages. make-packages.sh will make it from the same
+  # programs.
+  manager:
+    name: Package for ${{ matrix.arch }}
+    needs: [plan, sign]
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.plan.outputs.packages) }}
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - name: Get the key of this run
+        if: needs.plan.outputs.mode != 'release'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signature
+          path: keys
+      - name: Build
+        env:
+          MODE: ${{ needs.plan.outputs.mode }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: .github/scripts/agent-release/make-manager.sh "${ARCH}" "${VERSION}" "${MODE}" keys "${RUNNER_TEMP}/packages"
+      - name: Store
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages-${{ matrix.arch }}
+          path: ${{ runner.temp }}/packages/
+          compression-level: 0
+      - name: Test nd-manager and the scripts of the packages
+        if: matrix.arch == 'x86_64' # prepare-image.sh gets the earlier packages only for this one.
+        run: .github/scripts/agent-release/test-manager.sh "${RUNNER_TEMP}/test-manager" debian:13 almalinux:9
+
+  # Not here yet: the archive, on a system without our packages.
+  try:
+    name: Try on ${{ matrix.image }}
+    needs: [plan, finish, manager]
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['debian:13', 'almalinux:9']
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - name: Get the release, its packages and the key of this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: '{release,packages-x86_64,signature}'
+          path: parts
+      - name: Get the key that nd-manager trusts
+        if: needs.plan.outputs.mode == 'release'
+        run: .github/scripts/agent-release/trusted-key.sh keys
+      # The programs of a trial trust only the key of their run, so they could not install it.
+      - name: Get the release before this one
+        if: needs.plan.outputs.mode == 'release' && needs.plan.outputs.previous != ''
+        env:
+          REGISTRY: ${{ vars.AGENT_RELEASES_REGISTRY }}
+          PREVIOUS: ${{ needs.plan.outputs.previous }}
+        run: .github/scripts/agent-release/get-release.sh "${REGISTRY}" "${PREVIOUS}" keys parts/previous
+      - name: Install oras
+        run: .github/scripts/agent-release/install-oras.sh "${RUNNER_TEMP}/bin"
+      - name: Prepare the image
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: packaging/manager/tests/prepare-image.sh "${IMAGE}" try
+      - name: Try
+        env:
+          KEYS: ${{ needs.plan.outputs.mode == 'release' && 'keys' || 'parts/signature' }}
+        run: >-
+          .github/scripts/agent-release/try.sh parts/release/release.tar parts/packages-x86_64 "${KEYS}" try parts/previous
+
+  publish:
+    name: Publish the release
+    needs: [plan, companion, finish, manager, try]
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'netdata/netdata'
+      && vars.AGENT_RELEASES_REGISTRY != '' && needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      digest: ${{ steps.publish.outputs.digest }}
+    env:
+      REGISTRY: ${{ vars.AGENT_RELEASES_REGISTRY }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - name: Get the release and nd-manager
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: '{release,packages-x86_64}'
+          path: parts
+      - name: Get the key that nd-manager trusts
+        run: .github/scripts/agent-release/trusted-key.sh keys
+      - name: Install oras
+        if: vars.AGENT_RELEASES_STORAGE == 'registry'
+        run: .github/scripts/agent-release/install-oras.sh "${RUNNER_TEMP}/bin"
+      - name: Install rclone
+        if: vars.AGENT_RELEASES_STORAGE != 'registry'
+        run: bash .github/scripts/install-rclone.sh
+      - name: Publish
+        id: publish
+        env: &storage
+          STORAGE: ${{ vars.AGENT_RELEASES_STORAGE }}
+          REGISTRY_USER: ${{ secrets.AGENT_RELEASES_USER }}
+          REGISTRY_PASSWORD: ${{ secrets.AGENT_RELEASES_PASSWORD }}
+          RCLONE_CONFIG_R2_TYPE: s3
+          RCLONE_CONFIG_R2_PROVIDER: Cloudflare
+          RCLONE_CONFIG_R2_REGION: auto
+          RCLONE_CONFIG_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY }}
+          RCLONE_CONFIG_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_KEY }}
+          RCLONE_CONFIG_R2_ENDPOINT: ${{ secrets.CLOUDFLARE_R2_RELEASE_ENDPOINT }}
+        run: .github/scripts/agent-release/publish.sh parts/release/release.tar keys "${REGISTRY}" "${STORAGE}"
+      - name: Read it back
+        env:
+          DIGEST: ${{ steps.publish.outputs.digest }}
+        run: .github/scripts/agent-release/read-back.sh parts/release/release.tar keys "${REGISTRY}" "${DIGEST}"
+      - name: Install it from there
+        run: .github/scripts/agent-release/read-back-client.sh parts/release/release.tar "${REGISTRY}" parts/packages-x86_64
+
+  # Not here yet: the archive, with Manifest and Manifest.sig.
+  packages:
+    name: Publish the packages
+    needs: [plan, publish]
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - name: Get the packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: packages-*
+          path: packages
+      - name: Prepare tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y debsigs python3-ruamel.yaml
+      - name: Import GPG Keys
+        id: import-keys
+        uses: crazy-max/ghaction-import-gpg@a5df6135843fedd691afbe38f541d68ee155b7fb # v7.1.0
+        with:
+          gpg_private_key: ${{ secrets.NETDATABOT_PACKAGE_SIGNING_KEY }}
+      - name: SSH setup
+        uses: shimataro/ssh-key-action@87a8f067114a8ce263df83e9ed5c849953548bc3 # v2.8.1
+        with:
+          key: ${{ secrets.NETDATABOT_PACKAGES_SSH_KEY }}
+          name: id_ecdsa
+          known_hosts: ${{ secrets.PACKAGES_KNOWN_HOSTS }}
+      - name: Sign and upload
+        env:
+          FINGERPRINT: ${{ steps.import-keys.outputs.fingerprint }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          .github/scripts/agent-release/upload-packages.sh packages "${VERSION}" "${FINGERPRINT}" \
+            packages.netdata.cloud packages2.netdata.cloud
+
+  channel:
+    name: Give it to the channel
+    needs: [plan, publish, packages]
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    concurrency: # Two releases could both find that they are the newest.
+      group: agent-release-channel-${{ needs.plan.outputs.channel }}
+      cancel-in-progress: false
+    env:
+      REGISTRY: ${{ vars.AGENT_RELEASES_REGISTRY }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      DIGEST: ${{ needs.publish.outputs.digest }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - name: Get the key that nd-manager trusts
+        run: .github/scripts/agent-release/trusted-key.sh keys
+      - name: Install oras
+        if: vars.AGENT_RELEASES_STORAGE == 'registry'
+        run: .github/scripts/agent-release/install-oras.sh "${RUNNER_TEMP}/bin"
+      - name: Install rclone
+        if: vars.AGENT_RELEASES_STORAGE != 'registry'
+        run: bash .github/scripts/install-rclone.sh
+      - name: Move the channel
+        env: *storage
+        run: .github/scripts/agent-release/channel.sh "${VERSION}" "${DIGEST}" keys "${REGISTRY}" "${STORAGE}"
+
+  notify:
+    name: Report a failure
+    needs: [plan, companion, stock, tree, combine, sign, finish, manager, try, publish, packages, channel]
+    if: failure() && github.event_name == 'workflow_dispatch' && github.repository == 'netdata/netdata'
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Failure Notification
+        uses: rtCamp/action-slack-notify@06cc13f74fa8d4d2296c09455d91e9453e4025f4 # v2.4.1
+        env:
+          SLACK_COLOR: 'danger'
+          SLACK_FOOTER: ''
+          SLACK_ICON_EMOJI: ':github-actions:'
+          SLACK_TITLE: 'Agent release failed:'
+          SLACK_USERNAME: 'GitHub Actions'
+          SLACK_MESSAGE: |-
+              ${{ github.repository }}: The release ${{ needs.plan.outputs.version }} as an OCI artifact failed.
+              Plan: ${{ needs.plan.result }}
+              DEM companion: ${{ needs.companion.result }}
+              Stock payload: ${{ needs.stock.result }}
+              Build: ${{ needs.tree.result }}
+              Combine: ${{ needs.combine.result }}
+              Sign: ${{ needs.sign.result }}
+              Finish: ${{ needs.finish.result }}
+              Packages: ${{ needs.manager.result }}
+              Try: ${{ needs.try.result }}
+              Publish the release: ${{ needs.publish.result }}
+              Publish the packages: ${{ needs.packages.result }}
+              Channel: ${{ needs.channel.result }}
+          SLACK_WEBHOOK: ${{ secrets.SLACK_WEBHOOK_URL }}

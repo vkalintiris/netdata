@@ -208,3 +208,34 @@ jobs:
               Trigger build: ${{ steps.trigger.outcome }}
           SLACK_WEBHOOK: ${{ secrets.SLACK_WEBHOOK_URL }}
         if: failure()
+
+  trigger-agent-release:
+    name: Trigger the release as an OCI artifact
+    runs-on: ubuntu-latest
+    needs: [update-changelogs, runtime-companion]
+    # Without a registry it would only be a trial.
+    if: needs.update-changelogs.outputs.run == 'true' && vars.AGENT_RELEASES_REGISTRY != ''
+    permissions: {}
+    steps:
+      - name: Trigger build
+        id: trigger
+        uses: benc-uk/workflow-dispatch@d004979be141727c7a17c28f603e2facc40d0855 # v1.3.3
+        with:
+          token: ${{ secrets.NETDATABOT_GITHUB_TOKEN }}
+          repo: ${{ github.repository }}
+          workflow: agent-release.yml
+          ref: ${{ needs.update-changelogs.outputs.ref }}
+          inputs: '{"version": "${{ needs.update-changelogs.outputs.version }}", "type": "${{ needs.update-changelogs.outputs.type }}", "source_sha": "${{ needs.update-changelogs.outputs.source_sha }}", "companion_run_id": "${{ needs.runtime-companion.outputs.run_id }}"}'
+      - name: Failure Notification
+        uses: rtCamp/action-slack-notify@06cc13f74fa8d4d2296c09455d91e9453e4025f4 # v2.4.1
+        env:
+          SLACK_COLOR: 'danger'
+          SLACK_FOOTER: ''
+          SLACK_ICON_EMOJI: ':github-actions:'
+          SLACK_TITLE: 'Failed to trigger the ${{ needs.update-changelogs.outputs.type }} OCI release:'
+          SLACK_USERNAME: 'GitHub Actions'
+          SLACK_MESSAGE: |-
+              ${{ github.repository }}: Failed to trigger the ${{ needs.update-changelogs.outputs.type }} OCI release.
+              Trigger build: ${{ steps.trigger.outcome }}
+          SLACK_WEBHOOK: ${{ secrets.SLACK_WEBHOOK_URL }}
+        if: failure()
