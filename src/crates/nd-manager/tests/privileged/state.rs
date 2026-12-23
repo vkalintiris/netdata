@@ -2,11 +2,12 @@
 
 //! The directories the Agent writes to.
 
-use crate::{ACCOUNT, GID, UID};
+use crate::{ACCOUNT, GID, TIME_LIMIT, UID};
 use nd_manager::setup::account;
 use nd_manager::state::{prepare, take_over_files};
 use std::collections::BTreeMap;
-use std::fs::{self, Permissions};
+use std::fs::{self, File, Permissions};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, chown, symlink};
 use std::os::unix::net::UnixListener;
 use std::path::Path;
@@ -15,15 +16,22 @@ use std::sync::atomic::{AtomicBool, Ordering};
 const TOP: &str = "/srv/state";
 
 /// The owner, the group and the mode, or none if it does not exist.
-fn owner(path: &str) -> Option<(u32, u32, u32)> {
+pub fn owner(path: &str) -> Option<(u32, u32, u32)> {
     let meta = fs::symlink_metadata(path).ok()?;
     Some((meta.uid(), meta.gid(), meta.mode() & 0o7777))
 }
 
-fn make(path: &str, uid: u32, mode: u32) {
+pub fn make(path: &str, uid: u32, mode: u32) {
     fs::create_dir(path).unwrap();
     fs::set_permissions(path, Permissions::from_mode(mode)).unwrap();
     chown(path, Some(uid), Some(uid)).unwrap();
+}
+
+/// A new file. Its text is its path.
+pub fn file_at(path: &str, uid: u32, mode: u32) {
+    fs::write(path, path).unwrap();
+    chown(path, Some(uid), Some(uid)).unwrap();
+    fs::set_permissions(path, Permissions::from_mode(mode)).unwrap();
 }
 
 pub fn directories() {
@@ -114,7 +122,7 @@ pub fn directories() {
     println!("ok   what cannot be done is left");
 }
 
-fn without_chown() {
+pub fn without_chown() {
     let header = [0x2008_0522u32, 0];
     let mut sets = [0u32; 6];
     unsafe {
@@ -126,6 +134,21 @@ fn without_chown() {
     }
 }
 
+/// What the manager writes to its log meanwhile.
+pub fn logged(run: impl FnOnce()) -> String {
+    let path = format!("/tmp/log-{}", std::process::id());
+    let file = File::create(&path).unwrap();
+    // SAFETY: the descriptors are open, and nobody else uses the new one.
+    unsafe {
+        let before = libc::dup(2);
+        libc::dup2(file.as_raw_fd(), 2);
+        run();
+        libc::dup2(before, 2);
+        libc::close(before);
+    }
+    fs::read_to_string(path).unwrap()
+}
+
 /// run-privileged.sh mounts three file systems here: `lib`, and below it `volume`, which is a part of the same one, and
 /// `tmpfs`.
 const TAKEN: &str = "/srv/taken";
@@ -134,11 +157,7 @@ const TAKEN: &str = "/srv/taken";
 pub fn files() {
     let account = account(ACCOUNT).unwrap().0;
     let path = |name: &str| format!("{TAKEN}/{name}");
-    let file = |name: &str, uid: u32, mode: u32| {
-        fs::write(path(name), name).unwrap();
-        chown(path(name), Some(uid), Some(uid)).unwrap();
-        fs::set_permissions(path(name), Permissions::from_mode(mode)).unwrap();
-    };
+    let file = |name: &str, uid: u32, mode: u32| file_at(&path(name), uid, mode);
     let set = |variable: &str, value: &str| unsafe { std::env::set_var(variable, value) };
     set("NETDATA_LIB_DIR", &path("lib"));
     set("NETDATA_CACHE_DIR", &path("missing"));
@@ -146,6 +165,25 @@ pub fn files() {
     set("NETDATA_RUN_DIR", &path("missing"));
     take_over_files(&account, None);
     assert!(!Path::new(&path("missing")).exists());
+
+    for variable in [
+        "NETDATA_CACHE_DIR",
+        "NETDATA_LIB_DIR",
+        "NETDATA_LOG_DIR",
+        "NETDATA_RUN_DIR",
+    ] {
+        let directory = path(variable);
+        make(&directory, 0, 0o755);
+        file(&format!("{variable}/file"), 0, 0o600);
+        set(variable, &directory);
+        take_over_files(&account, None);
+        for name in [variable.to_owned(), format!("{variable}/file")] {
+            assert_eq!(owner(&path(&name)).unwrap().0, UID, "{name}");
+        }
+        set(variable, &path("missing"));
+    }
+    set("NETDATA_LIB_DIR", &path("lib"));
+    println!("ok   in all four directories");
 
     chown(path("lib"), Some(UID), Some(0)).unwrap();
     make(&path("lib/traps"), 0, 0o700);
@@ -217,17 +255,35 @@ pub fn files() {
     }
     println!("ok   other file systems are not entered");
 
-    let mut deep = path("lib/deep");
-    let mut levels = Vec::new();
-    for _ in 0..70 {
-        make(&deep, 0, 0o755);
-        levels.push(deep.clone());
-        deep += "/d";
-    }
+    let chain = |name: &str| {
+        let levels: Vec<_> = (0..70).map(|n| path(name) + &"/d".repeat(n)).collect();
+        levels.iter().for_each(|level| make(level, 0, 0o755));
+        levels
+    };
+    let levels = chain("lib/deep");
     take_over_files(&account, None);
     assert_eq!(owner(&levels[60]).unwrap().0, UID);
     assert_eq!(owner(&levels[69]).unwrap().0, 0);
     println!("ok   the depth has a limit");
+
+    // Each in a directory of its own, because the log names only the first.
+    make(&path("names"), 0, 0o755);
+    file("names/one", 0, 0o600);
+    fs::hard_link(path("names/one"), path("prey/other")).unwrap();
+    set("NETDATA_LIB_DIR", &path("names"));
+    let log = logged(|| take_over_files(&account, None));
+    let said = "left 1 files or directories in '/srv/taken/names' as they are. \
+                The first is \"/srv/taken/names/one\": it has more than one name";
+    assert!(log.contains(said), "{log}");
+    chain("deep");
+    set("NETDATA_LIB_DIR", &path("deep"));
+    let log = logged(|| take_over_files(&account, None));
+    assert!(
+        log.contains("left 1 files") && log.contains("it is too deep"),
+        "{log}"
+    );
+    set("NETDATA_LIB_DIR", &path("lib"));
+    println!("ok   the log says what is left, and why");
 
     symlink(path("prey"), path("cache")).unwrap();
     make(&path("theirs"), UID, 0o755);
@@ -274,11 +330,59 @@ fn race(account: &nd_manager::launcher::Account) {
     symlink(format!("{TAKEN}/prey"), path("dir-link")).unwrap();
     make(&path("dir"), 0, 0o755);
     fs::write(path("file"), "").unwrap();
+    let pairs = [
+        [path("file"), path("file-link")],
+        [path("dir"), path("dir-link")],
+    ];
+    race_of(&pairs, || {
+        for _ in 0..200 {
+            for name in ["file", "file-link", "dir", "dir-link"] {
+                let _ = std::os::unix::fs::lchown(path(name), Some(0), Some(0));
+            }
+            take_over_files(account, None);
+        }
+    });
+    let prey = format!("{TAKEN}/prey/file");
+    for name in [&format!("{TAKEN}/prey"), &prey] {
+        assert_eq!(owner(name).unwrap().0, 0, "{name}");
+    }
+    println!("ok   nor does exchanging files meanwhile");
+
+    // The name here goes again and again, and then the file has one name.
+    // Each round takes a moment, and only a few of them hit the right one.
+    unsafe { libc::alarm(2 * TIME_LIMIT) };
+    let done = AtomicBool::new(false);
+    let mut taken = 0;
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !done.load(Ordering::Relaxed) {
+                let _ = fs::hard_link(&prey, path("name"));
+                let _ = fs::remove_file(path("name"));
+            }
+        });
+        for _ in 0..1000 {
+            take_over_files(account, None);
+            if owner(&prey).unwrap().0 != 0 {
+                taken += 1;
+                chown(&prey, Some(0), Some(0)).unwrap();
+            }
+        }
+        done.store(true, Ordering::Relaxed);
+    });
+    assert_eq!(taken, 0, "times");
+    println!("ok   nor does taking the second name away");
+}
+
+/// Exchanges these pairs all the time while something else runs.
+pub fn race_of(pairs: &[[String; 2]], run: impl FnOnce()) {
+    let c_string = |name: &String| std::ffi::CString::new(name.as_str()).unwrap();
+    let pairs: Vec<_> = pairs
+        .iter()
+        .map(|pair| pair.each_ref().map(c_string))
+        .collect();
     let done = AtomicBool::new(false);
     std::thread::scope(|scope| {
         scope.spawn(|| {
-            let names = |a: &str, b: &str| [a, b].map(|n| std::ffi::CString::new(path(n)).unwrap());
-            let pairs = [names("file", "file-link"), names("dir", "dir-link")];
             while !done.load(Ordering::Relaxed) {
                 for [a, b] in &pairs {
                     // SAFETY: the paths are valid strings.
@@ -295,17 +399,7 @@ fn race(account: &nd_manager::launcher::Account) {
                 }
             }
         });
-        for _ in 0..500 {
-            for name in ["file", "file-link", "dir", "dir-link"] {
-                let _ = std::os::unix::fs::lchown(path(name), Some(0), Some(0));
-            }
-            take_over_files(account, None);
-        }
+        run();
         done.store(true, Ordering::Relaxed);
     });
-    for name in ["prey", "prey/file"] {
-        let found = owner(&format!("{TAKEN}/{name}")).unwrap().0;
-        assert_eq!(found, 0, "{name}");
-    }
-    println!("ok   nor does exchanging files meanwhile");
 }

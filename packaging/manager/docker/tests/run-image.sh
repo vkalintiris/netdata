@@ -20,7 +20,7 @@ failed=0
 
 cleanup() {
   docker rm -fv "${name}" "${name}-other" > /dev/null 2>&1
-  docker volume rm "${name}-lib" "${name}-cache" "${name}-etc" > /dev/null 2>&1
+  docker volume rm "${name}-lib" "${name}-cache" "${name}-etc" "${name}-groups" > /dev/null 2>&1
   rm -rf "${tmp}"
 }
 trap cleanup EXIT
@@ -28,6 +28,12 @@ trap 'exit 1' INT TERM
 
 printf '[plugins]\n    ebpf = no\n    ebpf-go = no\n' > "${tmp}/netdata.conf"
 touch "${tmp}/opt-out"
+cat > "${tmp}/stand-in" << 'EOF'
+#!/bin/sh
+[ "$1" = --release ] || exit 0
+echo "given user=$4 groups= $(id -G "$4") / $(id -Gn "$4") telemetry=${DISABLE_TELEMETRY-unset} docker=${DOCKER_HOST-unset} prefix=${NETDATA_HOST_PREFIX-unset} root=$(stat -c %a /) blocked=$(sed -n "s/^SigBlk:.//p" /proc/self/status) arguments=$*"
+EOF
+chmod 0755 "${tmp}/stand-in"
 common=(--network=none --memory=2g --memory-swap=2g --security-opt "seccomp=${SECCOMP:-${here}/../../tests/seccomp.json}")
 config=(-v "${tmp}/netdata.conf:/etc/netdata/netdata.conf:ro" -v "${tmp}/opt-out:/etc/netdata/.opt-out-from-anonymous-statistics:ro")
 
@@ -94,14 +100,23 @@ users() {
     [ "${d#/proc/}" != 1 ] && [ "$(awk "/^NSsid/{print \$2}" "$d/status" 2> /dev/null)" != "$(awk "/^NSsid/{print \$2}" /proc/self/status)" ] &&
       awk "/^Uid/{print \$2 \"/\" \$3}" "$d/status" 2> /dev/null; done | sort -u | tr "\n" " "'
 }
-# Lets root read the environment of the Agent. It is one of the documented options.
-look=(--cap-add=SYS_PTRACE)
-# A variable of the environment of the Agent, or of the first program of that name. The container needs "${look[@]}".
-variable() { # NAME [PROGRAM]
-  # shellcheck disable=SC2016
-  inside bash -c 'for d in /proc/[0-9]*; do
-    [ "$(readlink "$d/exe")" = "/opt/netdata-release/usr/$2" ] || continue
-    tr "\0" "\n" < "$d/environ" | sed -n "s/^$1=//p"; exit; done' - "$1" "${2:-sbin/netdata}"
+# What run.sh gives to nd-manager. A script is in its place, so this needs no Agent.
+given() { # OPTION... -- [ARGUMENT]...
+  local options=()
+  while [ "${1:---}" != -- ]; do
+    options+=("$1")
+    shift
+  done
+  [ $# -eq 0 ] || shift
+  docker run --rm "${common[@]}" --pids-limit=200 -v "${tmp}/stand-in:/usr/sbin/nd-manager:ro" "${options[@]}" "${image}" "$@" 2> /dev/null |
+    grep '^given '
+}
+gives() { # NAME PATTERN OPTION... -- [ARGUMENT]...
+  local what=$1 pattern=$2 got
+  shift 2
+  got=$(given "$@")
+  grep -qE -- "${pattern}" <<< "${got}"
+  report "${what}" $? "wanted '${pattern}', got '${got}'"
 }
 runs() { inside pgrep -f "plugins.d/$1" > /dev/null; }
 
@@ -148,6 +163,18 @@ test_commands() {
   same "also as 'netdata update'" 3 $?
   "${once[@]}" --entrypoint /usr/sbin/netdata "${image}" -W buildinfo > "${tmp}/out" 2>&1
   same "'netdata -W buildinfo' goes to the Agent" 0 $?
+  printf '#!/bin/sh\nid -u\n' > "${tmp}/who"
+  chmod 0755 "${tmp}/who"
+  same "which is not root" 201 \
+    "$("${once[@]}" -v "${tmp}/who:/opt/netdata-release/usr/sbin/netdata:ro" --entrypoint /usr/sbin/netdata "${image}" -W buildinfo 2>&1)"
+  run "${config[@]}" --entrypoint /usr/sbin/netdata -- -D
+  check "'netdata -D' in place of the entry point starts the Agent" up
+  same "with nd-manager" nd-manager "$(inside cat /proc/1/comm)"
+  same "which alone is root" "0 201/201 " "$(inside stat -c %u /proc/1) $(users)"
+  # shellcheck disable=SC2016
+  check "and with privileges for the plugins" wait_for 20 inside bash -c 'p=$(pgrep -f plugins.d/go.d.plugin | head -1); grep -q "^CapEff:.*[1-9a-f]" "/proc/$p/status"'
+  docker stop "${name}" > /dev/null
+  same "it ends well" "exited 0" "$(state)"
 }
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -166,13 +193,19 @@ test_default() {
   check "edit-config finds the files" inside sh -c 'cd /etc/netdata && EDITOR=true ./edit-config go.d.conf && test -s go.d.conf'
   same "nothing that is not installed is in the log" 0 "$(count ebpf.plugin)"
   same "all logs go to Docker" 0 "$(count 'Falling back to stderr')"
+  same "in pipes that belong to the Agent" "201 201" "$(inside stat -L -c %u /proc/1/fd/1 /proc/1/fd/2 | xargs)"
+  same "and /dev/null does not" "0:0:666" "$(owner /dev/null)"
   began=${SECONDS}
   docker stop "${name}" > /dev/null
   check "docker stop does not have to kill it" test $((SECONDS - began)) -lt 10
   same "it ends well" "exited 0" "$(state)"
   check "after the Agent has saved everything" logged "NETDATA SHUTDOWN"
+  # As if there had been a volume before.
+  echo other > "${tmp}/hostname"
+  docker cp -q "${tmp}/hostname" "${name}:/etc/netdata/.container-hostname"
   docker start "${name}" > /dev/null
   check "it starts again" up
+  check "without the name of another container" fails inside test -e /etc/netdata/.container-hostname
   docker rm -f "${name}" > /dev/null
 }
 
@@ -211,6 +244,14 @@ test_capabilities() {
   same "of the users" "201/201 " "$(users)"
   # shellcheck disable=SC2016
   check "nor of the capabilities" wait_for 20 inside bash -c 'p=$(pgrep -f plugins.d/go.d.plugin | head -1); grep -q "^CapEff:.*[1-9a-f]" "/proc/$p/status"'
+}
+
+test_dac_read_search() {
+  run "${config[@]}" --cap-add DAC_READ_SEARCH --
+  check "with DAC_READ_SEARCH: it starts" up
+  check "with DAC_READ_SEARCH: no plugin gets more in its place" fails logged "dac_override"
+  # shellcheck disable=SC2016
+  check "with DAC_READ_SEARCH: go.d.plugin has it" wait_for 20 inside bash -c 'p=$(pgrep -f plugins.d/go.d.plugin | head -1); grep -q "^CapEff:.*4$" "/proc/$p/status"'
 }
 
 test_docker_usr() {
@@ -264,24 +305,137 @@ test_etc() {
   mkdir -m 0700 "${tmp}/etc"
   cp "${tmp}/netdata.conf" "${tmp}/etc/"
   chmod 0755 "${tmp}/etc"
-  run "${look[@]}" -e DISABLE_TELEMETRY=1 -v "${tmp}/etc:/etc/netdata:ro" --
+  run -e DISABLE_TELEMETRY=1 -v "${tmp}/etc:/etc/netdata:ro" --
   check "a read-only /etc/netdata starts" up
   check "with a warning" logged "Cannot copy all of the stock configuration"
-  same "and still without telemetry" 1 "$(variable DISABLE_TELEMETRY)"
   docker rm -f "${name}" > /dev/null
+  gives "and still without telemetry" "telemetry=1 " -e DISABLE_TELEMETRY=1 -v "${tmp}/etc:/etc/netdata:ro" --
+  # shellcheck disable=SC2016
+  gives "the root directory can be read by all" "root=705 " --entrypoint sh -- -c 'chmod 0700 /; exec run.sh'
+}
+
+# Others than root can change the directory, and root must not follow their links.
+test_links() {
+  local who
+  for who in 201:201:0755 1000:1000:0755 0:201:0775; do
+    docker volume rm "${name}-etc" > /dev/null 2>&1
+    # In the same container as run.sh, so that what the links lead to is there afterwards.
+    # shellcheck disable=SC2016
+    docker run --rm "${common[@]}" --pids-limit=200 -e DISABLE_TELEMETRY=1 -v "${name}-etc:/etc/netdata" \
+      -v "${tmp}/stand-in:/usr/sbin/nd-manager:ro" --hostname first --entrypoint bash "${image}" -c '
+        IFS=: read -r uid gid mode <<< "$1"
+        rm -rf /etc/netdata/* /etc/netdata/.[^.]*
+        mkdir -m 0750 /srv/prey && echo old > /srv/prey/file && chmod 0600 /srv/prey/file
+        ln -s /srv/prey/file /etc/netdata/.container-hostname
+        ln -s /srv/prey/new /etc/netdata/.opt-out-from-anonymous-statistics
+        ln -s /srv/prey /etc/netdata/go.d
+        ln -s /srv/prey/other /etc/netdata/edit-config
+        chown -h "$uid:$gid" /etc/netdata/* /etc/netdata/.[^.]* /etc/netdata && chmod "$mode" /etc/netdata
+        run.sh
+        echo "prey $(cat /srv/prey/file) $(stat -c %u:%a /srv/prey /srv/prey/file | xargs) $(ls -A /srv/prey | xargs)"
+        echo "name $(cat /etc/netdata/.container-hostname) $(ls -d /etc/netdata/health.d)"
+        # What the image of before left there.
+        rm -f /etc/netdata/.container-hostname && echo root > /etc/netdata/.container-hostname
+        run.sh
+        echo "again $(cat /etc/netdata/.container-hostname)"' - "${who}" > "${tmp}/out" 2>&1
+    same "/etc/netdata of ${who}: links lead root nowhere" "prey old 0:750 0:600 file" "$(grep '^prey' "${tmp}/out")"
+    same "/etc/netdata of ${who}: and the files are written" "name first /etc/netdata/health.d" "$(grep '^name' "${tmp}/out")"
+    same "/etc/netdata of ${who}: also over one of root" "again first" "$(grep '^again' "${tmp}/out")"
+  done
+  docker volume rm "${name}-etc" > /dev/null
+}
+
+# The settings are for the Agent, which is never root.
+settings() { # SCRIPT: makes the volume for /etc/netdata, with both files as only root can read them, and changes it
+  docker rm -fv "${name}" > /dev/null 2>&1
+  docker volume rm "${name}-etc" > /dev/null 2>&1
+  docker run --rm --network=none -v "${name}-etc:/etc/netdata" --entrypoint sh "${image}" -ec '
+    cd /etc/netdata && touch .opt-out-from-anonymous-statistics
+    printf "[plugins]\n ebpf = no\n ebpf-go = no\n[web]\n bind to = 127.0.0.1\n[db]\n storage tiers = 5\n" > netdata.conf
+    printf "[11111111-2222-3333-4444-555555555555]\n enabled = yes\n" > stream.conf
+    chown 0:0 . netdata.conf stream.conf && chmod 0600 netdata.conf stream.conf && chmod 0755 .
+    eval "$1"' - "$1"
+}
+# Where the dashboard listens: 0100007F is 127.0.0.1.
+# shellcheck disable=SC2016
+listens() { inside awk '$4 == "0A" && $2 ~ /:4E1F$/ {print $2}' /proc/net/tcp /proc/net/tcp6 | xargs; }
+in_force() { # NAME
+  check "$1: it starts" up
+  same "$1: the dashboard listens where it should, and nowhere else" "0100007F:4E1F" "$(listens)"
+  inside curl -fsS http://localhost:19999/netdata.conf > "${tmp}/out"
+  check "$1: the settings of netdata.conf count" grep -q '^[[:space:]]*storage tiers = 5$' "${tmp}/out"
+  check "$1: and those of stream.conf" grep -qE '^[[:space:]]*#? ?profile = parent$' "${tmp}/out"
+}
+refused() { # NAME REASON
+  # shellcheck disable=SC2016
+  wait_for 20 sh -c '[ "$(docker inspect -f "{{.State.Status}}" "$0")" = exited ]' "${name}"
+  same "$1: it does not start" "exited 1" "$(state)"
+  check "$1: and says why" logged "$2"
+  check "$1: the Agent was never there" fails logged "NETDATA STARTUP"
+}
+
+test_settings() {
+  local volume=(-v "${name}-etc:/etc/netdata") locked=(-v "${name}-etc:/etc/netdata:ro")
+  settings ''
+  run "${volume[@]}" --
+  in_force "mode 0600"
+  check "mode 0600: the log has the line that a refused Agent must not have" logged "NETDATA STARTUP"
+  same "mode 0600: the group of the Agent may read them now" "0:201:640 0:201:640 0:0:755" \
+    "$(owner /etc/netdata/netdata.conf) $(owner /etc/netdata/stream.conf) $(owner /etc/netdata)"
+  check "mode 0600: the log says so" logged "could not read '/etc/netdata/stream.conf'"
+  settings 'chmod 0700 .'
+  run "${volume[@]}" --
+  in_force "a directory of mode 0700"
+  same "a directory of mode 0700: the Agent may enter it now" "0:201:750" "$(owner /etc/netdata)"
+
+  settings ''
+  run "${locked[@]}" --
+  refused "read-only" "cannot read '/etc/netdata/netdata.conf': nd-manager cannot change it: Read-only file system"
+  settings 'chmod 0700 .'
+  run "${locked[@]}" --
+  refused "a read-only directory of mode 0700" "Read-only file system"
+  settings 'chmod 0644 netdata.conf stream.conf'
+  run "${locked[@]}" --
+  in_force "read-only, but for all to read"
+
+  settings 'chgrp 4321 stream.conf && chmod 0640 stream.conf'
+  run "${volume[@]}" --
+  refused "another group has access" "the group with the number 4321 has access to it"
+  same "another group has access: and keeps it" "0:4321:640" \
+    "$(docker run --rm --network=none "${volume[@]}" --entrypoint stat "${image}" -c %u:%g:%a /etc/netdata/stream.conf)"
+  run "${volume[@]}" -e PGID=4321 --
+  in_force "the Agent is in that group"
+
+  # As Kubernetes mounts files.
+  settings 'mkdir ..1 && mv netdata.conf stream.conf ..1/ && ln -s ..1 ..data && ln -s ..data/netdata.conf ..data/stream.conf . && chmod 0644 ..1/*'
+  run "${volume[@]}" --
+  in_force "links"
+  settings 'mkdir ..1 && mv netdata.conf stream.conf ..1/ && ln -s ..1 ..data && ln -s ..data/netdata.conf ..data/stream.conf .'
+  run "${volume[@]}" --
+  refused "links to what only root can read" "it is a link"
+
+  settings ''
+  run "${volume[@]}" --user 201:201 --
+  check "without root, as in the image of before: it starts" up
+  check "without root: with a warning" logged "The Agent ignores the settings in it"
+  settings 'mv netdata.conf other.conf'
+  run "${volume[@]}" -- -c /etc/netdata/other.conf
+  in_force "another file"
+  docker rm -f "${name}" > /dev/null
+  docker volume rm "${name}-etc" > /dev/null
 }
 
 test_telemetry() {
   local setting
   for setting in DISABLE_TELEMETRY=1 DO_NOT_TRACK=1; do
-    run "${look[@]}" -v "${tmp}/netdata.conf:/etc/netdata/netdata.conf:ro" -e "${setting}" --
+    run -v "${tmp}/netdata.conf:/etc/netdata/netdata.conf:ro" -e "${setting}" --
     up > /dev/null
     check "${setting} writes the file" inside test -f /etc/netdata/.opt-out-from-anonymous-statistics
-    same "${setting} reaches the Agent" 1 "$(variable DISABLE_TELEMETRY)"
+    gives "${setting} reaches nd-manager" "telemetry=1 " -e "${setting}" --
   done
-  run "${look[@]}" -v "${tmp}/netdata.conf:/etc/netdata/netdata.conf:ro" -e DISABLE_TELEMETRY=1 --user 201:201 --
+  run -v "${tmp}/netdata.conf:/etc/netdata/netdata.conf:ro" -e DISABLE_TELEMETRY=1 --user 201:201 --
   check "DISABLE_TELEMETRY=1 also starts without root" up
-  same "and reaches the Agent" 1 "$(variable DISABLE_TELEMETRY)"
+  gives "and reaches nd-manager" "telemetry=1 " -e DISABLE_TELEMETRY=1 --user 201:201 --
 }
 
 test_read_only() {
@@ -313,15 +467,67 @@ test_socket() {
   # Nothing listens there: only its group matters.
   docker run --rm --network=none -v "${tmp}:/tmp/s" --entrypoint python3 "${image}" -c \
     'import os, socket; s = socket.socket(socket.AF_UNIX); s.bind("/tmp/s/docker.sock"); os.chown("/tmp/s/docker.sock", 0, 4321); os.chmod("/tmp/s/docker.sock", 0o660)'
-  run "${config[@]}" "${look[@]}" -v "${tmp}/docker.sock:/var/run/docker.sock" --
+  run "${config[@]}" -v "${tmp}/docker.sock:/var/run/docker.sock" --
   up > /dev/null
   check "the Agent is in the group of the Docker socket" sh -c 'docker exec -u 0 "$0" id -Gn netdata | grep -qw docker' "${name}"
   # shellcheck disable=SC2016
   check "so are the plugins" wait_for 20 inside bash -c 'p=$(pgrep -f plugins.d/go.d.plugin | head -1); grep -q "^Groups:.*\b4321\b" "/proc/$p/status"'
-  same "and they know the address" unix:///var/run/docker.sock "$(variable DOCKER_HOST libexec/netdata/plugins.d/go.d.plugin)"
+  gives "and the address is known" "docker=unix:///var/run/docker.sock " -v "${tmp}/docker.sock:/var/run/docker.sock" --
   docker restart -t 10 "${name}" > /dev/null
   check "a restart of the container works" up
   docker run --rm --network=none -v "${tmp}:/tmp/s" --entrypoint rm "${image}" /tmp/s/docker.sock
+}
+
+test_groups() {
+  # Nothing listens there, and nothing is a device: only the groups matter.
+  docker run --rm --network=none -v "${name}-groups:/g" --entrypoint python3 "${image}" -c '
+import os, socket
+socket.socket(socket.AF_UNIX).bind("/g/balena.sock")
+os.mkdir("/g/pve")
+open("/g/nvidiactl", "w").close()
+for name, gid in ("balena.sock", 4322), ("pve", 4323), ("nvidiactl", 4324):
+    os.chown("/g/" + name, 0, gid)'
+  # A link, because Docker mounts only the whole volume.
+  # shellcheck disable=SC2016
+  local with=(-v "${name}-groups:/g:ro" --entrypoint sh) link='ln -s "$1" "$2" && exec run.sh'
+  gives "no other groups by default" "groups= 201 / netdata telemetry=.* docker=unset " --
+  gives "the group of the socket of balena" " 4322 / .* docker=unix:///var/run/balena-engine.sock " \
+    "${with[@]}" -- -c "${link}" - /g/balena.sock /var/run/balena.sock
+  gives "the group of the configuration of Proxmox" " 4323 / .*proxmox-etc-pve" \
+    "${with[@]}" -- -c "mkdir -p /host/etc && ${link}" - /g/pve /host/etc/pve
+  gives "the group of the NVIDIA device" " 4324 / .*nvidia-dev" "${with[@]}" -- -c "${link}" - /g/nvidiactl /dev/nvidiactl
+  gives "PGID without a socket" " 4325 / .*docker .* docker=unset " -e PGID=4325 --
+  docker volume rm "${name}-groups" > /dev/null
+}
+
+stops_early() { # NAME SECONDS: nobody has to kill it
+  docker stop -t "$2" "${name}" > /dev/null
+  check "docker stop $1: $(state)" fails test "$(state)" = "exited 137"
+}
+
+# 'docker stop' before the Agent runs.
+test_early_stop() {
+  local delay
+  # An Agent that is starting looks at a signal after up to 14 s, so these only show that none is lost.
+  for delay in 0 0.05 0.1 0.2 0.4; do
+    run "${config[@]}" --
+    sleep "${delay}"
+    stops_early "after ${delay} s" 30
+  done
+  gives "nd-manager gets the signals that come before it is ready" "blocked=0*4006 " --
+  # shellcheck disable=SC2016
+  run "${config[@]}" --entrypoint env -- --block-signal=TERM sh -c 'kill -TERM $$; exec nd-manager --release /opt/netdata-release -D'
+  wait_for 5 sh -c '[ "$(docker inspect -f "{{.State.Status}}" "$0")" = exited ]' "${name}"
+  same "and then it ends" "exited 0" "$(state)"
+  check "without an Agent" fails logged "NETDATA STARTUP"
+  printf '#!/bin/sh\necho "it hangs" && exec sleep 100\n' > "${tmp}/hangs"
+  chmod 0755 "${tmp}/hangs"
+  run "${config[@]}" -v "${tmp}/hangs:/usr/bin/apt-get:ro" -e NETDATA_EXTRA_DEB_PACKAGES=nd-extra --
+  wait_for 10 logged "it hangs"
+  stops_early "during apt-get" 5
+  run "${config[@]}" -v "${tmp}/hangs:/usr/sbin/nd-manager:ro" --
+  wait_for 10 logged "it hangs"
+  stops_early "while files are taken over" 5
 }
 
 test_packages() {
@@ -342,21 +548,10 @@ test_packages() {
 }
 
 test_prefix() {
-  local host=(-v /proc:/host/proc:ro -v /sys:/host/sys:ro)
-  local apps=libexec/netdata/plugins.d/apps.plugin
-  run "${config[@]}" "${look[@]}" "${host[@]}" --
-  up > /dev/null
-  check "with the host mounted" wait_for 20 runs apps.plugin
-  same "the plugins look at the host" /host "$(variable NETDATA_HOST_PREFIX "${apps}")"
-  same "as the Agent does" /host "$(variable NETDATA_HOST_PREFIX)"
-  run "${config[@]}" "${look[@]}" -v /proc:/other/proc:ro -v /sys:/other/sys:ro -- -s /other
-  up > /dev/null
-  wait_for 20 runs apps.plugin
-  same "an argument can name another place" /other "$(variable NETDATA_HOST_PREFIX "${apps}")"
-  run "${config[@]}" "${look[@]}" -v /proc:/host/proc:ro --
-  up > /dev/null
-  wait_for 20 runs apps.plugin
-  same "half of it is nothing" "/etc/netdata " "$(variable NETDATA_USER_CONFIG_DIR "${apps}") $(variable NETDATA_HOST_PREFIX "${apps}")"
+  gives "with the host mounted, the plugins look there" "prefix=/host " -v /proc:/host/proc:ro -v /sys:/host/sys:ro --
+  gives "an argument can name another place" "prefix=/other .* -s /other$" -v /proc:/other/proc:ro -v /sys:/other/sys:ro -- -s /other
+  gives "half of it is nothing" "prefix=unset " -v /proc:/host/proc:ro --
+  gives "nor is a variable from outside" "prefix=unset " -e NETDATA_HOST_PREFIX=/host --
 }
 
 test_pids() {
@@ -427,8 +622,8 @@ test_upgrade() {
 }
 
 cases=("$@")
-[ ${#cases[@]} -gt 0 ] || cases=(files commands default user capabilities docker_usr volumes etc telemetry read_only port socket packages
-  prefix pids other_namespace upgrade)
+[ ${#cases[@]} -gt 0 ] || cases=(files commands default user capabilities dac_read_search docker_usr volumes etc links settings telemetry
+  read_only port socket groups packages prefix early_stop pids other_namespace upgrade)
 for case in "${cases[@]}"; do
   echo "# ${case}"
   "test_${case}"

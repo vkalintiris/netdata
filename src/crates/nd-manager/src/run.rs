@@ -18,10 +18,10 @@ use crate::proto::Request;
 use crate::schedule::Need;
 use crate::service::Service;
 use crate::service_lock::ServiceLock;
-use crate::setup::{configure_with, exit_code, prepare_process};
+use crate::setup::{account, configure_with, exit_code, prepare_process};
 use crate::status::{Outcome, Outcomes, Status, process_started, uptime};
 use crate::updates::Updates;
-use crate::{log, state};
+use crate::{log, settings, state};
 use nd_release::{Installed, StoreError};
 use std::collections::BTreeMap;
 use std::os::fd::AsFd;
@@ -174,6 +174,11 @@ impl Keeper<'_> {
                     continue;
                 }
             };
+            // It says nothing about the release, and an administrator can solve it at any time.
+            if let Err(e) = self.settle() {
+                until = self.wait(&e);
+                continue;
+            }
             let changes = self.changes();
             let change = changes.of(&active.id);
             if self.history.start(&active.id, change) {
@@ -526,6 +531,14 @@ impl Keeper<'_> {
         };
         let agent = launcher.start(&request, [stdin, stdout, stderr])?;
         Ok((launcher, agent))
+    }
+
+    fn settle(&self) -> Result<(), String> {
+        match account(&self.user()) {
+            Ok((account, _)) => settings::settle(&self.options.agent, &account),
+            // The start says so.
+            Err(_) => Ok(()),
+        }
     }
 
     fn user(&self) -> String {

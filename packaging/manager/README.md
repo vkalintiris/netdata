@@ -46,6 +46,14 @@ The package also replaces a static installation in `/opt/netdata`. `nd-manager m
 metrics, and identity to `/etc/netdata`, `/var/lib/netdata`, `/var/cache/netdata`, and `/var/log/netdata`. It does not
 delete `/opt/netdata`.
 
+## Settings that only root can read
+
+The Agent is never root. Before each start, `nd-manager` makes sure that the user of the Agent can read `netdata.conf` and
+`stream.conf`. If only root can read them, they get the group of the Agent and a mode such as 0640, and `/etc/netdata` gets a
+mode such as 0750. The log tells each change. `nd-manager` does not change files of other users, links, and files that another
+group can read. The Agent then does not start until the user of the Agent can read the file. `nd-manager status` and the log
+tell you what to do.
+
 ## Removal
 
 | Action | Deleted | Kept |

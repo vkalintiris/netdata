@@ -28,6 +28,8 @@ mod hostile;
 mod own_user;
 #[path = "privileged/programs.rs"]
 mod programs;
+#[path = "privileged/settings.rs"]
+mod settings;
 #[path = "privileged/state.rs"]
 mod state;
 #[path = "privileged/stopping.rs"]
@@ -93,11 +95,15 @@ fn driver(mode: &str) {
     if mode == "own-user-manager" {
         return own_user::manager();
     }
+    if mode == "able-user" {
+        return own_user::able_user();
+    }
     let me = format!("{HOME}/privileged");
     install(&me);
     match mode {
         "state" => return state::directories(),
         "files" => return state::files(),
+        "settings" => return settings::settings(),
         "own-user" => return own_user::driver(),
         _ => {}
     }

@@ -15,19 +15,17 @@ FROM ${BASE} AS installer
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 # hadolint ignore=DL3022
 COPY --from=programs --chown=0:0 --chmod=0755 nd-manager /usr/sbin/nd-manager
+COPY --chown=0:0 --chmod=0755 packaging/manager/docker/install-release.sh /usr/sbin/
 RUN mkdir -p /etc/netdata-manager /image/opt
+ARG BUILD_VERSION
 
 FROM installer AS regular-release
 COPY --chown=0:0 --chmod=0644 packaging/manager/docker/regular.yaml /etc/netdata-manager/config.yaml
-RUN --mount=type=bind,from=release,source=.,target=/release \
-    nd-manager update --from /release && \
-    mv "$(readlink -e /var/lib/netdata-manager/store/current)" /image/opt/netdata-release
+RUN --mount=type=bind,from=release,source=.,target=/release /usr/sbin/install-release.sh
 
 FROM installer AS dem-release
 COPY --chown=0:0 --chmod=0644 packaging/manager/docker/dem.yaml /etc/netdata-manager/config.yaml
-RUN --mount=type=bind,from=release,source=.,target=/release \
-    nd-manager update --from /release && \
-    mv "$(readlink -e /var/lib/netdata-manager/store/current)" /image/opt/netdata-release
+RUN --mount=type=bind,from=release,source=.,target=/release /usr/sbin/install-release.sh
 
 # ----------------------------------------------------------------------------------------------------------------------
 # All but the release

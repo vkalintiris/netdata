@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Checks that no image is built from a release that is damaged or that another key signed.
+# Checks that no image is built from a release that is damaged, that another key signed, or that has another version.
 #
 # usage: run-build.sh PROGRAMS RELEASE OTHER_PROGRAMS
 #   PROGRAMS, RELEASE  as for make-image.sh
@@ -27,7 +27,7 @@ build() { # NAME WANTED_TEXT PROGRAMS RELEASE: must fail with this text
   elif ! grep -q -- "$2" "${tmp}/log"; then
     echo "FAIL $1: $(grep nd-manager: "${tmp}/log" | tail -2)"
   else
-    echo "ok   $1: $(grep -o "nd-manager: .*" "${tmp}/log" | tail -1 | cut -c1-200)"
+    echo "ok   $1: $(grep -o "nd-manager: .*\|the release has the version .*" "${tmp}/log" | tail -1 | cut -c1-200)"
     return
   fi
   failed=$((failed + 1))
@@ -41,6 +41,27 @@ else
 fi
 
 build "a release that another key signed" "sign" "${other}" "${release}"
+
+version=$(jq -r '.manifests[0].annotations["org.opencontainers.image.ref.name"]' "${release}/index.json")
+cp -R "${release}" "${tmp}/renamed"
+jq '.manifests[0].annotations["org.opencontainers.image.ref.name"] = "v9.9.9"' "${release}/index.json" > "${tmp}/renamed/index.json"
+build "a name that is not the signed version" "the image would name v9.9.9" "${programs}" "${tmp}/renamed"
+
+# The version is a text in the program, and has to keep its length. nd-manager itself refuses a release that needs a later
+# one, and names the earliest that will do. With that one, only the comparison is left.
+with_version() { # VERSION
+  mkdir -p "${tmp}/another"
+  sed "s/${version}/$1/g" "${programs}/nd-manager" > "${tmp}/another/nd-manager"
+}
+with_version "v1${version#v?}"
+build "an nd-manager that is too old" "this release needs version" "${tmp}/another" "${release}"
+earliest=$(sed -n 's/.*this release needs version \([^ ]*\) .*/\1/p' "${tmp}/log" | head -1)
+if [ "${#earliest}" -eq "${#version}" ] && [ "${earliest}" != "${version}" ]; then
+  with_version "${earliest}"
+  build "an nd-manager of another version" "and nd-manager ${earliest}" "${tmp}/another" "${release}"
+else
+  echo "skip an nd-manager of another version: the release accepts none that this can make"
+fi
 
 cp -R "${release}" "${tmp}/release"
 largest=$(find "${tmp}/release/blobs" -type f -printf '%s %p\n' | sort -n | tail -1 | cut -d' ' -f2)

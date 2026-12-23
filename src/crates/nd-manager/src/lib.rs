@@ -28,6 +28,7 @@ mod run;
 mod schedule;
 pub mod service;
 mod service_lock;
+pub mod settings;
 pub mod setup;
 mod spawn;
 mod start;

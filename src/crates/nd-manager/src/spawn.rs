@@ -257,19 +257,23 @@ fn place_descriptors(fds: &[BorrowedFd]) -> bool {
 unsafe fn set_ids(cmd: &Command) -> bool {
     // The plain numbers are the old 16-bit calls on these.
     #[cfg(not(any(target_arch = "x86", target_arch = "arm")))]
-    use libc::{
-        SYS_setgroups as SETGROUPS, SYS_setresgid as SETRESGID, SYS_setresuid as SETRESUID,
-    };
+    use libc::{SYS_setresgid as SETRESGID, SYS_setresuid as SETRESUID};
     #[cfg(any(target_arch = "x86", target_arch = "arm"))]
-    use libc::{
-        SYS_setgroups32 as SETGROUPS, SYS_setresgid32 as SETRESGID, SYS_setresuid32 as SETRESUID,
-    };
+    use libc::{SYS_setresgid32 as SETRESGID, SYS_setresuid32 as SETRESUID};
     unsafe {
-        cmd.groups
-            .is_none_or(|groups| libc::syscall(SETGROUPS, groups.len(), groups.as_ptr()) == 0)
+        cmd.groups.is_none_or(|groups| set_groups(groups))
             && libc::syscall(SETRESGID, cmd.gid, cmd.gid, cmd.gid) == 0
             && libc::syscall(SETRESUID, cmd.real_uid, cmd.uid, cmd.uid) == 0
     }
+}
+
+/// As [`set_ids`], for the groups alone.
+pub unsafe fn set_groups(groups: &[libc::gid_t]) -> bool {
+    #[cfg(not(any(target_arch = "x86", target_arch = "arm")))]
+    use libc::SYS_setgroups as SETGROUPS;
+    #[cfg(any(target_arch = "x86", target_arch = "arm"))]
+    use libc::SYS_setgroups32 as SETGROUPS;
+    unsafe { libc::syscall(SETGROUPS, groups.len(), groups.as_ptr()) == 0 }
 }
 
 #[cfg(test)]

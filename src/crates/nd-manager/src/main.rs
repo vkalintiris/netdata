@@ -26,7 +26,7 @@ mod linux {
     use nd_manager::proto::Request;
     use nd_manager::service::Service;
     use nd_manager::setup::{become_user, configure, exit_code, is_root, prepare_process};
-    use nd_manager::state;
+    use nd_manager::{settings, state};
     use std::collections::BTreeMap;
     use std::os::fd::AsFd;
     use std::path::PathBuf;
@@ -52,12 +52,15 @@ mod linux {
         let config = configure(&options.release, &options.user)?;
         prepare_process().map_err(|e| e.to_string())?;
         state::prepare(&config.env, &config.netdata);
+        let settled = settings::settle(&options.agent, &config.netdata);
         if let Some(lacks) = config.own_user {
             if is_root() {
                 become_user(&config.netdata, lacks)?;
             }
             state::check_access(&config.env);
         }
+        // Not before, because a user that nd-manager cannot become is the first problem to solve.
+        settled?;
         let mut service = Service::from_env(|name| std::env::var_os(name))
             .map_err(|e| format!("cannot reach the service manager: {e}"))?;
         let stdio = [
@@ -69,6 +72,9 @@ mod linux {
             return Err("standard input, output and error must be open".into());
         };
         let mut launcher = Launcher::new(config)?;
+        if launcher.is_stopped() {
+            return Ok(0);
+        }
         let request = Request {
             program: AGENT.into(),
             args: options.agent,

@@ -14,6 +14,7 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, fchown};
 use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 struct Directory {
     /// Names the variable that has the path.
@@ -119,14 +120,19 @@ const TAKEN_OVER: [&str; 4] = [
 /// Deeper than anything the Agent or its plugins make.
 const MAX_DEPTH: usize = 64;
 
+/// The kernel notes times of changes that are older than the clock by less than this.
+const TICK: Duration = Duration::from_millis(20);
+
 /// Gives the files of root in the directories of the Agent to its user, who can change these directories, maybe at this
 /// very moment. So every file is opened first, without following a link, and only what is open is looked at and changed.
 /// If the Agent ran as the user `former` until now, that one's files go along.
 pub fn take_over_files(account: &Account, former: Option<libc::uid_t>) {
     let former = former.unwrap_or(0);
+    let began = now();
+    std::thread::sleep(TICK);
     for path in TAKEN_OVER.map(state_directory) {
         let mut taken = Taken::default();
-        let result = take_over(Path::new(&path), account, former, &mut taken);
+        let result = take_over(Path::new(&path), account, former, began, &mut taken);
         if taken.given > 0 {
             crate::log(&format!(
                 "gave {} files and directories in '{path}' to the user of the Agent",
@@ -156,6 +162,7 @@ fn take_over(
     path: &Path,
     account: &Account,
     former: libc::uid_t,
+    began: (i64, i64),
     taken: &mut Taken,
 ) -> Result<(), String> {
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
@@ -171,6 +178,7 @@ fn take_over(
         account,
         former,
         mount,
+        began,
         taken,
     };
     let owner = directory.metadata().map_err(|e| e.to_string())?.uid();
@@ -186,6 +194,8 @@ struct Walk<'a> {
     former: libc::uid_t,
     /// Where the walk began. A file system that is mounted below, even a part of the same one, belongs to somebody else.
     mount: u64,
+    /// The time before it, in seconds and nanoseconds.
+    began: (i64, i64),
     taken: &'a mut Taken,
 }
 
@@ -209,6 +219,26 @@ impl Walk<'_> {
         })
         .map_err(|e| e.to_string())?;
         self.taken.given += 1;
+        Ok(())
+    }
+
+    /// An error if the open file has another name than this one, or had one a moment ago.
+    ///
+    /// If the name here goes, only the other one is left, and the kernel counts one name while it still finds the one here.
+    /// So nobody may have made or removed one since before the walk, which the file remembers as the time of a change.
+    fn has_only(&self, directory: &File, name: &CStr, file: &File) -> Result<(), String> {
+        let text = |e: io::Error| e.to_string();
+        let named = stat_at(directory, name).map_err(text)?;
+        if named.st_nlink != 1 {
+            return Err("it has more than one name".into());
+        }
+        let meta = file.metadata().map_err(text)?;
+        let is_same = (named.st_dev, named.st_ino) == (meta.dev() as _, meta.ino() as _);
+        let changed = (meta.ctime(), meta.ctime_nsec());
+        // Later than now is a clock that was wrong, or is.
+        if !is_same || (changed > self.began && changed <= now()) {
+            return Err("somebody changes it at this moment".into());
+        }
         Ok(())
     }
 
@@ -253,8 +283,8 @@ impl Walk<'_> {
             };
         }
         // Another name can be one outside of the directory, for a file that the Agent must not get.
-        if meta.is_file() && meta.nlink() != 1 {
-            return Err("it has more than one name".into());
+        if meta.is_file() {
+            self.has_only(directory, &c_string(name)?, &file)?;
         }
         if is_former {
             self.give(&file)?;
@@ -271,10 +301,34 @@ impl Walk<'_> {
     }
 }
 
-fn open_at(directory: &File, name: &CStr, flags: libc::c_int) -> io::Result<File> {
+pub fn open_at(directory: &File, name: &CStr, flags: libc::c_int) -> io::Result<File> {
     // SAFETY: the name is a valid string, and the new descriptor is owned by nobody else.
     check(unsafe { libc::openat(directory.as_raw_fd(), name.as_ptr(), flags) })
         .map(|fd| unsafe { File::from_raw_fd(fd) })
+}
+
+fn now() -> (i64, i64) {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    (now.as_secs() as i64, now.subsec_nanos().into())
+}
+
+/// Does not follow a link.
+fn stat_at(directory: &File, name: &CStr) -> io::Result<libc::stat> {
+    let mut found = std::mem::MaybeUninit::uninit();
+    let flags = libc::AT_SYMLINK_NOFOLLOW;
+    // SAFETY: the name is a valid string, and the structure is filled if there is no error.
+    unsafe {
+        let directory = directory.as_raw_fd();
+        check(libc::fstatat(
+            directory,
+            name.as_ptr(),
+            found.as_mut_ptr(),
+            flags,
+        ))?;
+        Ok(found.assume_init())
+    }
 }
 
 /// The number of the mount that a file was opened through. Unlike that of the device, it tells a directory apart that is

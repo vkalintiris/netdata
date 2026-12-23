@@ -133,6 +133,11 @@ impl Launcher {
         Self::with_signals(config, Arc::new(signals), children())
     }
 
+    /// Whether somebody asked it to stop before it has started anything.
+    pub fn is_stopped(&self) -> bool {
+        self.signals.look().is_ok_and(|seen| seen.stop)
+    }
+
     /// For a manager that starts one release after another. The one before must have ended. `foreign` are the children
     /// that belong to neither: what the one before left behind does not.
     pub fn with_signals(

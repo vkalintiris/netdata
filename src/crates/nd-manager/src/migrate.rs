@@ -8,7 +8,7 @@
 mod before;
 mod copy;
 mod dir;
-mod netdata_conf;
+pub mod netdata_conf;
 pub mod progress;
 mod settings;
 pub mod systemd;

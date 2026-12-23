@@ -20,7 +20,7 @@ target=${4:-regular}
 shift $(($# < 4 ? $# : 4))
 repo=$(realpath "$(dirname "$0")/../../..")
 
-# The name of the release in the layout is its version.
+# The name of the release in the layout should be its version. Nobody signs it, so the build compares the two.
 version=$(jq -re '.manifests[0].annotations["org.opencontainers.image.ref.name"]' "${release}/index.json")
 epoch=${SOURCE_DATE_EPOCH:-$(git -C "${repo}" log -1 --format=%ct)}
 

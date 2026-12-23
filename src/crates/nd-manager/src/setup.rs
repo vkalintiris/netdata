@@ -323,6 +323,7 @@ mod tests {
             ("NETDATA_LIB_DIR", "/data/lib"),
             ("NETDATA_LOG_DIR", ""),
             ("NETDATA_PLUGINS_DIR", "/elsewhere"),
+            ("NETDATA_HOST_PREFIX", "/host"),
             ("SECRET", "x"),
             ("LD_PRELOAD", "/x.so"),
         ]);
@@ -337,6 +338,7 @@ mod tests {
             ),
             ("NETDATA_LIB_DIR", "/data/lib"),
             ("NETDATA_LOG_DIR", "/var/log/netdata"),
+            ("NETDATA_HOST_PREFIX", "/host"),
             (
                 "NETDATA_PLUGINS_DIR",
                 "/releases/1/tree/usr/libexec/netdata/plugins.d",
@@ -345,6 +347,7 @@ mod tests {
             assert_eq!(env.get(name).map(String::as_str), Some(value), "{name}");
         }
         assert!(!env.contains_key("SECRET") && !env.contains_key("LD_PRELOAD"));
+        let env = environment(&variables(&[]), Path::new("/r"), "/");
         assert!(!env.contains_key("NETDATA_HOST_PREFIX"));
     }
 

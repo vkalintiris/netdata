@@ -7,6 +7,7 @@ use super::commands::fill_disk;
 use super::releases::layout;
 use super::system::*;
 use std::fs;
+use std::os::unix::fs::{MetadataExt, PermissionsExt, chown};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -19,6 +20,7 @@ pub const TESTS: &[Test] = &[
     ),
     ("an_update_in_one_process", an_update_in_one_process),
     ("a_first_start_waits", a_first_start_waits),
+    ("settings_that_cannot_be_read", settings_that_cannot_be_read),
     ("one_service_only", one_service_only),
     ("a_release_that_dies_is_left", a_release_that_dies_is_left),
     ("one_accident_is_forgiven", one_accident_is_forgiven),
@@ -129,6 +131,41 @@ fn a_first_start_waits() {
     let service = Service::start();
     wait_for("the service", || status()["service"].is_object());
     service.stop();
+}
+
+fn settings_that_cannot_be_read() {
+    let file = "/etc/netdata/netdata.conf";
+    let _ = fs::remove_dir_all("/etc/netdata");
+    fs::create_dir("/etc/netdata").unwrap();
+    fs::write(file, "").unwrap();
+    let mode = |mode| fs::set_permissions(file, PermissionsExt::from_mode(mode)).unwrap();
+    mode(0o600);
+    update("r1").is(0, &[]);
+    let service = Service::with(OLD);
+    let meta = fs::metadata(file).unwrap();
+    assert_eq!((meta.gid(), meta.mode() & 0o777), (NETDATA, 0o640));
+    update("r2").is(0, &["v2.14.1 runs"]);
+    settled();
+    service.stop();
+
+    // Not even once with the defaults, and the release is not to blame.
+    chown(file, None, Some(9)).unwrap();
+    let starts = count("start");
+    let mut service = Service::start();
+    wait_for("the service to wait", || {
+        let problem = status()["problems"][0].to_string();
+        problem.contains("cannot read '/etc/netdata/netdata.conf'")
+    });
+    hangup(&service);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(service.is_running());
+    assert_eq!(count("start"), starts);
+    mode(0o644);
+    hangup(&service);
+    runs(NEW);
+    assert_eq!(count("start"), starts + 1);
+    service.stop();
+    fs::remove_dir_all("/etc/netdata").unwrap();
 }
 
 fn one_service_only() {
