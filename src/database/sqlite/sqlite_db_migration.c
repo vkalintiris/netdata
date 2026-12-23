@@ -532,6 +532,13 @@ static int migrate_database(sqlite3 *database, int target_version, char *db_name
         return target_version;
     }
 
+    // A newer agent has used this database. Keep its version, or that agent will repeat its migrations when it returns.
+    if (user_version > target_version) {
+        nd_log_daemon(NDLP_NOTICE, "%s database version is %d, newer than version %d of this agent. Leaving it as it is.",
+                      db_name, user_version, target_version);
+        return user_version;
+    }
+
     netdata_log_info("Database version is %d, current version is %d. Running migration for %s ...", user_version, target_version, db_name);
     for (int i = user_version; i < target_version && migration_list[i].func; i++) {
         netdata_log_info("Running database \"%s\" migration %s", db_name, migration_list[i].name);
@@ -656,5 +663,54 @@ int sql_migration_dqs_unittest(void)
 
     sqlite3_close_v2(database);
     fprintf(stderr, "MIGRATION DQS TEST: %s\n", errors ? "FAILED" : "passed");
+    return errors ? 1 : 0;
+}
+
+// What the agent does with the version of a database when it starts
+int sql_migration_version_unittest(void)
+{
+    static const struct {
+        const char *name;
+        int (*migrate)(sqlite3 *database, int target_version);
+    } databases[] = {
+        { "metadata", perform_database_migration },
+        { "context", perform_context_database_migration },
+        { "ml", perform_ml_database_migration },
+    };
+    static const struct {
+        int found;
+        int expected;
+    } versions[] = {
+        { 1, 2 },   // older: migrated
+        { 2, 2 },
+        { 3, 3 },   // newer: kept
+        { 40, 40 },
+    };
+    int errors = 0;
+
+    for (size_t i = 0; i < _countof(databases); i++) {
+        for (size_t j = 0; j < _countof(versions); j++) {
+            sqlite3 *database = NULL;
+            char sql[128];
+
+            snprintfz(sql, sizeof(sql) - 1, "CREATE TABLE context(id INT); PRAGMA user_version = %d", versions[j].found);
+            if (sqlite3_open(":memory:", &database) != SQLITE_OK || sqlite3_exec(database, sql, 0, 0, NULL) != SQLITE_OK) {
+                fprintf(stderr, "MIGRATION VERSION TEST: cannot create a database\n");
+                sqlite3_close_v2(database);
+                return 1;
+            }
+
+            int failed = configure_sqlite_database(database, databases[i].migrate(database, 2), "unittest");
+            int found = get_database_user_version(database);
+            if (failed || found != versions[j].expected) {
+                fprintf(stderr, "MIGRATION VERSION TEST: %s database of version %d has version %d after the start, expected %d\n",
+                        databases[i].name, versions[j].found, found, versions[j].expected);
+                errors++;
+            }
+            sqlite3_close_v2(database);
+        }
+    }
+
+    fprintf(stderr, "MIGRATION VERSION TEST: %s\n", errors ? "FAILED" : "passed");
     return errors ? 1 : 0;
 }
