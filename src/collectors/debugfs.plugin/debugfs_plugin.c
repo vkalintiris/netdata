@@ -55,37 +55,6 @@ static struct debugfs_module {
     {.name = NULL, .enabled = CONFIG_BOOLEAN_NO, .func = NULL}
 };
 
-#ifdef HAVE_CAPABILITY
-static int debugfs_check_capabilities()
-{
-    cap_t caps = cap_get_proc();
-    if (!caps) {
-        netdata_log_error("Cannot get current capabilities.");
-        return 0;
-    }
-
-    int ret = 1;
-    cap_flag_value_t cfv = CAP_CLEAR;
-    if (cap_get_flag(caps, CAP_DAC_READ_SEARCH, CAP_EFFECTIVE, &cfv) == -1) {
-        netdata_log_error("Cannot find if CAP_DAC_READ_SEARCH is effective.");
-        ret = 0;
-    } else {
-        if (cfv != CAP_SET) {
-            netdata_log_error("debugfs.plugin should run with CAP_DAC_READ_SEARCH.");
-            ret = 0;
-        }
-    }
-    cap_free(caps);
-
-    return ret;
-}
-#else
-static int debugfs_check_capabilities()
-{
-    return 0;
-}
-#endif
-
 // TODO: This is a function used by 3 different collector, we should do it global (next PR)
 static int debugfs_am_i_running_as_root()
 {
@@ -204,35 +173,12 @@ int main(int argc, char **argv)
         stock_config_dir = LIBCONFIG_DIR;
     }
 
-    // FIXME: should first check if /sys/kernel/debug is mounted
-
-    // FIXME: remove debugfs_check_sys_permission() after https://github.com/netdata/netdata/issues/15048 is fixed
-    if (!debugfs_check_capabilities() && !debugfs_am_i_running_as_root() && !debugfs_check_sys_permission()) {
-        uid_t uid = getuid(), euid = geteuid();
-#ifdef HAVE_CAPABILITY
-        netdata_log_error(
-            "debugfs.plugin should either run as root (now running with uid %u, euid %u) or have special capabilities. "
-            "cap_dac_read_search is needed for /sys/kernel/debug access, cap_audit_control for audit subsystem monitoring. "
-            "To enable capabilities run: sudo setcap cap_dac_read_search,cap_audit_control+ep %s; "
-            "To enable setuid to root run: sudo chown root:netdata %s; sudo chmod 4750 %s; ",
-            uid,
-            euid,
-            argv[0],
-            argv[0],
-            argv[0]);
-#else
-        netdata_log_error(
-            "debugfs.plugin should either run as root (now running with uid %u, euid %u) or have special capabilities. "
-            "Without these, debugfs.plugin cannot access /sys/kernel/debug."
-            "Your system does not support capabilities. "
-            "To enable setuid to root run: sudo chown root:netdata %s; sudo chmod 4750 %s; ",
-            uid,
-            euid,
-            argv[0],
-            argv[0]);
-#endif
-        exit(1);
-    }
+    // Not an error: every module looks for its own files and turns itself off without them, and hardware sensors need no
+    // privileges.
+    if (!debugfs_am_i_running_as_root() && !debugfs_check_sys_permission())
+        netdata_log_info(
+            "cannot read /sys/kernel/debug, so there will be no metrics from there. "
+            "It has to be mounted, and to be read without root it takes the capability cap_dac_read_search.");
 
     debugfs_parse_args(argc, argv);
 
