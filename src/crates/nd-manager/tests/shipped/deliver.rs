@@ -20,10 +20,12 @@ const INVOCATION_ID: &str = "11111111-2222-3333-4444-555555555555";
 pub fn items(channel: &Channel, program: &str) -> Items {
     let plugin = |seconds, args: &[&str]| charts(channel, program, args, seconds);
     match program {
-        // Only what comes from the workload of prepare-shipped.sh, which is steady.
+        // Only what comes from the workload of prepare-shipped.sh. Of that not the use of processors, which every user can
+        // read and which is sometimes zero, nor the pipe it has while it starts a program.
         "apps.plugin" => plugin(6, &["1"])
             .into_iter()
-            .filter(|item| item.contains("user.workload_"))
+            .filter(|item| item.contains("user.workload_") && !item.contains("_cpu_"))
+            .filter(|item| !item.ends_with("_fds_open pipes"))
             .collect(),
         "slabinfo.plugin" | "debugfs.plugin" | "nfacct.plugin" => plugin(12, &["1"]),
         // Its own metrics come without a device too.
