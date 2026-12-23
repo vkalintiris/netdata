@@ -108,7 +108,12 @@ pub fn processes_of(uid: u32) -> Vec<i32> {
     let pids = entries.filter_map(|e| e.ok()?.file_name().to_str()?.parse::<i32>().ok());
     pids.filter(|pid| {
         let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
-        status.contains(&format!("\nUid:\t{uid}\t")) && !status.contains("\nState:\tZ")
+        let state = status
+            .lines()
+            .find_map(|line| line.strip_prefix("State:\t"));
+        // X is one that its parent collects at this moment.
+        let has_ended = state.is_none_or(|state| state.starts_with(['Z', 'X']));
+        status.contains(&format!("\nUid:\t{uid}\t")) && !has_ended
     })
     .collect()
 }

@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 pub fn adopt_orphans() -> io::Result<()> {
@@ -21,28 +22,35 @@ pub fn adopt_orphans() -> io::Result<()> {
 ///
 /// The list can lack some if others exit while it is read. Each of those raises SIGCHLD, so the caller reads it again.
 pub fn children() -> BTreeSet<libc::pid_t> {
-    // A child belongs to the thread that made it or got it.
-    let lists = fs::read_dir("/proc/self/task").and_then(|tasks| {
-        tasks
-            .map(
-                |task| match fs::read_to_string(task?.path().join("children")) {
-                    // The thread is gone, or the kernel does not have these files.
-                    Err(e) if e.kind() == io::ErrorKind::NotFound && has_children_files() => {
-                        Ok(String::new())
-                    }
-                    other => other,
-                },
-            )
-            .collect::<io::Result<Vec<_>>>()
-    });
-    match lists {
-        Ok(lists) => lists
-            .iter()
-            .flat_map(|list| list.split_ascii_whitespace())
-            .filter_map(|pid| pid.parse().ok())
-            .collect(),
-        Err(_) => children_by_parent(),
+    // Only a process that starts and ends threads all the time needs more than a few.
+    (0..100)
+        .find_map(|_| children_of_threads().transpose())
+        .and_then(Result::ok)
+        .unwrap_or_else(children_by_parent)
+}
+
+/// A child belongs to the thread that made it or got it. Returns nothing if a thread ended meanwhile: its children have moved
+/// to another one, and the kernel can leave out threads that come after it in the list. As it is in that list, but not in the
+/// next, two equal ones are complete.
+fn children_of_threads() -> io::Result<Option<BTreeSet<libc::pid_t>>> {
+    let threads = threads()?;
+    let mut children = BTreeSet::new();
+    for thread in &threads {
+        match fs::read_to_string(thread.join("children")) {
+            Ok(list) => children.extend(list.split_ascii_whitespace().flat_map(str::parse::<i32>)),
+            // The thread is gone, or the kernel does not have these files.
+            Err(e) if e.kind() == io::ErrorKind::NotFound && has_children_files() => {
+                return Ok(None);
+            }
+            Err(e) => return Err(e),
+        }
     }
+    Ok((threads == self::threads()?).then_some(children))
+}
+
+fn threads() -> io::Result<BTreeSet<PathBuf>> {
+    let threads = fs::read_dir("/proc/self/task")?;
+    threads.map(|thread| Ok(thread?.path())).collect()
 }
 
 fn has_children_files() -> bool {
@@ -129,6 +137,9 @@ pub fn end_children_of(uid: libc::uid_t, time: Duration) -> Vec<libc::pid_t> {
 }
 
 /// Each process makes its own children ours when it goes, so there may be others then.
+///
+/// One that forks and ends all the time is not found, however often this looks. The filter of `nd-fetch` keeps a downloader
+/// from that.
 fn end<T>(
     find: impl Fn() -> Vec<libc::pid_t>,
     kill: impl Fn(libc::pid_t) -> io::Result<T>,
