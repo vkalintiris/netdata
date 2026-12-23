@@ -38,7 +38,7 @@ pub fn main() -> ExitCode {
         let _ = report(Report::NotConfined);
         return ExitCode::FAILURE;
     }
-    sandbox::forbid_namespaces();
+    sandbox::forbid_processes();
     let received = report(Report::Ready).and_then(|()| receive(stdin.into()));
     let Ok((job, files)) = received else {
         return ExitCode::FAILURE;

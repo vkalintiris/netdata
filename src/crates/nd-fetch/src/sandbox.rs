@@ -247,9 +247,10 @@ const ARCHITECTURE: Option<u32> = {
     }
 };
 
-/// Forbids new namespaces to this thread and all that it starts. A downloader that was taken over could hide there from
-/// whoever ends what it left behind. It is one more fence, so a kernel that does not have such filters is no reason to stop.
-pub(crate) fn forbid_namespaces() {
+/// Forbids new processes and namespaces to this thread and all that it starts. A downloader that was taken over could
+/// otherwise leave a process behind that nobody finds: one that forks and ends all the time is gone whenever somebody
+/// looks. It needs threads only. This is one more fence, so a kernel that does not have such filters is no reason to stop.
+pub(crate) fn forbid_processes() {
     let Some(architecture) = ARCHITECTURE else {
         return;
     };
@@ -268,14 +269,6 @@ pub(crate) fn forbid_namespaces() {
         jf: 0,
         k: offset as u32,
     };
-    // How many instructions to leave out if it is so, and if not.
-    let test = |kind: u32, k: u32, jt: u8, jf: u8| libc::sock_filter {
-        code: (libc::BPF_JMP | kind | libc::BPF_K) as u16,
-        jt,
-        jf,
-        k,
-    };
-    let is_call = |call: libc::c_long, jt, jf| test(libc::BPF_JEQ, call as u32, jt, jf);
     let end = |k: u32| libc::sock_filter {
         code: (libc::BPF_RET | libc::BPF_K) as u16,
         jt: 0,
@@ -283,23 +276,46 @@ pub(crate) fn forbid_namespaces() {
         k,
     };
     let error = |e: libc::c_int| end(libc::SECCOMP_RET_ERRNO | e as u32);
-    let mut filter = [
+    // Leaves out the instruction after it if the test is true, or if it is false.
+    let test = |kind: u32, k: u32, skip_if: bool| libc::sock_filter {
+        code: (libc::BPF_JMP | kind | libc::BPF_K) as u16,
+        jt: skip_if.into(),
+        jf: (!skip_if).into(),
+        k,
+    };
+    let is_other_call = |call: libc::c_long| test(libc::BPF_JEQ, call as u32, false);
+    let mut filter = vec![
         load(offset_of!(libc::seccomp_data, arch)),
-        test(libc::BPF_JEQ, architecture, 0, 9),
-        load(offset_of!(libc::seccomp_data, nr)),
-        test(libc::BPF_JGE, X32, 7, 0),
-        // Its flags are in memory, where a filter cannot look. The C library then uses clone().
-        is_call(libc::SYS_clone3, 7, 0),
-        is_call(libc::SYS_unshare, 5, 0),
-        is_call(libc::SYS_setns, 4, 0),
-        is_call(libc::SYS_clone, 0, 2),
-        // The lower half of the flags.
-        load(offset_of!(libc::seccomp_data, args)),
-        test(libc::BPF_JSET, NEW as u32, 1, 0),
-        end(libc::SECCOMP_RET_ALLOW),
+        test(libc::BPF_JEQ, architecture, true),
         error(libc::EPERM),
+        load(offset_of!(libc::seccomp_data, nr)),
+        test(libc::BPF_JGE, X32, false),
+        error(libc::EPERM),
+        // Its flags are in memory, where a filter cannot look. The C library then uses clone().
+        is_other_call(libc::SYS_clone3),
         error(libc::ENOSYS),
     ];
+    for call in [
+        libc::SYS_unshare,
+        libc::SYS_setns,
+        #[cfg(not(target_arch = "aarch64"))]
+        libc::SYS_fork,
+        #[cfg(not(target_arch = "aarch64"))]
+        libc::SYS_vfork,
+    ] {
+        filter.extend([is_other_call(call), error(libc::EPERM)]);
+    }
+    filter.extend([
+        test(libc::BPF_JEQ, libc::SYS_clone as u32, true),
+        end(libc::SECCOMP_RET_ALLOW),
+        // The lower half of the flags.
+        load(offset_of!(libc::seccomp_data, args)),
+        test(libc::BPF_JSET, libc::CLONE_THREAD as u32, true),
+        error(libc::EPERM),
+        test(libc::BPF_JSET, NEW as u32, false),
+        error(libc::EPERM),
+        end(libc::SECCOMP_RET_ALLOW),
+    ]);
     let program = libc::sock_fprog {
         len: filter.len() as u16,
         filter: filter.as_mut_ptr(),
@@ -324,7 +340,7 @@ mod tests {
     /// Each would fail in another way, or not at all, without the filter.
     #[test]
     #[allow(unsafe_code)]
-    fn there_are_no_new_namespaces() {
+    fn there_are_no_new_processes_or_namespaces() {
         if ARCHITECTURE.is_none() {
             return;
         }
@@ -335,12 +351,29 @@ mod tests {
         // A filter counts for one thread and those that it starts.
         std::thread::spawn(move || {
             set_no_new_privs(true).unwrap();
-            forbid_namespaces();
+            forbid_processes();
             // SAFETY: none of these calls does anything, because their arguments are not valid.
             unsafe {
                 assert_eq!(error(libc::unshare(0).into()), libc::EPERM);
                 assert_eq!(error(libc::setns(-1, 0).into()), libc::EPERM);
                 let nothing = std::ptr::null::<libc::c_void>();
+                // These would work without the filter.
+                let start = |call: &dyn Fn() -> libc::c_long| {
+                    let result = call();
+                    if result == 0 {
+                        libc::_exit(0);
+                    }
+                    assert_eq!(error(result), libc::EPERM);
+                };
+                start(&|| libc::fork().into());
+                #[cfg(not(target_arch = "aarch64"))]
+                for call in [libc::SYS_fork, libc::SYS_vfork] {
+                    start(&|| libc::syscall(call));
+                }
+                let flags = libc::SIGCHLD as libc::c_ulong;
+                start(&|| {
+                    libc::syscall(libc::SYS_clone, flags, nothing, nothing, nothing, nothing)
+                });
                 assert_eq!(
                     error(libc::syscall(libc::SYS_clone3, nothing, 0_usize)),
                     libc::ENOSYS
