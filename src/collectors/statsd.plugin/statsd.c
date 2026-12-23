@@ -2652,6 +2652,10 @@ void *statsd_main(void *ptr) {
         statsd.collection_threads_status[i].initializing = true;
         statsd.collection_threads_status[i].thread = nd_thread_create(tag, NETDATA_THREAD_OPTION_DEFAULT,
                                                                       statsd_collector_thread, &statsd.collection_threads_status[i]);
+
+        // no thread will ever clear it, and the cleanup waits for that
+        if(!statsd.collection_threads_status[i].thread)
+            statsd.collection_threads_status[i].initializing = false;
     }
 
     // ----------------------------------------------------------------------------------------------------------------

@@ -485,6 +485,10 @@ void socket_listen_main_static_threaded(void *ptr) {
         static_workers_private_data[i].thread = nd_thread_create(tag, NETDATA_THREAD_OPTION_DEFAULT,
                                                                  socket_listen_main_static_threaded_worker,
                                                                  (void *)&static_workers_private_data[i]);
+
+        // no thread will ever clear it, and the cleanup waits for that
+        if(!static_workers_private_data[i].thread)
+            static_workers_private_data[i].initializing = false;
     }
 
     // and the main one
