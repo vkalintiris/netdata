@@ -149,17 +149,15 @@ void nd_signal_handler(int signo, siginfo_t *info, void *context __maybe_unused)
     }
 }
 
-// Unmask all signals the netdata main signal handler uses.
-// All other signals remain masked.
-static void posix_unmask_my_signals(void) {
-    sigset_t sigset;
-    sigemptyset(&sigset);
+// The mask of this thread, without the signals that the netdata main signal handler uses.
+static void posix_mask_without_my_signals(sigset_t *sigset) {
+    if (pthread_sigmask(SIG_BLOCK, NULL, sigset) != 0) {
+        netdata_log_error("SIGNAL: cannot get the signal mask");
+        sigemptyset(sigset);
+    }
 
     for (size_t i = 0; i < _countof(signals_waiting) ; i++)
-        sigaddset(&sigset, signals_waiting[i].signo);
-
-    if (pthread_sigmask(SIG_UNBLOCK, &sigset, NULL) != 0)
-        netdata_log_error("SIGNAL: cannot unmask netdata signals");
+        sigdelset(sigset, signals_waiting[i].signo);
 }
 
 void nd_cleanup_deadly_signals(void) {
@@ -305,7 +303,9 @@ static inline bool threshold_trigger_smaller(bool *last, double threshold, doubl
 
 NEVER_INLINE
 void nd_process_signals(void) {
-    posix_unmask_my_signals();
+    sigset_t while_waiting;
+    posix_mask_without_my_signals(&while_waiting);
+    const struct timespec timeout = { .tv_sec = 13, .tv_nsec = 379 * NSEC_PER_MSEC };
     const usec_t save_every_ut = 15 * 60 * USEC_PER_SEC;
     usec_t last_update_mt = now_monotonic_usec();
     bool triggered1 = false, triggered5 = false, triggered10 = false;
@@ -325,7 +325,9 @@ void nd_process_signals(void) {
             last_update_mt += save_every_ut;
         }
 
-        if(poll(NULL, 0, 13 * MSEC_PER_SEC + 379) < 0) { ; }
+        // Our signals arrive only in here. One that came earlier, such as while the agent was starting, ends the wait at
+        // once, instead of being noticed after it.
+        if(pselect(0, NULL, NULL, NULL, &timeout, &while_waiting) < 0) { ; }
 
         process_triggered_signals();
     }
