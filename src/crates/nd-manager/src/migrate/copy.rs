@@ -6,10 +6,16 @@
 //! directories and links, each with the owner and the mode of the original, so nobody can read or change more than before.
 //! See [`Dir`] for why nothing outside is touched.
 //!
+//! The Agent gets the files of root in its state later, and can read some settings of root. But the copy of a file has one
+//! name, also if the user of the Agent made the original as another name of a file somewhere else. So such ones are not
+//! copied.
+//!
 //! There can be a copy ahead, while the Agent runs: see [`super::ahead`]. What it has is not copied again.
 
 use super::ahead::{Ahead, Known};
-use super::dir::{Dir, Kind, printable};
+use super::dir::{Dir, Kind, printable, shown};
+use crate::say;
+use crate::state::{Began, has_only};
 use std::collections::HashSet;
 use std::ffi::{CStr, CString};
 use std::fs::{File, FileTimes, Metadata, Permissions};
@@ -28,6 +34,8 @@ const MAX_DEPTH: usize = 64;
 const ATTEMPTS: usize = 3;
 /// What a file or a directory needs beside its content, at most.
 const BLOCK: u64 = 4096;
+/// The settings that nd-manager lets the Agent read.
+const READ: [&CStr; 2] = [c"netdata.conf", c"stream.conf"];
 
 /// How much is in a directory.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -200,6 +208,7 @@ pub fn copy(
         skipped: Vec::new(),
         known,
         how,
+        began: Began::now(),
     };
     copier.directory(from, to, &Position::top(path, filter))?;
     to.remove(NEW)
@@ -212,6 +221,7 @@ struct Copier<'a> {
     skipped: Vec<PathBuf>,
     known: &'a mut Known,
     how: How<'a>,
+    began: Began,
 }
 
 /// Others need the disk too.
@@ -286,8 +296,7 @@ impl Copier<'_> {
             }
             Kind::File => {
                 let is_there = there == Some(Kind::File);
-                self.file(from, to, name, &at.path, is_there)
-                    .map_err(error)?;
+                return self.file(from, to, name, &at.path, is_there).map_err(error);
             }
             Kind::Link => {
                 let target = from.read_link(name).map_err(error)?;
@@ -302,6 +311,15 @@ impl Copier<'_> {
         Ok(true)
     }
 
+    /// Why a file of root may be here only so that the Agent gets it, if it may.
+    fn is_strange(&self, from: &Dir, name: &CStr, file: &File) -> io::Result<Option<String>> {
+        let is_of_root = file.metadata()?.uid() == 0;
+        Ok(is_of_root
+            .then(|| has_only(&from.0, name, file, self.began).err())
+            .flatten())
+    }
+
+    /// Returns whether the copy has it now.
     fn file(
         &mut self,
         from: &Dir,
@@ -309,12 +327,28 @@ impl Copier<'_> {
         name: &CStr,
         path: &Path,
         is_there: bool,
-    ) -> io::Result<()> {
+    ) -> io::Result<bool> {
         for _ in 0..ATTEMPTS {
             let mut original = from.read(name)?;
             let before = original.metadata()?;
             if is_there && self.known.has(path, &before) {
-                return Ok(());
+                return Ok(true);
+            }
+            let is_state = matches!(self.how, How::Completely { is_exact: true });
+            let is_private = before.mode() & 0o004 == 0;
+            if (is_state || (is_private && READ.contains(&name)))
+                && let Some(reason) = self.is_strange(from, name, &original)?
+            {
+                let reason = format!(
+                    "it belongs to root, and may be a file from somewhere else, because {reason}"
+                );
+                if !is_state {
+                    return Err(io::Error::other(format!(
+                        "{reason}: put a copy in its place"
+                    )));
+                }
+                say!("Did not copy {}: {reason}", shown(path));
+                return Ok(false);
             }
             let mut copy = to.create(NEW)?;
             self.data(&mut original, &mut copy, before.len())?;
@@ -325,7 +359,8 @@ impl Copier<'_> {
             }
             // No program starts from there with the rights of its owner.
             dress(&copy, &after, 0o777)?;
-            return to.rename(NEW, name);
+            to.rename(NEW, name)?;
+            return Ok(true);
         }
         Err(io::Error::other(
             "a process changes it all the time: look for one that still uses it",
@@ -339,6 +374,9 @@ impl Copier<'_> {
         let Some((mut original, stamp)) = ahead.rests(from, name)? else {
             return Ok(());
         };
+        if self.is_strange(from, name, &original)?.is_some() {
+            return Ok(());
+        }
         let meta = original.metadata()?;
         let mut copy = to.create(NEW)?;
         self.data(&mut original, &mut copy, meta.len())?;

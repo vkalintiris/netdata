@@ -95,6 +95,40 @@ pub fn directories() {
         assert_eq!(inside(name), [0, 8, 9], "{name}");
     }
     println!("ok   but not one where the account can write");
+    // The bits say that others may only look.
+    let access = |name: &str, uid: u32| {
+        make(&path(name), 9, 0o755);
+        file_at(&path(&format!("{name}/0")), 0, 0o600);
+        allow(&path(name), uid);
+        run("NETDATA_CACHE_DIR", &path(name));
+        [name.to_owned(), format!("{name}/0")].map(|name| owner(&path(&name)).unwrap().0)
+    };
+    assert_eq!(access("listed", UID), [9, 0]);
+    assert_eq!(access("other-listed", 8), [UID, UID]);
+    println!("ok   which an access list can say too");
+
+    // An administrator has restored something as root.
+    for (variable, name, expected) in [
+        ("NETDATA_CACHE_DIR", "cache", [UID, UID, UID]),
+        ("NETDATA_LOG_DIR", "log", [UID, 0, 0]),
+        ("NETDATA_LIB_DIR", "lib", [UID, 0, 0]),
+        ("NETDATA_LIB_DIR", "lib/registry", [UID, 0, 0]),
+    ] {
+        if !Path::new(&path(name)).exists() {
+            make(&path(name), UID, 0o755);
+        }
+        let names = ["file", "below", "below/file"].map(|below| path(&format!("{name}/{below}")));
+        file_at(&names[0], 0, 0o600);
+        make(&names[1], 0, 0o700);
+        file_at(&names[2], 0, 0o600);
+        run(variable, &path(name.split('/').next().unwrap()));
+        assert_eq!(
+            names.map(|name| owner(&name).unwrap().0),
+            expected,
+            "{name}"
+        );
+    }
+    println!("ok   files of root in its own directories go to the account");
 
     // The end comes when the first file has changed, and the next start does the rest.
     make(&path("many"), 0, 0o755);
@@ -132,13 +166,12 @@ pub fn directories() {
     make(&path("prey/inner"), 0, 0o700);
     symlink(path("new"), path("dangling")).unwrap();
     symlink(path("prey"), path("link")).unwrap();
-    for name in ["dangling", "link/new"] {
-        run("NETDATA_CACHE_DIR", &path(name));
-    }
-    for (name, uid, mode) in [
-        ("theirs", UID, 0o755),
-        ("writable", 0, 0o775),
-        ("sticky", 0, 0o1777),
+    run("NETDATA_CACHE_DIR", &path("dangling"));
+    for (name, uid, mode, is_enough) in [
+        ("theirs", UID, 0o755, false),
+        ("sticky", 0, 0o1777, false),
+        // As /var/log on Ubuntu.
+        ("writable", 0, 0o775, true),
     ] {
         make(&path(name), uid, mode);
         symlink(path("prey"), path(&format!("{name}/link"))).unwrap();
@@ -148,12 +181,13 @@ pub fn directories() {
         make(&path(&format!("{name}/prey")), 0, 0o700);
         make(&path(&format!("{name}/middle")), 0, 0o755);
         make(&path(&format!("{name}/middle/prey")), 0, 0o700);
-        for below in ["prey", "middle/prey"] {
-            let found = run("NETDATA_CACHE_DIR", &path(&format!("{name}/{below}")));
-            assert_eq!(found, Some((0, 0, 0o700)), "{name}/{below}");
-        }
+        let (kept, given) = (Some((0, 0, 0o700)), Some((UID, GID, 0o700)));
+        let found = run("NETDATA_CACHE_DIR", &path(&format!("{name}/middle/prey")));
+        assert_eq!(found, kept, "{name}/middle");
+        let found = run("NETDATA_CACHE_DIR", &path(&format!("{name}/prey")));
+        assert_eq!(found, if is_enough { given } else { kept }, "{name}");
         let made = run("NETDATA_CACHE_DIR", &path(&format!("{name}/new")));
-        assert_eq!(made, None, "{name}");
+        assert_eq!(made.is_some(), is_enough, "{name}");
     }
     assert_eq!(owner(&path("prey")), Some((0, 0, 0o700)));
     assert_eq!(owner(&path("prey/inner")), Some((0, 0, 0o700)));
@@ -162,6 +196,10 @@ pub fn directories() {
     let found = run("NETDATA_CACHE_DIR", &path("link"));
     assert_eq!(found.unwrap().0, 0, "the link itself");
     assert_eq!(owner(&path("prey")), Some((UID, GID, 0o700)));
+    make(&path("real-disk"), 0, 0o755);
+    symlink(path("real-disk"), path("disk")).unwrap();
+    let made = run("NETDATA_CACHE_DIR", &path("disk/new"));
+    assert_eq!(made, Some((UID, GID, 0o755)));
     println!("ok   a link that only root can have made does");
 
     // What it cannot do stops nothing.
@@ -177,6 +215,38 @@ pub fn directories() {
     without_chown();
     assert_eq!(run("NETDATA_LIB_DIR", &path("kept")), Some((0, 0, 0o700)));
     println!("ok   what cannot be done is left");
+}
+
+/// Lets a user write to a directory, with an access list.
+fn allow(path: &str, uid: u32) {
+    const NOBODY: u32 = u32::MAX;
+    // The owner, this user, the group, the most that both can have, and the others.
+    let entries = [
+        (1, 7, NOBODY),
+        (2, 7, uid),
+        (4, 5, NOBODY),
+        (16, 7, NOBODY),
+        (32, 5, NOBODY),
+    ];
+    let mut list = 2u32.to_le_bytes().to_vec();
+    for (kind, access, id) in entries {
+        list.extend(u16::to_le_bytes(kind));
+        list.extend(u16::to_le_bytes(access));
+        list.extend(u32::to_le_bytes(id));
+    }
+    let path = std::ffi::CString::new(path).unwrap();
+    let name = c"system.posix_acl_access";
+    // SAFETY: both names are valid strings, and the list has this size.
+    let set = unsafe {
+        libc::setxattr(
+            path.as_ptr(),
+            name.as_ptr(),
+            list.as_ptr().cast(),
+            list.len(),
+            0,
+        )
+    };
+    assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
 }
 
 pub fn without_chown() {
@@ -342,11 +412,11 @@ pub fn files() {
     set("NETDATA_LIB_DIR", &path("lib"));
     println!("ok   the log says what is left, and why");
 
-    symlink(path("prey"), path("cache")).unwrap();
     make(&path("theirs"), UID, 0o755);
+    symlink(path("prey"), path("theirs/cache")).unwrap();
     make(&path("theirs/log"), 0, 0o755);
     file("theirs/log/file", 0, 0o600);
-    set("NETDATA_CACHE_DIR", &path("cache"));
+    set("NETDATA_CACHE_DIR", &path("theirs/cache"));
     set("NETDATA_LOG_DIR", &path("theirs/log"));
     take_over_files(&account, None);
     for name in ["prey", "prey/file", "theirs/log", "theirs/log/file"] {

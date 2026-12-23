@@ -26,7 +26,7 @@ const COMMANDS: [&str; 2] = ["/usr/sbin/netdata", "/sbin/netdata"];
 /// What nd-manager cannot do without. Each program needs others, and runs with less if an administrator wants that.
 const CAPABILITIES: [&str; 4] = ["cap_kill", "cap_setgid", "cap_setuid", "cap_setpcap"];
 /// All that [`corrections`] looks at.
-const PROPERTIES: [&str; 11] = [
+const PROPERTIES: [&str; 12] = [
     "ActiveState",
     "CapabilityBoundingSet",
     "DropInPaths",
@@ -35,6 +35,7 @@ const PROPERTIES: [&str; 11] = [
     "LoadState",
     "NeedDaemonReload",
     "ProtectSystem",
+    "SubState",
     "Type",
     "UnitFileState",
     "User",
@@ -96,7 +97,12 @@ pub fn has_kept_unit() -> bool {
 pub fn take_kept_unit() -> Result<Option<Vec<u8>>, String> {
     let unit = read_kept()?;
     if unit.is_some() {
-        fs::remove_file(KEPT).map_err(|e| format!("{KEPT}: {e}"))?;
+        let error = |e: std::io::Error| format!("{KEPT}: {e}");
+        fs::remove_file(KEPT).map_err(error)?;
+        // It must not come back after a loss of power, when nothing says any more that there is something to do.
+        let directory = Path::new(KEPT).parent().expect("it is in a directory");
+        let directory = fs::File::open(directory).map_err(error)?;
+        directory.sync_all().map_err(error)?;
     }
     Ok(unit)
 }
@@ -148,6 +154,11 @@ impl Unit {
     pub fn is_active(&self) -> bool {
         let state = self.get("ActiveState");
         matches!(state, "active" | "activating" | "reloading")
+    }
+
+    /// Its last start failed or its program ended, and systemd starts it again after a pause.
+    pub fn waits_for_restart(&self) -> bool {
+        self.get("SubState").starts_with("auto-restart")
     }
 
     pub fn is_masked(&self) -> bool {

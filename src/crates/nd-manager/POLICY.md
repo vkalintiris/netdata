@@ -52,12 +52,14 @@ programs: to the bundle of the system if it finds one, or else to that of the re
 ## Files of setuid plugins
 
 What a plugin wrote while it was setuid belongs to root, and it cannot change it as `netdata`. `go.d.plugin` then refuses
-to receive SNMP traps, for example. An installation that had setuid plugins, which is every Docker image and those where
-`setcap` did not work, has to give the directories under `/var/cache`, `/var/lib` and `/var/log` to `netdata` once.
+to receive SNMP traps, for example. So `nd-manager migrate`, and the entry point of the container image, give all files of
+root in the directories under `/var/cache`, `/var/lib` and `/var/log` to `netdata`.
 
-At each start, `nd-manager` creates those of the four directories (cache, lib, log and run) that are missing, and gives
-the first three to `netdata` if they belong to root. It touches nothing in them, follows no links, and does nothing below
-a directory that others than root can change, such as `/var/log` on Ubuntu, which the group `syslog` can write to.
+At each start, `nd-manager` creates those of the four directories (cache, lib, log and run) that are missing. It gives the
+first three to `netdata` if they belong to root, with all files of root in the first one, and with those directly in the
+others, in `registry` and in `cloud.d`. Earlier Agents did the same while they were root. It follows only links that nobody
+but root can change, and gives away no file that has more than one name. The directory above may belong to a group that can
+write there, such as `/var/log` on Ubuntu, but those further up only to root.
 
 ## Programs
 

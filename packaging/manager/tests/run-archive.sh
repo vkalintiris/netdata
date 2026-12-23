@@ -86,11 +86,11 @@ for name in "${cases[@]}"; do
     docker kill "${container}" > /dev/null
     docker start "${container}" > /dev/null
   done
-  [ "${status}" -eq 0 ] || failed+=("${name}")
+  case ${status} in 0) ;; 76) skipped=$((skipped + 1)) ;; *) failed+=("${name}") ;; esac
   # Many of them at a time use up fs.inotify.max_user_instances of the host, and then systemd ends at its start.
   [ "$(docker container inspect -f '{{.State.Running}}' "${container}")" = true ] || docker logs --tail 5 "${container}"
   docker rm -fv "${container}" > /dev/null
 done
 
-echo "${image}: $((${#cases[@]} - ${#failed[@]} - skipped)) of ${#cases[@]} cases passed${failed[*]:+, failed: ${failed[*]}}"
+echo "${image}: $((${#cases[@]} - ${#failed[@]} - skipped)) of ${#cases[@]} cases passed, ${skipped} not tested${failed[*]:+, failed: ${failed[*]}}"
 [ ${#failed[@]} -eq 0 ]

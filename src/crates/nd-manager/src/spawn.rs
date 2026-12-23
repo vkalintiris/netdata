@@ -267,6 +267,19 @@ unsafe fn set_ids(cmd: &Command) -> bool {
     }
 }
 
+/// As [`set_ids`], for the real ids alone.
+pub unsafe fn set_real_ids(uid: libc::uid_t, gid: libc::gid_t) -> bool {
+    #[cfg(not(any(target_arch = "x86", target_arch = "arm")))]
+    use libc::{SYS_setresgid as SETRESGID, SYS_setresuid as SETRESUID};
+    #[cfg(any(target_arch = "x86", target_arch = "arm"))]
+    use libc::{SYS_setresgid32 as SETRESGID, SYS_setresuid32 as SETRESUID};
+    let same = libc::uid_t::MAX;
+    unsafe {
+        libc::syscall(SETRESGID, gid, same, same) == 0
+            && libc::syscall(SETRESUID, uid, same, same) == 0
+    }
+}
+
 /// As [`set_ids`], for the groups alone.
 pub unsafe fn set_groups(groups: &[libc::gid_t]) -> bool {
     #[cfg(not(any(target_arch = "x86", target_arch = "arm")))]

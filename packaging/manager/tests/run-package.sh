@@ -15,7 +15,7 @@
 #
 # REAL names a directory with two real releases, layout-0 and layout-1, and the files that the test binary reads in /opt/t:
 # key, fingerprint, version, times and programs. The only case is then 'releases', and these if you name them: 'static',
-# 'real-settings', 'real-directory-user' and 'real-static-user'.
+# 'real-fresh', 'real-restore', 'real-settings', 'real-directory-user' and 'real-static-user'.
 # STATIC names the installer of a real static Agent for the cases 'static' and 'real-static-user'.
 
 set -euo pipefail
@@ -58,6 +58,7 @@ systemd=(--cgroupns private --security-opt "seccomp=${tests}/seccomp.json" --sec
   --security-opt writable-cgroups=true --cap-add SYS_ADMIN --cap-add SYS_PTRACE --cap-add DAC_READ_SEARCH)
 
 failed=()
+untested=()
 for name in "${cases[@]}"; do
   from=${image}
   how=("${systemd[@]}")
@@ -82,9 +83,9 @@ for name in "${cases[@]}"; do
     docker kill "${container}" > /dev/null
     docker start "${container}" > /dev/null
   done
-  [ ${status} -eq 0 ] || failed+=("${name}")
+  case ${status} in 0) ;; 76) untested+=("${name}") ;; *) failed+=("${name}") ;; esac
   docker rm -fv "${container}" > /dev/null
 done
 
-echo "${image}: $((${#cases[@]} - ${#failed[@]})) of ${#cases[@]} cases passed${failed[*]:+, failed: ${failed[*]}}"
+echo "${image}: $((${#cases[@]} - ${#failed[@]} - ${#untested[@]})) of ${#cases[@]} cases passed${failed[*]:+, failed: ${failed[*]}}${untested[*]:+, not tested: ${untested[*]}}"
 [ ${#failed[@]} -eq 0 ]

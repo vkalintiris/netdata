@@ -6,6 +6,7 @@
 #![cfg(target_os = "linux")]
 
 mod accounts;
+mod as_user;
 pub mod caps;
 mod channel;
 mod checks;

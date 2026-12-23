@@ -516,6 +516,8 @@ install() {
     touch "${opt_out}" || fail "cannot write to ${config}"
   fi
 
+  # Earlier packages masked the service when they were removed. This does nothing if an administrator did it.
+  ! has deb-systemd-helper || deb-systemd-helper unmask netdata.service > /dev/null || true
   # Whether the service of a static installation starts with the system stays as it is. Some never had one.
   [ -n "${was_complete}" ] || { is_static && has_earlier_service; } || enable_service || say "cannot enable the service"
   flush

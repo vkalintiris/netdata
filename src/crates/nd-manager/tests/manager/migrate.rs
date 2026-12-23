@@ -93,7 +93,9 @@ runs() { pid=$(cat $unit/pid 2>/dev/null) && kill -0 "$pid" 2>/dev/null && ! gre
 case $1 in
   show)
     cat $unit/properties $unit/fragment $unit/loaded 2>/dev/null
-    if runs; then echo ActiveState=active; elif [ -e $unit/failed ]; then echo ActiveState=failed; else echo ActiveState=inactive; fi ;;
+    if runs; then echo ActiveState=active
+    elif [ -e $unit/waits ]; then echo ActiveState=activating; echo SubState=auto-restart
+    elif [ -e $unit/failed ]; then echo ActiveState=failed; else echo ActiveState=inactive; fi ;;
   daemon-reload)
     cat $drop_ins/*.conf 2>/dev/null | grep -v '^#\|^\[' > $unit/loaded
     rm -f $unit/fragment
@@ -101,19 +103,22 @@ case $1 in
     [ -z "$program" ] || printf '%s\n' FragmentPath=$kept "ExecStart={ path=$program ; argv[]=$program -D ; ignore_errors=no ; }" > $unit/fragment
     [ ! -e $guard ] || echo guarded >> $unit/log ;;
   stop)
+    rm -f $unit/waits
     runs || exit 0
     kill $pid
     while runs; do sleep 0.02; done ;;
   start)
     if [ -e $guard ]; then echo 'Operation refused' >&2; exit 1; fi
     runs && exit 0
-    rm -f $unit/failed
+    rm -f $unit/failed $unit/waits
     if [ -e $unit/fragment ] && ! grep -q ExecStart= $unit/loaded; then
       setsid /opt/netdata/bin/netdata < /dev/null >> /opt/t/service.log 2>&1 &
     else
       case $(cat $unit/broken 2> /dev/null) in
         failed) touch $unit/failed; echo 'Job failed' >&2; exit 1 ;;
         dependency) echo 'Job failed' >&2; exit 1 ;;
+        # The unit has Restart=on-failure.
+        waits) touch $unit/waits; echo 'Job failed' >&2; exit 1 ;;
         later) touch $unit/failed; exit 0 ;;
       esac
       setsid /manager nd-manager run -D < /dev/null >> /opt/t/service.log 2>&1 &
@@ -1351,7 +1356,7 @@ fn migrate_hostile_state() {
     chown("/var/lib/netdata", Some(NETDATA), Some(NETDATA)).unwrap();
     write(format!("{STATE}/before"), "copying /opt/netdata\n", 0o644);
 
-    let output = nd(&["migrate"]).is(0, &["complete"]);
+    let output = nd(&["migrate"]).is(0, &["hard: it belongs to root", "complete"]);
     assert!(!output.text.contains('\u{1b}'), "{}", output.text);
     system.is_complete("v2.14.0");
     state_is_here();
@@ -1361,7 +1366,8 @@ fn migrate_hostile_state() {
     for name in ["link", "links", "relative"] {
         assert!(here(name).unwrap().is_symlink(), "{name}");
     }
-    assert_eq!(here("hard").unwrap().nlink(), 1);
+    // Its content would be a secret that the Agent gets.
+    assert!(here("hard").is_err());
     assert_eq!(here("setuid").unwrap().mode() & 0o7777, 0o755);
     assert!(here("pipe").is_err() && here("etc").is_err() && here("socket").is_err());
     assert!(here("-rf").unwrap().is_dir());

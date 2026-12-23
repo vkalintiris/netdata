@@ -93,6 +93,8 @@ ProtectHome=read-only
 ProtectControlGroups=on
 # We whitelist this because it's the standard location to listen on a UNIX socket.
 ReadWriteDirectories=/run/netdata
+# nd-manager lets the user of the Agent read netdata.conf and stream.conf, whenever it starts an Agent.
+ReadWriteDirectories=-@configdir_POST@
 # This is needed to make email-based alert deliver work if Postfix is the email provider on the system.
 ReadWriteDirectories=-/var/spool/postfix/maildrop
 # LXCFS directories (https://github.com/lxc/lxcfs#lxcfs)

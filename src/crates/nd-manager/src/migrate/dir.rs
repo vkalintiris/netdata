@@ -5,15 +5,13 @@
 //! Everything is relative to an open directory, and no link is followed. So a name can stand for another file than a
 //! moment ago, but never for one outside of the directory.
 
-use crate::links;
-use crate::state::{c_string, open_directory, open_trusted};
+use crate::state::{open_above, open_own};
 use crate::sys::check;
 use std::ffi::{CStr, CString, OsStr};
 use std::fs::{self, File};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 pub struct Dir(pub File);
@@ -38,40 +36,16 @@ impl Dir {
     /// Opens a directory that may belong to another user. Links that lead to it are followed, because an administrator may
     /// have moved it to a larger disk, but only if nobody but root can change them.
     pub fn open(path: &Path) -> Result<Self, String> {
-        let real = links::resolve(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let (parent, name) = Self::parent(&real)?;
-        // This follows nothing, so a link that somebody puts there now is an error.
-        open_directory(Some(&parent.0), &name, libc::O_RDONLY)
+        open_own(path)
             .map(Dir)
             .map_err(|e| format!("{}: {e}", path.display()))
     }
 
     /// The directory that a path is in, and its name there.
     pub fn parent(path: &Path) -> Result<(Self, CString), String> {
-        let error = |e: String| format!("{}: {e}", path.display());
-        let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
-            return Err(error("it is not a path of a directory".into()));
-        };
-        let opened = match (parent.parent(), parent.file_name()) {
-            (Some(above), Some(name)) => {
-                let above = open_trusted(above).map_err(error)?;
-                open_directory(
-                    Some(&above),
-                    &c_string(name).map_err(error)?,
-                    libc::O_RDONLY,
-                )
-            }
-            _ => open_directory(None, c"/", libc::O_RDONLY),
-        };
-        let opened = opened.map_err(error)?;
-        let meta = opened.metadata().map_err(|e| error(e.to_string()))?;
-        // On Ubuntu, a group of the system can write to /var/log.
-        if meta.uid() != 0 || meta.mode() & 0o002 != 0 {
-            return Err(error(
-                "others than root can change the directory above it".into(),
-            ));
-        }
-        Ok((Dir(opened), c_string(name).map_err(error)?))
+        open_above(path)
+            .map(|(parent, name)| (Dir(parent), name))
+            .map_err(|e| format!("{}: {e}", path.display()))
     }
 
     fn fd(&self) -> libc::c_int {

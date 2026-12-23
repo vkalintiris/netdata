@@ -30,6 +30,7 @@ use crate::run::duration;
 use crate::say;
 use crate::schedule::{Need, Schedule, chance};
 use crate::service_lock::{holder, try_lock, wake};
+use crate::state;
 use crate::status::{self, Outcomes, Status};
 use ahead::Known;
 use before::State;
@@ -266,6 +267,8 @@ impl Migration<'_> {
             }
             self.stop_earlier()?;
         }
+        // Setuid plugins of before left files of root, also deeper than where each start looks for them.
+        state::take_over_files(&account, None);
         if !self.start_new()? {
             return Ok(());
         }
@@ -447,7 +450,12 @@ impl Migration<'_> {
         let is_woken = wake(&self.places.lock()).unwrap_or(false);
         if !is_woken && self.has_systemd && (self.progress.was_active || self.had_static) {
             match systemd::start() {
-                Ok(()) => say!("The earlier Agent runs again"),
+                Ok(()) => {
+                    say!("The earlier Agent runs again");
+                    // Who stops it from now on wants it to be off.
+                    self.progress.was_active = false;
+                    self.save();
+                }
                 Err(e) => problems.push(e),
             }
         }
@@ -479,7 +487,11 @@ impl Migration<'_> {
                         self.progress.was_started = true;
                         self.save();
                     }
-                    Err(e) if self.can_undo && !self.has_service()? => {
+                    Err(e) if self.can_undo && !self.has_started()? => {
+                        // Otherwise systemd would start it again beside the earlier one.
+                        if let Err(e) = systemd::stop() {
+                            say!("{e}");
+                        }
                         self.progress.was_undone = true;
                         self.return_to_static();
                         return Err(Failure::failed(format!(
@@ -496,6 +508,12 @@ impl Migration<'_> {
     /// Whether the service runs, or systemd will start it.
     fn has_service(&self) -> Result<bool> {
         Ok(self.is_service_new()? || self.unit()?.is_some_and(|unit| unit.is_active()))
+    }
+
+    /// Whether it runs now, or is about to. The unit says that a program that fails is started again, and that can be for ever.
+    fn has_started(&self) -> Result<bool> {
+        let runs = |unit: Unit| unit.is_active() && !unit.waits_for_restart();
+        Ok(self.is_service_new()? || self.unit()?.is_some_and(runs))
     }
 
     fn wait_for_answer(&mut self, problem: Option<String>) -> Result<bool> {
@@ -534,12 +552,14 @@ impl Migration<'_> {
         self.progress.back = self.before.way_back();
         let back = self.progress.back.as_ref();
         let back = back.map(|back| format!(". To return to the earlier installation: {back}"));
+        let log = if self.has_systemd {
+            "'journalctl --namespace=netdata -u netdata'"
+        } else {
+            "/var/log/netdata/daemon.log"
+        };
         Err(Failure::new(
             NO_ANSWER,
-            format!(
-                "{failed}. See 'journalctl --namespace=netdata -u netdata'{}",
-                back.unwrap_or_default()
-            ),
+            format!("{failed}. See {log}{}", back.unwrap_or_default()),
         ))
     }
 
@@ -572,10 +592,16 @@ fn clean_up(origin: Origin) {
             say!("Removed the dpkg-statoverride of {path}, which does not exist any more");
         }
     }
-    settings::report_paths();
+    let has_paths = settings::report_paths();
     leftovers::report_plugins(origin == Origin::Static);
     if origin == Origin::Static {
         leftovers::remove_privileges();
-        say!("The static installation is not in use any more. To delete it: rm -rf {STATIC}");
+        if has_paths {
+            say!(
+                "The programs in {STATIC} are not in use any more. Before you delete it, look at the files above: what they name there would be gone"
+            );
+        } else {
+            say!("The static installation is not in use any more. To delete it: rm -rf {STATIC}");
+        }
     }
 }

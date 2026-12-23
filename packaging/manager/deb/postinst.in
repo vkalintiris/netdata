@@ -23,9 +23,10 @@ install_init_script() {
 }
 
 with_systemd() { # OLD_VERSION
-  removed=
-  # The mark of deb-systemd-helper for a package that was removed, but not purged.
-  [ ! -e /var/lib/systemd/deb-systemd-helper-masked/netdata.service ] || removed=1
+  was_removed=
+  # The second is the mark of deb-systemd-helper, from the scripts of earlier packages.
+  [ ! -e "${removed}" ] && [ ! -e /var/lib/systemd/deb-systemd-helper-masked/netdata.service ] || was_removed=1
+  rm -f "${removed}"
   deb-systemd-helper unmask netdata.service > /dev/null
   deb-systemd-helper unmask netdata-updater.timer > /dev/null
   # For a service that deb-systemd-helper does not know, 'was-enabled' says yes. That of a static installation stays as it is.
@@ -39,7 +40,7 @@ with_systemd() { # OLD_VERSION
   systemctl daemon-reload
   if changing; then
     ! allowed netdata-migrate.service start || start_change
-  elif [ -z "$1" ] || [ -n "${removed}" ]; then
+  elif [ -z "$1" ] || [ -n "${was_removed}" ]; then
     deb-systemd-invoke start netdata.service
   elif runs netdata.service; then
     # Otherwise the old nd-manager would go on, and corrections of it would wait for the next start of the system.

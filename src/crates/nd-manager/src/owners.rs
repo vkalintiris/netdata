@@ -1,27 +1,30 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The directories of the Agent belong to the user that the configuration names, whoever had them before. When one gets
-//! another owner, the files in it that belong to the former one or to root go along.
+//! another owner, the files in it that belong to the former one go along. Those of root do at each start, but not in the
+//! directories below that of the logs or the state, which may be there for somebody else.
 //!
 //! Nobody else decides this: `tmpfiles.d` of the package names only `/run/netdata`, because at every start of the system it
 //! would take the others away from a user with another name than `netdata`.
 
 use crate::accounts;
+use crate::as_user;
 use crate::launcher::Account;
+use crate::log;
 use crate::setup::is_root;
-use crate::state::{c_string, open_directory, open_trusted, take_over_content};
+use crate::state::{OfRoot, open_directory, open_own, take_over_content};
 use crate::sys::check;
-use crate::{links, log};
 use std::collections::BTreeMap;
 use std::ffi::CStr;
-use std::fs::{File, Metadata, Permissions};
+use std::fs::{File, Permissions};
 use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, fchown};
 use std::path::Path;
 
 /// The variables that name them.
-const DIRECTORIES: [&str; 3] = ["NETDATA_CACHE_DIR", "NETDATA_LIB_DIR", "NETDATA_LOG_DIR"];
+const DIRECTORIES: [&str; 3] = [CACHE, LIB, "NETDATA_LOG_DIR"];
+const CACHE: &str = "NETDATA_CACHE_DIR";
 const LIB: &str = "NETDATA_LIB_DIR";
 /// The service manager makes it for `netdata`.
 const RUN: &str = "NETDATA_RUN_DIR";
@@ -44,7 +47,7 @@ pub fn settle(env: &BTreeMap<String, String>, account: &Account) {
         let Some(path) = env.get(variable).map(Path::new) else {
             continue;
         };
-        if let Err(e) = owner.settle(path, variable == LIB) {
+        if let Err(e) = owner.settle(path, variable) {
             log(&format!(
                 "cannot give '{}' to the user of the Agent: {e}",
                 path.display()
@@ -60,21 +63,20 @@ struct Owner<'a> {
 }
 
 impl Owner<'_> {
-    fn settle(&self, path: &Path, has_inner: bool) -> Result<(), String> {
-        // This follows links, but only to learn that nothing has to be done.
+    fn settle(&self, path: &Path, variable: &str) -> Result<(), String> {
+        // This follows links, but only to learn whether an error matters.
         let is_right = |path: &Path| path.metadata().is_ok_and(|m| m.uid() == self.account.uid);
-        let mut below = INNER.iter().map(|name| name.to_str().expect("it is ASCII"));
-        if is_right(path) && (!has_inner || below.all(|name| is_right(&path.join(name)))) {
-            return Ok(());
-        }
-        let real = links::resolve(path)?;
-        let (Some(parent), Some(name)) = (real.parent(), real.file_name()) else {
-            return Err("it is not a path of a directory".into());
+        let directory = match open_own(path) {
+            Err(_) if is_right(path) => return Ok(()),
+            opened => opened?,
         };
-        let parent = open_trusted(parent)?;
-        let directory = open_directory(Some(&parent), &c_string(name)?, libc::O_RDONLY)?;
-        self.give(&directory, path)?;
-        if !has_inner {
+        // Earlier Agents did the same at each start, while they were root.
+        let of_root = match variable {
+            CACHE => OfRoot::All,
+            _ => OfRoot::Files,
+        };
+        self.give(&directory, path, of_root)?;
+        if variable != LIB {
             return Ok(());
         }
         // The user of the Agent may change what is in there now, so everything is relative to what is open.
@@ -92,43 +94,35 @@ impl Owner<'_> {
                     .set_permissions(Permissions::from_mode(0o770))
                     .map_err(|e| e.to_string())?;
             }
-            self.give(&inner, &path.join(name.to_str().expect("it is ASCII")))?;
+            let path = path.join(name.to_str().expect("it is ASCII"));
+            self.give(&inner, &path, OfRoot::Files)?;
         }
         Ok(())
     }
 
-    fn give(&self, directory: &File, path: &Path) -> Result<(), String> {
-        let meta = directory.metadata().map_err(|e| e.to_string())?;
-        if meta.uid() == self.account.uid {
-            return Ok(());
-        }
-        let is_foreign = meta.uid() != 0 && Some(meta.uid()) != self.usual;
+    /// Also what is in it: files that an administrator has restored as root, or that the one who had it until now left.
+    fn give(&self, directory: &File, path: &Path, of_root: OfRoot) -> Result<(), String> {
+        let text = |e: io::Error| e.to_string();
+        let owner = directory.metadata().map_err(text)?.uid();
+        let is_own = owner == self.account.uid;
+        let is_foreign = !is_own && owner != 0 && Some(owner) != self.usual;
         // Somebody chose that one, such as the user of a host for a container.
-        if is_foreign && self.can_write(&meta) {
+        if is_foreign && as_user::can_write(directory, self.account).map_err(text)? {
             return Ok(());
         }
-        // The one who had it until now also has what is in it. Before the directory, whose owner tells the next start that
-        // nothing is left to do.
-        take_over_content(directory, path, self.account, meta.uid());
+        let former = Some(owner).filter(|owner| !is_own && *owner != 0);
+        // Before the directory, whose owner tells the next start that nothing of the former one is left.
+        take_over_content(directory, path, self.account, former, of_root);
+        if is_own {
+            return Ok(());
+        }
         // What the others may do there stays as it is.
         let group = (!is_foreign).then_some(self.account.gid);
-        fchown(directory, Some(self.account.uid), group).map_err(|e| e.to_string())?;
+        fchown(directory, Some(self.account.uid), group).map_err(text)?;
         log(&format!(
             "gave '{}' to the user of the Agent",
             path.display()
         ));
         Ok(())
-    }
-
-    /// For a directory that is not its own.
-    fn can_write(&self, meta: &Metadata) -> bool {
-        let Account { gid, groups, .. } = self.account;
-        let is_member = meta.gid() == *gid || groups.contains(&meta.gid());
-        let mode = if is_member {
-            meta.mode() >> 3
-        } else {
-            meta.mode()
-        };
-        mode & 0o3 == 0o3
     }
 }

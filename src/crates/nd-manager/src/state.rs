@@ -4,6 +4,7 @@
 //! as root.
 
 use crate::launcher::Account;
+use crate::links;
 use crate::owners;
 use crate::setup::state_directory;
 use crate::sys::check;
@@ -71,8 +72,7 @@ fn make(path: &Path, directory: &Directory, account: &Account) -> Result<bool, S
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
         return Err("it is not a path of a directory".into());
     };
-    let parent = open_trusted(parent)?;
-    let name = c_string(name)?;
+    let (parent, name) = open_above(&links::resolve(parent)?.join(name))?;
     // SAFETY: the name is a valid string.
     check(unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o700) })
         .map_err(|e| e.to_string())?;
@@ -113,11 +113,44 @@ const MAX_DEPTH: usize = 64;
 /// The kernel notes times of changes that are older than the clock by less than this.
 const TICK: Duration = Duration::from_millis(20);
 
+/// The time before something began, in seconds and nanoseconds.
+#[derive(Clone, Copy)]
+pub struct Began((i64, i64));
+
+impl Began {
+    /// All that changes from now on is later.
+    pub fn now() -> Self {
+        let began = Self(now());
+        std::thread::sleep(TICK);
+        began
+    }
+}
+
+/// An error if the open file has another name than this one, or had one a moment ago.
+///
+/// Another name can be one outside of the directory, for a file that the Agent must not get. If the name here goes, only
+/// the other one is left, and the kernel counts one name while it still finds the one here. So nobody may have made or
+/// removed one since before the work began, which the file remembers as the time of a change.
+pub fn has_only(directory: &File, name: &CStr, file: &File, began: Began) -> Result<(), String> {
+    let text = |e: io::Error| e.to_string();
+    let named = stat_at(directory, name).map_err(text)?;
+    if named.st_nlink != 1 {
+        return Err("it has more than one name".into());
+    }
+    let meta = file.metadata().map_err(text)?;
+    let is_same = (named.st_dev, named.st_ino) == (meta.dev() as _, meta.ino() as _);
+    let changed = (meta.ctime(), meta.ctime_nsec());
+    // Later than now is a clock that was wrong, or is.
+    if !is_same || (changed > began.0 && changed <= now()) {
+        return Err("somebody changes it at this moment".into());
+    }
+    Ok(())
+}
+
 /// Gives the files of root in the directories of the Agent to its user, who can change these directories, maybe at this
 /// very moment. So every file is opened first, without following a link, and only what is open is looked at and changed.
 /// If the Agent ran as the user `former` until now, that one's files go along.
 pub fn take_over_files(account: &Account, former: Option<libc::uid_t>) {
-    let former = former.unwrap_or(0);
     for path in TAKEN_OVER.map(state_directory) {
         if let Err(e) = take_over(Path::new(&path), account, former) {
             crate::log(&format!("cannot take over the files in '{path}': {e}"));
@@ -125,8 +158,23 @@ pub fn take_over_files(account: &Account, former: Option<libc::uid_t>) {
     }
 }
 
-/// The same for what is in one directory, which is open.
-pub fn take_over_content(directory: &File, path: &Path, account: &Account, former: libc::uid_t) {
+/// Which files of root the Agent gets.
+#[derive(Clone, Copy, PartialEq)]
+pub enum OfRoot {
+    /// Those that are directly there.
+    Files,
+    /// All, with the directories.
+    All,
+}
+
+/// The same for what is in one directory, which is open. All files of the user `former` go along.
+pub fn take_over_content(
+    directory: &File,
+    path: &Path,
+    account: &Account,
+    former: Option<libc::uid_t>,
+    of_root: OfRoot,
+) {
     let shown = path.display();
     let mount = match mount_of(directory) {
         Ok(mount) => mount,
@@ -135,12 +183,12 @@ pub fn take_over_content(directory: &File, path: &Path, account: &Account, forme
             return;
         }
     };
-    let began = now();
-    std::thread::sleep(TICK);
+    let began = Began::now();
     let mut taken = Taken::default();
     let mut walk = Walk {
         account,
         former,
+        of_root,
         mount,
         began,
         taken: &mut taken,
@@ -170,29 +218,21 @@ struct Taken {
     first_left: Option<(PathBuf, String)>,
 }
 
-fn take_over(path: &Path, account: &Account, former: libc::uid_t) -> Result<(), String> {
-    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
-        return Err("it is not a path of a directory".into());
-    };
+fn take_over(path: &Path, account: &Account, former: Option<libc::uid_t>) -> Result<(), String> {
     if !fs::exists(path).map_err(|e| e.to_string())? {
         return Ok(());
     }
-    let parent = open_trusted(parent)?;
-    let directory = open_directory(Some(&parent), &c_string(name)?, libc::O_RDONLY)?;
+    let directory = open_own(path)?;
     let owner = directory.metadata().map_err(|e| e.to_string())?.uid();
-    if is_former(owner, former, account) {
+    if owner != account.uid && (owner == 0 || Some(owner) == former) {
         change_owner(&directory, account)?;
         crate::log(&format!(
             "gave '{}' to the user of the Agent",
             path.display()
         ));
     }
-    take_over_content(&directory, path, account, former);
+    take_over_content(&directory, path, account, former, OfRoot::All);
     Ok(())
-}
-
-fn is_former(owner: libc::uid_t, former: libc::uid_t, account: &Account) -> bool {
-    (owner == 0 || owner == former) && owner != account.uid
 }
 
 /// The group stays: that of root lets containers in that run as another user. The kernel takes setuid bits and
@@ -214,42 +254,31 @@ fn change_owner(file: &File, account: &Account) -> Result<(), String> {
 
 struct Walk<'a> {
     account: &'a Account,
-    former: libc::uid_t,
+    former: Option<libc::uid_t>,
+    of_root: OfRoot,
     /// Where the walk began. A file system that is mounted below, even a part of the same one, belongs to somebody else.
     mount: u64,
-    /// The time before it, in seconds and nanoseconds.
-    began: (i64, i64),
+    began: Began,
     taken: &'a mut Taken,
 }
 
 impl Walk<'_> {
-    fn is_former(&self, owner: libc::uid_t) -> bool {
-        is_former(owner, self.former, self.account)
+    /// Whether the account gets what has this owner.
+    fn is_former(&self, meta: &fs::Metadata, depth: usize) -> bool {
+        let owner = meta.uid();
+        let is_of_root =
+            owner == 0 && (self.of_root == OfRoot::All || (depth == 0 && !meta.is_dir()));
+        owner != self.account.uid && (is_of_root || Some(owner) == self.former)
+    }
+
+    /// Whether there can be something for the account in a directory below.
+    fn goes_down(&self) -> bool {
+        self.of_root == OfRoot::All || self.former.is_some()
     }
 
     fn give(&mut self, file: &File) -> Result<(), String> {
         change_owner(file, self.account)?;
         self.taken.given += 1;
-        Ok(())
-    }
-
-    /// An error if the open file has another name than this one, or had one a moment ago.
-    ///
-    /// If the name here goes, only the other one is left, and the kernel counts one name while it still finds the one here.
-    /// So nobody may have made or removed one since before the walk, which the file remembers as the time of a change.
-    fn has_only(&self, directory: &File, name: &CStr, file: &File) -> Result<(), String> {
-        let text = |e: io::Error| e.to_string();
-        let named = stat_at(directory, name).map_err(text)?;
-        if named.st_nlink != 1 {
-            return Err("it has more than one name".into());
-        }
-        let meta = file.metadata().map_err(text)?;
-        let is_same = (named.st_dev, named.st_ino) == (meta.dev() as _, meta.ino() as _);
-        let changed = (meta.ctime(), meta.ctime_nsec());
-        // Later than now is a clock that was wrong, or is.
-        if !is_same || (changed > self.began && changed <= now()) {
-            return Err("somebody changes it at this moment".into());
-        }
         Ok(())
     }
 
@@ -282,8 +311,12 @@ impl Walk<'_> {
             other => other.map_err(text)?,
         };
         let meta = file.metadata().map_err(text)?;
-        let is_former = self.is_former(meta.uid());
-        if !meta.is_dir() && !(meta.is_file() && is_former) {
+        let is_former = self.is_former(&meta, depth);
+        let matters = match meta.is_dir() {
+            true => self.goes_down(),
+            false => meta.is_file() && is_former,
+        };
+        if !matters {
             return Ok(());
         }
         if mount_of(&file).map_err(text)? != self.mount {
@@ -293,9 +326,8 @@ impl Walk<'_> {
                 Ok(())
             };
         }
-        // Another name can be one outside of the directory, for a file that the Agent must not get.
         if meta.is_file() {
-            self.has_only(directory, &c_string(name)?, &file)?;
+            has_only(directory, &c_string(name)?, &file, self.began)?;
         }
         if is_former {
             self.give(&file)?;
@@ -350,6 +382,35 @@ fn mount_of(file: &File) -> io::Result<u64> {
     lines
         .find_map(|line| line.strip_prefix("mnt_id:")?.trim().parse().ok())
         .ok_or_else(|| io::Error::other("the kernel does not tell which file system it is on"))
+}
+
+/// Opens a directory of the Agent, whoever it belongs to. Links that lead to it are followed, because an administrator may
+/// have moved it to a larger disk, but only if nobody but root can change them.
+pub fn open_own(path: &Path) -> Result<File, String> {
+    let (parent, name) = open_above(&links::resolve(path)?)?;
+    // This follows nothing, so a link that somebody puts there now is an error.
+    open_directory(Some(&parent), &name, libc::O_RDONLY)
+}
+
+/// Opens the directory that a path without links is in, and tells the name there. It belongs to root, but a group may
+/// write there: on Ubuntu, `syslog` can do that in `/var/log`. So what has the name can be another directory of the same
+/// file system in a moment, which `systemd-tmpfiles` accepts too.
+pub fn open_above(path: &Path) -> Result<(File, CString), String> {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err("it is not a path of a directory".into());
+    };
+    let opened = match (parent.parent(), parent.file_name()) {
+        (Some(above), Some(name)) => {
+            let above = open_trusted(above)?;
+            open_directory(Some(&above), &c_string(name)?, libc::O_RDONLY)?
+        }
+        _ => open_directory(None, c"/", libc::O_RDONLY)?,
+    };
+    let meta = opened.metadata().map_err(|e| e.to_string())?;
+    if meta.uid() != 0 || meta.mode() & 0o002 != 0 {
+        return Err("others than root can change the directory above it".into());
+    }
+    Ok((opened, c_string(name)?))
 }
 
 /// Opens a directory that only root can change, and to which only such directories lead. Whoever could change one of

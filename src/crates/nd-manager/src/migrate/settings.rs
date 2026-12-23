@@ -5,7 +5,7 @@
 //! The user of the Agent may own `/etc/netdata`, so its files are read like those of the state: see [`Dir`].
 
 use super::dir::{Dir, Kind, printable, shown};
-use super::netdata_conf::{Origin, names_old_place, value, without_old_defaults};
+use super::netdata_conf::{Origin, has_old_place, names_old_place, value, without_old_defaults};
 use super::systemd::{Unit, output};
 use super::{CONFIG, STATIC, copy::replace};
 use crate::accounts;
@@ -197,9 +197,7 @@ pub fn correct_netdata_conf(origin: Origin) -> std::result::Result<(), String> {
     };
     let edited = without_old_defaults(&conf.data, origin);
     for option in edited.reported {
-        say!(
-            "Look at '{option}' in {shown}: it names a place of the earlier installation, which has moved"
-        );
+        say!("Look at '{option}' in {shown}: it names a place of the earlier installation");
     }
     if edited.removed.is_empty() {
         return Ok(());
@@ -233,8 +231,11 @@ pub fn correct_netdata_conf(origin: Origin) -> std::result::Result<(), String> {
 }
 
 /// Names the files of the administrator that have paths of the earlier installation. What these mean, nobody else knows.
-pub fn report_paths() {
+/// Returns whether there are any, with `netdata.conf`, for which [`correct_netdata_conf`] has named the options.
+pub fn report_paths() -> bool {
     let mut found = Vec::new();
+    let conf = read_conf(Path::new(CONFIG)).ok().flatten();
+    let is_in_conf = conf.is_some_and(|conf| has_old_place(&conf.data));
     if let Ok(dir) = Dir::open(Path::new(CONFIG)) {
         search(&dir, Path::new(CONFIG), 0, &mut found);
     }
@@ -246,6 +247,7 @@ pub fn report_paths() {
             &mut found,
         );
     }
+    let is_found = is_in_conf || !found.is_empty();
     let more = found.len() > MAX_REPORTED;
     for place in found.into_iter().take(MAX_REPORTED) {
         say!("Look at {place}: it has a path of the earlier installation");
@@ -255,6 +257,7 @@ pub fn report_paths() {
             "There are more files with such paths: grep -rE '/opt/netdata|/usr/libexec/netdata' {CONFIG}"
         );
     }
+    is_found
 }
 
 fn search(dir: &Dir, path: &Path, depth: usize, found: &mut Vec<String>) {

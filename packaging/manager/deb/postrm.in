@@ -38,8 +38,8 @@ purge() {
 
 case "$1" in
   remove)
-    # The unit is gone, but not the init script or a drop-in.
-    [ ! -x /usr/bin/deb-systemd-helper ] || deb-systemd-helper mask netdata.service > /dev/null || true
+    # Packages usually mask the service here. But then a static installation that somebody returns to could not use it.
+    mkdir -p "${removed%/*}" && : > "${removed}" || true
     forget
     ! systemd_runs || systemctl daemon-reload || true
     delete_releases

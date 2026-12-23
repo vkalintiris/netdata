@@ -8,17 +8,15 @@
 //!
 //! Without root, the earlier ones ignored such files too, so there a warning is enough.
 
+use crate::as_user;
 use crate::launcher::Account;
 use crate::log;
 use crate::migrate::netdata_conf;
 use crate::setup::{is_root, state_directory};
-use crate::spawn::set_groups;
 use crate::state::{c_string, open_at, open_directory, open_private};
-use crate::sys::{check, retry};
-use std::ffi::CStr;
 use std::fs::{File, Permissions};
-use std::io::{self, Read};
-use std::os::fd::{AsRawFd, RawFd};
+use std::io;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, fchown};
 use std::path::{Path, PathBuf};
 
@@ -215,18 +213,8 @@ impl Settings<'_> {
     fn look(&self, path: &Path) -> Result<io::Result<Vec<u8>>, String> {
         let name = c_string(path.as_os_str())?;
         let user = is_root().then_some(self.account);
-        let answer = ask(&name, user)
-            .map_err(|e| format!("cannot find out whether the Agent can read its settings: {e}"))?;
-        let (errno, text) = answer
-            .split_first_chunk()
-            .ok_or("the process that reads the settings of the Agent ended")?;
-        Ok(match i32::from_ne_bytes(*errno) {
-            0 => Ok(text.to_vec()),
-            NOT_THE_USER => {
-                return Err("nd-manager cannot read the settings as the user of the Agent".into());
-            }
-            errno => Err(io::Error::from_raw_os_error(errno)),
-        })
+        as_user::read(&name, user, MAX_SIZE)
+            .map_err(|e| format!("cannot find out whether the Agent can read its settings: {e}"))
     }
 }
 
@@ -246,74 +234,6 @@ fn has_access_list(file: &File) -> io::Result<bool> {
     match e.raw_os_error() {
         Some(libc::ENODATA | libc::EOPNOTSUPP) => Ok(false),
         _ => Err(e),
-    }
-}
-
-/// In place of an error number.
-const NOT_THE_USER: i32 = -1;
-
-/// Has a process of its own read a file, as `user` if there is one. The answer is an error number and the text.
-fn ask(name: &CStr, user: Option<&Account>) -> io::Result<Vec<u8>> {
-    let (reader, writer) = io::pipe()?;
-    // SAFETY: the child makes only plain system calls on memory from before the fork, and does not return.
-    let pid = unsafe {
-        let pid = check(libc::fork())?;
-        if pid == 0 {
-            // Otherwise it would never learn that nobody reads any more.
-            libc::close(reader.as_raw_fd());
-            answer(name, user, writer.as_raw_fd());
-        }
-        pid
-    };
-    drop(writer);
-    let mut answer = Vec::new();
-    // The child ends after this, because there is no reader any more.
-    let result = reader.take(MAX_SIZE).read_to_end(&mut answer);
-    // SAFETY: the status is not asked for. It fails if this process ignores SIGCHLD, and then nothing is left to do.
-    let _ = retry(|| check(unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) }));
-    result.map(|_| answer)
-}
-
-/// Runs in the child.
-unsafe fn answer(name: &CStr, user: Option<&Account>, out: RawFd) -> ! {
-    let flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC;
-    let mut text = [0u8; 4096];
-    unsafe {
-        let is_user = user.is_none_or(|user| look_as(user));
-        let file = if is_user {
-            libc::open(name.as_ptr(), flags)
-        } else {
-            -1
-        };
-        let mut size = match file {
-            -1 => -1,
-            _ => libc::read(file, text.as_mut_ptr().cast(), text.len()),
-        };
-        let errno = match size {
-            _ if !is_user => NOT_THE_USER,
-            -1 => *libc::__errno_location(),
-            _ => 0,
-        };
-        libc::write(out, (&raw const errno).cast(), size_of::<i32>());
-        while size > 0 && libc::write(out, text.as_ptr().cast(), size as usize) == size {
-            size = libc::read(file, text.as_mut_ptr().cast(), text.len());
-        }
-        libc::_exit(0)
-    }
-}
-
-/// Opens files as another user from now on. The process still belongs to root, so other processes of that user can neither
-/// stop it nor look into it.
-unsafe fn look_as(user: &Account) -> bool {
-    unsafe {
-        // Without root's number here, the kernel also takes away the capabilities that go beyond the bits of a file.
-        set_groups(&user.groups) && {
-            libc::setfsgid(user.gid);
-            libc::setfsuid(user.uid);
-            // They return the number from before, also after an error.
-            libc::setfsgid(libc::gid_t::MAX) as libc::gid_t == user.gid
-                && libc::setfsuid(libc::uid_t::MAX) as libc::uid_t == user.uid
-        }
     }
 }
 

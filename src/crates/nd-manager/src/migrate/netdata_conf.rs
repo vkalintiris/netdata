@@ -217,6 +217,11 @@ pub fn names_old_place(value: &[u8]) -> bool {
     })
 }
 
+/// Whether an option names such a place.
+pub fn has_old_place(data: &[u8]) -> bool {
+    settings(data).iter().any(|s| names_old_place(s.value))
+}
+
 pub struct Edited {
     pub data: Vec<u8>,
     /// The options that are comments now.

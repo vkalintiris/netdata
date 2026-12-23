@@ -11,6 +11,9 @@ guard=${guards}/netdata-migrate.conf
 # Written by 'nd-manager migrate'. The name may begin with more letters.
 corrections=/etc/systemd/system/netdata.service.d
 static=/opt/netdata
+# Of a DEB that was removed, but not purged: the next one starts the service.
+# shellcheck disable=SC2034
+removed=/etc/netdata-manager/.removed
 kept=/etc/systemd/system/netdata.service
 # nd-manager looks for the first words of it.
 kept_mark="# Kept by the package of nd-manager: the unit of ${static}, until nd-manager has its state."

@@ -31,6 +31,15 @@ pub const TESTS: &[Test] = &[
         static_started_again_after_the_copy,
     ),
     ("static_is_not_stopped_often", static_is_not_stopped_often),
+    (
+        "static_that_is_off_meanwhile_stays_off",
+        static_that_is_off_meanwhile_stays_off,
+    ),
+    (
+        "static_with_a_directory_in_use",
+        static_with_a_directory_in_use,
+    ),
+    ("files_of_setuid_plugins", files_of_setuid_plugins),
     ("static_without_systemd", static_without_systemd),
     ("static_in_the_same_directory", static_in_the_same_directory),
     ("static_needs_room_once", static_needs_room_once),
@@ -178,7 +187,7 @@ fn static_returns_after_a_failure() {
 
     // One attempt was killed after the stop, and the next one fails. Or the Agent runs, but somebody started it by hand.
     drop(system);
-    for was_killed in [true, false] {
+    for (was_killed, how) in [(true, "failed"), (false, "failed"), (false, "waits")] {
         reset();
         let mut system = System::with_static();
         let _registry = Registry::with("r1");
@@ -189,7 +198,7 @@ fn static_returns_after_a_failure() {
         } else {
             fs::remove_file(format!("{UNIT}/pid")).unwrap();
         }
-        write(format!("{UNIT}/broken"), "failed", 0o644);
+        write(format!("{UNIT}/broken"), how, 0o644);
         nd(&["migrate"]).is(1, &["does not start", "The earlier Agent runs again"]);
         static_goes_on();
     }
@@ -223,6 +232,67 @@ fn static_returns_if_the_new_does_not_start() {
     assert!(exists(there(".moved-to-nd-manager")));
 }
 
+/// The first attempt has stopped and started it, but the next one asks again whether it is on.
+fn static_that_is_off_meanwhile_stays_off() {
+    let system = System::with_static();
+    let _registry = Registry::with("r1");
+    write(format!("{UNIT}/broken"), "waits", 0o644);
+    nd(&["migrate"]).is(1, &["does not start", "The earlier Agent runs again"]);
+    static_goes_on();
+    assert!(!exists(format!("{UNIT}/waits")));
+    fs::remove_file(format!("{UNIT}/broken")).unwrap();
+    systemctl(&["stop"]);
+    system.properties("UnitFileState=disabled");
+    system.calls();
+    nd(&["migrate"]).is(0, &["The service is off, as before", "complete"]);
+    let calls = system.calls();
+    assert!(
+        !calls.iter().any(|call| call.starts_with("start")),
+        "{calls:?}"
+    );
+    assert_eq!((services().len(), static_agents().len()), (0, 0));
+}
+
+/// The Agent goes on with a directory that is there, but not in its usual place.
+fn static_with_a_directory_in_use() {
+    let mut system = System::with_static();
+    let _registry = Registry::with("r1");
+    let conf = there("etc/netdata/netdata.conf");
+    let line = "[directories]\n\tcache = /opt/netdata/large";
+    write(&conf, format!("{}\n{line}\n", text(&conf)), 0o644);
+    let output = nd(&["migrate"]).is(
+        0,
+        &["Look at '[directories] cache'", "Before you delete it"],
+    );
+    assert!(!output.text.contains("rm -rf"), "{}", output.text);
+    system.is_complete("v2.14.0");
+}
+
+/// What a setuid plugin wrote, at any depth.
+fn files_of_setuid_plugins() {
+    let owner = |path: &str| fs::metadata(path).unwrap().uid();
+    for is_static in [false, true] {
+        reset();
+        let (mut system, top) = match is_static {
+            true => (System::with_static(), STATIC),
+            false => (System::with_packages("netdata"), ""),
+        };
+        let _registry = Registry::with("r1");
+        let files = [
+            "cache/netdata/of-root/file",
+            "log/netdata/traps/job/journal",
+        ];
+        for file in files {
+            write(format!("{top}/var/{file}"), "x", 0o600);
+        }
+        nd(&["migrate"]).is(0, &["complete"]);
+        system.is_complete("v2.14.0");
+        for file in files {
+            assert_eq!(owner(&format!("/var/{file}")), NETDATA, "{file}");
+        }
+    }
+}
+
 /// Each attempt is a time without an Agent, and what prevented the last one is probably still there.
 fn static_is_not_stopped_often() {
     let mut system = System::with_static();
@@ -230,8 +300,8 @@ fn static_is_not_stopped_often() {
     write(format!("{UNIT}/broken"), "failed", 0o644);
     change_times(&[
         ("first_retry", 50),
-        ("longest_first_retry", 1500),
-        ("held", 4000),
+        ("longest_first_retry", 4000),
+        ("held", 5000),
     ]);
     let stops = || {
         let calls = fs::read_to_string(format!("{UNIT}/log")).unwrap_or_default();
@@ -242,12 +312,13 @@ fn static_is_not_stopped_often() {
     };
     let mut command = Service::of(part(&["nd-manager", "migrate", "--unattended"]));
     let mut times = Vec::new();
+    // The second stop of an attempt is for the new service.
     for number in 1..=3 {
-        wait_for("the earlier Agent to stop", || stops() == number);
+        wait_for("the earlier Agent to stop", || stops() == 2 * number - 1);
         times.push(Instant::now());
     }
-    assert!(times[1] - times[0] >= Duration::from_millis(1400));
-    assert!(times[2] - times[1] >= Duration::from_millis(3900));
+    assert!(times[1] - times[0] >= Duration::from_millis(3900));
+    assert!(times[2] - times[1] >= Duration::from_millis(4900));
     // Nobody has to wait for that.
     wait_for("the return", || static_agents().len() == 1);
     fs::remove_file(format!("{UNIT}/broken")).unwrap();

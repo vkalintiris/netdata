@@ -42,6 +42,11 @@ same() { # WHAT EXPECTED GOT
   [ "$2" = "$3" ]
   report "$1" $? "${detail}"
 }
+# Ends the case, which then counts neither as passed nor as failed.
+not_tested() { # WHY
+  echo "not tested: $1"
+  exit 76
+}
 within() { # SECONDS COMMAND...
   local end=$((SECONDS + $1))
   shift
@@ -371,6 +376,61 @@ case_fresh() { # clean deb rpm
   report "'netdata -V' says why it has no version" "$(($? != 1))" "$(cat /tmp/out)"
   check "logrotate accepts its file" logrotate -d /etc/logrotate.d/netdata
   check "systemd accepts the units" units_are_right
+}
+
+# A new system that downloads its first release, with directories as they are on Ubuntu with rsyslog, and on a host whose
+# administrator has moved one to a larger disk.
+new_system() {
+  getent group syslog > /dev/null || groupadd --system syslog
+  chgrp syslog /var/log
+  chmod 0775 /var/log
+  mkdir -p /data
+  cp -a /var/cache /data/
+  rm -rf /var/cache
+  ln -s /data/cache /var/cache
+}
+first_release() { # CHANNEL
+  mkdir -p /etc/netdata-manager
+  echo "channel: $1" > /etc/netdata-manager/config.yaml
+  connect
+  systemctl restart netdata.service
+  within 90 release_answers
+  report "the first release answers" $? "$(nd-manager status 2>&1 | head -c 600 | tr '\n' ' ')"
+  same "it can write everywhere" "netdata netdata netdata" \
+    "$(stat -L -c %U /var/lib/netdata /var/cache/netdata /var/log/netdata 2>&1 | xargs)"
+}
+case_fresh-release() { # clean deb rpm
+  new_system
+  offer new
+  get install
+  first_release stable
+  # The sandbox of the service must let nd-manager do what it says.
+  printf '[stream]\n' > /etc/netdata/stream.conf
+  chmod 0600 /etc/netdata/stream.conf
+  # As earlier Agents did at each start, for who restores a backup.
+  mkdir -p /var/cache/netdata/dbengine
+  touch /var/cache/netdata/dbengine/restored /var/lib/netdata/registry/restored
+  systemctl restart netdata.service
+  within 60 release_answers
+  report "it starts with settings of root" $? "$(nd-manager status 2>&1 | head -c 600 | tr '\n' ' ')"
+  same "which its user can read now" "root netdata 640" "$(stat -c '%U %G %a' /etc/netdata/stream.conf)"
+  same "and with files of root" "netdata netdata" \
+    "$(stat -c %U /var/cache/netdata/dbengine/restored /var/lib/netdata/registry/restored | xargs)"
+}
+# With the release of a real Agent.
+case_real-fresh() { # clean
+  new_system
+  mkdir -p /etc/netdata
+  printf '[plugins]\n    ebpf = no\n    ebpf-go = no\n' > /etc/netdata/netdata.conf
+  offer new
+  get install
+  first_release nightly
+  within 60 agent_answers
+  report "the Agent answers" $? "$(netdata -V 2>&1)"
+  touch /tmp/now
+  within 90 has_new_metrics /var/cache/netdata/
+  report "it writes metrics" $?
+  same "nothing failed" "success 0" "$(property Result) $(property NRestarts)"
 }
 users_exist() {
   id netdata && id netdata-fetch || return 1
@@ -867,7 +927,7 @@ case_remove() { # old deb rpm
   check "the user hears of it" grep "deleted the downloaded releases" /tmp/log.remove
   nothing_lost
   same "no job is left" "" "$(ls /etc/cron.daily /etc/cron.d | grep netdata)"
-  same "no unit is left" "" "$(systemctl list-unit-files 'netdata*' --no-legend | grep -v masked)"
+  same "no unit is left, and none is masked" "" "$(systemctl list-unit-files 'netdata*' --no-legend)"
   get install
   if [ ${format} = rpm ]; then systemctl start netdata.service; fi
   same "it can be installed again" "enabled nd-manager" "$(enabled) $(program)"
@@ -1063,6 +1123,52 @@ case_static-fails() { # clean deb rpm
   moved 0-1-2-3
 }
 
+# The program of the new unit ends before it is ready. Because of Restart=, systemd never says that it has failed.
+case_static-new-fails() { # clean deb rpm
+  install_static
+  offer new
+  get install
+  use_drop_in flaky 'ExecStartPre=/bin/sh -c "test -e /run/ok || systemctl show -p FragmentPath netdata.service | grep -q =/etc/"'
+  connect
+  within 90 tried_in_vain
+  report "the new service does not start" $? "$(journalctl -o cat -n 1 -u netdata-migrate.service)"
+  static_goes_on enabled
+  sleep 35
+  static_goes_on enabled
+  # Before the next attempt, somebody switches it off.
+  systemctl disable --now netdata.service 2> /dev/null
+  touch /run/ok
+  systemctl restart netdata-migrate.service
+  within 120 migrated
+  report "the migration ends" $? "$(journalctl -o cat -n 1 -u netdata-migrate.service)"
+  same "what is off stays off" "disabled inactive" "$(enabled) $(property ActiveState)"
+  moved 0-1-2-3
+}
+tried_in_vain() { journalctl -o cat -u netdata-migrate.service | grep -q 'the new service does not start'; }
+
+# Back to the static installation, as nd-manager says, and there again.
+case_static-back() { # clean deb rpm
+  install_static
+  cp /usr/lib/systemd/system/netdata.service /tmp/static.service
+  offer new
+  get install
+  complete_migration enabled
+  get remove
+  # As its installer does.
+  cp /tmp/static.service /usr/lib/systemd/system/netdata.service
+  systemctl daemon-reload
+  systemctl enable --now netdata.service 2> /dev/null
+  within 20 static_runs
+  report "the static Agent runs" $? "$(program)"
+  same "and starts with the system" "enabled /usr/lib/systemd/system/netdata.service" \
+    "$(enabled) $(readlink -f "$(property FragmentPath)")"
+  echo later > /opt/netdata/var/cache/netdata/marker
+  get install
+  complete_migration enabled
+  same "the state is the last one" "0-1-2-3 later" \
+    "$(cat /var/lib/netdata/registry/netdata.public.unique.id /var/cache/netdata/marker | xargs)"
+}
+
 # In the middle, the package goes, or gets an update, or the updater of the static installation comes.
 case_static-changes() { # clean deb rpm
   install_static
@@ -1112,7 +1218,7 @@ case_static-changes() { # clean deb rpm
   echo newer > /var/cache/netdata/marker
   get remove
   same "after the removal nothing runs" "" "$(all_running)"
-  same "no unit is left" "" "$(systemctl list-unit-files 'netdata*' --no-legend | grep -v masked)"
+  same "no unit is left, and none is masked" "" "$(systemctl list-unit-files 'netdata*' --no-legend)"
   get install
   check "no migration is pending" migrated
   same "the state" newer "$(cat /var/cache/netdata/marker)"
@@ -1441,7 +1547,37 @@ real_agent_is_right() { # USER CACHE
 of_others() { (cd /var/lib/netdata && find . ! -user "$1" ! -user root); (cd "$2" && find "$2" ! -user "$1" ! -user root); }
 has_new_metrics() { [ -n "$(find "$1" -newer /tmp/now -name '*.db*' | head -1)" ]; }
 
-# The same for a static installation, which needs STATIC too.
+# An administrator restores a backup as root, with plain cp: first the identity, then the metrics.
+case_real-restore() { # old
+  use_the_agent
+  offer new
+  get upgrade
+  complete_migration enabled
+  within 60 agent_answers
+  local file=/var/lib/netdata/registry/netdata.public.unique.id restored=11111111-2222-3333-4444-555555555555
+  systemctl stop netdata.service
+  cp "${file}" /root/id
+  printf %s "${restored}" > /root/id
+  rm "${file}"
+  cp /root/id "${file}"
+  systemctl start netdata.service
+  within 60 agent_answers
+  report "the Agent answers" $?
+  same "it has the restored identity" "${restored} ${restored}" "$(agent_id) $(cat "${file}")"
+  sleep 20
+  systemctl stop netdata.service
+  cp -R /var/cache/netdata /root/cache
+  rm -rf /var/cache/netdata/dbengine*
+  cp -R /root/cache/dbengine* /var/cache/netdata/
+  touch /tmp/now
+  systemctl start netdata.service
+  within 100 agent_answers
+  report "the Agent answers with restored metrics" $? "$(property ActiveState) $(property NRestarts)"
+  within 90 has_new_metrics /var/cache/netdata
+  report "it writes new ones" $?
+}
+
+# The settings of 'real-settings' in a static installation, which needs STATIC too.
 case_real-static-user() { # clean
   useradd --system --no-create-home monitor
   mkdir -p /opt/netdata/etc/netdata
@@ -1465,10 +1601,7 @@ case_real-static-user() { # clean
 # The user of the Agent is not in /etc/passwd. systemd-userdb stands for LDAP and the like.
 case_real-directory-user() { # old
   local uid gid
-  if [ ! -x /usr/lib/systemd/systemd-userdbd ]; then
-    echo "not tested: this systemd has no systemd-userdbd"
-    return
-  fi
+  [ -x /usr/lib/systemd/systemd-userdbd ] || not_tested "this systemd has no systemd-userdbd"
   systemctl stop netdata.service
   uid=$(id -u netdata)
   gid=$(id -g netdata)

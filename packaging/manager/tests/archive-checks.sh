@@ -256,7 +256,7 @@ case_no-manager() { # nothing systemd other
   case_fresh
 }
 case_sysv() { # nothing systemd
-  if ! command -v update-rc.d > /dev/null; then echo "not tested: no update-rc.d"; return; fi
+  command -v update-rc.d > /dev/null || not_tested "there is no update-rc.d"
   rm -rf /usr/bin/systemctl /sbin/init
   case_fresh
   check "it is the script for the system" test -x /etc/init.d/netdata
@@ -366,7 +366,7 @@ case_package-after() { # booted systemd
   works
   if [ -d /packages/deb ] && command -v dpkg > /dev/null; then with 0 dpkg -i --force-depends /packages/deb/netdata_3*.deb
   elif command -v rpm > /dev/null; then with 0 rpm -U --nodeps /packages/rpm/netdata-3*.rpm
-  else echo "not tested: there is no package for this system"; return
+  else not_tested "there is no package for this system"
   fi
   works
   refused 3 'belongs to the package' sh "${share}/install.sh" --remove
@@ -515,7 +515,7 @@ mirror() { # What a mirror has, in /mirror
 }
 # As people install it, for now without anything that kickstart could know of nd-manager.
 case_kickstart() { # booted systemd other
-  if [ ${init} = dinit ]; then echo "not tested: kickstart needs tools that are not in this image"; return; fi
+  [ ${init} != dinit ] || not_tested "kickstart needs tools that are not in this image"
   sources
   mirror
   with 0 sh /kickstart.sh --non-interactive --static-only --disable-telemetry --offline-install-source /mirror
@@ -755,7 +755,7 @@ case_twice() { # booted systemd other
 # nd-manager is started again after it was killed.
 case_crash() { # booted systemd other
   local first
-  if [ ${init} = none ]; then echo "not tested: nothing watches it here"; return; fi
+  [ ${init} != none ] || not_tested "nothing watches it here"
   sources
   with 0 run_archive new
   works
