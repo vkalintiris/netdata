@@ -41,7 +41,7 @@ pub const TESTS: &[Test] = &[
     ),
 ];
 
-fn eager() {
+pub fn eager() {
     times(&[
         ("answer", 3000),
         ("silence", 10_000),
@@ -56,7 +56,7 @@ fn eager() {
 /// Starts a service that failed again, as the unit says, until something is so. Returns the one that runs then, and how
 /// the others ended.
 #[track_caller]
-fn supervise(
+pub fn supervise(
     mut service: Service,
     what: &str,
     mut is_so: impl FnMut() -> bool,
@@ -78,7 +78,7 @@ fn supervise(
     (service, codes)
 }
 
-fn works(version: &'static str) -> impl FnMut() -> bool {
+pub fn works(version: &'static str) -> impl FnMut() -> bool {
     move || {
         let status = status();
         status["running"]["version"] == version
@@ -87,7 +87,7 @@ fn works(version: &'static str) -> impl FnMut() -> bool {
     }
 }
 
-fn record(name: &str) -> Value {
+pub fn record(name: &str) -> Value {
     serde_json::from_str(&fs::read_to_string(Path::new(STATE).join(name)).unwrap()).unwrap()
 }
 

@@ -61,7 +61,11 @@ impl Registry {
     }
 
     pub fn empty() -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        Self::at("127.0.0.1:0")
+    }
+
+    fn at(address: &str) -> Self {
+        let listener = TcpListener::bind(address).unwrap();
         let port = listener.local_addr().unwrap().port();
         let state: Arc<Mutex<State>> = Arc::default();
         let shared = Arc::downgrade(&state);
@@ -122,6 +126,18 @@ impl Registry {
 /// Serves a release to the service of another container test, until it is killed.
 pub fn main(name: &str) {
     let _registry = Registry::with(name);
+    loop {
+        thread::park();
+    }
+}
+
+/// The same with tags such as `stable=r1`, and without a configuration.
+pub fn serve_at(address: &str, tags: &[String]) {
+    let registry = Registry::at(address);
+    for tag in tags {
+        let (tag, name) = tag.split_once('=').unwrap();
+        registry.publish(tag, name);
+    }
     loop {
         thread::park();
     }

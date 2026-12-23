@@ -18,6 +18,7 @@ mod files;
 mod history;
 mod installation;
 pub mod launcher;
+mod migrate;
 mod orphans;
 pub mod package;
 pub mod policy;

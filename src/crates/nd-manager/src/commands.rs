@@ -10,11 +10,13 @@
 
 use crate::checks::{self, Checks, Newest, Reason, Waits};
 use crate::components::{detect, is_detected, is_present, pinned};
-use crate::configuration::{Configuration, LocalTime, Window};
+use crate::configuration::{Configuration, LocalTime, Updates, Window};
 use crate::download::{Downloads, make_layout};
 use crate::files::{self, Places, check_executable};
 use crate::history::{Back, Changes, History};
 use crate::installation::Installation;
+use crate::migrate::Before;
+use crate::migrate::progress::Progress;
 use crate::package::Package;
 use crate::run::duration;
 use crate::schedule::{Clock, Schedule};
@@ -27,12 +29,14 @@ use nd_release::{
     Version, Wanted,
 };
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
 /// Prints a line. That nobody reads it, as with `| head`, must not end a command half way.
+#[macro_export]
 macro_rules! say {
     ($($text:tt)*) => {{
         use std::io::Write;
@@ -47,6 +51,8 @@ pub struct Failure {
     pub message: String,
     /// Nothing is wrong, but the release has to wait for this.
     waits: Option<Reason>,
+    /// Nothing on this system has to change: later the same command may succeed.
+    pub is_passing: bool,
 }
 
 pub const FAILED: i32 = 1;
@@ -68,6 +74,7 @@ impl Failure {
             code,
             message: message.to_string(),
             waits: None,
+            is_passing: code == BUSY,
         }
     }
 
@@ -75,8 +82,16 @@ impl Failure {
         Failure::new(FAILED, message)
     }
 
-    fn refused(message: impl Display) -> Self {
+    pub fn refused(message: impl Display) -> Self {
         Failure::new(REFUSED, message)
+    }
+
+    /// For what depends on others, such as a source that does not answer or has an old copy.
+    pub fn passing(self) -> Self {
+        Failure {
+            is_passing: true,
+            ..self
+        }
     }
 
     fn waits(reason: Reason, message: impl Display) -> Self {
@@ -128,7 +143,7 @@ impl From<ReleaseError> for Failure {
 }
 
 pub struct Commands<'a> {
-    installation: Installation<'a>,
+    pub installation: Installation<'a>,
     platforms: Vec<Platform>,
 }
 
@@ -165,8 +180,17 @@ impl Change {
     }
 }
 
+/// The components of a first installation.
+#[derive(Default)]
+struct Choice {
+    chosen: BTreeSet<String>,
+    told: Vec<String>,
+    /// Those that no earlier installation of this system had.
+    new: BTreeSet<String>,
+}
+
 /// A change whose outcome is not known yet.
-struct Activated {
+pub struct Activated {
     /// The number of the change.
     number: u64,
     version: Version,
@@ -183,6 +207,8 @@ enum Source<'a> {
         downloads: Option<Box<Downloads>>,
         /// The number of the source to begin with.
         first: usize,
+        /// How many bytes must stay free after the installation.
+        spare: u64,
     },
 }
 
@@ -200,6 +226,10 @@ impl<'a> Commands<'a> {
         if unsafe { libc::geteuid() } != 0 {
             return Err(Failure::failed("only root can do this: use sudo"));
         }
+        // Directories get their mode at once. If this process died before it could correct one, the Agent would not reach
+        // its release.
+        // SAFETY: umask() has no preconditions.
+        unsafe { libc::umask(0o022) };
         Ok(Self::new(
             package,
             places.prepare().map_err(Failure::failed)?,
@@ -213,16 +243,19 @@ impl<'a> Commands<'a> {
         }
     }
 
-    fn configuration(&self) -> Result<Configuration> {
+    pub fn configuration(&self) -> Result<Configuration> {
         Configuration::load(&self.installation.places.configuration()).map_err(Failure::failed)
     }
 
-    fn version(&self) -> Version {
+    pub fn version(&self) -> Version {
         self.installation.package.version
     }
 
     fn channel(&self, configuration: &Configuration) -> Channel {
-        configuration.channel.unwrap_or(self.version().channel())
+        match (configuration.updates, configuration.channel) {
+            (Updates::On | Updates::Off, Some(channel)) => channel,
+            _ => self.version().channel(),
+        }
     }
 
     fn changes(&self) -> Result<Changes> {
@@ -308,6 +341,22 @@ impl<'a> Commands<'a> {
         }
     }
 
+    /// Downloads and activates the first release, with this much room to spare. For a migration.
+    pub fn install_first(&self, spare: u64) -> Result<()> {
+        let configuration = self.configuration()?;
+        let mut session = Session::open(self, &configuration)?;
+        if let Source::Registry { spare: room, .. } = &mut session.source {
+            *room = spare;
+        }
+        let result = session.update(Accept::default(), None);
+        session.end(&result);
+        result.map(drop).map_err(|e| match e.code {
+            // A later release may be another one.
+            REFUSED => e.passing(),
+            _ => e,
+        })
+    }
+
     /// Whether a release that failed has been held back for long enough.
     fn is_hold_over(&self) -> Result<bool> {
         let Some(hold) = self.changes()?.hold else {
@@ -365,6 +414,7 @@ impl<'a> Commands<'a> {
                 configuration,
                 downloads,
                 first,
+                spare,
             } = source
             else {
                 return Ok((store, change));
@@ -384,7 +434,10 @@ impl<'a> Commands<'a> {
                 continue;
             };
             downloads.keep_only(&change.selection);
-            let missing = store.missing(&change.selection, |archive| downloads.left(archive));
+            let spare = Cell::new(*spare);
+            let missing = store.missing(&change.selection, |archive| {
+                downloads.left(archive).saturating_add(spare.take())
+            });
             if let Err(StoreError::NoSpace { .. } | StoreError::NoInodes { .. }) = missing {
                 downloads.clear();
             }
@@ -519,9 +572,10 @@ impl<'a> Commands<'a> {
                         "release {version} is older than {newest}, which is installed: choose one with 'nd-manager rollback VERSION'"
                     )));
                 }
-                let (chosen, losses) = self.first_choice(release, configuration)?;
-                told = losses;
-                chosen
+                let choice = self.first_choice(release, configuration)?;
+                told = choice.told;
+                changes.new.extend(choice.new);
+                choice.chosen
             }
             Some(active) => {
                 let carried = match &configuration.components {
@@ -539,7 +593,7 @@ impl<'a> Commands<'a> {
             .new
             .retain(|name| document.components.contains_key(name));
         match &active {
-            None => told.extend(self.tell_first_choice(&selection, document)),
+            None => told.extend(self.tell_first_choice(&selection, document, &changes.new)),
             Some(active) => {
                 // The list was changed, or nothing needs them any more. The others were told.
                 let gone = active.components.keys().filter(|name| {
@@ -578,31 +632,71 @@ impl<'a> Commands<'a> {
         })
     }
 
-    /// For a system without a release. Also returns what it cannot have of the list in the configuration.
-    fn first_choice(
-        &self,
-        release: &Release,
-        configuration: &Configuration,
-    ) -> Result<(BTreeSet<String>, Vec<String>)> {
+    /// For a system without a release.
+    fn first_choice(&self, release: &Release, configuration: &Configuration) -> Result<Choice> {
         let document = release.document();
         let Some(list) = &configuration.components else {
-            return Ok((detect(document, &self.platforms, is_present), Vec::new()));
+            let before = Before::read(&self.installation.places);
+            if let Some(names) = before.and_then(|before| before.components()) {
+                return self.choice_of_packages(release, names);
+            }
+            return Ok(Choice {
+                chosen: detect(document, &self.platforms, is_present),
+                ..Choice::default()
+            });
         };
         let carried = pinned(release, list, None, &self.platforms);
         let mut carried = carried.map_err(|e| self.cannot_select(e, document))?;
         // Everything is new here.
         carried.new.clear();
         let told = tell(&carried, Some(list), document);
-        Ok((carried.chosen, told))
+        Ok(Choice {
+            chosen: carried.chosen,
+            told,
+            new: BTreeSet::new(),
+        })
     }
 
-    fn tell_first_choice(&self, selection: &Selection, document: &Document) -> Vec<String> {
+    /// The components that the packages before this one had.
+    fn choice_of_packages(&self, release: &Release, mut names: BTreeSet<String>) -> Result<Choice> {
+        let document = release.document();
+        let carry = |names: &BTreeSet<String>| release.carry_to_new_system(names, &self.platforms);
+        let mut told = Vec::new();
+        // Not all packages became components, and that must not keep a system from its Agent.
+        names.retain(|name| {
+            let is_known =
+                !matches!(carry(&[name.clone()].into()), Err(SelectError::Unknown(_)));
+            if !is_known {
+                told.push(format!(
+                    "Goes away: '{name}' was a package, and no component of this release takes its place"
+                ));
+            }
+            is_known
+        });
+        let carried = carry(&names).map_err(|e| self.cannot_select(e, document))?;
+        told.extend(tell(&carried, None, document));
+        Ok(Choice {
+            chosen: carried.chosen,
+            told,
+            new: carried.new,
+        })
+    }
+
+    /// Without those that were told as new.
+    fn tell_first_choice(
+        &self,
+        selection: &Selection,
+        document: &Document,
+        new: &BTreeSet<String>,
+    ) -> Vec<String> {
         let mut told = vec![format!(
             "Components: {}",
             join(selection.components().keys().map(String::as_str))
         )];
         let others = document.components.iter().filter(|(name, c)| {
-            !selection.components().contains_key(*name) && c.artifact(&self.platforms).is_some()
+            !selection.components().contains_key(*name)
+                && !new.contains(*name)
+                && c.artifact(&self.platforms).is_some()
         });
         told.extend(others.map(|(name, c)| format!("Not installed: {name} ({})", c.description)));
         told
@@ -889,6 +983,7 @@ impl<'a> Commands<'a> {
             configuration,
             downloads: Some(downloads.into()),
             first,
+            spare: 0,
         };
         self.apply(&mut source, |store| {
             self.plan_return(store, &release, configuration)
@@ -931,7 +1026,10 @@ impl<'a> Commands<'a> {
     ) -> Result<Change> {
         let document = release.document();
         let (chosen, told) = match store.active()? {
-            None => self.first_choice(release, configuration)?,
+            None => {
+                let choice = self.first_choice(release, configuration)?;
+                (choice.chosen, choice.told)
+            }
             Some(active) => {
                 let chosen = store.chosen(&active.id)?;
                 let carried = release.carry_over(&chosen, &active, &self.platforms);
@@ -1262,9 +1360,13 @@ impl<'a> Commands<'a> {
             }))
         });
         let channel = self.channel(&configuration);
-        let news = self.news(channel, build, &changes, &mut problems);
+        let news = self.news(&configuration, build, &changes, &mut problems);
         let schedule: Option<Schedule> = files::load(&places.schedule()).ok();
-        let schedule = schedule.filter(|_| configuration.updates && service.is_some());
+        let migration = Progress::of_status(places);
+        // The migration installs the first release.
+        let has_updates =
+            configuration.updates != Updates::Off && (migration.is_none() || active.is_some());
+        let schedule = schedule.filter(|_| has_updates && service.is_some());
         let next = schedule.as_ref();
         let next = next.map(|schedule| schedule.left_at(&Clock::now()).as_secs());
         let timing = &self.installation.package.timing;
@@ -1276,11 +1378,13 @@ impl<'a> Commands<'a> {
         let is_updating = service.as_ref().and_then(|s| s.updater.as_ref());
         let value = json!({
             "updates": {
-                "on": configuration.updates,
+                "on": configuration.updates != Updates::Off,
+                "follow": if configuration.updates == Updates::Package { "package" } else { "channel" },
                 "window": configuration.window.as_ref().map(ToString::to_string),
                 "running": is_updating.is_some_and(Updater::runs),
                 "next": next,
             },
+            "migration": migration,
             "check": news["check"],
             "newest": news["newest"],
             "waits": news["waits"],
@@ -1308,11 +1412,12 @@ impl<'a> Commands<'a> {
     /// What the looks for new releases found, as far as it still matters.
     fn news(
         &self,
-        channel: Channel,
+        configuration: &Configuration,
         active: Option<Build>,
         changes: &Changes,
         problems: &mut Vec<String>,
     ) -> Value {
+        let channel = self.channel(configuration);
         let checks: Checks = files::load(&self.installation.places.checks()).unwrap_or_else(|e| {
             problems.push(e);
             Checks::default()
@@ -1337,7 +1442,9 @@ impl<'a> Commands<'a> {
         let newest = checks.newest.as_ref().map(Newest::build);
         let newest = newest.into_iter().chain(active);
         let newest = newest.filter(|b| b.version.channel() == channel).max();
+        // A package can be as old as its administrator wants.
         if let Some(newest) = newest
+            && configuration.updates != Updates::Package
             && ago(newest.created) > checks::most_days(channel) * 24 * 3600
         {
             problems.push(format!(
@@ -1420,6 +1527,7 @@ impl<'a> Session<'a> {
                     configuration,
                     downloads: Some(downloads.into()),
                     first: 0,
+                    spare: 0,
                 },
                 checks,
                 found: None,
@@ -1432,6 +1540,17 @@ impl<'a> Session<'a> {
                 Err(e)
             }
         }
+    }
+
+    /// The active release, if the configuration wants that of the package and it is a later one already.
+    fn is_ahead(&self) -> Result<Option<Version>> {
+        if self.configuration.updates != Updates::Package {
+            return Ok(None);
+        }
+        let package = self.commands.version();
+        let active = self.commands.installation.active();
+        let active = active.map_err(Failure::failed)?.map(|a| a.build.version);
+        Ok(active.filter(|v| v.channel() == package.channel() && *v > package))
     }
 
     /// The release that the first source has which has one.
@@ -1450,11 +1569,16 @@ impl<'a> Session<'a> {
         let active = active
             .map(|a| a.build)
             .filter(|b| b.version.channel() == channel);
-        let (offer, source) = downloads.document(&channel.to_string(), |signed| {
+        let package = (self.configuration.updates == Updates::Package).then(|| commands.version());
+        let tag = package.map_or(channel.to_string(), |version| version.to_string());
+        let (offer, source) = downloads.document(&tag, |signed| {
             commands.offer(signed, |document| {
                 let found = document.version;
                 if document.channel != channel {
                     return Err(format!("it has {found} there, which is of another channel"));
+                }
+                if package.is_some_and(|version| version != found) {
+                    return Err(format!("it has release {found} under the name of this one"));
                 }
                 match active.filter(|active| document.build() < *active) {
                     Some(active) => Err(format!(
@@ -1475,6 +1599,12 @@ impl<'a> Session<'a> {
 
     /// With a window, nothing is installed once that has closed.
     fn update(&mut self, accept: Accept, window: Option<&Window>) -> Result<Option<Activated>> {
+        if let Some(version) = self.is_ahead()? {
+            say!(
+                "{version} is active, which is newer than the package: 'updates: package' keeps it"
+            );
+            return Ok(None);
+        }
         let release = self.release()?;
         let (commands, configuration) = (self.commands, self.configuration);
         let plan = |store: &Store| commands.plan_update(store, &release, configuration, accept);
@@ -1496,6 +1626,9 @@ impl<'a> Session<'a> {
 
     /// Returns the version of the active release if that is the newest.
     fn look(&mut self) -> Result<Version> {
+        if let Some(version) = self.is_ahead()? {
+            return Ok(version);
+        }
         let release = self.release()?;
         let commands = self.commands;
         let store = commands.installation.open()?;
@@ -1579,6 +1712,7 @@ fn source<'a>(from: Option<&Path>, configuration: &'a Configuration) -> Result<S
             configuration,
             downloads: None,
             first: 0,
+            spare: 0,
         },
     })
 }
@@ -1667,6 +1801,16 @@ fn describe(status: &Value) -> String {
             }
         },
     ));
+    if let Value::Object(migration) = &status["migration"] {
+        let mut line = format!("not complete: {}", text(&migration["step"]));
+        if let Some(error) = migration["error"].as_str() {
+            line += &format!(". The last attempt failed: {error}");
+        }
+        lines.push(("Migration", line));
+        if let Some(back) = migration["back"].as_str() {
+            lines.push(("The way back", back.to_owned()));
+        }
+    }
     if let Value::Object(trial) = &status["trial"] {
         let mut line = match &trial["returns_to"] {
             Value::Null => "until it has run for a while".to_owned(),
@@ -1713,12 +1857,18 @@ fn describe(status: &Value) -> String {
     }
     let updates = &status["updates"];
     let mut line = match (&updates["on"], &updates["running"], &updates["next"]) {
+        _ if !status["migration"].is_null() && status["active"].is_null() => {
+            "after the migration".to_owned()
+        }
         (_, Value::Bool(true), _) => "one is running now".to_owned(),
         (Value::Bool(false), ..) => "off: run 'nd-manager update'".into(),
         (_, _, Value::Null) => "on, but only while the service runs".into(),
         (_, _, Value::Number(n)) if n.as_u64() == Some(0) => "on, the next one is due".into(),
         (_, _, next) => format!("on, the next one in {}", time(next)),
     };
+    if updates["on"] == true && updates["follow"] == "package" {
+        line += ". Only to the release with the version of the package";
+    }
     if let Some(window) = updates["window"].as_str() {
         line += &format!(". Only {window}");
     }

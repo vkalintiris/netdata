@@ -51,7 +51,14 @@ case "$1" in
     fi
     ;;
   # The earlier package stays.
-  abort-install | abort-upgrade) [ -e /usr/sbin/nd-manager ] || forget ;;
+  abort-install | abort-upgrade)
+    if [ ! -e /usr/sbin/nd-manager ]; then
+      if [ -e "${before}" ] && [ ! -e "${rotation}" ] && [ -e "${rotation}.dpkg-old" ]; then
+        mv "${rotation}.dpkg-old" "${rotation}" || true
+      fi
+      forget
+    fi
+    ;;
 esac
 
 exit 0

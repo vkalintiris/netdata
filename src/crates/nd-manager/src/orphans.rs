@@ -57,7 +57,7 @@ fn children_by_parent() -> BTreeSet<libc::pid_t> {
         .collect()
 }
 
-fn all_processes() -> impl Iterator<Item = libc::pid_t> {
+pub fn all_processes() -> impl Iterator<Item = libc::pid_t> {
     let entries = fs::read_dir("/proc").into_iter().flatten();
     entries.filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
 }

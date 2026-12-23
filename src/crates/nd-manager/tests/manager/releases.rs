@@ -100,6 +100,28 @@ const fn spec(name: &'static str, version: &'static str, behaviour: &'static str
     }
 }
 
+const PLUGINS: &[&str] = &[
+    "apps",
+    "chartsd",
+    "dashboard",
+    "debugfs",
+    "dem",
+    "ebpf",
+    "ebpf-code-legacy",
+    "go",
+    "ip-intel-data",
+    "netflow",
+    "network-viewer",
+    "nfacct",
+    "novel",
+    "otel",
+    "perf",
+    "pythond",
+    "scripts",
+    "slabinfo",
+    "systemd-journal",
+];
+
 const SPECS: &[Spec] = &[
     spec("old", "v2.13.0", "good"),
     spec("r1", "v2.14.0", "good"),
@@ -177,6 +199,15 @@ const SPECS: &[Spec] = &[
         created: 1_700_000_000,
         ..spec("ancient", "v2.14.0", "good")
     },
+    // For the packages: the plugins that have a component now, one that is new, and one that is gone.
+    Spec {
+        extra: PLUGINS,
+        ..spec("p300", "v3.0.0", "good")
+    },
+    Spec {
+        extra: PLUGINS,
+        ..spec("p301", "v3.0.1", "good")
+    },
     Spec {
         is_ours: false,
         ..spec("forged", "v2.14.1", "good")
@@ -221,6 +252,30 @@ pub fn make() {
         build(spec, if spec.is_ours { &key } else { &other });
     }
     export(Path::new(&layout("r2")), Path::new(&tar("r2"))).unwrap();
+}
+
+/// All that nd-manager needs on a system that the test does not own.
+pub fn prepare() {
+    fs::create_dir_all(Path::new(HOME).join("releases")).unwrap();
+    let agent = Path::new(HOME).join("agent");
+    fs::create_dir_all(&agent).unwrap();
+    fs::set_permissions(agent, PermissionsExt::from_mode(0o777)).unwrap();
+    make();
+    super::system::programs(
+        &["/proc/self/exe", "nd-manager"],
+        &["/proc/self/exe", "downloader"],
+    );
+    super::system::times(&[
+        ("trial", 2000),
+        ("answer", 5000),
+        ("silence", 60_000),
+        ("loading", 60_000),
+        ("stop", 30_000),
+        ("patience", 60_000),
+        ("lock", 10_000),
+        ("first_retry", 2000),
+        ("longest_first_retry", 4000),
+    ]);
 }
 
 fn write(path: PathBuf, content: &str, mode: u32) {

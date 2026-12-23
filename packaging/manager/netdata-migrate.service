@@ -1,8 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 [Unit]
 Description=Netdata: change from the packages or the static installation of earlier versions
-After=network-online.target
+# Once a release is there, the service starts its Agent with the system. This goes on after that.
+After=netdata.service network-online.target
 Wants=network-online.target
+# netdata.service wants this one at each start. The second is there if the scripts of the package were interrupted.
+ConditionPathExists=|/var/lib/netdata-manager/before
+ConditionPathExists=|/run/systemd/system/netdata.service.d/netdata-migrate.conf
 
 [Service]
 # Whoever starts it, such as the scripts of the package, does not wait for the end.

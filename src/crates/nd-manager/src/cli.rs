@@ -5,6 +5,7 @@
 use crate::commands::{Accept, Commands, Failure, USAGE};
 use crate::files::Places;
 use crate::installation::Installation;
+use crate::migrate::migrate;
 use crate::package::Package;
 use crate::run;
 use nd_release::Version;
@@ -26,14 +27,17 @@ usage: nd-manager COMMAND
   remove NAME... [--from PATH]   Removes components
   verify                         Finds files of the active release that were changed
   repair [--from PATH]           Makes a damaged installation usable again, and brings changed files back
+  migrate                        Takes over an installation of the packages before version 3, or the static one in
+                                 /opt/netdata. The package starts this by itself
 
   run [--user NAME] [ARGUMENT OF THE AGENT]...
-                                 The service: runs the active release
+                                 The service: runs the active release, as this user or that of the configuration
   --release DIR [--user NAME] [ARGUMENT OF THE AGENT]...
                                  Runs the release in DIR, without updates
 
 Releases are downloaded, unless PATH is a copy of one: an OCI layout, as a directory or a tar file. The service updates by
-itself if /etc/netdata-manager/config.yaml does not forbid it.
+itself. In /etc/netdata-manager/config.yaml, 'updates: false' forbids it. With 'updates: package', the service and all
+commands stay with the release that has the version of the 'netdata' package.
 
 Exit codes:
   0  Done, or there was nothing to do
@@ -75,8 +79,9 @@ enum Command {
     Repair {
         from: Option<PathBuf>,
     },
+    Migrate,
     Run {
-        user: String,
+        user: Option<String>,
         agent: Vec<String>,
     },
 }
@@ -114,6 +119,7 @@ fn execute(package: Result<Package, String>, command: Command) -> Result<i32, Fa
         Command::Remove { names, from } => root()?.remove(&names, from.as_deref())?,
         Command::Verify => root()?.verify()?,
         Command::Repair { from } => root()?.repair(from.as_deref())?,
+        Command::Migrate => migrate(&root()?)?,
         Command::Run { user, agent } => {
             let installation = Installation {
                 package: &package,
@@ -132,12 +138,11 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Command, Failure> {
         return Err(usage("no command".into()));
     };
     if name == "run" {
-        let mut user = "netdata".to_owned();
+        let mut user = None;
         while args.peek().is_some_and(|arg| arg == "--user") {
             args.next();
-            user = args
-                .next()
-                .ok_or_else(|| usage("--user needs a name".into()))?;
+            let name = args.next();
+            user = Some(name.ok_or_else(|| usage("--user needs a name".into()))?);
         }
         return Ok(Command::Run {
             user,
@@ -209,6 +214,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Command, Failure> {
         "remove" => Command::Remove { names, from },
         "verify" => Command::Verify,
         "repair" => Command::Repair { from },
+        "migrate" => Command::Migrate,
         _ => return Err(usage(format!("there is no command '{name}'"))),
     })
 }
@@ -270,11 +276,19 @@ mod tests {
                     from: None,
                 },
             ),
+            ("migrate", Command::Migrate),
+            (
+                "run -D",
+                Command::Run {
+                    user: None,
+                    agent: names(&["-D"]),
+                },
+            ),
             // All that follows is for the Agent, which has a --user of its own.
             (
                 "run --user nd -D --user x status",
                 Command::Run {
-                    user: "nd".into(),
+                    user: Some("nd".into()),
                     agent: names(&["-D", "--user", "x", "status"]),
                 },
             ),
@@ -304,6 +318,7 @@ mod tests {
             ("rollback 2.14.0", "is not a version"),
             ("rollback v2.14.0 v2.13.0", "does not know 'v2.13.0'"),
             ("remove --from x", "needs the name"),
+            ("migrate --from x", "does not know '--from'"),
             ("verify --accept-major", "does not know '--accept-major'"),
             ("run --user", "needs a name"),
         ] {

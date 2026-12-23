@@ -9,9 +9,13 @@
 #   IMAGE     a TAG of prepare-image.sh
 #   CASE      runs only these. 'list' prints all
 #
-# REAL names a directory with two releases, layout-0 and layout-1, and with 'manager', the static test binary of
-# nd-manager, and the files that this one reads in /opt/t: key, fingerprint, version, times and programs. PACKAGES and
-# NEWER must then have a script as nd-manager that runs '/manager nd-manager "$@"'. The only case is 'releases'.
+# MANAGER names the static test binary of nd-manager: see static-test-binary.sh with TEST=manager. PACKAGES and NEWER must
+# then be those of test-programs.sh, which start this binary. It has a key and releases of its own. Without it, only the
+# cases run that need no release.
+#
+# REAL names a directory with two real releases, layout-0 and layout-1, and the files that the test binary reads in /opt/t:
+# key, fingerprint, version, times and programs. The only case is then 'releases', and 'static' if you name it.
+# STATIC names the installer of a real static Agent for the case 'static'.
 
 set -euo pipefail
 
@@ -30,6 +34,11 @@ elif [ "$1" = list ]; then
 else
   cases=("$@")
 fi
+if [ $# -eq 0 ] && [ -z "${MANAGER:-}" ]; then
+  mapfile -t cases < <(for name in "${cases[@]}"; do
+    case $(bash "${tests}/package-checks.sh" needs "${name}") in clean | nothing) [ "${name}" = static ] || echo "${name}" ;; esac
+  done)
+fi
 if [ $# -eq 0 ] && ! docker image inspect "${image}-distribution" > /dev/null 2>&1; then
   mapfile -t cases < <(printf '%s\n' "${cases[@]}" | grep -vx distribution)
 fi
@@ -40,7 +49,9 @@ trap 'exit 1' INT TERM
 
 options=(--network=none --memory=2g --memory-swap=2g --pids-limit=4000 -e DISABLE_TELEMETRY=1 -v "${tests}:/tests:ro"
   -v "${packages}/${format}:/packages/new:ro" -v "${newer}/${format}:/packages/newer:ro")
-[ -z "${REAL:-}" ] || options+=(-v "$(realpath "${REAL}"):/real:ro" -v "$(realpath "${REAL}")/manager:/manager:ro")
+[ -z "${MANAGER:-}" ] || options+=(-v "$(realpath "${MANAGER}"):/nd-manager:ro")
+[ -z "${REAL:-}" ] || options+=(-v "$(realpath "${REAL}"):/real:ro")
+[ -z "${STATIC:-}" ] || options+=(-v "$(realpath "${STATIC}"):/static.run:ro")
 # What systemd and an Agent need, without --privileged. The Agent must not reach eBPF in the kernel of the host.
 systemd=(--cgroupns private --security-opt "seccomp=${tests}/seccomp.json" --security-opt apparmor=unconfined
   --security-opt writable-cgroups=true --cap-add SYS_ADMIN --cap-add SYS_PTRACE --cap-add DAC_READ_SEARCH)
@@ -60,9 +71,17 @@ for name in "${cases[@]}"; do
       ;;
   esac
   docker run -d --name "${container}" "${options[@]}" "${how[@]}" "${from}" "${command[@]}" > /dev/null
-  # In the background, so a signal runs the trap at once.
-  timeout 900 docker exec "${container}" bash /tests/package-checks.sh run "${name}" &
-  wait $! || failed+=("${name}")
+  while true; do
+    # In the background, so a signal runs the trap at once.
+    timeout 900 docker exec "${container}" bash /tests/package-checks.sh run "${name}" &
+    status=0
+    wait $! || status=$?
+    [ ${status} -eq 75 ] || break
+    # As a loss of power. The end of systemd 239 would leave the file system read-only for the next start.
+    docker kill "${container}" > /dev/null
+    docker start "${container}" > /dev/null
+  done
+  [ ${status} -eq 0 ] || failed+=("${name}")
   docker rm -fv "${container}" > /dev/null
 done
 

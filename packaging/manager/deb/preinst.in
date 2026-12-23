@@ -20,6 +20,8 @@ old_packages() { # preinst's arguments
 case "$1" in
   install | upgrade)
     old_packages "$@" | remember
+    # dpkg would ask what to do with it. logrotate ignores files with this ending.
+    ! is_static_rotation || mv -f "${rotation}" "${rotation}.dpkg-old" || true
     protect_agent
     ;;
 esac

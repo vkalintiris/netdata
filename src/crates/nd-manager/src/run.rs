@@ -6,11 +6,12 @@
 //! first: see [`History`]. The service writes what it learns before it acts on it, so it goes on in the same place after
 //! a crash or a loss of power.
 
-use crate::configuration::Configuration;
+use crate::configuration::{self, Configuration};
 use crate::files;
 use crate::history::{Back, Change, Changes, History, Verdict};
 use crate::installation::{Installation, Way};
 use crate::launcher::{Launcher, Order, Root, Round, Seen, Signals, Watcher};
+use crate::migrate::Before;
 use crate::orphans::{adopt_orphans, children};
 use crate::policy::{Policy, Program};
 use crate::proto::Request;
@@ -38,11 +39,15 @@ const PING: &str = "netdatacli ping";
 const PING_ENTRY: &str = r#"{"programs":{"netdatacli":{"path":"usr/sbin/netdatacli","user":"netdata","service_env":true,
     "max_args":1,"max_running":2}}}"#;
 
+/// Of the Agent, if nobody named another one.
+pub const USER: &str = "netdata";
+
 /// How much longer than the one before an Agent may take to start.
 const SLOWER: u32 = 3;
 
 pub struct Options {
-    pub user: String,
+    /// Comes before the one in the configuration.
+    pub user: Option<String>,
     /// The arguments of the Agent.
     pub agent: Vec<String>,
 }
@@ -134,15 +139,30 @@ impl Keeper<'_> {
                 return Ok(self.stop(0));
             }
             until = Instant::now();
+            // Without it, the Agent would begin with a new identity.
+            let before = Before::read(&self.installation.places);
+            if before.as_ref().is_some_and(Before::has_state_to_copy) {
+                self.first = Some(true);
+                until = self.wait(
+                    "waits for the migration, which copies the state of the static installation",
+                );
+                continue;
+            }
             let active = self.installation.active();
             self.first = active.as_ref().ok().map(Option::is_none);
             let active = match active {
                 Ok(Some(active)) => active,
+                Ok(None) if before.is_some() => {
+                    until = self.wait("waits for the migration, which installs the first release");
+                    continue;
+                }
                 Ok(None) => {
                     let configuration =
                         Configuration::load(&self.installation.places.configuration());
                     until = self.wait(match configuration {
-                        Ok(configuration) if configuration.updates => {
+                        Ok(configuration)
+                            if configuration.updates != configuration::Updates::Off =>
+                        {
                             "no release is installed yet: the service downloads one"
                         }
                         _ => "no release is installed: run 'nd-manager update'",
@@ -259,6 +279,8 @@ impl Keeper<'_> {
             Some(false) if self.history.trial().is_none() => Some(Need::Newer),
             _ => None,
         };
+        let pending = Before::exists(&self.installation.places);
+        self.updates.migration = pending.then_some(self.status.answers);
         let spare = |pid| {
             if let Some(launcher) = launcher {
                 launcher.spare(pid);
@@ -442,7 +464,7 @@ impl Keeper<'_> {
             Ok(0) => {}
             Ok(count) => log(&format!(
                 "{count} processes that the Agent left behind do not end, or start others all the time: they can disturb the next Agent. Look for processes of the user '{}'",
-                self.options.user
+                self.user()
             )),
             Err(e) => log(&format!("cannot end what the Agent left behind: {e}")),
         }
@@ -478,7 +500,7 @@ impl Keeper<'_> {
         let mut policy = Policy::from_json(active.policy.get())
             .map_err(|e| format!("the policy of release {}: {e}", active.id))?;
         policy.programs.insert(PING.into(), ping());
-        let config = configure_with(policy, &active.tree, &self.options.user)?;
+        let config = configure_with(policy, &active.tree, &self.user())?;
         state::prepare(&config.env, &config.netdata);
         let (stdin, stdout, stderr) = (std::io::stdin(), std::io::stdout(), std::io::stderr());
         let stdio = [
@@ -504,6 +526,12 @@ impl Keeper<'_> {
         };
         let agent = launcher.start(&request, [stdin, stdout, stderr])?;
         Ok((launcher, agent))
+    }
+
+    fn user(&self) -> String {
+        let user = self.options.user.clone();
+        user.or_else(|| Configuration::user(&self.installation.places.configuration()))
+            .unwrap_or_else(|| USER.into())
     }
 
     /// Cheap to read, and changes with the active release.

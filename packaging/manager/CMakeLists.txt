@@ -134,6 +134,9 @@ endforeach()
 
 add(FILES ${GENERATED}/netdata.service netdata-migrate.service ${GENERATED}/netdata-updater.service
           ${REPO}/system/systemd/netdata-updater.timer DESTINATION usr/lib/systemd/system)
+# Here and not in the unit, because administrators may have a unit of their own in /etc.
+file(CREATE_LINK ../netdata-migrate.service ${GENERATED}/netdata-migrate.service SYMBOLIC)
+add(FILES ${GENERATED}/netdata-migrate.service DESTINATION usr/lib/systemd/system/netdata.service.wants)
 add(FILES ${REPO}/system/systemd/journald@netdata.conf DESTINATION usr/lib/systemd/journald@netdata.conf.d
     RENAME netdata.conf)
 add(FILES ${GENERATED}/tmpfiles.conf DESTINATION usr/lib/tmpfiles.d RENAME netdata.conf)

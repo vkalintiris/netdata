@@ -84,6 +84,20 @@ impl Places {
         self.state.join("reserve")
     }
 
+    /// What the system had before nd-manager. The package writes it, and it exists until the migration is complete.
+    pub fn before(&self) -> PathBuf {
+        self.state.join("before")
+    }
+
+    /// How the migration goes. Written by whoever has its lock.
+    pub fn migration(&self) -> PathBuf {
+        self.run.join("migration.json")
+    }
+
+    pub fn migration_lock(&self) -> PathBuf {
+        self.run.join("migration.lock")
+    }
+
     pub fn lock(&self) -> PathBuf {
         self.run.join("lock")
     }
@@ -102,7 +116,7 @@ impl Places {
     }
 }
 
-fn own_directory(path: &Path) -> Result<PathBuf, String> {
+pub fn own_directory(path: &Path) -> Result<PathBuf, String> {
     let error = |e: io::Error| format!("{}: {e}", path.display());
     match DirBuilder::new().mode(0o755).create(path) {
         // The umask may have taken something away.
@@ -208,22 +222,42 @@ pub fn save(path: &Path, content: &impl Serialize) -> Result<(), String> {
     write(path, &text).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
-/// Programs run from here, which a mount option can forbid.
-pub fn check_executable(path: &Path) -> Result<(), String> {
+/// What a file system has left for everybody.
+pub struct Room {
+    pub bytes: u64,
+    /// None if it does not count them.
+    pub files: Option<u64>,
+}
+
+pub fn room(path: &Path) -> Result<Room, String> {
+    let found = statvfs(path)?;
+    // Not all systems have the same types here.
+    #[allow(clippy::unnecessary_cast)]
+    Ok(Room {
+        bytes: (found.f_bavail as u64).saturating_mul(found.f_frsize as u64),
+        files: (found.f_files != 0).then_some(found.f_favail as u64),
+    })
+}
+
+fn statvfs(path: &Path) -> Result<libc::statvfs, String> {
     let name = CString::new(path.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
     // SAFETY: the path is a valid string, and statvfs is plain data the call fills in.
     let found = unsafe {
         let mut found: libc::statvfs = std::mem::zeroed();
-        check(libc::statvfs(name.as_ptr(), &mut found)).map(|_| found.f_flag)
+        check(libc::statvfs(name.as_ptr(), &mut found)).map(|_| found)
     };
-    let path = path.display();
-    match found {
-        Ok(flags) if flags & libc::ST_NOEXEC == 0 => Ok(()),
-        Ok(_) => Err(format!(
-            "programs cannot run from {path}, because its file system is mounted with 'noexec': mount it without, or put this directory on another one"
-        )),
-        Err(e) => Err(format!("{path}: {e}")),
+    found.map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Programs run from here, which a mount option can forbid.
+pub fn check_executable(path: &Path) -> Result<(), String> {
+    if statvfs(path)?.f_flag & libc::ST_NOEXEC == 0 {
+        return Ok(());
     }
+    Err(format!(
+        "programs cannot run from {}, because its file system is mounted with 'noexec': mount it without, or put this directory on another one",
+        path.display()
+    ))
 }
 
 #[cfg(test)]

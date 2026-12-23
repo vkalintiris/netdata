@@ -20,6 +20,8 @@ mod commands;
 mod crashes;
 #[path = "manager/downloads.rs"]
 mod downloads;
+#[path = "manager/migrate.rs"]
+mod migrate;
 #[path = "manager/registry.rs"]
 mod registry;
 #[path = "manager/releases.rs"]
@@ -50,6 +52,9 @@ fn main() -> ExitCode {
         Some("chain") => service::chain(),
         Some("registry") => registry::main(&args[2]),
         Some("trace") => std::process::exit(trace::main(&args[2..])),
+        // For the tests of the packages, on systems of their own.
+        Some("releases") => releases::prepare(),
+        Some("serve") => registry::serve_at(&args[2], &args[3..]),
         Some("driver") => driver(&args[2..]),
         // For run-manager-service.sh, which has a system of its own.
         Some("prepare") => {
@@ -73,7 +78,11 @@ fn package() -> Result<Package, String> {
         args: programs[name][1..].to_vec(),
     };
     Ok(Package {
-        version: text("version").parse().unwrap(),
+        // A script that takes the place of nd-manager in a package has the version of that.
+        version: std::env::var("TEST_VERSION")
+            .unwrap_or_else(|_| text("version"))
+            .parse()
+            .unwrap(),
         keys: KeyRing::new(&[(&text("fingerprint"), &text("key"))]).unwrap(),
         timing: Timing {
             pause: time("pause"),
@@ -110,6 +119,7 @@ fn driver(words: &[String]) {
         downloads::TESTS,
         stuck::TESTS,
         crashes::TESTS,
+        migrate::TESTS,
     ]
     .concat();
     let chosen = all.iter().filter(|(name, _)| match words {

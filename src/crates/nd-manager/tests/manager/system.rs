@@ -20,7 +20,7 @@ const SERVICE_LOG: &str = "/opt/t/service.log";
 /// A user without any rights.
 pub const NOBODY: u32 = 65534;
 /// Of the Agent.
-const NETDATA: u32 = 7001;
+pub const NETDATA: u32 = 7001;
 /// Of the downloader.
 pub const FETCH: u32 = 7002;
 /// Longer than anything here takes.
@@ -49,7 +49,7 @@ pub fn users(downloader: &str) {
     fs::write("/etc/passwd", passwd).unwrap();
 }
 
-fn empty(dir: &str) {
+pub fn empty(dir: &str) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };

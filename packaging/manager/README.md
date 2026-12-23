@@ -35,7 +35,16 @@ without them it would keep the old Agent.
 1. Before the old files go, the package writes the names of the old packages to `/var/lib/netdata-manager/before`.
 2. The old Agent continues to run. A file in `/run` prevents a restart, because its program is gone.
 3. The package starts `netdata-migrate.service`, and does not wait for it.
-4. `nd-manager migrate` installs a release that has the same components, starts it, and deletes both files.
+4. `nd-manager migrate` installs a release that has the same components, starts it, and deletes both files. It also
+   changes the settings that prevent the start of the new Agent. The journal tells each change:
+   `journalctl -u netdata-migrate`.
+
+`nd-manager migrate` continues after an interruption, also after a restart of the system. `nd-manager status` shows its
+state.
+
+The package also replaces a static installation in `/opt/netdata`. `nd-manager migrate` then copies its configuration,
+metrics, and identity to `/etc/netdata`, `/var/lib/netdata`, `/var/cache/netdata`, and `/var/log/netdata`. It does not
+delete `/opt/netdata`.
 
 ## Removal
 
@@ -55,4 +64,14 @@ packaging/manager/tests/run-package.sh /tmp/packages /tmp/newer netdata-package-
 packaging/manager/tests/run-package.sh /tmp/packages /tmp/newer netdata-package-test:debian13 upgrade remove
 ```
 
-`nd-manager migrate` does not exist yet. In the tests `tests/migrate-stand-in.sh` takes its place.
+Without more, only the cases run that need no release. The others need the test binary of `nd-manager`, which makes signed
+releases with a key of its own, and packages that start this binary:
+
+```sh
+TEST=manager src/crates/nd-manager/tests/static-test-binary.sh /tmp/test    # shows the path of the binary
+packaging/manager/tests/test-programs.sh /tmp/test-programs v3.0.0
+packaging/manager/make-packages.sh /tmp/test-programs v3.0.0 /tmp/test-packages
+# The same with v3.0.1 for the second directory.
+MANAGER=/tmp/test/.../manager packaging/manager/tests/run-package.sh /tmp/test-packages /tmp/test-newer \
+  netdata-package-test:debian13
+```

@@ -7,8 +7,11 @@
 //! channel: stable
 //! # Exactly these components, and those they need. Without it, nd-manager detects them once and keeps the choice.
 //! components: [apps, go]
-//! # Whether the service downloads and installs releases by itself, also the first one. It is on by default.
+//! # Whether the service downloads and installs releases by itself, also the first one. It is on by default. With
+//! # 'package', it installs the release with the version of the 'netdata' package, and no newer one.
 //! updates: true
+//! # The user of the Agent and of most plugins. The option --user of the service comes first.
+//! user: netdata
 //! # When it may do so, in local time. Hours that pass midnight belong to the day on which they begin.
 //! window: {days: [sat, sun], hours: 2-5}
 //! # See `nd_fetch::Config`.
@@ -22,6 +25,7 @@ use crate::files::{read, trusted};
 use nd_fetch::{Settings, Source};
 use nd_release::Channel;
 use serde::Deserialize;
+use serde::de::{self, Deserializer};
 use std::collections::BTreeSet;
 use std::fmt::{self, Display};
 use std::path::Path;
@@ -37,7 +41,8 @@ pub struct Configuration {
     pub channel: Option<Channel>,
     /// Then no command changes the choice, and updates apply it.
     pub components: Option<BTreeSet<String>>,
-    pub updates: bool,
+    pub updates: Updates,
+    pub user: Option<String>,
     pub window: Option<Window>,
     pub download: nd_fetch::Config,
 }
@@ -47,10 +52,47 @@ impl Default for Configuration {
         Configuration {
             channel: None,
             components: None,
-            updates: true,
+            updates: Updates::On,
+            user: None,
             window: None,
             download: nd_fetch::Config::default(),
         }
+    }
+}
+
+/// Which releases the service installs by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Updates {
+    Off,
+    /// The newest one.
+    On,
+    /// The one with the version of the package, so whoever updates the package decides.
+    Package,
+}
+
+impl<'de> Deserialize<'de> for Updates {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl de::Visitor<'_> for Visitor {
+            type Value = Updates;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("true, false or 'package'")
+            }
+
+            fn visit_bool<E>(self, is_on: bool) -> Result<Updates, E> {
+                Ok(if is_on { Updates::On } else { Updates::Off })
+            }
+
+            fn visit_str<E: de::Error>(self, text: &str) -> Result<Updates, E> {
+                match text {
+                    "package" => Ok(Updates::Package),
+                    _ => Err(E::invalid_value(de::Unexpected::Str(text), &self)),
+                }
+            }
+        }
+        deserializer.deserialize_any(Visitor)
     }
 }
 
@@ -179,6 +221,20 @@ impl Configuration {
         Self::parse(text).map_err(|e| format!("{}: {e}", path.display()))
     }
 
+    /// The user of the Agent. Something else in the file may be wrong, and the Agent has to run nevertheless: as another
+    /// user it could not read its identity.
+    pub fn user(path: &Path) -> Option<String> {
+        let error = match Self::load(path) {
+            Ok(configuration) => return configuration.user,
+            Err(e) => e,
+        };
+        crate::log(&error);
+        let data = read(&trusted(path).ok()?).ok()??;
+        let text = String::from_utf8_lossy(&data);
+        let line = text.lines().rfind(|line| line.starts_with("user:"))?;
+        Self::parse(line).ok()?.user
+    }
+
     /// What the downloader needs. Its files are read here, and nobody but root may be able to change them.
     pub fn downloads(&self) -> Result<Settings, String> {
         let mut config = self.download.clone();
@@ -219,19 +275,23 @@ mod tests {
             assert_eq!(configuration.channel, None);
             assert_eq!(configuration.components, None);
             assert_eq!(configuration.window, None);
-            assert!(configuration.updates);
+            assert_eq!(configuration.updates, Updates::On);
+            assert_eq!(configuration.user, None);
             configuration.downloads().unwrap();
         }
-        let full = "channel: nightly\ncomponents:\n  - go\n  - apps\nupdates: false\n\
+        let full = "channel: nightly\ncomponents:\n  - go\n  - apps\nupdates: false\nuser: nd\n\
             window: {days: [sat, sun], hours: 22-4}\n\
             download: {sources: [{repository: r.example.com/x, plain_http: true}], proxy: 'http://p.example.com:3128', stall_timeout: 5}";
         let full = Configuration::parse(full).unwrap();
         let components = ["apps", "go"].map(String::from).into();
         assert_eq!(full.channel, Some(Channel::Nightly));
         assert_eq!(full.components, Some(components));
-        assert!(!full.updates);
+        assert_eq!(full.updates, Updates::Off);
+        assert_eq!(full.user.as_deref(), Some("nd"));
         assert_eq!(full.window.unwrap().hours, Hours(22, 4));
         assert_eq!(full.download.stall_timeout, 5);
+        let package = Configuration::parse("updates: package").unwrap();
+        assert_eq!(package.updates, Updates::Package);
         // Only what every system has.
         let none = Configuration::parse("components: []").unwrap();
         assert_eq!(none.components, Some(BTreeSet::new()));
@@ -247,7 +307,8 @@ mod tests {
             ("components: [[go]]", "expected a string"),
             ("channel: stable\ncomponents: [go", "line 2"),
             ("stable", "invalid type"),
-            ("updates: sometimes", "expected a boolean"),
+            ("updates: sometimes", "expected true, false or 'package'"),
+            ("updates: 1", "expected true, false or 'package'"),
             ("window: {days: [saturday]}", "unknown variant `saturday`"),
             ("window: {hours: 2}", "such as 2-5"),
             ("window: {hours: 2-2}", "such as 2-5"),
@@ -258,6 +319,27 @@ mod tests {
             let error = Configuration::parse(text).unwrap_err();
             assert!(error.contains(expected), "{text}: {error}");
         }
+    }
+
+    #[test]
+    fn the_user_is_known_despite_a_mistake() {
+        let dir = std::env::temp_dir().join(format!("nd-user-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.yaml");
+        // Only root can write a file that is trusted, and these tests may run as somebody else.
+        let expected = trusted(&dir).is_ok().then_some("nd");
+        for text in [
+            "user: nd",
+            "chanel: x\nuser: nd",
+            "user: nd\nupdates: [",
+            "user: x\nuser: 'nd'\n",
+        ] {
+            std::fs::write(&path, text).unwrap();
+            assert_eq!(Configuration::user(&path).as_deref(), expected, "{text}");
+        }
+        std::fs::write(&path, "updates: [").unwrap();
+        assert_eq!(Configuration::user(&path), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -94,7 +94,7 @@ fn give(path: &Path, directory: &Directory, account: &Account) -> Result<bool, S
 
 /// Opens a directory that only root can change, and to which only such directories lead. Whoever could change one of
 /// them could have a directory of their choice given to the account.
-fn open_trusted(path: &Path) -> Result<File, String> {
+pub fn open_trusted(path: &Path) -> Result<File, String> {
     let mut parts = path.components();
     if parts.next() != Some(Component::RootDir) {
         return Err("the path is not absolute".into());
@@ -115,7 +115,11 @@ fn open_trusted(path: &Path) -> Result<File, String> {
     }
 }
 
-fn open_directory(parent: Option<&File>, name: &CStr, how: libc::c_int) -> Result<File, String> {
+pub fn open_directory(
+    parent: Option<&File>,
+    name: &CStr,
+    how: libc::c_int,
+) -> Result<File, String> {
     let parent = parent.map_or(libc::AT_FDCWD, |p| p.as_raw_fd());
     let flags = how | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
     // SAFETY: the name is a valid string, and the new descriptor is owned by nobody else.
@@ -129,6 +133,6 @@ fn open_directory(parent: Option<&File>, name: &CStr, how: libc::c_int) -> Resul
     })
 }
 
-fn c_string(name: &OsStr) -> Result<CString, String> {
+pub fn c_string(name: &OsStr) -> Result<CString, String> {
     CString::new(name.as_bytes()).map_err(|e| e.to_string())
 }

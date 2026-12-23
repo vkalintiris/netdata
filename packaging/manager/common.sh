@@ -8,7 +8,10 @@ state=/var/lib/netdata-manager
 before=${state}/before
 guards=/run/systemd/system/netdata.service.d
 guard=${guards}/netdata-migrate.conf
+# Written by 'nd-manager migrate'. The name may begin with more letters.
+corrections=/etc/systemd/system/netdata.service.d
 static=/opt/netdata
+rotation=/etc/logrotate.d/netdata
 
 systemd_runs() { [ -z "${DPKG_ROOT:-}" ] && [ -d /run/systemd/system ]; }
 
@@ -41,6 +44,9 @@ remember() {
   } > "${before}.new" && mv -f "${before}.new" "${before}" || rm -f "${before}.new"
 }
 
+# That of a static installation has its paths. No package owns it.
+is_static_rotation() { [ -e "${before}" ] && grep -qs "${static}/" "${rotation}"; }
+
 # Before the scripts of earlier packages can restart the service.
 protect_agent() {
   [ -e "${before}" ] && runs netdata.service || return 0
@@ -57,11 +63,15 @@ END
   systemctl daemon-reload
 }
 
+# Without nd-manager, none of this means anything, and an Agent of before could not run with it.
 forget() {
   rm -f "${before}" "${before}.new"
-  [ -e "${guard}" ] || return 0
-  rm -f "${guard}"
-  ! systemd_runs || systemctl daemon-reload
+  for file in "${guard}" "${corrections}"/*zz-nd-manager.conf; do
+    [ -e "${file}" ] || continue
+    rm -f "${file}"
+    rmdir "${file%/*}" 2> /dev/null || true
+    ! systemd_runs || systemctl daemon-reload
+  done
 }
 
 changing() { [ -e "${before}" ] || [ -e "${guard}" ]; }
@@ -90,7 +100,8 @@ add_users() {
 }
 
 start_change() { # Never waits
-  systemctl start netdata-migrate.service || true
+  # One that runs already is of the version before.
+  systemctl restart netdata-migrate.service || true
   echo "netdata: the Agent that runs now goes on until its new release is installed."
   echo "netdata: to see how that goes: journalctl -u netdata-migrate"
 }

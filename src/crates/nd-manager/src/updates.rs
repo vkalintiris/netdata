@@ -6,8 +6,10 @@
 //! service. It dies with the service, which it does no harm at any point.
 
 use crate::checks::Checks;
-use crate::configuration::{Configuration, LocalTime};
+use crate::configuration::{self, Configuration, LocalTime};
 use crate::installation::Installation;
+use crate::migrate::Before;
+use crate::migrate::systemd::systemd_runs;
 use crate::orphans::end_children_of;
 use crate::package::Program;
 use crate::run::duration;
@@ -23,6 +25,9 @@ use std::time::{Duration, Instant};
 /// The arguments of the command that the service runs.
 pub const UNATTENDED: [&str; 2] = ["update", "--unattended"];
 
+/// The same until the system has been taken over from earlier packages. It installs the first release.
+const MIGRATION: [&str; 1] = ["migrate"];
+
 /// How long an update may take to end after it was asked to.
 const STOP: Duration = Duration::from_secs(5);
 
@@ -35,12 +40,17 @@ pub struct Updates {
     job: Option<Job>,
     /// What was wrong with the configuration the last time.
     problem: Option<String>,
+    /// Whether the Agent answers, while a migration is not complete.
+    pub migration: Option<bool>,
+    /// The migration was the last to run.
+    had_turn: bool,
 }
 
 struct Job {
     process: Updater,
     /// The number of the last check before it.
     number: u64,
+    is_migration: bool,
 }
 
 impl Updates {
@@ -58,6 +68,8 @@ impl Updates {
             start_at: None,
             job: None,
             problem: None,
+            migration: None,
+            had_turn: false,
         }
     }
 
@@ -90,6 +102,21 @@ impl Updates {
         }
         self.look_at = now + timing.look;
 
+        // It installs the first release. Then it has only to end, and must not keep an update away that repairs the Agent.
+        let mut is_migration = match self.migration {
+            Some(_) if need == Some(Need::First) => true,
+            Some(answers) => answers && !self.had_turn,
+            None => false,
+        };
+        // There it is a unit of its own, because the service cannot write to /etc.
+        if is_migration && systemd_runs() {
+            if need == Some(Need::First) {
+                self.start_at = None;
+                return self.look_at;
+            }
+            is_migration = false;
+        }
+        let need = need.or(is_migration.then_some(Need::Newer));
         let configuration = Configuration::load(&installation.places.configuration());
         let problem = configuration.as_ref().err().cloned();
         if self.problem != problem {
@@ -98,7 +125,13 @@ impl Updates {
             }
             self.problem = problem;
         }
-        let configuration = configuration.ok().filter(|c| c.updates);
+        let configuration = match configuration {
+            // It does not depend on what is allowed later.
+            _ if is_migration => Some(Configuration::default()),
+            other => other
+                .ok()
+                .filter(|c| c.updates != configuration::Updates::Off),
+        };
         self.schedule.count(Clock::now(), configuration.is_some());
         if let Ok(changes) = installation.changes() {
             self.schedule.hold(changes.hold.as_ref());
@@ -107,9 +140,18 @@ impl Updates {
         if let Some(configuration) = configuration
             && let Some(need) = need
         {
-            self.schedule.needs(need, timing, chance());
+            // Whoever updated the package wants the release now.
+            let is_behind = || {
+                configuration.updates == configuration::Updates::Package
+                    && installation.active().is_ok_and(|active| {
+                        active.is_some_and(|a| a.build.version < installation.package.version)
+                    })
+            };
             // Nobody waits for days for a first release.
             let window = configuration.window.filter(|_| need != Need::First);
+            let is_urgent = is_migration || is_behind();
+            let need = if is_urgent { Need::First } else { need };
+            self.schedule.needs(need, timing, chance());
             start_at = match self.schedule.left() {
                 Duration::ZERO => match window {
                     None => Some(now),
@@ -133,7 +175,7 @@ impl Updates {
         if let Some(at) = start_at {
             if at <= now {
                 self.start_at = None;
-                self.start(installation, spare);
+                self.start(installation, is_migration, spare);
             } else {
                 self.look_at = self.look_at.min(at);
             }
@@ -141,7 +183,12 @@ impl Updates {
         self.look_at
     }
 
-    fn start(&mut self, installation: &Installation, spare: impl FnOnce(libc::pid_t)) {
+    fn start(
+        &mut self,
+        installation: &Installation,
+        is_migration: bool,
+        spare: impl FnOnce(libc::pid_t),
+    ) {
         self.schedule
             .attempt(&installation.package.timing, chance());
         // Without a record, every start of the service would ask the registry. There is no room for a release either.
@@ -150,10 +197,20 @@ impl Updates {
         }
         end_downloaders();
         let number = checks(installation).number;
-        match spawn(&installation.package.manager) {
+        self.had_turn = is_migration;
+        let command: &[&str] = if is_migration {
+            &MIGRATION
+        } else {
+            &UNATTENDED
+        };
+        match spawn(&installation.package.manager, command) {
             Ok(pid) => {
                 spare(pid as libc::pid_t);
-                self.job = Updater::of(pid).map(|process| Job { process, number });
+                self.job = Updater::of(pid).map(|process| Job {
+                    process,
+                    number,
+                    is_migration,
+                });
             }
             Err(e) => log(&format!("cannot start an update: {e}")),
         }
@@ -163,6 +220,10 @@ impl Updates {
         end_downloaders();
         let checks = checks(installation);
         let error = match checks.last {
+            // It said why.
+            _ if job.is_migration => {
+                Before::exists(&installation.places).then(|| "it is not complete".into())
+            }
             Some(last) if checks.number != job.number => last.error,
             // It said why, or somebody stopped it.
             _ => Some("it did not finish".into()),
@@ -173,7 +234,12 @@ impl Updates {
                 .schedule
                 .succeeded(&installation.package.timing, chance()),
             Some(_) => log(&format!(
-                "the update failed, and is tried again in {}",
+                "the {} failed, and is tried again in {}",
+                if job.is_migration {
+                    "migration"
+                } else {
+                    "update"
+                },
                 duration(self.schedule.left())
             )),
         }
@@ -225,12 +291,12 @@ fn checks(installation: &Installation) -> Checks {
 }
 
 /// Its output goes where that of the service goes.
-fn spawn(program: &Program) -> io::Result<u32> {
+fn spawn(program: &Program, arguments: &[&str]) -> io::Result<u32> {
     let parent = std::process::id() as libc::pid_t;
     let mut command = Command::new(&program.path);
     command
         .args(&program.args)
-        .args(UNATTENDED)
+        .args(arguments)
         .stdin(Stdio::null());
     // SAFETY: these may be called between fork and exec, and the set is initialised before use.
     unsafe {

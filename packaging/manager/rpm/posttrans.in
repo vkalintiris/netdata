@@ -1,4 +1,8 @@
 @COMMON@
+# RPM kept it, and put that of the package beside it. logrotate ignores files with this ending.
+if is_static_rotation && [ -e "${rotation}.rpmnew" ]; then
+  mv -f "${rotation}" "${rotation}.rpmsave" && mv "${rotation}.rpmnew" "${rotation}" || true
+fi
 if systemd_runs; then
   systemctl daemon-reload || true
   if changing; then

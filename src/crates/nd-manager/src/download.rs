@@ -226,9 +226,12 @@ impl Downloads {
 
 fn cannot_download(e: Error) -> Failure {
     Failure::failed(match e {
-        Error::Sources(_) => format!(
-            "{e}. Without a network, copy a release to this system and add '--from PATH' to the command"
-        ),
+        Error::Sources(_) => {
+            return Failure::failed(format!(
+                "{e}. Without a network, copy a release to this system and run 'nd-manager update --from PATH'"
+            ))
+            .passing();
+        }
         _ => e.to_string(),
     })
 }

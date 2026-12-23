@@ -47,6 +47,7 @@ fn describe(info: &Info) -> Option<(&'static str, Option<u64>)> {
         }
         libc::SYS_open if creates(args[1]) => return Some(("create", Some(args[0]))),
         libc::SYS_symlink => return Some(("symlink", Some(args[1]))),
+        libc::SYS_vfork | libc::SYS_fork => return Some(("spawn", None)),
         libc::SYS_chmod => return Some(("chmod", Some(args[0]))),
         _ => {}
     }
@@ -63,9 +64,26 @@ fn describe(info: &Info) -> Option<(&'static str, Option<u64>)> {
         libc::SYS_fchmod | libc::SYS_fchmodat | libc::SYS_fchown | libc::SYS_fchownat => {
             ("chmod", None)
         }
+        libc::SYS_ftruncate => ("write", None),
+        libc::SYS_utimensat => ("time", None),
         libc::SYS_kill | libc::SYS_pidfd_send_signal => ("signal", None),
         _ => return None,
     })
+}
+
+/// The flags are the first argument, or the first field of a structure.
+fn starts_a_process(pid: libc::pid_t, info: &Info) -> bool {
+    let flags = match info.nr as libc::c_long {
+        libc::SYS_clone => info.args[0],
+        libc::SYS_clone3 => {
+            let mut flags = [0; 8];
+            let memory = File::open(format!("/proc/{pid}/mem")).unwrap();
+            memory.read_exact_at(&mut flags, info.args[0]).unwrap();
+            u64::from_ne_bytes(flags)
+        }
+        _ => return false,
+    };
+    flags & libc::CLONE_THREAD as u64 == 0
 }
 
 fn text_at(pid: libc::pid_t, address: u64) -> String {
@@ -148,9 +166,10 @@ pub fn main(args: &[String]) -> i32 {
                 // SAFETY: the kernel writes at most the given size.
                 let got = unsafe { libc::ptrace(0x420e, pid, size_of::<Info>(), &raw mut info) };
                 assert!(got > 0, "{}", std::io::Error::last_os_error());
+                let spawns = || starts_a_process(pid, &info).then_some(("spawn", None));
                 if info.op == ENTRY
                     && !killed
-                    && let Some((name, path)) = describe(&info)
+                    && let Some((name, path)) = describe(&info).or_else(spawns)
                 {
                     count += 1;
                     let path = path.map(|at| text_at(pid, at)).unwrap_or_default();
