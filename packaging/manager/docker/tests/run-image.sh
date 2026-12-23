@@ -388,6 +388,16 @@ test_settings() {
   in_force "a directory of mode 0700"
   same "a directory of mode 0700: the Agent may enter it now" "0:201:750" "$(owner /etc/netdata)"
 
+  # A directory of the host.
+  settings 'chown -R 1000:1000 . && chmod 0700 .'
+  run "${volume[@]}" --
+  in_force "files of another user"
+  same "files of another user: stay theirs" "1000:201:640 1000:201:640 1000:201:750" \
+    "$(owner /etc/netdata/netdata.conf) $(owner /etc/netdata/stream.conf) $(owner /etc/netdata)"
+  settings 'chown 1000:1000 . && chown 1001:1001 netdata.conf'
+  run "${volume[@]}" --
+  refused "files of another user in the directory of a third" "the one with the number 1000 can change a directory above it"
+
   settings ''
   run "${locked[@]}" --
   refused "read-only" "cannot read '/etc/netdata/netdata.conf': nd-manager cannot change it: Read-only file system"

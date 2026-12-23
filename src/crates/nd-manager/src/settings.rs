@@ -13,7 +13,7 @@ use crate::log;
 use crate::migrate::netdata_conf;
 use crate::setup::{is_root, state_directory};
 use crate::spawn::set_groups;
-use crate::state::{c_string, open_at, open_directory, open_trusted};
+use crate::state::{c_string, open_at, open_directory, open_private};
 use crate::sys::{check, retry};
 use std::ffi::CStr;
 use std::fs::{File, Permissions};
@@ -104,7 +104,7 @@ impl Settings<'_> {
             "The Agent ignores the settings in it, and its dashboard may be open to everybody"
         };
         let message = format!(
-            "the user of the Agent, with the number {uid}, cannot read '{path}': {reason}. {effect}. Let this user enter the directory and read the file. For a file of root: chgrp {gid} '{path}' && chmod g+r '{path}'"
+            "the user of the Agent, with the number {uid}, cannot read '{path}': {reason}. {effect}. Let this user enter the directory and read the file. For example: chgrp {gid} '{path}' && chmod g+r '{path}'"
         );
         if is_root() {
             return Err(message);
@@ -113,7 +113,8 @@ impl Settings<'_> {
         Ok(Vec::new())
     }
 
-    /// Lets the group of the Agent read a file of root, and enter the directory of the configuration.
+    /// Lets the group of the Agent read a file, and enter the directory of the configuration. Both can belong to another
+    /// user than root, as in a container with a directory of the host.
     fn allow(&self, path: &Path, may_change: bool) -> Result<(), String> {
         if !is_root() {
             return Err("nd-manager is not root, and cannot change that".into());
@@ -127,8 +128,8 @@ impl Settings<'_> {
         let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
             return Err("it is not a path of a file".into());
         };
-        // Only root can put anything there. So what has the name is what root wants to have it.
-        let directory = open_trusted(parent)?;
+        // Only root and this user can put anything there. So what has the name is what one of them wants to have it.
+        let (directory, owner) = open_private(parent)?;
         // Another one, such as the home directory of root, can have more in it than settings.
         if self.directories.iter().any(|known| known == parent) {
             let opened = open_directory(Some(&directory), c".", libc::O_RDONLY)?;
@@ -143,6 +144,13 @@ impl Settings<'_> {
             Some(libc::ELOOP) => "it is a link, and nd-manager does not follow it".into(),
             _ => e.to_string(),
         })?;
+        // That user could have moved a file of somebody else there, to have the Agent read it.
+        let uid = file.metadata().map_err(|e| e.to_string())?.uid();
+        if owner != 0 && uid != owner {
+            return Err(format!(
+                "it belongs to the user with the number {uid}, but the one with the number {owner} can change a directory above it"
+            ));
+        }
         self.change(&file, path, 0o4, 0o4)
     }
 
@@ -156,12 +164,6 @@ impl Settings<'_> {
         let has = if is_member { mode >> 3 } else { mode };
         if has & needs == needs {
             return Ok(());
-        }
-        if meta.uid() != 0 {
-            return Err(format!(
-                "it belongs to the user with the number {}, and nd-manager changes only files of root",
-                meta.uid()
-            ));
         }
         if !meta.is_dir() && !(meta.is_file() && meta.nlink() == 1) {
             return Err("it has more than one name, or is no file".into());

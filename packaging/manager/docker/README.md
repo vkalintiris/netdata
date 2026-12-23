@@ -44,10 +44,11 @@ You use the image as described in `packaging/docker/README.md`. These points are
   run as this user, without privileges. They see less than with the default user, and some plugins do not start. The log names them.
 - **Few capabilities.** With `--cap-drop ALL`, add at least `SETUID` and `SETGID`, or use `--user`. If `KILL` or `SETPCAP` is
   missing, all programs run without privileges, as with `--user`.
-- **Settings.** The Agent is never root. If only root can read `netdata.conf` or `stream.conf`, `nd-manager` lets the group of the
-  Agent read the file and enter `/etc/netdata`, and writes this to the log. In some cases it does not do this: the mount is
-  read-only, the file is a link, it belongs to another user, or another group has access to it. The container then stops, and
-  the log tells you what to do. With `--user`, there is only a warning.
+- **Settings.** The Agent is never root. If only root, or only one user of the host, can read `netdata.conf` or `stream.conf`,
+  `nd-manager` gives the file the group of the Agent, lets this group read it and enter `/etc/netdata`, and writes this to the
+  log. The owner stays the same. In some cases it does not do this: the mount is read-only, the file is a link, another group has
+  access to it, or users other than its owner can change the directory. The container then stops, and the log tells you what to
+  do. With `--user`, there is only a warning.
 - **Files in volumes.** Some plugins of earlier images wrote files as root. When the container starts, these files in the state,
   cache and log directories get the user of the Agent as their owner. Links, files with more than one name, and other mounted
   file systems stay as they are.

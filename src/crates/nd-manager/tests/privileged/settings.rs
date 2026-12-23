@@ -8,7 +8,7 @@ use nd_manager::launcher::Account;
 use nd_manager::settings::settle;
 use nd_manager::setup::account;
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{chown, symlink};
 use std::time::{Duration, Instant};
 
 const ETC: &str = "/etc/netdata";
@@ -70,7 +70,7 @@ pub fn settings() {
     assert_eq!(owner(ETC), Some((0, 0, 0o755)));
     assert_eq!(owner(CONF), Some((0, 0, 0o644)));
     assert_eq!(owner(STREAM), Some((OTHERS, OTHERS, 0o604)));
-    std::os::unix::fs::chown(CONF, Some(0), Some(EXTRA_GROUP)).unwrap();
+    chown(CONF, Some(0), Some(EXTRA_GROUP)).unwrap();
     fs::set_permissions(CONF, std::os::unix::fs::PermissionsExt::from_mode(0o640)).unwrap();
     assert_eq!(test.settle(), Ok(()));
     assert_eq!(owner(CONF), Some((0, EXTRA_GROUP, 0o640)));
@@ -101,24 +101,61 @@ pub fn settings() {
 
     etc(0o755);
     file_at(STREAM, 0, 0o600);
-    std::os::unix::fs::chown(STREAM, None, Some(OTHERS)).unwrap();
+    chown(STREAM, None, Some(OTHERS)).unwrap();
     assert_eq!(test.settle(), Ok(()));
     assert_eq!(owner(STREAM), Some((0, GID, 0o640)));
     for mode in [0o640, 0o610] {
         file_at(STREAM, 0, mode);
-        std::os::unix::fs::chown(STREAM, None, Some(OTHERS)).unwrap();
+        chown(STREAM, None, Some(OTHERS)).unwrap();
         test.refuses(&[], "the group with the number 9 has access", &[STREAM]);
     }
     println!("ok   no other group loses its access");
 
-    file_at(STREAM, OTHERS, 0o600);
-    test.refuses(&[], "belongs to the user with the number 9", &[STREAM]);
-    println!("ok   files of others are not changed");
+    for (uid, mode, group, wanted) in [
+        (0, 0o755, 0, 0o755),
+        (OTHERS, 0o755, OTHERS, 0o755),
+        (OTHERS, 0o700, GID, 0o750),
+    ] {
+        etc(mode);
+        chown(ETC, Some(uid), Some(uid)).unwrap();
+        for file in [CONF, STREAM] {
+            file_at(file, OTHERS, 0o600);
+        }
+        assert_eq!(test.settle(), Ok(()));
+        assert_eq!(owner(ETC), Some((uid, group, wanted)));
+        for file in [CONF, STREAM] {
+            assert_eq!(owner(file), Some((OTHERS, GID, 0o640)), "{uid} {mode:o}");
+        }
+    }
+    println!("ok   nor does it matter which user has the files, if only that one controls them");
 
+    let below = path("theirs/below");
+    let conf = format!("{below}/my.conf");
+    for (above, uid, file) in [
+        (OTHERS, 0, 0),
+        (OTHERS, 0, OTHERS),
+        (OTHERS, UID, UID),
+        (UID, OTHERS, OTHERS),
+    ] {
+        let _ = fs::remove_dir_all(path("theirs"));
+        make(&path("theirs"), above, 0o755);
+        make(&below, uid, 0o755);
+        file_at(&conf, file, 0);
+        let reason = "users other than root, or than its owner";
+        test.refuses(&["-c", &conf], reason, &[&below, &conf]);
+    }
+    for (above, file) in [(OTHERS, 0), (OTHERS, UID), (UID, 0), (UID, OTHERS)] {
+        etc(0o755);
+        chown(ETC, Some(above), Some(above)).unwrap();
+        file_at(CONF, file, 0);
+        test.refuses(&[], "can change a directory above it", &[ETC, CONF]);
+    }
+    println!("ok   but a user cannot have the Agent read what belongs to somebody else");
+
+    etc(0o755);
     make(&path("prey"), 0, 0o755);
     file_at(&path("prey/file"), 0, 0o600);
     let prey = path("prey/file");
-    fs::remove_file(STREAM).unwrap();
     symlink(&prey, STREAM).unwrap();
     test.refuses(&[], "it is a link", &[&prey]);
     fs::remove_file(STREAM).unwrap();
@@ -136,10 +173,16 @@ pub fn settings() {
     assert_eq!(owner(ETC), Some((0, GID, 0o750)));
     println!("ok   links are used, and lead to no change");
 
-    for (uid, mode) in [(UID, 0o755), (0, 0o775), (0, 0o757), (0, 0o1777)] {
+    for (uid, mode) in [
+        (OTHERS, 0o775),
+        (OTHERS, 0o757),
+        (0, 0o775),
+        (0, 0o757),
+        (0, 0o1777),
+    ] {
         etc(mode);
-        std::os::unix::fs::chown(ETC, Some(uid), None).unwrap();
-        file_at(CONF, 0, 0o600);
+        chown(ETC, Some(uid), None).unwrap();
+        file_at(CONF, uid, 0o600);
         test.refuses(&[], "users other than root", &[ETC, CONF]);
     }
     let _ = fs::remove_dir_all(ETC);
@@ -152,7 +195,7 @@ pub fn settings() {
         &[&path("real/netdata.conf")],
     );
     fs::remove_file(ETC).unwrap();
-    println!("ok   nothing changes where the user of the Agent could have put it");
+    println!("ok   nothing changes where anybody else could have put it");
 
     etc(0o755);
     file_at(CONF, 0, 0o600);

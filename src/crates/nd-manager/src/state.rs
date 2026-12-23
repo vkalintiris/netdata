@@ -344,18 +344,33 @@ fn mount_of(file: &File) -> io::Result<u64> {
 /// Opens a directory that only root can change, and to which only such directories lead. Whoever could change one of
 /// them could have a directory of their choice given to the account.
 pub fn open_trusted(path: &Path) -> Result<File, String> {
+    match open_private(path)? {
+        (directory, 0) => Ok(directory),
+        _ => Err("users other than root can change a directory above it".into()),
+    }
+}
+
+/// Opens a directory that only root and one other user can change, and says who that is: 0 if it is only root. Below the
+/// first directory of that user, all belong to them, because they could have put one of root there.
+pub fn open_private(path: &Path) -> Result<(File, u32), String> {
     let mut parts = path.components();
     if parts.next() != Some(Component::RootDir) {
         return Err("the path is not absolute".into());
     }
     let mut directory = open_directory(None, c"/", libc::O_PATH)?;
+    let mut owner = 0;
     loop {
         let meta = directory.metadata().map_err(|e| e.to_string())?;
-        if meta.uid() != 0 || meta.mode() & 0o022 != 0 {
-            return Err("users other than root can change a directory above it".into());
+        if owner == 0 {
+            owner = meta.uid();
+        }
+        if meta.uid() != owner || meta.mode() & 0o022 != 0 {
+            return Err(
+                "users other than root, or than its owner, can change a directory above it".into(),
+            );
         }
         directory = match parts.next() {
-            None => return Ok(directory),
+            None => return Ok((directory, owner)),
             Some(Component::Normal(name)) => {
                 open_directory(Some(&directory), &c_string(name)?, libc::O_PATH)?
             }
