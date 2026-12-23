@@ -1,0 +1,57 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+@COMMON@
+dpkg-maintscript-helper rm_conffile /etc/init.d/netdata @OLD_PACKAGES_BELOW@ netdata -- "$@" || true
+
+purge() {
+  if [ -x /usr/bin/deb-systemd-helper ]; then
+    for unit in netdata.service netdata-updater.timer; do
+      deb-systemd-helper purge "${unit}" > /dev/null
+      deb-systemd-helper unmask "${unit}" > /dev/null
+    done
+  fi
+  rm -f /etc/init.d/netdata /var/log/netdata-manager.log
+  ! command -v update-rc.d > /dev/null || update-rc.d netdata remove > /dev/null
+  rm -rf /etc/netdata-manager
+
+  # Earlier packages set these.
+  for path in /var/cache/netdata /var/lib/netdata/registry /var/lib/netdata /var/run/netdata /var/log/netdata; do
+    ! dpkg-statoverride --list "${path}" > /dev/null || dpkg-statoverride --remove "${path}"
+  done
+
+  # Who purges the package asks for this, and it was always so. But another installation may use the same directories.
+  if [ -e /usr/sbin/netdata ]; then
+    echo "netdata: kept /var/lib/netdata and /var/cache/netdata, because there is another /usr/sbin/netdata"
+  else
+    echo "netdata: deleting the metrics and the identity of the Agent in /var/lib/netdata and /var/cache/netdata"
+    rm -rf /var/cache/netdata /var/lib/netdata
+  fi
+  [ ! -d /var/log/netdata ] || echo "netdata: kept /var/log/netdata, and the files in /etc/netdata that you made"
+}
+
+case "$1" in
+  remove)
+    # The unit is gone, but not the init script or a drop-in.
+    [ ! -x /usr/bin/deb-systemd-helper ] || deb-systemd-helper mask netdata.service > /dev/null || true
+    forget
+    ! systemd_runs || systemctl daemon-reload || true
+    delete_releases
+    ;;
+  purge)
+    delete_releases
+    purge || true
+    ;;
+  # The way back to a package that has no nd-manager.
+  upgrade)
+    if dpkg --compare-versions "$2" lt @OLD_PACKAGES_BELOW@; then
+      ! systemd_runs || systemctl stop netdata-migrate.service 2> /dev/null || true
+      forget
+      report_releases
+    fi
+    ;;
+  # The earlier package stays.
+  abort-install | abort-upgrade) [ -e /usr/sbin/nd-manager ] || forget ;;
+esac
+
+exit 0

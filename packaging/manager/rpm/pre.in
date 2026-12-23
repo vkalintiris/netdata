@@ -1,0 +1,6 @@
+@COMMON@
+if rpm -q netdata > /dev/null 2>&1; then
+  rpm -qa --qf '%%{NAME} %%{VERSION}\n' 'netdata*' | grep -v '^netdata-repo'
+fi | remember
+
+exit 0

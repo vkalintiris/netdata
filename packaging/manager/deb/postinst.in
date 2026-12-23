@@ -1,0 +1,70 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+@COMMON@
+# Whether the administrator lets packages start and stop services. Images of containers often forbid it.
+allowed() { # UNIT ACTION
+  [ ! -x /usr/sbin/policy-rc.d ] || /usr/sbin/policy-rc.d "$@"
+  [ $? -ne 101 ]
+}
+
+# Only for systems without systemd, which would make a unit of it. It is no file of the package, because dpkg would ask
+# about the earlier one if somebody had changed that.
+install_init_script() {
+  case "$(readlink -f /sbin/init)" in *systemd) return ;; esac
+  [ -d /etc/init.d ] || return
+  cp /usr/share/netdata-manager/init.d /etc/init.d/netdata
+  chmod 0755 /etc/init.d/netdata
+  update-rc.d netdata defaults > /dev/null
+  # Nothing starts a service here that did not run. Images of containers would not expect that.
+  if /etc/init.d/netdata status > /dev/null 2>&1; then
+    invoke-rc.d netdata restart
+  fi
+}
+
+with_systemd() { # OLD_VERSION
+  removed=
+  # The mark of deb-systemd-helper for a package that was removed, but not purged.
+  [ ! -e /var/lib/systemd/deb-systemd-helper-masked/netdata.service ] || removed=1
+  deb-systemd-helper unmask netdata.service > /dev/null
+  deb-systemd-helper unmask netdata-updater.timer > /dev/null
+  if deb-systemd-helper --quiet was-enabled netdata.service; then
+    deb-systemd-helper enable netdata.service > /dev/null
+  else
+    deb-systemd-helper update-state netdata.service > /dev/null
+  fi
+
+  systemd_runs || return
+  systemctl daemon-reload
+  if changing; then
+    ! allowed netdata-migrate.service start || start_change
+  elif [ -z "$1" ] || [ -n "${removed}" ]; then
+    deb-systemd-invoke start netdata.service
+  elif runs netdata.service; then
+    # Otherwise the old nd-manager would go on, and corrections of it would wait for the next start of the system.
+    deb-systemd-invoke restart netdata.service
+  fi
+}
+
+# Before the new script takes its place.
+dpkg-maintscript-helper rm_conffile /etc/init.d/netdata @OLD_PACKAGES_BELOW@ netdata -- "$@" || true
+
+case "$1" in
+  configure | reconfigure)
+    add_users
+    ! command -v systemd-tmpfiles > /dev/null || systemd-tmpfiles --create /usr/lib/tmpfiles.d/netdata.conf || true
+
+    # What is left of the package of Debian or Ubuntu, which this one replaces, would delete the metrics and the identity
+    # of this Agent, and its user, if somebody purged it.
+    if [ "$(dpkg-query -W -f '${db:Status-Status}' netdata-core 2> /dev/null)" = config-files ]; then
+      rm -f /var/lib/dpkg/info/netdata-core.postrm
+    fi
+
+    install_init_script || true
+    with_systemd "$2" || true
+    ;;
+  # The removal was given up, after the service was stopped.
+  abort-remove) with_systemd '' || true ;;
+esac
+
+exit 0

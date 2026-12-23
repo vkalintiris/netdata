@@ -1,0 +1,15 @@
+@COMMON@
+if systemd_runs; then
+  systemctl daemon-reload || true
+  if changing; then
+    # The script of the earlier package asked for a restart at the end of the transaction. The guard would refuse that,
+    # but with an error.
+    systemctl set-property netdata.service Markers=-needs-restart > /dev/null 2>&1 || true
+    start_change
+  elif runs netdata.service; then
+    # Otherwise the old nd-manager would go on, and corrections of it would wait for the next start of the system.
+    systemctl try-restart netdata.service || true
+  fi
+fi
+
+exit 0

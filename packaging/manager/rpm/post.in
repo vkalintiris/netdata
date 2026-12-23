@@ -1,0 +1,11 @@
+@COMMON@
+# Not in %%pre: if the files cannot be installed, rpm runs no script that could undo it.
+protect_agent
+add_users
+
+# The preset of the administrator or of the distribution decides whether the service starts with the system.
+if [ "$1" -eq 1 ] && command -v systemctl > /dev/null 2>&1; then
+  systemctl --no-reload preset netdata.service || true
+fi
+
+exit 0

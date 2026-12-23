@@ -1,0 +1,30 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+@COMMON@
+installed() { # PATTERN: names and versions. dpkg calls this package half installed now
+  dpkg-query -W -f '${db:Status-Status} ${Package} ${Version}\n' "$1" 2> /dev/null |
+    sed '/^\(not-installed\|config-files\) /d; / netdata /d; / netdata-repo/d; s/^[^ ]* //'
+}
+
+old_packages() { # preinst's arguments
+  if [ "$1" = upgrade ]; then
+    echo "netdata $2"
+  # Of Debian and Ubuntu. The other packages can be here without 'netdata' only in this version.
+  elif [ -z "$(installed netdata-core)" ]; then
+    return
+  fi
+  installed 'netdata*'
+}
+
+case "$1" in
+  install | upgrade)
+    old_packages "$@" | remember
+    protect_agent
+    ;;
+esac
+
+# Its script starts the Agent without nd-manager.
+dpkg-maintscript-helper rm_conffile /etc/init.d/netdata @OLD_PACKAGES_BELOW@ netdata -- "$@" || true
+
+exit 0

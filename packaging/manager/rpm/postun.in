@@ -1,0 +1,19 @@
+@COMMON@
+if [ "$1" -eq 0 ]; then
+  forget
+  ! systemd_runs || systemctl daemon-reload || true
+  delete_releases
+  echo "netdata: kept the metrics, the identity and the logs of the Agent in"
+  echo "netdata: /var/cache/netdata, /var/lib/netdata and /var/log/netdata"
+elif [ ! -e /usr/sbin/nd-manager ]; then
+  # The way back to a package that has no nd-manager.
+  ! systemd_runs || systemctl stop netdata-migrate.service 2> /dev/null || true
+  forget
+  report_releases
+  if systemd_runs; then
+    systemctl daemon-reload || true
+    systemctl try-restart netdata.service || true
+  fi
+fi
+
+exit 0

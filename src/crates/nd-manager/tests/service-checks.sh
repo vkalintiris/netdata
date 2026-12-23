@@ -78,7 +78,9 @@ while :; do printf 'BEGIN custom.privileges\nSET a = 1\nEND\n' || exit 1; sleep 
 PLUGIN
 chmod 0755 "${custom}/custom.plugin"
 
-sed -e "s#@sbindir_POST@#/usr/sbin#; s#@releasesdir_POST@#${releases}#; s#@configdir_POST@#${prefix}/etc/netdata#" \
+# The store here is not one that 'nd-manager run' made.
+sed -e "s#^ExecStart=.*#ExecStart=/usr/sbin/nd-manager --release ${releases}/current -P /run/netdata/netdata.pid -D#" \
+  -e "s#@configdir_POST@#${prefix}/etc/netdata#" \
   -e "s#@\(cache\|log\)dir_POST@#${prefix}/var/\1/netdata#; s#@varlibdir_POST@#${prefix}/var/lib/netdata#" \
   /src/unit > /etc/systemd/system/netdata.service
 grep -n '@' /etc/systemd/system/netdata.service

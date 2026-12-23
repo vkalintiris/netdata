@@ -15,7 +15,7 @@ RuntimeDirectoryMode=0775
 
 # nd-manager starts the Agent and the privileged plugins from the active release. The arguments after its own are those
 # of the Agent.
-ExecStart=@sbindir_POST@/nd-manager --release @releasesdir_POST@/current -P /run/netdata/netdata.pid -D
+ExecStart=@sbindir_POST@/nd-manager run -P /run/netdata/netdata.pid -D
 
 # Variables for the Agent and its plugins, such as those that ${env:NAME} refers to, are set here in a drop-in file.
 Environment=NETDATA_USER_CONFIG_DIR=@configdir_POST@

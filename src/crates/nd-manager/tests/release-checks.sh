@@ -118,7 +118,9 @@ custom_sender() {
 CONF
 
 if [ -d /run/systemd/system ] || [ "$(cat /proc/1/comm)" = systemd ]; then
-  sed -e "s#@sbindir_POST@#/usr/sbin#; s#@releasesdir_POST@#${store}#; s#@configdir_POST@#/etc/netdata#" \
+  # The store here is not one that 'nd-manager run' made.
+  sed -e "s#^ExecStart=.*#ExecStart=/usr/sbin/nd-manager --release ${store}/current -P /run/netdata/netdata.pid -D#" \
+    -e "s#@configdir_POST@#/etc/netdata#" \
     -e "s#@\(cache\|log\)dir_POST@#/var/\1/netdata#; s#@varlibdir_POST@#/var/lib/netdata#" \
     /src/unit > /etc/systemd/system/netdata.service
   mkdir -p /etc/systemd/system/netdata.service.d

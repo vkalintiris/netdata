@@ -80,7 +80,13 @@ check_directories() {
     PATH="${OLDPATH}"
   fi
 
-  if [ -n "${NETDATA_PREFIX}" ] && [ -d "${NETDATA_PREFIX}/usr/lib/netdata/conf.d" ]; then
+  # nd-manager keeps the stock files in the release that is active. What is left of an older installation may still have
+  # others.
+  managed_dir="/var/lib/netdata-manager/store/current/usr/lib/netdata/conf.d"
+
+  if [ -x /usr/sbin/nd-manager ] && [ -d "${managed_dir}" ] && [ "${script_dir}" -ef /etc/netdata ]; then
+    stock_dir="${managed_dir}"
+  elif [ -n "${NETDATA_PREFIX}" ] && [ -d "${NETDATA_PREFIX}/usr/lib/netdata/conf.d" ]; then
     stock_dir="${NETDATA_PREFIX}/usr/lib/netdata/conf.d"
   elif [ -n "${NETDATA_PREFIX}" ] && [ -d "${NETDATA_PREFIX}/lib/netdata/conf.d" ]; then
     stock_dir="${NETDATA_PREFIX}/lib/netdata/conf.d"

@@ -1,0 +1,235 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Updates the package 'netdata' with the package manager. Releases of the Agent are the task of nd-manager.
+#
+# A daily job runs this on systems where automatic updates are on. Job, path and options are those of the script that
+# earlier packages had here, so what administrators have set up goes on.
+
+usage() {
+  cat << 'END'
+Updates the package 'netdata', which runs and updates the Netdata Agent.
+
+usage: netdata-updater.sh [OPTION]...
+
+  --enable-auto-updates [systemd|interval|crontab]
+                            Run this every day. The type is chosen automatically unless you give it
+  --disable-auto-updates    Stop that
+  --auto-update-status      Show whether it is on
+  --not-running-from-cron   Start at once, without the random delay
+  --non-interactive         For scripts
+
+'nd-manager update' updates the Agent itself.
+END
+}
+
+say() { echo "netdata-updater: $*"; }
+fail() {
+  say "$*" >&2
+  exit 1
+}
+
+# The configuration may change these two.
+NETDATA_UPDATER_JITTER=3600
+NETDATA_ACCEPT_MAJOR_VERSIONS=
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The daily job
+
+script=/usr/libexec/netdata/netdata-updater.sh
+timer=netdata-updater.timer
+
+has_systemd() { [ -d /run/systemd/system ]; }
+
+daily_directory() {
+  for directory in /etc/cron.daily /etc/periodic/daily; do
+    [ ! -d "${directory}" ] || { echo "${directory}"; return; }
+  done
+  return 1
+}
+
+enable_job() { # [TYPE]
+  type=${1:-}
+  if [ -z "${type}" ]; then
+    if daily_directory > /dev/null; then type=interval
+    elif has_systemd; then type=systemd
+    elif [ -d /etc/cron.d ]; then type=crontab
+    else fail "found neither cron nor systemd, so automatic updates stay off"
+    fi
+  fi
+  case "${type}" in
+    systemd)
+      has_systemd || fail "systemd does not run on this system"
+      systemctl enable --now "${timer}" || fail "cannot enable ${timer}"
+      ;;
+    interval)
+      directory=$(daily_directory) || fail "this system has no /etc/cron.daily"
+      ln -sf "${script}" "${directory}/netdata-updater" || fail "cannot create ${directory}/netdata-updater"
+      ;;
+    crontab)
+      [ -d /etc/cron.d ] || fail "this system has no /etc/cron.d"
+      rm -f /etc/cron.d/netdata-updater
+      echo "57 2 * * * root ${script}" > /etc/cron.d/netdata-updater-daily || fail "cannot write to /etc/cron.d"
+      ;;
+    *) fail "there is no type '${type}': use systemd, interval or crontab" ;;
+  esac
+  say "automatic updates of the package are on (${type})"
+}
+
+disable_job() {
+  if has_systemd && systemctl cat "${timer}" > /dev/null 2>&1; then
+    systemctl --quiet disable --now "${timer}"
+  fi
+  for directory in /etc/cron.daily /etc/periodic/daily; do
+    rm -f "${directory}/netdata-updater" "${directory}/netdata-updater.sh"
+  done
+  rm -f /etc/cron.d/netdata-updater /etc/cron.d/netdata-updater-daily
+  say "automatic updates of the package are off"
+}
+
+show_job() {
+  if has_systemd && systemctl --quiet is-enabled "${timer}" 2> /dev/null; then
+    say "automatic updates of the package are on (systemd)"
+  elif directory=$(daily_directory) && { [ -x "${directory}/netdata-updater" ] || [ -x "${directory}/netdata-updater.sh" ]; }; then
+    say "automatic updates of the package are on (interval)"
+  elif [ -e /etc/cron.d/netdata-updater ] || [ -e /etc/cron.d/netdata-updater-daily ]; then
+    say "automatic updates of the package are on (crontab)"
+  else
+    say "automatic updates of the package are off"
+  fi
+}
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The update
+
+apt() { DEBIAN_FRONTEND=noninteractive apt-get -y -o DPkg::Lock::Timeout=600 "$@" < /dev/null; }
+
+# Prints the version of the newest package, or nothing if that is installed.
+available() {
+  case "${manager}" in
+    apt-get) apt-get --just-print --only-upgrade install netdata 2> /dev/null |
+      sed -n 's/^Inst netdata \(\[[^]]*] \)\{0,1\}(\([^ ]*\) .*/\2/p' ;;
+    dnf | yum) "${manager}" -q check-update netdata 2> /dev/null | awk '/^netdata[. ]/ { print $2; exit }' ;;
+    zypper) zypper --non-interactive --quiet list-updates 2> /dev/null |
+      awk -F'|' '{ gsub(/ /, "") } $3 == "netdata" { print $5; exit }' ;;
+  esac
+}
+
+refresh() {
+  case "${manager}" in
+    apt-get) apt update ;;
+    dnf) dnf -y makecache ;;
+    yum) yum -y makecache fast ;;
+    zypper) zypper --non-interactive --gpg-auto-import-keys refresh ;;
+  esac
+}
+
+upgrade() { # PACKAGE
+  case "${manager}" in
+    # Without these options a changed configuration file would make it ask, and stop in the middle.
+    apt-get) apt -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold --only-upgrade install "$1" ;;
+    dnf | yum) "${manager}" -y upgrade "$1" ;;
+    zypper) zypper --non-interactive update "$1" ;;
+  esac
+}
+
+installed() {
+  case "${manager}" in
+    apt-get) [ "$(dpkg-query -W -f '${db:Status-Status}' "$1" 2> /dev/null)" = installed ] ;;
+    *) rpm -q "$1" > /dev/null 2>&1 ;;
+  esac
+}
+
+update() {
+  manager=
+  for candidate in @UPDATER_TOOLS@; do
+    if command -v "${candidate}" > /dev/null 2>&1; then
+      manager=${candidate}
+      break
+    fi
+  done
+  [ -n "${manager}" ] || fail "found no package manager"
+
+  refresh || say "not all package lists could be updated"
+  # It has the key and the address of the repository, and both can change.
+  for package in netdata-repo netdata-repo-edge netdata-repo-preview; do
+    if installed "${package}"; then
+      upgrade "${package}" || fail "cannot update ${package}"
+      refresh || say "not all package lists could be updated"
+    fi
+  done
+
+  version=$(available)
+  if [ -z "${version}" ]; then
+    say "the package is up to date, or held back"
+    return
+  fi
+  major=${version#*:}
+  major=${major%%.*}
+  case " @MAJOR_VERSION@ ${NETDATA_ACCEPT_MAJOR_VERSIONS} " in
+    *" ${major} "*) ;;
+    *)
+      fail "version ${version} is a new major version, which this does not install by itself. To accept it, set
+NETDATA_ACCEPT_MAJOR_VERSIONS='${major}' in /etc/netdata/netdata-updater.conf, or update the package yourself."
+      ;;
+  esac
+  upgrade netdata || fail "cannot update the package 'netdata'"
+}
+
+quick=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --enable-auto-updates)
+      enable_job "${2:-}"
+      exit
+      ;;
+    --disable-auto-updates)
+      disable_job
+      exit
+      ;;
+    --auto-update-status)
+      show_job
+      exit
+      ;;
+    --not-running-from-cron) quick=1 ;;
+    # These had a meaning in the earlier script.
+    --non-interactive | --interactive | --no-updater-self-update | --force-update) ;;
+    --help | -h)
+      usage
+      exit
+      ;;
+    *)
+      usage >&2
+      exit 2
+      ;;
+  esac
+  shift
+done
+
+[ "$(id -u)" -eq 0 ] || fail "only root can do this"
+
+if [ -r /etc/netdata/netdata-updater.conf ]; then
+  # shellcheck source=/dev/null
+  . /etc/netdata/netdata-updater.conf
+fi
+
+# So that not all systems come at once.
+if [ -z "${quick}" ] && [ ! -t 1 ]; then
+  case "${NETDATA_UPDATER_JITTER}" in
+    '' | *[!0-9]* | 0) ;;
+    *) sleep "$(awk "BEGIN { srand($$ + $(date +%s)); print int(${NETDATA_UPDATER_JITTER} * rand()) }")" ;;
+  esac
+fi
+
+if [ -t 1 ]; then
+  update
+  exit
+fi
+
+# cron sends a mail for every output, so there is none unless something went wrong.
+log=$(mktemp) || exit 1
+trap 'rm -f "${log}"' EXIT
+(update) > "${log}" 2>&1
+status=$?
+[ "${status}" -eq 0 ] || cat "${log}" >&2
+exit "${status}"
