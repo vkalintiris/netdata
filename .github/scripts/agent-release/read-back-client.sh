@@ -30,11 +30,13 @@ platform=linux/$(docker version --format '{{.Server.Arch}}')
   echo "download:"
   echo "  sources: [{repository: '${REPOSITORY}'}]"
 } > "${scratch}/config.yaml"
+# An artifact of GitHub has lost its mode.
+install -m 0755 "${programs}/nd-manager" "${scratch}/nd-manager"
 container="agent-release-read-back-$$"
 trap 'docker rm -f "${container}" > /dev/null 2>&1 || true; rm -rf "${scratch}"' EXIT
 authorities=${SSL_CERT_FILE:-/etc/ssl/certs/ca-certificates.crt}
 docker run --rm --name "${container}" --memory=2g --pids-limit=500 ${NETWORK:+--network "${NETWORK}"} \
-  -v "${programs}/nd-manager:/usr/sbin/nd-manager:ro" -v "${scratch}/config.yaml:/config.yaml:ro" \
+  -v "${scratch}/nd-manager:/usr/sbin/nd-manager:ro" -v "${scratch}/config.yaml:/config.yaml:ro" \
   -v "$(realpath "${authorities}"):/etc/ssl/certs/ca-certificates.crt:ro" -e VERSION="${version}" "${image}" bash -euc '
     for user in netdata netdata-fetch; do useradd --system --user-group --no-create-home "${user}"; done
     install -D -m 0644 /config.yaml /etc/netdata-manager/config.yaml

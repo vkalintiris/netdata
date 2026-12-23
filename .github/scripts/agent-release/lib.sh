@@ -3,8 +3,11 @@
 #
 # What the scripts of agent-release.yml share. They source this file.
 #
-# These functions read releases as clients do, over HTTPS and without a login. If STORAGE is set, they read the storage
+# These functions read releases as clients do, over HTTPS and without a login. If a script sets STORAGE, they read the storage
 # itself, where an old copy cannot hide what was published a moment ago.
+
+# The jobs have it in their environment, but only the scripts that write may read there.
+STORAGE=
 
 fail() {
   echo "::error::$*" >&2
@@ -58,7 +61,8 @@ request() { # PATH OUT
   if [ -n "${STORAGE:-}" ]; then
     rclone cat "${STORAGE}/v2/${REPOSITORY#*/}/$1" > "$2" 2> "${scratch}/rclone.log" || status=$?
     case ${status} in
-      0) return 0 ;;
+      # For what is not in a bucket, rclone only prints nothing. No file of a release is empty.
+      0) if [ -s "$2" ]; then return 0; else return ${NOTHING}; fi ;;
       # No such directory, and no such file.
       3 | 4) return ${NOTHING} ;;
     esac

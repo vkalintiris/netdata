@@ -3,11 +3,15 @@
 #
 # Runs in a container of try.sh.
 #
-# usage: try-checks.sh new|old VERSION [PREVIOUS]
+# usage: try-checks.sh new|old|next VERSION [PREVIOUS [OLDEST]]
+#   new   on a system without Netdata
+#   old   on one with the packages of 2.13.1
+#   next  on one with PREVIOUS, the release before
+#   OLDEST  the oldest release that VERSION can return to
 
 set -u
 
-case=$1 version=$2 previous=${3:-}
+case=$1 version=$2 previous=${3:-} oldest=${4:-}
 state=/var/lib/netdata-manager
 identity=/var/lib/netdata/registry/netdata.public.unique.id
 failed=0
@@ -88,11 +92,23 @@ else
   printf '[plugins]\n    ebpf = no\n    ebpf-go = no\n' > /etc/netdata/netdata.conf
   touch /etc/netdata/.opt-out-from-anonymous-statistics
   use_registry
+  # The service would install the newest release at once.
+  [ "${case}" != next ] || systemctl mask netdata.service > /dev/null 2>&1
   check "the package can be installed" install_package
+  if [ "${case}" = next ]; then
+    # An update would refuse a release that is older than the package.
+    check "${previous} can be installed" nd-manager rollback "${previous}" --from /previous
+    systemctl unmask netdata.service > /dev/null 2>&1
+  fi
   systemctl enable netdata.service > /dev/null 2>&1
   systemctl restart netdata.service
 fi
 
+if [ "${case}" = next ]; then
+  within 600 runs "${previous}"
+  report "${previous} runs" $? "$(nd-manager status 2>&1 | tail -20)"
+  check "update to this one" nd-manager update --accept-major
+fi
 within 600 runs "${version}"
 report "${version} runs" $? "$(nd-manager status 2>&1 | tail -20)"
 within 60 has_data
@@ -100,13 +116,17 @@ report "it collects" $?
 check "its files are those of the release" nd-manager verify
 [ "${case}" != old ] || check "the identity is the same" test "$(cat "${identity}")" = "${before}"
 
-if [ -n "${previous}" ] && [ "${case}" = new ]; then
-  check "return to the release before" nd-manager rollback "${previous}" --from /previous
-  check "${previous} runs" within 120 runs "${previous}"
-  check "update to this one" nd-manager update --accept-held
-  check "${version} runs again" within 120 runs "${version}"
+if [ "${case}" = next ] && [ "$(printf '%s\n' "${oldest}" "${previous}" | sort -V | head -1)" = "${oldest}" ]; then
   check "roll back" nd-manager rollback
   check "${previous} runs again" within 120 runs "${previous}"
+  check "update again" nd-manager update --accept-major --accept-held
+  check "${version} runs again" within 120 runs "${version}"
+elif [ "${case}" = next ]; then
+  # What the release says about itself has to be true for nd-manager too.
+  refused=0
+  ! nd-manager rollback > /tmp/log 2>&1 || refused=1
+  report "no way back to ${previous}, which is older than ${oldest}" ${refused} "$(tail -c 1500 /tmp/log)"
+  check "${version} still runs" runs "${version}"
 fi
 
 restarts=$(systemctl show --value -p NRestarts netdata.service)

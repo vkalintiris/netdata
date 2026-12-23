@@ -61,28 +61,40 @@ version=$(tar -x -O -f "${release}" index.json | jq -re '.manifests[0].annotatio
   "${here}/channel.sh" "${version}" "${digest}" "${keys}" "${address}/netdata/agent" registry
 )
 
+# As the job that publishes does it, but before anything is public.
+SSL_CERT_FILE=${scratch}/ca.crt NETWORK=${name} "${here}/read-back-client.sh" "${release}" registry:5000/netdata/agent "${packages}"
+
 options=(--network "${name}" --memory=2g --memory-swap=2g --pids-limit=4000 -v "${packages}:/packages:ro" -v "${here}:/try:ro"
   -v "${scratch}/ca.crt:/ca.crt:ro" -e LC_ALL=C)
 # What systemd and an Agent need, without --privileged. The Agent must not reach eBPF in the kernel of this machine.
 options+=(--cgroupns private --security-opt "seccomp=${seccomp}" --security-opt apparmor=unconfined
   --security-opt writable-cgroups=true --cap-add SYS_ADMIN --cap-add SYS_PTRACE --cap-add DAC_READ_SEARCH)
+cases=(new old)
 before=
 if [ -n "${previous}" ] && [ -e "${previous}" ]; then
   options+=(-v "$(realpath "${previous}"):/previous:ro")
   if [ -d "${previous}" ]; then before=$(< "${previous}/index.json"); else before=$(tar -x -O -f "${previous}" index.json); fi
   before=$(jq -re '.manifests[0].annotations["org.opencontainers.image.ref.name"]' <<< "${before}")
+  cases+=(next)
 else
   echo "::notice::There is no release before this one, so nothing tries an update from it."
 fi
 
+# The oldest release that this one can return to.
+oldest=$(
+  make_scratch
+  open_layout "${release}"
+  open_document "${scratch}/document"
+  jq -re '.oldest_rollback' "${scratch}/document/release.json"
+)
 failed=0
-for case in new old; do
+for case in "${cases[@]}"; do
   from=${image}
-  [ "${case}" = new ] || from=${image}-old
+  [ "${case}" != old ] || from=${image}-old
   echo "== ${from}"
   docker run -d --name "${name}" "${options[@]}" "${from}" > /dev/null
   # In the background, so a signal runs the trap at once.
-  timeout 2400 docker exec "${name}" bash /try/try-checks.sh "${case}" "${version}" "${before}" &
+  timeout 2400 docker exec "${name}" bash /try/try-checks.sh "${case}" "${version}" "${before}" "${oldest}" &
   wait $! || failed=$((failed + 1))
   docker rm -fv "${name}" > /dev/null
 done

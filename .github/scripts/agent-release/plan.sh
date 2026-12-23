@@ -68,6 +68,9 @@ if [ ${publish} = true ]; then
   known=$(sed -n 's/^const SOURCE: &str = "\(.*\)";$/\1/p' src/crates/nd-manager/src/configuration.rs)
   [ "${known}" = "${given[registry]}" ] ||
     fail "nd-manager looks for releases in '${known}', and they would be published in '${given[registry]}'"
+  # Against mistakes. Whoever can start this on a branch of their own can change this line there.
+  branches=$(git for-each-ref --contains HEAD --format='%(refname:lstrip=3)' refs/remotes/origin)
+  grep -qE '^(master|v[0-9]+\.[0-9]+)$' <<< "${branches}" || fail "${commit} is neither on master nor on the branch of a release"
 fi
 
 # The last release of any channel on the way to this commit. The commits that changed the version know all of them, and
@@ -86,6 +89,8 @@ if [ -n "${given[registry]}" ]; then
     is_version "${candidate}" || continue
     # The first releases of this kind.
     [[ ! ${candidate} =~ ^v[012]\. ]] || break
+    [ ${publish} = false ] || [ "${candidate}" != "${version}" ] ||
+      fail "${version} belongs to an earlier commit. A version cannot be published twice"
     status=0
     get_document "${candidate}" "${scratch}/previous" || status=$?
     [ ${status} -ne "${NOTHING}" ] || continue

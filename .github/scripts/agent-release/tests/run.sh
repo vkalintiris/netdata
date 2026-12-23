@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Runs the scripts of agent-release.yml one after the other, from the plan to the channel, with small made-up trees, a key of
-# its own, and two places to publish: a registry (zot) and plain files. Then it does what must be refused. All of it listens
+# its own, and two places to publish: a registry (zot) and object storage (rclone). Then it does what must be refused. All of it listens
 # on the loopback interface only and is removed afterwards.
 #
 # usage: run.sh TOOL
-#   TOOL  the program that build-tool.sh made
+#   TOOL  the program that make-tool.sh made
 #
 # Needs docker, oras, rclone, gpg, jq, openssl, git and Python with yaml and ruamel.yaml.
 
@@ -18,9 +18,10 @@ tests=$(realpath "$(dirname "$0")")
 real=$(realpath "${tests}/../../../..")
 dir=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/agent-release-test.XXXXXX")
 container="agent-release-test-$$"
-files_pid=
+files_pid='' storage_pid=''
 cleanup() {
   [ -z "${files_pid}" ] || kill "${files_pid}" 2> /dev/null || true
+  [ -z "${storage_pid}" ] || kill "${storage_pid}" 2> /dev/null || true
   docker rm -f "${container}" > /dev/null 2>&1 || true
   gpgconf --homedir "${dir}/gnupg" --kill all 2> /dev/null || true
   rm -rf "${dir}"
@@ -81,7 +82,8 @@ mkdir "${dir}/keys-both"
 cat "${keys}/key.asc" "${dir}/keys-wrong/key.asc" > "${dir}/keys-both/key.asc"
 cp "${keys}/fingerprint" "${dir}/keys-both/"
 
-mkdir "${dir}/tls" "${dir}/store" "${dir}/public"
+public=${dir}/storage/public
+mkdir -p "${dir}/tls" "${dir}/store" "${public}"
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj /CN=test-ca \
   -keyout "${dir}/tls/ca.key" -out "${dir}/tls/ca.crt" 2> /dev/null
 openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj /CN=127.0.0.1 \
@@ -105,13 +107,28 @@ docker run -d --name "${container}" --memory=512m --pids-limit=128 --user "$(id 
   -v "${dir}/zot.json:/etc/zot/config.json:ro" "${image}" > /dev/null
 # By this address, because oras speaks plain HTTP with localhost.
 registry=127.0.0.1:$(docker port "${container}" 5000 | sed 's/.*://')/netdata/agent
-python3 -I "${tests}/files.py" "${dir}/public" "${dir}/tls/server.crt" "${dir}/tls/server.key" "${dir}/port" &
+python3 -I "${tests}/files.py" "${public}" "${dir}/tls/server.crt" "${dir}/tls/server.key" "${dir}/port" &
 files_pid=$!
 for _ in $(seq 100); do
   [ -s "${dir}/port" ] && curl -s -o /dev/null "https://${registry%%/*}/v2/" && break
   sleep 0.1
 done
 files=127.0.0.1:$(< "${dir}/port")/netdata/agent
+# A bucket is not like a directory: what is not there is no error, for example. Its server keeps nothing in memory, because
+# this test changes the files too. With 0 instead of 1ms it hangs when files arrive at the same time.
+rclone serve s3 "${dir}/storage" --config /dev/null --addr 127.0.0.1:0 --auth-key key,secret --dir-cache-time 1ms \
+  > "${dir}/storage.log" 2>&1 &
+storage_pid=$!
+for _ in $(seq 100); do
+  endpoint=$(sed -n 's|.*\(http://127.0.0.1:[0-9]*\).*|\1|p' "${dir}/storage.log" | head -1)
+  [ -z "${endpoint}" ] || break
+  sleep 0.1
+done
+export RCLONE_CONFIG=/dev/null RCLONE_CONFIG_R2_TYPE=s3 RCLONE_CONFIG_R2_PROVIDER=Cloudflare RCLONE_CONFIG_R2_REGION=auto \
+  RCLONE_CONFIG_R2_NO_CHECK_BUCKET=true RCLONE_CONFIG_R2_ENDPOINT="${endpoint}" RCLONE_CONFIG_R2_ACCESS_KEY_ID=key \
+  RCLONE_CONFIG_R2_SECRET_ACCESS_KEY=secret
+# The jobs have this for all of their scripts. Only those that write may use it.
+export STORAGE=r2:nowhere
 
 # What the scripts read of a checkout. nd-manager trusts the key of this test.
 repo=${dir}/repo
@@ -123,10 +140,18 @@ sed -i "s/\"[0-9A-F]\{40\}\"/\"$(< "${keys}/fingerprint")\"/" "${repo}/src/crate
 cp "${keys}/key.asc" "${repo}/src/crates/nd-manager/keys/netdatabot.asc"
 in_repo() { git -C "${repo}" -c user.name=test -c user.email=test@example.com -c commit.gpgsign=false "$@"; }
 in_repo init -q -b master
+push() { in_repo update-ref refs/remotes/origin/master HEAD; }
 commit() { # VERSION
   echo "$1" > "${repo}/packaging/version"
   in_repo add -A
   in_repo commit -q --allow-empty -m "$1"
+  push
+}
+back() { # COMMIT: the version there is 3.0.0
+  in_repo update-ref refs/heads/master "$1"
+  echo v3.0.0 > "${repo}/packaging/version"
+  in_repo add -A
+  push
 }
 reads() { # REPOSITORY: where nd-manager looks for releases
   sed -i "s|^const SOURCE: &str = .*|const SOURCE: \&str = \"$1\";|" "${repo}/src/crates/nd-manager/src/configuration.rs"
@@ -141,7 +166,7 @@ commit v3.0.0
 plan() { # OUT NAME=VALUE...
   rm -rf "$1"
   "${scripts}/plan.sh" "$1" event=workflow_dispatch project=netdata/netdata type=release "registry=${files}" \
-    "storage=${dir}/public" created=1800000000 "${@:2}"
+    storage=r2:public created=1800000000 "${@:2}"
 }
 build() { # OUT VERSION
   local platform processor=0 processors=(x86_64 aarch64 armv7l armv6l) digests=()
@@ -214,21 +239,26 @@ refused "a registry that nd-manager does not know" "nd-manager looks for release
 refused "no storage" "nothing says how to write there" plan "${dir}/plan" version=3.0.0 first=true storage=
 refused "another version than the source" "packaging/version has v3.0.0" plan "${dir}/plan" version=3.0.1 first=true
 refused "a nightly that is none" "is not a nightly" plan "${dir}/plan" type=nightly version=nightly first=true
-touch "${dir}/public/broken"
+touch "${public}/broken"
 commit v3.0.1
 refused "a registry that fails is not one without releases" "answers with 403" plan "${dir}/plan" version=3.0.1 first=true
-rm "${dir}/public/broken"
-in_repo update-ref refs/heads/master HEAD^
-echo v3.0.0 > "${repo}/packaging/version"
+rm "${public}/broken"
+back HEAD^
 commit v2.15.0
 not_published "an older version than 3" version=2.15.0
 same "... and has a name that the packages can have" "v3.0.0-0-nightly stable" "$(value version) $(value channel)"
 commit v2.14.0-7-nightly
 not_published "a nightly before version 3" type=nightly version=nightly
 same "... has such a name too" "v3.0.0-7-nightly nightly" "$(value version) $(value channel)"
-in_repo update-ref refs/heads/master HEAD^^
-echo v3.0.0 > "${repo}/packaging/version"
-in_repo add -A
+back HEAD^^
+in_repo update-ref refs/remotes/origin/master HEAD^
+in_repo update-ref refs/remotes/origin/v3.0-mine HEAD
+refused "a commit of somebody's own" "neither on master nor on the branch of a release" plan "${dir}/plan" version=3.0.0 first=true
+in_repo update-ref refs/remotes/origin/v3.0 HEAD
+works "... and on the branch of a release" plan "${dir}/plan" version=3.0.0 first=true
+in_repo update-ref -d refs/remotes/origin/v3.0
+in_repo update-ref -d refs/remotes/origin/v3.0-mine
+push
 
 echo "== combine"
 build "${a}" v3.0.0
@@ -309,7 +339,7 @@ killed() { # REPOSITORY STORAGE
 }
 
 for way in registry files; do
-  if [ ${way} = registry ]; then place=${registry} storage=registry; else place=${files} storage=${dir}/public; fi
+  if [ ${way} = registry ]; then place=${registry} storage=registry; else place=${files} storage=r2:public; fi
   reads "${place}"
   echo "== publish: ${way}"
   refused "a channel before the version" "v3.0.0 is not published" channel v3.0.0 "sha256:$(printf '0%.0s' {1..64})" "${place}" "${storage}"
@@ -351,32 +381,55 @@ for way in registry files; do
   works "an older one comes late" channel v3.0.0 "${digest}" "${place}" "${storage}"
   same "... and the channel stays" "${next}" "$(tag "${place}" stable)"
   works "download a release" "${scripts}/get-release.sh" "${place}" v3.0.1 "${keys}" "${dir}/downloaded-${way}"
-  in_repo update-ref refs/heads/master HEAD^
-  echo v3.0.0 > "${repo}/packaging/version"
-  in_repo add -A
+  # Its version is there already, but this commit did not bring it.
+  in_repo commit -q --allow-empty -m "another change"
+  push
+  refused "a version of an earlier commit" "v3.0.1 belongs to an earlier commit" plan "${dir}/plan" version=3.0.1 "registry=${place}"
+  back HEAD~2
 done
+
+echo "== nightly"
+# The tenth is newer than the ninth, whatever the alphabet says.
+for n in 9 10; do
+  # Never published, so the tenth comes after the ninth.
+  [ ${n} -eq 9 ] || commit v3.0.2
+  commit "v3.0.1-${n}-nightly"
+  works "the plan of nightly ${n}" plan "${dir}/night-${n}-plan" type=nightly version=nightly
+  same "... is for users" "release nightly v3.0.1-${n}-nightly" "$(value mode) $(value channel) $(value version)"
+  [ ${n} -eq 9 ] || same "... and goes back to the ninth" v3.0.1-9-nightly "$(value previous)"
+  build "${dir}/night-${n}" "v3.0.1-${n}-nightly"
+  make_release "${dir}/night-${n}/release" "${dir}/night-${n}" "${dir}/night-${n}-plan" "18000001${n}"
+  works "publish it" publish "${dir}/night-${n}/release/out/layout" "${files}" r2:public
+  declare "night${n}=$(value digest)"
+done
+works "the ninth for the channel" channel v3.0.1-9-nightly "${night9:?}" "${files}" r2:public
+works "the tenth" channel v3.0.1-10-nightly "${night10:?}" "${files}" r2:public
+works "the ninth again" channel v3.0.1-9-nightly "${night9}" "${files}" r2:public
+same "... and the channel stays" "${night10}" "$(tag "${files}" nightly)"
+same "nightlies do not move the other channel" "${next}" "$(tag "${files}" stable)"
+back HEAD~3
 
 echo "== damage"
 # A signed release of another version in its place, and one that somebody else signed.
-manifests=${dir}/public/v2/netdata/agent/manifests
+manifests=${public}/v2/netdata/agent/manifests
 cp "${manifests}/v3.0.0" "${dir}/keep"
 cp "${manifests}/v3.0.1" "${manifests}/v3.0.0"
 commit v3.0.1
 refused "the plan finds another version" "this is release 'v3.0.1', and not v3.0.0" plan "${dir}/plan" version=3.0.1
-refused "a channel with another version" "this is release 'v3.0.1', and not v3.0.0" channel v3.0.0 "${next}" "${files}" "${dir}/public"
+refused "a channel with another version" "this is release 'v3.0.1', and not v3.0.0" channel v3.0.0 "${next}" "${files}" r2:public
 cp "${dir}/keep" "${manifests}/v3.0.0"
 rm -rf "${dir}/theirs"
-publish "${dir}/foreign/release.tar" "${files%/*}/foreign" "${dir}/public" "${dir}/keys-wrong" > /dev/null 2>&1
-cp "${dir}/public/v2/netdata/foreign/manifests/"* "${manifests}/"
-cp "${dir}/public/v2/netdata/foreign/blobs/"* "${dir}/public/v2/netdata/agent/blobs/"
+publish "${dir}/foreign/release.tar" "${files%/*}/foreign" r2:public "${dir}/keys-wrong" > /dev/null 2>&1
+cp "${public}/v2/netdata/foreign/manifests/"* "${manifests}/"
+cp "${public}/v2/netdata/foreign/blobs/"* "${public}/v2/netdata/agent/blobs/"
 refused "the plan finds a wrong signature" "the signature of the release is not valid" plan "${dir}/plan" version=3.0.1
-refused "publish finds a wrong signature" "the signature of the release is not valid" publish "${a}/out/release.tar" "${files}" "${dir}/public"
+refused "publish finds a wrong signature" "the signature of the release is not valid" publish "${a}/out/release.tar" "${files}" r2:public
 cp "${dir}/keep" "${manifests}/v3.0.0"
 archive=$(jq -r '.components.go.platforms["linux/arm64"].digest' "${a}/release.json")
-echo damaged >> "${dir}/public/v2/netdata/agent/blobs/${archive}"
+echo damaged >> "${public}/v2/netdata/agent/blobs/${archive}"
 refused "read back a damaged archive" "has something else as blobs/${archive}" \
   "${scripts}/read-back.sh" "${a}/out/release.tar" "${keys}" "${files}" "${digest}"
-rm "${dir}/public/v2/netdata/agent/blobs/${archive}"
+rm "${public}/v2/netdata/agent/blobs/${archive}"
 refused "read back without an archive" "lacks blobs/${archive}" \
   "${scripts}/read-back.sh" "${a}/out/release.tar" "${keys}" "${files}" "${digest}"
 REGISTRY_PASSWORD=wrong refused "a wrong password" "401" \

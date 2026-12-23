@@ -72,12 +72,16 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Prepare tools
+        run: |
+          sudo apt-get update || true
+          sudo apt-get install -y python3-ruamel.yaml python3-yaml
       - name: Install oras
         run: .github/scripts/agent-release/install-oras.sh "${RUNNER_TEMP}/bin"
       - name: Install rclone
         run: bash .github/scripts/install-rclone.sh
       - name: Build the release builder
-        run: .github/scripts/agent-release/build-tool.sh "${RUNNER_TEMP}/bin/nd-build-release"
+        run: .github/scripts/agent-release/make-tool.sh "${RUNNER_TEMP}/bin/nd-build-release"
       - name: Test
         run: .github/scripts/agent-release/tests/run.sh "${RUNNER_TEMP}/bin/nd-build-release"
 
@@ -243,7 +247,7 @@ jobs:
       - name: Check the tree
         run: .github/scripts/agent-release/check-tree.sh "${ARCH}" "artifacts/release-tree-${ARCH}"
       - name: Build the release builder
-        run: .github/scripts/agent-release/build-tool.sh "${RUNNER_TEMP}/nd-build-release"
+        run: .github/scripts/agent-release/make-tool.sh "${RUNNER_TEMP}/nd-build-release"
       - name: Make the archives
         id: archive
         env:
@@ -286,7 +290,7 @@ jobs:
           pattern: '{plan,archives-*}'
           path: parts
       - name: Build the release builder
-        run: .github/scripts/agent-release/build-tool.sh "${RUNNER_TEMP}/nd-build-release"
+        run: .github/scripts/agent-release/make-tool.sh "${RUNNER_TEMP}/nd-build-release"
       - name: Combine
         id: combine
         env:
@@ -308,6 +312,8 @@ jobs:
     name: Sign
     needs: [plan, combine]
     runs-on: ubuntu-latest
+    # The first one has the key, and says which branches and tags may get it: see README.md.
+    environment: ${{ needs.plan.outputs.publish == 'true' && 'agent-release' || 'agent-release-trial' }}
     permissions: {}
     steps:
       - name: Get the document
@@ -320,7 +326,9 @@ jobs:
           MODE: ${{ needs.plan.outputs.mode }}
           DIGEST: ${{ needs.combine.outputs.digest }}
           FINGERPRINT: ${{ needs.plan.outputs.fingerprint }}
-          KEY: ${{ needs.plan.outputs.publish == 'true' && secrets.NETDATABOT_PACKAGE_SIGNING_KEY || '' }}
+          KEY: >-
+            ${{ github.event_name == 'workflow_dispatch' && github.repository == 'netdata/netdata'
+            && needs.plan.outputs.publish == 'true' && secrets.NETDATABOT_PACKAGE_SIGNING_KEY || '' }}
         run: |
           # tests/run.sh runs these lines too.
           set -euo pipefail
@@ -367,7 +375,7 @@ jobs:
         if: needs.plan.outputs.mode == 'release'
         run: .github/scripts/agent-release/trusted-key.sh keys
       - name: Build the release builder
-        run: .github/scripts/agent-release/build-tool.sh "${RUNNER_TEMP}/nd-build-release"
+        run: .github/scripts/agent-release/make-tool.sh "${RUNNER_TEMP}/nd-build-release"
       - name: Finish
         env:
           MODE: ${{ needs.plan.outputs.mode }}
@@ -475,6 +483,10 @@ jobs:
       github.event_name == 'workflow_dispatch' && github.repository == 'netdata/netdata'
       && vars.AGENT_RELEASES_REGISTRY != '' && needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-latest
+    environment: agent-release
+    concurrency: # Two runs could both find that the version is not there yet, and the second would replace it.
+      group: agent-release-publish-${{ needs.plan.outputs.version }}
+      cancel-in-progress: false
     permissions:
       contents: read
     outputs:
@@ -509,6 +521,7 @@ jobs:
           RCLONE_CONFIG_R2_TYPE: s3
           RCLONE_CONFIG_R2_PROVIDER: Cloudflare
           RCLONE_CONFIG_R2_REGION: auto
+          RCLONE_CONFIG_R2_NO_CHECK_BUCKET: true # It would try to make the bucket.
           RCLONE_CONFIG_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY }}
           RCLONE_CONFIG_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_KEY }}
           RCLONE_CONFIG_R2_ENDPOINT: ${{ secrets.CLOUDFLARE_R2_RELEASE_ENDPOINT }}
@@ -526,6 +539,7 @@ jobs:
     needs: [plan, publish]
     if: needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-latest
+    environment: agent-release
     permissions:
       contents: read
     steps:
@@ -567,6 +581,7 @@ jobs:
     needs: [plan, publish, packages]
     if: needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-latest
+    environment: agent-release
     permissions:
       contents: read
     concurrency: # Two releases could both find that they are the newest.

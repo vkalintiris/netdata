@@ -7,7 +7,7 @@ on any Linux system with Docker. The comment at the top of a script has its argu
 |:----|:--------|:-------|
 | `scripts` | `tests/run.sh` | only in pull requests: everything from `plan.sh` to `channel.sh` with made-up trees |
 | `plan` | `plan.sh` | what to build, whether to publish it, and the release before it |
-| `tree` | `check-tree.sh`, `build-tool.sh`, `archive.sh`, `test-tree.sh` | the archives of one processor, and their digest |
+| `tree` | `check-tree.sh`, `make-tool.sh`, `archive.sh`, `test-tree.sh` | the archives of one processor, and their digest |
 | `combine` | `combine.sh` | `release.json` and its digest |
 | `sign` | none: the job has no checkout | `release.json.sig` |
 | `finish` | `trusted-key.sh`, `finish.sh` | `release.tar` |
@@ -27,14 +27,26 @@ A run publishes only if all of this is true. Every other run is a trial, which d
 - The version is 3 or later. The packages have the name of those of version 2, and replace them. They cannot have a lower
   version themselves, so a trial of version 2 is called `v3.0.0-N-nightly`.
 
-Then `plan.sh` stops the run if one of these is missing:
+Then `plan.sh` stops the run if one of these is not so:
 
 - `AGENT_RELEASES_STORAGE` says how to write there. `registry` is for a real registry, and needs the secrets
   `AGENT_RELEASES_USER` and `AGENT_RELEASES_PASSWORD`. Everything else is a directory for `rclone`, such as `r2:bucket`,
   which gets plain files. Its web server has to give them out as `https://HOST/v2/...` with the content type that they have.
 - `SOURCE` in `src/crates/nd-manager/src/configuration.rs` is that registry.
+- The commit is on `master` or on the branch of a release, such as `v3.0`.
 - There is a release before this one, which `nd-build-release` compares with. Start the very first run by hand with
-  `first_release`.
+  `first_release`, and with `companion_run_id`, which every run that publishes needs.
+
+## Before the first release
+
+These protect the key. The scripts cannot check them, because whoever can push a branch can change the scripts there.
+
+1. Make the environment `agent-release`. Allow it only for the branch `master` and the tags `v*`. Reviewers are possible, but then
+   somebody has to approve each nightly.
+2. Make the secrets of this workflow secrets of that environment. A secret of the repository goes to every branch.
+3. Try a release with the registry or the storage that is meant, but in another place.
+4. Set the variable `AGENT_RELEASES_REGISTRY` last. From then on `release.yml` starts this workflow for each nightly and release.
+   As long as they are older than version 3, each one is only a trial, and takes hours.
 
 ## Again after a failure
 
@@ -51,7 +63,7 @@ Do not start a new run for a version that was published: it would make another d
 
 ```sh
 .github/scripts/agent-release/install-oras.sh ~/bin
-.github/scripts/agent-release/build-tool.sh ~/bin/nd-build-release
+.github/scripts/agent-release/make-tool.sh ~/bin/nd-build-release
 PATH=~/bin:$PATH .github/scripts/agent-release/tests/run.sh ~/bin/nd-build-release
 ```
 
