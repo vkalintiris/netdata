@@ -23,7 +23,7 @@ usage: nd-manager COMMAND
   rollback [VERSION] [--from PATH]
                                  Returns to the release before, or to VERSION
   add NAME... [--from PATH]      Installs more components of the active release
-  remove NAME...                 Removes components
+  remove NAME... [--from PATH]   Removes components
   verify                         Finds files of the active release that were changed
   repair [--from PATH]           Makes a damaged installation usable again, and brings changed files back
 
@@ -280,6 +280,14 @@ mod tests {
             ),
         ] {
             assert_eq!(parsed(line), Ok(expected), "{line}");
+        }
+    }
+
+    #[test]
+    fn the_help_names_copies() {
+        for name in ["update", "rollback", "add", "remove", "repair"] {
+            let line = HELP.lines().find(|l| l.starts_with(&format!("  {name} ")));
+            assert!(line.unwrap().contains("[--from PATH]"), "{name}");
         }
     }
 

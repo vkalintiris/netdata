@@ -22,6 +22,7 @@ use rustix::thread::{
 };
 use std::ffi::OsString;
 use std::io;
+use std::mem::offset_of;
 use std::os::fd::OwnedFd;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
@@ -227,4 +228,142 @@ pub(crate) fn is_confined() -> bool {
         && capabilities(None).is_ok_and(|sets| sets == NO_CAPABILITIES)
         && no_new_privs().unwrap_or(false)
         && getrlimit(Resource::Fsize).current.is_some()
+}
+
+/// How the kernel names the system calls of this program: the number of the architecture in ELF files, and two bits.
+const ARCHITECTURE: Option<u32> = {
+    const IS_64_BIT: u32 = 1 << 31;
+    const IS_LITTLE_ENDIAN: u32 = 1 << 30;
+    if cfg!(target_arch = "x86_64") {
+        Some(libc::EM_X86_64 as u32 | IS_64_BIT | IS_LITTLE_ENDIAN)
+    } else if cfg!(target_arch = "aarch64") {
+        Some(libc::EM_AARCH64 as u32 | IS_64_BIT | IS_LITTLE_ENDIAN)
+    } else if cfg!(all(target_arch = "arm", target_endian = "little")) {
+        Some(libc::EM_ARM as u32 | IS_LITTLE_ENDIAN)
+    } else if cfg!(target_arch = "x86") {
+        Some(libc::EM_386 as u32 | IS_LITTLE_ENDIAN)
+    } else {
+        None
+    }
+};
+
+/// Forbids new namespaces to this thread and all that it starts. A downloader that was taken over could hide there from
+/// whoever ends what it left behind. It is one more fence, so a kernel that does not have such filters is no reason to stop.
+pub(crate) fn forbid_namespaces() {
+    let Some(architecture) = ARCHITECTURE else {
+        return;
+    };
+    const NEW: libc::c_int = libc::CLONE_NEWNS
+        | libc::CLONE_NEWCGROUP
+        | libc::CLONE_NEWUTS
+        | libc::CLONE_NEWIPC
+        | libc::CLONE_NEWUSER
+        | libc::CLONE_NEWPID
+        | libc::CLONE_NEWNET;
+    /// The first number of the system calls for x32, which are the same ones again.
+    const X32: u32 = 0x4000_0000;
+    let load = |offset: usize| libc::sock_filter {
+        code: (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16,
+        jt: 0,
+        jf: 0,
+        k: offset as u32,
+    };
+    // How many instructions to leave out if it is so, and if not.
+    let test = |kind: u32, k: u32, jt: u8, jf: u8| libc::sock_filter {
+        code: (libc::BPF_JMP | kind | libc::BPF_K) as u16,
+        jt,
+        jf,
+        k,
+    };
+    let is_call = |call: libc::c_long, jt, jf| test(libc::BPF_JEQ, call as u32, jt, jf);
+    let end = |k: u32| libc::sock_filter {
+        code: (libc::BPF_RET | libc::BPF_K) as u16,
+        jt: 0,
+        jf: 0,
+        k,
+    };
+    let error = |e: libc::c_int| end(libc::SECCOMP_RET_ERRNO | e as u32);
+    let mut filter = [
+        load(offset_of!(libc::seccomp_data, arch)),
+        test(libc::BPF_JEQ, architecture, 0, 9),
+        load(offset_of!(libc::seccomp_data, nr)),
+        test(libc::BPF_JGE, X32, 7, 0),
+        // Its flags are in memory, where a filter cannot look. The C library then uses clone().
+        is_call(libc::SYS_clone3, 7, 0),
+        is_call(libc::SYS_unshare, 5, 0),
+        is_call(libc::SYS_setns, 4, 0),
+        is_call(libc::SYS_clone, 0, 2),
+        // The lower half of the flags.
+        load(offset_of!(libc::seccomp_data, args)),
+        test(libc::BPF_JSET, NEW as u32, 1, 0),
+        end(libc::SECCOMP_RET_ALLOW),
+        error(libc::EPERM),
+        error(libc::ENOSYS),
+    ];
+    let program = libc::sock_fprog {
+        len: filter.len() as u16,
+        filter: filter.as_mut_ptr(),
+    };
+    // SAFETY: the kernel copies the filter during the call, which changes nothing else.
+    #[allow(unsafe_code)]
+    unsafe {
+        libc::prctl(
+            libc::PR_SET_SECCOMP,
+            libc::SECCOMP_MODE_FILTER as libc::c_ulong,
+            &raw const program,
+            0,
+            0,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each would fail in another way, or not at all, without the filter.
+    #[test]
+    #[allow(unsafe_code)]
+    fn there_are_no_new_namespaces() {
+        if ARCHITECTURE.is_none() {
+            return;
+        }
+        let error = |result: libc::c_long| {
+            assert_eq!(result, -1);
+            io::Error::last_os_error().raw_os_error().unwrap()
+        };
+        // A filter counts for one thread and those that it starts.
+        std::thread::spawn(move || {
+            set_no_new_privs(true).unwrap();
+            forbid_namespaces();
+            // SAFETY: none of these calls does anything, because their arguments are not valid.
+            unsafe {
+                assert_eq!(error(libc::unshare(0).into()), libc::EPERM);
+                assert_eq!(error(libc::setns(-1, 0).into()), libc::EPERM);
+                let nothing = std::ptr::null::<libc::c_void>();
+                assert_eq!(
+                    error(libc::syscall(libc::SYS_clone3, nothing, 0_usize)),
+                    libc::ENOSYS
+                );
+                for flag in [
+                    libc::CLONE_NEWNS,
+                    libc::CLONE_NEWCGROUP,
+                    libc::CLONE_NEWUTS,
+                    libc::CLONE_NEWIPC,
+                    libc::CLONE_NEWUSER,
+                    libc::CLONE_NEWPID,
+                    libc::CLONE_NEWNET,
+                ] {
+                    // A thread has to share its memory, so this is EINVAL without the filter.
+                    let flags = (flag | libc::CLONE_THREAD) as libc::c_ulong;
+                    let clone =
+                        libc::syscall(libc::SYS_clone, flags, nothing, nothing, nothing, nothing);
+                    assert_eq!(error(clone), libc::EPERM, "{flag:x}");
+                }
+            }
+            assert_eq!(std::thread::spawn(|| 7).join().unwrap(), 7);
+        })
+        .join()
+        .unwrap();
+    }
 }

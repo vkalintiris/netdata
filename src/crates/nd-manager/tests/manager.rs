@@ -26,6 +26,8 @@ mod registry;
 mod releases;
 #[path = "manager/service.rs"]
 mod service;
+#[path = "manager/stuck.rs"]
+mod stuck;
 #[path = "manager/system.rs"]
 mod system;
 #[path = "manager/trace.rs"]
@@ -75,6 +77,7 @@ fn package() -> Result<Package, String> {
         keys: KeyRing::new(&[(&text("fingerprint"), &text("key"))]).unwrap(),
         timing: Timing {
             pause: time("pause"),
+            restart: time("restart"),
             ask: time("ask"),
             answer: time("answer"),
             silence: time("silence"),
@@ -90,6 +93,7 @@ fn package() -> Result<Package, String> {
             longest_first_retry: time("longest_first_retry"),
             spread: time("spread"),
             held: time("held"),
+            save: time("save"),
         },
         manager: program("manager"),
         downloader: program("downloader"),
@@ -104,6 +108,7 @@ fn driver(words: &[String]) {
         commands::TESTS,
         service::TESTS,
         downloads::TESTS,
+        stuck::TESTS,
         crashes::TESTS,
     ]
     .concat();

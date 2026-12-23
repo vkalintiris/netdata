@@ -12,6 +12,7 @@ use super::trace::KILLED;
 use serde_json::{Value, json};
 use std::ffi::CStr;
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -26,6 +27,15 @@ pub const TESTS: &[Test] = &[
     ("rules_come_before_archives", rules_come_before_archives),
     ("bad_sources_are_left_out", bad_sources_are_left_out),
     ("downloads_are_resumed", downloads_are_resumed),
+    ("archives_that_are_right_stay", archives_that_are_right_stay),
+    (
+        "old_archives_do_not_take_the_room",
+        old_archives_do_not_take_the_room,
+    ),
+    (
+        "a_damaged_layout_is_made_again",
+        a_damaged_layout_is_made_again,
+    ),
     ("a_disk_fills_up", a_disk_fills_up),
     ("the_downloader_has_its_user", the_downloader_has_its_user),
     (
@@ -36,6 +46,10 @@ pub const TESTS: &[Test] = &[
     ("withheld_updates_are_told", withheld_updates_are_told),
     ("files_of_the_configuration", files_of_the_configuration),
     ("a_first_release_is_awaited", a_first_release_is_awaited),
+    (
+        "the_service_ends_what_escaped",
+        the_service_ends_what_escaped,
+    ),
     ("commands_go_first", commands_go_first),
     ("the_service_updates", the_service_updates),
     ("what_needs_an_answer_waits", what_needs_an_answer_waits),
@@ -394,6 +408,126 @@ fn downloads_are_resumed() {
     nd(&["verify"]).is(0, &[]);
 }
 
+fn archives_that_are_right_stay() {
+    // Each attempt to install this one fails, but it is downloaded only once.
+    let registry = Registry::with("unusable");
+    for turn in 0..3 {
+        nd(&["update"]).is(1, &["component apps: ", "more than the 1 entries"]);
+        assert_eq!(blobs().len(), 3);
+        let requests = registry.archives("unusable").len();
+        assert_eq!(requests, if turn == 0 { 3 } else { 0 });
+    }
+
+    // Those that something damages after the downloader has checked them do not stay.
+    let archives = archives_of("bigger");
+    let big = &archives[archives.len() - 1];
+    for removed in [false, true] {
+        reset();
+        registry.configure("");
+        registry.publish("stable", "bigger");
+        let last = big.clone();
+        registry.judge(move |request| {
+            if request.path.ends_with(&last) {
+                for digest in blobs().iter().filter(|digest| **digest != last) {
+                    let path = downloaded(digest);
+                    match removed {
+                        true => fs::remove_file(path).unwrap(),
+                        false => {
+                            let size = fs::metadata(&path).unwrap().len();
+                            fs::write(path, vec![7; size as usize]).unwrap();
+                        }
+                    }
+                }
+            }
+            Fate::Answer
+        });
+        let text = if removed { "agent" } else { "is damaged" };
+        nd(&["update"]).is(1, &[text]);
+        assert_eq!(blobs(), [big.as_str()], "{removed}");
+        registry.be_good();
+        registry.log();
+        nd(&["update"]).is(0, &["v2.14.2 is active"]);
+        let requests = registry.archives("bigger");
+        assert_eq!(requests.len(), 2, "{requests:?}");
+        assert!(requests.iter().all(|r| !r.path.ends_with(big)));
+        clean();
+    }
+}
+
+fn downloaded(digest: &str) -> std::path::PathBuf {
+    let dir = Path::new(STATE).join("downloads/blobs/sha256");
+    dir.join(&digest["sha256:".len()..])
+}
+
+/// Leaves so many bytes of an archive behind.
+fn interrupt(registry: &Registry, archive: &str, size: usize) {
+    let archive = archive.to_owned();
+    registry.judge(move |request| match request.path.ends_with(&archive) {
+        true if request.from == 0 => Fate::Cut(size),
+        true => Fate::Status(404),
+        false => Fate::Answer,
+    });
+    nd(&["update"]).is(1, &["no source could deliver"]);
+    assert_ne!(blobs(), [""; 0]);
+    registry.be_good();
+}
+
+fn old_archives_do_not_take_the_room() {
+    let registry = Registry::with("bigger");
+    // How much room the release needs without any.
+    let step = BIG as u64 / 8;
+    let enough = (0..).map(|n| (64 << 20) + n * step).find(|left| {
+        reset();
+        registry.configure("");
+        // Something like the directories of an interrupted download is there in both cases.
+        nd(&["check"]).is(0, &[]);
+        fill_disk_until(*left);
+        nd(&["update"]).code == 0
+    });
+    reset();
+    registry.configure("");
+    registry.publish("stable", "big");
+    interrupt(&registry, archives_of("big").last().unwrap(), BIG / 2);
+    registry.publish("stable", "bigger");
+    fill_disk_until(enough.unwrap() - step * 2);
+    nd(&["update"]).is(0, &["v2.14.2 is active"]);
+
+    // If there is not enough room without them either, somebody else can use it.
+    for command in [&["update"][..], &["add", "manual"]] {
+        reset();
+        registry.configure("");
+        update("r1").is(0, &[]);
+        registry.publish("stable", "r2");
+        interrupt(&registry, &archives_of("r2")[0], 100);
+        fill_disk();
+        nd(command).is(1, &["Make room"]);
+        assert_eq!(blobs(), [""; 0], "{command:?}");
+    }
+}
+
+fn a_damaged_layout_is_made_again() {
+    let registry = Registry::with("r1");
+    nd(&["update"]).is(0, &[]);
+    nd(&["remove", "apps"]).is(0, &[]);
+    registry.publish("stable", "r2");
+    let marker = |dir: &str| Path::new(STATE).join(dir).join("oci-layout");
+    let content = fs::read(marker("downloads")).unwrap();
+    let damage = || {
+        for dir in ["downloads", "empty-layout"] {
+            fs::write(marker(dir), vec![0; content.len()]).unwrap();
+        }
+    };
+    damage();
+    nd(&["repair"]).is(0, &["v2.14.0 is active"]);
+    for dir in ["downloads", "empty-layout"] {
+        assert_eq!(fs::read(marker(dir)).unwrap(), content, "{dir}");
+    }
+    // Nobody has to know that.
+    damage();
+    nd(&["update"]).is(0, &["v2.14.1 is active"]);
+    nd(&["add", "apps"]).is(0, &[]);
+}
+
 /// Somebody else needs the room that was there.
 fn a_disk_fills_up() {
     let registry = Registry::with("bigger");
@@ -487,6 +621,24 @@ fn nothing_of_a_downloader_stays() {
         wait_for("their end", || processes_of(FETCH).is_empty());
     }
     clean();
+
+    // While there are some, nothing is installed. This command has no right to kill them.
+    registry.publish("stable", "r3");
+    let mut command = part(&["nd-manager", "update"]);
+    // SAFETY: prctl() may be called between fork and exec.
+    unsafe {
+        std::os::unix::process::CommandExt::pre_exec(&mut command, || {
+            const CAP_KILL: libc::c_ulong = 5;
+            match libc::prctl(libc::PR_CAPBSET_DROP, CAP_KILL, 0, 0, 0) {
+                0 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
+            }
+        })
+    };
+    finish(command).is(1, &["do not end", "Nothing was installed"]);
+    assert_eq!(active(), "v2.14.1");
+    end_downloaders();
+    wait_for("their end", || processes_of(FETCH).is_empty());
 }
 
 /// Without this capability nobody can tell to which container a process belongs.
@@ -527,12 +679,19 @@ fn special_namespaces() {
     // systemd gives the service a view of its own of the same files.
     let ours = [start(libc::CLONE_NEWNS, None), start(0, None)];
     wait_for("the processes", || processes_of(FETCH).len() == 3);
-    let _registry = Registry::with("r1");
+    let registry = Registry::with("r1");
     programs(
         &["/proc/self/exe", "nd-manager"],
         &["/proc/self/exe", "hostile"],
     );
+    let (send, seen) = mpsc::channel();
+    registry.judge(move |_| {
+        send.send(processes_of(FETCH).len()).unwrap();
+        Fate::Answer
+    });
     nd(&["update"]).is(0, &["v2.14.0 is active"]);
+    // Ours are gone before the first request. There are the downloader, its two, and the one of the container.
+    assert_eq!(seen.try_iter().next(), Some(4));
     assert_eq!(processes_of(FETCH), [other]);
     assert!(ours.into_iter().all(ended));
     // SAFETY: it is a child that was not waited for.
@@ -559,6 +718,22 @@ fn downloads_of_two_commands() {
     update("r1").is(0, &[]);
     registry.be_good();
     first.join().unwrap().is(0, &[]);
+
+    // What another command changes during a download counts.
+    assert_eq!(
+        status()["components"]["installed"],
+        json!(["agent", "apps"])
+    );
+    registry.publish("stable", "r2");
+    let archive = archives_of("r2")[0].clone();
+    registry.judge(move |request| {
+        if request.path.ends_with(&archive) {
+            nd(&["remove", "apps"]).is(0, &["Goes away: apps"]);
+        }
+        Fate::Answer
+    });
+    nd(&["update"]).is(0, &["v2.14.1 is active"]);
+    assert_eq!(status()["components"]["installed"], json!(["agent"]));
 }
 
 fn withheld_updates_are_told() {
@@ -631,6 +806,19 @@ fn a_first_release_is_awaited() {
     });
     let failures = record("checks.json")["failures"].as_u64().unwrap();
     assert!(failures < 8, "{failures}");
+    // Nothing is left of those that have ended.
+    let zombies = || {
+        let entries = fs::read_dir("/proc").unwrap().flatten();
+        let stats = entries.filter_map(|e| fs::read_to_string(e.path().join("stat")).ok());
+        let parent = format!(" Z {} ", service.0.id());
+        stats.filter(|stat| stat.contains(&parent)).count()
+    };
+    wait_for("no dead children", || zombies() == 0);
+    // Whatever the umask is. The group of the service is that of the Agent.
+    for dir in ["downloads", "downloads/blobs", "downloads/blobs/sha256"] {
+        let mode = fs::metadata(Path::new(STATE).join(dir)).unwrap().mode();
+        assert_eq!(mode & 0o777, 0o700, "{dir}");
+    }
     // Each pause is about twice as long as the last.
     let wait = record("schedule.json")["wait"].clone();
     let millis =
@@ -654,6 +842,78 @@ fn a_first_release_is_awaited() {
     assert_eq!(status()["check"]["failures"], 0);
     service.stop();
     clean();
+}
+
+/// An update that is stopped cannot end what its downloader left, and the next one would not find it.
+fn the_service_ends_what_escaped() {
+    use std::os::unix::process::CommandExt;
+    // A process of the downloader's user, as a child of this process or of the one that comes from the command.
+    let wait = || {
+        // SAFETY: this runs between fork and exec or in a process with one thread, and only makes system calls.
+        unsafe {
+            let child = libc::fork();
+            if child == 0 {
+                // One tells whoever waits for the exec that it has happened.
+                for fd in 3..100 {
+                    libc::close(fd);
+                }
+                libc::setresuid(FETCH, FETCH, FETCH);
+                loop {
+                    libc::pause();
+                }
+            }
+            child
+        }
+    };
+    if can_trace() {
+        // Then every update finds all of them.
+        return;
+    }
+    let registry = Registry::with("r1");
+    let (send, asked) = mpsc::channel();
+    registry.judge(move |_| {
+        let _ = send.send(processes_of(FETCH).len());
+        Fate::Stall(0)
+    });
+    programs(
+        &["/proc/self/exe", "nd-manager"],
+        &["/proc/self/exe", "hostile"],
+    );
+    let mut command = part(&["nd-manager", "run", "-D"]);
+    // SAFETY: as above.
+    unsafe {
+        command.pre_exec(move || {
+            wait();
+            Ok(())
+        })
+    };
+    // This one belongs to somebody else, as far as the service can tell.
+    let other = wait();
+    let service = Service::of(command);
+    // Its own was gone before: there are the downloader, its two, and the other one.
+    let found = asked.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert_eq!(found, 4);
+    wait_for("the update", || status()["updates"]["running"] == true);
+    update("r2").is(0, &["Stopping", "v2.14.1 runs"]);
+    wait_for("the end of what escaped", || processes_of(FETCH) == [other]);
+    service.stop();
+
+    // Nor does the end of the service leave any.
+    reset();
+    registry.configure("");
+    programs(
+        &["/proc/self/exe", "nd-manager"],
+        &["/proc/self/exe", "hostile"],
+    );
+    let service = Service::start();
+    wait_for("the downloader", || processes_of(FETCH).len() == 4);
+    service.stop();
+    assert_eq!(processes_of(FETCH), [other]);
+    // SAFETY: it is a child that was not waited for.
+    unsafe {
+        libc::kill(other, libc::SIGKILL);
+        libc::waitpid(other, std::ptr::null_mut(), 0);
+    }
 }
 
 fn commands_go_first() {
@@ -914,6 +1174,35 @@ fn restarts_do_not_hammer() {
         stop(service, turn % 2 == 0);
     }
     assert_eq!(registry.log().len(), 1);
+
+    // A system that loses power each day gets its updates too.
+    times(&[("look", 100), ("save", 200)]);
+    let mut schedule = record("schedule.json");
+    schedule["wait"] = json!({"secs": 3, "nanos": 0});
+    schedule["waited"] = json!({"secs": 0, "nanos": 0});
+    // The time without a system does not count here.
+    let restart = |mut schedule: Value| {
+        schedule["counted"] = Value::Null;
+        fs::write(Path::new(STATE).join("schedule.json"), schedule.to_string()).unwrap();
+    };
+    restart(schedule);
+    registry.be_good();
+    for _ in 0..5 {
+        let service = Service::with("v2.14.0");
+        std::thread::sleep(Duration::from_millis(1000));
+        drop(service);
+        restart(record("schedule.json"));
+    }
+    assert_ne!(registry.log().len(), 0);
+    // After a look without an error, the next one is about a day later.
+    let mut schedule = record("schedule.json");
+    schedule["wait"] = json!({"secs": 0, "nanos": 0});
+    restart(schedule);
+    let service = Service::with("v2.14.0");
+    wait_for("the success", || record("schedule.json")["failures"] == 0);
+    let wait = record("schedule.json")["wait"]["secs"].as_u64().unwrap();
+    assert!((43_200..=129_600).contains(&wait), "{wait}");
+    service.stop();
 }
 
 fn updates_can_be_off() {
@@ -947,7 +1236,7 @@ fn updates_can_be_off() {
 }
 
 /// Days that are not today, nor yesterday or tomorrow.
-fn closed() -> String {
+pub fn closed() -> String {
     // SAFETY: tm is plain data the call fills in.
     let today = unsafe {
         let mut now: libc::tm = std::mem::zeroed();
@@ -978,10 +1267,25 @@ fn windows_are_kept() {
     // It opened, and closed before the download was finished.
     nd(&["update", "--unattended"]).is(0, &["v2.14.1 was downloaded", "opens again"]);
     assert_eq!(registry.archives("r2").len(), 1);
+    let kept = blobs();
+    assert_ne!(kept, [""; 0]);
+    // A mere look does not know about the window.
+    nd(&["check"]).is(0, &["v2.14.1 is available"]);
     assert_eq!(status()["waits"]["reason"], "window");
+    assert_eq!(blobs(), kept);
     assert_eq!(active(), "v2.14.0");
-    assert_ne!(blobs(), [""; 0]);
+    // Others have the same window, so an update does not start at once.
+    change_times(&[("spread", 3_600_000)]);
+    service.stop();
+    registry.log();
     registry.configure("window: {days: [sun, mon, tue, wed, thu, fri, sat]}");
+    let service = Service::with("v2.14.0");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(registry.log().len(), 0);
+    nd(&["status"]).is(0, &["the next one is due"]);
+    service.stop();
+    change_times(&[("spread", 200)]);
+    let service = Service::with("v2.14.0");
     runs("v2.14.1");
     // All of it was here, and is only checked.
     let size = |r: &super::registry::Request| r.from;

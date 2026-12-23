@@ -5,11 +5,13 @@
 //! A process can leave its session, and then outlives the kill of its program's process group. When its parent is gone
 //! it becomes a child of the manager, because the manager is the subreaper of everything it starts.
 
+use crate::service_lock::signal;
 use crate::sys::{check, prctl};
 use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
+use std::time::{Duration, Instant};
 
 pub fn adopt_orphans() -> io::Result<()> {
     check(prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0)).map(|_| ())
@@ -90,10 +92,10 @@ fn has_ended(status: &str) -> bool {
     field(status, "State").is_some_and(|s| s.starts_with('Z') || s.starts_with('X'))
 }
 
-/// Every process that runs as this user and has to do with this one: its children, and all that see the same files.
+/// Kills every process that runs as this user and has to do with this one: its children, and all that see the same files.
 /// Others may only have a user with the same number, in a container. The root directory tells them apart, because the
-/// service has a mount namespace of its own on many systems.
-pub fn processes_of(uid: libc::uid_t) -> Vec<libc::pid_t> {
+/// service has a mount namespace of its own on many systems. Returns those that do not end within the time.
+pub fn end_processes_of(uid: libc::uid_t, time: Duration) -> Vec<libc::pid_t> {
     let own = std::process::id().to_string();
     let namespace = |pid: &str| fs::read_link(format!("/proc/{pid}/ns/mnt")).ok();
     let root = |pid: &str| {
@@ -104,13 +106,45 @@ pub fn processes_of(uid: libc::uid_t) -> Vec<libc::pid_t> {
     let sees_our_files = |pid: &str| {
         ours.0.is_some() && namespace(pid) == ours.0 || ours.1.is_some() && root(pid) == ours.1
     };
-    all_processes()
-        .filter(|pid| runs_as(*pid, uid))
-        .filter(|pid| {
-            status(*pid).is_some_and(|s| field(&s, "PPid") == Some(&own))
-                || sees_our_files(&pid.to_string())
-        })
-        .collect()
+    let is_ours = |pid| {
+        runs_as(pid, uid)
+            && (status(pid).is_some_and(|s| field(&s, "PPid") == Some(&own))
+                || sees_our_files(&pid.to_string()))
+    };
+    // Meanwhile a number can belong to a process of somebody else.
+    let kill = |pid| signal(pid, libc::SIGKILL, || Ok(is_ours(pid)));
+    end(
+        || all_processes().filter(|pid| is_ours(*pid)).collect(),
+        kill,
+        time,
+    )
+}
+
+/// The same for only the children of this process, wherever they are. It must not collect any meanwhile.
+pub fn end_children_of(uid: libc::uid_t, time: Duration) -> Vec<libc::pid_t> {
+    let find = || children().into_iter().filter(|pid| runs_as(*pid, uid));
+    // SAFETY: kill() has no memory effects.
+    let kill = |pid| check(unsafe { libc::kill(pid, libc::SIGKILL) });
+    end(|| find().collect(), kill, time)
+}
+
+/// Each process makes its own children ours when it goes, so there may be others then.
+fn end<T>(
+    find: impl Fn() -> Vec<libc::pid_t>,
+    kill: impl Fn(libc::pid_t) -> io::Result<T>,
+    time: Duration,
+) -> Vec<libc::pid_t> {
+    let give_up_at = Instant::now() + time;
+    loop {
+        let left = find();
+        if left.is_empty() || Instant::now() >= give_up_at {
+            return left;
+        }
+        for pid in left {
+            let _ = kill(pid);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 fn ours(status: &str, manager_limit: u64) -> bool {

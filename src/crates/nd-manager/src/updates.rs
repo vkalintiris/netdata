@@ -8,12 +8,13 @@
 use crate::checks::Checks;
 use crate::configuration::{Configuration, LocalTime};
 use crate::installation::Installation;
+use crate::orphans::end_children_of;
 use crate::package::Program;
 use crate::run::duration;
-use crate::schedule::{Clock, Schedule, chance};
+use crate::schedule::{Clock, Need, Schedule, chance};
 use crate::status::Updater;
 use crate::sys::check;
-use crate::{files, log};
+use crate::{files, log, setup};
 use std::io;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
@@ -21,9 +22,6 @@ use std::time::{Duration, Instant};
 
 /// The arguments of the command that the service runs.
 pub const UNATTENDED: [&str; 2] = ["update", "--unattended"];
-
-/// How often the time that has passed is saved. After a crash, the time since then counts again.
-const SAVE: Duration = Duration::from_secs(3600);
 
 /// How long an update may take to end after it was asked to.
 const STOP: Duration = Duration::from_secs(5);
@@ -68,12 +66,17 @@ impl Updates {
         self.job.as_ref().map(|job| &job.process)
     }
 
-    /// Does what is due. `first` tells whether there is no release yet, or None if this is no time for an update. A new
-    /// process is given to `spare`. Returns when to call this again, if no child ends before.
+    /// Whether an update runs, or waits only for its time in the window that is open now.
+    pub fn is_near(&self) -> bool {
+        self.job.is_some() || self.start_at.is_some()
+    }
+
+    /// Does what is due. `need` is None if this is no time for an update. A new process is given to `spare`. Returns when
+    /// to call this again, if no child ends before.
     pub fn tend(
         &mut self,
         installation: &Installation,
-        first: Option<bool>,
+        need: Option<Need>,
         spare: impl FnOnce(libc::pid_t),
         now: Instant,
     ) -> Instant {
@@ -102,10 +105,11 @@ impl Updates {
         }
         let mut start_at = None;
         if let Some(configuration) = configuration
-            && let Some(first) = first
+            && let Some(need) = need
         {
-            self.schedule.is_first(first, timing, chance());
-            let window = configuration.window.filter(|_| !first);
+            self.schedule.needs(need, timing, chance());
+            // Nobody waits for days for a first release.
+            let window = configuration.window.filter(|_| need != Need::First);
             start_at = match self.schedule.left() {
                 Duration::ZERO => match window {
                     None => Some(now),
@@ -123,7 +127,7 @@ impl Updates {
             };
         }
         self.start_at = start_at;
-        if now.duration_since(self.saved) >= SAVE {
+        if now.duration_since(self.saved) >= timing.save {
             self.save(installation);
         }
         if let Some(at) = start_at {
@@ -144,6 +148,7 @@ impl Updates {
         if !self.save(installation) {
             return;
         }
+        end_downloaders();
         let number = checks(installation).number;
         match spawn(&installation.package.manager) {
             Ok(pid) => {
@@ -155,6 +160,7 @@ impl Updates {
     }
 
     fn ended(&mut self, installation: &Installation, job: &Job) {
+        end_downloaders();
         let checks = checks(installation);
         let error = match checks.last {
             Some(last) if checks.number != job.number => last.error,
@@ -195,9 +201,22 @@ impl Updates {
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
+            end_downloaders();
         }
         self.schedule.count(Clock::now(), self.problem.is_none());
         self.save(installation);
+    }
+}
+
+/// Ends what the downloader of an update left behind. The update does that too, but only this process is sure to find
+/// everything once it has ended: somebody who took the downloader over can hide from it in namespaces of their own.
+fn end_downloaders() {
+    let Ok(user) = setup::downloader() else {
+        return;
+    };
+    let left = end_children_of(user.uid, STOP);
+    if !left.is_empty() {
+        log(&format!("processes of the downloader do not end: {left:?}"));
     }
 }
 

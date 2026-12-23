@@ -13,6 +13,7 @@ workspace = true
 [dependencies]
 base64 = "0.23"
 httpdate = "1"
+libc = { workspace = true }
 nd-release = { path = "../nd-release" }
 oci-spec = { version = "0.10", default-features = false, features = ["image"] }
 percent-encoding = "2.3"
@@ -28,7 +29,6 @@ thiserror = { workspace = true }
 ureq = { version = "3.5.2", default-features = false, features = ["rustls-no-provider"] }
 
 [dev-dependencies]
-libc = { workspace = true }
 nd-release = { path = "../nd-release", features = ["builder"] }
 pgp = { version = "0.23", default-features = false }
 proptest = { workspace = true }

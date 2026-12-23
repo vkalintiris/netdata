@@ -23,7 +23,7 @@ impl Digest {
     }
 
     /// Reads to the end.
-    pub(crate) fn of_reader(mut data: impl Read) -> io::Result<Self> {
+    pub fn of_reader(mut data: impl Read) -> io::Result<Self> {
         let mut hasher = Sha256::new();
         let mut buf = vec![0; 128 * 1024];
         loop {

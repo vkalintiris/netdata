@@ -145,6 +145,32 @@ fn without_a_way_back_failures_are_accepted() {
 }
 
 #[test]
+fn only_a_newer_release_helps_a_stuck_one() {
+    // With one to return to.
+    let (_, mut history) = updated();
+    for _ in 0..3 {
+        history.ended("a".into(), true);
+        assert!(!history.is_stuck());
+    }
+    // That one cannot be activated, or fails in the same way.
+    let mut closed = history.clone();
+    closed.no_way_back();
+    assert!(closed.is_stuck());
+    history.before.as_mut().unwrap().failures = 2;
+    assert!(history.is_stuck());
+
+    // One accident proves nothing, also after the trial.
+    let (_, mut history) = updated();
+    history.passed();
+    history.ended("a".into(), true);
+    assert!(!history.is_stuck());
+    history.ended("b".into(), true);
+    assert!(history.is_stuck());
+    history.passed();
+    assert!(!history.is_stuck());
+}
+
+#[test]
 fn a_release_that_is_chosen_again_begins_anew() {
     let (mut changes, mut history) = updated();
     history.ended("a".into(), false);

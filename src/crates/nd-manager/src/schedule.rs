@@ -30,9 +30,20 @@ pub struct Schedule {
     wait: Duration,
     /// How many attempts failed since the last that did not.
     failures: u32,
-    /// Whether this is about a system without a release. None before the first look.
-    first: Option<bool>,
+    /// None before the first look.
+    need: Option<Need>,
     held: Option<Held>,
+}
+
+/// How much a system needs another release.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Need {
+    /// It has none.
+    First,
+    /// The one that it has keeps failing: see [`crate::history::History::is_stuck`].
+    Fix,
+    Newer,
 }
 
 /// A release that is held back because it failed.
@@ -142,19 +153,28 @@ impl Schedule {
         Some(pause.saturating_sub(waited.unwrap_or_default()))
     }
 
-    /// To be told before [`Schedule::left`] whether there is a release.
-    pub fn is_first(&mut self, first: bool, timing: &Timing, chance: f64) {
-        if self.first == Some(first) {
+    /// To be told before [`Schedule::left`].
+    pub fn needs(&mut self, need: Need, timing: &Timing, chance: f64) {
+        let before = self.need.replace(need);
+        if before == Some(need) {
             return;
         }
-        self.first = Some(first);
-        self.failures = 0;
+        match (before, need) {
+            // It may fail again soon, so the next attempt and the pauses stay as they are.
+            (Some(Need::Fix), Need::Newer) => return,
+            (Some(Need::Newer), Need::Fix) => {
+                self.wait = self.left().min(self.pause(timing, chance));
+            }
+            _ => {
+                self.failures = 0;
+                self.wait = match need {
+                    Need::First => Duration::ZERO,
+                    Need::Fix => self.pause(timing, chance),
+                    Need::Newer => timing.period.mul_f64(chance),
+                };
+            }
+        }
         self.waited = Duration::ZERO;
-        self.wait = if first {
-            Duration::ZERO
-        } else {
-            timing.period.mul_f64(chance)
-        };
     }
 
     /// How long until the next attempt.
@@ -162,21 +182,29 @@ impl Schedule {
         self.wait.saturating_sub(self.waited)
     }
 
-    /// Before an attempt. Until something else is known, it has failed.
-    pub fn attempt(&mut self, timing: &Timing, chance: f64) {
-        let (shortest, longest) = match self.first {
-            Some(true) => (timing.first_retry, timing.longest_first_retry),
+    /// After an attempt that failed.
+    fn pause(&self, timing: &Timing, chance: f64) -> Duration {
+        let (shortest, longest) = match self.need {
+            Some(Need::First) => (timing.first_retry, timing.longest_first_retry),
             _ => (timing.retry, timing.period),
         };
         let pause = shortest.saturating_mul(2_u32.saturating_pow(self.failures));
+        pause.min(longest).mul_f64(0.5 + chance)
+    }
+
+    /// Before an attempt. Until something else is known, it has failed.
+    pub fn attempt(&mut self, timing: &Timing, chance: f64) {
+        self.wait = self.pause(timing, chance);
         self.failures = self.failures.saturating_add(1);
         self.waited = Duration::ZERO;
-        self.wait = pause.min(longest).mul_f64(0.5 + chance);
     }
 
     pub fn succeeded(&mut self, timing: &Timing, chance: f64) {
-        self.failures = 0;
-        self.wait = timing.period.mul_f64(0.5 + chance);
+        // As long as the release fails, a look that finds no other one has not helped.
+        if self.need != Some(Need::Fix) {
+            self.failures = 0;
+            self.wait = timing.period.mul_f64(0.5 + chance);
+        }
     }
 
     /// The time until the next attempt, for whoever only reads the record.
@@ -206,7 +234,7 @@ mod tests {
         let mut schedule = Schedule::default();
         let timing = Timing::default();
         schedule.count(now, true);
-        schedule.is_first(false, &timing, 0.5);
+        schedule.needs(Need::Newer, &timing, 0.5);
         schedule.attempt(&timing, 0.5);
         schedule.succeeded(&timing, 0.5);
         assert_eq!(schedule.left(), DAY);
@@ -256,13 +284,13 @@ mod tests {
     #[test]
     fn pauses_grow_and_end() {
         let timing = Timing::default();
-        for (first, shortest, longest) in [
-            (true, timing.first_retry, timing.longest_first_retry),
-            (false, timing.retry, timing.period),
+        for (need, shortest, longest) in [
+            (Need::First, timing.first_retry, timing.longest_first_retry),
+            (Need::Newer, timing.retry, timing.period),
         ] {
             let mut schedule = Schedule::default();
-            schedule.is_first(first, &timing, 0.5);
-            assert_eq!(schedule.left() == Duration::ZERO, first);
+            schedule.needs(need, &timing, 0.5);
+            assert_eq!(schedule.left() == Duration::ZERO, need == Need::First);
             let mut expected = shortest;
             for _ in 0..100 {
                 schedule.attempt(&timing, 0.5);
@@ -288,14 +316,53 @@ mod tests {
     fn a_release_that_came_or_went_starts_anew() {
         let timing = Timing::default();
         let mut schedule = schedule(clock("a", HOUR, YEAR));
-        schedule.is_first(true, &timing, 0.5);
+        schedule.needs(Need::First, &timing, 0.5);
         assert_eq!(schedule.left(), Duration::ZERO);
         schedule.attempt(&timing, 0.5);
-        schedule.is_first(true, &timing, 0.5);
+        schedule.needs(Need::First, &timing, 0.5);
         assert_eq!(schedule.left(), timing.first_retry);
         // Installed by an administrator: this system waits for its own time.
-        schedule.is_first(false, &timing, 0.25);
+        schedule.needs(Need::Newer, &timing, 0.25);
         assert_eq!(schedule.left(), DAY / 4);
+    }
+
+    #[test]
+    fn a_release_that_fails_makes_the_next_one_urgent() {
+        let timing = Timing::default();
+        // Of a release that an administrator installed, too.
+        for mut schedule in [schedule(clock("a", HOUR, YEAR)), Schedule::default()] {
+            schedule.count(clock("a", HOUR, YEAR), true);
+            schedule.needs(Need::Fix, &timing, 0.25);
+            assert_eq!(schedule.left(), timing.retry.mul_f64(0.75));
+            // That there is nothing newer yet does not help.
+            let mut expected = timing.retry;
+            for _ in 0..20 {
+                schedule.attempt(&timing, 0.5);
+                schedule.succeeded(&timing, 0.5);
+                assert_eq!(schedule.left(), expected);
+                expected = (expected * 2).min(timing.period);
+            }
+        }
+
+        // It works for a while, now and then. That neither delays the attempts nor adds any.
+        let mut schedule = schedule(clock("a", HOUR, YEAR));
+        schedule.needs(Need::Fix, &timing, 0.5);
+        for minutes in 1..30 {
+            let need = [Need::Newer, Need::Fix][minutes as usize % 2];
+            schedule.needs(need, &timing, 0.5);
+            schedule.count(clock("a", HOUR + HOUR / 60 * minutes, YEAR), true);
+            assert_eq!(schedule.left(), HOUR / 60 * (30 - minutes));
+        }
+        schedule.attempt(&timing, 0.5);
+        schedule.attempt(&timing, 0.5);
+        schedule.needs(Need::Newer, &timing, 0.5);
+        schedule.needs(Need::Fix, &timing, 0.5);
+        assert_eq!(schedule.left(), timing.retry * 2);
+        // After a look without an error, all is as usual.
+        schedule.needs(Need::Newer, &timing, 0.5);
+        schedule.attempt(&timing, 0.5);
+        schedule.succeeded(&timing, 0.5);
+        assert_eq!(schedule.left(), DAY);
     }
 
     #[test]

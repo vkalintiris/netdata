@@ -2,7 +2,7 @@
 
 //! What the commands do and refuse, most of it without a service.
 
-use super::registry::configure_nowhere;
+use super::registry::{Registry, configure_nowhere};
 use super::releases::{layout, tar};
 use super::system::*;
 use super::{HOME, Test};
@@ -36,6 +36,10 @@ pub const TESTS: &[Test] = &[
     (
         "a_lost_choice_does_not_go_back",
         a_lost_choice_does_not_go_back,
+    ),
+    (
+        "a_lost_choice_is_no_new_system",
+        a_lost_choice_is_no_new_system,
     ),
     ("losses_and_news_are_told", losses_and_news_are_told),
     ("a_rollback_returns_and_holds", a_rollback_returns_and_holds),
@@ -311,6 +315,21 @@ fn a_lost_choice_does_not_go_back() {
     update("r2").is(3, &["older than v2.14.2", "rollback VERSION"]);
     assert_eq!(active(), "");
     update("r3").is(0, &[]);
+}
+
+/// Neither does it bring a new major version that nobody wanted.
+fn a_lost_choice_is_no_new_system() {
+    let _registry = Registry::with("major");
+    update("r1").is(0, &[]);
+    let store = Path::new(STATE).join("store");
+    fs::remove_file(store.join("current")).unwrap();
+    fs::write(store.join("state.json"), "{").unwrap();
+    nd(&["repair"]).is(1, &["nobody can tell"]);
+    nd(&["update", "--unattended"]).is(0, &["new major version", "--accept-major"]);
+    assert_eq!(status()["waits"]["reason"], "major");
+    nd(&["update"]).is(3, &["--accept-major"]);
+    assert_eq!(active(), "");
+    nd(&["update", "--accept-major"]).is(0, &["v3.0.0 is active"]);
 }
 
 fn losses_and_news_are_told() {

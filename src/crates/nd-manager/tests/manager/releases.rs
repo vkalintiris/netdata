@@ -120,11 +120,17 @@ const SPECS: &[Spec] = &[
     spec("leaves", "v2.14.1", "leaves"),
     spec("accident", "v2.14.1", "accident"),
     spec("bad", "v2.14.3", "dies"),
+    spec("r4", "v2.14.4", "good"),
+    spec("worse", "v2.14.5", "dies"),
     spec("major", "v3.0.0", "good"),
     spec("nightly", "v2.14.0-5-nightly", "good"),
     Spec {
         oldest_rollback: "v2.14.1",
         ..spec("floor", "v2.14.2", "good")
+    },
+    Spec {
+        oldest_rollback: "v2.14.1",
+        ..spec("floordies", "v2.14.1", "dies")
     },
     Spec {
         minimum_manager: "v2.14.3",
@@ -162,6 +168,10 @@ const SPECS: &[Spec] = &[
     Spec {
         extra: &["apps", "gpu", "manual", "big"],
         ..spec("bigger", "v2.14.2", "good")
+    },
+    Spec {
+        extra: &["apps", "gpu", "manual", "big"],
+        ..spec("unusable", "v2.14.1", "good")
     },
     Spec {
         created: 1_700_000_000,
@@ -241,7 +251,11 @@ fn build(spec: &Spec, key: &SignedSecretKey) {
     let mut component = |name: &str, install: Install, requires: &[&str], tree: &Path| {
         let is_here = name != "elsewhere" && (spec.is_for_us || name != "agent");
         let platform = if is_here { &here } else { &elsewhere };
-        let artifact = builder.component(name, platform, tree).unwrap();
+        let mut artifact = builder.component(name, platform, tree).unwrap();
+        if spec.name == "unusable" && name == "apps" {
+            // Its digest is right, and nobody can unpack it.
+            artifact.entries = 1;
+        }
         let component = Component {
             description: format!("the {name} of the test"),
             install,

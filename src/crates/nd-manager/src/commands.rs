@@ -20,7 +20,7 @@ use crate::run::duration;
 use crate::schedule::{Clock, Schedule};
 use crate::service_lock::{holder, signal, wake};
 use crate::status::{self, Outcomes, Status, Updater, uptime};
-use nd_release::document::{Artifact, Component, Document, Install};
+use nd_release::document::{Component, Document, Install};
 use nd_release::{
     Build, CarriedOver, Channel, DocumentError, Installed, Layout, LayoutError, Platform, Refused,
     Release, ReleaseError, ReleaseId, SelectError, Selection, SignedDocument, Store, StoreError,
@@ -275,6 +275,7 @@ impl<'a> Commands<'a> {
             None => {
                 let mut session = Session::open(self, &configuration)?;
                 let result = session.update(accept, None);
+                session.clear(&result);
                 session.end(&result);
                 result?
             }
@@ -292,6 +293,7 @@ impl<'a> Commands<'a> {
             ..Accept::default()
         };
         let result = session.update(accept, configuration.window.as_ref());
+        session.clear(&result);
         session.end(&result);
         match result {
             Err(Failure {
@@ -371,54 +373,55 @@ impl<'a> Commands<'a> {
                 return Ok((store, change));
             }
             check_executable(&self.installation.places.store()).map_err(Failure::failed)?;
-            let left = |archive: &Artifact| match &*downloads {
-                Some(downloads) => downloads.left(archive),
-                None => archive.size,
+            let Some(downloads) = downloads else {
+                let missing = store.missing(&change.selection, |archive| archive.size);
+                if missing.is_ok_and(|missing| missing.is_empty()) {
+                    return Ok((store, change));
+                }
+                drop(store);
+                // Also if there is no room: an earlier download may take it, or be what is missing.
+                *downloads = Some(Downloads::open(&self.installation, configuration)?.into());
+                continue;
             };
-            let missing = store.missing(&change.selection, left)?;
-            let missing: Vec<_> = missing
-                .into_iter()
-                .map(|(_, archive)| archive)
-                .filter(|a| !downloads.as_ref().is_some_and(|d| d.has(&a.digest)))
-                .collect();
+            downloads.keep_only(&change.selection);
+            let missing = store.missing(&change.selection, |archive| downloads.left(archive));
+            if let Err(StoreError::NoSpace { .. } | StoreError::NoInodes { .. }) = missing {
+                downloads.clear();
+            }
+            let missing = missing?.into_iter().map(|(_, archive)| archive);
+            let missing: Vec<_> = missing.filter(|a| !downloads.has(&a.digest)).collect();
             if missing.is_empty() {
                 return Ok((store, change));
             }
             drop(store);
             say!("Downloading {}", change.release.document().version);
-            let downloads = match downloads {
-                Some(downloads) => downloads,
-                None => {
-                    downloads.insert(Downloads::open(&self.installation, configuration)?.into())
-                }
-            };
             downloads.archives(&missing, *first)?;
         }
     }
 
-    /// Does something with the archives, and then removes those that were downloaded.
+    /// Does something with the archives, and then removes those that were downloaded. After an error, those that are right
+    /// stay: a release that cannot be installed is not downloaded again for each attempt.
     fn with_archives<T>(
         &self,
-        source: &Source,
+        source: &mut Source,
         work: impl FnOnce(&Layout) -> std::result::Result<T, StoreError>,
     ) -> Result<T> {
         check_executable(&self.installation.places.store()).map_err(Failure::failed)?;
         let downloads = match source {
             Source::File(layout) => return Ok(work(layout)?),
-            Source::Registry { downloads, .. } => downloads.as_ref(),
+            Source::Registry { downloads, .. } => downloads.as_mut(),
         };
-        let layout = match downloads {
+        let layout = match &downloads {
             Some(downloads) => downloads.layout()?,
             None => self.no_archives()?,
         };
         let result = work(&layout);
-        // Those that are damaged must not be used again.
-        let is_over = matches!(
-            result,
-            Ok(_) | Err(StoreError::Unpack { .. } | StoreError::Layout { .. })
-        );
-        if let Some(downloads) = downloads.filter(|_| is_over) {
-            downloads.clear();
+        match (downloads, &result) {
+            (Some(downloads), Ok(_)) => downloads.clear(),
+            (Some(downloads), Err(StoreError::Unpack { .. } | StoreError::Layout { .. })) => {
+                downloads.check();
+            }
+            _ => {}
         }
         Ok(result?)
     }
@@ -443,7 +446,7 @@ impl<'a> Commands<'a> {
 
     fn install(
         &self,
-        source: &Source,
+        source: &mut Source,
         mut store: Store,
         change: Change,
     ) -> Result<Option<Activated>> {
@@ -473,6 +476,7 @@ impl<'a> Commands<'a> {
         let active = store.active()?;
         let mut told;
         let build = active.as_ref().map(|a| a.build);
+        let installed = store.releases()?;
         if build != Some(document.build())
             && let Some(hold) = &changes.hold
             && hold.covers(document.build(), wanted.channel)
@@ -486,7 +490,12 @@ impl<'a> Commands<'a> {
                 ),
             ));
         }
-        if build.is_some_and(|b| version.major() > b.version.major()) && !accept.major {
+        // Of a system that lost its active release, the newest one tells what it had.
+        let major = match &build {
+            Some(build) => Some(build.version.major()),
+            None => installed.iter().map(|id| id.version().major()).max(),
+        };
+        if major.is_some_and(|major| version.major() > major) && !accept.major {
             return Err(Failure::waits(
                 Reason::Major,
                 format!(
@@ -503,7 +512,6 @@ impl<'a> Commands<'a> {
                         self.version()
                     )));
                 }
-                let installed = store.releases()?;
                 let newest = installed.iter().map(ReleaseId::version);
                 let newest = newest.filter(|v| v.channel() == wanted.channel).max();
                 if let Some(newest) = newest.filter(|newest| version < *newest) {
@@ -1125,6 +1133,13 @@ impl<'a> Commands<'a> {
         let store = self
             .installation
             .when_free(|| Store::repair(&places.store(), self.version()))?;
+        for (layout, mode) in [(places.downloads(), 0o700), (places.empty_layout(), 0o755)] {
+            if layout.exists()
+                && let Err(e) = make_layout(&layout, mode)
+            {
+                say!("{} cannot be repaired: {e}", layout.display());
+            }
+        }
         if let Err(e) = self.installation.changes() {
             say!("Forgets which releases are held back: {e}");
             let history = files::load(&places.history()).unwrap_or_default();
@@ -1186,7 +1201,7 @@ impl<'a> Commands<'a> {
             })
         };
         let (mut store, change) = self.prepare(&mut source, |_| true, plan)?;
-        self.with_archives(&source, |layout| {
+        self.with_archives(&mut source, |layout| {
             store.restore(&change.release, &change.selection, layout)
         })?;
         say!(
@@ -1476,7 +1491,7 @@ impl<'a> Session<'a> {
                 ),
             ));
         }
-        commands.install(&self.source, store, change)
+        commands.install(&mut self.source, store, change)
     }
 
     /// Returns the version of the active release if that is the newest.
@@ -1499,9 +1514,32 @@ impl<'a> Session<'a> {
         ))
     }
 
+    /// Removes the archives, unless the next attempt goes on with them.
+    fn clear<T>(&mut self, result: &Result<T>) {
+        let is_over = match result {
+            Ok(_) => true,
+            Err(e) => e.waits.is_some_and(|reason| reason != Reason::Window),
+        };
+        if let Source::Registry {
+            downloads: Some(downloads),
+            ..
+        } = &mut self.source
+            && is_over
+        {
+            downloads.clear();
+        }
+    }
+
     fn end<T>(mut self, result: &Result<T>) {
+        // A mere look does not ask for the window, and says nothing new about a release that waits for it.
+        let before = self.checks.waits.clone();
+        let before = before.filter(|w| w.reason == Reason::Window && w.release == self.found);
         let waits = match result {
             Ok(_) => Ok(None),
+            Err(Failure {
+                waits: Some(Reason::Command),
+                ..
+            }) if before.is_some() => Ok(before),
             Err(Failure {
                 waits: Some(reason),
                 message,
@@ -1514,23 +1552,6 @@ impl<'a> Session<'a> {
             })),
             Err(e) => Err(e.message.clone()),
         };
-        // What waits for its time is needed then. After an error, the next attempt goes on.
-        let is_over = !matches!(
-            &waits,
-            Err(_)
-                | Ok(Some(Waits {
-                    reason: Reason::Window,
-                    ..
-                }))
-        );
-        if let Source::Registry {
-            downloads: Some(downloads),
-            ..
-        } = &self.source
-            && is_over
-        {
-            downloads.clear();
-        }
         self.checks.ended(waits);
         save(&self.commands.installation.places, &self.checks);
     }

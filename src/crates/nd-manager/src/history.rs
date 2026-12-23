@@ -322,6 +322,12 @@ impl History {
         did_better.then(|| back.clone())
     }
 
+    /// Whether the active release keeps failing, and there is no other to return to. Then only a new one can help.
+    pub fn is_stuck(&self) -> bool {
+        let fails = |now: &Run| now.failures >= MOST_FAILURES;
+        self.now.as_ref().is_some_and(fails) && self.back(Failure::End).is_none()
+    }
+
     /// Whether the active release is on trial, and where to return to.
     pub fn trial(&self) -> Option<&Trial> {
         self.now.as_ref()?.trial.as_ref()

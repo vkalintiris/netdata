@@ -9,12 +9,12 @@
 use crate::commands::{BUSY, Failure};
 use crate::configuration::Configuration;
 use crate::installation::Installation;
-use crate::orphans::{adopt_orphans, processes_of};
+use crate::orphans::{adopt_orphans, end_processes_of};
 use crate::service_lock::try_lock;
-use crate::{log, setup};
+use crate::{files, log, setup};
 use nd_fetch::{Archive, Downloader, Error, Event};
 use nd_release::document::Artifact;
-use nd_release::{Digest, Layout, SignedDocument};
+use nd_release::{Digest, Layout, Selection, SignedDocument};
 use std::collections::BTreeSet;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, IsTerminal, Write};
@@ -44,15 +44,12 @@ pub fn make_layout(dir: &Path, mode: u32) -> io::Result<()> {
         _ => {}
     }
     let marker = dir.join("oci-layout");
+    let content = br#"{"imageLayoutVersion":"1.0.0"}"#;
     // On a full disk the old one is good enough.
-    if !marker.exists() || fs::metadata(&marker)?.len() == 0 {
-        // The service lets the group write to its files, and nobody but root may write to these.
-        let mut options = OpenOptions::new();
-        options.write(true).create(true).truncate(true).mode(0o644);
-        let mut file = options.open(marker)?;
-        file.write_all(br#"{"imageLayoutVersion":"1.0.0"}"#)?;
+    if files::read(&marker).is_ok_and(|old| old.as_deref() == Some(content)) {
+        return Ok(());
     }
-    Ok(())
+    files::write(&marker, content)
 }
 
 impl Downloads {
@@ -65,7 +62,6 @@ impl Downloads {
         let user = setup::downloader().map_err(Failure::failed)?;
         let dir = installation.places.downloads();
         let error = |e: io::Error| Failure::failed(format!("{}: {e}", dir.display()));
-        make_layout(&dir, 0o700).map_err(error)?;
         DirBuilder::new()
             .recursive(true)
             .mode(0o700)
@@ -86,6 +82,7 @@ impl Downloads {
                 }
             }
         };
+        make_layout(&dir, 0o700).map_err(error)?;
         let program = &installation.package.downloader;
         let downloads = Downloads {
             dir,
@@ -129,7 +126,7 @@ impl Downloads {
         self.done.contains(archive)
     }
 
-    /// Gets archives, and removes the files of all others.
+    /// Gets archives.
     pub fn archives(&mut self, archives: &[&Artifact], first: usize) -> Result<(), Failure> {
         // Two components may have the same one.
         let mut wanted: Vec<&Artifact> = Vec::new();
@@ -138,10 +135,6 @@ impl Downloads {
                 wanted.push(archive);
             }
         }
-        self.keep(|name| {
-            wanted.iter().any(|a| a.digest.hex() == name)
-                || self.done.iter().any(|d| d.hex() == name)
-        });
         let mut files = Vec::new();
         for archive in &wanted {
             let path = self.path(&archive.digest);
@@ -180,18 +173,37 @@ impl Downloads {
         Ok(Layout::open(&self.dir)?)
     }
 
-    /// Nothing of it is needed any more, or some of it is damaged.
-    pub fn clear(&self) {
-        self.keep(|_| false);
+    /// Nothing of it is needed any more.
+    pub fn clear(&mut self) {
+        self.keep(|_, _| false);
     }
 
-    fn keep(&self, is_needed: impl Fn(&str) -> bool) {
+    /// Removes the archives that no component of these needs.
+    pub fn keep_only(&mut self, selection: &Selection) {
+        let archives = selection.components().values();
+        let needed: BTreeSet<_> = archives.map(|a| a.digest.hex()).collect();
+        self.keep(|name, _| needed.contains(name));
+    }
+
+    /// Removes the archives that are damaged or not complete.
+    pub fn check(&mut self) {
+        self.keep(|name, path| {
+            let digest = File::open(path).and_then(Digest::of_reader);
+            digest.is_ok_and(|digest| digest.hex() == name)
+        });
+    }
+
+    fn keep(&mut self, is_needed: impl Fn(&str, &Path) -> bool) {
         let entries = fs::read_dir(self.dir.join(BLOBS)).into_iter().flatten();
         for entry in entries.flatten() {
-            if !entry.file_name().to_str().is_some_and(&is_needed)
-                && let Err(e) = fs::remove_file(entry.path())
-            {
-                log(&format!("cannot remove {}: {e}", entry.path().display()));
+            let (name, path) = (entry.file_name(), entry.path());
+            let name = name.to_str().unwrap_or_default();
+            if is_needed(name, &path) {
+                continue;
+            }
+            self.done.retain(|digest| digest.hex() != name);
+            if let Err(e) = fs::remove_file(&path) {
+                log(&format!("cannot remove {}: {e}", path.display()));
             }
         }
     }
@@ -202,24 +214,13 @@ impl Downloads {
 
     /// Kills every process that a downloader left behind. A registry may have taken it over.
     fn end_processes(&self) -> Result<(), Failure> {
-        let give_up_at = Instant::now() + KILL_WAIT;
-        loop {
-            // Each makes its own children ours when it goes.
-            let left = processes_of(self.downloader.user.uid);
-            if left.is_empty() {
-                return Ok(());
-            }
-            if Instant::now() >= give_up_at {
-                return Err(Failure::failed(format!(
-                    "processes of the downloader do not end: {left:?}. Nothing was installed"
-                )));
-            }
-            for pid in left {
-                // SAFETY: kill() has no memory effects.
-                unsafe { libc::kill(pid, libc::SIGKILL) };
-            }
-            std::thread::sleep(Duration::from_millis(5));
+        let left = end_processes_of(self.downloader.user.uid, KILL_WAIT);
+        if left.is_empty() {
+            return Ok(());
         }
+        Err(Failure::failed(format!(
+            "processes of the downloader do not end: {left:?}. Nothing was installed"
+        )))
     }
 }
 

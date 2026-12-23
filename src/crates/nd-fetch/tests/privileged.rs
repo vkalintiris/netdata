@@ -178,6 +178,13 @@ fn look_at(process: &Path) {
         assert_eq!(status[set], "0000000000000000", "{set}");
     }
     assert_eq!(status["NoNewPrivs"], "1");
+    // Linux tells this since 5.9. The container has filters of its own.
+    if let Some(filters) = status.get("Seccomp_filters") {
+        let own = fs::read_to_string("/proc/self/status").unwrap();
+        let own = own.lines().find_map(|l| l.strip_prefix("Seccomp_filters:"));
+        let own: u32 = own.unwrap().trim().parse().unwrap();
+        assert_eq!(filters.parse::<u32>().unwrap(), own + 1);
+    }
 
     let limits = fs::read_to_string(process.join("limits")).unwrap();
     let limit = |name: &str| {

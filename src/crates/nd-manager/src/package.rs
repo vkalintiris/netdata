@@ -52,6 +52,8 @@ impl Program {
 pub struct Timing {
     /// Between two starts of an Agent that failed.
     pub pause: Duration,
+    /// The same if only an update can help: `RestartSec` of the unit.
+    pub restart: Duration,
     /// Between two questions to an Agent that starts. Later there are ten times fewer.
     pub ask: Duration,
     /// How long one answer may take.
@@ -83,6 +85,8 @@ pub struct Timing {
     pub spread: Duration,
     /// How long a release that failed is held back the first time. Then it is 7 and 30 times as long.
     pub held: Duration,
+    /// How often the service saves how much time has passed. After a crash, the time since then counts again.
+    pub save: Duration,
 }
 
 impl Default for Timing {
@@ -90,6 +94,7 @@ impl Default for Timing {
         let minutes = |n: u64| Duration::from_secs(n * 60);
         Timing {
             pause: Duration::from_secs(10),
+            restart: Duration::from_secs(30),
             ask: Duration::from_secs(2),
             answer: Duration::from_secs(10),
             silence: minutes(15),
@@ -105,6 +110,7 @@ impl Default for Timing {
             longest_first_retry: minutes(60),
             spread: minutes(60),
             held: minutes(24 * 60),
+            save: minutes(60),
         }
     }
 }

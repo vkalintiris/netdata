@@ -11,9 +11,10 @@ use crate::files;
 use crate::history::{Back, Change, Changes, History, Verdict};
 use crate::installation::{Installation, Way};
 use crate::launcher::{Launcher, Order, Root, Round, Seen, Signals, Watcher};
-use crate::orphans::children;
+use crate::orphans::{adopt_orphans, children};
 use crate::policy::{Policy, Program};
 use crate::proto::Request;
+use crate::schedule::Need;
 use crate::service::Service;
 use crate::service_lock::ServiceLock;
 use crate::setup::{configure_with, exit_code, prepare_process};
@@ -55,6 +56,8 @@ pub fn run(installation: Installation, options: Options) -> Result<i32, String> 
     };
     let _lock = ServiceLock::take(&installation.places.lock())?;
     prepare_process().map_err(|e| e.to_string())?;
+    // An update can leave some before there is an Agent.
+    adopt_orphans().map_err(|e| format!("cannot adopt orphans: {e}"))?;
     let service = Service::from_env(|name| std::env::var_os(name))
         .map_err(|e| format!("cannot reach the service manager: {e}"))?;
     let history = files::load(&installation.places.history()).unwrap_or_else(|e| {
@@ -199,13 +202,27 @@ impl Keeper<'_> {
                         }
                     }
                     self.save();
-                    if verdict == Verdict::Accept {
-                        // The service manager knows how to go on, as with any service.
-                        self.conclude(Outcomes::Fails(reason.clone()));
-                        self.status.problem = Some(reason);
-                        return Ok(self.stop(code));
-                    }
                     self.status.release = None;
+                    if verdict == Verdict::Accept {
+                        self.conclude(Outcomes::Fails(reason.clone()));
+                        self.status.problem = Some(reason.clone());
+                        // In case one is due now.
+                        self.update(None);
+                        if !self.updates.is_near() {
+                            // The service manager knows how to go on, as with any service.
+                            return Ok(self.stop(code));
+                        }
+                        // The end of this process would be that of the update, which may bring the release that works.
+                        self.service.ready();
+                        self.status.problem =
+                            Some(format!("{reason}; it is started again during an update"));
+                        self.show();
+                        let pause = self.installation.package.timing.restart;
+                        if self.idle(Instant::now() + pause)?.stop {
+                            return Ok(self.stop(0));
+                        }
+                        continue;
+                    }
                     let delayed = self.delayed.iter().map(|d| format!(". {d}"));
                     let delayed: String = delayed.collect();
                     self.status.problem =
@@ -235,10 +252,13 @@ impl Keeper<'_> {
 
     /// Starts an update if one is due. Returns when to ask again.
     fn update(&mut self, launcher: Option<&Launcher>) -> Instant {
-        // Whether the release works comes first.
-        let first = self
-            .first
-            .filter(|_| self.history.trial().is_none() || self.first == Some(true));
+        let need = match self.first {
+            Some(true) => Some(Need::First),
+            Some(false) if self.history.is_stuck() => Some(Need::Fix),
+            // Whether the release works comes first.
+            Some(false) if self.history.trial().is_none() => Some(Need::Newer),
+            _ => None,
+        };
         let spare = |pid| {
             if let Some(launcher) = launcher {
                 launcher.spare(pid);
@@ -246,7 +266,7 @@ impl Keeper<'_> {
         };
         let next = self
             .updates
-            .tend(&self.installation, first, spare, Instant::now());
+            .tend(&self.installation, need, spare, Instant::now());
         if self.status.updater.as_ref() != self.updates.process() {
             self.status.updater = self.updates.process().cloned();
             self.show();
