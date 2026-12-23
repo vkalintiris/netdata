@@ -96,6 +96,16 @@ impl Release {
         self.carry_over_from(chosen, active.build, &active.origins, platforms)
     }
 
+    /// The same for a list of components on a system without a release: many systems can share one that was written for
+    /// an older release. Every component that the list does not lead to is [`CarriedOver::new`].
+    pub fn carry_to_new_system(
+        &self,
+        list: &BTreeSet<String>,
+        platforms: &[Platform],
+    ) -> Result<CarriedOver, SelectError> {
+        self.carry_over_from(list, self.document.build(), &BTreeMap::new(), platforms)
+    }
+
     fn carry_over_from(
         &self,
         chosen: &BTreeSet<String>,

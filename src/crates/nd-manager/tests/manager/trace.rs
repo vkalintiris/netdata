@@ -5,7 +5,7 @@
 //! usage: trace NUMBER LOG PROGRAM [ARGUMENT]...
 //!
 //! The log gets one line for each such call. With the number 0 the program is not killed. The exit code is that of the
-//! program, or `KILLED`.
+//! program, or `KILLED`. With `stop:NUMBER` or `parent:NUMBER`, the parent gets SIGTERM or is killed instead.
 
 use std::ffi::CString;
 use std::fs::File;
@@ -77,7 +77,14 @@ fn text_at(pid: libc::pid_t, address: u64) -> String {
 }
 
 pub fn main(args: &[String]) -> i32 {
-    let number: usize = args[0].parse().unwrap();
+    // SAFETY: getppid() has no preconditions.
+    let parent = unsafe { libc::getppid() };
+    let (number, victim) = match args[0].split_once(':') {
+        None => (&args[0][..], None),
+        Some(("stop", number)) => (number, Some(libc::SIGTERM)),
+        Some((_, number)) => (number, Some(libc::SIGKILL)),
+    };
+    let number: usize = number.parse().unwrap();
     let mut log = File::create(&args[1]).unwrap();
     let program: Vec<CString> = args[2..]
         .iter()
@@ -148,7 +155,12 @@ pub fn main(args: &[String]) -> i32 {
                     count += 1;
                     let path = path.map(|at| text_at(pid, at)).unwrap_or_default();
                     writeln!(log, "{name} {path}").unwrap();
-                    if count == number {
+                    if count == number
+                        && let Some(signal) = victim
+                    {
+                        // SAFETY: it is the service, which waits for this process.
+                        unsafe { libc::kill(parent, signal) };
+                    } else if count == number {
                         killed = true;
                         // SAFETY: the child was not waited for yet.
                         unsafe { libc::kill(child, libc::SIGKILL) };

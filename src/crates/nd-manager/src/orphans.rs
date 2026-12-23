@@ -9,6 +9,7 @@ use crate::sys::{check, prctl};
 use std::collections::BTreeSet;
 use std::fs;
 use std::io;
+use std::os::unix::fs::MetadataExt;
 
 pub fn adopt_orphans() -> io::Result<()> {
     check(prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0)).map(|_| ())
@@ -49,12 +50,14 @@ fn has_children_files() -> bool {
 /// Slower, for kernels without CONFIG_PROC_CHILDREN.
 fn children_by_parent() -> BTreeSet<libc::pid_t> {
     let own = std::process::id().to_string();
-    fs::read_dir("/proc")
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
+    all_processes()
         .filter(|pid| status(*pid).is_some_and(|s| field(&s, "PPid") == Some(&own)))
         .collect()
+}
+
+fn all_processes() -> impl Iterator<Item = libc::pid_t> {
+    let entries = fs::read_dir("/proc").into_iter().flatten();
+    entries.filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
 }
 
 /// Whether a process has privileges that came from the policy.
@@ -74,8 +77,40 @@ pub fn has_our_privileges(pid: libc::pid_t, manager_limit: u64) -> bool {
 pub fn runs_as(pid: libc::pid_t, uid: libc::uid_t) -> bool {
     status(pid).is_some_and(|s| {
         let real = field(&s, "Uid").and_then(|ids| ids.split('\t').next());
-        real == Some(&uid.to_string()) && !field(&s, "State").is_some_and(|s| s.starts_with('Z'))
+        real == Some(&uid.to_string()) && !has_ended(&s)
     })
+}
+
+/// Whether a process has ended and its parent does not know yet.
+pub fn is_zombie(pid: u32) -> bool {
+    status(pid as libc::pid_t).is_none_or(|s| has_ended(&s))
+}
+
+fn has_ended(status: &str) -> bool {
+    field(status, "State").is_some_and(|s| s.starts_with('Z') || s.starts_with('X'))
+}
+
+/// Every process that runs as this user and has to do with this one: its children, and all that see the same files.
+/// Others may only have a user with the same number, in a container. The root directory tells them apart, because the
+/// service has a mount namespace of its own on many systems.
+pub fn processes_of(uid: libc::uid_t) -> Vec<libc::pid_t> {
+    let own = std::process::id().to_string();
+    let namespace = |pid: &str| fs::read_link(format!("/proc/{pid}/ns/mnt")).ok();
+    let root = |pid: &str| {
+        let root = fs::metadata(format!("/proc/{pid}/root")).ok()?;
+        Some((root.dev(), root.ino()))
+    };
+    let ours = (namespace("self"), root("self"));
+    let sees_our_files = |pid: &str| {
+        ours.0.is_some() && namespace(pid) == ours.0 || ours.1.is_some() && root(pid) == ours.1
+    };
+    all_processes()
+        .filter(|pid| runs_as(*pid, uid))
+        .filter(|pid| {
+            status(*pid).is_some_and(|s| field(&s, "PPid") == Some(&own))
+                || sees_our_files(&pid.to_string())
+        })
+        .collect()
 }
 
 fn ours(status: &str, manager_limit: u64) -> bool {

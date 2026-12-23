@@ -37,6 +37,8 @@ enum Op {
     Unset(Id, OsString),
     /// An entry with what it leads to.
     Move(Id, Id, OsString, Id, OsString),
+    /// Two directories trade what they have under one name: what the first and the second have afterwards.
+    Exchange(Id, Id, OsString, Id, Id),
     Flush(Id),
 }
 
@@ -123,6 +125,15 @@ pub fn moved(from: &Dir, name: &OsStr, to: &Dir, new: &OsStr) {
     });
 }
 
+pub fn exchanged(one: &Dir, two: &Dir, name: &OsStr) {
+    record(|journal| {
+        let id = |dir: &Dir| journal.ids[&dir.join(name).symlink_metadata().unwrap().ino()];
+        let dir = |dir: &Dir| journal.ids[&ino(&dir.fd)];
+        let op = Op::Exchange(dir(one), id(one), name.into(), dir(two), id(two));
+        journal.ops.push(op);
+    });
+}
+
 pub fn removed(dir: &Dir, name: &OsStr) {
     record(|journal| {
         let dir = journal.ids[&ino(&dir.fd)];
@@ -193,7 +204,9 @@ impl Journal {
                 Op::Flush(id) => unflushed.retain(|i| match &self.ops[*i] {
                     Op::Data(file, _) => file != id,
                     Op::Set(dir, ..) | Op::Unset(dir, _) => dir != id,
-                    Op::Move(_, from, _, to, _) => from != id && to != id,
+                    Op::Move(_, from, _, to, _) | Op::Exchange(from, _, _, to, _) => {
+                        from != id && to != id
+                    }
                     Op::New(..) | Op::Flush(_) => unreachable!(),
                 }),
                 Op::Set(dir, ..) | Op::Unset(dir, _) if Some(*dir) == boring => {}
@@ -257,6 +270,10 @@ impl Journal {
                         dirs[*from].remove(&**name);
                     }
                     dirs[*to].insert(new, *id);
+                }
+                Op::Exchange(one, in_one, name, two, in_two) => {
+                    dirs[*one].insert(name, *in_one);
+                    dirs[*two].insert(name, *in_two);
                 }
                 Op::Flush(_) => {}
             }

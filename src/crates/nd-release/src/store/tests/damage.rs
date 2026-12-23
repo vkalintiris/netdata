@@ -772,3 +772,94 @@ fn a_record_on_a_bad_block_is_damaged() {
         other => panic!("{other:?}"),
     }
 }
+
+/// Changes a file of the plugins, which is the same one in the archive and in the release.
+fn spoil(path: &Path) {
+    let file = release_path(path, &SAMPLES[1].id(&["plugins"])).join(TREE);
+    fs::write(file.join(PLUGINS[0].0), "spoiled").unwrap();
+}
+
+fn restore(path: &Path) -> Result<()> {
+    let two = &SAMPLES[1];
+    open(path).restore(&two.release, &two.select(&["plugins"]), &two.layout)
+}
+
+/// What the Agent finds: always a whole release, the spoiled one or the restored one.
+fn assert_usable(path: &Path) -> bool {
+    let two = &SAMPLES[1];
+    assert_eq!(active(path), Some(two.id(&["plugins"])));
+    let mut found = read_tree(&path.join(CURRENT).canonicalize().unwrap());
+    let plugin = found.get_mut(Path::new(PLUGINS[0].0)).unwrap();
+    let is_restored = plugin == "file go";
+    *plugin = "file go".into();
+    let whole: Files = two.trees.values().flat_map(Clone::clone).collect();
+    assert_eq!(found, whole);
+    is_restored
+}
+
+#[test]
+fn the_active_release_is_restored_in_place() {
+    let two = &SAMPLES[1];
+    let mut restored = 0;
+    for step in 0.. {
+        let temp = prepared();
+        let path = temp.path();
+        spoil(path);
+        journal::start(path);
+        let outcome = inject(step, Mode::Crash, || restore(path));
+        let journal = journal::stop();
+        restored += usize::from(assert_usable(path));
+        // Each change that a loss of power could undo, alone, and all of them.
+        let unflushed = journal.unflushed(journal.len(), STAGING);
+        let alone = unflushed.iter().map(|lost| BTreeSet::from([*lost]));
+        for lost in alone.chain([unflushed.iter().copied().collect()]) {
+            let after = tempdir();
+            journal::write(&journal.image(journal.len(), &lost), after.path());
+            assert_usable(after.path());
+        }
+        restore(path).unwrap();
+        assert!(assert_usable(path), "step {step}");
+        assert_eq!(open(path).verify(&two.id(&["plugins"])).unwrap(), []);
+        if let Outcome::Finished(result) = outcome {
+            result.unwrap();
+            break;
+        }
+    }
+    assert!(restored > 2, "{restored}");
+}
+
+#[test]
+fn only_the_active_release_is_restored() {
+    let [one, two, _] = &*SAMPLES;
+    let temp = prepared();
+    let mut store = open(temp.path());
+    let result = store.restore(&one.release, &one.select(&[]), &one.layout);
+    assert!(matches!(result, Err(StoreError::OtherChoice(id)) if id == one.id(&[])));
+    let result = store.restore(&two.release, &one.select(&[]), &one.layout);
+    assert!(result.is_err());
+}
+
+#[test]
+fn what_an_installation_needs_is_known_before() {
+    let [_, two, three] = &*SAMPLES;
+    let temp = prepared();
+    let names = |sample: &Sample| -> Vec<String> {
+        let store = open(temp.path());
+        let selection = sample.select(&["plugins"]);
+        let missing = store.missing(&selection, |a| a.size).unwrap();
+        missing.into_iter().map(|(name, _)| name.clone()).collect()
+    };
+    assert_eq!(names(two), [""; 0]);
+    // The plugins are the same as before.
+    assert_eq!(names(three), ["agent"]);
+    spoil(temp.path());
+    assert_eq!(names(two), ["plugins"]);
+
+    let store = open(temp.path());
+    let free = store.root.free_space().unwrap().bytes;
+    let selection = three.select(&["plugins"]);
+    match store.missing(&selection, |_| free) {
+        Err(StoreError::NoSpace { needed, .. }) => assert!(needed > free),
+        other => panic!("{other:?}"),
+    }
+}

@@ -31,10 +31,10 @@ pub struct Shared {
 }
 
 impl Shared {
-    /// The children this process already has are none of the launcher's business.
-    pub fn new(config: Config, available: Available) -> Arc<Self> {
+    /// `foreign` are the children that are none of the launcher's business.
+    pub fn new(config: Config, available: Available, foreign: BTreeSet<libc::pid_t>) -> Arc<Self> {
         let registry = Registry {
-            foreign: orphans::children(),
+            foreign,
             manager_limit: bounding_set(),
             ..Registry::default()
         };
@@ -59,7 +59,7 @@ pub struct Registry {
     children: BTreeMap<Id, Child>,
     /// Channel threads by the program they serve. One can outlive its program.
     channels: BTreeMap<String, usize>,
-    /// Children of this process from before the launcher.
+    /// Children of this process that are none of the launcher's business.
     foreign: BTreeSet<libc::pid_t>,
     /// The bounding set of this process.
     manager_limit: u64,
@@ -124,6 +124,11 @@ impl Registry {
         self.last_id += 1;
         self.children.insert(self.last_id, child);
         self.last_id
+    }
+
+    /// Leaves a child alone that the launcher did not start.
+    pub fn spare(&mut self, pid: libc::pid_t) {
+        self.foreign.insert(pid);
     }
 
     /// How many programs are still worth waiting for.
@@ -242,10 +247,12 @@ impl Registry {
         self.kill_unknown(|pid| orphans::has_our_privileges(pid, self.manager_limit))
     }
 
-    /// Also kills what runs as the user of the Agent.
+    /// Also kills what runs as the user of the Agent. One that has just ended counts too: it may have started another.
     pub fn kill_leftovers(&self, uid: libc::uid_t) -> usize {
         self.kill_unknown(|pid| {
-            orphans::has_our_privileges(pid, self.manager_limit) || orphans::runs_as(pid, uid)
+            orphans::has_our_privileges(pid, self.manager_limit)
+                || orphans::runs_as(pid, uid)
+                || orphans::is_zombie(pid as u32)
         })
     }
 

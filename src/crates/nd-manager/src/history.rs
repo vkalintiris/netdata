@@ -63,9 +63,21 @@ pub struct Hold {
     /// Seconds since 1970, from the release.
     pub created: u64,
     pub reason: String,
+    /// How often it failed here. After some time the service tries it again: an accident, or somebody who does not want
+    /// the update, can look like any failure. With 0 an administrator left it, and it waits for a newer one.
+    pub failures: u32,
 }
 
 impl Hold {
+    fn new(build: Build, reason: String, failures: u32) -> Self {
+        Hold {
+            version: build.version,
+            created: build.created,
+            reason,
+            failures,
+        }
+    }
+
     pub fn build(&self) -> Build {
         Build {
             version: self.version,
@@ -119,19 +131,37 @@ impl Changes {
         number
     }
 
-    pub fn hold(&mut self, build: Build, reason: String) {
-        let channel = build.version.channel();
-        if self
-            .hold
-            .as_ref()
-            .is_none_or(|h| !h.covers(build, channel) || h.build() == build)
-        {
-            self.hold = Some(Hold {
-                version: build.version,
-                created: build.created,
+    /// An administrator returned from this release.
+    pub fn left(&mut self, build: Build, reason: String) {
+        self.hold = Some(match self.newer_hold(build) {
+            Some(newer) => Hold {
+                failures: 0,
+                ..newer
+            },
+            None => Hold::new(build, reason, 0),
+        });
+    }
+
+    /// The service returned from it.
+    pub fn failed(&mut self, build: Build, reason: String) {
+        let before = self.hold.as_ref().filter(|h| h.build() == build);
+        let failures = before.map_or(0, |h| h.failures) + 1;
+        self.hold = Some(match self.newer_hold(build) {
+            Some(newer) if newer.failures == 0 => newer,
+            Some(newer) => Hold {
+                failures: newer.failures + 1,
                 reason,
-            });
-        }
+                ..newer
+            },
+            None => Hold::new(build, reason, failures),
+        });
+    }
+
+    /// What holds back a newer release than this one, and so this one too.
+    fn newer_hold(&self, build: Build) -> Option<Hold> {
+        let hold = self.hold.clone()?;
+        let is_newer = hold.covers(build, build.version.channel()) && hold.build() != build;
+        is_newer.then_some(hold)
     }
 }
 
@@ -251,7 +281,7 @@ impl History {
             .map_or(Verdict::Accept, Verdict::Return)
     }
 
-    /// It stopped because somebody asked it to.
+    /// It stopped because somebody asked it to, or it was asked to and nobody may see how that ends.
     pub fn stopped(&mut self) {
         if let Some(now) = &mut self.now {
             now.running = false;

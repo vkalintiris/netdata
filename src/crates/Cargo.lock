@@ -3034,6 +3034,7 @@ name = "nd-manager"
 version = "0.1.3"
 dependencies = [
  "libc",
+ "nd-fetch",
  "nd-release",
  "pgp",
  "rand 0.10.3",

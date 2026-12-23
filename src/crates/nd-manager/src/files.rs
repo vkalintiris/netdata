@@ -59,9 +59,29 @@ impl Places {
         self.state.join("changes.json")
     }
 
+    /// What the downloader fills, as an OCI layout. Only root can enter it.
+    pub fn downloads(&self) -> PathBuf {
+        self.state.join("downloads")
+    }
+
+    /// Written by whoever uses the downloader.
+    pub fn checks(&self) -> PathBuf {
+        self.state.join("checks.json")
+    }
+
+    /// Written by the service.
+    pub fn schedule(&self) -> PathBuf {
+        self.state.join("schedule.json")
+    }
+
     /// Written by the service.
     pub fn history(&self) -> PathBuf {
         self.state.join("history.json")
+    }
+
+    /// Room for the records of a return, on a disk that is full.
+    pub fn reserve(&self) -> PathBuf {
+        self.state.join("reserve")
     }
 
     pub fn lock(&self) -> PathBuf {
@@ -132,20 +152,27 @@ pub fn read(path: &Path) -> Result<Option<Vec<u8>>, String> {
 }
 
 /// Replaces a file at once and for good: after a crash or a loss of power it is the old one or the new one.
-fn write(path: &Path, data: &[u8]) -> io::Result<()> {
+pub fn write(path: &Path, data: &[u8]) -> io::Result<()> {
     let mut new = path.as_os_str().to_owned();
     new.push(".new");
     let new = PathBuf::from(new);
-    match fs::remove_file(&new) {
+    write_and_rename(&new, path, data).inspect_err(|_| {
+        // On a full disk, others need the room.
+        let _ = fs::remove_file(&new);
+    })
+}
+
+fn write_and_rename(new: &Path, path: &Path, data: &[u8]) -> io::Result<()> {
+    match fs::remove_file(new) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
         _ => {}
     }
-    let mut file = OpenOptions::new().write(true).create_new(true).open(&new)?;
+    let mut file = OpenOptions::new().write(true).create_new(true).open(new)?;
     // Whatever the umask is.
     file.set_permissions(Permissions::from_mode(0o644))?;
     file.write_all(data)?;
     file.sync_all()?;
-    fs::rename(&new, path)?;
+    fs::rename(new, path)?;
     File::open(path.parent().expect("a file is in a directory"))?.sync_all()
 }
 

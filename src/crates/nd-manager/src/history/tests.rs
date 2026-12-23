@@ -174,7 +174,7 @@ fn a_change_that_was_interrupted_hides_nothing() {
 #[test]
 fn a_hold_covers_what_was_left_and_older_ones() {
     let mut changes = Changes::default();
-    changes.hold(build("v2.14.0", 5), "a".into());
+    changes.left(build("v2.14.0", 5), "a".into());
     let hold = |changes: &Changes| changes.hold.clone().unwrap();
     for (version, created, covered) in [
         ("v2.14.0", 5, true),
@@ -189,12 +189,36 @@ fn a_hold_covers_what_was_left_and_older_ones() {
         assert_eq!(covers, covered, "{version} {created}");
     }
     // The older one is covered, so the newer one stays.
-    changes.hold(build("v2.13.0", 1), "b".into());
+    changes.left(build("v2.13.0", 1), "b".into());
     assert_eq!(hold(&changes).reason, "a");
-    changes.hold(build("v2.14.0", 5), "c".into());
+    changes.left(build("v2.14.0", 5), "c".into());
     assert_eq!(hold(&changes).reason, "c");
-    changes.hold(build("v2.15.0", 1), "d".into());
+    changes.left(build("v2.15.0", 1), "d".into());
     assert_eq!(hold(&changes).reason, "d");
+}
+
+#[test]
+fn failures_of_what_is_held_are_counted() {
+    let mut changes = Changes::default();
+    let (old, new) = (build("v2.14.0", 5), build("v2.15.0", 1));
+    let mut step = |is_failure: bool, build: Build| {
+        match is_failure {
+            true => changes.failed(build, "x".into()),
+            false => changes.left(build, "x".into()),
+        }
+        let hold = changes.hold.clone().unwrap();
+        (hold.build() == new, hold.failures)
+    };
+    assert_eq!(step(true, old), (false, 1));
+    assert_eq!(step(true, old), (false, 2));
+    assert_eq!(step(true, new), (true, 1));
+    // A source that went back offers the older one, and it still counts: that was a try too.
+    assert_eq!(step(true, old), (true, 2));
+    // What an administrator left is not tried again, and neither is anything older.
+    assert_eq!(step(false, old), (true, 0));
+    assert_eq!(step(true, old), (true, 0));
+    // Until they ask for it themselves.
+    assert_eq!(step(true, new), (true, 1));
 }
 
 #[test]

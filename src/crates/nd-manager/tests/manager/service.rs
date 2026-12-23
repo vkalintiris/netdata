@@ -8,7 +8,6 @@ use super::releases::layout;
 use super::system::*;
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 pub const TESTS: &[Test] = &[
@@ -42,7 +41,22 @@ pub const TESTS: &[Test] = &[
     ("a_command_that_told_nobody", a_command_that_told_nobody),
     ("a_store_that_goes_away", a_store_that_goes_away),
     ("a_busy_store_delays_a_return", a_busy_store_delays_a_return),
-    ("a_full_disk_delays_a_return", a_full_disk_delays_a_return),
+    ("a_full_disk_allows_a_return", a_full_disk_allows_a_return),
+    ("a_stop_that_is_cut_off", a_stop_that_is_cut_off),
+    (
+        "two_updates_without_a_service",
+        two_updates_without_a_service,
+    ),
+    ("an_end_without_an_answer", an_end_without_an_answer),
+    ("a_slow_agent_gets_more_time", a_slow_agent_gets_more_time),
+    (
+        "the_running_release_is_not_pruned",
+        the_running_release_is_not_pruned,
+    ),
+    (
+        "processes_that_do_not_end_are_told",
+        processes_that_do_not_end_are_told,
+    ),
     (
         "a_return_leaves_a_later_choice",
         a_return_leaves_a_later_choice,
@@ -105,10 +119,7 @@ fn a_first_start_waits() {
             .unwrap_or("")
             .contains("no release is installed")
     });
-    nd(&["status"]).is(
-        0,
-        &["Running           no\n", "nd-manager update --from PATH"],
-    );
+    nd(&["status"]).is(0, &["Running           no\n", "the service downloads one"]);
     assert!(service.is_running());
     update("r1").is(0, &["v2.14.0 runs"]);
     service.stop();
@@ -193,9 +204,14 @@ fn silence_is_a_failure() {
 
 fn a_slow_start_is_no_failure() {
     update("r1").is(0, &[]);
-    times(&[("silence", 700)]);
+    // It says that it is loading, for longer than it may be silent. Every answer of a busy host may take a while.
+    times(&[
+        ("silence", 4000),
+        ("answer", 2000),
+        ("loading", 60_000),
+        ("patience", 60_000),
+    ]);
     let service = Service::with(OLD);
-    // It says that it is loading, for longer than it may be silent.
     update("slow").is(0, &["v2.14.1 runs"]);
     settled();
     service.stop();
@@ -409,16 +425,9 @@ fn a_return_leaves_a_later_choice() {
         service_log().contains("returning to release")
     });
     // While the service waits for the store, whoever has it open chooses the oldest one.
-    let new = home("current");
+    let new = current.with_extension("new");
     std::os::unix::fs::symlink(first, &new).unwrap();
-    assert!(
-        Command::new("mv")
-            .arg("-T")
-            .args([&new, &current])
-            .status()
-            .unwrap()
-            .success()
-    );
+    fs::rename(new, &current).unwrap();
     drop(store);
     runs(OLD);
     assert_eq!(status()["returned"], serde_json::Value::Null);
@@ -439,18 +448,188 @@ fn a_question_does_not_delay_a_stop() {
     assert!(start.elapsed() < Duration::from_secs(5));
 }
 
-fn a_full_disk_delays_a_return() {
+fn a_full_disk_allows_a_return() {
+    let reserve = Path::new(STATE).join("reserve");
     update("r1").is(0, &[]);
+    times(&[("look", 100)]);
     let service = Service::with(OLD);
     settled();
     let command = std::thread::spawn(|| update("dies"));
     wait_for("the new one", || count("start dies") == 1);
     let fill = fill_disk();
-    wait_for("another try", || count("start dies") >= 4);
-    fs::remove_file(fill).unwrap();
     command.join().unwrap().is(4, &[]);
     runs(OLD);
     assert_eq!(status()["held"]["version"], NEW);
+    fs::remove_file(&fill).unwrap();
+    wait_for("the next reserve", || reserve.exists());
+
+    // The next one takes no room, so giving it up does not help.
+    fs::File::create(&reserve)
+        .unwrap()
+        .set_len(256 << 10)
+        .unwrap();
+    let command =
+        std::thread::spawn(|| nd(&["update", "--accept-held", "--from", &layout("dies")]));
+    let before = count("start dies");
+    wait_for("the new one", || count("start dies") > before);
+    fill_disk();
+    wait_for("another try", || count("start dies") >= before + 4);
+    wait_for("the reason", || {
+        let text = nd(&["status"]).text;
+        text.contains("The service cannot return to v2.14.0 now: ") && text.contains("No space")
+    });
+    assert_eq!(active(), NEW);
+    fs::remove_file(fill).unwrap();
+    command.join().unwrap().is(4, &[]);
+    runs(OLD);
+    assert_eq!(status()["problems"], serde_json::json!([]));
+    service.stop();
+}
+
+/// The one who asked for the stop loses patience, as 'docker stop' does after 10 seconds.
+fn a_stop_that_is_cut_off() {
+    update("r1").is(0, &[]);
+    times(&[("trial", 60_000), ("stop", 60_000)]);
+    Service::with(OLD).stop();
+    update("stubborn").is(0, &[]);
+    let end_agent = || {
+        let agent = fs::read_to_string(home("agent/pid")).unwrap();
+        // SAFETY: the script of this test runs with this pid.
+        unsafe { libc::kill(agent.trim().parse().unwrap(), libc::SIGKILL) };
+    };
+    for _ in 0..3 {
+        let mut service = Service::with(NEW);
+        service.signal(libc::SIGTERM);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(service.is_running());
+        service.signal(libc::SIGKILL);
+        service.end();
+        end_agent();
+    }
+    let mut service = Service::with(NEW);
+    assert_eq!(status()["trial"]["failures"], 0);
+    // Without a stop that somebody asked for, it is a crash.
+    service.signal(libc::SIGKILL);
+    service.end();
+    end_agent();
+    let service = Service::with(NEW);
+    assert_eq!(status()["trial"]["failures"], 1);
+    end_agent();
+    service.stop_with_any_code();
+}
+
+fn two_updates_without_a_service() {
+    update("r1").is(0, &[]);
+    let service = Service::with(OLD);
+    settled();
+    service.stop();
+    // The service never saw the first of them, so nobody knows whether it works.
+    update("r2").is(0, &["does not run"]);
+    update("bad").is(0, &["does not run"]);
+    let service = Service::start();
+    wait_for("the return", || status()["returned"].is_object());
+    runs(OLD);
+    assert_eq!(count("start r2"), 0);
+    service.stop();
+}
+
+fn an_end_without_an_answer() {
+    update("r1").is(0, &[]);
+    let mut service = Service::with(OLD);
+    update("quits").is(4, &["exit code 0"]);
+    runs(OLD);
+    assert!(service.is_running());
+    service.stop();
+}
+
+fn a_slow_agent_gets_more_time() {
+    let patient = [("silence", 10_000), ("answer", 3000), ("patience", 60_000)];
+    let loading = |time| {
+        let mut all = patient.to_vec();
+        all.push(("loading", time));
+        times(&all);
+    };
+    update("slow").is(0, &[]);
+    loading(60_000);
+    let service = Service::with(NEW);
+    settled();
+    // As long as the one before needed, but not three times as long.
+    service.stop();
+    let history = Path::new(STATE).join("history.json");
+    let text = fs::read_to_string(&history).unwrap();
+    let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert!(value["now"]["answered"].as_u64() >= Some(1));
+    value["now"]["answered"] = 20.into();
+    fs::write(&history, value.to_string()).unwrap();
+    loading(100);
+    behave(Some("slow"));
+    update("r3").is(0, &[]);
+    let service = Service::start();
+    runs("v2.14.2");
+    settled();
+    assert_eq!(count("start r3"), 1);
+    service.stop();
+}
+
+fn the_running_release_is_not_pruned() {
+    let lock = Path::new(RUN).join("lock");
+    update("r1").is(0, &[]);
+    times(&[("trial", 3000)]);
+    let service = Service::with(OLD);
+    // To the commands, no service runs, so it goes on with the first one.
+    fs::rename(&lock, lock.with_extension("away")).unwrap();
+    update("r2").is(0, &["does not run"]);
+    update("r3").is(0, &["does not run"]);
+    let history = Path::new(STATE).join("history.json");
+    wait_for("the end of the trial and of the cleaning", || {
+        let text = fs::read_to_string(&history).unwrap();
+        text.contains("\"trial\": null") && text.contains("\"prune\": false")
+    });
+    assert!(count("stop") == 0 && status()["running"]["version"] == OLD);
+    assert_eq!(installed(), [OLD, NEW, "v2.14.2"]);
+    service.stop();
+}
+
+const CHAIN: &str = "agent/chain";
+
+/// Each process lives only until it has started the next one, so it is hard to kill. Ends by itself.
+pub fn chain() {
+    let end = Instant::now() + Duration::from_secs(9);
+    let mut last = Instant::now();
+    while Instant::now() < end {
+        if last.elapsed() > Duration::from_millis(20) {
+            last = Instant::now();
+            let _ = fs::write(home(CHAIN), "");
+        }
+        // SAFETY: this process has one thread.
+        if unsafe { libc::fork() } > 0 {
+            // SAFETY: nothing has to be cleaned up.
+            unsafe { libc::_exit(0) };
+        }
+    }
+}
+
+/// The Agent was taken over.
+fn processes_that_do_not_end_are_told() {
+    let lives = || {
+        let changed = fs::metadata(home(CHAIN)).unwrap().modified().unwrap();
+        changed.elapsed().unwrap() < Duration::from_millis(500)
+    };
+    update("r1").is(0, &[]);
+    behave(Some("chain"));
+    let service = Service::with(OLD);
+    settled();
+    assert!(lives());
+    behave(None);
+    update("r2").is(0, &[]);
+    let is_told = service_log().contains("start others all the time");
+    println!(
+        "  the chain was {}",
+        if is_told { "told" } else { "caught" }
+    );
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(lives(), is_told);
+    wait_for("its own end", || !lives());
     service.stop();
 }
 

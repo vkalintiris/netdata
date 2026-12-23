@@ -25,10 +25,10 @@ pub const TESTS: &[Test] = &[
     ("a_trial_dies_anywhere", a_trial_dies_anywhere),
 ];
 
-const LOG: &str = "/opt/t/trace.log";
+pub const LOG: &str = "/opt/t/trace.log";
 const SAVED: &str = "/opt/t/saved";
 
-fn stride() -> usize {
+pub fn stride() -> usize {
     std::env::var("STRIDE").map_or(1, |s| s.parse().unwrap())
 }
 
@@ -50,7 +50,7 @@ fn restore() {
     copy(SAVED, STATE);
 }
 
-fn traced(number: usize, args: &[&str]) -> Command {
+pub fn traced(number: usize, args: &[&str]) -> Command {
     let number = number.to_string();
     part(
         &[

@@ -2,6 +2,7 @@
 
 //! What the commands do and refuse, most of it without a service.
 
+use super::registry::configure_nowhere;
 use super::releases::{layout, tar};
 use super::system::*;
 use super::{HOME, Test};
@@ -24,6 +25,18 @@ pub const TESTS: &[Test] = &[
     ("an_old_package_is_told", an_old_package_is_told),
     ("components_come_and_go", components_come_and_go),
     ("a_list_of_components_rules", a_list_of_components_rules),
+    (
+        "a_new_system_takes_an_old_list",
+        a_new_system_takes_an_old_list,
+    ),
+    (
+        "one_of_several_choices_returns",
+        one_of_several_choices_returns,
+    ),
+    (
+        "a_lost_choice_does_not_go_back",
+        a_lost_choice_does_not_go_back,
+    ),
     ("losses_and_news_are_told", losses_and_news_are_told),
     ("a_rollback_returns_and_holds", a_rollback_returns_and_holds),
     ("rollbacks_have_limits", rollbacks_have_limits),
@@ -57,8 +70,14 @@ fn nothing_is_installed() {
     );
     nd_as(NOBODY, &["status"]).is(0, &["nothing is installed"]);
     assert!(!Path::new(RUN).exists(), "status changed something");
-    nd(&["update"]).is(1, &["cannot download", "update --from PATH"]);
-    nd(&["check"]).is(1, &["cannot look for releases yet"]);
+    configure_nowhere();
+    for command in ["update", "check"] {
+        nd(&[command]).is(1, &["registry.invalid", "--from PATH"]);
+    }
+    nd(&["status"]).is(
+        0,
+        &["Last look", "failed 2 times: no source", "registry.invalid"],
+    );
     nd(&["upgrade"]).is(2, &["no command 'upgrade'", "help"]);
     nd(&["help"]).is(0, &["Exit codes:"]);
     nd(&["verify"]).is(1, &["no release is installed"]);
@@ -175,12 +194,13 @@ fn an_old_package_is_told() {
 }
 
 fn components_come_and_go() {
+    configure_nowhere();
     update("r1").is(0, &[]);
     nd(&["remove", "agent"]).is(3, &["every system needs 'agent'"]);
     nd(&["remove", "gpu"]).is(1, &["'gpu' is not installed", "agent, apps"]);
     nd(&["remove", "wings"]).is(1, &["'wings' is not installed"]);
     nd(&["add", "wings"]).is(1, &["wings", "It has: agent, apps, gpu, manual"]);
-    nd(&["add", "gpu"]).is(1, &["archive of 'gpu'", "cannot download", "--from PATH"]);
+    nd(&["add", "gpu"]).is(1, &["Adds: gpu", "registry.invalid", "--from PATH"]);
     nd(&["add", "apps"]).is(0, &["already active"]);
 
     nd(&["add", "manual", "--from", &layout("r1")]).is(0, &["Adds: manual"]);
@@ -199,6 +219,7 @@ fn components_come_and_go() {
 fn a_list_of_components_rules() {
     configure("components: [gpu, wings]\n");
     update("r1").is(1, &["wings", "It has: agent"]);
+    assert_eq!(active(), "");
     configure("components: [gpu]\n");
     update("r1").is(0, &["Components: agent, gpu"]);
     for command in ["add", "remove"] {
@@ -211,6 +232,85 @@ fn a_list_of_components_rules() {
         ["agent", "apps", "manual"]
     );
     assert_eq!(status()["components_fixed"], true);
+}
+
+/// It was written for a release that had other components.
+fn a_new_system_takes_an_old_list() {
+    let new = ["Goes away: 'apps' has ended", "correct the list"];
+    let installed = || status()["components"]["installed"].clone();
+    configure("components: [apps, manual]\n");
+    update("r1").is(0, &[]);
+    update("others").is(0, &new);
+    let updated = installed();
+    reset();
+    configure("components: [apps, manual]\n");
+    let first = update("others").is(0, &new);
+    // Everything is new, so that says nothing.
+    assert!(!first.text.contains("New, "), "{}", first.text);
+    assert_eq!(installed(), updated);
+
+    reset();
+    configure("components: [apps]\n");
+    nd(&["rollback", "v2.14.1", "--from", &layout("others")]).is(0, &new);
+    assert_eq!(names(&installed()), ["agent"]);
+
+    // It has another name now.
+    reset();
+    configure("components: [apps]\n");
+    update("renamed").is(0, &["correct the list"]);
+    assert_eq!(names(&installed()), ["agent", "renamed"]);
+
+    // For another platform.
+    reset();
+    configure("components: [elsewhere, manual]\n");
+    update("others").is(0, &["Goes away: ", "'elsewhere'"]);
+    assert_eq!(names(&installed()), ["agent", "manual"]);
+
+    // What was split off is told, and only the list decides. On a new system it is one of those that are not installed.
+    let parted = ["agent", "apps"];
+    reset();
+    configure("components: [apps]\n");
+    update("parted").is(0, &["Not installed: part"]);
+    assert_eq!(names(&installed()), parted);
+    reset();
+    configure("components: [apps]\n");
+    update("r1").is(0, &[]);
+    update("parted").is(0, &["New, not installed: part"]);
+    assert_eq!(names(&installed()), parted);
+}
+
+fn one_of_several_choices_returns() {
+    configure_nowhere();
+    let version = ["v2.14.0"];
+    for with_apps in [false, true] {
+        reset();
+        update("r1").is(0, &[]);
+        nd(&["remove", "apps"]).is(0, &[]);
+        update("r2").is(0, &[]);
+        if with_apps {
+            nd(&["add", "apps", "--from", &layout("r2")]).is(0, &[]);
+        }
+        update("r3").is(0, &[]);
+        let choices = installed();
+        assert_eq!(choices.iter().filter(|v| **v == version[0]).count(), 2);
+        // Both are in the store, so it needs no source.
+        nd(&["rollback", version[0]]).is(0, &["v2.14.0 is active"]);
+        let components = status()["components"]["installed"].clone();
+        assert_eq!(names(&components).contains(&"apps"), with_apps);
+    }
+}
+
+fn a_lost_choice_does_not_go_back() {
+    for name in ["r1", "r3"] {
+        update(name).is(0, &[]);
+    }
+    let store = Path::new(STATE).join("store");
+    fs::remove_file(store.join("current")).unwrap();
+    fs::write(store.join("state.json"), "{").unwrap();
+    nd(&["repair"]).is(1, &["nobody can tell"]);
+    update("r2").is(3, &["older than v2.14.2", "rollback VERSION"]);
+    assert_eq!(active(), "");
+    update("r3").is(0, &[]);
 }
 
 fn losses_and_news_are_told() {
@@ -248,9 +348,13 @@ fn a_rollback_returns_and_holds() {
 }
 
 fn rollbacks_have_limits() {
+    configure_nowhere();
     update("r1").is(0, &[]);
     nd(&["rollback"]).is(3, &["no earlier release", "Installed: v2.14.0"]);
-    nd(&["rollback", "v2.13.0"]).is(1, &["not on this system", "rollback v2.13.0 --from PATH"]);
+    nd(&["rollback", "v2.13.0"]).is(
+        1,
+        &["not on this system", "registry.invalid", "--from PATH"],
+    );
     nd(&["rollback", "--from", &layout("old")]).is(2, &["name the version"]);
     nd(&["rollback", "v2.14.1", "--from", &layout("r2")]).is(3, &["that is an update"]);
     update("floor").is(0, &[]);
@@ -322,6 +426,7 @@ fn active_tree() -> PathBuf {
 }
 
 fn changed_files_are_found() {
+    configure_nowhere();
     update("r1").is(0, &[]);
     nd(&["verify"]).is(0, &["All files of v2.14.0 are as they were installed"]);
     fs::write(active_tree().join("name"), "x").unwrap();
@@ -330,10 +435,16 @@ fn changed_files_are_found() {
         &[
             "changed: name",
             "1 files of v2.14.0 were changed",
-            "The next update",
+            "nd-manager repair",
         ],
     );
-    nd(&["repair"]).is(1, &["v2.14.0 is active", "were changed"]);
+    nd(&["repair"]).is(
+        1,
+        &["v2.14.0 is active", "changed: name", "registry.invalid"],
+    );
+    nd(&["repair", "--from", &layout("r2")]).is(1, &["agent", "is missing"]);
+    nd(&["repair", "--from", &layout("r1")]).is(0, &["files of v2.14.0 are back", "restart"]);
+    nd(&["verify"]).is(0, &[]);
     // This one is the same in both releases.
     fs::write(active_tree().join("usr/lib/netdata/apps"), "x").unwrap();
     update("r2").is(0, &[]);
@@ -422,6 +533,20 @@ fn others_cannot_lead_root() {
     // The Agent owns its run directory, and nothing there is followed.
     assert!(!Path::new(HOME).join("theirs/lock").exists());
     fs::remove_dir_all(theirs).unwrap();
+}
+
+/// Leaves this many bytes free.
+pub fn fill_disk_until(left: u64) {
+    use std::os::unix::ffi::OsStrExt;
+    let state = std::ffi::CString::new(Path::new(STATE).as_os_str().as_bytes()).unwrap();
+    // SAFETY: statvfs is plain data, valid for writing during the call.
+    let free = unsafe {
+        let mut found: libc::statvfs = std::mem::zeroed();
+        assert_eq!(libc::statvfs(state.as_ptr(), &mut found), 0);
+        found.f_bavail as u64 * found.f_frsize as u64
+    };
+    let fill = vec![1; (free - left) as usize];
+    fs::write(Path::new(STATE).join("fill"), fill).unwrap();
 }
 
 pub fn fill_disk() -> PathBuf {

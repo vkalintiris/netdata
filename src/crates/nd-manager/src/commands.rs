@@ -4,23 +4,31 @@
 //!
 //! A command changes the store, tells the service to look at it, and waits for what becomes of the Agent. It can die at
 //! any point: until the release is activated nothing has changed, and from then on the service finds it by itself.
+//!
+//! The service updates with the same code, as a process of its own. That one never needs an answer: what does is left
+//! alone, and `status` shows it. Whatever an administrator asks for goes first.
 
+use crate::checks::{self, Checks, Newest, Reason, Waits};
 use crate::components::{detect, is_detected, is_present, pinned};
-use crate::configuration::Configuration;
+use crate::configuration::{Configuration, LocalTime, Window};
+use crate::download::{Downloads, make_layout};
 use crate::files::{self, Places, check_executable};
 use crate::history::{Back, Changes, History};
 use crate::installation::Installation;
 use crate::package::Package;
 use crate::run::duration;
-use crate::service_lock::{holder, wake};
-use crate::status::{self, Outcomes, Status, uptime};
-use nd_release::document::{Component, Document, Install};
+use crate::schedule::{Clock, Schedule};
+use crate::service_lock::{holder, signal, wake};
+use crate::status::{self, Outcomes, Status, Updater, uptime};
+use nd_release::document::{Artifact, Component, Document, Install};
 use nd_release::{
-    CarriedOver, Installed, Layout, LayoutError, Platform, Refused, Release, ReleaseError,
-    ReleaseId, SelectError, Selection, Store, StoreError, Version, Wanted,
+    Build, CarriedOver, Channel, DocumentError, Installed, Layout, LayoutError, Platform, Refused,
+    Release, ReleaseError, ReleaseId, SelectError, Selection, SignedDocument, Store, StoreError,
+    Version, Wanted,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Display;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -37,6 +45,8 @@ macro_rules! say {
 pub struct Failure {
     pub code: i32,
     pub message: String,
+    /// Nothing is wrong, but the release has to wait for this.
+    waits: Option<Reason>,
 }
 
 pub const FAILED: i32 = 1;
@@ -52,26 +62,36 @@ pub const BUSY: i32 = 6;
 
 type Result<T> = std::result::Result<T, Failure>;
 
-fn failure(code: i32, message: impl ToString) -> Failure {
-    Failure {
-        code,
-        message: message.to_string(),
+impl Failure {
+    pub fn new(code: i32, message: impl Display) -> Self {
+        Failure {
+            code,
+            message: message.to_string(),
+            waits: None,
+        }
     }
-}
 
-fn failed(message: impl ToString) -> Failure {
-    failure(FAILED, message)
-}
+    pub fn failed(message: impl Display) -> Self {
+        Failure::new(FAILED, message)
+    }
 
-fn refused(message: impl ToString) -> Failure {
-    failure(REFUSED, message)
+    fn refused(message: impl Display) -> Self {
+        Failure::new(REFUSED, message)
+    }
+
+    fn waits(reason: Reason, message: impl Display) -> Self {
+        Failure {
+            waits: Some(reason),
+            ..Failure::refused(message)
+        }
+    }
 }
 
 impl From<StoreError> for Failure {
     fn from(e: StoreError) -> Self {
         match &e {
-            StoreError::Locked => failure(BUSY, e),
-            StoreError::Refused(rule) => refused(match rule {
+            StoreError::Locked => Failure::new(BUSY, e),
+            StoreError::Refused(rule) => Failure::refused(match rule {
                 Refused::OtherChannel { .. } => {
                     format!("{e}. It is 'channel' in /etc/netdata-manager/config.yaml")
                 }
@@ -84,26 +104,26 @@ impl From<StoreError> for Failure {
                 Refused::OtherVersion { .. } => e.to_string(),
             }),
             StoreError::NoSpace { .. } | StoreError::NoInodes { .. } => {
-                failed(format!("{e}. Make room, then try again"))
+                Failure::failed(format!("{e}. Make room, then try again"))
             }
             StoreError::Damaged { .. } | StoreError::DamagedRelease { .. } => {
-                failed(format!("{e}: nd-manager repair"))
+                Failure::failed(format!("{e}: nd-manager repair"))
             }
-            StoreError::Document { .. } | StoreError::TooNew(_) => refused(e),
-            _ => failed(e),
+            StoreError::Document { .. } | StoreError::TooNew(_) => Failure::refused(e),
+            _ => Failure::failed(e),
         }
     }
 }
 
 impl From<LayoutError> for Failure {
     fn from(e: LayoutError) -> Self {
-        failed(e)
+        Failure::failed(e)
     }
 }
 
 impl From<ReleaseError> for Failure {
     fn from(e: ReleaseError) -> Self {
-        refused(e)
+        Failure::refused(e)
     }
 }
 
@@ -112,14 +132,65 @@ pub struct Commands<'a> {
     platforms: Vec<Platform>,
 }
 
-/// A release that is ready to be activated.
-struct Ready {
+/// What the administrator said yes to.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Accept {
+    pub major: bool,
+    /// A release that this system left.
+    pub held: bool,
+    /// Another choice of components of the active release, that failed.
+    pub failed: bool,
+}
+
+/// What a command is about to do.
+struct Change {
     release: Release,
+    selection: Selection,
     id: ReleaseId,
     chosen: BTreeSet<String>,
     wanted: Wanted,
+    /// The release that is active now.
+    active: Option<Installed>,
+    changes: Changes,
     /// Whether the service returns by itself if it fails.
     is_trial: bool,
+    /// What the administrator has to know.
+    told: Vec<String>,
+}
+
+impl Change {
+    /// Then only the choice may be another one, and nothing has to start again.
+    fn is_active(&self) -> bool {
+        self.active.as_ref().is_some_and(|a| a.id == self.id)
+    }
+}
+
+/// A change whose outcome is not known yet.
+struct Activated {
+    /// The number of the change.
+    number: u64,
+    version: Version,
+    /// The service got to know.
+    runs: bool,
+}
+
+/// Where the archives come from that the store does not have.
+enum Source<'a> {
+    File(Layout),
+    Registry {
+        configuration: &'a Configuration,
+        /// Once they are needed.
+        downloads: Option<Box<Downloads>>,
+        /// The number of the source to begin with.
+        first: usize,
+    },
+}
+
+/// What a registry has under the name that was asked for.
+enum Offer {
+    Release(Box<Release>),
+    /// This package cannot read it, for this reason.
+    TooNew(String),
 }
 
 impl<'a> Commands<'a> {
@@ -127,9 +198,12 @@ impl<'a> Commands<'a> {
     pub fn as_root(package: &'a Package, places: &Places) -> Result<Self> {
         // SAFETY: geteuid() has no preconditions.
         if unsafe { libc::geteuid() } != 0 {
-            return Err(failed("only root can do this: use sudo"));
+            return Err(Failure::failed("only root can do this: use sudo"));
         }
-        Ok(Self::new(package, places.prepare().map_err(failed)?))
+        Ok(Self::new(
+            package,
+            places.prepare().map_err(Failure::failed)?,
+        ))
     }
 
     pub fn new(package: &'a Package, places: Places) -> Self {
@@ -140,104 +214,324 @@ impl<'a> Commands<'a> {
     }
 
     fn configuration(&self) -> Result<Configuration> {
-        Configuration::load(&self.installation.places.configuration()).map_err(failed)
+        Configuration::load(&self.installation.places.configuration()).map_err(Failure::failed)
     }
 
     fn version(&self) -> Version {
         self.installation.package.version
     }
 
-    /// Where the archives of a release come from.
-    fn source(&self, from: Option<&Path>, how: &str) -> Result<Layout> {
-        match from {
-            Some(path) => Ok(Layout::open(path)?),
-            // The downloader will make a layout, and this returns it.
-            None => Err(failed(format!(
-                "this version cannot download releases yet: copy one to this system, then run 'nd-manager {how} --from PATH'"
-            ))),
+    fn channel(&self, configuration: &Configuration) -> Channel {
+        configuration.channel.unwrap_or(self.version().channel())
+    }
+
+    fn changes(&self) -> Result<Changes> {
+        self.installation.changes().map_err(Failure::failed)
+    }
+
+    /// Stops an update that the service runs, so that whoever asks for something does not wait for it. It can be stopped
+    /// at any point, like every command.
+    fn go_first(&self) -> Result<()> {
+        let service = status::read(&self.installation.places.status());
+        let updater = service.and_then(|s| s.updater).filter(Updater::runs);
+        let Some(updater) = updater else {
+            return Ok(());
+        };
+        say!("Stopping the update that the service runs");
+        let pid = updater.pid as libc::pid_t;
+        signal(pid, libc::SIGTERM, || Ok(updater.runs())).map_err(Failure::failed)?;
+        let give_up_at = Instant::now() + self.installation.package.timing.lock;
+        while updater.runs() && Instant::now() < give_up_at {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        Ok(())
+    }
+
+    fn verify_release(&self, signed: SignedDocument) -> std::result::Result<Release, ReleaseError> {
+        let keys = &self.installation.package.keys;
+        Release::verify(signed, keys, self.version(), SystemTime::now())
+    }
+
+    fn check_policy(&self, release: &Release) -> Result<()> {
+        let checked = self.installation.check_policy(release, None);
+        checked.map_err(|e| Failure::waits(Reason::Package, e))
+    }
+
+    pub fn update(&self, from: Option<&Path>, accept: Accept) -> Result<()> {
+        let accept = Accept {
+            failed: true,
+            ..accept
+        };
+        self.go_first()?;
+        let configuration = self.configuration()?;
+        let activated = match from {
+            Some(path) => {
+                let layout = Layout::open(path)?;
+                let release = self.verify_release(layout.signed_document(None)?)?;
+                self.apply(&mut Source::File(layout), |store| {
+                    self.plan_update(store, &release, &configuration, accept)
+                })?
+            }
+            None => {
+                let mut session = Session::open(self, &configuration)?;
+                let result = session.update(accept, None);
+                session.end(&result);
+                result?
+            }
+        };
+        self.wait_for_outcome(activated)
+    }
+
+    /// The update that the service runs. Nobody is there to answer, so a release that needs an answer waits, and that is
+    /// no error. Nobody waits for the outcome either.
+    pub fn update_unattended(&self) -> Result<()> {
+        let configuration = self.configuration()?;
+        let mut session = Session::open(self, &configuration)?;
+        let accept = Accept {
+            held: self.is_hold_over()?,
+            ..Accept::default()
+        };
+        let result = session.update(accept, configuration.window.as_ref());
+        session.end(&result);
+        match result {
+            Err(Failure {
+                waits: Some(_),
+                message,
+                ..
+            }) => {
+                say!("{message}");
+                Ok(())
+            }
+            other => other.map(drop),
         }
     }
 
-    /// The archives that the store has already are enough.
-    fn no_source(&self) -> Result<Layout> {
-        let path = self.installation.places.empty_layout();
-        let made = match std::fs::create_dir(&path) {
-            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => Err(e),
-            _ => std::fs::write(path.join("oci-layout"), r#"{"imageLayoutVersion":"1.0.0"}"#),
+    /// Whether a release that failed has been held back for long enough.
+    fn is_hold_over(&self) -> Result<bool> {
+        let Some(hold) = self.changes()?.hold else {
+            return Ok(false);
         };
-        made.map_err(|e| failed(format!("{}: {e}", path.display())))?;
+        let schedule: Schedule =
+            files::load(&self.installation.places.schedule()).map_err(Failure::failed)?;
+        let timing = &self.installation.package.timing;
+        let left = schedule.held_left_at(&hold, timing, &Clock::now());
+        Ok(left == Some(Duration::ZERO))
+    }
+
+    /// Looks for a newer release, and changes nothing.
+    pub fn check(&self) -> Result<()> {
+        let configuration = self.configuration()?;
+        let mut session = Session::open(self, &configuration)?;
+        let result = session.look();
+        session.end(&result);
+        match result {
+            Ok(version) => {
+                say!("{version} is active, and there is no newer release");
+                Ok(())
+            }
+            Err(Failure {
+                waits: Some(_),
+                message,
+                ..
+            }) => {
+                say!("{message}");
+                Ok(())
+            }
+            Err(other) => Err(other),
+        }
+    }
+
+    /// Makes a plan with the store, and gets the archives that it needs. The store is not open during a download, which
+    /// can take long, so afterwards the plan is made again.
+    fn prepare(
+        &self,
+        source: &mut Source,
+        needs_archives: impl Fn(&Change) -> bool,
+        plan: impl Fn(&Store) -> Result<Change>,
+    ) -> Result<(Store, Change)> {
+        let mut told = Vec::new();
+        loop {
+            let store = self.installation.open()?;
+            let change = plan(&store)?;
+            if told != change.told {
+                for line in &change.told {
+                    say!("{line}");
+                }
+                told.clone_from(&change.told);
+            }
+            let Source::Registry {
+                configuration,
+                downloads,
+                first,
+            } = source
+            else {
+                return Ok((store, change));
+            };
+            if !needs_archives(&change) {
+                return Ok((store, change));
+            }
+            check_executable(&self.installation.places.store()).map_err(Failure::failed)?;
+            let left = |archive: &Artifact| match &*downloads {
+                Some(downloads) => downloads.left(archive),
+                None => archive.size,
+            };
+            let missing = store.missing(&change.selection, left)?;
+            let missing: Vec<_> = missing
+                .into_iter()
+                .map(|(_, archive)| archive)
+                .filter(|a| !downloads.as_ref().is_some_and(|d| d.has(&a.digest)))
+                .collect();
+            if missing.is_empty() {
+                return Ok((store, change));
+            }
+            drop(store);
+            say!("Downloading {}", change.release.document().version);
+            let downloads = match downloads {
+                Some(downloads) => downloads,
+                None => {
+                    downloads.insert(Downloads::open(&self.installation, configuration)?.into())
+                }
+            };
+            downloads.archives(&missing, *first)?;
+        }
+    }
+
+    /// Does something with the archives, and then removes those that were downloaded.
+    fn with_archives<T>(
+        &self,
+        source: &Source,
+        work: impl FnOnce(&Layout) -> std::result::Result<T, StoreError>,
+    ) -> Result<T> {
+        check_executable(&self.installation.places.store()).map_err(Failure::failed)?;
+        let downloads = match source {
+            Source::File(layout) => return Ok(work(layout)?),
+            Source::Registry { downloads, .. } => downloads.as_ref(),
+        };
+        let layout = match downloads {
+            Some(downloads) => downloads.layout()?,
+            None => self.no_archives()?,
+        };
+        let result = work(&layout);
+        // Those that are damaged must not be used again.
+        let is_over = matches!(
+            result,
+            Ok(_) | Err(StoreError::Unpack { .. } | StoreError::Layout { .. })
+        );
+        if let Some(downloads) = downloads.filter(|_| is_over) {
+            downloads.clear();
+        }
+        Ok(result?)
+    }
+
+    /// For changes that need only what the store has.
+    fn no_archives(&self) -> Result<Layout> {
+        let path = self.installation.places.empty_layout();
+        make_layout(&path, 0o755)
+            .map_err(|e| Failure::failed(format!("{}: {e}", path.display())))?;
         Ok(Layout::open(&path)?)
     }
 
-    fn verify_release(&self, layout: &Layout) -> Result<Release> {
-        let signed = layout.signed_document(None)?;
-        let keys = &self.installation.package.keys;
-        let release = Release::verify(signed, keys, self.version(), SystemTime::now())?;
-        self.installation
-            .check_policy(&release, None)
-            .map_err(refused)?;
-        Ok(release)
+    /// Installs and activates what the plan says. None if it was active already.
+    fn apply(
+        &self,
+        source: &mut Source,
+        plan: impl Fn(&Store) -> Result<Change>,
+    ) -> Result<Option<Activated>> {
+        let (store, change) = self.prepare(source, |change| !change.is_active(), plan)?;
+        self.install(source, store, change)
     }
 
-    pub fn update(&self, from: Option<&Path>, accept_major: bool, accept_held: bool) -> Result<()> {
-        let configuration = self.configuration()?;
-        let layout = self.source(from, "update")?;
-        let release = self.verify_release(&layout)?;
+    fn install(
+        &self,
+        source: &Source,
+        mut store: Store,
+        change: Change,
+    ) -> Result<Option<Activated>> {
+        if !change.is_active() {
+            say!("Installing {}", change.release.document().version);
+        }
+        self.with_archives(source, |layout| {
+            store.install(&change.release, &change.selection, layout)
+        })?;
+        self.activate(store, change)
+    }
+
+    fn plan_update(
+        &self,
+        store: &Store,
+        release: &Release,
+        configuration: &Configuration,
+        accept: Accept,
+    ) -> Result<Change> {
         let (document, version) = (release.document(), release.document().version);
-        let channel = configuration.channel.unwrap_or(self.version().channel());
         let wanted = Wanted {
-            channel,
+            channel: self.channel(configuration),
             rollback: None,
         };
-
-        let mut store = self.installation.open()?;
-        store.check(&release, wanted)?;
-        let mut changes = self.installation.changes().map_err(failed)?;
+        store.check(release, wanted)?;
+        let mut changes = self.changes()?;
         let active = store.active()?;
+        let mut told;
+        let build = active.as_ref().map(|a| a.build);
+        if build != Some(document.build())
+            && let Some(hold) = &changes.hold
+            && hold.covers(document.build(), wanted.channel)
+            && !accept.held
+        {
+            return Err(Failure::waits(
+                Reason::Held,
+                format!(
+                    "release {version} is held back, because this system left {}: {}. Wait for a newer release, or run 'nd-manager update --accept-held'",
+                    hold.version, hold.reason
+                ),
+            ));
+        }
+        if build.is_some_and(|b| version.major() > b.version.major()) && !accept.major {
+            return Err(Failure::waits(
+                Reason::Major,
+                format!(
+                    "release {version} is a new major version, which can change how things work: read its release notes, then run 'nd-manager update --accept-major'"
+                ),
+            ));
+        }
+        self.check_policy(release)?;
         let chosen = match &active {
             None => {
                 if version < self.version() {
-                    return Err(refused(format!(
+                    return Err(Failure::refused(format!(
                         "release {version} is older than this package ({}), and nothing tells whether an old release is still safe to install: get a newer one, or run 'nd-manager rollback {version} --from PATH' if you want this one",
                         self.version()
                     )));
                 }
-                self.first_choice(document, configuration.components)
+                let installed = store.releases()?;
+                let newest = installed.iter().map(ReleaseId::version);
+                let newest = newest.filter(|v| v.channel() == wanted.channel).max();
+                if let Some(newest) = newest.filter(|newest| version < *newest) {
+                    return Err(Failure::refused(format!(
+                        "release {version} is older than {newest}, which is installed: choose one with 'nd-manager rollback VERSION'"
+                    )));
+                }
+                let (chosen, losses) = self.first_choice(release, configuration)?;
+                told = losses;
+                chosen
             }
             Some(active) => {
-                if active.build != document.build() {
-                    if let Some(hold) = &changes.hold
-                        && hold.covers(document.build(), channel)
-                        && !accept_held
-                    {
-                        return Err(refused(format!(
-                            "release {version} is held back, because this system left {}: {}. Wait for a newer release, or add --accept-held",
-                            hold.version, hold.reason
-                        )));
-                    }
-                    let major = active.build.version.major();
-                    if version.major() > major && !accept_major {
-                        return Err(refused(format!(
-                            "release {version} is a new major version, which can change how things work: read its release notes, then add --accept-major"
-                        )));
-                    }
-                }
                 let carried = match &configuration.components {
-                    Some(list) => pinned(&release, list, active, &self.platforms),
+                    Some(list) => pinned(release, list, Some(active), &self.platforms),
                     None => release.carry_over(&store.chosen(&active.id)?, active, &self.platforms),
                 };
                 let carried = carried.map_err(|e| self.cannot_select(e, document))?;
-                self.tell(&carried, configuration.components.as_ref(), document);
+                told = tell(&carried, configuration.components.as_ref(), document);
                 changes.new.extend(carried.new);
                 carried.chosen
             }
         };
-        let selection = self.select(&release, &chosen)?;
+        let selection = self.select(release, &chosen)?;
         changes
             .new
             .retain(|name| document.components.contains_key(name));
         match &active {
-            None => self.tell_first_choice(&selection, document),
+            None => told.extend(self.tell_first_choice(&selection, document)),
             Some(active) => {
                 // The list was changed, or nothing needs them any more. The others were told.
                 let gone = active.components.keys().filter(|name| {
@@ -245,60 +539,65 @@ impl<'a> Commands<'a> {
                     component.is_some_and(|c| c.artifact(&self.platforms).is_some())
                         && !selection.components().contains_key(*name)
                 });
-                for name in gone {
-                    say!("Goes away: {name}");
-                }
+                told.extend(gone.map(|name| format!("Goes away: {name}")));
             }
         }
-        let id = self.install(&mut store, &release, &selection, &layout)?;
-        let ready = Ready {
-            release,
+        let id = ReleaseId::new(release, &selection);
+        let last = active.as_ref().and_then(|a| changes.of(&a.id));
+        if let Some(failed) = last.and_then(|last| last.failed.as_ref())
+            && failed.release == id
+            && build == Some(document.build())
+            && !accept.failed
+        {
+            return Err(Failure::waits(
+                Reason::Components,
+                format!(
+                    "with the components of the configuration, {version} failed: {}. Change the list, or run 'nd-manager update' to try it again",
+                    failed.reason
+                ),
+            ));
+        }
+        Ok(Change {
             id,
+            release: release.clone(),
+            selection,
             chosen,
             wanted,
+            active,
+            changes,
             is_trial: true,
-        };
-        self.activate(store, active, ready, changes)
+            told,
+        })
     }
 
+    /// For a system without a release. Also returns what it cannot have of the list in the configuration.
     fn first_choice(
         &self,
-        document: &Document,
-        listed: Option<BTreeSet<String>>,
-    ) -> BTreeSet<String> {
-        listed.unwrap_or_else(|| detect(document, &self.platforms, is_present))
+        release: &Release,
+        configuration: &Configuration,
+    ) -> Result<(BTreeSet<String>, Vec<String>)> {
+        let document = release.document();
+        let Some(list) = &configuration.components else {
+            return Ok((detect(document, &self.platforms, is_present), Vec::new()));
+        };
+        let carried = pinned(release, list, None, &self.platforms);
+        let mut carried = carried.map_err(|e| self.cannot_select(e, document))?;
+        // Everything is new here.
+        carried.new.clear();
+        let told = tell(&carried, Some(list), document);
+        Ok((carried.chosen, told))
     }
 
-    fn tell_first_choice(&self, selection: &Selection, document: &Document) {
-        say!(
+    fn tell_first_choice(&self, selection: &Selection, document: &Document) -> Vec<String> {
+        let mut told = vec![format!(
             "Components: {}",
             join(selection.components().keys().map(String::as_str))
-        );
+        )];
         let others = document.components.iter().filter(|(name, c)| {
             !selection.components().contains_key(*name) && c.artifact(&self.platforms).is_some()
         });
-        for (name, component) in others {
-            say!("Not installed: {name} ({})", component.description);
-        }
-    }
-
-    fn tell(&self, carried: &CarriedOver, list: Option<&BTreeSet<String>>, document: &Document) {
-        for loss in &carried.dropped {
-            say!("Goes away: {loss}");
-        }
-        for name in list.into_iter().flatten() {
-            if !document.components.contains_key(name) {
-                say!(
-                    "The configuration lists '{name}', which this release does not have: correct the list"
-                );
-            }
-        }
-        for name in &carried.new {
-            say!(
-                "New, not installed: {name} ({})",
-                document.components[name].description
-            );
-        }
+        told.extend(others.map(|(name, c)| format!("Not installed: {name} ({})", c.description)));
+        told
     }
 
     fn select(&self, release: &Release, chosen: &BTreeSet<String>) -> Result<Selection> {
@@ -307,63 +606,64 @@ impl<'a> Commands<'a> {
     }
 
     fn cannot_select(&self, error: SelectError, document: &Document) -> Failure {
-        match error {
-            SelectError::Unknown(_) => failed(format!(
-                "{error}. It has: {}",
-                join(document.components.keys().map(String::as_str))
-            )),
-            SelectError::NotBuilt { .. } => refused(error),
-            SelectError::Unsupported { .. } => refused(format!(
-                "{error}, and no later one will be: this system stays on the version it has"
-            )),
+        let (code, message) = match error {
+            SelectError::Unknown(_) => (
+                FAILED,
+                format!(
+                    "{error}. It has: {}",
+                    join(document.components.keys().map(String::as_str))
+                ),
+            ),
+            SelectError::NotBuilt { .. } => (REFUSED, error.to_string()),
+            SelectError::Unsupported { .. } => (
+                REFUSED,
+                format!(
+                    "{error}, and no later one will be: this system stays on the version it has"
+                ),
+            ),
+        };
+        Failure {
+            code,
+            ..Failure::waits(Reason::Components, message)
         }
-    }
-
-    fn install(
-        &self,
-        store: &mut Store,
-        release: &Release,
-        selection: &Selection,
-        layout: &Layout,
-    ) -> Result<ReleaseId> {
-        check_executable(&self.installation.places.store()).map_err(failed)?;
-        say!("Installing {}", release.document().version);
-        Ok(store.install(release, selection, layout)?)
     }
 
     /// The last step of every change.
-    fn activate(
-        &self,
-        mut store: Store,
-        active: Option<Installed>,
-        ready: Ready,
-        mut changes: Changes,
-    ) -> Result<()> {
-        let version = ready.release.document().version;
-        if active.as_ref().is_some_and(|a| a.id == ready.id) {
-            // Only the choice may be another one, and then nothing has to start again.
-            store.activate(&ready.id, &ready.chosen, ready.wanted)?;
-            self.save_new(&store, changes, &ready.id)?;
+    fn activate(&self, mut store: Store, mut change: Change) -> Result<Option<Activated>> {
+        let version = change.release.document().version;
+        let lock = self.installation.places.lock();
+        let changes = std::mem::take(&mut change.changes);
+        if change.is_active() {
+            store.activate(&change.id, &change.chosen, change.wanted)?;
+            self.save_new(&store, changes, &change.id)?;
             say!("{version} with these components is already active");
             // In case an earlier command could not tell.
-            wake(&self.installation.places.lock()).map_err(failed)?;
-            return Ok(());
+            wake(&lock).map_err(Failure::failed)?;
+            return Ok(None);
         }
         self.installation
-            .check_policy(&ready.release, Some(&ready.id))
-            .map_err(refused)?;
+            .check_policy(&change.release, Some(&change.id))
+            .map_err(Failure::refused)?;
 
-        let back = match &active {
-            Some(active) if ready.is_trial => self.way_back(&store, active, &changes, &ready.id)?,
+        self.installation.keep_reserve();
+        let back = match &change.active {
+            Some(active) if change.is_trial => {
+                self.way_back(&store, active, &changes, &change.id)?
+            }
             _ => None,
         };
-        let active = active.map(|a| a.id);
-        let number = changes.add(active.as_ref(), ready.id.clone(), back, None);
-        self.save_new(&store, changes, &ready.id)?;
-        store.activate(&ready.id, &ready.chosen, ready.wanted)?;
+        let active = change.active.as_ref().map(|a| &a.id);
+        let mut changes = changes;
+        let number = changes.add(active, change.id.clone(), back, None);
+        self.save_new(&store, changes, &change.id)?;
+        store.activate(&change.id, &change.chosen, change.wanted)?;
         // The service may need it.
         drop(store);
-        self.wait_for_outcome(number, version)
+        Ok(Some(Activated {
+            number,
+            version,
+            runs: wake(&lock).map_err(Failure::failed)?,
+        }))
     }
 
     fn save_new(&self, store: &Store, mut changes: Changes, id: &ReleaseId) -> Result<()> {
@@ -374,7 +674,9 @@ impl<'a> Commands<'a> {
         changes
             .new
             .retain(|name| !installed.as_ref().is_some_and(|c| c.contains_key(name)));
-        self.installation.save(store, &changes).map_err(failed)
+        self.installation
+            .save(store, &changes)
+            .map_err(Failure::failed)
     }
 
     /// Where the service returns to if the new release fails: to the active one, unless nobody knows yet whether that
@@ -404,13 +706,21 @@ impl<'a> Commands<'a> {
         Ok(Some(back).filter(|back| back.release != *new))
     }
 
-    fn wait_for_outcome(&self, change: u64, version: Version) -> Result<()> {
+    fn wait_for_outcome(&self, activated: Option<Activated>) -> Result<()> {
+        let Some(Activated {
+            number: change,
+            version,
+            runs,
+        }) = activated
+        else {
+            return Ok(());
+        };
         let (lock, file) = (
             self.installation.places.lock(),
             self.installation.places.status(),
         );
         let timing = self.installation.package.timing;
-        if !wake(&lock).map_err(failed)? {
+        if !runs {
             say!("{version} is active. The service does not run, and starts it the next time");
             return Ok(());
         }
@@ -418,11 +728,11 @@ impl<'a> Commands<'a> {
         let give_up_at = Instant::now() + timing.patience;
         loop {
             // First, because the service writes its last word before it ends.
-            let runs = holder(&lock).map_err(failed)?.is_some();
+            let runs = holder(&lock).map_err(Failure::failed)?.is_some();
             let outcome = files::load::<Status>(&file).ok().and_then(|s| s.outcome);
             if let Some(outcome) = outcome.filter(|o| o.change >= change) {
                 if outcome.change > change {
-                    return Err(failure(
+                    return Err(Failure::new(
                         NO_ANSWER,
                         format!(
                             "another command replaced {version} meanwhile: see 'nd-manager status'"
@@ -434,13 +744,13 @@ impl<'a> Commands<'a> {
                         say!("{version} runs");
                         Ok(())
                     }
-                    Outcomes::Returned(reason) => Err(failure(
+                    Outcomes::Returned(reason) => Err(Failure::new(
                         RETURNED,
                         format!(
                             "{version} failed: {reason}. The release before is active again: see 'nd-manager status'"
                         ),
                     )),
-                    Outcomes::Fails(reason) => Err(failure(
+                    Outcomes::Fails(reason) => Err(Failure::new(
                         NO_ANSWER,
                         format!(
                             "{version} is active, but fails: {reason}. See the log of the service, and 'nd-manager rollback' for the way back"
@@ -449,7 +759,7 @@ impl<'a> Commands<'a> {
                 };
             }
             if !runs {
-                return Err(failure(
+                return Err(Failure::new(
                     NO_ANSWER,
                     format!(
                         "{version} is active, but the service stopped before it answered. It starts it the next time"
@@ -457,7 +767,7 @@ impl<'a> Commands<'a> {
                 ));
             }
             if Instant::now() >= give_up_at {
-                return Err(failure(
+                return Err(Failure::new(
                     NO_ANSWER,
                     format!(
                         "{version} is active, and still starting after {}: 'nd-manager status' tells how it goes on",
@@ -470,109 +780,174 @@ impl<'a> Commands<'a> {
     }
 
     pub fn rollback(&self, version: Option<Version>, from: Option<&Path>) -> Result<()> {
-        let mut store = self.installation.open()?;
-        let mut changes = self.installation.changes().map_err(failed)?;
-        let active = store.active()?;
-        let target = store.rollback_target()?;
-        let id = match (version, from) {
-            (Some(_), Some(_)) => None,
-            (None, Some(_)) => return Err(failure(USAGE, "name the version to return to")),
-            (None, None) => Some(
-                target
-                    .as_ref()
-                    .ok_or_else(|| self.nothing_to_return_to(&store))?
-                    .id
-                    .clone(),
-            ),
-            (Some(version), None) => match [&active, &target]
-                .into_iter()
-                .flatten()
-                .find(|release| release.build.version == version)
-            {
-                Some(release) => Some(release.id.clone()),
-                None => Some(
-                    store
-                        .releases()?
-                        .into_iter()
-                        .find(|id| id.version() == version)
-                        .ok_or_else(|| {
-                            failed(format!(
-                                "{version} is not on this system any more, and this version of nd-manager cannot download releases yet: run 'nd-manager rollback {version} --from PATH'"
-                            ))
-                        })?,
-                ),
-            },
-        };
-        let ready = match id {
-            Some(id) => {
-                let release = store.release(&id)?;
-                self.installation
-                    .check_policy(&release, None)
-                    .map_err(refused)?;
-                let chosen = store.chosen(&id)?;
-                self.ready_to_return(&store, active.as_ref(), release, chosen, Some(id))?
-            }
-            None => {
-                let layout = self.source(from, "rollback")?;
-                let release = self.verify_release(&layout)?;
-                if version != Some(release.document().version) {
-                    return Err(refused(format!(
-                        "this is release {}: name that version to return to it",
-                        release.document().version
+        self.go_first()?;
+        if version.is_none() && from.is_some() {
+            return Err(Failure::new(USAGE, "name the version to return to"));
+        }
+        let configuration = self.configuration();
+        let activated = match (version, from) {
+            (Some(version), Some(path)) => {
+                let layout = Layout::open(path)?;
+                let release = self.verify_release(layout.signed_document(None)?)?;
+                let found = release.document().version;
+                if version != found {
+                    return Err(Failure::refused(format!(
+                        "this is release {found}: name that version to return to it"
                     )));
                 }
-                let chosen = match &active {
-                    None => {
-                        let listed = self.configuration()?.components;
-                        self.first_choice(release.document(), listed)
+                let configuration = configuration?;
+                self.apply(&mut Source::File(layout), |store| {
+                    self.plan_return(store, &release, &configuration)
+                })?
+            }
+            _ => {
+                let store = self.installation.open()?;
+                match (self.installed_target(&store, version)?, version) {
+                    (Some(id), _) => {
+                        let change = self.plan_return_to(&store, id)?;
+                        for line in &change.told {
+                            say!("{line}");
+                        }
+                        self.activate(store, change)?
                     }
-                    Some(active) => {
-                        let chosen = store.chosen(&active.id)?;
-                        let carried = release.carry_over(&chosen, active, &self.platforms);
-                        let carried =
-                            carried.map_err(|e| self.cannot_select(e, release.document()))?;
-                        self.tell(&carried, None, release.document());
-                        carried.chosen
+                    (None, None) => return Err(self.nothing_to_return_to(&store)),
+                    (None, Some(version)) => {
+                        let ids = store.releases()?;
+                        let id = ids.into_iter().find(|id| id.version() == version);
+                        if let Some(id) = id {
+                            // With several choices of components, which nobody can tell apart by the version.
+                            let release = store.release(&id)?;
+                            drop(store);
+                            let configuration = configuration?;
+                            let mut source = source(None, &configuration)?;
+                            let activated = self.apply(&mut source, |store| {
+                                self.plan_return(store, &release, &configuration)
+                            })?;
+                            return self.wait_for_outcome(activated);
+                        }
+                        drop(store);
+                        self.download_and_return(version, &configuration?)
+                            .map_err(|e| Failure {
+                                message: format!(
+                                    "{version} is not on this system any more: {}",
+                                    e.message
+                                ),
+                                ..e
+                            })?
                     }
-                };
-                let mut ready =
-                    self.ready_to_return(&store, active.as_ref(), release, chosen, None)?;
-                let selection = self.select(&ready.release, &ready.chosen)?;
-                ready.id = self.install(&mut store, &ready.release, &selection, &layout)?;
-                ready
+                }
             }
         };
-        if let Some(active) = &active {
-            let target = store.release(&ready.id)?;
-            let selection = self.select(&target, &ready.chosen)?;
-            let names: BTreeSet<_> = selection.components().keys().collect();
-            let now: BTreeSet<_> = active.components.keys().collect();
-            for name in now.difference(&names) {
-                say!("Goes away: {name}");
-            }
-            for name in names.difference(&now) {
-                say!("Comes back: {name}");
-            }
-            if ready.release.document().build() < active.build {
-                changes.hold(active.build, "an administrator returned from it".into());
-            }
-        }
-        self.activate(store, active, ready, changes)
+        self.wait_for_outcome(activated)
     }
 
-    fn ready_to_return(
+    /// The release in the store to return to: the one with this version if there is only one, or the one before the
+    /// active one.
+    fn installed_target(
         &self,
         store: &Store,
-        active: Option<&Installed>,
-        release: Release,
+        version: Option<Version>,
+    ) -> Result<Option<ReleaseId>> {
+        let target = store.rollback_target()?;
+        let Some(version) = version else {
+            return Ok(target.map(|target| target.id));
+        };
+        let mut known = [store.active()?, target].into_iter().flatten();
+        if let Some(known) = known.find(|release| release.id.version() == version) {
+            return Ok(Some(known.id));
+        }
+        let ids = store.releases()?;
+        let mut ids = ids.into_iter().filter(|id| id.version() == version);
+        let id = ids.next();
+        Ok(id.filter(|_| ids.next().is_none()))
+    }
+
+    fn download_and_return(
+        &self,
+        version: Version,
+        configuration: &Configuration,
+    ) -> Result<Option<Activated>> {
+        let downloads = Downloads::open(&self.installation, configuration)?;
+        let (offer, first) = downloads.document(&version.to_string(), |signed| {
+            self.offer(signed, |document| {
+                let found = document.version;
+                (found == version)
+                    .then_some(())
+                    .ok_or_else(|| format!("it has release {found} under the name of this one"))
+            })
+        })?;
+        let release = offer.release()?;
+        let mut source = Source::Registry {
+            configuration,
+            downloads: Some(downloads.into()),
+            first,
+        };
+        self.apply(&mut source, |store| {
+            self.plan_return(store, &release, configuration)
+        })
+    }
+
+    /// Reads what a source has. One that has something else than what was asked for is as good as none, and the next one
+    /// is asked.
+    fn offer(
+        &self,
+        signed: SignedDocument,
+        check: impl FnOnce(&Document) -> std::result::Result<(), String>,
+    ) -> std::result::Result<Offer, String> {
+        match self.verify_release(signed) {
+            Ok(release) => {
+                check(release.document())?;
+                Ok(Offer::Release(Box::new(release)))
+            }
+            // Its signature is right.
+            Err(ReleaseError::Document(
+                e @ (DocumentError::UnknownFormat { .. } | DocumentError::ManagerTooOld { .. }),
+            )) => Ok(Offer::TooNew(e.to_string())),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    /// To a release that is in the store.
+    fn plan_return_to(&self, store: &Store, id: ReleaseId) -> Result<Change> {
+        let release = store.release(&id)?;
+        let chosen = store.chosen(&id)?;
+        let change = self.plan_choice_of_return(store, &release, chosen, Vec::new())?;
+        Ok(Change { id, ..change })
+    }
+
+    fn plan_return(
+        &self,
+        store: &Store,
+        release: &Release,
+        configuration: &Configuration,
+    ) -> Result<Change> {
+        let document = release.document();
+        let (chosen, told) = match store.active()? {
+            None => self.first_choice(release, configuration)?,
+            Some(active) => {
+                let chosen = store.chosen(&active.id)?;
+                let carried = release.carry_over(&chosen, &active, &self.platforms);
+                let carried = carried.map_err(|e| self.cannot_select(e, document))?;
+                let told = tell(&carried, None, document);
+                (carried.chosen, told)
+            }
+        };
+        self.plan_choice_of_return(store, release, chosen, told)
+    }
+
+    fn plan_choice_of_return(
+        &self,
+        store: &Store,
+        release: &Release,
         chosen: BTreeSet<String>,
-        id: Option<ReleaseId>,
-    ) -> Result<Ready> {
+        mut told: Vec<String>,
+    ) -> Result<Change> {
         let build = release.document().build();
-        if let Some(active) = active
+        let active = store.active()?;
+        if let Some(active) = &active
             && build > active.build
         {
-            return Err(refused(format!(
+            return Err(Failure::refused(format!(
                 "{} is newer than the active {}: that is an update, not a rollback",
                 build.version, active.build.version
             )));
@@ -581,17 +956,36 @@ impl<'a> Commands<'a> {
             channel: build.version.channel(),
             rollback: Some(build.version),
         };
-        store.check(&release, wanted)?;
-        let id = match id {
-            Some(id) => id,
-            None => ReleaseId::new(&release, &self.select(&release, &chosen)?),
-        };
-        Ok(Ready {
-            release,
-            id,
+        store.check(release, wanted)?;
+        self.check_policy(release)?;
+        let selection = self.select(release, &chosen)?;
+        let mut changes = self.changes()?;
+        if let Some(active) = &active {
+            let names: BTreeSet<_> = selection.components().keys().collect();
+            let now: BTreeSet<_> = active.components.keys().collect();
+            told.extend(
+                now.difference(&names)
+                    .map(|name| format!("Goes away: {name}")),
+            );
+            told.extend(
+                names
+                    .difference(&now)
+                    .map(|name| format!("Comes back: {name}")),
+            );
+            if build < active.build {
+                changes.left(active.build, "an administrator returned from it".into());
+            }
+        }
+        Ok(Change {
+            id: ReleaseId::new(release, &selection),
+            release: release.clone(),
+            selection,
             chosen,
             wanted,
+            active,
+            changes,
             is_trial: false,
+            told,
         })
     }
 
@@ -599,124 +993,114 @@ impl<'a> Commands<'a> {
         let versions = store.releases().unwrap_or_default();
         let versions: BTreeSet<String> =
             versions.iter().map(|id| id.version().to_string()).collect();
-        refused(format!(
-            "there is no earlier release that this system can return to. Installed: {}. Name another one with 'nd-manager rollback VERSION --from PATH'",
+        Failure::refused(format!(
+            "there is no earlier release that this system can return to. Installed: {}. Name another one with 'nd-manager rollback VERSION'",
             join(versions.iter().map(String::as_str))
         ))
     }
 
-    /// The store, the active release as it was signed, and what was chosen of it.
-    fn for_components(&self) -> Result<(Store, Installed, Release, BTreeSet<String>)> {
-        if self.configuration()?.components.is_some() {
-            return Err(refused(format!(
+    pub fn add(&self, names: &[String], from: Option<&Path>) -> Result<()> {
+        let choose = |_: &Release, _: &Installed, chosen: &mut BTreeSet<String>| {
+            chosen.extend(names.iter().cloned());
+            Ok(())
+        };
+        let tell = |_: &Release, active: &Installed, selection: &Selection| {
+            let missing = selection.components().keys();
+            let missing: Vec<_> = missing
+                .filter(|name| !active.components.contains_key(*name))
+                .map(String::as_str)
+                .collect();
+            if missing.is_empty() {
+                return Vec::new();
+            }
+            vec![format!("Adds: {}", join(missing.into_iter()))]
+        };
+        self.change_components(from, choose, tell)
+    }
+
+    pub fn remove(&self, names: &[String], from: Option<&Path>) -> Result<()> {
+        let choose = |release: &Release, active: &Installed, chosen: &mut BTreeSet<String>| {
+            for name in names {
+                match release.document().components.get(name) {
+                    Some(component) if component.install == Install::Required => {
+                        return Err(Failure::refused(format!("every system needs '{name}'")));
+                    }
+                    Some(_) if active.components.contains_key(name) => {}
+                    _ => {
+                        let installed = join(active.components.keys().map(String::as_str));
+                        return Err(Failure::failed(format!(
+                            "'{name}' is not installed. Installed: {installed}"
+                        )));
+                    }
+                }
+                chosen.remove(name);
+            }
+            Ok(())
+        };
+        let tell = |release: &Release, active: &Installed, selection: &Selection| {
+            let (components, selected) = (&release.document().components, selection.components());
+            let mut told = Vec::new();
+            for name in names.iter().filter(|name| selected.contains_key(*name)) {
+                let users = selected.keys();
+                let users = users.filter(|user| components[*user].requires.contains(name));
+                told.push(format!(
+                    "'{name}' stays, because these need it: {}",
+                    join(users.map(String::as_str))
+                ));
+            }
+            let gone = active.components.keys();
+            let gone = gone.filter(|name| !selected.contains_key(*name));
+            let gone: Vec<_> = gone.map(String::as_str).collect();
+            if !gone.is_empty() {
+                told.push(format!("Goes away: {}", join(gone.into_iter())));
+            }
+            told
+        };
+        self.change_components(from, choose, tell)
+    }
+
+    /// `choose` changes what was chosen, and `tell` says what that means.
+    fn change_components(
+        &self,
+        from: Option<&Path>,
+        choose: impl Fn(&Release, &Installed, &mut BTreeSet<String>) -> Result<()>,
+        tell: impl Fn(&Release, &Installed, &Selection) -> Vec<String>,
+    ) -> Result<()> {
+        self.go_first()?;
+        let configuration = self.configuration()?;
+        if configuration.components.is_some() {
+            return Err(Failure::refused(format!(
                 "{} lists the components: change 'components' there, then run 'nd-manager update'",
                 self.installation.places.configuration().display()
             )));
         }
-        let store = self.installation.open()?;
-        let active = store.active()?.ok_or_else(|| {
-            refused("no release is installed: run 'nd-manager update --from PATH' first")
+        let mut source = source(from, &configuration)?;
+        let activated = self.apply(&mut source, |store| {
+            let active = store.active()?.ok_or_else(|| {
+                Failure::refused("no release is installed: run 'nd-manager update' first")
+            })?;
+            let release = store.release(&active.id)?;
+            self.check_policy(&release)?;
+            let mut chosen = store.chosen(&active.id)?;
+            choose(&release, &active, &mut chosen)?;
+            let selection = self.select(&release, &chosen)?;
+            let told = tell(&release, &active, &selection);
+            Ok(Change {
+                id: ReleaseId::new(&release, &selection),
+                wanted: Wanted {
+                    channel: release.document().version.channel(),
+                    rollback: None,
+                },
+                release,
+                selection,
+                chosen,
+                active: Some(active),
+                changes: self.changes()?,
+                is_trial: true,
+                told,
+            })
         })?;
-        let release = store.release(&active.id)?;
-        self.installation
-            .check_policy(&release, None)
-            .map_err(refused)?;
-        let chosen = store.chosen(&active.id)?;
-        Ok((store, active, release, chosen))
-    }
-
-    pub fn add(&self, names: &[String], from: Option<&Path>) -> Result<()> {
-        let (store, active, release, mut chosen) = self.for_components()?;
-        chosen.extend(names.iter().cloned());
-        let selection = self.select(&release, &chosen)?;
-        let missing = selection.components().iter();
-        let missing: Vec<_> = missing
-            .filter(|(name, _)| !active.components.contains_key(*name))
-            .map(|(name, _)| name.as_str())
-            .collect();
-        if !missing.is_empty() {
-            say!("Adds: {}", join(missing.into_iter()));
-        }
-        self.change_components(store, active, release, chosen, from)
-    }
-
-    pub fn remove(&self, names: &[String], from: Option<&Path>) -> Result<()> {
-        let (store, active, release, mut chosen) = self.for_components()?;
-        let components = &release.document().components;
-        for name in names {
-            match components.get(name) {
-                Some(component) if component.install == Install::Required => {
-                    return Err(refused(format!("every system needs '{name}'")));
-                }
-                Some(_) if active.components.contains_key(name) => {}
-                _ => {
-                    let installed = join(active.components.keys().map(String::as_str));
-                    return Err(failed(format!(
-                        "'{name}' is not installed. Installed: {installed}"
-                    )));
-                }
-            }
-            chosen.remove(name);
-        }
-        let selection = self.select(&release, &chosen)?;
-        for name in names {
-            if selection.components().contains_key(name) {
-                let users = selection.components().keys();
-                let users = users.filter(|user| components[*user].requires.contains(name));
-                say!(
-                    "'{name}' stays, because these need it: {}",
-                    join(users.map(String::as_str))
-                );
-            }
-        }
-        let gone = active.components.keys();
-        let gone = gone.filter(|name| !selection.components().contains_key(*name));
-        let gone: Vec<_> = gone.map(String::as_str).collect();
-        if !gone.is_empty() {
-            say!("Goes away: {}", join(gone.into_iter()));
-        }
-        self.change_components(store, active, release, chosen, from)
-    }
-
-    fn change_components(
-        &self,
-        mut store: Store,
-        active: Installed,
-        release: Release,
-        chosen: BTreeSet<String>,
-        from: Option<&Path>,
-    ) -> Result<()> {
-        let version = release.document().version;
-        let selection = self.select(&release, &chosen)?;
-        let layout = match from {
-            Some(_) => self.source(from, "")?,
-            None => self.no_source()?,
-        };
-        check_executable(&self.installation.places.store()).map_err(failed)?;
-        let id = match store.install(&release, &selection, &layout) {
-            // The downloader will get it.
-            Err(StoreError::Layout {
-                component,
-                source: LayoutError::Missing { .. },
-            }) if from.is_none() => {
-                return Err(failed(format!(
-                    "this needs the archive of '{component}', which is not on this system any more or never was, and this version cannot download it yet: copy release {version} to this system, then add '--from PATH' to this command"
-                )));
-            }
-            other => other?,
-        };
-        let ready = Ready {
-            release,
-            id,
-            chosen,
-            wanted: Wanted {
-                channel: version.channel(),
-                rollback: None,
-            },
-            is_trial: true,
-        };
-        let changes = self.installation.changes().map_err(failed)?;
-        self.activate(store, Some(active), ready, changes)
+        self.wait_for_outcome(activated)
     }
 
     /// Compares the files of the active release with those that were installed.
@@ -724,28 +1108,19 @@ impl<'a> Commands<'a> {
         let store = self.installation.open()?;
         let active = store
             .active()?
-            .ok_or_else(|| failed("no release is installed"))?;
-        self.compare(&store, &active)
-    }
-
-    fn compare(&self, store: &Store, active: &Installed) -> Result<()> {
+            .ok_or_else(|| Failure::failed("no release is installed"))?;
         let version = active.build.version;
-        let changes = store.verify(&active.id)?;
-        if changes.is_empty() {
-            say!("All files of {version} are as they were installed");
-            return Ok(());
+        match compare(&store, &active)? {
+            0 => Ok(()),
+            count => Err(Failure::failed(format!(
+                "{count} files of {version} were changed. Configuration belongs into /etc/netdata, not into a release. To bring them back: nd-manager repair"
+            ))),
         }
-        for change in &changes {
-            say!("{change}");
-        }
-        Err(failed(format!(
-            "{} files of {version} were changed. Configuration belongs into /etc/netdata, not into a release. The next update brings them back",
-            changes.len()
-        )))
     }
 
-    /// Makes a store usable again that says that it is damaged.
-    pub fn repair(&self) -> Result<()> {
+    /// Makes a store usable again that says that it is damaged, and brings back the files of the active release.
+    pub fn repair(&self, from: Option<&Path>) -> Result<()> {
+        self.go_first()?;
         let places = &self.installation.places;
         let store = self
             .installation
@@ -754,19 +1129,26 @@ impl<'a> Commands<'a> {
             say!("Forgets which releases are held back: {e}");
             let history = files::load(&places.history()).unwrap_or_default();
             let changes = Changes::known_from(&history);
-            self.installation.save(&store, &changes).map_err(failed)?;
+            self.installation
+                .save(&store, &changes)
+                .map_err(Failure::failed)?;
         }
-        let active = store.active()?;
-        let result = match &active {
+        let result = match store.active()? {
             Some(active) => {
                 say!("{} is active", active.build.version);
-                self.compare(&store, active)
+                let count = compare(&store, &active)?;
+                drop(store);
+                match count {
+                    0 => Ok(()),
+                    _ => self.restore(from),
+                }
             }
             None => {
                 let ids = store.releases()?;
                 let versions: BTreeSet<_> = ids.iter().map(|id| id.version().to_string()).collect();
-                Err(failed(if versions.is_empty() {
-                    "no release is installed: run 'nd-manager update --from PATH'".into()
+                drop(store);
+                Err(Failure::failed(if versions.is_empty() {
+                    "no release is installed: run 'nd-manager update'".into()
                 } else {
                     format!(
                         "nobody can tell any more which release was active. Installed: {}. Choose one with 'nd-manager rollback VERSION'",
@@ -775,9 +1157,43 @@ impl<'a> Commands<'a> {
                 }))
             }
         };
-        drop(store);
-        wake(&places.lock()).map_err(failed)?;
+        wake(&places.lock()).map_err(Failure::failed)?;
         result
+    }
+
+    /// Installs the active release over itself.
+    fn restore(&self, from: Option<&Path>) -> Result<()> {
+        let configuration = self.configuration()?;
+        let mut source = source(from, &configuration)?;
+        let plan = |store: &Store| {
+            let active = store.active()?;
+            let active = active.ok_or_else(|| Failure::failed("no release is installed"))?;
+            let release = store.release(&active.id)?;
+            let chosen = store.chosen(&active.id)?;
+            Ok(Change {
+                selection: self.select(&release, &chosen)?,
+                id: active.id.clone(),
+                wanted: Wanted {
+                    channel: release.document().version.channel(),
+                    rollback: None,
+                },
+                release,
+                chosen,
+                active: Some(active),
+                changes: Changes::default(),
+                is_trial: false,
+                told: Vec::new(),
+            })
+        };
+        let (mut store, change) = self.prepare(&mut source, |_| true, plan)?;
+        self.with_archives(&source, |layout| {
+            store.restore(&change.release, &change.selection, layout)
+        })?;
+        say!(
+            "The files of {} are back. The Agent still uses the old ones: restart the 'netdata' service",
+            change.release.document().version
+        );
+        Ok(())
     }
 
     /// Works for every user. What cannot be read is left out, with the reason.
@@ -827,19 +1243,41 @@ impl<'a> Commands<'a> {
                 "release": release,
                 "version": release.version(),
                 "answers": s.answers,
-                "seconds": uptime().saturating_sub(s.since),
+                "seconds": uptime().as_secs().saturating_sub(s.since),
             }))
         });
+        let channel = self.channel(&configuration);
+        let news = self.news(channel, build, &changes, &mut problems);
+        let schedule: Option<Schedule> = files::load(&places.schedule()).ok();
+        let schedule = schedule.filter(|_| configuration.updates && service.is_some());
+        let next = schedule.as_ref();
+        let next = next.map(|schedule| schedule.left_at(&Clock::now()).as_secs());
+        let timing = &self.installation.package.timing;
+        let tried = hold.zip(schedule.as_ref()).and_then(|(hold, schedule)| {
+            let left = schedule.held_left_at(hold, timing, &Clock::now())?;
+            // The service looks for releases at its own times.
+            Some(left.as_secs().max(next.unwrap_or(0)))
+        });
+        let is_updating = service.as_ref().and_then(|s| s.updater.as_ref());
         let value = json!({
+            "updates": {
+                "on": configuration.updates,
+                "window": configuration.window.as_ref().map(ToString::to_string),
+                "running": is_updating.is_some_and(Updater::runs),
+                "next": next,
+            },
+            "check": news["check"],
+            "newest": news["newest"],
+            "waits": news["waits"],
             "package": self.version(),
             "package_needed": active.as_ref().and_then(|a| a.needs_manager.clone()),
-            "channel": configuration.channel.unwrap_or(self.version().channel()),
+            "channel": channel,
             "service": service.as_ref().map(|s| json!({"pid": s.pid})),
             "running": running,
             "active": active.as_ref().map(|a| json!({"release": a.id, "version": a.build.version})),
             "trial": trial,
             "returned": failed.map(|f| json!({"from": f.release.version(), "reason": f.reason})),
-            "held": hold.map(|h| json!({"version": h.version, "reason": h.reason})),
+            "held": hold.map(|h| json!({"version": h.version, "reason": h.reason, "failures": h.failures, "next": tried})),
             "components": active.as_ref().and_then(|a| self.components(a, &changes)),
             "components_fixed": configuration.components.is_some(),
             "problems": problems,
@@ -850,6 +1288,63 @@ impl<'a> Commands<'a> {
             say!("{}", describe(&value).trim_end());
         }
         Ok(())
+    }
+
+    /// What the looks for new releases found, as far as it still matters.
+    fn news(
+        &self,
+        channel: Channel,
+        active: Option<Build>,
+        changes: &Changes,
+        problems: &mut Vec<String>,
+    ) -> Value {
+        let checks: Checks = files::load(&self.installation.places.checks()).unwrap_or_else(|e| {
+            problems.push(e);
+            Checks::default()
+        });
+        let ago = |time: u64| checks::now().saturating_sub(time);
+        let waits = checks.waits.as_ref().filter(|waits| {
+            let is_new = waits.release.is_none_or(|(version, created)| {
+                version.channel() == channel
+                    && active.is_none_or(|a| {
+                        let build = Build { version, created };
+                        // Other components of the same release can wait too.
+                        a < build || a == build && waits.reason == Reason::Components
+                    })
+            });
+            is_new
+                && match waits.reason {
+                    Reason::Package => waits.package == self.version(),
+                    Reason::Held => changes.hold.is_some(),
+                    _ => true,
+                }
+        });
+        let newest = checks.newest.as_ref().map(Newest::build);
+        let newest = newest.into_iter().chain(active);
+        let newest = newest.filter(|b| b.version.channel() == channel).max();
+        if let Some(newest) = newest
+            && ago(newest.created) > checks::most_days(channel) * 24 * 3600
+        {
+            problems.push(format!(
+                "this system knows no release after {}, which is {} old: its sources may be old copies, or cannot be reached. See 'nd-manager check'",
+                newest.version,
+                duration(Duration::from_secs(ago(newest.created)))
+            ));
+        }
+        json!({
+            "check": checks.last.as_ref().map(|last| json!({
+                "seconds": ago(last.at),
+                "error": last.error,
+                "failures": checks.failures,
+                "success": checks.success.map(ago),
+            })),
+            "newest": newest.map(|b| json!({"version": b.version, "seconds": ago(b.created)})),
+            "waits": waits.map(|waits| json!({
+                "version": waits.release.map(|(version, _)| version),
+                "reason": waits.reason,
+                "text": waits.text,
+            })),
+        })
     }
 
     fn components(&self, active: &Installed, changes: &Changes) -> Option<Value> {
@@ -882,6 +1377,228 @@ impl<'a> Commands<'a> {
     }
 }
 
+/// A look for a new release, and what follows from it. Whatever happens, the record tells.
+struct Session<'a> {
+    commands: &'a Commands<'a>,
+    configuration: &'a Configuration,
+    source: Source<'a>,
+    checks: Checks,
+    /// The release that the source has.
+    found: Option<(Version, u64)>,
+}
+
+impl<'a> Session<'a> {
+    fn open(commands: &'a Commands<'a>, configuration: &'a Configuration) -> Result<Self> {
+        let installation = &commands.installation;
+        // Before the record is read, because whoever has the downloads writes it.
+        let downloads = Downloads::open(installation, configuration);
+        let mut checks: Checks = files::load(&installation.places.checks()).unwrap_or_else(|e| {
+            // It is only for people.
+            crate::log(&e);
+            Checks::default()
+        });
+        match downloads {
+            Ok(downloads) => Ok(Session {
+                commands,
+                configuration,
+                source: Source::Registry {
+                    configuration,
+                    downloads: Some(downloads.into()),
+                    first: 0,
+                },
+                checks,
+                found: None,
+            }),
+            Err(e) => {
+                if e.code != BUSY {
+                    checks.ended(Err(e.message.clone()));
+                    save(&installation.places, &checks);
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// The release that the first source has which has one.
+    fn release(&mut self) -> Result<Release> {
+        let commands = self.commands;
+        let Source::Registry {
+            downloads: Some(downloads),
+            first,
+            ..
+        } = &mut self.source
+        else {
+            unreachable!("a session downloads");
+        };
+        let channel = commands.channel(self.configuration);
+        let active = commands.installation.active().map_err(Failure::failed)?;
+        let active = active
+            .map(|a| a.build)
+            .filter(|b| b.version.channel() == channel);
+        let (offer, source) = downloads.document(&channel.to_string(), |signed| {
+            commands.offer(signed, |document| {
+                let found = document.version;
+                if document.channel != channel {
+                    return Err(format!("it has {found} there, which is of another channel"));
+                }
+                match active.filter(|active| document.build() < *active) {
+                    Some(active) => Err(format!(
+                        "it has only {found}, and {} is active: it may be an old copy",
+                        active.version
+                    )),
+                    None => Ok(()),
+                }
+            })
+        })?;
+        *first = source;
+        let release = offer.release()?;
+        let build = release.document().build();
+        self.checks.see(build);
+        self.found = Some((build.version, build.created));
+        Ok(release)
+    }
+
+    /// With a window, nothing is installed once that has closed.
+    fn update(&mut self, accept: Accept, window: Option<&Window>) -> Result<Option<Activated>> {
+        let release = self.release()?;
+        let (commands, configuration) = (self.commands, self.configuration);
+        let plan = |store: &Store| commands.plan_update(store, &release, configuration, accept);
+        let needs_archives = |change: &Change| !change.is_active();
+        let (store, change) = commands.prepare(&mut self.source, needs_archives, plan)?;
+        // A first installation disturbs nobody.
+        let has_closed = window.is_some_and(|w| w.left(LocalTime::now()).is_none());
+        if has_closed && change.active.is_some() && !change.is_active() {
+            return Err(Failure::waits(
+                Reason::Window,
+                format!(
+                    "release {} was downloaded, and is installed when the window for updates opens again",
+                    release.document().version
+                ),
+            ));
+        }
+        commands.install(&self.source, store, change)
+    }
+
+    /// Returns the version of the active release if that is the newest.
+    fn look(&mut self) -> Result<Version> {
+        let release = self.release()?;
+        let commands = self.commands;
+        let store = commands.installation.open()?;
+        let accept = Accept::default();
+        let change = commands.plan_update(&store, &release, self.configuration, accept)?;
+        let version = release.document().version;
+        if change.is_active() {
+            return Ok(version);
+        }
+        for line in &change.told {
+            say!("{line}");
+        }
+        Err(Failure::waits(
+            Reason::Command,
+            format!("{version} is available: nd-manager update"),
+        ))
+    }
+
+    fn end<T>(mut self, result: &Result<T>) {
+        let waits = match result {
+            Ok(_) => Ok(None),
+            Err(Failure {
+                waits: Some(reason),
+                message,
+                ..
+            }) => Ok(Some(Waits {
+                release: self.found,
+                package: self.commands.version(),
+                reason: *reason,
+                text: message.clone(),
+            })),
+            Err(e) => Err(e.message.clone()),
+        };
+        // What waits for its time is needed then. After an error, the next attempt goes on.
+        let is_over = !matches!(
+            &waits,
+            Err(_)
+                | Ok(Some(Waits {
+                    reason: Reason::Window,
+                    ..
+                }))
+        );
+        if let Source::Registry {
+            downloads: Some(downloads),
+            ..
+        } = &self.source
+            && is_over
+        {
+            downloads.clear();
+        }
+        self.checks.ended(waits);
+        save(&self.commands.installation.places, &self.checks);
+    }
+}
+
+fn save(places: &Places, checks: &Checks) {
+    if let Err(e) = files::save(&places.checks(), checks) {
+        crate::log(&e);
+    }
+}
+
+impl Offer {
+    fn release(self) -> Result<Release> {
+        match self {
+            Offer::Release(release) => Ok(*release),
+            Offer::TooNew(reason) => Err(Failure::waits(Reason::Package, reason)),
+        }
+    }
+}
+
+fn source<'a>(from: Option<&Path>, configuration: &'a Configuration) -> Result<Source<'a>> {
+    Ok(match from {
+        Some(path) => Source::File(Layout::open(path)?),
+        None => Source::Registry {
+            configuration,
+            downloads: None,
+            first: 0,
+        },
+    })
+}
+
+fn tell(
+    carried: &CarriedOver,
+    list: Option<&BTreeSet<String>>,
+    document: &Document,
+) -> Vec<String> {
+    let mut told: Vec<_> = carried
+        .dropped
+        .iter()
+        .map(|loss| format!("Goes away: {loss}"))
+        .collect();
+    let unknown = list.into_iter().flatten();
+    let unknown = unknown.filter(|name| !document.components.contains_key(*name));
+    told.extend(unknown.map(|name| {
+        format!(
+            "The configuration lists '{name}', which this release does not have: correct the list"
+        )
+    }));
+    told.extend(carried.new.iter().map(|name| {
+        let description = &document.components[name].description;
+        format!("New, not installed: {name} ({description})")
+    }));
+    told
+}
+
+/// Tells which files of a release were changed. Returns how many.
+fn compare(store: &Store, release: &Installed) -> Result<usize> {
+    let changes = store.verify(&release.id)?;
+    if changes.is_empty() {
+        let version = release.build.version;
+        say!("All files of {version} are as they were installed");
+    }
+    for change in &changes {
+        say!("{change}");
+    }
+    Ok(changes.len())
+}
+
 fn join<'a>(names: impl Iterator<Item = &'a str>) -> String {
     let names: Vec<_> = names.collect();
     if names.is_empty() {
@@ -893,6 +1610,11 @@ fn join<'a>(names: impl Iterator<Item = &'a str>) -> String {
 /// The same for people.
 fn describe(status: &Value) -> String {
     let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    let time = |value: &Value| duration(Duration::from_secs(value.as_u64().unwrap_or(0)));
+    let often = |count: &Value| match count.as_u64() {
+        Some(1) => "once".to_owned(),
+        _ => format!("{count} times"),
+    };
     let mut lines: Vec<(&str, String)> = Vec::new();
     let (active, running) = (&status["active"], &status["running"]);
     lines.push((
@@ -930,7 +1652,7 @@ fn describe(status: &Value) -> String {
             back => format!("nd-manager returns to {} if it fails", text(back)),
         };
         if let Some(reason) = trial["reason"].as_str() {
-            line += &format!(". It failed {} times: {reason}", trial["failures"]);
+            line += &format!(". It failed {}: {reason}", often(&trial["failures"]));
         }
         lines.push(("On trial", line));
     }
@@ -942,7 +1664,12 @@ fn describe(status: &Value) -> String {
     }
     if let Value::Object(hold) = &status["held"] {
         let (version, reason) = (text(&hold["version"]), text(&hold["reason"]));
-        lines.push(("Held back", format!("{version} and older: {reason}")));
+        let until = match (&hold["failures"], &hold["next"]) {
+            (Value::Number(n), _) if n.as_u64() == Some(0) => ". It waits for a newer one".into(),
+            (_, Value::Null) => String::new(),
+            (_, next) => format!(". It is tried again in {}", time(next)),
+        };
+        lines.push(("Held back", format!("{version} and older: {reason}{until}")));
     }
     lines.push(("Channel", text(&status["channel"])));
     if let Value::Object(components) = &status["components"] {
@@ -962,6 +1689,41 @@ fn describe(status: &Value) -> String {
         if status["components_fixed"] == true {
             lines.push(("", "the configuration lists the components".into()));
         }
+    }
+    let updates = &status["updates"];
+    let mut line = match (&updates["on"], &updates["running"], &updates["next"]) {
+        (_, Value::Bool(true), _) => "one is running now".to_owned(),
+        (Value::Bool(false), ..) => "off: run 'nd-manager update'".into(),
+        (_, _, Value::Null) => "on, but only while the service runs".into(),
+        (_, _, Value::Number(n)) if n.as_u64() == Some(0) => "on, the next one is due".into(),
+        (_, _, next) => format!("on, the next one in {}", time(next)),
+    };
+    if let Some(window) = updates["window"].as_str() {
+        line += &format!(". Only {window}");
+    }
+    lines.push(("Updates", line));
+    if let Value::Object(check) = &status["check"] {
+        let mut line = format!("{} ago", time(&check["seconds"]));
+        if let Some(error) = check["error"].as_str() {
+            line += &match &check["success"] {
+                Value::Null => format!(", failed {}", often(&check["failures"])),
+                success => format!(
+                    ", failed {} since {} ago",
+                    often(&check["failures"]),
+                    time(success)
+                ),
+            };
+            line += &format!(": {error}");
+        }
+        lines.push(("Last look", line));
+    }
+    if let Value::Object(newest) = &status["newest"] {
+        let (version, age) = (text(&newest["version"]), time(&newest["seconds"]));
+        lines.push(("Newest release", format!("{version}, {age} old")));
+    }
+    if let Value::Object(waits) = &status["waits"] {
+        let release = waits["version"].as_str().unwrap_or("a new release");
+        lines.push(("Waiting", format!("{release}: {}", text(&waits["text"]))));
     }
     let package = text(&status["package"]);
     lines.push((

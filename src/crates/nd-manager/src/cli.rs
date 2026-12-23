@@ -2,7 +2,7 @@
 
 //! The command line.
 
-use crate::commands::{Commands, FAILED, Failure, USAGE};
+use crate::commands::{Accept, Commands, Failure, USAGE};
 use crate::files::Places;
 use crate::installation::Installation;
 use crate::package::Package;
@@ -16,7 +16,8 @@ Installs, updates and runs the Netdata Agent.
 usage: nd-manager COMMAND
 
   status [--json]                What runs, what is installed, and whether something needs attention
-  update --from PATH             Installs the release in PATH, an OCI layout: a directory or a tar file
+  check                          Looks for a newer release, and installs nothing
+  update [--from PATH]           Installs the newest release
       --accept-major             ... also if it is a new major version
       --accept-held              ... also if this system left it before
   rollback [VERSION] [--from PATH]
@@ -24,13 +25,15 @@ usage: nd-manager COMMAND
   add NAME... [--from PATH]      Installs more components of the active release
   remove NAME...                 Removes components
   verify                         Finds files of the active release that were changed
-  repair                         Makes a damaged installation usable again
-  check                          Looks for a newer release
+  repair [--from PATH]           Makes a damaged installation usable again, and brings changed files back
 
   run [--user NAME] [ARGUMENT OF THE AGENT]...
                                  The service: runs the active release
   --release DIR [--user NAME] [ARGUMENT OF THE AGENT]...
                                  Runs the release in DIR, without updates
+
+Releases are downloaded, unless PATH is a copy of one: an OCI layout, as a directory or a tar file. The service updates by
+itself if /etc/netdata-manager/config.yaml does not forbid it.
 
 Exit codes:
   0  Done, or there was nothing to do
@@ -52,8 +55,9 @@ enum Command {
     },
     Update {
         from: Option<PathBuf>,
-        accept_major: bool,
-        accept_held: bool,
+        accept: Accept,
+        /// Only for the service: whatever needs an answer is left alone.
+        unattended: bool,
     },
     Rollback {
         version: Option<Version>,
@@ -68,7 +72,9 @@ enum Command {
         from: Option<PathBuf>,
     },
     Verify,
-    Repair,
+    Repair {
+        from: Option<PathBuf>,
+    },
     Run {
         user: String,
         agent: Vec<String>,
@@ -92,48 +98,35 @@ fn execute(package: Result<Package, String>, command: Command) -> Result<i32, Fa
         let _ = std::io::stdout().write_all(HELP.as_bytes());
         return Ok(0);
     }
-    let failed = |message| Failure {
-        code: FAILED,
-        message,
-    };
-    let package = package.map_err(failed)?;
+    let package = package.map_err(Failure::failed)?;
     let places = Places::of_this_system();
     let root = || Commands::as_root(&package, &places);
     match command {
         Command::Help => {}
-        Command::Check => {
-            return Err(failed(
-                "this version cannot look for releases yet: 'nd-manager update --from PATH' installs one from a file"
-                    .into(),
-            ));
-        }
+        Command::Check => root()?.check()?,
         Command::Status { json } => Commands::new(&package, places).status(json)?,
         Command::Update {
-            from,
-            accept_major,
-            accept_held,
-        } => root()?.update(from.as_deref(), accept_major, accept_held)?,
+            unattended: true, ..
+        } => root()?.update_unattended()?,
+        Command::Update { from, accept, .. } => root()?.update(from.as_deref(), accept)?,
         Command::Rollback { version, from } => root()?.rollback(version, from.as_deref())?,
         Command::Add { names, from } => root()?.add(&names, from.as_deref())?,
         Command::Remove { names, from } => root()?.remove(&names, from.as_deref())?,
         Command::Verify => root()?.verify()?,
-        Command::Repair => root()?.repair()?,
+        Command::Repair { from } => root()?.repair(from.as_deref())?,
         Command::Run { user, agent } => {
             let installation = Installation {
                 package: &package,
                 places,
             };
-            return run::run(installation, run::Options { user, agent }).map_err(failed);
+            return run::run(installation, run::Options { user, agent }).map_err(Failure::failed);
         }
     }
     Ok(0)
 }
 
 fn parse(args: impl Iterator<Item = String>) -> Result<Command, Failure> {
-    let usage = |problem: String| Failure {
-        code: USAGE,
-        message: format!("{problem}: see 'nd-manager help'"),
-    };
+    let usage = |problem: String| Failure::new(USAGE, format!("{problem}: see 'nd-manager help'"));
     let mut args = args.peekable();
     let Some(name) = args.next() else {
         return Err(usage("no command".into()));
@@ -157,8 +150,8 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Command, Failure> {
     let mut names = Vec::new();
     let allowed: &[&str] = match name.as_str() {
         "status" => &["--json"],
-        "update" => &["--from", "--accept-major", "--accept-held"],
-        "rollback" | "add" | "remove" => &["--from"],
+        "update" => &["--from", "--accept-major", "--accept-held", "--unattended"],
+        "rollback" | "add" | "remove" | "repair" => &["--from"],
         _ => &[],
     };
     while let Some(arg) = args.next() {
@@ -190,10 +183,17 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Command, Failure> {
         "status" => Command::Status {
             json: has("--json"),
         },
+        "update" if has("--unattended") && (from.is_some() || flags.len() > 1) => {
+            return Err(usage("--unattended allows nothing else".into()));
+        }
         "update" => Command::Update {
             from,
-            accept_major: has("--accept-major"),
-            accept_held: has("--accept-held"),
+            accept: Accept {
+                major: has("--accept-major"),
+                held: has("--accept-held"),
+                ..Accept::default()
+            },
+            unattended: has("--unattended"),
         },
         "rollback" => {
             let version = names.first().map(|v| v.parse());
@@ -208,7 +208,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Command, Failure> {
         "add" => Command::Add { names, from },
         "remove" => Command::Remove { names, from },
         "verify" => Command::Verify,
-        "repair" => Command::Repair,
+        "repair" => Command::Repair { from },
         _ => return Err(usage(format!("there is no command '{name}'"))),
     })
 }
@@ -234,8 +234,19 @@ mod tests {
                 "update --accept-major --from /x",
                 Command::Update {
                     from: Some("/x".into()),
-                    accept_major: true,
-                    accept_held: false,
+                    accept: Accept {
+                        major: true,
+                        ..Accept::default()
+                    },
+                    unattended: false,
+                },
+            ),
+            (
+                "update --unattended",
+                Command::Update {
+                    from: None,
+                    accept: Accept::default(),
+                    unattended: true,
                 },
             ),
             (
@@ -281,6 +292,7 @@ mod tests {
             ("status now", "does not know 'now'"),
             ("update /x", "does not know '/x'"),
             ("update --from", "needs a path"),
+            ("update --unattended --accept-major", "allows nothing else"),
             ("rollback 2.14.0", "is not a version"),
             ("rollback v2.14.0 v2.13.0", "does not know 'v2.13.0'"),
             ("remove --from x", "needs the name"),

@@ -5,7 +5,7 @@
 //! It touches no descriptor that comes from a program, and waits for nothing but signals and deadlines.
 
 use crate::caps::{CapSet, has_ambient_set};
-use crate::orphans::adopt_orphans;
+use crate::orphans::{adopt_orphans, children};
 use crate::policy::{Available, Policy, Program};
 use crate::proto::Request;
 use crate::registry::{Id, KILL_WAIT, Shared, WAKE_SIGNAL};
@@ -13,7 +13,7 @@ use crate::service::Service;
 use crate::spawn::{Progress, progress};
 use crate::start::start;
 use crate::sys::{check, close_inherited_on_exec, retry};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
@@ -79,6 +79,9 @@ pub enum Order {
 /// Decides in each round of [`Launcher::watch`] whether the first program goes on.
 pub trait Watcher {
     fn look(&mut self, launcher: &Launcher, round: &Round) -> Order;
+
+    /// A signal asked the manager to stop, and the first program is about to be. Whoever sent it may not wait for the end.
+    fn stopping(&mut self) {}
 }
 
 struct Unwatched;
@@ -100,6 +103,9 @@ pub struct Ended {
 /// What it takes to change user, limit capabilities and stop programs of another user.
 const OWN_CAPABILITIES: [&str; 4] = ["kill", "setgid", "setuid", "setpcap"];
 
+/// How many looks in a row have to find nothing until nothing is left.
+const EMPTY_LOOKS: usize = 5;
+
 /// How long the first program may take to start.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -115,11 +121,16 @@ impl Launcher {
     /// they inherit the blocked signals, and programs are stopped when the thread that started them ends.
     pub fn new(config: Config) -> Result<Self, String> {
         let signals = Signals::take().map_err(|e| e.to_string())?;
-        Self::with_signals(config, Arc::new(signals))
+        Self::with_signals(config, Arc::new(signals), children())
     }
 
-    /// For a manager that starts one release after another. The one before must have ended.
-    pub fn with_signals(config: Config, signals: Arc<Signals>) -> Result<Self, String> {
+    /// For a manager that starts one release after another. The one before must have ended. `foreign` are the children
+    /// that belong to neither: what the one before left behind does not.
+    pub fn with_signals(
+        config: Config,
+        signals: Arc<Signals>,
+        foreign: BTreeSet<libc::pid_t>,
+    ) -> Result<Self, String> {
         let available = Available {
             capabilities: CapSet::available().map_err(|e| e.to_string())?,
             ambient: has_ambient_set(),
@@ -142,7 +153,7 @@ impl Launcher {
         adopt_orphans().map_err(|e| format!("cannot adopt orphans: {e}"))?;
         Ok(Self {
             signals,
-            shared: Shared::new(config, available),
+            shared: Shared::new(config, available, foreign),
         })
     }
 
@@ -178,6 +189,11 @@ impl Launcher {
         let (id, _) = start(&self.shared, request, &[stdin?, stdout?, stderr?], None)?;
         self.shared.registry().limit(id, limit);
         Ok(Root(id))
+    }
+
+    /// Leaves a child of this process alone that somebody else has just started. Only its exit is collected.
+    pub fn spare(&self, pid: libc::pid_t) {
+        self.shared.registry().spare(pid);
     }
 
     /// Runs until `root` has exited, by itself or because a signal asked the manager to stop, then stops everything.
@@ -253,6 +269,7 @@ impl Launcher {
                 } else if stopping && !told {
                     told = true;
                     service.stopping();
+                    watcher.stopping();
                     // The Agent stops its own plugins, so it goes first and the rest follow once it has gone.
                     registry.closing = true;
                     registry.stop(root.0);
@@ -266,19 +283,22 @@ impl Launcher {
     }
 
     /// Kills what the programs left running, as a service manager does before it starts a service again. Otherwise a
-    /// plugin of the Agent that is gone could go on next to that of the new one.
-    pub fn end_leftovers(&self) -> io::Result<()> {
+    /// plugin of the Agent that is gone could go on next to that of the new one. Returns how many are still there.
+    pub fn end_leftovers(&self) -> io::Result<usize> {
         let give_up_at = Instant::now() + KILL_WAIT;
+        let mut empty = 0;
         loop {
             let left = {
                 let mut registry = self.shared.registry();
                 registry.reap()?;
                 registry.kill_leftovers(self.shared.config.netdata.uid)
             };
-            if left == 0 || Instant::now() >= give_up_at {
-                return Ok(());
+            // One that forks and exits all the time is not in every list, and each of its processes lives only shortly.
+            empty = if left == 0 { empty + 1 } else { 0 };
+            if empty == EMPTY_LOOKS || Instant::now() >= give_up_at {
+                return Ok(left);
             }
-            std::thread::sleep(Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(if left == 0 { 5 } else { 1 }));
         }
     }
 }

@@ -6,16 +6,19 @@
 //! first: see [`History`]. The service writes what it learns before it acts on it, so it goes on in the same place after
 //! a crash or a loss of power.
 
+use crate::configuration::Configuration;
 use crate::files;
 use crate::history::{Back, Change, Changes, History, Verdict};
 use crate::installation::{Installation, Way};
 use crate::launcher::{Launcher, Order, Root, Round, Seen, Signals, Watcher};
+use crate::orphans::children;
 use crate::policy::{Policy, Program};
 use crate::proto::Request;
 use crate::service::Service;
 use crate::service_lock::ServiceLock;
 use crate::setup::{configure_with, exit_code, prepare_process};
 use crate::status::{Outcome, Outcomes, Status, process_started, uptime};
+use crate::updates::Updates;
 use crate::{log, state};
 use nd_release::{Installed, StoreError};
 use std::collections::BTreeMap;
@@ -59,7 +62,12 @@ pub fn run(installation: Installation, options: Options) -> Result<i32, String> 
         History::default()
     });
     let pid = std::process::id();
+    let started = |pid| process_started(pid as u32).map(|started| (pid, started));
     let keeper = Keeper {
+        foreign: children().into_iter().filter_map(started).collect(),
+        delayed: None,
+        updates: Updates::new(&installation),
+        first: None,
         status: Status {
             pid,
             process_started: process_started(pid).unwrap_or(0),
@@ -89,6 +97,13 @@ struct Keeper<'a> {
     /// Removes releases that nobody needs, which can take long.
     cleaner: Option<JoinHandle<Result<(), StoreError>>>,
     clean_at: Instant,
+    updates: Updates,
+    /// Whether no release is installed, if that is known.
+    first: Option<bool>,
+    /// The children that this process had when it started, and when they started.
+    foreign: Vec<(libc::pid_t, u64)>,
+    /// Why the service cannot return to the release before now.
+    delayed: Option<String>,
 }
 
 /// Why the Agent does not run any more.
@@ -116,11 +131,19 @@ impl Keeper<'_> {
                 return Ok(self.stop(0));
             }
             until = Instant::now();
-            let active = match self.installation.active() {
+            let active = self.installation.active();
+            self.first = active.as_ref().ok().map(Option::is_none);
+            let active = match active {
                 Ok(Some(active)) => active,
                 Ok(None) => {
-                    until =
-                        self.wait("no release is installed: run 'nd-manager update --from PATH'");
+                    let configuration =
+                        Configuration::load(&self.installation.places.configuration());
+                    until = self.wait(match configuration {
+                        Ok(configuration) if configuration.updates => {
+                            "no release is installed yet: the service downloads one"
+                        }
+                        _ => "no release is installed: run 'nd-manager update'",
+                    });
                     continue;
                 }
                 Err(e) => {
@@ -147,6 +170,7 @@ impl Keeper<'_> {
                 End::Stopped(code) => return Ok(self.stop(code)),
                 End::Broken(e) => return Err(e),
                 End::Replaced => {
+                    self.delayed = None;
                     self.history.stopped();
                     self.save();
                 }
@@ -182,7 +206,10 @@ impl Keeper<'_> {
                         return Ok(self.stop(code));
                     }
                     self.status.release = None;
-                    self.status.problem = Some(format!("{reason}; it is started again soon"));
+                    let delayed = self.delayed.iter().map(|d| format!(". {d}"));
+                    let delayed: String = delayed.collect();
+                    self.status.problem =
+                        Some(format!("{reason}; it is started again soon{delayed}"));
                     self.show();
                     let pause = self.installation.package.timing.pause;
                     if self.idle(Instant::now() + pause)?.stop {
@@ -206,7 +233,28 @@ impl Keeper<'_> {
         Instant::now() + self.installation.package.timing.look
     }
 
-    /// Waits for a signal that means something, or until then.
+    /// Starts an update if one is due. Returns when to ask again.
+    fn update(&mut self, launcher: Option<&Launcher>) -> Instant {
+        // Whether the release works comes first.
+        let first = self
+            .first
+            .filter(|_| self.history.trial().is_none() || self.first == Some(true));
+        let spare = |pid| {
+            if let Some(launcher) = launcher {
+                launcher.spare(pid);
+            }
+        };
+        let next = self
+            .updates
+            .tend(&self.installation, first, spare, Instant::now());
+        if self.status.updater.as_ref() != self.updates.process() {
+            self.status.updater = self.updates.process().cloned();
+            self.show();
+        }
+        next
+    }
+
+    /// Waits for a signal that means something, or until then. Nothing of a release runs.
     fn idle(&mut self, until: Instant) -> Result<Seen, String> {
         loop {
             let seen = self.signals.look().map_err(|e| e.to_string())?;
@@ -214,13 +262,18 @@ impl Keeper<'_> {
             if seen.stop || seen.hangup || now >= until {
                 return Ok(seen);
             }
-            let next = self.service.alive(now).into_iter().chain([until]).min();
+            reap_all();
+            let update_at = self.update(None);
+            let next = self.service.alive(now);
+            let next = next.into_iter().chain([until, update_at]).min();
             self.signals.wait(next).map_err(|e| e.to_string())?;
         }
     }
 
     fn stop(&mut self, code: i32) -> i32 {
         self.service.stopping();
+        self.updates.stop(&self.installation);
+        self.status.updater = None;
         // After a failure nothing changes here.
         self.history.stopped();
         self.save();
@@ -268,9 +321,10 @@ impl Keeper<'_> {
             process_started: self.status.process_started,
             release: Some(active.id.clone()),
             answers: false,
-            since: uptime(),
-            problem: None,
+            since: uptime().as_secs(),
+            problem: self.delayed.clone(),
             outcome: self.status.outcome.take(),
+            updater: self.status.updater.take(),
         };
         let number = change.map_or(0, |c| c.number);
         if let Some(failed) = change.and_then(|c| c.failed.as_ref()) {
@@ -314,9 +368,14 @@ impl Keeper<'_> {
             work.join()
         });
         let way = way.unwrap_or_else(|_| Way::Later("an error in nd-manager".into()));
+        self.delayed = None;
         match &way {
             Way::Taken => {}
-            Way::Later(e) => log(&format!("cannot return now: {e}")),
+            Way::Later(e) => {
+                log(&format!("cannot return now: {e}"));
+                let version = back.release.version();
+                self.delayed = Some(format!("The service cannot return to {version} now: {e}"));
+            }
             Way::Closed(e) => {
                 log(&format!("cannot return: {e}"));
                 self.history.no_way_back();
@@ -359,8 +418,13 @@ impl Keeper<'_> {
             Ok(ended) => ended,
             Err(e) => return End::Broken(format!("cannot watch the Agent: {e}")),
         };
-        if let Err(e) = launcher.end_leftovers() {
-            log(&format!("cannot end what the Agent left behind: {e}"));
+        match launcher.end_leftovers() {
+            Ok(0) => {}
+            Ok(count) => log(&format!(
+                "{count} processes that the Agent left behind do not end, or start others all the time: they can disturb the next Agent. Look for processes of the user '{}'",
+                self.options.user
+            )),
+            Err(e) => log(&format!("cannot end what the Agent left behind: {e}")),
         }
         let code = exit_code(ended.wait_status);
         if ended.stopped {
@@ -405,7 +469,14 @@ impl Keeper<'_> {
         let [Ok(stdin), Ok(stdout), Ok(stderr)] = stdio else {
             return Err("standard input, output and error must be open".into());
         };
-        let mut launcher = Launcher::with_signals(config, self.signals.clone())?;
+        // One that has ended may have left its number to somebody else.
+        let foreign = self.foreign.iter();
+        let foreign = foreign.filter(|(pid, start)| process_started(*pid as u32) == Some(*start));
+        let foreign = foreign.map(|(pid, _)| *pid);
+        let updater = self.updates.process().filter(|p| p.runs());
+        let updater = updater.map(|p| p.pid as libc::pid_t);
+        let foreign = foreign.chain(updater).collect();
+        let mut launcher = Launcher::with_signals(config, self.signals.clone(), foreign)?;
         let request = Request {
             program: AGENT.into(),
             args: self.options.agent.clone(),
@@ -487,6 +558,7 @@ impl Watcher for Watch<'_, '_> {
         if round.hangup || now >= self.look_at {
             self.look_at = now + timing.look;
             self.look_at_store(round.hangup);
+            self.keeper.installation.keep_reserve();
         }
         for (program, status) in &round.exits {
             if self.question == Some(*program) {
@@ -519,13 +591,19 @@ impl Watcher for Watch<'_, '_> {
             }
         }
         let clean_at = self.keeper.clean(self.active, now);
-        let mut next = vec![self.look_at];
+        let mut next = vec![self.look_at, self.keeper.update(Some(launcher))];
         next.extend(clean_at);
         if asks {
             next.extend(self.question.is_none().then_some(self.ask_at));
             next.push(self.silent_at());
         }
         Order::Go(next.into_iter().min())
+    }
+
+    /// If the Agent takes too long to stop, this process is killed too. That says nothing about the release.
+    fn stopping(&mut self) {
+        self.keeper.history.stopped();
+        self.keeper.save();
     }
 }
 
@@ -592,6 +670,11 @@ impl Watch<'_, '_> {
             }
             keeper.history.passed();
             keeper.save();
+            if keeper.delayed.take().is_some() {
+                // It recovered, so nobody has to return any more.
+                keeper.status.problem = None;
+                keeper.show();
+            }
         }
     }
 
@@ -644,6 +727,13 @@ impl Watch<'_, '_> {
         }
         keeper.save();
     }
+}
+
+/// Collects the children that have ended: an update, and what it left behind.
+fn reap_all() {
+    let mut status = 0;
+    // SAFETY: status is valid for writing.
+    while unsafe { libc::waitpid(-1, &mut status, libc::WNOHANG) } > 0 {}
 }
 
 fn no_way_back(reason: &str, error: &str) -> String {

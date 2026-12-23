@@ -7,9 +7,12 @@ use crate::history::{Back, Changes, Failed};
 use crate::package::Package;
 use crate::policy::Policy;
 use nd_release::{Installed, Release, ReleaseId, Store, StoreError, Wanted};
+use std::io::Read;
 use std::time::{Duration, Instant};
 
 const TRY_AGAIN: Duration = Duration::from_millis(200);
+/// More than the records of a return need, also with large blocks.
+const RESERVE: u64 = 256 << 10;
 
 pub struct Installation<'a> {
     pub package: &'a Package,
@@ -62,6 +65,20 @@ impl Installation<'_> {
         files::save(&self.places.changes(), changes)
     }
 
+    /// Makes sure that a return is possible later when the disk is full. Without room for that there is nothing to do.
+    pub fn keep_reserve(&self) {
+        let path = self.places.reserve();
+        if std::fs::metadata(&path).is_ok_and(|m| m.len() == RESERVE) {
+            return;
+        }
+        // Some file systems store zeros without using any room.
+        let random = std::fs::File::open("/dev/urandom").and_then(|file| {
+            let mut data = Vec::new();
+            file.take(RESERVE).read_to_end(&mut data).map(|_| data)
+        });
+        let _ = random.and_then(|data| files::write(&path, &data));
+    }
+
     /// Makes the release before the active one, after `from` failed. If the process dies on the way, `from` is still
     /// active, and its history says the same as now.
     pub fn go_back(&self, from: &Installed, change: u64, back: &Back, reason: &str) -> Way {
@@ -100,10 +117,12 @@ impl Installation<'_> {
             return Ok(Way::Closed(format!("the policy of {version}: {e}")));
         }
 
+        // The records need little, and it is made again later.
+        let _ = std::fs::remove_file(self.places.reserve());
         let mut changes = self.changes().unwrap_or_default();
         // Another choice of components of the same release is no reason to leave out its version.
         if release.document().build() < from.build {
-            changes.hold(from.build, reason.to_owned());
+            changes.failed(from.build, reason.to_owned());
         }
         let failed = Failed {
             change,

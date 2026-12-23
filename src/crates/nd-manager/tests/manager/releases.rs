@@ -31,11 +31,15 @@ echo $$ > "$home/pid"
 log start "$*"
 trap 'log stop; state none; exit 0' TERM
 nap() { sleep "$1" & wait $!; }
+if [ -e "$root/usr/lib/netdata/breaks" ]; then nap 0.1; exit 3; fi
 case $(cat /opt/t/behaviour 2>/dev/null || cat "$root/behaviour") in
   good) state ready ;;
   dies) nap 0.1; log dies; exit 3 ;;
   crashes) state ready; nap 0.3; log dies; kill -9 $$ ;;
   mute) ;;
+  orphans) while :; do (sleep 0.05 &); sleep 0.05; done & state ready ;;
+  chain) setsid /manager chain & state ready ;;
+  quits) nap 0.1; exit 0 ;;
   hangs) state hangs ;;
   loads) state loading ;;
   slow) state loading; nap 1; state ready ;;
@@ -72,7 +76,13 @@ pub struct Spec {
     /// The one in its files.
     pub other_policy: Option<&'static str>,
     pub extra: &'static [&'static str],
+    /// Its key, and whether its Agent is built for this platform.
+    pub is_ours: bool,
+    pub is_for_us: bool,
 }
+
+/// The size of the component 'big', which no two releases share.
+pub const BIG: usize = 2 << 20;
 
 const fn spec(name: &'static str, version: &'static str, behaviour: &'static str) -> Spec {
     Spec {
@@ -85,6 +95,8 @@ const fn spec(name: &'static str, version: &'static str, behaviour: &'static str
         policy: POLICY,
         other_policy: None,
         extra: &["apps", "gpu", "manual"],
+        is_ours: true,
+        is_for_us: true,
     }
 }
 
@@ -127,8 +139,41 @@ const SPECS: &[Spec] = &[
         ..spec("faulty", "v2.14.1", "good")
     },
     Spec {
-        extra: &["gpu", "manual", "fresh"],
+        extra: &["gpu", "manual", "fresh", "elsewhere"],
         ..spec("others", "v2.14.1", "good")
+    },
+    Spec {
+        extra: &["apps", "gpu", "manual", "part"],
+        ..spec("parted", "v2.14.1", "good")
+    },
+    Spec {
+        extra: &["gpu", "manual", "renamed"],
+        ..spec("renamed", "v2.14.1", "good")
+    },
+    spec("quits", "v2.14.1", "quits"),
+    Spec {
+        extra: &["apps", "gpu", "manual", "breaks"],
+        ..spec("breaking", "v2.14.1", "good")
+    },
+    Spec {
+        extra: &["apps", "gpu", "manual", "big"],
+        ..spec("big", "v2.14.1", "good")
+    },
+    Spec {
+        extra: &["apps", "gpu", "manual", "big"],
+        ..spec("bigger", "v2.14.2", "good")
+    },
+    Spec {
+        created: 1_700_000_000,
+        ..spec("ancient", "v2.14.0", "good")
+    },
+    Spec {
+        is_ours: false,
+        ..spec("forged", "v2.14.1", "good")
+    },
+    Spec {
+        is_for_us: false,
+        ..spec("elsewhere", "v2.14.1", "good")
     },
 ];
 
@@ -140,15 +185,19 @@ pub fn tar(name: &str) -> String {
     format!("{HOME}/releases/{name}.tar")
 }
 
-pub fn make() {
-    let key = SecretKeyParamsBuilder::default()
+fn new_key() -> SignedSecretKey {
+    SecretKeyParamsBuilder::default()
         .key_type(KeyType::Rsa(2048))
         .can_sign(true)
         .primary_user_id("Test <test@example.com>".into())
         .build()
         .unwrap()
         .generate(&mut rand::rng())
-        .unwrap();
+        .unwrap()
+}
+
+pub fn make() {
+    let (key, other) = (new_key(), new_key());
     let public = key.to_public_key();
     let home = Path::new(HOME);
     fs::write(
@@ -159,7 +208,7 @@ pub fn make() {
     let armored = public.to_armored_string(Default::default()).unwrap();
     fs::write(home.join("key"), armored).unwrap();
     for spec in SPECS {
-        build(spec, &key);
+        build(spec, if spec.is_ours { &key } else { &other });
     }
     export(Path::new(&layout("r2")), Path::new(&tar("r2"))).unwrap();
 }
@@ -171,7 +220,8 @@ fn write(path: PathBuf, content: &str, mode: u32) {
 }
 
 fn build(spec: &Spec, key: &SignedSecretKey) {
-    let platform = Platform::of_this_system().remove(0);
+    let here = Platform::of_this_system().remove(0);
+    let elsewhere: Platform = "linux/s390x".to_owned().try_into().unwrap();
     let path = PathBuf::from(layout(spec.name));
     let mut builder = Builder::new(&path).unwrap();
     let trees = path.with_extension("trees");
@@ -189,12 +239,18 @@ fn build(spec: &Spec, key: &SignedSecretKey) {
         0o644,
     );
     let mut component = |name: &str, install: Install, requires: &[&str], tree: &Path| {
-        let artifact = builder.component(name, &platform, tree).unwrap();
+        let is_here = name != "elsewhere" && (spec.is_for_us || name != "agent");
+        let platform = if is_here { &here } else { &elsewhere };
+        let artifact = builder.component(name, platform, tree).unwrap();
         let component = Component {
             description: format!("the {name} of the test"),
             install,
             requires: requires.iter().map(|r| r.to_string()).collect(),
-            replaces: BTreeSet::new(),
+            replaces: match name {
+                // It was split off.
+                "part" | "renamed" => ["apps".to_owned()].into(),
+                _ => BTreeSet::new(),
+            },
             platforms: [(platform.clone(), artifact)].into(),
         };
         (name.to_owned(), component)
@@ -204,13 +260,18 @@ fn build(spec: &Spec, key: &SignedSecretKey) {
         let tree = trees.join(name);
         // All the same but for some, so that releases share archives.
         write(tree.join("usr/lib/netdata").join(name), name, 0o644);
+        if *name == "big" {
+            let mut noise = vec![0; BIG];
+            rand::Rng::fill_bytes(&mut rand::rng(), &mut noise);
+            fs::write(tree.join("usr/lib/netdata/noise"), noise).unwrap();
+        }
         let (install, requires): (_, &[&str]) = match *name {
             "gpu" => (
                 Install::Detected(vec![Probe::Path(format!("{HOME}/gpu"))]),
                 &[],
             ),
             "manual" if spec.extra.contains(&"apps") => (Install::Manual, &["apps"]),
-            "manual" => (Install::Manual, &[]),
+            "manual" | "breaks" => (Install::Manual, &[]),
             _ => (Install::Default, &[]),
         };
         components.push(component(name, install, requires, &tree));
@@ -226,7 +287,7 @@ fn build(spec: &Spec, key: &SignedSecretKey) {
         components: components.into_iter().collect(),
         retired: ["apps"]
             .iter()
-            .filter(|name| !spec.extra.contains(name))
+            .filter(|name| !spec.extra.contains(name) && !spec.extra.contains(&"renamed"))
             .map(|name| (name.to_string(), "Use 'fresh'.".to_owned()))
             .collect(),
         policy: RawValue::from_string(spec.policy.into()).unwrap(),

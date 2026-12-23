@@ -21,6 +21,8 @@ const SERVICE_LOG: &str = "/opt/t/service.log";
 pub const NOBODY: u32 = 65534;
 /// Of the Agent.
 const NETDATA: u32 = 7001;
+/// Of the downloader.
+pub const FETCH: u32 = 7002;
 /// Longer than anything here takes.
 const LIMIT: Duration = Duration::from_secs(30);
 
@@ -31,11 +33,20 @@ pub fn home(name: &str) -> PathBuf {
 /// Once for all tests.
 pub fn prepare() {
     fs::create_dir_all(home("releases")).unwrap();
-    let mut passwd = fs::read_to_string("/etc/passwd").unwrap();
-    passwd += &format!("netdata:x:{NETDATA}:{NETDATA}::/:/bin/sh\n");
-    fs::write("/etc/passwd", passwd).unwrap();
+    fs::copy("/etc/passwd", home("passwd")).unwrap();
     let group = fs::read_to_string("/etc/group").unwrap();
-    fs::write("/etc/group", format!("{group}netdata:x:{NETDATA}:\n")).unwrap();
+    fs::write(
+        "/etc/group",
+        format!("{group}netdata:x:{NETDATA}:\nnetdata-fetch:x:{FETCH}:\n"),
+    )
+    .unwrap();
+}
+
+/// The users of this system, with this entry for the downloader.
+pub fn users(downloader: &str) {
+    let mut passwd = fs::read_to_string(home("passwd")).unwrap();
+    passwd += &format!("netdata:x:{NETDATA}:{NETDATA}::/:/bin/sh\n{downloader}");
+    fs::write("/etc/passwd", passwd).unwrap();
 }
 
 fn empty(dir: &str) {
@@ -70,13 +81,53 @@ pub fn reset() {
     }
     let _ = fs::remove_file(SERVICE_LOG);
     fs::write(home("version"), "v2.14.0").unwrap();
+    users(&format!("netdata-fetch:x:{FETCH}:{FETCH}::/:/bin/sh\n"));
+    programs(
+        &["/proc/self/exe", "nd-manager"],
+        &["/proc/self/exe", "downloader"],
+    );
     times(&[]);
+}
+
+/// What the manager starts as itself, and as the downloader.
+pub fn programs(manager: &[&str], downloader: &[&str]) {
+    let programs = json!({"manager": manager, "downloader": downloader});
+    fs::write(home("programs"), programs.to_string()).unwrap();
+}
+
+pub fn end_downloaders() {
+    for pid in processes_of(FETCH) {
+        // SAFETY: kill() has no memory effects.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+}
+
+/// Those that run as this user.
+pub fn processes_of(uid: u32) -> Vec<i32> {
+    let entries = fs::read_dir("/proc").unwrap();
+    let pids = entries.filter_map(|e| e.ok()?.file_name().to_str()?.parse::<i32>().ok());
+    pids.filter(|pid| {
+        let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
+        status.contains(&format!("\nUid:\t{uid}\t")) && !status.contains("\nState:\tZ")
+    })
+    .collect()
 }
 
 /// Changes how long the manager waits for what.
 pub fn times(changes: &[(&str, u64)]) {
     let mut times = json!({"pause": 100, "ask": 50, "answer": 700, "silence": 1500, "loading": 2500, "trial": 500,
-        "stop": 1500, "look": 60_000, "lock": 700, "patience": 15_000});
+        "stop": 1500, "look": 60_000, "lock": 700, "patience": 15_000, "period": 86_400_000, "retry": 1_800_000,
+        "first_retry": 30_000, "longest_first_retry": 3_600_000, "spread": 3_600_000, "held": 86_400_000});
+    set(&mut times, changes);
+}
+
+/// The others stay as they are.
+pub fn change_times(changes: &[(&str, u64)]) {
+    let text = fs::read_to_string(home("times")).unwrap();
+    set(&mut serde_json::from_str(&text).unwrap(), changes);
+}
+
+fn set(times: &mut Value, changes: &[(&str, u64)]) {
     for (name, time) in changes {
         assert!(times[*name].is_u64());
         times[*name] = json!(time);

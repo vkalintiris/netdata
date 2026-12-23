@@ -562,6 +562,49 @@ impl Store {
         result.map(|()| id)
     }
 
+    /// Installs the active release again, because its files were changed. The new ones take the place of the old ones in
+    /// one step, which some file systems cannot do. Programs that run keep the files that they have open.
+    pub fn restore(
+        &mut self,
+        release: &Release,
+        selection: &Selection,
+        layout: &Layout,
+    ) -> Result<()> {
+        self.recover()?;
+        let id = ReleaseId::new(release, selection);
+        if current(&self.root)?.as_ref() != Some(&id) {
+            return Err(StoreError::OtherChoice(id));
+        }
+        let result = self.make(&id, release, selection, layout);
+        if result.is_err() {
+            let _ = self.staging.clear();
+        }
+        result
+    }
+
+    /// The archives that [`Store::install`] and [`Store::restore`] will read from the layout, if there is room for what
+    /// is in them. To ask before a download: `size` tells how much of an archive will still be added to the same file
+    /// system.
+    pub fn missing<'a>(
+        &self,
+        selection: &'a Selection,
+        size: impl Fn(&Artifact) -> u64,
+    ) -> Result<Vec<(&'a String, &'a Artifact)>> {
+        self.discard_leftovers(selection);
+        let missing: Vec<_> = selection
+            .components()
+            .iter()
+            .filter(|(_, artifact)| !self.is_reusable(&artifact.digest))
+            .collect();
+        let mut needed = space_for(
+            missing.iter().map(|(_, artifact)| *artifact),
+            selection.components().values(),
+        );
+        needed.bytes += missing.iter().map(|(_, a)| size(a)).sum::<u64>();
+        has_space(self.root.path(), needed, self.root.free_space()?)?;
+        Ok(missing)
+    }
+
     fn make(
         &self,
         id: &ReleaseId,
@@ -569,18 +612,7 @@ impl Store {
         selection: &Selection,
         layout: &Layout,
     ) -> Result<()> {
-        self.discard_leftovers(selection);
-        let mut missing = Vec::new();
-        for (name, artifact) in selection.components() {
-            if !self.is_reusable(&artifact.digest) {
-                missing.push((name, artifact));
-            }
-        }
-        let needed = space_for(
-            missing.iter().map(|(_, artifact)| *artifact),
-            selection.components().values(),
-        );
-        has_space(self.root.path(), needed, self.root.free_space()?)?;
+        let missing = self.missing(selection, |_| 0)?;
 
         let mut done = BTreeSet::new();
         for (name, artifact) in missing {
@@ -630,6 +662,9 @@ impl Store {
         dir.write_file(SIGNATURE, FILE_MODE, sys::all(&release.signed.signature))?;
         dir.write_file(SELECTED, FILE_MODE, sys::all(&json(&selected)))?;
         dir.write_file(FILES, FILE_MODE, sys::all(&lists))?;
+        if current(&self.root)?.as_ref() == Some(id) {
+            return self.swap(id);
+        }
         self.publish(id.as_str(), &self.releases)
     }
 
@@ -662,6 +697,15 @@ impl Store {
         self.staging.rename(name, to, name)?;
         to.sync()?;
         self.staging.remove(&old)?;
+        Ok(())
+    }
+
+    /// Like publish(), for the active release: there is always one where `current` leads.
+    fn swap(&self, id: &ReleaseId) -> Result<()> {
+        self.staging.dir(id.as_str())?.sync_tree()?;
+        self.staging.exchange(id.as_str(), &self.releases)?;
+        self.releases.sync()?;
+        self.staging.remove(id.as_str())?;
         Ok(())
     }
 

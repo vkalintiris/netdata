@@ -3,6 +3,7 @@
 //! What comes with the manager itself, so that only its package can change it.
 
 use nd_release::{KeyError, KeyRing, Version};
+use std::path::PathBuf;
 use std::time::Duration;
 
 /// The version of the package. Its build sets it.
@@ -19,6 +20,31 @@ pub struct Package {
     /// Those that may sign releases.
     pub keys: KeyRing,
     pub timing: Timing,
+    /// Runs the commands of this manager, for the service.
+    pub manager: Program,
+    /// Calls [`nd_fetch::child::main`].
+    pub downloader: Program,
+}
+
+/// How to start a program.
+#[derive(Clone, Debug)]
+pub struct Program {
+    pub path: PathBuf,
+    pub args: Vec<String>,
+}
+
+/// The argument that makes this program the downloader.
+pub const DOWNLOADER: &str = "--downloader";
+
+impl Program {
+    /// This program, also if a later one has taken its place on the disk: the two sides of a download must be of the same
+    /// version.
+    fn this(args: &[&str]) -> Self {
+        Program {
+            path: "/proc/self/exe".into(),
+            args: args.iter().map(|arg| arg.to_string()).collect(),
+        }
+    }
 }
 
 /// How long the service and the commands wait for what.
@@ -46,6 +72,17 @@ pub struct Timing {
     pub lock: Duration,
     /// How long a command waits for the Agent to answer.
     pub patience: Duration,
+    /// Between two looks for a new release, on average, and the longest pause after errors.
+    pub period: Duration,
+    /// The pause after the first error. It doubles with each.
+    pub retry: Duration,
+    /// The same while no release is installed, and the longest of these pauses.
+    pub first_retry: Duration,
+    pub longest_first_retry: Duration,
+    /// The most that an update waits after its window has opened.
+    pub spread: Duration,
+    /// How long a release that failed is held back the first time. Then it is 7 and 30 times as long.
+    pub held: Duration,
 }
 
 impl Default for Timing {
@@ -62,6 +99,12 @@ impl Default for Timing {
             look: minutes(1),
             lock: Duration::from_secs(10),
             patience: minutes(10),
+            period: minutes(24 * 60),
+            retry: minutes(30),
+            first_retry: Duration::from_secs(30),
+            longest_first_retry: minutes(60),
+            spread: minutes(60),
+            held: minutes(24 * 60),
         }
     }
 }
@@ -75,6 +118,8 @@ impl Package {
                 .map_err(|e| format!("this nd-manager was built with a wrong version: {e}"))?,
             keys: KeyRing::new(&KEYS).map_err(|e: KeyError| e.to_string())?,
             timing: Timing::default(),
+            manager: Program::this(&[]),
+            downloader: Program::this(&[DOWNLOADER]),
         })
     }
 }

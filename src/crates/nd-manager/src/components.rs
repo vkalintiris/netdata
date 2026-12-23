@@ -49,25 +49,28 @@ pub fn detect(
         .collect()
 }
 
-/// The choice for an update, if the configuration has a list. It holds for each name that the release has. Of the
-/// others, their successors are chosen, until an administrator corrects the list.
+/// The choice for an update or a first installation, if the configuration has a list. It holds for each name that the
+/// release has. Of the others, their successors are chosen, until an administrator corrects the list.
 ///
 /// The parts that a release splits off are not in the list, so they stay out: [`CarriedOver::new`] has them.
 pub fn pinned(
     release: &Release,
     list: &BTreeSet<String>,
-    active: &Installed,
+    active: Option<&Installed>,
     platforms: &[Platform],
 ) -> Result<CarriedOver, SelectError> {
-    let mut all = release.carry_over(list, active, platforms)?;
+    let carry = |list: &BTreeSet<String>| match active {
+        Some(active) => release.carry_over(list, active, platforms),
+        None => release.carry_to_new_system(list, platforms),
+    };
+    let mut all = carry(list)?;
     let components = &release.document().components;
     let mut chosen = BTreeSet::new();
     for name in list {
         if components.contains_key(name) {
             chosen.extend(all.chosen.get(name).cloned());
         } else {
-            let one = release.carry_over(&[name.clone()].into(), active, platforms)?;
-            chosen.extend(one.chosen);
+            chosen.extend(carry(&[name.clone()].into())?.chosen);
         }
     }
     let split_off: Vec<_> = all.chosen.difference(&chosen).cloned().collect();

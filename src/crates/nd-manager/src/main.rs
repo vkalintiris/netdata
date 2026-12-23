@@ -6,7 +6,14 @@
 fn main() {}
 
 #[cfg(target_os = "linux")]
-fn main() {
+fn main() -> std::process::ExitCode {
+    // The part that reads what a registry sends. It must be all that its process does.
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == linux::DOWNLOADER)
+    {
+        return nd_fetch::child::main();
+    }
     std::process::exit(linux::main());
 }
 
@@ -14,6 +21,7 @@ fn main() {
 mod linux {
     use nd_manager::cli;
     use nd_manager::launcher::Launcher;
+    pub use nd_manager::package::DOWNLOADER;
     use nd_manager::package::Package;
     use nd_manager::proto::Request;
     use nd_manager::service::Service;

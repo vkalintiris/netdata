@@ -6,17 +6,22 @@
 //! The one binary plays every part: the driver, nd-manager with keys and times of the test, and the process that kills
 //! it at a chosen step. The Agent is a shell script that behaves as its release or the test says.
 
-use nd_manager::package::{Package, Timing};
+use nd_manager::package::{Package, Program, Timing};
 use nd_release::KeyRing;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
+use std::process::ExitCode;
 use std::time::Duration;
 
 #[path = "manager/commands.rs"]
 mod commands;
 #[path = "manager/crashes.rs"]
 mod crashes;
+#[path = "manager/downloads.rs"]
+mod downloads;
+#[path = "manager/registry.rs"]
+mod registry;
 #[path = "manager/releases.rs"]
 mod releases;
 #[path = "manager/service.rs"]
@@ -31,13 +36,17 @@ const HOME: &str = "/opt/t";
 
 type Test = (&'static str, fn());
 
-fn main() {
+fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
         Some("nd-manager") => {
             let code = nd_manager::cli::main(package(), args.into_iter().skip(2));
             std::process::exit(code);
         }
+        Some("downloader") => return nd_fetch::child::main(),
+        Some("hostile") => return downloads::hostile(),
+        Some("chain") => service::chain(),
+        Some("registry") => registry::main(&args[2]),
         Some("trace") => std::process::exit(trace::main(&args[2..])),
         Some("driver") => driver(&args[2..]),
         // For run-manager-service.sh, which has a system of its own.
@@ -48,6 +57,7 @@ fn main() {
         }
         _ => println!("not run: these tests need the container of run-manager.sh"),
     }
+    ExitCode::SUCCESS
 }
 
 /// What the real program has built in.
@@ -55,6 +65,11 @@ fn package() -> Result<Package, String> {
     let text = |name: &str| fs::read_to_string(Path::new(HOME).join(name)).unwrap();
     let times: BTreeMap<String, u64> = serde_json::from_str(&text("times")).unwrap();
     let time = |name: &str| Duration::from_millis(times[name]);
+    let programs: BTreeMap<String, Vec<String>> = serde_json::from_str(&text("programs")).unwrap();
+    let program = |name: &str| Program {
+        path: programs[name][0].as_str().into(),
+        args: programs[name][1..].to_vec(),
+    };
     Ok(Package {
         version: text("version").parse().unwrap(),
         keys: KeyRing::new(&[(&text("fingerprint"), &text("key"))]).unwrap(),
@@ -69,7 +84,15 @@ fn package() -> Result<Package, String> {
             look: time("look"),
             lock: time("lock"),
             patience: time("patience"),
+            period: time("period"),
+            retry: time("retry"),
+            first_retry: time("first_retry"),
+            longest_first_retry: time("longest_first_retry"),
+            spread: time("spread"),
+            held: time("held"),
         },
+        manager: program("manager"),
+        downloader: program("downloader"),
     })
 }
 
@@ -77,7 +100,13 @@ fn package() -> Result<Package, String> {
 fn driver(words: &[String]) {
     system::prepare();
     releases::make();
-    let all: Vec<Test> = [commands::TESTS, service::TESTS, crashes::TESTS].concat();
+    let all: Vec<Test> = [
+        commands::TESTS,
+        service::TESTS,
+        downloads::TESTS,
+        crashes::TESTS,
+    ]
+    .concat();
     let chosen = all.iter().filter(|(name, _)| match words {
         [] => !name.starts_with("special_"),
         words => words.iter().any(|word| name.contains(word.as_str())),

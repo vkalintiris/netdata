@@ -227,6 +227,17 @@ impl Dir {
         Ok(())
     }
 
+    /// Lets two entries with the same name trade places, in one step.
+    pub fn exchange(&self, name: impl AsRef<OsStr>, with: &Dir) -> Result<()> {
+        let name = name.as_ref();
+        self.on("exchange", name, |from| {
+            fault::point()?;
+            rfs::renameat_with(from, name, &with.fd, name, rfs::RenameFlags::EXCHANGE)
+        })?;
+        journal::exchanged(self, with, name);
+        Ok(())
+    }
+
     pub fn entries(&self) -> Result<Vec<OsString>> {
         let error = |e: Errno| IoError::new("list", &self.path, e);
         let mut names = Vec::new();
@@ -464,6 +475,7 @@ mod journal {
     pub fn linked(_: &Dir, _: &OsStr) {}
     pub fn written(_: &Dir, _: &OsStr) {}
     pub fn moved(_: &Dir, _: &OsStr, _: &Dir, _: &OsStr) {}
+    pub fn exchanged(_: &Dir, _: &Dir, _: &OsStr) {}
     pub fn removed(_: &Dir, _: &OsStr) {}
     pub fn flushed(_: impl AsFd) {}
 }

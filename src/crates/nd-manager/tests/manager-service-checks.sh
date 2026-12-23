@@ -56,15 +56,19 @@ report "one process did both" "$(same "$(property MainPID)" "${main}"; echo $?)"
 within 30 bash -c '! /manager nd-manager status | grep -q "On trial"'
 report "the trial ends" $?
 code 4 "a release that fails" update --from "${home}/releases/bad"
-nd status > "${home}/before"
 code 3 "it is held back" update --from "${home}/releases/bad"
 report "systemd saw nothing" "$(same "$(property MainPID) $(property NRestarts)" "${main} 0"; echo $?)"
 
 # The files that the service wrote have its group, and still nobody else may change them.
-report "every user reads the status" \
-  "$(setpriv --reuid=65534 --regid=65534 --clear-groups /manager nd-manager status > "${home}/other" 2>&1 &&
-    same "$(grep -v ^Running "${home}/before")" "$(grep -v ^Running "${home}/other")"; echo $?)"
-report "only root can write" "$(same "$(find "${state}" /run/netdata-manager ! -type l -perm /022)" ""; echo $?)"
+everybody_reads() {
+  nd status > "${home}/before" 2>&1
+  setpriv --reuid=65534 --regid=65534 --clear-groups /manager nd-manager status > "${home}/other" 2>&1 &&
+    cmp -s "${home}/before" "${home}/other"
+}
+# The status tells times too, so the two can differ now and then.
+within 5 everybody_reads
+report "every user reads the status" $? "$(diff "${home}/before" "${home}/other")"
+report "only root can write" "$(same "$(find "${state}" /run/netdata-manager ! -type l -perm /022 -print | tee /dev/stderr)" ""; echo $?)"
 
 # As if it crashed. systemd kills the Agent with it and starts it again.
 code 0 "another release" update --from "${home}/releases/r3" --accept-held
@@ -75,6 +79,43 @@ code 0 "a rollback" rollback
 systemctl stop netdata
 report "the stop was clean" "$(same "$(property Result) $(property ActiveState)" "success inactive"; echo $?)"
 report "nothing is left" "$(! pgrep -u netdata >/dev/null; echo $?)"
+
+# From a registry, by itself, and with a downloader that was taken over.
+serve() { # RELEASE
+  [ -z "${registry:-}" ] || kill "${registry}"
+  /manager registry "$1" &
+  registry=$!
+}
+fetchers() { pgrep -u netdata-fetch >/dev/null; }
+rm -rf "${state:?}"/* && cp "${home}/programs" "${home}/programs.good"
+sed -i 's/"downloader"\]/"hostile"]/' "${home}/programs"
+cp "${home}/times" "${home}/times.good"
+sed -i 's/"\(look\|first_retry\|trial\|retry\|period\|spread\)": *[0-9]*/"\1":300/g' "${home}/times"
+serve r1
+systemctl start netdata
+main=$(property MainPID)
+within 20 runs v2.14.0
+report "the service gets its first release" $?
+serve r2
+within 20 runs v2.14.1
+report "and the next one" $?
+report "one process did both" "$(same "$(property MainPID) $(property NRestarts)" "${main} 0"; echo $?)"
+cp "${home}/times.good" "${home}/times"
+systemctl restart netdata
+within 20 runs v2.14.1
+within 5 bash -c '! pgrep -u netdata-fetch >/dev/null'
+report "nothing of the downloader is left" $?
+# An administrator does not see the files as the service does, but the same ones.
+setpriv --reuid=netdata-fetch --clear-groups sleep 1000 &
+within 5 fetchers
+code 0 "a command" check
+report "it ends every downloader" "$(! fetchers; echo $?)"
+cp "${home}/programs.good" "${home}/programs"
+kill "${registry}"
+rm -f /etc/netdata-manager/config.yaml
+systemctl stop netdata
+rm -rf "${state:?}"/*
+code 0 "a release from a file" update --from "${home}/releases/r1"
 
 code 0 "an update of a stopped service" update --from "${home}/releases/bad" --accept-held
 systemctl start netdata

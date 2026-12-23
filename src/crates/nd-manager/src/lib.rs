@@ -7,11 +7,13 @@
 
 pub mod caps;
 mod channel;
+mod checks;
 pub mod cli;
 pub mod client;
 mod commands;
 mod components;
 mod configuration;
+mod download;
 mod files;
 mod history;
 mod installation;
@@ -22,6 +24,7 @@ pub mod policy;
 pub mod proto;
 mod registry;
 mod run;
+mod schedule;
 pub mod service;
 mod service_lock;
 pub mod setup;
@@ -30,6 +33,7 @@ mod start;
 pub mod state;
 mod status;
 mod sys;
+mod updates;
 
 /// Never fails or waits: neither a closed nor a full log may stop the manager.
 pub fn log(message: &str) {
