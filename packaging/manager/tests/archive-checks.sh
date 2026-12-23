@@ -87,7 +87,8 @@ snapshot() {
 }
 nothing_changed() { # WHAT
   snapshot > /tmp/snapshot-now
-  differences /tmp/snapshot /tmp/snapshot-now > /tmp/changed
+  # The service writes there all the time.
+  differences /tmp/snapshot /tmp/snapshot-now | grep -v " ${state}/" > /tmp/changed
   same "$1" "" "$(head -c 400 /tmp/changed)"
 }
 refused() { # EXPECTED_STATUS WORDS COMMAND...
@@ -512,6 +513,121 @@ mirror() { # What a mirror has, in /mirror
   cp "/packages/new/${archive}" "/mirror/netdata-$(uname -m)-latest.gz.run"
   (cd /mirror && for name in *.run; do echo "${name} $(wc -c < "${name}") $(sha256sum < "${name}" | cut -d ' ' -f 1)"; done > Manifest)
   echo stable > /mirror/channel
+}
+# The files of a release, with a signed list and served, as the updater of nd-manager needs them.
+publish() { # new | newer [VERSION]
+  local archive
+  rm -rf /mirror
+  mkdir /mirror
+  archive=$(basename "/packages/$1"/*.gz.run)
+  # Only this name is where the newest release is.
+  cp "/packages/$1/${archive}" "/mirror/netdata-$(uname -m)-latest.gz.run"
+  archive=${archive%.gz.run}
+  echo "${2:-${archive##*-}}" > /mirror/Version
+  sign_list
+  pgrep -f '^/nd-manager files' > /dev/null || {
+    setsid /nd-manager files 127.0.0.1:8099 /mirror < /dev/null > /dev/null 2>&1 &
+  }
+}
+sign_list() {
+  (cd /mirror && for name in *; do
+    case ${name} in Manifest*) ;; *) echo "${name} $(wc -c < "${name}") $(sha256sum < "${name}" | cut -d ' ' -f 1)" ;; esac
+  done > /tmp/Manifest && mv /tmp/Manifest . && /nd-manager sign Manifest Manifest.sig)
+}
+update_job() { "${updater}" --not-running-from-cron; }
+not_updated() { # WHY WORDS
+  snapshot > /tmp/snapshot
+  with 1 update_job
+  check "$1" grep "$2" /tmp/log
+  nothing_changed "nothing was changed"
+}
+case_update-job() { # booted systemd other
+  local first conf=/etc/netdata/netdata-updater.conf
+  sources
+  with 0 run_archive new
+  works
+  first=$(manager_pid)
+  echo 'NETDATA_ARTIFACT_URL_PREFIX=http://127.0.0.1:8099/' > "${conf}"
+
+  publish new
+  snapshot > /tmp/snapshot
+  with 0 update_job
+  same "it is silent when there is nothing to do" "" "$(cat /tmp/log)"
+  nothing_changed "and changes nothing"
+
+  publish newer
+  rm /mirror/Manifest.sig
+  not_updated "a list without a signature" "cannot download .*Manifest.sig"
+  cp /opt/t/manifest.other /mirror/Manifest.sig
+  not_updated "a signature of somebody else" "no valid signature"
+  sign_list
+  echo x >> /mirror/Manifest
+  not_updated "a changed list" "no valid signature"
+  publish newer
+  printf changed | dd of="/mirror/netdata-$(uname -m)-latest.gz.run" bs=1 seek=20000 conv=notrunc 2> /dev/null
+  not_updated "a changed archive" "latest.gz.run is damaged"
+  publish newer
+  dd if=/dev/null of="/mirror/netdata-$(uname -m)-latest.gz.run" bs=1 seek=20000 2> /dev/null
+  not_updated "a shorter archive" "latest.gz.run is damaged"
+  rm "/mirror/netdata-$(uname -m)-latest.gz.run"
+  sign_list
+  not_updated "a release without this processor" "does not have netdata-"
+  publish newer '$(touch /tmp/run)'
+  not_updated "a strange version" "which this does not know"
+  check "which nobody runs" test ! -e /tmp/run
+  publish newer v4.0.0
+  not_updated "a new major version" "NETDATA_ACCEPT_MAJOR_VERSIONS='4' in ${conf}"
+  publish newer
+  chown netdata "${conf}"
+  echo 'touch /tmp/run' >> "${conf}"
+  with any env NETDATA_ARTIFACT_URL_PREFIX=http://127.0.0.1:8099/none "${updater}" --not-running-from-cron
+  check "it does not run what others can write" test ! -e /tmp/run
+  check "and says so" grep "ignored ${conf}" /tmp/log
+  chown root "${conf}"
+  sed -i '/touch/d' "${conf}"
+  same "the service goes on" "${first}" "$(manager_pid)"
+
+  # In the way that it was not done until now: most images have only curl.
+  if command -v wget > /dev/null && command -v curl > /dev/null; then mv "$(command -v curl)" /tmp/curl; fi
+  # What comes after the size in the list is not even downloaded.
+  echo x >> "/mirror/netdata-$(uname -m)-latest.gz.run"
+  with 0 update_job
+  same "it is silent when it works" "" "$(cat /tmp/log)"
+  installed_right 3.0.1
+  within 20 is_new_service
+  fails [ "$(manager_pid)" = "${first}" ]
+  report "the new nd-manager runs" $? "${first} -> $(manager_pid)"
+  works
+  same "nothing is left of the download" "" "$(ls -d /tmp/tmp.* 2> /dev/null)"
+
+  publish new
+  with 0 update_job
+  same "an old list with its signature brings nothing back" 3.0.1 "$(version_of netdata)"
+}
+case_update-stopped() { # booted systemd other
+  sources
+  with 0 run_archive new
+  works
+  service stop > /dev/null 2>&1
+  publish newer
+  echo 'NETDATA_ARTIFACT_URL_PREFIX=http://127.0.0.1:8099' > /etc/netdata/netdata-updater.conf
+  with 0 update_job
+  installed_right 3.0.1
+  sleep 5
+  same "a stopped service stays stopped" "" "$(all_running | grep -v runsv)"
+  # As after an installation that was interrupted.
+  sed -i 's/^state .*/state incomplete/' "${list}"
+  rm /usr/sbin/netdata
+  with 0 update_job
+  installed_right 3.0.1
+  within 20 is_new_service
+  report "an incomplete installation is completed, with its service" $?
+  works
+  publish newer v4.0.0
+  echo "NETDATA_ACCEPT_MAJOR_VERSIONS='4'" >> /etc/netdata/netdata-updater.conf
+  sed -i 's/^version .*/version v3.0.0/' "${list}"
+  with 0 update_job
+  installed_right 3.0.1
 }
 # As people install it, for now without anything that kickstart could know of nd-manager.
 case_kickstart() { # booted systemd other

@@ -143,6 +143,33 @@ pub fn serve_at(address: &str, tags: &[String]) {
     }
 }
 
+/// Serves the files of a directory, until it is killed.
+pub fn serve_files(address: &str, directory: &str) {
+    for stream in TcpListener::bind(address).unwrap().incoming() {
+        let _ = serve_file(stream.unwrap(), directory);
+    }
+}
+
+fn serve_file(mut stream: TcpStream, directory: &str) -> io::Result<()> {
+    let mut lines = BufReader::new(stream.try_clone()?).lines();
+    let first = lines.next().unwrap_or(Ok(String::new()))?;
+    while lines
+        .next()
+        .is_some_and(|line| line.is_ok_and(|l| !l.is_empty()))
+    {}
+    let name = first.split(' ').nth(1).unwrap_or("/");
+    let (status, body) = match fs::read(format!("{directory}{name}")) {
+        Ok(body) => ("200 OK", body),
+        Err(_) => ("404 Not Found", b"<html>".to_vec()),
+    };
+    let length = body.len();
+    write!(
+        stream,
+        "HTTP/1.1 {status}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n"
+    )?;
+    stream.write_all(&body)
+}
+
 pub fn configure_sources(sources: &[&Registry], lines: &str) {
     configure_repositories(sources.iter().map(|s| s.repository()), lines);
 }

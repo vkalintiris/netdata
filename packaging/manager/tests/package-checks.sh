@@ -194,7 +194,7 @@ connect() {
 all_running() {
   local pid
   for pid in $(pgrep 'nd-manager|netdata'); do
-    tr '\0' ' ' 2> /dev/null < "/proc/${pid}/cmdline" | grep -v '^/nd-manager serve'
+    tr '\0' ' ' 2> /dev/null < "/proc/${pid}/cmdline" | grep -v '^/nd-manager \(serve\|files\)'
   done
 }
 release_answers() { nd-manager status --json 2> /dev/null | tr -d ' \n' | grep -q '"running":{[^}]*"answers":true'; }

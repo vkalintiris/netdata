@@ -81,17 +81,7 @@ is_right_processor() { # THAT_OF_THE_PROGRAMS
   return 1
 }
 
-# Versions sort as in nd-release: the nightlies of a series come after its patch releases.
-key() {
-  echo "$1" | sed -n 's/^v\([0-9]*\)\.\([0-9]*\)\.\([0-9]*\)$/\1 \2 0 \3 0/p
-    s/^v\([0-9]*\)\.\([0-9]*\)\.\([0-9]*\)-\([0-9]*\)-nightly$/\1 \2 1 \3 \4/p' |
-    awk '{ printf "%09d%09d%d%09d%09d\n", $1, $2, $3, $4, $5 }'
-}
-is_newer() { # VERSION THAN
-  [ "$(key "$1")" != "$(key "$2")" ] &&
-    [ "$(printf '%s\n' "$(key "$1")" "$(key "$2")" | sort | tail -n 1)" = "$(key "$1")" ]
-}
-
+@VERSIONS@
 # The nearest directory that exists.
 existing() {
   at=$1
@@ -336,6 +326,17 @@ manager_runs() {
 
 is_masked() { [ "$(readlink /etc/systemd/system/netdata.service)" = /dev/null ]; }
 
+# By somebody, and not because it failed.
+is_service_stopped() {
+  case "${manager}" in
+    systemd) ! runs netdata.service && ! systemctl --quiet is-failed netdata.service ;;
+    openrc) rc-service --quiet netdata status > /dev/null 2>&1; [ $? -eq 3 ] ;;
+    runit) sv status "${live}/netdata" 2> /dev/null | grep '^down: ' | grep -qv 'want up' ;;
+    dinit) ! dinitctl is-started netdata > /dev/null 2>&1 ;;
+    *) [ ! -e "${pidfile}" ] ;;
+  esac
+}
+
 enable_service() {
   case "${manager}" in
     openrc) rc-update --quiet add netdata default ;;
@@ -465,6 +466,8 @@ install() {
   changed=
   was_complete=
   [ "$(field "${list}" state)" != complete ] || [ ! -e "${program}" ] || was_complete=1
+  is_stopped=
+  [ -z "${was_complete}" ] || changing || ! is_service_stopped || is_stopped=1
   # An interrupted run may have replaced files and restarted nothing.
   [ -n "${was_complete}" ] || changed=1
 
@@ -532,6 +535,7 @@ start() (
   exec 9>&-
   # dinit would follow it.
   [ ! -L "${log}" ] || rm -f "${log}"
+  [ -z "${is_stopped}" ] || is_quiet=1
   if [ "${manager}" = systemd ]; then
     change_systemd
   elif [ -z "${is_quiet}" ]; then
@@ -558,7 +562,10 @@ keep_service_file() {
 
 tell_result() {
   say "nd-manager ${version} is installed"
-  if [ -n "${is_quiet}" ]; then
+  if [ -n "${is_stopped}" ]; then
+    say "the service was stopped, and stays so"
+    return
+  elif [ -n "${is_quiet}" ]; then
     say "it was not started, as you asked"
   elif changing; then
     say "the Agent in ${static} goes on until its new release is installed"
@@ -620,6 +627,7 @@ remove() {
 }
 
 is_quiet=
+is_stopped=
 no_telemetry=
 command=install
 [ -z "${DISABLE_TELEMETRY:-}${DO_NOT_TRACK:-}" ] || no_telemetry=1

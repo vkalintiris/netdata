@@ -210,7 +210,8 @@ fn without_an_update_the_service_ends() {
         eager();
         change_times(&[change, ("period", 86_400_000)]);
         let start = Instant::now();
-        let is_over = || start.elapsed() > Duration::from_secs(4);
+        // On a busy system, a start can take a second.
+        let is_over = || start.elapsed() > Duration::from_secs(4) && count("start dies") > 6;
         let (service, codes) = supervise(Service::start(), "some ends", is_over);
         assert!(codes.len() > 5, "{lines}: {codes:?}");
         assert!(codes.iter().all(|code| *code == 3), "{lines}: {codes:?}");

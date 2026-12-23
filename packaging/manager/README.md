@@ -29,7 +29,7 @@ without them it would keep the old Agent.
 | `deb/`, `rpm/` | The scripts of the packages |
 | `archive/` | The installer of the archive, and the service files for systems without systemd |
 | `netdata-migrate.service` | Runs `nd-manager migrate` after an upgrade from the earlier packages |
-| `netdata-updater.sh.in` | The daily job that updates this package |
+| `netdata-updater.sh.in` | The daily job that updates `nd-manager`, with `update-packages.sh` or `archive/update.sh` in it |
 | `netdata.sh` | The command `netdata` |
 | `tests/` | See below |
 

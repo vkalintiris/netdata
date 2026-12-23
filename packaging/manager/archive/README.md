@@ -24,7 +24,35 @@ sh netdata-x86_64-v3.0.0.gz.run --accept -- --disable-telemetry
 These options of the static installer have no effect: `--auto-update`, `--stable-channel`, `--nightly-channel`,
 `--preview-channel`, `--certificates`, `--certificate-test-url`. `nd-manager` uses the channel of its own version.
 
-To update `nd-manager`, run a newer file. If an installation or a removal stops before its end, run it again.
+If an installation or a removal stops before its end, run it again.
+
+## Update
+
+`nd-manager` updates the Agent, but not itself. To update `nd-manager`, run a newer file, or turn on the daily update:
+
+```sh
+/usr/libexec/netdata/netdata-updater.sh --enable-auto-updates
+```
+
+The daily update needs `curl` or `wget`. It downloads these files from `https://artifacts.netdata.cloud/CHANNEL/latest`:
+
+1. `Manifest`, the list of the files with their sizes and checksums, and its signature `Manifest.sig`. The installed
+   `nd-manager` verifies the signature.
+2. `Version`. If the installed version is the same or newer, the update stops here.
+3. The archive for the processor of this system.
+
+`CHANNEL` is the `channel` in `/etc/netdata-manager/config.yaml`. Without this setting, it is the channel of the installed
+version. If a file is not as the list says, the update installs nothing. If you stopped the service, the update does not start
+it.
+
+These settings are in `/etc/netdata/netdata-updater.conf`. The update ignores this file if users other than root can change
+it or its directory.
+
+| Setting | Effect |
+|:--------|:-------|
+| `NETDATA_ACCEPT_MAJOR_VERSIONS` | The new major versions that the daily update can install, for example `'4'`. Without it, a new major version is not installed |
+| `NETDATA_ARTIFACT_URL_PREFIX` | The address of a mirror that has these files, for example `https://mirror.example.com/netdata` |
+| `NETDATA_UPDATER_JITTER` | The longest random delay before the update, in seconds. The default is 3600 |
 
 ## When the file refuses to install
 

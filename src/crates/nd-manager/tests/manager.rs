@@ -56,7 +56,9 @@ fn main() -> ExitCode {
         Some("trace") => std::process::exit(trace::main(&args[2..])),
         // For the tests of the packages, on systems of their own.
         Some("releases") => releases::prepare(),
+        Some("sign") => releases::sign_file(&args[2], &args[3]),
         Some("serve") => registry::serve_at(&args[2], &args[3..]),
+        Some("files") => registry::serve_files(&args[2], &args[3]),
         Some("driver") => driver(&args[2..]),
         // For run-manager-service.sh, which has a system of its own.
         Some("prepare") => {

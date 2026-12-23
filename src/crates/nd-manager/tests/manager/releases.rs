@@ -6,7 +6,8 @@ use super::HOME;
 use nd_release::builder::{Builder, export, sign};
 use nd_release::document::{Component, Document, FORMAT, Install, Probe, TYPE};
 use nd_release::{Platform, Version};
-use pgp::composed::{KeyType, SecretKeyParamsBuilder, SignedSecretKey};
+use pgp::composed::{Deserializable, KeyType, SecretKeyParamsBuilder, SignedSecretKey};
+use pgp::ser::Serialize;
 use pgp::types::KeyDetails;
 use serde_json::value::RawValue;
 use std::collections::BTreeSet;
@@ -251,6 +252,7 @@ pub fn make() {
     .unwrap();
     let armored = public.to_armored_string(Default::default()).unwrap();
     fs::write(home.join("key"), armored).unwrap();
+    fs::write(home.join("secret"), key.to_bytes().unwrap()).unwrap();
     fs::write(home.join("manifest"), MANIFEST).unwrap();
     for (name, key) in [("manifest.sig", &key), ("manifest.other", &other)] {
         fs::write(home.join(name), sign(key, MANIFEST.as_bytes()).unwrap()).unwrap();
@@ -259,6 +261,13 @@ pub fn make() {
         build(spec, if spec.is_ours { &key } else { &other });
     }
     export(Path::new(&layout("r2")), Path::new(&tar("r2"))).unwrap();
+}
+
+/// Signs a file with the key of the releases.
+pub fn sign_file(file: &str, signature: &str) {
+    let secret = fs::read(Path::new(HOME).join("secret")).unwrap();
+    let key = SignedSecretKey::from_bytes(&secret[..]).unwrap();
+    fs::write(signature, sign(&key, &fs::read(file).unwrap()).unwrap()).unwrap();
 }
 
 /// All that nd-manager needs on a system that the test does not own.
