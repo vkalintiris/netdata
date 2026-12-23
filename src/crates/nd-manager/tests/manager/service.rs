@@ -309,13 +309,16 @@ fn a_stop_is_no_failure() {
     times(&[("trial", 2000)]);
     for delay in (0..300).step_by(40) {
         let _ = fs::remove_file(Path::new(RUN).join("status.json"));
-        let service = Service::start();
+        let mut service = Service::start();
         // Before that, it does not handle signals yet.
         wait_for("the service", || {
             Path::new(RUN).join("status.json").exists()
         });
         std::thread::sleep(Duration::from_millis(delay));
-        service.stop();
+        service.signal(libc::SIGTERM);
+        // The Agent may have just started, and not catch the signal yet. For the unit that is a success too.
+        let code = service.end().code();
+        assert!(matches!(code, Some(0 | 143)), "{delay}: {code:?}");
     }
     let trial = status()["trial"].clone();
     assert_eq!(

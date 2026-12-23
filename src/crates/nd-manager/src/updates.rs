@@ -230,9 +230,15 @@ impl Updates {
         };
         self.schedule.count(Clock::now(), true);
         match error {
-            None => self
-                .schedule
-                .succeeded(&installation.package.timing, chance()),
+            None => {
+                let package = installation.package.version;
+                let active = installation.active().ok().flatten();
+                if active.is_some_and(|active| active.build.version >= package) {
+                    self.schedule.has_first();
+                }
+                self.schedule
+                    .succeeded(&installation.package.timing, chance());
+            }
             Some(_) => log(&format!(
                 "the {} failed, and is tried again in {}",
                 if job.is_migration {

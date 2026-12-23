@@ -1,13 +1,14 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+@COMMON@
 if [ "$1" = remove ]; then
   if [ -z "${DPKG_ROOT:-}" ] && [ -d /run/systemd/system ]; then
-    deb-systemd-invoke stop netdata-migrate.service netdata.service || true
+    stop_service deb-systemd-invoke stop
   elif [ -x /etc/init.d/netdata ]; then
     invoke-rc.d netdata stop || true
   fi
-  /usr/libexec/netdata/netdata-updater.sh --disable-auto-updates > /dev/null || true
+  stop_updates
 fi
 
 exit 0

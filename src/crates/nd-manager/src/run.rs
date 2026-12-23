@@ -11,7 +11,7 @@ use crate::files;
 use crate::history::{Back, Change, Changes, History, Verdict};
 use crate::installation::{Installation, Way};
 use crate::launcher::{Launcher, Order, Root, Round, Seen, Signals, Watcher};
-use crate::migrate::Before;
+use crate::migrate::{Before, Earlier};
 use crate::orphans::{adopt_orphans, children};
 use crate::policy::{Policy, Program};
 use crate::proto::Request;
@@ -21,7 +21,7 @@ use crate::service_lock::ServiceLock;
 use crate::setup::{account, configure_with, exit_code, prepare_process};
 use crate::status::{Outcome, Outcomes, Status, process_started, uptime};
 use crate::updates::Updates;
-use crate::{log, settings, state};
+use crate::{log, owners, settings, state};
 use nd_release::{Installed, StoreError};
 use std::collections::BTreeMap;
 use std::os::fd::AsFd;
@@ -72,6 +72,7 @@ pub fn run(installation: Installation, options: Options) -> Result<i32, String> 
     let pid = std::process::id();
     let started = |pid| process_started(pid as u32).map(|started| (pid, started));
     let keeper = Keeper {
+        earlier: None,
         foreign: children().into_iter().filter_map(started).collect(),
         delayed: None,
         updates: Updates::new(&installation),
@@ -106,6 +107,8 @@ struct Keeper<'a> {
     cleaner: Option<JoinHandle<Result<(), StoreError>>>,
     clean_at: Instant,
     updates: Updates,
+    /// The Agent of a static installation, for as long as its state is not copied.
+    earlier: Option<Earlier>,
     /// Whether no release is installed, if that is known.
     first: Option<bool>,
     /// The children that this process had when it started, and when they started.
@@ -143,11 +146,13 @@ impl Keeper<'_> {
             let before = Before::read(&self.installation.places);
             if before.as_ref().is_some_and(Before::has_state_to_copy) {
                 self.first = Some(true);
+                self.earlier.get_or_insert_default();
                 until = self.wait(
                     "waits for the migration, which copies the state of the static installation",
                 );
                 continue;
             }
+            self.earlier = None;
             let active = self.installation.active();
             self.first = active.as_ref().ok().map(Option::is_none);
             let active = match active {
@@ -174,7 +179,8 @@ impl Keeper<'_> {
                     continue;
                 }
             };
-            // It says nothing about the release, and an administrator can solve it at any time.
+            // It says nothing about the release, and an administrator can solve it at any time. A directory service may start
+            // later than this.
             if let Err(e) = self.settle() {
                 until = self.wait(&e);
                 continue;
@@ -310,9 +316,12 @@ impl Keeper<'_> {
                 return Ok(seen);
             }
             reap_all();
+            let earlier = self.earlier.as_mut();
+            let earlier_at = earlier.map(|earlier| earlier.tend(&self.installation, now));
             let update_at = self.update(None);
             let next = self.service.alive(now);
-            let next = next.into_iter().chain([until, update_at]).min();
+            let next = next.into_iter().chain(earlier_at);
+            let next = next.chain([until, update_at]).min();
             self.signals.wait(next).map_err(|e| e.to_string())?;
         }
     }
@@ -320,6 +329,9 @@ impl Keeper<'_> {
     fn stop(&mut self, code: i32) -> i32 {
         self.service.stopping();
         self.updates.stop(&self.installation);
+        if let Some(mut earlier) = self.earlier.take() {
+            earlier.stop(self.installation.package.timing.stop);
+        }
         self.status.updater = None;
         // After a failure nothing changes here.
         self.history.stopped();
@@ -507,6 +519,7 @@ impl Keeper<'_> {
         policy.programs.insert(PING.into(), ping());
         let config = configure_with(policy, &active.tree, &self.user())?;
         state::prepare(&config.env, &config.netdata);
+        owners::settle(&config.env, &config.netdata);
         let (stdin, stdout, stderr) = (std::io::stdin(), std::io::stdout(), std::io::stderr());
         let stdio = [
             stdin.as_fd().try_clone_to_owned(),
@@ -534,11 +547,9 @@ impl Keeper<'_> {
     }
 
     fn settle(&self) -> Result<(), String> {
-        match account(&self.user()) {
-            Ok((account, _)) => settings::settle(&self.options.agent, &account),
-            // The start says so.
-            Err(_) => Ok(()),
-        }
+        let (account, _) =
+            account(&self.user()).map_err(|e| format!("the Agent has no user to run as: {e}"))?;
+        settings::settle(&self.options.agent, &account)
     }
 
     fn user(&self) -> String {

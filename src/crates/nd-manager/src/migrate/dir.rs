@@ -5,6 +5,7 @@
 //! Everything is relative to an open directory, and no link is followed. So a name can stand for another file than a
 //! moment ago, but never for one outside of the directory.
 
+use crate::links;
 use crate::state::{c_string, open_directory, open_trusted};
 use crate::sys::check;
 use std::ffi::{CStr, CString, OsStr};
@@ -37,7 +38,7 @@ impl Dir {
     /// Opens a directory that may belong to another user. Links that lead to it are followed, because an administrator may
     /// have moved it to a larger disk, but only if nobody but root can change them.
     pub fn open(path: &Path) -> Result<Self, String> {
-        let real = fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let real = links::resolve(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let (parent, name) = Self::parent(&real)?;
         // This follows nothing, so a link that somebody puts there now is an error.
         open_directory(Some(&parent.0), &name, libc::O_RDONLY)
@@ -130,7 +131,7 @@ impl Dir {
     /// Creates a file that nobody else can open yet, in place of one with this name.
     pub fn create(&self, name: &CStr) -> io::Result<File> {
         self.remove(name)?;
-        self.open_at(name, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL, 0o600)
+        self.open_at(name, libc::O_RDWR | libc::O_CREAT | libc::O_EXCL, 0o600)
     }
 
     fn open_at(&self, name: &CStr, flags: libc::c_int, mode: libc::c_uint) -> io::Result<File> {
@@ -207,19 +208,20 @@ impl Dir {
     /// Removes all that is in it.
     pub fn clear(&self) -> io::Result<()> {
         for name in self.names()? {
-            let is_directory = self
-                .entry(&name)?
-                .is_some_and(|e| e.kind == Kind::Directory);
-            if is_directory {
-                self.sub(&name)?.clear()?;
-                // SAFETY: the name is a valid string.
-                let flags = libc::AT_REMOVEDIR;
-                check(unsafe { libc::unlinkat(self.fd(), name.as_ptr(), flags) })?;
-            } else {
-                self.remove(&name)?;
-            }
+            self.remove_all(&name)?;
         }
         Ok(())
+    }
+
+    /// Removes anything, a directory with all that is in it.
+    pub fn remove_all(&self, name: &CStr) -> io::Result<()> {
+        let entry = self.entry(name)?;
+        if entry.is_none_or(|entry| entry.kind != Kind::Directory) {
+            return self.remove(name);
+        }
+        self.sub(name)?.clear()?;
+        // SAFETY: the name is a valid string.
+        check(unsafe { libc::unlinkat(self.fd(), name.as_ptr(), libc::AT_REMOVEDIR) }).map(drop)
     }
 
     /// Writes the whole file system to the disk.

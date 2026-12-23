@@ -4,7 +4,8 @@ protect_agent
 add_users
 
 # The preset of the administrator or of the distribution decides whether the service starts with the system.
-if [ "$1" -eq 1 ] && command -v systemctl > /dev/null 2>&1; then
+# That of a static installation stays as it is.
+if [ "$1" -eq 1 ] && ! is_static && command -v systemctl > /dev/null 2>&1; then
   systemctl --no-reload preset netdata.service || true
 fi
 

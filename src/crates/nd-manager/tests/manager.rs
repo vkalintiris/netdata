@@ -28,6 +28,8 @@ mod registry;
 mod releases;
 #[path = "manager/service.rs"]
 mod service;
+#[path = "manager/static_agent.rs"]
+mod static_agent;
 #[path = "manager/stuck.rs"]
 mod stuck;
 #[path = "manager/system.rs"]
@@ -102,6 +104,7 @@ fn package() -> Result<Package, String> {
             longest_first_retry: time("longest_first_retry"),
             spread: time("spread"),
             held: time("held"),
+            rest: time("rest"),
             save: time("save"),
         },
         manager: program("manager"),
@@ -120,6 +123,7 @@ fn driver(words: &[String]) {
         stuck::TESTS,
         crashes::TESTS,
         migrate::TESTS,
+        static_agent::TESTS,
     ]
     .concat();
     let chosen = all.iter().filter(|(name, _)| match words {

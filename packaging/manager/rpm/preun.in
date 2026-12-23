@@ -1,9 +1,10 @@
+@COMMON@
 if [ "$1" -eq 0 ]; then
   if command -v systemctl > /dev/null 2>&1; then
-    systemctl --no-reload disable netdata.service || true
-    [ ! -d /run/systemd/system ] || systemctl stop netdata-migrate.service netdata.service || true
+    is_kept || systemctl --no-reload disable netdata.service || true
+    ! systemd_runs || stop_service systemctl stop
   fi
-  /usr/libexec/netdata/netdata-updater.sh --disable-auto-updates > /dev/null || true
+  stop_updates
 fi
 
 exit 0

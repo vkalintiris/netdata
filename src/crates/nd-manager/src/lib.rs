@@ -5,6 +5,7 @@
 
 #![cfg(target_os = "linux")]
 
+mod accounts;
 pub mod caps;
 mod channel;
 mod checks;
@@ -18,8 +19,10 @@ mod files;
 mod history;
 mod installation;
 pub mod launcher;
+mod links;
 mod migrate;
 mod orphans;
+mod owners;
 pub mod package;
 pub mod policy;
 pub mod proto;

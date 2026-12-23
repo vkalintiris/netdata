@@ -14,8 +14,9 @@
 # cases run that need no release.
 #
 # REAL names a directory with two real releases, layout-0 and layout-1, and the files that the test binary reads in /opt/t:
-# key, fingerprint, version, times and programs. The only case is then 'releases', and 'static' if you name it.
-# STATIC names the installer of a real static Agent for the case 'static'.
+# key, fingerprint, version, times and programs. The only case is then 'releases', and these if you name them: 'static',
+# 'real-settings', 'real-directory-user' and 'real-static-user'.
+# STATIC names the installer of a real static Agent for the cases 'static' and 'real-static-user'.
 
 set -euo pipefail
 

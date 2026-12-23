@@ -11,9 +11,10 @@ ConditionPathExists=|/run/systemd/system/netdata.service.d/netdata-migrate.conf
 [Service]
 # Whoever starts it, such as the scripts of the package, does not wait for the end.
 Type=simple
-ExecStart=/usr/sbin/nd-manager migrate
-# It does only what is not done yet, so it can be started again at any time. 2 and 3 mean that this would not help.
+ExecStart=/usr/sbin/nd-manager migrate --unattended
+# It waits and tries again itself, and does only what is not done yet. So this is only for a process that was killed. 3
+# means that nothing but an administrator helps, and that the Agent of before goes on.
 Restart=on-failure
-RestartSec=300
+RestartSec=60
 RestartPreventExitStatus=2 3
 Nice=10

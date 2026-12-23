@@ -17,6 +17,8 @@ PATH=/sbin:/usr/sbin:/bin:/usr/bin
 program=/usr/sbin/nd-manager
 pidfile=/run/netdata-manager.pid
 agent_pidfile=/run/netdata/netdata.pid
+# That of a static installation, whose init script this one replaces.
+[ ! -e /opt/netdata/var/run/netdata/netdata.pid ] || static_pidfile=/opt/netdata/var/run/netdata/netdata.pid
 # Not in /var/log/netdata, where the Agent could put a link in its place.
 log=/var/log/netdata-manager.log
 
@@ -30,7 +32,13 @@ EXTRA_OPTS=
 running() { start-stop-daemon --status --quiet --pidfile "${pidfile}" --name nd-manager; }
 
 # The Agent of an earlier package, which had no nd-manager.
-running_alone() { ! running && start-stop-daemon --status --quiet --pidfile "${agent_pidfile}" --name netdata; }
+running_alone() {
+  ! running || return 1
+  for alone in "${agent_pidfile}" ${static_pidfile:-}; do
+    ! start-stop-daemon --status --quiet --pidfile "${alone}" --name netdata || return 0
+  done
+  return 1
+}
 
 start() {
   log_daemon_msg "Starting Netdata" netdata
@@ -43,7 +51,7 @@ start() {
 stop() {
   log_daemon_msg "Stopping Netdata" netdata
   if running_alone; then
-    start-stop-daemon --stop --quiet --retry TERM/180/KILL/5 --pidfile "${agent_pidfile}" --name netdata
+    start-stop-daemon --stop --quiet --retry TERM/180/KILL/5 --pidfile "${alone}" --name netdata
   else
     # It stops the Agent, which may need some time to save its database.
     start-stop-daemon --stop --quiet --oknodo --retry TERM/180/KILL/5 --remove-pidfile --pidfile "${pidfile}" \

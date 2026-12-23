@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Moves the configuration and the state out of a static installation. It copies them, so that the way back stays open.
+//! Moves the configuration and the state out of a static installation. It copies them, so that the way back stays open,
+//! and in two steps, so that the earlier Agent stops only for the second: see [`super::ahead`].
 
+use super::ahead::{Ahead, Known};
 use super::before::{Before, State};
-use super::copy::{Size, copy, give, measure};
+use super::copy::{How, Size, copy, give, measure};
 use super::dir::{Dir, Kind, printable};
 use super::{IDENTITY, STATE, STATIC};
 use crate::commands::Failure;
@@ -93,8 +95,8 @@ impl Tree {
         Ok(Some(dir))
     }
 
-    fn measure(&self, from: &Dir) -> Result<Size> {
-        measure(from, &self.from(), &|name| self.is_wanted(name)).map_err(Failure::failed)
+    fn measure(&self, from: &Dir, known: &Known) -> Result<Size> {
+        measure(from, &self.from(), &|name| self.is_wanted(name), known).map_err(Failure::failed)
     }
 
     fn destination(&self) -> Result<Dir> {
@@ -123,8 +125,9 @@ impl Tree {
         if self.is_configuration() {
             for name in from.names().map_err(error)? {
                 if self.is_wanted(&name) && has_files(&to, &name).map_err(error)? {
-                    let new = rename_aside(&to, &name).map_err(error)?;
-                    told(format!("{}/{}", self.to, text(&name)), &new);
+                    let old = format!("{}/{}", self.to, text(&name));
+                    let new = rename_aside(&to, &name).map_err(|e| cannot_rename(&old, &e))?;
+                    told(old, &new);
                 }
             }
             return Ok(());
@@ -139,41 +142,46 @@ impl Tree {
         let (parent, name) = Dir::parent(Path::new(self.to)).map_err(Failure::failed)?;
         let entry = parent.entry(&name).map_err(error)?;
         if entry.is_none_or(|entry| entry.kind != Kind::Directory) {
-            return Err(self.is_occupied());
+            return Err(is_occupied(self.to));
         }
-        match rename_aside(&parent, &name) {
-            Ok(new) => told(self.to.to_owned(), &new),
-            // Something is mounted there.
-            Err(e) if e.raw_os_error() == Some(libc::EBUSY) => return Err(self.is_occupied()),
-            Err(e) => return Err(error(e)),
-        }
+        let new = rename_aside(&parent, &name).map_err(|e| cannot_rename(self.to, &e))?;
+        told(self.to.to_owned(), &new);
         Ok(())
     }
 
-    fn is_occupied(&self) -> Failure {
-        Failure::refused(format!(
-            "{} has files of another installation, and cannot be renamed: move them away, then run 'nd-manager migrate'",
-            self.to
-        ))
+    /// Copies what can be copied while the Agent runs.
+    fn copy_ahead(&self, ahead: &mut Ahead, known: &mut Known) -> Result<()> {
+        // It is small, and names of the user are mixed there with those of the package.
+        if self.is_configuration() {
+            return Ok(());
+        }
+        let Some(from) = self.source()? else {
+            return Ok(());
+        };
+        let size = self.measure(&from, known)?;
+        let to = self.destination()?;
+        let what = (&*self.from(), &(|name: &CStr| self.is_wanted(name)) as _);
+        copy(&from, &to, what, size.bytes, known, How::Ahead(ahead))
+            .map_err(|e| self.has_failed(&to, e))?;
+        // Otherwise the disk would do this when no Agent runs.
+        to.sync()
+            .map_err(|e| Failure::failed(format!("{}: {e}", self.to)))
     }
 
-    /// Returns whether there was anything to copy.
-    fn copy(&self, account: &Account) -> Result<bool> {
+    fn copy(&self, account: &Account, known: &mut Known) -> Result<()> {
         let Some(from) = self.source()? else {
-            return Ok(false);
+            return Ok(());
         };
         let error = |e: io::Error| Failure::failed(format!("{}: {e}", self.to));
-        let size = self.measure(&from)?;
+        let size = self.measure(&from, known)?;
         let to = self.destination()?;
         let path = self.from();
-        let copied = copy(&from, &to, &path, &|name| self.is_wanted(name), size.bytes);
-        let skipped = copied.map_err(|e| {
-            // Otherwise a disk that is full stays full.
-            if !self.is_configuration() {
-                let _ = to.clear();
-            }
-            Failure::failed(e)
-        })?;
+        let how = How::Completely {
+            is_exact: !self.is_configuration(),
+        };
+        let what = (&*path, &(|name: &CStr| self.is_wanted(name)) as _);
+        let skipped =
+            copy(&from, &to, what, size.bytes, known, how).map_err(|e| self.has_failed(&to, e))?;
         if self.is_configuration() {
             for path in &skipped {
                 say!("Did not copy {}: it is not a file", super::dir::shown(path));
@@ -189,7 +197,29 @@ impl Tree {
         .map_err(error)?;
         to.sync().map_err(error)?;
         say!("Copied {} to {}", path.display(), self.to);
-        Ok(true)
+        Ok(())
+    }
+
+    /// Otherwise a disk that is full stays full.
+    fn has_failed(&self, to: &Dir, error: super::copy::Error) -> Failure {
+        if !self.is_configuration() {
+            let _ = to.clear();
+        }
+        Failure::failed(error)
+    }
+}
+
+fn is_occupied(path: &str) -> Failure {
+    Failure::refused(format!(
+        "{path} has files of another installation, and cannot be renamed: move them away, then run 'nd-manager migrate'"
+    ))
+}
+
+fn cannot_rename(path: &str, error: &io::Error) -> Failure {
+    match error.raw_os_error() {
+        // Something is mounted there. Or it is from a lower layer of an overlay, which refuses this for directories.
+        Some(libc::EBUSY | libc::EXDEV) => is_occupied(path),
+        _ => Failure::failed(format!("{path}: {error}")),
     }
 }
 
@@ -225,13 +255,14 @@ fn rename_aside(dir: &Dir, name: &CStr) -> io::Result<CString> {
 pub struct Needs(BTreeMap<u64, (PathBuf, Size)>);
 
 impl Needs {
-    pub fn measure() -> Result<Self> {
+    /// Without what is known.
+    pub fn measure(known: &Known) -> Result<Self> {
         let mut needs = BTreeMap::new();
         for tree in &TREES {
             let Some(from) = tree.source()? else {
                 continue;
             };
-            let size = tree.measure(&from)?;
+            let size = tree.measure(&from, known)?;
             let path = existing(Path::new(tree.to));
             let disk = device(&path)?;
             let (_, sum) = needs.entry(disk).or_insert_with(|| (path, Size::default()));
@@ -286,21 +317,29 @@ fn device(path: &Path) -> Result<u64> {
         .map_err(|e| Failure::failed(format!("{}: {e}", path.display())))
 }
 
+/// The processes of the static Agent. Not those in containers, which have a program of their own.
+pub fn static_agents() -> Vec<libc::pid_t> {
+    let Ok(program) = fs::metadata(Path::new(STATIC).join(PROGRAM)) else {
+        return Vec::new();
+    };
+    let is_it = |pid: &libc::pid_t| is_program(*pid, &program);
+    crate::orphans::all_processes().filter(is_it).collect()
+}
+
+fn is_program(pid: libc::pid_t, program: &fs::Metadata) -> bool {
+    let exe = fs::metadata(format!("/proc/{pid}/exe"));
+    exe.is_ok_and(|exe| (exe.dev(), exe.ino()) == (program.dev(), program.ino()))
+}
+
 /// Its files must not change while they are copied. A service manager has stopped it, if there is one.
 pub fn end_agent(patience: Duration) -> Result<()> {
     let Ok(program) = fs::metadata(Path::new(STATIC).join(PROGRAM)) else {
         return Ok(());
     };
-    let is_it = |pid: libc::pid_t| {
-        let exe = fs::metadata(format!("/proc/{pid}/exe"));
-        exe.is_ok_and(|exe| (exe.dev(), exe.ino()) == (program.dev(), program.ino()))
-    };
     let give_up_at = Instant::now() + patience;
     let mut asked = Vec::new();
     loop {
-        let running: Vec<_> = crate::orphans::all_processes()
-            .filter(|pid| is_it(*pid))
-            .collect();
+        let running = static_agents();
         let Some(first) = running.first() else {
             return Ok(());
         };
@@ -313,20 +352,16 @@ pub fn end_agent(patience: Duration) -> Result<()> {
             if !asked.contains(pid) {
                 asked.push(*pid);
                 say!("Stopping the Agent of the static installation, process {pid}");
-                let _ = signal(*pid, libc::SIGTERM, || Ok(is_it(*pid)));
+                let is_same = || Ok(is_program(*pid, &program));
+                let _ = signal(*pid, libc::SIGTERM, is_same);
             }
         }
         std::thread::sleep(Duration::from_millis(100));
     }
 }
 
-/// The static Agent must have ended. `finish` corrects what was copied before anybody can use it.
-pub fn move_out(
-    before: &mut Before,
-    places: &Places,
-    account: &Account,
-    finish: impl FnOnce() -> Result<()>,
-) -> Result<()> {
+/// Makes room in the places of the new installation. The earlier Agent does not use them.
+pub fn make_room(before: &mut Before, places: &Places) -> Result<()> {
     if before.state == State::ToCopy {
         for tree in &TREES {
             if let Some(from) = tree.source()? {
@@ -335,15 +370,37 @@ pub fn move_out(
         }
         // From here on, what is there is a copy.
         before.state = State::Copying;
-        before.save(places).map_err(Failure::failed)?;
+        return before.save(places).map_err(Failure::failed);
     }
+    // An earlier attempt left a part. The room that it takes would count as missing.
+    for tree in TREES.iter().filter(|tree| !tree.is_configuration()) {
+        if tree.source()?.is_some() {
+            let cleared = tree.destination()?.clear();
+            cleared.map_err(|e| Failure::failed(format!("{}: {e}", tree.to)))?;
+        }
+    }
+    Ok(())
+}
+
+/// While the static Agent runs.
+pub fn copy_ahead(known: &mut Known, rest: Duration) -> Result<()> {
+    let mut ahead = Ahead::new(rest);
     for tree in &TREES {
-        tree.copy(account)?;
+        tree.copy_ahead(&mut ahead, known)?;
     }
-    check_identity()?;
-    finish()?;
-    before.state = State::Copied;
-    before.save(places).map_err(Failure::failed)
+    say!(
+        "Copied {} MiB of the state while the earlier Agent runs",
+        known.bytes() >> 20
+    );
+    Ok(())
+}
+
+/// The static Agent must have ended.
+pub fn copy_rest(account: &Account, known: &mut Known) -> Result<()> {
+    for tree in &TREES {
+        tree.copy(account, known)?;
+    }
+    check_identity()
 }
 
 /// Without it, the system would be a new one for Netdata Cloud and for its parents.

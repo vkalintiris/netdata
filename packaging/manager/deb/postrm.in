@@ -7,6 +7,12 @@ dpkg-maintscript-helper rm_conffile /etc/init.d/netdata @OLD_PACKAGES_BELOW@ net
 purge() {
   if [ -x /usr/bin/deb-systemd-helper ]; then
     for unit in netdata.service netdata-updater.timer; do
+      # This would disable the service of a static installation. Only the records go then.
+      if [ "${unit}" = netdata.service ] && is_kept; then
+        rm -f /var/lib/systemd/deb-systemd-helper-enabled/netdata.service.dsh-also \
+          /var/lib/systemd/deb-systemd-helper-enabled/*/netdata.service
+        continue
+      fi
       deb-systemd-helper purge "${unit}" > /dev/null
       deb-systemd-helper unmask "${unit}" > /dev/null
     done
@@ -46,6 +52,8 @@ case "$1" in
   upgrade)
     if dpkg --compare-versions "$2" lt @OLD_PACKAGES_BELOW@; then
       ! systemd_runs || systemctl stop netdata-migrate.service 2> /dev/null || true
+      # That package has a unit of its own.
+      ! is_kept || drop_unit
       forget
       report_releases
     fi
@@ -53,9 +61,11 @@ case "$1" in
   # The earlier package stays.
   abort-install | abort-upgrade)
     if [ ! -e /usr/sbin/nd-manager ]; then
-      if [ -e "${before}" ] && [ ! -e "${rotation}" ] && [ -e "${rotation}.dpkg-old" ]; then
+      if [ ! -e "${rotation}" ] && [ -e "${rotation}.dpkg-old" ]; then
         mv "${rotation}.dpkg-old" "${rotation}" || true
       fi
+      # dpkg has put the original back.
+      ! is_kept || drop_unit
       forget
     fi
     ;;

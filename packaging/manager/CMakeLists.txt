@@ -70,8 +70,6 @@ endif()
 # Files
 
 set(REPO "${CMAKE_SOURCE_DIR}/../..")
-set(netdata_user_POST netdata)
-set(netdata_group_POST netdata)
 set(sbindir_POST /usr/sbin)
 set(configdir_POST /etc/netdata)
 set(cachedir_POST /var/cache/netdata)
@@ -103,7 +101,6 @@ endif()
 
 generate(${REPO}/system/systemd/netdata.service.nd-manager.in netdata.service)
 generate(${REPO}/system/systemd/netdata-updater.service.in netdata-updater.service)
-generate(${REPO}/system/systemd/tmpfiles.conf.in tmpfiles.conf)
 # Byte for byte that of earlier packages: dpkg asks about a configuration file that both the administrator and a new
 # package have changed, and without a terminal it stops there.
 generate(${REPO}/system/logrotate/netdata.in logrotate)
@@ -139,7 +136,7 @@ file(CREATE_LINK ../netdata-migrate.service ${GENERATED}/netdata-migrate.service
 add(FILES ${GENERATED}/netdata-migrate.service DESTINATION usr/lib/systemd/system/netdata.service.wants)
 add(FILES ${REPO}/system/systemd/journald@netdata.conf DESTINATION usr/lib/systemd/journald@netdata.conf.d
     RENAME netdata.conf)
-add(FILES ${GENERATED}/tmpfiles.conf DESTINATION usr/lib/tmpfiles.d RENAME netdata.conf)
+add(FILES tmpfiles.conf DESTINATION usr/lib/tmpfiles.d RENAME netdata.conf)
 # Not the name that the old netdata-user has: dpkg could not go back to that.
 add(FILES sysusers.conf DESTINATION usr/lib/sysusers.d RENAME netdata-manager.conf)
 

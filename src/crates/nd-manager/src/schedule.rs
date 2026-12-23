@@ -199,6 +199,14 @@ impl Schedule {
         self.waited = Duration::ZERO;
     }
 
+    /// To be told when the release that could not wait is there. The service can end before the next look, and another
+    /// package after that would find its release waiting like one that was just looked for.
+    pub fn has_first(&mut self) {
+        if self.need == Some(Need::First) {
+            self.need = Some(Need::Newer);
+        }
+    }
+
     pub fn succeeded(&mut self, timing: &Timing, chance: f64) {
         // As long as the release fails, a look that finds no other one has not helped.
         if self.need != Some(Need::Fix) {

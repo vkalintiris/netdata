@@ -28,7 +28,8 @@ with_systemd() { # OLD_VERSION
   [ ! -e /var/lib/systemd/deb-systemd-helper-masked/netdata.service ] || removed=1
   deb-systemd-helper unmask netdata.service > /dev/null
   deb-systemd-helper unmask netdata-updater.timer > /dev/null
-  if deb-systemd-helper --quiet was-enabled netdata.service; then
+  # For a service that deb-systemd-helper does not know, 'was-enabled' says yes. That of a static installation stays as it is.
+  if ! is_static && deb-systemd-helper --quiet was-enabled netdata.service; then
     deb-systemd-helper enable netdata.service > /dev/null
   else
     deb-systemd-helper update-state netdata.service > /dev/null

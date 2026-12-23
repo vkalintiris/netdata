@@ -8,6 +8,8 @@ if [ "$1" -eq 0 ]; then
 elif [ ! -e /usr/sbin/nd-manager ]; then
   # The way back to a package that has no nd-manager.
   ! systemd_runs || systemctl stop netdata-migrate.service 2> /dev/null || true
+  # That package has a unit of its own.
+  ! is_kept || drop_unit
   forget
   report_releases
   if systemd_runs; then

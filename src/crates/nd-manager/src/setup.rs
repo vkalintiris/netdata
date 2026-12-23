@@ -2,6 +2,7 @@
 
 //! What the manager needs to know about the system before it can start anything.
 
+use crate::accounts;
 use crate::caps::CapSet;
 use crate::launcher::{Account, Config, missing_capabilities};
 use crate::policy::Policy;
@@ -175,11 +176,12 @@ fn certificates(service: &Variables, system: &[&str], release: &Path) -> Option<
 
 /// The ids of a user and its home directory.
 pub fn account(name: &str) -> Result<(Account, String), String> {
-    let (uid, gid, home) = entry(name).ok_or_else(|| {
+    let user = accounts::user(name)?.ok_or_else(|| {
         format!(
             "the user '{name}' does not exist: create it as a system user, or name another one with --user"
         )
     })?;
+    let (uid, gid) = (user.uid, user.gid);
     if uid == 0 || gid == 0 {
         return Err(format!(
             "the user '{name}' has the privileges of root, and the Agent runs without them: name another one with --user"
@@ -203,13 +205,19 @@ pub fn account(name: &str) -> Result<(Account, String), String> {
         }
         groups.resize(more.max(count as usize), 0);
     }
-    Ok((Account { uid, gid, groups }, home))
+    for group in accounts::more_groups(name) {
+        if !groups.contains(&group) {
+            groups.push(group);
+        }
+    }
+    Ok((Account { uid, gid, groups }, user.home))
 }
 
 /// The user of this process, which needs no entry in /etc/passwd: some platforms give containers random numbers. The group
 /// can be that of root, because it is not for the manager to choose.
 fn own_account() -> (Account, String) {
-    // SAFETY: as in entry(). The others have no preconditions.
+    // SAFETY: getpwuid() returns NULL or a record that is valid until the next such call, and no other thread looks up accounts.
+    // The others have no preconditions.
     let (uid, gid, home) = unsafe {
         let uid = libc::geteuid();
         let user = libc::getpwuid(uid).as_ref();
@@ -247,39 +255,24 @@ pub fn become_user(account: &Account, lacks: CapSet) -> Result<(), String> {
     })
 }
 
-/// The user and the group of a user, and its home directory.
-fn entry(name: &str) -> Option<(libc::uid_t, libc::gid_t, String)> {
-    let name = CString::new(name).ok()?;
-    // SAFETY: getpwnam() returns NULL or a record that is valid until the next such call, and no other thread looks up
-    // accounts.
-    unsafe {
-        let user = libc::getpwnam(name.as_ptr()).as_ref()?;
-        let home = CStr::from_ptr(user.pw_dir).to_string_lossy().into_owned();
-        Some((user.pw_uid, user.pw_gid, home))
-    }
-}
-
 /// The user of the downloader. All its processes are killed, so no other may share its number.
 pub fn downloader() -> Result<nd_fetch::User, String> {
     const NAME: &str = "netdata-fetch";
-    let (uid, gid, _) = entry(NAME).ok_or_else(|| {
+    let user = accounts::user(NAME)?.ok_or_else(|| {
         format!(
             "releases are downloaded as the user '{NAME}', which does not exist: install the 'netdata' package again, or create it as a system user with a group of its own"
         )
     })?;
+    let (uid, gid) = (user.uid, user.gid);
     if uid == 0 || gid == 0 {
         return Err(format!(
             "the user '{NAME}' has the privileges of root, and downloads must not have them: give it a number and a group of its own"
         ));
     }
-    // SAFETY: as in entry().
-    let first = unsafe {
-        let user = libc::getpwuid(uid).as_ref();
-        user.map(|user| CStr::from_ptr(user.pw_name).to_string_lossy().into_owned())
-    };
-    match first {
-        Some(first) if first != NAME => Err(format!(
-            "the users '{NAME}' and '{first}' have the same number: give '{NAME}' one of its own"
+    match accounts::user_with(uid)? {
+        Some(first) if first.name != NAME => Err(format!(
+            "the users '{NAME}' and '{}' have the same number: give '{NAME}' one of its own",
+            first.name
         )),
         _ => Ok(nd_fetch::User { uid, gid }),
     }

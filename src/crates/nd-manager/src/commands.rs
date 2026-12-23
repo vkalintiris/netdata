@@ -1805,11 +1805,21 @@ fn describe(status: &Value) -> String {
         },
     ));
     if let Value::Object(migration) = &status["migration"] {
-        let mut line = format!("not complete: {}", text(&migration["step"]));
+        let mut line = format!(
+            "from {}, not complete: {}",
+            text(&migration["from"]),
+            text(&migration["step"])
+        );
         if let Some(error) = migration["error"].as_str() {
             line += &format!(". The last attempt failed: {error}");
         }
         lines.push(("Migration", line));
+        if let Some(other) = migration["beside"].as_str() {
+            lines.push((
+                "Not in use",
+                format!("{other}: nothing of it is taken over"),
+            ));
+        }
         if let Some(back) = migration["back"].as_str() {
             lines.push(("The way back", back.to_owned()));
         }

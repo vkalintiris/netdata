@@ -3,14 +3,17 @@
 //! What the system had before nd-manager, in `/var/lib/netdata-manager/before`.
 //!
 //! The scripts of the package write it, one `NAME VERSION` in a line. A static installation is `static /opt/netdata`, and
-//! the first word changes while its state is copied. The file exists until the migration is complete.
+//! the first word changes while its state is copied. `beside /opt/netdata` is one that was not in use. The file exists until
+//! the migration is complete.
 //!
 //! Nothing in it is an error: a system without an Agent is worse than one with other components than before.
 
+use super::dir::Dir;
 use super::netdata_conf::Origin;
 use super::{IDENTITY, STATE, STATIC};
 use crate::files::{self, Places};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::CStr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
@@ -21,6 +24,11 @@ const MAX_PACKAGES: usize = 200;
 const TO_COPY: &str = "static";
 const COPYING: &str = "copying";
 const COPIED: &str = "copied";
+const BESIDE: &str = "beside";
+
+/// In a static installation whose state has moved, so that nobody takes it for the one in use. The scripts of the package
+/// look for it too.
+const MOVED: &CStr = c".moved-to-nd-manager";
 
 /// Packages of ours whose components have another name.
 const RENAMED: [(&str, &str); 2] = [
@@ -58,6 +66,8 @@ pub struct Before {
     /// The versions by their names.
     packages: BTreeMap<String, String>,
     pub state: State,
+    /// There is a static installation too, but its Agent was not the one in use.
+    pub has_unused: bool,
     /// How many lines nobody understands.
     pub strange: usize,
 }
@@ -77,8 +87,7 @@ impl Before {
                 ..Before::default()
             },
         };
-        // The scripts of the package look for the same.
-        if before.strange > 0 && before.state == State::InPlace && is_static_here() {
+        if before.strange > 0 && before.state == State::InPlace && before.was_static() {
             before.state = State::ToCopy;
         }
         Some(before)
@@ -95,6 +104,7 @@ impl Before {
                 Some((TO_COPY, STATIC)) => before.state = State::ToCopy,
                 Some((COPYING, STATIC)) => before.state = State::Copying,
                 Some((COPIED, STATIC)) => before.state = State::Copied,
+                Some((BESIDE, STATIC)) => before.has_unused = true,
                 Some((name, version))
                     if is_name(name)
                         && is_version(version)
@@ -120,7 +130,9 @@ impl Before {
             State::Copying => Some(COPYING),
             State::Copied => Some(COPIED),
         };
-        text.extend(word.map(|word| format!("{word} {STATIC}\n")));
+        let unused = self.has_unused.then_some(BESIDE);
+        let words = word.into_iter().chain(unused);
+        text.extend(words.map(|word| format!("{word} {STATIC}\n")));
         let path = places.before();
         files::write(&path, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
     }
@@ -132,7 +144,42 @@ impl Before {
         }
     }
 
-    /// Until that is done, no Agent may start.
+    /// What the list does not say any more, in the order of the scripts of the package: the program that runs, the unit, the
+    /// packages, and then what is there.
+    fn was_static(&self) -> bool {
+        let is_there = || is_program(&Path::new(STATIC).join("bin/netdata"));
+        if !super::trees::static_agents().is_empty() {
+            return true;
+        }
+        super::systemd::has_kept_unit() && is_there()
+            || self.packages.is_empty()
+                && is_there()
+                && !Path::new(STATE).join(IDENTITY).exists()
+                && !Path::new(STATIC).join(text(MOVED)).exists()
+    }
+
+    /// The installation that is taken over, for people.
+    pub fn source(&self) -> String {
+        if self.origin() == Origin::Static {
+            return format!("the static installation in {STATIC}");
+        }
+        match self.packages.get("netdata") {
+            Some(version) => format!("the packages of version {version}"),
+            None => "an installation without packages".into(),
+        }
+    }
+
+    /// The one that is not taken over, if there is one.
+    pub fn other(&self) -> Option<String> {
+        if self.origin() == Origin::Static {
+            let version = self.packages.get("netdata")?;
+            return Some(format!("packages of version {version}"));
+        }
+        self.has_unused
+            .then(|| format!("a static installation in {STATIC}"))
+    }
+
+    /// Until that is done, no Agent of a release may start.
     pub fn has_state_to_copy(&self) -> bool {
         matches!(self.state, State::ToCopy | State::Copying)
     }
@@ -163,7 +210,7 @@ impl Before {
             && (has_plugins || major.is_some_and(|major| major >= 2))
     }
 
-    /// How to return to what was there. These commands were tested.
+    /// How to return to what was there.
     pub fn way_back(&self) -> Option<String> {
         if self.state != State::InPlace {
             return Some(format!(
@@ -173,9 +220,10 @@ impl Before {
         let version = self.packages.get("netdata").filter(|_| self.are_ours())?;
         let is_there = |program: &str| Path::new("/usr/bin").join(program).exists();
         if is_there("apt-get") {
-            // They want each other in exactly this version, so all go back at once.
-            let packages = self.packages.iter();
-            let packages: String = packages.map(|(name, v)| format!(" {name}={v}")).collect();
+            // They want each other in exactly this version, so all go back at once. The list can have a later one for some,
+            // because apt unpacks the empty packages before this one.
+            let names = self.packages.keys().filter(|name| has_our_version(name));
+            let packages: String = names.map(|name| format!(" {name}={version}")).collect();
             return Some(format!("apt-get install --allow-downgrades{packages}"));
         }
         if is_there("zypper") {
@@ -185,10 +233,41 @@ impl Before {
     }
 }
 
-fn is_static_here() -> bool {
-    let program = Path::new(STATIC).join("bin/netdata").metadata();
+fn is_program(path: &Path) -> bool {
+    let program = path.metadata();
     program.is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        && !Path::new(STATE).join(IDENTITY).exists()
+}
+
+/// Whether a package always has the version of `netdata`. `netdata-dem-runtime` has one of its own.
+fn has_our_version(name: &str) -> bool {
+    let ours = [
+        "netdata",
+        "netdata-dashboard",
+        "netdata-user",
+        "netdata-ebpf-code-legacy",
+        "netdata-ebpf-legacy-code",
+        "netdata-ip-intel-data",
+    ];
+    ours.contains(&name) || name.starts_with("netdata-plugin-")
+}
+
+/// Marks the static installation as one whose state has moved, or takes the mark away.
+pub fn mark_moved(has_moved: bool) -> Result<(), String> {
+    // Somebody has deleted it already.
+    if !Path::new(STATIC).exists() {
+        return Ok(());
+    }
+    let error = |e: std::io::Error| format!("{STATIC}/{}: {e}", text(MOVED));
+    let directory = Dir::open(Path::new(STATIC))?;
+    if has_moved {
+        directory.create(MOVED).map(drop).map_err(error)
+    } else {
+        directory.remove(MOVED).map_err(error)
+    }
+}
+
+fn text(name: &CStr) -> &str {
+    name.to_str().expect("it is ASCII")
 }
 
 /// It becomes part of a command for administrators.
@@ -266,7 +345,8 @@ mod tests {
             run: dir.clone(),
         };
         assert!(!Before::exists(&places) && Before::read(&places).is_none());
-        let mut before = Before::parse(b"netdata 1.0\nstatic /opt/netdata\n");
+        let mut before = Before::parse(b"netdata 1.0\nstatic /opt/netdata\nbeside /opt/netdata\n");
+        assert!(before.has_unused && before.strange == 0);
         for state in [State::ToCopy, State::Copying, State::Copied] {
             before.state = state;
             before.save(&places).unwrap();

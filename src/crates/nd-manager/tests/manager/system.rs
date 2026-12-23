@@ -122,7 +122,7 @@ pub fn processes_of(uid: u32) -> Vec<i32> {
 pub fn times(changes: &[(&str, u64)]) {
     let mut times = json!({"pause": 100, "restart": 200, "ask": 50, "answer": 700, "silence": 1500, "loading": 2500, "trial": 500,
         "stop": 1500, "look": 60_000, "lock": 700, "patience": 15_000, "period": 86_400_000, "retry": 1_800_000,
-        "first_retry": 30_000, "longest_first_retry": 3_600_000, "spread": 3_600_000, "held": 86_400_000, "save": 3_600_000});
+        "first_retry": 30_000, "longest_first_retry": 3_600_000, "spread": 3_600_000, "held": 86_400_000, "rest": 100, "save": 3_600_000});
     set(&mut times, changes);
 }
 

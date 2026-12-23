@@ -8,6 +8,7 @@ use super::dir::{Dir, Kind, printable, shown};
 use super::netdata_conf::{Origin, names_old_place, value, without_old_defaults};
 use super::systemd::{Unit, output};
 use super::{CONFIG, STATIC, copy::replace};
+use crate::accounts;
 use crate::commands::Failure;
 use crate::files::{self, Places, own_directory, trusted};
 use crate::say;
@@ -296,8 +297,11 @@ pub fn agent(places: &Places, user: Option<&(String, String)>) -> Result<crate::
         Err(_) => user.map(|(user, _)| user.clone()),
     };
     let name = configured.unwrap_or_else(|| crate::run::USER.into());
-    // As root, the new Agent does not run at all.
-    account(&name)
-        .map(|(account, _)| account)
-        .map_err(Failure::refused)
+    let failure = match accounts::user(&name) {
+        // As root, the new Agent does not run at all.
+        Ok(Some(_)) => Failure::refused,
+        // The directory service that knows this user may not run yet.
+        _ => Failure::failed,
+    };
+    account(&name).map(|(account, _)| account).map_err(failure)
 }

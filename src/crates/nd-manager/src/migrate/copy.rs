@@ -5,8 +5,12 @@
 //! That user may have put anything there, and may change it at any moment. The copy has nothing but regular files,
 //! directories and links, each with the owner and the mode of the original, so nobody can read or change more than before.
 //! See [`Dir`] for why nothing outside is touched.
+//!
+//! There can be a copy ahead, while the Agent runs: see [`super::ahead`]. What it has is not copied again.
 
+use super::ahead::{Ahead, Known};
 use super::dir::{Dir, Kind, printable};
+use std::collections::HashSet;
 use std::ffi::{CStr, CString};
 use std::fs::{File, FileTimes, Metadata, Permissions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -16,6 +20,8 @@ use std::path::{Path, PathBuf};
 
 /// Files get their name when they are complete.
 const NEW: &CStr = c".nd-manager-migrate.new";
+/// All files of the migration itself in these directories.
+const OWN: &[u8] = b".nd-manager-migrate.";
 /// A user could make more levels than this process can have open.
 const MAX_DEPTH: usize = 64;
 /// How often a file is copied that changes meanwhile.
@@ -56,8 +62,8 @@ type Result<T> = std::result::Result<T, Error>;
 /// Whether an entry of the directory itself is copied.
 type Filter<'a> = &'a dyn Fn(&CStr) -> bool;
 
-struct Position<'a> {
-    path: PathBuf,
+pub struct Position<'a> {
+    pub path: PathBuf,
     depth: usize,
     filter: Filter<'a>,
 }
@@ -96,16 +102,17 @@ impl<'a> Position<'a> {
         let names = from.names().map_err(|e| self.error(e))?;
         Ok(names
             .into_iter()
-            .filter(|name| (self.filter)(name))
+            .filter(|name| (self.filter)(name) && !name.to_bytes().starts_with(OWN))
             .collect())
     }
 }
 
-pub fn measure(from: &Dir, path: &Path, filter: Filter) -> Result<Size> {
-    measure_at(from, &Position::top(path, filter))
+/// How much there is to copy, without what is known.
+pub fn measure(from: &Dir, path: &Path, filter: Filter, known: &Known) -> Result<Size> {
+    measure_at(from, &Position::top(path, filter), known)
 }
 
-fn measure_at(from: &Dir, position: &Position) -> Result<Size> {
+fn measure_at(from: &Dir, position: &Position, known: &Known) -> Result<Size> {
     let mut size = Size::default();
     for name in position.names(from)? {
         let at = position.below(&name);
@@ -123,14 +130,18 @@ fn measure_at(from: &Dir, position: &Position) -> Result<Size> {
         match entry.kind {
             Kind::Directory => match from.sub(&name) {
                 Err(e) if gone(&e) => {}
-                below => size.add(measure_at(&below.map_err(error)?, &at)?),
+                below => size.add(measure_at(&below.map_err(error)?, &at, known)?),
             },
             Kind::File => {
                 let mut file = match from.read(&name) {
                     Err(e) if gone(&e) => continue,
                     file => file.map_err(error)?,
                 };
-                let end = file.metadata().map_err(error)?.len();
+                let meta = file.metadata().map_err(error)?;
+                if known.has(&at.path, &meta) {
+                    continue;
+                }
+                let end = meta.len();
                 let mut start = 0;
                 while let Some((from, to)) = next_data(&mut file, start, end).map_err(error)? {
                     size.bytes = size.bytes.saturating_add(to - from);
@@ -165,13 +176,30 @@ fn next_data(file: &mut File, start: u64, end: u64) -> io::Result<Option<(u64, u
     Ok((from < end).then_some((from, to.clamp(from + 1, end))))
 }
 
+/// How to copy.
+pub enum How<'a> {
+    /// The Agent runs. Copies the files that rest, and leaves everything else.
+    Ahead(&'a mut Ahead),
+    /// Nobody changes anything. The result is the same as the original, if `is_exact` also in what it does not have.
+    Completely { is_exact: bool },
+}
+
 /// Copies what is in one directory into another, over what is there with the same name, and leaves that one to root alone.
 /// Returns what was left out.
 /// `most` is how many bytes that may be, because somebody may add more all the time.
-pub fn copy(from: &Dir, to: &Dir, path: &Path, filter: Filter, most: u64) -> Result<Vec<PathBuf>> {
+pub fn copy(
+    from: &Dir,
+    to: &Dir,
+    (path, filter): (&Path, Filter),
+    most: u64,
+    known: &mut Known,
+    how: How,
+) -> Result<Vec<PathBuf>> {
     let mut copier = Copier {
         left: most,
         skipped: Vec::new(),
+        known,
+        how,
     };
     copier.directory(from, to, &Position::top(path, filter))?;
     to.remove(NEW)
@@ -179,56 +207,115 @@ pub fn copy(from: &Dir, to: &Dir, path: &Path, filter: Filter, most: u64) -> Res
     Ok(copier.skipped)
 }
 
-struct Copier {
+struct Copier<'a> {
     left: u64,
     skipped: Vec<PathBuf>,
+    known: &'a mut Known,
+    how: How<'a>,
 }
 
-impl Copier {
+/// Others need the disk too.
+fn is_full(e: &io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(libc::ENOSPC | libc::EDQUOT))
+}
+
+impl Copier<'_> {
     fn directory(&mut self, from: &Dir, to: &Dir, position: &Position) -> Result<()> {
         // One that was there before can belong to a user who changes names in it between two of these calls. From here on
         // nobody can, not even who has it open.
         // SAFETY: these have no preconditions.
         let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
         give(to, uid, gid, 0o700).map_err(|e| position.error(e))?;
+        let mut done = HashSet::new();
         for name in position.names(from)? {
             let at = position.below(&name);
-            let error = |e| at.error(e);
-            let Some(entry) = from.entry(&name).map_err(error)? else {
-                continue;
-            };
-            let there = to.entry(&name).map_err(error)?.map(|e| e.kind);
-            if there.is_some_and(|kind| kind != Kind::Directory && entry.kind == Kind::Directory) {
-                to.remove(&name).map_err(error)?;
+            match self.entry(from, to, &name, &at) {
+                Ok(true) => _ = done.insert(name),
+                Ok(false) => {}
+                // It may have gone or changed. The complete copy tells.
+                Err(e) if matches!(self.how, How::Ahead(_)) && !is_full(&e.error) => {}
+                Err(e) => return Err(e),
             }
-            match entry.kind {
-                Kind::Directory => {
-                    let from = from.sub(&name).map_err(error)?;
-                    if there != Some(Kind::Directory) {
-                        to.make_dir(&name).map_err(error)?;
-                    }
-                    let to = to.sub(&name).map_err(error)?;
-                    self.directory(&from, &to, &at)?;
-                    let meta = from.0.metadata().map_err(error)?;
-                    // Last, because from now on its owner can change it.
-                    dress(&to.0, &meta, 0o3777).map_err(error)?;
+        }
+        if let How::Completely { is_exact: true } = self.how {
+            let error = |e| position.error(e);
+            for name in to.names().map_err(error)? {
+                if !done.contains(&name) {
+                    to.remove_all(&name).map_err(error)?;
                 }
-                Kind::File => self.file(from, to, &name).map_err(error)?,
-                Kind::Link => {
-                    let target = from.read_link(&name).map_err(error)?;
-                    to.remove(&name).map_err(error)?;
-                    to.make_link(&name, &target, &entry).map_err(error)?;
-                }
-                Kind::Special => self.skipped.push(at.path),
             }
         }
         Ok(())
     }
 
-    fn file(&mut self, from: &Dir, to: &Dir, name: &CStr) -> io::Result<()> {
+    /// Returns whether the copy has it now.
+    fn entry(&mut self, from: &Dir, to: &Dir, name: &CStr, at: &Position) -> Result<bool> {
+        let error = |e| at.error(e);
+        let Some(entry) = from.entry(name).map_err(error)? else {
+            return Ok(false);
+        };
+        let is_ahead = matches!(self.how, How::Ahead(_));
+        if is_ahead && !matches!(entry.kind, Kind::Directory | Kind::File) {
+            return Ok(false);
+        }
+        let there = to.entry(name).map_err(error)?.map(|e| e.kind);
+        let is_directory = |kind| kind == Kind::Directory;
+        if there.is_some_and(|there| is_directory(there) != is_directory(entry.kind)) {
+            to.remove_all(name).map_err(error)?;
+        }
+        match entry.kind {
+            Kind::Directory => {
+                let from = from.sub(name).map_err(error)?;
+                if there != Some(Kind::Directory) {
+                    to.make_dir(name).map_err(error)?;
+                }
+                let to = to.sub(name).map_err(error)?;
+                self.directory(&from, &to, at)?;
+                if !is_ahead {
+                    let meta = from.0.metadata().map_err(error)?;
+                    // Last, because from now on its owner can change it.
+                    dress(&to.0, &meta, 0o3777).map_err(error)?;
+                }
+            }
+            Kind::File if is_ahead => {
+                let copied = self.file_ahead(from, to, name, at);
+                if copied.is_err() {
+                    let _ = to.remove(NEW);
+                }
+                copied.map_err(error)?;
+            }
+            Kind::File => {
+                let is_there = there == Some(Kind::File);
+                self.file(from, to, name, &at.path, is_there)
+                    .map_err(error)?;
+            }
+            Kind::Link => {
+                let target = from.read_link(name).map_err(error)?;
+                to.remove(name).map_err(error)?;
+                to.make_link(name, &target, &entry).map_err(error)?;
+            }
+            Kind::Special => {
+                self.skipped.push(at.path.clone());
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn file(
+        &mut self,
+        from: &Dir,
+        to: &Dir,
+        name: &CStr,
+        path: &Path,
+        is_there: bool,
+    ) -> io::Result<()> {
         for _ in 0..ATTEMPTS {
             let mut original = from.read(name)?;
             let before = original.metadata()?;
+            if is_there && self.known.has(path, &before) {
+                return Ok(());
+            }
             let mut copy = to.create(NEW)?;
             self.data(&mut original, &mut copy, before.len())?;
             let after = original.metadata()?;
@@ -243,6 +330,23 @@ impl Copier {
         Err(io::Error::other(
             "a process changes it all the time: look for one that still uses it",
         ))
+    }
+
+    fn file_ahead(&mut self, from: &Dir, to: &Dir, name: &CStr, at: &Position) -> io::Result<()> {
+        let How::Ahead(ahead) = &mut self.how else {
+            return Ok(());
+        };
+        let Some((mut original, stamp)) = ahead.rests(from, name)? else {
+            return Ok(());
+        };
+        let meta = original.metadata()?;
+        let mut copy = to.create(NEW)?;
+        self.data(&mut original, &mut copy, meta.len())?;
+        dress(&copy, &meta, 0o777)?;
+        to.rename(NEW, name)?;
+        // If it has changed since, this is not its stamp any more.
+        self.known.add(at.path.clone(), stamp);
+        Ok(())
     }
 
     fn data(&mut self, from: &mut File, to: &mut File, end: u64) -> io::Result<()> {
@@ -322,15 +426,15 @@ mod tests {
 
         fn copy(&self) -> Result<Vec<PathBuf>> {
             let from = self.dir("from");
-            let size = measure(&from, Path::new("/x"), &|_| true)?;
-            copy(
-                &from,
-                &self.dir("to"),
-                Path::new("/x"),
-                &|_| true,
-                size.bytes,
-            )
+            let size = measure(&from, Path::new("/x"), &|_| true, &Known::default())?;
+            all(&from, &self.dir("to"), size.bytes)
         }
+    }
+
+    fn all(from: &Dir, to: &Dir, most: u64) -> Result<Vec<PathBuf>> {
+        let what: (&Path, Filter) = (Path::new("/x"), &|_| true);
+        let how = How::Completely { is_exact: true };
+        copy(from, to, what, most, &mut Known::default(), how)
     }
 
     impl Drop for Place {
@@ -358,6 +462,11 @@ mod tests {
         fs::write(place.path("to/link"), "old").unwrap();
         fs::write(place.path("to/sub"), "old").unwrap();
         fs::write(place.path("to").join(NEW.to_str().unwrap()), "old").unwrap();
+        fs::create_dir_all(place.path("to/setuid/below")).unwrap();
+        // The original does not have these any more.
+        fs::create_dir_all(place.path("to/gone/below")).unwrap();
+        fs::write(place.path("to/metrics.db-wal"), "old").unwrap();
+        fs::write(from.join(".nd-manager-migrate.probe"), "x").unwrap();
 
         for _ in 0..2 {
             assert_eq!(place.copy().unwrap(), [Path::new("/x/pipe")]);
@@ -377,7 +486,9 @@ mod tests {
             let time = |path: PathBuf| fs::metadata(path).unwrap().modified().unwrap();
             assert_eq!(time(from.join("setuid")), time(to.join("setuid")));
         }
-        let size = measure(&place.dir("from"), Path::new("/x"), &|name| name != c"sub").unwrap();
+        let known = Known::default();
+        let filter: Filter = &|name| name != c"sub";
+        let size = measure(&place.dir("from"), Path::new("/x"), filter, &known).unwrap();
         assert_eq!(
             size,
             Size {
@@ -424,7 +535,7 @@ mod tests {
         }
         // It ends in the middle.
         let (from, to) = (place.dir("from"), place.dir("to"));
-        copy(&from, &to, Path::new("/x"), &|_| true, 4).unwrap_err();
+        all(&from, &to, 4).unwrap_err();
         for name in ["to", "to/sub"] {
             let mode = fs::metadata(place.path(name)).unwrap().mode();
             assert_eq!(mode & 0o7777, 0o700, "{name}");
@@ -439,7 +550,8 @@ mod tests {
         file.set_len(1 << 40).unwrap();
         file.seek(SeekFrom::Start(1 << 39)).unwrap();
         file.write_all(b"middle").unwrap();
-        let size = measure(&place.dir("from"), Path::new("/x"), &|_| true).unwrap();
+        let known = Known::default();
+        let size = measure(&place.dir("from"), Path::new("/x"), &|_| true, &known).unwrap();
         assert!(size.bytes < 1 << 20, "{size:?}");
         place.copy().unwrap();
         let mut copy = File::open(place.path("to/big")).unwrap();
@@ -451,12 +563,196 @@ mod tests {
         assert_eq!(&text, b"middle");
     }
 
+    /// Copies ahead, then changes one thing, and copies the rest. Returns the names whose copy is still the first one.
+    fn in_two_steps(place: &Place, change: impl FnOnce()) -> Option<Vec<String>> {
+        let what: (&Path, Filter) = (Path::new("/x"), &|_| true);
+        let mut known = Known::default();
+        let mut ahead = Ahead::new(std::time::Duration::ZERO);
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        let (from, to) = (place.dir("from"), place.dir("to"));
+        copy(
+            &from,
+            &to,
+            what,
+            u64::MAX,
+            &mut known,
+            How::Ahead(&mut ahead),
+        )
+        .unwrap();
+        if known.bytes() == 0 {
+            assert!(is_in_memory(&from), "nothing was copied ahead");
+            eprintln!("Not tested: this file system does not tell every change");
+            return None;
+        }
+        let first = |name: &str| fs::metadata(place.path("to").join(name)).unwrap().ino();
+        let names = known_names(&known);
+        let before: Vec<_> = names.iter().map(|name| first(name)).collect();
+        change();
+        let left = measure(&from, what.0, what.1, &known).unwrap().bytes;
+        let how = How::Completely { is_exact: true };
+        copy(&from, &to, what, left, &mut known, how).unwrap();
+        assert_eq!(is_same(&place.path("from"), &place.path("to")), Ok(()));
+        let there = |name: &String| place.path("to").join(name).exists();
+        let kept = names.iter().zip(before);
+        let kept = kept.filter(|(name, before)| there(name) && first(name) == *before);
+        Some(kept.map(|(name, _)| name.clone()).collect())
+    }
+
+    fn is_in_memory(dir: &Dir) -> bool {
+        // SAFETY: the structure has no invalid values, and the call fills it.
+        let found = unsafe {
+            let mut found: libc::statfs = std::mem::zeroed();
+            assert_eq!(libc::fstatfs(dir.0.as_raw_fd(), &mut found), 0);
+            found
+        };
+        found.f_type == libc::TMPFS_MAGIC
+    }
+
+    fn known_names(known: &Known) -> Vec<String> {
+        let names = known.paths().map(|path| path.strip_prefix("/x").unwrap());
+        let mut names: Vec<_> = names.map(|name| name.display().to_string()).collect();
+        names.sort();
+        names
+    }
+
+    fn is_same(from: &Path, to: &Path) -> std::result::Result<(), String> {
+        let list = |path: &Path| {
+            let mut names: Vec<_> = fs::read_dir(path)
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            names.sort();
+            names
+        };
+        if list(from) != list(to) {
+            return Err(format!("{:?} and {:?}", list(from), list(to)));
+        }
+        for name in list(from) {
+            let (from, to) = (from.join(&name), to.join(&name));
+            if from.is_dir() {
+                is_same(&from, &to)?;
+            } else if fs::read(&from).unwrap() != fs::read(&to).unwrap() {
+                return Err(format!("{name:?} differs"));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn what_rests_is_copied_once() {
+        let place = Place::new("ahead");
+        let from = place.path("from");
+        fs::create_dir(from.join("sub")).unwrap();
+        for name in ["a", "sub/b", "x.db", "x.db-wal", "gone"] {
+            fs::write(from.join(name), name).unwrap();
+        }
+        let kept = in_two_steps(&place, || {
+            fs::remove_file(from.join("gone")).unwrap();
+            fs::write(from.join("new"), "new").unwrap();
+        });
+        assert!(kept.is_none_or(|kept| kept == ["a", "sub/b"]));
+    }
+
+    /// Each in the way that is most difficult to see: the same size, and the time of before.
+    #[test]
+    fn no_change_is_missed() {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::FileExt;
+        type Change<'a> = (&'a str, &'a dyn Fn(&Path));
+        let write = |path: &Path| {
+            let file = File::options().write(true).open(path).unwrap();
+            let modified = file.metadata().unwrap().modified().unwrap();
+            file.write_at(b"2", 0).unwrap();
+            let times = FileTimes::new().set_modified(modified);
+            file.set_times(times).unwrap();
+        };
+        let exchange = |path: &Path| {
+            let modified = fs::metadata(path).unwrap().modified().unwrap();
+            let other = path.with_file_name("other");
+            fs::write(&other, vec![b'3'; 8192]).unwrap();
+            let file = File::options().write(true).open(&other).unwrap();
+            let times = FileTimes::new().set_modified(modified);
+            file.set_times(times).unwrap();
+            fs::rename(other, path).unwrap();
+        };
+        let changes: [Change; 2] = [("write", &write), ("exchange", &exchange)];
+        for (name, change) in changes {
+            let place = Place::new(name);
+            let path = place.path("from/file");
+            fs::write(&path, vec![b'1'; 8192]).unwrap();
+            fs::write(place.path("from/other"), "x").unwrap();
+            fs::remove_file(place.path("from/other")).unwrap();
+            let kept = in_two_steps(&place, || change(&path));
+            assert!(kept.is_none_or(|kept| kept.is_empty()), "{name}");
+        }
+
+        // A page that was written before the first copy stays open for writes, unless something closes it.
+        // The kernel does that too now and then, so once is not enough.
+        for _ in 0..8 {
+            let place = Place::new("mapped");
+            let path = place.path("from/file");
+            fs::write(&path, vec![b'1'; 8192]).unwrap();
+            let file = File::options().read(true).write(true).open(&path).unwrap();
+            // SAFETY: the file has this size, and the mapping stays until the end of the process.
+            let page = unsafe {
+                let access = libc::PROT_READ | libc::PROT_WRITE;
+                let none = std::ptr::null_mut();
+                let map = libc::mmap(none, 8192, access, libc::MAP_SHARED, file.as_raw_fd(), 0);
+                assert_ne!(map, libc::MAP_FAILED);
+                map.cast::<u8>()
+            };
+            // SAFETY: it is in the mapping.
+            unsafe { page.write_volatile(b'2') };
+            // SAFETY: as above.
+            let kept = in_two_steps(&place, || unsafe { page.write_volatile(b'3') });
+            assert!(kept.is_none_or(|kept| kept.is_empty()));
+        }
+    }
+
+    #[test]
+    fn what_was_changed_a_moment_ago_waits() {
+        let place = Place::new("young");
+        fs::write(place.path("from/file"), "x").unwrap();
+        let what: (&Path, Filter) = (Path::new("/x"), &|_| true);
+        let mut known = Known::default();
+        let mut ahead = Ahead::new(std::time::Duration::from_secs(60));
+        let how = How::Ahead(&mut ahead);
+        copy(
+            &place.dir("from"),
+            &place.dir("to"),
+            what,
+            100,
+            &mut known,
+            how,
+        )
+        .unwrap();
+        assert_eq!(known.bytes(), 0);
+        // Its time says that it is old, but not that of its last change.
+        let old = std::time::SystemTime::UNIX_EPOCH;
+        let file = File::options()
+            .write(true)
+            .open(place.path("from/file"))
+            .unwrap();
+        file.set_times(FileTimes::new().set_modified(old)).unwrap();
+        let how = How::Ahead(&mut ahead);
+        copy(
+            &place.dir("from"),
+            &place.dir("to"),
+            what,
+            100,
+            &mut known,
+            how,
+        )
+        .unwrap();
+        assert_eq!(known.bytes(), 0);
+    }
+
     #[test]
     fn a_copy_has_limits() {
         let place = Place::new("limits");
         fs::write(place.path("from/x"), "12345").unwrap();
         let (from, to) = (place.dir("from"), place.dir("to"));
-        let error = copy(&from, &to, Path::new("/x"), &|_| true, 4).unwrap_err();
+        let error = all(&from, &to, 4).unwrap_err();
         assert!(error.to_string().contains("more to copy"), "{error}");
         let mut deep = place.path("from");
         for _ in 0..MAX_DEPTH + 2 {
@@ -483,7 +779,7 @@ mod tests {
                 }
             });
             let (from, to) = (place.dir("from"), place.dir("to"));
-            let result = copy(&from, &to, Path::new("/x"), &|_| true, u64::MAX);
+            let result = all(&from, &to, u64::MAX);
             done.store(true, std::sync::atomic::Ordering::Relaxed);
             result
         });

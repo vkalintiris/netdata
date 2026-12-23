@@ -2,5 +2,7 @@
 if rpm -q netdata > /dev/null 2>&1; then
   rpm -qa --qf '%%{NAME} %%{VERSION}\n' 'netdata*' | grep -v '^netdata-repo'
 fi | remember
+# Here, because %%post is too late: the file has another content then.
+keep_unit
 
 exit 0

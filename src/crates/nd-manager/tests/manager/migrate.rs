@@ -67,29 +67,37 @@ pub const TESTS: &[Test] = &[
     ("updates_follow_the_package", updates_follow_the_package),
 ];
 
-const UNIT: &str = "/opt/t/unit";
-const SYSTEMCTL: &str = "/usr/bin/systemctl";
+pub const UNIT: &str = "/opt/t/unit";
+pub const SYSTEMCTL: &str = "/usr/bin/systemctl";
 const UPDATER: &str = "/usr/libexec/netdata/netdata-updater.sh";
 const GUARD: &str = "/run/systemd/system/netdata.service.d/netdata-migrate.conf";
-const DROP_INS: &str = "/etc/systemd/system/netdata.service.d";
-const STATIC: &str = "/opt/netdata";
-const ID: &str = "11111111-2222-3333-4444-555555555555";
-const ID_FILE: &str = "var/lib/netdata/registry/netdata.public.unique.id";
+pub const DROP_INS: &str = "/etc/systemd/system/netdata.service.d";
+pub const STATIC: &str = "/opt/netdata";
+pub const ID: &str = "11111111-2222-3333-4444-555555555555";
+pub const ID_FILE: &str = "var/lib/netdata/registry/netdata.public.unique.id";
 const SECRET: &str = "nobody may read this";
 
-/// Has the service in the process of the file 'pid'. Reads drop-ins only at a reload, as systemd does.
-const SYSTEMD: &str = r#"#!/bin/sh
+/// The unit of the static installation, where the scripts of the package keep it.
+pub const KEPT: &str = "/etc/systemd/system/netdata.service";
+pub const KEPT_UNIT: &str = "# Kept by the package of nd-manager: x\n[Service]\nExecStart=/opt/netdata/bin/netdata -P /run/netdata/netdata.pid -D\n";
+
+/// Has the service in the process of the file 'pid'. Reads units and drop-ins only at a reload, as systemd does.
+pub const SYSTEMD: &str = r#"#!/bin/sh
 unit=/opt/t/unit
+kept=/etc/systemd/system/netdata.service
 drop_ins=/etc/systemd/system/netdata.service.d
 guard=/run/systemd/system/netdata.service.d/netdata-migrate.conf
 runs() { pid=$(cat $unit/pid 2>/dev/null) && kill -0 "$pid" 2>/dev/null && ! grep -q '^State:.Z' /proc/$pid/status; }
 [ "$1" = show ] || echo "$*" >> $unit/log
 case $1 in
   show)
-    cat $unit/properties $unit/loaded 2>/dev/null
-    if runs; then echo ActiveState=active; else echo ActiveState=inactive; fi ;;
+    cat $unit/properties $unit/fragment $unit/loaded 2>/dev/null
+    if runs; then echo ActiveState=active; elif [ -e $unit/failed ]; then echo ActiveState=failed; else echo ActiveState=inactive; fi ;;
   daemon-reload)
     cat $drop_ins/*.conf 2>/dev/null | grep -v '^#\|^\[' > $unit/loaded
+    rm -f $unit/fragment
+    program=$(sed -n 's/^ExecStart=\([^ ]*\).*/\1/p' $kept 2> /dev/null)
+    [ -z "$program" ] || printf '%s\n' FragmentPath=$kept "ExecStart={ path=$program ; argv[]=$program -D ; ignore_errors=no ; }" > $unit/fragment
     [ ! -e $guard ] || echo guarded >> $unit/log ;;
   stop)
     runs || exit 0
@@ -98,7 +106,17 @@ case $1 in
   start)
     if [ -e $guard ]; then echo 'Operation refused' >&2; exit 1; fi
     runs && exit 0
-    setsid /manager nd-manager run -D < /dev/null >> /opt/t/service.log 2>&1 &
+    rm -f $unit/failed
+    if [ -e $unit/fragment ] && ! grep -q ExecStart= $unit/loaded; then
+      setsid /opt/netdata/bin/netdata < /dev/null >> /opt/t/service.log 2>&1 &
+    else
+      case $(cat $unit/broken 2> /dev/null) in
+        failed) touch $unit/failed; echo 'Job failed' >&2; exit 1 ;;
+        dependency) echo 'Job failed' >&2; exit 1 ;;
+        later) touch $unit/failed; exit 0 ;;
+      esac
+      setsid /manager nd-manager run -D < /dev/null >> /opt/t/service.log 2>&1 &
+    fi
     echo $! > $unit/pid
     sleep 0.3 ;;
 esac
@@ -109,28 +127,50 @@ echo "$*" >> /opt/t/unit/updater
 if [ "$1" = --auto-update-status ]; then cat /opt/t/unit/updates; fi
 "#;
 
-fn write(path: impl AsRef<Path>, text: impl AsRef<[u8]>, mode: u32) {
+pub fn write(path: impl AsRef<Path>, text: impl AsRef<[u8]>, mode: u32) {
     let path = path.as_ref();
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, text).unwrap();
     fs::set_permissions(path, Permissions::from_mode(mode)).unwrap();
 }
 
-fn text(path: impl AsRef<Path>) -> String {
+pub fn text(path: impl AsRef<Path>) -> String {
     fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.as_ref().display()))
 }
 
-fn exists(path: impl AsRef<Path>) -> bool {
+pub fn exists(path: impl AsRef<Path>) -> bool {
     path.as_ref().symlink_metadata().is_ok()
 }
 
+/// A program that waits, with its arguments. In some distributions 'sleep' is a script for another one.
+pub fn sleeper() -> (&'static str, &'static str) {
+    if fs::read("/usr/bin/sleep").unwrap().starts_with(b"#!") {
+        ("/usr/bin/coreutils", "--coreutils-prog=sleep 5432")
+    } else {
+        ("/usr/bin/sleep", "5432")
+    }
+}
+
+/// The user 'daemon', whose numbers are not the same everywhere.
+pub fn daemon() -> (u32, u32) {
+    let users = text("/etc/passwd");
+    let user = users.lines().find(|line| line.starts_with("daemon:"));
+    let mut fields = user.unwrap().split(':').skip(2);
+    let mut number = || fields.next().unwrap().parse().unwrap();
+    (number(), number())
+}
+
+pub fn has_apt() -> bool {
+    exists("/usr/bin/apt-get")
+}
+
 /// A system with an earlier installation. Its end cleans up, also after a failure.
-struct System {
+pub struct System {
     old: Option<Child>,
 }
 
 impl System {
-    fn new() -> Self {
+    pub fn new() -> Self {
         // A test may still have the one before.
         Self::end_service();
         Self::clean();
@@ -169,17 +209,17 @@ impl System {
             FragmentPath=/usr/lib/systemd/system/netdata.service\nProtectSystem=full\nNeedDaemonReload=no\n\
             CapabilityBoundingSet=cap_kill cap_setgid cap_setuid cap_setpcap\n\
             ExecStart={ path=/usr/sbin/nd-manager ; argv[]=/usr/sbin/nd-manager run -D ; ignore_errors=no ; }");
-        system.start_old("/usr/bin/sleep");
+        system.start_old(sleeper().0);
         system
     }
 
-    fn with_packages(names: &str) -> Self {
+    pub fn with_packages(names: &str) -> Self {
         let system = Self::with_systemd();
         system.packages(names);
         system
     }
 
-    fn packages(&self, names: &str) {
+    pub fn packages(&self, names: &str) {
         let lines = names.split(' ').map(|name| format!("{name} 2.13.1\n"));
         write(format!("{STATE}/before"), lines.collect::<String>(), 0o644);
         if exists(SYSTEMCTL) {
@@ -189,13 +229,19 @@ impl System {
     }
 
     /// With the state of a real one: owners, a database that grows, and what does not belong there.
-    fn with_static() -> Self {
+    pub fn with_static() -> Self {
         let mut system = Self::with_systemd();
         system.end_old();
         let program = Path::new(STATIC).join("bin/srv/netdata");
         fs::create_dir_all(program.parent().unwrap()).unwrap();
-        fs::copy("/usr/bin/sleep", &program).unwrap();
-        write(format!("{STATIC}/bin/netdata"), "", 0o755);
+        let (sleep, arguments) = sleeper();
+        fs::copy(sleep, &program).unwrap();
+        write(
+            format!("{STATIC}/bin/netdata"),
+            format!("#!/bin/sh\nexec /opt/netdata/bin/srv/netdata {arguments}\n"),
+            0o755,
+        );
+        write(KEPT, KEPT_UNIT, 0o644);
         let there = |path: &str| format!("{STATIC}/{path}");
         write(there(ID_FILE), ID, 0o644);
         write(there("var/lib/netdata/cloud.d/token"), SECRET, 0o600);
@@ -222,12 +268,13 @@ impl System {
         }
         write("/etc/netdata/edit-config", "new", 0o755);
         write(format!("{STATE}/before"), "static /opt/netdata\n", 0o644);
-        write(GUARD, "", 0o644);
+        systemctl(&["daemon-reload"]);
+        system.calls();
         system.start_old(program.to_str().unwrap());
         system
     }
 
-    fn start_old(&mut self, program: &str) {
+    pub fn start_old(&mut self, program: &str) {
         let mut command = Command::new(program);
         // SAFETY: setsid() may be called between fork and exec.
         unsafe {
@@ -236,13 +283,13 @@ impl System {
                 Ok(())
             })
         };
-        let child = command.arg("5432").spawn().unwrap();
+        let child = command.args(sleeper().1.split(' ')).spawn().unwrap();
         fs::write(format!("{UNIT}/pid"), child.id().to_string()).unwrap();
         self.old = Some(child);
     }
 
     /// Without a word to systemd.
-    fn end_old(&mut self) {
+    pub fn end_old(&mut self) {
         if let Some(mut child) = self.old.take() {
             let _ = child.kill();
             let _ = child.wait();
@@ -250,14 +297,14 @@ impl System {
         let _ = fs::remove_file(format!("{UNIT}/pid"));
     }
 
-    fn old_runs(&mut self) -> bool {
+    pub fn old_runs(&mut self) -> bool {
         self.old
             .as_mut()
             .is_some_and(|old| old.try_wait().unwrap().is_none())
     }
 
     /// Lines at the end count more.
-    fn properties(&self, lines: &str) {
+    pub fn properties(&self, lines: &str) {
         let path = format!("{UNIT}/properties");
         let before = fs::read_to_string(&path).unwrap_or_default();
         fs::write(path, format!("{before}{lines}\n")).unwrap();
@@ -273,7 +320,7 @@ impl System {
     }
 
     /// What systemd was asked for since the last call.
-    fn calls(&self) -> Vec<String> {
+    pub fn calls(&self) -> Vec<String> {
         let path = format!("{UNIT}/log");
         let lines = fs::read_to_string(&path).unwrap_or_default();
         let _ = fs::remove_file(path);
@@ -294,15 +341,20 @@ impl System {
         services()
             .into_iter()
             .chain(processes_of(NETDATA))
+            .chain(static_agents())
             .for_each(|pid| _ = unsafe { libc::kill(pid, libc::SIGKILL) });
-        wait_for("the end of the service", || services().is_empty());
+        wait_for("the end of the service", || {
+            services().is_empty() && static_agents().is_empty()
+        });
         let _ = fs::remove_file(format!("{UNIT}/pid"));
     }
 
     #[track_caller]
-    fn is_complete(&mut self, version: &str) {
+    pub fn is_complete(&mut self, version: &str) {
         runs(version);
         assert!(!self.old_runs(), "the earlier Agent runs");
+        assert!(static_agents().is_empty());
+        assert!(!exists(KEPT));
         assert_eq!(count("overlap"), 0);
         for path in [
             &format!("{STATE}/before"),
@@ -328,6 +380,7 @@ impl System {
             UNIT,
             "/run/systemd",
             DROP_INS,
+            KEPT,
             "/usr/libexec/netdata",
             "/opt/t/disk",
             "/opt/outside",
@@ -368,15 +421,30 @@ fn has(component: &str) -> bool {
     components().iter().any(|name| name == component)
 }
 
-/// The processes that the script started as the service.
-fn services() -> Vec<i32> {
+fn processes() -> impl Iterator<Item = i32> {
     let entries = fs::read_dir("/proc").unwrap();
-    let pids = entries.filter_map(|e| e.ok()?.file_name().to_str()?.parse::<i32>().ok());
-    pids.filter(|pid| {
+    entries.filter_map(|e| e.ok()?.file_name().to_str()?.parse::<i32>().ok())
+}
+
+/// The processes that the script started as the service.
+pub fn services() -> Vec<i32> {
+    let is_service = |pid: &i32| {
         let line = fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
         line.starts_with(b"/manager\0nd-manager\0run\0")
-    })
-    .collect()
+    };
+    processes().filter(is_service).collect()
+}
+
+/// Whoever started them.
+pub fn static_agents() -> Vec<i32> {
+    let program = Path::new("/opt/netdata/bin/srv/netdata");
+    let is_it = |pid: &i32| fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|p| p == program);
+    processes().filter(is_it).collect()
+}
+
+pub fn systemctl(arguments: &[&str]) -> bool {
+    let status = Command::new(SYSTEMCTL).args(arguments).status();
+    status.unwrap().success()
 }
 
 /// Gives a directory and all that is in it to the user of the Agent.
@@ -610,15 +678,14 @@ fn migrate_beside_an_administrator() {
 fn migrate_to_an_agent_that_fails() {
     let mut system = System::with_packages("netdata netdata-plugin-apps");
     let registry = Registry::with("dies");
-    nd(&["migrate"]).is(
-        5,
-        &[
-            "the new Agent fails",
-            "To return to the earlier installation: apt-get install --allow-downgrades netdata=2.13.1 netdata-plugin-apps=2.13.1",
-        ],
-    );
+    let back = match has_apt() {
+        true => "apt-get install --allow-downgrades netdata=2.13.1 netdata-plugin-apps=2.13.1",
+        false => "dnf downgrade netdata-2.13.1",
+    };
+    let line = format!("To return to the earlier installation: {back}");
+    nd(&["migrate"]).is(5, &["the new Agent fails", &line]);
     assert!(exists(format!("{STATE}/before")));
-    let output = nd(&["status"]).is(0, &["not complete", "The way back", "apt-get install"]);
+    let output = nd(&["status"]).is(0, &["not complete", "The way back", back]);
     assert!(!output.text.contains("after the migration"));
     // Again, as systemd does it.
     nd(&["migrate"]).is(5, &["the new Agent fails"]);
@@ -633,10 +700,7 @@ fn migrate_to_an_agent_that_fails() {
 
     registry.publish("stable", "r3");
     nd(&["update"]).is(0, &[]);
-    Command::new(SYSTEMCTL)
-        .args(["start", "netdata.service"])
-        .status()
-        .unwrap();
+    systemctl(&["start", "netdata.service"]);
     nd(&["migrate"]).is(0, &["The new Agent answers", "complete"]);
     system.is_complete("v2.14.2");
 }
@@ -658,8 +722,7 @@ fn migrate_then_a_fix() {
         );
         assert!(exists(format!("{STATE}/before")));
         if services().is_empty() {
-            let mut start = Command::new(SYSTEMCTL);
-            start.args(["start", "netdata.service"]).status().unwrap();
+            systemctl(&["start", "netdata.service"]);
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -731,13 +794,7 @@ fn migrate_after_a_restart() {
     let mut system = System::with_packages("netdata");
     system.restart();
     let registry = Registry::with("r1");
-    assert!(
-        Command::new(SYSTEMCTL)
-            .args(["start", "netdata.service"])
-            .status()
-            .unwrap()
-            .success()
-    );
+    assert!(systemctl(&["start", "netdata.service"]));
     wait_for("the service", || status()["service"].is_object());
     nd(&["status"]).is(0, &["waits for the migration", "not complete"]);
     std::thread::sleep(Duration::from_millis(500));
@@ -756,8 +813,8 @@ fn migrate_after_a_restart() {
 fn migrate_keeps_the_user() {
     let config = || text(format!("{CONFIG}/config.yaml"));
     // Everything ends before the first change.
-    let refused = |system: &mut System, texts: &[&str]| {
-        nd(&["migrate"]).is(3, texts);
+    let ends = |system: &mut System, code: i32, texts: &[&str]| {
+        nd(&["migrate"]).is(code, texts);
         assert!(
             system.old_runs()
                 && !exists(format!("{CONFIG}/config.yaml"))
@@ -768,16 +825,20 @@ fn migrate_keeps_the_user() {
 
     let mut system = System::with_packages("netdata");
     write(conf, "[global]\nrun as user = root\n", 0o644);
-    refused(&mut system, &["privileges of root"]);
+    ends(&mut system, 3, &["privileges of root"]);
     write(conf, "[global]\nrun as user = nobody-here\n", 0o644);
-    refused(&mut system, &["'nobody-here' does not exist"]);
+    ends(&mut system, 1, &["'nobody-here' does not exist"]);
     system.properties("User=another");
-    refused(&mut system, &["'another' does not exist"]);
+    ends(&mut system, 1, &["'another' does not exist"]);
     system.properties("User=root");
     // Its owner could become any user of the system.
     write(conf, "[global]\nrun as user = netdata-fetch\n", 0o644);
     chown(conf, Some(NETDATA), Some(NETDATA)).unwrap();
-    refused(&mut system, &["users other than root can change that file"]);
+    ends(
+        &mut system,
+        3,
+        &["users other than root can change that file"],
+    );
     fs::remove_file(conf).unwrap();
     symlink("/opt/t/unit/conf", conf).unwrap();
     write(
@@ -785,7 +846,7 @@ fn migrate_keeps_the_user() {
         "[global]\nrun as user = nobody-here\n",
         0o644,
     );
-    refused(&mut system, &["'nobody-here' does not exist"]);
+    ends(&mut system, 1, &["'nobody-here' does not exist"]);
     fs::remove_file(conf).unwrap();
 
     write(conf, "[global]\nrun as user = daemon\n", 0o644);
@@ -803,13 +864,14 @@ fn migrate_keeps_the_user() {
     let registry = Registry::empty();
     registry.publish("v2.14.0", "r1");
     add_configuration(&registry);
-    chown(home("agent"), Some(1), Some(1)).unwrap();
+    let (uid, gid) = daemon();
+    chown(home("agent"), Some(uid), Some(gid)).unwrap();
     nd(&["migrate"]).is(0, &["complete"]);
     system.is_complete("v2.14.0");
     let pid = text(home("agent/pid"));
     assert_eq!(
         fs::metadata(format!("/proc/{}", pid.trim())).unwrap().uid(),
-        1
+        uid
     );
 }
 
@@ -947,7 +1009,7 @@ fn migrate_with_a_strange_list() {
 }
 
 #[track_caller]
-fn state_is_here() {
+pub fn state_is_here() {
     assert_eq!(text(format!("/{ID_FILE}")), ID);
     let is = |path: &str, mode: u32, uid: u32| {
         let meta = fs::symlink_metadata(path).unwrap();
@@ -997,25 +1059,25 @@ fn migrate_a_static_agent() {
         [
             "stop netdata.service",
             "daemon-reload",
+            "daemon-reload",
             "start netdata.service"
         ]
     );
     // The job of the static installation would install that again.
     assert!(text(format!("{UNIT}/updater")).contains("--enable-auto-updates interval\n"));
 
-    // After a restart of the system, the service waits for the copy.
+    // After a restart of the system, the earlier Agent goes on.
     reset();
     let mut system = System::with_static();
     let _registry = Registry::with("r1");
     system.restart();
     update("r1").is(0, &[]);
-    Command::new(SYSTEMCTL)
-        .args(["start", "netdata.service"])
-        .status()
-        .unwrap();
-    std::thread::sleep(Duration::from_millis(500));
-    assert_eq!(count("start"), 0, "an Agent would make a new identity");
-    nd(&["status"]).is(0, &["copies the state"]);
+    systemctl(&["start", "netdata.service"]);
+    assert_eq!((static_agents().len(), services().len()), (1, 0));
+    nd(&["status"]).is(
+        0,
+        &["from the static installation in /opt/netdata, not complete"],
+    );
     nd(&["migrate"]).is(0, &["complete"]);
     system.is_complete("v2.14.0");
     state_is_here();
@@ -1037,7 +1099,7 @@ fn migrate_a_static_agent_that_stays() {
 }
 
 /// The directories of the state are on the disk that the tests can fill.
-fn link_state_to_small_disk() {
+pub fn link_state_to_small_disk() {
     let disk = Path::new(STATE).join("disk");
     fs::create_dir_all(&disk).unwrap();
     fs::remove_dir_all("/var/lib/netdata").unwrap();
@@ -1088,18 +1150,29 @@ fn migrate_fills_the_disk() {
         vec![1; 100 << 20],
         0o644,
     );
+    // So nothing is copied before.
+    change_times(&[("rest", 3_600_000)]);
     // At the time of the stop, the room was looked at for the last time.
     let greedy = SYSTEMD.replace(
         "    kill $pid\n",
         "    kill $pid\n    head -c 110M /dev/zero > /var/lib/netdata-manager/fill\n",
     );
     write(SYSTEMCTL, greedy, 0o755);
-    nd(&["migrate"]).is(1, &["cannot copy", "No space left"]);
+    nd(&["migrate"]).is(
+        1,
+        &[
+            "cannot copy",
+            "No space left",
+            "The earlier Agent runs again",
+        ],
+    );
     assert!(text(format!("{STATE}/before")).contains("copying /opt/netdata"));
+    assert_eq!((static_agents().len(), text(KEPT)), (1, KEPT_UNIT.into()));
     // What was copied is gone, so others can work.
     assert_eq!(fs::read_dir("/var/lib/netdata/").unwrap().count(), 0);
     nd(&["status"]).is(0, &["not complete", "No space left"]);
     assert_eq!(count("start"), 0);
+    write(SYSTEMCTL, SYSTEMD, 0o755);
     fs::remove_file(format!("{STATE}/fill")).unwrap();
     nd(&["migrate"]).is(0, &["complete"]);
     system.is_complete("v2.14.0");
@@ -1326,6 +1399,7 @@ fn migrate_another_identity() {
     let _registry = Registry::with("r1");
     let large = format!("{STATIC}/var/cache/netdata/large");
     write(large, vec![1; 50 << 20], 0o644);
+    change_times(&[("rest", 3_600_000)]);
     let old = format!("{STATIC}/{ID_FILE}");
     let done = AtomicBool::new(false);
     std::thread::scope(|scope| {
@@ -1374,17 +1448,10 @@ fn dies_anywhere(new: impl Fn() -> System, check: impl Fn()) {
         last = text(LOG).lines().last().unwrap().to_owned();
         let step = format!("step {number}, {last}");
         // Always one of the two, or nobody because of the change.
-        assert!(!system.old_runs() || count("start") == 0, "{step}");
+        assert!(static_agents().is_empty() || count("start") == 0, "{step}");
         if number / stride() % 2 == 1 {
             system.restart();
-            let mut start = Command::new(SYSTEMCTL);
-            assert!(
-                start
-                    .args(["start", "netdata.service"])
-                    .status()
-                    .unwrap()
-                    .success()
-            );
+            assert!(systemctl(&["start", "netdata.service"]));
         }
         let is_over = !exists(format!("{STATE}/before")) && !exists(GUARD);
         let output = nd(&["migrate"]);
@@ -1445,7 +1512,7 @@ fn migrate_a_static_agent_dies_anywhere() {
 
 fn updates_follow_the_package() {
     times(&[
-        ("look", 100),
+        ("look", 2000),
         ("trial", 100),
         ("first_retry", 100),
         ("longest_first_retry", 500),
@@ -1462,7 +1529,9 @@ fn updates_follow_the_package() {
     nd(&["status"]).is(0, &["Only to the release with the version of the package"]);
     service.stop();
 
-    // A new package: nobody waits for the next day.
+    // A new package: nobody waits for the next day, also if the service did not look again since the last release.
+    let schedule = text(format!("{STATE}/schedule.json"));
+    assert!(schedule.contains("\"newer\""), "{schedule}");
     fs::write(home("version"), "v2.14.1").unwrap();
     registry.publish("v2.14.1", "r3");
     let service = Service::with("v2.14.0");

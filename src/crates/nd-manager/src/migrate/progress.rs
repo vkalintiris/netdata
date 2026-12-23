@@ -22,6 +22,10 @@ pub struct Progress {
     pub was_active: bool,
     /// It did. If the service does not run now, somebody else stopped it.
     pub was_started: bool,
+    /// The state of a static installation is on its way, so nobody may start its Agent.
+    pub is_moving: bool,
+    /// The new service did not start, and the earlier one was started again.
+    pub was_undone: bool,
 }
 
 impl Progress {
@@ -36,11 +40,15 @@ impl Progress {
         files::save(&places.migration(), self)
     }
 
+    /// Whether the service has to leave the Agent of a static installation alone now.
+    pub fn is_moving(places: &Places) -> bool {
+        let progress: Progress = files::load(&places.migration()).unwrap_or_default();
+        progress.is_moving && progress.process.as_ref().is_some_and(Updater::runs)
+    }
+
     /// For `status`. None if there is no migration.
     pub fn of_status(places: &Places) -> Option<Value> {
-        if !Before::exists(places) {
-            return None;
-        }
+        let before = Before::exists(places).then(|| Before::read(places))??;
         let progress: Progress = files::load(&places.migration()).unwrap_or_default();
         let runs = progress.process.as_ref().is_some_and(Updater::runs);
         let step = match (&progress.step[..], runs) {
@@ -53,6 +61,8 @@ impl Progress {
             "running": runs,
             "error": progress.error,
             "back": progress.back,
+            "from": before.source(),
+            "beside": before.other(),
         }))
     }
 }

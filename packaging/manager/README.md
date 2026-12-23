@@ -23,6 +23,7 @@ without them it would keep the old Agent.
 | File | Purpose |
 |:-----|:--------|
 | `CMakeLists.txt` | What is in the packages, and their relations to the earlier ones |
+| `tmpfiles.conf` | The directory in `/run`. `nd-manager` makes the others for the user that its configuration names |
 | `common.sh` | The part that the scripts of both formats share |
 | `deb/`, `rpm/` | The scripts of the packages, and the init script for Debian without systemd |
 | `netdata-migrate.service` | Runs `nd-manager migrate` after an upgrade from the earlier packages |
@@ -42,9 +43,28 @@ without them it would keep the old Agent.
 `nd-manager migrate` continues after an interruption, also after a restart of the system. `nd-manager status` shows its
 state.
 
+If a host has the earlier packages and a static installation, the package takes over the one that runs. The journal and
+`nd-manager status` name both.
+
+If the new Agent does not start or does not answer, `nd-manager status` shows the command that installs the earlier
+packages again.
+
+## Upgrade from a static installation
+
 The package also replaces a static installation in `/opt/netdata`. `nd-manager migrate` then copies its configuration,
-metrics, and identity to `/etc/netdata`, `/var/lib/netdata`, `/var/cache/netdata`, and `/var/log/netdata`. It does not
-delete `/opt/netdata`.
+metrics, and identity to `/etc/netdata`, `/var/lib/netdata`, `/var/cache/netdata`, and `/var/log/netdata`.
+
+1. The package keeps the unit of the static installation as `/etc/systemd/system/netdata.service`. Thus the static Agent
+   continues to run, also after a crash or a restart of the system.
+2. `nd-manager migrate` installs a release. While the static Agent runs, it copies the files that nobody changed for an
+   hour.
+3. It stops the static Agent, and copies the other files. Then it removes the kept unit, and starts the new Agent.
+4. If a step fails before the new Agent starts, the static Agent starts again.
+5. After completion, `nd-manager migrate` does not delete `/opt/netdata`. But it removes the setuid bits, setgid bits, and
+   file capabilities of the programs there, because these programs do not get updates.
+
+If you remove the package before the copy is complete, the static Agent and its unit in `/etc/systemd/system` stay.
+Delete this unit if you update the static installation later, because it has priority over the unit of that update.
 
 ## Settings that the Agent cannot read
 

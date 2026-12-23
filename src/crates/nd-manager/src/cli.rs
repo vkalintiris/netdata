@@ -5,7 +5,7 @@
 use crate::commands::{Accept, Commands, Failure, USAGE};
 use crate::files::Places;
 use crate::installation::Installation;
-use crate::migrate::migrate;
+use crate::migrate::{migrate, migrate_unattended};
 use crate::package::Package;
 use crate::run;
 use crate::setup::account;
@@ -94,7 +94,10 @@ enum Command {
     Repair {
         from: Option<PathBuf>,
     },
-    Migrate,
+    Migrate {
+        /// Only for the unit of the package: it tries again until nothing is left to do.
+        unattended: bool,
+    },
     Run {
         user: Option<String>,
         agent: Vec<String>,
@@ -142,7 +145,8 @@ fn execute(package: Result<Package, String>, command: Command) -> Result<i32, Fa
         Command::Remove { names, from } => root()?.remove(&names, from.as_deref())?,
         Command::Verify => root()?.verify()?,
         Command::Repair { from } => root()?.repair(from.as_deref())?,
-        Command::Migrate => migrate(&root()?)?,
+        Command::Migrate { unattended: false } => migrate(&root()?)?,
+        Command::Migrate { unattended: true } => migrate_unattended(&root()?)?,
         Command::Run { user, agent } => {
             let installation = Installation {
                 package: &package,
@@ -186,6 +190,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Command, Failure> {
     let allowed: &[&str] = match name.as_str() {
         "status" => &["--json"],
         "update" => &["--from", "--accept-major", "--accept-held", "--unattended"],
+        "migrate" => &["--unattended"],
         "rollback" | "add" | "remove" | "repair" => &["--from"],
         _ => &[],
     };
@@ -245,7 +250,6 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Command, Failure> {
         "remove" => Command::Remove { names, from },
         "verify" => Command::Verify,
         "repair" => Command::Repair { from },
-        "migrate" => Command::Migrate,
         "take-over-files" => {
             let mut names = names.into_iter();
             Command::TakeOverFiles {
@@ -253,6 +257,9 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Command, Failure> {
                 former: names.next(),
             }
         }
+        "migrate" => Command::Migrate {
+            unattended: has("--unattended"),
+        },
         _ => return Err(usage(format!("there is no command '{name}'"))),
     })
 }
@@ -314,7 +321,11 @@ mod tests {
                     from: None,
                 },
             ),
-            ("migrate", Command::Migrate),
+            ("migrate", Command::Migrate { unattended: false }),
+            (
+                "migrate --unattended",
+                Command::Migrate { unattended: true },
+            ),
             (
                 "take-over-files nd",
                 Command::TakeOverFiles {

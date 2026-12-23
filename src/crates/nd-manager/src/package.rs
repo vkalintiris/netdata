@@ -85,6 +85,8 @@ pub struct Timing {
     pub spread: Duration,
     /// How long a release that failed is held back the first time. Then it is 7 and 30 times as long.
     pub held: Duration,
+    /// How long nobody may have changed a file that is copied while the Agent runs.
+    pub rest: Duration,
     /// How often the service saves how much time has passed. After a crash, the time since then counts again.
     pub save: Duration,
 }
@@ -110,6 +112,7 @@ impl Default for Timing {
             longest_first_retry: minutes(60),
             spread: minutes(60),
             held: minutes(24 * 60),
+            rest: minutes(60),
             save: minutes(60),
         }
     }

@@ -4,10 +4,16 @@
 //!
 //! Each step looks at what is there and does only what is missing. So this can end at any point and start again, also after
 //! a restart of the system. The earlier Agent runs until the first release is on the disk.
+//!
+//! The programs of packages are gone, so there an error can never be the end: it is tried again. A static installation is
+//! complete. Its Agent goes on after each error, also over restarts of the system, until the new service has started.
 
+mod ahead;
 mod before;
 mod copy;
 mod dir;
+mod earlier;
+mod leftovers;
 pub mod netdata_conf;
 pub mod progress;
 mod settings;
@@ -15,8 +21,9 @@ pub mod systemd;
 mod trees;
 
 pub use before::Before;
+pub use earlier::Earlier;
 
-use crate::commands::{BUSY, Commands, Failure, NO_ANSWER};
+use crate::commands::{BUSY, Commands, Failure, NO_ANSWER, REFUSED};
 use crate::files::{self, Places};
 use crate::launcher::Account;
 use crate::run::duration;
@@ -24,6 +31,8 @@ use crate::say;
 use crate::schedule::{Need, Schedule, chance};
 use crate::service_lock::{holder, try_lock, wake};
 use crate::status::{self, Outcomes, Status};
+use ahead::Known;
+use before::State;
 use netdata_conf::Origin;
 use progress::Progress;
 use std::fs::{self, File};
@@ -41,10 +50,86 @@ const IDENTITY: &str = "registry/netdata.public.unique.id";
 
 /// Between two looks at what others do.
 const LOOK: Duration = Duration::from_secs(1);
+/// How many times the first pause may last while no Agent runs.
+const PAUSES_WITHOUT_AGENT: f64 = 8.0;
 
 type Result<T> = std::result::Result<T, Failure>;
 
+/// One attempt, for an administrator or for the service, which has a schedule.
 pub fn migrate(commands: &Commands) -> Result<()> {
+    attempt(commands, false)
+}
+
+/// Tries until nothing is left to do, or until only an administrator can help and an Agent runs that a restart of the
+/// system starts again.
+pub fn migrate_unattended(commands: &Commands) -> Result<()> {
+    let places = &commands.installation.places;
+    let timing = &commands.installation.package.timing;
+    let mut schedule = Schedule::default();
+    schedule.needs(Need::First, timing, chance());
+    loop {
+        schedule.attempt(timing, chance());
+        let Err(failure) = attempt(commands, true) else {
+            return Ok(());
+        };
+        if is_final(places, &failure) {
+            return Err(failure);
+        }
+        let pause = schedule.left();
+        let start = Instant::now();
+        // Nobody holds the lock now, so an administrator can try it too.
+        let longest = |has_agent: bool| match has_agent {
+            true => pause,
+            false => pause.min(
+                timing
+                    .first_retry
+                    .mul_f64(PAUSES_WITHOUT_AGENT * (0.5 + chance())),
+            ),
+        };
+        let mut until = longest(has_agent());
+        say!(
+            "{}. The next attempt is in {}",
+            failure.message,
+            duration(until)
+        );
+        let mut look_at = timing.look;
+        // An administrator may install a release meanwhile.
+        let has_release = || {
+            let active = commands.installation.active();
+            active.is_ok_and(|active| active.is_some())
+        };
+        let had_release = has_release();
+        while start.elapsed() < until && is_pending(places) && has_release() == had_release {
+            std::thread::sleep(LOOK.min(until.saturating_sub(start.elapsed())));
+            // It may have ended meanwhile.
+            if start.elapsed() >= look_at {
+                look_at += timing.look;
+                until = until.min(longest(has_agent()));
+            }
+        }
+    }
+}
+
+fn is_pending(places: &Places) -> bool {
+    Before::exists(places) || systemd::has_guard()
+}
+
+/// Whether the service runs an Agent, or tries to.
+fn has_agent() -> bool {
+    systemd_runs() && Unit::load().is_ok_and(|unit| unit.is_active())
+}
+
+/// Only if the earlier Agent goes on, and after a restart of the system as it did before.
+fn is_final(places: &Places, failure: &Failure) -> bool {
+    let has_static_unit = || {
+        Before::read(places).is_some_and(|before| before.has_state_to_copy())
+            && systemd_runs()
+            && Unit::load().is_ok_and(|unit| unit.is_static())
+    };
+    failure.code == REFUSED && !failure.is_passing && has_static_unit()
+}
+
+fn attempt(commands: &Commands, is_unattended: bool) -> Result<()> {
     let places = &commands.installation.places;
     let lock = places.migration_lock();
     // Kept until the end.
@@ -73,10 +158,22 @@ pub fn migrate(commands: &Commands) -> Result<()> {
         before,
         progress: Progress::load(places),
         has_systemd: systemd_runs(),
+        is_unattended,
+        kept_unit: None,
+        had_static: false,
+        can_undo: false,
     };
     let result = migration.run();
     if let Err(e) = &result {
         migration.progress.error = Some(e.message.clone());
+        migration.progress.is_moving = false;
+        if is_unattended {
+            let step = match is_final(places, e) {
+                true => "has given up, because only an administrator can help",
+                false => "waits for the next attempt",
+            };
+            migration.progress.step = step.into();
+        }
         migration.save();
     }
     result
@@ -88,6 +185,13 @@ struct Migration<'a> {
     before: Before,
     progress: Progress,
     has_systemd: bool,
+    is_unattended: bool,
+    /// That of the static installation, after this process has removed it.
+    kept_unit: Option<Vec<u8>>,
+    /// An Agent of the static installation ran, whoever started it.
+    had_static: bool,
+    /// This process has taken over the state of a static installation, and no Agent has used the copy.
+    can_undo: bool,
 }
 
 impl Migration<'_> {
@@ -100,36 +204,61 @@ impl Migration<'_> {
                 self.before.strange
             );
         }
+        say!("Taking over {}", self.before.source());
+        if let Some(other) = self.before.other() {
+            say!("Nothing is taken over from {other}, because its Agent was not in use");
+        }
         let unit = self.unit()?;
+        // It ended after the copy, and the earlier Agent has started again since. That one has what is newer.
+        if self.before.state == State::Copied && unit.as_ref().is_some_and(Unit::is_static) {
+            self.before.state = State::Copying;
+            self.before.save(self.places).map_err(Failure::failed)?;
+        }
         let origin = self.before.origin();
+        let has_state = self.before.has_state_to_copy();
 
         // All that can fail comes before the first change.
+        files::check_executable(&self.places.state).map_err(Failure::refused)?;
         let user = settings::user(origin, unit.as_ref())?;
         let account = settings::agent(self.places, user.as_ref())?;
-        let needs = match self.before.has_state_to_copy() {
-            true => Some(Needs::measure()?),
-            false => None,
-        };
-        if let Some(needs) = &needs {
+        let spare = if has_state {
+            if self.before.state == State::Copying {
+                trees::make_room(&mut self.before, self.places)?;
+            }
+            let needs = Needs::measure(&Known::default())?;
             needs.check()?;
-        }
+            needs.beside(self.places)?
+        } else {
+            0
+        };
 
         self.step("takes over settings");
         settings::write_configuration(self.places, user.as_ref())?;
-        if origin == Origin::Static {
+        if origin == Origin::Static || self.before.has_unused {
             settings::take_over_job().map_err(Failure::failed)?;
         }
-        if self.has_systemd {
-            systemd::correct().map_err(Failure::failed)?;
-        }
-        // After a restart of the system, the service starts a release as soon as there is one.
-        if !self.before.has_state_to_copy() {
+        if origin == Origin::Package {
+            // After a restart of the system, the service starts a release as soon as there is one. The earlier Agent of a
+            // static installation could not work with this.
+            if self.has_systemd {
+                systemd::correct().map_err(Failure::failed)?;
+            }
             settings::correct_netdata_conf(origin).map_err(Failure::failed)?;
         }
 
-        let spare = needs.map(|needs| needs.beside(self.places)).transpose()?;
-        self.install(spare.unwrap_or(0))?;
-        if !self.change_over(&account)? {
+        self.install(spare)?;
+        if has_state {
+            if self.progress.was_undone {
+                self.look_for_a_better_release();
+            }
+            self.replace_static(&account)?;
+        } else {
+            if self.before.state == State::Copied {
+                self.change_unit()?;
+            }
+            self.stop_earlier()?;
+        }
+        if !self.start_new()? {
             return Ok(());
         }
 
@@ -163,7 +292,7 @@ impl Migration<'_> {
         }
     }
 
-    /// Waits as long as it takes: until then the earlier Agent runs, if it still can.
+    /// Waits as long as it takes, if nobody else does: until then the earlier Agent runs, if it still can.
     fn install(&mut self, spare: u64) -> Result<()> {
         let timing = &self.commands.installation.package.timing;
         let mut schedule = Schedule::default();
@@ -174,7 +303,7 @@ impl Migration<'_> {
             let Err(failure) = self.commands.install_first(spare) else {
                 continue;
             };
-            if !failure.is_passing {
+            if !failure.is_passing || self.is_unattended {
                 return Err(failure);
             }
             let pause = schedule.left();
@@ -202,20 +331,27 @@ impl Migration<'_> {
             .map_err(Failure::failed)
     }
 
-    /// Replaces the earlier Agent by the new one. Returns whether that is complete.
-    fn change_over(&mut self, account: &Account) -> Result<bool> {
-        let lock = self.places.lock();
-        let runs = || {
-            holder(&lock)
-                .map(|pid| pid.is_some())
-                .map_err(Failure::failed)
-        };
-        // Otherwise the service is nd-manager already, and waits for this.
-        if self.has_systemd && !runs()? && !self.progress.was_started {
-            // Again, because it may have grown while the release was downloaded.
-            if self.before.has_state_to_copy() {
-                Needs::measure()?.check()?;
-            }
+    /// The one that is installed did not start here.
+    fn look_for_a_better_release(&mut self) {
+        self.step("looks for a newer release, because the service did not start with this one");
+        if let Err(failure) = self.commands.update_unattended() {
+            say!("{}", failure.message);
+        }
+    }
+
+    /// Whether the service is nd-manager already.
+    fn is_service_new(&self) -> Result<bool> {
+        holder(&self.places.lock())
+            .map(|pid| pid.is_some())
+            .map_err(Failure::failed)
+    }
+
+    fn stop_earlier(&mut self) -> Result<()> {
+        if !self.has_systemd {
+            return Ok(());
+        }
+        // Otherwise it waits for this.
+        if !self.is_service_new()? && !self.progress.was_started {
             self.step("stops the earlier Agent");
             if self.unit()?.is_some_and(|unit| unit.is_active()) {
                 self.progress.was_active = true;
@@ -224,21 +360,98 @@ impl Migration<'_> {
             }
             systemd::stop().map_err(Failure::failed)?;
         }
-        if self.has_systemd {
-            systemd::remove_guard().map_err(Failure::failed)?;
-        }
-        if self.before.has_state_to_copy() {
-            self.step("copies the state of the static installation");
-            let patience = self.commands.installation.package.timing.stop;
-            trees::end_agent(patience)?;
-            trees::move_out(&mut self.before, self.places, account, || {
-                settings::correct_netdata_conf(Origin::Static).map_err(Failure::failed)
-            })?;
-        }
+        systemd::remove_guard().map_err(Failure::failed)
+    }
 
+    /// Stops the static Agent, and takes over its state. After an error, that Agent runs again.
+    fn replace_static(&mut self, account: &Account) -> Result<()> {
+        let timing = &self.commands.installation.package.timing;
+        let mut known = Known::default();
+        self.step("copies what it can while the earlier Agent runs");
+        trees::make_room(&mut self.before, self.places)?;
+        self.had_static = !trees::static_agents().is_empty();
+        if self.had_static {
+            trees::copy_ahead(&mut known, timing.rest)?;
+        }
+        // Again, because it may have grown while the release was downloaded.
+        Needs::measure(&known)?.check()?;
+        self.progress.was_started = false;
+        self.progress.is_moving = true;
+        let moved = self
+            .stop_earlier()
+            .and_then(|()| self.move_state(account, &mut known, timing.stop));
+        self.can_undo = moved.is_ok();
+        moved.inspect_err(|_| self.return_to_static())
+    }
+
+    fn move_state(
+        &mut self,
+        account: &Account,
+        known: &mut Known,
+        patience: Duration,
+    ) -> Result<()> {
+        self.step("copies the rest of the state of the static installation");
+        trees::end_agent(patience)?;
+        trees::copy_rest(account, known)?;
+        settings::correct_netdata_conf(Origin::Static).map_err(Failure::failed)?;
+        self.before.state = State::Copied;
+        self.before.save(self.places).map_err(Failure::failed)?;
+        self.change_unit()?;
+        if let Some(pid) = trees::static_agents().first() {
+            return Err(Failure::failed(format!(
+                "somebody started the Agent of the static installation again while its state was copied, as process {pid}"
+            )));
+        }
+        self.progress.is_moving = false;
+        self.save();
+        Ok(())
+    }
+
+    /// From here on, the service is that of the package.
+    fn change_unit(&mut self) -> Result<()> {
+        before::mark_moved(true).map_err(Failure::failed)?;
+        self.kept_unit = systemd::take_kept_unit().map_err(Failure::failed)?;
+        if self.has_systemd {
+            systemd::reload().map_err(Failure::failed)?;
+            systemd::correct().map_err(Failure::failed)?;
+        }
+        Ok(())
+    }
+
+    /// What was copied is of no use then, because this Agent goes on with its own state.
+    fn return_to_static(&mut self) {
+        let mut problems = Vec::new();
+        self.before.state = State::Copying;
+        problems.extend(self.before.save(self.places).err());
+        problems.extend(before::mark_moved(false).err());
+        if let Some(unit) = self.kept_unit.take() {
+            problems.extend(systemd::put_unit_back(&unit).err());
+        }
+        problems.extend(systemd::undo_corrections().err());
+        self.progress.is_moving = false;
+        self.progress.was_started = false;
+        self.save();
+        if self.has_systemd {
+            problems.extend(systemd::reload().err());
+        }
+        // This service starts it itself.
+        let is_woken = wake(&self.places.lock()).unwrap_or(false);
+        if !is_woken && self.has_systemd && (self.progress.was_active || self.had_static) {
+            match systemd::start() {
+                Ok(()) => say!("The earlier Agent runs again"),
+                Err(e) => problems.push(e),
+            }
+        }
+        for problem in problems {
+            say!("The return to the earlier Agent is not complete: {problem}");
+        }
+    }
+
+    /// Returns whether the migration is complete.
+    fn start_new(&mut self) -> Result<bool> {
         self.step("waits until the new Agent answers");
         let mut problem = None;
-        if !wake(&lock).map_err(Failure::failed)? {
+        if !wake(&self.places.lock()).map_err(Failure::failed)? {
             let Some(unit) = self.unit()? else {
                 say!("Start the service: it completes the migration when the Agent answers");
                 return Ok(false);
@@ -250,14 +463,30 @@ impl Migration<'_> {
                 );
                 return Ok(true);
             }
-            if !self.progress.was_started {
+            if !self.progress.was_started || unit.has_failed() {
                 say!("Starting the new Agent");
-                problem = systemd::start().err();
-                self.progress.was_started = true;
-                self.save();
+                match systemd::start() {
+                    Ok(()) => {
+                        self.progress.was_started = true;
+                        self.save();
+                    }
+                    Err(e) if self.can_undo && !self.has_service()? => {
+                        self.progress.was_undone = true;
+                        self.return_to_static();
+                        return Err(Failure::failed(format!(
+                            "the new service does not start: {e}"
+                        )));
+                    }
+                    Err(e) => problem = Some(e),
+                }
             }
         }
         self.wait_for_answer(problem)
+    }
+
+    /// Whether the service runs, or systemd will start it.
+    fn has_service(&self) -> Result<bool> {
+        Ok(self.is_service_new()? || self.unit()?.is_some_and(|unit| unit.is_active()))
     }
 
     fn wait_for_answer(&mut self, problem: Option<String>) -> Result<bool> {
@@ -274,11 +503,10 @@ impl Migration<'_> {
             if let Some(Outcomes::Fails(reason)) = last.outcome.map(|outcome| outcome.result) {
                 break format!("the new Agent fails: {reason}");
             }
-            let runs = holder(&self.places.lock())
-                .map_err(Failure::failed)?
-                .is_some();
-            if !runs && self.unit()?.is_none_or(|unit| !unit.is_active()) {
-                let Some(problem) = problem else {
+            if !self.has_service()? {
+                let has_failed = self.unit()?.is_some_and(|unit| unit.has_failed());
+                let ended = || "it has failed: see 'systemctl status netdata'".to_owned();
+                let Some(problem) = problem.or_else(|| has_failed.then(ended)) else {
                     say!("The service was stopped. The migration goes on when it starts again");
                     return Ok(false);
                 };
@@ -336,7 +564,9 @@ fn clean_up(origin: Origin) {
         }
     }
     settings::report_paths();
+    leftovers::report_plugins(origin == Origin::Static);
     if origin == Origin::Static {
+        leftovers::remove_privileges();
         say!("The static installation is not in use any more. To delete it: rm -rf {STATIC}");
     }
 }

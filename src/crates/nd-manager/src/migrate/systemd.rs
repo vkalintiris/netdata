@@ -14,6 +14,11 @@ const SERVICE: &str = "netdata.service";
 const GUARD: &str = "/run/systemd/system/netdata.service.d/netdata-migrate.conf";
 const DROP_INS: &str = "/etc/systemd/system/netdata.service.d";
 const DROP_IN: &str = "zz-nd-manager.conf";
+/// The unit of a static installation, from the scripts of the package. It takes the place of that of the package until the
+/// state is copied, so the earlier Agent goes on over crashes and restarts of the system.
+const KEPT: &str = "/etc/systemd/system/netdata.service";
+/// Its first words. Without them it is a file of the administrator, which nobody touches.
+const KEPT_MARK: &[u8] = b"# Kept by the package of nd-manager";
 const PROGRAM: &str = "/usr/sbin/nd-manager";
 const OPTIONS: &str = "-P /run/netdata/netdata.pid -D";
 /// The command of the package, which starts nd-manager for the options of the Agent.
@@ -65,9 +70,39 @@ pub fn stop() -> Result<(), String> {
     systemctl(&["stop", SERVICE]).map(drop)
 }
 
-/// Waits until nd-manager says that it is ready.
+/// Waits until nd-manager says that it is ready, or a program of before has started.
 pub fn start() -> Result<(), String> {
     systemctl(&["start", SERVICE]).map(drop)
+}
+
+pub fn reload() -> Result<(), String> {
+    systemctl(&["daemon-reload"]).map(drop)
+}
+
+fn read_kept() -> Result<Option<Vec<u8>>, String> {
+    // A link is the way to mask a unit.
+    if Path::new(KEPT).is_symlink() {
+        return Ok(None);
+    }
+    let unit = files::read(Path::new(KEPT))?;
+    Ok(unit.filter(|unit| unit.starts_with(KEPT_MARK)))
+}
+
+pub fn has_kept_unit() -> bool {
+    read_kept().is_ok_and(|unit| unit.is_some())
+}
+
+/// Removes the kept unit, so that of the package counts after a reload. Returns what is needed to undo that.
+pub fn take_kept_unit() -> Result<Option<Vec<u8>>, String> {
+    let unit = read_kept()?;
+    if unit.is_some() {
+        fs::remove_file(KEPT).map_err(|e| format!("{KEPT}: {e}"))?;
+    }
+    Ok(unit)
+}
+
+pub fn put_unit_back(unit: &[u8]) -> Result<(), String> {
+    files::write(Path::new(KEPT), unit).map_err(|e| format!("{KEPT}: {e}"))
 }
 
 pub fn has_guard() -> bool {
@@ -83,7 +118,7 @@ pub fn remove_guard() -> Result<(), String> {
     }
     // Others may have put something there.
     let _ = fs::remove_dir(Path::new(GUARD).parent().expect("it is in a directory"));
-    systemctl(&["daemon-reload"]).map(drop)
+    reload()
 }
 
 pub struct Unit(BTreeMap<String, String>);
@@ -121,6 +156,19 @@ impl Unit {
 
     pub fn is_enabled(&self) -> bool {
         self.get("UnitFileState").starts_with("enabled")
+    }
+
+    /// It did not end because somebody stopped it.
+    pub fn has_failed(&self) -> bool {
+        self.get("ActiveState") == "failed"
+    }
+
+    /// Whether it starts the Agent of a static installation.
+    pub fn is_static(&self) -> bool {
+        let command = self.get("ExecStart");
+        self.get("LoadState") == "loaded"
+            && command.contains(&format!("{}/", super::STATIC))
+            && !command.contains("/nd-manager")
     }
 
     /// The user that the unit names, if that is not root.
@@ -262,6 +310,22 @@ pub fn correct() -> Result<(), String> {
     }
 }
 
+/// Removes what [`correct`] wrote, which an earlier Agent could not work with.
+pub fn undo_corrections() -> Result<(), String> {
+    let Ok(entries) = fs::read_dir(DROP_INS) else {
+        return Ok(());
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if name.to_string_lossy().ends_with(DROP_IN) {
+            let path = entry.path();
+            fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+    }
+    let _ = fs::remove_dir(DROP_INS);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -363,6 +427,16 @@ mod tests {
                 !unit(&format!("UnitFileState={state}")).is_enabled(),
                 "{state}"
             );
+        }
+        assert!(unit("ActiveState=failed").has_failed());
+        for (command, expected) in [
+            ("/opt/netdata/bin/netdata -D", true),
+            ("/usr/bin/nice /opt/netdata/usr/sbin/netdata", true),
+            ("/usr/sbin/netdata -D -c /opt/netdata.conf", false),
+            ("/usr/sbin/nd-manager run -c /opt/netdata/x", false),
+        ] {
+            let unit = unit(&format!("LoadState=loaded\n{}", exec(command)));
+            assert_eq!(unit.is_static(), expected, "{command}");
         }
         assert!(
             unit("LoadState=masked").is_masked()
