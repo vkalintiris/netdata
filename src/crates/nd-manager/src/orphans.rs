@@ -70,6 +70,14 @@ pub fn has_our_privileges(pid: libc::pid_t, manager_limit: u64) -> bool {
     status(pid).is_some_and(|s| ours(&s, manager_limit))
 }
 
+/// Whether the real user of a process that still runs is this one.
+pub fn runs_as(pid: libc::pid_t, uid: libc::uid_t) -> bool {
+    status(pid).is_some_and(|s| {
+        let real = field(&s, "Uid").and_then(|ids| ids.split('\t').next());
+        real == Some(&uid.to_string()) && !field(&s, "State").is_some_and(|s| s.starts_with('Z'))
+    })
+}
+
 fn ours(status: &str, manager_limit: u64) -> bool {
     let is_root = field(status, "Uid").is_some_and(|ids| ids.split('\t').any(|id| id == "0"));
     let has_capabilities =

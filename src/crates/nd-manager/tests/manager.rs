@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! End-to-end checks of the commands and of the service that runs the active release. They need root and own the
+//! directories of the manager, so `run-manager.sh` runs them in a container; a plain `cargo test` says so and runs none.
+//!
+//! The one binary plays every part: the driver, nd-manager with keys and times of the test, and the process that kills
+//! it at a chosen step. The Agent is a shell script that behaves as its release or the test says.
+
+use nd_manager::package::{Package, Timing};
+use nd_release::KeyRing;
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+use std::time::Duration;
+
+#[path = "manager/commands.rs"]
+mod commands;
+#[path = "manager/crashes.rs"]
+mod crashes;
+#[path = "manager/releases.rs"]
+mod releases;
+#[path = "manager/service.rs"]
+mod service;
+#[path = "manager/system.rs"]
+mod system;
+#[path = "manager/trace.rs"]
+mod trace;
+
+/// Everything of the test that is not where the manager has its files.
+const HOME: &str = "/opt/t";
+
+type Test = (&'static str, fn());
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    match args.get(1).map(String::as_str) {
+        Some("nd-manager") => {
+            let code = nd_manager::cli::main(package(), args.into_iter().skip(2));
+            std::process::exit(code);
+        }
+        Some("trace") => std::process::exit(trace::main(&args[2..])),
+        Some("driver") => driver(&args[2..]),
+        // For run-manager-service.sh, which has a system of its own.
+        Some("prepare") => {
+            system::prepare();
+            releases::make();
+            system::reset();
+        }
+        _ => println!("not run: these tests need the container of run-manager.sh"),
+    }
+}
+
+/// What the real program has built in.
+fn package() -> Result<Package, String> {
+    let text = |name: &str| fs::read_to_string(Path::new(HOME).join(name)).unwrap();
+    let times: BTreeMap<String, u64> = serde_json::from_str(&text("times")).unwrap();
+    let time = |name: &str| Duration::from_millis(times[name]);
+    Ok(Package {
+        version: text("version").parse().unwrap(),
+        keys: KeyRing::new(&[(&text("fingerprint"), &text("key"))]).unwrap(),
+        timing: Timing {
+            pause: time("pause"),
+            ask: time("ask"),
+            answer: time("answer"),
+            silence: time("silence"),
+            loading: time("loading"),
+            trial: time("trial"),
+            stop: time("stop"),
+            look: time("look"),
+            lock: time("lock"),
+            patience: time("patience"),
+        },
+    })
+}
+
+/// Runs the tests whose names contain one of the words, or all but those that need another container.
+fn driver(words: &[String]) {
+    system::prepare();
+    releases::make();
+    let all: Vec<Test> = [commands::TESTS, service::TESTS, crashes::TESTS].concat();
+    let chosen = all.iter().filter(|(name, _)| match words {
+        [] => !name.starts_with("special_"),
+        words => words.iter().any(|word| name.contains(word.as_str())),
+    });
+    let mut failed = Vec::new();
+    let mut count = 0;
+    for (name, test) in chosen {
+        count += 1;
+        let start = std::time::Instant::now();
+        system::reset();
+        let passed = std::panic::catch_unwind(test).is_ok();
+        println!(
+            "{name}: {} ({:.1} s)",
+            if passed { "ok" } else { "FAILED" },
+            start.elapsed().as_secs_f32()
+        );
+        if !passed {
+            system::show_logs();
+            failed.push(name);
+        }
+    }
+    println!("{count} tests, {} failed: {failed:?}", failed.len());
+    std::process::exit(i32::from(!failed.is_empty() || count == 0));
+}

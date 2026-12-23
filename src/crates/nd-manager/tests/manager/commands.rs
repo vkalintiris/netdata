@@ -1,0 +1,458 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! What the commands do and refuse, most of it without a service.
+
+use super::releases::{layout, tar};
+use super::system::*;
+use super::{HOME, Test};
+use nd_release::Store;
+use serde_json::{Value, json};
+use std::ffi::CString;
+use std::fs;
+use std::os::unix::fs::{PermissionsExt, chown, symlink};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+pub const TESTS: &[Test] = &[
+    ("nothing_is_installed", nothing_is_installed),
+    ("every_user_sees_the_status", every_user_sees_the_status),
+    ("a_first_installation_detects", a_first_installation_detects),
+    ("old_releases_need_a_word", old_releases_need_a_word),
+    ("major_versions_need_a_word", major_versions_need_a_word),
+    ("channels_do_not_mix", channels_do_not_mix),
+    ("policies_are_checked", policies_are_checked),
+    ("an_old_package_is_told", an_old_package_is_told),
+    ("components_come_and_go", components_come_and_go),
+    ("a_list_of_components_rules", a_list_of_components_rules),
+    ("losses_and_news_are_told", losses_and_news_are_told),
+    ("a_rollback_returns_and_holds", a_rollback_returns_and_holds),
+    ("rollbacks_have_limits", rollbacks_have_limits),
+    ("configurations_are_checked", configurations_are_checked),
+    ("two_commands_at_once", two_commands_at_once),
+    ("changed_files_are_found", changed_files_are_found),
+    ("damage_is_repaired", damage_is_repaired),
+    ("others_cannot_lead_root", others_cannot_lead_root),
+    ("a_full_disk_changes_nothing", a_full_disk_changes_nothing),
+    ("special_noexec", special_noexec),
+];
+
+fn configure(text: &str) {
+    fs::create_dir_all(CONFIG).unwrap();
+    fs::write(Path::new(CONFIG).join("config.yaml"), text).unwrap();
+}
+
+fn names(value: &Value) -> Vec<&str> {
+    let names = value.as_array().unwrap().iter();
+    names.map(|n| n.as_str().unwrap()).collect()
+}
+
+fn nothing_is_installed() {
+    nd(&["status"]).is(
+        0,
+        &[
+            "nothing is installed",
+            "the service does not run",
+            "v2.14.0",
+        ],
+    );
+    nd_as(NOBODY, &["status"]).is(0, &["nothing is installed"]);
+    assert!(!Path::new(RUN).exists(), "status changed something");
+    nd(&["update"]).is(1, &["cannot download", "update --from PATH"]);
+    nd(&["check"]).is(1, &["cannot look for releases yet"]);
+    nd(&["upgrade"]).is(2, &["no command 'upgrade'", "help"]);
+    nd(&["help"]).is(0, &["Exit codes:"]);
+    nd(&["verify"]).is(1, &["no release is installed"]);
+    nd(&["add", "gpu"]).is(3, &["no release is installed", "update"]);
+    nd(&["rollback"]).is(3, &["no earlier release", "none"]);
+    nd(&["repair"]).is(1, &["no release is installed"]);
+    for command in [&["verify"][..], &["repair"], &["rollback"], &["add", "x"]] {
+        nd_as(NOBODY, command).is(1, &["only root"]);
+    }
+    nd(&["update", "--from", "/nowhere"]).is(1, &["/nowhere"]);
+}
+
+fn every_user_sees_the_status() {
+    update("r1").is(0, &[]);
+    update("dies").is(0, &["does not run"]);
+    let mut service = Service::start();
+    wait_for("the return", || status()["returned"].is_object());
+    runs("v2.14.0");
+    let seconds = |mut status: Value| {
+        status["running"]["seconds"] = json!(0);
+        status
+    };
+    let mine = seconds(status());
+    let other = nd_as(NOBODY, &["status", "--json"]).is(0, &[]);
+    let other = seconds(serde_json::from_str(&other.text).unwrap());
+    assert_eq!(mine, other);
+    assert_eq!(mine["returned"]["from"], "v2.14.1");
+    assert_eq!(mine["held"]["version"], "v2.14.1");
+    assert_eq!(mine["problems"], json!([]));
+    nd_as(NOBODY, &["status"]).is(0, &["Returned", "from v2.14.1", "exit code 3", "Held back"]);
+    assert!(service.is_running());
+
+    // What a dead service left behind is not the truth.
+    drop(service);
+    nd(&["status"]).is(0, &["the service does not run"]);
+    assert!(Path::new(RUN).join("status.json").exists());
+}
+
+fn a_first_installation_detects() {
+    let output = update("r1").is(0, &["Not installed: gpu (the gpu of the test)", "manual"]);
+    assert!(
+        output.text.contains("Components: agent, apps\n"),
+        "{}",
+        output.text
+    );
+    let first = status();
+    assert_eq!(names(&first["components"]["installed"]), ["agent", "apps"]);
+    assert_eq!(names(&first["components"]["available"]), ["gpu", "manual"]);
+
+    reset();
+    fs::write(home("gpu"), "").unwrap();
+    update("r1").is(0, &["Components: agent, apps, gpu"]);
+    // It was detected once. That the hardware is gone changes nothing.
+    fs::remove_file(home("gpu")).unwrap();
+    nd(&["update", "--from", &tar("r2")]).is(0, &[]);
+    assert_eq!(
+        names(&status()["components"]["installed"]),
+        ["agent", "apps", "gpu"]
+    );
+}
+
+fn old_releases_need_a_word() {
+    fs::write(home("version"), "v2.14.1").unwrap();
+    update("r1").is(3, &["older than this package", "rollback v2.14.0 --from"]);
+    assert_eq!(active(), "");
+    nd(&["rollback", "v2.14.1", "--from", &layout("r1")]).is(3, &["this is release v2.14.0"]);
+    nd(&["rollback", "v2.14.0", "--from", &layout("r1")]).is(0, &["v2.14.0 is active"]);
+    update("r2").is(0, &[]);
+    update("r1").is(3, &["rollback v2.14.0 --from PATH"]);
+    assert_eq!(active(), "v2.14.1");
+    // The same one again is nothing to do.
+    update("r2").is(0, &["already active"]);
+}
+
+fn major_versions_need_a_word() {
+    update("r1").is(0, &[]);
+    update("major").is(3, &["new major version", "--accept-major"]);
+    assert_eq!(active(), "v2.14.0");
+    nd(&["update", "--accept-major", "--from", &layout("major")]).is(0, &[]);
+    assert_eq!(active(), "v3.0.0");
+    // And a first one needs none.
+    reset();
+    update("major").is(0, &[]);
+}
+
+fn channels_do_not_mix() {
+    update("nightly").is(3, &["channel", "config.yaml"]);
+    configure("channel: nightly\n");
+    // For the package, a nightly build after its version is newer.
+    update("nightly").is(0, &[]);
+    assert_eq!(status()["channel"], "nightly");
+    update("r1").is(3, &["channel"]);
+}
+
+fn policies_are_checked() {
+    update("r1").is(0, &[]);
+    update("strange").is(3, &["cannot use the policy", "wings", "package manager"]);
+    update("faulty").is(3, &["faulty", "not activated"]);
+    assert_eq!(active(), "v2.14.0");
+    nd(&["verify"]).is(0, &["as they were installed"]);
+}
+
+fn an_old_package_is_told() {
+    update("r1").is(0, &[]);
+    update("later").is(3, &["v2.14.3"]);
+    assert_eq!(active(), "v2.14.0");
+    fs::write(home("version"), "v2.14.3").unwrap();
+    update("later").is(0, &[]);
+    // Somebody put the older package back.
+    fs::write(home("version"), "v2.14.0").unwrap();
+    let problems = nd(&["status"]).is(0, &["v2.14.3"]);
+    assert!(problems.text.contains("Package"), "{}", problems.text);
+    let _service = Service::with("v2.14.3");
+}
+
+fn components_come_and_go() {
+    update("r1").is(0, &[]);
+    nd(&["remove", "agent"]).is(3, &["every system needs 'agent'"]);
+    nd(&["remove", "gpu"]).is(1, &["'gpu' is not installed", "agent, apps"]);
+    nd(&["remove", "wings"]).is(1, &["'wings' is not installed"]);
+    nd(&["add", "wings"]).is(1, &["wings", "It has: agent, apps, gpu, manual"]);
+    nd(&["add", "gpu"]).is(1, &["archive of 'gpu'", "cannot download", "--from PATH"]);
+    nd(&["add", "apps"]).is(0, &["already active"]);
+
+    nd(&["add", "manual", "--from", &layout("r1")]).is(0, &["Adds: manual"]);
+    nd(&["remove", "apps"]).is(0, &["'apps' stays", "manual", "already active"]);
+    nd(&["remove", "manual"]).is(0, &["Goes away: apps, manual"]);
+    assert_eq!(names(&status()["components"]["installed"]), ["agent"]);
+    assert_eq!(names(&status()["components"]["declined"]), ["apps"]);
+    // The archive is still there.
+    nd(&["add", "apps"]).is(0, &["Adds: apps"]);
+    nd(&["remove", "apps"]).is(0, &[]);
+    // A declined default stays away.
+    update("r2").is(0, &[]);
+    assert_eq!(names(&status()["components"]["installed"]), ["agent"]);
+}
+
+fn a_list_of_components_rules() {
+    configure("components: [gpu, wings]\n");
+    update("r1").is(1, &["wings", "It has: agent"]);
+    configure("components: [gpu]\n");
+    update("r1").is(0, &["Components: agent, gpu"]);
+    for command in ["add", "remove"] {
+        nd(&[command, "gpu"]).is(3, &["config.yaml lists the components"]);
+    }
+    configure("components: [manual]\n");
+    update("r1").is(0, &["Goes away: gpu"]);
+    assert_eq!(
+        names(&status()["components"]["installed"]),
+        ["agent", "apps", "manual"]
+    );
+    assert_eq!(status()["components_fixed"], true);
+}
+
+fn losses_and_news_are_told() {
+    update("r1").is(0, &[]);
+    update("others").is(0, &["Goes away: ", "apps", "New, not installed: fresh"]);
+    let components = status()["components"].clone();
+    assert_eq!(names(&components["installed"]), ["agent"]);
+    assert_eq!(names(&components["new"]), ["fresh"]);
+    nd(&["add", "fresh", "--from", &layout("others")]).is(0, &[]);
+    assert_eq!(names(&status()["components"]["new"]), [""; 0]);
+}
+
+fn a_rollback_returns_and_holds() {
+    update("r1").is(0, &[]);
+    update("r2").is(0, &[]);
+    nd(&["remove", "apps"]).is(0, &[]);
+    // To the version before, with its components.
+    nd(&["rollback"]).is(0, &["Comes back: apps", "v2.14.0 is active"]);
+    assert_eq!(status()["held"]["version"], "v2.14.1");
+    update("r2").is(
+        3,
+        &[
+            "held back",
+            "an administrator returned from it",
+            "--accept-held",
+        ],
+    );
+    // A newer one, also of the same version, is not held.
+    update("repaired").is(0, &[]);
+    nd(&["rollback", "v2.14.0"]).is(0, &[]);
+    nd(&["update", "--accept-held", "--from", &layout("repaired")]).is(0, &[]);
+    assert_eq!(active(), "v2.14.1");
+    // It is the active one now, so nothing is held back.
+    assert_eq!(status()["held"], Value::Null);
+}
+
+fn rollbacks_have_limits() {
+    update("r1").is(0, &[]);
+    nd(&["rollback"]).is(3, &["no earlier release", "Installed: v2.14.0"]);
+    nd(&["rollback", "v2.13.0"]).is(1, &["not on this system", "rollback v2.13.0 --from PATH"]);
+    nd(&["rollback", "--from", &layout("old")]).is(2, &["name the version"]);
+    nd(&["rollback", "v2.14.1", "--from", &layout("r2")]).is(3, &["that is an update"]);
+    update("floor").is(0, &[]);
+    nd(&["rollback", "v2.14.0"]).is(3, &["v2.14.1"]);
+    nd(&["rollback"]).is(3, &[]);
+    nd(&["rollback", "v2.13.0", "--from", &layout("old")]).is(3, &["v2.14.1", "Stay on"]);
+    assert_eq!(active(), "v2.14.2");
+    nd(&["rollback", "v2.14.1", "--from", &layout("r2")]).is(0, &[]);
+    assert_eq!(active(), "v2.14.1");
+}
+
+fn configurations_are_checked() {
+    let file = Path::new(CONFIG).join("config.yaml");
+    configure("chanel: stable\n");
+    update("r1").is(1, &["config.yaml", "unknown field `chanel`", "channel"]);
+    nd(&["status"]).is(0, &["Problem", "chanel"]);
+    configure("channel: stable\n");
+    fs::set_permissions(&file, PermissionsExt::from_mode(0o666)).unwrap();
+    update("r1").is(1, &["config.yaml", "root"]);
+    fs::set_permissions(&file, PermissionsExt::from_mode(0o644)).unwrap();
+    chown(CONFIG, Some(NOBODY), None).unwrap();
+    update("r1").is(1, &[CONFIG, "root"]);
+    chown(CONFIG, Some(0), None).unwrap();
+    // A link to another place is fine if that is as safe.
+    fs::copy(&file, home("elsewhere.yaml")).unwrap();
+    fs::remove_file(&file).unwrap();
+    symlink(home("elsewhere.yaml"), &file).unwrap();
+    update("r1").is(0, &[]);
+    fs::remove_file(&file).unwrap();
+    let theirs = home("theirs");
+    fs::create_dir_all(&theirs).unwrap();
+    fs::write(theirs.join("config.yaml"), "channel: stable\n").unwrap();
+    chown(&theirs, Some(NOBODY), None).unwrap();
+    symlink(theirs.join("config.yaml"), &file).unwrap();
+    update("r2").is(1, &["root"]);
+    assert_eq!(active(), "v2.14.0");
+}
+
+fn two_commands_at_once() {
+    update("r1").is(0, &[]);
+    let store = Store::open(&Path::new(STATE).join("store"), "v2.14.0".parse().unwrap());
+    let started = std::time::Instant::now();
+    update("r2").is(6, &[]);
+    assert!(started.elapsed().as_millis() >= 700);
+    nd(&["status"]).is(0, &["v2.14.0"]);
+    drop(store);
+
+    // Whoever comes second waits, and then finds what the first one did.
+    times(&[("lock", 10_000)]);
+    let all: Vec<_> = (0..4)
+        .map(|n| {
+            let name = if n % 2 == 0 { "r2" } else { "r3" };
+            std::thread::spawn(move || update(name))
+        })
+        .collect();
+    let codes: Vec<_> = all.into_iter().map(|t| t.join().unwrap()).collect();
+    for output in &codes {
+        assert!([0, 3].contains(&output.code), "{}", output.text);
+    }
+    assert_eq!(active(), "v2.14.2");
+    nd(&["verify"]).is(0, &[]);
+}
+
+fn active_tree() -> PathBuf {
+    let current = Path::new(STATE).join("store/current");
+    let link = fs::canonicalize(current).unwrap();
+    assert!(link.join("name").exists(), "{link:?}");
+    link
+}
+
+fn changed_files_are_found() {
+    update("r1").is(0, &[]);
+    nd(&["verify"]).is(0, &["All files of v2.14.0 are as they were installed"]);
+    fs::write(active_tree().join("name"), "x").unwrap();
+    nd(&["verify"]).is(
+        1,
+        &[
+            "changed: name",
+            "1 files of v2.14.0 were changed",
+            "The next update",
+        ],
+    );
+    nd(&["repair"]).is(1, &["v2.14.0 is active", "were changed"]);
+    // This one is the same in both releases.
+    fs::write(active_tree().join("usr/lib/netdata/apps"), "x").unwrap();
+    update("r2").is(0, &[]);
+    nd(&["verify"]).is(0, &[]);
+}
+
+fn damage_is_repaired() {
+    update("r1").is(0, &[]);
+    update("r2").is(0, &[]);
+    let state = Path::new(STATE);
+    fs::write(state.join("changes.json"), "{").unwrap();
+    update("r3").is(1, &["changes.json is damaged", "nd-manager repair"]);
+    nd(&["status"]).is(0, &["Problem", "changes.json is damaged"]);
+    nd(&["repair"]).is(
+        0,
+        &["Forgets which releases are held back", "v2.14.1 is active"],
+    );
+    update("r3").is(0, &[]);
+
+    fs::write(state.join("store/state.json"), "{").unwrap();
+    nd(&["rollback"]).is(1, &["nd-manager repair"]);
+    nd(&["repair"]).is(0, &["v2.14.2 is active"]);
+    nd(&["rollback", "v2.14.1"]).is(0, &[]);
+
+    fs::remove_file(state.join("store/current")).unwrap();
+    symlink("releases/nothing/tree", state.join("store/current")).unwrap();
+    nd(&["status"]).is(0, &["Problem"]);
+    update("r3").is(1, &["nd-manager repair"]);
+    nd(&["repair"]).is(
+        1,
+        &[
+            "nobody can tell",
+            "v2.14.0, v2.14.1, v2.14.2",
+            "rollback VERSION",
+        ],
+    );
+    nd(&["rollback", "v2.14.1"]).is(0, &[]);
+    assert_eq!(active(), "v2.14.1");
+}
+
+fn others_cannot_lead_root() {
+    // The directories of the manager.
+    fs::create_dir(RUN).unwrap();
+    chown(RUN, Some(NOBODY), None).unwrap();
+    update("r1").is(1, &[RUN, "root"]);
+    fs::remove_dir(RUN).unwrap();
+    fs::set_permissions(STATE, PermissionsExt::from_mode(0o775)).unwrap();
+    update("r1").is(1, &[STATE, "let nobody else write"]);
+    // Elsewhere on the way a sticky directory is fine, such as /tmp.
+    for mode in [0o1775, 0o1777] {
+        fs::set_permissions(STATE, PermissionsExt::from_mode(mode)).unwrap();
+        update("r1").is(1, &[STATE, "can be changed by users other than root"]);
+    }
+    fs::set_permissions(STATE, PermissionsExt::from_mode(0o755)).unwrap();
+
+    // A layout in the directory of a user, who changes it as they like.
+    let theirs = home("their-layout");
+    let copy = |from: &str| {
+        let _ = fs::remove_dir_all(&theirs);
+        let copied = Command::new("cp").arg("-r").arg(from).arg(&theirs).status();
+        assert!(copied.unwrap().success());
+        chown(&theirs, Some(NOBODY), None).unwrap();
+    };
+    let from = theirs.to_str().unwrap().to_owned();
+    fs::write(home("secret"), "TOPSECRET").unwrap();
+    fs::set_permissions(home("secret"), PermissionsExt::from_mode(0o600)).unwrap();
+    for file in ["index.json", "oci-layout"] {
+        copy(&layout("r1"));
+        fs::remove_file(theirs.join(file)).unwrap();
+        symlink(home("secret"), theirs.join(file)).unwrap();
+        let output = nd(&["update", "--from", &from]);
+        assert_eq!(output.code, 1, "{}", output.text);
+        assert!(!output.text.contains("TOPSECRET"), "{}", output.text);
+
+        fs::remove_file(theirs.join(file)).unwrap();
+        let fifo = CString::new(theirs.join(file).to_str().unwrap()).unwrap();
+        // SAFETY: the path is a valid string.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o666) }, 0);
+        // It would wait for ever, until the alarm of the test.
+        nd(&["update", "--from", &from]).is(1, &[]);
+    }
+    // The signature decides, not the owner.
+    copy(&layout("r1"));
+    nd(&["update", "--from", &from]).is(0, &[]);
+
+    // The Agent owns its run directory, and nothing there is followed.
+    assert!(!Path::new(HOME).join("theirs/lock").exists());
+    fs::remove_dir_all(theirs).unwrap();
+}
+
+pub fn fill_disk() -> PathBuf {
+    use std::io::Write;
+    let path = Path::new(STATE).join("fill");
+    let mut file = fs::File::create(&path).unwrap();
+    for size in [1 << 20, 4096, 1] {
+        while file.write_all(&vec![1; size]).is_ok() {}
+    }
+    path
+}
+
+fn a_full_disk_changes_nothing() {
+    update("r1").is(0, &[]);
+    let fill = fill_disk();
+    update("r2").is(1, &["Make room"]);
+    // The archives are there, so only the records need space.
+    nd(&["remove", "apps"]).is(1, &[]);
+    assert_eq!(active(), "v2.14.0");
+    nd(&["status"]).is(0, &[]);
+    fs::remove_file(fill).unwrap();
+    assert_eq!(
+        names(&status()["components"]["installed"]),
+        ["agent", "apps"]
+    );
+    update("r2").is(0, &[]);
+    nd(&["verify"]).is(0, &[]);
+}
+
+/// In a container whose store cannot run programs.
+fn special_noexec() {
+    update("r1").is(1, &["noexec", STATE]);
+    assert_eq!(active(), "");
+}

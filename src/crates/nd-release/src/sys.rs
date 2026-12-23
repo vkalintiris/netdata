@@ -364,10 +364,12 @@ impl Dir {
         })
     }
 
-    /// Whether only this user can change what the directory holds.
+    /// Whether only this user can change what the directory holds, or root, whose store everybody may read.
     pub fn is_private(&self) -> Result<bool> {
         let stat = rfs::fstat(&self.fd).map_err(|e| IoError::new("look up", &self.path, e))?;
-        Ok(stat.st_uid == rustix::process::geteuid().as_raw() && stat.st_mode & 0o022 == 0)
+        let owners = [rustix::process::geteuid(), Uid::ROOT];
+        let is_owned = owners.iter().any(|uid| uid.as_raw() == stat.st_uid);
+        Ok(is_owned && stat.st_mode & 0o022 == 0)
     }
 
     /// Whether it is as the store made it.

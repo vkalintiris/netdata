@@ -1,22 +1,34 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Starts the Agent, its privileged plugins and their helpers with exact privileges.
+//! Starts the Agent, its privileged plugins and their helpers with exact privileges, and installs, updates and rolls back
+//! its releases.
 
 #![cfg(target_os = "linux")]
 
 pub mod caps;
 mod channel;
+pub mod cli;
 pub mod client;
+mod commands;
+mod components;
+mod configuration;
+mod files;
+mod history;
+mod installation;
 pub mod launcher;
 mod orphans;
+pub mod package;
 pub mod policy;
 pub mod proto;
 mod registry;
+mod run;
 pub mod service;
+mod service_lock;
 pub mod setup;
 mod spawn;
 mod start;
 pub mod state;
+mod status;
 mod sys;
 
 /// Never fails or waits: neither a closed nor a full log may stop the manager.

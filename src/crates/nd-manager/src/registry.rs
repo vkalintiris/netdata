@@ -137,8 +137,22 @@ impl Registry {
         self.children.get_mut(&id).and_then(Child::stop)
     }
 
+    /// Gives a program that has no limit one from now on.
+    pub fn limit(&mut self, id: Id, limit: Duration) {
+        if let Some(child) = self.children.get_mut(&id)
+            && matches!(child.stop, Stop::No | Stop::Asked)
+        {
+            child.stop = Stop::KillAt(Instant::now() + limit);
+        }
+    }
+
+    /// Once the first program has gone, so all others that nobody asked for are questions to it.
     pub fn stop_all(&mut self) {
         for child in self.children.values_mut() {
+            if child.caller.is_none() && !matches!(child.stop, Stop::Killed(_) | Stop::Stuck) {
+                signal_group(child.pid, libc::SIGKILL);
+                child.stop = Stop::Killed(Instant::now() + KILL_WAIT);
+            }
             child.stop();
         }
     }
@@ -225,12 +239,23 @@ impl Registry {
     /// Kills what kept the privileges of a program that is gone. Returns how many there were. The exit of each brings
     /// a SIGCHLD, and then its own children are found.
     pub fn kill_orphans(&self) -> usize {
+        self.kill_unknown(|pid| orphans::has_our_privileges(pid, self.manager_limit))
+    }
+
+    /// Also kills what runs as the user of the Agent.
+    pub fn kill_leftovers(&self, uid: libc::uid_t) -> usize {
+        self.kill_unknown(|pid| {
+            orphans::has_our_privileges(pid, self.manager_limit) || orphans::runs_as(pid, uid)
+        })
+    }
+
+    fn kill_unknown(&self, is_ours: impl Fn(libc::pid_t) -> bool) -> usize {
         let known: BTreeSet<_> = self.children.values().map(|c| c.pid).collect();
         let children = orphans::children();
         let orphans = children
             .iter()
             .filter(|pid| !known.contains(pid) && !self.foreign.contains(pid))
-            .filter(|pid| orphans::has_our_privileges(**pid, self.manager_limit));
+            .filter(|pid| is_ours(**pid));
         orphans
             // SAFETY: kill() has no memory effects. Only this thread reaps, so the pid still belongs to that child.
             .inspect(|pid| _ = unsafe { libc::kill(**pid, libc::SIGKILL) })

@@ -281,7 +281,7 @@ mod tests {
             let pid = libc::fork();
             if pid == 0 {
                 let wanted = [5, 3, 0, 1, 4];
-                let made = [21, 22, 23, 24, 25].map(|fd| {
+                let made = [121, 122, 123, 124, 125].map(|fd| {
                     let counter = libc::eventfd(fd as u32, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK);
                     libc::dup3(counter, fd, libc::O_CLOEXEC)
                 });
@@ -293,7 +293,7 @@ mod tests {
                 let right = (0..5).all(|fd| {
                     let mut value = 0u64;
                     libc::read(fd, (&raw mut value).cast(), 8);
-                    value == 21 + fd as u64 && libc::fcntl(fd, libc::F_GETFD) == 0
+                    value == 121 + fd as u64 && libc::fcntl(fd, libc::F_GETFD) == 0
                 });
                 libc::_exit((!placed || !right) as i32);
             }

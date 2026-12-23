@@ -12,8 +12,16 @@ workspace = true
 
 [dependencies]
 libc = { workspace = true }
+nd-release = { path = "../nd-release" }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
+serde_yaml = { workspace = true }
+
+[dev-dependencies]
+# The tests make and sign releases of their own.
+nd-release = { path = "../nd-release", features = ["builder"] }
+pgp = { version = "0.23", default-features = false }
+rand = "0.10"
 
 # Runs as root in a container: see tests/run-privileged.sh.
 [[test]]
@@ -23,4 +31,9 @@ harness = false
 # Runs the real programs with the shipped policy: see tests/run-shipped.sh.
 [[test]]
 name = "shipped"
+harness = false
+
+# The commands and the service with a stand-in for the Agent: see tests/run-manager.sh.
+[[test]]
+name = "manager"
 harness = false

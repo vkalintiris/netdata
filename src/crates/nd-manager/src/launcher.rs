@@ -14,6 +14,7 @@ use crate::spawn::{Progress, progress};
 use crate::start::start;
 use crate::sys::{check, close_inherited_on_exec, retry};
 use std::collections::BTreeMap;
+use std::fs::File;
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::path::PathBuf;
@@ -43,12 +44,58 @@ pub struct Config {
 
 pub struct Launcher {
     shared: Arc<Shared>,
-    signals: OwnedFd,
+    signals: Arc<Signals>,
 }
 
 /// A program the manager started on its own behalf.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Root(Id);
+
+/// The signals this process handles.
+pub struct Signals(OwnedFd);
+
+/// What arrived since the last look.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Seen {
+    /// One of them asks to stop.
+    pub stop: bool,
+    pub hangup: bool,
+}
+
+/// What happened since the last round of [`Launcher::watch`].
+pub struct Round {
+    pub hangup: bool,
+    /// Programs that ended, with their wait status.
+    pub exits: Vec<(Root, i32)>,
+}
+
+pub enum Order {
+    /// Keeps the first program running, and asks again at this time or when something happens.
+    Go(Option<Instant>),
+    /// Stops it, and kills it if it takes longer than this. The watcher is not asked again.
+    StopWithin(Duration),
+}
+
+/// Decides in each round of [`Launcher::watch`] whether the first program goes on.
+pub trait Watcher {
+    fn look(&mut self, launcher: &Launcher, round: &Round) -> Order;
+}
+
+struct Unwatched;
+
+impl Watcher for Unwatched {
+    fn look(&mut self, _: &Launcher, _: &Round) -> Order {
+        Order::Go(None)
+    }
+}
+
+/// How the first program ended.
+#[derive(Clone, Copy, Debug)]
+pub struct Ended {
+    pub wait_status: i32,
+    /// A signal asked the manager to stop.
+    pub stopped: bool,
+}
 
 /// What it takes to change user, limit capabilities and stop programs of another user.
 const OWN_CAPABILITIES: [&str; 4] = ["kill", "setgid", "setuid", "setpcap"];
@@ -60,13 +107,19 @@ const START_TIMEOUT: Duration = Duration::from_secs(10);
 const STOP_SIGNALS: [libc::c_int; 3] = [libc::SIGTERM, libc::SIGINT, libc::SIGQUIT];
 
 /// These mean something to the Agent, and may reach the manager with it or in its place. By default they would end the
-/// manager and leave its programs behind.
-const IGNORED_SIGNALS: [libc::c_int; 3] = [libc::SIGHUP, libc::SIGUSR1, libc::SIGUSR2];
+/// manager and leave its programs behind. SIGHUP also tells a [`Watcher`] to look at the installation again.
+const OTHER_SIGNALS: [libc::c_int; 3] = [libc::SIGHUP, libc::SIGUSR1, libc::SIGUSR2];
 
 impl Launcher {
     /// Takes over the signals of this process. Call it, start() and run() on the same thread, before starting others:
     /// they inherit the blocked signals, and programs are stopped when the thread that started them ends.
     pub fn new(config: Config) -> Result<Self, String> {
+        let signals = Signals::take().map_err(|e| e.to_string())?;
+        Self::with_signals(config, Arc::new(signals))
+    }
+
+    /// For a manager that starts one release after another. The one before must have ended.
+    pub fn with_signals(config: Config, signals: Arc<Signals>) -> Result<Self, String> {
         let available = Available {
             capabilities: CapSet::available().map_err(|e| e.to_string())?,
             ambient: has_ambient_set(),
@@ -88,7 +141,7 @@ impl Launcher {
         close_inherited_on_exec();
         adopt_orphans().map_err(|e| format!("cannot adopt orphans: {e}"))?;
         Ok(Self {
-            signals: receive_signals().map_err(|e| e.to_string())?,
+            signals,
             shared: Shared::new(config, available),
         })
     }
@@ -112,23 +165,73 @@ impl Launcher {
         }
     }
 
+    /// Asks `program` something on the manager's own behalf, and kills it if it has not ended within `limit`. The
+    /// watcher learns how it ended. The request must leave out what the program needs from the manager.
+    pub fn ask(&self, request: &Request, limit: Duration) -> Result<Root, String> {
+        let nothing = || File::options().read(true).write(true).open("/dev/null");
+        let stdio = [nothing(), nothing(), nothing()].map(|file| {
+            file.map(OwnedFd::from)
+                .map_err(|e| format!("/dev/null: {e}"))
+        });
+        let [stdin, stdout, stderr] = stdio;
+        // If it cannot be executed, its exit code tells.
+        let (id, _) = start(&self.shared, request, &[stdin?, stdout?, stderr?], None)?;
+        self.shared.registry().limit(id, limit);
+        Ok(Root(id))
+    }
+
     /// Runs until `root` has exited, by itself or because a signal asked the manager to stop, then stops everything.
-    /// Returns the wait status of `root`. Each round tells `service` that the manager works: it takes the lock the other
-    /// threads use, so one that is stuck with it shows too.
+    /// Returns the wait status of `root`.
     pub fn run(&mut self, root: Root, service: &mut Service) -> io::Result<i32> {
+        let ended = self.watch(root, service, &mut Unwatched)?;
+        Ok(ended.wait_status)
+    }
+
+    /// Like [`Launcher::run`], with a `watcher` that may stop `root` too. Each round tells `service` that the manager
+    /// works: it takes the lock the other threads use, so one that is stuck with it shows too.
+    pub fn watch(
+        &mut self,
+        root: Root,
+        service: &mut Service,
+        watcher: &mut dyn Watcher,
+    ) -> io::Result<Ended> {
         service.ready();
         let mut root_status = None;
         let mut stopping = false;
+        let mut told = false;
         let mut give_up_at = None;
         loop {
-            stopping |= self.drain_signals()?;
-            let deadline = {
+            let seen = self.signals.look()?;
+            stopping |= seen.stop;
+            let mut round = Round {
+                hangup: seen.hangup,
+                exits: Vec::new(),
+            };
+            let closing = {
                 let mut registry = self.shared.registry();
                 for (id, status) in registry.reap()? {
                     if id == root.0 {
                         root_status = Some(status);
                     }
+                    round.exits.push((Root(id), status));
                 }
+                registry.closing
+            };
+            // Without the lock, because it may start programs.
+            let mut look_again = None;
+            if root_status.is_none() && !stopping && !closing {
+                match watcher.look(self, &round) {
+                    Order::Go(at) => look_again = at,
+                    Order::StopWithin(limit) => {
+                        let mut registry = self.shared.registry();
+                        registry.closing = true;
+                        registry.stop(root.0);
+                        registry.limit(root.0, limit);
+                    }
+                }
+            }
+            let deadline = {
+                let mut registry = self.shared.registry();
                 registry.expire(Instant::now());
                 if let Some(status) = root_status {
                     registry.closing = true;
@@ -141,10 +244,14 @@ impl Launcher {
                             crate::log(&format!("{orphans} orphans were killed but do not exit"));
                         }
                         if orphans == 0 || now >= give_up_at {
-                            return Ok(status);
+                            return Ok(Ended {
+                                wait_status: status,
+                                stopped: stopping,
+                            });
                         }
                     }
-                } else if stopping && !registry.closing {
+                } else if stopping && !told {
+                    told = true;
                     service.stopping();
                     // The Agent stops its own plugins, so it goes first and the rest follow once it has gone.
                     registry.closing = true;
@@ -153,30 +260,61 @@ impl Launcher {
                 registry.next_deadline().or(give_up_at)
             };
             let next_sign = service.alive(Instant::now());
-            wait(&self.signals, deadline.into_iter().chain(next_sign).min())?;
+            let next = deadline.into_iter().chain(next_sign).chain(look_again);
+            self.signals.wait(next.min())?;
         }
     }
 
-    /// Returns whether one of them asks to stop.
-    fn drain_signals(&self) -> io::Result<bool> {
-        let mut stop = false;
+    /// Kills what the programs left running, as a service manager does before it starts a service again. Otherwise a
+    /// plugin of the Agent that is gone could go on next to that of the new one.
+    pub fn end_leftovers(&self) -> io::Result<()> {
+        let give_up_at = Instant::now() + KILL_WAIT;
+        loop {
+            let left = {
+                let mut registry = self.shared.registry();
+                registry.reap()?;
+                registry.kill_leftovers(self.shared.config.netdata.uid)
+            };
+            if left == 0 || Instant::now() >= give_up_at {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+impl Signals {
+    /// Blocks the signals the manager handles. Whoever may send one before the manager looks for it finds it blocked.
+    pub fn take() -> io::Result<Self> {
+        receive_signals().map(Self)
+    }
+
+    /// Waits until one arrives or the deadline has passed.
+    pub fn wait(&self, deadline: Option<Instant>) -> io::Result<()> {
+        wait(&self.0, deadline)
+    }
+
+    /// Takes what arrived.
+    pub fn look(&self) -> io::Result<Seen> {
+        let mut seen = Seen::default();
         loop {
             // SAFETY: the buffer is a valid signalfd_siginfo and its size is given.
             let (n, signal) = unsafe {
                 let mut info: libc::signalfd_siginfo = std::mem::zeroed();
                 let size = size_of_val(&info);
                 (
-                    libc::read(self.signals.as_raw_fd(), (&raw mut info).cast(), size),
+                    libc::read(self.0.as_raw_fd(), (&raw mut info).cast(), size),
                     info.ssi_signo,
                 )
             };
             if n > 0 {
-                stop |= STOP_SIGNALS.contains(&(signal as i32));
+                seen.stop |= STOP_SIGNALS.contains(&(signal as i32));
+                seen.hangup |= signal as i32 == libc::SIGHUP;
                 continue;
             }
             let error = io::Error::last_os_error();
             match error.kind() {
-                io::ErrorKind::WouldBlock => return Ok(stop),
+                io::ErrorKind::WouldBlock => return Ok(seen),
                 io::ErrorKind::Interrupted => {}
                 _ => return Err(error),
             }
@@ -225,7 +363,7 @@ fn receive_signals() -> io::Result<OwnedFd> {
         libc::sigemptyset(&mut set);
         for signal in STOP_SIGNALS
             .into_iter()
-            .chain(IGNORED_SIGNALS)
+            .chain(OTHER_SIGNALS)
             .chain([libc::SIGCHLD])
         {
             libc::sigaddset(&mut set, signal);

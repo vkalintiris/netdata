@@ -56,6 +56,12 @@ pub fn configure(dir: &Path, user: &str) -> Result<Config, String> {
     let file = trusted_path(&release.join(POLICY_FILE))?;
     let text = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
     let policy = Policy::from_json(&text).map_err(|e| format!("{}: {e}", file.display()))?;
+    configure_with(policy, &release, user)
+}
+
+/// With a policy that did not come from the files of the release, such as the one that was signed.
+pub fn configure_with(policy: Policy, dir: &Path, user: &str) -> Result<Config, String> {
+    let release = trusted_path(&std::path::absolute(dir).map_err(|e| e.to_string())?)?;
     let (netdata, home) = account(user)?;
     // Variables that are not text cannot be sent in a request either.
     let service_env: Variables = std::env::vars_os()
@@ -141,8 +147,8 @@ fn certificates(service: &Variables, system: &[&str], release: &Path) -> Option<
 /// The ids of a user and its home directory.
 pub fn account(name: &str) -> Result<(Account, String), String> {
     let c_name = CString::new(name).map_err(|e| e.to_string())?;
-    // SAFETY: getpwnam() returns NULL or a record that is valid until the next such call, and no other thread exists
-    // yet. getgrouplist() gets the size of the list it fills.
+    // SAFETY: getpwnam() returns NULL or a record that is valid until the next such call, and no other thread looks
+    // up accounts. getgrouplist() gets the size of the list it fills.
     unsafe {
         let user = libc::getpwnam(c_name.as_ptr());
         if user.is_null() {

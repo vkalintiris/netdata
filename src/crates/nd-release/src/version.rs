@@ -29,6 +29,10 @@ pub struct Version {
 pub struct BadVersion(String);
 
 impl Version {
+    pub fn major(&self) -> u32 {
+        self.major
+    }
+
     pub fn channel(&self) -> Channel {
         if self.nightly {
             Channel::Nightly

@@ -1,0 +1,238 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The signed releases of the tests.
+
+use super::HOME;
+use nd_release::builder::{Builder, export, sign};
+use nd_release::document::{Component, Document, FORMAT, Install, Probe, TYPE};
+use nd_release::{Platform, Version};
+use pgp::composed::{KeyType, SecretKeyParamsBuilder, SignedSecretKey};
+use pgp::types::KeyDetails;
+use serde_json::value::RawValue;
+use std::collections::BTreeSet;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+const POLICY: &str =
+    r#"{"programs":{"netdata":{"path":"usr/sbin/netdata","user":"netdata","max_args":9}}}"#;
+
+/// What it does stands in a file of its release, or in one of the test that counts for all releases.
+const AGENT: &str = r#"#!/bin/sh
+root=${0%/usr/sbin/netdata}
+name=$(cat "$root/name")
+home=/opt/t/agent
+log() { echo "$1 $name $2" >> "$home/log"; }
+state() { echo "$1" > "$home/state.new"; mv "$home/state.new" "$home/state"; }
+old=$(cat "$home/pid" 2>/dev/null)
+if [ -n "$old" ] && [ "$old" != $$ ] && kill -0 "$old" 2>/dev/null; then log overlap; fi
+state none
+echo $$ > "$home/pid"
+log start "$*"
+trap 'log stop; state none; exit 0' TERM
+nap() { sleep "$1" & wait $!; }
+case $(cat /opt/t/behaviour 2>/dev/null || cat "$root/behaviour") in
+  good) state ready ;;
+  dies) nap 0.1; log dies; exit 3 ;;
+  crashes) state ready; nap 0.3; log dies; kill -9 $$ ;;
+  mute) ;;
+  hangs) state hangs ;;
+  loads) state loading ;;
+  slow) state loading; nap 1; state ready ;;
+  stubborn) state ready; trap '' TERM ;;
+  leaves) state ready; nap 0.5; log leaves; state none; exit 0 ;;
+  litters) setsid sleep 4321 & nap 0.2; exit 3 ;;
+  accident)
+    if [ -e "$home/accident" ]; then state ready; else touch "$home/accident"; exit 7; fi ;;
+esac
+while :; do nap 0.2; done
+"#;
+
+const CLI: &str = r#"#!/bin/sh
+[ "$*" = ping ] || exit 9
+# The dead do not answer.
+kill -0 "$(cat /opt/t/agent/pid)" 2>/dev/null || exit 255
+case $(cat /opt/t/agent/state) in
+  ready) exit 0 ;;
+  loading) exit 1 ;;
+  hangs) sleep 100 ;;
+esac
+exit 255
+"#;
+
+pub struct Spec {
+    /// Its layout is in the directory with this name.
+    pub name: &'static str,
+    pub version: &'static str,
+    pub created: u64,
+    pub behaviour: &'static str,
+    pub oldest_rollback: &'static str,
+    pub minimum_manager: &'static str,
+    pub policy: &'static str,
+    /// The one in its files.
+    pub other_policy: Option<&'static str>,
+    pub extra: &'static [&'static str],
+}
+
+const fn spec(name: &'static str, version: &'static str, behaviour: &'static str) -> Spec {
+    Spec {
+        name,
+        version,
+        created: 1_798_000_000,
+        behaviour,
+        oldest_rollback: "v2.13.0",
+        minimum_manager: "v2.14.0",
+        policy: POLICY,
+        other_policy: None,
+        extra: &["apps", "gpu", "manual"],
+    }
+}
+
+const SPECS: &[Spec] = &[
+    spec("old", "v2.13.0", "good"),
+    spec("r1", "v2.14.0", "good"),
+    spec("r2", "v2.14.1", "good"),
+    spec("r3", "v2.14.2", "good"),
+    spec("dies", "v2.14.1", "dies"),
+    Spec {
+        created: 1_798_000_001,
+        ..spec("repaired", "v2.14.1", "good")
+    },
+    spec("crashes", "v2.14.1", "crashes"),
+    spec("litters", "v2.14.1", "litters"),
+    spec("mute", "v2.14.1", "mute"),
+    spec("hangs", "v2.14.1", "hangs"),
+    spec("loads", "v2.14.1", "loads"),
+    spec("slow", "v2.14.1", "slow"),
+    spec("stubborn", "v2.14.1", "stubborn"),
+    spec("leaves", "v2.14.1", "leaves"),
+    spec("accident", "v2.14.1", "accident"),
+    spec("bad", "v2.14.3", "dies"),
+    spec("major", "v3.0.0", "good"),
+    spec("nightly", "v2.14.0-5-nightly", "good"),
+    Spec {
+        oldest_rollback: "v2.14.1",
+        ..spec("floor", "v2.14.2", "good")
+    },
+    Spec {
+        minimum_manager: "v2.14.3",
+        ..spec("later", "v2.14.3", "good")
+    },
+    Spec {
+        policy: r#"{"programs":{"netdata":{"path":"usr/sbin/netdata","user":"netdata","wings":2}}}"#,
+        ..spec("strange", "v2.14.1", "good")
+    },
+    Spec {
+        other_policy: Some(r#"{"programs":{}}"#),
+        ..spec("faulty", "v2.14.1", "good")
+    },
+    Spec {
+        extra: &["gpu", "manual", "fresh"],
+        ..spec("others", "v2.14.1", "good")
+    },
+];
+
+pub fn layout(name: &str) -> String {
+    format!("{HOME}/releases/{name}")
+}
+
+pub fn tar(name: &str) -> String {
+    format!("{HOME}/releases/{name}.tar")
+}
+
+pub fn make() {
+    let key = SecretKeyParamsBuilder::default()
+        .key_type(KeyType::Rsa(2048))
+        .can_sign(true)
+        .primary_user_id("Test <test@example.com>".into())
+        .build()
+        .unwrap()
+        .generate(&mut rand::rng())
+        .unwrap();
+    let public = key.to_public_key();
+    let home = Path::new(HOME);
+    fs::write(
+        home.join("fingerprint"),
+        public.primary_key.fingerprint().to_string(),
+    )
+    .unwrap();
+    let armored = public.to_armored_string(Default::default()).unwrap();
+    fs::write(home.join("key"), armored).unwrap();
+    for spec in SPECS {
+        build(spec, &key);
+    }
+    export(Path::new(&layout("r2")), Path::new(&tar("r2"))).unwrap();
+}
+
+fn write(path: PathBuf, content: &str, mode: u32) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, content).unwrap();
+    fs::set_permissions(&path, PermissionsExt::from_mode(mode)).unwrap();
+}
+
+fn build(spec: &Spec, key: &SignedSecretKey) {
+    let platform = Platform::of_this_system().remove(0);
+    let path = PathBuf::from(layout(spec.name));
+    let mut builder = Builder::new(&path).unwrap();
+    let trees = path.with_extension("trees");
+    let version: Version = spec.version.parse().unwrap();
+
+    let tree = trees.join("agent");
+    write(tree.join("usr/sbin/netdata"), AGENT, 0o755);
+    write(tree.join("usr/sbin/netdatacli"), CLI, 0o755);
+    write(tree.join("name"), spec.name, 0o644);
+    write(tree.join("behaviour"), spec.behaviour, 0o644);
+    let policy = spec.other_policy.unwrap_or(spec.policy);
+    write(
+        tree.join("usr/lib/netdata/nd-manager/policy.json"),
+        policy,
+        0o644,
+    );
+    let mut component = |name: &str, install: Install, requires: &[&str], tree: &Path| {
+        let artifact = builder.component(name, &platform, tree).unwrap();
+        let component = Component {
+            description: format!("the {name} of the test"),
+            install,
+            requires: requires.iter().map(|r| r.to_string()).collect(),
+            replaces: BTreeSet::new(),
+            platforms: [(platform.clone(), artifact)].into(),
+        };
+        (name.to_owned(), component)
+    };
+    let mut components = vec![component("agent", Install::Required, &[], &tree)];
+    for name in spec.extra {
+        let tree = trees.join(name);
+        // All the same but for some, so that releases share archives.
+        write(tree.join("usr/lib/netdata").join(name), name, 0o644);
+        let (install, requires): (_, &[&str]) = match *name {
+            "gpu" => (
+                Install::Detected(vec![Probe::Path(format!("{HOME}/gpu"))]),
+                &[],
+            ),
+            "manual" if spec.extra.contains(&"apps") => (Install::Manual, &["apps"]),
+            "manual" => (Install::Manual, &[]),
+            _ => (Install::Default, &[]),
+        };
+        components.push(component(name, install, requires, &tree));
+    }
+    let document = Document {
+        r#type: TYPE.into(),
+        format: FORMAT,
+        version,
+        channel: version.channel(),
+        created: spec.created,
+        oldest_rollback: spec.oldest_rollback.parse().unwrap(),
+        minimum_manager: spec.minimum_manager.parse().unwrap(),
+        components: components.into_iter().collect(),
+        retired: ["apps"]
+            .iter()
+            .filter(|name| !spec.extra.contains(name))
+            .map(|name| (name.to_string(), "Use 'fresh'.".to_owned()))
+            .collect(),
+        policy: RawValue::from_string(spec.policy.into()).unwrap(),
+        annotations: Default::default(),
+    };
+    builder
+        .finish(&document, |data| sign(key, data))
+        .unwrap_or_else(|e| panic!("{}: {e}", spec.name));
+}

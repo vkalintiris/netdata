@@ -1,0 +1,294 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The command line.
+
+use crate::commands::{Commands, FAILED, Failure, USAGE};
+use crate::files::Places;
+use crate::installation::Installation;
+use crate::package::Package;
+use crate::run;
+use nd_release::Version;
+use std::path::PathBuf;
+
+const HELP: &str = "\
+Installs, updates and runs the Netdata Agent.
+
+usage: nd-manager COMMAND
+
+  status [--json]                What runs, what is installed, and whether something needs attention
+  update --from PATH             Installs the release in PATH, an OCI layout: a directory or a tar file
+      --accept-major             ... also if it is a new major version
+      --accept-held              ... also if this system left it before
+  rollback [VERSION] [--from PATH]
+                                 Returns to the release before, or to VERSION
+  add NAME... [--from PATH]      Installs more components of the active release
+  remove NAME...                 Removes components
+  verify                         Finds files of the active release that were changed
+  repair                         Makes a damaged installation usable again
+  check                          Looks for a newer release
+
+  run [--user NAME] [ARGUMENT OF THE AGENT]...
+                                 The service: runs the active release
+  --release DIR [--user NAME] [ARGUMENT OF THE AGENT]...
+                                 Runs the release in DIR, without updates
+
+Exit codes:
+  0  Done, or there was nothing to do
+  1  It failed, or 'verify' found changes
+  2  The command line is wrong
+  3  A rule forbids it. The message says which one, and what to do
+  4  The new release failed, and the one before is active again
+  5  The new release is active, but its Agent does not answer, or not yet
+  6  Another process is changing the installation: try again later
+'run' and '--release' end with the exit code of the Agent, or 128 and the number of the signal that ended it.
+";
+
+#[derive(Debug, PartialEq)]
+enum Command {
+    Help,
+    Check,
+    Status {
+        json: bool,
+    },
+    Update {
+        from: Option<PathBuf>,
+        accept_major: bool,
+        accept_held: bool,
+    },
+    Rollback {
+        version: Option<Version>,
+        from: Option<PathBuf>,
+    },
+    Add {
+        names: Vec<String>,
+        from: Option<PathBuf>,
+    },
+    Remove {
+        names: Vec<String>,
+        from: Option<PathBuf>,
+    },
+    Verify,
+    Repair,
+    Run {
+        user: String,
+        agent: Vec<String>,
+    },
+}
+
+/// Runs one command. Returns the exit code.
+pub fn main(package: Result<Package, String>, args: impl Iterator<Item = String>) -> i32 {
+    match parse(args).and_then(|command| execute(package, command)) {
+        Ok(code) => code,
+        Err(failure) => {
+            crate::log(&failure.message);
+            failure.code
+        }
+    }
+}
+
+fn execute(package: Result<Package, String>, command: Command) -> Result<i32, Failure> {
+    if command == Command::Help {
+        use std::io::Write;
+        let _ = std::io::stdout().write_all(HELP.as_bytes());
+        return Ok(0);
+    }
+    let failed = |message| Failure {
+        code: FAILED,
+        message,
+    };
+    let package = package.map_err(failed)?;
+    let places = Places::of_this_system();
+    let root = || Commands::as_root(&package, &places);
+    match command {
+        Command::Help => {}
+        Command::Check => {
+            return Err(failed(
+                "this version cannot look for releases yet: 'nd-manager update --from PATH' installs one from a file"
+                    .into(),
+            ));
+        }
+        Command::Status { json } => Commands::new(&package, places).status(json)?,
+        Command::Update {
+            from,
+            accept_major,
+            accept_held,
+        } => root()?.update(from.as_deref(), accept_major, accept_held)?,
+        Command::Rollback { version, from } => root()?.rollback(version, from.as_deref())?,
+        Command::Add { names, from } => root()?.add(&names, from.as_deref())?,
+        Command::Remove { names, from } => root()?.remove(&names, from.as_deref())?,
+        Command::Verify => root()?.verify()?,
+        Command::Repair => root()?.repair()?,
+        Command::Run { user, agent } => {
+            let installation = Installation {
+                package: &package,
+                places,
+            };
+            return run::run(installation, run::Options { user, agent }).map_err(failed);
+        }
+    }
+    Ok(0)
+}
+
+fn parse(args: impl Iterator<Item = String>) -> Result<Command, Failure> {
+    let usage = |problem: String| Failure {
+        code: USAGE,
+        message: format!("{problem}: see 'nd-manager help'"),
+    };
+    let mut args = args.peekable();
+    let Some(name) = args.next() else {
+        return Err(usage("no command".into()));
+    };
+    if name == "run" {
+        let mut user = "netdata".to_owned();
+        while args.peek().is_some_and(|arg| arg == "--user") {
+            args.next();
+            user = args
+                .next()
+                .ok_or_else(|| usage("--user needs a name".into()))?;
+        }
+        return Ok(Command::Run {
+            user,
+            agent: args.collect(),
+        });
+    }
+
+    let mut from = None;
+    let mut flags = Vec::new();
+    let mut names = Vec::new();
+    let allowed: &[&str] = match name.as_str() {
+        "status" => &["--json"],
+        "update" => &["--from", "--accept-major", "--accept-held"],
+        "rollback" | "add" | "remove" => &["--from"],
+        _ => &[],
+    };
+    while let Some(arg) = args.next() {
+        if !arg.starts_with('-') {
+            names.push(arg);
+        } else if !allowed.contains(&arg.as_str()) {
+            return Err(usage(format!("'{name}' does not know '{arg}'")));
+        } else if arg == "--from" {
+            let path = args.next().filter(|path| !path.is_empty());
+            from = Some(PathBuf::from(
+                path.ok_or_else(|| usage("--from needs a path".into()))?,
+            ));
+        } else {
+            flags.push(arg);
+        }
+    }
+    let has = |flag: &str| flags.iter().any(|f| f == flag);
+    let most = match name.as_str() {
+        "rollback" => 1,
+        "add" | "remove" => usize::MAX,
+        _ => 0,
+    };
+    if let Some(extra) = names.get(most) {
+        return Err(usage(format!("'{name}' does not know '{extra}'")));
+    }
+    Ok(match name.as_str() {
+        "help" | "--help" | "-h" => Command::Help,
+        "check" => Command::Check,
+        "status" => Command::Status {
+            json: has("--json"),
+        },
+        "update" => Command::Update {
+            from,
+            accept_major: has("--accept-major"),
+            accept_held: has("--accept-held"),
+        },
+        "rollback" => {
+            let version = names.first().map(|v| v.parse());
+            Command::Rollback {
+                version: version.transpose().map_err(|e| usage(format!("{e}")))?,
+                from,
+            }
+        }
+        "add" | "remove" if names.is_empty() => {
+            return Err(usage(format!("'{name}' needs the name of a component")));
+        }
+        "add" => Command::Add { names, from },
+        "remove" => Command::Remove { names, from },
+        "verify" => Command::Verify,
+        "repair" => Command::Repair,
+        _ => return Err(usage(format!("there is no command '{name}'"))),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parsed(line: &str) -> Result<Command, String> {
+        let args = line.split(' ').filter(|a| !a.is_empty()).map(String::from);
+        parse(args).map_err(|failure| {
+            assert_eq!(failure.code, USAGE);
+            failure.message
+        })
+    }
+
+    #[test]
+    fn commands_are_understood() {
+        let names = |list: &[&str]| list.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        for (line, expected) in [
+            ("status --json", Command::Status { json: true }),
+            (
+                "update --accept-major --from /x",
+                Command::Update {
+                    from: Some("/x".into()),
+                    accept_major: true,
+                    accept_held: false,
+                },
+            ),
+            (
+                "rollback",
+                Command::Rollback {
+                    version: None,
+                    from: None,
+                },
+            ),
+            (
+                "rollback v2.14.0 --from x.tar",
+                Command::Rollback {
+                    version: "v2.14.0".parse().ok(),
+                    from: Some("x.tar".into()),
+                },
+            ),
+            (
+                "add go apps",
+                Command::Add {
+                    names: names(&["go", "apps"]),
+                    from: None,
+                },
+            ),
+            // All that follows is for the Agent, which has a --user of its own.
+            (
+                "run --user nd -D --user x status",
+                Command::Run {
+                    user: "nd".into(),
+                    agent: names(&["-D", "--user", "x", "status"]),
+                },
+            ),
+        ] {
+            assert_eq!(parsed(line), Ok(expected), "{line}");
+        }
+    }
+
+    #[test]
+    fn mistakes_are_named() {
+        for (line, problem) in [
+            ("", "no command"),
+            ("upgrade", "no command 'upgrade'"),
+            ("status --yaml", "does not know '--yaml'"),
+            ("status now", "does not know 'now'"),
+            ("update /x", "does not know '/x'"),
+            ("update --from", "needs a path"),
+            ("rollback 2.14.0", "is not a version"),
+            ("rollback v2.14.0 v2.13.0", "does not know 'v2.13.0'"),
+            ("remove --from x", "needs the name"),
+            ("verify --accept-major", "does not know '--accept-major'"),
+            ("run --user", "needs a name"),
+        ] {
+            let error = parsed(line).unwrap_err();
+            assert!(error.contains(problem), "{line}: {error}");
+        }
+    }
+}

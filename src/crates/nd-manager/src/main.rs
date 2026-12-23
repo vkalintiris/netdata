@@ -7,18 +7,14 @@ fn main() {}
 
 #[cfg(target_os = "linux")]
 fn main() {
-    std::process::exit(match linux::run() {
-        Ok(code) => code,
-        Err(e) => {
-            nd_manager::log(&e);
-            1
-        }
-    });
+    std::process::exit(linux::main());
 }
 
 #[cfg(target_os = "linux")]
 mod linux {
+    use nd_manager::cli;
     use nd_manager::launcher::Launcher;
+    use nd_manager::package::Package;
     use nd_manager::proto::Request;
     use nd_manager::service::Service;
     use nd_manager::setup::{configure, exit_code, prepare_process};
@@ -30,8 +26,21 @@ mod linux {
     const USAGE: &str = "usage: nd-manager --release DIR [--user NAME] [ARGUMENT OF THE AGENT]...";
     const AGENT: &str = "netdata";
 
-    pub fn run() -> Result<i32, String> {
-        let options = Options::parse(std::env::args().skip(1))?;
+    pub fn main() -> i32 {
+        let args = || std::env::args().skip(1);
+        // Without a store and its updates: one release, which stays until the service stops.
+        let has_command = args().next().is_none_or(|arg| !arg.starts_with("--"));
+        if !has_command && args().any(|arg| arg == "--release") {
+            return run(args()).unwrap_or_else(|e| {
+                nd_manager::log(&e);
+                1
+            });
+        }
+        cli::main(Package::this(), args())
+    }
+
+    fn run(args: impl Iterator<Item = String>) -> Result<i32, String> {
+        let options = Options::parse(args)?;
         let config = configure(&options.release, &options.user)?;
         prepare_process().map_err(|e| e.to_string())?;
         state::prepare(&config.env, &config.netdata);
