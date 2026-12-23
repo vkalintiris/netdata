@@ -24,6 +24,8 @@ use std::time::{Duration, Instant};
 
 #[path = "privileged/hostile.rs"]
 mod hostile;
+#[path = "privileged/own_user.rs"]
+mod own_user;
 #[path = "privileged/programs.rs"]
 mod programs;
 #[path = "privileged/state.rs"]
@@ -88,10 +90,16 @@ fn driver(mode: &str) {
     if mode == "killed" {
         return killed_manager();
     }
+    if mode == "own-user-manager" {
+        return own_user::manager();
+    }
     let me = format!("{HOME}/privileged");
     install(&me);
-    if mode == "state" {
-        return state::directories();
+    match mode {
+        "state" => return state::directories(),
+        "files" => return state::files(),
+        "own-user" => return own_user::driver(),
+        _ => {}
     }
     let mut other_user = std::process::Command::new(&me)
         .arg("sleep")
@@ -121,6 +129,7 @@ fn driver(mode: &str) {
         policy: Policy::from_json(&policy()).unwrap(),
         release: "/".into(),
         netdata: account(ACCOUNT).unwrap().0,
+        own_user: None,
         env: BTreeMap::from([
             ("PATH".into(), "/usr/sbin:/usr/bin:/sbin:/bin".into()),
             ("NETDATA_FIXED".into(), "manager".into()),
@@ -278,6 +287,8 @@ fn policy() -> String {
         r#""rootlink": {"path":"opt/chain/rootlink","user":"netdata","max_args":2}"#.into(),
         r#""program": {"path":"opt/writable/program","user":"root"}"#.into(),
         r#""missing": {"path":"opt/missing","user":"root"}"#.into(),
+        // Of a component that is not installed.
+        r#""absent": {"path":"opt/absent","user":"netdata","capabilities":["sys_module"]}"#.into(),
         entry(
             "apps.plugin",
             r#""user":"netdata","capabilities":["dac_read_search","sys_ptrace"]"#,
@@ -306,8 +317,13 @@ fn killed_manager() {
 
 /// A process that was killed takes a moment to go.
 fn assert_nothing_left() {
+    assert_nothing_left_of(UID, 0);
+}
+
+/// But for as many processes as there were `before`.
+fn assert_nothing_left_of(uid: u32, before: usize) {
     let began = Instant::now();
-    while processes_of_netdata() > 0 {
+    while processes_of(uid) > before {
         assert!(
             began.elapsed() < Duration::from_secs(2),
             "programs are left"
@@ -317,11 +333,15 @@ fn assert_nothing_left() {
 }
 
 fn processes_of_netdata() -> usize {
+    processes_of(UID)
+}
+
+fn processes_of(uid: u32) -> usize {
     let entries = fs::read_dir("/proc").unwrap().flatten();
     let processes = entries.filter(|e| e.file_name().to_str().unwrap().parse::<u32>().is_ok());
     processes
         .filter_map(|e| fs::read_to_string(e.path().join("status")).ok())
-        .filter(|s| s.contains("\nUid:") && field(s, "Uid").starts_with(&UID.to_string()))
+        .filter(|s| s.contains("\nUid:") && field(s, "Uid").starts_with(&uid.to_string()))
         .filter(|s| !field(s, "State").starts_with('Z'))
         .count()
 }
@@ -346,6 +366,7 @@ fn agent(mode: Option<&str>) {
             println!("ready");
             std::thread::sleep(Duration::from_secs(600));
         }
+        Some("own-user") => own_user::agent(&channel),
         Some("slow") => stopping::slow_agent(),
         Some("traced") => stopping::agent_with_traced_program(&channel),
         Some("old-kernel") => {

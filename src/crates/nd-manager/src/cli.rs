@@ -8,6 +8,8 @@ use crate::installation::Installation;
 use crate::migrate::migrate;
 use crate::package::Package;
 use crate::run;
+use crate::setup::account;
+use crate::state::take_over_files;
 use nd_release::Version;
 use std::path::PathBuf;
 
@@ -50,9 +52,22 @@ Exit codes:
 'run' and '--release' end with the exit code of the Agent, or 128 and the number of the signal that ended it.
 ";
 
+/// Next to the configuration, in a container image: it has one release, and no store.
+const IMAGE: &str = "image";
+
+const NOT_IN_AN_IMAGE: &str = "\
+this is a container image, and it always runs the release that it was built with. To get another version or other components, \
+create the container again from another image, such as after 'docker pull'. Volumes keep the metrics and the configuration";
+
 #[derive(Debug, PartialEq)]
 enum Command {
     Help,
+    /// Only for the entry point of a container image.
+    TakeOverFiles {
+        user: String,
+        /// Whose files are taken over too, besides those of root.
+        former: Option<String>,
+    },
     Check,
     Status {
         json: bool,
@@ -103,11 +118,19 @@ fn execute(package: Result<Package, String>, command: Command) -> Result<i32, Fa
         let _ = std::io::stdout().write_all(HELP.as_bytes());
         return Ok(0);
     }
-    let package = package.map_err(Failure::failed)?;
+    if let Command::TakeOverFiles { user, former } = &command {
+        let (user, _) = account(user).map_err(Failure::failed)?;
+        let former = former.as_deref().map(account).transpose();
+        let former = former.map_err(Failure::failed)?;
+        take_over_files(&user, former.map(|(former, _)| former.uid));
+        return Ok(0);
+    }
     let places = Places::of_this_system();
+    refuse_in_image(&places)?;
+    let package = package.map_err(Failure::failed)?;
     let root = || Commands::as_root(&package, &places);
     match command {
-        Command::Help => {}
+        Command::Help | Command::TakeOverFiles { .. } => {}
         Command::Check => root()?.check()?,
         Command::Status { json } => Commands::new(&package, places).status(json)?,
         Command::Update {
@@ -129,6 +152,13 @@ fn execute(package: Result<Package, String>, command: Command) -> Result<i32, Fa
         }
     }
     Ok(0)
+}
+
+fn refuse_in_image(places: &Places) -> Result<(), Failure> {
+    if places.config.join(IMAGE).exists() {
+        return Err(Failure::refused(NOT_IN_AN_IMAGE));
+    }
+    Ok(())
 }
 
 fn parse(args: impl Iterator<Item = String>) -> Result<Command, Failure> {
@@ -176,6 +206,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Command, Failure> {
     let has = |flag: &str| flags.iter().any(|f| f == flag);
     let most = match name.as_str() {
         "rollback" => 1,
+        "take-over-files" => 2,
         "add" | "remove" => usize::MAX,
         _ => 0,
     };
@@ -215,6 +246,13 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Command, Failure> {
         "verify" => Command::Verify,
         "repair" => Command::Repair { from },
         "migrate" => Command::Migrate,
+        "take-over-files" => {
+            let mut names = names.into_iter();
+            Command::TakeOverFiles {
+                user: names.next().ok_or_else(|| usage("no user".into()))?,
+                former: names.next(),
+            }
+        }
         _ => return Err(usage(format!("there is no command '{name}'"))),
     })
 }
@@ -278,6 +316,20 @@ mod tests {
             ),
             ("migrate", Command::Migrate),
             (
+                "take-over-files nd",
+                Command::TakeOverFiles {
+                    user: "nd".into(),
+                    former: None,
+                },
+            ),
+            (
+                "take-over-files nd old",
+                Command::TakeOverFiles {
+                    user: "nd".into(),
+                    former: Some("old".into()),
+                },
+            ),
+            (
                 "run -D",
                 Command::Run {
                     user: None,
@@ -295,6 +347,24 @@ mod tests {
         ] {
             assert_eq!(parsed(line), Ok(expected), "{line}");
         }
+    }
+
+    #[test]
+    fn an_image_has_no_store() {
+        let config = std::env::temp_dir().join(format!("nd-image-{}", std::process::id()));
+        let places = Places {
+            config: config.clone(),
+            state: "/none".into(),
+            run: "/none".into(),
+        };
+        assert!(refuse_in_image(&places).is_ok());
+        std::fs::create_dir(&config).unwrap();
+        assert!(refuse_in_image(&places).is_ok());
+        std::fs::write(config.join(IMAGE), "").unwrap();
+        let failure = refuse_in_image(&places).unwrap_err();
+        assert_eq!(failure.code, crate::commands::REFUSED);
+        assert!(failure.message.contains("docker pull"));
+        std::fs::remove_dir_all(&config).unwrap();
     }
 
     #[test]

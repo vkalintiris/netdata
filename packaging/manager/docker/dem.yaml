@@ -1,0 +1,20 @@
+# The components of the image. 'netflow' brings 'ip-intel-data' along.
+components:
+  - apps
+  - chartsd
+  - dashboard
+  - debugfs
+  - dem
+  - go
+  - ha
+  - ipmi
+  - netflow
+  - network-viewer
+  - otel
+  - otelcol
+  - perf
+  - pythond
+  - scripts
+  - slabinfo
+  - systemd-journal
+  - wmi

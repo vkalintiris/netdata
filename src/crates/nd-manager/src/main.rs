@@ -25,7 +25,7 @@ mod linux {
     use nd_manager::package::Package;
     use nd_manager::proto::Request;
     use nd_manager::service::Service;
-    use nd_manager::setup::{configure, exit_code, prepare_process};
+    use nd_manager::setup::{become_user, configure, exit_code, is_root, prepare_process};
     use nd_manager::state;
     use std::collections::BTreeMap;
     use std::os::fd::AsFd;
@@ -52,6 +52,12 @@ mod linux {
         let config = configure(&options.release, &options.user)?;
         prepare_process().map_err(|e| e.to_string())?;
         state::prepare(&config.env, &config.netdata);
+        if let Some(lacks) = config.own_user {
+            if is_root() {
+                become_user(&config.netdata, lacks)?;
+            }
+            state::check_access(&config.env);
+        }
         let mut service = Service::from_env(|name| std::env::var_os(name))
             .map_err(|e| format!("cannot reach the service manager: {e}"))?;
         let stdio = [

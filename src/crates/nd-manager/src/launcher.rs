@@ -6,7 +6,7 @@
 
 use crate::caps::{CapSet, has_ambient_set};
 use crate::orphans::{adopt_orphans, children};
-use crate::policy::{Available, Policy, Program};
+use crate::policy::{Available, Policy, Program, RunAs};
 use crate::proto::Request;
 use crate::registry::{Id, KILL_WAIT, Shared, WAKE_SIGNAL};
 use crate::service::Service;
@@ -32,6 +32,9 @@ pub struct Config {
     /// The directory the paths of the policy are relative to.
     pub release: PathBuf,
     pub netdata: Account,
+    /// Set if everything runs as the user of this process, which is not root, because it lacks these capabilities. Only
+    /// for a release without a store: the service of a system must not lose its privileges unnoticed.
+    pub own_user: Option<CapSet>,
     /// The environment every program starts with.
     pub env: BTreeMap<String, String>,
     /// The environment of the service, for the programs whose policy entry asks for it.
@@ -116,6 +119,12 @@ const STOP_SIGNALS: [libc::c_int; 3] = [libc::SIGTERM, libc::SIGINT, libc::SIGQU
 /// manager and leave its programs behind. SIGHUP also tells a [`Watcher`] to look at the installation again.
 const OTHER_SIGNALS: [libc::c_int; 3] = [libc::SIGHUP, libc::SIGUSR1, libc::SIGUSR2];
 
+/// What this process lacks to run programs as other users.
+pub fn missing_capabilities() -> Result<CapSet, String> {
+    let available = CapSet::available().map_err(|e| e.to_string())?;
+    Ok(CapSet::from_names(&OWN_CAPABILITIES)?.difference(available))
+}
+
 impl Launcher {
     /// Takes over the signals of this process. Call it, start() and run() on the same thread, before starting others:
     /// they inherit the blocked signals, and programs are stopped when the thread that started them ends.
@@ -135,18 +144,21 @@ impl Launcher {
             capabilities: CapSet::available().map_err(|e| e.to_string())?,
             ambient: has_ambient_set(),
         };
-        let missing = CapSet::from_names(&OWN_CAPABILITIES)?.difference(available.capabilities);
-        if !missing.is_empty() {
+        let missing = missing_capabilities()?;
+        if let Some(lacks) = config.own_user {
+            crate::log(&own_user_warning(&config, &available, lacks));
+        } else if !missing.is_empty() {
             return Err(format!("the manager needs these capabilities: {missing}"));
-        }
-        if !available.ambient {
-            crate::log(
-                "this kernel gives capabilities only to root (Linux 4.3 can do more): other programs run without them, or not at all",
-            );
-        }
-        for (name, program) in &config.policy.programs {
-            if let Some(limits) = limits(program, available.to(program.user)) {
-                crate::log(&format!("'{name}' {limits}"));
+        } else {
+            if !available.ambient {
+                crate::log(
+                    "this kernel gives capabilities only to root (Linux 4.3 can do more): other programs run without them, or not at all",
+                );
+            }
+            for (name, program) in installed(&config) {
+                if let Some(limits) = limits(program, available.to(program.user)) {
+                    crate::log(&format!("'{name}' {limits}"));
+                }
             }
         }
         close_inherited_on_exec();
@@ -340,6 +352,30 @@ impl Signals {
             }
         }
     }
+}
+
+/// The policy also names programs of components that this system does not have.
+fn installed(config: &Config) -> impl Iterator<Item = (&String, &Program)> {
+    let programs = config.policy.programs.iter();
+    programs.filter(|(_, program)| config.release.join(&program.path).exists())
+}
+
+/// What the administrator should know if everything runs as the user of the manager.
+fn own_user_warning(config: &Config, available: &Available, lacks: CapSet) -> String {
+    let refused: Vec<&str> = installed(config)
+        .filter(|(_, program)| {
+            program.user == RunAs::Setuid || program.granted(available.to(program.user)).is_err()
+        })
+        .map(|(name, _)| name.as_str())
+        .collect();
+    let mut text = format!(
+        "WARNING: it lacks these capabilities: {lacks}. So the Agent and all plugins run as the user with the number {}, without privileges, and see less of the system and of the processes of others",
+        config.netdata.uid
+    );
+    if !refused.is_empty() {
+        text += &format!(". These cannot start: {}", refused.join(", "));
+    }
+    text
 }
 
 /// What the administrator should know about a program that cannot get all it is meant to.

@@ -1,0 +1,61 @@
+# The Docker image with nd-manager
+
+This directory builds the Docker image of Netdata from a signed release. `nd-manager` starts the Agent and its plugins in the
+container. The published image comes from `packaging/docker/`, until this one replaces it.
+
+## Build
+
+You need two things:
+
+- the programs: `packaging/manager/make-programs.sh PROGRAMS VERSION`, with the version of the release
+- the release, as an OCI layout: see `packaging/oci/README.md`
+
+Then run:
+
+```sh
+packaging/manager/docker/make-image.sh PROGRAMS RELEASE TAG
+```
+
+During the build, `nd-manager` checks the signature of the release and the digest of each file. The build stops if something is
+wrong. For a release that is signed with another key, such as in a test, `tests/test-manager.sh` makes an `nd-manager` that
+trusts that key.
+
+There are two variants. They have different components, see `regular.yaml` and `dem.yaml`:
+
+| Target | Contents |
+|---|---|
+| `regular` | The components of the published image |
+| `dem` | Also digital experience monitoring, with its browser |
+
+The target `dem` needs the browser runtime of the same release, in the directory that `packaging/docker/Dockerfile` also uses:
+
+```sh
+packaging/manager/docker/make-image.sh PROGRAMS RELEASE TAG dem --build-context dem-inputs=DIR
+```
+
+## Differences from the published image
+
+You use the image as described in `packaging/docker/README.md`. These points are different:
+
+- **Users.** Only `nd-manager` runs as root. The Agent and the plugins run as the user `netdata`, and each plugin gets only the
+  capabilities that it needs. No file of Netdata has setuid or a capability.
+- **`DOCKER_USR=root`** does not work any more. The Agent then runs as `netdata`, and the log has a warning.
+- **`--user`** works with each number, if the group is 0 or if this user can write to the volumes. The Agent and all plugins then
+  run as this user, without privileges. They see less than with the default user, and some plugins do not start. The log names them.
+- **Few capabilities.** With `--cap-drop ALL`, add at least `SETUID` and `SETGID`, or use `--user`. If `KILL` or `SETPCAP` is
+  missing, all programs run without privileges, as with `--user`.
+- **Files in volumes.** Some plugins of earlier images wrote files as root. When the container starts, these files in the state,
+  cache and log directories get the user of the Agent as their owner. Links, files with more than one name, and other mounted
+  file systems stay as they are.
+- **Updates.** Pull a new image and create the container again. In the image, commands such as `nd-manager update` do nothing.
+- **`--pids-limit`.** Use 500 or more. Below 200, the Agent does not start reliably.
+
+## Tests
+
+```sh
+packaging/manager/docker/tests/run-build.sh PROGRAMS RELEASE OTHER_PROGRAMS
+OLD_IMAGE=netdata/netdata:stable packaging/manager/docker/tests/run-image.sh TAG
+```
+
+`run-image.sh` takes the names of cases as further arguments. No container of these tests has a network or can load eBPF
+programs.

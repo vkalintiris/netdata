@@ -2,7 +2,8 @@
 
 //! What the manager needs to know about the system before it can start anything.
 
-use crate::launcher::{Account, Config};
+use crate::caps::CapSet;
+use crate::launcher::{Account, Config, missing_capabilities};
 use crate::policy::Policy;
 use crate::start::trusted_path;
 use crate::sys::check;
@@ -49,20 +50,47 @@ const SYSTEM_CERTIFICATES: [&str; 6] = [
 
 const RELEASE_CERTIFICATES: &str = "usr/share/netdata/ssl/ca-certificates.crt";
 
+/// One of [`STATE`], by the name of its variable.
+pub fn state_directory(variable: &str) -> String {
+    let default = STATE.iter().find(|(name, _)| *name == variable);
+    let set = std::env::var(variable)
+        .ok()
+        .filter(|value| !value.is_empty());
+    set.unwrap_or_else(|| default.map_or("", |(_, path)| path).into())
+}
+
 /// Reads the policy of the release in `dir`, which can be a link to it. The configuration names the directory itself, so
 /// an update that moves the link does not mix two releases.
+///
+/// A container can start this process as any user and with few capabilities. If they are not enough to run programs as
+/// other users, all run as that of this process, or as `user` if it is root.
 pub fn configure(dir: &Path, user: &str) -> Result<Config, String> {
+    let missing = missing_capabilities()?;
+    let account = if missing.is_empty() || is_root() {
+        account(user)?
+    } else {
+        own_account()
+    };
     let release = trusted_path(&std::path::absolute(dir).map_err(|e| e.to_string())?)?;
     let file = trusted_path(&release.join(POLICY_FILE))?;
     let text = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
     let policy = Policy::from_json(&text).map_err(|e| format!("{}: {e}", file.display()))?;
-    configure_with(policy, &release, user)
+    let mut config = configuration(policy, &release, account)?;
+    config.own_user = Some(missing).filter(|missing| !missing.is_empty());
+    Ok(config)
 }
 
 /// With a policy that did not come from the files of the release, such as the one that was signed.
 pub fn configure_with(policy: Policy, dir: &Path, user: &str) -> Result<Config, String> {
+    configuration(policy, dir, account(user)?)
+}
+
+fn configuration(
+    policy: Policy,
+    dir: &Path,
+    (netdata, home): (Account, String),
+) -> Result<Config, String> {
     let release = trusted_path(&std::path::absolute(dir).map_err(|e| e.to_string())?)?;
-    let (netdata, home) = account(user)?;
     // Variables that are not text cannot be sent in a request either.
     let service_env: Variables = std::env::vars_os()
         .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
@@ -74,6 +102,7 @@ pub fn configure_with(policy: Policy, dir: &Path, user: &str) -> Result<Config, 
     Ok(Config {
         policy,
         netdata,
+        own_user: None,
         directory: PathBuf::from(&env["NETDATA_USER_CONFIG_DIR"]),
         release,
         env,
@@ -175,6 +204,47 @@ pub fn account(name: &str) -> Result<(Account, String), String> {
         groups.resize(more.max(count as usize), 0);
     }
     Ok((Account { uid, gid, groups }, home))
+}
+
+/// The user of this process, which needs no entry in /etc/passwd: some platforms give containers random numbers. The group
+/// can be that of root, because it is not for the manager to choose.
+fn own_account() -> (Account, String) {
+    // SAFETY: as in entry(). The others have no preconditions.
+    let (uid, gid, home) = unsafe {
+        let uid = libc::geteuid();
+        let user = libc::getpwuid(uid).as_ref();
+        let home = user.map(|user| CStr::from_ptr(user.pw_dir).to_string_lossy().into_owned());
+        (uid, libc::getegid(), home)
+    };
+    let home = home.or_else(|| std::env::var("HOME").ok());
+    // It keeps the groups that it has.
+    let groups = Vec::new();
+    (
+        Account { uid, gid, groups },
+        home.unwrap_or_else(|| "/".into()),
+    )
+}
+
+pub fn is_root() -> bool {
+    // SAFETY: geteuid() has no preconditions.
+    unsafe { libc::geteuid() == 0 }
+}
+
+/// Gives up root for good, before there are other threads. It takes less than what the manager needs, and the Agent must
+/// not run as root.
+pub fn become_user(account: &Account, lacks: CapSet) -> Result<(), String> {
+    let Account { uid, gid, groups } = account;
+    // SAFETY: the list is valid for its length.
+    let changed = unsafe {
+        check(libc::setgroups(groups.len() as _, groups.as_ptr()))
+            .and_then(|_| check(libc::setresgid(*gid, *gid, *gid)))
+            .and_then(|_| check(libc::setresuid(*uid, *uid, *uid)))
+    };
+    changed.map(drop).map_err(|e| {
+        format!(
+            "it is root, but lacks these capabilities: {lacks}. It cannot become the user with the number {uid} either ({e}), and the Agent does not run as root: allow them, or start the container as another user, such as with '--user {uid}:{gid}'"
+        )
+    })
 }
 
 /// The user and the group of a user, and its home directory.

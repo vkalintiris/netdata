@@ -58,6 +58,10 @@ pub fn start(
             program.extra_fds
         ));
     }
+    let own_user = shared.config.own_user.is_some();
+    if own_user && program.user == RunAs::Setuid {
+        return Err(format!("'{name}' needs root, which this manager is not"));
+    }
     let available = shared.available.to(program.user);
     let capabilities = program.granted(available).map_err(|missing| {
         let why = if available == shared.available.capabilities {
@@ -83,6 +87,7 @@ pub fn start(
     };
     let account = &shared.config.netdata;
     let (real_uid, uid, gid) = match program.user {
+        _ if own_user => (account.uid, account.uid, account.gid),
         RunAs::Netdata => (account.uid, account.uid, account.gid),
         RunAs::Root => (0, 0, 0),
         RunAs::Setuid => (account.uid, 0, account.gid),
@@ -94,10 +99,10 @@ pub fn start(
         real_uid,
         uid,
         gid,
-        groups: if program.user == RunAs::Root {
-            &[]
-        } else {
-            &account.groups
+        groups: match program.user {
+            _ if own_user => None,
+            RunAs::Root => Some(&[]),
+            _ => Some(&account.groups),
         },
         capabilities,
         // Older kernels take effective uid 0 away at exec when no_new_privs is on and the real uid is another.
@@ -105,7 +110,8 @@ pub fn start(
         // A setuid entry keeps effective uid 0 and so runs without no_new_privs. Mark it instead, so its helper code
         // can tell our privileged start from an unprivileged exec of a setuid file and trust the environment we give.
         lock_securebits: program.user == RunAs::Setuid,
-        limit_children: program.no_new_privs,
+        // Takes CAP_SETPCAP. no_new_privs does the same for a user that is not root.
+        limit_children: program.no_new_privs && !own_user,
         directory: CString::new(shared.config.directory.as_os_str().as_bytes())
             .map_err(|e| e.to_string())?,
         fds: fds.iter().chain(&theirs).map(|fd| fd.as_fd()).collect(),

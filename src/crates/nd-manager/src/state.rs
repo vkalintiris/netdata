@@ -4,6 +4,7 @@
 //! as root.
 
 use crate::launcher::Account;
+use crate::setup::{is_root, state_directory};
 use crate::sys::check;
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString, OsStr};
@@ -12,7 +13,7 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, fchown};
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 struct Directory {
     /// Names the variable that has the path.
@@ -67,7 +68,7 @@ pub fn prepare(env: &BTreeMap<String, String>, account: &Account) {
 fn give(path: &Path, directory: &Directory, account: &Account) -> Result<bool, String> {
     // This follows links, but only to learn that nothing has to be done.
     let missing = match fs::metadata(path) {
-        Ok(found) if found.uid() != 0 || !directory.take_over => return Ok(false),
+        Ok(found) if found.uid() != 0 || !directory.take_over || !is_root() => return Ok(false),
         Ok(_) => false,
         Err(e) if e.kind() == io::ErrorKind::NotFound => true,
         Err(e) => return Err(e.to_string()),
@@ -90,6 +91,200 @@ fn give(path: &Path, directory: &Directory, account: &Account) -> Result<bool, S
     }
     fchown(&opened, Some(account.uid), Some(account.gid)).map_err(|e| e.to_string())?;
     Ok(true)
+}
+
+/// Names the directories that this process cannot write to, for an Agent that runs as the same user.
+pub fn check_access(env: &BTreeMap<String, String>) {
+    for path in DIRECTORIES.iter().filter_map(|d| env.get(d.variable)) {
+        let writable = c_string(OsStr::new(path)).is_ok_and(|path| {
+            // SAFETY: the path is a valid string.
+            unsafe { libc::access(path.as_ptr(), libc::W_OK | libc::X_OK) == 0 }
+        });
+        if !writable {
+            crate::log(&format!(
+                "the user of the Agent cannot write to '{path}': make it the owner, or let its group write there"
+            ));
+        }
+    }
+}
+
+/// The directories whose content may belong to root, because earlier versions had plugins that ran as root.
+const TAKEN_OVER: [&str; 4] = [
+    "NETDATA_CACHE_DIR",
+    "NETDATA_LIB_DIR",
+    "NETDATA_LOG_DIR",
+    "NETDATA_RUN_DIR",
+];
+
+/// Deeper than anything the Agent or its plugins make.
+const MAX_DEPTH: usize = 64;
+
+/// Gives the files of root in the directories of the Agent to its user, who can change these directories, maybe at this
+/// very moment. So every file is opened first, without following a link, and only what is open is looked at and changed.
+/// If the Agent ran as the user `former` until now, that one's files go along.
+pub fn take_over_files(account: &Account, former: Option<libc::uid_t>) {
+    let former = former.unwrap_or(0);
+    for path in TAKEN_OVER.map(state_directory) {
+        let mut taken = Taken::default();
+        let result = take_over(Path::new(&path), account, former, &mut taken);
+        if taken.given > 0 {
+            crate::log(&format!(
+                "gave {} files and directories in '{path}' to the user of the Agent",
+                taken.given
+            ));
+        }
+        if let Err(e) = result {
+            crate::log(&format!("cannot take over the files in '{path}': {e}"));
+        }
+        if let Some((first, reason)) = taken.first_left {
+            crate::log(&format!(
+                "left {} files or directories in '{path}' as they are. The first is {first:?}: {reason}",
+                taken.left
+            ));
+        }
+    }
+}
+
+#[derive(Default)]
+struct Taken {
+    given: usize,
+    left: usize,
+    first_left: Option<(PathBuf, String)>,
+}
+
+fn take_over(
+    path: &Path,
+    account: &Account,
+    former: libc::uid_t,
+    taken: &mut Taken,
+) -> Result<(), String> {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err("it is not a path of a directory".into());
+    };
+    if !fs::exists(path).map_err(|e| e.to_string())? {
+        return Ok(());
+    }
+    let parent = open_trusted(parent)?;
+    let directory = open_directory(Some(&parent), &c_string(name)?, libc::O_RDONLY)?;
+    let mount = mount_of(&directory).map_err(|e| e.to_string())?;
+    let mut walk = Walk {
+        account,
+        former,
+        mount,
+        taken,
+    };
+    let owner = directory.metadata().map_err(|e| e.to_string())?.uid();
+    if walk.is_former(owner) {
+        walk.give(&directory)?;
+    }
+    walk.directory(&directory, path, 0)
+        .map_err(|e| e.to_string())
+}
+
+struct Walk<'a> {
+    account: &'a Account,
+    former: libc::uid_t,
+    /// Where the walk began. A file system that is mounted below, even a part of the same one, belongs to somebody else.
+    mount: u64,
+    taken: &'a mut Taken,
+}
+
+impl Walk<'_> {
+    fn is_former(&self, owner: libc::uid_t) -> bool {
+        (owner == 0 || owner == self.former) && owner != self.account.uid
+    }
+
+    /// The group stays: that of root lets containers in that run as another user. The kernel takes setuid bits and
+    /// capabilities away from a file.
+    fn give(&mut self, file: &File) -> Result<(), String> {
+        // SAFETY: the descriptor is open, and the name is an empty string.
+        check(unsafe {
+            libc::fchownat(
+                file.as_raw_fd(),
+                c"".as_ptr(),
+                self.account.uid,
+                libc::gid_t::MAX,
+                libc::AT_EMPTY_PATH,
+            )
+        })
+        .map_err(|e| e.to_string())?;
+        self.taken.given += 1;
+        Ok(())
+    }
+
+    fn directory(&mut self, directory: &File, path: &Path, depth: usize) -> io::Result<()> {
+        // The link leads to the open directory, whatever its name is now.
+        for entry in fs::read_dir(format!("/proc/self/fd/{}", directory.as_raw_fd()))? {
+            let name = entry?.file_name();
+            let path = path.join(&name);
+            if let Err(reason) = self.entry(directory, &name, &path, depth) {
+                self.taken.left += 1;
+                self.taken.first_left.get_or_insert((path, reason));
+            }
+        }
+        Ok(())
+    }
+
+    /// An error is why something stays as it is.
+    fn entry(
+        &mut self,
+        directory: &File,
+        name: &OsStr,
+        path: &Path,
+        depth: usize,
+    ) -> Result<(), String> {
+        let text = |e: io::Error| e.to_string();
+        // This opens neither a device nor a pipe, and gets a link itself.
+        let flags = libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        let file = match open_at(directory, &c_string(name)?, flags) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            other => other.map_err(text)?,
+        };
+        let meta = file.metadata().map_err(text)?;
+        let is_former = self.is_former(meta.uid());
+        if !meta.is_dir() && !(meta.is_file() && is_former) {
+            return Ok(());
+        }
+        if mount_of(&file).map_err(text)? != self.mount {
+            return if is_former {
+                Err("it is on another file system".into())
+            } else {
+                Ok(())
+            };
+        }
+        // Another name can be one outside of the directory, for a file that the Agent must not get.
+        if meta.is_file() && meta.nlink() != 1 {
+            return Err("it has more than one name".into());
+        }
+        if is_former {
+            self.give(&file)?;
+        }
+        if meta.is_dir() {
+            if depth == MAX_DEPTH {
+                return Err("it is too deep".into());
+            }
+            let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC;
+            let opened = open_at(&file, c".", flags).map_err(text)?;
+            self.directory(&opened, path, depth + 1).map_err(text)?;
+        }
+        Ok(())
+    }
+}
+
+fn open_at(directory: &File, name: &CStr, flags: libc::c_int) -> io::Result<File> {
+    // SAFETY: the name is a valid string, and the new descriptor is owned by nobody else.
+    check(unsafe { libc::openat(directory.as_raw_fd(), name.as_ptr(), flags) })
+        .map(|fd| unsafe { File::from_raw_fd(fd) })
+}
+
+/// The number of the mount that a file was opened through. Unlike that of the device, it tells a directory apart that is
+/// mounted from the same file system.
+fn mount_of(file: &File) -> io::Result<u64> {
+    let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", file.as_raw_fd()))?;
+    let mut lines = info.lines();
+    lines
+        .find_map(|line| line.strip_prefix("mnt_id:")?.trim().parse().ok())
+        .ok_or_else(|| io::Error::other("the kernel does not tell which file system it is on"))
 }
 
 /// Opens a directory that only root can change, and to which only such directories lead. Whoever could change one of

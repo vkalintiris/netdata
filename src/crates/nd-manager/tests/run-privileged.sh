@@ -34,6 +34,7 @@ run() { # MODES [DOCKER OPTION...]
   shift
   docker run --rm --init --name "${container}" --network=none --memory=1g \
     --cap-add=SYS_PTRACE --cap-add=DAC_READ_SEARCH --cap-add=SYS_RAWIO "$@" \
+    -v /srv/taken/lib -v /srv/taken/lib/volume --tmpfs /srv/taken/lib/tmpfs \
     -v "${test_binary}:/src/privileged:ro" -v "${plugins}:/src/plugins:ro" -e MODES="${modes}" \
     "${image}" sh -uc '
       set -e
@@ -58,7 +59,7 @@ run() { # MODES [DOCKER OPTION...]
 }
 
 failed=0
-run "checks dies stops slow killed powerless traced state" || failed=1
+run "checks dies stops slow killed powerless traced state files own-user" || failed=1
 # Answers prctl(PR_CAP_AMBIENT) with EINVAL, as Linux before 4.3 does.
 run "old-kernel" --security-opt "seccomp=${PWD}/tests/old-kernel.json" || failed=1
 exit "${failed}"

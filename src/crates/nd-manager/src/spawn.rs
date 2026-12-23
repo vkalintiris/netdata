@@ -17,7 +17,8 @@ pub struct Command<'a> {
     pub real_uid: libc::uid_t,
     pub uid: libc::uid_t,
     pub gid: libc::gid_t,
-    pub groups: &'a [libc::gid_t],
+    /// None keeps those of the manager, because only CAP_SETGID can set them.
+    pub groups: Option<&'a [libc::gid_t]>,
     pub capabilities: CapSet,
     pub no_new_privs: bool,
     /// Lock SECBIT_NOROOT, left clear, so the program can prove its privileges came from us and not from its file. Set
@@ -264,7 +265,8 @@ unsafe fn set_ids(cmd: &Command) -> bool {
         SYS_setgroups32 as SETGROUPS, SYS_setresgid32 as SETRESGID, SYS_setresuid32 as SETRESUID,
     };
     unsafe {
-        libc::syscall(SETGROUPS, cmd.groups.len(), cmd.groups.as_ptr()) == 0
+        cmd.groups
+            .is_none_or(|groups| libc::syscall(SETGROUPS, groups.len(), groups.as_ptr()) == 0)
             && libc::syscall(SETRESGID, cmd.gid, cmd.gid, cmd.gid) == 0
             && libc::syscall(SETRESUID, cmd.real_uid, cmd.uid, cmd.uid) == 0
     }
