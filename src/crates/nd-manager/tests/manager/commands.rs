@@ -17,6 +17,7 @@ use std::process::Command;
 pub const TESTS: &[Test] = &[
     ("nothing_is_installed", nothing_is_installed),
     ("every_user_sees_the_status", every_user_sees_the_status),
+    ("files_have_a_signature", files_have_a_signature),
     ("a_first_installation_detects", a_first_installation_detects),
     ("old_releases_need_a_word", old_releases_need_a_word),
     ("major_versions_need_a_word", major_versions_need_a_word),
@@ -92,6 +93,31 @@ fn nothing_is_installed() {
         nd_as(NOBODY, command).is(1, &["only root"]);
     }
     nd(&["update", "--from", "/nowhere"]).is(1, &["/nowhere"]);
+}
+
+fn files_have_a_signature() {
+    let verify = |file: &Path, signature: &Path| {
+        let names = [file, signature].map(|path| path.to_str().unwrap());
+        nd(&["verify-file", names[0], names[1]])
+    };
+    let (file, signature) = (home("manifest"), home("manifest.sig"));
+    assert_eq!(verify(&file, &signature).is(0, &[]).text, "");
+    verify(&file, &home("manifest.other")).is(3, &["is not a key of Netdata"]);
+    verify(&signature, &signature).is(3, &["does not match"]);
+    let own = Path::new(STATE);
+    let changed = own.join("changed");
+    fs::write(&changed, [fs::read(&file).unwrap(), b"x".to_vec()].concat()).unwrap();
+    verify(&changed, &signature).is(3, &["changed: the signature does not match"]);
+    // What an interrupted download, or a page that says "not found", leaves.
+    for text in ["", "<html>"] {
+        fs::write(own.join("bad.sig"), text).unwrap();
+        verify(&file, &own.join("bad.sig")).is(3, &["not a single binary"]);
+    }
+    verify(&file, &own.join("none")).is(1, &["none does not exist"]);
+    verify(&own.join("none"), &signature).is(1, &["none does not exist"]);
+    symlink(&file, own.join("link")).unwrap();
+    verify(&own.join("link"), &signature).is(1, &["link"]);
+    nd(&["verify-file", "x"]).is(2, &["needs a file and its signature"]);
 }
 
 fn every_user_sees_the_status() {

@@ -3,7 +3,7 @@
 //! The command line.
 
 use crate::commands::{Accept, Commands, Failure, USAGE};
-use crate::files::Places;
+use crate::files::{self, Places};
 use crate::installation::Installation;
 use crate::migrate::{migrate, migrate_unattended};
 use crate::package::Package;
@@ -11,7 +11,8 @@ use crate::run;
 use crate::setup::account;
 use crate::state::take_over_files;
 use nd_release::Version;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 const HELP: &str = "\
 Installs, updates and runs the Netdata Agent.
@@ -67,6 +68,11 @@ enum Command {
         user: String,
         /// Whose files are taken over too, besides those of root.
         former: Option<String>,
+    },
+    /// Only for the updater of a system without packages: whether Netdata signed a file.
+    VerifyFile {
+        file: PathBuf,
+        signature: PathBuf,
     },
     Check,
     Status {
@@ -131,9 +137,13 @@ fn execute(package: Result<Package, String>, command: Command) -> Result<i32, Fa
     let places = Places::of_this_system();
     refuse_in_image(&places)?;
     let package = package.map_err(Failure::failed)?;
+    if let Command::VerifyFile { file, signature } = &command {
+        verify_file(&package, file, signature)?;
+        return Ok(0);
+    }
     let root = || Commands::as_root(&package, &places);
     match command {
-        Command::Help | Command::TakeOverFiles { .. } => {}
+        Command::Help | Command::TakeOverFiles { .. } | Command::VerifyFile { .. } => {}
         Command::Check => root()?.check()?,
         Command::Status { json } => Commands::new(&package, places).status(json)?,
         Command::Update {
@@ -156,6 +166,20 @@ fn execute(package: Result<Package, String>, command: Command) -> Result<i32, Fa
         }
     }
     Ok(0)
+}
+
+/// With the keys and the rules for releases.
+fn verify_file(package: &Package, file: &Path, signature: &Path) -> Result<(), Failure> {
+    let read = |path: &Path| {
+        let data = files::read(path).map_err(Failure::failed)?;
+        data.ok_or_else(|| Failure::failed(format!("{} does not exist", path.display())))
+    };
+    let signed = package
+        .keys
+        .verify(&read(file)?, &read(signature)?, SystemTime::now());
+    signed
+        .map(drop)
+        .map_err(|e| Failure::refused(format!("{}: {e}", file.display())))
 }
 
 fn refuse_in_image(places: &Places) -> Result<(), Failure> {
@@ -211,7 +235,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Command, Failure> {
     let has = |flag: &str| flags.iter().any(|f| f == flag);
     let most = match name.as_str() {
         "rollback" => 1,
-        "take-over-files" => 2,
+        "take-over-files" | "verify-file" => 2,
         "add" | "remove" => usize::MAX,
         _ => 0,
     };
@@ -257,6 +281,13 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Command, Failure> {
                 former: names.next(),
             }
         }
+        "verify-file" => match <[String; 2]>::try_from(names) {
+            Ok([file, signature]) => Command::VerifyFile {
+                file: file.into(),
+                signature: signature.into(),
+            },
+            Err(_) => return Err(usage("'verify-file' needs a file and its signature".into())),
+        },
         "migrate" => Command::Migrate {
             unattended: has("--unattended"),
         },
@@ -322,6 +353,13 @@ mod tests {
                 },
             ),
             ("migrate", Command::Migrate { unattended: false }),
+            (
+                "verify-file a b",
+                Command::VerifyFile {
+                    file: "a".into(),
+                    signature: "b".into(),
+                },
+            ),
             (
                 "migrate --unattended",
                 Command::Migrate { unattended: true },

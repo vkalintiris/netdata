@@ -218,6 +218,9 @@ const SPECS: &[Spec] = &[
     },
 ];
 
+/// As the updater of a system without packages gets it.
+const MANIFEST: &str = "netdata-x86_64-v3.0.1.gz.run 1234 0123456789abcdef\n";
+
 pub fn layout(name: &str) -> String {
     format!("{HOME}/releases/{name}")
 }
@@ -248,6 +251,10 @@ pub fn make() {
     .unwrap();
     let armored = public.to_armored_string(Default::default()).unwrap();
     fs::write(home.join("key"), armored).unwrap();
+    fs::write(home.join("manifest"), MANIFEST).unwrap();
+    for (name, key) in [("manifest.sig", &key), ("manifest.other", &other)] {
+        fs::write(home.join(name), sign(key, MANIFEST.as_bytes()).unwrap()).unwrap();
+    }
     for spec in SPECS {
         build(spec, if spec.is_ours { &key } else { &other });
     }
