@@ -1484,5 +1484,12 @@ fn updates_follow_the_package() {
     fs::write(home("version"), "v2.14.1").unwrap();
     nd(&["update"]).is(0, &["v2.14.2 is active, which is newer than the package"]);
     assert_eq!(active(), "v2.14.2");
-    let _ = layout("r1");
+
+    // The package of a new major version is the consent to its release, but not to one that comes in another way.
+    nd(&["update", "--from", &layout("major")]).is(3, &["new major version", "--accept-major"]);
+    fs::write(home("version"), "v3.0.0").unwrap();
+    registry.publish("v3.0.0", "major");
+    let service = Service::with("v2.14.2");
+    runs("v3.0.0");
+    service.stop();
 }

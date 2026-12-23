@@ -548,7 +548,10 @@ impl<'a> Commands<'a> {
             Some(build) => Some(build.version.major()),
             None => installed.iter().map(|id| id.version().major()).max(),
         };
-        if major.is_some_and(|major| version.major() > major) && !accept.major {
+        // With 'updates: package', whoever installed the package has decided.
+        let is_of_package = configuration.updates == Updates::Package && version == self.version();
+        let accepts_major = accept.major || is_of_package;
+        if major.is_some_and(|major| version.major() > major) && !accepts_major {
             return Err(Failure::waits(
                 Reason::Major,
                 format!(
