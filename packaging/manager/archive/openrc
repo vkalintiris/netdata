@@ -1,0 +1,61 @@
+#!/sbin/openrc-run
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# OpenRC reads the variables, and its shells know 'local'.
+# shellcheck shell=sh disable=SC2034,SC2154,SC3043
+
+description="nd-manager, which runs and updates the Netdata Agent"
+
+# /etc/conf.d/netdata can set NETDATA_EXTRA_ARGS, for the Agent. What else the earlier script read there has no meaning now.
+command=/usr/sbin/nd-manager
+command_args="run ${NETDATA_EXTRA_ARGS} -P /run/netdata/netdata.pid -D"
+# nd-manager ends if it cannot go on, and counts on being started again.
+supervisor=supervise-daemon
+respawn_delay=30
+respawn_max=0
+pidfile=/run/netdata-manager.pid
+# Not in /var/log/netdata, where the Agent could put a link in its place.
+output_log=/var/log/netdata-manager.log
+error_log=/var/log/netdata-manager.log
+# The Agent may need some time to save its database.
+retry="TERM/180/KILL/5"
+
+# That of a static installation, which had a script of its own.
+static_pidfile=/opt/netdata/var/run/netdata/netdata.pid
+
+depend() {
+    need localmount
+    use net logger dns
+    after bootmisc
+}
+
+# nd-manager goes on alone if its supervisor was killed, and no other can start then. The kernel tells who has its lock.
+end_orphan() {
+    local inode="" pid="" waited=0
+    inode=$(stat -c %i /run/netdata-manager/lock 2> /dev/null) || return 0
+    while [ ${waited} -lt 185 ]; do
+        pid=$(awk -v end=":${inode}" '$2 == "POSIX" && substr($6, length($6) - length(end) + 1) == end { print $5; exit }' /proc/locks)
+        [ "$(cat "/proc/${pid:-none}/comm" 2> /dev/null)" = nd-manager ] || return 0
+        [ ${waited} -ne 0 ] || kill -TERM "${pid}"
+        [ ${waited} -ne 180 ] || kill -KILL "${pid}"
+        waited=$((waited + 1))
+        sleep 1
+    done
+    eerror "nd-manager does not end: process ${pid}"
+    return 1
+}
+
+start_pre() {
+    [ ! -L "${output_log}" ] || rm -f "${output_log}"
+    end_orphan
+}
+
+stop_post() {
+    end_orphan
+    # nd-manager did not start this one, so it did not end it either.
+    local pid="" name=""
+    [ -f "${static_pidfile}" ] || return 0
+    { read -r pid < "${static_pidfile}" && read -r name < "/proc/${pid}/comm"; } 2> /dev/null
+    [ "${name}" = netdata ] || return 0
+    start-stop-daemon --stop --quiet --retry "${retry}" --pidfile "${static_pidfile}" --name netdata
+}

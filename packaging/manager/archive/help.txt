@@ -1,0 +1,18 @@
+
+  Netdata, full-stack observability: the AI SRE that learns your stack!
+
+  This file installs nd-manager, a small program that downloads signed releases of the Netdata Agent, runs them and keeps
+  them up to date. It is for Linux systems that have no package of ours. It needs root.
+
+  Its files go to /usr/sbin, /usr/libexec/netdata, /usr/share/netdata-manager and /etc/netdata, and the service file to the
+  place where the service manager looks for it. The releases go to /var/lib/netdata-manager and need 1 to 2 GB there.
+  The users netdata and netdata-fetch are added if there are none.
+
+  nd-manager takes over an installation in /opt/netdata: configuration, metrics and identity. Its Agent runs until that is
+  complete, and its files stay.
+
+  To send no anonymous statistics, add the option --disable-telemetry after --, or set DISABLE_TELEMETRY=1.
+  To remove nd-manager: sh /usr/share/netdata-manager/install.sh --remove
+
+  Copyright 2018-2025 Netdata Inc.
+  SPDX-License-Identifier: GPL-3.0-or-later

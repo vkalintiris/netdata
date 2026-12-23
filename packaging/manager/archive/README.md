@@ -1,0 +1,82 @@
+# The archive for systems without a package
+
+Some Linux systems have no `netdata` package of ours. For them, `make-packages.sh` also builds
+`archive/netdata-ARCH-VERSION.gz.run`. This file installs `nd-manager` in the same places as the package.
+
+The file replaces the static installer. It has the same name and accepts the same options. Thus the updater of a static
+installation, `kickstart.sh`, and mirrors can use it without a change.
+
+## Install
+
+Run the file as root. Options come after `--`.
+
+```sh
+sh netdata-x86_64-v3.0.0.gz.run --accept
+sh netdata-x86_64-v3.0.0.gz.run --accept -- --disable-telemetry
+```
+
+| Option | Effect |
+|:-------|:-------|
+| `--dont-start-it` | The service does not start or restart. An Agent that runs continues to run |
+| `--disable-telemetry` | The Agent sends no anonymous statistics |
+| `--remove` | Removes `nd-manager`: see below |
+
+These options of the static installer have no effect: `--auto-update`, `--stable-channel`, `--nightly-channel`,
+`--preview-channel`, `--certificates`, `--certificate-test-url`. `nd-manager` uses the channel of its own version.
+
+To update `nd-manager`, run a newer file. If an installation or a removal stops before its end, run it again.
+
+## When the file refuses to install
+
+In these cases, the file changes nothing and ends with exit code 3:
+
+- A package `netdata` is installed (DEB, RPM, `pacman` or `apk`).
+- Root cannot write to a directory that it needs, such as `/usr/sbin`. Use the container image on these systems.
+- The installed version is newer.
+- The file is for a different processor, or `nd-manager` cannot run on this system.
+- A user other than root can change one of the directories, or a directory above it. For `/etc/netdata`, the file corrects
+  the owner and the mode.
+
+All other errors end with exit code 1.
+
+## The service
+
+| Service manager | Service file |
+|:----------------|:-------------|
+| systemd | The units of the package, in `/usr/lib/systemd/system` |
+| OpenRC | `/etc/init.d/netdata`. For the Agent, `/etc/conf.d/netdata` can set `NETDATA_EXTRA_ARGS` |
+| runit | `/etc/sv/netdata/run` |
+| dinit | `/etc/dinit.d/netdata` |
+| Init scripts | `/etc/init.d/netdata`. For the Agent, `/etc/default/netdata` can set `EXTRA_OPTS` |
+| None | `/usr/share/netdata-manager/init.d`. Run it with `start` each time the system starts |
+
+Without systemd, the log is `/var/log/netdata-manager.log`.
+
+## Static installations
+
+The file takes over a static installation in `/opt/netdata`, as the package does. The static Agent continues to run until
+`nd-manager` has downloaded a release. If it had no service, `nd-manager` starts with the system from now on. With runit and dinit it restarts once before that. With systemd,
+`netdata-migrate.service` does this work. Without systemd, the service does it.
+
+If you remove `nd-manager` before this is complete, the static Agent and its service file come back.
+If the static Agent had no service, it stops, and the output shows the command that starts it.
+
+## Remove
+
+```sh
+sh /usr/share/netdata-manager/install.sh --remove
+```
+
+This deletes the files of the archive, the downloaded releases, and the daily job. It does not delete the metrics, the
+identity and the logs of the Agent, `/etc/netdata-manager`, or the files in `/etc/netdata` that you made.
+
+## Tests
+
+```sh
+# An image with OpenRC. The script lists the others. The images of prepare-image.sh are for systemd.
+packaging/manager/tests/prepare-archive-image.sh alpine:3 netdata-archive-test:alpine
+
+# MANAGER, and both directories, are as for run-package.sh with the test binary.
+MANAGER=/tmp/test/.../manager packaging/manager/tests/run-archive.sh /tmp/test-packages /tmp/test-newer \
+  netdata-archive-test:alpine
+```

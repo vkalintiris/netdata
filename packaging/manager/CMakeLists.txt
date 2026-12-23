@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# The package 'netdata' with nd-manager, which installs and runs the releases of the Agent: see README.md.
+# The package 'netdata' with nd-manager, which installs and runs the releases of the Agent, and the files of the archive for
+# systems without packages: see README.md.
 
 cmake_minimum_required(VERSION 3.16.0...3.30)
 
 set(NETDATA_VERSION "" CACHE STRING "The version that nd-manager was built with: v3.0.0 or v3.0.0-12-nightly")
 set(PROGRAMS "" CACHE PATH "The directory with the static nd-manager: see make-programs.sh")
-set(FORMAT "" CACHE STRING "DEB or RPM")
+set(FORMAT "" CACHE STRING "DEB, RPM or ARCHIVE")
 set(ARCH "" CACHE STRING "The processor of the programs, as uname -m prints it")
 # It stays when newer versions come out: those who changed have no need for further versions of the empty packages.
 set(OLD_PACKAGES_BELOW "3.0.0~" CACHE STRING "The first version of this package. Those it replaces are older")
@@ -29,8 +30,8 @@ if(PACKAGE_VERSION VERSION_LESS _first)
   message(FATAL_ERROR "Version ${PACKAGE_VERSION} cannot replace packages below ${OLD_PACKAGES_BELOW}: set OLD_PACKAGES_BELOW")
 endif()
 
-if(NOT FORMAT MATCHES "^(DEB|RPM)$")
-  message(FATAL_ERROR "FORMAT must be DEB or RPM, not '${FORMAT}'")
+if(NOT FORMAT MATCHES "^(DEB|RPM|ARCHIVE)$")
+  message(FATAL_ERROR "FORMAT must be DEB, RPM or ARCHIVE, not '${FORMAT}'")
 endif()
 if(NOT ARCH)
   set(ARCH "${CMAKE_HOST_SYSTEM_PROCESSOR}")
@@ -94,9 +95,13 @@ endfunction()
 if(FORMAT STREQUAL "DEB")
   set(UPDATER_TOOLS "apt-get")
   set(EXTRA_GROUPS "")
-else()
+elseif(FORMAT STREQUAL "RPM")
   set(UPDATER_TOOLS "dnf yum zypper")
   set(EXTRA_GROUPS "video")
+else()
+  # Nothing updates it yet, so the daily job says that it found no package manager.
+  set(UPDATER_TOOLS "")
+  set(EXTRA_GROUPS "")
 endif()
 
 generate(${REPO}/system/systemd/netdata.service.nd-manager.in netdata.service)
@@ -106,8 +111,13 @@ generate(${REPO}/system/systemd/netdata-updater.service.in netdata-updater.servi
 generate(${REPO}/system/logrotate/netdata.in logrotate)
 generate(netdata-updater.sh.in netdata-updater.sh)
 string(TOLOWER "${FORMAT}" format)
-file(WRITE "${GENERATED}/.install-type"
-     "INSTALL_TYPE='binpkg-${format}'\nPREBUILT_ARCH='${ARCH}'\nPREBUILT_DISTRO='linux'\n")
+if(FORMAT STREQUAL "ARCHIVE")
+  # install.sh changes it if kickstart made the installation that this one replaces.
+  file(WRITE "${GENERATED}/.install-type" "INSTALL_TYPE='manual-static'\nPREBUILT_ARCH='${ARCH}'\n")
+else()
+  file(WRITE "${GENERATED}/.install-type"
+       "INSTALL_TYPE='binpkg-${format}'\nPREBUILT_ARCH='${ARCH}'\nPREBUILT_DISTRO='linux'\n")
+endif()
 
 # Every install() needs the component. One without it would silently not be in the package.
 macro(add)
@@ -120,7 +130,7 @@ add(PROGRAMS ${GENERATED}/netdata-updater.sh DESTINATION usr/libexec/netdata)
 
 # The other commands of earlier packages are those of the active release.
 set(COMMANDS log2journal nd-run netdata-claim.sh netdata-support-bundle netdatacli systemd-cat-native)
-if(FORMAT STREQUAL "RPM")
+if(NOT FORMAT STREQUAL "DEB")
   # In DEBs it was a file of netdata-plugin-go, and dpkg could not go back to that if this package had it.
   list(APPEND COMMANDS nd-mcp)
 endif()
@@ -158,7 +168,15 @@ foreach(script IN LISTS scripts)
 endforeach()
 
 # ----------------------------------------------------------------------------------------------------------------------
-# Both formats
+# The archive: make-packages.sh lists the installed files and packs them. CPack has nothing to do.
+
+if(FORMAT STREQUAL "ARCHIVE")
+  add(PROGRAMS ${GENERATED}/scripts/install.sh DESTINATION usr/share/netdata-manager)
+  return()
+endif()
+
+# ----------------------------------------------------------------------------------------------------------------------
+# Both kinds of packages
 
 set(CPACK_GENERATOR ${FORMAT})
 set(CPACK_THREADS 0)
@@ -191,7 +209,7 @@ if(FORMAT STREQUAL "DEB")
 
   set(COPYRIGHT ${REPO}/packaging/cmake/pkg-files/copyright)
   add(FILES ${COPYRIGHT} DESTINATION usr/share/doc/netdata)
-  add(FILES deb/init.d DESTINATION usr/share/netdata-manager)
+  add(FILES archive/init.d DESTINATION usr/share/netdata-manager)
 
   set(breaks)
   set(provides)

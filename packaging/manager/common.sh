@@ -1,7 +1,7 @@
-# This part is in the scripts of both the DEB and the RPM.
+# This part is in the scripts of the DEB, the RPM and the archive.
 #
-# No script asks anything, and none fails: a failure blocks apt for the whole system, and RPM ignores it. What has to
-# succeed is done by 'nd-manager migrate', which can be repeated.
+# No script of a package asks anything, and none fails: a failure blocks apt for the whole system, and RPM ignores it. What
+# has to succeed is done by 'nd-manager migrate', which can be repeated.
 
 state=/var/lib/netdata-manager
 # What was here before this package. As long as it exists, the change is not complete.
@@ -35,8 +35,9 @@ used_installation() {
     pids=$(systemctl show --value --property=MainPID netdata.service 2> /dev/null)
     command=$(systemctl show --value --property=ExecStart netdata.service 2> /dev/null)
   else
-    pids=$(cat /run/netdata/netdata.pid "${static}/var/run/netdata/netdata.pid" 2> /dev/null)
-    [ ! -f /etc/init.d/netdata ] || command=$(grep -v '^ *#' /etc/init.d/netdata)
+    # The user of the Agent could have put something there that never ends.
+    pids=$(for file in /run/netdata/netdata.pid "${static}/var/run/netdata/netdata.pid"; do [ ! -f "${file}" ] || cat "${file}"; done)
+    command=$(grep -hv '^ *#' /etc/init.d/netdata /etc/sv/netdata/run /etc/runit/sv/netdata/run /etc/dinit.d/netdata 2> /dev/null)
   fi
   real=$(readlink -f "${static}")
   for pid in ${pids}; do
@@ -52,7 +53,8 @@ used_installation() {
   esac
 }
 
-# Before the files of earlier packages go: their names, one in a line with its version, are on the standard input.
+# Before the files of earlier packages go: their names, one in a line with its version, are on the standard input. Fails if
+# there is something to take over and this cannot be written down.
 remember() {
   old=$(cat)
   # From here on there was a version of this package, so there is nothing to take over.
@@ -73,7 +75,9 @@ remember() {
     echo "# What this system had before the package of nd-manager" &&
       { [ -z "${old}" ] || echo "${old}"; } &&
       { [ -z "${found}" ] || echo "${found}"; }
-  } > "${before}.new" && mv -f "${before}.new" "${before}" || rm -f "${before}.new"
+  } > "${before}.new" && mv -f "${before}.new" "${before}" && return
+  rm -f "${before}.new"
+  return 1
 }
 is_static_found() { case "${found}" in static*) return 0 ;; esac; return 1; }
 
@@ -96,6 +100,7 @@ keep_unit() {
     # After the first installation it is that of this package.
     grep -qs "^ExecStart=.*${static}/" "${unit}" || continue
     mkdir -p "${kept%/*}"
+    # shellcheck disable=SC2015
     { echo "${kept_mark}" && cat "${unit}"; } > "${kept}.new" && mv -f "${kept}.new" "${kept}" || rm -f "${kept}.new"
     break
   done
@@ -143,7 +148,7 @@ stop_service() { # COMMAND: stops units
 stop_updates() {
   kind=$(/usr/libexec/netdata/netdata-updater.sh --auto-update-status 2> /dev/null | sed -n 's/.* are on (\(.*\)).*/\1/p')
   /usr/libexec/netdata/netdata-updater.sh --disable-auto-updates > /dev/null || true
-  if [ -n "${kind}" ] && is_kept; then
+  if [ -n "${kind}" ] && { is_kept || is_static; }; then
     "${static}/usr/libexec/netdata/netdata-updater.sh" --enable-auto-updates > /dev/null 2>&1 || true
   fi
 }
@@ -161,8 +166,15 @@ forget() {
 
 changing() { [ -e "${before}" ] || [ -e "${guard}" ]; }
 
+has() { command -v "$1" > /dev/null 2>&1; }
+
+account() { # passwd | group NAME: whether there is one
+  if has getent; then getent "$1" "$2" > /dev/null; else grep -q "^$2:" "/etc/$1"; fi
+}
+
+# With the tools of shadow, or else those of BusyBox.
 add_users() {
-  if command -v systemd-sysusers > /dev/null 2>&1; then
+  if has systemd-sysusers; then
     systemd-sysusers /usr/lib/sysusers.d/netdata-manager.conf || true
   fi
   for user in netdata netdata-fetch; do
@@ -170,9 +182,15 @@ add_users() {
     [ "${user}" != netdata ] || home=/var/lib/netdata
     shell=/usr/sbin/nologin
     [ -x "${shell}" ] || shell=/sbin/nologin
-    getent group "${user}" > /dev/null || groupadd --system "${user}" || true
-    getent passwd "${user}" > /dev/null ||
-      useradd --system -g "${user}" --home-dir "${home}" --no-create-home --shell "${shell}" "${user}" || true
+    if ! account group "${user}"; then
+      if has groupadd; then groupadd --system "${user}"; else addgroup -S "${user}"; fi || true
+    fi
+    account passwd "${user}" ||
+      if has useradd; then
+        useradd --system -g "${user}" --home-dir "${home}" --no-create-home --shell "${shell}" "${user}"
+      else
+        adduser -S -D -H -G "${user}" -h "${home}" -s "${shell}" "${user}"
+      fi || true
   done
 
   # For the collectors that talk to these services.
@@ -180,7 +198,8 @@ add_users() {
   [ ! -d /etc/pve ] || groups="${groups} www-data"
   [ ! -e /dev/nvidiactl ] || groups="${groups} video"
   for group in ${groups} @EXTRA_GROUPS@; do
-    ! getent group "${group}" > /dev/null || usermod -a -G "${group}" netdata || true
+    ! account group "${group}" ||
+      if has usermod; then usermod -a -G "${group}" netdata; else addgroup netdata "${group}"; fi || true
   done
 }
 

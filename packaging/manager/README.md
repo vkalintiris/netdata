@@ -3,7 +3,8 @@
 This directory builds the native package `netdata`, as DEB and as RPM. The package has `nd-manager`, which downloads
 signed releases of the Netdata Agent, runs them, and keeps them up to date. The Agent itself is not in the package.
 
-One package serves all distributions of one processor, because `nd-manager` is static.
+One package serves all distributions of one processor, because `nd-manager` is static. Systems without a package use the
+archive: see [archive/README.md](archive/README.md).
 
 ## Build
 
@@ -11,7 +12,7 @@ One package serves all distributions of one processor, because `nd-manager` is s
 # nd-manager, with the version that it reports. Needs Docker, and the crates in the cache of cargo.
 packaging/manager/make-programs.sh /tmp/programs v3.0.0
 
-# The packages, in /tmp/packages/deb and /tmp/packages/rpm.
+# The packages, in /tmp/packages/deb and /tmp/packages/rpm, and the archive in /tmp/packages/archive.
 packaging/manager/make-packages.sh /tmp/programs v3.0.0 /tmp/packages
 ```
 
@@ -24,8 +25,9 @@ without them it would keep the old Agent.
 |:-----|:--------|
 | `CMakeLists.txt` | What is in the packages, and their relations to the earlier ones |
 | `tmpfiles.conf` | The directory in `/run`. `nd-manager` makes the others for the user that its configuration names |
-| `common.sh` | The part that the scripts of both formats share |
-| `deb/`, `rpm/` | The scripts of the packages, and the init script for Debian without systemd |
+| `common.sh` | The part that the scripts of the packages and the archive share |
+| `deb/`, `rpm/` | The scripts of the packages |
+| `archive/` | The installer of the archive, and the service files for systems without systemd |
 | `netdata-migrate.service` | Runs `nd-manager migrate` after an upgrade from the earlier packages |
 | `netdata-updater.sh.in` | The daily job that updates this package |
 | `netdata.sh` | The command `netdata` |

@@ -15,7 +15,12 @@ case "${1:-}:${2:-}" in
       exit 1
     fi
     # The Agent never runs as root.
-    [ "$(id -u)" -ne 0 ] || exec runuser -u netdata -- "${agent}" "$@"
+    if [ "$(id -u)" -eq 0 ]; then
+      ! command -v runuser > /dev/null || exec runuser -u netdata -- "${agent}" "$@"
+      # BusyBox has only this one.
+      # shellcheck disable=SC2016
+      exec su -s /bin/sh -c 'exec "$0" "$@"' -- netdata "${agent}" "$@"
+    fi
     exec "${agent}" "$@"
     ;;
 esac

@@ -30,6 +30,9 @@ const BESIDE: &str = "beside";
 /// look for it too.
 const MOVED: &CStr = c".moved-to-nd-manager";
 
+/// Where nd-manager came with the archive for systems without a package, this lists its files.
+const ARCHIVE: &str = "/usr/share/netdata-manager/installed";
+
 /// Packages of ours whose components have another name.
 const RENAMED: [(&str, &str); 2] = [
     // That of RPM.
@@ -213,8 +216,9 @@ impl Before {
     /// How to return to what was there.
     pub fn way_back(&self) -> Option<String> {
         if self.state != State::InPlace {
+            let removal = removal(Path::new(ARCHIVE));
             return Some(format!(
-                "remove the package 'netdata', then install the static Agent again. Its state is still in {STATIC}"
+                "{removal}, then install the static Agent again. Its state is still in {STATIC}"
             ));
         }
         let version = self.packages.get("netdata").filter(|_| self.are_ours())?;
@@ -230,6 +234,14 @@ impl Before {
             return Some(format!("zypper install --oldpackage netdata={version}"));
         }
         is_there("dnf").then(|| format!("dnf downgrade netdata-{version}"))
+    }
+}
+
+fn removal(archive: &Path) -> &'static str {
+    if archive.exists() {
+        "run 'sh /usr/share/netdata-manager/install.sh --remove'"
+    } else {
+        "remove the package 'netdata'"
     }
 }
 
@@ -291,6 +303,12 @@ mod tests {
     fn components(text: &str) -> Option<String> {
         let names = Before::parse(text.as_bytes()).components()?;
         Some(names.into_iter().collect::<Vec<_>>().join(" "))
+    }
+
+    #[test]
+    fn the_archive_has_a_removal_of_its_own() {
+        assert!(removal(Path::new("/proc/self/exe")).contains("install.sh --remove"));
+        assert!(removal(Path::new("/nonexistent")).contains("the package"));
     }
 
     #[test]

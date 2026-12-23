@@ -1642,6 +1642,9 @@ case_releases() { # old
 # NAME NEEDS FORMAT...
 cases() { sed -n 's/^case_\([a-z-]*\)() { # \(.*\)/\1 \2/p' "$0"; }
 
+# archive-checks.sh uses the tools above.
+[ "${BASH_SOURCE[0]}" = "$0" ] || return 0
+
 case "${1:-}" in
   list) cases | awk -v format="$2" '{ for (i = 3; i <= NF; i++) if ($i == format) print $1 }' ;;
   needs)

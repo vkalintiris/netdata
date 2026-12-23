@@ -1,0 +1,7 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Not in /var/log/netdata, where the Agent could put a link in its place.
+log=/var/log/netdata-manager.log
+[ ! -L "${log}" ] || rm -f "${log}"
+exec /usr/sbin/nd-manager run -P /run/netdata/netdata.pid -D >> "${log}" 2>&1

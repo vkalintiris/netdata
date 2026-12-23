@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# nd-manager, which runs and updates the Netdata Agent
+
+type = process
+command = /usr/sbin/nd-manager run -P /run/netdata/netdata.pid -D
+logfile = /var/log/netdata-manager.log
+restart = true
+restart-delay = 30
+# The Agent may need some time to save its database.
+stop-timeout = 180
+depends-on = early-fs-local.target
+after = network.target

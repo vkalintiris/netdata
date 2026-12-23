@@ -1,0 +1,649 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Installs nd-manager where there is no package of it, from the archive that this is in. The archive has the name and the
+# options of the static installer that it replaces, so the updaters of static installations run it too.
+#
+# usage: netdata-ARCH-VERSION.gz.run [--accept] -- [OPTION]...
+#        /usr/share/netdata-manager/install.sh --remove
+#
+# It can be interrupted at any point. The next run completes the work.
+
+@COMMON@
+PATH="${PATH:-/usr/bin:/bin}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export PATH LC_ALL=C
+umask 022
+
+program=/usr/sbin/nd-manager
+updater=/usr/libexec/netdata/netdata-updater.sh
+share=/usr/share/netdata-manager
+# The files that are here from an archive, and maybe some that are not here yet, or not any more.
+list=${share}/installed
+# The service file of a static installation that has not been taken over, for --remove.
+earlier_service=${share}/earlier-service
+pidfile=/run/netdata-manager.pid
+log=/var/log/netdata-manager.log
+config=/etc/netdata
+opt_out=${config}/.opt-out-from-anonymous-statistics
+# Where the archive was unpacked. An installed script finds nothing there.
+here=$(cd "$(dirname "$0")/../../../.." && pwd) || exit 1
+
+usage() {
+  cat << 'END'
+Installs or updates nd-manager, which gets, runs and updates the Netdata Agent.
+
+usage: netdata-ARCH-VERSION.gz.run [--accept] -- [OPTION]...
+
+  --dont-start-it          Do not start or restart the service. The Agent of an earlier installation goes on
+  --disable-telemetry      Send no anonymous statistics. DISABLE_TELEMETRY=1 and DO_NOT_TRACK=1 do the same
+  --remove                 Remove nd-manager and its releases. Metrics, identity and configuration stay
+
+These options of the earlier installer change nothing: --auto-update, --stable-channel, --nightly-channel,
+--preview-channel, --certificates MODE, --certificate-test-url URL.
+END
+}
+
+say() { echo "netdata: $*"; }
+fail() {
+  say "$*" >&2
+  exit 1
+}
+# Nothing was changed, and the same archive will never do here.
+refuse() {
+  say "$*" >&2
+  exit 3
+}
+
+field() { sed -n "s/^$2 //p" "$1" 2> /dev/null | head -n 1; }
+sum_of() { sha256sum < "$1" 2> /dev/null | cut -d ' ' -f 1; }
+# What the archive before installed under this name: a checksum, or where a link leads.
+recorded() { awk -v path="$1" '$4 == path { print $3; exit }' "${list}" 2> /dev/null; }
+flush() { sync; }
+
+# ----------------------------------------------------------------------------------------------------------------------
+# What there is
+
+# A file of another package manager would be overwritten, or taken away later.
+find_package() {
+  {
+    ! has dpkg-query || dpkg-query -W -f '${db:Status-Status} ${Package}\n' netdata netdata-core |
+      sed '/^not-installed /d; /^config-files /d; s/^[^ ]* //'
+    ! has rpm || ! rpm -q netdata > /dev/null || echo netdata
+    ! has pacman || ! pacman -Q netdata > /dev/null || echo netdata
+    ! has apk || ! apk info -e netdata > /dev/null || echo netdata
+  } 2> /dev/null | head -n 1
+}
+
+is_right_processor() { # THAT_OF_THE_PROGRAMS
+  case "$1:$(uname -m)" in
+    "$1:$1" | armv6l:armv7l | armv6l:armv8l | armv7l:armv8l) return 0 ;;
+  esac
+  return 1
+}
+
+# Versions sort as in nd-release: the nightlies of a series come after its patch releases.
+key() {
+  echo "$1" | sed -n 's/^v\([0-9]*\)\.\([0-9]*\)\.\([0-9]*\)$/\1 \2 0 \3 0/p
+    s/^v\([0-9]*\)\.\([0-9]*\)\.\([0-9]*\)-\([0-9]*\)-nightly$/\1 \2 1 \3 \4/p' |
+    awk '{ printf "%09d%09d%d%09d%09d\n", $1, $2, $3, $4, $5 }'
+}
+is_newer() { # VERSION THAN
+  [ "$(key "$1")" != "$(key "$2")" ] &&
+    [ "$(printf '%s\n' "$(key "$1")" "$(key "$2")" | sort | tail -n 1)" = "$(key "$1")" ]
+}
+
+# The nearest directory that exists.
+existing() {
+  at=$1
+  until [ -d "${at}" ]; do
+    at=${at%/*}
+    at=${at:-/}
+  done
+  echo "${at}"
+}
+
+only_root_writes() { # DIRECTORY: not what is above it
+  # shellcheck disable=SC2012,SC2046
+  set -- $(ls -ldn "$1")
+  case "$1" in
+    ????????w*) return 1 ;;
+    ?????w*) [ "$4" = 0 ] || return 1 ;;
+  esac
+  [ "$3" = 0 ]
+}
+
+# Whether nobody else can put a link where root writes, or in a directory above it.
+is_trusted() { # DIRECTORY
+  at=$(cd -P "$1" 2> /dev/null && pwd -P) || return 1
+  while only_root_writes "${at:-/}"; do
+    [ -n "${at%/}" ] || return 0
+    at=${at%/*}
+  done
+  return 1
+}
+
+can_write() { # DIRECTORY. The test of BusyBox says yes for root, whatever the file system says
+  # In a shell of its own, because an error of ':' ends the shell. The next run removes what an interrupted one left.
+  rm -f "$1/.netdata-write-test" 2> /dev/null
+  (: > "$1/.netdata-write-test") 2> /dev/null && rm -f "$1/.netdata-write-test"
+}
+
+is_process() { # NAME
+  grep -qsx "$1" /proc/[0-9]*/comm
+}
+
+find_manager() {
+  service_file=
+  source_file=
+  if [ -d /run/systemd/system ]; then
+    manager=systemd
+  elif [ -e /run/openrc/softlevel ] && has rc-service && has rc-update; then
+    manager=openrc
+    service_file=/etc/init.d/netdata
+    source_file=openrc
+  elif is_process runsvdir && has sv && find_runit; then
+    manager=runit
+    service_file=${services}/netdata/run
+    source_file=runit
+  elif [ -S /run/dinitctl ] && [ -d /etc/dinit.d ] && has dinitctl; then
+    manager=dinit
+    service_file=/etc/dinit.d/netdata
+    source_file=dinit
+  elif [ -d /etc/init.d ] && ! has_systemd && { has update-rc.d || has chkconfig; }; then
+    manager=sysv
+    service_file=/etc/init.d/netdata
+    source_file=init.d
+  else
+    manager=none
+    service_file=${share}/init.d
+    source_file=init.d
+  fi
+}
+# Also in an image that is made without a running system.
+has_systemd() {
+  [ -d /run/systemd/system ] || has systemctl
+}
+find_runit() {
+  services=
+  live=
+  for directory in /etc/sv /etc/runit/sv; do
+    [ -n "${services}" ] || [ ! -d "${directory}" ] || services=${directory}
+  done
+  for directory in /service /var/service /run/runit/service /etc/runit/runsvdir/default; do
+    [ -n "${live}" ] || [ ! -d "${directory}" ] || live=${directory}
+  done
+  [ -n "${services}" ] && [ -n "${live}" ]
+}
+
+# ----------------------------------------------------------------------------------------------------------------------
+# Files. A line of a list is: file, conf, link or dir; the mode; the checksum, or where the link leads; the path. In the
+# plan, the last word is where the file is now.
+
+is_from_kickstart() { [ -f "$1" ] && grep -qs kickstart-static "$1"; }
+
+make_plan() {
+  while read -r kind mode sum path; do
+    case "${kind}" in file | conf | link | dir) ;; *) continue ;; esac
+    case "${path}" in
+      /usr/lib/systemd/*) has_systemd || continue ;;
+      /usr/lib/sysusers.d/* | /usr/lib/tmpfiles.d/*) has_systemd || [ -d "${path%/*}" ] || continue ;;
+      "${config}/.install-type")
+        if is_from_kickstart "${static}${path}" || is_from_kickstart "${path}"; then
+          sed 's/manual-static/kickstart-static/' "${here}/tree${path}" > "${here}/install-type"
+          echo "file ${mode} $(sum_of "${here}/install-type") ${path} ${here}/install-type"
+          continue
+        fi
+        ;;
+    esac
+    echo "${kind} ${mode} ${sum} ${path} ${here}/tree${path}"
+  done < "${here}/files" > "${here}/plan"
+  [ -z "${service_file}" ] || {
+    mode=0755
+    [ "${manager}" != dinit ] || mode=0644
+    echo "file ${mode} $(sum_of "${here}/services/${source_file}") ${service_file} ${here}/services/${source_file}"
+  } >> "${here}/plan"
+}
+
+check_directories() {
+  while read -r _ _ _ path _; do echo "${path%/*}"; done < "${here}/plan" | sort -u > "${here}/directories"
+  echo "${state%/*}" >> "${here}/directories"
+  while read -r directory; do
+    directory=$(existing "${directory}")
+    # That one is corrected later.
+    [ "${directory}" != "${config}" ] || [ -L "${config}" ] || only_root_writes "${config}" || directory=${config%/*}
+    # Before anything is written there.
+    is_trusted "${directory}" || refuse "users other than root can change ${directory} or a directory above it, and root \
+would follow their links. Make root the owner, and let nobody else write there."
+    can_write "${directory}" || refuse "root cannot write to ${directory}, where files of nd-manager belong. Systems that \
+do not allow this can use the container image. An Agent that is installed goes on, but gets no new version from this file."
+  done < "${here}/directories"
+}
+
+# Earlier installations gave it to the user of the Agent.
+secure_config() {
+  [ -d "${config}" ] && [ ! -L "${config}" ] && ! only_root_writes "${config}" || return 0
+  say "only root can change ${config} from now on"
+  chown root "${config}" && chmod go-w "${config}"
+}
+
+# An administrator may have changed it, or there was one before.
+is_kept_conf() { # PATH
+  [ -e "$1" ] || [ -L "$1" ] || return 1
+  [ "$(sum_of "$1")" != "$(recorded "$1")" ] && ! grep -qs "${static}/" "$1"
+}
+
+is_there() { # KIND MODE SUM PATH
+  case "$1" in
+    dir) [ -d "$4" ] ;;
+    link) [ -L "$4" ] && [ "$(readlink "$4")" = "$3" ] ;;
+    *) [ "$(find "$4" -prune -type f -perm "$2" -user 0 2> /dev/null)" = "$4" ] && [ "$(sum_of "$4")" = "$3" ] ;;
+  esac
+}
+
+make_directory() { # MODE PATH: tells unstage about it
+  [ ! -d "$2" ] || return 0
+  [ -d "${2%/*}/" ] || make_directory 0755 "${2%/*}" || return 1
+  mkdir -m "$1" "$2" && echo "$2" >> "${here}/made"
+}
+
+# All that can fail for want of space or rights, beside the files that count.
+stage() {
+  while read -r kind mode sum path source <&3; do
+    ! is_there "${kind}" "${mode}" "${sum}" "${path}" || { rm -f "${path}.new" && continue; }
+    make_directory 0755 "${path%/*}" || return 1
+    if [ "${kind}" != dir ] && [ -d "${path}" ] && [ ! -L "${path}" ]; then
+      say "${path} is a directory" >&2
+      return 1
+    fi
+    case "${kind}" in
+      # A link that leads nowhere is not for us to replace.
+      dir) [ -L "${path}" ] || make_directory "${mode}" "${path}" || return 1 ;;
+      link) rm -f "${path}.new" && ln -s "${sum}" "${path}.new" || return 1 ;;
+      *)
+        [ "${kind}" != conf ] || ! is_kept_conf "${path}" || continue
+        # The copy is checked, because not every full disk is an error of cp.
+        rm -f "${path}.new" && cp "${source}" "${path}.new" && chmod "${mode}" "${path}.new" &&
+          [ "$(sum_of "${path}.new")" = "${sum}" ] || return 1
+        ;;
+    esac
+  done 3< "${here}/plan"
+  make_directory 0755 "${share}" && write_list incomplete && flush
+}
+
+unstage() {
+  while read -r _ _ _ path _; do rm -f "${path}.new"; done < "${here}/plan"
+  rm -f "${list}.new" "${earlier_service}.new"
+  # The last one first.
+  sed -n '1!G; h; $p' "${here}/made" 2> /dev/null | while read -r path; do rmdir "${path}" 2> /dev/null; done
+}
+
+commit() { # PATH
+  [ -e "$1.new" ] || [ -L "$1.new" ] || return 0
+  # mv would put the file into the directory that a link leads to.
+  [ ! -L "$1" ] || [ ! -d "$1" ] || rm -f "$1"
+  mv -f "$1.new" "$1"
+}
+
+# The files of the archive before stay in it until they are gone.
+write_list() { # complete | incomplete
+  {
+    echo "# The files of the archive with nd-manager, for updates and for 'install.sh --remove'" &&
+      echo "version ${version}" && echo "arch ${arch}" && echo "state $1" &&
+      awk '{ print $1, $2, $3, $4 }' "${here}/plan" &&
+      if [ "$1" = incomplete ] && [ -e "${list}" ]; then
+        awk 'NR == FNR { new[$4] = 1; next } /^(file|conf|link|dir) / && !($4 in new)' "${here}/plan" "${list}"
+      fi
+  } > "${list}.new" && [ "$(field "${list}.new" state)" = "$1" ]
+}
+
+# Deletes a file of the list unless somebody has changed it, which matters for configuration only.
+delete() { # KIND SUM PATH
+  rm -f "$3.new"
+  case "$1" in
+    dir) rmdir "$3" 2> /dev/null || true ;;
+    conf)
+      [ -e "$3" ] || return 0
+      if [ "$(sum_of "$3")" = "$2" ]; then rm -f "$3"; else say "kept $3, because it was changed"; fi
+      ;;
+    *) rm -f "$3" ;;
+  esac
+  # Those of the system stay, even if they are empty.
+  directory=${3%/*}
+  while case "${directory}" in "${config}" | "${share}") false ;; *netdata*) true ;; *) false ;; esac; do
+    rmdir "${directory}" 2> /dev/null || break
+    directory=${directory%/*}
+  done
+}
+
+delete_old_files() {
+  while read -r kind _ sum path <&3; do
+    case "${kind}" in file | conf | link | dir) ;; *) continue ;; esac
+    awk -v path="${path}" '$4 == path { found = 1 } END { exit !found }' "${here}/plan" || delete "${kind}" "${sum}" "${path}"
+  done 3< "${list}"
+}
+
+# ----------------------------------------------------------------------------------------------------------------------
+# The service
+
+# Whether nd-manager is the service, or the one that supervises it. Not for systemd.
+manager_runs() {
+  pid=
+  { read -r pid < "${pidfile}"; } 2> /dev/null
+  case "${pid}" in '' | *[!0-9]*) return 1 ;; esac
+  case "$(cat "/proc/${pid}/comm" 2> /dev/null)" in nd-manager | supervise-daemo*) return 0 ;; esac
+  return 1
+}
+
+is_masked() { [ "$(readlink /etc/systemd/system/netdata.service)" = /dev/null ]; }
+
+enable_service() {
+  case "${manager}" in
+    openrc) rc-update --quiet add netdata default ;;
+    # In dinit and runit, that also starts it.
+    runit | dinit) ;;
+    sysv) if has update-rc.d; then update-rc.d netdata defaults; else chkconfig --add netdata; fi > /dev/null ;;
+    *) ! has systemctl || is_masked || systemctl --quiet --no-reload enable netdata.service ;;
+  esac
+}
+
+disable_service() {
+  case "${manager}" in
+    openrc) rc-update --quiet del netdata default ;;
+    runit) rm -f "${live}/netdata" ;;
+    dinit) dinitctl disable netdata > /dev/null ;;
+    sysv) if has update-rc.d; then update-rc.d -f netdata remove; else chkconfig --del netdata; fi > /dev/null ;;
+    *) ! has systemctl || systemctl --quiet --no-reload disable netdata.service ;;
+  esac
+}
+
+# Starts it, or gives it the new nd-manager. The Agent of a static installation goes on meanwhile where that is possible:
+# nd-manager waits for it. Not for systemd.
+start_service() {
+  case "${manager}" in
+    openrc)
+      if manager_runs; then
+        [ -z "${changed}" ] || rc-service netdata restart
+      else
+        # OpenRC takes the Agent of before for this service.
+        rc-service --quiet netdata zap
+        rc-service netdata start
+      fi
+      ;;
+    runit)
+      if [ ! -L "${live}/netdata" ]; then
+        ln -s "${services}/netdata" "${live}/netdata" || return
+      elif [ -n "${changed}" ]; then
+        # It waits for some seconds only, but runsv starts the new one whenever the old one ends.
+        sv restart netdata > /dev/null || true
+      fi
+      # runsvdir looks for new services every five seconds.
+      waited=0
+      until sv start netdata > /dev/null 2>&1; do
+        [ ${waited} -lt 15 ] || return 1
+        waited=$((waited + 1))
+        sleep 1
+      done
+      ;;
+    dinit)
+      if [ -n "${changed}" ]; then
+        # It has another command only after this. Before the first start, it does not know the service.
+        dinitctl stop --ignore-unstarted netdata > /dev/null 2>&1
+        dinitctl reload netdata > /dev/null 2>&1
+      fi
+      [ -L /etc/dinit.d/boot.d/netdata ] || dinitctl enable netdata > /dev/null || return
+      dinitctl start netdata > /dev/null
+      ;;
+    *)
+      if manager_runs; then
+        [ -z "${changed}" ] || "${service_file}" restart
+      elif is_static; then
+        "${service_file}" start
+      else
+        "${service_file}" restart
+      fi
+      ;;
+  esac
+}
+
+halt_service() {
+  case "${manager}" in
+    openrc) rc-service netdata stop ;;
+    # For as long as saving the database may take. Without the link, runsv has to end too.
+    runit)
+      if [ -L "${live}/netdata" ]; then
+        sv -w 185 stop netdata
+      else
+        sv -w 185 shutdown "${services}/netdata" && rm -rf "${services}/netdata/supervise"
+      fi > /dev/null
+      ;;
+    dinit) dinitctl stop --ignore-unstarted netdata > /dev/null ;;
+    *) [ ! -x "${service_file}" ] || "${service_file}" stop ;;
+  esac
+}
+
+change_systemd() {
+  systemctl daemon-reload || true
+  if [ -n "${is_quiet}" ]; then
+    return
+  elif is_masked; then
+    say "the service is masked, so it does not start"
+  elif changing; then
+    # The migration starts the new Agent only if the one of before ran.
+    ! is_static || runs netdata.service || systemctl start netdata.service || return
+    if [ -n "${changed}" ]; then start_change; else systemctl --no-block start netdata-migrate.service; fi
+  elif [ -n "${changed}" ]; then
+    systemctl restart netdata.service
+  else
+    systemctl start netdata.service
+  fi
+}
+
+# ----------------------------------------------------------------------------------------------------------------------
+# Commands
+
+lock() {
+  ! has flock || { exec 9> /run/netdata-manager-install.lock && flock -n 9; } ||
+    fail "another process installs or removes nd-manager now"
+}
+
+install() {
+  version=$(field "${here}/files" version)
+  arch=$(field "${here}/files" arch)
+  [ -n "${version}" ] && [ -n "${arch}" ] || fail "run the archive netdata-ARCH-VERSION.gz.run to install"
+
+  is_right_processor "${arch}" || refuse "this file is for the processor ${arch}, and this system has $(uname -m)"
+  package=$(find_package)
+  [ -z "${package}" ] || refuse "the package '${package}' is installed. Use the package manager to update it, or remove it first"
+  if [ -e "${program}" ] && is_newer "$(field "${list}" version)" "${version}"; then
+    refuse "nd-manager $(field "${list}" version) is installed, which is newer than ${version}"
+  fi
+  lock
+  find_manager
+  make_plan
+  check_directories
+
+  changed=
+  was_complete=
+  [ "$(field "${list}" state)" != complete ] || [ ! -e "${program}" ] || was_complete=1
+  # An interrupted run may have replaced files and restarted nothing.
+  [ -n "${was_complete}" ] || changed=1
+
+  # Not when it exits, because a shell that was killed would not come here either.
+  trap 'unstage; exit 1' HUP INT TERM
+  secure_config || fail "cannot make root the owner of ${config}"
+  if ! stage; then
+    unstage
+    fail "cannot write the new files. Nothing was changed. Is a disk full?"
+  fi
+  if [ -e "${program}.new" ] && ! "${program}.new" help > /dev/null; then
+    unstage
+    refuse "nd-manager cannot run on this system. Nothing was changed"
+  fi
+  # From here on, ending early only makes more work for the next run. A handler, because children inherit 'ignore'.
+  trap ':' HUP INT TERM
+
+  if ! remember < /dev/null; then
+    unstage
+    fail "cannot write to ${state}. Nothing was changed. Is a disk full?"
+  fi
+  [ ! -e "${program}.new" ] && [ ! -e "${service_file:-/none}.new" ] || changed=1
+  commit "${list}" || fail "cannot write ${list}"
+  # Before all other files: 'remember' cannot tell who was here once these are replaced, and asks no more when this is there.
+  commit "${program}" || fail "cannot write ${program}"
+  flush
+  protect_agent
+  keep_unit
+  keep_service_file
+  if [ -e "${rotation}.new" ] && grep -qs "${static}/" "${rotation}"; then
+    # logrotate ignores files with this ending.
+    mv -f "${rotation}" "${rotation}.orig" || true
+  fi
+  while read -r _ _ _ path _ <&3; do
+    commit "${path}" || fail "cannot write ${path}. Run this again"
+  done 3< "${here}/plan"
+  delete_old_files
+
+  add_users
+  for user in netdata netdata-fetch; do
+    { account passwd "${user}" && account group "${user}"; } ||
+      fail "cannot create the user '${user}'. Create it, and run this again"
+  done
+  ! has systemd-tmpfiles || [ ! -e /usr/lib/tmpfiles.d/netdata.conf ] ||
+    systemd-tmpfiles --create /usr/lib/tmpfiles.d/netdata.conf || true
+  if [ -n "${no_telemetry}" ] && [ ! -e "${opt_out}" ]; then
+    # It could be a link to nothing.
+    rm -f "${opt_out}"
+    touch "${opt_out}" || fail "cannot write to ${config}"
+  fi
+
+  # Whether the service of a static installation starts with the system stays as it is. Some never had one.
+  [ -n "${was_complete}" ] || { is_static && has_earlier_service; } || enable_service || say "cannot enable the service"
+  flush
+  start || fail "nd-manager ${version} is installed, but its service does not start"
+  # Last, so that the next run starts what this one could not.
+  { write_list complete && commit "${list}" && flush; } || say "cannot write ${list}"
+  tell_result
+}
+
+start() (
+  # No service may hold the lock.
+  exec 9>&-
+  # dinit would follow it.
+  [ ! -L "${log}" ] || rm -f "${log}"
+  if [ "${manager}" = systemd ]; then
+    change_systemd
+  elif [ -z "${is_quiet}" ]; then
+    start_service
+  elif [ "${manager}" = dinit ]; then
+    # Otherwise the next start would be with the command of before.
+    dinitctl reload netdata > /dev/null 2>&1 || true
+  fi
+)
+
+# Ours names both, because it can end the Agent there. Not for systemd.
+is_static_service() {
+  [ "${manager}" != systemd ] && grep -qs "${static}/" "${service_file}" && ! grep -qs nd-manager "${service_file}"
+}
+
+has_earlier_service() {
+  if [ "${manager}" = systemd ]; then [ -e "${kept}" ] || [ -L "${kept}" ]; else [ -e "${earlier_service}" ]; fi
+}
+
+keep_service_file() {
+  is_static && is_static_service || return 0
+  cp "${service_file}" "${earlier_service}.new" && mv -f "${earlier_service}.new" "${earlier_service}" || true
+}
+
+tell_result() {
+  say "nd-manager ${version} is installed"
+  if [ -n "${is_quiet}" ]; then
+    say "it was not started, as you asked"
+  elif changing; then
+    say "the Agent in ${static} goes on until its new release is installed"
+  else
+    say "the service downloads the Agent if there is none yet"
+  fi
+  say "to see what it does: nd-manager status"
+  if [ "${manager}" = none ]; then
+    say "found nothing that manages services here. To start Netdata with the system, let it run:"
+    say "${service_file} start"
+  fi
+}
+
+remove() {
+  [ -e "${list}" ] || fail "there is no nd-manager from an archive on this system"
+  package=$(find_package)
+  [ -z "${package}" ] || refuse "nd-manager belongs to the package '${package}'. Use the package manager to remove it"
+  lock
+  find_manager
+  # Until its state is copied, the static installation is the one in use.
+  goes_back=
+  is_back=
+  ! is_static || goes_back=1
+  # An interrupted removal was here.
+  ! is_static_service || { goes_back=1 && is_back=1; }
+
+  if [ "${manager}" = systemd ]; then
+    is_kept || disable_service || true
+    stop_service systemctl stop
+  elif [ -z "${is_back}" ]; then
+    { [ -n "${goes_back}" ] && has_earlier_service; } || disable_service || true
+    halt_service || say "the service does not stop"
+  fi
+  [ ! -x "${updater}" ] || stop_updates
+
+  while read -r kind _ sum path <&3; do
+    # This one can be needed again until all is gone.
+    [ "${path}" != "${share}/install.sh" ] || continue
+    [ -z "${is_back}" ] || [ "${path}" != "${service_file}" ] || continue
+    case "${kind}" in file | conf | link | dir) delete "${kind}" "${sum}" "${path}" ;; esac
+  done 3< "${list}"
+  if [ "${manager}" != systemd ] && [ -n "${goes_back}" ] && [ -e "${earlier_service}" ]; then
+    mkdir -p "${service_file%/*}" && mv -f "${earlier_service}" "${service_file}" && is_back=1
+  fi
+  if [ -n "${is_back}" ]; then
+    changed=1
+    start || say "cannot start the Agent in ${static}"
+  elif [ "${manager}" != systemd ] && [ -n "${goes_back}" ]; then
+    say "nothing starts the Agent in ${static} now, because it had no service. To start it: ${static}/bin/netdata"
+  fi
+  forget
+  ! systemd_runs || systemctl daemon-reload || true
+  delete_releases
+  rm -f "${log}" "${pidfile}" "${earlier_service}"
+  # Last, and as one step, because this script and its list are there.
+  rm -rf "${share}"
+  say "nd-manager is removed. Kept are the metrics, the identity and the logs of the Agent in /var/cache/netdata,"
+  say "/var/lib/netdata and /var/log/netdata, and the configuration in ${config} and /etc/netdata-manager"
+}
+
+is_quiet=
+no_telemetry=
+command=install
+[ -z "${DISABLE_TELEMETRY:-}${DO_NOT_TRACK:-}" ] || no_telemetry=1
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dont-start-it) is_quiet=1 ;;
+    --disable-telemetry) no_telemetry=1 ;;
+    --remove) command=remove ;;
+    # nd-manager follows the channel that it came from, and its releases find certificates themselves.
+    '' | --auto-update | -u | --stable-channel | --nightly-channel | --preview-channel) ;;
+    --certificates)
+      case "${2:-}" in
+        auto | system | check | bundled) shift ;;
+        *) fail "unknown way to handle certificates '${2:-}': use auto, system, check or bundled" ;;
+      esac
+      ;;
+    --certificate-test-url) [ $# -eq 1 ] || shift ;;
+    --help | -h)
+      usage
+      exit
+      ;;
+    *) say "unknown option '$1' is ignored" >&2 ;;
+  esac
+  shift
+done
+
+[ "$(id -u)" -eq 0 ] || fail "only root can do this"
+cd / || exit 1
+"${command}"
