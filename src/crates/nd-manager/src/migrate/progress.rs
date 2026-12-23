@@ -26,6 +26,8 @@ pub struct Progress {
     pub is_moving: bool,
     /// The new service did not start, and the earlier one was started again.
     pub was_undone: bool,
+    /// How often the earlier Agent was stopped in vain.
+    pub stops: u32,
 }
 
 impl Progress {

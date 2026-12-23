@@ -39,6 +39,7 @@ pub const TESTS: &[Test] = &[
     ("migrate_without_systemd", migrate_without_systemd),
     ("migrate_after_a_restart", migrate_after_a_restart),
     ("migrate_keeps_the_user", migrate_keeps_the_user),
+    ("migrate_settings_of_root", migrate_settings_of_root),
     ("migrate_corrects_the_unit", migrate_corrects_the_unit),
     (
         "migrate_corrects_netdata_conf",
@@ -873,6 +874,57 @@ fn migrate_keeps_the_user() {
         fs::metadata(format!("/proc/{}", pid.trim())).unwrap().uid(),
         uid
     );
+}
+
+/// The earlier Agent read them as root, and the new one never is.
+fn migrate_settings_of_root() {
+    let private = |file: &str, group: u32| {
+        write(file, "[global]\nx = y\n", 0o600);
+        chown(file, Some(0), Some(group)).unwrap();
+    };
+    let is_readable = |file: &str| {
+        let meta = fs::metadata(file).unwrap();
+        assert_eq!(
+            (meta.gid(), meta.mode() & 0o777),
+            (NETDATA, 0o640),
+            "{file}"
+        );
+    };
+    // Another group would lose its access.
+    let refused = [
+        "nothing was stopped",
+        "cannot read",
+        "with the number 9 has access",
+    ];
+    for name in ["netdata.conf", "stream.conf"] {
+        let file = format!("/etc/netdata/{name}");
+        let mut system = System::with_packages("netdata");
+        let _registry = Registry::with("r1");
+        private(&file, 9);
+        fs::set_permissions(&file, Permissions::from_mode(0o640)).unwrap();
+        nd(&["migrate"]).is(3, &refused);
+        assert!(system.old_runs() && system.calls().is_empty());
+        assert!(!exists(format!("{STATE}/store/current")));
+        private(&file, 0);
+        nd(&["migrate"]).is(0, &["could not read", "complete"]);
+        system.is_complete("v2.14.0");
+        is_readable(&file);
+        reset();
+
+        let there = format!("{STATIC}/etc/netdata/{name}");
+        let mut system = System::with_static();
+        let _registry = Registry::with("r1");
+        private(&there, 9);
+        fs::set_permissions(&there, Permissions::from_mode(0o640)).unwrap();
+        nd(&["migrate"]).is(3, &refused);
+        assert_eq!((static_agents().len(), services().len()), (1, 0));
+        assert!(system.calls().is_empty());
+        private(&there, 0);
+        nd(&["migrate"]).is(0, &["could not read", "complete"]);
+        system.is_complete("v2.14.0");
+        is_readable(&file);
+        reset();
+    }
 }
 
 fn migrate_corrects_the_unit() {

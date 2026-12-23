@@ -21,7 +21,7 @@ use crate::service_lock::ServiceLock;
 use crate::setup::{account, configure_with, exit_code, prepare_process};
 use crate::status::{Outcome, Outcomes, Status, process_started, uptime};
 use crate::updates::Updates;
-use crate::{log, owners, settings, state};
+use crate::{log, settings, state};
 use nd_release::{Installed, StoreError};
 use std::collections::BTreeMap;
 use std::os::fd::AsFd;
@@ -519,7 +519,6 @@ impl Keeper<'_> {
         policy.programs.insert(PING.into(), ping());
         let config = configure_with(policy, &active.tree, &self.user())?;
         state::prepare(&config.env, &config.netdata);
-        owners::settle(&config.env, &config.netdata);
         let (stdin, stdout, stderr) = (std::io::stdin(), std::io::stdout(), std::io::stderr());
         let stdio = [
             stdin.as_fd().try_clone_to_owned(),

@@ -10,7 +10,7 @@ use std::fs::{self, File, Permissions};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt, chown, symlink};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const TESTS: &[Test] = &[
     ("special_noexec_migrate", special_noexec_migrate),
@@ -30,6 +30,7 @@ pub const TESTS: &[Test] = &[
         "static_started_again_after_the_copy",
         static_started_again_after_the_copy,
     ),
+    ("static_is_not_stopped_often", static_is_not_stopped_often),
     ("static_without_systemd", static_without_systemd),
     ("static_in_the_same_directory", static_in_the_same_directory),
     ("static_needs_room_once", static_needs_room_once),
@@ -220,6 +221,39 @@ fn static_returns_if_the_new_does_not_start() {
     // It is not in the original any more.
     assert!(!exists("/var/log/netdata/error.log"));
     assert!(exists(there(".moved-to-nd-manager")));
+}
+
+/// Each attempt is a time without an Agent, and what prevented the last one is probably still there.
+fn static_is_not_stopped_often() {
+    let mut system = System::with_static();
+    let _registry = Registry::with("r1");
+    write(format!("{UNIT}/broken"), "failed", 0o644);
+    change_times(&[
+        ("first_retry", 50),
+        ("longest_first_retry", 1500),
+        ("held", 4000),
+    ]);
+    let stops = || {
+        let calls = fs::read_to_string(format!("{UNIT}/log")).unwrap_or_default();
+        calls
+            .lines()
+            .filter(|call| call.starts_with("stop"))
+            .count()
+    };
+    let mut command = Service::of(part(&["nd-manager", "migrate", "--unattended"]));
+    let mut times = Vec::new();
+    for number in 1..=3 {
+        wait_for("the earlier Agent to stop", || stops() == number);
+        times.push(Instant::now());
+    }
+    assert!(times[1] - times[0] >= Duration::from_millis(1400));
+    assert!(times[2] - times[1] >= Duration::from_millis(3900));
+    // Nobody has to wait for that.
+    wait_for("the return", || static_agents().len() == 1);
+    fs::remove_file(format!("{UNIT}/broken")).unwrap();
+    wait_for("the end of the attempt", || nd(&["migrate"]).code == 0);
+    assert!(command.end().success());
+    system.is_complete("v2.14.0");
 }
 
 /// The migration ended after the copy, but before it changed the unit, and the system started again.
@@ -758,13 +792,18 @@ fn directories_of_another_user() {
     ] {
         chown(path, Some(uid), Some(uid)).unwrap();
     }
+    let metrics = format!("{}/metrics", paths[0]);
+    write(&metrics, "x", 0o600);
+    chown(&metrics, Some(NETDATA), Some(NETDATA)).unwrap();
     let service = Service::with("v2.14.0");
     for path in paths.iter().chain(&inner) {
         assert_eq!(owner(path), daemon, "{path}");
     }
+    assert_eq!(owner(&metrics), daemon, "{metrics}");
     service.stop();
-    // Somebody chose this one.
-    chown(paths[2], Some(NOBODY), Some(NOBODY)).unwrap();
+    // Somebody chose this one, and the Agent can write there.
+    chown(paths[2], Some(NOBODY), Some(group)).unwrap();
+    fs::set_permissions(paths[2], Permissions::from_mode(0o775)).unwrap();
     // The user of the Agent can put a link there.
     write("/opt/outside/registry/file", "x", 0o600);
     fs::remove_dir_all(inner[0]).unwrap();
@@ -779,12 +818,11 @@ fn directories_of_another_user() {
         ),
         (0, 0)
     );
-    assert!(
-        service_log().contains(&format!("chown -R {daemon}:{group} '/var/log/netdata'")),
-        "{}",
-        service_log()
-    );
     service.stop();
+    // Here it cannot, and today's Agent takes it over too.
+    fs::set_permissions(paths[2], Permissions::from_mode(0o755)).unwrap();
+    Service::with("v2.14.0").stop();
+    assert_eq!(owner(paths[2]), daemon, "{}", service_log());
 
     // Only a link that root made, in a directory of root, leads to a directory.
     let (data, theirs) = ("/opt/outside/data/lib", "/opt/outside/theirs");

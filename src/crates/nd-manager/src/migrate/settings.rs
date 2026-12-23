@@ -11,6 +11,7 @@ use super::{CONFIG, STATIC, copy::replace};
 use crate::accounts;
 use crate::commands::Failure;
 use crate::files::{self, Places, own_directory, trusted};
+use crate::launcher::Account;
 use crate::say;
 use crate::setup::account;
 use std::ffi::CStr;
@@ -82,6 +83,20 @@ fn directory(origin: Origin) -> PathBuf {
         Origin::Package => CONFIG.into(),
         Origin::Static => Path::new(STATIC).join(CONFIG.trim_start_matches('/')),
     }
+}
+
+/// Makes sure that the new Agent can read them. The service does it too, but then the earlier Agent is gone. `is_copied`
+/// says that those of a static installation are in the usual place already.
+pub fn settle(origin: Origin, is_copied: bool, account: &Account) -> Result<()> {
+    let directory = match is_copied {
+        true => CONFIG.into(),
+        false => directory(origin),
+    };
+    crate::settings::settle_in(&directory, account).map_err(|e| {
+        Failure::refused(format!(
+            "nothing was stopped, because the new Agent would not work with the settings: {e}"
+        ))
+    })
 }
 
 /// The user of the earlier Agent, and where that was said. None if it was the one that nd-manager uses anyway.

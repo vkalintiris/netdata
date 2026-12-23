@@ -13,7 +13,7 @@ use crate::components::{detect, is_detected, is_present, pinned};
 use crate::configuration::{Configuration, LocalTime, Updates, Window};
 use crate::download::{Downloads, make_layout};
 use crate::files::{self, Places, check_executable};
-use crate::history::{Back, Changes, History};
+use crate::history::{Back, Changes, History, Hold};
 use crate::installation::Installation;
 use crate::migrate::Before;
 use crate::migrate::progress::Progress;
@@ -153,6 +153,8 @@ pub struct Accept {
     pub major: bool,
     /// A release that this system left.
     pub held: bool,
+    /// The same, once it has been held back for long enough.
+    pub held_for_long: bool,
     /// Another choice of components of the active release, that failed.
     pub failed: bool,
 }
@@ -322,7 +324,7 @@ impl<'a> Commands<'a> {
         let configuration = self.configuration()?;
         let mut session = Session::open(self, &configuration)?;
         let accept = Accept {
-            held: self.is_hold_over()?,
+            held_for_long: true,
             ..Accept::default()
         };
         let result = session.update(accept, configuration.window.as_ref());
@@ -357,15 +359,13 @@ impl<'a> Commands<'a> {
         })
     }
 
-    /// Whether a release that failed has been held back for long enough.
-    fn is_hold_over(&self) -> Result<bool> {
-        let Some(hold) = self.changes()?.hold else {
-            return Ok(false);
-        };
+    /// Whether a release that failed has been held back for long enough. To be asked with the store open: an administrator
+    /// can leave the release during a download, and that is another hold.
+    fn is_over(&self, hold: &Hold) -> Result<bool> {
         let schedule: Schedule =
             files::load(&self.installation.places.schedule()).map_err(Failure::failed)?;
         let timing = &self.installation.package.timing;
-        let left = schedule.held_left_at(&hold, timing, &Clock::now());
+        let left = schedule.held_left_at(hold, timing, &Clock::now());
         Ok(left == Some(Duration::ZERO))
     }
 
@@ -534,6 +534,7 @@ impl<'a> Commands<'a> {
             && let Some(hold) = &changes.hold
             && hold.covers(document.build(), wanted.channel)
             && !accept.held
+            && !(accept.held_for_long && self.is_over(hold)?)
         {
             return Err(Failure::waits(
                 Reason::Held,

@@ -33,22 +33,22 @@ const MAX_SIZE: u64 = 4 << 20;
 /// one for what the Agent cannot read.
 pub fn settle(args: &[String], account: &Account) -> Result<(), String> {
     let named = PathBuf::from(state_directory("NETDATA_USER_CONFIG_DIR"));
+    // The Agent starts in the directory that the service names.
+    let own = option(args, 'c').map(|file| named.join(file));
     let settings = Settings {
         account,
         directories: [DIRECTORY.into(), named],
     };
-    // The Agent starts in the directory that the service names.
-    let own = option(args, 'c').map(|file| settings.directories[1].join(file));
-    let file = own.unwrap_or_else(|| Path::new(DIRECTORY).join("netdata.conf"));
-    let text = settings.read(&file, true)?;
-    let named = [("directories", "config"), ("global", "config directory")];
-    let mut named = named.iter();
-    let named = named.find_map(|(section, name)| netdata_conf::value(&text, section, name));
-    let directory = PathBuf::from(named.unwrap_or_else(|| DIRECTORY.into()));
-    // The user of the Agent may be the one who wrote what the file says.
-    let is_known = settings.directories.contains(&directory);
-    settings.read(&directory.join("stream.conf"), is_known)?;
-    Ok(())
+    settings.settle(own)
+}
+
+/// The same for an Agent that will get its settings from this directory, or a copy of it.
+pub fn settle_in(directory: &Path, account: &Account) -> Result<(), String> {
+    let settings = Settings {
+        account,
+        directories: [directory.into(), directory.into()],
+    };
+    settings.settle(None)
 }
 
 /// The value of an option, as getopt() finds it.
@@ -83,6 +83,20 @@ struct Settings<'a> {
 }
 
 impl Settings<'_> {
+    /// `own` is a file that takes the place of `netdata.conf`.
+    fn settle(&self, own: Option<PathBuf>) -> Result<(), String> {
+        let usual = &self.directories[0];
+        let text = self.read(&own.unwrap_or_else(|| usual.join("netdata.conf")), true)?;
+        let named = [("directories", "config"), ("global", "config directory")];
+        let mut named = named.iter();
+        let named = named.find_map(|(section, name)| netdata_conf::value(&text, section, name));
+        let directory = named.map_or_else(|| usual.clone(), PathBuf::from);
+        // The user of the Agent may be the one who wrote what the file says.
+        let is_known = self.directories.contains(&directory);
+        self.read(&directory.join("stream.conf"), is_known)?;
+        Ok(())
+    }
+
     /// What the Agent will find in a file, which is nothing if it is not there.
     fn read(&self, path: &Path, may_change: bool) -> Result<Vec<u8>, String> {
         let mut found = self.look(path)?;

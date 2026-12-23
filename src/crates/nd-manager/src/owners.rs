@@ -1,18 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The directories of the Agent belong to the user that the configuration names, whoever had them before.
+//! The directories of the Agent belong to the user that the configuration names, whoever had them before. When one gets
+//! another owner, the files in it that belong to the former one or to root go along.
 //!
 //! Nobody else decides this: `tmpfiles.d` of the package names only `/run/netdata`, because at every start of the system it
 //! would take the others away from a user with another name than `netdata`.
 
 use crate::accounts;
 use crate::launcher::Account;
-use crate::state::{c_string, open_directory, open_trusted};
+use crate::setup::is_root;
+use crate::state::{c_string, open_directory, open_trusted, take_over_content};
 use crate::sys::check;
 use crate::{links, log};
 use std::collections::BTreeMap;
 use std::ffi::CStr;
-use std::fs::{File, Permissions};
+use std::fs::{File, Metadata, Permissions};
 use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, fchown};
@@ -26,11 +28,9 @@ const RUN: &str = "NETDATA_RUN_DIR";
 /// In [`LIB`]. An Agent that cannot open them does not start.
 const INNER: [&CStr; 2] = [c"registry", c"cloud.d"];
 
-/// To be called before each start of an Agent, after [`crate::state::prepare`] has made what is missing. Never fails: the
-/// Agent says what it cannot work without.
+/// For [`crate::state::prepare`], which has made what was missing.
 pub fn settle(env: &BTreeMap<String, String>, account: &Account) {
-    // SAFETY: geteuid() has no preconditions.
-    if unsafe { libc::geteuid() } != 0 {
+    if !is_root() {
         return;
     }
     let usual = accounts::user(crate::run::USER).ok().flatten();
@@ -98,26 +98,37 @@ impl Owner<'_> {
     }
 
     fn give(&self, directory: &File, path: &Path) -> Result<(), String> {
-        let uid = directory.metadata().map_err(|e| e.to_string())?.uid();
-        if uid == self.account.uid {
+        let meta = directory.metadata().map_err(|e| e.to_string())?;
+        if meta.uid() == self.account.uid {
             return Ok(());
         }
-        // Somebody chose that one, and a group can be enough.
-        if uid != 0 && Some(uid) != self.usual {
-            log(&format!(
-                "'{0}' belongs to the user with the number {uid}, and the Agent runs as {1}. If it cannot write there: chown -R {1}:{2} '{0}'",
-                path.display(),
-                self.account.uid,
-                self.account.gid
-            ));
+        let is_foreign = meta.uid() != 0 && Some(meta.uid()) != self.usual;
+        // Somebody chose that one, such as the user of a host for a container.
+        if is_foreign && self.can_write(&meta) {
             return Ok(());
         }
-        fchown(directory, Some(self.account.uid), Some(self.account.gid))
-            .map_err(|e| e.to_string())?;
+        // The one who had it until now also has what is in it. Before the directory, whose owner tells the next start that
+        // nothing is left to do.
+        take_over_content(directory, path, self.account, meta.uid());
+        // What the others may do there stays as it is.
+        let group = (!is_foreign).then_some(self.account.gid);
+        fchown(directory, Some(self.account.uid), group).map_err(|e| e.to_string())?;
         log(&format!(
             "gave '{}' to the user of the Agent",
             path.display()
         ));
         Ok(())
+    }
+
+    /// For a directory that is not its own.
+    fn can_write(&self, meta: &Metadata) -> bool {
+        let Account { gid, groups, .. } = self.account;
+        let is_member = meta.gid() == *gid || groups.contains(&meta.gid());
+        let mode = if is_member {
+            meta.mode() >> 3
+        } else {
+            meta.mode()
+        };
+        mode & 0o3 == 0o3
     }
 }

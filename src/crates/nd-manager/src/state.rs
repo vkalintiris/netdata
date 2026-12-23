@@ -4,7 +4,8 @@
 //! as root.
 
 use crate::launcher::Account;
-use crate::setup::{is_root, state_directory};
+use crate::owners;
+use crate::setup::state_directory;
 use crate::sys::check;
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString, OsStr};
@@ -21,75 +22,64 @@ struct Directory {
     variable: &'static str,
     /// Of a new one. The same as in tmpfiles.conf.
     mode: libc::mode_t,
-    /// Whether the account also gets one that belongs to root.
-    take_over: bool,
 }
 
 const DIRECTORIES: [Directory; 4] = [
     Directory {
         variable: "NETDATA_CACHE_DIR",
         mode: 0o755,
-        take_over: true,
     },
     Directory {
         variable: "NETDATA_LIB_DIR",
         mode: 0o770,
-        take_over: true,
     },
     Directory {
         variable: "NETDATA_LOG_DIR",
         mode: 0o755,
-        take_over: true,
     },
     // The service manager creates it, for root and the group of the Agent.
     Directory {
         variable: "NETDATA_RUN_DIR",
         mode: 0o755,
-        take_over: false,
     },
 ];
 
-/// Never fails: the Agent says what it cannot work without.
+/// Makes the directories that are missing, and gives all of them to the user of the Agent. To be called before each start of
+/// an Agent. Never fails: the Agent says what it cannot work without.
 pub fn prepare(env: &BTreeMap<String, String>, account: &Account) {
     for directory in &DIRECTORIES {
         let Some(path) = env.get(directory.variable) else {
             continue;
         };
-        match give(Path::new(path), directory, account) {
-            Ok(true) => crate::log(&format!("gave '{path}' to the user of the Agent")),
+        match make(Path::new(path), directory, account) {
+            Ok(true) => crate::log(&format!("made '{path}' for the user of the Agent")),
             Ok(false) => {}
-            Err(e) => crate::log(&format!(
-                "cannot give '{path}' to the user of the Agent: {e}"
-            )),
+            Err(e) => crate::log(&format!("cannot make '{path}': {e}")),
         }
     }
+    owners::settle(env, account);
 }
 
-/// Returns whether there was something to do. What is in the directory stays as it is.
-fn give(path: &Path, directory: &Directory, account: &Account) -> Result<bool, String> {
+/// Returns whether there was something to do.
+fn make(path: &Path, directory: &Directory, account: &Account) -> Result<bool, String> {
     // This follows links, but only to learn that nothing has to be done.
-    let missing = match fs::metadata(path) {
-        Ok(found) if found.uid() != 0 || !directory.take_over || !is_root() => return Ok(false),
-        Ok(_) => false,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => true,
+    match fs::metadata(path) {
+        Ok(_) => return Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.to_string()),
-    };
+    }
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
         return Err("it is not a path of a directory".into());
     };
     let parent = open_trusted(parent)?;
     let name = c_string(name)?;
-    if missing {
-        // SAFETY: the name is a valid string.
-        check(unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o700) })
-            .map_err(|e| format!("cannot create it: {e}"))?;
-    }
+    // SAFETY: the name is a valid string.
+    check(unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o700) })
+        .map_err(|e| e.to_string())?;
     let opened = open_directory(Some(&parent), &name, libc::O_RDONLY)?;
-    if missing {
-        opened
-            .set_permissions(Permissions::from_mode(directory.mode))
-            .map_err(|e| e.to_string())?;
-    }
+    opened
+        .set_permissions(Permissions::from_mode(directory.mode))
+        .map_err(|e| e.to_string())?;
     fchown(&opened, Some(account.uid), Some(account.gid)).map_err(|e| e.to_string())?;
     Ok(true)
 }
@@ -128,26 +118,48 @@ const TICK: Duration = Duration::from_millis(20);
 /// If the Agent ran as the user `former` until now, that one's files go along.
 pub fn take_over_files(account: &Account, former: Option<libc::uid_t>) {
     let former = former.unwrap_or(0);
-    let began = now();
-    std::thread::sleep(TICK);
     for path in TAKEN_OVER.map(state_directory) {
-        let mut taken = Taken::default();
-        let result = take_over(Path::new(&path), account, former, began, &mut taken);
-        if taken.given > 0 {
-            crate::log(&format!(
-                "gave {} files and directories in '{path}' to the user of the Agent",
-                taken.given
-            ));
-        }
-        if let Err(e) = result {
+        if let Err(e) = take_over(Path::new(&path), account, former) {
             crate::log(&format!("cannot take over the files in '{path}': {e}"));
         }
-        if let Some((first, reason)) = taken.first_left {
-            crate::log(&format!(
-                "left {} files or directories in '{path}' as they are. The first is {first:?}: {reason}",
-                taken.left
-            ));
+    }
+}
+
+/// The same for what is in one directory, which is open.
+pub fn take_over_content(directory: &File, path: &Path, account: &Account, former: libc::uid_t) {
+    let shown = path.display();
+    let mount = match mount_of(directory) {
+        Ok(mount) => mount,
+        Err(e) => {
+            crate::log(&format!("cannot take over the files in '{shown}': {e}"));
+            return;
         }
+    };
+    let began = now();
+    std::thread::sleep(TICK);
+    let mut taken = Taken::default();
+    let mut walk = Walk {
+        account,
+        former,
+        mount,
+        began,
+        taken: &mut taken,
+    };
+    let result = walk.directory(directory, path, 0);
+    if taken.given > 0 {
+        crate::log(&format!(
+            "gave {} files and directories in '{shown}' to the user of the Agent",
+            taken.given
+        ));
+    }
+    if let Err(e) = result {
+        crate::log(&format!("cannot take over the files in '{shown}': {e}"));
+    }
+    if let Some((first, reason)) = taken.first_left {
+        crate::log(&format!(
+            "left {} files or directories in '{shown}' as they are. The first is {first:?}: {reason}",
+            taken.left
+        ));
     }
 }
 
@@ -158,13 +170,7 @@ struct Taken {
     first_left: Option<(PathBuf, String)>,
 }
 
-fn take_over(
-    path: &Path,
-    account: &Account,
-    former: libc::uid_t,
-    began: (i64, i64),
-    taken: &mut Taken,
-) -> Result<(), String> {
+fn take_over(path: &Path, account: &Account, former: libc::uid_t) -> Result<(), String> {
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
         return Err("it is not a path of a directory".into());
     };
@@ -173,20 +179,37 @@ fn take_over(
     }
     let parent = open_trusted(parent)?;
     let directory = open_directory(Some(&parent), &c_string(name)?, libc::O_RDONLY)?;
-    let mount = mount_of(&directory).map_err(|e| e.to_string())?;
-    let mut walk = Walk {
-        account,
-        former,
-        mount,
-        began,
-        taken,
-    };
     let owner = directory.metadata().map_err(|e| e.to_string())?.uid();
-    if walk.is_former(owner) {
-        walk.give(&directory)?;
+    if is_former(owner, former, account) {
+        change_owner(&directory, account)?;
+        crate::log(&format!(
+            "gave '{}' to the user of the Agent",
+            path.display()
+        ));
     }
-    walk.directory(&directory, path, 0)
-        .map_err(|e| e.to_string())
+    take_over_content(&directory, path, account, former);
+    Ok(())
+}
+
+fn is_former(owner: libc::uid_t, former: libc::uid_t, account: &Account) -> bool {
+    (owner == 0 || owner == former) && owner != account.uid
+}
+
+/// The group stays: that of root lets containers in that run as another user. The kernel takes setuid bits and
+/// capabilities away from a file.
+fn change_owner(file: &File, account: &Account) -> Result<(), String> {
+    // SAFETY: the descriptor is open, and the name is an empty string.
+    check(unsafe {
+        libc::fchownat(
+            file.as_raw_fd(),
+            c"".as_ptr(),
+            account.uid,
+            libc::gid_t::MAX,
+            libc::AT_EMPTY_PATH,
+        )
+    })
+    .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 struct Walk<'a> {
@@ -201,23 +224,11 @@ struct Walk<'a> {
 
 impl Walk<'_> {
     fn is_former(&self, owner: libc::uid_t) -> bool {
-        (owner == 0 || owner == self.former) && owner != self.account.uid
+        is_former(owner, self.former, self.account)
     }
 
-    /// The group stays: that of root lets containers in that run as another user. The kernel takes setuid bits and
-    /// capabilities away from a file.
     fn give(&mut self, file: &File) -> Result<(), String> {
-        // SAFETY: the descriptor is open, and the name is an empty string.
-        check(unsafe {
-            libc::fchownat(
-                file.as_raw_fd(),
-                c"".as_ptr(),
-                self.account.uid,
-                libc::gid_t::MAX,
-                libc::AT_EMPTY_PATH,
-            )
-        })
-        .map_err(|e| e.to_string())?;
+        change_owner(file, self.account)?;
         self.taken.given += 1;
         Ok(())
     }

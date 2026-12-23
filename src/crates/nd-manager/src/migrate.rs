@@ -69,13 +69,20 @@ pub fn migrate_unattended(commands: &Commands) -> Result<()> {
     schedule.needs(Need::First, timing, chance());
     loop {
         schedule.attempt(timing, chance());
+        let stops = Progress::load(places).stops;
         let Err(failure) = attempt(commands, true) else {
             return Ok(());
         };
         if is_final(places, &failure) {
             return Err(failure);
         }
-        let pause = schedule.left();
+        // Each time costs metrics, and for a large state not a few.
+        let shortest = match Progress::load(places).stops {
+            now if now == stops => Duration::ZERO,
+            1 => timing.longest_first_retry,
+            _ => timing.held,
+        };
+        let pause = schedule.left().max(shortest);
         let start = Instant::now();
         // Nobody holds the lock now, so an administrator can try it too.
         let longest = |has_agent: bool| match has_agent {
@@ -231,6 +238,7 @@ impl Migration<'_> {
         } else {
             0
         };
+        settings::settle(origin, !has_state, &account)?;
 
         self.step("takes over settings");
         settings::write_configuration(self.places, user.as_ref())?;
@@ -430,6 +438,7 @@ impl Migration<'_> {
         problems.extend(systemd::undo_corrections().err());
         self.progress.is_moving = false;
         self.progress.was_started = false;
+        self.progress.stops += 1;
         self.save();
         if self.has_systemd {
             problems.extend(systemd::reload().err());

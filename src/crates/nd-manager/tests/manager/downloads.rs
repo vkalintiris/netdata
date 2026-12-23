@@ -59,6 +59,10 @@ pub const TESTS: &[Test] = &[
         a_release_that_failed_is_tried_again,
     ),
     (
+        "an_administrator_leaves_a_release_during_an_update",
+        an_administrator_leaves_a_release_during_an_update,
+    ),
+    (
         "components_that_failed_are_left_out",
         components_that_failed_are_left_out,
     ),
@@ -1103,6 +1107,43 @@ fn a_release_that_failed_is_tried_again() {
     assert_eq!(count("start bad"), starts);
     assert_eq!(status()["held"]["next"], Value::Null);
     service.stop();
+}
+
+/// An update that began before an administrator returned from a release must not bring that back.
+fn an_administrator_leaves_a_release_during_an_update() {
+    let registry = Registry::with("r1");
+    update("r1").is(0, &[]);
+    eager();
+    change_times(&[("held", 1)]);
+    let service = Service::with("v2.14.0");
+    settled();
+    update("dies").is(4, &[]);
+    std::thread::sleep(Duration::from_millis(500));
+    service.stop();
+    // From now on, an update would try it again.
+    let schedule = fs::read_to_string(format!("{STATE}/schedule.json")).unwrap();
+    let schedule: Value = serde_json::from_str(&schedule).unwrap();
+    let waited: Duration = serde_json::from_value(schedule["held"]["waited"].clone()).unwrap();
+    assert!(waited > Duration::from_millis(1), "{schedule}");
+    registry.publish("stable", "dies");
+    registry.log();
+    let (asked, waits) = mpsc::channel();
+    let (go_on, answer) = mpsc::channel::<()>();
+    registry.judge(move |_| {
+        if asked.send(()).is_ok() {
+            let _ = answer.recv();
+        }
+        Fate::Answer
+    });
+    let unattended = std::thread::spawn(|| nd(&["update", "--unattended"]));
+    waits.recv().unwrap();
+    // Nobody but the administrator knows why.
+    nd(&["update", "--accept-held", "--from", &layout("dies")]).is(0, &[]);
+    nd(&["rollback"]).is(0, &["v2.14.0 is active"]);
+    drop((go_on, waits));
+    unattended.join().unwrap().is(0, &["held back"]);
+    assert_eq!(active(), "v2.14.0");
+    assert_eq!(status()["held"]["failures"], 0);
 }
 
 fn components_that_failed_are_left_out() {

@@ -2,7 +2,7 @@
 
 //! The directories the Agent writes to.
 
-use crate::{ACCOUNT, GID, TIME_LIMIT, UID};
+use crate::{ACCOUNT, EXTRA_GROUP, GID, TIME_LIMIT, UID};
 use nd_manager::setup::account;
 use nd_manager::state::{prepare, take_over_files};
 use std::collections::BTreeMap;
@@ -12,6 +12,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt, chown, symlink};
 use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 const TOP: &str = "/srv/state";
 
@@ -60,38 +61,90 @@ pub fn directories() {
     assert_eq!(config, None, "not a directory the Agent writes to");
     println!("ok   missing directories are created");
 
-    make(&path("root"), 0, 0o700);
-    make(&path("root/below"), 0, 0o700);
-    assert_eq!(
-        run("NETDATA_LIB_DIR", &path("root")),
-        Some((UID, GID, 0o700))
-    );
-    assert_eq!(owner(&path("root/below")), Some((0, 0, 0o700)));
-    println!("ok   a directory of root is given to the account, but nothing in it");
+    // Each has files of root, of the owner and of somebody else.
+    for (name, uid, mode) in [
+        ("root", 0, 0o700),
+        ("others", 9, 0o755),
+        ("group", 9, 0o775),
+        ("everybody", 9, 0o777),
+        ("only-enter", 9, 0o771),
+    ] {
+        make(&path(name), uid, mode);
+        for owner in [0, 8, 9] {
+            file_at(&path(&format!("{name}/{owner}")), owner, 0o600);
+        }
+    }
+    let inside = |name: &str| {
+        [0, 8, 9].map(|file| owner(&path(&format!("{name}/{file}"))).expect("a file").0)
+    };
+    let found = run("NETDATA_LIB_DIR", &path("root"));
+    assert_eq!(found, Some((UID, GID, 0o700)));
+    assert_eq!(inside("root"), [UID, 8, 9]);
+    println!("ok   a directory of root is given to the account, with what root has in it");
+    for name in ["others", "only-enter"] {
+        let (_, gid, mode) = owner(&path(name)).unwrap();
+        let found = run("NETDATA_CACHE_DIR", &path(name));
+        assert_eq!(found, Some((UID, gid, mode)), "{name}");
+        assert_eq!(inside(name), [UID, 8, UID], "{name}");
+    }
+    println!("ok   and one of another user, with the files of that user");
+    chown(path("group"), None, Some(EXTRA_GROUP)).unwrap();
+    for (name, gid, mode) in [("group", EXTRA_GROUP, 0o775), ("everybody", 9, 0o777)] {
+        let found = run("NETDATA_CACHE_DIR", &path(name));
+        assert_eq!(found, Some((9, gid, mode)), "{name}");
+        assert_eq!(inside(name), [0, 8, 9], "{name}");
+    }
+    println!("ok   but not one where the account can write");
 
-    make(&path("service"), 0, 0o775);
-    assert_eq!(
-        run("NETDATA_RUN_DIR", &path("service")),
-        Some((0, 0, 0o775))
-    );
-    make(&path("others"), 9, 0o700);
-    assert_eq!(run("NETDATA_LIB_DIR", &path("others")), Some((9, 9, 0o700)));
-    println!("ok   those of the service manager and of other users stay as they are");
+    // The end comes when the first file has changed, and the next start does the rest.
+    make(&path("many"), 0, 0o755);
+    let names: Vec<_> = (0..5000).map(|n| path(&format!("many/{n}"))).collect();
+    names.iter().for_each(|name| file_at(name, 0, 0o600));
+    let count = || {
+        names
+            .iter()
+            .filter(|name| owner(name).unwrap().0 == UID)
+            .count()
+    };
+    // SAFETY: this process has one thread, and the child does not return.
+    let child = unsafe { libc::fork() };
+    if child == 0 {
+        run("NETDATA_CACHE_DIR", &path("many"));
+        unsafe { libc::_exit(0) };
+    }
+    let start = Instant::now();
+    while count() == 0 {
+        assert!(start.elapsed() < Duration::from_secs(20));
+    }
+    // SAFETY: it is the child from above.
+    unsafe {
+        libc::kill(child, libc::SIGKILL);
+        libc::waitpid(child, std::ptr::null_mut(), 0);
+    }
+    let given = count();
+    assert!(given < names.len(), "it ended too early for this test");
+    run("NETDATA_CACHE_DIR", &path("many"));
+    assert_eq!(count(), names.len(), "{given} before the end");
+    println!("ok   an interruption leaves nothing behind");
 
     // Each of these leads to a directory of root's that the account must not get.
     make(&path("prey"), 0, 0o700);
     make(&path("prey/inner"), 0, 0o700);
-    symlink(path("prey"), path("link")).unwrap();
     symlink(path("new"), path("dangling")).unwrap();
-    for name in ["link", "link/inner", "dangling", "prey/../prey", "link/new"] {
+    symlink(path("prey"), path("link")).unwrap();
+    for name in ["dangling", "link/new"] {
         run("NETDATA_CACHE_DIR", &path(name));
     }
     for (name, uid, mode) in [
         ("theirs", UID, 0o755),
-        ("group", 0, 0o775),
+        ("writable", 0, 0o775),
         ("sticky", 0, 0o1777),
     ] {
         make(&path(name), uid, mode);
+        symlink(path("prey"), path(&format!("{name}/link"))).unwrap();
+        for below in ["link", "link/inner"] {
+            run("NETDATA_CACHE_DIR", &path(&format!("{name}/{below}")));
+        }
         make(&path(&format!("{name}/prey")), 0, 0o700);
         make(&path(&format!("{name}/middle")), 0, 0o755);
         make(&path(&format!("{name}/middle/prey")), 0, 0o700);
@@ -106,6 +159,10 @@ pub fn directories() {
     assert_eq!(owner(&path("prey/inner")), Some((0, 0, 0o700)));
     assert!(!Path::new(&path("new")).exists() && !Path::new(&path("prey/new")).exists());
     println!("ok   neither links nor directories that others can change lead anywhere");
+    let found = run("NETDATA_CACHE_DIR", &path("link"));
+    assert_eq!(found.unwrap().0, 0, "the link itself");
+    assert_eq!(owner(&path("prey")), Some((UID, GID, 0o700)));
+    println!("ok   a link that only root can have made does");
 
     // What it cannot do stops nothing.
     fs::write(path("file"), "").unwrap();

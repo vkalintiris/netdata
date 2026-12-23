@@ -50,8 +50,9 @@ You use the image as described in `packaging/docker/README.md`. These points are
   access to it, or users other than its owner can change the directory. The container then stops, and the log tells you what to
   do. With `--user`, there is only a warning.
 - **Files in volumes.** Some plugins of earlier images wrote files as root. When the container starts, these files in the state,
-  cache and log directories get the user of the Agent as their owner. Links, files with more than one name, and other mounted
-  file systems stay as they are.
+  cache and log directories get the user of the Agent as their owner. The same occurs if one of these directories belongs to a
+  user of the host and the Agent cannot write there: the directory and the files of that user get the user of the Agent as their
+  owner. Links, files with more than one name, and other mounted file systems stay as they are.
 - **Updates.** Pull a new image and create the container again. In the image, commands such as `nd-manager update` do nothing.
 - **Missing features.** A release does not have the exporter for MongoDB. It also does not have `systemd-units.plugin` with its
   function `systemd-list-units`. `go.d.plugin` still uses the mount `/run/dbus`.

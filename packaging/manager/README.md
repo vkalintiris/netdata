@@ -59,7 +59,8 @@ metrics, and identity to `/etc/netdata`, `/var/lib/netdata`, `/var/cache/netdata
 2. `nd-manager migrate` installs a release. While the static Agent runs, it copies the files that nobody changed for an
    hour.
 3. It stops the static Agent, and copies the other files. Then it removes the kept unit, and starts the new Agent.
-4. If a step fails before the new Agent starts, the static Agent starts again.
+4. If a step fails before the new Agent starts, the static Agent starts again. The next try is an hour later, and after
+   that one a day later, because the host has no Agent during each try. `nd-manager migrate` tries immediately.
 5. After completion, `nd-manager migrate` does not delete `/opt/netdata`. But it removes the setuid bits, setgid bits, and
    file capabilities of the programs there, because these programs do not get updates.
 
@@ -79,6 +80,15 @@ In these cases, `nd-manager` does not change a file:
 - Users other than root and the owner of the file can change it, or a directory above it.
 
 The Agent then does not start until the user of the Agent can read the file. `nd-manager status` and the log tell you what to do.
+During an upgrade, `nd-manager migrate` does the same before it stops the earlier Agent. If it cannot change a file, the
+earlier Agent continues to run.
+
+## Directories that the Agent cannot write
+
+Before each start, `nd-manager` also makes sure that the user of the Agent can write in `/var/lib/netdata`,
+`/var/cache/netdata`, and `/var/log/netdata`. If one of them belongs to root, to `netdata`, or to a user whose directory the
+Agent cannot write, the user of the Agent becomes its owner. The files of root and of the earlier owner in it go along. Links,
+files with more than one name, and other mounted file systems do not change.
 
 ## Removal
 

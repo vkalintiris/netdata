@@ -1371,6 +1371,7 @@ case_real-settings() { # old
     echo '  stock config = /usr/lib/netdata/conf.d'
   } >> /etc/netdata/netdata.conf
   chown monitor /srv/netdata-cache
+  settings_of_root /etc/netdata
   use_drop_in mine 'LimitNOFILE=4243\nEnvironment=MINE=1\nCapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_SYS_PTRACE CAP_SETUID CAP_SETGID CAP_CHOWN CAP_FOWNER CAP_KILL'
   systemctl start netdata.service
   within 60 agent_answers
@@ -1389,7 +1390,22 @@ case_real-settings() { # old
   report "the plugin of the administrator runs" $?
   check "the lost one is named" grep 'Look at /usr/libexec/netdata/plugins.d/minelost.plugin' <(journalctl -o cat -u netdata-migrate.service)
   same "the settings of the administrator count" "4243 MINE=1" "$(property LimitNOFILE) $(property Environment | tr ' ' '\n' | grep MINE)"
+  settings_are_read monitor
 }
+# The earlier Agent read them before it became another user.
+settings_of_root() { # DIRECTORY
+  printf '[stream]\n    enabled = yes\n    destination = 127.0.0.1:1\n    api key = 11111111-2222-3333-4444-555555555555\n' > "$1/stream.conf"
+  chown root:root "$1/netdata.conf" "$1/stream.conf"
+  chmod 0600 "$1/netdata.conf" "$1/stream.conf"
+}
+settings_are_read() { # USER
+  same "the user of the Agent can read its settings" "root $(id -gn "$1") 640 root $(id -gn "$1") 640" \
+    "$(stat -c '%U %G %a' /etc/netdata/netdata.conf /etc/netdata/stream.conf | xargs)"
+  check "the journal tells it" grep 'could not read' <(journalctl -o cat -u netdata-migrate.service)
+  within 60 streams
+  report "the Agent streams where it should" $?
+}
+streams() { journalctl --namespace=netdata -o cat -u netdata.service --since=-5min | grep -q '127.0.0.1:1'; }
 own_plugin() { # NAME DIRECTORY
   printf '#!/bin/sh\necho "CHART mine.%s \x27\x27 t u f mine.%s line 1 1"; echo "DIMENSION a"\nwhile :; do echo "BEGIN mine.%s"; echo "SET a = 1"; echo END; sleep 1; done\n' \
     "$1" "$1" "$1" > "$2/mine$1.plugin"
@@ -1432,6 +1448,7 @@ case_real-static-user() { # clean
   install_static
   systemctl stop netdata.service
   printf '[global]\n    run as user = monitor\n' >> /opt/netdata/etc/netdata/netdata.conf
+  settings_of_root /opt/netdata/etc/netdata
   systemctl start netdata.service
   within 60 agent_answers
   report "the static Agent runs as monitor" $? "$(ps -o user= -p "$(pgrep -f '^/opt/netdata/bin/srv/netdata' | head -1)")"
@@ -1442,6 +1459,7 @@ case_real-static-user() { # clean
   complete_migration enabled
   configuration_is 'user: "monitor"'
   real_agent_is_right monitor /var/cache/netdata
+  settings_are_read monitor
 }
 
 # The user of the Agent is not in /etc/passwd. systemd-userdb stands for LDAP and the like.

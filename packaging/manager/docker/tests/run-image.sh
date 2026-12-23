@@ -279,11 +279,15 @@ test_volumes() {
     mkdir -p /lib/traps/job && echo x > /lib/traps/job/journal && chmod -R go= /lib/traps
     ln -s /etc/shadow /lib/shadow && ln -s /etc /cache/etc
     echo x > /lib/first && ln /lib/first /lib/second
-    chown 201 /lib /cache'
+    echo x > /cache/theirs && chown 1000:1000 /cache /cache/theirs && chmod 0755 /cache
+    chown 201 /lib'
   run "${config[@]}" -v "${name}-lib:/var/lib/netdata" -v "${name}-cache:/var/cache/netdata" -v /var/lib/netdata/mounted --
   check "it starts with files of root in the volumes" up
   same "they belong to the Agent now" "201:0:600" "$(owner /var/lib/netdata/traps/job/journal)"
   check "the log says so" logged "files and directories in '/var/lib/netdata'"
+  # The Agent itself then changes the group.
+  same "a user of the host does not keep the Agent out" "201 201" \
+    "$(owner /var/cache/netdata | cut -d: -f1) $(owner /var/cache/netdata/theirs | cut -d: -f1)"
   same "a link gives nothing away" "0" "$(owner /etc/shadow | cut -d: -f1)$(owner /etc | cut -d: -f1 | tr -d 0)"
   same "nor does a second name" "0" "$(owner /var/lib/netdata/first | cut -d: -f1)"
   same "nor is what is mounted there taken" 0 "$(owner /var/lib/netdata/mounted | cut -d: -f1)"
