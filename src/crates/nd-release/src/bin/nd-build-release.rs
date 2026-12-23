@@ -48,7 +48,7 @@ enum Step {
         #[arg(long)]
         out: PathBuf,
     },
-    /// Write the document of a release, which is not signed yet
+    /// Write the document of a release, which is not signed yet. Prints its digest, to compare before it is signed
     Combine {
         /// When this build was started, in seconds since 1970. It orders builds of the same version
         #[arg(long)]
@@ -79,6 +79,12 @@ enum Step {
         /// The document that 'combine' wrote
         #[arg(long)]
         document: PathBuf,
+        /// The digest that 'combine' printed. Take it from the job and not from the file
+        #[arg(long)]
+        document_digest: Digest,
+        /// Accept a document that was combined with --partial: for tests, not for users
+        #[arg(long)]
+        partial: bool,
         #[command(flatten)]
         signature: SignatureArgs,
         /// The armored public key that clients have
@@ -169,12 +175,16 @@ fn run(step: Step) -> Result<(), BuildError> {
                 previous: previous.previous.zip(previous_components),
                 partial,
             };
-            let summary = steps::combine(&platforms, &components, created, &expected, &out)?;
+            let (digest, summary) =
+                steps::combine(&platforms, &components, created, &expected, &out)?;
             eprint!("{summary}");
+            println!("{digest}");
             Ok(())
         }
         Step::Finish {
             document,
+            document_digest,
+            partial,
             signature,
             public_key,
             fingerprint,
@@ -188,7 +198,8 @@ fn run(step: Step) -> Result<(), BuildError> {
                 (None, None) => unreachable!("clap requires one"),
             };
             steps::finish(
-                &document,
+                (&document, &document_digest),
+                partial,
                 &signature,
                 (&fingerprint, &public_key),
                 &platforms,

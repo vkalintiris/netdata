@@ -21,6 +21,9 @@ pub const COMMIT: &str = "commit";
 /// The annotation that has the digest of the definition that a release was made with.
 pub const DEFINITION: &str = "components";
 
+/// The annotation of a release that was combined without checking that all platforms are there.
+pub const PARTIAL: &str = "partial";
+
 /// The release before.
 pub struct Previous {
     pub document: Document,
@@ -64,6 +67,23 @@ impl Previous {
             problems.push(format!(
                 "{name}: it is gone, so the component that has its files now must replace it, or 'retired' must tell why"
             ));
+        }
+        // Systems that skip the release that raised one of these would never hear of it.
+        for (what, had, has) in [
+            (
+                "oldest_rollback",
+                before.oldest_rollback,
+                now.oldest_rollback,
+            ),
+            (
+                "minimum_manager",
+                before.minimum_manager,
+                now.minimum_manager,
+            ),
+        ] {
+            if has < had {
+                problems.push(format!("{what} was {had} before, and never goes back"));
+            }
         }
         for name in before.retired.keys() {
             if !now.retired.contains_key(name) && !now.components.contains_key(name) {
@@ -268,6 +288,8 @@ mod tests {
             document.components.insert(name.clone(), component);
         }
         document.retired = parsed.retired;
+        document.minimum_manager = parsed.minimum_manager;
+        document.oldest_rollback = parsed.oldest_rollback;
         document.annotations = [
             (COMMIT.into(), "abc".into()),
             (DEFINITION.into(), Digest::of(&data).to_string()),
@@ -369,6 +391,20 @@ mod tests {
             remove(d, "go");
             remove(d, "web");
             d["retired"]["web"] = json!("It is gone.");
+        });
+    }
+
+    #[test]
+    fn versions_do_not_go_back() {
+        check(&["oldest_rollback was v2.14.0"], |d| {
+            d["oldest_rollback"] = json!("v2.13.9");
+        });
+        check(&["minimum_manager was v2.14.0"], |d| {
+            d["minimum_manager"] = json!("v2.13.9");
+        });
+        check(&[], |d| {
+            d["oldest_rollback"] = json!("v2.15.0");
+            d["minimum_manager"] = json!("v2.15.0");
         });
     }
 

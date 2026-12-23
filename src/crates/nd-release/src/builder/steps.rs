@@ -7,6 +7,9 @@
 //! 3. a detached signature of that document is made where the key is: `gpg --detach-sign`;
 //! 4. [`finish`] checks the signature, writes the OCI layout, and reads all of it back as a client does.
 //!
+//! The document may change on its way to the key too, and nothing after the signature could undo that. So [`combine`]
+//! reports its digest, for whoever signs to compare before, and [`finish`] asks for it.
+//!
 //! The signature vouches for everything, so [`combine`] trusts nothing that it is given: the archives came from other
 //! machines. It checks their contents as [`archive`] checked the tree, and takes the digests of the lists that these
 //! machines report another way.
@@ -217,7 +220,7 @@ fn pack_all(
     Ok(done?.into_iter().flatten().collect())
 }
 
-/// Writes the document of a release from what [`archive`] made for each platform. Returns a summary.
+/// Writes the document of a release from what [`archive`] made for each platform. Returns its digest, and a summary.
 ///
 /// `created` orders builds of the same version.
 pub fn combine(
@@ -226,7 +229,7 @@ pub fn combine(
     created: u64,
     expected: &Expected,
     out: &Path,
-) -> Result<String> {
+) -> Result<(Digest, String)> {
     let data = read(definition, MAX_SIZE)?;
     let definition = Definition::parse(&data)?;
     let previous = match &expected.previous {
@@ -320,6 +323,13 @@ pub fn combine(
         };
         components.insert(name.clone(), component);
     }
+    let mut annotations = BTreeMap::from([
+        (history::COMMIT.into(), first.commit.clone()),
+        (history::DEFINITION.into(), Digest::of(&data).to_string()),
+    ]);
+    if expected.partial {
+        annotations.insert(history::PARTIAL.into(), "true".into());
+    }
     let document = Document {
         r#type: TYPE.into(),
         format: FORMAT,
@@ -331,11 +341,7 @@ pub fn combine(
         components,
         retired: definition.retired.clone(),
         policy: first.policy.clone(),
-        annotations: [
-            (history::COMMIT.into(), first.commit.clone()),
-            (history::DEFINITION.into(), Digest::of(&data).to_string()),
-        ]
-        .into(),
+        annotations,
     };
     let text = json(&document)?;
     Document::parse(&text, definition.minimum_manager)?;
@@ -366,7 +372,8 @@ pub fn combine(
     }
     no_problems(what, problems)?;
     place(out, |out| write(out, &text))?;
-    Ok(compare(&document, previous.map(|p| p.document).as_ref()) + &notes)
+    let summary = compare(&document, previous.map(|p| p.document).as_ref()) + &notes;
+    Ok((Digest::of(&text), summary))
 }
 
 impl Build<'_> {
@@ -487,15 +494,27 @@ fn amount(artifact: &Artifact) -> String {
 
 /// Writes the OCI layout of a signed release, and optionally the same as one file for systems without a network. Then
 /// reads back what it wrote, as a client does.
+///
+/// The document comes with the digest that [`combine`] returned. One that lacks platforms is only for tests, so somebody
+/// has to say that this is one.
 pub fn finish(
-    document: &Path,
+    (document, digest): (&Path, &Digest),
+    partial: bool,
     signature: &Signature,
     key: (&str, &Path),
     platforms: &[PathBuf],
     out: &Path,
     archive: Option<&Path>,
 ) -> Result<()> {
-    let document = read(document, MAX_SIZE)?;
+    let path = document;
+    let document = read(path, MAX_SIZE)?;
+    let found = Digest::of(&document);
+    if found != *digest {
+        return refuse(format!(
+            "{} has the digest {found}, and 'combine' reported another one. If it was signed, that signature must not get out",
+            path.display()
+        ));
+    }
     let signature = match signature {
         Signature::File(path) => read(path, MAX_SIGNATURE_SIZE)?,
         Signature::SecretKey(path) => {
@@ -509,7 +528,11 @@ pub fn finish(
     let keys = KeyRing::new(&[(fingerprint, &String::from_utf8_lossy(&public))])
         .map_err(|e| BuildError::Refused(e.to_string()))?;
     // The oldest manager that the release is for reads it here.
-    let manager = parse_document(&document)?.minimum_manager;
+    let parsed = parse_document(&document)?;
+    if parsed.annotations.contains_key(history::PARTIAL) && !partial {
+        return refuse("this release was combined with --partial, so it is only for tests".into());
+    }
+    let manager = parsed.minimum_manager;
     let signed = SignedDocument {
         document,
         signature,

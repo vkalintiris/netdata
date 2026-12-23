@@ -151,6 +151,8 @@ fn combine(definition: &Path, created: u64, platforms: &[&Path], out: &Path) -> 
     command
 }
 
+/// With the digest of the document as it is now. What `combine` reported is another matter: see
+/// `only_what_was_combined_is_finished`.
 fn finish(
     gpg: &Gpg,
     document: &Path,
@@ -165,6 +167,8 @@ fn finish(
         .arg(document)
         .arg("--signature")
         .arg(signature);
+    let digest = Digest::of(&fs::read(document).unwrap()).to_string();
+    command.args(["--document-digest", &digest]);
     command.arg("--out").arg(out).args(platforms);
     command
 }
@@ -345,6 +349,9 @@ fn journey(
         let (layout, file) = (temp.join(version), temp.join(format!("{version}.tar")));
         let start = Instant::now();
         let mut step = finish(&gpg, &document, &signature, &platforms, &layout);
+        if partial {
+            step.arg("--partial");
+        }
         run(step.arg("--archive").arg(&file));
         clock("finish", start);
         println!("{version}: {} bytes", file.metadata().unwrap().len());
@@ -785,8 +792,54 @@ fn a_test_can_do_without_a_platform() {
     let signature = gpg.sign(&document);
     let out = small.path("out");
     let with = |platforms: &[&Path]| finish(&gpg, &document, &signature, platforms, &out);
-    refused(&mut with(&[&arm, &amd64]), "nothing for linux/amd64");
-    run(&mut with(&[&arm]));
+    // Systems of the missing platform would believe that it has ended.
+    refused(&mut with(&[&arm]), "only for tests");
+    refused(
+        with(&[&arm, &amd64]).arg("--partial"),
+        "nothing for linux/amd64",
+    );
+    run(with(&[&arm]).arg("--partial"));
+}
+
+/// The document of another run over other programs is as good as the right one, but for its digest.
+#[test]
+fn only_what_was_combined_is_finished() {
+    let small = Small::new();
+    let gpg = Gpg::new();
+    let mut made = Vec::new();
+    for name in ["right", "wrong"] {
+        let dirs = small.archives(name, "v2.14.0");
+        let document = small.path(&format!("{name}.json"));
+        let both = dirs.each_ref().map(PathBuf::as_path);
+        let output = combine(&small.definition, 1, &both, &document)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let digest = String::from_utf8(output.stdout).unwrap();
+        let digest = digest.strip_suffix('\n').unwrap().to_owned();
+        assert_eq!(
+            digest,
+            Digest::of(&fs::read(&document).unwrap()).to_string()
+        );
+        made.push((digest, dirs, document));
+    }
+    let [(right, ..), (_, dirs, document)] = &made[..] else {
+        unreachable!()
+    };
+    let out = small.path("out");
+    let mut step = command(&["finish", "--fingerprint", &gpg.fingerprint]);
+    step.arg("--public-key").arg(gpg.public());
+    step.arg("--document").arg(document);
+    step.arg("--signature").arg(gpg.sign(document));
+    step.arg("--out").arg(&out).args(dirs);
+    let output = step.output().unwrap();
+    assert_eq!(output.status.code(), Some(2), "it must be said");
+    refused(
+        step.args(["--document-digest", right]),
+        "reported another one",
+    );
+    assert!(!out.exists());
+    small.is_tidy();
 }
 
 /// Replaces the archive of a component with one of this tree, and the list tells so.
@@ -1130,6 +1183,8 @@ fn a_secret_key_can_sign_a_test() {
             .arg(&document)
             .arg("--secret-key")
             .arg(&secret);
+        let digest = Digest::of(&fs::read(&document).unwrap()).to_string();
+        step.args(["--document-digest", &digest]);
         run(step.arg("--out").arg(&out).args([&amd64, &arm]));
         assert!(out.join("index.json").exists());
     }

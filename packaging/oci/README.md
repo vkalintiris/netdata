@@ -28,11 +28,12 @@ output of this one, and not as a file next to the archives.
 Then in one place, with the directories and the digests of all platforms:
 
 ```sh
-nd-build-release combine --created "${BUILD_STARTED}" --digest "${AMD64}" --digest "${ARM64}" --digest "${ARMV7}" \
-  --digest "${ARMV6}" --previous previous.json --previous-components previous-components.json --out release.json linux-*
-gpg --local-user "${FINGERPRINT}!" --output release.json.sig --detach-sign release.json
-nd-build-release finish --document release.json --signature release.json.sig --public-key key.asc \
-  --fingerprint "${FINGERPRINT}" --out release --archive release.tar linux-*
+DOCUMENT=$(nd-build-release combine --created "${BUILD_STARTED}" --digest "${AMD64}" --digest "${ARM64}" --digest "${ARMV7}" \
+  --digest "${ARMV6}" --previous previous.json --previous-components previous-components.json --out release.json linux-*)
+echo "${DOCUMENT#sha256:}  release.json" | sha256sum --check --strict &&
+  gpg --local-user "${FINGERPRINT}!" --output release.json.sig --detach-sign release.json
+nd-build-release finish --document release.json --document-digest "${DOCUMENT}" --signature release.json.sig \
+  --public-key key.asc --fingerprint "${FINGERPRINT}" --out release --archive release.tar linux-*
 ```
 
 - All steps need the same commit. `combine` compares the commit of all platforms and the definition, and writes both into
@@ -40,6 +41,9 @@ nd-build-release finish --document release.json --signature release.json.sig --p
 - `combine` trusts nothing but the digests, because the signature vouches for all it writes. It unpacks every archive and
   applies the rules of `archive` to the contents. A wrong archive with a matching `platform.json` can only be told by
   the digest that its job reported, so `combine` refuses to go on without.
+- `combine` prints the digest of `release.json`. If another job signs it, hand the digest over as an output of the job too,
+  and compare it **before** `gpg`: whoever can replace the file in between can have programs of their own signed, and a
+  signature that got out cannot be taken back. `finish` compares it again.
 - `--previous` is the document of the release before: the last one, stable or nightly, on the way to this commit. Its
   annotation `commit` tells where its definition is: `git show "${ITS_COMMIT}:packaging/oci/components.json"`. The very first
   release has `--first-release` instead. See "When components change".
@@ -54,7 +58,8 @@ nd-build-release finish --document release.json --signature release.json.sig --p
 - An output that exists is an error, and a step that fails removes what it wrote. Until an output is complete and checked,
   its name ends with `.new`. A step that is killed leaves that, or a directory that ends with `.check`: delete them.
 - `--archive` must be in a directory that exists, and outside of `--out`.
-- `--partial` accepts missing platforms and digests, and `--secret-key` signs without gpg. Both are for tests.
+- `--partial` accepts missing platforms and digests, and `--secret-key` signs without gpg. Both are for tests. A release that
+  was combined with `--partial` says so, and `finish` refuses it without the same option.
 
 ## Rules of `components.json`
 
@@ -73,6 +78,7 @@ nd-build-release finish --document release.json --signature release.json.sig --p
   of the document that older managers do not know.
 - `oldest_rollback` is the oldest version that can still read the databases after this release has run. Raise it when
   their format changes. Until the first release, both are only placeholders.
+- `combine` refuses to lower either of them. Systems skip releases, so the one that raised it may be one they never saw.
 
 ### When components change
 
