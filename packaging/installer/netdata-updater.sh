@@ -1401,11 +1401,14 @@ update_static() {
   return 0
 }
 
+# Prints nothing if there is no newer package.
 get_new_binpkg_major() {
   case "${pm_cmd}" in
-    apt-get) apt-get --just-print upgrade 2>&1 | grep Inst | grep ' netdata ' | cut -f 3 -d ' ' | tr -d '[]' | cut -f 1 -d '.' ;;
-    yum) yum check-update netdata | grep -E '^netdata ' | awk '{print $2}' | cut -f 1 -d '.' ;;
-    dnf) dnf check-update netdata | grep -E '^netdata ' | awk '{print $2}' | cut -f 1 -d '.' ;;
+    # Ask for what will be done: "upgrade" keeps a package back if others have to go for it. The version in brackets is
+    # the installed one.
+    apt-get) apt-get --just-print --only-upgrade install netdata 2>&1 | sed -n 's/^Inst netdata \(\[[^]]*] \)\{0,1\}(\([0-9]*\)[. ].*/\2/p' ;;
+    # The name comes with the architecture. The same package can be listed again for what it replaces.
+    yum|dnf) "${pm_cmd}" check-update netdata | awk '/^netdata[. ]/ { split($2, version, "."); print version[1]; exit }' ;;
     zypper) zypper list-updates | grep '| netdata |' | cut -f 5 -d '|' | tr -d ' ' | cut -f 1 -d '.' ;;
   esac
 }

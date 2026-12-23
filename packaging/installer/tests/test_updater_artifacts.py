@@ -533,6 +533,64 @@ update_binpkg
                 self.assertIn('netdata-repo-preview', (self.work / 'pm-calls').read_text())
                 (self.work / 'pm-calls').unlink()
 
+    def test_new_major_version_of_native_packages(self):
+        # What the package managers of Debian 13, AlmaLinux 9 and openSUSE Leap 16 print.
+        apt = ('Inst netdata-plugin-apps [2.13.1] ({0} localhost [amd64])\n'
+               'Inst netdata [2.13.1] ({0} localhost [amd64])\n')
+        dnf = ('Last metadata expiration check: 0:00:01 ago.\n\nnetdata.x86_64    {0}-1.el9    netdata\n'
+               'Obsoleting Packages\nnetdata.x86_64    {0}-1.el9    netdata\n')
+        zypper = 'v  | netdata | netdata | 2.13.1-1 | {0}-1 | x86_64\n'
+        release_file = self.root / 'os-release'
+        functions = FUNCTIONS.replace('/etc/os-release', str(release_file))
+        output, calls = self.work / 'pm-output', self.work / 'pm-calls'
+        for distro, version, manager, text in [
+            ('debian', '13', 'apt-get', apt),
+            ('almalinux', '9.9', 'dnf', dnf),
+            ('almalinux', '9.9', 'yum', dnf),
+            ('opensuse-leap', '16.0', 'zypper', zypper),
+        ]:
+            for new, accepted, is_updated in [
+                ('3.0.0', '1 2', False),
+                ('3.0.0', '1 2 3', True),
+                ('2.14.0', '1 2', True),
+                ('', '1 2', True),
+            ]:
+                with self.subTest(manager=manager, new=new, accepted=accepted):
+                    release_file.write_text(f'ID={distro}\nVERSION_ID={version}\nVERSION_CODENAME=trixie\n')
+                    output.write_text(text.format(new) if new else '')
+                    calls.write_text('')
+                    result = self.run_shell(f'''
+INTERACTIVE=0
+NETDATA_NO_SYSTEMD_JOURNAL=1
+NETDATA_ACCEPT_MAJOR_VERSIONS="{accepted}"
+command() {{
+  case "$*" in *dnf*) [ {manager} = dnf ];; *) builtin command "$@";; esac
+}}
+env() {{
+  while case "$1" in *=*) ;; *) false;; esac; do shift; done
+  "$@"
+}}
+fixture_pm() {{
+  case "$*" in
+    *--just-print*|*check-update*|*list-updates*) cat {output} ;;
+    *) echo "$*" >> {calls} ;;
+  esac
+}}
+apt-get() {{ fixture_pm "$@"; }}
+dnf() {{ fixture_pm "$@"; }}
+yum() {{ fixture_pm "$@"; }}
+zypper() {{ fixture_pm "$@"; }}
+dpkg-query() {{ [ "$1" = -s ]; }}
+rpm() {{ [ "$2" = netdata-repo ]; }}
+get_current_version() {{ echo 002013000100000000; }}
+check_for_remote_file() {{ return 0; }}
+update_native_agent_packages() {{ echo updated >> {calls}; }}
+update_binpkg
+''', success=is_updated, functions=functions)
+                    self.assertEqual('updated' in calls.read_text(), is_updated, result.stderr)
+                    if not is_updated:
+                        self.assertIn('new major version', result.stdout + result.stderr)
+
     def test_preview_native_update_progress_and_publication_skew(self):
         release_file = self.root / 'os-release'
         release_file.write_text('ID=debian\nVERSION_ID=12\nVERSION_CODENAME=bookworm\n')
