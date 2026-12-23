@@ -572,7 +572,9 @@ env() {{
 }}
 fixture_pm() {{
   case "$*" in
-    *--just-print*|*check-update*|*list-updates*) cat {output} ;;
+    *'--just-print --only-upgrade install netdata'|*'check-update netdata'|*list-updates*) cat {output} ;;
+    # apt keeps the package back here, because others have to go for it.
+    *--just-print*) echo '1 not upgraded.' ;;
     *) echo "$*" >> {calls} ;;
   esac
 }}
