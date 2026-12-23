@@ -153,8 +153,11 @@ fn an_old_release_that_crashes_is_replaced() {
     let tree = fs::canonicalize(Path::new(STATE).join("store/current")).unwrap();
     fs::write(tree.join("behaviour"), "dies").unwrap();
     registry.publish("stable", "r3");
-    registry.judge(|_| {
-        std::thread::sleep(Duration::from_millis(400));
+    // The update goes on only after the Agent was started again beside it.
+    let mut starts = None;
+    registry.judge(move |_| {
+        let starts = *starts.get_or_insert_with(|| count("start r1"));
+        wait_for("other starts", || count("start r1") >= starts + 2);
         Fate::Answer
     });
     let (service, codes) = supervise(Service::start(), "the fix", works("v2.14.2"));
