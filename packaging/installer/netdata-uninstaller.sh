@@ -870,7 +870,7 @@ stop_all_netdata() {
       elif command -v dinitctl > /dev/null 2>&1 && dinitctl stop netdata; then
         stop_success=1
       elif [ -x "${NETDATA_PREFIX}/usr/libexec/netdata/nd-manager" ] && [ -x "${manager_script}" ]; then
-        # Without a service manager, nd-manager would start the Agent again.
+        # Without a service manager. This also waits until the Agent has saved its database.
         "${manager_script}" stop && stop_success=1
       fi
     fi

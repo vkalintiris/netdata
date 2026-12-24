@@ -137,7 +137,7 @@ cd netdata
 
 - If you don't want to install it on the default directories, you can run the installer like this: `./netdata-installer.sh --install-prefix /opt`. This one will install Netdata in `/opt/netdata`.
 
-- If your server does not have access to the internet and you have manually put the installation directory on your server, you will need to pass the option `--disable-go` to the installer. The option will prevent the installer from attempting to download and install `go.d.plugin`.
+- If your server does not have access to the internet and you have manually put the installation directory on your server, you will need to pass the option `--disable-go` to the installer. The option will prevent the installer from attempting to download and install `go.d.plugin`. From version 3 on, this option is not sufficient on Linux: see below.
 
 ### Version 3 and later on Linux
 
@@ -147,9 +147,16 @@ capabilities. If the files of an earlier installation have them, the installer r
 
 - You need Rust. The installer stops before the build if Rust is missing or too old, and shows the necessary version.
   [rustup](https://rustup.rs) installs it on all distributions. Install it for the user `root`.
-- Only `root` can have write permission for the directories above the installation. The installer stops if this is not
-  true for the directory of `--install-prefix`.
-- You cannot install from source if a Netdata package is installed. Remove the package first.
+- The build needs access to the internet, also with `--disable-go`. It downloads Corrosion from GitHub and the Rust crates
+  from crates.io.
+- Only `root` can have write permission for the directories of the installation and for all directories above them. If the
+  path contains links, this is also true for the directories that contain the links. The installer stops if other users
+  can change one of these directories.
+- The Agent cannot run as `root`. If `run as user` in `netdata.conf` is a user with the privileges of `root`, or a user
+  that does not exist, the installer stops before the build.
+- You cannot install from source if a Netdata package of version 3 or later is installed. Remove the package first.
+- If you use `--dont-start-it` on a system with runit or dinit, the installer does not enable the service, because that
+  also starts it. The installer shows the command that enables and starts the service.
 - `freeipmi.plugin` is not available. `ipmi.plugin` replaces it.
 
 On systems without a service manager, use these commands to start and stop Netdata. Put your install prefix, for example
