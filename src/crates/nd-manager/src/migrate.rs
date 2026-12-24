@@ -608,6 +608,15 @@ fn clean_up(origin: Origin) {
         for path in &used {
             say!("{path} is a link into {STATIC}, so the Agent goes on with what is there");
         }
+        // A runtime is built for the path where it was unpacked, so its copy still names files in the old place.
+        let runtimes = fs::read_dir(format!("{STATE}/dem/runtime/generations"));
+        if runtimes.is_ok_and(|mut found| found.next().is_some()) {
+            say!(
+                "The browser runtime of DEM still uses files in {STATIC}. Before you delete it, run: \
+                 /var/lib/netdata-manager/store/current/usr/libexec/netdata/netdata-dem-runtime.sh install --agent \
+                 /usr/sbin/netdata --allow-download"
+            );
+        }
         if has_paths {
             say!(
                 "The programs in {STATIC} are not in use any more. Before you delete it, look at the files above: what they name there would be gone"

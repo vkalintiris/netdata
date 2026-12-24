@@ -446,6 +446,8 @@ static_moves() {
   check "it starts with the system" starts_with_system
 }
 
+names_the_browser_runtime() { service_log | grep -q "browser runtime of DEM still uses files in /opt/netdata"; }
+
 case_static() { # booted systemd other
   local old rotated
   if [ ! -e /var/tmp/restarted ]; then
@@ -455,6 +457,7 @@ case_static() { # booted systemd other
     # It was taken over once, and somebody uses it again.
     touch /opt/netdata/.moved-to-nd-manager
     echo "INSTALL_TYPE='kickstart-static'" > /opt/netdata/etc/netdata/.install-type
+    mkdir -p /opt/netdata/var/lib/netdata/dem/runtime/generations/1
     old=$(static_pid)
     with 0 run_archive new "${updater_options[@]}"
     installed_right 3.0.0
@@ -479,6 +482,8 @@ case_static() { # booted systemd other
   report "the static Agent runs after a restart of the system" $?
   same "there is one" 1 "$(pgrep -f "${static_agent}" | grep -c .)"
   static_moves
+  within 10 names_the_browser_runtime
+  report "it names the browser runtime that still needs /opt/netdata" $?
   [ ${init} = systemd ] || check "the logs are rotated in the new place" fails grep /opt/netdata /etc/logrotate.d/netdata
   updates_are on
   same "the job is that of nd-manager" "${updater}" "$(readlink -f "$(find /etc/cron.daily /etc/periodic/daily -name 'netdata-updater*' 2> /dev/null | head -1)")"

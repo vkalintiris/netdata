@@ -289,7 +289,8 @@ To see how that goes, run `nd-manager status` or `journalctl -u netdata-migrate`
 - It gives the group of the Agent read access to `netdata.conf` and `stream.conf`, if only root could read them.
 - It copies the files of a static installation to the [new paths](#paths-that-changed). This needs free space for a second copy of the
   metrics, and the Agent stops for the last part of the copy. It does not delete `/opt/netdata`, but the
-  programs there have no privileges after that. When all is correct, you can delete this directory.
+  programs there have no privileges after that. When all is correct, you can delete this directory. If you installed the
+  browser runtime of DEM, [run its host helper](/packaging/installer/DEM-RUNTIME.md) first.
 
 If the new Agent does not start, `nd-manager status` shows in the line `The way back` how to return to version 2. For packages of
 Netdata, this is a command.
