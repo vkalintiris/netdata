@@ -15,6 +15,8 @@ FUNCTIONS = ROOT / 'packaging/installer/functions.sh'
 INSTALLER = (ROOT / 'netdata-installer.sh').read_text()
 SERVICE_SCRIPT = ROOT / 'system/install-service.sh.in'
 MODULES = ROOT / 'packaging/cmake/Modules'
+# From version 3 on, by ipmi.plugin and go.d.plugin.
+REPLACED = ('cups.plugin', 'freeipmi.plugin', 'systemd-units.plugin')
 
 # The functions decide with these about the system. chown needs root, and is only written down.
 SYSTEM = '''
@@ -230,7 +232,7 @@ class PermissionTests(Shell):
             'usr/libexec/netdata/nd-manager': 0o775, 'usr/libexec/netdata/install-service.sh': 0o644,
             'usr/libexec/netdata/plugins.d/apps.plugin': 0o4750, 'usr/libexec/netdata/plugins.d/ndsudo': 0o4750,
             'usr/libexec/netdata/plugins.d/netflow-plugin': 0o755, 'usr/libexec/netdata/plugins.d/data': 0o6775,
-            'usr/libexec/netdata/plugins.d/freeipmi.plugin': 0o4750,
+            **{f'usr/libexec/netdata/plugins.d/{name}': 0o4750 for name in REPLACED},
             'usr/libexec/netdata/plugins.d/apps-jvm-reader': 0o750,
             'usr/lib/netdata/nd-manager/policy.json': 0o664, 'etc/netdata/netdata.conf': 0o664,
         }
@@ -263,7 +265,7 @@ class PermissionTests(Shell):
                 'etc/netdata': 0o775, 'etc/netdata/netdata.conf': 0o664}.items():
             with self.subTest(name=name):
                 self.assertEqual(self.mode(prefix / name), oct(expected))
-        self.assertFalse((prefix / 'usr/libexec/netdata/plugins.d/freeipmi.plugin').exists())
+        self.assertEqual([name for name in REPLACED if (prefix / 'usr/libexec/netdata/plugins.d' / name).exists()], [])
         self.assertIn(f'chown -R -h root:root {prefix}/usr/libexec/netdata {prefix}/usr/lib/netdata\n', output)
         self.assertIn(f'chown root:nd {prefix}/usr/libexec/netdata/plugins.d/ndsudo\n', output)
         self.assertNotIn('warning', output)
@@ -274,8 +276,8 @@ class PermissionTests(Shell):
         plugins.mkdir(parents=True)
         (prefix / 'usr/lib/netdata').mkdir(parents=True)
         (plugins.parent / 'nd-manager').touch()
-        # The installer removes this one.
-        programs = [name for name in installed_programs() if name != 'freeipmi.plugin']
+        # The installer removes the others.
+        programs = [name for name in installed_programs() if name not in REPLACED]
         # Fails if the search below stops finding them.
         for name in ('apps.plugin', 'apps-jvm-reader', 'netflow-plugin', 'go.d.plugin', 'ndsudo', 'system-info.sh'):
             self.assertIn(name, programs)
@@ -284,6 +286,13 @@ class PermissionTests(Shell):
         result = self.shell('set_manager_permissions', NETDATA_PREFIX=str(prefix), NETDATA_GROUP='nd')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([name for name in programs if self.mode(plugins / name) not in (oct(0o750), oct(0o755))], [])
+
+    def test_replaced_plugins_are_not_built(self):
+        options = (MODULES / 'NetdataOptions.cmake').read_text()
+        for name in REPLACED:
+            option = 'ENABLE_PLUGIN_' + name.removesuffix('.plugin').upper().replace('-', '_')
+            with self.subTest(option=option):
+                self.assertRegex(options, rf'cmake_dependent_option\({option} "[^"]*" \S+ "[^"]*;NOT ENABLE_ND_MANAGER" False\)')
 
     def test_directories_of_the_system_stay_as_they_are(self):
         prefix = self.root / 'usr/local'

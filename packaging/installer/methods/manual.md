@@ -157,7 +157,9 @@ capabilities. If the files of an earlier installation have them, the installer r
 - You cannot install from source if a Netdata package of version 3 or later is installed. Remove the package first.
 - If you use `--dont-start-it` on a system with runit or dinit, the installer does not enable the service, because that
   also starts it. The installer shows the command that enables and starts the service.
-- `freeipmi.plugin` is not available. `ipmi.plugin` replaces it.
+- `freeipmi.plugin`, `cups.plugin` and `systemd-units.plugin` are not available, and the installer removes those of an
+  earlier installation. `ipmi.plugin` replaces the first one, and `go.d.plugin` replaces the other two. Thus, with
+  `--disable-go`, Netdata does not monitor CUPS and does not have the function `systemd-list-units`.
 
 On systems without a service manager, use these commands to start and stop Netdata. Put your install prefix, for example
 `/opt/netdata`, before `/usr`:

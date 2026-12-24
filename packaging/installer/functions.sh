@@ -1207,8 +1207,11 @@ set_manager_permissions() {
   libexec_dir="${NETDATA_PREFIX}/usr/libexec/netdata"
   lib_dir="${NETDATA_PREFIX}/usr/lib/netdata"
 
-  # From an earlier installation. ipmi.plugin has taken its place, and nd-manager has no policy for it.
-  run rm -f "${libexec_dir}/plugins.d/freeipmi.plugin"
+  # From an earlier installation. go.d.plugin and ipmi.plugin have taken their place, and go.d.plugin leaves the work to the
+  # first two as long as they are there.
+  for plugin in cups systemd-units freeipmi; do
+    run rm -f "${libexec_dir}/plugins.d/${plugin}.plugin"
+  done
 
   # A change of the owner also takes the capabilities from a file.
   run chown -R -h root:root "${libexec_dir}" "${lib_dir}" || return 1
