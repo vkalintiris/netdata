@@ -36,7 +36,7 @@ impl Dir {
     /// Opens a directory that may belong to another user. Links that lead to it are followed, because an administrator may
     /// have moved it to a larger disk, but only if nobody but root can change them.
     pub fn open(path: &Path) -> Result<Self, String> {
-        open_own(path)
+        open_own(path, None)
             .map(Dir)
             .map_err(|e| format!("{}: {e}", path.display()))
     }

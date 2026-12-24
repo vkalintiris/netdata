@@ -334,7 +334,7 @@ impl System {
     }
 
     /// Everything stops, and what is in /run is gone.
-    fn restart(&mut self) {
+    pub fn restart(&mut self) {
         Self::end_service();
         self.end_old();
         empty(RUN);
@@ -1499,7 +1499,7 @@ fn dies_anywhere(new: impl Fn() -> System, check: impl Fn()) {
             let after = after.expect("it is deleted").1;
             assert_eq!(
                 after.trim(),
-                "sync \nunlink /run/netdata-manager/migration.json"
+                "sync \nunlink /run/netdata-manager/migration.json\nunlink /var/lib/netdata-manager/unused-copy"
             );
             return;
         }

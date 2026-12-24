@@ -13,6 +13,9 @@ Group=netdata
 RuntimeDirectory=netdata
 RuntimeDirectoryMode=0775
 
+# Lets the user of the Agent read netdata.conf and stream.conf. This is outside of the sandbox, where /etc is read-only, so
+# that the Agent cannot change what administrators have there. The service says it if something is wrong.
+ExecStartPre=-+@sbindir_POST@/nd-manager settle
 # nd-manager starts the Agent and the privileged plugins from the active release. The arguments after its own are those
 # of the Agent.
 ExecStart=@sbindir_POST@/nd-manager run -P /run/netdata/netdata.pid -D
@@ -93,8 +96,6 @@ ProtectHome=read-only
 ProtectControlGroups=on
 # We whitelist this because it's the standard location to listen on a UNIX socket.
 ReadWriteDirectories=/run/netdata
-# nd-manager lets the user of the Agent read netdata.conf and stream.conf, whenever it starts an Agent.
-ReadWriteDirectories=-@configdir_POST@
 # This is needed to make email-based alert deliver work if Postfix is the email provider on the system.
 ReadWriteDirectories=-/var/spool/postfix/maildrop
 # LXCFS directories (https://github.com/lxc/lxcfs#lxcfs)

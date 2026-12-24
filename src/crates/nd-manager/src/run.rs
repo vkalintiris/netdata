@@ -11,7 +11,7 @@ use crate::files;
 use crate::history::{Back, Change, Changes, History, Verdict};
 use crate::installation::{Installation, Way};
 use crate::launcher::{Launcher, Order, Root, Round, Seen, Signals, Watcher};
-use crate::migrate::{Before, Earlier};
+use crate::migrate::{Before, Earlier, unused};
 use crate::orphans::{adopt_orphans, children};
 use crate::policy::{Policy, Program};
 use crate::proto::Request;
@@ -75,6 +75,7 @@ pub fn run(installation: Installation, options: Options) -> Result<i32, String> 
         earlier: None,
         foreign: children().into_iter().filter_map(started).collect(),
         delayed: None,
+        has_started: false,
         updates: Updates::new(&installation),
         first: None,
         status: Status {
@@ -115,6 +116,8 @@ struct Keeper<'a> {
     foreign: Vec<(libc::pid_t, u64)>,
     /// Why the service cannot return to the release before now.
     delayed: Option<String>,
+    /// Whether this process has started an Agent.
+    has_started: bool,
 }
 
 /// Why the Agent does not run any more.
@@ -182,6 +185,14 @@ impl Keeper<'_> {
             // It says nothing about the release, and an administrator can solve it at any time. A directory service may start
             // later than this.
             if let Err(e) = self.settle() {
+                // Somebody has replaced a file since this service started. Its next start is outside of the sandbox.
+                let can_help = self.has_started && self.service.is_managed();
+                if can_help && settings::are_read_only() && !self.updates.is_near() {
+                    log(&format!(
+                        "{e}. The service ends, so that its next start can do it"
+                    ));
+                    return Ok(self.stop(1));
+                }
                 until = self.wait(&e);
                 continue;
             }
@@ -416,17 +427,10 @@ impl Keeper<'_> {
         log(&format!("returning to release {}", back.release));
         let change = self.history.now.as_ref().map_or(0, |now| now.change);
         let installation = &self.installation;
-        let service = &mut self.service;
-        // A disk can be slow, and the watchdog wants to be fed.
-        let way = std::thread::scope(|scope| {
-            let work = scope.spawn(|| installation.go_back(from, change, back, reason));
-            while !work.is_finished() {
-                service.alive(Instant::now());
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            work.join()
+        let way = patiently(&mut self.service, || {
+            installation.go_back(from, change, back, reason)
         });
-        let way = way.unwrap_or_else(|_| Way::Later("an error in nd-manager".into()));
+        let way = way.unwrap_or_else(|| Way::Later("an error in nd-manager".into()));
         self.delayed = None;
         match &way {
             Way::Taken => {}
@@ -511,14 +515,19 @@ impl Keeper<'_> {
         }
     }
 
-    fn start(&self, active: &Installed) -> Result<(Launcher, Root), String> {
+    fn start(&mut self, active: &Installed) -> Result<(Launcher, Root), String> {
         files::check_executable(&self.installation.places.store())?;
         // The files of the release have the same one, but this one was signed.
         let mut policy = Policy::from_json(active.policy.get())
             .map_err(|e| format!("the policy of release {}: {e}", active.id))?;
         policy.programs.insert(PING.into(), ping());
         let config = configure_with(policy, &active.tree, &self.user())?;
-        state::prepare(&config.env, &config.netdata);
+        let arguments = &self.options.agent;
+        patiently(&mut self.service, || {
+            state::prepare(&config.env, &config.netdata);
+            let named = settings::directories(arguments, &config.netdata);
+            state::prepare(&named, &config.netdata);
+        });
         let (stdin, stdout, stderr) = (std::io::stdin(), std::io::stdout(), std::io::stderr());
         let stdio = [
             stdin.as_fd().try_clone_to_owned(),
@@ -536,25 +545,27 @@ impl Keeper<'_> {
         let updater = updater.map(|p| p.pid as libc::pid_t);
         let foreign = foreign.chain(updater).collect();
         let mut launcher = Launcher::with_signals(config, self.signals.clone(), foreign)?;
+        // From here on, a static installation does not have the last state any more.
+        if let Err(e) = unused::forget(&self.installation.places) {
+            log(&e);
+        }
         let request = Request {
             program: AGENT.into(),
             args: self.options.agent.clone(),
             env: BTreeMap::new(),
         };
         let agent = launcher.start(&request, [stdin, stdout, stderr])?;
+        self.has_started = true;
         Ok((launcher, agent))
     }
 
     fn settle(&self) -> Result<(), String> {
-        let (account, _) =
-            account(&self.user()).map_err(|e| format!("the Agent has no user to run as: {e}"))?;
-        settings::settle(&self.options.agent, &account)
+        let user = self.options.user.as_deref();
+        settle(&self.installation.places, user, &self.options.agent)
     }
 
     fn user(&self) -> String {
-        let user = self.options.user.clone();
-        user.or_else(|| Configuration::user(&self.installation.places.configuration()))
-            .unwrap_or_else(|| USER.into())
+        user(&self.installation.places, self.options.user.as_deref())
     }
 
     /// Cheap to read, and changes with the active release.
@@ -602,6 +613,42 @@ fn ping() -> Program {
     let policy = Policy::from_json(PING_ENTRY).expect("the entry is valid");
     let mut programs = policy.programs.into_values();
     programs.next().expect("there is one")
+}
+
+/// Of the Agent. The argument is what the command line says.
+fn user(places: &files::Places, named: Option<&str>) -> String {
+    let user = named.map(String::from);
+    user.or_else(|| Configuration::user(&places.configuration()))
+        .unwrap_or_else(|| USER.into())
+}
+
+/// Lets the user of the Agent read its settings, or says why it cannot.
+pub fn settle(places: &files::Places, named: Option<&str>, agent: &[String]) -> Result<(), String> {
+    let (account, _) = account(&user(places, named))
+        .map_err(|e| format!("the Agent has no user to run as: {e}"))?;
+    settings::settle(agent, &account)
+}
+
+/// Longer than this, nobody waits for the start of the service. The service manager would end it after 90 seconds.
+const SLOW: Duration = Duration::from_secs(30);
+
+/// Does something that can take long on a slow disk, while the service manager hears that all is well. None if it failed in
+/// a way that nobody thought of.
+fn patiently<T: Send>(service: &mut Service, work: impl FnOnce() -> T + Send) -> Option<T> {
+    let start = Instant::now();
+    let mut is_slow = false;
+    std::thread::scope(|scope| {
+        let work = scope.spawn(work);
+        while !work.is_finished() {
+            if !is_slow && start.elapsed() >= SLOW {
+                is_slow = true;
+                service.ready();
+            }
+            service.alive(Instant::now());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        work.join().ok()
+    })
 }
 
 /// Watches one Agent.

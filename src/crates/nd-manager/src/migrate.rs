@@ -19,6 +19,7 @@ pub mod progress;
 mod settings;
 pub mod systemd;
 mod trees;
+pub mod unused;
 
 pub use before::Before;
 pub use earlier::Earlier;
@@ -167,9 +168,7 @@ fn attempt(commands: &Commands, is_unattended: bool) -> Result<()> {
         progress: Progress::load(places),
         has_systemd: systemd_runs(),
         is_unattended,
-        kept_unit: None,
         had_static: false,
-        can_undo: false,
     };
     let result = migration.run();
     if let Err(e) = &result {
@@ -194,12 +193,8 @@ struct Migration<'a> {
     progress: Progress,
     has_systemd: bool,
     is_unattended: bool,
-    /// That of the static installation, after this process has removed it.
-    kept_unit: Option<Vec<u8>>,
     /// An Agent of the static installation ran, whoever started it.
     had_static: bool,
-    /// This process has taken over the state of a static installation, and no Agent has used the copy.
-    can_undo: bool,
 }
 
 impl Migration<'_> {
@@ -230,6 +225,7 @@ impl Migration<'_> {
         let user = settings::user(origin, unit.as_ref())?;
         let account = settings::agent(self.places, user.as_ref())?;
         let spare = if has_state {
+            trees::check(&account)?;
             if self.before.state == State::Copying {
                 trees::make_room(&mut self.before, self.places)?;
             }
@@ -263,6 +259,8 @@ impl Migration<'_> {
             self.replace_static(&account)?;
         } else {
             if self.before.state == State::Copied {
+                // Before the last end, it ran.
+                self.had_static = unused::read(self.places).is_some();
                 self.change_unit()?;
             }
             self.stop_earlier()?;
@@ -391,7 +389,6 @@ impl Migration<'_> {
         let moved = self
             .stop_earlier()
             .and_then(|()| self.move_state(account, &mut known, timing.stop));
-        self.can_undo = moved.is_ok();
         moved.inspect_err(|_| self.return_to_static())
     }
 
@@ -405,6 +402,10 @@ impl Migration<'_> {
         trees::end_agent(patience)?;
         trees::copy_rest(account, known)?;
         settings::correct_netdata_conf(Origin::Static).map_err(Failure::failed)?;
+        let unit = systemd::read_kept().map_err(Failure::failed)?;
+        // An earlier attempt may not have been able to put it back.
+        let unit = unit.or_else(|| unused::read(self.places));
+        unused::note(self.places, unit.as_deref()).map_err(Failure::failed)?;
         self.before.state = State::Copied;
         self.before.save(self.places).map_err(Failure::failed)?;
         self.change_unit()?;
@@ -421,7 +422,7 @@ impl Migration<'_> {
     /// From here on, the service is that of the package.
     fn change_unit(&mut self) -> Result<()> {
         before::mark_moved(true).map_err(Failure::failed)?;
-        self.kept_unit = systemd::take_kept_unit().map_err(Failure::failed)?;
+        systemd::remove_kept_unit().map_err(Failure::failed)?;
         if self.has_systemd {
             systemd::reload().map_err(Failure::failed)?;
             systemd::correct().map_err(Failure::failed)?;
@@ -432,12 +433,18 @@ impl Migration<'_> {
     /// What was copied is of no use then, because this Agent goes on with its own state.
     fn return_to_static(&mut self) {
         let mut problems = Vec::new();
+        // First, because the system can end at any moment. A copied state with this unit means that its Agent goes on.
+        let unit = unused::read(self.places).filter(|unit| !unit.is_empty());
+        let result = unit.map_or(Ok(()), |unit| systemd::put_unit_back(&unit));
+        let is_back = result.is_ok();
+        problems.extend(result.err());
         self.before.state = State::Copying;
-        problems.extend(self.before.save(self.places).err());
-        problems.extend(before::mark_moved(false).err());
-        if let Some(unit) = self.kept_unit.take() {
-            problems.extend(systemd::put_unit_back(&unit).err());
+        let saved = self.before.save(self.places);
+        if is_back && saved.is_ok() {
+            problems.extend(unused::forget(self.places).err());
         }
+        problems.extend(saved.err());
+        problems.extend(before::mark_moved(false).err());
         problems.extend(systemd::undo_corrections().err());
         self.progress.is_moving = false;
         self.progress.was_started = false;
@@ -487,7 +494,7 @@ impl Migration<'_> {
                         self.progress.was_started = true;
                         self.save();
                     }
-                    Err(e) if self.can_undo && !self.has_started()? => {
+                    Err(e) if unused::read(self.places).is_some() && !self.has_started()? => {
                         // Otherwise systemd would start it again beside the earlier one.
                         if let Err(e) = systemd::stop() {
                             say!("{e}");
@@ -575,6 +582,7 @@ impl Migration<'_> {
             .and_then(|dir| dir.sync_all())
             .map_err(error)?;
         let _ = fs::remove_file(self.places.migration());
+        let _ = unused::forget(self.places);
         say!("The migration is complete");
         Ok(())
     }
@@ -596,9 +604,17 @@ fn clean_up(origin: Origin) {
     leftovers::report_plugins(origin == Origin::Static);
     if origin == Origin::Static {
         leftovers::remove_privileges();
+        let used = trees::still_there();
+        for path in &used {
+            say!("{path} is a link into {STATIC}, so the Agent goes on with what is there");
+        }
         if has_paths {
             say!(
                 "The programs in {STATIC} are not in use any more. Before you delete it, look at the files above: what they name there would be gone"
+            );
+        } else if !used.is_empty() {
+            say!(
+                "The programs in {STATIC} are not in use any more. Before you delete it, move these directories out of it"
             );
         } else {
             say!("The static installation is not in use any more. To delete it: rm -rf {STATIC}");

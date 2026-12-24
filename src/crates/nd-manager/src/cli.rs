@@ -69,6 +69,8 @@ enum Command {
         /// Whose files are taken over too, besides those of root.
         former: Option<String>,
     },
+    /// Only for the unit of the package: what a sandbox keeps the service from.
+    Settle,
     /// Only for the updater of a system without packages: whether Netdata signed a file.
     VerifyFile {
         file: PathBuf,
@@ -141,9 +143,17 @@ fn execute(package: Result<Package, String>, command: Command) -> Result<i32, Fa
         verify_file(&package, file, signature)?;
         return Ok(0);
     }
+    if command == Command::Settle {
+        // The service says it, and waits until it is solved.
+        let _ = run::settle(&places, None, &[]);
+        return Ok(0);
+    }
     let root = || Commands::as_root(&package, &places);
     match command {
-        Command::Help | Command::TakeOverFiles { .. } | Command::VerifyFile { .. } => {}
+        Command::Help
+        | Command::Settle
+        | Command::TakeOverFiles { .. }
+        | Command::VerifyFile { .. } => {}
         Command::Check => root()?.check()?,
         Command::Status { json } => Commands::new(&package, places).status(json)?,
         Command::Update {
@@ -245,6 +255,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Command, Failure> {
     Ok(match name.as_str() {
         "help" | "--help" | "-h" => Command::Help,
         "check" => Command::Check,
+        "settle" => Command::Settle,
         "status" => Command::Status {
             json: has("--json"),
         },
@@ -353,6 +364,7 @@ mod tests {
                 },
             ),
             ("migrate", Command::Migrate { unattended: false }),
+            ("settle", Command::Settle),
             (
                 "verify-file a b",
                 Command::VerifyFile {

@@ -9,11 +9,14 @@
 //! Without root, the earlier ones ignored such files too, so there a warning is enough.
 
 use crate::as_user;
+use crate::files;
 use crate::launcher::Account;
 use crate::log;
 use crate::migrate::netdata_conf;
 use crate::setup::{is_root, state_directory};
 use crate::state::{c_string, open_at, open_directory, open_private};
+use crate::sys::check;
+use std::collections::BTreeMap;
 use std::fs::{File, Permissions};
 use std::io;
 use std::os::fd::AsRawFd;
@@ -24,6 +27,12 @@ use std::path::{Path, PathBuf};
 const DIRECTORY: &str = "/etc/netdata";
 /// The options of the Agent that take a value: see `option_definitions` in `src/daemon/main.c`.
 const WITH_VALUE: &str = "cPipstuW";
+/// The options for the directories of the Agent, with the variables that name the usual ones. Each has two names.
+const DIRECTORIES: [(&str, &str, &str); 3] = [
+    ("NETDATA_CACHE_DIR", "cache", "cache directory"),
+    ("NETDATA_LIB_DIR", "lib", "lib directory"),
+    ("NETDATA_LOG_DIR", "log", "log directory"),
+];
 /// Larger than any configuration.
 const MAX_SIZE: u64 = 4 << 20;
 
@@ -31,13 +40,51 @@ const MAX_SIZE: u64 = 4 << 20;
 /// one for what the Agent cannot read.
 pub fn settle(args: &[String], account: &Account) -> Result<(), String> {
     let named = PathBuf::from(state_directory("NETDATA_USER_CONFIG_DIR"));
-    // The Agent starts in the directory that the service names.
-    let own = option(args, 'c').map(|file| named.join(file));
+    let own = own_file(args, &named);
     let settings = Settings {
         account,
         directories: [DIRECTORY.into(), named],
     };
     settings.settle(own)
+}
+
+/// The file that takes the place of `netdata.conf`. The Agent starts in the directory that the service names.
+fn own_file(args: &[String], named: &Path) -> Option<PathBuf> {
+    option(args, 'c').map(|file| named.join(file))
+}
+
+/// The directories that `netdata.conf` names for an Agent with these arguments, by the variables of the usual ones. They
+/// are made for the user of the Agent and given to it, so only what nobody but root can have written there counts.
+pub fn directories(args: &[String], account: &Account) -> BTreeMap<String, String> {
+    let own = own_file(args, Path::new(&state_directory("NETDATA_USER_CONFIG_DIR")));
+    let path = own.unwrap_or_else(|| Path::new(DIRECTORY).join("netdata.conf"));
+    let trusted = files::trusted(&path).and_then(|path| files::read(&path));
+    let text = match &trusted {
+        Ok(text) => text.clone().unwrap_or_default(),
+        // Only to name them.
+        Err(_) => files::read(&path).ok().flatten().unwrap_or_default(),
+    };
+    let named = DIRECTORIES
+        .iter()
+        .filter_map(|(variable, name, former_name)| {
+            let value = netdata_conf::value(&text, "directories", name)
+                .or_else(|| netdata_conf::value(&text, "global", former_name))?;
+            let is_new = value.starts_with('/') && value != state_directory(variable);
+            is_new.then(|| (variable.to_string(), value))
+        });
+    let named: BTreeMap<_, _> = named.collect();
+    let Err(reason) = trusted else {
+        return named;
+    };
+    for directory in named.values() {
+        let is_right = |meta: std::fs::Metadata| meta.uid() == account.uid;
+        if is_root() && !std::fs::metadata(directory).is_ok_and(is_right) {
+            log(&format!(
+                "nd-manager does not give '{directory}' to the user of the Agent, because of who can change the file that names it: {reason}"
+            ));
+        }
+    }
+    BTreeMap::new()
 }
 
 /// The same for an Agent that will get its settings from this directory, or a copy of it.
@@ -47,6 +94,13 @@ pub fn settle_in(directory: &Path, account: &Account) -> Result<(), String> {
         directories: [directory.into(), directory.into()],
     };
     settings.settle(None)
+}
+
+/// Whether the sandbox of the service, or the system, lets nobody change the settings.
+pub fn are_read_only() -> bool {
+    // SAFETY: the path is a valid string.
+    let access = check(unsafe { libc::access(c"/etc/netdata".as_ptr(), libc::W_OK) });
+    access.is_err_and(|e| e.raw_os_error() == Some(libc::EROFS))
 }
 
 /// The value of an option, as getopt() finds it.
@@ -168,7 +222,13 @@ impl Settings<'_> {
 
     /// Gives the group of the Agent the bits in `gives`, if the user of the Agent lacks one of those in `needs`.
     fn change(&self, file: &File, path: &Path, needs: u32, gives: u32) -> Result<(), String> {
-        let text = |e: io::Error| format!("nd-manager cannot change it: {e}");
+        let text = |e: io::Error| match e.raw_os_error() {
+            // Before each start, the unit does this outside of the sandbox.
+            Some(libc::EROFS) => format!(
+                "nd-manager cannot change it: {e}. If that is only so for the service, restart the service"
+            ),
+            _ => format!("nd-manager cannot change it: {e}"),
+        };
         let meta = file.metadata().map_err(text)?;
         let own = self.account.gid;
         let (gid, mode) = (meta.gid(), meta.mode() & 0o7777);

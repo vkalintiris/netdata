@@ -46,6 +46,11 @@ impl Service {
         })
     }
 
+    /// Whether there is one that can start this process again.
+    pub fn is_managed(&self) -> bool {
+        self.notify.is_some()
+    }
+
     pub fn ready(&mut self) {
         self.announce("READY=1");
     }

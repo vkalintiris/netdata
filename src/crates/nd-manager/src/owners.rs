@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The directories of the Agent belong to the user that the configuration names, whoever had them before. When one gets
-//! another owner, the files in it that belong to the former one go along. Those of root do at each start, but not in the
-//! directories below that of the logs or the state, which may be there for somebody else.
+//! another owner, the files in it that belong to the former one go along. The other files do at each start, whoever has
+//! them, but not in the directories below that of the logs or the state, which may be there for somebody else.
 //!
 //! Nobody else decides this: `tmpfiles.d` of the package names only `/run/netdata`, because at every start of the system it
 //! would take the others away from a user with another name than `netdata`.
@@ -12,7 +12,7 @@ use crate::as_user;
 use crate::launcher::Account;
 use crate::log;
 use crate::setup::is_root;
-use crate::state::{OfRoot, open_directory, open_own, take_over_content};
+use crate::state::{Given, open_directory, open_own, take_over_content};
 use crate::sys::check;
 use std::collections::BTreeMap;
 use std::ffi::CStr;
@@ -66,16 +66,16 @@ impl Owner<'_> {
     fn settle(&self, path: &Path, variable: &str) -> Result<(), String> {
         // This follows links, but only to learn whether an error matters.
         let is_right = |path: &Path| path.metadata().is_ok_and(|m| m.uid() == self.account.uid);
-        let directory = match open_own(path) {
+        let directory = match open_own(path, Some(self.account)) {
             Err(_) if is_right(path) => return Ok(()),
             opened => opened?,
         };
         // Earlier Agents did the same at each start, while they were root.
-        let of_root = match variable {
-            CACHE => OfRoot::All,
-            _ => OfRoot::Files,
+        let given = match variable {
+            CACHE => Given::All,
+            _ => Given::Files,
         };
-        self.give(&directory, path, of_root)?;
+        self.give(&directory, path, given)?;
         if variable != LIB {
             return Ok(());
         }
@@ -95,13 +95,14 @@ impl Owner<'_> {
                     .map_err(|e| e.to_string())?;
             }
             let path = path.join(name.to_str().expect("it is ASCII"));
-            self.give(&inner, &path, OfRoot::Files)?;
+            self.give(&inner, &path, Given::Files)?;
         }
         Ok(())
     }
 
-    /// Also what is in it: files that an administrator has restored as root, or that the one who had it until now left.
-    fn give(&self, directory: &File, path: &Path, of_root: OfRoot) -> Result<(), String> {
+    /// Also what is in it: files that an administrator has restored, as root or with the numbers of another system, or that
+    /// the one who had it until now left.
+    fn give(&self, directory: &File, path: &Path, given: Given) -> Result<(), String> {
         let text = |e: io::Error| e.to_string();
         let owner = directory.metadata().map_err(text)?.uid();
         let is_own = owner == self.account.uid;
@@ -112,7 +113,7 @@ impl Owner<'_> {
         }
         let former = Some(owner).filter(|owner| !is_own && *owner != 0);
         // Before the directory, whose owner tells the next start that nothing of the former one is left.
-        take_over_content(directory, path, self.account, former, of_root);
+        take_over_content(directory, path, self.account, former, given);
         if is_own {
             return Ok(());
         }

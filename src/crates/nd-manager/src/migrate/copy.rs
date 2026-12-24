@@ -35,7 +35,7 @@ const ATTEMPTS: usize = 3;
 /// What a file or a directory needs beside its content, at most.
 const BLOCK: u64 = 4096;
 /// The settings that nd-manager lets the Agent read.
-const READ: [&CStr; 2] = [c"netdata.conf", c"stream.conf"];
+pub const READ: [&CStr; 2] = [c"netdata.conf", c"stream.conf"];
 
 /// How much is in a directory.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -188,8 +188,10 @@ fn next_data(file: &mut File, start: u64, end: u64) -> io::Result<Option<(u64, u
 pub enum How<'a> {
     /// The Agent runs. Copies the files that rest, and leaves everything else.
     Ahead(&'a mut Ahead),
-    /// Nobody changes anything. The result is the same as the original, if `is_exact` also in what it does not have.
-    Completely { is_exact: bool },
+    /// Nobody changes anything. The result is the same as the original, also in what it does not have.
+    Completely,
+    /// The same, but what else is there stays. If the directory `is_trusted`, only root can have put anything there.
+    Settings { is_trusted: bool },
 }
 
 /// Copies what is in one directory into another, over what is there with the same name, and leaves that one to root alone.
@@ -247,7 +249,7 @@ impl Copier<'_> {
                 Err(e) => return Err(e),
             }
         }
-        if let How::Completely { is_exact: true } = self.how {
+        if let How::Completely = self.how {
             let error = |e| position.error(e);
             for name in to.names().map_err(error)? {
                 if !done.contains(&name) {
@@ -296,7 +298,7 @@ impl Copier<'_> {
             }
             Kind::File => {
                 let is_there = there == Some(Kind::File);
-                return self.file(from, to, name, &at.path, is_there).map_err(error);
+                return self.file(from, to, name, at, is_there).map_err(error);
             }
             Kind::Link => {
                 let target = from.read_link(name).map_err(error)?;
@@ -325,18 +327,22 @@ impl Copier<'_> {
         from: &Dir,
         to: &Dir,
         name: &CStr,
-        path: &Path,
+        at: &Position,
         is_there: bool,
     ) -> io::Result<bool> {
+        let path = &at.path;
         for _ in 0..ATTEMPTS {
             let mut original = from.read(name)?;
             let before = original.metadata()?;
             if is_there && self.known.has(path, &before) {
                 return Ok(true);
             }
-            let is_state = matches!(self.how, How::Completely { is_exact: true });
-            let is_private = before.mode() & 0o004 == 0;
-            if (is_state || (is_private && READ.contains(&name)))
+            let is_state = matches!(self.how, How::Completely);
+            let is_secret = matches!(self.how, How::Settings { is_trusted: false })
+                && before.mode() & 0o004 == 0
+                && at.depth == 1
+                && READ.contains(&name);
+            if (is_state || is_secret)
                 && let Some(reason) = self.is_strange(from, name, &original)?
             {
                 let reason = format!(
@@ -471,7 +477,7 @@ mod tests {
 
     fn all(from: &Dir, to: &Dir, most: u64) -> Result<Vec<PathBuf>> {
         let what: (&Path, Filter) = (Path::new("/x"), &|_| true);
-        let how = How::Completely { is_exact: true };
+        let how = How::Completely;
         copy(from, to, what, most, &mut Known::default(), how)
     }
 
@@ -627,7 +633,7 @@ mod tests {
         let before: Vec<_> = names.iter().map(|name| first(name)).collect();
         change();
         let left = measure(&from, what.0, what.1, &known).unwrap().bytes;
-        let how = How::Completely { is_exact: true };
+        let how = How::Completely;
         copy(&from, &to, what, left, &mut known, how).unwrap();
         assert_eq!(is_same(&place.path("from"), &place.path("to")), Ok(()));
         let there = |name: &String| place.path("to").join(name).exists();

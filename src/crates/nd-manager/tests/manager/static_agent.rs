@@ -3,9 +3,11 @@
 //! `nd-manager migrate`: what goes wrong between the earlier Agent and the new one. An Agent has to go on.
 
 use super::Test;
+use super::crashes::{LOG, stride, traced};
 use super::migrate::*;
 use super::registry::{Fate, Registry};
 use super::system::*;
+use super::trace::KILLED;
 use std::fs::{self, File, Permissions};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt, chown, symlink};
@@ -26,6 +28,7 @@ pub const TESTS: &[Test] = &[
         "static_returns_if_the_new_does_not_start",
         static_returns_if_the_new_does_not_start,
     ),
+    ("static_returns_dies_anywhere", static_returns_dies_anywhere),
     (
         "static_started_again_after_the_copy",
         static_started_again_after_the_copy,
@@ -230,6 +233,52 @@ fn static_returns_if_the_new_does_not_start() {
     // It is not in the original any more.
     assert!(!exists("/var/log/netdata/error.log"));
     assert!(exists(there(".moved-to-nd-manager")));
+}
+
+/// The new service does not start, and the way back can end at each step too. The unit of the earlier Agent is never lost.
+fn static_returns_dies_anywhere() {
+    let registry = Registry::with("r1");
+    let broken = format!("{UNIT}/broken");
+    let new = || {
+        reset();
+        let system = System::with_static();
+        registry.configure("");
+        write(&broken, "failed", 0o644);
+        system
+    };
+    let is_right = |output: Output| {
+        output.is(1, &["does not start", "The earlier Agent runs again"]);
+        static_goes_on();
+    };
+    let system = new();
+    is_right(finish(traced(usize::MAX, &["migrate"])));
+    drop(system);
+    let steps = text(LOG);
+    let first = steps
+        .lines()
+        .position(|step| step.contains("/unused-copy.new"));
+    let first = first.expect("the unit is noted");
+    for number in (first..).step_by(stride().min(3)) {
+        let mut system = new();
+        let output = finish(traced(number, &["migrate"]));
+        if output.code != KILLED {
+            is_right(output);
+            assert!(number > first + 60, "{number}");
+            println!("  {} steps", number - first);
+            return;
+        }
+        let last = text(LOG).lines().last().unwrap().to_owned();
+        println!("  {number}: {last}");
+        if number % 2 == 1 {
+            system.restart();
+            systemctl(&["daemon-reload"]);
+            systemctl(&["start", "netdata.service"]);
+        }
+        is_right(nd(&["migrate"]));
+        fs::remove_file(&broken).unwrap();
+        nd(&["migrate"]).is(0, &["complete"]);
+        system.is_complete("v2.14.0");
+    }
 }
 
 /// The first attempt has stopped and started it, but the next one asks again whether it is on.

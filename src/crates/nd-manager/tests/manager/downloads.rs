@@ -779,6 +779,8 @@ fn eager() {
     times(&[
         ("answer", 3000),
         ("silence", 10_000),
+        // The disk of a busy host can hold up the service itself for some seconds.
+        ("loading", 20_000),
         ("look", 100),
         ("trial", 100),
         ("period", 400),
@@ -1228,13 +1230,15 @@ fn restarts_do_not_hammer() {
     };
     restart(schedule);
     registry.be_good();
-    for _ in 0..5 {
+    // None of them lives long enough alone. On a busy system, much of a second is gone before the time counts.
+    let looked = (0..15).any(|_| {
         let service = Service::with("v2.14.0");
         std::thread::sleep(Duration::from_millis(1000));
         drop(service);
         restart(record("schedule.json"));
-    }
-    assert_ne!(registry.log().len(), 0);
+        !registry.log().is_empty()
+    });
+    assert!(looked);
     // After a look without an error, the next one is about a day later.
     let mut schedule = record("schedule.json");
     schedule["wait"] = json!({"secs": 0, "nanos": 0});

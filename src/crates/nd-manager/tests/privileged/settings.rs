@@ -5,7 +5,7 @@
 use crate::state::{file_at, logged, make, owner, race_of, without_chown};
 use crate::{ACCOUNT, EXTRA_GROUP, GID, UID};
 use nd_manager::launcher::Account;
-use nd_manager::settings::settle;
+use nd_manager::settings::{directories, settle};
 use nd_manager::setup::account;
 use std::fs;
 use std::os::unix::fs::{chown, symlink};
@@ -238,6 +238,8 @@ pub fn settings() {
     }
     println!("ok   the settings can name another directory");
 
+    named_directories(&test.account);
+
     // run-privileged.sh mounts it read-only.
     let locked = "/srv/locked/netdata.conf";
     assert_eq!(owner(locked), Some((0, 0, 0o600)));
@@ -284,6 +286,58 @@ pub fn settings() {
         "{log}"
     );
     println!("ok   without the privileges for it, too, and without root it only warns");
+}
+
+/// The Agent uses them, so nd-manager makes them for its user.
+fn named_directories(account: &Account) {
+    let (cache, lib, log) = ("/data/cache", "/data/lib", "/data/log");
+    let text = format!(
+        "[directories]\n cache = {cache}\n lib = relative\n[global]\n log directory = {log}\n lib directory = {lib}\n"
+    );
+    let named = |args: &[String]| {
+        let named = directories(args, account);
+        named.into_values().collect::<Vec<_>>()
+    };
+    etc(0o755);
+    assert!(named(&[]).is_empty());
+    file_at(CONF, 0, 0o640);
+    fs::write(CONF, text.replace("relative", "")).unwrap();
+    assert_eq!(named(&[]), [cache, lib, log]);
+    fs::write(CONF, &text).unwrap();
+    assert_eq!(named(&[]), [cache, log], "a path that is not absolute");
+    let own = format!("{TOP}/own.conf");
+    file_at(&own, 0, 0o644);
+    fs::write(
+        &own,
+        "[directories]\n cache = /data/own\n lib = /var/lib/netdata\n",
+    )
+    .unwrap();
+    assert_eq!(named(&["-c".into(), own]), ["/data/own"]);
+
+    // Whoever can change the file would get any directory.
+    type Change = fn();
+    let changes: [Change; 4] = [
+        || chown(CONF, Some(UID), None).unwrap(),
+        || set_mode(CONF, 0o660),
+        || set_mode(ETC, 0o775),
+        || chown(ETC, Some(OTHERS), None).unwrap(),
+    ];
+    for (number, change) in changes.iter().enumerate() {
+        etc(0o755);
+        file_at(CONF, 0, 0o640);
+        fs::write(CONF, &text).unwrap();
+        change();
+        let log = logged(|| assert!(named(&[]).is_empty(), "{number}"));
+        assert!(
+            log.contains("does not give '/data/cache'") && log.contains("other than root"),
+            "{number}: {log}"
+        );
+    }
+    println!("ok   directories that the settings name count if only root can have written that");
+}
+
+fn set_mode(path: &str, mode: u32) {
+    fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
 }
 
 /// Lets user 9 read, but the mask, which shows as the bits of the group, takes that away again.

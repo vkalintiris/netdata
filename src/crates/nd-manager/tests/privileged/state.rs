@@ -79,15 +79,15 @@ pub fn directories() {
     };
     let found = run("NETDATA_LIB_DIR", &path("root"));
     assert_eq!(found, Some((UID, GID, 0o700)));
-    assert_eq!(inside("root"), [UID, 8, 9]);
-    println!("ok   a directory of root is given to the account, with what root has in it");
+    assert_eq!(inside("root"), [UID, UID, UID]);
+    println!("ok   a directory of root is given to the account, with the files in it");
     for name in ["others", "only-enter"] {
         let (_, gid, mode) = owner(&path(name)).unwrap();
         let found = run("NETDATA_CACHE_DIR", &path(name));
         assert_eq!(found, Some((UID, gid, mode)), "{name}");
-        assert_eq!(inside(name), [UID, 8, UID], "{name}");
+        assert_eq!(inside(name), [UID, UID, UID], "{name}");
     }
-    println!("ok   and one of another user, with the files of that user");
+    println!("ok   and one of another user");
     chown(path("group"), None, Some(EXTRA_GROUP)).unwrap();
     for (name, gid, mode) in [("group", EXTRA_GROUP, 0o775), ("everybody", 9, 0o777)] {
         let found = run("NETDATA_CACHE_DIR", &path(name));
@@ -107,20 +107,25 @@ pub fn directories() {
     assert_eq!(access("other-listed", 8), [UID, UID]);
     println!("ok   which an access list can say too");
 
-    // An administrator has restored something as root.
-    for (variable, name, expected) in [
-        ("NETDATA_CACHE_DIR", "cache", [UID, UID, UID]),
-        ("NETDATA_LOG_DIR", "log", [UID, 0, 0]),
-        ("NETDATA_LIB_DIR", "lib", [UID, 0, 0]),
-        ("NETDATA_LIB_DIR", "lib/registry", [UID, 0, 0]),
+    // An administrator has restored something, as root or with the numbers of another system.
+    for (variable, name, expected, former) in [
+        ("NETDATA_CACHE_DIR", "cache", [UID, UID, UID], 0),
+        ("NETDATA_LOG_DIR", "log", [UID, 0, 0], 0),
+        ("NETDATA_LIB_DIR", "lib", [UID, 0, 0], 0),
+        ("NETDATA_LIB_DIR", "lib/registry", [UID, 0, 0], 0),
+        ("NETDATA_CACHE_DIR", "cache", [UID, UID, UID], 4711),
+        ("NETDATA_LIB_DIR", "lib", [UID, 4711, 4711], 4711),
+        ("NETDATA_LIB_DIR", "lib/cloud.d", [UID, 4711, 4711], 4711),
     ] {
         if !Path::new(&path(name)).exists() {
             make(&path(name), UID, 0o755);
         }
-        let names = ["file", "below", "below/file"].map(|below| path(&format!("{name}/{below}")));
-        file_at(&names[0], 0, 0o600);
-        make(&names[1], 0, 0o700);
-        file_at(&names[2], 0, 0o600);
+        let names = ["file", "below", "below/file"].map(|below| {
+            path(&format!("{name}/{below}").replace("below", &format!("below-{former}")))
+        });
+        file_at(&names[0], former, 0o600);
+        make(&names[1], former, 0o700);
+        file_at(&names[2], former, 0o600);
         run(variable, &path(name.split('/').next().unwrap()));
         assert_eq!(
             names.map(|name| owner(&name).unwrap().0),
@@ -128,7 +133,7 @@ pub fn directories() {
             "{name}"
         );
     }
-    println!("ok   files of root in its own directories go to the account");
+    println!("ok   files of others in its own directories go to the account");
 
     // The end comes when the first file has changed, and the next start does the rest.
     make(&path("many"), 0, 0o755);
@@ -188,6 +193,15 @@ pub fn directories() {
         assert_eq!(found, if is_enough { given } else { kept }, "{name}");
         let made = run("NETDATA_CACHE_DIR", &path(&format!("{name}/new")));
         assert_eq!(made.is_some(), is_enough, "{name}");
+    }
+    // The account can rename what is there.
+    make(&path("shared"), 0, 0o775);
+    make(&path("shared/keys"), 0, 0o700);
+    for group in [GID, EXTRA_GROUP] {
+        chown(path("shared"), None, Some(group)).unwrap();
+        let found = run("NETDATA_LIB_DIR", &path("shared/keys"));
+        assert_eq!(found, Some((0, 0, 0o700)), "the group {group}");
+        assert_eq!(run("NETDATA_LIB_DIR", &path("shared/new")), None);
     }
     assert_eq!(owner(&path("prey")), Some((0, 0, 0o700)));
     assert_eq!(owner(&path("prey/inner")), Some((0, 0, 0o700)));
@@ -273,7 +287,10 @@ pub fn logged(run: impl FnOnce()) -> String {
         libc::dup2(before, 2);
         libc::close(before);
     }
-    fs::read_to_string(path).unwrap()
+    let text = fs::read_to_string(&path).unwrap();
+    // The next one may be another user.
+    fs::remove_file(path).unwrap();
+    text
 }
 
 /// run-privileged.sh mounts three file systems here: `lib`, and below it `volume`, which is a part of the same one, and

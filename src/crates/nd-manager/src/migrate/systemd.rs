@@ -80,7 +80,7 @@ pub fn reload() -> Result<(), String> {
     systemctl(&["daemon-reload"]).map(drop)
 }
 
-fn read_kept() -> Result<Option<Vec<u8>>, String> {
+pub fn read_kept() -> Result<Option<Vec<u8>>, String> {
     // A link is the way to mask a unit.
     if Path::new(KEPT).is_symlink() {
         return Ok(None);
@@ -93,18 +93,18 @@ pub fn has_kept_unit() -> bool {
     read_kept().is_ok_and(|unit| unit.is_some())
 }
 
-/// Removes the kept unit, so that of the package counts after a reload. Returns what is needed to undo that.
-pub fn take_kept_unit() -> Result<Option<Vec<u8>>, String> {
-    let unit = read_kept()?;
-    if unit.is_some() {
-        let error = |e: std::io::Error| format!("{KEPT}: {e}");
-        fs::remove_file(KEPT).map_err(error)?;
-        // It must not come back after a loss of power, when nothing says any more that there is something to do.
-        let directory = Path::new(KEPT).parent().expect("it is in a directory");
-        let directory = fs::File::open(directory).map_err(error)?;
-        directory.sync_all().map_err(error)?;
+/// Removes the kept unit, so that of the package counts after a reload.
+pub fn remove_kept_unit() -> Result<(), String> {
+    if read_kept()?.is_none() {
+        return Ok(());
     }
-    Ok(unit)
+    fs::remove_file(KEPT).map_err(|e| format!("{KEPT}: {e}"))?;
+    // It must not come back after a loss of power, when nothing says any more that there is something to do.
+    let directory = Path::new(KEPT).parent().expect("it is in a directory");
+    if let Err(e) = fs::File::open(directory).and_then(|directory| directory.sync_all()) {
+        crate::say!("cannot make sure that {KEPT} stays deleted: {e}");
+    }
+    Ok(())
 }
 
 pub fn put_unit_back(unit: &[u8]) -> Result<(), String> {

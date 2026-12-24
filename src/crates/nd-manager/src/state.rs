@@ -6,6 +6,7 @@
 use crate::launcher::Account;
 use crate::links;
 use crate::owners;
+use crate::settings;
 use crate::setup::state_directory;
 use crate::sys::check;
 use std::collections::BTreeMap;
@@ -73,6 +74,7 @@ fn make(path: &Path, directory: &Directory, account: &Account) -> Result<bool, S
         return Err("it is not a path of a directory".into());
     };
     let (parent, name) = open_above(&links::resolve(parent)?.join(name))?;
+    refuse_own_group(&parent, account)?;
     // SAFETY: the name is a valid string.
     check(unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o700) })
         .map_err(|e| e.to_string())?;
@@ -151,19 +153,23 @@ pub fn has_only(directory: &File, name: &CStr, file: &File, began: Began) -> Res
 /// very moment. So every file is opened first, without following a link, and only what is open is looked at and changed.
 /// If the Agent ran as the user `former` until now, that one's files go along.
 pub fn take_over_files(account: &Account, former: Option<libc::uid_t>) {
-    for path in TAKEN_OVER.map(state_directory) {
-        if let Err(e) = take_over(Path::new(&path), account, former) {
+    let usual = TAKEN_OVER.map(state_directory);
+    let named = settings::directories(&[], account);
+    for path in usual.iter().chain(named.values()) {
+        if let Err(e) = take_over(Path::new(path), account, former) {
             crate::log(&format!("cannot take over the files in '{path}': {e}"));
         }
     }
 }
 
-/// Which files of root the Agent gets.
+/// What the Agent gets besides the files of a former user.
 #[derive(Clone, Copy, PartialEq)]
-pub enum OfRoot {
-    /// Those that are directly there.
+pub enum Given {
+    /// All that belongs to root.
+    OfRoot,
+    /// The files that are directly there, whoever has them.
     Files,
-    /// All, with the directories.
+    /// Everything, whoever has it.
     All,
 }
 
@@ -173,7 +179,7 @@ pub fn take_over_content(
     path: &Path,
     account: &Account,
     former: Option<libc::uid_t>,
-    of_root: OfRoot,
+    given: Given,
 ) {
     let shown = path.display();
     let mount = match mount_of(directory) {
@@ -188,7 +194,7 @@ pub fn take_over_content(
     let mut walk = Walk {
         account,
         former,
-        of_root,
+        given,
         mount,
         began,
         taken: &mut taken,
@@ -222,7 +228,7 @@ fn take_over(path: &Path, account: &Account, former: Option<libc::uid_t>) -> Res
     if !fs::exists(path).map_err(|e| e.to_string())? {
         return Ok(());
     }
-    let directory = open_own(path)?;
+    let directory = open_own(path, Some(account))?;
     let owner = directory.metadata().map_err(|e| e.to_string())?.uid();
     if owner != account.uid && (owner == 0 || Some(owner) == former) {
         change_owner(&directory, account)?;
@@ -231,7 +237,7 @@ fn take_over(path: &Path, account: &Account, former: Option<libc::uid_t>) -> Res
             path.display()
         ));
     }
-    take_over_content(&directory, path, account, former, OfRoot::All);
+    take_over_content(&directory, path, account, former, Given::OfRoot);
     Ok(())
 }
 
@@ -255,7 +261,7 @@ fn change_owner(file: &File, account: &Account) -> Result<(), String> {
 struct Walk<'a> {
     account: &'a Account,
     former: Option<libc::uid_t>,
-    of_root: OfRoot,
+    given: Given,
     /// Where the walk began. A file system that is mounted below, even a part of the same one, belongs to somebody else.
     mount: u64,
     began: Began,
@@ -266,14 +272,17 @@ impl Walk<'_> {
     /// Whether the account gets what has this owner.
     fn is_former(&self, meta: &fs::Metadata, depth: usize) -> bool {
         let owner = meta.uid();
-        let is_of_root =
-            owner == 0 && (self.of_root == OfRoot::All || (depth == 0 && !meta.is_dir()));
-        owner != self.account.uid && (is_of_root || Some(owner) == self.former)
+        let is_given = match self.given {
+            Given::OfRoot => owner == 0,
+            Given::Files => depth == 0 && !meta.is_dir(),
+            Given::All => true,
+        };
+        owner != self.account.uid && (is_given || Some(owner) == self.former)
     }
 
     /// Whether there can be something for the account in a directory below.
     fn goes_down(&self) -> bool {
-        self.of_root == OfRoot::All || self.former.is_some()
+        self.given != Given::Files || self.former.is_some()
     }
 
     fn give(&mut self, file: &File) -> Result<(), String> {
@@ -385,15 +394,19 @@ fn mount_of(file: &File) -> io::Result<u64> {
 }
 
 /// Opens a directory of the Agent, whoever it belongs to. Links that lead to it are followed, because an administrator may
-/// have moved it to a larger disk, but only if nobody but root can change them.
-pub fn open_own(path: &Path) -> Result<File, String> {
+/// have moved it to a larger disk, but only if nobody but root can change them. Without an account, the caller has made sure
+/// that [`refuse_own_group`] agrees.
+pub fn open_own(path: &Path, account: Option<&Account>) -> Result<File, String> {
     let (parent, name) = open_above(&links::resolve(path)?)?;
+    if let Some(account) = account {
+        refuse_own_group(&parent, account)?;
+    }
     // This follows nothing, so a link that somebody puts there now is an error.
     open_directory(Some(&parent), &name, libc::O_RDONLY)
 }
 
 /// Opens the directory that a path without links is in, and tells the name there. It belongs to root, but a group may
-/// write there: on Ubuntu, `syslog` can do that in `/var/log`. So what has the name can be another directory of the same
+/// write there: on Ubuntu, `syslog` can do that in `/var/log`. See [`refuse_own_group`]. So what has the name can be another directory of the same
 /// file system in a moment, which `systemd-tmpfiles` accepts too.
 pub fn open_above(path: &Path) -> Result<(File, CString), String> {
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
@@ -411,6 +424,16 @@ pub fn open_above(path: &Path) -> Result<(File, CString), String> {
         return Err("others than root can change the directory above it".into());
     }
     Ok((opened, c_string(name)?))
+}
+
+/// The user of the Agent could put another directory there, and would get what is in it.
+pub fn refuse_own_group(directory: &File, account: &Account) -> Result<(), String> {
+    let meta = directory.metadata().map_err(|e| e.to_string())?;
+    let is_own = meta.gid() == account.gid || account.groups.contains(&meta.gid());
+    if is_own && meta.mode() & 0o020 != 0 {
+        return Err("a group of the Agent can change the directory above it".into());
+    }
+    Ok(())
 }
 
 /// Opens a directory that only root can change, and to which only such directories lead. Whoever could change one of

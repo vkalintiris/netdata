@@ -56,10 +56,11 @@ to receive SNMP traps, for example. So `nd-manager migrate`, and the entry point
 root in the directories under `/var/cache`, `/var/lib` and `/var/log` to `netdata`.
 
 At each start, `nd-manager` creates those of the four directories (cache, lib, log and run) that are missing. It gives the
-first three to `netdata` if they belong to root, with all files of root in the first one, and with those directly in the
-others, in `registry` and in `cloud.d`. Earlier Agents did the same while they were root. It follows only links that nobody
-but root can change, and gives away no file that has more than one name. The directory above may belong to a group that can
-write there, such as `/var/log` on Ubuntu, but those further up only to root.
+first three to `netdata` if they belong to root, with all files in the first one, and with those directly in the others, in
+`registry` and in `cloud.d`, whoever has them. Earlier Agents did the same while they were root. The directories that
+`netdata.conf` names are treated the same, if nobody but root can have written that. It follows only links that nobody but
+root can change, and gives away no file that has more than one name. The directory above may belong to a group that can write
+there, such as `/var/log` on Ubuntu, but not to a group of the Agent, and those further up only to root.
 
 ## Programs
 

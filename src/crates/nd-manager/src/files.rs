@@ -89,6 +89,12 @@ impl Places {
         self.state.join("before")
     }
 
+    /// The unit of a static installation, or nothing. It exists while no Agent has used the state that was copied from there,
+    /// so that the way back is open.
+    pub fn unused_copy(&self) -> PathBuf {
+        self.state.join("unused-copy")
+    }
+
     /// How the migration goes. Written by whoever has its lock.
     pub fn migration(&self) -> PathBuf {
         self.run.join("migration.json")

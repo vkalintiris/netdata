@@ -5,7 +5,7 @@
 
 use super::ahead::{Ahead, Known};
 use super::before::{Before, State};
-use super::copy::{How, Size, copy, give, measure};
+use super::copy::{How, READ, Size, copy, give, measure};
 use super::dir::{Dir, Kind, printable};
 use super::{IDENTITY, STATE, STATIC};
 use crate::commands::Failure;
@@ -13,6 +13,7 @@ use crate::files::{Places, room};
 use crate::launcher::Account;
 use crate::say;
 use crate::service_lock::signal;
+use crate::state::{open_trusted, refuse_own_group};
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
 use std::fs;
@@ -176,8 +177,11 @@ impl Tree {
         let size = self.measure(&from, known)?;
         let to = self.destination()?;
         let path = self.from();
-        let how = How::Completely {
-            is_exact: !self.is_configuration(),
+        let how = match self.is_configuration() {
+            true => How::Settings {
+                is_trusted: is_trusted(&from, &path),
+            },
+            false => How::Completely,
         };
         let what = (&*path, &(|name: &CStr| self.is_wanted(name)) as _);
         let skipped =
@@ -207,6 +211,74 @@ impl Tree {
         }
         Failure::failed(error)
     }
+}
+
+/// Whether only root can have put anything into the open directory.
+fn is_trusted(directory: &Dir, path: &Path) -> bool {
+    let id = |file: &fs::File| file.metadata().map(|meta| (meta.dev(), meta.ino())).ok();
+    let real = fs::canonicalize(path).map_err(|e| e.to_string());
+    let trusted = real.and_then(|real| open_trusted(&real));
+    trusted.is_ok_and(|trusted| id(&trusted).is_some() && id(&trusted) == id(&directory.0))
+}
+
+/// What the copy would refuse, when the earlier Agent has stopped already.
+pub fn check(account: &Account) -> Result<()> {
+    for tree in &TREES {
+        for path in [tree.from(), tree.to.into()] {
+            let real = fs::canonicalize(&path).unwrap_or(path);
+            // Whatever else is wrong with it, others say.
+            if let Some(Ok(above)) = real.parent().map(fs::File::open) {
+                refuse_own_group(&above, account)
+                    .map_err(|e| Failure::refused(format!("{}: {e}", real.display())))?;
+            }
+        }
+        let from = tree.from();
+        let Some(directory) = tree.source()? else {
+            continue;
+        };
+        if tree.is_configuration() && !is_trusted(&directory, &from) {
+            for name in READ {
+                check_names(&directory, name, &from.join(text(name)), true)?;
+            }
+        } else if tree.to == STATE
+            && let Some(Kind::Directory) =
+                directory.entry(c"registry").ok().flatten().map(|e| e.kind)
+            && let Ok(registry) = directory.sub(c"registry")
+        {
+            let path = from.join(IDENTITY);
+            let name = path.file_name().expect("it has a name");
+            let name = crate::state::c_string(name).map_err(Failure::failed)?;
+            check_names(&registry, &name, &path, false)?;
+        }
+    }
+    Ok(())
+}
+
+/// A file of root with several names can be one from somewhere else, which the Agent must not get.
+fn check_names(directory: &Dir, name: &CStr, path: &Path, may_be_public: bool) -> Result<()> {
+    if !matches!(directory.entry(name), Ok(Some(entry)) if entry.kind == Kind::File) {
+        return Ok(());
+    }
+    let Ok(meta) = directory.read(name).and_then(|file| file.metadata()) else {
+        return Ok(());
+    };
+    let is_public = may_be_public && meta.mode() & 0o004 != 0;
+    if meta.uid() != 0 || meta.nlink() == 1 || is_public {
+        return Ok(());
+    }
+    let path = path.display();
+    Err(Failure::refused(format!(
+        "nothing was stopped, because '{path}' belongs to root and has more than one name, so it may be a file from somewhere else. If it is right, put a copy in its place: cp -p '{path}' '{path}.new' && mv '{path}.new' '{path}'"
+    )))
+}
+
+/// The directories of the new installation that an administrator has put into the static one.
+pub fn still_there() -> Vec<&'static str> {
+    let Ok(root) = fs::canonicalize(STATIC) else {
+        return Vec::new();
+    };
+    let is_there = |path: &&str| fs::canonicalize(path).is_ok_and(|real| real.starts_with(&root));
+    TREES.iter().map(|tree| tree.to).filter(is_there).collect()
 }
 
 fn is_occupied(path: &str) -> Failure {

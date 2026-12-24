@@ -52,6 +52,8 @@ mod linux {
         let config = configure(&options.release, &options.user)?;
         prepare_process().map_err(|e| e.to_string())?;
         state::prepare(&config.env, &config.netdata);
+        let named = settings::directories(&options.agent, &config.netdata);
+        state::prepare(&named, &config.netdata);
         let settled = settings::settle(&options.agent, &config.netdata);
         if let Some(lacks) = config.own_user {
             if is_root() {
