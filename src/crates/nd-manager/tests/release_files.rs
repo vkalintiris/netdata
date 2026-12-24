@@ -129,6 +129,8 @@ fn callers_set_only_harmless_variables() {
     for name in policy.caller_env.iter().chain(of_programs) {
         let about_logs = name.starts_with("NETDATA_LOG_") || name.starts_with("NETDATA_ERRORS_");
         let others = [
+            // Only switches a part of apps.plugin on or off.
+            "NETDATA_APPS_JVM",
             "NETDATA_HOSTNAME",
             "NETDATA_INTERNALS_MONITORING",
             "NETDATA_INVOCATION_ID",
