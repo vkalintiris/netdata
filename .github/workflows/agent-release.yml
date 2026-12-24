@@ -10,6 +10,8 @@ on:
     paths:
       - .github/workflows/agent-release.yml
       - .github/scripts/agent-release/**
+      - .github/scripts/docker-check-files.sh
+      - .github/scripts/docker-release.sh
       - .github/scripts/gen-matrix-static.py
       - .github/scripts/get-static-cache-key.sh
       - .github/scripts/install-rclone.sh

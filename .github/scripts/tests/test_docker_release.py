@@ -2,6 +2,7 @@
 """The scripts that prepare the signed release for its image, and check the files of the image."""
 import io
 import os
+import re
 from pathlib import Path
 import subprocess
 import tarfile
@@ -57,6 +58,38 @@ class DockerReleaseTest(unittest.TestCase):
         return subprocess.run([SCRIPTS / 'docker-check-files.sh', 'image:test', variant],
                               env=dict(os.environ, PATH=f'{binaries}:{os.environ["PATH"]}'),
                               capture_output=True, text=True)
+
+    def test_what_an_image_has_and_has_not(self):
+        self.check('regular')
+        script = (self.root / 'called').read_text().split('\n-euc\n', 1)[1].rsplit('\nsh\n', 1)[0]
+        plugins, conf, data = 'usr/libexec/netdata/plugins.d', 'usr/lib/netdata/conf.d', 'usr/share/netdata/topology-ip-intel'
+        everywhere = ['usr/sbin/netdata', 'usr/sbin/nd-manager', *(f'{plugins}/{name}.plugin' for name in ('apps', 'go.d', 'ha', 'wmi')),
+                      *(f'{conf}/{name}.conf' for name in ('ha', 'ha/group', 'health.d/ha', 'health.d/dem')),
+                      *(f'{data}/{name}' for name in ('README.md', 'topology-ip-asn.mmdb', 'topology-ip-geo.mmdb', 'topology-ip-intel.json'))]
+        dem = [f'{plugins}/dem.plugin', 'usr/libexec/netdata/netdata-dem-runtime.sh', f'{conf}/dem.conf']
+        privileged = 'opt/netdata-release/some.plugin'
+        for number, (variant, change, problem) in enumerate((
+            ('regular', None, None), ('dem', None, None),
+            *((variant, name, name.rsplit('/', 1)[1]) for variant in ('regular', 'dem') for name in everywhere),
+            *(('dem', name, name) for name in dem), *(('regular', '+' + name, 'only for the variant dem') for name in dem),
+            ('regular', '+opt/netdata-dem-runtime/x', 'it has the browser runtime'),
+            ('regular', 'setuid', privileged), ('regular', 'setgid', privileged),
+        )):
+            with self.subTest(variant=variant, change=change):
+                root = self.root / f'image{number}'
+                files = set(everywhere + [privileged] + (dem if variant == 'dem' else []))
+                files = files | {change[1:]} if change and change[0] == '+' else files - {change}
+                for name in files:
+                    path = root / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text('x')
+                    path.chmod(0o755)
+                if change in ('setuid', 'setgid'):
+                    (root / privileged).chmod(0o4755 if change == 'setuid' else 0o2755)
+                result = subprocess.run(['sh', '-euc', re.sub(r'(?<![\w}*])/(usr|opt)/', rf'{root}/\1/', script), 'sh', variant],
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 1 if problem else 0, result.stdout + result.stderr)
+                self.assertIn(problem or '', result.stdout)
 
     def test_the_check_reaches_no_network_and_fails_with_its_container(self):
         for variant in ('regular', 'dem'):

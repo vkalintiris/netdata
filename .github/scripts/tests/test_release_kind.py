@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'release-kind.sh'
+SOURCE = Path('src/crates/nd-manager/src/configuration.rs')
 PUBLISHES = {'event': 'workflow_dispatch', 'project': 'netdata/netdata', 'type': 'nightly',
              'registry': 'registry.example.com/netdata/agent', 'storage': 'registry'}
 
@@ -17,6 +18,8 @@ class ReleaseKindTest(unittest.TestCase):
             root = Path(directory)
             (root / 'packaging').mkdir()
             (root / 'packaging/version').write_text(version + '\n')
+            (root / SOURCE.parent).mkdir(parents=True)
+            (root / SOURCE).write_text(f'const SOURCE: &str = "{PUBLISHES["registry"]}";\n')
             output = root / 'output'
             result = subprocess.run([SCRIPT, *arguments, *(f'{name}={value}' for name, value in given.items())],
                                     cwd=root, env=dict(os.environ, GITHUB_OUTPUT=str(output)), capture_output=True,
@@ -58,11 +61,15 @@ class ReleaseKindTest(unittest.TestCase):
     def test_version_3_does_not_start_with_half_of_its_settings(self):
         for change, reason in (
             ({'registry': ''}, 'AGENT_RELEASES_REGISTRY'), ({'storage': ''}, 'AGENT_RELEASES_STORAGE'),
+            ({'registry': 'elsewhere.example.com/agent'}, 'nd-manager looks for releases in'),
             ({'type': 'devel'}, "'devel'"), ({'type': 'release-candidate'}, "'release-candidate'"),
             ({'type': ''}, "''"),
         ):
             with self.subTest(change=change):
                 self.assertIn(reason, self.kind('v3.0.0', **{**PUBLISHES, **change}))
+
+    def test_the_registry_in_the_source_can_be_read(self):
+        self.assertRegex((SCRIPT.parents[2] / SOURCE).read_text(), r'(?m)^const SOURCE: &str = "[^"]+";$')
 
     def test_unknown_arguments_are_refused(self):
         for argument in ('publish=true', 'event', '=x'):

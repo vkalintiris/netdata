@@ -186,20 +186,38 @@ jobs:
             packaging/repoconfig/
             src/go/tools/topology-ip-intel-downloader/README.md
             src/go/tools/topology-ip-intel-downloader/stock/README.md
+      # These make the downloads from version 3 on. Before, nothing here uses them.
+      - name: Check release files
+        id: check-release-files
+        if: needs.kind.outputs.managed == 'true'
+        uses: step-security/changed-files@4f22382816c0c1e409ad3ef837abbb6e44e4da99 # v47.0.6
+        with:
+          since_last_remote_commit: ${{ github.event_name != 'pull_request' }}
+          output_renamed_files_as_deleted_and_added: true
+          files: |
+            .github/scripts/agent-release/
+            .github/scripts/release-kind.sh
+            .github/workflows/agent-release.yml
+            packaging/manager/
+            packaging/oci/
+            system/
+          files_ignore: |
+            **/*.md
       - name: List all changed files in pattern
         continue-on-error: true
         if: github.event_name != 'workflow_dispatch'
         env:
           CHANGED_SOURCE_FILES: ${{ steps.check-source-files.outputs.all_changed_files }}
           CHANGED_BUILD_FILES: ${{ steps.check-build-files.outputs.all_changed_files }}
+          CHANGED_RELEASE_FILES: ${{ steps.check-release-files.outputs.all_changed_files }}
         run: |
-          for file in ${CHANGED_SOURCE_FILES} ${CHANGED_BUILD_FILES} ; do
+          for file in ${CHANGED_SOURCE_FILES} ${CHANGED_BUILD_FILES} ${CHANGED_RELEASE_FILES} ; do
             echo "$file was changed"
           done
       - name: Check Run
         id: check-run
         run: |
-          if [ "${{ steps.check-source-files.outputs.any_modified }}" == "true" ] || [ "${{ steps.check-build-files.outputs.any_modified }}" == "true" ] || [ "${{ github.event_name }}" == "workflow_dispatch" ]; then
+          if [ "${{ steps.check-source-files.outputs.any_modified }}" == "true" ] || [ "${{ steps.check-build-files.outputs.any_modified }}" == "true" ] || [ "${{ steps.check-release-files.outputs.any_modified }}" == "true" ] || [ "${{ github.event_name }}" == "workflow_dispatch" ]; then
             echo 'run=true' >> "${GITHUB_OUTPUT}"
           else
             echo 'run=false' >> "${GITHUB_OUTPUT}"

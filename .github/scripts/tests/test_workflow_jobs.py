@@ -6,6 +6,7 @@ GitHub does not document whether a job sees the skipped jobs before the ones tha
 either way.
 """
 from functools import lru_cache
+import json
 import os
 from pathlib import Path
 import re
@@ -17,6 +18,7 @@ from ruamel.yaml import YAML
 
 ROOT = Path(__file__).resolve().parents[3]
 WORKFLOWS = ROOT / '.github/workflows'
+REGISTRY = 'registry.example.com/agent'
 TOKEN = re.compile(r"\s*(?:(?P<text>'(?:[^']|'')*')|(?P<number>\d+)|(?P<name>[A-Za-z_][\w.-]*)|"
                    r"(?P<sign>&&|\|\||==|!=|[!(),]))")
 
@@ -131,7 +133,7 @@ class Run:
     """One run of a workflow. After it, 'results' has every job, those of a called workflow as CALLER/JOB."""
 
     def __init__(self, workflow, version, event, inputs=None, *, project='netdata/netdata',
-                 registry='registry.example.com/agent', changed=True, fails=(), sees_all=True, caller=None, before=()):
+                 registry=REGISTRY, changed=True, fails=(), sees_all=True, caller=None, before=()):
         self.workflow, self.version, self.event, self.inputs = workflow, version, event, inputs or {}
         self.project, self.registry, self.changed, self.fails = project, registry, changed, frozenset(fails)
         self.sees_all, self.caller, self.before = sees_all, caller, list(before)
@@ -241,6 +243,9 @@ def release_kind(version, given):
     with tempfile.TemporaryDirectory() as directory:
         (Path(directory) / 'packaging').mkdir()
         (Path(directory) / 'packaging/version').write_text(version + '\n')
+        source = Path(directory) / 'src/crates/nd-manager/src'
+        source.mkdir(parents=True)
+        (source / 'configuration.rs').write_text(f'const SOURCE: &str = "{REGISTRY}";\n')
         output = Path(directory) / 'output'
         subprocess.run([ROOT / '.github/scripts/release-kind.sh', *(f'{name}={value}' for name, value in given)],
                        cwd=directory, env=dict(os.environ, GITHUB_OUTPUT=str(output)), capture_output=True, check=True)
@@ -276,6 +281,42 @@ class WorkflowJobsTest(unittest.TestCase):
             for event in ('schedule', 'workflow_dispatch'):
                 for run in self.each('release.yml', version, event, NIGHTLY):
                     self.assertEqual({job for job in run.ran() if job.startswith('trigger-')}, started)
+
+    def test_a_started_workflow_knows_all_its_inputs(self):
+        """GitHub refuses the whole start if it does not."""
+        for version in (OLD, NEW):
+            for run in self.each('release.yml', version, 'workflow_dispatch', {**NIGHTLY, 'first_release': True}):
+                for name in run.ran():
+                    for step in run.jobs[name].get('steps', []):
+                        if not step.get('uses', '').startswith('benc-uk/workflow-dispatch@'):
+                            continue
+                        given = json.loads(re.sub(r'\$\{\{(.*?)\}\}', lambda found: str(run.evaluate(found[1], name) or ''),
+                                                  step['with']['inputs'], flags=re.S))
+                        known = load(step['with']['workflow'])['on']['workflow_dispatch']['inputs']
+                        self.assertLessEqual(given.keys(), known.keys(), f'{version} {name}')
+                        for key, value in known.items():
+                            self.assertTrue(not value.get('required') or key in given, f'{version} {name}: {key}')
+                        self.assertEqual('first_release' in given, version == NEW, f'{version} {name}')
+
+    def test_called_workflows_get_the_permissions_they_need(self):
+        jobs = load('build.yml')['jobs']
+        for caller in ('agent-release', 'docker'):
+            called = load(f'{caller}.yml')
+            for name, job in called['jobs'].items():
+                permissions = dict(job.get('permissions') or called.get('permissions') or {})
+                if any(step.get('with', {}).get('registry') == 'ghcr.io' for step in job.get('steps', [])):
+                    permissions['packages'] = 'write'
+                for scope, level in permissions.items():
+                    given = jobs[caller]['permissions'].get(scope)
+                    self.assertIn(given, ('write',) if level == 'write' else ('read', 'write'), f'{caller}/{name}')
+
+    def test_every_image_from_version_3_on_is_made_from_the_release(self):
+        steps = [step for job in load('docker.yml')['jobs'].values() for step in job.get('steps', [])
+                 if step.get('uses', '').startswith('docker/build-push-action@')]
+        self.assertGreater(len(steps), 3)
+        for step in steps:
+            self.assertIn("managed == 'true' && 'packaging/manager/docker/Dockerfile'", step['with']['file'])
+            self.assertIn('steps.release.outputs.contexts', step['with']['build-contexts'])
 
     def test_builds_below_version_3_are_the_old_ones(self):
         for event, inputs in EVENTS:

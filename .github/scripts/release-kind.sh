@@ -11,7 +11,7 @@
 #   registry=   where clients find the releases
 #   storage=    how to write there
 #
-# It reads packaging/version in the current directory. Without arguments, nothing is published.
+# It reads files of the source in the current directory. Without arguments, nothing is published.
 #
 # Outputs: major, managed ('true' from version 3 on), and publishes ('true' if it is also a run whose result is for users).
 
@@ -46,6 +46,9 @@ if [ ${managed} = true ] && [ "${given[event]}" = workflow_dispatch ] && [ "${gi
     fail "${version} cannot be published: the variable AGENT_RELEASES_REGISTRY does not say where. See .github/scripts/agent-release/README.md"
   [ -n "${given[storage]}" ] ||
     fail "${version} cannot be published: the variable AGENT_RELEASES_STORAGE does not say how. See .github/scripts/agent-release/README.md"
+  known=$(sed -n 's/^const SOURCE: &str = "\(.*\)";$/\1/p' src/crates/nd-manager/src/configuration.rs)
+  [ "${known}" = "${given[registry]}" ] ||
+    fail "${version} cannot be published: nd-manager looks for releases in '${known}', and not in '${given[registry]}'"
   publishes=true
 fi
 
