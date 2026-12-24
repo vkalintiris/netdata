@@ -19,3 +19,6 @@ RUN echo "${PRE}" > /prep-cmd.sh && \
 COPY . /netdata
 
 RUN /netdata/packaging/installer/install-required-packages.sh --dont-wait --non-interactive netdata
+
+# netdata-installer.sh needs it from version 3 on.
+RUN /netdata/.github/scripts/install-rust.sh

@@ -139,6 +139,7 @@ jobs:
             .github/data/distros.yml
             .github/workflows/build.yml
             .github/scripts/modules/release_versions.py
+            .github/scripts/install-rust.sh
             .github/scripts/pr-source-install.py
             .github/scripts/prepare-artifacts.sh
             .github/scripts/prepare-release-base.sh
@@ -313,6 +314,8 @@ jobs:
           trap 'docker stop "$apache" >/dev/null' EXIT
           curl --fail --silent --show-error --head --output /dev/null \
             --retry 10 --retry-all-errors --retry-delay 1 --max-time 3 "$NETDATA_ARTIFACT_URL_PREFIX/Manifest"
+          # kickstart builds as root, and the Rust of the runner belongs to another user.
+          sudo -H .github/scripts/install-rust.sh
           python3 .github/scripts/pr-source-install.py install "$apache"
       - name: Failure Notification
         uses: rtCamp/action-slack-notify@06cc13f74fa8d4d2296c09455d91e9453e4025f4 # v2.4.1
@@ -1118,7 +1121,10 @@ jobs:
         if: needs.file-check.outputs.run == 'true' && needs.file-check.outputs.early-source != 'true'
         env:
           NETDATA_ARTIFACT_URL_PREFIX: http://localhost:8080/latest
-        run: sh -x packaging/installer/kickstart.sh --build-only --dont-start-it --disable-telemetry --dont-wait
+        # kickstart builds as root, and the Rust of the runner belongs to another user.
+        run: |
+          sudo -H .github/scripts/install-rust.sh
+          sh -x packaging/installer/kickstart.sh --build-only --dont-start-it --disable-telemetry --dont-wait
       - name: Compare consolidated source with the installed archive
         if: needs.file-check.outputs.early-source == 'true'
         env:

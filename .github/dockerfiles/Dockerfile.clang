@@ -15,6 +15,9 @@ RUN apt-get install -y clang && \
 WORKDIR /netdata
 COPY . .
 
+# netdata-installer.sh needs it from version 3 on.
+RUN .github/scripts/install-rust.sh
+
 # Off builds the Rust plugins without LTO (pull-request CI)
 ARG NETDATA_RUST_LTO
 
