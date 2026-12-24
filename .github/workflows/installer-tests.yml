@@ -63,10 +63,16 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       run: ${{ steps.files.outputs.any_modified }}
+      managed: ${{ steps.kind.outputs.managed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+      # From version 3 on, nothing makes the packages, the static installer and the images of before. The jobs for the delivery
+      # of a plugin leave out the tests of those.
+      - name: Check the major version
+        id: kind
+        run: .github/scripts/release-kind.sh
       - uses: step-security/changed-files@4f22382816c0c1e409ad3ef837abbb6e44e4da99 # v47.0.6
         id: files
         with:
@@ -539,11 +545,26 @@ jobs:
           "$RUNNER_TEMP/ipmi-test-tools/bin/pip" install 'cmake>=4.1,<5'
           echo "$RUNNER_TEMP/ipmi-test-tools/bin" >> "$GITHUB_PATH"
       - name: Run IPMI packaging and Docker tests
-        run: python3 -m unittest discover packaging/installer/tests 'test_*ipmi*.py' -v
+        env:
+          KEPT: >-
+            ${{ needs.changes.outputs.managed == 'true' &&
+            '-k test_platform_and_feature_defaults -k test_explicit_enable -k test_source_installer_platform_default -k test_disable_go'
+            || '' }}
+        run: python3 -m unittest discover packaging/installer/tests 'test_*ipmi*.py' -v ${KEPT}
       - name: Run shared topology stock installation tests
-        run: python3 packaging/installer/tests/test_topology_stock_delivery.py -v
+        env:
+          KEPT: >-
+            ${{ needs.changes.outputs.managed == 'true' &&
+            '-k test_disabled_consumers -k test_unstaged_source_build -k test_incomplete_staged'
+            || '' }}
+        run: python3 packaging/installer/tests/test_topology_stock_delivery.py -v ${KEPT}
       - name: Check eBPF developer install selection
-        run: python3 packaging/installer/tests/test_ebpf_dev_delivery.py -v
+        env:
+          KEPT: >-
+            ${{ needs.changes.outputs.managed == 'true' &&
+            '-k EbpfDevDeliveryTest'
+            || '' }}
+        run: python3 packaging/installer/tests/test_ebpf_dev_delivery.py -v ${KEPT}
 
   wmi-delivery:
     needs: changes
@@ -560,7 +581,12 @@ jobs:
           "$RUNNER_TEMP/wmi-test-tools/bin/pip" install 'cmake>=4.1,<5'
           echo "$RUNNER_TEMP/wmi-test-tools/bin" >> "$GITHUB_PATH"
       - name: Run WMI packaging, installer and Docker tests
-        run: python3 -m unittest discover packaging/installer/tests 'test_*wmi*.py' -v
+        env:
+          KEPT: >-
+            ${{ needs.changes.outputs.managed == 'true' &&
+            '-k test_platform_and_feature_defaults -k test_source_installer_platform_default'
+            || '' }}
+        run: python3 -m unittest discover packaging/installer/tests 'test_*wmi*.py' -v ${KEPT}
 
   ha-delivery:
     needs: changes
@@ -577,11 +603,16 @@ jobs:
           "$RUNNER_TEMP/ha-test-tools/bin/pip" install 'cmake>=4.1,<5'
           echo "$RUNNER_TEMP/ha-test-tools/bin" >> "$GITHUB_PATH"
       - name: Run HA packaging, installer and Docker tests
-        run: python3 packaging/installer/tests/test_ha_delivery.py -v
+        env:
+          KEPT: >-
+            ${{ needs.changes.outputs.managed == 'true' &&
+            '-k test_platform_and_feature_defaults -k test_msi -k test_stock_alerts -k test_source_installer_platform_default -k test_cmake_option -k test_coverity_scan'
+            || '' }}
+        run: python3 packaging/installer/tests/test_ha_delivery.py -v ${KEPT}
 
-  prepare-fleet:
+  prepare-fleet: # It changes static installers, and from version 3 on there are none.
     needs: changes
-    if: needs.changes.outputs.run == 'true'
+    if: needs.changes.outputs.run == 'true' && needs.changes.outputs.managed != 'true'
     name: Prepare Fleet
     runs-on: ubuntu-latest
     steps:

@@ -38,7 +38,8 @@ using signing credentials, publishing and contacting SRE each require scope for 
   signed packages to stable, edge and devel on **both** package hosts. The hosts are independently populated.
   Repoconfig is for repository configuration packages. A new repository needs a plan for client configuration and
   backend support. This fan-out applies only to genuinely channel-independent components, not paired DEM releases.
-  `.github/workflows/packaging.yml` owns the Agent's destinations.
+  `.github/workflows/packaging.yml` owns the Agent's destinations. From version 3 on,
+  `.github/scripts/agent-release/destinations.py` does.
 - Inspect the shared uploader's file selection and staging. A reused temporary tree can send a previous target's
   package to the next destination. Exercise the real uploader with the network transport intercepted. Assert the
   package identity per host/channel/distro/architecture and propagation of a failed submission. See
@@ -77,6 +78,9 @@ using signing credentials, publishing and contacting SRE each require scope for 
 
 ## Release helpers and CI validation
 
+- `packaging/version` decides which release workflows build, through `.github/scripts/release-kind.sh`. When you change a
+  `needs` or an `if` of `release.yml`, `build.yml`, `agent-release.yml`, `docker.yml` or `packaging.yml`, run
+  `.github/scripts/tests/test_workflow_jobs.py`. It has the jobs of each event for version 2 and version 3.
 - Trace shared helpers to every caller's OS, tool version and event condition. A passing PR job may skip a
   release-only step. For release metadata, check exact output bytes and the downstream parser as well as available
   filesystem APIs and temporary-file replacement. `packaging/release_info.py`, `packaging/test_release_info.py`

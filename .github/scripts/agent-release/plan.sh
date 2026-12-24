@@ -13,9 +13,10 @@
 #   registry=   where clients find the releases, such as registry.example.com/netdata/agent. Empty as long as there is none
 #   storage=    how to write there: 'registry', or a directory for rclone such as r2:bucket
 #   first=      'true' if there is no release before this one
+#   publish=    'true' if the run is meant to publish. It then fails if it cannot
 #
-# Outputs: mode (release or trial), publish (true or false), version, channel, commit, created, level, processors, trees and
-# packages (matrices), previous (a version, or nothing) and fingerprint.
+# Outputs: mode (release or trial), publish (true or false), version, channel, commit, created, level, processors, trees (a
+# matrix), previous (a version, or nothing) and fingerprint.
 
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
@@ -23,7 +24,7 @@ set -euo pipefail
 usage="usage: plan.sh OUT NAME=VALUE..."
 out=${1:?${usage}}
 shift
-declare -A given=([event]='' [project]='' [type]='' [version]='' [created]='' [registry]='' [storage]='' [first]='')
+declare -A given=([event]='' [project]='' [type]='' [version]='' [created]='' [registry]='' [storage]='' [first]='' [publish]='')
 for argument in "$@"; do
   name=${argument%%=*}
   [[ -v given[${name}] ]] || fail "${usage}"
@@ -57,10 +58,14 @@ if [ "${given[event]}" = workflow_dispatch ]; then
   elif [ "${major}" -lt 3 ]; then
     # The packages have the name of today's, and would replace them on every system.
     echo "::notice::Nothing is published, because ${version} is older than version 3."
+  elif [ "${given[publish]}" != true ]; then
+    # The version would be taken, and its archive and its image could never follow.
+    echo "::notice::Nothing is published, because from version 3 on only build.yml does that, with the downloads and the images."
   else
     publish=true
   fi
 fi
+[ "${given[publish]}" != true ] || [ ${publish} = true ] || fail "${version} was to be published, and that is not possible"
 
 # What cannot be taken back must not start with a half of the settings.
 if [ ${publish} = true ]; then
@@ -110,7 +115,7 @@ if [ -n "${previous}" ]; then
 else
   # If the releases are there and only cannot be found, their users would lose components without a word.
   [ ${publish} = false ] || [ "${given[first]}" = true ] ||
-    fail "no release before ${version} was published. If this is the first one, start this workflow by hand and say so"
+    fail "no release before ${version} was published. If this is the first one, start build.yml or release.yml by hand and say so"
   touch "${out}/first-release"
 fi
 
@@ -123,13 +128,12 @@ if [[ ${version} =~ ^v[012]\.[0-9]+\.[0-9]+(-([0-9]+)-nightly)?$ ]]; then
 fi
 level=9
 [ ${publish} = false ] || mode=release
-[ "${given[event]}" = pull_request ] || level=19
-trees=$(python3 .github/scripts/gen-matrix-static.py 0)
+[ "${given[event]}" != workflow_dispatch ] || level=19
+# The static builds for ARMv6 have no Rust, so there is no nd-manager that could install a release there.
+trees=$(python3 .github/scripts/gen-matrix-static.py 0 | jq -c '.include |= map(select(.arch != "armv6l"))')
 if [ "${given[event]}" = pull_request ]; then
   trees=$(jq -c '.include |= map(select(.arch == "x86_64"))' <<< "${trees}")
 fi
-# There are no packages for ARMv6, and its static builds have no Rust.
-packages=$(jq -c '.include |= map(select(.arch != "armv6l"))' <<< "${trees}")
 
 "${scripts}/trusted-key.sh" "${scratch}/trusted"
 output mode "${mode}"
@@ -141,6 +145,5 @@ output created "${given[created]}"
 output level "${level}"
 output processors "$(jq -r '[.include[].arch] | join(" ")' <<< "${trees}")"
 output trees "$(jq -c . <<< "${trees}")"
-output packages "${packages}"
 output previous "${previous}"
 output fingerprint "$(< "${scratch}/trusted/fingerprint")"

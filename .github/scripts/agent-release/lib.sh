@@ -44,7 +44,6 @@ platform_of() { # ARCH
     x86_64) echo linux/amd64 ;;
     aarch64) echo linux/arm64 ;;
     armv7l) echo linux/arm/v7 ;;
-    armv6l) echo linux/arm/v6 ;;
     *) fail "there are no releases for the processor '$1'" ;;
   esac
 }

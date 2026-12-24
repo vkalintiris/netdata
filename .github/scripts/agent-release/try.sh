@@ -13,6 +13,10 @@
 #   PREVIOUS  the release before, which the same key signed: a directory of get-release.sh, or a tar file. Without it, or if
 #             it does not exist, nothing tries the way from one release to the next
 #
+# With DOWNLOADS, it tries the files that go to the download host instead, with the kickstart.sh and the updater of this tree:
+#   DOWNLOADS  the directory of one version, from prepare-artifacts.sh
+#   STATIC     a static installer of version 2: see get-static.sh
+#
 # Needs docker and oras.
 
 set -euo pipefail
@@ -20,6 +24,8 @@ set -euo pipefail
 
 usage="usage: try.sh RELEASE FILES PACKAGES KEYS IMAGE [PREVIOUS]"
 : "${5:?${usage}}"
+DOWNLOADS=${DOWNLOADS:-} STATIC=${STATIC:-}
+[ -z "${DOWNLOADS}" ] || : "${STATIC:?${usage}}"
 release=$(realpath "$1") files=$(realpath "$2") packages=$(realpath "$3") keys=$4 image=$5 previous=${6:-}
 zot=ghcr.io/project-zot/zot-minimal-linux-amd64@sha256:d471b023e81a1654d0c8bc85034d6424a50186af06aeb4f3ea75b69cb75d6568
 here=$(realpath "$(dirname "$0")")
@@ -63,7 +69,7 @@ version=$(tar -x -O -f "${release}" index.json | jq -re '.manifests[0].annotatio
 )
 
 # As the job that publishes does it, but before anything is public.
-SSL_CERT_FILE=${scratch}/ca.crt NETWORK=${name} "${here}/read-back-client.sh" "${release}" registry:5000/netdata/agent "${packages}"
+[ -n "${DOWNLOADS}" ] || SSL_CERT_FILE=${scratch}/ca.crt NETWORK=${name} "${here}/read-back-client.sh" "${release}" registry:5000/netdata/agent "${packages}"
 
 options=(--memory=2g --memory-swap=2g --pids-limit=4000 -v "${packages}:/packages:ro" -v "${here}:/try:ro"
   -v "${scratch}/ca.crt:/ca.crt:ro" -v "${files}:/files:ro"
@@ -73,7 +79,11 @@ options+=(--cgroupns private --security-opt "seccomp=${seccomp}" --security-opt 
   --security-opt writable-cgroups=true --cap-add SYS_ADMIN --cap-add SYS_PTRACE --cap-add DAC_READ_SEARCH)
 cases=(new old offline)
 before=
-if [ -n "${previous}" ] && [ -e "${previous}" ]; then
+if [ -n "${DOWNLOADS}" ]; then
+  cases=(downloads static)
+  options+=(-v "$(realpath "${DOWNLOADS}"):/downloads:ro" -v "$(realpath "${STATIC}"):/static.run:ro"
+    -v "${here}/../../../packaging/installer/netdata-updater.sh:/netdata-updater.sh:ro")
+elif [ -n "${previous}" ] && [ -e "${previous}" ]; then
   options+=(-v "$(realpath "${previous}"):/previous:ro")
   if [ -d "${previous}" ]; then before=$(< "${previous}/index.json"); else before=$(tar -x -O -f "${previous}" index.json); fi
   before=$(jq -re '.manifests[0].annotations["org.opencontainers.image.ref.name"]' <<< "${before}")
@@ -95,7 +105,7 @@ for case in "${cases[@]}"; do
   [ "${case}" != old ] || from=${image}-old
   echo "== ${from}, ${case}"
   network=${name}
-  [ "${case}" != offline ] || network=none
+  case ${case} in offline | downloads) network=none ;; esac
   docker run -d --name "${name}" --network "${network}" "${options[@]}" "${from}" > /dev/null
   # In the background, so a signal runs the trap at once.
   timeout 2400 docker exec "${name}" bash /try/try-checks.sh "${case}" "${version}" "${before}" "${oldest}" &

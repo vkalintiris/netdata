@@ -14,7 +14,7 @@ import sys
 
 REPO = Path(__file__).resolve().parents[4]
 # (class, e_machine) in the header of an ELF file
-MACHINES = {'linux/amd64': (2, 62), 'linux/arm64': (2, 183), 'linux/arm/v7': (1, 40), 'linux/arm/v6': (1, 40)}
+MACHINES = {'linux/amd64': (2, 62), 'linux/arm64': (2, 183), 'linux/arm/v7': (1, 40)}
 
 
 def program(platform, mark):

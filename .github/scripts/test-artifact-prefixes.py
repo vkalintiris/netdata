@@ -112,7 +112,8 @@ class ArtifactPrefixesTest(unittest.TestCase):
 
 
 class PrepareArtifactAliasesTest(unittest.TestCase):
-    def prepare(self, stable, preview, event='workflow_dispatch', build_type='release', version='v2.12.2', extra=()):
+    def prepare(self, stable, preview, event='workflow_dispatch', build_type='release', version='v2.12.2', extra=(),
+                fails=False):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         root = Path(directory.name)
@@ -121,8 +122,9 @@ class PrepareArtifactAliasesTest(unittest.TestCase):
         source = root / 'source'
         source.mkdir()
         files = [f'netdata-{version}.tar.gz', f'netdata-{version}.tar.zst', 'netdata-x64.msi', *extra]
-        files += [f'netdata-{arch}-latest.gz.run'
-                  for arch in ('x86_64', 'aarch64', 'armv6l', 'armv7l')]
+        if version.startswith('v2.'):
+            files += [f'netdata-{arch}-latest.gz.run'
+                      for arch in ('x86_64', 'aarch64', 'armv6l', 'armv7l')]
         for name in files:
             (source / name).write_text('synthetic artifact')
         binaries = root / 'bin'
@@ -147,6 +149,9 @@ class PrepareArtifactAliasesTest(unittest.TestCase):
                                  str(source), 'test-key', event, build_type],
                                 cwd=root, capture_output=True, text=True,
                                 env={**os.environ, 'PATH': f'{binaries}:{os.environ["PATH"]}'})
+        if fails:
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            return result.stderr
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return root
 
@@ -183,16 +188,41 @@ class PrepareArtifactAliasesTest(unittest.TestCase):
                 self.assertFalse((root / 'artifacts/r2-preview').exists())
                 self.assertFalse((root / 'lookups').exists())
 
-    def test_releases_of_the_agent_from_version_3_on(self):
-        names = [f'netdata-release-{arch}' for arch in ('x86_64', 'aarch64', 'armv6l', 'armv7l')]
-        root = self.prepare({}, {}, build_type='nightly', version='v3.0.0-5-nightly',
-                            extra=[f'{name}-v3.0.0-5-nightly.tar' for name in names])
-        for directory, tag in (('github', 'v3.0.0-5-nightly'), ('r2/v3.0.0-5-nightly', 'v3.0.0-5-nightly'),
-                               ('r2/latest', 'latest')):
-            with self.subTest(directory=directory):
-                manifest = (root / 'artifacts' / directory / 'Manifest').read_text()
-                found = [line.split()[0] for line in manifest.splitlines() if line.startswith('netdata-release-')]
-                self.assertEqual(sorted(f'{name}-{tag}.tar' for name in names), found)
+    def linux_files(self, directory):
+        manifest = (directory / 'Manifest').read_text()
+        names = [line.split()[0] for line in manifest.splitlines()]
+        return sorted(name for name in names if name.endswith(('.run', '.tar')))
+
+    def test_version_2_has_a_static_build_for_each_processor(self):
+        root = self.prepare({}, {}, build_type='nightly')
+        self.assertEqual(self.linux_files(root / 'artifacts/r2/latest'),
+                         [f'netdata-{arch}-latest.gz.run' for arch in ('aarch64', 'armv6l', 'armv7l', 'x86_64')])
+
+    def test_version_3_has_the_archive_and_the_release_of_the_agent(self):
+        version = 'v3.0.0-5-nightly'
+        for event, arches in (('workflow_dispatch', ('aarch64', 'armv7l', 'x86_64')),
+                              ('push', ('aarch64', 'armv7l', 'x86_64')), ('pull_request', ('x86_64',))):
+            files = [name for arch in arches
+                     for name in (f'netdata-{arch}-{version}.gz.run', f'netdata-release-{arch}-{version}.tar')]
+            root = self.prepare({}, {}, event, 'nightly', version, files)
+            for directory, tag in (('github', version), (f'r2/{version}', version), ('r2/latest', 'latest')):
+                with self.subTest(event=event, directory=directory):
+                    names = [name.replace(version, tag) for name in files]
+                    if directory == 'github':
+                        names += [f'netdata-{arch}-latest.gz.run' for arch in arches]
+                        names += ['netdata-latest.gz.run', f'netdata-{version}.gz.run']
+                    self.assertEqual(sorted(names), self.linux_files(root / 'artifacts' / directory))
+            self.assertEqual((root / 'artifacts/github/netdata-latest.gz.run').resolve().name,
+                             'netdata-x86_64-latest.gz.run')
+
+    def test_version_3_is_not_prepared_with_a_part_missing(self):
+        version = 'v3.0.0'
+        files = [name for arch in ('x86_64', 'aarch64', 'armv7l')
+                 for name in (f'netdata-{arch}-{version}.gz.run', f'netdata-release-{arch}-{version}.tar')]
+        for missing in files:
+            with self.subTest(missing=missing):
+                self.assertIn(missing, self.prepare({}, {}, version=version, fails=True,
+                                                    extra=[name for name in files if name != missing]))
 
 
 if __name__ == '__main__':

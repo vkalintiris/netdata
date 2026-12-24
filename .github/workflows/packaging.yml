@@ -1,5 +1,7 @@
 ---
-# Handles building of binary packages for the agent.
+# Handles building of binary packages for the agent, one for each distribution.
+#
+# From version 3 on there are none: agent-release.yml makes one package for all of them, and this workflow builds nothing.
 name: Packages
 on:
   pull_request:
@@ -37,8 +39,31 @@ concurrency:
   group: packages-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 jobs:
+  kind:
+    name: Check the major version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      managed: ${{ steps.kind.outputs.managed }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+          persist-credentials: false
+      - name: Check the major version
+        id: kind
+        run: .github/scripts/release-kind.sh
+      - name: Explain
+        if: steps.kind.outputs.managed == 'true'
+        run: >-
+          echo "::notice::From version 3 on, there are no packages for each distribution. agent-release.yml makes one for all of them,
+          and build.yml publishes it."
+
   runtime-companion:
-    if: github.event_name == 'workflow_dispatch' && github.repository == 'netdata/netdata' && !inputs.companion_run_id
+    needs: kind
+    if: needs.kind.outputs.managed != 'true' && github.event_name == 'workflow_dispatch' && github.repository == 'netdata/netdata' && !inputs.companion_run_id
     uses: ./.github/workflows/dem-runtime-release.yml
     with:
       source_sha: ${{ inputs.source_sha || github.sha }}
@@ -47,8 +72,8 @@ jobs:
     secrets: inherit
 
   release-companion:
-    needs: runtime-companion
-    if: always() && !cancelled() && (needs.runtime-companion.result == 'success' || needs.runtime-companion.result == 'skipped')
+    needs: [kind, runtime-companion]
+    if: always() && !cancelled() && needs.kind.result == 'success' && needs.kind.outputs.managed != 'true' && (needs.runtime-companion.result == 'success' || needs.runtime-companion.result == 'skipped')
     uses: ./.github/workflows/dem-runtime-companion-check.yml
     permissions:
       contents: read
@@ -61,6 +86,8 @@ jobs:
 
   file-check: # Check what files changed if we’re being run in a PR or on a push.
     name: Check Modified Files
+    needs: kind
+    if: needs.kind.outputs.managed != 'true'
     runs-on: ubuntu-latest
     outputs:
       run: ${{ steps.check-run.outputs.run }}

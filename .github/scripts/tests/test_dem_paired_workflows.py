@@ -67,7 +67,8 @@ class CoupledWorkflowTests(unittest.TestCase):
             ('dem-runtime-release.yml', 'build', ('publish',)),
             ('build.yml', 'release-companion',
              ('prepare-upload', 'create-nightly', 'publish-nightly-artifacts',
-              'upload-release', 'publish-stable-artifacts')),
+              'upload-release', 'publish-stable-artifacts', 'agent-release', 'docker')),
+            ('agent-release.yml', 'companion', ('publish', 'packages', 'channel')),
             ('packaging.yml', 'release-companion', ('build',)),
             ('docker.yml', 'release-companion',
              ('build-images-docker-hub', 'build-images-quay', 'build-images-ghcr',
@@ -235,7 +236,7 @@ class CoupledWorkflowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / 'step.sh'
             for filename in ('release.yml', 'dem-runtime-release.yml', 'dem-runtime-companion-check.yml',
-                             'build.yml', 'packaging.yml', 'docker.yml'):
+                             'build.yml', 'packaging.yml', 'docker.yml', 'agent-release.yml'):
                 for job_name, job in load(filename)['jobs'].items():
                     windows = job.get('runs-on') == 'windows-latest'
                     for step in steps(job):

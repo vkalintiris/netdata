@@ -571,6 +571,6 @@ mod tests {
             let owner = definition.owner(&format!("{dir}new.plugin"));
             assert_eq!(owner, None, "{dir}");
         }
-        assert_eq!(definition.platforms.len(), 4);
+        assert_eq!(definition.platforms.len(), 3);
     }
 }

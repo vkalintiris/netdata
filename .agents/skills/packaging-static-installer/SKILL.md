@@ -124,6 +124,8 @@ Source files: `packaging/makeself/build-static.sh`, `packaging/makeself/build.sh
   For a `root:netdata` plugin with a fixed mode, add a `check_plugin_permissions` call with that mode. The helper checks
   optional plugins when present. Validate ownership on a fresh install whose local group ID differs from the archive's.
   A world-executable plugin can pass the access check with the wrong group.
+  From version 3 on, `build.yml` builds no static installer. `artifact-verification-archive` tests the archive of
+  nd-manager instead. See `.github/scripts/agent-release/README.md`.
   See `packaging/makeself/README.md#state-permissions-during-updates`.
 - **Feature opt-outs:** a source installer flag does not prove the official static pipeline permits that binary to
   be absent. Trace the actual build flags and runtime skip policy before changing validation. A linkage scan can

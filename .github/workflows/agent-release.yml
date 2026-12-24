@@ -1,9 +1,9 @@
 ---
 # Builds a release of the Netdata Agent as a signed OCI artifact, with the packages that install it, and publishes both.
 #
-# Nothing is published unless the repository has the variable AGENT_RELEASES_REGISTRY. All other runs are trials: they do the
-# same with a key of their own, up to the installation in containers. The scripts are in .github/scripts/agent-release, and
-# run on any Linux system: see README.md there.
+# It publishes only if build.yml calls it for that, which happens from version 3 on. All other runs are trials: they do the same
+# with a key of their own, up to the installation in containers. The scripts are in .github/scripts/agent-release, and run on
+# any Linux system: see README.md there.
 name: Agent Release
 on:
   pull_request:
@@ -41,16 +41,60 @@ on:
         description: Frozen Agent commit (defaults to the dispatch commit)
         required: false
         type: string
+  workflow_call:
+    inputs:
+      type:
+        type: string
+      version:
+        type: string
+      source_sha:
+        type: string
       companion_run_id:
         description: Run that published the paired DEM companion (needed to publish)
-        required: false
         type: string
       first_release:
         description: No release was published before this one
-        default: false
         type: boolean
+      publish:
+        description: Publish the release, instead of only trying it
+        type: boolean
+      called:
+        description: Only a caller has this one
+        default: true
+        type: boolean
+    # By name, so that a caller cannot hand over more. The jobs with an environment get those of the environment, if it has them.
+    secrets:
+      NETDATABOT_PACKAGE_SIGNING_KEY:
+        required: true
+      NETDATABOT_PACKAGES_SSH_KEY:
+        required: true
+      PACKAGES_KNOWN_HOSTS:
+        required: true
+      AGENT_RELEASES_USER:
+        required: true
+      AGENT_RELEASES_PASSWORD:
+        required: true
+      CLOUDFLARE_R2_ACCESS_KEY:
+        required: true
+      CLOUDFLARE_R2_SECRET_KEY:
+        required: true
+      CLOUDFLARE_R2_RELEASE_ENDPOINT:
+        required: true
+      SLACK_WEBHOOK_URL:
+        required: true
+    outputs:
+      mode:
+        description: Whether the release is signed with the real key ('release') or with one of this run ('trial')
+        value: ${{ jobs.plan.outputs.mode }}
+      version:
+        description: The version of the release
+        value: ${{ jobs.plan.outputs.version }}
+      digest:
+        description: What was published. Empty if nothing was
+        value: ${{ jobs.publish.outputs.digest }}
 concurrency: # A run that publishes must never be stopped halfway by the next one.
-  group: agent-release-${{ github.ref }}-${{ github.event_name }}
+  # With the name of the caller, because a pull request can start this workflow and one that calls it.
+  group: agent-release-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions: {}
 env:
@@ -60,10 +104,12 @@ env:
 defaults:
   run:
     shell: bash
+# The jobs that need others name the results that they need. Without a condition, GitHub would skip them all if the caller has
+# skipped a job on the way to this workflow, such as one for the DEM companion.
 jobs:
   scripts:
     name: Test the scripts
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && !inputs.called
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -87,6 +133,8 @@ jobs:
 
   plan:
     name: Plan
+    # A job that the caller has skipped must not count here.
+    if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -101,7 +149,6 @@ jobs:
       level: ${{ steps.plan.outputs.level }}
       processors: ${{ steps.plan.outputs.processors }}
       trees: ${{ steps.plan.outputs.trees }}
-      packages: ${{ steps.plan.outputs.packages }}
       previous: ${{ steps.plan.outputs.previous }}
       fingerprint: ${{ steps.plan.outputs.fingerprint }}
     steps:
@@ -126,14 +173,16 @@ jobs:
           REGISTRY: ${{ vars.AGENT_RELEASES_REGISTRY }}
           STORAGE: ${{ vars.AGENT_RELEASES_STORAGE }}
           FIRST: ${{ inputs.first_release }}
+          PUBLISH: ${{ inputs.publish }}
         run: |
           # Not the time of this attempt: a run that is repeated must make the same document.
           created="$(gh api "repos/${PROJECT}/actions/runs/${GITHUB_RUN_ID}" --jq '.created_at | fromdateiso8601')"
           .github/scripts/agent-release/plan.sh plan "event=${EVENT}" "project=${PROJECT}" "type=${TYPE}" "version=${VERSION}" \
-            "created=${created}" "registry=${REGISTRY}" "storage=${STORAGE}" "first=${FIRST}"
+            "created=${created}" "registry=${REGISTRY}" "storage=${STORAGE}" "first=${FIRST}" "publish=${PUBLISH}"
       - name: Store
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          overwrite: true # For a job that is repeated after a failure.
           name: plan
           path: plan/
 
@@ -141,7 +190,7 @@ jobs:
   companion:
     name: Check the DEM companion
     needs: plan
-    if: needs.plan.outputs.publish == 'true'
+    if: ${{ !failure() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.publish == 'true' }}
     uses: ./.github/workflows/dem-runtime-companion-check.yml
     permissions:
       contents: read
@@ -155,6 +204,7 @@ jobs:
   stock:
     name: Prepare topology-ip-intel stock payload
     needs: plan
+    if: ${{ !failure() && !cancelled() && needs.plan.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -183,6 +233,7 @@ jobs:
       - name: Store
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          overwrite: true
           name: stock
           path: .topology-ip-intel-stock/
           include-hidden-files: true
@@ -190,6 +241,7 @@ jobs:
   tree:
     name: Build ${{ matrix.arch }}
     needs: [plan, stock]
+    if: ${{ !failure() && !cancelled() && needs.plan.result == 'success' && needs.stock.result == 'success' }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.plan.outputs.trees) }}
@@ -201,7 +253,6 @@ jobs:
       digest-x86_64: ${{ steps.archive.outputs.digest-x86_64 }}
       digest-aarch64: ${{ steps.archive.outputs.digest-aarch64 }}
       digest-armv7l: ${{ steps.archive.outputs.digest-armv7l }}
-      digest-armv6l: ${{ steps.archive.outputs.digest-armv6l }}
     env:
       ARCH: ${{ matrix.arch }}
     steps:
@@ -260,11 +311,11 @@ jobs:
       - name: Store
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          overwrite: true
           name: archives-${{ matrix.arch }}
           path: ${{ runner.temp }}/archives/
           compression-level: 0
       - name: Run the tree
-        if: matrix.arch != 'armv6l' # Its static builds have no Rust, so there is no nd-manager for it yet.
         env:
           VERSION: ${{ needs.plan.outputs.version }}
         run: .github/scripts/agent-release/test-tree.sh "${ARCH}" "artifacts/release-tree-${ARCH}" "${VERSION}" "${RUNNER_TEMP}/test-tree"
@@ -272,6 +323,7 @@ jobs:
   combine:
     name: Combine
     needs: [plan, tree]
+    if: ${{ !failure() && !cancelled() && needs.plan.result == 'success' && needs.tree.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -304,6 +356,7 @@ jobs:
       - name: Store
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          overwrite: true
           name: document
           path: release.json
 
@@ -311,6 +364,7 @@ jobs:
   sign:
     name: Sign
     needs: [plan, combine]
+    if: ${{ !failure() && !cancelled() && needs.plan.result == 'success' && needs.combine.result == 'success' }}
     runs-on: ubuntu-latest
     # The first one has the key, and says which branches and tags may get it: see README.md.
     environment: ${{ needs.plan.outputs.publish == 'true' && 'agent-release' || 'agent-release-trial' }}
@@ -351,12 +405,16 @@ jobs:
       - name: Store
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          overwrite: true
           name: signature
           path: signature/
 
   finish:
     name: Finish
     needs: [plan, combine, sign]
+    if: >-
+      ${{ !failure() && !cancelled() && needs.plan.result == 'success' && needs.combine.result == 'success'
+      && needs.sign.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -388,12 +446,14 @@ jobs:
       - name: Store
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          overwrite: true
           name: release
           path: ${{ runner.temp }}/release/release.tar
           compression-level: 0
       - name: Store the files for systems without a registry
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          overwrite: true
           name: release-files
           path: ${{ runner.temp }}/release/files/
           compression-level: 0
@@ -401,9 +461,10 @@ jobs:
   manager:
     name: Package for ${{ matrix.arch }}
     needs: [plan, sign]
+    if: ${{ !failure() && !cancelled() && needs.plan.result == 'success' && needs.sign.result == 'success' }}
     strategy:
       fail-fast: false
-      matrix: ${{ fromJson(needs.plan.outputs.packages) }}
+      matrix: ${{ fromJson(needs.plan.outputs.trees) }}
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -429,6 +490,7 @@ jobs:
       - name: Store
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          overwrite: true
           name: packages-${{ matrix.arch }}
           path: ${{ runner.temp }}/packages/
           compression-level: 0
@@ -439,6 +501,9 @@ jobs:
   try:
     name: Try on ${{ matrix.image }}
     needs: [plan, finish, manager]
+    if: >-
+      ${{ !failure() && !cancelled() && needs.plan.result == 'success' && needs.finish.result == 'success'
+      && needs.manager.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
@@ -480,12 +545,38 @@ jobs:
           .github/scripts/agent-release/try.sh parts/release/release.tar parts/release-files parts/packages-x86_64
           "${KEYS}" try parts/previous
 
+  # docker.yml makes the image of a release for all processors, but only when that is out. This is where it can still be stopped.
+  image:
+    name: Try the Docker image
+    needs: [plan, finish, manager]
+    if: >-
+      ${{ !failure() && !cancelled() && needs.plan.result == 'success' && needs.finish.result == 'success'
+      && needs.manager.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - name: Get the release and nd-manager
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: '{release,packages-x86_64}'
+          path: parts
+      - name: Try
+        run: .github/scripts/agent-release/try-image.sh parts/release/release.tar parts/packages-x86_64
+
   publish:
     name: Publish the release
-    needs: [plan, companion, finish, manager, try]
+    needs: [plan, companion, finish, manager, try, image]
     if: >-
-      github.event_name == 'workflow_dispatch' && github.repository == 'netdata/netdata'
-      && vars.AGENT_RELEASES_REGISTRY != '' && needs.plan.outputs.publish == 'true'
+      ${{ !failure() && !cancelled() && needs.plan.result == 'success' && needs.companion.result == 'success'
+      && needs.finish.result == 'success' && needs.manager.result == 'success' && needs.try.result == 'success'
+      && needs.image.result == 'success' && github.event_name == 'workflow_dispatch' && github.repository == 'netdata/netdata'
+      && inputs.publish && vars.AGENT_RELEASES_REGISTRY != '' && needs.plan.outputs.publish == 'true' }}
     runs-on: ubuntu-latest
     environment: agent-release
     concurrency: # Two runs could both find that the version is not there yet, and the second would replace it.
@@ -537,13 +628,14 @@ jobs:
       - name: Install it from there
         run: .github/scripts/agent-release/read-back-client.sh parts/release/release.tar "${REGISTRY}" parts/packages-x86_64
 
-  # The archive and the files with the release go to the other downloads of a version, which prepare-artifacts.sh collects and
-  # signs. It takes everything away that it did not put there, so nothing else can publish them. Not here yet: build.yml has
-  # to wait for this workflow, and to hand it the files.
+  # The archive and the files with the release go to the other downloads of a version, which build.yml publishes. Its
+  # prepare-artifacts.sh collects and signs them, and takes everything away that it did not put there.
   packages:
     name: Publish the packages
     needs: [plan, publish]
-    if: needs.plan.outputs.publish == 'true'
+    if: >-
+      ${{ !failure() && !cancelled() && needs.plan.result == 'success' && needs.publish.result == 'success'
+      && needs.plan.outputs.publish == 'true' }}
     runs-on: ubuntu-latest
     environment: agent-release
     permissions:
@@ -585,7 +677,9 @@ jobs:
   channel:
     name: Give it to the channel
     needs: [plan, publish, packages]
-    if: needs.plan.outputs.publish == 'true'
+    if: >-
+      ${{ !failure() && !cancelled() && needs.plan.result == 'success' && needs.publish.result == 'success'
+      && needs.packages.result == 'success' && needs.plan.outputs.publish == 'true' }}
     runs-on: ubuntu-latest
     environment: agent-release
     permissions:
@@ -617,8 +711,8 @@ jobs:
 
   notify:
     name: Report a failure
-    needs: [plan, companion, stock, tree, combine, sign, finish, manager, try, publish, packages, channel]
-    if: failure() && github.event_name == 'workflow_dispatch' && github.repository == 'netdata/netdata'
+    needs: [plan, companion, stock, tree, combine, sign, finish, manager, try, image, publish, packages, channel]
+    if: failure() && github.event_name != 'pull_request' && github.repository == 'netdata/netdata'
     runs-on: ubuntu-latest
     permissions: {}
     steps:
@@ -641,6 +735,7 @@ jobs:
               Finish: ${{ needs.finish.result }}
               Packages: ${{ needs.manager.result }}
               Try: ${{ needs.try.result }}
+              Docker image: ${{ needs.image.result }}
               Publish the release: ${{ needs.publish.result }}
               Publish the packages: ${{ needs.packages.result }}
               Channel: ${{ needs.channel.result }}

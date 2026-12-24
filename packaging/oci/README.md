@@ -29,7 +29,7 @@ Then in one place, with the directories and the digests of all platforms:
 
 ```sh
 DOCUMENT=$(nd-build-release combine --created "${BUILD_STARTED}" --digest "${AMD64}" --digest "${ARM64}" --digest "${ARMV7}" \
-  --digest "${ARMV6}" --previous previous.json --previous-components previous-components.json --out release.json linux-*)
+  --previous previous.json --previous-components previous-components.json --out release.json linux-*)
 echo "${DOCUMENT#sha256:}  release.json" | sha256sum --check --strict &&
   gpg --local-user "${FINGERPRINT}!" --output release.json.sig --detach-sign release.json
 nd-build-release finish --document release.json --document-digest "${DOCUMENT}" --signature release.json.sig \
@@ -148,8 +148,8 @@ These differ, or need a reason:
 | `/etc/netdata` with `edit-config`, `/var` | Both | Configuration and state are not part of a release |
 | Documentation of bash, `bashbug` | Static builds | Nobody needs it |
 
-eBPF is built only for x86_64. ARMv7 lacks `topology-ip-intel-downloader`, and ARMv6 also lacks `systemd-journal`, `otel`
-and `netflow`.
+eBPF is built only for x86_64. ARMv7 lacks `topology-ip-intel-downloader`. There is no release for ARMv6: its static builds have
+no Rust, so they have no `nd-manager` that could install one. Such systems stay with version 2.
 
 ## What a tree must be like
 

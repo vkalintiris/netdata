@@ -14,6 +14,10 @@ on:
         description: Version Tag
         default: nightly
         required: true
+      first_release:
+        description: No release for nd-manager was published before this one (from version 3 on)
+        default: false
+        type: boolean
 concurrency: # This keeps multiple instances of the job from running concurrently for the same ref and event type.
   group: release-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: false
@@ -27,6 +31,7 @@ jobs:
       type: ${{ steps.target.outputs.type }}
       run: ${{ steps.target.outputs.run }}
       channel: ${{ steps.target.outputs.channel }}
+      managed: ${{ steps.kind.outputs.managed }}
       source_sha: ${{ steps.commit.outputs.source_sha }}
     steps:
       - name: Checkout
@@ -36,6 +41,9 @@ jobs:
           fetch-depth: 0
           submodules: recursive
           token: ${{ secrets.NETDATABOT_GITHUB_TOKEN }}
+      - name: Keep the script for the version
+        # The next step can check out the branch of an older version, which does not have it.
+        run: cp .github/scripts/release-kind.sh "${RUNNER_TEMP}/"
       - name: Prepare base ref
         id: target
         env:
@@ -47,6 +55,17 @@ jobs:
         run: |
           .github/scripts/prepare-release-base.sh "$RELEASE_REPO" "$RELEASE_EVENT" \
             "$RELEASE_TYPE" "$RELEASE_VERSION" "$RELEASE_TEST"
+      - name: Check the major version
+        id: kind
+        if: steps.target.outputs.run == 'true'
+        env:
+          TYPE: ${{ steps.target.outputs.type }}
+          REGISTRY: ${{ vars.AGENT_RELEASES_REGISTRY }}
+          STORAGE: ${{ vars.AGENT_RELEASES_STORAGE }}
+        # Before the version is committed and tagged, because build.yml would refuse it for the same reasons.
+        run: >-
+          "${RUNNER_TEMP}/release-kind.sh" "event=workflow_dispatch" "project=${GITHUB_REPOSITORY}" "type=${TYPE}"
+          "registry=${REGISTRY}" "storage=${STORAGE}"
       - name: Set up git-cliff
         id: setup-git-cliff
         if: steps.target.outputs.run == 'true'
@@ -88,6 +107,7 @@ jobs:
               ${{ github.repository }}: Failed to prepare changelog.
               Checkout: ${{ steps.checkout.outcome }}
               Prepare base ref: ${{ steps.target.outcome }}
+              Check the major version: ${{ steps.kind.outcome }}
               Setup git-cliff: ${{ steps.setup-git-cliff.outcome }}
               Generate changelog: ${{ steps.release-changelog.outcome }}
               Commit changes: ${{ steps.commit.outcome }}
@@ -115,6 +135,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.update-changelogs.outputs.source_sha }}
+      # GitHub refuses inputs that a workflow does not have, and that of an older version has no first_release.
       - name: Trigger build
         id: trigger
         uses: benc-uk/workflow-dispatch@d004979be141727c7a17c28f603e2facc40d0855 # v1.3.3
@@ -123,7 +144,12 @@ jobs:
           repo: ${{ github.repository }}
           workflow: build.yml
           ref: ${{ needs.update-changelogs.outputs.ref }}
-          inputs: '{"version": "${{ needs.update-changelogs.outputs.version }}", "type": "${{ needs.update-changelogs.outputs.type }}", "source_sha": "${{ needs.update-changelogs.outputs.source_sha }}", "companion_run_id": "${{ needs.runtime-companion.outputs.run_id }}"}'
+          inputs: >-
+            {"version": "${{ needs.update-changelogs.outputs.version }}", "type": "${{ needs.update-changelogs.outputs.type }}",
+            "source_sha": "${{ needs.update-changelogs.outputs.source_sha }}",
+            "companion_run_id": "${{ needs.runtime-companion.outputs.run_id }}"
+            ${{ needs.update-changelogs.outputs.managed == 'true'
+            && format(', "first_release": "{0}"', inputs.first_release || false) || '' }}}
       - name: Failure Notification
         uses: rtCamp/action-slack-notify@06cc13f74fa8d4d2296c09455d91e9453e4025f4 # v2.4.1
         env:
@@ -143,7 +169,8 @@ jobs:
     name: Trigger docker builds
     runs-on: ubuntu-latest
     needs: [update-changelogs, runtime-companion]
-    if: needs.update-changelogs.outputs.run == 'true'
+    # From version 3 on, build.yml calls it when the release is out.
+    if: needs.update-changelogs.outputs.run == 'true' && needs.update-changelogs.outputs.managed != 'true'
     steps:
       - name: Checkout
         id: checkout
@@ -178,7 +205,8 @@ jobs:
     name: Trigger package builds
     runs-on: ubuntu-latest
     needs: [update-changelogs, runtime-companion]
-    if: needs.update-changelogs.outputs.run == 'true'
+    # From version 3 on, there is one package, and build.yml publishes it with the release.
+    if: needs.update-changelogs.outputs.run == 'true' && needs.update-changelogs.outputs.managed != 'true'
     steps:
       - name: Checkout
         id: checkout
@@ -213,8 +241,10 @@ jobs:
     name: Trigger the release as an OCI artifact
     runs-on: ubuntu-latest
     needs: [update-changelogs, runtime-companion]
-    # Without a registry it would only be a trial.
-    if: needs.update-changelogs.outputs.run == 'true' && vars.AGENT_RELEASES_REGISTRY != ''
+    # Only a trial of what comes with version 3. From then on, build.yml calls it.
+    if: >-
+      needs.update-changelogs.outputs.run == 'true' && needs.update-changelogs.outputs.managed != 'true'
+      && vars.AGENT_RELEASES_REGISTRY != ''
     permissions: {}
     steps:
       - name: Trigger build

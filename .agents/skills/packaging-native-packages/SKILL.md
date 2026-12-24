@@ -36,7 +36,8 @@ its distro; a build request alone does not authorize installing packages on the 
 - `packaging/cmake/pkg-files/deb/` and `packaging/cmake/pkg-files/rpm/`: maintainer scripts; open the selected file,
   including templates, instead of inferring behavior from its name.
 - `packaging/build-package.sh`, `.github/workflows/packaging.yml` and `.github/scripts/pkg-test.sh`: native build,
-  install test, and publication orchestration.
+  install test, and publication orchestration. From version 3 on, `packaging.yml` builds nothing: `packaging/manager/` and
+  `.github/workflows/agent-release.yml` own the one package for all distros.
 - `packaging/runtime-check.sh`: runtime artifact checks, including executable presence and selected plugin privileges.
 
 ## Distro Support And Builder Images

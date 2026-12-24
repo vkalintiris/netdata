@@ -23,27 +23,43 @@ STATIC_ARCHES="x86_64 aarch64 armv6l armv7l"
 STATIC_EXTENSIONS="gz"
 VERSION="$(cat packaging/version)"
 
+# From version 3 on, the static builds have only nd-manager, which there is none of for ARMv6. They come from agent-release.yml
+# with the version in their names. Its trial for a pull request builds one processor.
+major="${VERSION#v}"
+managed=false
+if (( 10#${major%%.*} >= 3 )); then
+    managed=true
+    STATIC_ARCHES="x86_64 aarch64 armv7l"
+    if [ "${event_type}" = 'pull_request' ]; then
+        STATIC_ARCHES="x86_64"
+    fi
+fi
+
 copy_static_builds() {
+    local source=latest
+    if [ "${managed}" = true ]; then
+        source="${VERSION}"
+    fi
     for ext in ${STATIC_EXTENSIONS}; do
         for arch in ${STATIC_ARCHES}; do
             for tag in "${@}"; do
-                cp -v "${artifacts}/netdata-${arch}-latest.${ext}.run" "./netdata-${arch}-${tag}.${ext}.run"
+                cp -v "${artifacts}/netdata-${arch}-${source}.${ext}.run" "./netdata-${arch}-${tag}.${ext}.run"
             done
         done
     done
 }
 
-# From version 3 on, the static builds only have nd-manager, and these have the Agent for systems without a network.
-# See .github/scripts/agent-release/finish.sh.
+# These have the Agent for systems without a network. See .github/scripts/agent-release/finish.sh.
 copy_releases() {
-    local arch file tag major="${VERSION#v}"
-    if (( 10#${major%%.*} < 3 )); then
+    local arch file tag
+    if [ "${managed}" = false ]; then
         return 0
     fi
     for arch in ${STATIC_ARCHES}; do
         file="${artifacts}/netdata-release-${arch}-${VERSION}.tar"
         for tag in "${@}"; do
-            cp -v "${file}" "./netdata-release-${arch}-${tag}.tar"
+            # A stable version has nine copies of 400 MiB for each processor, more than a runner has room for.
+            cp -vlL "${file}" "./netdata-release-${arch}-${tag}.tar"
         done
     done
 }

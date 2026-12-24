@@ -3,11 +3,13 @@
 #
 # Runs in a container of try.sh.
 #
-# usage: try-checks.sh new|old|offline|next VERSION [PREVIOUS [OLDEST]]
+# usage: try-checks.sh new|old|offline|next|downloads|static VERSION [PREVIOUS [OLDEST]]
 #   new   on a system without Netdata
 #   offline  the same without a network, from the archive and the file with the release
 #   old   on one with the packages of 2.13.1
 #   next  on one with PREVIOUS, the release before
+#   downloads  as offline, but with what kickstart itself gets from the download host
+#   static  on one with the static installation of version 2, whose updater gets the archive from there
 #   OLDEST  the oldest release that VERSION can return to
 
 set -u
@@ -81,10 +83,41 @@ prepare_offline() {
   mv /Manifest /offline/
 }
 
+install_static() {
+  mkdir -p /opt/netdata/etc/netdata
+  printf '[plugins]\n    ebpf = no\n    ebpf-go = no\n' > /opt/netdata/etc/netdata/netdata.conf
+  sh /static.run --quiet --accept -- --disable-telemetry
+}
+# As it is after it has updated itself. Until version 3 is allowed for all, an administrator has to allow it.
+prepare_updater() {
+  local installed=/opt/netdata/usr/libexec/netdata/netdata-updater.sh major=${version#v}
+  cat /netdata-updater.sh > "${installed}"
+  echo "NETDATA_ACCEPT_MAJOR_VERSIONS=\"1 2 ${major%%.*}\"" > /opt/netdata/etc/netdata/netdata-updater.conf
+  "${installed}" --enable-auto-updates
+}
+
 within 60 test -S /run/systemd/private
 systemctl is-system-running --wait > /dev/null 2>&1
 
-if [ "${case}" = old ]; then
+if [ "${case}" = static ]; then
+  identity=/opt/netdata/var/lib/netdata/registry/netdata.public.unique.id
+  check "the static installation of version 2" install_static
+  within 120 answers
+  report "its Agent answers" $?
+  within 30 test -s "${identity}"
+  before=$(cat "${identity}")
+  identity=/var/lib/netdata/registry/netdata.public.unique.id
+  check "the updater of this version" prepare_updater
+  export NETDATA_ARTIFACT_URL_PREFIX=file:///downloads
+  check "it installs the archive" /opt/netdata/usr/libexec/netdata/netdata-updater.sh --force-update \
+    --not-running-from-cron --no-updater-self-update
+  within 60 test -s /etc/netdata-manager/config.yaml
+  report "the migration has started" $?
+  use_registry
+  systemctl restart netdata-migrate.service
+  within 600 migrated
+  report "the migration ends" $? "$(journalctl -o cat -n 20 -u netdata-migrate.service)"
+elif [ "${case}" = old ]; then
   within 120 answers
   report "the Agent of 2.13.1 answers" $?
   within 30 test -s "${identity}"
@@ -109,7 +142,11 @@ fi
 if [ "${case}" = offline ]; then
   prepare_offline
   check "kickstart installs without a network" sh /kickstart.sh --non-interactive --offline-install-source /offline
-elif [ "${case}" != old ]; then
+elif [ "${case}" = downloads ]; then
+  check "kickstart gets the files" env NETDATA_ARTIFACT_URL_PREFIX=file:///downloads \
+    sh /kickstart.sh --non-interactive --prepare-offline-install-source /offline --offline-architecture "$(uname -m)"
+  check "they install without a network" sh /offline/install.sh --non-interactive
+elif [ "${case}" != old ] && [ "${case}" != static ]; then
   use_registry
   # The service would install the newest release at once.
   [ "${case}" != next ] || systemctl mask netdata.service > /dev/null 2>&1
@@ -133,7 +170,10 @@ report "${version} runs" $? "$(nd-manager status 2>&1 | tail -20)"
 within 60 has_data
 report "it collects" $?
 check "its files are those of the release" nd-manager verify
-[ "${case}" != old ] || check "the identity is the same" test "$(cat "${identity}")" = "${before}"
+if [ "${case}" = old ] || [ "${case}" = static ]; then
+  check "the identity is the same" test "$(cat "${identity}")" = "${before}"
+fi
+[ "${case}" != static ] || check "the updater stays on" sh -c 'ls /etc/cron.daily/netdata-updater*'
 
 if [ "${case}" = next ] && [ "$(printf '%s\n' "${oldest}" "${previous}" | sort -V | head -1)" = "${oldest}" ]; then
   check "roll back" nd-manager rollback

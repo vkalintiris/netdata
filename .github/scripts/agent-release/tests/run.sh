@@ -166,12 +166,12 @@ commit v3.0.0
 plan() { # OUT NAME=VALUE...
   rm -rf "$1"
   "${scripts}/plan.sh" "$1" event=workflow_dispatch project=netdata/netdata type=release "registry=${files}" \
-    storage=r2:public created=1800000000 "${@:2}"
+    storage=r2:public created=1800000000 publish=true "${@:2}"
 }
 build() { # OUT VERSION
-  local platform processor=0 processors=(x86_64 aarch64 armv7l armv6l) digests=()
+  local platform processor=0 processors=(x86_64 aarch64 armv7l) digests=()
   mkdir -p "$1"
-  for platform in linux/amd64 linux/arm64 linux/arm/v7 linux/arm/v6; do
+  for platform in linux/amd64 linux/arm64 linux/arm/v7; do
     python3 -I "${tests}/make-tree.py" "${platform}" "$1/tree-${processors[processor]}" "$2"
     "${scripts}/archive.sh" "${tool}" "${processors[processor]}" "$1/tree-${processors[processor]}" "$2" \
       "$(in_repo rev-parse HEAD)" 1 "$1/archives-${processors[processor]}" >> "$1/outputs" 2> /dev/null
@@ -180,7 +180,7 @@ build() { # OUT VERSION
   mapfile -t digests < "$1/outputs"
   printf '%s\n' "${digests[@]}" | jq -R 'split("=") | {(.[0]): .[1]}' | jq -s add > "$1/digests.json"
 }
-all="x86_64 aarch64 armv7l armv6l"
+all="x86_64 aarch64 armv7l"
 combine() { # BUILD PLAN CREATED OUT [DIGESTS [PROCESSORS [MODE]]]
   "${scripts}/combine.sh" "${tool}" "${7:-release}" "${6:-${all}}" "${5:-$(< "$1/digests.json")}" "$3" "$2" "$1" "$4"
 }
@@ -224,17 +224,23 @@ refused "the first release has to be announced" "no release before v3.0.0 was pu
 works "the first release" plan "${a}-plan" version=3.0.0 first=true
 same "it is for users" "release true v3.0.0 stable 19 ${all// /,}" \
   "$(value mode) $(value publish) $(value version) $(value channel) $(value level) $(
-    tr ' ' '\n' <<< "$(value processors)" | sort | tr '\n' ' ' | sed 's/.*/x86_64,aarch64,armv7l,armv6l/')"
-same "there is no package for ARMv6" "aarch64 armv7l x86_64" "$(jq -r '[.include[].arch] | sort | join(" ")' <<< "$(value packages)")"
+    tr ' ' '\n' <<< "$(value processors)" | sort | tr '\n' ' ' | sed 's/^aarch64 armv7l x86_64 $/x86_64,aarch64,armv7l/')"
+same "there is none for ARMv6" "aarch64 armv7l x86_64" "$(jq -r '[.include[].arch] | sort | join(" ")' <<< "$(value trees)")"
 same "the key is that of nd-manager" "$(< "${keys}/fingerprint")" "$(value fingerprint)"
 not_published() { # NAME ARGUMENT...
-  works "$1" plan "${dir}/plan" version=3.0.0 "${@:2}"
+  works "$1" plan "${dir}/plan" version=3.0.0 publish= "${@:2}"
   same "... publishes nothing" "trial false" "$(value mode) $(value publish)"
 }
+not_published "nobody who asks for it"
+not_published "a caller who does not want it" publish=false
 not_published "without a registry" registry=
 not_published "another repository" project=somebody/netdata
 not_published "a pull request" event=pull_request type= version=
 same "... and builds one processor" "x86_64 9" "$(value processors) $(value level)"
+not_published "a push" event=push type= version=
+same "... builds all of them" "3 9" "$(value processors | wc -w) $(value level)"
+refused "nothing is left out silently: no registry" "was to be published" plan "${dir}/plan" version=3.0.0 registry=
+refused "nothing is left out silently: another repository" "was to be published" plan "${dir}/plan" version=3.0.0 project=somebody/netdata
 refused "a registry that nd-manager does not know" "nd-manager looks for releases in" plan "${dir}/plan" version=3.0.0 first=true registry=localhost:1/x
 refused "no storage" "nothing says how to write there" plan "${dir}/plan" version=3.0.0 first=true storage=
 refused "another version than the source" "packaging/version has v3.0.0" plan "${dir}/plan" version=3.0.1 first=true
@@ -245,7 +251,8 @@ refused "a registry that fails is not one without releases" "answers with 403" p
 rm "${public}/broken"
 back HEAD^
 commit v2.15.0
-not_published "an older version than 3" version=2.15.0
+refused "an older version than 3" "was to be published" plan "${dir}/plan" version=2.15.0
+not_published "a trial of an older version than 3" version=2.15.0
 same "... and has a name that the packages can have" "v3.0.0-0-nightly stable" "$(value version) $(value channel)"
 commit v2.14.0-7-nightly
 not_published "a nightly before version 3" type=nightly version=nightly
@@ -267,8 +274,8 @@ refused "a processor without a digest" "the job that built for armv7l has report
   combine "${a}" "${a}-plan" 1800000000 "${dir}/x.json" "$(jq '.["digest-armv7l"] = ""' <<< "${reported}")"
 refused "a job that never ran" "the job that built for aarch64 has reported no digest" \
   combine "${a}" "${a}-plan" 1800000000 "${dir}/x.json" "$(jq 'del(.["digest-aarch64"])' <<< "${reported}")"
-refused "a processor that nobody mentions" "linux/arm/v6: its archives are missing" \
-  combine "${a}" "${a}-plan" 1800000000 "${dir}/x.json" "" "x86_64 aarch64 armv7l"
+refused "a processor that nobody mentions" "linux/arm/v7: its archives are missing" \
+  combine "${a}" "${a}-plan" 1800000000 "${dir}/x.json" "" "x86_64 aarch64"
 refused "a wrong digest" "which no build has reported" \
   combine "${a}" "${a}-plan" 1800000000 "${dir}/x.json" "$(jq '.["digest-x86_64"] |= sub("sha256:.{4}"; "sha256:0000")' <<< "${reported}")"
 cp -R "${a}" "${dir}/changed"
@@ -296,9 +303,9 @@ works "another key signs it" sign "${dir}/s4" "${a}/release.json" "${document}" 
 refused "finish with the wrong key" "is not a key of Netdata" finish "${dir}/f1" "${a}" "${a}/release.json" "${document}" "${dir}/s4/signature/release.json.sig"
 refused "finish with a changed document" "digest" finish "${dir}/f2" "${a}" "${dir}/changed.json" "${document}" "${right}"
 works "finish" finish "${a}/out" "${a}" "${a}/release.json" "${document}" "${right}"
-same "every processor has a file" "$(for arch in aarch64 armv6l armv7l x86_64; do echo "netdata-release-${arch}-v3.0.0.tar"; done)" \
+same "every processor has a file" "$(for arch in aarch64 armv7l x86_64; do echo "netdata-release-${arch}-v3.0.0.tar"; done)" \
   "$(ls "${a}/out/files")"
-for arch in x86_64 armv6l; do
+for arch in x86_64 armv7l; do
   mkdir "${dir}/file-${arch}"
   tar -x -f "${a}/out/files/netdata-release-${arch}-v3.0.0.tar" -C "${dir}/file-${arch}"
   same "... with the signed document" "${document}" "$(cd "${dir}/file-${arch}/blobs/sha256" && ls -d "${document#sha256:}" | sed 's/^/sha256:/')"

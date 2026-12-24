@@ -21,23 +21,6 @@
         "usr/libexec/netdata/plugins.d/ebpf.plugin",
         "usr/sbin/topology-ip-intel-downloader"
       ]
-    },
-    "linux/arm/v6": {
-      "absent": [
-        "usr/lib/netdata/conf.d/ebpf.d.conf",
-        "usr/lib/netdata/conf.d/ebpf.d/",
-        "usr/lib/netdata/conf.d/netflow.yaml",
-        "usr/lib/netdata/conf.d/otel.d/",
-        "usr/lib/netdata/conf.d/otel.yaml",
-        "usr/lib/netdata/conf.d/topology-ip-intel.yaml",
-        "usr/libexec/netdata/plugins.d/ebpf-go.plugin",
-        "usr/libexec/netdata/plugins.d/ebpf.d/",
-        "usr/libexec/netdata/plugins.d/ebpf.plugin",
-        "usr/libexec/netdata/plugins.d/netflow-plugin",
-        "usr/libexec/netdata/plugins.d/otel-plugin",
-        "usr/libexec/netdata/plugins.d/systemd-journal.plugin",
-        "usr/sbin/topology-ip-intel-downloader"
-      ]
     }
   },
   "components": {
