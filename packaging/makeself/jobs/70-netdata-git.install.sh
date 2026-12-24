@@ -48,7 +48,6 @@ run ./netdata-installer.sh \
   "${install_to[@]}" \
   --dont-wait \
   --dont-start-it \
-  --disable-exporting-mongodb \
   --dont-scrub-cflags-even-though-it-may-break-things \
   --one-time-build \
   --enable-lto \

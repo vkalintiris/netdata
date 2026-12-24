@@ -116,7 +116,12 @@ pkg_check_modules(XENLIGHT xenlight)
 # Exporters.
 #
 
-pkg_check_modules(MONGOC libmongoc-1.0>=1.7)
+# The driver has a pkg-config file of its own for the static library.
+if(STATIC_BUILD)
+  pkg_check_modules(MONGOC libmongoc-static-1.0>=1.7)
+else()
+  pkg_check_modules(MONGOC libmongoc-1.0>=1.7)
+endif()
 
 #
 # Build inputs for a subproject we compile ourselves.

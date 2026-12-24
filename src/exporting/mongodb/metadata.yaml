@@ -21,8 +21,9 @@ setup:
     list:
       - title: ''
         description: |
-          - To use MongoDB as an export destination, you should first [install](https://www.mongodb.com/docs/languages/c/c-driver/current/get-started/#download-and-install) libmongoc 1.7.0 or higher.
-          - Next, re-install Netdata from the source, which detects that the required library is now available.
+          - On Linux, Netdata has this connector from version 3 on. Some packages and static installations of version 2 do not have it. To find out, run `netdata -W buildinfo` and look for `MongoDB`.
+          - If you build Netdata from source, first [install](https://www.mongodb.com/docs/languages/c/c-driver/current/get-started/#download-and-install) libmongoc 1.7.0 or higher.
+          - Then install Netdata from source again. The build finds the library.
   configuration:
     file:
       name: 'exporting.conf'

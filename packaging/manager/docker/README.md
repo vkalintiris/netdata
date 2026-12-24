@@ -54,8 +54,7 @@ You use the image as described in `packaging/docker/README.md`. These points are
   user of the host and the Agent cannot write there: the directory and the files of that user get the user of the Agent as their
   owner. Links, files with more than one name, and other mounted file systems stay as they are.
 - **Updates.** Pull a new image and create the container again. In the image, commands such as `nd-manager update` do nothing.
-- **Missing features.** A release does not have the exporter for MongoDB. It also does not have `systemd-units.plugin` with its
-  function `systemd-list-units`. `go.d.plugin` still uses the mount `/run/dbus`.
+- **Missing features.** A release does not have `systemd-units.plugin` with its function `systemd-list-units`. `go.d.plugin` still uses the mount `/run/dbus`.
 - **Images made from this one.** Do not change the owner of the plugins, for example with
   `chown -R netdata /usr/libexec/netdata`. `nd-manager` does not start a plugin with privileges if a user other than root can
   change it. The log has an error for each such plugin.

@@ -142,7 +142,7 @@ These differ, or need a reason:
 
 | | Today in | Reason |
 |---|---|---|
-| `xenstat`, `freeipmi`, `cups`, `systemd-units`, `ibm`, the MongoDB exporter | Native packages only | They need libraries that static builds do not have. `ipmi` replaces `freeipmi` |
+| `xenstat`, `freeipmi`, `cups`, `systemd-units`, `ibm` | Native packages only | They need libraries that static builds do not have. `ipmi` replaces `freeipmi` |
 | `statsd` plugin, `ebpf-dev` | Nothing, off by default | |
 | Units, init scripts, logrotate, updater, uninstaller | Both | The `netdata` package and `nd-manager` do this |
 | `/etc/netdata` with `edit-config`, `/var` | Both | Configuration and state are not part of a release |
