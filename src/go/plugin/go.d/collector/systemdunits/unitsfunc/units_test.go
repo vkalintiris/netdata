@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/godbus/dbus/v5"
 )
@@ -18,6 +19,14 @@ func goldenUnits() []fakeUnit {
 	var units []fakeUnit
 	add := func(id, load, active, sub string, props map[string]dbus.Variant) {
 		n := len(units)
+		switch typ := id[strings.LastIndexByte(id, '.')+1:]; typ {
+		case "service", "mount":
+		case "device", "slice", "target":
+			delete(props, "Type")
+			delete(props, "Result")
+		default:
+			delete(props, "Type")
+		}
 		units = append(units, fakeUnit{
 			listedUnit: listedUnit{
 				ID:          id,

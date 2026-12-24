@@ -32,27 +32,30 @@ func (h *handler) queryUnits(ctx context.Context) ([]unit, error) {
 	if err != nil {
 		return nil, err
 	}
+	props, err := conn.UnitProperties(ctx, listed)
+	if err != nil {
+		return nil, err
+	}
 	units := make([]unit, 0, len(listed))
-	for _, l := range listed {
-		// One at a time: systemd has one thread, and it has other work.
-		props, err := conn.UnitProperties(ctx, l)
-		if err != nil {
-			return nil, err
-		}
-		units = append(units, newUnit(l, props))
+	for i, l := range listed {
+		units = append(units, newUnit(l, props[i]))
 	}
 	return units, nil
 }
 
 func newUnit(listed listedUnit, props unitProperties) unit {
-	u := unit{listedUnit: listed, unitProperties: props, typ: "unknown"}
-	if i := strings.LastIndexByte(listed.ID, '.'); i >= 0 {
-		u.typ = listed.ID[i+1:]
-	}
+	u := unit{listedUnit: listed, unitProperties: props, typ: unitType(listed.ID)}
 	u.severity = unitSeverity(u.typ, listed.LoadState, listed.ActiveState, listed.SubState, props.FreezerState)
 	u.ID = decodeEscapes(listed.ID)
 	u.Description = decodeEscapes(listed.Description)
 	return u
+}
+
+func unitType(id string) string {
+	if i := strings.LastIndexByte(id, '.'); i >= 0 {
+		return id[i+1:]
+	}
+	return "unknown"
 }
 
 // assignPriorities ranks the units by severity, then by type, then by name. The priority is the default sort key.

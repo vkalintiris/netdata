@@ -29,7 +29,7 @@ const (
 // systemdConn is the part of the D-Bus API of systemd that the Function uses.
 type systemdConn interface {
 	ListUnits(ctx context.Context) ([]listedUnit, error)
-	UnitProperties(ctx context.Context, unit listedUnit) (unitProperties, error)
+	UnitProperties(ctx context.Context, units []listedUnit) ([]unitProperties, error)
 	Close()
 }
 

@@ -420,9 +420,9 @@ modules:
                 visibility: hidden
                 description: "Always 1. The charts count the units with it."
           performance: |
-            Netdata asks systemd only when you open or refresh the table. It then sends one request for the list and one request for each unit, one after the other.
+            Netdata asks systemd only when you open or refresh the table. It then sends one request for the list and three to five small requests for each unit.
 
-            The work of systemd grows with the number of units. In our test with 4200 units, each refresh used 10 to 14 seconds of processor time in systemd. On such a host, open the table only when you need it.
+            The work of systemd grows with the number of units. In our test with 4200 units, each refresh used about one second of processor time in systemd and the D-Bus daemon together. A refresh takes longer while systemd starts and stops many units.
           security: Read-only. The table shows the names, descriptions, and states of the units. Command lines and environment variables are not in it.
           availability: |
             Available on each Linux host that runs systemd and the D-Bus system bus. In a container, you must mount the bus of the host at `/run/dbus`, and the bus must accept the user ID of Netdata.

@@ -64,24 +64,61 @@ func TestFunction_AnswersAsTheCPlugin(t *testing.T) {
 	assert.Less(t, bytes.Index(raw, []byte("Top Down")), bytes.Index(raw, []byte("Bottom Up")))
 }
 
-func TestFunction_CallsSystemdOncePerUnit(t *testing.T) {
-	units := goldenUnits()[:3]
-	systemd := &fakeSystemd{units: units}
-	systemd.start(t)
-
-	decodeResponse(t, newHandler().HandleRaw(t.Context(), request()))
-
-	calls, flags := systemd.recorded()
-	assert.Equal(t, []string{
-		"Hello /org/freedesktop/DBus",
-		"ListUnits /org/freedesktop/systemd1",
-		"GetAll " + string(units[0].Path),
-		"GetAll " + string(units[1].Path),
-		"GetAll " + string(units[2].Path),
-	}, calls)
-	for i, f := range flags[1:] {
-		assert.Equal(t, dbus.FlagNoAutoStart, f, "neither activation nor polkit prompts: %s", calls[i+1])
+// GetAll would be one call for each unit, but it costs systemd many times more than these.
+func TestFunction_AsksOnlyForPropertiesOfTheType(t *testing.T) {
+	unitProperties := []string{"Unit UnitFileState", "Unit UnitFilePreset", "Unit FreezerState"}
+	tests := map[string][]string{
+		"service":   {"Service Result", "Service Type"},
+		"mount":     {"Mount Result", "Mount Type"},
+		"socket":    {"Socket Result"},
+		"automount": {"Automount Result"},
+		"swap":      {"Swap Result"},
+		"timer":     {"Timer Result"},
+		"path":      {"Path Result"},
+		"scope":     {"Scope Result"},
+		"target":    nil,
+		"device":    nil,
+		"slice":     nil,
 	}
+	require.Len(t, tests, len(unitTypes))
+	for typ, typeProperties := range tests {
+		t.Run(typ, func(t *testing.T) {
+			units := []fakeUnit{
+				{listedUnit: listedUnit{ID: "a." + typ, Path: "/a", JobPath: "/"}, props: unitProps("running")},
+				{listedUnit: listedUnit{ID: "gone." + typ, Path: "/gone", JobPath: "/"}},
+			}
+			systemd := &fakeSystemd{units: units}
+			systemd.start(t)
+
+			resp := decodeResponse(t, newHandler().HandleRaw(t.Context(), request()))
+			assert.Len(t, resp["data"], len(units))
+
+			want := []string{"Hello /org/freedesktop/DBus", "ListUnits /org/freedesktop/systemd1"}
+			for _, u := range units {
+				for _, property := range slices.Concat(unitProperties, typeProperties) {
+					want = append(want, "Get "+string(u.Path)+" org.freedesktop.systemd1."+property)
+				}
+			}
+			calls, flags := systemd.recorded()
+			assert.Equal(t, want, calls)
+			for i, f := range flags[1:] {
+				assert.Equal(t, dbus.FlagNoAutoStart, f, "neither activation nor polkit prompts: %s", calls[i+1])
+			}
+		})
+	}
+}
+
+// dbus-daemon allows 128 calls without a reply for one connection.
+func TestFunction_LimitsCallsInFlight(t *testing.T) {
+	systemd := &fakeSystemd{units: goldenUnits(), silentMethod: "Get"}
+	systemd.start(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+
+	assert.Equal(t, 504, newHandler().HandleRaw(ctx, request()).Status)
+
+	calls, _ := systemd.recorded()
+	assert.Len(t, calls, 2+32, "Hello, ListUnits and the calls without a reply")
 }
 
 func TestFunction_InfoAndHelpDoNotCallSystemd(t *testing.T) {
@@ -125,6 +162,14 @@ func TestFunction_Errors(t *testing.T) {
 			wantStatus: 503,
 			wantText:   "systemd does not return the properties",
 		},
+		"bus refuses more calls": {
+			systemd: &fakeSystemd{
+				units:         goldenUnits()[:3],
+				propertyError: "org.freedesktop.DBus.Error.LimitsExceeded",
+			},
+			wantStatus: 503,
+			wantText:   "systemd does not return the properties",
+		},
 		"bus closes during the request": {
 			systemd:    &fakeSystemd{units: goldenUnits()[:3], closeAfter: 4},
 			wantStatus: 503,
@@ -143,7 +188,7 @@ func TestFunction_Errors(t *testing.T) {
 			wantText:   "timed out",
 		},
 		"cancelled while reading properties": {
-			systemd:    &fakeSystemd{units: goldenUnits()[:3], silentMethod: "GetAll"},
+			systemd:    &fakeSystemd{units: goldenUnits()[:3], silentMethod: "Get"},
 			timeout:    50 * time.Millisecond,
 			cancel:     true,
 			wantStatus: 499,

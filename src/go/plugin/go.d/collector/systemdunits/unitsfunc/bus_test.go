@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -31,7 +32,7 @@ type fakeSystemd struct {
 	silentAuth    bool // accept connections, but answer nothing
 	silentMethod  string
 	listError     string // the D-Bus error of ListUnits
-	propertyError string // the D-Bus error of every GetAll
+	propertyError string // the D-Bus error of every Get
 	closeAfter    int    // close the connection after this many calls
 
 	mu    sync.Mutex
@@ -148,24 +149,41 @@ func (s *fakeSystemd) answer(call *dbus.Message, member string, path dbus.Object
 		if s.listError != "" {
 			fail(s.listError)
 		}
-	case "GetAll":
-		fail("org.freedesktop.DBus.Error.UnknownObject")
-		for _, u := range s.units {
-			if u.Path == path && u.props != nil && s.propertyError == "" {
-				reply.Type = dbus.TypeMethodReply
-				delete(reply.Headers, dbus.FieldErrorName)
-				reply.Body = []any{u.props}
-				break
-			}
-		}
-		if s.propertyError != "" {
-			fail(s.propertyError)
+	case "Get":
+		iface, name := call.Body[0].(string), call.Body[1].(string)
+		value, errName := s.property(path, iface, name)
+		reply.Body = []any{value}
+		if errName != "" {
+			fail(errName)
 		}
 	default:
 		fail("org.freedesktop.DBus.Error.UnknownMethod")
 	}
 	reply.Headers[dbus.FieldSignature] = dbus.MakeVariant(dbus.SignatureOf(reply.Body...))
 	return reply
+}
+
+// property returns a property or the name of the D-Bus error, as systemd does.
+func (s *fakeSystemd) property(path dbus.ObjectPath, iface, name string) (dbus.Variant, string) {
+	if s.propertyError != "" {
+		return dbus.Variant{}, s.propertyError
+	}
+	i := slices.IndexFunc(s.units, func(u fakeUnit) bool { return u.Path == path })
+	if i < 0 || s.units[i].props == nil {
+		return dbus.Variant{}, "org.freedesktop.DBus.Error.UnknownObject"
+	}
+	owner := "Unit"
+	if name == "Type" || name == "Result" {
+		owner = strings.TrimPrefix(filepath.Ext(s.units[i].ID), ".")
+	}
+	if !strings.EqualFold(iface, "org.freedesktop.systemd1."+owner) {
+		return dbus.Variant{}, "org.freedesktop.DBus.Error.UnknownInterface"
+	}
+	value, ok := s.units[i].props[name]
+	if !ok {
+		return dbus.Variant{}, "org.freedesktop.DBus.Error.UnknownProperty"
+	}
+	return value, ""
 }
 
 // authenticate is the server side of https://dbus.freedesktop.org/doc/dbus-specification.html#auth-protocol.
