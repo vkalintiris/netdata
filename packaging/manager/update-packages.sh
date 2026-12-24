@@ -16,7 +16,12 @@ available() {
 refresh() {
   case "${manager}" in
     apt-get) apt update ;;
-    dnf) dnf -y makecache ;;
+    dnf)
+      # It only gets lists that have expired, by default after two days. Those of others can stay as they are. A mirror can
+      # have another name.
+      dnf -y --refresh --repo='netdata*' makecache > /dev/null 2>&1
+      dnf -y makecache
+      ;;
     yum) yum -y makecache fast ;;
     zypper) zypper --non-interactive --gpg-auto-import-keys refresh ;;
   esac
