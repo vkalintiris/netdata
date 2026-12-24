@@ -21,7 +21,7 @@ type Handle struct {
 	Source runner.Source
 	// Host holds the managed or native selection; preloads have none.
 	Host *Host
-	// SetupError reports why the runtime is unusable. RUM keeps working.
+	// SetupError reports why Open got no usable runtime. RUM keeps working.
 	SetupError error
 	identity   synthetic.RuntimeIdentity
 	store      *browserruntime.Store
@@ -103,7 +103,7 @@ func (h *Handle) adoptHost() {
 	}
 }
 
-// Identity is the release the process runs; zero when SetupError is set.
+// Identity is the release acquired by Open; zero when SetupError is set.
 func (h *Handle) Identity() synthetic.RuntimeIdentity { return h.identity }
 
 // NativeStatus inspects the native package's ownership proof; nil unless native
@@ -116,7 +116,7 @@ func (h *Handle) NativeStatus() *browserruntime.NativeStatus {
 	return &status
 }
 
-// Close joins the host (and its updater) before closing the storage it opened.
+// Close joins the host and its workers before closing the storage it opened.
 func (h *Handle) Close() error {
 	h.closeOnce.Do(func() {
 		if h.Host != nil {

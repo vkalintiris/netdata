@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	automaticUpdatesNotice = "Runtime installation permits companion downloads during Agent updates. First activation requires a DEM restart; use --manual-updates to require explicit acquisition.\n"
+	automaticUpdatesNotice = "Runtime installation permits companion downloads for Agent updates. First activation requires a DEM restart; use --manual-updates to require explicit acquisition.\n"
 	statusNotice           = "Selected installation is shown; already running DEM processes may retain an older release until restart. Metadata damage requires explicit repair after stopping and draining consumers."
 	unchangedNotice        = "Selected release is unchanged. Already running processes keep their startup release until restart."
 	uninstalledNotice      = "Runtime files removed. This command does not change administrator-owned host policy; netdata-dem-runtime.sh handles high-level policy cleanup."

@@ -38,6 +38,11 @@ func (s selection) manifest() *Manifest {
 	return &m
 }
 
+// belongsTo reports whether the selected release names exactly this Agent.
+func (s selection) belongsTo(agent *AgentRelease) bool {
+	return s.Release != nil && s.Release.Agent != nil && agent != nil && *s.Release.Agent == *agent
+}
+
 func (s selection) validate() error {
 	if s.Release == nil {
 		if s.AutomaticUpdates {

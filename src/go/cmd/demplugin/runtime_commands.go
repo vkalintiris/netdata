@@ -171,7 +171,7 @@ func reportStatus(store *browserruntime.Store, report *runtimeCommandReport) err
 	if err != nil {
 		if errors.Is(err, browserruntime.ErrIncompatible) {
 			report.State = "incompatible"
-			report.Notice = "The selected runtime is incompatible with this plugin's execution contract. Install or restore a compatible runtime through the installation owner."
+			report.Notice = "The selected runtime is incompatible with this plugin's execution contract. The plugin of a running Agent replaces it if the installation permits automatic updates; otherwise use runtime install and restart DEM."
 		}
 		return err
 	}
@@ -257,7 +257,7 @@ func installCandidate(
 		if manualUpdates {
 			options.Updates = browserruntime.ManualUpdates
 		} else {
-			fmt.Fprintln(stderr, "Runtime installation permits companion downloads during Agent updates. First activation requires a DEM restart; use --manual-updates to require explicit acquisition.")
+			fmt.Fprintln(stderr, "Runtime installation permits companion downloads for Agent updates. First activation requires a DEM restart; use --manual-updates to require explicit acquisition.")
 		}
 	}
 	candidate, err := store.BeginPublishedInstall(ctx, options, load)

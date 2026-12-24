@@ -17,17 +17,23 @@ import (
 
 var ErrInUse = errors.New("runtime installation has consumers or unresolved executions")
 
+// ErrManualUpdates refuses FollowRelease: the administrator kept the acquisition of releases for themselves.
+var ErrManualUpdates = errors.New("the installed runtime does not permit automatic updates")
+
 var errInvalidOperation = errors.New("invalid published runtime operation")
 
-// ReleaseOperation distinguishes enrollment, repair and owner-controlled
-// pair preparation. Repair may select an older authenticated release; Agent owners
-// decide paired release ordering.
+// ReleaseOperation distinguishes enrollment, repair, owner-controlled pair
+// preparation and the plugin's own update. Repair may select an older
+// authenticated release; Agent owners decide paired release ordering.
 type ReleaseOperation string
 
 const (
 	InstallRelease ReleaseOperation = "install"
 	PrepareRelease ReleaseOperation = "prepare"
 	RepairRelease  ReleaseOperation = "repair"
+	// FollowRelease replaces the runtime of another Agent release with the one of
+	// this Agent, also of an earlier one. It needs the consent of the installation.
+	FollowRelease ReleaseOperation = "follow"
 )
 
 type UpdatePolicy string
@@ -39,7 +45,7 @@ const (
 
 type ReleaseInstallOptions struct {
 	Operation ReleaseOperation
-	// Required for install and repair. Pair preparation preserves consent.
+	// Required for install and repair. Other operations preserve consent.
 	Updates UpdatePolicy
 }
 
@@ -51,6 +57,8 @@ type ReleaseInstallOptions struct {
 // publication. A nil candidate is an unchanged release. Pair preparation verifies
 // the selected payload before reporting unchanged, without replacing recovery
 // references. Preparation of an uninstalled selection is refused before discovery.
+// FollowRelease calls load only if the selection belongs to another Agent release,
+// permits automatic updates, and the release is not the retained previous one.
 func (s *Store) BeginPublishedInstall(
 	ctx context.Context,
 	options ReleaseInstallOptions,
@@ -64,6 +72,10 @@ func (s *Store) BeginPublishedInstall(
 	case PrepareRelease:
 		if options.Updates != "" {
 			return nil, errors.New("runtime preparation preserves the installed update policy")
+		}
+	case FollowRelease:
+		if options.Updates != "" || s.config.Agent == nil {
+			return nil, errors.New("following an Agent requires its release and preserves the installed update policy")
 		}
 	default:
 		return nil, errInvalidOperation
@@ -82,13 +94,14 @@ func (s *Store) BeginPublishedInstall(
 		}
 	}()
 	var current selection
+	var previous *selection
 	var pending bool
 	err = s.withLock(func() error {
 		recovery, err := s.readPairRecovery()
 		if err != nil {
 			return err
 		}
-		pending = recovery.Pending != nil
+		previous, pending = recovery.Previous, recovery.Pending != nil
 		if pending && options.Operation != PrepareRelease {
 			return ErrPairPending
 		}
@@ -109,18 +122,29 @@ func (s *Store) BeginPublishedInstall(
 	if options.Operation == PrepareRelease && current.Release == nil {
 		return nil, errors.New("install an authenticated runtime release before paired preparation")
 	}
-	verified, err := load(ctx)
-	if err != nil {
-		return nil, err
+	if options.Operation == FollowRelease {
+		if current.belongsTo(s.config.Agent) {
+			return nil, nil
+		}
+		if !current.AutomaticUpdates {
+			return nil, ErrManualUpdates
+		}
 	}
-	// The zero VerifiedRelease, the only one not built by VerifyRelease, is invalid.
-	release := verified.release
+	var release Release
+	if options.Operation == FollowRelease && previous != nil && previous.belongsTo(s.config.Agent) {
+		// The Agent returned to its earlier release. Like RollbackPair, use what
+		// was authenticated at its installation, so that this needs no network.
+		release = *previous.Release
+	} else {
+		verified, err := load(ctx)
+		if err != nil {
+			return nil, err
+		}
+		// The zero VerifiedRelease, the only one not built by VerifyRelease, is invalid.
+		release = verified.release
+	}
 	if err := s.ValidateRelease(release); err != nil {
 		return nil, err
-	}
-	if s.config.Agent != nil && current.Release != nil && !reflect.DeepEqual(current.Release.Agent, release.Agent) &&
-		options.Operation != PrepareRelease && options.Operation != RepairRelease {
-		return nil, errors.New("a different Agent/runtime pair requires preparation by its installation owner")
 	}
 	next := selection{
 		Release:          &release,
@@ -154,6 +178,9 @@ func (s *Store) BeginPublishedInstall(
 		return nil, err
 	}
 	candidate.prepareOnly = options.Operation == PrepareRelease
+	if s.config.Agent != nil && current.Release != nil && !current.belongsTo(release.Agent) {
+		candidate.replaced = &current
+	}
 	return candidate, nil
 }
 
@@ -190,6 +217,7 @@ type Candidate struct {
 	finished    bool
 	publication selection
 	prepareOnly bool
+	replaced    *selection // of another Agent release; Select keeps it as the recovery point
 }
 
 func (s *Store) lockInstallation(ctx context.Context) (*flock.Flock, error) {
@@ -286,6 +314,13 @@ func (c *Candidate) Select() error {
 		}
 		if err := c.store.verifyPreparedAgent(c.manifest, c.agent); err != nil {
 			return err
+		}
+		if c.replaced != nil {
+			// First, so that an interruption leaves a recovery point that is the
+			// selection itself, and never one that nothing protects.
+			if err := c.store.savePairRecovery(pairRecovery{Format: 1, Previous: c.replaced}); err != nil {
+				return err
+			}
 		}
 		return c.store.selectLocked(c.publication)
 	}))

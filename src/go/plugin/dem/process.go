@@ -19,6 +19,9 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
 
+// The Agent run subscribes to the host by this interface, so that waiting browser jobs learn of a new runtime.
+var _ composition.DependencySource = (*runtimehost.Host)(nil)
+
 // Options are the resolved inputs of one plugin process.
 type Options struct {
 	Config Config
@@ -31,7 +34,8 @@ type Options struct {
 	// empty uses only the local ones.
 	HostPrefix string
 	// Private (terminal and debug) runs use temporary history and capture stores
-	// and leave the live ones untouched. The browser runtime store is shared.
+	// and leave the live ones untouched. The browser runtime store is shared, but
+	// only the plugin of an Agent updates it.
 	Private    bool
 	GeoIPPaths geoip.Paths
 }
@@ -95,6 +99,9 @@ func Open(opts Options) (*Process, error) {
 	var browserActivation func(map[string]any) ([]collectorapi.ActivationDependency, error)
 	if browserRuntime.Host != nil {
 		browserActivation = browserRuntime.Host.Dependencies
+		if !opts.Private {
+			browserRuntime.Host.FollowAgent(cfg.Runtime.ReleaseLoader("", true))
+		}
 	}
 	components := New(Dependencies{
 		GeoIPPaths:        opts.GeoIPPaths,

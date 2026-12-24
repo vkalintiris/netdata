@@ -25,13 +25,21 @@ const (
 
 // Host holds one selected browser runtime for the plugin process. Missing
 // installation does not prevent RUM operation; browser jobs wait until an
-// installed runtime is selected by a new plugin process.
+// installed runtime is selected by a new plugin process. Only FollowAgent lets
+// a running process change its runtime.
 type Host struct {
-	store           *browserruntime.Store  // managed hosts only; caller-owned
-	native          *browserruntime.Native // native hosts only; caller-owned
-	mode            Mode
+	store  *browserruntime.Store  // managed hosts only; caller-owned
+	native *browserruntime.Native // native hosts only; caller-owned
+	mode   Mode
+	// use admits executions: a change of consumer waits for admissions in
+	// progress, never for the executions. Changes of consumer and identity also
+	// hold mu. Lock use before mu.
+	use             sync.RWMutex
 	consumer        processConsumer
 	identity        *synthetic.RuntimeIdentity
+	load            releaseLoader // how to get the release of this Agent; nil if the host does not follow it
+	updateDelay     func(failures int, ready bool) time.Duration
+	subscription    *subscription
 	mu              sync.Mutex
 	setupErr        error // why the host is not ready; nil once admitted
 	maintenance     map[string]error
@@ -59,12 +67,13 @@ func newHost(mode Mode) *Host {
 		log:           logger.New(),
 		done:          make(chan struct{}),
 		sweepInterval: time.Hour,
+		updateDelay:   updateDelay,
 	}
 }
 
 // newManaged acquires the store's selected installation and its process
-// protection atomically, once. Neither monitor changes nor subsequent
-// installations change this selection.
+// protection atomically. Neither monitor changes nor subsequent installations
+// by others change this selection.
 func newManaged(store *browserruntime.Store) *Host {
 	h := newHost(ModeManaged)
 	h.store = store
@@ -137,6 +146,8 @@ func errorText(err error) string {
 }
 
 func (h *Host) BeginUse() (runner.Use, error) {
+	h.use.RLock()
+	defer h.use.RUnlock()
 	if err := h.Ready(); err != nil {
 		return nil, err
 	}
@@ -151,8 +162,8 @@ func (h *Host) BeginUse() (runner.Use, error) {
 	}, nil
 }
 
-// Run maintains storage independently of monitoring configuration. It never
-// downloads, prepares, or changes the process's selected runtime.
+// Run maintains storage independently of monitoring configuration. It downloads
+// and changes the runtime only for FollowAgent.
 func (h *Host) Run(ctx context.Context) {
 	h.mu.Lock()
 	if h.started || h.closed {
@@ -168,6 +179,12 @@ func (h *Host) Run(ctx context.Context) {
 		h.setupErr = errors.New("browser runtime owner stopped")
 		h.mu.Unlock()
 	}()
+	// A download must not hold up the sweeps.
+	var updates sync.WaitGroup
+	defer updates.Wait()
+	if h.load != nil {
+		updates.Go(func() { h.followAgent(ctx) })
+	}
 	sweep := time.NewTicker(h.sweepInterval)
 	defer sweep.Stop()
 	h.sweep()
@@ -205,7 +222,7 @@ func (h *Host) sweep() {
 	change.log(h.log)
 }
 
-// Close follows joined jobs, joins the maintenance worker,
+// Close follows joined jobs, joins the maintenance and update workers,
 // releases process protection, and leaves the caller-supplied store open.
 // Uncertain executions retain their own receipts.
 func (h *Host) Close() error {

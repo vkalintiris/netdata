@@ -56,7 +56,7 @@ func jsonText(t *testing.T, value string) string {
 }
 
 var runtimeFlagUsage = strings.ReplaceAll(`  -allow-download
-    \texplicitly download canonical keys, signed metadata and runtime bytes; install/repair permits paired downloads unless --manual-updates
+    \texplicitly download canonical keys, signed metadata and runtime bytes; install/repair permits downloads for later Agent updates unless --manual-updates
   -archive string
     \toffline archive checked against the trusted release descriptor
   -cache string

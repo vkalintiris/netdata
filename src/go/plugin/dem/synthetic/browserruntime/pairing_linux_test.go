@@ -63,14 +63,7 @@ func TestManagedExactPairKeepsPinnedOldConsumers(t *testing.T) {
 	require.NoError(t, err, "execution compatibility is independent of installation pairing")
 	require.NoError(t, compatible.Close())
 
-	candidate, err := newStore.BeginPublishedInstall(ctx,
-		ReleaseInstallOptions{Operation: InstallRelease, Updates: ManualUpdates},
-		func(context.Context) (VerifiedRelease, error) { return verifyFixture(t, next) })
-	if candidate != nil {
-		require.NoError(t, candidate.Close())
-	}
-	require.ErrorContains(t, err, "installation owner", "a target helper alone cannot bypass paired preparation")
-	candidate, err = newStore.BeginPublishedInstall(ctx, ReleaseInstallOptions{Operation: PrepareRelease},
+	candidate, err := newStore.BeginPublishedInstall(ctx, ReleaseInstallOptions{Operation: PrepareRelease},
 		func(context.Context) (VerifiedRelease, error) { return verifyFixture(t, next) })
 	require.NoError(t, err)
 	require.NoError(t, candidate.Import(ctx, nextArchive))

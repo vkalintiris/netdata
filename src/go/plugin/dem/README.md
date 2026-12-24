@@ -247,7 +247,8 @@ RUM works without a browser runtime. For Docker, choose a [DEM image](/packaging
 with the matching runtime included. To update the pair, pull a newer DEM image and recreate the container.
 
 For other deployments, install the matching runtime and restart the Agent after manual setup. Enabling a browser job
-never downloads the runtime. Jobs wait for a runtime and report no website failures while it is unavailable.
+never downloads the runtime. After an Agent update, an installed runtime follows the new Agent release.
+Jobs wait for a runtime and report no website failures while it is unavailable.
 
 [Browser runtime host setup](/packaging/installer/DEM-RUNTIME.md) covers installation, host policy, updates and the
 `dem.plugin runtime` commands.

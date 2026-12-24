@@ -430,11 +430,11 @@ What makes this layer predictable:
 |---|---|---|---|---|
 | Investigation journal | `${NETDATA_LIB_DIR}/dem/journal` | 30 days, 1 GiB | RUM investigation entries and synthetic run records | Retention worker, at startup and hourly |
 | Captures | `${NETDATA_LIB_DIR}/dem/artifacts` | 7 days, 2 GiB | Screenshots, trace ZIPs and HTML reports, one set per run | Retention worker, at startup and hourly |
-| Browser runtime store | `${NETDATA_LIB_DIR}/dem/runtime` | 4 GiB; selection and pair recovery references protected; 7-day soft grace for other obsolete releases | Complete browser runtimes and preparation workspace | Runtime host GC at startup and hourly; installation owner prepares and activates matching Agent/runtime pairs |
+| Browser runtime store | `${NETDATA_LIB_DIR}/dem/runtime` | 4 GiB; selection and pair recovery references protected; 7-day soft grace for other obsolete releases | Complete browser runtimes and preparation workspace | Runtime host GC at startup and hourly; an Agent installer prepares and activates matching pairs, or the host follows the Agent release |
 | In-memory site state | Memory | Measurements: per-site `window` (5 minutes by default); investigation context: bounded session and entry counts | Rolling populations, live feed, investigation context | The site job; lost on restart |
 
 - The journal and capture budgets live in `dem.conf`. The retention worker reloads them before each sweep, so valid
-  edits apply at the next hourly sweep, without a restart. Runtime settings and newly installed releases apply after
+  edits apply at the next hourly sweep, without a restart. Runtime settings and releases that others install apply after
   restarting the plugin process, including the first installation.
 - Budgets are targets, not physical disk caps. The [README](README.md#storage-and-retention) lists what can exceed
   them.
@@ -473,8 +473,8 @@ flowchart TD
 
 - The journal opens first, and the configured history budget applies before any producer can append.
 - The browser runtime is either a host holding the managed or native startup selection or an administrator preload.
-  The host maintains storage and never changes the running process's release. The installation owner coordinates
-  matching Agent/runtime updates; no process service downloads a newer runtime. The runner owns the shared
+  The host maintains storage. If the managed selection belongs to another Agent release and permits automatic updates,
+  the host acquires the release of its own Agent and changes to it. It never looks for newer releases. The runner owns the shared
   configured admission allowance.
 - Unusable retained history stops the plugin at startup, before any Function registers.
 - An initial capture cleanup failure does not stop startup; the retention worker retries it.
@@ -534,7 +534,7 @@ Synthetic packages:
 | `synthetic/runner` | Prepared browser execution, admission, process supervision and private reporter protocol |
 | `src/dem-runtime` (outside the Go plugin) | Browser adapters, component pins and semantic conformance tests |
 | `synthetic/browserruntime` | Signed release and archive verification, installation inventory, process/execution protection, automatic retirement, preload sealing and reading, and native package building (used by `src/go/tools/dem-runtime-release`) and admission |
-| `synthetic/runtimehost` | `runtime:` configuration and modes, exact Agent release identity/default URL, process runtime opening, fixed startup selection, runner sources, dependency readiness and process maintenance |
+| `synthetic/runtimehost` | `runtime:` configuration and modes, exact Agent release identity/default URL, process runtime opening, startup selection, following the Agent release, runner sources, dependency readiness and process maintenance |
 | `synthetic/artifacts` | Work directories, verified publication, immutable captures, reads and retention |
 
 Package guides own the rules internal to their package:
@@ -542,7 +542,7 @@ Package guides own the rules internal to their package:
 | Guide | Owns |
 |---|---|
 | [Runtime store](synthetic/browserruntime/README.md) | Release trust, the managed store, protection, repair and uninstall, preloads, native packages |
-| [Runtime host](synthetic/runtimehost/README.md) | Runtime modes, fixed startup selection, maintenance and installation-owner boundaries |
+| [Runtime host](synthetic/runtimehost/README.md) | Runtime modes, startup selection, updates, maintenance and installation-owner boundaries |
 | [Capture store](synthetic/artifacts/README.md) | Work directories, publication, manifests, catalogue, fetch, retention |
 | [Faro assets](rum/faro/assets/README.md) | The pinned browser SDK files, their verification and update procedure |
 | [DEM runtime contract](../../../dem-runtime/README.md) | The journey runner protocol, outcomes, evidence and capture eligibility (JavaScript side) |
@@ -1179,19 +1179,22 @@ Node adapter and supervision:
 ### Browser runtime ownership
 
 The runtime packages own their internal rules: [`synthetic/runtimehost`](synthetic/runtimehost/README.md) (modes,
-fixed startup selection and maintenance) and [`synthetic/browserruntime`](synthetic/browserruntime/README.md)
+startup selection, updates and maintenance) and [`synthetic/browserruntime`](synthetic/browserruntime/README.md)
 (release trust, the managed store, protection, repair and uninstall, preloads, native packages). The operator procedure
 is [browser runtime host setup](../../../../packaging/installer/DEM-RUNTIME.md). The cross-package rules:
 
-- **One release per process.** `runtimehost.Host` atomically acquires the selected installation and a process claim at
-  construction and keeps that release across monitor changes and framework restarts. A missing startup installation
+- **One selected release.** `runtimehost.Host` atomically acquires the selected installation and a process claim at
+  construction and keeps that release across monitor changes, framework restarts and installations by others. Only its
+  own update changes it, for executions that start afterwards. A missing startup installation
   stays unavailable until the plugin process restarts, even after an administrator installs a runtime. Packages:
   `runtimehost`, `browserruntime`, framework.
 - **Monitors never acquire.** Enabling or validating a monitor never downloads executables, and no per-monitor runtime
   claim is reserved. Contained structural configuration validation still runs before a malformed binding can become a
   named-dependency waiter. Packages: `collector/internal/syntheticjob`, `runtimehost`.
-- **Fixed readiness.** Readiness reads the fixed process state: there is no import polling or installation-driven
-  readiness notification. Installation owners control updates and activation. DEM has no runtime updater service. Packages: `runtimehost`, `browserruntime`.
+- **The runtime follows the Agent.** An Agent installer that knows the runtime prepares and activates the pair. For the
+  others, such as `nd-manager`, the host of the running plugin acquires the release of its own Agent. It needs the consent
+  of an existing installation, and terminal and debug runs never do it. Readiness reads process state; there is no
+  import polling, and only the host's own update notifies waiting jobs. Packages: `runtimehost`, `browserruntime`.
 - **A use per execution.** The runner acquires a use (`BeginUse`) before inspecting runtime files, passes its completion
   handle to `nd-run`, and releases it after supervised drainage and local reader joins. Packages: `runner`,
   `browserruntime`.

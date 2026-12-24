@@ -90,7 +90,8 @@ it does not change selection, acquisition consent or recovery records, or execut
 - **Qualification.** CLI install, prepare, repair and preload verify and prepare artifacts without
   executing Node or a browser. `runtime qualify` is an optional diagnostic against the installed release; it runs real
   contract checks, a sandboxed journey and Lighthouse, and reports the caller's account, environment and drainage.
-  Its failure does not undo installation. The runtime process has no background release updater or download schedule.
+  Its failure does not undo installation. The store has no background work;
+  [`runtimehost`](../runtimehost/README.md#following-the-agent-release) follows the Agent release.
 
 ## Ownership
 
@@ -102,7 +103,7 @@ account.
 |---|---|
 | Selected installation | Durable until explicit uninstall or replacement selection; survives idle periods and process death |
 | Prepared/previous pair | Durable recovery references retained through owner activation or explicit recovery |
-| Process consumer | One release acquired atomically at startup; old processes retain it after updates |
+| Process consumer | One release acquired atomically; a process keeps it until it closes the consumer |
 | Candidate | Serialized installation transaction, from preparation through validation and selection/abort |
 | Execution receipt | Every executable access; only authoritative drainage, helper receipt or verified reboot permits release |
 
@@ -138,8 +139,8 @@ account.
 
 ## Installation, update and repair
 
-The compatibility `runtime update` command only directs callers to the Agent installer, package manager or deployment
-workflow. It performs no discovery, acquisition or storage mutation.
+The compatibility `runtime update` command only explains how the runtime follows the Agent. It performs
+no discovery, acquisition or storage mutation.
 
 - **Serialization.** `BeginPublishedInstall` serializes explicit release discovery, candidate preparation and selection
   with installation and uninstall. It takes installer exclusion before reading the selection or fetching metadata, but
@@ -152,9 +153,14 @@ workflow. It performs no discovery, acquisition or storage mutation.
   verifies the selected payload and provenance, returns unchanged and preserves the previous recovery point. An existing
   pending transition still requires reconciliation, including when its target is already selected. Legacy sequences
   remain readable metadata for old installations; they no longer drive an independent runtime update.
+- **Following the Agent.** `FollowRelease` changes the selection to the release of `Config.Agent`, also without a
+  drain of consumers. It returns no candidate if the selection already belongs to that Agent, and `ErrManualUpdates` without
+  consent, both before discovery. A retained previous selection of that Agent is used again without discovery. `InstallRelease`
+  can replace the runtime of another Agent in the same way. Both record the replaced selection as the previous one before
+  they publish the new one; both refuse a pending pair transition.
 - **Update policy.** The existing `automatic_updates` selection field records acquisition consent for the Agent's
-  installation owner; no process service consumes it to update the runtime independently. Pair preparation preserves
-  this field. Install and repair set it, including offline imports: acquisition for one invocation and future owner consent
+  installation owner and for `FollowRelease`. Pair preparation and `FollowRelease` preserve this field.
+  Install and repair set it, including offline imports: acquisition for one invocation and future owner consent
   are separate decisions. Protected preloads remain manually deployed.
 - **Paired activation.** `PreparePair` records pending before/after selections in one separate `recovery.json` record
   and makes the current selection the recovery point. Beginning B→C may retire older A; a failed transition

@@ -130,7 +130,7 @@ type adminFlags struct {
 	preparedOnly  bool
 }
 
-const runtimeUpdateGuidance = "Runtime updates belong to the Agent installation owner. Update or reinstall the Agent through its installer, package manager or deployment workflow to acquire its matching runtime; runtime update does not change runtime storage."
+const runtimeUpdateGuidance = "The runtime follows the Agent release. After an Agent update, the plugin or the Agent installer gets the matching runtime if the installation permits automatic updates; otherwise use runtime install. Native packages and preloads are updated by their owners. runtime update does not change runtime storage."
 
 func parseAdminFlags(command string, args []string, stderr io.Writer) (adminFlags, error) {
 	var f adminFlags
@@ -157,7 +157,7 @@ func parseAdminFlags(command string, args []string, stderr io.Writer) (adminFlag
 		&f.allowDownload,
 		"allow-download",
 		false,
-		"explicitly download canonical keys, signed metadata and runtime bytes; install/repair permits paired downloads unless --manual-updates",
+		"explicitly download canonical keys, signed metadata and runtime bytes; install/repair permits downloads for later Agent updates unless --manual-updates",
 	)
 	if err := flags.Parse(args); err != nil {
 		return f, err
