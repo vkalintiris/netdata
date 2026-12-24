@@ -280,9 +280,12 @@ complete_migration() { # EXPECTED_ENABLED
 }
 # Those of a release run from the store. The scripts of the tests run in a shell.
 old_agents() {
-  local pid
+  local pid file
   for pid in $(pgrep -x netdata); do
-    readlink "/proc/${pid}/exe" | grep -v "^${state}/store/\|/\(dash\|bash\|sh\)$"
+    file=$(readlink "/proc/${pid}/exe")
+    # A child of such a script is another program a moment later.
+    [ "$(cat "/proc/${pid}/comm" 2> /dev/null)" = netdata ] || continue
+    echo "${file}" | grep -v "^${state}/store/\|/\(dash\|bash\|sh\)$"
   done
 }
 # As the packages of before. Names without a component have to be told.
