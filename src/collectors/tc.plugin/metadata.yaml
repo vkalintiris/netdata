@@ -56,7 +56,7 @@ modules:
           list:
             - name: script to run to get tc values
               description: Path to script `tc-qos-helper.sh`. The default is right for your installation. From version 3 on, the script is in `/var/lib/netdata-manager/store/current/usr/libexec/netdata/plugins.d/`
-              default_value: "usr/libexec/netdata/plugins.d/tc-qos-helper.s"
+              default_value: "usr/libexec/netdata/plugins.d/tc-qos-helper.sh"
               required: false
             - name: enable show all classes and qdiscs for all interfaces
               description: yes/no flag to control what data is presented.
