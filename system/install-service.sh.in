@@ -27,6 +27,7 @@ SCRIPT_SOURCE="$(
 
 DUMP_CMDS=0
 ENABLE="auto"
+ENABLE_ON_START=0
 EXPORT_CMDS=0
 INSTALL=1
 LINUX_INIT_TYPES="systemd openrc lsb initd runit dinit"
@@ -165,6 +166,9 @@ USAGE: install-service.sh [options]
   --cmds-only   Don't install, just handle the --cmds or --export-cmds option.
   --enable      Explicitly enable the service on install (default is to enable if not already installed).
   --disable     Explicitly disable the service on install.
+  --enable-on-start
+                With runit and dinit, enabling a service also starts it. With this option, the script does not enable it there,
+                and the start command that it provides also enables the service.
   --help        Print this help information.
 HEREDOC
 }
@@ -525,7 +529,7 @@ check_runit() {
   echo "${IS_RUNIT}"
 }
 
-install_runit_service() {
+find_runit_directories() {
   if [ -d /etc/sv ]; then
     svc_dir="/etc/sv/netdata"
   elif [ -d /etc/runit/sv ]; then
@@ -547,7 +551,10 @@ install_runit_service() {
     error "Failed to locate live service directory"
     exit 4
   fi
+}
 
+install_runit_service() {
+  find_runit_directories
   svc_file="${svc_dir}/run"
 
   info "Installing runit service file."
@@ -562,7 +569,9 @@ install_runit_service() {
 
   case ${ENABLE} in
     enable)
-      if ! ln -s "${svc_dir}" "${live_svc_dir}"; then
+      if [ "${ENABLE_ON_START}" -eq 1 ]; then
+        info "The service is not enabled yet, because that starts it. To do both: ln -s ${svc_dir} ${live_svc_dir}/netdata"
+      elif ! ln -s "${svc_dir}" "${live_svc_dir}"; then
         warning "Failed to enable the Netdata service."
       fi
       ;;
@@ -576,6 +585,10 @@ install_runit_service() {
 
 runit_cmds() {
   NETDATA_START_CMD="sv start netdata"
+  if [ "${ENABLE_ON_START}" -eq 1 ]; then
+    find_runit_directories
+    [ -L "${live_svc_dir}/netdata" ] || NETDATA_START_CMD="ln -s ${svc_dir} ${live_svc_dir}/netdata"
+  fi
   NETDATA_STOP_CMD="sv stop netdata"
 }
 
@@ -617,8 +630,20 @@ _run_dinitctl() {
   dinitctl ${opts} "${@}"
 }
 
+# dinit goes on with a description that it has loaded, whatever is in the file now.
+reload_dinit() {
+  if [ "$(check_dinit)" = "YES" ] && ! dinitctl reload netdata > /dev/null 2>&1 && dinitctl is-started netdata > /dev/null 2>&1; then
+    warning "dinit cannot read the new service file while Netdata runs. To change to it: dinitctl stop netdata; dinitctl reload netdata; dinitctl start netdata"
+  fi
+}
+
 enable_dinit() {
-  _run_dinitctl enable netdata
+  reload_dinit
+  if [ "${ENABLE_ON_START}" -eq 1 ] && [ "$(check_dinit)" = "YES" ]; then
+    info "The service is not enabled yet, because that starts it. To do both: dinitctl enable netdata"
+  else
+    _run_dinitctl enable netdata
+  fi
 }
 
 disable_dinit() {
@@ -626,12 +651,16 @@ disable_dinit() {
 }
 
 install_dinit_service() {
-  install_generic_service dinit/netdata "dinit" /etc/dinit.d/netdata enable_dinit disable_dinit
+  install_generic_service dinit "dinit" /etc/dinit.d/netdata enable_dinit disable_dinit
+  reload_dinit
 }
 
 dinit_cmds() {
   if [ "$(check_dinit)" = "YES" ]; then
     NETDATA_START_CMD='dinitctl start netdata'
+    if [ "${ENABLE_ON_START}" -eq 1 ] && [ ! -L /etc/dinit.d/boot.d/netdata ]; then
+      NETDATA_START_CMD='dinitctl enable netdata'
+    fi
     NETDATA_STOP_CMD='dinitctl stop netdata'
   else # Not booted using dinit, use external defaults by not providing commands.
     warning "Detected dinit, but the system is not booted using dinit. Unable to provide commands to start or stop Netdata using the service manager."
@@ -853,6 +882,7 @@ parse_args() {
       "--export-cmds") EXPORT_CMDS=1 ;;
       "--enable" | "-e") ENABLE="enable" ;;
       "--disable" | "-d") ENABLE="disable" ;;
+      "--enable-on-start") ENABLE_ON_START=1 ;;
       "--help" | "-h")
         usage
         exit 0

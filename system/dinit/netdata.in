@@ -2,10 +2,12 @@
 #
 # Currently only properly tested on Chimera Linux.
 
-type = bgprocess
+# With -D, the Agent stays in the foreground.
+type = process
 command = @sbindir_POST@/netdata -P @localstatedir_POST@/run/netdata.pid -D
-pid-file = @localstatedir_POST@/run/netdata.pid
 options = signal-process-only
 load-options = export-passwd-vars
+# The Agent may need some time to save its database.
+stop-timeout = 150
 depends-on = early-fs-local.target
 after = network.target
