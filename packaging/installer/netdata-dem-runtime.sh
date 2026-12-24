@@ -53,8 +53,12 @@ host_untrusted_path() {
     host_error 'Inspect this path and its parents with namei -l before changing ownership or permissions, then retry.'
     return 1
 }
+# Chimera Linux has the stat of FreeBSD.
+host_owner_and_mode() {
+    stat -c '%u:%a' "$1" 2>/dev/null || stat -f '%u:%Lp' "$1"
+}
 host_root_owned() {
-    host_meta=$(stat -c '%u:%a' "$1") || return $?
+    host_meta=$(host_owner_and_mode "$1") || return $?
     host_mode=${host_meta#*:}
     case "$host_meta" in 0:*) [ $((0$host_mode & 022)) -eq 0 ] && return 0 ;; esac
     host_untrusted_path "$1" "$host_meta" \
@@ -71,7 +75,7 @@ host_ancestors() {
     done
 }
 host_file() {
-    [ ! -L "$1" ] && [ -f "$1" ] && [ "$(stat -c '%u:%a' "$1")" = "0:$2" ]
+    [ ! -L "$1" ] && [ -f "$1" ] && [ "$(host_owner_and_mode "$1")" = "0:$2" ]
 }
 host_executable() {
     host_path "$1" || return 1
@@ -98,7 +102,7 @@ host_resolve_executable() {
         if [ -L "$host_candidate" ]; then
             host_links=$((host_links + 1))
             [ "$host_links" -le 40 ] || return 1
-            host_link_meta=$(stat -c '%u:%a' "$host_candidate") || return $?
+            host_link_meta=$(host_owner_and_mode "$host_candidate") || return $?
             case "$host_link_meta" in 0:*) ;; *)
                 host_untrusted_path "$host_candidate" "$host_link_meta" \
                     'Requires a root-owned symbolic link (UID=0). Have an administrator correct the link ownership or use a root-owned installation.'
@@ -126,7 +130,7 @@ host_directory() {
     if [ ! -e "$1" ] && [ ! -L "$1" ]; then
         mkdir -m 700 -- "$1" || [ -d "$1" ] || return $?
     fi
-    [ ! -L "$1" ] && [ -d "$1" ] && [ "$(stat -c '%u:%a' "$1")" = 0:700 ]
+    [ ! -L "$1" ] && [ -d "$1" ] && [ "$(host_owner_and_mode "$1")" = 0:700 ]
 }
 host_lock() {
     host_ancestors "${HOST_STATE%/*}" || host_die 'host state ancestors must be root-owned and not writable by other users'
