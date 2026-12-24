@@ -111,6 +111,7 @@ const PLUGINS: &[&str] = &[
     "ebpf-code-legacy",
     "go",
     "ip-intel-data",
+    "ipmi",
     "netflow",
     "network-viewer",
     "nfacct",
@@ -200,7 +201,7 @@ const SPECS: &[Spec] = &[
         created: 1_700_000_000,
         ..spec("ancient", "v2.14.0", "good")
     },
-    // For the packages: the plugins that have a component now, one that is new, and one that is gone.
+    // For the packages: the plugins that have a component now, and one that is new.
     Spec {
         extra: PLUGINS,
         ..spec("p300", "v3.0.0", "good")

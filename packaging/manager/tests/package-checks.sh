@@ -291,7 +291,7 @@ old_agents() {
     echo "${file}" | grep -v "^${state}/store/\|/\(dash\|bash\|sh\)$"
   done
 }
-# As the packages of before. Names without a component have to be told.
+# As the packages of before. Only xenstat has no component, and that has to be told.
 components_as_before() {
   local installed missing name
   installed=" $(nd-manager status --json | tr -d ' \n' | sed -n 's/.*"installed":\[\([^]]*\)\].*/\1/p' | tr -d '"' | tr ',' ' ') "
@@ -305,7 +305,7 @@ components_as_before() {
       cups | systemd-units) name=go ;;
     esac
     case "${installed}" in *" ${name} "*) continue ;; esac
-    grep -q "Goes away: '${name}'" /tmp/told || missing="${missing} ${name}"
+    [ "${name}" = xenstat ] && grep -q "Goes away: '${name}'" /tmp/told || missing="${missing} ${name}"
   done
   same "components are those of before" "" "${missing}"
   grep "Goes away" /tmp/told

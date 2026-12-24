@@ -65,21 +65,23 @@ tools() {
 }
 
 old() {
+  # Nothing installs these by itself, and the upgrade has to find the components that take their place.
+  local renamed=(netdata-plugin-cups netdata-plugin-freeipmi)
   # The Agent must not load eBPF programs into the kernel of the host.
   mkdir -p /etc/netdata
   touch /etc/netdata/.opt-out-from-anonymous-statistics
   if command -v apt-get > /dev/null; then
     echo 'deb [trusted=yes] file:/old ./' > /etc/apt/sources.list.d/netdata.list
     apt-get update -qq
-    apt-get install -y -q netdata netdata-repo netdata-plugin-netflow
+    apt-get install -y -q netdata netdata-repo netdata-plugin-netflow "${renamed[@]}"
     apt-get clean
   elif command -v dnf > /dev/null; then
     printf '[netdata]\nname=netdata\nbaseurl=file:///old\ngpgcheck=0\nenabled=1\n' > /etc/yum.repos.d/netdata.repo
-    dnf install -y netdata netdata-repo netdata-plugin-netflow
+    dnf install -y netdata netdata-repo netdata-plugin-netflow "${renamed[@]}"
     dnf clean packages
   else
     zypper -n addrepo --no-gpgcheck --priority 50 file:///old netdata
-    zypper -n install netdata netdata-repo netdata-plugin-netflow
+    zypper -n install netdata netdata-repo netdata-plugin-netflow "${renamed[@]}"
     zypper -q clean
   fi | tail -5
   printf '[plugins]\n    ebpf = no\n    ebpf-go = no\n# changed by the administrator\n' >> /etc/netdata/netdata.conf
