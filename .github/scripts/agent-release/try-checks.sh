@@ -12,6 +12,9 @@
 
 set -u
 
+# They change the system that they run on.
+[ -e /.dockerenv ] || { echo "$0 is only for the containers of try.sh" >&2; exit 2; }
+
 case=$1 version=$2 previous=${3:-} oldest=${4:-}
 state=/var/lib/netdata-manager
 identity=/var/lib/netdata/registry/netdata.public.unique.id

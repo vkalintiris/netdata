@@ -30,22 +30,28 @@ shift 3
 tests=$(realpath "$(dirname "$0")")
 kickstart=$(realpath "${KICKSTART:-${tests}/../../installer/kickstart.sh}")
 
+# In a container too, because this loads the cases.
+ask() { docker run --rm --pull=never --network=none --memory=512m -v "${tests}:/tests:ro" --entrypoint bash "${image}" /tests/package-checks.sh "$@"; }
+
 if docker run --rm --network=none --entrypoint sh "${image}" -c 'command -v dpkg' > /dev/null; then format=deb; else format=rpm; fi
 if [ $# -eq 0 ]; then
-  if [ -n "${REAL:-}" ]; then cases=(releases); else mapfile -t cases < <(bash "${tests}/package-checks.sh" list "${format}"); fi
+  if [ -n "${REAL:-}" ]; then cases=(releases); else mapfile -t cases < <(ask list "${format}"); fi
 elif [ "$1" = list ]; then
-  exec bash "${tests}/package-checks.sh" list "${format}"
+  ask list "${format}"
+  exit
 else
   cases=("$@")
 fi
 if [ $# -eq 0 ] && [ -z "${MANAGER:-}" ]; then
   mapfile -t cases < <(for name in "${cases[@]}"; do
-    case $(bash "${tests}/package-checks.sh" needs "${name}") in clean | nothing) [ "${name}" = static ] || echo "${name}" ;; esac
+    case $(ask needs "${name}") in clean | nothing) [ "${name}" = static ] || echo "${name}" ;; esac
   done)
 fi
 if [ $# -eq 0 ] && ! docker image inspect "${image}-distribution" > /dev/null 2>&1; then
   mapfile -t cases < <(printf '%s\n' "${cases[@]}" | grep -vx distribution)
 fi
+
+[ ${#cases[@]} -gt 0 ] || { echo "there are no cases for this image" >&2; exit 1; }
 
 container="netdata-package-$$"
 trap 'docker rm -fv "${container}" >/dev/null 2>&1 || true' EXIT
@@ -67,11 +73,11 @@ for name in "${cases[@]}"; do
   from=${image}
   how=("${systemd[@]}")
   command=()
-  case $(bash "${tests}/package-checks.sh" needs "${name}") in
+  case $(ask needs "${name}") in
     old) from=${image}-old ;;
     distribution) from=${image}-distribution ;;
     nothing | old-nothing)
-      [ "$(bash "${tests}/package-checks.sh" needs "${name}")" = nothing ] || from=${image}-old
+      [ "$(ask needs "${name}")" = nothing ] || from=${image}-old
       how=(--init)
       command=(sleep 3600)
       ;;

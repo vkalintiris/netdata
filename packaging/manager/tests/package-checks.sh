@@ -5,6 +5,9 @@
 
 set -u
 
+# They change the system that they run on.
+[ -e /.dockerenv ] || { echo "$0 is only for the containers of run-package.sh and run-archive.sh" >&2; exit 2; }
+
 export DEBIAN_FRONTEND=noninteractive LC_ALL=C SYSTEMD_COLORS=0
 state=/var/lib/netdata-manager
 before=${state}/before

@@ -31,12 +31,17 @@ case $(docker image inspect -f '{{.Config.Cmd}}' "${image}") in
   *systemd*) init=systemd ;;
   *) init=other ;;
 esac
+# In a container too, because this loads the cases.
+ask() { docker run --rm --pull=never --network=none --memory=512m -v "${tests}:/tests:ro" --entrypoint bash "${image}" /tests/archive-checks.sh "$@"; }
+
 if [ $# -eq 0 ] || [ "$1" = list ]; then
-  mapfile -t cases < <(bash "${tests}/archive-checks.sh" list "${init}" "${REAL:+real}")
+  mapfile -t cases < <(ask list "${init}" "${REAL:+real}")
   [ $# -eq 0 ] || { printf '%s\n' "${cases[@]}" && exit; }
 else
   cases=("$@")
 fi
+
+[ ${#cases[@]} -gt 0 ] || { echo "there are no cases for this image" >&2; exit 1; }
 
 container="netdata-archive-$$"
 trap 'docker rm -fv "${container}" >/dev/null 2>&1 || true' EXIT
@@ -62,7 +67,7 @@ for name in "${cases[@]}"; do
   how=("${booted[@]}")
   command=()
   from=${image}
-  needs=$(bash "${tests}/archive-checks.sh" needs "${name}")
+  needs=$(ask needs "${name}")
   if [ "${needs}" = old ] && ! docker image inspect "${image}-old" > /dev/null 2>&1; then
     echo "${name}: not tested, because there is no image ${image}-old"
     skipped=$((skipped + 1))
