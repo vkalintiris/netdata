@@ -53,6 +53,24 @@ curl https://get.netdata.cloud/kickstart.sh > /tmp/netdata-kickstart.sh && sh /t
 
 In most cases, these commands will guide you through the uninstallation process and remove configuration and data files automatically.
 
+If you run the script in a terminal, it asks before it deletes each directory with your data. Without a terminal, or with
+`--non-interactive`, it deletes everything without a question, also the metrics and the configuration. If Netdata is not
+installed, the script changes nothing.
+
+**Version 3 and later on Linux**:
+
+The script also removes `nd-manager`, the program that installs and runs the Agent, with these directories:
+
+| Directory | Contents |
+|:----------|:---------|
+| `/var/lib/netdata-manager` | The downloaded releases of the Agent |
+| `/etc/netdata-manager` | The settings of `nd-manager` |
+
+If you use the package manager instead, these things stay on the system:
+
+- `apt remove` and `dnf remove`: the metrics, the identity of the node, the logs and the configuration.
+- `apt purge`: the logs, and the files in `/etc/netdata` that you made. **It deletes the metrics and the identity.**
+
 **Non-Standard Installations**:
 
 If you installed Netdata with a custom prefix (different directory location), you may need to specify the original prefix during uninstallation with the `--old-install-prefix` option.
@@ -61,7 +79,9 @@ If you installed Netdata with a custom prefix (different directory location), yo
 
 Most official installations of Netdata include an uninstaller script that can be manually invoked instead of using the kickstart script (internally, the kickstart script also uses this uninstaller script, it just handles the process outlined below for you).
 
-This uninstaller script is self-contained, other than requiring a `.environment` file that was generated during installation. In most cases, this will be found in `/etc/netdata/.environment`, though if you used a custom installation prefix, it will be located under that directory.
+From version 3 on Linux, run `/usr/libexec/netdata/netdata-uninstaller.sh --yes`. It needs no other file.
+
+In earlier versions, this uninstaller script is self-contained, other than requiring a `.environment` file that was generated during installation. In most cases, this will be found in `/etc/netdata/.environment`, though if you used a custom installation prefix, it will be located under that directory.
 
 #### Manual Uninstallation Steps
 

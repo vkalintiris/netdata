@@ -31,7 +31,8 @@ purge() {
   if [ -n "${is_back}" ] && [ -d "${rotation%/*}" ] && [ ! -e "${rotation}" ] && [ ! -L "${rotation}" ]; then
     cp "${static}/usr/lib/netdata/system/logrotate/netdata" "${rotation}" 2> /dev/null || true
   fi
-  rm -rf /etc/netdata-manager
+  # The uninstaller asks about each directory with data itself.
+  [ -n "${NETDATA_KEEP_DATA}" ] || rm -rf /etc/netdata-manager
 
   # Earlier packages set these.
   for path in /var/cache/netdata /var/lib/netdata/registry /var/lib/netdata /var/run/netdata /var/log/netdata; do
@@ -39,7 +40,9 @@ purge() {
   done
 
   # Who purges the package asks for this, and it was always so. But another installation may use the same directories.
-  if [ -e /usr/sbin/netdata ]; then
+  if [ -n "${NETDATA_KEEP_DATA}" ]; then
+    return 0
+  elif [ -e /usr/sbin/netdata ]; then
     echo "netdata: kept /var/lib/netdata and /var/cache/netdata, because there is another /usr/sbin/netdata"
   else
     echo "netdata: deleting the metrics and the identity of the Agent in /var/lib/netdata and /var/cache/netdata"

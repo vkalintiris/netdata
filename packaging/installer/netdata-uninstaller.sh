@@ -280,7 +280,8 @@ remove_static_leftovers() {
     set -- --yes --env "${static_prefix}/etc/netdata/.environment"
     [ "${INTERACTIVITY}" != "-f" ] || set -- "$@" --force
     [ "${DEM_DEPLOYMENTS_STOPPED}" = 0 ] || set -- "$@" --dem-deployments-stopped
-    run "${static_prefix}/usr/libexec/netdata/netdata-uninstaller.sh" "$@"
+    # Its Agent may still run, so nothing else that it needs may go.
+    run "${static_prefix}/usr/libexec/netdata/netdata-uninstaller.sh" "$@" || exit $?
   fi
 }
 
@@ -419,14 +420,24 @@ rm_dir() {
 }
 
 had_manager=
-# dpkg would not bring back files in /etc that are deleted below, unless it forgets them too.
-deb_removal=remove
-if [ -x "${manager}" ]; then
-  had_manager=1
-  deb_removal=purge
-fi
+[ ! -x "${manager}" ] || had_manager=1
+
+# dpkg would not bring back files in /etc that were deleted, unless it forgets them too. A purge deletes the metrics, but
+# somebody can have chosen to keep them.
+forget_deb() {
+  if [ -n "${had_manager}" ] && [ ! -d /etc/netdata ]; then
+    run env NETDATA_KEEP_DATA=1 dpkg --purge netdata || true
+  fi
+}
 
 detect_existing_install
+if [ -n "${had_manager}" ] && [ "${INSTALL_TYPE}" = "unknown" ] && [ ! -e "${manager_installer%/*}/installed" ]; then
+  if command -v dpkg > /dev/null 2>&1 && dpkg -S "${manager}" > /dev/null 2>&1; then
+    INSTALL_TYPE="binpkg-deb"
+  elif command -v rpm > /dev/null 2>&1 && rpm -qf "${manager}" > /dev/null 2>&1; then
+    INSTALL_TYPE="binpkg-rpm"
+  fi
+fi
 disable_updater
 
 remove_native_install() {
@@ -436,7 +447,7 @@ remove_native_install() {
       if user_input "Do you want to remove netdata? "; then
         prepare_native_dem_removal
         # shellcheck disable=SC2086
-        apt-get "${deb_removal}" netdata ${FLAG} || exit $?
+        apt-get remove netdata ${FLAG} || exit $?
       else
         exit 0
       fi
@@ -453,6 +464,7 @@ remove_native_install() {
         fi
       fi
       cleanup_data_and_config
+      forget_deb
       exit 0
     fi
   elif [ -x "$(command -v dnf)" ] && [ "${INSTALL_TYPE}" = "binpkg-rpm" ]; then

@@ -2057,6 +2057,85 @@ case_kickstart-offline() { # clean deb rpm
   same "the Agent is the new one" v3.0.1 "$(nd-manager status --json | tr -d ' \n' | sed 's/.*"active":{[^}]*"version":"\([^"]*\)".*/\1/')"
   answers_now
 }
+kickstart_installs() {
+  publish_packages new
+  mkdir -p /etc/netdata-manager
+  echo 'updates: true' > /etc/netdata-manager/config.yaml
+  connect
+  with 0 kickstart --stable-channel "$@"
+  answers_now
+}
+case_kickstart-nothing() { # clean deb rpm
+  with 0 kickstart --uninstall
+  check "it says that there is nothing" grep "nothing to uninstall" /tmp/log
+  # As tools do that set up a new host.
+  kickstart_installs --reinstall-clean
+}
+case_kickstart-dry-clean() { # clean deb rpm
+  kickstart_installs
+  publish_packages newer
+  with 0 kickstart --stable-channel --dry-run --reinstall-clean
+  same "a dry run changes nothing" "${new}" "$(version_of netdata)"
+  check "and says what would happen" grep "Would attempt to uninstall" /tmp/log
+  check "the Agent goes on" release_answers
+}
+case_kickstart-asks() { # clean deb rpm
+  local uninstaller=/usr/libexec/netdata/netdata-uninstaller.sh
+  kickstart_installs
+  echo mine > /var/lib/netdata/marker
+  echo mine > /etc/netdata/mine.conf
+  # Yes to the removal and to the confirmation of the package manager, then no. "yes" ends with a signal.
+  { printf 'y\ny\n'; yes n 2> /dev/null; } | sh "${uninstaller}" --yes > /tmp/log 2>&1
+  same "the package is gone" "" "$(version_of netdata 2> /dev/null | grep -v 'not installed')"
+  same "it asks about the metrics" 1 "$(grep -c "delete this directory '/var/lib/netdata'" /tmp/log)"
+  same "what somebody keeps stays" "mine mine" "$(cat /var/lib/netdata/marker /etc/netdata/mine.conf 2>&1 | xargs)"
+  check "with the database" test -d /var/cache/netdata
+  get install
+  # An RPM does not start its service.
+  systemctl start netdata.service
+  within 60 release_answers
+  report "a new installation goes on with it" $?
+  same "the identity file is that of before" mine "$(cat /var/lib/netdata/marker)"
+
+  # Yes only to the package and its settings.
+  sed "s/^user_input() {/&\n  case \"\$1\" in *'remove netdata?'*|*\"'\/etc\/netdata'\"*) return 0 ;; *) return 1 ;; esac/" "${uninstaller}" > /tmp/uninstaller.sh
+  yes 2> /dev/null | sh /tmp/uninstaller.sh --yes > /tmp/log 2>&1
+  check "the settings are gone" test ! -e /etc/netdata
+  same "the metrics and the settings of nd-manager stay" "mine yes" \
+    "$(cat /var/lib/netdata/marker) $([ -s /etc/netdata-manager/config.yaml ] && echo yes)"
+  get install
+  check "a new installation has all its files" test -e /etc/netdata/.install-type -a -e /etc/netdata/edit-config
+}
+case_kickstart-failed() { # clean deb rpm
+  kickstart_installs
+  use_drop_in broken 'ExecStartPre=/bin/false\nRestart=no'
+  systemctl restart netdata.service 2> /dev/null
+  same "the service has failed" failed "$(property ActiveState)"
+  publish_packages newer
+  with 1 kickstart
+  check "it does not say that all is well" fails grep "Successfully updated" /tmp/log
+  same "the package is updated" "${newer}" "$(version_of netdata)"
+  rm /etc/systemd/system/netdata.service.d/broken.conf
+  systemctl daemon-reload
+  with 0 kickstart
+  check "it starts the service again" release_answers
+
+  # Without the file, the package tells what is installed.
+  rm /etc/netdata/.install-type
+  allowed_output='install-type: remove failed'
+  with 0 kickstart --uninstall
+  same "the package is gone" "" "$(version_of netdata 2> /dev/null | grep -v 'not installed')"
+  same "nothing runs" "" "$(all_running)"
+}
+case_kickstart-chroot() { # nothing deb rpm
+  publish_packages new
+  # Of the host.
+  mkdir -p /run/systemd/system
+  kickstart --help > /dev/null
+  allowed_output='Failed to connect to\|^W: Symlinking file'
+  with 0 kickstart --stable-channel
+  check "it says that nothing runs" grep "no service manager runs on this system" /tmp/log
+}
 case_kickstart-image() { # nothing deb rpm
   publish_packages new
   with 0 kickstart --stable-channel

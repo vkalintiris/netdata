@@ -136,8 +136,9 @@ directory above.
   `--offline-install-source DIRECTORY` compares both files with the list in the directory before it changes the system.
   Then it installs the archive, and runs `nd-manager update --from` with the release. `nd-manager` verifies the signature
   of the release. On a system that has the package, kickstart installs only the release.
-- It does not install an earlier version on top of `nd-manager`. Use `--reinstall-clean` for that. This option deletes the
-  metrics.
+- It does not install an earlier version from an archive on top of `nd-manager`. Use `--reinstall-clean` for that. This
+  option deletes the metrics. The package manager decides if it can install an earlier package.
+- If the installation of the archive fails, it stops. It does not build the Agent from source on top of `nd-manager`.
 
 `kickstart.sh --uninstall` removes the software, the settings, the metrics, and the logs. The package and the archive have
 the uninstaller in `/usr/libexec/netdata/netdata-uninstaller.sh`.
@@ -148,6 +149,7 @@ the uninstaller in `/usr/libexec/netdata/netdata-uninstaller.sh`.
 |:-------|:--------|:-----|
 | Remove (DEB, RPM) | The downloaded releases in `/var/lib/netdata-manager`, the daily job | Metrics and identity of the Agent, logs, `/etc/netdata` |
 | Purge (DEB) | Also `/var/lib/netdata`, `/var/cache/netdata`, `/etc/netdata-manager` | Logs, and the files in `/etc/netdata` that you made |
+| `kickstart.sh --uninstall` | All of the above, the logs, and `/etc/netdata` | With `--interactive`, the directories that you want to keep |
 
 ## Tests
 

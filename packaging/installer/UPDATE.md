@@ -87,6 +87,39 @@ If you installed Netdata using an installation prefix, you will need to add an `
 wget -O /tmp/netdata-kickstart.sh https://get.netdata.cloud/kickstart.sh && sh /tmp/netdata-kickstart.sh
 ```
 
+#### Version 3 and later on Linux
+
+From version 3, a small program with the name `nd-manager` installs, updates and runs the Agent. The package or the static
+archive contains only `nd-manager`. It downloads the Agent and its plugins as one signed release.
+
+| What | How it is updated |
+|:-----|:------------------|
+| The Agent and its plugins | `nd-manager` looks for a new release each day. To do it now, run `sudo nd-manager update` |
+| `nd-manager` | By your package manager, by the daily job of Netdata, or by the kickstart script |
+
+The kickstart script updates the two parts. These commands show and change the state:
+
+```bash
+# The version that runs, and the result of the last update
+nd-manager status
+
+# Return to the release that ran before
+sudo nd-manager rollback
+```
+
+If a new release does not start correctly, `nd-manager` returns to the release that ran before.
+
+To turn off automatic updates, set `updates: package` in `/etc/netdata-manager/config.yaml`. Then the Agent changes only
+together with the package. For all settings, see the
+[documentation of the package](https://github.com/netdata/netdata/blob/master/packaging/manager/README.md).
+
+:::note
+
+The update from version 2 to version 3 keeps your configuration, the identity of the node, its connection to Netdata Cloud, and
+the metrics. The Agent of version 2 runs until the new Agent is downloaded and verified.
+
+:::
+
 <br/>
 </details>
 

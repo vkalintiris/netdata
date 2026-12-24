@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Next unused error code: F053E
+# Next unused error code: F0540
 
 # ======================================================================
 # Constants
@@ -153,6 +153,7 @@ main() {
 
       ACTION=''
       INSTALL_PREFIX="${NEW_INSTALL_PREFIX}"
+      WAS_UNINSTALLED=1
       # shellcheck disable=SC2086
       main
 
@@ -176,13 +177,27 @@ main() {
     FreeBSD) install_on_freebsd ;;
   esac
 
+  claim_again=0
   if [ -n "${NETDATA_CLAIM_TOKEN}" ]; then
-    claim
+    if is_migrating; then
+      # The settings there replace those in the usual place when nd-manager takes them over, and that can be at any moment.
+      claim_again=1
+      INSTALL_PREFIX="/opt/netdata"
+      claim
+      INSTALL_PREFIX="/"
+    else
+      claim
+    fi
   fi
 
   save_release_channel
   set_auto_updates
   finish_manager_install
+  if [ "${claim_again}" -eq 1 ]; then
+    # claim sets this if the Agent does not run.
+    NETDATA_CLAIM_NORELOAD="${user_wants_no_reload}"
+    claim
+  fi
   install_dem_runtime
 
   printf >&2 "%s\n\n" "Successfully installed the Netdata Agent."
@@ -239,8 +254,8 @@ The following options are mutually exclusive and specifiy special operations oth
 
   --reinstall                      If there is an existing install, reinstall it instead of trying to update it. If there is no existing install, install netdata normally.
   --reinstall-even-if-unsafe       If there is an existing install, reinstall it instead of trying to update it, even if doing so is known to potentially break things. If there is no existing install, install Netdata normally.
-  --reinstall-clean                If there is an existing install, uninstall it before trying to install Netdata. Fails if there is no existing install.
-  --uninstall                      Uninstall an existing installation of Netdata. Fails if there is no existing install.
+  --reinstall-clean                If there is an existing install, uninstall it before trying to install Netdata. If there is no existing install, install Netdata normally.
+  --uninstall                      Uninstall an existing installation of Netdata. Does nothing if there is no existing install.
   --claim-only                     If there is an existing install, only try to claim it without attempting to update it. If there is no existing install, install and claim Netdata normally.
   --repositories-only              Only install repository configuration packages instead of doing a full install of Netdata. Automatically sets --native-only.
   --prepare-offline-install-source Instead of installing the agent, prepare a directory that can be used to install on another system without needing to download anything.
@@ -521,7 +536,6 @@ cleanup() {
   drop_unused_manager_settings
   if [ -z "${NO_CLEANUP}" ] && [ -n "${tmpdir}" ]; then
     cd || true
-    DRY_RUN=0
     run_as_root_silent rm -rf "${tmpdir}"
   fi
 }
@@ -1387,7 +1401,35 @@ read_manager_state() {
 
 # While an image is made, for example, there is none.
 has_service_manager() {
-  [ -d /run/systemd/system ] || [ -e /run/openrc/softlevel ] || [ -S /run/dinitctl ] || grep -qsx runsvdir /proc/[0-9]*/comm
+  if [ -d /run/systemd/system ]; then
+    # Also in a chroot that has the /run of the host, where nothing can start.
+    case "$(systemctl is-system-running 2> /dev/null)" in
+      offline|unknown|'') return 1 ;;
+      *) return 0 ;;
+    esac
+  fi
+  if [ -e /run/openrc/softlevel ] || [ -S /run/dinitctl ] || grep -qsx runsvdir /proc/[0-9]*/comm; then
+    return 0
+  fi
+  # That of System V.
+  [ -p /run/initctl ] || [ -p /dev/initctl ]
+}
+
+# Whether nd-manager takes over the installation in /opt/netdata at this moment.
+is_migrating() {
+  if [ "${DRY_RUN}" -eq 1 ] || ! has_manager || [ ! -d /opt/netdata/etc/netdata ]; then
+    return 1
+  fi
+  "${ND_MANAGER}" status --json 2> /dev/null | grep -q '^  "migration": {'
+}
+
+# Whether systemd has given up, or waits for the next attempt. Nobody has stopped the service then.
+has_service_failed() {
+  [ -d /run/systemd/system ] || return 1
+  case "$(systemctl show --property=ActiveState netdata.service 2> /dev/null)" in
+    ActiveState=failed|ActiveState=activating) return 0 ;;
+  esac
+  return 1
 }
 
 # Wait until the Agent of nd-manager answers. Returns 1 if the service does not run, and 2 if it takes too long.
@@ -1528,6 +1570,7 @@ finish_manager_update() {
 
   if ! install_offline_release; then
     warning "nd-manager cannot install the Netdata Agent from ${release_file}. The reason is above."
+    return 1
   fi
 
   if [ "${1}" = "stopped" ]; then
@@ -1535,7 +1578,14 @@ finish_manager_update() {
     return 0
   fi
 
-  if [ "${1}" = "runs" ] && [ -z "${NETDATA_OFFLINE_INSTALL_SOURCE}" ]; then
+  if [ "${1}" = "failed" ]; then
+    progress "The service has failed, so it is started again."
+    # Otherwise systemd refuses, if there were too many attempts.
+    run_as_root systemctl reset-failed netdata.service
+    run_as_root systemctl start netdata.service
+  fi
+
+  if { [ "${1}" = "runs" ] || [ "${1}" = "failed" ]; } && [ -z "${NETDATA_OFFLINE_INSTALL_SOURCE}" ]; then
     # Its package is up to date now. What it runs can be a day behind.
     run_as_root "${ND_MANAGER}" update
     case "$?" in
@@ -1549,10 +1599,15 @@ finish_manager_update() {
   case "$?" in
     # What has been taken over is in the usual places now.
     0) ndprefix="/" ;;
-    1) warning "The service 'netdata' does not run, so there is no Netdata Agent of the new version yet. nd-manager gets it when the service starts." ;;
+    1)
+      warning "The service 'netdata' does not run, so there is no Netdata Agent of the new version yet. nd-manager gets it when the service starts."
+      # The Agent of before did not run either.
+      [ "${1}" = "off" ] || return 1
+      ;;
     *)
       show_manager_status
       warning "The new release of the Netdata Agent does not run yet. nd-manager goes on trying. To see how it goes, run 'nd-manager status'."
+      return 1
       ;;
   esac
 }
@@ -1604,6 +1659,11 @@ uninstall() {
   set_tmpdir
   get_system_info
   detect_existing_install
+
+  if [ -z "${ndprefix}" ] && [ -z "${OLD_INSTALL_PREFIX}" ]; then
+    progress "Found no installation of Netdata, so there is nothing to uninstall."
+    return 0
+  fi
 
   if [ -n "${OLD_INSTALL_PREFIX}" ]; then
     INSTALL_PREFIX="$(echo "${OLD_INSTALL_PREFIX}/" | sed 's/$/netdata/g')"
@@ -1738,6 +1798,11 @@ detect_existing_install() {
 }
 
 handle_existing_install() {
+  # In a dry run it is still there.
+  if [ "${DRY_RUN}" -eq 1 ] && [ "${WAS_UNINSTALLED:-0}" -eq 1 ]; then
+    return 0
+  fi
+
   detect_existing_install
 
   if [ -z "${ndprefix}" ] || [ -z "${INSTALL_TYPE}" ]; then
@@ -1801,17 +1866,26 @@ handle_existing_install() {
 
       if [ "${ACTION}" != "claim" ]; then
         manager_before="none"
+        update_failed=0
         if has_manager; then
           read_manager_state
           manager_before="runs"
-          [ "${manager_state}" != "stopped" ] || manager_before="stopped"
+          if [ "${manager_state}" = "stopped" ]; then
+            manager_before="stopped"
+            if has_service_failed; then manager_before="failed"; fi
+          fi
+        elif ! is_netdata_running > /dev/null; then
+          manager_before="off"
         fi
 
         if ! update; then
           warning "Failed to update existing Netdata install at ${ndprefix}."
         else
-          finish_manager_update "${manager_before}"
-          progress "Successfully updated existing netdata install at ${ndprefix}."
+          if finish_manager_update "${manager_before}"; then
+            progress "Successfully updated existing netdata install at ${ndprefix}."
+          else
+            update_failed=1
+          fi
         fi
       else
         warning "Not updating existing install at ${ndprefix}."
@@ -1831,6 +1905,9 @@ handle_existing_install() {
       dem_claim_status=$ret
       install_dem_runtime
       ret=$dem_claim_status
+      if [ "${update_failed:-0}" -eq 1 ]; then
+        fatal "nd-manager is up to date, but the new release of the Netdata Agent does not run. The reason is above." F053F
+      fi
       deferred_warnings
       success_banner
       cleanup
@@ -2947,6 +3024,9 @@ try_static_install() {
     if [ "${static_install_status}" -eq 3 ] && brings_manager "./${archive_name}"; then
       # It has said why, and a local build would not help.
       fatal "This version of Netdata cannot be installed on this system. The reason is above. Nothing was changed." F0539
+    elif brings_manager "./${archive_name}"; then
+      # A local build would replace the files of nd-manager, which can be there already.
+      fatal "The installation of nd-manager is not complete. The reason is above. Solve the problem, then run this script again." F053E
     fi
     warning "Failed to install static build of Netdata on ${SYSARCH} (status ${static_install_status})."
     # Fresh partial installs must not interfere with the source fallback. An

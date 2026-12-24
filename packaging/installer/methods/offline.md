@@ -7,7 +7,7 @@ Netdata supports offline installation of the Agent using our `kickstart.sh` scri
 This method:
 
 - Downloads all required files in advance.
-- Works with static builds only (for now).
+- Installs the static build. From version 3, a system that has the package `netdata` can also get a new release in this way.
 - Does *not* support automatic updates on offline systems.
 
 :::note
@@ -62,7 +62,16 @@ The script creates a directory with all necessary files:
    ├── install.sh          # Installation script
    ├── kickstart.sh        # Original kickstart script
    ├── netdata-*.gz.run    # Netdata static packages for different architectures
+   ├── netdata-release-*.tar  # From version 3: the Agent and its plugins, as a signed release
    └── sha256sums.txt      # Verification hashes
+```
+
+From version 3, `netdata-*.gz.run` contains only `nd-manager`, the program that installs and runs the Agent. The files
+`netdata-release-*.tar` contain the Agent. Each one needs more than 400 MB. To prepare the files for only one processor
+architecture, add its name:
+
+```bash
+sh /tmp/netdata-kickstart.sh --release-channel stable --offline-architecture x86_64 --prepare-offline-install-source ./netdata-offline
 ```
 
 ## Step 2: Transfer to Offline System
@@ -142,3 +151,6 @@ The `install.sh` script accepts the [same parameters](/packaging/installer/metho
 Automatic updates are *disabled* by default for offline installations — since there’s no network connection.
 
 :::
+
+To update, prepare a new directory with the same commands, copy it to the system, and run its `install.sh` again. From version 3,
+`nd-manager` verifies the signature of the release before it installs it, also without a network.

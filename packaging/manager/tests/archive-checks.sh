@@ -884,6 +884,62 @@ case_kickstart-fails() { # booted systemd other
   service restart > /tmp/out 2>&1
   works
 }
+break_service() {
+  case ${init} in
+    systemd)
+      mkdir -p /etc/systemd/system/netdata.service.d
+      printf '[Service]\nExecStartPre=/bin/false\n' > /etc/systemd/system/netdata.service.d/broken.conf
+      systemctl daemon-reload
+      ;;
+    openrc) echo 'rc_need="missing"' >> /etc/conf.d/netdata ;;
+    *) not_tested "no way to break the service before it is there" ;;
+  esac
+}
+case_kickstart-no-build() { # booted systemd other
+  can_kickstart
+  mirror
+  # A release to build from source, which would replace the files of nd-manager.
+  mkdir -p /tmp/source/netdata-v3.0.0
+  printf '#!/bin/sh\ntouch /tmp/built\n' > /tmp/source/netdata-v3.0.0/netdata-installer.sh
+  chmod +x /tmp/source/netdata-v3.0.0/netdata-installer.sh
+  tar -C /tmp/source -czf /mirror/netdata-v3.0.0.tar.gz netdata-v3.0.0
+  (cd /mirror && echo "netdata-v3.0.0.tar.gz $(wc -c < netdata-v3.0.0.tar.gz) $(sha256sum < netdata-v3.0.0.tar.gz | cut -d ' ' -f 1)" >> Manifest)
+  break_service
+  with 1 kickstart --install-type any --offline-install-source /mirror
+  check "it says why" grep "The installation of nd-manager is not complete" /tmp/log
+  check "it does not build the Agent" test ! -e /tmp/built
+  check "nor says that it will" fails grep "falling back to alternative" /tmp/log
+  check "nd-manager stays" test -x /usr/sbin/nd-manager
+}
+case_kickstart-new-claim() { # booted systemd other
+  can_kickstart
+  static_service
+  printf '[global]\n    url = https://app.netdata.cloud\n    token = old\n' > /opt/netdata/etc/netdata/claim.conf
+  printf "INSTALL_TYPE='kickstart-static'\nPREBUILT_ARCH='x86_64'\n" > /opt/netdata/etc/netdata/.install-type
+  # The Agent that still runs gets it too.
+  printf '#!/bin/sh\necho "$*" >> /tmp/told\n' > /opt/netdata/bin/netdatacli
+  chmod +x /opt/netdata/bin/netdatacli
+  mirror
+  connect_later &
+  with 0 kickstart --reinstall --offline-install-source /mirror --claim-token new --claim-rooms a-room
+  within 120 test ! -e "${before}"
+  report "the migration ends" $?
+  claimed_with new
+  same "the Agent of before knows it" reload-claiming-state "$(cat /tmp/told)"
+  same "it has room and address" 2 "$(grep -c 'rooms = a-room\|url = https' /etc/netdata/claim.conf)"
+}
+case_kickstart-uninstall-refused() { # booted systemd other
+  can_kickstart
+  static_service
+  # As with a DEM runtime that is in use.
+  printf '#!/bin/sh\nexit 3\n' > /opt/netdata/usr/libexec/netdata/netdata-uninstaller.sh
+  chmod +x /opt/netdata/usr/libexec/netdata/netdata-uninstaller.sh
+  with 0 run_archive new
+  within 20 static_alive
+  with 1 kickstart --uninstall
+  check "the Agent that is left has its user" grep -q '^netdata:' /etc/passwd
+  check "and its files" test -x /opt/netdata/bin/netdata
+}
 case_kickstart-stopped() { # booted systemd other
   can_kickstart
   mirror
