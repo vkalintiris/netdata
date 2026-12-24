@@ -59,7 +59,7 @@ modules:
           description: |
             - Netdata counts the jobs that exist at the time of a collection. It does not count a job that starts and ends between two collections.
             - Stopped jobs are not in the charts.
-            - On systems with systemd, CUPS can stop when it has no work, and start again when a program needs it. Netdata lets it stop: when there are no jobs, it sometimes waits up to 85 seconds before it asks again. Then a new job can appear late in the charts, and a short job can be missed. While CUPS is stopped, the charts continue with the last values.
+            - On systems with systemd, CUPS can stop when it has no work, and start again when a program needs it. Netdata lets it stop: when there are no jobs, it sometimes waits up to 110 seconds before it asks again. Then a new job can appear late in the charts, and a short job can be missed. While CUPS is stopped, the charts continue with the last values.
         performance_impact:
           description: |
             The impact is very low. At each collection, Netdata sends two requests over one connection. It does not keep the connection open. It does not start CUPS again when CUPS stopped because it had no work.
@@ -136,7 +136,7 @@ modules:
               required: false
               group: TLS
               detailed_description: |
-                The TLS options apply only to `https://`. CUPS makes its own certificate by default, and Netdata does not trust such a certificate. If you do not want to skip the verification, use this certificate as `tls_ca`. It is in `/etc/cups/ssl` on the CUPS server.
+                The TLS options apply only to `https://`. CUPS makes its own certificate by default, and Netdata does not trust such a certificate. If you do not want to skip the verification, use this certificate as `tls_ca`. It is in `/etc/cups/ssl` on the CUPS server. The host name in `url` must be the one in the certificate.
             - name: tls_ca
               description: Path to a CA bundle used to verify the server certificate. Leave empty to use the system trust store.
               default_value: ""
@@ -198,7 +198,25 @@ modules:
                     tls_skip_verify: yes
     troubleshooting:
       errors:
-        list: []
+        list:
+          - error: "the package netdata-plugin-cups has a plugin that monitors the local CUPS server. Remove the package, or set 'url'"
+            cause: "The plugin of version 2 monitors the CUPS server of this host. A second job for it would collect the same metrics twice."
+            fix: "Keep the plugin, and remove your job. Or remove the package `netdata-plugin-cups`, and restart Netdata."
+          - error: "http://localhost:631: get the printers: dial tcp [::1]:631: connect: connection refused"
+            cause: "Netdata found no socket of CUPS, and no program listens on port 631."
+            fix: "Start CUPS, for example with `sudo systemctl enable --now cups.socket cups.service`. If Netdata runs in a container, mount `/run/cups`. If the CUPS server is on another host, set `url`."
+          - error: "http://print.example.com:631: get the printers: the server answered with the HTTP status 403"
+            cause: "CUPS does not accept requests from the address of the Netdata host."
+            fix: "Allow this address in the section `<Location />` of `/etc/cups/cupsd.conf` on the CUPS server."
+          - error: "http://print.example.com:631: get the printers: the server answered with the HTTP status 400"
+            cause: "CUPS does not know the host name in `url`. It accepts only its own name and its addresses."
+            fix: "Use the name or the IP address of the server. Or add the line `ServerAlias print.example.com` to `/etc/cups/cupsd.conf` on the CUPS server, and restart CUPS."
+          - error: "http://print.example.com:631: get the printers: the server accepts only encrypted connections: use 'https://' in 'url'"
+            cause: "The CUPS server has the setting `Encryption Required`."
+            fix: "Start `url` with `https://`."
+          - error: "https://print.example.com:631: get the printers: tls: failed to verify certificate: x509: certificate signed by unknown authority"
+            cause: "CUPS made its own certificate."
+            fix: "Copy the certificate from `/etc/cups/ssl` on the CUPS server to the Netdata host, and set its path in `tls_ca`. Or set `tls_skip_verify: yes`."
     metrics:
       folding:
         title: Metrics

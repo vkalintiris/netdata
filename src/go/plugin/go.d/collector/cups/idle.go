@@ -10,8 +10,9 @@ import "time"
 //
 // While cupsd sleeps, the last answer stays true: only cupsd changes its queues, and it does not exit with active jobs.
 const (
-	// quietTime is long enough for an idle cupsd to exit.
-	quietTime = 75 * time.Second
+	// quietTime is long enough for an idle cupsd to exit. After a change or a job, it first waits 30 seconds to write
+	// its state, and IdleExitTimeout begins after that.
+	quietTime = 100 * time.Second
 	// stayTime is how long a cupsd that did not exit in the quiet time gets requests in each cycle.
 	stayTime = time.Hour
 )

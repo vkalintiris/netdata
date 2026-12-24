@@ -46,7 +46,7 @@ func TestIdleServer(t *testing.T) {
 
 	t.Run("exits when idle", func(t *testing.T) {
 		asked := askedAt(24*time.Hour, socket, func(second, lastRequest int) scheduler {
-			if second-lastRequest > 60 || second > 100 {
+			if second-lastRequest > 91 || second > 100 {
 				return scheduler{}
 			}
 			return onDemand
@@ -71,12 +71,12 @@ func TestIdleServer(t *testing.T) {
 	})
 	t.Run("stays although it is idle", func(t *testing.T) {
 		asked := askedAt(2*time.Hour, socket, func(int, int) scheduler { return onDemand })
-		assert.Equal(t, []int{0, 80, 90, 100}, asked[:4])
+		assert.Equal(t, []int{0, 100, 110, 120}, asked[:4])
 		pauses := 0
 		for i := 1; i < len(asked); i++ {
 			if asked[i]-asked[i-1] > 10 {
 				pauses++
-				assert.LessOrEqual(t, asked[i]-asked[i-1], 80)
+				assert.LessOrEqual(t, asked[i]-asked[i-1], 100)
 			}
 		}
 		assert.Equal(t, 2, pauses, "one at the start, and one each hour")
