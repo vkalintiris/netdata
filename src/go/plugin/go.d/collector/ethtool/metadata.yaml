@@ -178,8 +178,8 @@ modules:
             cause: "The name contains a character that `ndsudo` does not pass on: it accepts letters, digits, and `-`, `_`, `.`, `/`, `,`, `:`, `=`. For a VLAN, `ip link` shows `name@parent`, where only `name` is the interface name."
             fix: Correct the name in `optical_interfaces`. The collector cannot monitor an interface whose actual name contains another character, such as `@` or `+`.
           - error: "interface \"`iface`\": RunNDSudo: `ndsudo` ethtool-module-info --devname `iface`: exit status 7 (stderr: ndsudo: failed to acquire root privileges (is the binary setuid-root?): `error`) (not read again until the job restarts)"
-            cause: "`ndsudo` could not switch to root: its setuid permission was lost, or the Netdata service runs with `NoNewPrivileges` enabled."
-            fix: Reinstall Netdata to restore the permissions of `ndsudo`, and do not enable `NoNewPrivileges` for the Netdata service.
+            cause: "`ndsudo` could not switch to root: below version 3 its setuid permission was lost, or the Netdata service runs with `NoNewPrivileges` enabled."
+            fix: "Do not enable `NoNewPrivileges` for the Netdata service. Below version 3, reinstall Netdata to restore the permissions of `ndsudo`. From version 3 on, on Linux, `nd-manager` starts `ndsudo`, and the log of the service shows why it cannot."
           - error: "interface \"`iface`\": RunNDSudo: `ndsudo` ethtool-module-info --devname `iface`: context deadline exceeded (stderr: ) (not read again until the job restarts)"
             cause: "`ethtool` did not finish within `timeout`. Some network adapters read module EEPROMs slowly, and an overloaded host slows every command."
             fix: Run `time sudo ethtool -m` with the interface name to see how long it takes, set `timeout` to a higher value, and restart the job.

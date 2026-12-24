@@ -109,8 +109,12 @@ sudo nd-manager rollback
 
 If a new release does not start correctly, `nd-manager` returns to the release that ran before.
 
-To turn off automatic updates, set `updates: package` in `/etc/netdata-manager/config.yaml`. Then the Agent changes only
-together with the package. For all settings, see the
+To turn off automatic updates, do these two steps:
+
+1. Set `updates: package` in `/etc/netdata-manager/config.yaml`. Then the Agent changes only together with the package.
+2. Turn off the daily job, which updates the package: `sudo /usr/libexec/netdata/netdata-updater.sh --disable-auto-updates`.
+
+For all settings, see the
 [page about nd-manager](/docs/netdata-agent/nd-manager.md#settings).
 
 :::note
@@ -188,6 +192,15 @@ For detailed instructions, see [Update your Netdata Docker container](/packaging
 </details>
 
 ## Additional Configuration
+
+:::note
+
+This section is for versions below 3. From version 3 on, on Linux, `NETDATA_ARTIFACT_URL_PREFIX` is only for the archive that contains
+`nd-manager`. Its directory must also contain `Manifest.sig`, and there is no other source if it fails. `NETDATA_BASE_URL` and the
+channel `preview` have no effect on updates. For a mirror of the Agent, set
+[`download.sources`](/docs/netdata-agent/nd-manager.md#settings).
+
+:::
 
 Source and static installations download updates from `https://artifacts.netdata.cloud/<channel>/latest`,
 where `<channel>` is `stable`, `preview`, or `nightly`. The updater uses `Version` to check the available version and

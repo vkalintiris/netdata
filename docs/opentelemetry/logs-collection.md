@@ -10,7 +10,7 @@ On Linux, the Agent can run the Collector for you. The `otelcol.plugin` manager 
 
 ### Install the plugin
 
-From version 3 on, each installation on Linux has the plugin, and there is no package to install.
+From version 3 on, on Linux, there is no package to install. New installations have the plugin. If `otelcol` is not in the line `Components` of `nd-manager status`, run `sudo nd-manager add otelcol`.
 
 Below version 3, the native package `netdata-plugin-otelcol` contains the manager and the worker. The `netdata` DEB and RPM packages recommend it, so package managers install it by default. Install it explicitly if your package manager skips recommended packages, or if it did not add the package when it upgraded an existing installation:
 

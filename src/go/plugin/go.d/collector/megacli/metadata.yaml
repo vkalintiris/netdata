@@ -139,8 +139,8 @@ modules:
             fix: Install MegaCLI in one of the directories listed in Prerequisites, or add its directory to the system `PATH`, then restart Netdata.
           - error: "query adapters and physical drives: RunNDSudo: `ndsudo` megacli-disk-info: exit status 7 (stderr: ndsudo: failed to acquire root privileges (is the binary setuid-root?): `error`)"
             when: On Linux or BSD.
-            cause: "`ndsudo` could not switch to root: its setuid permission was lost, or the Netdata service runs with `NoNewPrivileges` enabled."
-            fix: Reinstall Netdata to restore the permissions of `ndsudo`, and do not enable `NoNewPrivileges` for the Netdata service.
+            cause: "`ndsudo` could not switch to root: below version 3 its setuid permission was lost, or the Netdata service runs with `NoNewPrivileges` enabled."
+            fix: "Do not enable `NoNewPrivileges` for the Netdata service. Below version 3, reinstall Netdata to restore the permissions of `ndsudo`. From version 3 on, on Linux, `nd-manager` starts `ndsudo`, and the log of the service shows why it cannot."
           - error: "query adapters and physical drives: RunNDSudo: `ndsudo` megacli-disk-info: context deadline exceeded (stderr: `message`)"
             when: On Linux or BSD. On Windows, the message has the MegaCLI command instead of `RunNDSudo`.
             cause: MegaCLI did not answer within `timeout`. Adapters with many drives, busy adapters, and failing drives can make it slow.

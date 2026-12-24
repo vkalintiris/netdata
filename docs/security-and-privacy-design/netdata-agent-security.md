@@ -140,7 +140,7 @@ These connections occur at install or update time, not as continuous Agent runti
 
 From version 3 on, the package or the archive contains only `nd-manager`. `nd-manager` downloads the Agent as a signed release from a container registry, and looks for a new release approximately one time each day. It installs only releases with a valid signature of Netdata.
 
-Disable automatic updates with the `--no-updates` flag at install time, or by disabling the updater on an existing install. From version 3 on, set `updates: false` in `/etc/netdata-manager/config.yaml` on an existing install (see [when updates are installed](/docs/netdata-agent/nd-manager.md#when-updates-are-installed)). For a fully disconnected deployment, see [Install Netdata on Offline Systems](/packaging/installer/methods/offline.md).
+Disable automatic updates with the `--no-updates` flag at install time, or by disabling the updater on an existing install. From version 3 on, do both on an existing install: disable the updater, which updates the package, and set `updates: false` in `/etc/netdata-manager/config.yaml`, so that `nd-manager` does not look for releases (see [when updates are installed](/docs/netdata-agent/nd-manager.md#when-updates-are-installed)). For a fully disconnected deployment, see [Install Netdata on Offline Systems](/packaging/installer/methods/offline.md).
 
 ### Fully autonomous operation
 

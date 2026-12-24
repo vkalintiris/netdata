@@ -244,13 +244,15 @@ updates_are() { # on | off
 }
 
 only_new_packages() { # VERSION
-  local wrong
+  local wrong command
   same "the package has the new version" "$1" "$(version_of netdata)"
   # netdata-user can stay: it only has a file for systemd-sysusers, and the way back needs it.
   wrong=$(packages | grep -v " $1\$" | grep -v '^config-files\| netdata-user ' | tr '\n' ' ')
   [ ${format} = deb ] || wrong=$(packages | grep -v '^installed netdata [^ ]*$' | tr '\n' ' ')
   same "no old package is installed" "" "${wrong}"
-  same "nd-mcp is that of the active release" "${state}/store/current/usr/sbin/nd-mcp" "$(readlink /usr/sbin/nd-mcp)"
+  for command in nd-mcp topology-ip-intel-downloader; do
+    same "${command} is that of the active release" "${state}/store/current/usr/sbin/${command}" "$(readlink "/usr/sbin/${command}")"
+  done
   if [ ${format} = deb ]; then same "dpkg has no complaints" "" "$(dpkg --audit)"; fi
 }
 
@@ -934,7 +936,7 @@ case_back() { # old deb rpm
   report "the old Agent runs" $? "$(program)"
   same "it is the old program" netdata "$(program)"
   same "it starts with the system" enabled "$(enabled)"
-  same "nd-mcp is no link any more" "" "$(readlink /usr/sbin/nd-mcp)"
+  same "its commands are no links any more" "" "$(readlink /usr/sbin/nd-mcp /usr/sbin/topology-ip-intel-downloader)"
   check "it is a program" test -x /usr/sbin/nd-mcp
   check "nothing is pending" migrated
   if [ "${1:-}" != early ]; then
@@ -964,7 +966,7 @@ case_remove() { # old deb rpm
   get remove
   cp /tmp/log /tmp/log.remove
   same "it is gone" "" "$(version_of netdata)"
-  same "nd-mcp too" "" "$(readlink /usr/sbin/nd-mcp)"
+  same "its commands too" "" "$(readlink /usr/sbin/nd-mcp /usr/sbin/topology-ip-intel-downloader)"
   same "nothing runs" "" "$(all_running)"
   check "the store is deleted" test ! -e "${state}"
   check "the user hears of it" grep "deleted the downloaded releases" /tmp/log.remove

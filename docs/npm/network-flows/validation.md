@@ -86,7 +86,7 @@ Files older than ~60 days are likely stale. Refresh:
 sudo /usr/sbin/topology-ip-intel-downloader
 ```
 
-From version 3 on, the program is in `/var/lib/netdata-manager/store/current/usr/sbin/`, and the databases of Netdata are in
+From version 3 on, the databases of Netdata are in
 `/var/lib/netdata-manager/store/current/usr/share/netdata/topology-ip-intel/`.
 
 Packaged 32-bit installs do not include `topology-ip-intel-downloader`; use the packaged stock MMDB payload there, or refresh the cache from a system that includes the downloader.

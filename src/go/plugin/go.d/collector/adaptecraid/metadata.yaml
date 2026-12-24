@@ -128,8 +128,8 @@ modules:
             fix: Install `arcconf` in one of those directories, or add its directory to the system `PATH`. Then restart Netdata.
           - error: "read logical devices: RunNDSudo: `ndsudo` arcconf-ld-info: exit status 7 (stderr: ndsudo: failed to acquire root privileges (is the binary setuid-root?): `error`)"
             when: Linux and BSD.
-            cause: "`ndsudo` could not switch to root: its setuid permission was lost, or the Netdata service runs with `NoNewPrivileges` enabled."
-            fix: Reinstall Netdata to restore the permissions of `ndsudo`, and do not enable `NoNewPrivileges` for the Netdata service.
+            cause: "`ndsudo` could not switch to root: below version 3 its setuid permission was lost, or the Netdata service runs with `NoNewPrivileges` enabled."
+            fix: "Do not enable `NoNewPrivileges` for the Netdata service. Below version 3, reinstall Netdata to restore the permissions of `ndsudo`. From version 3 on, on Linux, `nd-manager` starts `ndsudo`, and the log of the service shows why it cannot."
           - error: "read logical devices: RunNDSudo: `ndsudo` arcconf-ld-info: exit status 6 (stderr: )"
             when: Linux and BSD.
             cause: "`arcconf` found no controller with ID `1`: the host has no supported controller, or its driver is not loaded."

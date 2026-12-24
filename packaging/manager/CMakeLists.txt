@@ -152,8 +152,9 @@ add(PROGRAMS ${REPO}/packaging/installer/netdata-uninstaller.sh DESTINATION usr/
 # The other commands of earlier packages are those of the active release.
 set(COMMANDS log2journal nd-run netdata-claim.sh netdata-support-bundle netdatacli systemd-cat-native)
 if(NOT FORMAT STREQUAL "DEB")
-  # In DEBs it was a file of netdata-plugin-go, and dpkg could not go back to that if this package had it. postinst makes it.
-  list(APPEND COMMANDS nd-mcp)
+  # In DEBs these were files of plugin packages, and dpkg could not go back to those if this package had them. postinst
+  # makes them.
+  list(APPEND COMMANDS nd-mcp topology-ip-intel-downloader)
 endif()
 foreach(command IN LISTS COMMANDS)
   file(CREATE_LINK /var/lib/netdata-manager/store/current/usr/sbin/${command} ${GENERATED}/${command} SYMBOLIC)

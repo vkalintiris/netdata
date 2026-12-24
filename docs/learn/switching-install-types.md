@@ -58,7 +58,7 @@ You must exclude the `.environment` and `.install-type` files from your backup. 
 <summary><strong>For Static Builds</strong></summary><br/>
 
 When backing up configuration and data for static builds, you should back up these directories. From version 3 on, use the
-directories for native packages instead.
+directories for native packages instead, and also back up `/etc/netdata-manager`.
 
 - `/opt/netdata/etc/netdata` (excluding `/opt/netdata/etc/netdata/.environment` and `/opt/netdata/etc/netdata/.install-type`)
 - `/opt/netdata/var/cache/netdata`
@@ -181,10 +181,15 @@ channel: nightly
 ```
 
 Then run `sudo nd-manager update`. After a change from `nightly` to `stable`, the active release stays until there is a stable
-release that is newer. For more, see [Channels](/docs/netdata-agent/nd-manager.md#channels).
+release that is newer. Until then, this command ends with exit code 3. For more, see [Channels](/docs/netdata-agent/nd-manager.md#channels).
 
-The steps below are for versions below 3. From version 3 on, they change only the channel of the package or archive that contains
-`nd-manager`. The Agent follows that channel, unless you set `channel`.
+:::warning
+
+The steps below are for versions below 3. Do not use them from version 3 on. To remove the package deletes the installed releases and
+your choice of components, and the next Agent can be older than the format of its databases. To change the channel of the package too,
+install the package of the other repository, and then update the package `netdata`. Do not remove `netdata`.
+
+:::
 
 ### Static Builds and Local Builds
 

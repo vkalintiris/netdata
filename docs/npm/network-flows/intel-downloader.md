@@ -71,8 +71,8 @@ The downloader reads YAML config from the first existing file in this order:
 1. `/etc/netdata/topology-ip-intel.yaml` (operator overrides)
 2. `/usr/lib/netdata/conf.d/topology-ip-intel.yaml` (stock, shipped by the package)
 
-From version 3 on, the stock file is `/var/lib/netdata-manager/store/current/usr/lib/netdata/conf.d/topology-ip-intel.yaml`,
-and the program is `/var/lib/netdata-manager/store/current/usr/sbin/topology-ip-intel-downloader`.
+From version 3 on, the stock file is `/var/lib/netdata-manager/store/current/usr/lib/netdata/conf.d/topology-ip-intel.yaml`.
+The program keeps its path, and belongs to the component `netflow` of [`nd-manager`](/docs/netdata-agent/nd-manager.md#components).
 
 If neither exists, the built-in defaults are used. Pass `--config /path/to/file.yaml` to force a specific path.
 

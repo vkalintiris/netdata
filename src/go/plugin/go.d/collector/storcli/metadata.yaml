@@ -153,8 +153,8 @@ modules:
             fix: Install StorCLI in one of the directories listed in Prerequisites, or add its directory to the system `PATH`, then restart Netdata.
           - error: "query controllers: RunNDSudo: `ndsudo` storcli-controllers-info: exit status 7 (stderr: ndsudo: failed to acquire root privileges (is the binary setuid-root?): `error`)"
             when: On Linux or BSD.
-            cause: "`ndsudo` could not switch to root: its setuid permission was lost, or the Netdata service runs with `NoNewPrivileges` enabled."
-            fix: Reinstall Netdata to restore the permissions of `ndsudo`, and do not enable `NoNewPrivileges` for the Netdata service.
+            cause: "`ndsudo` could not switch to root: below version 3 its setuid permission was lost, or the Netdata service runs with `NoNewPrivileges` enabled."
+            fix: "Do not enable `NoNewPrivileges` for the Netdata service. Below version 3, reinstall Netdata to restore the permissions of `ndsudo`. From version 3 on, on Linux, `nd-manager` starts `ndsudo`, and the log of the service shows why it cannot."
           - error: "query controllers: RunNDSudo: `ndsudo` storcli-controllers-info: context deadline exceeded (stderr: `message`)"
             when: The message starts with `query physical drives` if the query of the drives is the slow one. On Windows, it has the StorCLI command instead of `RunNDSudo`.
             cause: StorCLI did not answer within `timeout`. Controllers with many drives, busy controllers, and failing drives can make it slow.

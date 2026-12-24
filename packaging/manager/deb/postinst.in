@@ -2,8 +2,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 @COMMON@
-mcp=/usr/sbin/nd-mcp
-
 # Whether the administrator lets packages start and stop services. Images of containers often forbid it.
 allowed() { # UNIT ACTION
   [ ! -x /usr/sbin/policy-rc.d ] || /usr/sbin/policy-rc.d "$@"
@@ -67,8 +65,10 @@ case "$1" in
     # Not in preinst: if the installation is given up, dpkg puts back only what it has replaced.
     drop_other_units
     install_init_script || true
-    # No file of the package: earlier it was one of netdata-plugin-go, and dpkg could not go back to that.
-    [ -e "${mcp}" ] || [ -L "${mcp}" ] || ln -s "/var/lib/netdata-manager/store/current${mcp}" "${mcp}" || true
+    # No files of the package: earlier they were in plugin packages, and dpkg could not go back to those.
+    for command in /usr/sbin/nd-mcp /usr/sbin/topology-ip-intel-downloader; do
+      [ -e "${command}" ] || [ -L "${command}" ] || ln -s "/var/lib/netdata-manager/store/current${command}" "${command}" || true
+    done
     with_systemd "$2" || true
     ;;
   # The removal was given up, after the service was stopped.

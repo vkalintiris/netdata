@@ -180,8 +180,8 @@ modules:
             fix: |
               Set `device` to the filter only, without the `-d` option: for example `pci:vendor=8086,device=56A0,card=0`.
           - error: "intel_gpu_top exited: exit status 7"
-            cause: "`ndsudo` could not switch to root: its setuid permission was lost, or the Netdata service runs with `NoNewPrivileges` enabled."
-            fix: Reinstall Netdata to restore the permissions of `ndsudo`, and do not enable `NoNewPrivileges` for the Netdata service.
+            cause: "`ndsudo` could not switch to root: below version 3 its setuid permission was lost, or the Netdata service runs with `NoNewPrivileges` enabled."
+            fix: "Do not enable `NoNewPrivileges` for the Netdata service. Below version 3, reinstall Netdata to restore the permissions of `ndsudo`. From version 3 on, on Linux, `nd-manager` starts `ndsudo`, and the log of the service shows why it cannot."
           - error: "start intel_gpu_top: `error`"
             cause: Netdata could not start `ndsudo`, its helper for privileged commands.
             fix: |

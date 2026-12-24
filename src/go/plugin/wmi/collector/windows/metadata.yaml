@@ -151,7 +151,7 @@ modules:
               sudo zypper install netdata-plugin-wmi # openSUSE
               ```
 
-              From version 3 on, each installation on Linux has the plugin, there is no such package, and no `setcap` is necessary.
+              From version 3 on, on Linux, there is no such package, and no `setcap` is necessary. New installations have the plugin. If `wmi` is not in the line `Components` of `nd-manager status`, run `sudo nd-manager add wmi`.
 
               Installation gives `wmi.plugin` the `CAP_NET_RAW` capability, which ping needs. When it cannot, for example because the `setcap` tool is missing, it prints a warning and the plugin collects without ping charts (see `ICMP ping disabled` under Troubleshooting).
 

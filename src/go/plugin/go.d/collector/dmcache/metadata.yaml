@@ -140,8 +140,8 @@ modules:
             cause: The container does not have the `SYS_ADMIN` capability, which device-mapper requires.
             fix: Add `--cap-add SYS_ADMIN` (`cap_add` in Docker Compose), as the recommended `docker run` command does, and recreate the container.
           - error: "dmsetup cache status: RunNDSudo: `ndsudo` dmsetup-status-cache: exit status 7 (stderr: ndsudo: failed to acquire root privileges (is the binary setuid-root?): `error`)"
-            cause: "`ndsudo` could not switch to root: its setuid permission was lost, or the Netdata service runs with `NoNewPrivileges` enabled."
-            fix: Reinstall Netdata to restore the permissions of `ndsudo`, and do not enable `NoNewPrivileges` for the Netdata service.
+            cause: "`ndsudo` could not switch to root: below version 3 its setuid permission was lost, or the Netdata service runs with `NoNewPrivileges` enabled."
+            fix: "Do not enable `NoNewPrivileges` for the Netdata service. Below version 3, reinstall Netdata to restore the permissions of `ndsudo`. From version 3 on, on Linux, `nd-manager` starts `ndsudo`, and the log of the service shows why it cannot."
           - error: "dmsetup cache status: RunNDSudo: `ndsudo` dmsetup-status-cache: context deadline exceeded (stderr: )"
             cause: "`dmsetup` did not finish within `timeout`, for example because the host is overloaded."
             fix: |

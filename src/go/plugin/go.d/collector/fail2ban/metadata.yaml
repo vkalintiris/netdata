@@ -177,8 +177,8 @@ modules:
             fix: |
               Check that Fail2ban answers with `sudo fail2ban-client ping`, and restart it if it does not. If the command still runs, find it with `pgrep -a fail2ban-client` and run `sudo kill` with its process ID.
           - error: "list jails: RunNDSudo: `ndsudo` fail2ban-client-status: exit status 7 (stderr: ndsudo: failed to acquire root privileges (is the binary setuid-root?): `error`)"
-            cause: "`ndsudo` could not switch to root: its setuid permission was lost, or the Netdata service runs with `NoNewPrivileges` enabled."
-            fix: Reinstall Netdata to restore the permissions of `ndsudo`, and do not enable `NoNewPrivileges` for the Netdata service.
+            cause: "`ndsudo` could not switch to root: below version 3 its setuid permission was lost, or the Netdata service runs with `NoNewPrivileges` enabled."
+            fix: "Do not enable `NoNewPrivileges` for the Netdata service. Below version 3, reinstall Netdata to restore the permissions of `ndsudo`. From version 3 on, on Linux, `nd-manager` starts `ndsudo`, and the log of the service shows why it cannot."
     metrics:
       folding:
         title: Metrics

@@ -58,7 +58,7 @@ Agent's own collection plugins.
 
 - **The plugin on every member.** On most distributions the native packages install `netdata-plugin-ha` with
   `netdata`. Where it is missing, install it (`sudo apt install netdata-plugin-ha` or
-  `sudo dnf install netdata-plugin-ha`). From version 3 on, each installation on Linux has it, without such a package. The static, Docker and Windows installers include it.
+  `sudo dnf install netdata-plugin-ha`). From version 3 on, on Linux, there is no such package. New installations have the plugin. If `ha` is not in the line `Components` of `nd-manager status`, run `sudo nd-manager add ha`. The static, Docker and Windows installers include it.
 - **The same Netdata build on every member.**
 - **The same jobs on every member.** Netdata does not distribute configuration between members. Every member that
   should be able to collect a shared target needs the same job, with the same identifying values (see

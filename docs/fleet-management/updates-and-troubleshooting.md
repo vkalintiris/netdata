@@ -20,7 +20,9 @@ Use your image pipeline as the update authority for both Netdata and its configu
 sudo /opt/netdata/usr/libexec/netdata/netdata-updater.sh --disable-auto-updates
 ```
 
-From version 3 on, set `updates: package` or `updates: false` in `/etc/netdata-manager/config.yaml` instead. See
+From version 3 on, run `sudo /usr/libexec/netdata/netdata-updater.sh --disable-auto-updates`, and also set `updates: package` in
+`/etc/netdata-manager/config.yaml`. Then the Agent changes only when your pipeline changes the package. Do not use `updates: false` in
+an image without an Agent: `nd-manager` then downloads none until you run `sudo nd-manager update`. See
 [when updates are installed](/docs/netdata-agent/nd-manager.md#when-updates-are-installed).
 
 Include existing schedules when migrating devices already in service. See [updater controls](../../packaging/installer/UPDATE.md) for scheduler and installation-specific settings.

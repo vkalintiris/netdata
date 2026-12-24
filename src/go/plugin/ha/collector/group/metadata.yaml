@@ -82,7 +82,7 @@ modules:
         list:
           - title: Install the plugin on every member
             description: |
-              On most distributions the native packages install `netdata-plugin-ha` with `netdata`. Where it is missing, install it on every member, for example `sudo apt install netdata-plugin-ha` or `sudo dnf install netdata-plugin-ha`. From version 3 on, each installation on Linux has the plugin, and there is no such package. The static, Docker and Windows installers include the plugin.
+              On most distributions the native packages install `netdata-plugin-ha` with `netdata`. Where it is missing, install it on every member, for example `sudo apt install netdata-plugin-ha` or `sudo dnf install netdata-plugin-ha`. From version 3 on, on Linux, there is no such package. New installations have the plugin. If `ha` is not in the line `Components` of `nd-manager status`, run `sudo nd-manager add ha`. The static, Docker and Windows installers include the plugin.
 
               Every member needs the same Netdata build.
           - title: Generate the group key

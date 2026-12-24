@@ -23,6 +23,7 @@ When planning a Netdata Agent backup, it's essential to recognize the types of d
 | Data type           | Description                                          | Location                                                        |
 |---------------------|------------------------------------------------------|-----------------------------------------------------------------|
 | Agent configuration | Files controlling configuration of the Netdata Agent | [config directory](/docs/netdata-agent/configuration/README.md) |
+| Settings of `nd-manager` | From version 3 on, on Linux: updates, components, user and mirrors | /etc/netdata-manager |
 | Metrics             | Database files                                       | /var/cache/netdata                                              |
 | Identity            | Claim token, API key and some other files            | /var/lib/netdata                                                |
 

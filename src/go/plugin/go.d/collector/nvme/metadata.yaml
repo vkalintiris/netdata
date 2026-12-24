@@ -119,8 +119,8 @@ modules:
             cause: "`ndsudo` did not find the `nvme` command in its fixed search path (`/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, `/usr/local/sbin`): `nvme-cli` is not installed, or is installed elsewhere."
             fix: Install `nvme-cli` with your distribution's package manager, as described in Prerequisites.
           - error: "exec nvme list: RunNDSudo: `ndsudo` nvme-list: exit status 7 (stderr: ndsudo: failed to acquire root privileges (is the binary setuid-root?): `error`)"
-            cause: "`ndsudo` could not switch to root: its setuid permission was lost, or the Netdata service runs with `NoNewPrivileges` enabled."
-            fix: Reinstall Netdata to restore the permissions of `ndsudo`, and do not enable `NoNewPrivileges` for the Netdata service.
+            cause: "`ndsudo` could not switch to root: below version 3 its setuid permission was lost, or the Netdata service runs with `NoNewPrivileges` enabled."
+            fix: "Do not enable `NoNewPrivileges` for the Netdata service. Below version 3, reinstall Netdata to restore the permissions of `ndsudo`. From version 3 on, on Linux, `nd-manager` starts `ndsudo`, and the log of the service shows why it cannot."
           - error: no NVMe devices found
             cause: "`nvme list` reports no NVMe devices when the job starts: the host has none, or the Agent runs in a container without access to them."
             fix: Run `sudo nvme list` on the host to see what it reports. For a containerized Agent, map the devices as described in Prerequisites.

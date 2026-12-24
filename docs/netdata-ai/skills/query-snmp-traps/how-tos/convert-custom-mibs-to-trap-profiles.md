@@ -26,11 +26,16 @@ OpenAI-compatible endpoint and also requires that operation to be requested.
    mkdir -p .local/audits/query-snmp-traps
    TRAP_QUERY_DIR="$(mktemp -d .local/audits/query-snmp-traps/query.XXXXXX)"
 
-   SNMP_TRAP_PROFILE_GEN="${SNMP_TRAP_PROFILE_GEN:-/usr/libexec/netdata/plugins.d/snmp-trap-profile-gen}"
+   # The first path is that of version 3 and later on Linux.
+   for path in /var/lib/netdata-manager/store/current/usr/libexec /usr/libexec; do
+     path="$path/netdata/plugins.d/snmp-trap-profile-gen"
+     if test -x "$path"; then break; fi
+   done
+   SNMP_TRAP_PROFILE_GEN="${SNMP_TRAP_PROFILE_GEN:-$path}"
 
    if ! test -x "$SNMP_TRAP_PROFILE_GEN"; then
      echo "snmp-trap-profile-gen not found at $SNMP_TRAP_PROFILE_GEN" >&2
-     echo "Install or upgrade the Netdata go.d plugin package first." >&2
+     echo "Install or upgrade the Netdata go.d plugin package first. From version 3 on: sudo nd-manager add go" >&2
      exit 1
    fi
    ```

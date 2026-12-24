@@ -7,7 +7,7 @@ administrators of these systems.
 
 Versions below 3 do not have `nd-manager`. macOS, FreeBSD and Windows do not have it in any version. There is no version 3 for
 ARMv6 (`armv6l`) and 32-bit x86 (`i386`): these systems stay on version 2. In a container image, a new image is the update, and
-`nd-manager` refuses the commands that change the installation.
+the commands of `nd-manager` do not work there.
 
 :::
 
@@ -19,7 +19,7 @@ these tasks:
 - It downloads the Agent and its plugins as one release, and verifies the signature of the release.
 - It runs as the service `netdata`, and starts the Agent as the user `netdata`.
 - It starts the plugins that need privileges, and gives each one only the privileges in its
-  [list](/src/collectors/README.md#privileges). This list is a part of `nd-manager`, and you cannot change it.
+  [list](/src/collectors/README.md#privileges). This list is a part of each signed release, and you cannot change it.
 - It looks for new releases, installs them, and returns to the release before if a new one fails.
 
 No file of Netdata is setuid or has file capabilities. The Agent never runs as root.
@@ -87,6 +87,7 @@ Each user can run this command. All other commands need root. The output shows o
 | `Waiting` | Why `nd-manager` does not install the newest release now, and what you can do |
 | `Package` | The version of `nd-manager` |
 | `Migration`, `The way back` | The state of an [upgrade from version 2](#upgrade-from-version-2) |
+| `Not in use` | Another installation of version 2, which `nd-manager` does not take over |
 | `Problem` | What is wrong, and what you can do |
 
 For scripts, use `nd-manager status --json`.
@@ -121,9 +122,9 @@ sudo nd-manager update --accept-major
 | Setting in `/etc/netdata-manager/config.yaml` | Effect |
 |:------------------------------------|:-------|
 | `updates: true` | `nd-manager` installs each new release. This is the default |
-| `updates: package` | The Agent always has the version of the package `netdata`. Use this if your package manager or your repository decides about versions |
+| `updates: package` | The Agent gets the version of the package `netdata`. If the Agent is already newer, it stays until the package has a newer version. Use this if your package manager or your repository decides about versions |
 | `updates: false` | Only the command `nd-manager update` installs a release |
-| `window` | Automatic updates are installed only on these days, and in these hours |
+| `window` | `nd-manager` looks for releases and installs them only on these days, and in these hours |
 
 With `updates: package`, `nd-manager` also installs a new major version, if it is the version of the package.
 
@@ -133,7 +134,8 @@ The channel is `stable` or `nightly`. The default is the channel of the installe
 `/etc/netdata-manager/config.yaml`, then run `sudo nd-manager update`.
 
 `nd-manager` never installs an older version as an update. After a change from `nightly` to `stable`, the active nightly release
-stays until there is a stable release that is newer.
+stays until there is a stable release that is newer. Until then, `nd-manager update` ends with exit code 3, and `Last look` shows the
+reason. This is normal. To go to the stable release now, run `sudo nd-manager rollback VERSION`.
 
 ## Components
 
@@ -194,8 +196,8 @@ sudo nd-manager rollback            # the release that was active before
 sudo nd-manager rollback v3.1.2     # this version. The letter v is necessary
 ```
 
-`nd-manager` keeps the active release and the one before. It downloads other versions. An earlier release comes back with the
-components that it had.
+`nd-manager` keeps the active release and the one before. The release before comes back with the components that it had. `nd-manager`
+downloads other versions, with the components that you have now.
 
 After a rollback, automatic updates wait for a release that is newer than the one that you left. To install that one again, run
 `sudo nd-manager update --accept-held`.
@@ -285,10 +287,12 @@ To see how that goes, run `nd-manager status` or `journalctl -u netdata-migrate`
   original text.
 - It names your other files that have old paths. Correct these files.
 - It gives the group of the Agent read access to `netdata.conf` and `stream.conf`, if only root could read them.
-- It copies the files of a static installation to the [new paths](#paths-that-changed). It does not delete `/opt/netdata`, but the
+- It copies the files of a static installation to the [new paths](#paths-that-changed). This needs free space for a second copy of the
+  metrics, and the Agent stops for the last part of the copy. It does not delete `/opt/netdata`, but the
   programs there have no privileges after that. When all is correct, you can delete this directory.
 
-If the new Agent does not start, `nd-manager status` shows in the line `The way back` the command that installs version 2 again.
+If the new Agent does not start, `nd-manager status` shows in the line `The way back` how to return to version 2. For packages of
+Netdata, this is a command.
 After a complete upgrade, `nd-manager` cannot return to version 2. If you possibly need version 2 again, make a
 [backup](/docs/netdata-agent/backup-and-restore-an-agent.md) before the upgrade.
 
@@ -305,13 +309,13 @@ These points can need a change in your scripts, playbooks and images:
 
 | Up to version 2 | From version 3 on |
 |:----------------|:------------------|
-| The package `netdata` has the Agent, and its version is that of the Agent | The package has `nd-manager`. The Agent can have a newer version. If they must be the same, set `updates: package` |
+| The package `netdata` has the Agent, and its version is that of the Agent | The package has `nd-manager`. The Agent can have a newer version. If they must be the same, set `updates: package` before the first start |
 | Packages with the names `netdata-plugin-*`, `netdata-ebpf-*`, `netdata-dashboard`, `netdata-ip-intel-data` and `netdata-user` | They end. The package `netdata` replaces them, and to install one of them has no effect. Use [components](#components) |
 | The package `netdata-dem-runtime` | It is empty, and you can remove it. See [the browser runtime](/packaging/installer/DEM-RUNTIME.md) |
 | `setcap`, `chown` or `chmod 4750` for a plugin | Remove these steps. `nd-manager` gives the privileges |
 | Paths of plugins and stock configuration | See [the new paths](#paths-that-changed) |
 | After the installation, the Agent is there | The package manager does not wait for the download. The kickstart script waits. To test it, use `sudo netdatacli ping`, or `running.answers` in `nd-manager status --json` |
-| Variables in the section `[environment variables]` of `netdata.conf` | Plugins with privileges do not get them. Use `sudo systemctl edit netdata`, with `Environment=` in the section `[Service]` |
+| Variables in the section `[environment variables]` of `netdata.conf` | Plugins with privileges do not get them. With systemd, use `sudo systemctl edit netdata`, with `Environment=` in the section `[Service]`. These variables reach the Agent, `go.d.plugin`, `wmi.plugin`, `ipmi.plugin` and the OpenTelemetry Collector |
 | `run as user` in `netdata.conf` | `user` in `/etc/netdata-manager/config.yaml` |
 
 These things do not change: the name of the service `netdata`, the commands to start and stop it, `/etc/netdata`, the port, and
@@ -337,7 +341,7 @@ First run `nd-manager status`. The lines `Problem` and `Waiting` usually tell yo
 | Problem | What to do |
 |:--------|:-----------|
 | There is no Agent after the installation | The download can need some minutes, and `nd-manager` tries again by itself. If `Problem` or `Last look` shows an error of the network, set `download.proxy`, or use [a file](#systems-without-a-network) |
-| `nd-manager` refuses a new release (exit code 3) | It is a new major version, or this system returned from it, or it needs a newer package. The message shows the command |
+| `nd-manager` refuses a new release (exit code 3) | It is a new major version, or it is older than the active release, or this system returned from it, or it needs a newer package. The message shows the command |
 | The new Agent fails, and `nd-manager` returns to the release before | Nothing is necessary for the Agent to run. `Returned` shows the reason |
 | The new Agent works incorrectly, but it does not stop | Run `sudo nd-manager rollback` |
 | The Agent cannot read `netdata.conf` or `stream.conf` | The status shows the file. Give the group of the Agent read access, then restart the service |

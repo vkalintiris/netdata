@@ -38,8 +38,8 @@ If you configure SNMPv3 credentials, use Netdata secret references instead of pl
 
 SNMP traps are part of the Netdata Go collectors component. On native packages, that component is packaged as **`netdata-plugin-go`**. Standard Netdata package installs normally include it, but minimal, custom, or older installs may not.
 
-From version 3 on, each installation on Linux has it, there is no such package, and the [paths](/docs/netdata-agent/nd-manager.md#paths-that-changed)
-are different.
+From version 3 on, on Linux, there is no such package, and the [paths](/docs/netdata-agent/nd-manager.md#paths-that-changed) are different.
+New installations have the plugin. If `go` is not in the line `Components` of `nd-manager status`, run `sudo nd-manager add go`.
 
 Check for the runtime and stock configuration:
 

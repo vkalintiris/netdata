@@ -143,8 +143,8 @@ This populates `/var/cache/netdata/topology-ip-intel/` with the DB-IP-based MMDB
 | `/usr/share/netdata/topology-ip-intel/topology-ip-asn.mmdb` | Stock ASN database (DB-IP)                                                                  |
 | `/usr/share/netdata/topology-ip-intel/topology-ip-geo.mmdb` | Stock geographic database (DB-IP)                                                           |
 
-(Paths assume native packages. Static installs put everything under `/opt/netdata/`. From version 3 on, everything is under
-`/var/lib/netdata-manager/store/current/`.)
+(Paths assume native packages. Static installs put everything under `/opt/netdata/`. From version 3 on, put
+`/var/lib/netdata-manager/store/current` before each path in the first column. Your configuration stays in `/etc/netdata`.)
 
 ## Verify the plugin is running
 

@@ -166,9 +166,9 @@ curl http://localhost:19999/api/v1/info
 
 | Task              | Systemd                          | Non-systemd                                                          | Direct Command                       |
 |-------------------|----------------------------------|----------------------------------------------------------------------|--------------------------------------|
-| **Start**         | `sudo systemctl start netdata`   | `sudo service netdata start` or `sudo /etc/init.d/netdata start`     | `sudo netdata`                       |
+| **Start**         | `sudo systemctl start netdata`   | `sudo service netdata start` or `sudo /etc/init.d/netdata start`     | `sudo netdata` (versions below 3)    |
 | **Stop**          | `sudo systemctl stop netdata`    | `sudo service netdata stop` or `sudo /etc/init.d/netdata stop`       | `sudo killall netdata`               |
-| **Restart**       | `sudo systemctl restart netdata` | `sudo service netdata restart` or `sudo /etc/init.d/netdata restart` | Stop + Start                         |
+| **Restart**       | `sudo systemctl restart netdata` | `sudo service netdata restart` or `sudo /etc/init.d/netdata restart` | Stop + Start (versions below 3)      |
 | **Status**        | `sudo systemctl status netdata`  | `sudo service netdata status` or `sudo /etc/init.d/netdata status`   | `curl http://NODE:19999/api/v1/info` |
 | **Reload Health** | `sudo netdatacli reload-health`  | `sudo netdatacli reload-health`                                      | `sudo netdatacli reload-health`      |
 | **Shutdown**      | `sudo netdatacli shutdown-agent` | `sudo netdatacli shutdown-agent`                                     | `sudo netdatacli shutdown-agent`     |

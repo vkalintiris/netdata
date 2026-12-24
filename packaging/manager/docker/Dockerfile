@@ -68,7 +68,8 @@ RUN addgroup --gid "${NETDATA_GID}" --system "${DOCKER_GRP}" && \
     for name in access aclk collector health; do ln -s /dev/stdout "/var/log/netdata/${name}.log"; done && \
     for name in error daemon; do ln -s /dev/stderr "/var/log/netdata/${name}.log"; done && \
     for path in usr/lib/netdata usr/libexec/netdata usr/share/netdata usr/sbin/log2journal usr/sbin/nd-mcp usr/sbin/nd-run \
-      usr/sbin/netdata-claim.sh usr/sbin/netdata-support-bundle usr/sbin/netdatacli usr/sbin/systemd-cat-native; do \
+      usr/sbin/netdata-claim.sh usr/sbin/netdata-support-bundle usr/sbin/netdatacli usr/sbin/systemd-cat-native \
+      usr/sbin/topology-ip-intel-downloader; do \
       mkdir -p "/${path%/*}" && ln -s "/opt/netdata-release/${path}" "/${path}"; \
     done && \
     printf "INSTALL_TYPE='oci'\nPREBUILT_ARCH='%s'\n" "$(dpkg --print-architecture | sed s/armhf/armv7l/)" > /etc/netdata/.install-type && \

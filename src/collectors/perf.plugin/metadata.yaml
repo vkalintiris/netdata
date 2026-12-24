@@ -42,7 +42,7 @@ modules:
         list:
           - title: Install perf plugin
             description: |
-              If you are [using our official native DEB/RPM packages](/packaging/installer/UPDATE.md#determine-which-installation-method-you-used), make sure the `netdata-plugin-perf` package is installed. From version 3 on, each installation has the plugin, and there is no such package.
+              If you are [using our official native DEB/RPM packages](/packaging/installer/UPDATE.md#determine-which-installation-method-you-used), make sure the `netdata-plugin-perf` package is installed. From version 3 on, there is no such package. New installations have the plugin. If `perf` is not in the line `Components` of `nd-manager status`, run `sudo nd-manager add perf`.
           - title: Enable the perf plugin
             description: |
               The plugin is disabled by default because the number of PMUs is usually quite limited and it is not desired to allow Netdata to struggle silently for PMUs, interfering with other performance monitoring software.

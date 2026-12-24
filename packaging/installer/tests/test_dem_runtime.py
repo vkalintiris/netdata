@@ -16,6 +16,7 @@ FUNCTIONS = (
     'install_dem_runtime', 'setup_dem_runtime',
     'dem_runtime_config', 'dem_runtime_plugin', 'dem_runtime_cli',
     'configure_native_package_manager', 'common_rpm_opts', 'common_dnf_opts',
+    'has_manager', 'finish_manager_update',
     'run', 'run_as_root', '_get_run_info', '_log_run_cmd', '_log_run_result',
     'escaped_print', 'parse_args', 'validate_args',
 )
@@ -108,6 +109,7 @@ detect_existing_install() {
 }
 install_on_linux() { FIXTURE_INSTALLED=1; INSTALL_TYPE="$FIXTURE_TYPE"; event agent-install; }
 update() { event agent-update; }
+is_netdata_running() { :; }
 claim() { return "${FIXTURE_CLAIM_STATUS:-0}"; }
 ''')
 
@@ -129,6 +131,7 @@ claim() { return "${FIXTURE_CLAIM_STATUS:-0}"; }
                    INTERACTIVE='0', DISTRO_COMPAT_NAME='debian', DISTRO='debian', SYSCODENAME='trixie',
                    SYSVERSION='13', NETDATA_REQUESTED_INSTALL_TYPE='auto', NETDATA_AUTO_UPDATES='default',
                    DEFAULT_RELEASE_CHANNEL='nightly', RELEASE_CHANNEL='default', ACTION='',
+                   ND_MANAGER=str(self.root / 'no-nd-manager'),
                    NETDATA_OFFLINE_INSTALL_SOURCE='', NETDATA_CLAIM_TOKEN='', run_logfile='/dev/null')
         env.update({key: str(value) for key, value in changes.items()})
         return subprocess.run(['sh', '-c', '. "$1"; ' + body, 'fixture', str(self.script)],
