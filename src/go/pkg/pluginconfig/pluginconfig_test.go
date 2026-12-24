@@ -3,6 +3,7 @@ package pluginconfig
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/netdata/netdata/go/plugins/pkg/buildinfo"
@@ -553,4 +554,41 @@ func TestIsStock(t *testing.T) {
 		assert.False(t, IsStock("/usr/lib/netdata/conf.d/go.d/module.conf"))
 		assert.False(t, IsStock("/etc/netdata/go.d/module.conf"))
 	})
+}
+
+func TestFindExternalPlugin(t *testing.T) {
+	const plugin = "cups.plugin"
+	stock, user1, user2, noExec, isDir := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	file := plugin
+	if runtime.GOOS == "windows" {
+		file += ".exe"
+	} else {
+		require.NoError(t, os.WriteFile(filepath.Join(noExec, file), nil, 0o600))
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(stock, file), nil, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(user2, file), nil, 0o700))
+	require.NoError(t, os.Mkdir(filepath.Join(isDir, file), 0o700))
+
+	tests := map[string]struct {
+		pluginsDir     string
+		userPluginDirs string
+		want           string
+	}{
+		"no directories":              {},
+		"stock directory":             {pluginsDir: stock, want: filepath.Join(stock, file)},
+		"second user directory":       {pluginsDir: noExec, userPluginDirs: user1 + " " + user2, want: filepath.Join(user2, file)},
+		"not installed":               {pluginsDir: user1, userPluginDirs: filepath.Join(user1, "nonexistent")},
+		"file without permission":     {pluginsDir: noExec},
+		"directory with this name":    {pluginsDir: isDir},
+		"stock directory comes first": {pluginsDir: stock, userPluginDirs: user2, want: filepath.Join(stock, file)},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("NETDATA_PLUGINS_DIR", test.pluginsDir)
+			t.Setenv("NETDATA_USER_PLUGINS_DIRS", test.userPluginDirs)
+			t.Setenv("PATH", stock)
+			assert.Equal(t, test.want, FindExternalPlugin(plugin))
+		})
+	}
 }

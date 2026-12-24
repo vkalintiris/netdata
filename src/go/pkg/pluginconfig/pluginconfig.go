@@ -11,6 +11,7 @@ import (
 	"cmp"
 	"fmt"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"slices"
@@ -91,6 +92,24 @@ func MustInit(input InitInput) {
 	})
 }
 
+// FindExternalPlugin returns the path of a plugin that the Agent can start, for example "cups.plugin", or an empty string.
+// It looks in all plugin directories. A plugin that is off in netdata.conf is found too.
+func FindExternalPlugin(file string) string {
+	// The Agent joins the additional directories with spaces.
+	pluginDirs := append([]string{os.Getenv("NETDATA_PLUGINS_DIR")},
+		strings.Fields(os.Getenv("NETDATA_USER_PLUGINS_DIRS"))...)
+	for _, dir := range pluginDirs {
+		if dir == "" {
+			continue
+		}
+		// With a directory in the name, this does not search in PATH. It checks that this user can execute the file.
+		if found, err := exec.LookPath(filepath.Join(dir, file)); err == nil {
+			return found
+		}
+	}
+	return ""
+}
+
 func EnvLogLevel() string      { return env.logLevel }
 func HostPrefix() string       { return hostPrefix() }
 func RegistryUniqueID() string { return readRegistryUniqueID(StateDir()) }
@@ -104,7 +123,9 @@ func ConfigDir() multipath.MultiPath      { return dirs.configDir() }
 // installation discovery as MustInit, including terminal and Windows handling.
 func ResolveConfigDirs(confDirs []string) multipath.MultiPath {
 	var d directories
-	d.initConfigRoots(InitInput{ConfDir: confDirs}, readEnvFromOS(executable.Directory), executable.Directory)
+	d.initConfigRoots(InitInput{
+		ConfDir: confDirs,
+	}, readEnvFromOS(executable.Directory), executable.Directory)
 	return d.configDir()
 }
 
