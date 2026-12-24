@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Next unused error code: F053B
+# Next unused error code: F053D
 
 # ======================================================================
 # Constants
@@ -431,7 +431,7 @@ is_valid_url() {
 
 sanitize_string() {
   v="${1}"
-  r="$(printf '%s\n' "${1}" | tr -cd "[:alnum:] ._=-")"
+  r="$(printf '%s\n' "${1}" | tr -cd "[:alnum:] .,/_=-")"
   [ "${v}" = "${r}" ] || warning "Unsafe characters found in string, sanitized to ${r}"
   echo "${r}"
 }
@@ -3196,9 +3196,17 @@ prepare_offline_install_source() {
 
         archive_info="$(grep -E "^netdata-.*-.*\\.run " ./Manifest)"
 
+        if [ -n "${NETDATA_OFFLINE_ARCHES}" ]; then
+          wanted_arches="$(echo "${NETDATA_OFFLINE_ARCHES}" | sed -e 's/^ *//' -e 's/ *$//' -e 's/  */|/g')"
+          archive_info="$(echo "${archive_info}" | grep -E "^netdata-(${wanted_arches})-")"
+        fi
+
         if [ -z "${archive_info}" ]; then
-          warning "Could not find a ${SELECTED_RELEASE_CHANNEL} static build for ${SYSARCH} CPUs."
-          return 2
+          if [ "${DRY_RUN}" -eq 1 ]; then
+            progress "Would fetch the static builds for ${NETDATA_OFFLINE_ARCHES:-all supported} CPUs."
+          else
+            fatal "Could not find a ${SELECTED_RELEASE_CHANNEL} static build for ${NETDATA_OFFLINE_ARCHES:-any supported} CPUs." F0516
+          fi
         fi
 
         archive_names="$(echo "${archive_info}" | awk '{ print $1 }')"
@@ -3717,7 +3725,11 @@ parse_args() {
       "--prepare-offline-install-source")
         if [ -n "${2}" ]; then
           set_action 'prepare-offline'
-          OFFLINE_TARGET="$(sanitize_string "${2}")"
+          p="$(sanitize_path "${2}")"
+          if [ "${p}" != "${2}" ]; then
+            fatal "Unsafe characters detected in the target directory for offline install preparation" F053C
+          fi
+          OFFLINE_TARGET="${p}"
           shift 1
         else
           fatal "A target directory must be specified with the --prepare-offline-install-source option." F0500
