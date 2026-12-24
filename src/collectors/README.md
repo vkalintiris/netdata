@@ -23,6 +23,36 @@ This section outlines the required privileges and how they are configured in dif
 
 ### Privileges
 
+From version 3 on, on Linux and in our container images, no plugin or helper is setuid or has file capabilities.
+[`nd-manager`](/docs/netdata-agent/nd-manager.md) starts these programs, and gives each one only these privileges:
+
+| Plugin/Binary | User | Capabilities |
+|:--------------|:-----|:-------------|
+| netdata (the Agent) | netdata | CAP_NET_BIND_SERVICE |
+| apps.plugin | netdata | CAP_DAC_READ_SEARCH, CAP_SYS_PTRACE |
+| debugfs.plugin | netdata | CAP_DAC_READ_SEARCH, CAP_AUDIT_CONTROL |
+| systemd-journal.plugin | netdata | CAP_DAC_READ_SEARCH |
+| perf.plugin | netdata | CAP_PERFMON, or CAP_SYS_ADMIN if the kernel does not have it |
+| slabinfo.plugin | netdata | CAP_DAC_READ_SEARCH |
+| go.d.plugin | netdata | CAP_DAC_READ_SEARCH, CAP_NET_ADMIN, CAP_NET_BIND_SERVICE, CAP_NET_RAW |
+| wmi.plugin | netdata | CAP_NET_RAW |
+| ipmi.plugin | netdata | CAP_DAC_OVERRIDE |
+| nfacct.plugin | netdata | CAP_NET_ADMIN |
+| netdata-otelcol | netdata | CAP_NET_BIND_SERVICE |
+| local-listeners | netdata | CAP_DAC_READ_SEARCH, CAP_SYS_PTRACE |
+| network-viewer.plugin | netdata | CAP_DAC_READ_SEARCH, CAP_SYS_ADMIN, CAP_SYS_PTRACE |
+| ebpf.plugin | root | CAP_SYS_ADMIN, CAP_SYS_RESOURCE, CAP_DAC_OVERRIDE |
+| ebpf-go.plugin | root | CAP_SYS_ADMIN, CAP_SYS_RESOURCE, CAP_DAC_OVERRIDE, CAP_NET_RAW, CAP_CHOWN |
+| cgroup-network | root | CAP_DAC_READ_SEARCH, CAP_SYS_ADMIN, CAP_SYS_CHROOT, CAP_SYS_PTRACE |
+| ndsudo | root | CAP_SETUID, CAP_SETGID, CAP_DAC_OVERRIDE, CAP_NET_ADMIN, CAP_SYS_ADMIN, CAP_SYS_RAWIO |
+
+- All other plugins, and the plugins that you add, run as the user `netdata` without privileges.
+- If the system or the container does not give CAP_DAC_READ_SEARCH, a program that needs it gets CAP_DAC_OVERRIDE, if that is available.
+- If a capability is not available, `nd-manager` writes this to the log.
+- You cannot change this list. To set permissions or capabilities on the files has no use.
+
+In versions below 3, the files have these privileges:
+
 | Plugin/Binary          | Privileges (Linux)                              | Privileges (Non-Linux or Containerized Environment) |   
 |------------------------|-------------------------------------------------|-----------------------------------------------------|
 | apps.plugin            | CAP_DAC_READ_SEARCH, CAP_SYS_PTRACE             | setuid root                                         |
@@ -49,7 +79,7 @@ It’s used by the `go.d.plugin` to collect data by executing certain binaries t
 
 ### File Permissions and Ownership
 
-To ensure security, all plugin and helper binary files have the following permissions and ownership:
+In versions below 3, all plugin and helper binary files have the following permissions and ownership:
 
 - **Ownership**: `root:netdata`.
 - **Permissions**: `0750` (for non-setuid binaries) or `4750` (for setuid binaries).

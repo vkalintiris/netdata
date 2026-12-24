@@ -65,6 +65,8 @@ sudo netdata
 
 If you start the daemon this way, close it with `sudo killall netdata`.
 
+From version 3 on, on Linux, `sudo netdata` without options does not start the Agent. Use the service.
+
 ### Using `netdatacli`
 
 The Netdata Agent also comes with a [CLI tool](/src/cli/README.md) capable of performing shutdowns. Start the Agent back up using your preferred method listed above.

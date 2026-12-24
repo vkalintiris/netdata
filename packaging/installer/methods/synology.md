@@ -8,6 +8,15 @@
 
 The [one-line installation script](/packaging/installer/methods/kickstart.md) works on Synology NAS devices with amd64 architecture. The script installs Netdata to `/opt/netdata/`.
 
+:::note
+
+This guide is for versions below 3. From version 3 on, the Agent does not use `/opt/netdata` and never runs as `root`, and
+`nd-manager` sets the owners of the directories. If the installation tells you that it cannot create the users `netdata` and
+`netdata-fetch`, create them and their groups as in steps 1 and 2 below, then run it again. Do not do step 3. See
+[Manage the Agent with nd-manager](/docs/netdata-agent/nd-manager.md).
+
+:::
+
 On current Synology systems (DSM 7.2.2+), the kickstart script automates the entire installation process but doesn't create the necessary `netdata` user and group. As a result, Netdata operates with root privileges instead. Once installed, it can be controlled using standard systemd commands.
 
 ### Run as netdata user

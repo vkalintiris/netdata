@@ -20,6 +20,10 @@ This installation script works on all major Linux distributions. It automaticall
 4. Installs an auto-update cron job (unless disabled)
 5. Optionally connects your node to Netdata Cloud
 
+From version 3 on, the native package or the static build installs [`nd-manager`](/docs/netdata-agent/nd-manager.md), and
+`nd-manager` downloads the Agent. The script waits until the Agent runs. If there is no Agent after 10 minutes, or after 30 minutes
+if a download continues, the script ends with an error, and `nd-manager` continues to try.
+
 </details>  
 
 ## Quick Overview
@@ -81,7 +85,7 @@ Use these flags to customize your installation.
 | **Release Channel**     | `--release-channel`    | `nightly`, `stable`, `preview`, or `default` (automatic selection)               |
 |                         | `--install-version`    | Install specific version            |
 | **Auto-Updates**        | `--auto-update`        | Enable updates                      |
-|                         | `--no-updates`         | Disable updates                     |
+|                         | `--no-updates`         | Disable updates. From version 3 on, the Agent then has the version of the installed package |
 | **Synthetic monitoring** | `--install-dem-runtime` | Explicitly install the optional DEM browser runtime |
 | **Netdata Cloud**       | `--claim-token`        | Provide claim token                 |
 |                         | `--claim-rooms`        | Assign node to specific Cloud Rooms |
@@ -110,7 +114,9 @@ sudo sh ./kickstart.sh --install-dem-runtime
 
 For Docker, choose a [DEM image](/packaging/docker/README.md#enable-dem-in-docker) with the runtime included.
 
-For native package installations, kickstart installs the optional `netdata-dem-runtime` package using the same package manager and interaction policy as the Agent. Native runtime packages require the named `netdata` service account. Package hooks qualify the runtime and may restart a previously running Agent. If package installation or runtime readiness fails, kickstart reports failure; it does not switch to managed delivery.
+From version 3 on, there is no native runtime package, and kickstart uses the host helper for native package installations too.
+
+For native package installations of versions below 3, kickstart installs the optional `netdata-dem-runtime` package using the same package manager and interaction policy as the Agent. Native runtime packages require the named `netdata` service account. Package hooks qualify the runtime and may restart a previously running Agent. If package installation or runtime readiness fails, kickstart reports failure; it does not switch to managed delivery.
 
 For static and source installations, kickstart calls the installed `netdata-dem-runtime.sh` host helper. The helper prepares the necessary AppArmor launcher allowance, then runs `dem.plugin runtime install --allow-download` as the configured nonroot Netdata service user. It reads the installed Agent's normal configuration to find its plugin, administrator/stock configuration and persistent-state directories, including custom installation prefixes. The CLI reads `runtime.release_url` from `dem.conf` and fetches the canonical package keyring from `https://repository.netdata.cloud/netdatabot.gpg.key`; kickstart does not provide a substitute trust key or release URL.
 

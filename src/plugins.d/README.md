@@ -30,6 +30,8 @@ This plugin allows Netdata to use **external plugins** for data collection:
 
 2.  external data collection plugins may use O/S capabilities or `setuid` to
     run with escalated privileges (compared to the `netdata` daemon).
+    From version 3 on, on Linux, [`nd-manager`](/docs/netdata-agent/nd-manager.md) gives these privileges to the
+    plugins of Netdata.
     The communication between the external plugin and Netdata is unidirectional
     (from the plugin to Netdata), so that Netdata cannot manipulate an external
     plugin running with escalated privileges.
@@ -93,6 +95,8 @@ overridden for distinct plugins by modifying the appropriate plugin value config
 
 The setting `check for new plugins every` sets the interval between scans of the directory
 `/usr/libexec/netdata/plugins.d`. New plugins can be added any time, and Netdata will detect them in a timely manner.
+From version 3 on, on Linux, put your plugins in `/etc/netdata/custom-plugins.d`: the directory of the plugins of Netdata
+[is a part of a release](/docs/netdata-agent/nd-manager.md#paths-that-changed).
 
 ### IPMI implementation selection
 
@@ -208,8 +212,8 @@ available for the plugin to use.
 |             variable             | description                                                                                                                                                                                                                                            |
 |:--------------------------------:|:-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 |    `NETDATA_USER_CONFIG_DIR`     | The directory where all Netdata-related user configuration should be stored. If the plugin requires custom user configuration, this is the place the user has saved it (normally under `/etc/netdata`).                                                |
-|    `NETDATA_STOCK_CONFIG_DIR`    | The directory where all Netdata -related stock configuration should be stored. If the plugin is shipped with configuration files, this is the place they can be found (normally under `/usr/lib/netdata/conf.d`).                                      |
-|     `NETDATA_STOCK_DATA_DIR`     | The directory where immutable Netdata stock data files are stored. Plugins can use this for packaged data assets such as MMDB files (normally under `/usr/share/netdata`).                                                                            |
+|    `NETDATA_STOCK_CONFIG_DIR`    | The directory where all Netdata -related stock configuration should be stored. If the plugin is shipped with configuration files, this is the place they can be found (normally under `/usr/lib/netdata/conf.d`; on Linux from version 3 on, in the active release).                                      |
+|     `NETDATA_STOCK_DATA_DIR`     | The directory where immutable Netdata stock data files are stored. Plugins can use this for packaged data assets such as MMDB files (normally under `/usr/share/netdata`; on Linux from version 3 on, in the active release).                                                                            |
 |      `NETDATA_PLUGINS_DIR`       | The directory where all Netdata plugins are stored.                                                                                                                                                                                                    |
 |   `NETDATA_USER_PLUGINS_DIRS`    | The list of directories where custom plugins are stored.                                                                                                                                                                                               |
 |        `NETDATA_WEB_DIR`         | The directory where the web files of Netdata are saved.                                                                                                                                                                                                |

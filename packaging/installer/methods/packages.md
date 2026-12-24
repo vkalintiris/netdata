@@ -12,6 +12,16 @@ To ensure the installer only uses native packages, add the `--native-only` optio
 
 :::note
 
+From version 3 on, there is only the package `netdata`. It contains [`nd-manager`](/docs/netdata-agent/nd-manager.md), which downloads
+the Agent and its plugins as a signed release. The packages `netdata-plugin-*` end: use the
+[components of nd-manager](/docs/netdata-agent/nd-manager.md#components). Thus the system also needs access to the registry with the
+releases, or [a file with the release](/docs/netdata-agent/nd-manager.md#systems-without-a-network). A mirror of the repositories
+below contains only the package.
+
+:::
+
+:::note
+
 Our previous PackageCloud repositories are no longer updated. All packages are now available exclusively from our own repositories.
 
 :::

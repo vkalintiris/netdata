@@ -7,6 +7,10 @@ Netdata provides pre-built static binaries for Linux systems where native packag
 - Self-contained installation (no system dependencies required, no interference with system libraries)
 - Installed under `/opt/netdata`
 
+This page is about versions below 3. From version 3 on, the archive with the same name contains only `nd-manager`, which downloads the
+Agent. See [Manage the Agent with nd-manager](/docs/netdata-agent/nd-manager.md) and the
+[options of the new archive](https://github.com/netdata/netdata/blob/master/packaging/manager/archive/README.md).
+
 Pass `--preview-channel` after the archive's `--` separator to select preview releases for future updates:
 
 ```sh

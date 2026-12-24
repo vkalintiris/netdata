@@ -4,6 +4,15 @@ Fit full device monitoring into a small image. Remove unused plugin bundles and 
 
 The example package keeps system metrics, process monitoring and hardware sensors in **54.0 MiB on ARMv6** or **40.6 MiB on ARMv7**—a payload reduction of about **90%** and **94%** respectively. The compressed installers are **21.8 MiB** and **19.3 MiB**.
 
+:::note
+
+This guide is for static packages of versions below 3. The script does not work with later packages, because these contain only
+[`nd-manager`](/docs/netdata-agent/nd-manager.md). From version 3 on, install only the components that you need: set a
+[fixed list](/docs/netdata-agent/nd-manager.md#a-fixed-list) before the first start, for example `components: [apps, debugfs]`.
+`nd-manager` keeps two releases on the disk. There is no version 3 for ARMv6.
+
+:::
+
 Use the [fleet preparation script](https://github.com/netdata/netdata/blob/master/packaging/makeself/prepare-fleet.py) to create a new installer from the upstream static package. The examples and size reference below use **Netdata v2.12.0-2-nightly** and **LLVM 23.1.1**.
 
 ## Prepare the build host

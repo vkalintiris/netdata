@@ -7,6 +7,19 @@ import TabItem from '@theme/TabItem';
 
 We don’t officially support using Docker’s `--user` option or Docker Compose’s `user:` parameter with our images. While they may work, some features could be unavailable. The Agent drops privileges at startup, so most processes don’t run as UID 0 even without these options.
 
+From version 3 on, only `nd-manager` runs as root in the container. It starts the Agent and the plugins as the user `netdata`, and gives
+each plugin [only the privileges that it needs](/src/collectors/README.md#privileges). Thus these points are different:
+
+- With `--user`, all processes run as this user without privileges. The user needs write access to the volumes, or the group 0.
+  Collectors that need privileges have less data or do not start.
+- With `--cap-drop ALL`, also add at least `SETUID`, `SETGID`, `SETPCAP` and `KILL`, and the capabilities of the plugins that you need.
+- By default, Docker does not give `DAC_READ_SEARCH`. Some plugins then get `DAC_OVERRIDE`, which lets them write to each file in
+  the container. To prevent this, add `--cap-add DAC_READ_SEARCH`.
+- If you set `--pids-limit`, use 500 or more.
+- In your own images, do not change the owner of the plugins. `nd-manager` does not give privileges to a plugin that a user other
+  than root can change.
+- To update, [use a new image](#update-your-netdata-docker-container). `nd-manager` does not update the Agent in a container.
+
 ## Create a new Netdata Agent container
 
 You can create a new Agent container with `docker run` or `docker-compose`, then access the dashboard at `http://NODE:19999`.
@@ -39,7 +52,7 @@ The Netdata container requires specific **privileges** and **mounts** to provide
 |      apps.plugin       |  /etc/passwd, /etc/group   | Monitoring of host system resource usage by each user and user group.                                                                            |
 |      proc.plugin       |           /proc            | Host system monitoring (CPU, memory, network interfaces, disks, etc.).                                                                           |
 | systemd-journal.plugin |          /var/log          | Viewing, exploring and analyzing systemd journal logs.                                                                                           |
-|  systemd-units.plugin  |         /run/dbus          | Systemd-list-units function: information about all systemd units, including their active state, description, whether they are enabled, and more. |
+|  systemd-units.plugin  |         /run/dbus          | Systemd-list-units function: information about all systemd units, including their active state, description, whether they are enabled, and more. Only in versions below 3. |
 |      go.d.plugin       |         /run/dbus          | [go.d/systemdunits](https://github.com/netdata/go.d.plugin/tree/master/modules/systemdunits#readme)                                              |
 
 </details>
@@ -735,6 +748,8 @@ You can also point it at a different endpoint or host when your setup requires i
 The system user the Agent runs as. The default is `netdata`.
 
 The entrypoint adds this user to the groups needed to access the Docker socket, Proxmox configuration, NVIDIA devices, the IPMI plugin, and the bundled OpenTelemetry Collector when they are present. In normal operation you do not need to change this value.
+
+From version 3 on, `DOCKER_USR=root` has no effect: the Agent runs as `netdata`, and the log has a warning.
 
 ### DOCKER_HOST and PGID
 

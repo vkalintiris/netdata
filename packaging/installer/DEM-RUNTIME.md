@@ -43,6 +43,25 @@ Agent builds use the optional runtime package; changing `runtime.mode` does not 
 AppArmor being absent or disabled does not cause the helper to install it. On an enabled host, missing parser tools or
 unreadable policy state are reported as prerequisites; the helper does not download host packages.
 
+:::note
+
+**Version 3 and later on Linux**
+
+From version 3 on, [`nd-manager`](/docs/netdata-agent/nd-manager.md) installs the Agent, and the package `netdata-dem-runtime` ends.
+Use the host helper also on systems with native packages. The paths of the Agent and the helper are:
+
+```sh
+sudo /var/lib/netdata-manager/store/current/usr/libexec/netdata/netdata-dem-runtime.sh install \
+  --agent /usr/sbin/netdata --allow-download
+```
+
+Then restart the Agent. `nd-manager` does not update the browser runtime. After an update of the Agent, run the same command
+again to get the runtime of the new version, and restart the Agent.
+
+The sections about native packages, static installations and paired updates below are for versions below 3.
+
+:::
+
 ## Native DEB/RPM packages
 
 `netdata-plugin-dem` automatically installs the shared `netdata-ip-intel-data` package for RUM geographic

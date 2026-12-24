@@ -38,6 +38,10 @@ Netdata Agent safeguards your data at every stage.
 | Functions Feature | Predefined plugin functions, UI only calls these                                      |
 | Privileges        | Most plugins run without escalated privileges; the main process does not require them |
 
+From version 3 on, on Linux, no file of Netdata is setuid or has file capabilities. The program
+[`nd-manager`](/docs/netdata-agent/nd-manager.md) runs as root. It starts the Agent and the plugins, and gives each plugin only the
+privileges in a [fixed list](/src/collectors/README.md#privileges).
+
 Plugins needing escalated privileges are isolated:
 
 - Perform only predefined collection tasks
@@ -134,7 +138,9 @@ These connections occur at install or update time, not as continuous Agent runti
 - Packages are fetched from `repository.netdata.cloud/repos/stable` (stable channel) or `repository.netdata.cloud/repos/edge` (nightly channel).
 - **Automatic updates are enabled by default for online installations** (they are disabled automatically for offline installations). When enabled, the separate `netdata-updater.sh` script runs on a schedule (systemd timer, cron, or interval) and connects to the package repository to check for and install newer versions.
 
-Disable automatic updates with the `--no-updates` flag at install time, or by disabling the updater on an existing install. For a fully disconnected deployment, see [Install Netdata on Offline Systems](/packaging/installer/methods/offline.md).
+From version 3 on, the package or the archive contains only `nd-manager`. `nd-manager` downloads the Agent as a signed release from a container registry, and looks for a new release approximately one time each day. It installs only releases with a valid signature of Netdata.
+
+Disable automatic updates with the `--no-updates` flag at install time, or by disabling the updater on an existing install. From version 3 on, set `updates: false` in `/etc/netdata-manager/config.yaml` on an existing install (see [when updates are installed](/docs/netdata-agent/nd-manager.md#when-updates-are-installed)). For a fully disconnected deployment, see [Install Netdata on Offline Systems](/packaging/installer/methods/offline.md).
 
 ### Fully autonomous operation
 

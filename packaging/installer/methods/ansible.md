@@ -10,6 +10,9 @@ With Ansible, you can deploy Netdata repeatedly without disrupting your infrastr
 
 :::
 
+If your playbooks install plugin packages, set permissions of plugins or use their paths, read
+[what changes from version 3 on](/docs/netdata-agent/nd-manager.md#scripts-and-configuration-management).
+
 ## Prerequisites
 
 - Netdata Cloud account. [Sign in and create one](https://app.netdata.cloud) if you don't have one already.

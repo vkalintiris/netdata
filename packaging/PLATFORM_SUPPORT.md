@@ -123,6 +123,9 @@ Platforms in the community support tier are those which are primarily supported 
 
 The tier tables above are the authoritative source for supported platform versions and architectures.
 
+From version 3 on, Linux packages and static builds are available for x86_64, AArch64 and ARMv7, but not for i386 and ARMv6.
+Systems with these two architectures stay on version 2.
+
 For quick format guidance:
 
 - Docker under Linux is distributed as a `docker image`.
@@ -190,6 +193,15 @@ This is a list of platforms that we have supported in the recent past but no lon
 | Ubuntu                   | 18.04     | EOL as of 2023-04-02 |
 
 ## Static builds
+
+:::note
+
+This section is about versions below 3. From version 3 on, the static build is an archive that contains only
+[`nd-manager`](/docs/netdata-agent/nd-manager.md). It gets the same Agent and the same plugins as the packages, so the
+limitations of IPMI, eBPF and the systemd journal below do not apply. The Agent in the packages is then also a static program, with
+the limitation for user names and name resolution below. The Agent uses `/etc/netdata` and `/var/lib/netdata`, not `/opt/netdata`.
+
+:::
 
 The Netdata team provides static builds of Netdata for Linux systems with a selection of common CPU architectures. These static builds are largely self-contained, only requiring a POSIX-compliant shell on the target system to provide their basic functionality. Static builds are built in an Alpine Linux environment using musl. This means that they generally do not support non-local username mappings or exotic name resolution configurations.
 

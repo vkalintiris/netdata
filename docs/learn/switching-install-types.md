@@ -2,6 +2,14 @@
 
 You can switch between different Netdata installation types and release channels based on your needs. This guide covers both scenarios with step-by-step instructions.
 
+:::note
+
+From version 3 on, the native package and the static build both install [`nd-manager`](/docs/netdata-agent/nd-manager.md), which
+gets the same Agent and uses the same directories. Thus there is usually no reason to switch between them. The upgrade from
+version 2 also moves a static installation from `/opt/netdata` to these directories by itself.
+
+:::
+
 ## Switching Install Types
 
 ### Data Backups When Switching Install Types
@@ -49,7 +57,8 @@ You must exclude the `.environment` and `.install-type` files from your backup. 
 <details>
 <summary><strong>For Static Builds</strong></summary><br/>
 
-When backing up configuration and data for static builds, you should back up these directories:
+When backing up configuration and data for static builds, you should back up these directories. From version 3 on, use the
+directories for native packages instead.
 
 - `/opt/netdata/etc/netdata` (excluding `/opt/netdata/etc/netdata/.environment` and `/opt/netdata/etc/netdata/.install-type`)
 - `/opt/netdata/var/cache/netdata`
@@ -162,6 +171,20 @@ To switch from a Docker container to a different install type:
 </details>
 
 ## Switching Between Release Channels
+
+### Version 3 and later on Linux
+
+Set the channel in `/etc/netdata-manager/config.yaml`, with `stable` or `nightly`:
+
+```yaml
+channel: nightly
+```
+
+Then run `sudo nd-manager update`. After a change from `nightly` to `stable`, the active release stays until there is a stable
+release that is newer. For more, see [Channels](/docs/netdata-agent/nd-manager.md#channels).
+
+The steps below are for versions below 3. From version 3 on, they change only the channel of the package or archive that contains
+`nd-manager`. The Agent follows that channel, unless you set `channel`.
 
 ### Static Builds and Local Builds
 
