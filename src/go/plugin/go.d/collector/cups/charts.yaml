@@ -1,7 +1,8 @@
 version: v1
 context_namespace: cups
 
-# With the explicit IDs, the charts of the stock job keep the IDs that they had in cups.plugin, and so their history.
+# With the explicit IDs, the charts of the stock job have the IDs of cups.plugin, and so their history. Only those of
+# destinations with a dot, a blank or an apostrophe in the name do not, because the framework replaces these characters.
 groups:
   - family: overview
     chart_defaults:

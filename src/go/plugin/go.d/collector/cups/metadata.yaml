@@ -54,23 +54,39 @@ modules:
             - the socket `/run/cups/cups.sock`, `/var/run/cups/cups.sock`, or `/private/var/run/cupsd` (macOS)
             - `http://localhost:631`
 
-            If the package `netdata-plugin-cups` of version 2 is installed, its plugin monitors this server, and the stock job does not start.
+            If the older plugin `cups.plugin` is installed, it monitors this server, and the stock job does not start. This plugin comes from the package `netdata-plugin-cups` of version 2, or from an installation from source. Netdata looks for it in all its plugin directories. It is sufficient that the file is there, also if the plugin is off in `netdata.conf`.
+
+            To turn this collector off, set `cups: no` in the section `modules` of `go.d.conf`.
         limits:
           description: |
             - Netdata counts the jobs that exist at the time of a collection. It does not count a job that starts and ends between two collections.
             - Stopped jobs are not in the charts.
-            - On systems with systemd, CUPS can stop when it has no work, and start again when a program needs it. Netdata lets it stop: when there are no jobs, it sometimes waits up to 110 seconds before it asks again. Then a new job can appear late in the charts, and a short job can be missed. While CUPS is stopped, the charts continue with the last values.
+            - At most 1000 printers and classes have their own charts. If there are more, Netdata writes this to its log. The charts of the server count all of them.
+            - If the names of two printers differ only in dots, spaces, underscores, or apostrophes, for example `HP.1` and `HP_1`, they share the same charts. These charts show the sum.
+            - If CUPS hides the state of the jobs, with `JobPrivateValues all`, all jobs count as pending, with the size 0.
+
+            On systems with systemd, CUPS can stop by itself when it has no work, and start again when a program needs it. This has these effects:
+
+            - Netdata lets CUPS stop: when there are no jobs, it sometimes waits up to 100 seconds and one collection interval before it asks again. Then a new job can appear late in the charts, and a short job can be missed.
+            - While CUPS sleeps, the charts continue with the last values.
+            - If you stop CUPS and its socket, for example with `sudo systemctl stop cups.service cups.socket`, or if CUPS does not start, the charts have a gap.
+            - If CUPS crashes, or if you stop only `cups.service` and `cups.socket` stays active, Netdata does not start CUPS again. The charts have a gap until another program starts CUPS. But if this occurs more than 55 seconds after the last request of Netdata, Netdata cannot know that CUPS did not stop by itself. Then the charts continue with the last values.
+            - If `IdleExitTimeout` in `cupsd.conf` is more than 100 seconds, CUPS does not stop while Netdata monitors it. If it is less than 55 seconds, the charts have a gap while CUPS sleeps. The default is 60 seconds.
         performance_impact:
           description: |
-            The impact is very low. At each collection, Netdata sends two requests over one connection. It does not keep the connection open. It does not start CUPS again when CUPS stopped because it had no work.
+            The impact is very low. At each collection, Netdata sends two requests over one connection. It does not keep the connection open.
 
-            If Netdata cannot see the process `cupsd`, for example because Netdata runs in a container, it sends requests at each collection. They prevent that CUPS stops when it has no work.
+            If CUPS stopped because it had no work, Netdata does not start it again. This is only possible if Netdata uses the socket of CUPS on this host, and can see the process `cupsd` and this socket. In all other cases, Netdata sends requests at each collection, and CUPS does not stop. Examples are `http://localhost:631` as `url`, and a Netdata container without `--pid=host` or without `--network=host`.
     setup:
       prerequisites:
         list:
-          - title: Remove the CUPS plugin of version 2
+          - title: Remove the older plugin
             description: |
-              Only if you have the package `netdata-plugin-cups` and want to use this integration for the local CUPS server. The two collect the same metrics, so only one of them runs. Remove the package, for example with `sudo apt remove netdata-plugin-cups`, and then restart Netdata. From version 3 on, there is no such package on Linux.
+              Only if `cups.plugin` is installed and you want to use this integration for the local CUPS server. The two collect the same metrics, so only one of them runs.
+
+              1. Remove the package, for example with `sudo apt remove netdata-plugin-cups`. If there is no such package, because you installed Netdata from source or copied the plugin, delete the file `cups.plugin`. The log of Netdata shows its path.
+
+              2. Restart Netdata.
           - title: Allow connections from Netdata to a remote CUPS server
             description: |
               Only for a CUPS server on another host. By default, CUPS accepts only connections from its own host.
@@ -199,9 +215,12 @@ modules:
     troubleshooting:
       errors:
         list:
-          - error: "the package netdata-plugin-cups has a plugin that monitors the local CUPS server. Remove the package, or set 'url'"
-            cause: "The plugin of version 2 monitors the CUPS server of this host. A second job for it would collect the same metrics twice."
-            fix: "Keep the plugin, and remove your job. Or remove the package `netdata-plugin-cups`, and restart Netdata."
+          - error: "/usr/libexec/netdata/plugins.d/cups.plugin is installed and monitors the local CUPS server. Remove it and restart Netdata, or set 'url'"
+            cause: "The older plugin monitors the CUPS server of this host. A second job for it would collect the same metrics twice."
+            fix: "Keep the plugin, and remove your job. Or remove the package `netdata-plugin-cups`, and restart Netdata. If the file does not belong to a package, delete it."
+          - error: "cupsd was stopped or crashed, and its socket still starts it. Netdata waits until another program starts it"
+            cause: "The process `cupsd` ended, but not because it had no work. systemd still listens on its socket."
+            fix: "Start CUPS, for example with `sudo systemctl start cups`. If you stopped it on purpose, also stop the socket with `sudo systemctl stop cups.socket`. If it crashed, look in its log with `journalctl -u cups`. If `IdleExitTimeout` in `cupsd.conf` is less than 55 seconds, this message is normal."
           - error: "http://localhost:631: get the printers: dial tcp [::1]:631: connect: connection refused"
             cause: "Netdata found no socket of CUPS, and no program listens on port 631."
             fix: "Start CUPS, for example with `sudo systemctl enable --now cups.socket cups.service`. If Netdata runs in a container, mount `/run/cups`. If the CUPS server is on another host, set `url`."
