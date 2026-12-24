@@ -46,6 +46,47 @@ fn asks_installer(path: &str) -> (Option<i32>, String) {
     (code.parse().ok(), part.into())
 }
 
+/// What the installer would give to root, although others wrote it.
+fn programs_of_others() {
+    let plugins = "nd/usr/libexec/netdata/plugins.d";
+    let finds = || {
+        let script = format!(r#". "{FUNCTIONS}"; programs_of_others"#);
+        let output = Command::new("sh")
+            .args(["-c", &script])
+            .env("NETDATA_SOURCE_DIR", "/")
+            .env("NETDATA_PREFIX", path("nd"))
+            .output()
+            .unwrap();
+        assert!(output.stderr.is_empty());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let file = |name: &str, owner: u32, group: u32, mode: u32| {
+        let name = format!("{plugins}/{name}");
+        fs::write(path(&name), "").unwrap();
+        chown(path(&name), Some(owner), Some(group)).unwrap();
+        fs::set_permissions(path(&name), fs::Permissions::from_mode(mode)).unwrap();
+        path(&name)
+    };
+    // A new installation.
+    assert_eq!(finds(), "");
+    directory(plugins, 0, 0o755);
+    directory("nd/usr/lib/netdata/conf.d", 0, 0o775);
+    // As earlier versions left them.
+    file("apps.plugin", 0, UID, 0o4750);
+    file("netdata.conf", 0, 0, 0o664);
+    link(&format!("{plugins}/link"), "apps.plugin");
+    assert_eq!(finds(), "");
+    for (owner, group, mode) in [(UID, 0, 0o755), (0, UID, 0o770), (0, 0, 0o757)] {
+        let mine = file("mine.plugin", owner, group, mode);
+        assert_eq!(finds(), format!("{mine}\n"));
+        fs::remove_file(mine).unwrap();
+    }
+    // Anybody can add a file there.
+    directory(plugins, 0, 0o1777);
+    assert_eq!(finds(), format!("{}\n", path(plugins)));
+    fs::remove_dir_all(TOP).unwrap();
+}
+
 pub fn paths() {
     let _ = fs::remove_dir_all(TOP);
     directory("", 0, 0o755);
@@ -134,6 +175,7 @@ pub fn paths() {
     let answer = asks_installer(&path("sticky/new/usr"));
     assert_eq!(answer, (Some(0), path("sticky")));
     fs::remove_dir_all(TOP).unwrap();
+    programs_of_others();
     println!(
         "ok   the installer refuses the directories that nd-manager refuses: {} cases",
         cases.len()

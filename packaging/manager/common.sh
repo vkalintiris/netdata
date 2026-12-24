@@ -55,8 +55,11 @@ used_installation() {
   fi
   real=$(readlink -f "${static}")
   for pid in ${pids}; do
+    # In a container without CAP_SYS_PTRACE, root cannot see what other users run, but the command line names it.
+    runs_there=$(readlink "/proc/${pid}/exe" 2> /dev/null) ||
+      runs_there=$({ tr '\0' '\n' < "/proc/${pid}/cmdline" | head -n 1; } 2> /dev/null)
     # The unit or the pid file can name a script that has started the Agent.
-    case "$(readlink "/proc/${pid}/exe" 2> /dev/null)" in
+    case "${runs_there}" in
       "${static}"/* | "${real}"/*) echo static && return ;;
       */netdata | */netdata' (deleted)') echo other && return ;;
     esac

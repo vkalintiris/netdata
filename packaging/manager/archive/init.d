@@ -39,16 +39,21 @@ process() { # PIDFILE NAME
   pid=
   name=
   state=
+  threads=1
   # The user of the Agent could have put something there that never ends.
   [ -L "$1" ] || [ ! -f "$1" ] || read -r pid < "$1"
   case "${pid}" in '' | *[!0-9]*) return 1 ;; esac
   { read -r name < "/proc/${pid}/comm"; } 2> /dev/null
   [ "${name}" = "$2" ] || return 1
   # One that has ended keeps its name until its parent collects it, which the first process of some containers never does.
-  while read -r key state _; do
-    [ "${key}" != State: ] || break
+  # While other threads still write to a disk, it has not ended, although its first thread has.
+  while read -r key value _; do
+    case "${key}" in
+      State:) state=${value} ;;
+      Threads:) threads=${value} ;;
+    esac
   done 2> /dev/null < "/proc/${pid}/status"
-  [ "${state}" != Z ] && echo "${pid}"
+  { [ "${state}" != Z ] || [ "${threads}" -gt 1 ]; } && echo "${pid}"
 }
 
 running() { process "${pidfile}" nd-manager > /dev/null; }

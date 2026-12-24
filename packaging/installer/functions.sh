@@ -893,13 +893,18 @@ install_netdata_dirs() {
 # -----------------------------------------------------------------------------
 # stop netdata
 
+# Whether a process has ended and only its number is left, until its parent collects it. The first process of some containers
+# never does. While other threads still write to a disk, it has not ended, although its first thread has.
+has_ended() { # PID
+  grep -qs '^State:.Z' "/proc/$1/status" && ! grep -qsE '^Threads:.([2-9]|[0-9][0-9])' "/proc/$1/status"
+}
+
 pidisnetdata() {
   if [ -d /proc/self ]; then
     if [ -z "$1" ] || [ ! -f "/proc/$1/stat" ]; then
       return 1
     fi
-    # One that has ended keeps its name until its parent collects it, which the first process of some containers never does.
-    ! grep -qs '^State:.Z' "/proc/$1/status" || return 1
+    ! has_ended "$1" || return 1
     [ "$(cut -d '(' -f 2 "/proc/$1/stat" | cut -d ')' -f 1)" = "netdata" ] && return 0
     return 1
   fi
@@ -1113,6 +1118,11 @@ check_for_manager() {
     esac
   done
 
+  changeable="$(programs_of_others | head -n 1)"
+  if [ -n "${changeable}" ]; then
+    fatal "Users other than root can change '${changeable}'. nd-manager would run programs from there with privileges. Find out where it comes from. Then delete it, or give it to root and take the write permission from all others. Then run the installer again. Netdata was not changed." I0021
+  fi
+
   if [ "${ENABLE_FREEIPMI:-0}" -eq 1 ]; then
     warning "--enable-plugin-freeipmi has no effect: from version 3 on, ipmi.plugin takes the place of freeipmi.plugin on Linux."
   fi
@@ -1181,6 +1191,12 @@ ENTRY
       return 1
     fi
   done
+}
+
+# What set_manager_permissions would give to root although somebody else has written it, or still can.
+programs_of_others() {
+  find "${NETDATA_PREFIX}/usr/libexec/netdata" "${NETDATA_PREFIX}/usr/lib/netdata" \
+    \( ! -user 0 -o ! -type l \( -perm -0002 -o -perm -0020 ! -group 0 \) \) -print 2> /dev/null
 }
 
 # The directories, without links in their paths, whose mode set_manager_permissions corrects.
@@ -1288,17 +1304,23 @@ pids_named() {
   for p in /proc/[0-9]*; do
     [ "$(cat "${p}/comm" 2> /dev/null)" = "${1}" ] || continue
     state=Z
+    threads=1
+    owner=
     inner=unknown
     while read -r key value rest; do
       case "${key}" in
         State:) state="${value}" ;;
+        Threads:) threads="${value}" ;;
+        Uid:) owner="${value}" ;;
         NSpid:) inner="${rest}" ;;
       esac
     done << STATUS
 $(cat "${p}/status" 2> /dev/null)
 STATUS
-    # It has ended, but its parent has not collected it. The first process of some containers never does.
-    [ "${state}" != Z ] || continue
+    # As in has_ended.
+    [ "${state}" != Z ] || [ "${threads}" -gt 1 ] || continue
+    # Anybody can give a program this name, but only that of root is in the way.
+    [ "${1}" != nd-manager ] || [ "${owner}" = 0 ] || continue
     # Linux 4.1 is the first one that says this. In a container, even root cannot always read the link.
     if [ "${inner}" = unknown ]; then
       inner="$(readlink "${p}/ns/pid" 2> /dev/null)"

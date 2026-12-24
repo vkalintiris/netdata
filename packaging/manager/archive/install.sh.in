@@ -316,10 +316,15 @@ delete_old_files() {
 # ----------------------------------------------------------------------------------------------------------------------
 # The service
 
-# The name of a process that runs. One that has ended keeps its name until its parent collects it, which the first process of
-# some containers never does.
+# Whether a process has ended and only its number is left, until its parent collects it. The first process of some containers
+# never does. While other threads still write to a disk, it has not ended, although its first thread has.
+has_ended() { # PID
+  grep -qs '^State:.Z' "/proc/$1/status" && ! grep -qsE '^Threads:.([2-9]|[0-9][0-9])' "/proc/$1/status"
+}
+
+# The name of a process that runs.
 name_of() { # PID
-  grep -qs '^State:.Z' "/proc/$1/status" || cat "/proc/$1/comm" 2> /dev/null
+  has_ended "$1" || cat "/proc/$1/comm" 2> /dev/null
 }
 
 # Whether nd-manager is the service, or the one that supervises it. Not for systemd.

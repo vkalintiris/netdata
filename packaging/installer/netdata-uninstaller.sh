@@ -765,13 +765,18 @@ safe_pidof() {
   fi
 }
 
+# Whether a process has ended and only its number is left, until its parent collects it. The first process of some containers
+# never does. While other threads still write to a disk, it has not ended, although its first thread has.
+has_ended() { # PID
+  grep -qs '^State:.Z' "/proc/$1/status" && ! grep -qsE '^Threads:.([2-9]|[0-9][0-9])' "/proc/$1/status"
+}
+
 pidisnetdata() {
   if [ -d /proc/self ]; then
     if [ -z "$1" ] || [ ! -f "/proc/$1/stat" ]; then
       return 1
     fi
-    # One that has ended keeps its name until its parent collects it, which the first process of some containers never does.
-    ! grep -qs '^State:.Z' "/proc/$1/status" || return 1
+    ! has_ended "$1" || return 1
     [ "$(cut -d '(' -f 2 "/proc/$1/stat" | cut -d ')' -f 1)" = "netdata" ] && return 0
     return 1
   fi

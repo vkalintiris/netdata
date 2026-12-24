@@ -3,11 +3,14 @@
 """Installations from source that run the Agent through nd-manager."""
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -17,6 +20,8 @@ SERVICE_SCRIPT = ROOT / 'system/install-service.sh.in'
 MODULES = ROOT / 'packaging/cmake/Modules'
 # From version 3 on, by ipmi.plugin and go.d.plugin.
 REPLACED = ('cups.plugin', 'freeipmi.plugin', 'systemd-units.plugin')
+# The system call that ends only one thread.
+EXIT = {'x86_64': 60, 'aarch64': 93}
 
 # The functions decide with these about the system. chown needs root, and is only written down.
 SYSTEM = '''
@@ -141,7 +146,8 @@ class PreconditionTests(Shell):
         """Runs the script with owners and modes from here: all belongs to root, except what 'changed' says."""
         known = {f'{self.root}/{name}' if name else str(self.root): entry for name, entry in changed.items()}
         cases = ''.join(f'"{name}") echo "{entry}" ;; ' for name, entry in known.items())
-        return self.shell(f'''ls() {{
+        return self.shell(f'''programs_of_others() {{ :; }}
+ls() {{
   case "$2" in {cases} *) if [ -L "$2" ]; then echo "lrwxrwxrwx 1 0 0"; else echo "drwxr-xr-x 1 0 0"; fi ;; esac
 }}
 {script}''', **env)
@@ -209,6 +215,13 @@ case $? in 0) echo "$changeable" ;; 1) ;; *) echo "$changeable?" ;; esac''')
                     self.assertIn(f"fatal I0021: Users other than root can change '{self.root / expected}'", result.stdout)
                 else:
                     self.assertEqual((result.returncode, result.stdout), (0, ''), result.stderr)
+
+    def test_programs_of_others_are_a_reason_to_stop(self):
+        self.rust('1.95.0')
+        prefix = self.root / 'opt/netdata'
+        # Which ones: src/crates/nd-manager/tests/privileged/paths.rs
+        result = self.look({}, 'programs_of_others() { echo /a; echo /b; }\ncheck_for_manager', NETDATA_PREFIX=str(prefix))
+        self.assertIn("fatal I0021: Users other than root can change '/a'. ", result.stdout)
 
     def test_a_directory_for_everybody_stays_as_it_is(self):
         self.rust('1.95.0')
@@ -390,39 +403,86 @@ run() { echo "$*"; [ -z "$TEST_WORKS" ] || rm -f "$TEST_STATE/agent" "$TEST_STAT
         self.assertEqual((result.returncode, result.stdout),
                          (1, 'sv stop\n' + script + 'warning: Cannot stop the running netdata.\n'), result.stderr)
 
+    # Only an nd-manager of root counts, and nothing runs as root here.
+    AS_ROOT = 'cat() { command cat "$@" | sed "s/^Uid:.*/Uid: 0 0/"; }\n'
+
     def test_processes_are_found_without_other_programs(self):
         rename = 'printf "%s" "$1" > /proc/$$/comm; echo; read -r _'
         for name, function in (('nd-manager', 'manager_pids'), ('netdata', 'agent_pids')):
             with self.subTest(name=name):
                 process = subprocess.Popen(['sh', '-c', rename, 'sh', name], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
                 process.stdout.readline()
-                found = self.shell(f'pidof() {{ return 1; }}\nps() {{ return 1; }}\n{function}').stdout.split()
+                script = f'pidof() {{ return 1; }}\nps() {{ return 1; }}\n{function}'
+                found = [self.shell(before + script).stdout.split() for before in (self.AS_ROOT, '')]
                 process.communicate(b'\n')
-                self.assertIn(str(process.pid), found)
+                self.assertIn(str(process.pid), found[0])
+                if name == 'nd-manager' and os.getuid() != 0:
+                    self.assertNotIn(str(process.pid), found[1])
+                else:
+                    self.assertIn(str(process.pid), found[1])
+
+    def finds(self, pid, name):
+        """Which of the functions that look for a process find this one."""
+        def function(path, name):
+            return re.search(rf'^{name}\(\) \{{.*?^\}}\n', (ROOT / path).read_text(), re.M | re.S)[0]
+
+        pid_file = self.root / 'pid'
+        pid_file.write_text(f'{pid}\n')
+        archive, uninstaller = 'packaging/manager/archive/install.sh.in', 'packaging/installer/netdata-uninstaller.sh'
+        parts = {
+            'installer': f'{"manager" if name == "nd-manager" else "agent"}_pids | grep -qx {pid}',
+            'init script': function('packaging/manager/archive/init.d', 'process') + f'process "{pid_file}" {name} > /dev/null',
+            'archive': function(archive, 'has_ended') + function(archive, 'name_of') + f'[ "$(name_of {pid})" = {name} ]',
+        }
+        if name == 'netdata':
+            parts['installer by number'] = f'pidisnetdata {pid}'
+            parts['uninstaller'] = (function(uninstaller, 'has_ended') + function(uninstaller, 'pidisnetdata')
+                                    + f'pidisnetdata {pid}')
+            # It gives up after a while, and says so.
+            parts['end of the Agent'] = (function(archive, 'has_ended') + function(archive, 'name_of')
+                                         + function(archive, 'end_agent') + f'recorded_pid() {{ echo {pid}; }}\n'
+                                         'kill() { :; }\nsleep() { :; }\n! end_agent')
+        results = {part: self.shell(self.AS_ROOT + script) for part, script in parts.items()}
+        for part, result in results.items():
+            self.assertEqual(result.stderr, '', part)
+        return {part for part, result in results.items() if result.returncode == 0}, set(parts)
 
     def test_ended_processes_do_not_count(self):
         # The first process of a container may never collect them. This one does not either, until the end of the test.
         rename = 'printf "%s" "$1" > /proc/$$/comm; echo; read -r _'
-        for name, function in (('nd-manager', 'manager_pids'), ('netdata', 'agent_pids')):
+        for name in ('nd-manager', 'netdata'):
             with self.subTest(name=name):
                 process = subprocess.Popen(['sh', '-c', rename, 'sh', name], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
                 self.addCleanup(process.communicate)
                 process.stdout.readline()
-                pid_file = self.root / 'pid'
-                pid_file.write_text(f'{process.pid}\n')
-                text = (ROOT / 'packaging/manager/archive/init.d').read_text()
-                script = re.search(r'^process\(\) \{.*?^\}\n', text, re.M | re.S)[0]
-                archive = (ROOT / 'packaging/manager/archive/install.sh.in').read_text()
-                script += re.search(r'^name_of\(\) \{.*?^\}\n', archive, re.M | re.S)[0]
-                script += (f'process "{pid_file}" {name}; [ -z "$(name_of {process.pid})" ] || echo named\n'
-                           f'{function} | grep -x {process.pid}\n! pidisnetdata {process.pid} || echo netdata')
-                found = f'{process.pid}\nnamed\n{process.pid}\n' + ('netdata\n' if name == 'netdata' else '')
-                self.assertEqual(self.shell(script).stdout, found)
+                found, all_parts = self.finds(process.pid, name)
+                self.assertEqual(found, all_parts)
                 process.stdin.write(b'\n')
                 process.stdin.flush()
                 os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)
                 self.assertEqual(Path(f'/proc/{process.pid}/comm').read_text(), f'{name}\n')
-                self.assertEqual(self.shell(script).stdout, '')
+                self.assertEqual(self.finds(process.pid, name)[0], set())
+
+    @unittest.skipUnless(platform.machine() in EXIT, 'the number of the system call is not known here')
+    def test_a_process_has_ended_with_its_last_thread(self):
+        # As if a slow disk held the others back after a signal.
+        script = f'''import ctypes, sys, threading
+open('/proc/self/comm', 'w').write(sys.argv[1])
+threading.Thread(target=sys.stdin.readline).start()
+ctypes.CDLL(None).syscall({EXIT.get(platform.machine())}, 0)
+'''
+        for name in ('nd-manager', 'netdata'):
+            with self.subTest(name=name):
+                process = subprocess.Popen([sys.executable, '-I', '-c', script, name], stdin=subprocess.PIPE)
+                self.addCleanup(process.communicate)
+                status = Path(f'/proc/{process.pid}/status')
+                give_up_at = time.monotonic() + 20
+                while 'State:\tZ' not in status.read_text():
+                    self.assertLess(time.monotonic(), give_up_at)
+                    time.sleep(0.01)
+                self.assertIn('Threads:\t2\n', status.read_text())
+                found, all_parts = self.finds(process.pid, name)
+                self.assertEqual(found, all_parts)
 
     def test_processes_of_containers_do_not_count(self):
         # In a container, root may not read the links of other users.
@@ -720,6 +780,44 @@ netdata_install_manager_services()
                 result, _ = self.build('', change)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(f'packaging/manager/archive/{name} has no', result.stderr)
+
+
+class EarlierInstallationTests(unittest.TestCase):
+    """Which installation the scripts of the packages and the archive take for the one in use."""
+    def used(self, program, named, may_look):
+        """With an Agent that runs this program, and a service that names another one."""
+        with tempfile.TemporaryDirectory(prefix='netdata-earlier-') as temp:
+            static = Path(temp).resolve() / 'opt/netdata'
+            static.mkdir(parents=True)
+            program = Path(temp).resolve() / program
+            program.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(shutil.which('sleep'), program)
+            process = subprocess.Popen([str(program), '60'])
+            try:
+                script = f'''static={static}
+. "{ROOT}/packaging/manager/common.sh"
+static={static}
+systemd_runs() {{ return 1; }}
+recorded_pid() {{ echo {process.pid}; }}
+grep() {{ echo "{Path(temp).resolve()}/{named}"; }}
+readlink() {{ case "$1" in -f) command readlink "$@" ;; *) {"command readlink" if may_look else "false"} "$@" ;; esac; }}
+used_installation'''
+                result = subprocess.run(['sh', '-ec', script], capture_output=True, text=True)
+                self.assertEqual((result.returncode, result.stderr), (0, ''))
+                return result.stdout.strip()
+            finally:
+                process.kill()
+                process.wait()
+
+    def test_the_one_that_runs(self):
+        static, other = 'opt/netdata/bin/srv/netdata', 'usr/sbin/netdata'
+        # In a container, root may not read the links of other users.
+        for may_look in (True, False):
+            for program, named, expected in ((static, other, 'static'), (other, static, 'other'), (static, static, 'static'),
+                                             # A script that has started it, for example.
+                                             ('bin/sh', static, 'static'), ('bin/sh', other, 'other')):
+                with self.subTest(program=program, named=named, may_look=may_look):
+                    self.assertEqual(self.used(program, named, may_look), expected)
 
 
 class PackageUnitTests(unittest.TestCase):
