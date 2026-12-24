@@ -111,7 +111,7 @@ If a new release does not start correctly, `nd-manager` returns to the release t
 
 To turn off automatic updates, set `updates: package` in `/etc/netdata-manager/config.yaml`. Then the Agent changes only
 together with the package. For all settings, see the
-[documentation of the package](https://github.com/netdata/netdata/blob/master/packaging/manager/README.md).
+[page about nd-manager](/docs/netdata-agent/nd-manager.md#settings).
 
 :::note
 
@@ -217,14 +217,22 @@ This configuration file can be edited using our [`edit-config` script](/docs/net
 | Option                          | Description                                                                                                                                                                                                                                                                                      | Default         |
 |---------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------------|
 | `NETDATA_UPDATER_JITTER`        | Sets an upper limit in seconds on the random delay in the updater script when running as a scheduled task. This random delay helps avoid issues resulting from too many nodes trying to reconnect to the Cloud at the same time. Most users shouldn't ever need to change this.                  | 3600 (one hour) |
-| `NETDATA_ACCEPT_MAJOR_VERSIONS` | A space-separated list of major versions the updater installs automatically without prompting. An empty value uses the updater's built-in default (currently `1 2`). To stay on a specific major version, set this to that version number (for example, `1`). Applies to all install types managed by the auto-updater, including native packages. | Empty (script defaults to `1 2`) |
-| `NETDATA_NO_SYSTEMD_JOURNAL`    | If set to a value other than 0, skip attempting to install the `netdata-plugin-systemd-journal` package on supported systems on update. The updater will install this optional package by default on supported systems if this option is not set. It only affects systems using native packages. | 0               |
+| `NETDATA_ACCEPT_MAJOR_VERSIONS` | A space-separated list of major versions the updater installs automatically without prompting. An empty value uses the updater's built-in default (currently `1 2`). To stay on a specific major version, set this to that version number (for example, `1`). Applies to all install types managed by the auto-updater, including native packages. From version 3 on, this is only about the package or the archive with `nd-manager`, and the daily job installs a new major version only if it is in this list. | Empty (script defaults to `1 2`) |
+| `NETDATA_NO_SYSTEMD_JOURNAL`    | If set to a value other than 0, skip attempting to install the `netdata-plugin-systemd-journal` package on supported systems on update. The updater will install this optional package by default on supported systems if this option is not set. It only affects systems using native packages of versions below 3. | 0               |
 
 ## Managing Automatic Updates
 
 Netdata enables daily auto-updates by default when installed using the kickstart script (unless you pass `--no-updates` during installation). The schedule runs once per day. The installer auto-detects the scheduling method, which may be a cron entry under `/etc/cron.daily` or `/etc/periodic/daily`, the `netdata-updater.timer` systemd unit (`OnCalendar=daily`), or a crontab under `/etc/cron.d`.
 
 ### Disable auto-updates
+
+:::important
+
+From version 3 on, the methods below stop only the updates of `nd-manager`. The Agent continues to update itself, unless you set
+`updates: package` or `updates: false` in `/etc/netdata-manager/config.yaml`. The option `--no-updates` of the kickstart script
+writes this setting in a new installation. See [when updates are installed](/docs/netdata-agent/nd-manager.md#when-updates-are-installed).
+
+:::
 
 <details>
 <summary><strong>At install time (kickstart)</strong></summary><br/>

@@ -179,6 +179,10 @@ sidebar:
               edit_url: https://github.com/netdata/netdata/edit/master/docs/netdata-agent/start-stop-restart.md
               description: Manage the Netdata Agent daemon, load configuration changes, and troubleshoot stuck processes on systemd and non-systemd nodes.
           - meta:
+              label: Manage the Agent with nd-manager
+              edit_url: https://github.com/netdata/netdata/edit/master/docs/netdata-agent/nd-manager.md
+              description: From version 3 on, nd-manager installs, updates and runs the Agent on Linux. Learn about its commands, settings and paths, and about the upgrade from version 2.
+          - meta:
               label: Update
               edit_url: https://github.com/netdata/netdata/edit/master/packaging/installer/UPDATE.md
               description: If you opted out of automatic updates, you need to update your Netdata Agent to the latest nightly or stable version.
