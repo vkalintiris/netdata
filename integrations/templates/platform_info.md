@@ -7,5 +7,5 @@ We build native packages for the following releases:
 | [[ e.version ]] | [[ e.support ]] | [[ ', '.join(e.arches) ]] | [[ e.notes ]] |
 [% endfor %]
 
-On other releases of this distribution, a static binary will be installed in `/opt/netdata`.
+On other releases of this distribution, a static binary will be installed. For versions below 3, it is in `/opt/netdata`.
 [% endif %]

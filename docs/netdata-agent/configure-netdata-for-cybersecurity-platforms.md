@@ -59,6 +59,13 @@ domain can be listed here. Allowlist that host for the build you deploy, or opt 
 
 :::note
 
+From version 3 on, on Linux, `nd-manager` downloads the Agent from a container registry. Allow the hosts in its setting
+[`download.sources`](/docs/netdata-agent/nd-manager.md#settings) too, or [use a file](/docs/netdata-agent/nd-manager.md#systems-without-a-network).
+
+:::
+
+:::note
+
 When users open the local Agent dashboard (`http://NODE:19999`), the dashboard JavaScript sends anonymous page-view events to PostHog cloud. This traffic is **browser-initiated** — it is governed by browser-level proxy and content-filtering policies, not by host firewall rules. Use the same opt-out controls to disable it. See [Anonymous telemetry events](/docs/netdata-agent/configuration/anonymous-telemetry-events.md#opt-out-methods).
 
 :::
