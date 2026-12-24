@@ -319,6 +319,7 @@ fn a_stop_is_no_failure() {
         // The Agent may have just started, and not catch the signal yet. For the unit that is a success too.
         let code = service.end().code();
         assert!(matches!(code, Some(0 | 143)), "{delay}: {code:?}");
+        assert_eq!(count("overlap"), 0);
     }
     let trial = status()["trial"].clone();
     assert_eq!(
