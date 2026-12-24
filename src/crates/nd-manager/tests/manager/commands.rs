@@ -25,6 +25,7 @@ pub const TESTS: &[Test] = &[
     ("policies_are_checked", policies_are_checked),
     ("an_old_package_is_told", an_old_package_is_told),
     ("components_come_and_go", components_come_and_go),
+    ("a_missing_library_is_told", a_missing_library_is_told),
     ("a_list_of_components_rules", a_list_of_components_rules),
     (
         "a_new_system_takes_an_old_list",
@@ -244,6 +245,30 @@ fn components_come_and_go() {
     // A declined default stays away.
     update("r2").is(0, &[]);
     assert_eq!(names(&status()["components"]["installed"]), ["agent"]);
+}
+
+fn a_missing_library_is_told() {
+    let loader = |script: &str| {
+        fs::write(home("loader"), format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(home("loader"), PermissionsExt::from_mode(0o755)).unwrap();
+    };
+    let _service = Service::start();
+    let output = update("linked").is(0, &["Not installed: linked"]);
+    assert!(!output.text.contains("does not work"), "{}", output.text);
+    let output = nd(&["add", "linked", "--from", &layout("linked")])
+        .is(0, &["'linked' does not work", "needs glibc"]);
+    assert!(output.text.contains("linked.plugin"), "{}", output.text);
+    runs("v2.14.1");
+    assert_eq!(status()["problems"].as_array().unwrap().len(), 1);
+
+    loader(
+        "echo \"$2: error while loading shared libraries: libodbc.so.2: x: No such file or directory\" >&2; exit 127",
+    );
+    nd(&["add", "linked"]).is(0, &["already active", "libodbc.so.2", "'unixODBC'"]);
+    nd_as(NOBODY, &["status"]).is(0, &["Problem", "libodbc.so.2"]);
+    loader("exit 0");
+    assert_eq!(status()["problems"], json!([]));
+    fs::remove_file(home("loader")).unwrap();
 }
 
 fn a_list_of_components_rules() {

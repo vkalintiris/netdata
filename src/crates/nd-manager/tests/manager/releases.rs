@@ -186,6 +186,10 @@ const SPECS: &[Spec] = &[
         ..spec("breaking", "v2.14.1", "good")
     },
     Spec {
+        extra: &["apps", "gpu", "manual", "linked"],
+        ..spec("linked", "v2.14.1", "good")
+    },
+    Spec {
         extra: &["apps", "gpu", "manual", "big"],
         ..spec("big", "v2.14.1", "good")
     },
@@ -295,6 +299,22 @@ pub fn prepare() {
     ]);
 }
 
+/// The start of a program with a loader, which is all that the tests need of it.
+fn linked(loader: &str) -> Vec<u8> {
+    let mut program = fs::read("/proc/self/exe").unwrap();
+    // Class, byte order and machine are those of this system.
+    program.truncate(20);
+    program.resize(120, 0);
+    program[32] = 64;
+    program[56] = 1;
+    program[64] = 3;
+    program[72] = 120;
+    program[96] = loader.len() as u8 + 1;
+    program.extend(loader.as_bytes());
+    program.push(0);
+    program
+}
+
 fn write(path: PathBuf, content: &str, mode: u32) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, content).unwrap();
@@ -346,6 +366,11 @@ fn build(spec: &Spec, key: &SignedSecretKey) {
         let tree = trees.join(name);
         // All the same but for some, so that releases share archives.
         write(tree.join("usr/lib/netdata").join(name), name, 0o644);
+        if *name == "linked" {
+            let plugin = tree.join("usr/libexec/netdata/plugins.d/linked.plugin");
+            write(plugin.clone(), "", 0o755);
+            fs::write(plugin, linked(&format!("{HOME}/loader"))).unwrap();
+        }
         if *name == "big" {
             let mut noise = vec![0; BIG];
             rand::Rng::fill_bytes(&mut rand::rng(), &mut noise);
@@ -357,7 +382,7 @@ fn build(spec: &Spec, key: &SignedSecretKey) {
                 &[],
             ),
             "manual" if spec.extra.contains(&"apps") => (Install::Manual, &["apps"]),
-            "manual" | "breaks" => (Install::Manual, &[]),
+            "manual" | "breaks" | "linked" => (Install::Manual, &[]),
             _ => (Install::Default, &[]),
         };
         components.push(component(name, install, requires, &tree));

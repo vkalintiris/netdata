@@ -15,6 +15,7 @@ use crate::download::{Downloads, make_layout};
 use crate::files::{self, Places, check_executable};
 use crate::history::{Back, Changes, History, Hold};
 use crate::installation::Installation;
+use crate::libraries;
 use crate::migrate::Before;
 use crate::migrate::progress::Progress;
 use crate::package::Package;
@@ -743,6 +744,7 @@ impl<'a> Commands<'a> {
             store.activate(&change.id, &change.chosen, change.wanted)?;
             self.save_new(&store, changes, &change.id)?;
             say!("{version} with these components is already active");
+            tell_problems(&store);
             // In case an earlier command could not tell.
             wake(&lock).map_err(Failure::failed)?;
             return Ok(None);
@@ -763,6 +765,7 @@ impl<'a> Commands<'a> {
         let number = changes.add(active, change.id.clone(), back, None);
         self.save_new(&store, changes, &change.id)?;
         store.activate(&change.id, &change.chosen, change.wanted)?;
+        tell_problems(&store);
         // The service may need it.
         drop(store);
         Ok(Some(Activated {
@@ -1332,6 +1335,7 @@ impl<'a> Commands<'a> {
         problems.extend(changes.as_ref().err().cloned());
         problems.extend(history.as_ref().err().cloned());
         problems.extend(configuration.as_ref().err().cloned());
+        problems.extend(active.iter().flatten().flat_map(libraries::problems));
         problems.dedup();
         let (active, changes, history, configuration) = (
             active.unwrap_or_default(),
@@ -1748,6 +1752,18 @@ fn tell(
         format!("New, not installed: {name} ({description})")
     }));
     told
+}
+
+/// That a plugin cannot start is no reason to refuse a release: the Agent works without it.
+fn tell_problems(store: &Store) {
+    for problem in store
+        .active()
+        .iter()
+        .flatten()
+        .flat_map(libraries::problems)
+    {
+        say!("{problem}");
+    }
 }
 
 /// Tells which files of a release were changed. Returns how many.

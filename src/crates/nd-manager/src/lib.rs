@@ -20,6 +20,7 @@ mod files;
 mod history;
 mod installation;
 pub mod launcher;
+mod libraries;
 mod links;
 mod migrate;
 mod orphans;

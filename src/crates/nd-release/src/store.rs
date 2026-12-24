@@ -247,6 +247,16 @@ pub struct Installed {
     pub(crate) origins: BTreeMap<String, Origin>,
 }
 
+impl Installed {
+    /// The components with their own directories, which have the same files as [`Installed::tree`].
+    pub fn trees(&self) -> impl Iterator<Item = (&str, PathBuf)> {
+        let store = self.tree.ancestors().nth(3);
+        let all = store.expect("see target()").join(COMPONENTS);
+        let components = self.components.iter();
+        components.map(move |(name, digest)| (name.as_str(), all.join(digest.hex()).join(TREE)))
+    }
+}
+
 /// The store, open for changes. Nobody else can open it until this is dropped.
 #[derive(Debug)]
 pub struct Store {
