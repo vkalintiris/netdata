@@ -43,6 +43,7 @@ func TestRegistration(t *testing.T) {
 	(&fakeSystemd{units: goldenUnits()[:2]}).start(t)
 	cPlugin := filepath.Join(t.TempDir(), cPluginFile)
 	require.NoError(t, os.WriteFile(cPlugin, nil, 0o700))
+	t.Setenv("NETDATA_PLUGINS_DIR", filepath.Dir(cPlugin))
 
 	confDir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(confDir, "test.conf"), nil, 0o600))
@@ -51,7 +52,6 @@ func TestRegistration(t *testing.T) {
 		PluginConfigDir: []string{confDir},
 		ShutdownTimeout: time.Second,
 		ProcessFunctions: []funcapi.ProcessFunctionProvider{newProvider(availability{
-			pluginDirs:  []string{filepath.Dir(cPlugin)},
 			systemdSeen: true,
 		})},
 	})
