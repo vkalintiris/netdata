@@ -5,15 +5,19 @@
 //! Nearly all are static. If one of the others cannot start, the Agent goes on without it, and only its log has the words of
 //! the loader. An administrator should hear it from the command that installs the component.
 
+use crate::accounts::read;
 use nd_release::Installed;
 use std::fs::{self, File};
 use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Stdio};
+use std::time::Duration;
 
 const PLUGINS: &str = "usr/libexec/netdata/plugins.d";
+/// A directory with libraries can be on another system that does not answer.
+const LIMIT: Duration = Duration::from_secs(10);
 
 /// What to install for a library whose name does not tell.
 const PACKAGES: &[(&str, &str)] = &[(
@@ -31,7 +35,7 @@ pub fn problems(release: &Installed) -> Vec<String> {
         let mut plugins: Vec<_> = entries.flatten().map(|entry| entry.path()).collect();
         plugins.sort();
         for plugin in plugins {
-            if let Some(problem) = loader(&plugin).and_then(|loader| ask(&loader, &plugin)) {
+            if let Some(problem) = loader(&plugin).and_then(|loader| ask(&loader, &plugin, LIMIT)) {
                 let name = plugin.file_name().unwrap_or_default().to_string_lossy();
                 problems.push(format!(
                     "'{component}' does not work on this system: {name} {problem}. The rest of Netdata works without it"
@@ -73,27 +77,32 @@ fn loader(program: &Path) -> Option<PathBuf> {
 }
 
 /// None if the program can start. The loader looks for all libraries, and does not run the program.
-fn ask(loader: &Path, program: &Path) -> Option<String> {
-    let answer = Command::new(loader)
+fn ask(loader: &Path, program: &Path, limit: Duration) -> Option<String> {
+    let child = Command::new(loader)
         .arg("--list")
         .arg(program)
         .env_clear()
         .stdin(Stdio::null())
-        .output();
-    let answer = match answer {
-        // A version that is missing is an error only for a program that really starts.
-        Ok(answer) if answer.status.success() && !is_missing(&errors(&answer)) => return None,
-        Ok(answer) => answer,
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn();
+    let mut child = match child {
+        Ok(child) => child,
         Err(e) if e.kind() == ErrorKind::NotFound => {
             return Some("needs glibc, and this system has another C library".into());
         }
         Err(e) => return Some(format!("needs {}, which fails: {e}", loader.display())),
     };
-    Some(explain(&errors(&answer), program))
-}
-
-fn errors(answer: &Output) -> String {
-    String::from_utf8_lossy(&answer.stderr).into_owned()
+    let pipe = child.stderr.take().expect("it is a pipe");
+    let errors = read(&mut child, pipe, limit);
+    let _ = child.kill();
+    let status = child.wait();
+    match errors {
+        // A version that is missing is an error only for a program that really starts.
+        Ok(errors) if status.is_ok_and(|s| s.success()) && !is_missing(&errors) => None,
+        Ok(errors) => Some(explain(&errors, program)),
+        Err(e) => Some(format!("cannot start: {} gives {e}", loader.display())),
+    }
 }
 
 /// Whether a library lacks a version that others need. That a library has no versions at all is only a warning.
@@ -167,7 +176,7 @@ mod tests {
             fs::set_permissions(&file, PermissionsExt::from_mode(0o755)).unwrap();
             // Another test may start a process while the file is open for writing here.
             loop {
-                match ask(&file, Path::new("/x/p")) {
+                match ask(&file, Path::new("/x/p"), Duration::from_secs(1)) {
                     Some(busy) if busy.contains("Text file busy") => {}
                     answer => return answer,
                 }
@@ -179,6 +188,11 @@ mod tests {
             "cannot start: no idea"
         );
         assert_eq!(answers("exit 1").unwrap(), "cannot start: the loader fails");
+        assert!(
+            answers("exec sleep 60")
+                .unwrap()
+                .ends_with("gives no answer after 1 s")
+        );
         let warning =
             "echo \"/x/p: libodbc.so.2: no version information available (required by /x/p)\" >&2";
         assert_eq!(answers(warning), None);
@@ -187,7 +201,7 @@ mod tests {
         ));
         assert!(old.unwrap().starts_with("needs glibc 2.28 or later"));
         assert!(
-            ask(&dir.join("none"), Path::new("/x/p"))
+            ask(&dir.join("none"), Path::new("/x/p"), LIMIT)
                 .unwrap()
                 .starts_with("needs glibc, ")
         );

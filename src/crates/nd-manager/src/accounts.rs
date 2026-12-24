@@ -130,7 +130,8 @@ fn ask(question: &[&str]) -> Result<Option<String>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         child => child.map_err(|e| error(e.to_string()))?,
     };
-    let answer = read(&mut child, LIMIT);
+    let pipe = child.stdout.take().expect("it is a pipe");
+    let answer = read(&mut child, pipe, LIMIT);
     let _ = child.kill();
     let status = child.wait().map_err(|e| error(e.to_string()))?;
     let answer = answer.map_err(&error)?;
@@ -143,9 +144,13 @@ fn ask(question: &[&str]) -> Result<Option<String>, String> {
     }
 }
 
-fn read(child: &mut Child, limit: Duration) -> Result<String, String> {
+/// Reads what a child writes to its pipe until it ends. The caller has to stop the child.
+pub fn read(
+    child: &mut Child,
+    mut pipe: impl Read + AsRawFd,
+    limit: Duration,
+) -> Result<String, String> {
     let give_up_at = Instant::now() + limit;
-    let mut pipe = child.stdout.take().expect("it is a pipe");
     let mut answer = Vec::new();
     let mut part = [0; 4096];
     loop {
@@ -228,7 +233,8 @@ mod tests {
             .spawn()
             .unwrap();
         let start = Instant::now();
-        let result = read(&mut child, Duration::from_millis(100));
+        let pipe = child.stdout.take().unwrap();
+        let result = read(&mut child, pipe, Duration::from_millis(100));
         assert!(result.unwrap_err().contains("no answer"));
         assert!(start.elapsed() < Duration::from_secs(10));
         child.kill().unwrap();
