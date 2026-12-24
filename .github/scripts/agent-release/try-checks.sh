@@ -21,6 +21,7 @@ case=$1 version=$2 previous=${3:-} oldest=${4:-}
 state=/var/lib/netdata-manager
 identity=/var/lib/netdata/registry/netdata.public.unique.id
 failed=0
+history=
 export DEBIAN_FRONTEND=noninteractive
 
 report() { # NAME STATUS [DETAIL]
@@ -47,6 +48,22 @@ within() { # SECONDS COMMAND...
 }
 answers() { curl -sf --max-time 5 http://localhost:19999/api/v1/info > /dev/null; }
 has_data() { curl -sf --max-time 5 'http://localhost:19999/api/v1/data?chart=system.cpu&after=-5&format=csv' | grep -q '^[0-9]'; }
+# Collects for some time, so that the release after this one has something to lose.
+make_history() {
+  within 60 has_data
+  history="${history} $(date +%s)"
+  sleep 15
+}
+# Whether the Agent has the metrics of all times that make_history noted, also of those with another release.
+has_history() {
+  local since
+  for since in ${history}; do
+    curl -sf --max-time 5 "http://localhost:19999/api/v1/data?chart=system.cpu&after=${since}&before=$((since + 14))&points=14&format=csv&options=seconds" > /tmp/history
+    # Seconds without data are in it too, as zero or null.
+    awk -F , -v since="${since}" 'NR > 1 { for (i = 2; i <= NF; i++) if ($i + 0 > 0) { n++; break } }
+      END { print n + 0 " of 14 seconds since " since; exit n + 0 < 10 }' /tmp/history || return 1
+  done
+}
 runs() { # VERSION
   local status
   status=$(nd-manager status --json 2> /dev/null | tr -d ' \n')
@@ -163,6 +180,7 @@ fi
 if [ "${case}" = next ]; then
   within 600 runs "${previous}"
   report "${previous} runs" $? "$(nd-manager status 2>&1 | tail -20)"
+  make_history
   check "update to this one" nd-manager update --accept-major
 fi
 within 600 runs "${version}"
@@ -176,10 +194,17 @@ fi
 [ "${case}" != static ] || check "the updater stays on" sh -c 'ls /etc/cron.daily/netdata-updater*'
 
 if [ "${case}" = next ] && [ "$(printf '%s\n' "${oldest}" "${previous}" | sort -V | head -1)" = "${oldest}" ]; then
+  # Whether 'oldest_rollback' is true shows only here: the release of before has to live with what this one did to the databases.
+  make_history
+  check "${version} has the metrics of ${previous}" has_history
   check "roll back" nd-manager rollback
   check "${previous} runs again" within 120 runs "${previous}"
+  make_history
+  check "${previous} has all metrics" has_history
   check "update again" nd-manager update --accept-major --accept-held
   check "${version} runs again" within 120 runs "${version}"
+  within 60 has_data
+  check "${version} has all metrics" has_history
 elif [ "${case}" = next ]; then
   # What the release says about itself has to be true for nd-manager too.
   refused=0

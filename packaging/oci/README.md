@@ -80,8 +80,11 @@ nd-build-release finish --document release.json --document-digest "${DOCUMENT}" 
 - `requires` is for what a component cannot do without. It is installed along, whatever its own `install` says.
 - `minimum_manager` is the oldest `netdata` package that can run the release. Raise it with every change of the policy or
   of the document that older managers do not know.
-- `oldest_rollback` is the oldest version that can still read the databases after this release has run. Raise it when
-  their format changes. Until the first release, both are only placeholders.
+- `oldest_rollback` is the oldest version that can still read the databases after this release has run. More tables or
+  more columns in the SQLite databases do no harm, because an older Agent names the columns that it uses and leaves the
+  version of the database as it is. Raise it if a column or a table goes away or changes its meaning, and if the files of
+  dbengine change. `try.sh` returns to the release before, and looks for its metrics.
+  Until the first release, `oldest_rollback` and `minimum_manager` are only placeholders.
 - `combine` refuses to lower either of them. Systems skip releases, so the one that raised it may be one they never saw.
 
 ### When components change
