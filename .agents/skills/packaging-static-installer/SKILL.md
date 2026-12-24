@@ -112,6 +112,8 @@ Source files: `packaging/makeself/build-static.sh`, `packaging/makeself/build.sh
   any execute bit, selects ELF files by magic bytes and rejects `INTERP` in `readelf -l` output. It fails on inspection
   errors, skips scripts/non-executable data and inspects real files rather than duplicate symlink paths. This check
   MUST cover newly installed executables without another binary allowlist or CMake-cache feature parser.
+  `build-static.sh x86_64 release` adds one dynamic plugin after this check, with `packaging/oci/add-ibm.sh`. See
+  `packaging/oci/README.md#the-component-ibm`.
 - **Required files:** `packaging/runtime-check.sh` owns `NETDATA_LIBEXEC_PARTS`, executable-presence failures and
   selected privilege checks. `packaging/makeself/jobs/81-netdata-runtime-check.sh` supplies the install prefix and
   architecture-specific `NETDATA_SKIP_LIBEXEC_PARTS`. New required plugins MUST be checked against these owners;

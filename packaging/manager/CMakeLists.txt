@@ -254,6 +254,9 @@ if(FORMAT STREQUAL "DEB")
   # For useradd. Every system that had the earlier packages has it, so it holds back no upgrade.
   set(CPACK_DEBIAN_NETDATA_PACKAGE_DEPENDS "passwd")
   set(CPACK_DEBIAN_NETDATA_PACKAGE_RECOMMENDS "ca-certificates")
+  # The component 'ibm' needs it. The earlier netdata-plugin-ibm brought it along, and without a package that names it, apt
+  # and unattended-upgrades would remove it after the upgrade.
+  set(CPACK_DEBIAN_NETDATA_PACKAGE_SUGGESTS "unixodbc")
   set(CPACK_COMPONENT_NETDATA_DESCRIPTION "${SUMMARY}\n${DESCRIPTION}")
   file(WRITE "${GENERATED}/conffiles" "/etc/logrotate.d/netdata\n")
   set(CPACK_DEBIAN_NETDATA_PACKAGE_CONTROL_EXTRA

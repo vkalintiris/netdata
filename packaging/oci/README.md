@@ -20,7 +20,8 @@ nd-build-release archive --tree artifacts/release-tree-x86_64 --platform linux/a
 ```
 
 The first command is the static build with the prefix `/`. It needs what every static build needs, runs `release-tree.sh`,
-and makes no installer. To try the result, use `run-release.sh` in `src/crates/nd-manager/tests`.
+and makes no installer. For x86_64 it also runs `add-ibm.sh`, which downloads the MQ client of IBM: see "The component `ibm`".
+To try the result, use `run-release.sh` in `src/crates/nd-manager/tests`.
 
 The second prints the digest of `linux-amd64/platform.json`, which has the digests of all archives. Hand it to the next job as an
 output of this one, and not as a file next to the archives.
@@ -136,14 +137,30 @@ These differ, or need a reason:
 | `nfacct` | Default: it also shows connection tracking, for which there is nothing to detect |
 | `netflow` | Manual: no package pulls it in today |
 | `ip-intel-data` | Manual, but `dem` is a default and requires it, as its package does |
+| `ibm` | Manual: no package pulls it in today, and few systems have what it needs. Has the files of `netdata-plugin-ibm` and `netdata-plugin-ibm-libs`. Only for x86_64, because the MQ client in `packaging/vendor` is only for this processor |
 
 `debugfs` has `sensors3.conf` and `go` has `nd-mcp`, as in DEB packages. RPM packages have them elsewhere.
+
+### The component `ibm`
+
+`ibm.d.plugin` is the only program of a release that is not static, because the MQ client of IBM is a set of shared libraries
+for glibc. `add-ibm.sh` builds it with the image for packages that has the oldest glibc, 2.28. Do not use a newer image: the
+plugin would not start on older distributions. `check-tree.sh` in `.github/scripts/agent-release` finds that.
+
+- The plugin finds the MQ client in `usr/lib/netdata/ibm-mqclient` of its own release. It is the part that the tool of IBM,
+  `genmqpkg.sh`, selects for a 64-bit client with TLS. The directories `licenses` and `lap` and the other notices belong to it:
+  the license does not let us distribute the client without them.
+- `libodbc.so.2` comes from the system, because the ODBC drivers of the administrator belong to that installation of unixODBC. The
+  DEB package `netdata` suggests it. Without that, `apt autoremove` would remove it after an upgrade from version 2.
+- `nd-manager` asks the loader of the system whether such a plugin can start. If it cannot, `nd-manager add`, `nd-manager update`
+  and `nd-manager status` tell why. The Agent runs without the plugin.
+- The plugin needs no privileges, so the policy of `nd-manager` does not have it.
 
 ## What releases do not have
 
 | | Today in | Reason |
 |---|---|---|
-| `xenstat`, `freeipmi`, `cups`, `systemd-units`, `ibm` | Native packages only | They need libraries that static builds do not have. `ipmi` replaces `freeipmi`, and `go` has the collector `cups` and the function of `systemd-units` |
+| `xenstat`, `freeipmi`, `cups`, `systemd-units` | Native packages only | They need libraries that static builds do not have. `ipmi` replaces `freeipmi`, and `go` has the collector `cups` and the function of `systemd-units` |
 | `statsd` plugin, `ebpf-dev` | Nothing, off by default | |
 | Units, init scripts, logrotate, updater, uninstaller | Both | The `netdata` package and `nd-manager` do this |
 | `/etc/netdata` with `edit-config`, `/var` | Both | Configuration and state are not part of a release |

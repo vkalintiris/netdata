@@ -162,6 +162,7 @@ A release has these components. The component `netdata` is the Agent, and is alw
 | `ipmi` | Hardware sensors over IPMI | If the system has an IPMI device |
 | `netflow` | NetFlow, IPFIX and sFlow | No |
 | `ip-intel-data` | Networks and countries of IP addresses | With `netflow` and `dem`, which need it |
+| `ibm` | Collectors for IBM i, Db2, MQ and WebSphere (only x86_64). See [the component `ibm`](#the-component-ibm) | No |
 
 `nd-manager` looks at the system only for the first installation. Later updates keep your components. To change them:
 
@@ -174,6 +175,28 @@ sudo nd-manager remove wmi dem
 
 An update never installs a component that you did not have. If a new release has a new component, `nd-manager status` shows it in the
 line `New`. To approve it, run `sudo nd-manager add NAME`.
+
+### The component `ibm`
+
+All other components have the libraries that they need. This one uses two parts of the system:
+
+- glibc 2.28 or later. Thus it does not work on Alpine Linux and other systems with a different C library.
+- unixODBC. Install the package `unixodbc` on Debian and Ubuntu, or `unixODBC` on other distributions. IBM i and Db2 also need an ODBC
+  driver.
+
+```bash
+sudo apt-get install unixodbc    # or: sudo dnf install unixODBC
+sudo nd-manager add ibm
+```
+
+If the collectors cannot start, `nd-manager add` tells you why, and `nd-manager status` shows it in the line `Problem`. All other
+parts of Netdata continue to work. If you install unixODBC later, restart the service: `sudo systemctl restart netdata`. To remove the
+component, run `sudo nd-manager remove ibm`.
+
+After an upgrade from version 2, `dnf autoremove` can remove unixODBC, because no package needs it now. To prevent this, run
+`sudo dnf mark install unixODBC`.
+
+The component contains the MQ client of IBM. Its licenses are in the directory `usr/lib/netdata/ibm-mqclient/licenses` of the release.
 
 ### A fixed list
 
@@ -304,7 +327,7 @@ These parts of version 2 are not in the releases of version 3:
 | `freeipmi.plugin` | The component `ipmi`. The upgrade selects it for you |
 | `cups.plugin` | The collector [`cups`](/src/go/plugin/go.d/collector/cups/integrations/cups_go_collector.md) of the component `go`. It has the same charts, and finds the CUPS server without configuration. The upgrade selects the component for you. The options in `netdata.conf` have no effect on it: if you had `cups = no` in the section `[plugins]`, set `cups: no` in the section `modules` of `go.d.conf`. The interval is 10 seconds, not 1. To change it, set `update_every` in `go.d/cups.conf`. If you installed `cups.plugin` yourself, it continues to monitor the CUPS server, and the collector does not start |
 | `systemd-units.plugin` | `go.d.plugin` has its function `systemd-list-units`. The upgrade selects the component `go` for you. `systemd-units = no` in `netdata.conf` has no effect on it. To switch the function off, set `go.d = no` in the section `[plugins]`. This also stops all collectors of `go.d.plugin`. If you switch off all modules of `go.d.plugin`, it continues to run for this function on systems with systemd |
-| `xenstat.plugin` and the IBM plugin | There is no replacement. If you need one of them, stay on version 2, or [build the Agent from source](/packaging/installer/methods/manual.md) |
+| `xenstat.plugin` | There is no replacement. If you need it, stay on version 2, or [build the Agent from source](/packaging/installer/methods/manual.md) |
 
 ## Scripts and configuration management
 

@@ -120,3 +120,8 @@ else
     ${GOARM64:+-e GOARM64="${GOARM64}"} ${GOPPC64:+-e GOPPC64="${GOPPC64}"} \
     "${DOCKER_IMAGE_NAME}" /bin/sh /netdata/packaging/makeself/build.sh "${@}"
 fi
+
+# The only plugin of a release that cannot be static.
+if [ "${BUILDARCH}" = x86_64 ] && [[ " $* " = *" release "* ]]; then
+  DOCKER="${docker}" packaging/oci/add-ibm.sh "artifacts/release-tree-${BUILDARCH}"
+fi

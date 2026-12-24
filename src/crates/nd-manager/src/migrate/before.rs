@@ -331,6 +331,10 @@ mod tests {
                 "netdata 2.13.1\nnetdata-plugin-systemd-units 2.13.1",
                 Some("go"),
             ),
+            (
+                "netdata 2.13.1\nnetdata-plugin-ibm 2.13.1\nnetdata-plugin-ibm-libs 2.13.1",
+                Some("ibm"),
+            ),
             // Somebody wanted nothing else.
             ("netdata 2.13.1\nnetdata-user 2.13.1", Some("")),
             ("netdata 1.44.0\nnetdata-plugin-apps 1.44.0", Some("apps")),

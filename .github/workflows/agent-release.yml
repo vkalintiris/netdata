@@ -16,6 +16,7 @@ on:
       - .github/scripts/get-static-cache-key.sh
       - .github/scripts/install-rclone.sh
       - .github/scripts/package-upload.sh
+      - .github/scripts/prep-ibm-mq-libs.sh
       - .github/scripts/prepare-topology-ip-intel-stock.sh
       - .github/data/distros.yml
       - CMakeLists.txt
@@ -23,6 +24,7 @@ on:
       - packaging/makeself/**
       - packaging/manager/**
       - packaging/oci/**
+      - packaging/vendor/ibm_mq.*
       - src/crates/Cargo.lock
       - src/crates/nd-fetch/**
       - src/crates/nd-manager/**

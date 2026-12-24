@@ -9,7 +9,12 @@
         "usr/lib/netdata/conf.d/ebpf.d/",
         "usr/libexec/netdata/plugins.d/ebpf-go.plugin",
         "usr/libexec/netdata/plugins.d/ebpf.d/",
-        "usr/libexec/netdata/plugins.d/ebpf.plugin"
+        "usr/libexec/netdata/plugins.d/ebpf.plugin",
+        "usr/lib/netdata/conf.d/ibm.d.conf",
+        "usr/lib/netdata/conf.d/ibm.d/",
+        "usr/lib/netdata/ibm-mqclient/",
+        "usr/lib/netdata/ibm-mqclient/lib64/libmqic_r.so",
+        "usr/libexec/netdata/plugins.d/ibm.d.plugin"
       ]
     },
     "linux/arm/v7": {
@@ -19,6 +24,11 @@
         "usr/libexec/netdata/plugins.d/ebpf-go.plugin",
         "usr/libexec/netdata/plugins.d/ebpf.d/",
         "usr/libexec/netdata/plugins.d/ebpf.plugin",
+        "usr/lib/netdata/conf.d/ibm.d.conf",
+        "usr/lib/netdata/conf.d/ibm.d/",
+        "usr/lib/netdata/ibm-mqclient/",
+        "usr/lib/netdata/ibm-mqclient/lib64/libmqic_r.so",
+        "usr/libexec/netdata/plugins.d/ibm.d.plugin",
         "usr/sbin/topology-ip-intel-downloader"
       ]
     }
@@ -236,6 +246,17 @@
         "usr/lib/netdata/conf.d/topology-ip-intel.yaml",
         "usr/libexec/netdata/plugins.d/netflow-plugin",
         "usr/sbin/topology-ip-intel-downloader"
+      ]
+    },
+    "ibm": {
+      "description": "Collectors for IBM i, Db2, MQ and WebSphere. Needs glibc 2.28 and unixODBC of the system",
+      "install": "manual",
+      "files": [
+        "usr/lib/netdata/conf.d/ibm.d.conf",
+        "usr/lib/netdata/conf.d/ibm.d/",
+        "usr/lib/netdata/ibm-mqclient/",
+        "usr/lib/netdata/ibm-mqclient/lib64/libmqic_r.so",
+        "usr/libexec/netdata/plugins.d/ibm.d.plugin"
       ]
     },
     "ip-intel-data": {
