@@ -456,7 +456,7 @@ case_real-fresh() { # clean
   printf '[plugins]\n    ebpf = no\n    ebpf-go = no\n' > /etc/netdata/netdata.conf
   offer new
   get install
-  first_release nightly
+  case $(cat /opt/t/version) in *-nightly) first_release nightly ;; *) first_release stable ;; esac
   within 60 agent_answers
   report "the Agent answers" $? "$(netdata -V 2>&1)"
   touch /tmp/now
