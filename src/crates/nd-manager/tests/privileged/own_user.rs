@@ -18,6 +18,7 @@ use std::os::fd::AsFd;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 /// Has no name, as on platforms that choose the number themselves.
 const NAMELESS: u32 = 1_234_567;
@@ -228,6 +229,11 @@ fn stopping(channel: &Channel) {
     assert!(process.next_status().unwrap().is_some());
     // The pipe closes only when the child is gone too.
     assert_eq!(read_line(&mut out), "");
+    // It exists until somebody has asked for its status.
+    let start = Instant::now();
     // SAFETY: signal 0 only asks.
-    assert_eq!(unsafe { libc::kill(child, 0) }, -1);
+    while unsafe { libc::kill(child, 0) } == 0 {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }

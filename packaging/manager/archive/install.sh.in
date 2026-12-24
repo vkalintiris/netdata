@@ -279,6 +279,7 @@ write_list() { # complete | not-restarted | incomplete
   {
     echo "# The files of the archive with nd-manager, for updates and for 'install.sh --remove'" &&
       echo "version ${version}" && echo "arch ${arch}" && echo "state $1" &&
+      { [ "$1" != incomplete ] || [ -z "${is_stopped}" ] || echo "stopped yes"; } &&
       awk '{ print $1, $2, $3, $4 }' "${here}/plan" &&
       if [ "$1" = incomplete ] && [ -e "${list}" ]; then
         awk 'NR == FNR { new[$4] = 1; next } /^(file|conf|link|dir) / && !($4 in new)' "${here}/plan" "${list}"
@@ -331,7 +332,8 @@ is_service_stopped() {
   case "${manager}" in
     systemd) ! runs netdata.service && ! systemctl --quiet is-failed netdata.service ;;
     openrc) rc-service --quiet netdata status > /dev/null 2>&1; [ $? -eq 3 ] ;;
-    runit) sv status "${live}/netdata" 2> /dev/null | grep '^down: ' | grep -qv 'want up' ;;
+    # Without the link, somebody has disabled it.
+    runit) [ ! -L "${live}/netdata" ] || sv status "${live}/netdata" 2> /dev/null | grep '^down: ' | grep -qv 'want up' ;;
     dinit) ! dinitctl is-started netdata > /dev/null 2>&1 ;;
     *) [ ! -e "${pidfile}" ] ;;
   esac
@@ -517,7 +519,10 @@ install() {
   # The nd-manager of before may still run.
   [ "$(field "${list}" state)" != not-restarted ] || changed=1
   is_stopped=
-  [ -z "${was_complete}" ] || changing || ! is_service_stopped || is_stopped=1
+  # An interrupted run has written down what it found.
+  if [ -n "${was_complete}" ] || [ -n "$(field "${list}" stopped)" ]; then
+    changing || ! is_service_stopped || is_stopped=1
+  fi
   # An interrupted run may have replaced files and restarted nothing.
   [ -n "${was_complete}" ] || changed=1
 
@@ -573,7 +578,7 @@ install() {
   # Earlier packages masked the service when they were removed. This does nothing if an administrator did it.
   ! has deb-systemd-helper || deb-systemd-helper unmask netdata.service > /dev/null || true
   # Whether the service of a static installation starts with the system stays as it is. Some never had one.
-  [ -n "${was_complete}" ] || { is_static && has_earlier_service; } || enable_service || say "cannot enable the service"
+  [ -n "${was_complete}${is_stopped}" ] || { is_static && has_earlier_service; } || enable_service || say "cannot enable the service"
   flush
   start || fail "nd-manager ${version} is installed, but its service does not start"
   # Last, so that the next run starts what this one could not.

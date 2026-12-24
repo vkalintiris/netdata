@@ -153,10 +153,12 @@ pub fn has_only(directory: &File, name: &CStr, file: &File, began: Began) -> Res
 /// very moment. So every file is opened first, without following a link, and only what is open is looked at and changed.
 /// If the Agent ran as the user `former` until now, that one's files go along.
 pub fn take_over_files(account: &Account, former: Option<libc::uid_t>) {
-    let usual = TAKEN_OVER.map(state_directory);
+    let usual = TAKEN_OVER.map(|variable| (state_directory(variable), Given::OfRoot));
+    // Others can have files below one that an administrator has chosen, such as /var/log.
     let named = settings::directories(&[], account);
-    for path in usual.iter().chain(named.values()) {
-        if let Err(e) = take_over(Path::new(path), account, former) {
+    let named = named.into_values().map(|path| (path, Given::Files));
+    for (path, given) in usual.into_iter().chain(named) {
+        if let Err(e) = take_over(Path::new(&path), account, former, given) {
             crate::log(&format!("cannot take over the files in '{path}': {e}"));
         }
     }
@@ -224,7 +226,12 @@ struct Taken {
     first_left: Option<(PathBuf, String)>,
 }
 
-fn take_over(path: &Path, account: &Account, former: Option<libc::uid_t>) -> Result<(), String> {
+fn take_over(
+    path: &Path,
+    account: &Account,
+    former: Option<libc::uid_t>,
+    given: Given,
+) -> Result<(), String> {
     if !fs::exists(path).map_err(|e| e.to_string())? {
         return Ok(());
     }
@@ -237,7 +244,7 @@ fn take_over(path: &Path, account: &Account, former: Option<libc::uid_t>) -> Res
             path.display()
         ));
     }
-    take_over_content(&directory, path, account, former, Given::OfRoot);
+    take_over_content(&directory, path, account, former, given);
     Ok(())
 }
 

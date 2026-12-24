@@ -235,7 +235,7 @@ impl Migration<'_> {
         } else {
             0
         };
-        settings::settle(origin, !has_state, &account)?;
+        settings::settle(origin, !has_state, unit.as_ref(), &account)?;
 
         self.step("takes over settings");
         settings::write_configuration(self.places, user.as_ref())?;

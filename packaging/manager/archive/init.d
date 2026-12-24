@@ -39,7 +39,7 @@ process() { # PIDFILE NAME
   pid=
   name=
   # The user of the Agent could have put something there that never ends.
-  [ ! -f "$1" ] || read -r pid < "$1"
+  [ -L "$1" ] || [ ! -f "$1" ] || read -r pid < "$1"
   case "${pid}" in '' | *[!0-9]*) return 1 ;; esac
   { read -r name < "/proc/${pid}/comm"; } 2> /dev/null
   [ "${name}" = "$2" ] && echo "${pid}"

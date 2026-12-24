@@ -87,12 +87,18 @@ fn directory(origin: Origin) -> PathBuf {
 
 /// Makes sure that the new Agent can read them. The service does it too, but then the earlier Agent is gone. `is_copied`
 /// says that those of a static installation are in the usual place already.
-pub fn settle(origin: Origin, is_copied: bool, account: &Account) -> Result<()> {
+pub fn settle(
+    origin: Origin,
+    is_copied: bool,
+    unit: Option<&Unit>,
+    account: &Account,
+) -> Result<()> {
     let directory = match is_copied {
         true => CONFIG.into(),
         false => directory(origin),
     };
-    crate::settings::settle_in(&directory, account).map_err(|e| {
+    let arguments = unit.map(Unit::arguments).unwrap_or_default();
+    crate::settings::settle_in(&directory, &arguments, account).map_err(|e| {
         Failure::refused(format!(
             "nothing was stopped, because the new Agent would not work with the settings: {e}"
         ))

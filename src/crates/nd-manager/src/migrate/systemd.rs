@@ -141,6 +141,11 @@ impl Unit {
         show()
     }
 
+    /// As systemd has it now, for a program that systemd starts for this unit.
+    pub fn loaded() -> Result<Self, String> {
+        systemctl(&["show", SERVICE, "--property=ExecStart"]).map(|text| Self::parse(&text))
+    }
+
     fn parse(text: &str) -> Self {
         let lines = text.lines().filter_map(|line| line.split_once('='));
         Unit(lines.map(|(n, v)| (n.to_owned(), v.to_owned())).collect())
@@ -239,12 +244,27 @@ impl Unit {
         corrections
     }
 
-    /// The program of the unit if that does not lead to nd-manager, and the options that the Agent gets from now on.
-    fn other_program(&self) -> Option<(String, String)> {
+    /// The program that the unit starts, and the line with its arguments.
+    fn command(&self) -> Option<(&str, &str)> {
         let value = self.get("ExecStart");
         let between = |from: &str, to: &str| Some(value.split_once(from)?.1.split_once(to)?.0);
-        let program = between("path=", " ;")?;
-        let line = between("argv[]=", " ; ignore_errors=")?;
+        Some((
+            between("path=", " ;")?,
+            between("argv[]=", " ; ignore_errors=")?,
+        ))
+    }
+
+    /// The arguments of the Agent, or of nd-manager, which hands them on. A name with a space in it looks like two.
+    pub fn arguments(&self) -> Vec<String> {
+        let line = self.command().map_or("", |(_, line)| line);
+        let is_program = |word: &&str| word.ends_with("/netdata") || word.ends_with("/nd-manager");
+        let words = line.split(' ').skip_while(|word| !is_program(word)).skip(1);
+        words.map(str::to_owned).collect()
+    }
+
+    /// The program of the unit if that does not lead to nd-manager, and the options that the Agent gets from now on.
+    fn other_program(&self) -> Option<(String, String)> {
+        let (program, line) = self.command()?;
         let leads_to_us = |word: &str| COMMANDS.contains(&word) || word.ends_with("/nd-manager");
         if line.split(' ').any(leads_to_us) || leads_to_us(program) {
             return None;
@@ -254,6 +274,9 @@ impl Unit {
         let is_clear = !options.contains(['"', '\'', '\\', ';']);
         let is_agent = program.ends_with("/netdata");
         let options = if is_agent && is_clear && !options.is_empty() {
+            // Its settings are in the usual place then.
+            let settings = format!("{}{}/", super::STATIC, super::CONFIG);
+            let options = options.replace(&settings, &format!("{}/", super::CONFIG));
             options.replace('%', "%%")
         } else {
             OPTIONS.to_owned()
@@ -396,6 +419,10 @@ mod tests {
                 Some("-P /x -D -W a%%b"),
             ),
             (
+                "/opt/netdata/bin/netdata -D -c /opt/netdata/etc/netdata/x -s /opt/netdata",
+                Some("-D -c /etc/netdata/x -s /opt/netdata"),
+            ),
+            (
                 "/opt/netdata/bin/netdata",
                 Some("-P /run/netdata/netdata.pid -D"),
             ),
@@ -408,6 +435,21 @@ mod tests {
                 .map(|options| format!("ExecStart=\nExecStart=/usr/sbin/nd-manager run {options}"));
             assert_eq!(lines(&exec(line)), Vec::from_iter(expected), "{line}");
         }
+    }
+
+    #[test]
+    fn arguments_of_the_agent() {
+        for (line, expected) in [
+            ("/usr/sbin/nd-manager run -D -c /x", "run -D -c /x"),
+            ("/usr/bin/ionice -c 3 /usr/sbin/netdata -D", "-D"),
+            ("/opt/netdata/bin/netdata -c /a/netdata", "-c /a/netdata"),
+            ("/usr/sbin/netdata", ""),
+            ("/usr/local/bin/wrapper -c 3", ""),
+        ] {
+            let arguments = Unit::parse(&exec(line)).arguments();
+            assert_eq!(arguments.join(" "), expected, "{line}");
+        }
+        assert!(Unit::parse("").arguments().is_empty());
     }
 
     #[test]

@@ -88,12 +88,12 @@ pub fn directories(args: &[String], account: &Account) -> BTreeMap<String, Strin
 }
 
 /// The same for an Agent that will get its settings from this directory, or a copy of it.
-pub fn settle_in(directory: &Path, account: &Account) -> Result<(), String> {
+pub fn settle_in(directory: &Path, args: &[String], account: &Account) -> Result<(), String> {
     let settings = Settings {
         account,
         directories: [directory.into(), directory.into()],
     };
-    settings.settle(None)
+    settings.settle(own_file(args, directory))
 }
 
 /// Whether the sandbox of the service, or the system, lets nobody change the settings.
@@ -223,9 +223,9 @@ impl Settings<'_> {
     /// Gives the group of the Agent the bits in `gives`, if the user of the Agent lacks one of those in `needs`.
     fn change(&self, file: &File, path: &Path, needs: u32, gives: u32) -> Result<(), String> {
         let text = |e: io::Error| match e.raw_os_error() {
-            // Before each start, the unit does this outside of the sandbox.
+            // Before each start, the unit does this outside of the sandbox. Earlier versions ignore that line.
             Some(libc::EROFS) => format!(
-                "nd-manager cannot change it: {e}. If that is only so for the service, restart the service"
+                "nd-manager cannot change it: {e}. If that is only so for the service, its next start does it, with systemd 231 or later"
             ),
             _ => format!("nd-manager cannot change it: {e}"),
         };

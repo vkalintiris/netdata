@@ -18,7 +18,7 @@ pub fn read(places: &Places) -> Option<Vec<u8>> {
     files::read(&places.unused_copy()).ok().flatten()
 }
 
-/// To be called before an Agent starts with the copy.
+/// To be called when an Agent has started with the copy.
 pub fn forget(places: &Places) -> Result<(), String> {
     let path = places.unused_copy();
     match fs::remove_file(&path) {

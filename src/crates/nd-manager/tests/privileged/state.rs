@@ -92,9 +92,9 @@ pub fn directories() {
     for (name, gid, mode) in [("group", EXTRA_GROUP, 0o775), ("everybody", 9, 0o777)] {
         let found = run("NETDATA_CACHE_DIR", &path(name));
         assert_eq!(found, Some((9, gid, mode)), "{name}");
-        assert_eq!(inside(name), [0, 8, 9], "{name}");
+        assert_eq!(inside(name), [UID, UID, UID], "{name}");
     }
-    println!("ok   but not one where the account can write");
+    println!("ok   but of one where the account can write only what is in it");
     // The bits say that others may only look.
     let access = |name: &str, uid: u32| {
         make(&path(name), 9, 0o755);
@@ -103,9 +103,22 @@ pub fn directories() {
         run("NETDATA_CACHE_DIR", &path(name));
         [name.to_owned(), format!("{name}/0")].map(|name| owner(&path(&name)).unwrap().0)
     };
-    assert_eq!(access("listed", UID), [9, 0]);
+    assert_eq!(access("listed", UID), [9, UID]);
     assert_eq!(access("other-listed", 8), [UID, UID]);
     println!("ok   which an access list can say too");
+
+    // From a system where the user had another number, and the group the same.
+    make(&path("restored"), 4711, 0o770);
+    make(&path("restored/cloud.d"), 4711, 0o770);
+    make(&path("restored/below"), 4711, 0o770);
+    let keys = ["key", "cloud.d/key", "below/key"].map(|name| path(&format!("restored/{name}")));
+    keys.iter().for_each(|key| file_at(key, 4711, 0o600));
+    for name in ["restored", "restored/cloud.d"] {
+        chown(path(name), None, Some(GID)).unwrap();
+    }
+    run("NETDATA_LIB_DIR", &path("restored"));
+    assert_eq!(keys.map(|key| owner(&key).unwrap().0), [UID, UID, 4711]);
+    println!("ok   such as the private key of a claim");
 
     // An administrator has restored something, as root or with the numbers of another system.
     for (variable, name, expected, former) in [

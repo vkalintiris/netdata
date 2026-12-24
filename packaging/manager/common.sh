@@ -121,8 +121,10 @@ keep_unit() {
     # After the first installation it is that of this package.
     grep -qs "^ExecStart=.*${static}/" "${unit}" || continue
     mkdir -p "${kept%/*}"
+    # On the disk before the original goes, because systemd takes an empty unit for a masked one.
     # shellcheck disable=SC2015
-    { echo "${kept_mark}" && cat "${unit}"; } > "${kept}.new" && mv -f "${kept}.new" "${kept}" || rm -f "${kept}.new"
+    { echo "${kept_mark}" && cat "${unit}"; } > "${kept}.new" && sync && mv -f "${kept}.new" "${kept}" && sync ||
+      rm -f "${kept}.new"
     break
   done
   ! systemd_runs || systemctl daemon-reload || true

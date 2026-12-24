@@ -17,8 +17,20 @@ purge() {
       deb-systemd-helper unmask "${unit}" > /dev/null
     done
   fi
-  rm -f /etc/init.d/netdata /var/log/netdata-manager.log
-  ! command -v update-rc.d > /dev/null || update-rc.d netdata remove > /dev/null
+  rm -f /var/log/netdata-manager.log
+  # A static installation that has come back has files with the same names. dpkg has deleted the one of logrotate.
+  is_back=
+  ! starts_static netdata.service || is_back=1
+  # That of this package knows the place too.
+  if grep -qs "${static}/" /etc/init.d/netdata && ! grep -q nd-manager /etc/init.d/netdata; then
+    is_back=1
+  else
+    rm -f /etc/init.d/netdata
+    ! command -v update-rc.d > /dev/null || update-rc.d netdata remove > /dev/null
+  fi
+  if [ -n "${is_back}" ] && [ -d "${rotation%/*}" ] && [ ! -e "${rotation}" ] && [ ! -L "${rotation}" ]; then
+    cp "${static}/usr/lib/netdata/system/logrotate/netdata" "${rotation}" 2> /dev/null || true
+  fi
   rm -rf /etc/netdata-manager
 
   # Earlier packages set these.

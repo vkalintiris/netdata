@@ -82,6 +82,11 @@ update() {
   version=$(cat "${work}/Version")
   [ "$(key "${version}")" != "$(key '')" ] || fail "${source} has the version '${version}', which this does not know"
 
+  # The signature does not say for which channel the list is.
+  case "$(channel):${version}" in
+    stable:*-nightly) fail "${source} has the nightly ${version}, and this system follows 'stable'. To change that: 'channel: nightly' in /etc/netdata-manager/config.yaml" ;;
+  esac
+
   if is_newer "${installed}" "${version}"; then
     # Somebody could show an old list again, which has a signature too.
     say "nd-manager ${installed} is newer than ${version} in ${source}"

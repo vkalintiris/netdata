@@ -42,8 +42,9 @@ The daily update needs `curl` or `wget`. It downloads these files from `https://
 3. The archive for the processor of this system.
 
 `CHANNEL` is the `channel` in `/etc/netdata-manager/config.yaml`. Without this setting, it is the channel of the installed
-version. If a file is not as the list says, the update installs nothing. If you stopped the service, the update does not start
-it.
+version. If a file is not as the list says, the update installs nothing. A system with the `stable` channel does not install a
+nightly version, also if the list has one. If you stopped the service, the update does not start it. This is also true if the
+update was interrupted and runs again.
 
 These settings are in `/etc/netdata/netdata-updater.conf`. The update ignores this file if users other than root can change
 it or its directory.

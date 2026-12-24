@@ -5,6 +5,7 @@
 use crate::commands::{Accept, Commands, Failure, USAGE};
 use crate::files::{self, Places};
 use crate::installation::Installation;
+use crate::migrate::systemd::{self, Unit};
 use crate::migrate::{migrate, migrate_unattended};
 use crate::package::Package;
 use crate::run;
@@ -144,8 +145,11 @@ fn execute(package: Result<Package, String>, command: Command) -> Result<i32, Fa
         return Ok(0);
     }
     if command == Command::Settle {
+        // The unit can name another file for the settings.
+        let unit = systemd::systemd_runs().then(Unit::loaded);
+        let arguments = unit.and_then(|unit| unit.ok()).map(|unit| unit.arguments());
         // The service says it, and waits until it is solved.
-        let _ = run::settle(&places, None, &[]);
+        let _ = run::settle(&places, None, &arguments.unwrap_or_default());
         return Ok(0);
     }
     let root = || Commands::as_root(&package, &places);

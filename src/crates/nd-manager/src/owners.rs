@@ -107,8 +107,10 @@ impl Owner<'_> {
         let owner = directory.metadata().map_err(text)?.uid();
         let is_own = owner == self.account.uid;
         let is_foreign = !is_own && owner != 0 && Some(owner) != self.usual;
-        // Somebody chose that one, such as the user of a host for a container.
+        // Somebody chose that one, such as the user of a host for a container. Or the files are from a system where the
+        // user had another number, and the group the same. Earlier Agents took the files in both cases.
         if is_foreign && as_user::can_write(directory, self.account).map_err(text)? {
+            take_over_content(directory, path, self.account, None, given);
             return Ok(());
         }
         let former = Some(owner).filter(|owner| !is_own && *owner != 0);

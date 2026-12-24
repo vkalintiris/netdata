@@ -54,7 +54,7 @@ stop_post() {
     end_orphan
     # nd-manager did not start this one, so it did not end it either.
     local pid="" name=""
-    [ -f "${static_pidfile}" ] || return 0
+    [ -f "${static_pidfile}" ] && [ ! -L "${static_pidfile}" ] || return 0
     { read -r pid < "${static_pidfile}" && read -r name < "/proc/${pid}/comm"; } 2> /dev/null
     [ "${name}" = netdata ] || return 0
     start-stop-daemon --stop --quiet --retry "${retry}" --pidfile "${static_pidfile}" --name netdata

@@ -7,6 +7,7 @@ use crate::{ACCOUNT, EXTRA_GROUP, GID, UID};
 use nd_manager::launcher::Account;
 use nd_manager::settings::{directories, settle};
 use nd_manager::setup::account;
+use nd_manager::state::take_over_files;
 use std::fs;
 use std::os::unix::fs::{chown, symlink};
 use std::time::{Duration, Instant};
@@ -313,6 +314,16 @@ fn named_directories(account: &Account) {
     )
     .unwrap();
     assert_eq!(named(&["-c".into(), own]), ["/data/own"]);
+
+    // As with /var/log. A migration does no more there than each start.
+    make("/data", 0, 0o755);
+    make(log, 0, 0o755);
+    make(&format!("{log}/audit"), 0, 0o700);
+    let logs = ["error.log", "audit/audit.log"].map(|name| format!("{log}/{name}"));
+    logs.iter().for_each(|name| file_at(name, 0, 0o600));
+    take_over_files(account, None);
+    assert_eq!(logs.map(|name| owner(&name).unwrap().0), [UID, 0]);
+    println!("ok   what is below a directory that the settings name stays");
 
     // Whoever can change the file would get any directory.
     type Change = fn();

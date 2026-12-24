@@ -628,6 +628,8 @@ case_update-job() { # booted systemd other
   same "it is silent when there is nothing to do" "" "$(cat /tmp/log)"
   nothing_changed "and changes nothing"
 
+  publish newer v3.0.1-20-nightly
+  not_updated "a nightly for a system that follows 'stable'" "has the nightly v3.0.1-20-nightly"
   publish newer
   rm /mirror/Manifest.sig
   not_updated "a list without a signature" "cannot download .*Manifest.sig"
@@ -696,6 +698,21 @@ case_update-stopped() { # booted systemd other
   within 20 is_new_service
   report "an incomplete installation is completed, with its service" $?
   works
+  service stop > /dev/null 2>&1
+  edit 's/^state .*/state incomplete/' "${list}"
+  echo 'stopped yes' >> "${list}"
+  rm /usr/sbin/netdata
+  with 0 update_job
+  installed_right 3.0.1
+  sleep 5
+  same "but not if it was stopped" "" "$(all_running | grep -v runsv)"
+  if [ ${init} = runit ]; then
+    rm /var/service/netdata
+    edit 's/^version .*/version v3.0.0/' "${list}"
+    with 0 update_job
+    installed_right 3.0.1
+    check "a service that somebody has disabled stays disabled" test ! -e /var/service/netdata
+  fi
   publish newer v4.0.0
   echo "NETDATA_ACCEPT_MAJOR_VERSIONS='4'" >> /etc/netdata/netdata-updater.conf
   edit 's/^version .*/version v3.0.0/' "${list}"

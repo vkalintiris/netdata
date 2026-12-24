@@ -557,6 +557,13 @@ case_init-script() { # nothing deb
   same "the removal stops it" "" "$(pgrep -x nd-manager)"
   with 0 apt-get purge -y -q netdata
   check "the init script is gone" test ! -e /etc/init.d/netdata
+
+  # A static installation has come back, and its init script replaced that of the package.
+  get install
+  get remove
+  printf '#!/bin/sh\nexec /opt/netdata/bin/netdata\n' > /etc/init.d/netdata
+  with 0 apt-get purge -y -q netdata
+  check "that of a static installation stays" grep /opt/netdata/bin/netdata /etc/init.d/netdata
 }
 case_init-upgrade() { # old-nothing deb
   another_init
@@ -1274,9 +1281,58 @@ case_static-lib() { # clean deb
 tried_in_vain() { journalctl -o cat -u netdata-migrate.service | grep -q 'the new service does not start'; }
 
 # Back to the static installation, as nd-manager says, and there again.
+# The unit names the file, which only root can read. Earlier Agents read it as root.
+private_settings() { # PROGRAM FILE
+  printf '[global]\n    hostname = private\n' > "$2"
+  chown root:root "$2"
+  chmod 0600 "$2"
+  use_drop_in mine "ExecStart=\nExecStart=$1 -P /run/netdata/netdata.pid -D -c $2"
+  systemctl restart netdata.service
+}
+case_own-settings() { # old deb rpm
+  local file=/etc/netdata/site.conf
+  use_the_agent
+  private_settings /usr/sbin/netdata "${file}"
+  within 60 agent_answers
+  report "2.13.1 runs with it" $?
+  offer new
+  get upgrade
+  complete_migration enabled
+  same "the group of the Agent can read it" "root:netdata 640" "$(stat -c '%U:%G %a' "${file}")"
+  chown root:root "${file}"
+  chmod 0600 "${file}"
+  systemctl restart netdata.service
+  within 30 release_answers
+  report "each start allows it again" $?
+}
+case_static-own-settings() { # clean deb rpm
+  install_static
+  private_settings /opt/netdata/bin/netdata /opt/netdata/etc/netdata/site.conf
+  within 10 static_runs
+  report "the static Agent runs with it" $?
+  offer new
+  get install
+  complete_migration enabled
+  same "the group of the Agent can read it" "root:netdata 640" "$(stat -c '%U:%G %a' /etc/netdata/site.conf)"
+  check "the new Agent gets the copy" grep -a -- '-c./etc/netdata/site.conf' "/proc/$(pid)/cmdline"
+}
+case_log-directory() { # old deb rpm
+  use_the_agent
+  systemctl stop netdata.service
+  printf '[directories]\n    log = /var/log\n' >> /etc/netdata/netdata.conf
+  mkdir -p /var/log/audit
+  echo secret > /var/log/audit/audit.log
+  chmod 0600 /var/log/audit/audit.log
+  systemctl start netdata.service
+  offer new
+  get upgrade
+  complete_migration enabled
+  same "the files of others stay theirs" "root root" "$(stat -c %U /var/log/audit /var/log/audit/audit.log | xargs)"
+}
 case_static-back() { # clean deb rpm
   install_static
   cp /usr/lib/systemd/system/netdata.service /tmp/static.service
+  cp /etc/logrotate.d/netdata /tmp/static.rotation
   offer new
   get install
   complete_migration enabled
@@ -1297,6 +1353,8 @@ case_static-back() { # clean deb rpm
   [ ${format} = deb ] || return 0
 
   # Who has returned cleans up at some time.
+  mkdir -p /opt/netdata/usr/lib/netdata/system/logrotate
+  cp /tmp/static.rotation /opt/netdata/usr/lib/netdata/system/logrotate/netdata
   get remove
   cp /tmp/static.service /usr/lib/systemd/system/netdata.service
   systemctl daemon-reload
@@ -1306,6 +1364,7 @@ case_static-back() { # clean deb rpm
   within 20 static_runs
   report "a purge leaves the static Agent alone" $?
   same "with its start" enabled "$(enabled)"
+  check "and the rotation of its logs" grep /opt/netdata/ /etc/logrotate.d/netdata
   same "no records are left" "" "$(find /var/lib/systemd/deb-systemd-helper-* -name 'netdata*' 2> /dev/null)"
 }
 

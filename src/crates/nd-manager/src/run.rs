@@ -545,16 +545,16 @@ impl Keeper<'_> {
         let updater = updater.map(|p| p.pid as libc::pid_t);
         let foreign = foreign.chain(updater).collect();
         let mut launcher = Launcher::with_signals(config, self.signals.clone(), foreign)?;
-        // From here on, a static installation does not have the last state any more.
-        if let Err(e) = unused::forget(&self.installation.places) {
-            log(&e);
-        }
         let request = Request {
             program: AGENT.into(),
             args: self.options.agent.clone(),
             env: BTreeMap::new(),
         };
         let agent = launcher.start(&request, [stdin, stdout, stderr])?;
+        // From here on, a static installation does not have the last state any more.
+        if let Err(e) = unused::forget(&self.installation.places) {
+            log(&e);
+        }
         self.has_started = true;
         Ok((launcher, agent))
     }
