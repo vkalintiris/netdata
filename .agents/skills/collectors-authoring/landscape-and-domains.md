@@ -14,7 +14,7 @@ which data type it produces, or how the closest existing collectors in its domai
 | `ebpf.plugin` | C + eBPF | Linux | `src/collectors/ebpf.plugin/` | Kernel function tracing |
 | `network-viewer.plugin` | C | Linux | `src/collectors/network-viewer.plugin/` | L3/L4 sockets; `topology:` Functions |
 | `systemd-journal.plugin` / `windows-events.plugin` | C | Linux/Windows | `src/collectors/{systemd-journal,windows-events}.plugin/` | Log/event explorers via Functions |
-| `systemd-units.plugin` | C | Linux | `src/collectors/systemd-units.plugin/` | systemd unit state |
+| `systemd-units.plugin` | C | Linux | `src/collectors/systemd-units.plugin/` | `systemd-list-units` Function, only in native packages; `go.d.plugin` serves it elsewhere (`src/go/plugin/go.d/collector/systemdunits/unitsfunc/`), so keep both responses the same |
 | `windows.plugin` | C | Windows | `src/collectors/windows.plugin/` | Windows performance counters |
 | `freebsd.plugin` / `macos.plugin` | C | platform-specific | `src/collectors/{freebsd,macos}.plugin/` | OS analogs of `proc.plugin` |
 | `statsd.plugin` (internal) | C | All | `src/collectors/statsd.plugin/` | StatsD ingestion + synthetic_charts |

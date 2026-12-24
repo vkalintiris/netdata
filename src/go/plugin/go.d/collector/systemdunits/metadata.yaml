@@ -319,6 +319,116 @@ modules:
               The alerts for failed units are off by default.
             fix: |
               Turn them on for your units, as described in Prerequisites.
+    functions:
+      description: |
+        See all units that systemd has loaded, with their current state. You do not need a data collection job for this.
+      list:
+        - id: list-units
+          function_name: systemd-list-units
+          name: Systemd Units
+          description: |
+            Shows the same units as `systemctl list-units --all`. Units that failed or are changing their state come first. Use it to find failed services, or to see whether a unit is enabled.
+          parameters: []
+          returns:
+            description: One row for each unit that systemd has loaded. A value of `-` means that the unit does not have this property.
+            columns:
+              - name: id
+                type: string
+                unit: ""
+                description: "Name of the unit, with the escapes of systemd decoded."
+              - name: rowOptions
+                type: none
+                unit: ""
+                visibility: hidden
+                description: "Severity of the row. The dashboard uses it to highlight the row."
+              - name: type
+                type: string
+                unit: ""
+                description: "Type of the unit: service, socket, target, device, mount, automount, swap, timer, path, slice, or scope."
+              - name: description
+                type: string
+                unit: ""
+                description: "Description from the unit file."
+              - name: loadState
+                type: string
+                unit: ""
+                description: "Whether systemd loaded the unit file: loaded, not-found, bad-setting, error, masked, merged, or stub."
+              - name: activeState
+                type: string
+                unit: ""
+                description: "State of the unit: active, reloading, inactive, failed, activating, deactivating, or maintenance."
+              - name: subState
+                type: string
+                unit: ""
+                description: "State that is specific to the type of the unit, such as running, exited, or dead for a service."
+              - name: following
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Unit whose state this unit follows."
+              - name: path
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "D-Bus object path of the unit."
+              - name: jobId
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Number of the queued job of the unit. It is 0 if there is no job."
+              - name: jobType
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Type of the queued job, such as start or stop."
+              - name: jobPath
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "D-Bus object path of the queued job."
+              - name: ServiceType
+                type: string
+                unit: ""
+                description: "Type of a service, such as simple, forking, or oneshot. For a mount, the type of its file system."
+              - name: Result
+                type: string
+                unit: ""
+                description: "Result of the last run of the unit, such as success, exit-code, or timeout."
+              - name: Enabled
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "State of the unit file, such as enabled, disabled, static, or masked."
+              - name: Preset
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "State that the preset of the distribution gives to the unit file."
+              - name: FreezerState
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Whether the processes of the unit are running or frozen."
+              - name: priority
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Default sort key: by severity, then by type, then by name."
+              - name: count
+                type: integer
+                unit: ""
+                visibility: hidden
+                description: "Always 1. The charts count the units with it."
+          performance: |
+            Netdata asks systemd only when you open or refresh the table. It then sends one request for the list and one request for each unit, one after the other.
+
+            The work of systemd grows with the number of units. In our test with 4200 units, each refresh used 10 to 14 seconds of processor time in systemd. On such a host, open the table only when you need it.
+          security: Read-only. The table shows the names, descriptions, and states of the units. Command lines and environment variables are not in it.
+          availability: |
+            Available on each Linux host that runs systemd and the D-Bus system bus. In a container, you must mount the bus of the host at `/run/dbus`, and the bus must accept the user ID of Netdata.
+
+            If the package `netdata-plugin-systemd-units` is installed, `systemd-units.plugin` provides the function instead. If systemd does not answer, the function returns HTTP 503.
+          require_cloud: true
     metrics:
       folding:
         title: Metrics
