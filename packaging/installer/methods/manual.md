@@ -139,6 +139,27 @@ cd netdata
 
 - If your server does not have access to the internet and you have manually put the installation directory on your server, you will need to pass the option `--disable-go` to the installer. The option will prevent the installer from attempting to download and install `go.d.plugin`.
 
+### Version 3 and later on Linux
+
+If you run the installer as `root`, it also builds `nd-manager`. The service then runs `nd-manager`, which starts the
+Agent and its plugins and gives each plugin only the privileges that it needs. No file gets setuid bits or file
+capabilities. If the files of an earlier installation have them, the installer removes them.
+
+- You need Rust. The installer stops before the build if Rust is missing or too old, and shows the necessary version.
+  [rustup](https://rustup.rs) installs it on all distributions. Install it for the user `root`.
+- Only `root` can have write permission for the directories above the installation. The installer stops if this is not
+  true for the directory of `--install-prefix`.
+- You cannot install from source if a Netdata package is installed. Remove the package first.
+- `freeipmi.plugin` is not available. `ipmi.plugin` replaces it.
+
+On systems without a service manager, use these commands to start and stop Netdata. Put your install prefix, for example
+`/opt/netdata`, before `/usr`:
+
+```sh
+/usr/lib/netdata/system/initd/init.d/netdata start
+/usr/lib/netdata/system/initd/init.d/netdata stop
+```
+
 ## Optional parameters to alter your installation
 
 `netdata-installer.sh` accepts a few parameters to customize your installation:

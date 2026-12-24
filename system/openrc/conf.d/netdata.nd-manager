@@ -1,0 +1,2 @@
+# More arguments for the Netdata Agent.
+#NETDATA_EXTRA_ARGS=""

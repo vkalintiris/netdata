@@ -397,6 +397,10 @@ prepare_cmake_options() {
   enable_feature PLUGIN_EBPF "${ENABLE_EBPF:-0}"
   enable_feature PLUGIN_EBPF_DEV "${ENABLE_EBPF_DEV:-0}"
 
+  if runs_through_manager; then
+    enable_feature ND_MANAGER 1
+  fi
+
   enable_feature BUNDLED_JSONC "${NETDATA_BUILD_JSON_C:-0}"
   enable_feature DBENGINE "${ENABLE_DBENGINE:-1}"
   enable_feature ML "${NETDATA_ENABLE_ML:-1}"
@@ -998,6 +1002,206 @@ stop_all_netdata() {
       stop_netdata_on_pid ${p}
     done
   fi
+}
+
+# -----------------------------------------------------------------------------
+# Rust toolchain
+
+required_rust_version() {
+  grep '^rust-version' "${NETDATA_SOURCE_DIR}/src/crates/Cargo.toml" 2>/dev/null | head -n 1 | sed -e 's/.*"\([0-9.]*\)".*/\1/'
+}
+
+# Succeeds when version ${2} >= version ${1}; components compared
+# numerically, missing components count as 0. Twin of the check in
+# packaging/installer/install-required-packages.sh (which is also used
+# standalone and cannot source this file).
+version_covers() {
+  _vc_i=1
+  while [ "${_vc_i}" -le 3 ]; do
+    _vc_r="$(echo "${1}." | cut -d . -f "${_vc_i}" | sed -e 's/[^0-9].*//')"
+    _vc_a="$(echo "${2}." | cut -d . -f "${_vc_i}" | sed -e 's/[^0-9].*//')"
+    [ "${_vc_a:-0}" -gt "${_vc_r:-0}" ] && return 0
+    [ "${_vc_a:-0}" -lt "${_vc_r:-0}" ] && return 1
+    _vc_i=$((_vc_i + 1))
+  done
+  return 0
+}
+
+rust_covers_required_version() {
+  # Sourcing /etc/profile in the installer ran path_helper, which may have reset PATH
+  # and hidden the toolchain; probe the locations Corrosion's FindRust
+  # considers, plus Homebrew's Apple Silicon prefix. Validate the rustc
+  # that ships next to the selected cargo, so a mixed installation cannot
+  # pass the check with a different compiler.
+  cargo_cmd="$(PATH="${HOME}/.cargo/bin:/opt/homebrew/bin:${PATH}" command -v cargo 2>/dev/null)"
+  [ -n "${cargo_cmd}" ] || return 1
+  rustc_cmd="${cargo_cmd%/*}/rustc"
+  [ -x "${rustc_cmd}" ] || return 1
+  rust_version_min="$(required_rust_version)"
+  if [ -n "${rust_version_min}" ]; then
+    rust_version_have="$("${rustc_cmd}" --version 2>/dev/null | cut -d ' ' -f 2)"
+    [ -z "${rust_version_have}" ] && return 1
+    version_covers "${rust_version_min}" "${rust_version_have}" || return 1
+  fi
+  # Make the approved toolchain visible to CMake/Corrosion as well.
+  export PATH="${cargo_cmd%/*}:${PATH}"
+}
+
+# -----------------------------------------------------------------------------
+# nd-manager
+
+# Whether nd-manager runs the Agent of this installation from source, and gives the plugins their privileges. Otherwise
+# their files have setuid bits and capabilities.
+runs_through_manager() {
+  [ "$(uname -s)" = "Linux" ] && [ "$(id -u)" -eq 0 ] || return 1
+  # Releases have other ways to install and start it.
+  [ -z "${STAGE_DIR}" ] && [ "${IS_NETDATA_STATIC_BINARY}" != "yes" ] || return 1
+  major_version="$(sed -n '1s/^v*\([0-9][0-9]*\)\..*/\1/p' "${NETDATA_SOURCE_DIR}/packaging/version")"
+  [ "${major_version:-0}" -ge 3 ]
+}
+
+# Says what would keep nd-manager from working, before anything is built or changed.
+check_for_manager() {
+  if [ -e /usr/sbin/nd-manager ]; then
+    fatal "Netdata is already installed on this system by a package, or by the archive for systems without packages. nd-manager runs and updates it. Remove that installation first, for example with 'kickstart.sh --uninstall'. Then install from source." I0019
+  fi
+
+  if ! rust_covers_required_version; then
+    fatal "Netdata version 3 and later need Rust $(required_rust_version) or later to build nd-manager, which runs the Netdata Agent. This system has ${rust_version_have:+only }${rust_version_have:-no usable cargo and rustc}. Install it for the user root with rustup (https://rustup.rs), or from your distribution if that has this version. Then run the installer again." I0020
+  fi
+  progress "Found Rust toolchain (${rustc_cmd}), nd-manager will be built with it."
+
+  # The directories below a prefix of our own are put right later.
+  case "${NETDATA_PREFIX}" in
+    */netdata) start_path="${NETDATA_PREFIX}" ;;
+    *) start_path="${NETDATA_PREFIX}/usr/libexec/netdata" ;;
+  esac
+  if others_can_change "${start_path}"; then
+    fatal "Users other than root can change the directory '${changeable}'. nd-manager runs programs with privileges and does not start any from there. Use another --install-prefix, or give the directory to root and take the write permission from all others." I0021
+  fi
+
+  if [ "${ENABLE_FREEIPMI:-0}" -eq 1 ]; then
+    warning "--enable-plugin-freeipmi has no effect: from version 3 on, ipmi.plugin takes the place of freeipmi.plugin on Linux."
+  fi
+  ENABLE_FREEIPMI=0
+}
+
+# Whether users other than root can change a directory above this path, and with that what the path leads to. Sets
+# 'changeable' to that directory. In a sticky one, others cannot replace what belongs to root.
+others_can_change() {
+  changeable="$(dirname "${1}")"
+  while [ ! -d "${changeable}" ]; do
+    changeable="$(dirname "${changeable}")"
+  done
+  changeable="$(cd "${changeable}" && pwd -P)" || return 0
+  while true; do
+    owner_and_mode="$(stat -c '%u %a' "${changeable}")" || return 0
+    mode="0${owner_and_mode#* }"
+    [ "${owner_and_mode% *}" -eq 0 ] || return 0
+    [ $((mode & 022)) -eq 0 ] || [ $((mode & 01000)) -ne 0 ] || return 0
+    [ "${changeable}" != / ] || return 1
+    changeable="$(dirname "${changeable}")"
+  done
+}
+
+# No file gets setuid bits or capabilities, and those of earlier installations are taken away. nd-manager refuses programs
+# that users other than root can change, also through a directory above them.
+set_manager_permissions() {
+  libexec_dir="${NETDATA_PREFIX}/usr/libexec/netdata"
+  lib_dir="${NETDATA_PREFIX}/usr/lib/netdata"
+
+  # From an earlier installation. ipmi.plugin has taken its place, and nd-manager has no policy for it.
+  run rm -f "${libexec_dir}/plugins.d/freeipmi.plugin"
+
+  # A change of the owner also takes the capabilities from a file.
+  run chown -R -h root:root "${libexec_dir}" "${lib_dir}" || return 1
+  run chmod -R go-w "${lib_dir}" || return 1
+  run find "${libexec_dir}" -type d -exec chmod 0755 {} \; || return 1
+  run find "${libexec_dir}" -type f -exec chmod 0644 {} \; || return 1
+  run find "${libexec_dir}" -type f -name \*.sh -exec chmod 0755 {} \; || return 1
+  run find "${libexec_dir}" -type f -name \*plugin -exec chown "root:${NETDATA_GROUP}" {} \; || return 1
+  run find "${libexec_dir}" -type f -name \*plugin -exec chmod 0750 {} \; || return 1
+  for helper in cgroup-name cgroup-network cgroup-network-helper.sh local-listeners ndsudo netdata-otelcol \
+    snmp-trap-profile-gen; do
+    if [ -f "${libexec_dir}/plugins.d/${helper}" ]; then
+      run chown "root:${NETDATA_GROUP}" "${libexec_dir}/plugins.d/${helper}" || return 1
+      run chmod 0750 "${libexec_dir}/plugins.d/${helper}" || return 1
+    fi
+  done
+  run chmod 0755 "${libexec_dir}/nd-manager" || return 1
+
+  # Earlier installers made them with the umask of the build. Any other prefix can be a directory of the system.
+  case "${NETDATA_PREFIX}" in
+    */netdata)
+      for dir in "" /etc /usr /usr/lib /usr/libexec /usr/sbin /usr/share /var /var/cache /var/lib /var/log; do
+        if [ -d "${NETDATA_PREFIX}${dir}" ]; then
+          run chown root:root "${NETDATA_PREFIX}${dir}" || return 1
+          run chmod go-w "${NETDATA_PREFIX}${dir}" || return 1
+        fi
+      done
+      ;;
+  esac
+}
+
+# Starts and stops nd-manager where no service manager does.
+manager_script() {
+  echo "${NETDATA_PREFIX}/usr/lib/netdata/system/initd/init.d/netdata"
+}
+
+manager_pids() {
+  myns="$(readlink /proc/self/ns/pid 2> /dev/null)"
+  for p in /proc/[0-9]*; do
+    # A container has processes of its own.
+    [ "$(cat "${p}/comm" 2> /dev/null)" = "nd-manager" ] &&
+      [ "$(readlink "${p}/ns/pid" 2> /dev/null)" = "${myns}" ] && echo "${p#/proc/}"
+  done
+}
+
+# Before the files of the service are replaced, because the new ones do not know how to stop an earlier Agent.
+stop_before_manager() {
+  [ -n "$(manager_pids)$(netdata_pids)" ] || return 0
+  progress "Stopping the running netdata"
+
+  NETDATA_STOP_CMD=
+  run_install_service_script --cmds-only
+  # runit gives up after 7 seconds otherwise.
+  export SVWAIT=185
+  # shellcheck disable=SC2086
+  [ -z "${NETDATA_STOP_CMD}" ] || run ${NETDATA_STOP_CMD}
+  # Somebody can have started it without the service, and it would start the Agent again.
+  [ -z "$(manager_pids)" ] || run "$(manager_script)" stop
+
+  # Some service managers do not wait, and an Agent can run without a service.
+  for p in $(netdata_pids); do
+    stop_netdata_on_pid "${p}"
+  done
+  waited=0
+  while [ -n "$(manager_pids)$(netdata_pids)" ]; do
+    if [ ${waited} -ge 30 ]; then
+      warning "Cannot stop the running netdata."
+      return 1
+    fi
+    waited=$((waited + 1))
+    sleep 1
+  done
+}
+
+start_through_manager() {
+  progress "Starting netdata"
+  # shellcheck disable=SC2086
+  run ${NETDATA_START_CMD} || return 1
+
+  # systemd has waited until the Agent runs, but others have not.
+  waited=0
+  while [ ${waited} -lt 60 ]; do
+    if [ -n "$(manager_pids)" ] && "${NETDATA_PREFIX}/usr/sbin/netdatacli" ping > /dev/null 2>&1; then
+      return 0
+    fi
+    waited=$((waited + 1))
+    sleep 1
+  done
+  # Reading a large database takes longer.
+  [ -n "$(manager_pids)" ] && [ -n "$(netdata_pids)" ]
 }
 
 # -----------------------------------------------------------------------------

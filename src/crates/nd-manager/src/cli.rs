@@ -139,17 +139,19 @@ fn execute(package: Result<Package, String>, command: Command) -> Result<i32, Fa
     }
     let places = Places::of_this_system();
     refuse_in_image(&places)?;
-    let package = package.map_err(Failure::failed)?;
-    if let Command::VerifyFile { file, signature } = &command {
-        verify_file(&package, file, signature)?;
-        return Ok(0);
-    }
+    // Also for an installation from source, whose nd-manager has no package.
     if command == Command::Settle {
         // The unit can name another file for the settings.
         let unit = systemd::systemd_runs().then(Unit::loaded);
         let arguments = unit.and_then(|unit| unit.ok()).map(|unit| unit.arguments());
+        let (user, agent) = of_service(arguments.unwrap_or_default());
         // The service says it, and waits until it is solved.
-        let _ = run::settle(&places, None, &arguments.unwrap_or_default());
+        let _ = run::settle(&places, user.as_deref(), &agent);
+        return Ok(0);
+    }
+    let package = package.map_err(Failure::failed)?;
+    if let Command::VerifyFile { file, signature } = &command {
+        verify_file(&package, file, signature)?;
         return Ok(0);
     }
     let root = || Commands::as_root(&package, &places);
@@ -180,6 +182,20 @@ fn execute(package: Result<Package, String>, command: Command) -> Result<i32, Fa
         }
     }
     Ok(0)
+}
+
+/// The user and the arguments of the Agent, from those that the unit gives to this program.
+fn of_service(arguments: Vec<String>) -> (Option<String>, Vec<String>) {
+    let mut arguments = arguments.into_iter().peekable();
+    let mut user = None;
+    loop {
+        match arguments.peek().map(String::as_str) {
+            Some("run") => _ = arguments.next(),
+            Some("--release") => _ = arguments.nth(1),
+            Some("--user") => user = arguments.nth(1),
+            _ => return (user, arguments.collect()),
+        }
+    }
 }
 
 /// With the keys and the rules for releases.
@@ -411,6 +427,27 @@ mod tests {
             ),
         ] {
             assert_eq!(parsed(line), Ok(expected), "{line}");
+        }
+    }
+
+    #[test]
+    fn the_unit_names_the_user_and_the_options_of_the_agent() {
+        for (line, user, agent) in [
+            ("", None, ""),
+            ("run -D -c /x", None, "-D -c /x"),
+            ("run --user nd -D", Some("nd"), "-D"),
+            (
+                "--release /opt/nd --user nd -P /p -D",
+                Some("nd"),
+                "-P /p -D",
+            ),
+            ("--release / -D --user x", None, "-D --user x"),
+            // Of the command of the package, which adds 'run'.
+            ("-D run", None, "-D run"),
+        ] {
+            let words = |line: &str| line.split_whitespace().map(String::from).collect();
+            let expected = (user.map(String::from), words(agent));
+            assert_eq!(of_service(words(line)), expected, "{line}");
         }
     }
 

@@ -22,6 +22,7 @@
         "apps.plugin",
         "cgroup-network",
         "debugfs.plugin",
+        "ebpf-dev.plugin",
         "ebpf-go.plugin",
         "ebpf.plugin",
         "go.d.plugin",
@@ -32,7 +33,8 @@
         "perf.plugin",
         "slabinfo.plugin",
         "systemd-journal.plugin",
-        "wmi.plugin"
+        "wmi.plugin",
+        "xenstat.plugin"
       ]
     },
     "apps.plugin": {
@@ -154,6 +156,21 @@
       "capabilities": ["sys_admin"],
       "optional_capabilities": ["chown", "dac_override", "net_raw", "sys_resource"],
       "caller_env": ["NETDATA_INTERNALS_MONITORING"],
+      "max_args": 32
+    },
+    "ebpf-dev.plugin": {
+      "path": "usr/libexec/netdata/plugins.d/ebpf-dev.plugin",
+      "only_from_source": true,
+      "user": "netdata",
+      "capabilities": ["sys_admin"],
+      "optional_capabilities": ["net_raw"],
+      "max_args": 32
+    },
+    "xenstat.plugin": {
+      "path": "usr/libexec/netdata/plugins.d/xenstat.plugin",
+      "only_from_source": true,
+      "user": "root",
+      "optional_capabilities": ["dac_override", "ipc_lock"],
       "max_args": 32
     },
     "cgroup-network": {

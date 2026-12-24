@@ -861,9 +861,17 @@ stop_all_netdata() {
         sleep 5
       fi
     else
+      manager_script="${NETDATA_PREFIX}/usr/lib/netdata/system/initd/init.d/netdata"
       if service netdata stop; then
         stop_success=1
         sleep 5
+      elif command -v sv > /dev/null 2>&1 && SVWAIT=185 sv stop netdata; then
+        stop_success=1
+      elif command -v dinitctl > /dev/null 2>&1 && dinitctl stop netdata; then
+        stop_success=1
+      elif [ -x "${NETDATA_PREFIX}/usr/libexec/netdata/nd-manager" ] && [ -x "${manager_script}" ]; then
+        # Without a service manager, nd-manager would start the Agent again.
+        "${manager_script}" stop && stop_success=1
       fi
     fi
   fi
@@ -981,7 +989,21 @@ fi
 
 rm_file /etc/logrotate.d/netdata
 rm_file /etc/init.d/netdata
+for path in /service /var/service /run/runit/service /etc/runit/runsvdir/default /etc/runlevels/default; do
+  # Not the directory that it leads to.
+  if [ -L "${path}/netdata" ]; then
+    run rm -f "${path}/netdata"
+  fi
+done
+rm_file /etc/conf.d/netdata
+rm_dir /etc/sv/netdata
+rm_dir /etc/runit/sv/netdata
+rm_file /etc/dinit.d/boot.d/netdata
+rm_file /etc/dinit.d/netdata
 rm_file /usr/lib/tmpfiles.d/netdata.conf
+# Of nd-manager, which runs the Agent of installations from source too.
+rm_file /var/log/netdata-manager.log
+rm_file /run/netdata-manager.pid
 rm_file /Library/LaunchDaemons/com.github.netdata.plist
 
 if [ -n "${NETDATA_PREFIX}" ] && [ -d "${NETDATA_PREFIX}" ] && [ "netdata" = "$(basename "$NETDATA_PREFIX")" ] ; then
@@ -997,6 +1019,7 @@ else
   rm_file "/tmp/netdata-service-cmds"
   rm_dir "${NETDATA_PREFIX}/usr/share/netdata"
   rm_dir "${NETDATA_PREFIX}/usr/libexec/netdata"
+  rm_dir "${NETDATA_PREFIX}/usr/lib/netdata"
   cleanup_data_and_config
 fi
 

@@ -63,6 +63,12 @@ set(EBPF_PLUGIN_FILES
  )
 
 if(ENABLE_PLUGIN_EBPF)
+    # nd-manager gives the plugins what they need, so their files have no privileges then.
+    set(EBPF_PLUGIN_SETUID SETUID)
+    if(ENABLE_ND_MANAGER)
+        set(EBPF_PLUGIN_SETUID)
+    endif()
+
     add_executable(ebpf.plugin ${EBPF_PLUGIN_FILES} ${INTERCOMMUNICATION_COLLECTORS_FILES})
     target_link_libraries(ebpf.plugin libnetdata)
 
@@ -70,7 +76,7 @@ if(ENABLE_PLUGIN_EBPF)
     netdata_add_ebpf_co_re_to_target(ebpf.plugin)
 
     install(TARGETS ebpf.plugin
-            PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE SETUID
+            PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE ${EBPF_PLUGIN_SETUID}
             COMPONENT plugin-ebpf
             DESTINATION ${PLUGINS_DEST})
 
@@ -147,7 +153,7 @@ if(ENABLE_PLUGIN_EBPF)
         endif()
         add_dependencies(ebpf-go-plugin ebpf-co-re)
         install(FILES "${CMAKE_BINARY_DIR}/ebpf-go.plugin"
-                PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE SETUID
+                PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE ${EBPF_PLUGIN_SETUID}
                 COMPONENT plugin-ebpf
                 DESTINATION ${PLUGINS_DEST})
     endif()

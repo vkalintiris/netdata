@@ -32,7 +32,11 @@ fn the_unit_allows_what_the_policy_gives() {
         .collect();
     let allowed = CapSet::from_names(&names).unwrap();
     let mut needed = CapSet::from_names(&["kill", "setgid", "setuid", "setpcap"]).unwrap();
-    for program in policy().programs.values() {
+    let (from_source, all): (Vec<_>, Vec<_>) = policy()
+        .programs
+        .into_values()
+        .partition(|p| p.only_from_source);
+    for program in all {
         needed = needed.union(program.all_capabilities());
     }
     let missing = needed.difference(allowed);
@@ -41,6 +45,11 @@ fn the_unit_allows_what_the_policy_gives() {
     let others = CapSet::from_names(&["chown", "fowner"]).unwrap();
     let unused = allowed.difference(needed).difference(others);
     assert!(unused.is_empty(), "no program needs {unused}");
+    // The unit of an installation from source gets more from NetdataManager.cmake, if it has xenstat.plugin.
+    let more = from_source.iter().fold(CapSet::EMPTY, |all, p| {
+        all.union(p.all_capabilities().difference(allowed))
+    });
+    assert_eq!(more, CapSet::from_names(&["ipc_lock"]).unwrap());
 }
 
 #[test]
@@ -83,6 +92,7 @@ fn few_programs_are_powerful() {
         names(&having(&["sys_admin", "sys_module", "setfcap"])),
         [
             "cgroup-network",
+            "ebpf-dev.plugin",
             "ebpf-go.plugin",
             "ebpf.plugin",
             "ndsudo",
@@ -92,11 +102,40 @@ fn few_programs_are_powerful() {
     );
     assert_eq!(names(&having(&["setuid", "setgid"])), ["ndsudo"]);
     assert_eq!(names(&|p| !p.no_new_privs), ["go.d.plugin", "netdata"]);
-    assert_eq!(names(&|p| p.user == RunAs::Root), ["cgroup-network"]);
+    assert_eq!(
+        names(&|p| p.user == RunAs::Root),
+        ["cgroup-network", "xenstat.plugin"]
+    );
     assert_eq!(
         names(&|p| p.user == RunAs::Setuid),
         ["ebpf-go.plugin", "ebpf.plugin", "ndsudo"]
     );
+}
+
+/// The file capabilities, and the setuid bit, that they have in an installation from source without nd-manager.
+#[test]
+fn programs_that_no_release_has() {
+    let policy = policy();
+    let programs = policy.programs.iter().filter(|(_, p)| p.only_from_source);
+    let found: Vec<_> = programs
+        .map(|(name, p)| {
+            let (required, optional) = (p.capabilities, p.optional_capabilities);
+            assert!(p.first_of.is_empty() && p.no_new_privs && p.may_start.is_empty());
+            assert!(policy.programs["netdata"].may_start.contains(name));
+            (
+                name.as_str(),
+                p.user,
+                required.to_string(),
+                optional.to_string(),
+            )
+        })
+        .collect();
+    let expected = [
+        ("ebpf-dev.plugin", RunAs::Netdata, "sys_admin", "net_raw"),
+        ("xenstat.plugin", RunAs::Root, "", "dac_override, ipc_lock"),
+    ]
+    .map(|(name, user, required, optional)| (name, user, required.into(), optional.into()));
+    assert_eq!(found, expected);
 }
 
 /// It talks to the network and runs what users wrote, so it has nothing but the ports it listens on.
@@ -192,6 +231,7 @@ fn programs_start_in_a_container() {
     assert_eq!(
         fails(""),
         [
+            "ebpf-dev.plugin",
             "ebpf-go.plugin",
             "ebpf.plugin",
             "nfacct.plugin",

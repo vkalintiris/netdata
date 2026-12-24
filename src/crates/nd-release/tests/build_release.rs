@@ -256,6 +256,7 @@ impl Small {
             "programs": {
                 "agent": { "path": "usr/sbin/agent", "user": "netdata" },
                 "ebpf": { "path": "usr/plugins/ebpf" },
+                "xen": { "path": "usr/plugins/xen", "only_from_source": true },
             },
             "other": 1,
         });
@@ -576,6 +577,13 @@ fn a_bad_tree_leaves_nothing_behind() {
         assert!(error.contains(problem), "{error}");
     }
     assert_eq!(error.lines().count(), 5, "{error}");
+    // It belongs to no component either, and that has a line of its own.
+    write(&tree, "usr/plugins/xen", "", 0o755);
+    refused(
+        &mut archive(PLATFORMS[0]),
+        "usr/plugins/xen: the policy has it only for installations from source as xen, but it is there",
+    );
+    fs::remove_file(tree.join("usr/plugins/xen")).unwrap();
     fs::remove_file(tree.join("usr/lib/netdata/nd-manager/policy.json")).unwrap();
     refused(&mut archive(PLATFORMS[0]), "policy.json: No such file");
     let missing = small.path("nowhere");

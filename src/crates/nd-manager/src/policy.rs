@@ -48,6 +48,10 @@ impl Available {
 pub struct Program {
     /// Relative to the release, because each release has a directory of its own.
     pub path: PathBuf,
+    /// No release has this program, only installations from source. nd-release checks that. It means nothing here,
+    /// because a program that is not there does not start.
+    #[serde(default)]
+    pub only_from_source: bool,
     pub user: RunAs,
     /// The program does not start without these.
     #[serde(default)]
@@ -382,5 +386,6 @@ mod tests {
         assert!(program.no_new_privs);
         assert!(program.capabilities.is_empty() && program.optional_capabilities.is_empty());
         assert_eq!(program.extra_fds, 0);
+        assert!(!program.only_from_source);
     }
 }

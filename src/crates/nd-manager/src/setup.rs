@@ -22,15 +22,35 @@ const STOP_GRACE: Duration = Duration::from_millis(2500);
 
 type Variables = BTreeMap<String, String>;
 
+/// Where the Agent looks for its settings if nothing names another place. It is a part of the program.
+pub const SETTINGS: &str = built_in(option_env!("NETDATA_BUILD_CONFIG_DIR"), "/etc/netdata");
+
 /// Where the parts of an installation are that no release holds. The Agent finds them by its own configuration, so a
-/// system that changes them there must also set the variable for the service.
+/// system that changes them there must also set the variable for the service. The Agent of an installation from source has
+/// other places built in if it has a prefix, and its build gives them to this program too.
 const STATE: [(&str, &str); 5] = [
-    ("NETDATA_USER_CONFIG_DIR", "/etc/netdata"),
-    ("NETDATA_CACHE_DIR", "/var/cache/netdata"),
-    ("NETDATA_LIB_DIR", "/var/lib/netdata"),
-    ("NETDATA_LOG_DIR", "/var/log/netdata"),
+    ("NETDATA_USER_CONFIG_DIR", SETTINGS),
+    (
+        "NETDATA_CACHE_DIR",
+        built_in(option_env!("NETDATA_BUILD_CACHE_DIR"), "/var/cache/netdata"),
+    ),
+    (
+        "NETDATA_LIB_DIR",
+        built_in(option_env!("NETDATA_BUILD_LIB_DIR"), "/var/lib/netdata"),
+    ),
+    (
+        "NETDATA_LOG_DIR",
+        built_in(option_env!("NETDATA_BUILD_LOG_DIR"), "/var/log/netdata"),
+    ),
     ("NETDATA_RUN_DIR", "/run/netdata"),
 ];
+
+const fn built_in(given: Option<&'static str>, usual: &'static str) -> &'static str {
+    match given {
+        Some(path) if !path.is_empty() => path,
+        _ => usual,
+    }
+}
 
 const RELEASE: [(&str, &str); 3] = [
     ("NETDATA_PLUGINS_DIR", "usr/libexec/netdata/plugins.d"),
@@ -330,7 +350,7 @@ mod tests {
                 "/bin:/sbin:/usr/sbin:/usr/local/bin:/usr/local/sbin",
             ),
             ("NETDATA_LIB_DIR", "/data/lib"),
-            ("NETDATA_LOG_DIR", "/var/log/netdata"),
+            ("NETDATA_LOG_DIR", STATE[3].1),
             ("NETDATA_HOST_PREFIX", "/host"),
             (
                 "NETDATA_PLUGINS_DIR",
@@ -342,6 +362,24 @@ mod tests {
         assert!(!env.contains_key("SECRET") && !env.contains_key("LD_PRELOAD"));
         let env = environment(&variables(&[]), Path::new("/r"), "/");
         assert!(!env.contains_key("NETDATA_HOST_PREFIX"));
+    }
+
+    #[test]
+    fn a_build_can_have_other_directories() {
+        assert_eq!(built_in(None, "/etc/netdata"), "/etc/netdata");
+        assert_eq!(built_in(Some(""), "/etc/netdata"), "/etc/netdata");
+        assert_eq!(built_in(Some("/opt/x/etc"), "/etc/netdata"), "/opt/x/etc");
+        // The Agent has its own built in, in the same way.
+        for (variable, name) in [
+            ("NETDATA_USER_CONFIG_DIR", "etc/netdata"),
+            ("NETDATA_CACHE_DIR", "var/cache/netdata"),
+            ("NETDATA_LIB_DIR", "var/lib/netdata"),
+            ("NETDATA_LOG_DIR", "var/log/netdata"),
+            ("NETDATA_RUN_DIR", "run/netdata"),
+        ] {
+            let (_, path) = STATE.iter().find(|(known, _)| *known == variable).unwrap();
+            assert!(path.starts_with('/') && path.ends_with(name), "{path}");
+        }
     }
 
     #[test]

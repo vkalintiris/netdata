@@ -1011,7 +1011,7 @@ earlier kernel checks.
 ## Install and enable on a development Agent
 
 Use a 64-bit Linux development host with kprobe support, the libelf development
-files and `setcap`. On amd64 and arm64, building the opt-in plugin requires
+files and, before version 3, `setcap`. On amd64 and arm64, building the opt-in plugin requires
 a BPF-capable `clang` to compile the native probes. From the source checkout,
 run
 
@@ -1020,7 +1020,9 @@ sudo ./netdata-installer.sh --enable-plugin-ebpf-dev
 ```
 
 The root installer sets `ebpf-dev.plugin` to mode `0750`, owned by root and the
-Netdata service group, with file capabilities `cap_net_raw,cap_sys_admin=ep`.
+Netdata service group. Before version 3, it also sets the file capabilities
+`cap_net_raw,cap_sys_admin=ep`. From version 3 on, `nd-manager` gives the plugin
+these capabilities when it starts it, and the file has none.
 The plugin runs as the service user. The whole development executable holds both
 capabilities, including when DNS is disabled. DNS uses `CAP_NET_RAW` to open a
 packet socket. Stock Debian 13 requires `CAP_SYS_ADMIN` to attach these kprobes

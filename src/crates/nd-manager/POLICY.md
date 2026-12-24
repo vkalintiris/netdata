@@ -84,6 +84,8 @@ there, such as `/var/log` on Ubuntu, but not to a group of the Agent, and those 
 | `cgroup-network` | uid 0, to enter namespaces: `sys_admin` and `sys_chroot` for `setns`, `sys_ptrace` for `/proc/PID/ns`, `dac_read_search` for `/proc/PID/fdinfo` on older kernels |
 | `ebpf.plugin` | It checks for uid 0. `sys_admin` loads and attaches programs on every kernel, so `bpf` and `perfmon` are not needed. `sys_resource` raises the limit of locked memory, which it insists on. `dac_override` opens the socket of the Agent that tells about containers |
 | `ebpf-go.plugin` | As `ebpf.plugin`, and: `chown` gives its shared memory to the Netdata account, whose plugins refuse that of others; `dac_override` takes over what a killed one left; `net_raw` captures DNS; `sys_resource` matters only before kernel 5.11, but there everything depends on it |
+| `ebpf-dev.plugin` | `sys_admin` loads and attaches its programs, `net_raw` captures DNS. It refuses to run with an effective uid other than the real one, so it is not `setuid` |
+| `xenstat.plugin` | See below |
 
 Limits other than the default:
 
@@ -93,17 +95,19 @@ Limits other than the default:
 - `cgroup-network`, 16. The Agent runs one for each container that it finds.
 - `netdata`, 1. Two Agents would use the same database.
 
-## Not in the policy
+## Only in installations from source
 
-`xenstat.plugin` is undecided: nothing here could run it, because it needs a Xen host. Until it has an entry it runs
-without privileges when `nd-manager` starts the Agent, and delivers nothing. From its code, which opens
-`/dev/xen/privcmd` and the socket of xenstored through the libraries of Xen, it would need this:
+No release has the programs with `only_from_source`: they need libraries that a release does not have, or are experiments.
+`nd-release` refuses a release that has one, so an entry here gives a release nothing. `netdata-installer.sh` can build
+them.
 
-```json
-"xenstat.plugin": {
-  "path": "usr/libexec/netdata/plugins.d/xenstat.plugin",
-  "user": "netdata",
-  "capabilities": ["dac_override"],
-  "max_args": 32
-}
-```
+`xenstat.plugin` was never tried with these privileges, because nothing here has a Xen host. Before, it was setuid root.
+From its code and that of the Xen libraries this is certain:
+
+- It opens `/dev/xen/privcmd`, `/dev/xen/hypercall` and the socket of xenstored. The driver of `/dev/xen/privcmd` checks no
+  capability, only who may open the file. The device files and the socket belong to root, so the entry has uid 0.
+- `libxencall` allocates its buffers with `MAP_LOCKED`. That fails above the limit for locked memory without `ipc_lock`.
+
+`dac_override` is a precaution: `libxenstat` also connects to sockets that QEMU made in `/var/run/xen`, and says nothing if
+it cannot. Both capabilities are optional, so the plugin starts without them. Only the unit of an installation from source
+with this plugin allows `ipc_lock`.

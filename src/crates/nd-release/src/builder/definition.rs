@@ -260,6 +260,21 @@ impl Definition {
             _ => Ok(()),
         }
     }
+
+    /// Whether a program that only installations from source have is in no component and not in the tree.
+    pub fn check_program_from_source(
+        &self,
+        path: &str,
+        entries: &[Entry],
+    ) -> std::result::Result<(), String> {
+        if let Some((_, component)) = self.owner(path) {
+            return Err(format!("the component {component} lists it"));
+        }
+        match entries.iter().any(|e| e.path == path) {
+            true => Err("it is there".into()),
+            false => Ok(()),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -526,6 +541,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn programs_from_source_are_not_there() {
+        let definition = parse(&definition()).unwrap();
+        let check = |path: &str| definition.check_program_from_source(path, &entries(&TREE));
+        assert_eq!(check("lib/plugins/other"), Ok(()));
+        for (path, reason) in [
+            // By its name, in a directory, and in no component.
+            ("lib/plugins/extra", "the component extra lists it"),
+            ("lib/web/program", "the component web lists it"),
+            ("lib/plugins", "it is there"),
+        ] {
+            assert_eq!(check(path), Err(reason.to_owned()), "{path}");
+        }
+    }
+
     fn shipped() -> Definition {
         let file = "../../../packaging/oci/components.json";
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(file);
@@ -539,6 +569,10 @@ mod tests {
         let definition = shipped();
         for program in policy["programs"].as_object().unwrap().values() {
             let path = program["path"].as_str().unwrap();
+            if program["only_from_source"] == true {
+                assert_eq!(definition.check_program_from_source(path, &[]), Ok(()));
+                continue;
+            }
             let there = entries(&[&format!("{path}*")]);
             for platform in definition.platforms.keys() {
                 assert_eq!(

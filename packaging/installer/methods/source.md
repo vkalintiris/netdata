@@ -39,6 +39,8 @@ Additionally, the following build time features require additional dependencies:
         CMake can be instructed to fetch and build a usable version for Netdata.
 - Netdata Go collectors:
   - Go (the minimum required version is determined by the `go` directive in `src/go/go.mod`)
+- `nd-manager`, which `netdata-installer.sh` builds for version 3 and later on Linux:
+  - Rust (the minimum required version is determined by `rust-version` in `src/crates/Cargo.toml`)
 
 :::note
 

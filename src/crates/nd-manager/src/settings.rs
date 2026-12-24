@@ -13,7 +13,7 @@ use crate::files;
 use crate::launcher::Account;
 use crate::log;
 use crate::migrate::netdata_conf;
-use crate::setup::{is_root, state_directory};
+use crate::setup::{SETTINGS, is_root, state_directory};
 use crate::state::{c_string, open_at, open_directory, open_private};
 use crate::sys::check;
 use std::collections::BTreeMap;
@@ -23,8 +23,6 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, fchown};
 use std::path::{Path, PathBuf};
 
-/// Where the Agent looks for its settings if nothing names another place. It is a part of the program.
-const DIRECTORY: &str = "/etc/netdata";
 /// The options of the Agent that take a value: see `option_definitions` in `src/daemon/main.c`.
 const WITH_VALUE: &str = "cPipstuW";
 /// The options for the directories of the Agent, with the variables that name the usual ones. Each has two names.
@@ -43,7 +41,7 @@ pub fn settle(args: &[String], account: &Account) -> Result<(), String> {
     let own = own_file(args, &named);
     let settings = Settings {
         account,
-        directories: [DIRECTORY.into(), named],
+        directories: [SETTINGS.into(), named],
     };
     settings.settle(own)
 }
@@ -57,7 +55,7 @@ fn own_file(args: &[String], named: &Path) -> Option<PathBuf> {
 /// are made for the user of the Agent and given to it, so only what nobody but root can have written there counts.
 pub fn directories(args: &[String], account: &Account) -> BTreeMap<String, String> {
     let own = own_file(args, Path::new(&state_directory("NETDATA_USER_CONFIG_DIR")));
-    let path = own.unwrap_or_else(|| Path::new(DIRECTORY).join("netdata.conf"));
+    let path = own.unwrap_or_else(|| Path::new(SETTINGS).join("netdata.conf"));
     let trusted = files::trusted(&path).and_then(|path| files::read(&path));
     let text = match &trusted {
         Ok(text) => text.clone().unwrap_or_default(),

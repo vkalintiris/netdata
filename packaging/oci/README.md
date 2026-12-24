@@ -74,6 +74,7 @@ nd-build-release finish --document release.json --document-digest "${DOCUMENT}" 
 - `absent` has the entries that a platform is built without. If one is there after all, that is an error too. A
   component whose entries are all absent does not exist on that platform.
 - Every program in the policy of `nd-manager` must be an entry by its full name. It must be in the tree, or `absent`.
+  Programs with `only_from_source` are the opposite: no component has them, and a tree with one of them is refused.
 - `install` is `required`, `default`, `manual` or `detected`, which has a list of paths and commands: any one is enough.
 - `requires` is for what a component cannot do without. It is installed along, whatever its own `install` says.
 - `minimum_manager` is the oldest `netdata` package that can run the release. Raise it with every change of the policy or

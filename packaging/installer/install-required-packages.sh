@@ -1046,7 +1046,8 @@ declare -A pkg_python3=(
 )
 
 # Rust toolchain for the otel-plugin. Only macOS provisions it here; on Linux
-# it comes from the CI builder images or the user's own toolchain.
+# it comes from the CI builder images or the user's own toolchain, because most
+# distributions have older versions. netdata-installer.sh says what it needs.
 declare -A pkg_rust=(
   ['macos']="rust"
   ['default']="NOTREQUIRED"
@@ -1191,7 +1192,7 @@ suitable_package() {
 NETDATA_RUST_MSRV="1.91"
 
 # Succeeds when version ${2} >= version ${1}; components compared numerically,
-# missing components count as 0. Twin of the check in netdata-installer.sh
+# missing components count as 0. Twin of the check in functions.sh
 # (this script is also used standalone and cannot source it).
 version_covers() {
   local i=1 r a

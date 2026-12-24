@@ -81,6 +81,8 @@ set(DEM_RUNTIME_ADVICE "echo \"netdata-dem-runtime: this package has no browser 
 
 set(REPO "${CMAKE_SOURCE_DIR}/../..")
 set(sbindir_POST /usr/sbin)
+set(nd_manager_POST /usr/sbin/nd-manager)
+set(nd_manager_mode_POST run)
 set(configdir_POST /etc/netdata)
 set(cachedir_POST /var/cache/netdata)
 set(varlibdir_POST /var/lib/netdata)

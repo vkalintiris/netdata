@@ -320,6 +320,7 @@ include(NetdataPluginDem)
 include(NetdataIBMPlugin)
 include(NetdataPluginOTel)
 include(NetdataPluginNetflow)
+include(NetdataManager)
 include(NetdataTopologyIPIntel)
 
 #

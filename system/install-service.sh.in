@@ -309,8 +309,8 @@ systemd_cmds() {
 # OpenRC support functions
 
 _check_openrc() {
-  # if /lib/rc/sh/functions.sh does not exist, it's not OpenRC
-  [ ! -f /lib/rc/sh/functions.sh ] && echo "NO" && return 0
+  # if functions.sh is neither where OpenRC has it now nor where earlier versions had it, it's not OpenRC
+  [ ! -f /usr/libexec/rc/sh/functions.sh ] && [ ! -f /lib/rc/sh/functions.sh ] && echo "NO" && return 0
 
   # if there is no /etc/init.d, it's not OpenRC
   [ ! -d /etc/init.d ] && echo "NO" && return 0
@@ -621,18 +621,18 @@ enable_dinit() {
   _run_dinitctl enable netdata
 }
 
-enable_dinit() {
+disable_dinit() {
   _run_dinitctl disable netdata
 }
 
 install_dinit_service() {
-  install_generic_service dinit/netdata "dinit" /etc/dinit.d enable_dinit disable_dinit
+  install_generic_service dinit/netdata "dinit" /etc/dinit.d/netdata enable_dinit disable_dinit
 }
 
 dinit_cmds() {
   if [ "$(check_dinit)" = "YES" ]; then
     NETDATA_START_CMD='dinitctl start netdata'
-    NETDATA_STOP_CMD='dinitct stop netdata'
+    NETDATA_STOP_CMD='dinitctl stop netdata'
   else # Not booted using dinit, use external defaults by not providing commands.
     warning "Detected dinit, but the system is not booted using dinit. Unable to provide commands to start or stop Netdata using the service manager."
   fi

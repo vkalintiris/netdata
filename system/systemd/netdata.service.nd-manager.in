@@ -15,10 +15,10 @@ RuntimeDirectoryMode=0775
 
 # Lets the user of the Agent read netdata.conf and stream.conf. This is outside of the sandbox, where /etc is read-only, so
 # that the Agent cannot change what administrators have there. The service says it if something is wrong.
-ExecStartPre=-+@sbindir_POST@/nd-manager settle
+ExecStartPre=-+@nd_manager_POST@ settle
 # nd-manager starts the Agent and the privileged plugins from the active release. The arguments after its own are those
 # of the Agent.
-ExecStart=@sbindir_POST@/nd-manager run -P /run/netdata/netdata.pid -D
+ExecStart=@nd_manager_POST@ @nd_manager_mode_POST@ -P /run/netdata/netdata.pid -D
 
 # Variables for the Agent and its plugins, such as those that ${env:NAME} refers to, are set here in a drop-in file.
 Environment=NETDATA_USER_CONFIG_DIR=@configdir_POST@

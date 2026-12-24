@@ -24,7 +24,7 @@ modules:
         exclude: []
       multi_instance: true
       additional_permissions:
-        description: "The plugin needs setuid."
+        description: "The plugin must run as root, because the device files of Xen and the socket of xenstored belong to root. Native packages, and installations from source before version 3, make the file setuid root. From version 3 on, `nd-manager` starts the plugin as root in installations from source."
       default_behavior:
         auto_detection:
           description: "This plugin requires the `xen-dom0-libs-devel` and `yajl-devel` libraries to be installed."

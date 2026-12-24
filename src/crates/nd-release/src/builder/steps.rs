@@ -71,6 +71,8 @@ struct Policy {
 #[derive(Deserialize)]
 struct Program {
     path: String,
+    #[serde(default)]
+    only_from_source: bool,
 }
 
 /// Where the signature comes from.
@@ -162,10 +164,21 @@ fn inspect<'a>(
         Err(e) => problems.push(format!("{POLICY}: {e}")),
         Ok(named) => {
             for (name, program) in &named.programs {
-                if let Err(reason) = definition.check_program(platform, &program.path, &entries) {
+                let path = &program.path;
+                let (expected, checked) = if program.only_from_source {
+                    (
+                        "has it only for installations from source",
+                        definition.check_program_from_source(path, &entries),
+                    )
+                } else {
+                    (
+                        "starts it",
+                        definition.check_program(platform, path, &entries),
+                    )
+                };
+                if let Err(reason) = checked {
                     problems.push(format!(
-                        "{}: the policy starts it as {name}, but {reason}",
-                        program.path
+                        "{path}: the policy {expected} as {name}, but {reason}"
                     ));
                 }
             }

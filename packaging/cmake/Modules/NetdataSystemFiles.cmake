@@ -209,12 +209,6 @@ if(NETDATA_STAGE_SERVICE_TOOLBOX)
           COMPONENT netdata
           DESTINATION ${SYSTEM_DEST}/freebsd/rc.d)
 
-  configure_file(system/initd/init.d/netdata.in system/initd/init.d/netdata @ONLY)
-  install(FILES
-          ${CMAKE_BINARY_DIR}/system/initd/init.d/netdata
-          COMPONENT netdata
-          DESTINATION ${SYSTEM_DEST}/initd/init.d)
-
   install(FILES
           ${CMAKE_BINARY_DIR}/system/logrotate/netdata
           COMPONENT netdata
@@ -232,7 +226,16 @@ if(OS_LINUX)
           DESTINATION ${HOST_LOGROTATE_DEST})
 endif()
 
-if(NETDATA_STAGE_SERVICE_TOOLBOX)
+# The service files for Linux. Without nd-manager, they start the Agent itself.
+if(NETDATA_STAGE_SERVICE_TOOLBOX AND ENABLE_ND_MANAGER)
+  netdata_install_manager_services()
+elseif(NETDATA_STAGE_SERVICE_TOOLBOX)
+  configure_file(system/initd/init.d/netdata.in system/initd/init.d/netdata @ONLY)
+  install(FILES
+          ${CMAKE_BINARY_DIR}/system/initd/init.d/netdata
+          COMPONENT netdata
+          DESTINATION ${SYSTEM_DEST}/initd/init.d)
+
   configure_file(system/lsb/init.d/netdata.in system/lsb/init.d/netdata @ONLY)
   install(FILES
           ${CMAKE_BINARY_DIR}/system/lsb/init.d/netdata
@@ -269,14 +272,16 @@ if(NETDATA_STAGE_SERVICE_TOOLBOX)
           COMPONENT netdata
           DESTINATION ${SYSTEM_DEST}/systemd)
 
-  install(FILES
-          system/systemd/journald@netdata.conf
-          COMPONENT netdata
-          DESTINATION ${SYSTEM_DEST}/systemd)
-
   configure_file(system/systemd/netdata.service.v235.in system/systemd/netdata.service.v235 @ONLY)
   install(FILES
           ${CMAKE_BINARY_DIR}/system/systemd/netdata.service.v235
+          COMPONENT netdata
+          DESTINATION ${SYSTEM_DEST}/systemd)
+endif()
+
+if(NETDATA_STAGE_SERVICE_TOOLBOX)
+  install(FILES
+          system/systemd/journald@netdata.conf
           COMPONENT netdata
           DESTINATION ${SYSTEM_DEST}/systemd)
 

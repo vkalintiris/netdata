@@ -2,7 +2,7 @@
 
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Next unused error code: I0019
+# Next unused error code: I0023
 
 export PATH="${PATH}:/sbin:/usr/sbin:/usr/local/bin:/usr/local/sbin"
 uniquepath() {
@@ -206,9 +206,11 @@ USAGE: ${PROGRAM} [options]
                              This results in more frequent updates.
   --disable-ebpf             Disable eBPF Kernel plugin. Default: enabled.
   --enable-plugin-ebpf-dev   Install the experimental eBPF plugin (64-bit Linux). Default: disabled.
-                             Root installs grant the plugin CAP_SYS_ADMIN and CAP_NET_RAW.
+                             Root installs grant the plugin CAP_SYS_ADMIN and CAP_NET_RAW. From version 3 on, nd-manager
+                             grants them when it starts the plugin.
   --force-legacy-cxx         Force usage of an older C++ standard to allow building on older systems. This will usually be autodetected.
   --enable-plugin-freeipmi   Enable the FreeIPMI plugin. Default: enable it when libipmimonitoring is available.
+                             No effect in root installs of version 3 and later on Linux: they have ipmi.plugin instead.
   --disable-plugin-freeipmi  Explicitly disable the FreeIPMI plugin.
   --disable-dbengine         Explicitly disable DB engine support.
   --enable-plugin-go         Enable the Go plugin. Default: Enabled when possible.
@@ -560,6 +562,10 @@ if [ -z "${make}" ] && [ -z "${ninja}" ]; then
     fatal "Could not find a usable underlying build system (we support make and ninja)." I0014
 fi
 
+if runs_through_manager; then
+  check_for_manager
+fi
+
 CMAKE_OPTS="${ninja:+-G Ninja}"
 BUILD_OPTS="VERBOSE=1"
 [ -n "${ninja}" ] && BUILD_OPTS="-k 1"
@@ -673,49 +679,10 @@ fi
 # toolchain fails fast. Toolchain provisioning cannot happen here: on macOS
 # this script runs as root, where Homebrew refuses to operate. These checks
 # are macOS-only by design — on every other platform the plugin stays opt-in
-# and toolchain resolution is left to CMake/Corrosion, exactly as before.
+# and toolchain resolution is left to CMake/Corrosion, exactly as before. On
+# Linux, check_for_manager has checked the toolchain if nd-manager is built.
 
 if [ "$(uname -s)" = "Darwin" ]; then
-  required_rust_version() {
-    grep '^rust-version' "${NETDATA_SOURCE_DIR}/src/crates/Cargo.toml" 2>/dev/null | head -n 1 | sed -e 's/.*"\([0-9.]*\)".*/\1/'
-  }
-
-  # Succeeds when version ${2} >= version ${1}; components compared
-  # numerically, missing components count as 0. Twin of the check in
-  # packaging/installer/install-required-packages.sh (which is also used
-  # standalone and cannot source this file).
-  version_covers() {
-    _vc_i=1
-    while [ "${_vc_i}" -le 3 ]; do
-      _vc_r="$(echo "${1}." | cut -d . -f "${_vc_i}" | sed -e 's/[^0-9].*//')"
-      _vc_a="$(echo "${2}." | cut -d . -f "${_vc_i}" | sed -e 's/[^0-9].*//')"
-      [ "${_vc_a:-0}" -gt "${_vc_r:-0}" ] && return 0
-      [ "${_vc_a:-0}" -lt "${_vc_r:-0}" ] && return 1
-      _vc_i=$((_vc_i + 1))
-    done
-    return 0
-  }
-
-  rust_covers_required_version() {
-    # Sourcing /etc/profile above ran path_helper, which may have reset PATH
-    # and hidden the toolchain; probe the locations Corrosion's FindRust
-    # considers, plus Homebrew's Apple Silicon prefix. Validate the rustc
-    # that ships next to the selected cargo, so a mixed installation cannot
-    # pass the check with a different compiler.
-    cargo_cmd="$(PATH="${HOME}/.cargo/bin:/opt/homebrew/bin:${PATH}" command -v cargo 2>/dev/null)"
-    [ -n "${cargo_cmd}" ] || return 1
-    rustc_cmd="${cargo_cmd%/*}/rustc"
-    [ -x "${rustc_cmd}" ] || return 1
-    rust_version_min="$(required_rust_version)"
-    if [ -n "${rust_version_min}" ]; then
-      rust_version_have="$("${rustc_cmd}" --version 2>/dev/null | cut -d ' ' -f 2)"
-      [ -z "${rust_version_have}" ] && return 1
-      version_covers "${rust_version_min}" "${rust_version_have}" || return 1
-    fi
-    # Make the approved toolchain visible to CMake/Corrosion as well.
-    export PATH="${cargo_cmd%/*}:${PATH}"
-  }
-
   if [ -z "${ENABLE_OTEL}" ]; then
     ENABLE_OTEL=0
     if rust_covers_required_version; then
@@ -1000,7 +967,11 @@ install_netdata_dirs
 
 # --- plugins ----
 
-if [ "$(id -u)" -eq 0 ]; then
+if runs_through_manager; then
+  set_manager_permissions || fatal "Cannot set the permissions of the installed files." I0022
+elif [ "$(id -u)" -eq 0 ]; then
+  # Without nd-manager, files have setuid bits and capabilities: on Linux before version 3, on macOS and on FreeBSD.
+
   # find the admin group
   admin_group=
   test -z "${admin_group}" && get_group root > /dev/null 2>&1 && admin_group="root"
@@ -1263,6 +1234,13 @@ progress "Install netdata at system init"
 # basic startup/shutdown commands...
 NETDATA_STOP_CMD="${NETDATA_PREFIX}/usr/sbin/netdatacli shutdown-agent"
 NETDATA_START_CMD="${NETDATA_PREFIX}/usr/sbin/netdata"
+if runs_through_manager; then
+  if [ ${DONOTSTART} -eq 0 ]; then
+    stop_before_manager || fatal "Cannot stop the running netdata!" I000D
+  fi
+  NETDATA_STOP_CMD="$(manager_script) stop"
+  NETDATA_START_CMD="$(manager_script) start"
+fi
 
 if grep -q docker /proc/1/cgroup > /dev/null 2>&1; then
   # If docker runs systemd for some weird reason, let the install proceed
@@ -1292,7 +1270,9 @@ started=0
 if [ ${DONOTSTART} -eq 1 ]; then
   create_netdata_conf "${NETDATA_PREFIX}/etc/netdata/netdata.conf"
 else
-  if ! restart_netdata "${NETDATA_PREFIX}/usr/sbin/netdata" "${@}"; then
+  if runs_through_manager; then
+    start_through_manager || fatal "Cannot start netdata! See 'journalctl --namespace=netdata -u netdata', or /var/log/netdata-manager.log on systems without systemd." I000D
+  elif ! restart_netdata "${NETDATA_PREFIX}/usr/sbin/netdata" "${@}"; then
     fatal "Cannot start netdata!" I000D
   fi
 
