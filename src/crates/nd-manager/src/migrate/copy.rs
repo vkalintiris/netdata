@@ -649,7 +649,8 @@ mod tests {
             assert_eq!(libc::fstatfs(dir.0.as_raw_fd(), &mut found), 0);
             found
         };
-        found.f_type == libc::TMPFS_MAGIC
+        // Their types are not the same on every processor.
+        i128::from(found.f_type) == i128::from(libc::TMPFS_MAGIC)
     }
 
     fn known_names(known: &Known) -> Vec<String> {
