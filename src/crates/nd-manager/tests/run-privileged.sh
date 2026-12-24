@@ -17,6 +17,7 @@ image=${2:-debian:13}
 test_binary=${TEST_BINARY:-}
 [ -z "${test_binary}" ] || test_binary=$(realpath "${test_binary}")
 cd "$(dirname "$0")/.."
+installer=$(realpath ../../../packaging/installer/functions.sh)
 
 if [ -z "${test_binary}" ]; then
   test_binary=$(cargo test --offline -p nd-manager --test privileged --no-run --message-format=json 2>/dev/null |
@@ -39,7 +40,8 @@ run() { # MODES [DOCKER OPTION...]
     --cap-add=SYS_PTRACE --cap-add=DAC_READ_SEARCH --cap-add=SYS_RAWIO "$@" \
     -v /srv/taken/lib -v /srv/taken/lib/volume --tmpfs /srv/taken/lib/tmpfs \
     -v "${locked}:/srv/locked:ro" \
-    -v "${test_binary}:/src/privileged:ro" -v "${plugins}:/src/plugins:ro" -e MODES="${modes}" \
+    -v "${test_binary}:/src/privileged:ro" -v "${plugins}:/src/plugins:ro" \
+    -v "${installer}:/src/functions.sh:ro" -e MODES="${modes}" \
     "${image}" sh -uc '
       set -e
       # Where a build for /opt/netdata looks for it, and one for a release.
@@ -48,7 +50,7 @@ run() { # MODES [DOCKER OPTION...]
         cp /src/plugins/apps_groups.conf "${conf}/"
       done
       mkdir -p /opt/t
-      install -m 0755 /src/privileged /src/plugins/apps.plugin /src/plugins/ndsudo /opt/t/
+      install -m 0755 /src/privileged /src/plugins/apps.plugin /src/plugins/ndsudo /src/functions.sh /opt/t/
       printf "#!/bin/sh\necho fake nvme uid \$(id -u) args \$*\n" > /usr/sbin/nvme
       chmod 0755 /usr/sbin/nvme
       set +e
@@ -63,7 +65,7 @@ run() { # MODES [DOCKER OPTION...]
 }
 
 failed=0
-run "checks dies stops slow killed powerless traced state files settings own-user" || failed=1
+run "checks dies stops slow killed powerless traced state files settings paths own-user" || failed=1
 # Answers prctl(PR_CAP_AMBIENT) with EINVAL, as Linux before 4.3 does.
 run "old-kernel" --security-opt "seccomp=${PWD}/tests/old-kernel.json" || failed=1
 exit "${failed}"

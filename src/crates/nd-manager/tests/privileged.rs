@@ -26,6 +26,8 @@ use std::time::{Duration, Instant};
 mod hostile;
 #[path = "privileged/own_user.rs"]
 mod own_user;
+#[path = "privileged/paths.rs"]
+mod paths;
 #[path = "privileged/programs.rs"]
 mod programs;
 #[path = "privileged/settings.rs"]
@@ -104,6 +106,7 @@ fn driver(mode: &str) {
         "state" => return state::directories(),
         "files" => return state::files(),
         "settings" => return settings::settings(),
+        "paths" => return paths::paths(),
         "own-user" => return own_user::driver(),
         _ => {}
     }
