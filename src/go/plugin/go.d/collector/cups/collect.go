@@ -55,6 +55,7 @@ func (c *Collector) currentState(ctx context.Context) (*serverState, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	c.limitCharts(state)
 	c.last = state
 
 	socketPath := server.socketPath

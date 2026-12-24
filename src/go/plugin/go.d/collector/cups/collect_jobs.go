@@ -80,7 +80,11 @@ type jobReader struct {
 	current job
 }
 
-func (r *jobReader) startGroup(byte) { r.finish() }
+func (r *jobReader) startGroup(byte) {
+	r.finish()
+	// With JobPrivateValues, cupsd can hide job-state. Like libcups, the collector takes such a job as pending.
+	r.current.state = jobPending
+}
 
 func (r *jobReader) attribute(attr ippAttribute) {
 	switch string(attr.name) {

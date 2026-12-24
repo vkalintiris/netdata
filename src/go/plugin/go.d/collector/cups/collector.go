@@ -54,6 +54,9 @@ type Collector struct {
 	client     *client // nil until a server gives an answer, and after an error
 	last       *serverState
 	idle       idleServer
+
+	charted     map[string]*jobCounts // The destinations that had charts in the last answer.
+	warnedLimit bool
 }
 
 func (c *Collector) Configuration() any { return c.Config }

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -724,4 +725,63 @@ func TestCollector_Collect_ReturnsToTheSocket(t *testing.T) {
 	require.NoError(t, c.Check(context.Background()))
 	assert.Equal(t, 4, onNetwork.requests)
 	assert.Equal(t, 3, onSocket.requests)
+}
+
+func TestCollector_ChartLimit(t *testing.T) {
+	groups := func(names ...string) []byte {
+		var destinations []map[string]string
+		for _, name := range names {
+			destinations = append(destinations, testDestination(name))
+		}
+		return ippResponse(4, destinations...)
+	}
+	names := make([]string, 0, maxDestinationCharts+10)
+	for i := range cap(names) {
+		names = append(names, fmt.Sprintf("m%04d", i))
+	}
+	server := &fakeCUPS{
+		destinations: groups(names...),
+		jobs:         ippResponse(2, testJob("ipp://localhost/printers/zz-last", 3, "\x00\x00\x00\x05")),
+	}
+	c := newTestCollector(t)
+	c.URL = startOnNetwork(t, server)
+	require.NoError(t, c.Init(context.Background()))
+
+	require.NoError(t, c.Check(context.Background()))
+	first := c.last.jobsByDestination
+	assert.Len(t, first, maxDestinationCharts)
+	assert.Equal(t, len(names), c.last.destinations.total)
+	assert.Equal(t, 1, c.last.jobs.pending.number, "the job of a destination without charts")
+	assert.Contains(t, first, names[0])
+	assert.NotContains(t, first, "zz-last")
+	assert.True(t, c.warnedLimit)
+
+	// A new name that is first in the order gets no chart of another one. A deleted one makes room.
+	c.last = nil
+	server.destinations = groups(append([]string{"a"}, names...)...)
+	require.NoError(t, c.Check(context.Background()))
+	assert.Equal(t, first, c.last.jobsByDestination)
+
+	c.last = nil
+	server.destinations = groups(append([]string{"a"}, names[1:]...)...)
+	require.NoError(t, c.Check(context.Background()))
+	assert.Contains(t, c.last.jobsByDestination, "a")
+	assert.Contains(t, c.last.jobsByDestination, names[maxDestinationCharts-1])
+	assert.Len(t, c.last.jobsByDestination, maxDestinationCharts)
+}
+
+// With "JobPrivateValues all", cupsd sends only these two attributes.
+func TestCollector_PrivateJob(t *testing.T) {
+	private := testJob("ipp://localhost/printers/a", 0, "")
+	delete(private, "job-state")
+	delete(private, "job-k-octets")
+	state := collectState(t, &fakeCUPS{
+		destinations: ippResponse(4, testDestination("a")),
+		jobs:         ippResponse(2, private, private),
+	})
+	assert.Equal(t, jobCounts{
+		pending: jobGroup{
+			number: 2,
+		},
+	}, state.jobs)
 }
