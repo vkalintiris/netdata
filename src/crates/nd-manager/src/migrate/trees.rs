@@ -399,8 +399,22 @@ pub fn static_agents() -> Vec<libc::pid_t> {
 }
 
 fn is_program(pid: libc::pid_t, program: &fs::Metadata) -> bool {
-    let exe = fs::metadata(format!("/proc/{pid}/exe"));
-    exe.is_ok_and(|exe| (exe.dev(), exe.ino()) == (program.dev(), program.ino()))
+    match fs::metadata(format!("/proc/{pid}/exe")) {
+        Ok(exe) => (exe.dev(), exe.ino()) == (program.dev(), program.ino()),
+        // In a container without CAP_SYS_PTRACE, root cannot see what other users run. The script of the static installation
+        // starts the program by this name.
+        Err(e) if e.kind() == ErrorKind::PermissionDenied => {
+            let line = fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+            let name = line.split(|byte| *byte == 0).next();
+            name == Some(
+                Path::new(STATIC)
+                    .join(PROGRAM)
+                    .as_os_str()
+                    .as_encoded_bytes(),
+            )
+        }
+        Err(_) => false,
+    }
 }
 
 /// Its files must not change while they are copied. A service manager has stopped it, if there is one.

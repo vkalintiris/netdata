@@ -44,6 +44,10 @@ pub const TESTS: &[Test] = &[
     ),
     ("files_of_setuid_plugins", files_of_setuid_plugins),
     ("static_without_systemd", static_without_systemd),
+    (
+        "static_that_root_may_not_look_at",
+        static_that_root_may_not_look_at,
+    ),
     ("static_in_the_same_directory", static_in_the_same_directory),
     ("static_needs_room_once", static_needs_room_once),
     (
@@ -446,6 +450,39 @@ fn static_without_systemd() {
     let service = Service::start();
     std::thread::sleep(Duration::from_millis(700));
     assert!(system.old_runs() && static_agents().len() == 1);
+    service.stop();
+    assert!(system.old_runs());
+}
+
+/// In a container without CAP_SYS_PTRACE, /proc does not tell root what program another user runs.
+fn static_that_root_may_not_look_at() {
+    let program = there("bin/srv/netdata");
+    let as_its_user = || {
+        let mut system = System::with_static();
+        system.end_old();
+        system.start_old_as(NETDATA, &program);
+        // No service manager knows it.
+        fs::remove_file(format!("{UNIT}/pid")).unwrap();
+        assert!(static_agents().is_empty(), "this run has the capability");
+        system
+    };
+    let mut system = as_its_user();
+    let registry = Registry::with("r1");
+    nd(&["migrate"]).is(0, &["Stopping the Agent of the static", "complete"]);
+    assert!(!system.old_runs());
+    system.is_complete("v2.14.0");
+    state_is_here();
+    drop((system, registry));
+
+    // It is not doubled either.
+    reset();
+    let mut system = as_its_user();
+    fs::remove_dir_all("/run/systemd").unwrap();
+    let registry = Registry::with("r1");
+    registry.judge(|_| Fate::Status(503));
+    let service = Service::start();
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(system.old_runs() && static_agents().is_empty());
     service.stop();
     assert!(system.old_runs());
 }

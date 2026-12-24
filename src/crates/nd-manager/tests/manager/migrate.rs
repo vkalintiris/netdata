@@ -281,7 +281,12 @@ impl System {
     }
 
     pub fn start_old(&mut self, program: &str) {
+        self.start_old_as(0, program);
+    }
+
+    pub fn start_old_as(&mut self, user: u32, program: &str) {
         let mut command = Command::new(program);
+        command.uid(user).gid(user);
         // SAFETY: setsid() may be called between fork and exec.
         unsafe {
             command.pre_exec(|| {
