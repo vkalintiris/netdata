@@ -84,7 +84,7 @@ func main() {
 		CollectorsConfigWatchPath: pluginconfig.CollectorsConfigWatchPaths(),
 		VarLibDir:                 pluginconfig.VarLibDir(),
 		ModuleRegistry:            moduleRegistry,
-		ProcessFunctions:          processFunctions(),
+		ProcessFunctions:          processFunctions(opts.Module),
 		Services:                  processServices(shared, opts.Module, isTerminal),
 		IsInsideK8s:               isInsideK8s,
 		RunModePolicy:             runModePolicy,

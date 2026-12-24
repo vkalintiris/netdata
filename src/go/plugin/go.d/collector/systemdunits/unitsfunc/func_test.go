@@ -247,7 +247,7 @@ func TestMetadataDocumentsFunction(t *testing.T) {
 	module, err := collecttest.DecodeMetadataModule(metadata, "")
 	require.NoError(t, err)
 
-	provider := Provider()
+	provider := newProvider(newAvailability())
 	methods := provider.Functions()
 	require.Len(t, methods, 1)
 	fields := make(map[string]any)

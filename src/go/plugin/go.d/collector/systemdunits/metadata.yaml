@@ -427,7 +427,7 @@ modules:
           availability: |
             Available on each Linux host that runs systemd and the D-Bus system bus. In a container, you must mount the bus of the host at `/run/dbus`, and the bus must accept the user ID of Netdata.
 
-            If the package `netdata-plugin-systemd-units` is installed, `systemd-units.plugin` provides the function instead. If systemd does not answer, the function returns HTTP 503.
+            If the package `netdata-plugin-systemd-units` is installed, `systemd-units.plugin` provides the function instead. Restart Netdata after you install or remove this package. If systemd does not answer, the function returns HTTP 503.
           require_cloud: true
     metrics:
       folding:

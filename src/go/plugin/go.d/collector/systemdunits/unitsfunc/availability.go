@@ -39,9 +39,11 @@ func (a availability) available() bool {
 	if a.busSocket != "" && !exists(a.busSocket) {
 		return false
 	}
-	// A container with the bus of its host does not have the directory.
-	return a.systemdSeen || exists(a.bootedDir)
+	return a.hasSystemd()
 }
+
+// hasSystemd does not change while the plugin runs. A container with the bus of its host does not have the directory.
+func (a availability) hasSystemd() bool { return a.systemdSeen || exists(a.bootedDir) }
 
 // cPluginInstalled reports whether the Agent can start the C plugin. The Agent keeps the last registration of a name
 // and drops the Function when that plugin stops, so only one of the two may register it. If the C plugin is installed

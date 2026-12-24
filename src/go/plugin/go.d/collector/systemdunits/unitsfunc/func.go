@@ -33,8 +33,16 @@ type systemdConn interface {
 	Close()
 }
 
-// Provider declares the Function as one of the plugin process, so it is there without a collector job.
-func Provider() funcapi.ProcessFunctionProvider { return newProvider(newAvailability()) }
+// Providers declares the Function as one of the plugin process, so it is there without a collector job. Without systemd
+// there is none, so that the plugin does not run only for a Function that it can never offer.
+func Providers() []funcapi.ProcessFunctionProvider { return providers(newAvailability()) }
+
+func providers(a availability) []funcapi.ProcessFunctionProvider {
+	if !a.hasSystemd() {
+		return nil
+	}
+	return []funcapi.ProcessFunctionProvider{newProvider(a)}
+}
 
 func newProvider(a availability) funcapi.ProcessFunctionProvider {
 	return funcapi.ProcessFunctionProvider{

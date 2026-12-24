@@ -303,7 +303,7 @@ These parts of version 2 are not in the releases of version 3:
 |:-----|:------------|
 | `freeipmi.plugin` | The component `ipmi`. The upgrade selects it for you |
 | `cups.plugin` | The collector [`cups`](/src/go/plugin/go.d/collector/cups/integrations/cups_go_collector.md) of the component `go`. It has the same charts, and finds the CUPS server without configuration. The upgrade selects the component for you. The options in `netdata.conf` have no effect on it: if you had `cups = no` in the section `[plugins]`, set `cups: no` in the section `modules` of `go.d.conf`. The interval is 10 seconds, not 1. To change it, set `update_every` in `go.d/cups.conf`. If you installed `cups.plugin` yourself, it continues to monitor the CUPS server, and the collector does not start |
-| `systemd-units.plugin` | `go.d.plugin` has its function `systemd-list-units`. The upgrade selects the component `go` for you. `systemd-units = no` in `netdata.conf` has no effect on it |
+| `systemd-units.plugin` | `go.d.plugin` has its function `systemd-list-units`. The upgrade selects the component `go` for you. `systemd-units = no` in `netdata.conf` has no effect on it. To switch the function off, set `go.d = no` in the section `[plugins]`. This also stops all collectors of `go.d.plugin`. If you switch off all modules of `go.d.plugin`, it continues to run for this function on systems with systemd |
 | `xenstat.plugin` and the IBM plugin | There is no replacement. If you need one of them, stay on version 2, or [build the Agent from source](/packaging/installer/methods/manual.md) |
 
 ## Scripts and configuration management

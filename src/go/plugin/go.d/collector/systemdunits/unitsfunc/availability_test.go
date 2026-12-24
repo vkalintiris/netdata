@@ -19,13 +19,14 @@ func TestAvailability(t *testing.T) {
 		systemdSeen bool
 		busAddress  bool
 		want        bool
+		noProvider  bool
 	}{
 		"systemd host":                     {files: map[string]os.FileMode{"bus": 0o600, "booted": 0o600}, want: true},
 		"container with the bus of a host": {files: map[string]os.FileMode{"bus": 0o600}, systemdSeen: true, want: true},
 		"configured bus address":           {files: map[string]os.FileMode{"booted": 0o600}, busAddress: true, want: true},
 		"no bus":                           {files: map[string]os.FileMode{"booted": 0o600}},
-		"bus without systemd":              {files: map[string]os.FileMode{"bus": 0o600}},
-		"nothing":                          {},
+		"bus without systemd":              {files: map[string]os.FileMode{"bus": 0o600}, noProvider: true},
+		"nothing":                          {noProvider: true},
 		"C plugin": {files: map[string]os.FileMode{
 			"bus": 0o600, "booted": 0o600, "stock/systemd-units.plugin": 0o700,
 		}},
@@ -60,6 +61,7 @@ func TestAvailability(t *testing.T) {
 				a.busSocket = filepath.Join(root, "bus")
 			}
 			assert.Equal(t, test.want, a.available())
+			assert.Equal(t, test.noProvider, len(providers(a)) == 0)
 		})
 	}
 }

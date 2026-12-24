@@ -6,4 +6,4 @@ package main
 
 import "github.com/netdata/netdata/go/plugins/pkg/funcapi"
 
-func processFunctions() []funcapi.ProcessFunctionProvider { return nil }
+func processFunctions(string) []funcapi.ProcessFunctionProvider { return nil }
