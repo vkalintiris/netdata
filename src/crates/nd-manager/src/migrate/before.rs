@@ -34,7 +34,9 @@ const MOVED: &CStr = c".moved-to-nd-manager";
 const ARCHIVE: &str = "/usr/share/netdata-manager/installed";
 
 /// Packages of ours whose components have another name.
-const RENAMED: [(&str, &str); 2] = [
+const RENAMED: [(&str, &str); 3] = [
+    // It is a collector of go.d now.
+    ("cups", "go"),
     // That of RPM.
     ("ebpf-legacy-code", "ebpf-code-legacy"),
     ("freeipmi", "ipmi"),
@@ -321,7 +323,7 @@ mod tests {
             ),
             (
                 "netdata 2.13.1\nnetdata-ebpf-legacy-code 2.13.1\nnetdata-plugin-freeipmi 2.13.1\nnetdata-plugin-cups 2.13.1",
-                Some("cups ebpf-code-legacy ipmi"),
+                Some("ebpf-code-legacy go ipmi"),
             ),
             // Somebody wanted nothing else.
             ("netdata 2.13.1\nnetdata-user 2.13.1", Some("")),
