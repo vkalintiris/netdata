@@ -1113,7 +1113,7 @@ buffer_json_object_close(wb);
 | processes | apps.plugin | CPU/memory bars, grouping |
 | socket | ebpf.plugin | Complex filters, charts |
 | network-connections | network-viewer.plugin | Aggregated views, severity |
-| systemd-list-units | systemd-units.plugin | Unit status, severity |
+| systemd-list-units | go.d.plugin, or systemd-units.plugin if installed | Unit status, severity |
 | ipmi-sensors | freeipmi.plugin | Hardware monitoring |
 | block-devices | proc.plugin | I/O statistics, charts |
 | network-interfaces | proc.plugin | Network stats, severity |

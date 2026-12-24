@@ -279,7 +279,7 @@ Save the package manifest and checksum with the image release. Use the [image-co
 | `xen` | `xenstat.plugin`, for Xen host and domain resource statistics | The device is a Xen hypervisor host (dom0); this is not a guest-VM collector |
 | `cups` | `cups.plugin`, for CUPS printer and print-job metrics | The device operates a CUPS print service and the input package includes this plugin. The `cups` collector of `go` has the same metrics |
 | `ebpf` | The packaged C and Go eBPF plugins for kernel instrumentation | You need their kernel/network/process monitoring and have a supported package, kernel and required privileges |
-| `systemd-units` | The live `systemd-list-units` Function for service and other unit status over D-Bus | You need live service-status inspection and the input package includes this plugin; service metrics are also available from the separate Go systemd collector |
+| `systemd-units` | The C plugin of the live `systemd-list-units` Function for service and other unit status over D-Bus | You do not keep `go.d.plugin`, which provides the same Function if this plugin is not installed; service metrics are also available from the separate Go systemd collector |
 | `ioping` | The legacy standalone collector, executable, and stock configuration in older packages | Your input package includes the standalone collector and its jobs are not yet in `go.d/ioping.conf` |
 | `log2journal` | The `log2journal` utility and stock conversion configurations | Your log pipeline converts application output into structured journal records |
 

@@ -54,7 +54,11 @@ You use the image as described in `packaging/docker/README.md`. These points are
   user of the host and the Agent cannot write there: the directory and the files of that user get the user of the Agent as their
   owner. Links, files with more than one name, and other mounted file systems stay as they are.
 - **Updates.** Pull a new image and create the container again. In the image, commands such as `nd-manager update` do nothing.
-- **Missing features.** A release does not have `systemd-units.plugin` with its function `systemd-list-units`. `go.d.plugin` still uses the mount `/run/dbus`.
+- **Units of systemd.** A release does not have `systemd-units.plugin`. `go.d.plugin` provides its function `systemd-list-units`.
+  It needs the same mount `/run/dbus`. Without this mount, the function is not available. If the host uses `dbus-daemon`, such as
+  Debian and Ubuntu, the bus refuses a user ID that the host does not have. The host then needs a user with the ID 201, which is
+  that of the Agent in the image. To add one, use `sudo useradd --system --uid 201 --no-create-home netdata-container`.
+  Then restart the container.
 - **Images made from this one.** Do not change the owner of the plugins, for example with
   `chown -R netdata /usr/libexec/netdata`. `nd-manager` does not start a plugin with privileges if a user other than root can
   change it. The log has an error for each such plugin.
