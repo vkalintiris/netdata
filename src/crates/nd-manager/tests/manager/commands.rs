@@ -605,24 +605,33 @@ fn others_cannot_lead_root() {
     fs::remove_dir_all(theirs).unwrap();
 }
 
-/// Leaves this many bytes free.
-pub fn fill_disk_until(left: u64) {
+fn free_bytes() -> u64 {
     use std::os::unix::ffi::OsStrExt;
     let state = std::ffi::CString::new(Path::new(STATE).as_os_str().as_bytes()).unwrap();
     // SAFETY: statvfs is plain data, valid for writing during the call.
-    let free = unsafe {
+    unsafe {
         let mut found: libc::statvfs = std::mem::zeroed();
         assert_eq!(libc::statvfs(state.as_ptr(), &mut found), 0);
         found.f_bavail as u64 * found.f_frsize as u64
-    };
-    let fill = vec![1; (free - left) as usize];
+    }
+}
+
+/// Leaves this many bytes free.
+pub fn fill_disk_until(left: u64) {
+    let fill = vec![1; (free_bytes() - left) as usize];
     fs::write(Path::new(STATE).join("fill"), fill).unwrap();
 }
 
 pub fn fill_disk() -> PathBuf {
-    use std::io::Write;
+    use std::io::{Seek, SeekFrom, Write};
+    use std::os::fd::AsRawFd;
     let path = Path::new(STATE).join("fill");
     let mut file = fs::File::create(&path).unwrap();
+    // On a slow system, what should meet the full disk is over before that many bytes are written. If this does not work,
+    // they are.
+    // SAFETY: fallocate() has no memory effects.
+    unsafe { libc::fallocate(file.as_raw_fd(), 0, 0, free_bytes() as libc::off_t) };
+    file.seek(SeekFrom::End(0)).unwrap();
     for size in [1 << 20, 4096, 1] {
         while file.write_all(&vec![1; size]).is_ok() {}
     }
