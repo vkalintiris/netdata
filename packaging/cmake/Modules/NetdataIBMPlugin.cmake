@@ -243,6 +243,7 @@ if(ENABLE_PLUGIN_IBM)
     install(FILES
             src/go/plugin/ibm.d/config/ibm.d/as400.conf
             src/go/plugin/ibm.d/config/ibm.d/db2.conf
+            src/go/plugin/ibm.d/config/ibm.d/mq.conf
             src/go/plugin/ibm.d/config/ibm.d/websphere_jmx.conf
             src/go/plugin/ibm.d/config/ibm.d/websphere_mp.conf
             src/go/plugin/ibm.d/config/ibm.d/websphere_pmi.conf
