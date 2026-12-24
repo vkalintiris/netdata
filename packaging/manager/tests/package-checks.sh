@@ -2140,24 +2140,52 @@ case_kickstart-chroot() { # nothing deb rpm
   check "it says that nothing runs" grep "no service manager runs on this system" /tmp/log
 }
 # The browser of DEM, 300 MB, which prepare-image.sh leaves out: put its package into /old for this case.
-case_dem-runtime() { # old deb rpm
+with_dem_runtime() {
   local file
   file=$(find /old -name 'netdata-dem-runtime*' | head -1)
   [ -n "${file}" ] || not_tested "the image has no netdata-dem-runtime"
-  use_the_agent
   # Without namespaces for users, its browser cannot be tried here, and it says so.
   if [ ${format} = deb ]; then with any apt-get install -y -q "${file}"; else with any dnf install -y "${file}"; fi
   check "the runtime is there" test -d /usr/lib/netdata/dem-runtime
   within 60 agent_answers
   report "the old Agent runs" $?
-  offer new
   # dpkg says that a script of the earlier package failed, and goes on.
   allowed_output='old netdata-dem-runtime package pre-removal script'
+}
+dem_runtime_is_gone() {
+  same "the runtime of the earlier version is gone" "" "$(ls -d /usr/lib/netdata/dem-runtime /run/netdata-dem-runtime 2> /dev/null)"
+}
+case_dem-runtime() { # old deb rpm
+  use_the_agent
+  with_dem_runtime
+  # The Agent runs again, but not because its service is enabled.
+  systemctl --quiet disable netdata.service
+  offer new
   # Without a removal, as an administrator does it, and as automatic updates do.
   if [ ${format} = deb ]; then with 0 apt-get upgrade -y -q; else with 0 dnf upgrade -y; fi
+  cp /tmp/log /tmp/upgrade
   same "the version" "${new}" "$(version_of netdata)"
-  complete_migration enabled
-  same "the runtime of the earlier version is gone" "" "$(ls -d /usr/lib/netdata/dem-runtime /run/netdata-dem-runtime 2> /dev/null)"
+  # The scripts of the earlier package have not stopped it.
+  in_between "$(pid)"
+  complete_migration disabled
+  dem_runtime_is_gone
+  check "it says how to get another" grep 'netdata-dem-runtime.sh install' /tmp/upgrade
+}
+case_kickstart-dem-runtime() { # old deb rpm
+  with_dem_runtime
+  # That of 2.13 gets the newest one first, which will accept version 3 by itself one day.
+  cat /netdata-updater.sh > "${updater}"
+  echo "NETDATA_ACCEPT_MAJOR_VERSIONS='1 2 3'" >> /etc/netdata/netdata-updater.conf
+  publish_for_updater
+  connect_later &
+  with 0 kickstart --claim-token one --claim-rooms a-room
+  same "the version" "${new}" "$(version_of netdata)"
+  answers_now
+  check "no migration is left" test ! -e "${before}"
+  claimed_with one
+  dem_runtime_is_gone
+  # Without a terminal, kickstart shows nothing of the package manager.
+  check "the journal names it" sh -c "journalctl -o cat -u netdata-migrate.service | grep \"Goes away: 'dem-runtime'\""
 }
 case_kickstart-image() { # nothing deb rpm
   publish_packages new

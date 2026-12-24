@@ -1469,7 +1469,8 @@ update_native_agent_packages() {
   if env ${env} ${pm_cmd} ${upgrade_subcmd} ${pkg_install_opts} ${native_dem_options} "$@" >&3 2>&3; then :; else
     return $?
   fi
-  if [ "$native_dem_pair" -eq 1 ]; then
+  # From version 3 on, the package has only nd-manager, and DEM gets its browser itself.
+  if [ "$native_dem_pair" -eq 1 ] && [ ! -x /usr/sbin/nd-manager ]; then
     native_dem_enrolled || return $?
     # RPM can report success despite a failed posttrans. Check actual admission
     # with the installed helper as its configured service account, without smoke tests.

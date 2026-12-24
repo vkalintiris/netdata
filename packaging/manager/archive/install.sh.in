@@ -625,6 +625,11 @@ tell_result() {
     return
   elif [ -n "${is_quiet}" ]; then
     say "it was not started, as you asked"
+    # A service that starts with the system also runs there, so it is not enabled either. Later updates leave it so.
+    case "${manager}" in
+      runit) [ -L "${live}/netdata" ] || say "to start it now and with the system: ln -s ${services}/netdata ${live}/" ;;
+      dinit) [ -L /etc/dinit.d/boot.d/netdata ] || say "to start it now and with the system: dinitctl enable netdata" ;;
+    esac
   elif changing; then
     say "the Agent in ${static} goes on until its new release is installed"
   else

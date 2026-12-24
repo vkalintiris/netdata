@@ -14,7 +14,8 @@ FUNCTIONS = '\n'.join(re.findall(r'^([a-zA-Z_][a-zA-Z_0-9]*\s*\(\)\s*\{\n.*?^})'
 
 
 class NativePairUpdateTests(unittest.TestCase):
-    def run_update(self, manager, enrolled=True, package_failure=0, admission_failure=0, removed=False):
+    def run_update(self, manager, enrolled=True, package_failure=0, admission_failure=0, removed=False,
+                   managed=False):
         with tempfile.TemporaryDirectory(prefix='dem-native-updater-') as temporary:
             root = Path(temporary)
             calls = root / 'calls'
@@ -35,6 +36,8 @@ printf installed
                 path.write_text(query)
                 path.chmod(0o755)
             script = FUNCTIONS.replace('/usr/libexec/netdata/plugins.d/dem.plugin', shlex.quote(str(helper)))
+            if managed:
+                script = script.replace('/usr/sbin/nd-manager', '/bin/sh')
             script += '\nexec 3>&2\nenv=\npkg_install_opts=-y\nupgrade_subcmd=upgrade\n'
             script += f'pm_cmd={manager}\nINSTALL_TYPE=binpkg-{"deb" if manager == "apt-get" else "rpm"}\n'
             script += 'update_native_agent_packages\n'
@@ -57,6 +60,14 @@ printf installed
                     if enrolled:
                         expected += ' netdata-plugin-dem netdata-dem-runtime'
                     self.assertEqual(calls, [expected, 'helper runtime native-status'] if enrolled else [expected])
+
+    def test_version_3_has_no_runtime_to_check(self):
+        for manager in ('apt-get', 'dnf'):
+            for removed in (False, True):
+                with self.subTest(manager=manager, removed=removed):
+                    result, calls = self.run_update(manager, removed=removed, admission_failure=127, managed=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(len(calls), 1)
 
     def test_package_failure_preserves_status_and_does_not_check_admission(self):
         result, calls = self.run_update('apt-get', package_failure=37)

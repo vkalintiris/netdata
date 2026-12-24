@@ -44,8 +44,7 @@ docker run --rm --network=none --memory=2g -e SOURCE_DATE_EPOCH="${epoch}" -e VE
         -DPROGRAMS=/programs -DARCH="${ARCH}" > /build.log || { cat /build.log; exit 1; }
       [ "${format}" != ARCHIVE ] || break
       (cd "/build/${format}" && cpack > /cpack.log 2>&1) || { cat /cpack.log; exit 1; }
-      [ "${format}" != DEB ] || (cd /build/DEB && cpack --config CPackDemRuntime.cmake > /cpack.log 2>&1) ||
-        { cat /cpack.log; exit 1; }
+      (cd "/build/${format}" && cpack --config CPackDemRuntime.cmake > /cpack.log 2>&1) || { cat /cpack.log; exit 1; }
       install -m 0644 -o "${OWNER%:*}" -g "${OWNER#*:}" "/build/${format}"/packages/*."${format,,}" "/out/${format,,}/"
     done
 

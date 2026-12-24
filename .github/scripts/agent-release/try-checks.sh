@@ -64,7 +64,7 @@ install_package() {
     echo 'deb [trusted=yes] file:/repo ./' > /etc/apt/sources.list.d/try.list
     apt-get update && apt-get install -y netdata
   else
-    dnf install -y --disablerepo='*' /packages/rpm/*.rpm
+    dnf install -y --disablerepo='*' /packages/rpm/netdata-[0-9]*.rpm
   fi
 }
 # Its own registry is out of reach.

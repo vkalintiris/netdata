@@ -1275,6 +1275,10 @@ case_telemetry() { # nothing systemd other
   local opt_out=/etc/netdata/.opt-out-from-anonymous-statistics
   (unset DISABLE_TELEMETRY && with 0 run_archive new --dont-start-it) | tee /tmp/out
   check "that works" fails grep -q '^FAIL' /tmp/out
+  # Where a service that is enabled also runs, it is not.
+  case ${init} in
+    runit | dinit) check "it says how to enable the service" grep 'start it now and with the system' /tmp/log ;;
+  esac
   check "statistics are as the Agent has them" test ! -e "${opt_out}"
   with 0 run_archive new --dont-start-it
   check "DISABLE_TELEMETRY is heard later too" test -e "${opt_out}"

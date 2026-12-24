@@ -70,6 +70,11 @@ endif()
 # the Agent, so only the runtime that DEM downloads itself can have the same version. No package provides this name.
 set(DEM_RUNTIME netdata-dem-runtime)
 set(DEM_RUNTIME_BELOW "1:${OLD_PACKAGES_BELOW}")
+set(DEM_RUNTIME_SUMMARY "Empty package for upgrades of Netdata")
+set(DEM_RUNTIME_DESCRIPTION "DEM downloads its browser itself now. You can remove this package.")
+set(DEM_RUNTIME_ADVICE "echo \"netdata-dem-runtime: this package has no browser any more. If you use browser tests of DEM, wait until\"
+  echo \"'nd-manager status' shows that the Agent runs, and then run\"
+  echo \"  /var/lib/netdata-manager/store/current/usr/libexec/netdata/netdata-dem-runtime.sh install --agent /usr/sbin/netdata --allow-download\"")
 
 # ----------------------------------------------------------------------------------------------------------------------
 # Files
@@ -208,6 +213,9 @@ set(DESCRIPTION "This package has nd-manager, which gets signed releases of the 
 runs them, and keeps them up to date. The Agent collects metrics every second,
 stores them, and has dashboards, machine learning and alerts.")
 
+set(COPYRIGHT ${REPO}/packaging/cmake/pkg-files/copyright)
+install(FILES ${COPYRIGHT} DESTINATION usr/share/doc/${DEM_RUNTIME} COMPONENT ${DEM_RUNTIME} EXCLUDE_FROM_ALL)
+
 if(FORMAT STREQUAL "DEB")
   # --------------------------------------------------------------------------------------------------------------------
   set(CPACK_DEB_COMPONENT_INSTALL YES)
@@ -221,7 +229,6 @@ if(FORMAT STREQUAL "DEB")
   # Also for the empty ones: see packaging/cmake/Modules/Packaging.cmake.
   set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "${DEB_ARCH_${ARCH}}")
 
-  set(COPYRIGHT ${REPO}/packaging/cmake/pkg-files/copyright)
   add(FILES ${COPYRIGHT} DESTINATION usr/share/doc/netdata)
   add(FILES archive/init.d DESTINATION usr/share/netdata-manager)
 
@@ -268,7 +275,6 @@ if(FORMAT STREQUAL "DEB")
   foreach(script preinst postinst prerm postrm)
     generate(deb/dem-runtime-${script}.in dem-runtime/${script})
   endforeach()
-  install(FILES ${COPYRIGHT} DESTINATION usr/share/doc/${DEM_RUNTIME} COMPONENT ${DEM_RUNTIME} EXCLUDE_FROM_ALL)
   set(CPACK_DEBIAN_NETDATA-DEM-RUNTIME_PACKAGE_NAME ${DEM_RUNTIME})
   set(CPACK_DEBIAN_NETDATA-DEM-RUNTIME_PACKAGE_SECTION oldlibs)
   set(CPACK_DEBIAN_NETDATA-DEM-RUNTIME_PACKAGE_DEPENDS "netdata (>= ${OLD_PACKAGES_BELOW})")
@@ -276,8 +282,7 @@ if(FORMAT STREQUAL "DEB")
   set(CPACK_DEBIAN_NETDATA-DEM-RUNTIME_FILE_NAME "${DEM_RUNTIME}_${PACKAGE_VERSION}_${DEB_ARCH_${ARCH}}.deb")
   set(CPACK_DEBIAN_NETDATA-DEM-RUNTIME_PACKAGE_CONTROL_EXTRA ${GENERATED}/dem-runtime/preinst
       ${GENERATED}/dem-runtime/postinst ${GENERATED}/dem-runtime/prerm ${GENERATED}/dem-runtime/postrm)
-  set(CPACK_COMPONENT_NETDATA-DEM-RUNTIME_DESCRIPTION
-      "Empty package for upgrades of Netdata\nDEM downloads its browser itself now. You can remove this package.")
+  set(CPACK_COMPONENT_NETDATA-DEM-RUNTIME_DESCRIPTION "${DEM_RUNTIME_SUMMARY}\n${DEM_RUNTIME_DESCRIPTION}")
   file(WRITE "${CMAKE_BINARY_DIR}/CPackDemRuntime.cmake" "include(\"${CMAKE_BINARY_DIR}/CPackConfig.cmake\")
 set(CPACK_COMPONENTS_ALL ${DEM_RUNTIME})
 set(CPACK_DEBIAN_PACKAGE_EPOCH 1)
@@ -310,7 +315,6 @@ else()
   endforeach()
   # Those of EPEL, and one that ended.
   list(APPEND obsoletes netdata-conf netdata-data netdata-freeipmi netdata-plugin-logs-management)
-  list(APPEND obsoletes "${DEM_RUNTIME} < ${DEM_RUNTIME_BELOW}")
   list(JOIN obsoletes ", " CPACK_RPM_PACKAGE_OBSOLETES)
   list(JOIN provides ", " CPACK_RPM_PACKAGE_PROVIDES)
 
@@ -331,6 +335,22 @@ else()
   set(CPACK_RPM_PRE_UNINSTALL_SCRIPT_FILE ${GENERATED}/scripts/preun)
   set(CPACK_RPM_POST_UNINSTALL_SCRIPT_FILE ${GENERATED}/scripts/postun)
   set(CPACK_RPM_POST_TRANS_SCRIPT_FILE ${GENERATED}/scripts/posttrans)
+
+  # If 'netdata' obsoleted it, the script for the removal of the earlier package would run. That one stops the Agent, and
+  # where it fails, rpm could never remove the package. For an upgrade it does nothing. Made in a second run, as for DEB.
+  file(WRITE "${CMAKE_BINARY_DIR}/CPackDemRuntime.cmake" "include(\"${CMAKE_BINARY_DIR}/CPackConfig.cmake\")
+set(CPACK_INSTALL_CMAKE_PROJECTS \"${CMAKE_BINARY_DIR};${PROJECT_NAME};${DEM_RUNTIME};/\")
+set(CPACK_RPM_PACKAGE_NAME ${DEM_RUNTIME})
+set(CPACK_RPM_PACKAGE_EPOCH 1)
+set(CPACK_RPM_PACKAGE_REQUIRES \"netdata >= ${OLD_PACKAGES_BELOW}\")
+set(CPACK_RPM_PACKAGE_SUMMARY \"${DEM_RUNTIME_SUMMARY}\")
+set(CPACK_RPM_PACKAGE_DESCRIPTION \"${DEM_RUNTIME_DESCRIPTION}\")
+set(CPACK_RPM_POST_INSTALL_SCRIPT_FILE ${GENERATED}/scripts/dem-runtime-post)
+foreach(variable PACKAGE_OBSOLETES PACKAGE_PROVIDES PACKAGE_RECOMMENDS USER_FILELIST PRE_INSTALL_SCRIPT_FILE
+                 PRE_UNINSTALL_SCRIPT_FILE POST_UNINSTALL_SCRIPT_FILE POST_TRANS_SCRIPT_FILE)
+  unset(CPACK_RPM_\${variable})
+endforeach()
+")
   # The programs are finished. The rest is for builds that can be repeated.
   set(CPACK_RPM_SPEC_MORE_DEFINE "%global __os_install_post %{nil}
 %global _build_id_links none

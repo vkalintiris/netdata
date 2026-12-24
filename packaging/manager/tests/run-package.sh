@@ -13,7 +13,7 @@
 # then be those of test-programs.sh, which start this binary. It has a key and releases of its own. Without it, only the
 # cases run that need no release.
 #
-# KICKSTART names a kickstart.sh other than that of this tree.
+# KICKSTART names a kickstart.sh other than that of this tree. The updater beside it is used too.
 #
 # REAL names a directory with two real releases, layout-0 and layout-1, and the files that the test binary reads in /opt/t:
 # key, fingerprint, version, times and programs. The only case is then 'releases', and these if you name them: 'static',
@@ -59,7 +59,7 @@ trap 'exit 1' INT TERM
 
 options=(--network=none --memory=2g --memory-swap=2g --pids-limit=4000 -e DISABLE_TELEMETRY=1 -v "${tests}:/tests:ro"
   -v "${packages}/${format}:/packages/new:ro" -v "${newer}/${format}:/packages/newer:ro"
-  -v "${kickstart}:/kickstart.sh:ro")
+  -v "${kickstart}:/kickstart.sh:ro" -v "${kickstart%/*}/netdata-updater.sh:/netdata-updater.sh:ro")
 [ -z "${MANAGER:-}" ] || options+=(-v "$(realpath "${MANAGER}"):/nd-manager:ro")
 [ -z "${REAL:-}" ] || options+=(-v "$(realpath "${REAL}"):/real:ro")
 [ -z "${STATIC:-}" ] || options+=(-v "$(realpath "${STATIC}"):/static.run:ro")
@@ -82,7 +82,7 @@ for name in "${cases[@]}"; do
       command=(sleep 3600)
       ;;
   esac
-  if [ "${name}" = dem-runtime ]; then
+  if [[ ${name} = *dem-runtime ]]; then
     # The AppArmor that a container sees is that of the host, which nothing here may change.
     how+=(-v "${tests}/no-apparmor:/sys/module/apparmor/parameters/enabled:ro")
   fi

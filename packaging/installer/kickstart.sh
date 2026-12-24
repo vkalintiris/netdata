@@ -3345,7 +3345,11 @@ prepare_offline_install_source() {
 
   case "${NETDATA_REQUESTED_INSTALL_TYPE}" in
     static|auto|any)
-      set_static_archive_urls "${SELECTED_RELEASE_CHANNEL}" "x86_64"
+      # Only armv6l has another place than the others, from version 3 on.
+      wanted_arches="$(echo "${NETDATA_OFFLINE_ARCHES}" | sed -e 's/^ *//' -e 's/ *$//' -e 's/  */|/g')"
+      offline_arch=x86_64
+      [ "${wanted_arches}" != armv6l ] || offline_arch=armv6l
+      set_static_archive_urls "${SELECTED_RELEASE_CHANNEL}" "${offline_arch}"
 
       if [ "${NETDATA_MANIFEST_INSTALL}" -eq 1 ]; then
         manifest_url="${NETDATA_STATIC_ARCHIVE_URL_PREFIX}/Manifest"
@@ -3362,7 +3366,6 @@ prepare_offline_install_source() {
         archive_info="$(grep -E "^netdata-(.*-.*\\.run|release-.*\\.tar) " ./Manifest)"
 
         if [ -n "${NETDATA_OFFLINE_ARCHES}" ]; then
-          wanted_arches="$(echo "${NETDATA_OFFLINE_ARCHES}" | sed -e 's/^ *//' -e 's/ *$//' -e 's/  */|/g')"
           archive_info="$(echo "${archive_info}" | grep -E "^netdata-(release-)?(${wanted_arches})-")"
         fi
 
@@ -3375,6 +3378,14 @@ prepare_offline_install_source() {
         fi
 
         archive_names="$(echo "${archive_info}" | awk '{ print $1 }')"
+
+        case "|${wanted_arches:-armv6l}|" in
+          *"|armv6l|"*)
+            if echo "${archive_names}" | grep -q '^netdata-release-' && ! echo "${archive_names}" | grep -q '^netdata-armv6l-'; then
+              warning "Netdata 3 is not available for armv6l CPUs, so nothing is prepared for them. For version 2, prepare another directory with '--offline-architecture armv6l' only."
+            fi
+            ;;
+        esac
 
         failed=0
 

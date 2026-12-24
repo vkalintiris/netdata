@@ -1,0 +1,10 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+rm -rf /run/netdata-dem-runtime
+# After an upgrade from the earlier package, whose files are still there now, or if somebody installs this one.
+if [ "$1" -eq 1 ] || [ -d /usr/lib/netdata/dem-runtime ]; then
+  @DEM_RUNTIME_ADVICE@
+fi
+
+exit 0
