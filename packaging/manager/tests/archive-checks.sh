@@ -199,6 +199,11 @@ restart_system() { # Never returns
   [ "${failed}" -ne 0 ] || exit 75
 }
 
+# 'sed -i' differs between systems.
+edit() { # EXPRESSION FILE
+  sed "$1" "$2" > /tmp/edited && cat /tmp/edited > "$2"
+}
+
 # ---------------------------------------------------------------------------------------------------------------------
 # Cases. The comment says what its container has, and which systems have the case. booted: the service manager of the image
 # runs. nothing: none runs. old: the earlier packages
@@ -595,9 +600,7 @@ publish() { # new | newer [VERSION]
   archive=${archive%.gz.run}
   echo "${2:-${archive##*-}}" > /mirror/Version
   sign_list
-  pgrep -f '^/nd-manager files' > /dev/null || {
-    setsid /nd-manager files 127.0.0.1:8099 /mirror < /dev/null > /dev/null 2>&1 &
-  }
+  serve_files /mirror
 }
 sign_list() {
   (cd /mirror && for name in *; do
@@ -686,7 +689,7 @@ case_update-stopped() { # booted systemd other
   sleep 5
   same "a stopped service stays stopped" "" "$(all_running | grep -v runsv)"
   # As after an installation that was interrupted.
-  sed -i 's/^state .*/state incomplete/' "${list}"
+  edit 's/^state .*/state incomplete/' "${list}"
   rm /usr/sbin/netdata
   with 0 update_job
   installed_right 3.0.1
@@ -695,18 +698,132 @@ case_update-stopped() { # booted systemd other
   works
   publish newer v4.0.0
   echo "NETDATA_ACCEPT_MAJOR_VERSIONS='4'" >> /etc/netdata/netdata-updater.conf
-  sed -i 's/^version .*/version v3.0.0/' "${list}"
+  edit 's/^version .*/version v3.0.0/' "${list}"
   with 0 update_job
   installed_right 3.0.1
 }
-# As people install it, for now without anything that kickstart could know of nd-manager.
+can_kickstart() { [ ${init} != dinit ] || not_tested "kickstart needs tools that are not in this image"; }
 case_kickstart() { # booted systemd other
-  [ ${init} != dinit ] || not_tested "kickstart needs tools that are not in this image"
+  can_kickstart
+  local first claim=(--claim-rooms a-room --claim-token)
   sources
-  mirror
-  with 0 sh /kickstart.sh --non-interactive --static-only --disable-telemetry --offline-install-source /mirror
+  publish new
+  export NETDATA_ARTIFACT_URL_PREFIX=http://127.0.0.1:8099
+  within 5 test -s /mirror/Manifest.sig
+  with 0 kickstart --static-only "${claim[@]}" one
+  answers_now
   installed_right 3.0.0
+  claimed_with one
+  same "the installation type" kickstart-static "$(. /etc/netdata/.install-type && echo "${INSTALL_TYPE}")"
+  same "the settings are those of before" "updates: true" "$(head -1 /etc/netdata-manager/config.yaml)"
+  updates_are on
+  check "nothing is in /opt" test ! -e /opt/netdata
+
+  first=$(manager_pid)
+  with 0 kickstart "${claim[@]}" two
+  check "it finds the installation" grep "Found an existing netdata install at /, with installation type 'kickstart-static'" /tmp/log
+  claimed_with two
+  same "the same nd-manager goes on" "${first}" "$(manager_pid)"
+
+  publish newer
+  echo "NETDATA_ARTIFACT_URL_PREFIX=${NETDATA_ARTIFACT_URL_PREFIX}" > /etc/netdata/netdata-updater.conf
+  pkill -f '^/nd-manager serve'
+  setsid /nd-manager serve "${registry}" stable=p301 nightly=p301 v3.0.1=p301 < /dev/null > /tmp/registry.log 2>&1 &
+  with 0 kickstart
+  installed_right 3.0.1
+  within 20 is_new_service
+  within 30 release_answers
+  report "the Agent answers" $?
+  claimed_with two
+  same "the Agent is the newest one" v3.0.1 "$(nd-manager status --json | tr -d ' \n' | sed 's/.*"active":{[^}]*"version":"\([^"]*\)".*/\1/')"
+
+  # What the script did always, also when it has worked.
+  with 1 kickstart --claim-only "${claim[@]}" three
+  claimed_with three
+
+  service stop > /tmp/out 2>&1
+  with 0 kickstart
+  sleep 3
+  same "a stopped service stays stopped" "" "$(all_running | grep -v runsv)"
+  service start > /tmp/out 2>&1
+  within 90 release_answers
+
+  # The archive of an earlier version, which has an Agent.
+  printf '#!/bin/sh\n[ "$1" != --list ] || { echo ./netdata-installer.sh; exit; }\ntouch /tmp/ran\n' > "/mirror/netdata-$(uname -m)-latest.gz.run"
+  sign_list
+  snapshot > /tmp/snapshot
+  with 1 kickstart --static-only --reinstall
+  check "it says why" grep "which cannot replace it" /tmp/log
+  check "nothing of it ran" test ! -e /tmp/ran
+  nothing_changed "nothing was changed"
+
+  cp "${list}" /tmp/list
+  with 0 kickstart --uninstall
+  same "nothing runs" "" "$(all_running | grep -v runsv)"
+  removed
+  same "no state, settings or accounts are left" "" "$(ls -d /etc/netdata /etc/netdata-manager /var/{lib,cache,log}/netdata 2> /dev/null; grep '^netdata' /etc/passwd /etc/group)"
+}
+# Without updates, the release is that of the archive, and a newer one waits.
+case_kickstart-pinned() { # booted systemd other
+  can_kickstart
+  mirror
+  connect &
+  with 0 kickstart --static-only --offline-install-source /mirror
+  wait $!
+  answers_now
+  installed_right 3.0.0
+  same "the settings" "updates: package" "$(head -1 /etc/netdata-manager/config.yaml)"
+  same "who can change them" "644 root:root" "$(stat -c '%a %U:%G' /etc/netdata-manager/config.yaml)"
+  updates_are off
+  # Those of the administrator stay.
+  sed -i '1s/.*/updates: true/' /etc/netdata-manager/config.yaml
+  with 0 kickstart --static-only --reinstall --offline-install-source /mirror
+  check "it says that they stay" grep 'Not changing /etc/netdata-manager/config.yaml' /tmp/log
+  same "the settings stay" "updates: true" "$(head -1 /etc/netdata-manager/config.yaml)"
+  answers_now
+}
+case_kickstart-fails() { # booted systemd other
+  can_kickstart
+  mirror
+  # Of another package manager.
+  chmod o+w /etc/logrotate.d 2> /dev/null || mkdir -m 0757 /etc/logrotate.d
+  with 1 kickstart --install-type any --offline-install-source /mirror
+  check "it says why" grep 'users other than root can change /etc/logrotate.d' /tmp/log
+  check "it does not try to build the Agent" grep 'cannot be installed on this system' /tmp/log
+  same "the settings are gone again" "" "$(ls -d /etc/netdata-manager 2> /dev/null)"
+  chmod o-w /etc/logrotate.d
+
+  # Without the registry of the tests there is no release.
+  with 1 kickstart --static-only --offline-install-source /mirror --claim-token one --claim-rooms a-room
+  check "it says why" grep 'there is no Netdata Agent that runs yet' /tmp/log
+  check "with what nd-manager says" grep '^Active  *nothing is installed' /tmp/log
+  installed_right 3.0.0
+  claimed_with one
+  connect
+  service restart > /tmp/out 2>&1
   works
+}
+case_kickstart-stopped() { # booted systemd other
+  can_kickstart
+  mirror
+  with 0 kickstart --static-only --dont-start-it --offline-install-source /mirror
+  same "nothing runs" "" "$(all_running | grep -v runsv)"
+  # Without a service manager, or with a service that nobody may start.
+  [ ${init} = systemd ] || return 0
+  systemctl mask netdata.service 2> /dev/null
+  with 1 kickstart --static-only --reinstall --offline-install-source /mirror
+  check "it says why" grep 'its service does not run' /tmp/log
+}
+# Before the state of a static installation is copied.
+case_kickstart-uninstall-early() { # booted systemd other
+  can_kickstart
+  static_service
+  printf '#!/bin/sh\necho "$*" > /tmp/static-uninstaller\n' > /opt/netdata/usr/libexec/netdata/netdata-uninstaller.sh
+  chmod +x /opt/netdata/usr/libexec/netdata/netdata-uninstaller.sh
+  with 0 run_archive new
+  with 0 kickstart --uninstall
+  check "nd-manager is gone" test ! -e /usr/sbin/nd-manager
+  same "the uninstaller of the static installation ran too" "--yes --env /opt/netdata/etc/netdata/.environment --force" "$(cat /tmp/static-uninstaller)"
 }
 
 # Before its state is copied, the removal returns to the static installation.
@@ -1145,6 +1262,28 @@ case_real-updater() { # booted real
   real_moved "${id} ${id}"
 }
 
+# An existing 2.13.1, with today's command to install and claim.
+case_real-kickstart() { # booted real
+  local id
+  installed_static_real
+  id=$(static_id)
+  mirror
+  export NETDATA_ARTIFACT_URL_PREFIX=file:///mirror NETDATA_FORCE_UPDATE=1 NETDATA_ACCEPT_MAJOR_VERSIONS="1 2 3"
+  patience=600
+  # The migration writes the settings.
+  connect_later &
+  with 0 kickstart --claim-token one --claim-rooms a-room
+  wait
+  answers_now
+  installed_right 3.0.0
+  claimed_with one
+  real_moved "${id} ${id}"
+  # The Agent itself writes log lines when the helper of DEM asks it for settings.
+  allowed_output='comm=netdata'
+  with 0 kickstart --uninstall
+  same "nothing is left" "" "$(ls -d /opt/netdata /etc/netdata /etc/netdata-manager /var/{lib,cache,log}/netdata "${state}" /usr/sbin/nd-manager 2> /dev/null)"
+}
+
 # ---------------------------------------------------------------------------------------------------------------------
 
 case "${1:-}" in
@@ -1156,6 +1295,7 @@ case "${1:-}" in
     echo "${needs}"
     ;;
   run)
+    declare -F "case_$2" > /dev/null || { echo "there is no case '$2'" >&2; exit 1; }
     echo "== $2 (${init})"
     if [ "$(cat /proc/1/comm)" = systemd ]; then
       within 60 test -S /run/systemd/private

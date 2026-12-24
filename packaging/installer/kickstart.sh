@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Next unused error code: F0535
+# Next unused error code: F053B
 
 # ======================================================================
 # Constants
@@ -139,7 +139,7 @@ main() {
 
   case "${ACTION}" in
     uninstall)
-      uninstall
+      uninstall || fatal "Netdata was not uninstalled completely. The reason is above." F053A
       printf >&2 "Finished uninstalling the Netdata Agent."
       deferred_warnings
       cleanup
@@ -148,7 +148,7 @@ main() {
       ;;
     reinstall-clean)
       NEW_INSTALL_PREFIX="${INSTALL_PREFIX}"
-      uninstall
+      uninstall || fatal "Netdata was not uninstalled completely, so it was not installed again. The reason is above." F053A
       cleanup
 
       ACTION=''
@@ -182,6 +182,7 @@ main() {
 
   save_release_channel
   set_auto_updates
+  finish_manager_install
   install_dem_runtime
 
   printf >&2 "%s\n\n" "Successfully installed the Netdata Agent."
@@ -517,6 +518,7 @@ success_banner() {
 }
 
 cleanup() {
+  drop_unused_manager_settings
   if [ -z "${NO_CLEANUP}" ] && [ -n "${tmpdir}" ]; then
     cd || true
     DRY_RUN=0
@@ -1300,6 +1302,212 @@ confirm() {
 }
 
 # ======================================================================
+# Support for nd-manager
+#
+# From version 3 on, what gets installed on Linux is nd-manager, a small program that downloads the releases of the Agent
+# and runs them. Which version gets installed is often not known before, so all of this looks at what is there.
+
+ND_MANAGER="/usr/sbin/nd-manager"
+ND_MANAGER_CONFIG="/etc/netdata-manager/config.yaml"
+# In seconds. The second one is for as long as a download goes on.
+ND_MANAGER_WAIT=600
+ND_MANAGER_DOWNLOAD_WAIT=1800
+
+has_manager() {
+  [ -x "${ND_MANAGER}" ]
+}
+
+# Whether an archive for static installs has nd-manager in it, and not an Agent.
+brings_manager() {
+  /bin/sh "${1}" --list 2> /dev/null | grep -q '/usr/sbin/nd-manager$'
+}
+
+# nd-manager downloads a release as soon as it is installed, so its settings have to be there before. Without automatic
+# updates it installs the release that has the version of its package or archive, and no newer one.
+write_manager_settings() {
+  if [ "${SYSTYPE}" != "Linux" ] || [ "${AUTO_UPDATE}" -ne 0 ]; then
+    return 0
+  fi
+
+  if [ -e "${ND_MANAGER_CONFIG}" ]; then
+    warning "Not changing ${ND_MANAGER_CONFIG}, because it exists already. For an Agent that is never newer than the installed package, it needs the line 'updates: package'."
+    return 0
+  fi
+
+  # Expanded by the shell that runs as root.
+  # shellcheck disable=SC2016
+  if run_as_root sh -c 'umask 022 && mkdir -p "${1%/*}" && echo "updates: package" > "${1}"' _ "${ND_MANAGER_CONFIG}"; then
+    if [ "${DRY_RUN}" -ne 1 ]; then
+      WROTE_MANAGER_SETTINGS=1
+    fi
+  else
+    fatal "Unable to write ${ND_MANAGER_CONFIG}, so automatic updates cannot be turned off." F0535
+  fi
+}
+
+# Versions before 3 have no use for them.
+drop_unused_manager_settings() {
+  if [ -n "${WROTE_MANAGER_SETTINGS}" ] && ! has_manager; then
+    WROTE_MANAGER_SETTINGS=
+    run_as_root_silent rm -f "${ND_MANAGER_CONFIG}"
+    run_as_root_silent rmdir "${ND_MANAGER_CONFIG%/*}" 2> /dev/null || true
+  fi
+}
+
+# Set manager_state to 'answers', 'works' (somebody downloads or installs), 'stopped' or 'waits', and manager_step to what
+# it does, for users.
+read_manager_state() {
+  manager_status="$("${ND_MANAGER}" status --json 2> /dev/null)"
+  has_status() {
+    printf '%s\n' "${manager_status}" | grep -Eq "${1}"
+  }
+
+  manager_state="waits"
+  manager_step="Waiting for nd-manager"
+  if has_status '^  "migration": \{'; then
+    manager_step="Taking over the existing installation: $(printf '%s\n' "${manager_status}" | sed -n 's/^    "step": "\(.*\)",\{0,1\}$/\1/p')"
+  elif has_status '^    "answers": true'; then
+    manager_state="answers"
+    return
+  elif has_status '^    "answers": false'; then
+    manager_step="Starting the Netdata Agent"
+  elif has_status '^    "running": true'; then
+    manager_step="Downloading and installing the Netdata Agent"
+  fi
+
+  if has_status '^    "running": true'; then
+    manager_state="works"
+  elif has_status '^  "service": null' && ! has_status '^  "migration": \{'; then
+    manager_state="stopped"
+  fi
+}
+
+# While an image is made, for example, there is none.
+has_service_manager() {
+  [ -d /run/systemd/system ] || [ -e /run/openrc/softlevel ] || [ -S /run/dinitctl ] || grep -qsx runsvdir /proc/[0-9]*/comm
+}
+
+# Wait until the Agent of nd-manager answers. Returns 1 if the service does not run, and 2 if it takes too long.
+wait_for_manager() {
+  if [ "${DRY_RUN}" -eq 1 ]; then
+    return 0
+  fi
+
+  waited=0
+  stopped=0
+  # Long enough for a service that starts again after an error.
+  stopped_limit=60
+  has_service_manager || stopped_limit=10
+  last_step=
+  while true; do
+    read_manager_state
+    case "${manager_state}" in
+      answers) return 0 ;;
+      stopped) stopped="$((stopped + 2))" ;;
+      *) stopped=0 ;;
+    esac
+
+    if [ "${manager_step}" != "${last_step}" ]; then
+      progress "${manager_step} ..."
+      last_step="${manager_step}"
+    fi
+
+    if [ "${stopped}" -ge "${stopped_limit}" ]; then
+      return 1
+    elif [ "${waited}" -ge "${ND_MANAGER_DOWNLOAD_WAIT}" ]; then
+      return 2
+    elif [ "${waited}" -ge "${ND_MANAGER_WAIT}" ] && [ "${manager_state}" != "works" ]; then
+      return 2
+    fi
+
+    sleep 2
+    waited="$((waited + 2))"
+  done
+}
+
+show_manager_status() {
+  printf >&2 "%s\n" "This is what nd-manager says:"
+  "${ND_MANAGER}" status >&2
+}
+
+# The configuration for claiming is there already, but an Agent that has started just before does not know it.
+reload_claiming() {
+  if [ -n "${NETDATA_CLAIM_TOKEN}" ] && [ -z "${user_wants_no_reload}" ]; then
+    run_as_root /usr/sbin/netdatacli reload-claiming-state ||
+      warning "The Agent did not take the claiming configuration. Restart the service 'netdata' to finish claiming."
+  fi
+}
+
+# After a new installation. Without this it would look complete on a system that nobody monitors.
+finish_manager_install() {
+  if ! has_manager; then
+    return 0
+  fi
+
+  case "${NETDATA_INSTALLER_OPTIONS} " in
+    *" --dont-start-it "*)
+      progress "Not waiting for the Netdata Agent. nd-manager gets its first release when the service 'netdata' starts."
+      return 0
+      ;;
+  esac
+
+  # DEB packages and the archive start it.
+  if [ "${SELECTED_INSTALL_METHOD}:${pkg_type}" = "native:rpm" ] && [ -d /run/systemd/system ]; then
+    run_as_root systemctl start netdata.service
+  fi
+
+  wait_for_manager
+  case "$?" in
+    0) reload_claiming ;;
+    1)
+      if ! has_service_manager; then
+        warning "The service 'netdata' does not run, because no service manager runs on this system now. There is no Netdata Agent until it starts, because nd-manager gets the first release then."
+        return 0
+      fi
+      show_manager_status
+      fatal "nd-manager is installed, but its service does not run, so there is no Netdata Agent yet. Start the service 'netdata'." F0536
+      ;;
+    *)
+      show_manager_status
+      fatal "nd-manager is installed, but there is no Netdata Agent that runs yet. nd-manager goes on trying, also after a restart of the system. To see how it goes, run 'nd-manager status'." F0537
+      ;;
+  esac
+}
+
+# After the update of an existing installation. $1 says whether nd-manager was there before.
+finish_manager_update() {
+  if ! has_manager || [ "${DRY_RUN}" -eq 1 ]; then
+    return 0
+  fi
+
+  if [ "${1}" = "stopped" ]; then
+    progress "The service does not run, and stays like that."
+    return 0
+  fi
+
+  if [ "${1}" = "runs" ]; then
+    # Its package is up to date now. What it runs can be a day behind.
+    run_as_root "${ND_MANAGER}" update
+    case "$?" in
+      # The service is doing that already.
+      0|6) ;;
+      *) warning "nd-manager did not update the Netdata Agent. For the reason, run 'nd-manager status'." ;;
+    esac
+  fi
+
+  wait_for_manager
+  case "$?" in
+    # What has been taken over is in the usual places now.
+    0) ndprefix="/" ;;
+    1) warning "The service 'netdata' does not run, so there is no Netdata Agent of the new version yet. nd-manager gets it when the service starts." ;;
+    *)
+      show_manager_status
+      warning "The new release of the Netdata Agent does not run yet. nd-manager goes on trying. To see how it goes, run 'nd-manager status'."
+      ;;
+  esac
+}
+
+# ======================================================================
 # Existing install handling code
 
 update() {
@@ -1366,6 +1574,7 @@ uninstall() {
       # shellcheck disable=SC2086
       if ! run_script "${uninstaller}" ${FLAGS}; then
         warning "Uninstaller failed. Some parts of Netdata may still be present on the system."
+        return 1
       fi
     fi
   else
@@ -1380,6 +1589,7 @@ uninstall() {
         # shellcheck disable=SC2086
         if ! run_script "${tmpdir}/netdata-uninstaller.sh" ${FLAGS}; then
             warning "Uninstaller failed. Some parts of Netdata may still be present on the system."
+            return 1
         fi
       else
         fatal "Failed to fetch uninstaller script" F0529
@@ -1393,8 +1603,15 @@ detect_existing_install() {
 
   progress "Checking for existing installations of Netdata..."
   EXISTING_INSTALL_IS_NATIVE="0"
+  # What was there before --reinstall-clean removed it.
+  ndpath=
+  ndprefix=
 
-  if [ -n "${INSTALL_PREFIX}" ]; then
+  if has_manager; then
+    # An installation in /opt/netdata that it has taken over can still be there.
+    ndpath="/usr/sbin/netdata"
+    searchpath=""
+  elif [ -n "${INSTALL_PREFIX}" ]; then
     searchpath="/opt/netdata/bin:${INSTALL_PREFIX}/bin:${INSTALL_PREFIX}/sbin:${INSTALL_PREFIX}/usr/bin:${INSTALL_PREFIX}/usr/sbin:${PATH}"
     searchpath="${INSTALL_PREFIX}/netdata/bin:${INSTALL_PREFIX}/netdata/sbin:${INSTALL_PREFIX}/netdata/usr/bin:${INSTALL_PREFIX}/netdata/usr/sbin:${searchpath}"
   else
@@ -1528,9 +1745,17 @@ handle_existing_install() {
       ret=0
 
       if [ "${ACTION}" != "claim" ]; then
+        manager_before="none"
+        if has_manager; then
+          read_manager_state
+          manager_before="runs"
+          [ "${manager_state}" != "stopped" ] || manager_before="stopped"
+        fi
+
         if ! update; then
           warning "Failed to update existing Netdata install at ${ndprefix}."
         else
+          finish_manager_update "${manager_before}"
           progress "Successfully updated existing netdata install at ${ndprefix}."
         fi
       else
@@ -1631,6 +1856,14 @@ check_claim_opts() {
 }
 
 is_netdata_running() {
+  # Until everything is taken over, the Agent in /opt/netdata goes on.
+  if has_manager && [ "${INSTALL_PREFIX}" != "/opt/netdata" ]; then
+    # Unlike netdatacli, it answers every user.
+    read_manager_state
+    [ "${manager_state}" = "answers" ]
+    return "$?"
+  fi
+
   if command -v pgrep > /dev/null 2>&1; then
     if pgrep netdata; then
       return 0
@@ -1755,7 +1988,10 @@ claim() {
     progress "Attempting to claim agent to ${NETDATA_CLAIM_URL}"
   fi
 
-  if command -v netdata-claim.sh > /dev/null 2>&1; then
+  if has_manager; then
+    # Its claiming script is there only once it has a release.
+    NETDATA_CLAIM_PATH=
+  elif command -v netdata-claim.sh > /dev/null 2>&1; then
     NETDATA_CLAIM_PATH="$(command -v netdata-claim.sh)"
   elif [ -z "${INSTALL_PREFIX}" ] || [ "${INSTALL_PREFIX}" = "/" ]; then
     NETDATA_CLAIM_PATH=/usr/sbin/netdata-claim.sh
@@ -1797,6 +2033,7 @@ claim() {
     fi
   fi
 
+  user_wants_no_reload="${NETDATA_CLAIM_NORELOAD}"
   if ! is_netdata_running; then
     NETDATA_CLAIM_NORELOAD=1
   fi
@@ -1922,6 +2159,10 @@ setup_dem_runtime() {
     # Package ownership takes precedence over the generic packaged type marker.
     dem_install_type=native
   fi
+  if has_manager; then
+    # Its releases have no runtime of their own, whatever installed it.
+    dem_install_type=kickstart-static
+  fi
   case "${dem_install_type}" in
     native|binpkg-deb|binpkg-rpm)
       if [ "${DRY_RUN}" -ne 1 ]; then
@@ -1957,6 +2198,9 @@ setup_dem_runtime() {
     # detect_existing_install has canonicalized the Agent and its actual prefix.
     # The installed helper owns policy and service-identity discovery together.
     dem_helper="${ndprefix%/}/usr/libexec/netdata/netdata-dem-runtime.sh"
+    if has_manager; then
+      dem_helper="/var/lib/netdata-manager/store/current/usr/libexec/netdata/netdata-dem-runtime.sh"
+    fi
     if ! run_as_root test -x "${dem_helper}"; then
       warning "The installed DEM host setup helper is unavailable. Install an Agent with DEM support; runtime setup was not attempted."
       return 1
@@ -2006,6 +2250,8 @@ setup_dem_runtime() {
 # they finish so published archives need no new installer option.
 save_release_channel() {
   [ "${SELECTED_RELEASE_CHANNEL}" = preview ] || return 0
+  # It has the channel in it.
+  if has_manager; then return 0; fi
   case "${SELECTED_INSTALL_METHOD}" in static|build) ;; *) return 0 ;; esac
 
   if [ "${DRY_RUN}" -eq 1 ]; then
@@ -2451,6 +2697,8 @@ try_package_install() {
     run_as_root touch "/etc/netdata/.opt-out-from-anonymous-statistics"
   fi
 
+  write_manager_settings
+
   # shellcheck disable=SC2086
   if ! run_as_root env ${env} ${pm_cmd} ${install_subcmd} ${pkg_install_opts} "netdata${NATIVE_VERSION}"; then
     warning "Failed to install Netdata package."
@@ -2462,7 +2710,7 @@ try_package_install() {
     return 2
   fi
 
-  if [ -n "${explicitly_install_native_plugins}" ]; then
+  if [ -n "${explicitly_install_native_plugins}" ] && ! has_manager; then
     progress "Installing external plugins."
     # shellcheck disable=SC2086
     if ! run_as_root env ${env} ${pm_cmd} ${install_subcmd} ${DEFAULT_PLUGIN_PACKAGES}; then
@@ -2614,6 +2862,12 @@ try_static_install() {
     static_cert_mode=auto
   fi
 
+  if [ "${DRY_RUN}" -ne 1 ] && has_manager && ! brings_manager "./${archive_name}"; then
+    fatal "This system has nd-manager, and version 3 or later of Netdata. ${archive_name} is an earlier version, which cannot replace it. To install it anyway, uninstall Netdata first, or use the option --reinstall-clean. Both delete the metrics." F0538
+  fi
+
+  write_manager_settings
+
   static_prefix_existed=0
   if [ -e /opt/netdata ] || [ -L /opt/netdata ]; then
     static_prefix_existed=1
@@ -2621,10 +2875,14 @@ try_static_install() {
   progress "Installing netdata"
   # shellcheck disable=SC2086
   if run_as_root env "TMPDIR=${tmpdir}" "NETDATA_CERT_TEST_URL=${NETDATA_CLAIM_URL}" \
-      "NETDATA_CERT_MODE=${static_cert_mode}" /bin/sh "./${archive_name}" ${opts} -- ${NETDATA_INSTALLER_OPTIONS}; then
+      "NETDATA_CERT_MODE=${static_cert_mode}" "NETDATA_INSTALL_TYPE=kickstart-static" /bin/sh "./${archive_name}" ${opts} -- ${NETDATA_INSTALLER_OPTIONS}; then
     :
   else
     static_install_status=$?
+    if [ "${static_install_status}" -eq 3 ] && brings_manager "./${archive_name}"; then
+      # It has said why, and a local build would not help.
+      fatal "This version of Netdata cannot be installed on this system. The reason is above. Nothing was changed." F0539
+    fi
     warning "Failed to install static build of Netdata on ${SYSARCH} (status ${static_install_status})."
     # Fresh partial installs must not interfere with the source fallback. An
     # existing prefix also contains configuration, history and runtime proof.
@@ -2634,7 +2892,8 @@ try_static_install() {
     return 2
   fi
 
-  if [ "${DRY_RUN}" -ne 1 ]; then
+  # nd-manager has written it itself.
+  if [ "${DRY_RUN}" -ne 1 ] && ! has_manager; then
   install_type_file="/opt/netdata/etc/netdata/.install-type"
     if [ -f "${install_type_file}" ]; then
       run_as_root sh -c "cat \"${install_type_file}\" > \"${tmpdir}/install-type\""
@@ -3096,6 +3355,7 @@ install_on_linux() {
       0)
         NETDATA_INSTALL_SUCCESSFUL=1
         INSTALL_PREFIX="/opt/netdata"
+        if has_manager; then INSTALL_PREFIX="/"; fi
         ;;
       1) fatal "Unable to install on this system." F0302 ;;
       2)

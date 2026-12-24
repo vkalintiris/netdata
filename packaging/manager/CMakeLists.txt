@@ -138,6 +138,7 @@ endmacro()
 add(PROGRAMS ${PROGRAMS}/nd-manager DESTINATION usr/sbin)
 add(PROGRAMS netdata.sh DESTINATION usr/sbin RENAME netdata)
 add(PROGRAMS ${GENERATED}/netdata-updater.sh DESTINATION usr/libexec/netdata)
+add(PROGRAMS ${REPO}/packaging/installer/netdata-uninstaller.sh DESTINATION usr/libexec/netdata)
 
 # The other commands of earlier packages are those of the active release.
 set(COMMANDS log2journal nd-run netdata-claim.sh netdata-support-bundle netdatacli systemd-cat-native)

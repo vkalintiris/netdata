@@ -31,9 +31,10 @@ docker run --rm --network=none --memory=2g -e SOURCE_DATE_EPOCH="${epoch}" -e VE
   -v "${programs}:/finished:ro" -v "${out}:/out" "${image}" bash -euc '
     umask 022
     # rpm keeps the times of files that are older than SOURCE_DATE_EPOCH, and those of a checkout mean nothing.
-    mkdir -p /src/packaging/cmake/pkg-files /programs
+    mkdir -p /src/packaging/cmake/pkg-files /src/packaging/installer /programs
     cp -r /repo/packaging/manager /repo/packaging/makeself /src/packaging/
     cp /repo/packaging/cmake/pkg-files/copyright /src/packaging/cmake/pkg-files/
+    cp /repo/packaging/installer/netdata-uninstaller.sh /src/packaging/installer/
     cp -r /repo/system /src/
     cp /finished/nd-manager /programs/
     find /src /programs -exec touch -d "@${SOURCE_DATE_EPOCH}" {} +

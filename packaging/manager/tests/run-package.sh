@@ -13,6 +13,8 @@
 # then be those of test-programs.sh, which start this binary. It has a key and releases of its own. Without it, only the
 # cases run that need no release.
 #
+# KICKSTART names a kickstart.sh other than that of this tree.
+#
 # REAL names a directory with two real releases, layout-0 and layout-1, and the files that the test binary reads in /opt/t:
 # key, fingerprint, version, times and programs. The only case is then 'releases', and these if you name them: 'static',
 # 'real-fresh', 'real-restore', 'real-settings', 'real-directory-user' and 'real-static-user'.
@@ -26,6 +28,7 @@ newer=$(realpath "${2:?${usage}}")
 image=${3:?${usage}}
 shift 3
 tests=$(realpath "$(dirname "$0")")
+kickstart=$(realpath "${KICKSTART:-${tests}/../../installer/kickstart.sh}")
 
 if docker run --rm --network=none --entrypoint sh "${image}" -c 'command -v dpkg' > /dev/null; then format=deb; else format=rpm; fi
 if [ $# -eq 0 ]; then
@@ -49,7 +52,8 @@ trap 'docker rm -fv "${container}" >/dev/null 2>&1 || true' EXIT
 trap 'exit 1' INT TERM
 
 options=(--network=none --memory=2g --memory-swap=2g --pids-limit=4000 -e DISABLE_TELEMETRY=1 -v "${tests}:/tests:ro"
-  -v "${packages}/${format}:/packages/new:ro" -v "${newer}/${format}:/packages/newer:ro")
+  -v "${packages}/${format}:/packages/new:ro" -v "${newer}/${format}:/packages/newer:ro"
+  -v "${kickstart}:/kickstart.sh:ro")
 [ -z "${MANAGER:-}" ] || options+=(-v "$(realpath "${MANAGER}"):/nd-manager:ro")
 [ -z "${REAL:-}" ] || options+=(-v "$(realpath "${REAL}"):/real:ro")
 [ -z "${STATIC:-}" ] || options+=(-v "$(realpath "${STATIC}"):/static.run:ro")

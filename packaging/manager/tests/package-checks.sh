@@ -1857,6 +1857,157 @@ case_updater-major() { # clean deb rpm
   same "it was accepted" "${newer}" "$(version_of netdata)"
 }
 
+# ---------------------------------------------------------------------------------------------------------------------
+# kickstart.sh, as people install it. The Agent answers when it ends.
+
+kickstart() { # OPTION...
+  [ -e /tmp/kickstart.sh ] || {
+    # Not ten minutes for each case that fails. The package repositories are here too.
+    # apt tells about the names of lists that it tries.
+    allowed_output='^W: Symlinking file'
+    sed "s/^ND_MANAGER_WAIT=.*/ND_MANAGER_WAIT=${patience:-60}/; s/^ND_MANAGER_DOWNLOAD_WAIT=.*/ND_MANAGER_DOWNLOAD_WAIT=${patience:-90}/
+      s,https://repository.netdata.cloud,http://127.0.0.1:8099/repository.netdata.cloud," /kickstart.sh > /tmp/kickstart.sh
+  }
+  sh /tmp/kickstart.sh --non-interactive --disable-telemetry "$@"
+}
+claimed_with() { # TOKEN
+  same "the claiming configuration" "[global] url = https://app.netdata.cloud token = $1 rooms = a-room" "$(xargs < /etc/netdata/claim.conf)"
+  same "who can read it" "640 root:netdata" "$(stat -c '%a %U:%G' /etc/netdata/claim.conf)"
+}
+answers_now() {
+  release_answers
+  report "the Agent answers when kickstart ends" $? "$(nd-manager status 2>&1 | head -5 | tr '\n' ' ')"
+}
+serve_files() { # DIRECTORY
+  pgrep -f '^/nd-manager files' > /dev/null || {
+    setsid /nd-manager files 127.0.0.1:8099 "$1" < /dev/null > /dev/null 2>&1 &
+  }
+}
+# What kickstart finds: a package with the settings for the package manager, and the one of nd-manager.
+publish_packages() { # new | newer
+  [ -e /nd-manager ] || not_tested "it needs releases"
+  local id version prefix build=/tmp/repo-package site=/srv/site/repository.netdata.cloud/repos
+  id=$(. /etc/os-release && echo "${ID}")
+  version=$(. /etc/os-release && echo "${VERSION_ID}")
+  mkdir -p "${build}"
+  case ${manager} in
+    apt)
+      prefix=${id}/$(. /etc/os-release && echo "${VERSION_CODENAME}")
+      mkdir -p "${build}/DEBIAN" "${build}/etc/apt/sources.list.d" "${site}/repoconfig/${prefix}" "${site}/stable/${prefix}"
+      printf 'Package: netdata-repo\nVersion: 5-6\nArchitecture: all\nMaintainer: test\nDescription: test\n' > "${build}/DEBIAN/control"
+      echo "deb [trusted=yes] file:${site}/stable/${prefix} ./" > "${build}/etc/apt/sources.list.d/netdata.list"
+      dpkg-deb --root-owner-group -b "${build}" "${site}/repoconfig/${prefix}/netdata-repo_5-6+${id}${version}_all.deb" > /dev/null
+      cp /packages/"$1"/* "${site}/stable/${prefix}/"
+      (cd "${site}/stable/${prefix}" && apt-ftparchive packages . > Packages && apt-ftparchive release . > InRelease && touch .currently.published)
+      ;;
+    dnf)
+      command -v rpmbuild > /dev/null || not_tested "there is no rpmbuild"
+      case ${id} in fedora) prefix=fedora/${version} ;; *) prefix=el/${version%%.*} ;; esac
+      prefix=${prefix}/$(uname -m)
+      mkdir -p "${site}/repoconfig/${prefix}" "${site}/stable/${prefix}" /repo/epel
+      cp /packages/"$1"/* "${site}/stable/${prefix}/"
+      createrepo_c -q "${site}/stable/${prefix}"
+      touch "${site}/stable/${prefix}/.currently.published"
+      printf '[netdata]\nname=netdata\nbaseurl=file://%s\ngpgcheck=0\nenabled=1\n' "${site}/stable/${prefix}" > "${build}/netdata.repo"
+      printf 'Name: netdata-repo\nVersion: 5\nRelease: 6\nSummary: test\nLicense: test\nBuildArch: noarch\n%%description\ntest\n%%install\ninstall -D -m 0644 %s %%{buildroot}/etc/yum.repos.d/netdata.repo\n%%files\n/etc/yum.repos.d/netdata.repo\n' \
+        "${build}/netdata.repo" > "${build}/netdata-repo.spec"
+      # On EL kickstart wants it, for the libraries that earlier versions need.
+      printf 'Name: epel-release\nVersion: 1\nRelease: 1\nSummary: test\nLicense: test\nBuildArch: noarch\n%%description\ntest\n%%files\n' > "${build}/epel-release.spec"
+      rpmbuild -bb --quiet --define "_rpmdir ${build}" "${build}"/*.spec > /tmp/out 2>&1 || report "the packages for the repositories" 1 "$(tail -3 /tmp/out)"
+      cp "${build}/noarch/netdata-repo-5-6.noarch.rpm" "${site}/repoconfig/${prefix}/"
+      cp "${build}/noarch/epel-release-1-1.noarch.rpm" /repo/epel/
+      createrepo_c -q /repo/epel
+      printf '[epel-here]\nname=epel-here\nbaseurl=file:///repo/epel\ngpgcheck=0\nenabled=1\n' > /etc/yum.repos.d/epel-here.repo
+      ;;
+    *) not_tested "not made for ${manager}" ;;
+  esac
+  serve_files /srv/site
+}
+# The registry of the tests, as soon as somebody has written the settings.
+connect_later() {
+  until [ -s /etc/netdata-manager/config.yaml ]; do sleep 0.2; done
+  connect
+}
+
+case_kickstart() { # clean deb rpm
+  local claim=(--claim-rooms a-room --claim-token)
+  publish_packages new
+  mkdir -p /etc/netdata-manager
+  echo 'updates: true' > /etc/netdata-manager/config.yaml
+  connect
+  with 0 kickstart --stable-channel "${claim[@]}" one
+  answers_now
+  same "the version" "${new}" "$(version_of netdata)"
+  claimed_with one
+  # Kickstart can run without the rights of root, and then asks only for some commands for them.
+  check "every user can see that it answers" sh -c 'chroot --userspec=65534:65534 --groups= / nd-manager status --json | grep "^    \"answers\": true"'
+  updates_are on
+  check "no statistics are sent" test -f /etc/netdata/.opt-out-from-anonymous-statistics
+  same "the settings are those of before" "updates: true" "$(head -1 /etc/netdata-manager/config.yaml)"
+
+  publish_packages newer
+  with 0 kickstart "${claim[@]}" two
+  same "the version" "${newer}" "$(version_of netdata)"
+  within 30 release_answers
+  report "the Agent answers" $?
+  claimed_with two
+
+  # Old settings go, so these are new ones.
+  (while [ -e /etc/netdata-manager/config.yaml ]; do sleep 0.2; done && connect_later) &
+  with 0 kickstart --stable-channel --no-updates --reinstall-clean
+  answers_now
+  same "the version" "${newer}" "$(version_of netdata)"
+  same "the settings" "updates: package" "$(head -1 /etc/netdata-manager/config.yaml)"
+  updates_are off
+  check "nothing is claimed" test ! -e /etc/netdata/claim.conf
+  check "netdata.conf or what the package brings is there" test -e /etc/netdata/edit-config
+
+  with 0 kickstart --uninstall
+  same "the package is gone" "" "$(version_of netdata 2> /dev/null | grep -v 'not installed')"
+  same "nothing runs" "" "$(all_running)"
+  same "nothing is left" "" "$(ls -d /etc/netdata /etc/netdata-manager /var/{lib,cache,log}/netdata "${state}" /usr/sbin/nd-manager 2> /dev/null)"
+}
+# While an image is made, no service manager runs.
+case_kickstart-image() { # nothing deb rpm
+  publish_packages new
+  with 0 kickstart --stable-channel
+  check "it says that nothing runs" grep "no service manager runs on this system" /tmp/log
+  same "the version" "${new}" "$(version_of netdata)"
+  same "nothing runs" "" "$(all_running)"
+}
+# For the updater of the earlier packages.
+publish_for_updater() {
+  local channel
+  publish_packages new
+  offer new
+  # The updater of 2.13.1 asks there too.
+  for channel in stable nightly; do
+    mkdir -p "/srv/site/artifacts.netdata.cloud/${channel}/latest"
+    echo "v${new}" > "/srv/site/artifacts.netdata.cloud/${channel}/latest/Version"
+  done
+  sed -i 's,https://\(repository\|artifacts\).netdata.cloud,http://127.0.0.1:8099/\1.netdata.cloud,' "${updater}"
+}
+# With today's command to install and claim, on a system with the earlier packages.
+case_kickstart-upgrade() { # old deb rpm
+  publish_for_updater
+  connect_later &
+  with 0 kickstart --claim-token one --claim-rooms a-room
+  same "the version" "${new}" "$(version_of netdata)"
+  answers_now
+  check "no migration is left" test ! -e "${before}"
+  claimed_with one
+}
+case_kickstart-upgrade-disabled() { # old deb rpm
+  publish_for_updater
+  systemctl disable --now netdata.service 2> /dev/null
+  connect_later &
+  # Kickstart itself waits 60 seconds for a service that does not run.
+  patience=180 with 0 kickstart
+  same "the version" "${new}" "$(version_of netdata)"
+  same "it stays off" "disabled inactive" "$(enabled) $(property ActiveState)"
+  check "it says so" grep "The service 'netdata' does not run" /tmp/log
+}
+
 # Real signed releases, and the real Agent in them. It is not in 'list': see REAL in run-package.sh.
 case_releases() { # old
   local store=${state}/store old id
@@ -1923,6 +2074,7 @@ case "${1:-}" in
     echo "${needs}"
     ;;
   run)
+    declare -F "case_$2" > /dev/null || { echo "there is no case '$2'" >&2; exit 1; }
     echo "== $2"
     without_network
     if [ "$(cat /proc/1/comm)" = systemd ]; then

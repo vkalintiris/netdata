@@ -165,8 +165,15 @@ create_tmp_directory() {
 
 tmpdir="$(create_tmp_directory)"
 
+# From version 3 on, nd-manager runs the Agent on Linux. A package has it, or the archive for systems without packages.
+manager=/usr/sbin/nd-manager
+manager_releases=/var/lib/netdata-manager/store/current
+manager_installer=/usr/share/netdata-manager/install.sh
+static_prefix=/opt/netdata
+
 detect_existing_install() {
-  if pkg_installed netdata; then
+  # An installation in /opt/netdata that it has taken over can still be there.
+  if [ -x "${manager}" ] || pkg_installed netdata; then
     ndprefix="/"
   else
     if [ -n "${INSTALL_PREFIX}" ]; then
@@ -256,6 +263,61 @@ cleanup_data_and_config() {
   rm_dir "${NETDATA_PREFIX}/var/cache/netdata"
   rm_dir "${NETDATA_PREFIX}/var/log/netdata"
   rm_dir "${NETDATA_PREFIX}/etc/netdata"
+  if [ -n "${had_manager}" ]; then
+    rm_dir /etc/netdata-manager
+    # The releases. Packages delete them too, but not in every case.
+    rm_dir /var/lib/netdata-manager
+    remove_static_leftovers
+  fi
+}
+
+# What nd-manager has taken over, or was about to. Then its Agent is back now.
+remove_static_leftovers() {
+  if [ -e "${static_prefix}/.moved-to-nd-manager" ]; then
+    rm_dir "${static_prefix}"
+  elif [ -x "${static_prefix}/usr/libexec/netdata/netdata-uninstaller.sh" ]; then
+    echo "The installation in ${static_prefix} was not taken over yet, and has an uninstaller of its own."
+    set -- --yes --env "${static_prefix}/etc/netdata/.environment"
+    [ "${INTERACTIVITY}" != "-f" ] || set -- "$@" --force
+    [ "${DEM_DEPLOYMENTS_STOPPED}" = 0 ] || set -- "$@" --dem-deployments-stopped
+    run "${static_prefix}/usr/libexec/netdata/netdata-uninstaller.sh" "$@"
+  fi
+}
+
+remove_manager_accounts() {
+  for account in netdata netdata-fetch; do
+    if user_input "Do you want to delete the system user and group '${account}' ? "; then
+      if get_account passwd "${account}"; then portable_del_user "${account}" || :; fi
+      # Often it goes with the user.
+      if get_account group "${account}"; then portable_del_group "${account}" || :; fi
+    fi
+  done
+}
+
+get_group() { get_account group "${1}"; }
+
+get_account() {
+  if command -v getent > /dev/null 2>&1; then
+    getent "${1}" "${2}" > /dev/null
+  else
+    grep -q "^${2}:" "/etc/${1}"
+  fi
+}
+
+# What the archive installed, it can remove itself.
+remove_manager_of_archive() {
+  if [ ! -x "${manager}" ] || [ ! -e "${manager_installer%/*}/installed" ]; then
+    return 0
+  fi
+  echo "Found nd-manager, which was installed without a package."
+  if ! user_input "Do you want to remove netdata? "; then
+    exit 0
+  fi
+  prepare_native_dem_removal
+  run sh "${manager_installer}" --remove || exit $?
+  cleanup_data_and_config
+  remove_manager_accounts
+  exit 0
 }
 
 setup_terminal() {
@@ -356,6 +418,14 @@ rm_dir() {
   fi
 }
 
+had_manager=
+# dpkg would not bring back files in /etc that are deleted below, unless it forgets them too.
+deb_removal=remove
+if [ -x "${manager}" ]; then
+  had_manager=1
+  deb_removal=purge
+fi
+
 detect_existing_install
 disable_updater
 
@@ -366,7 +436,7 @@ remove_native_install() {
       if user_input "Do you want to remove netdata? "; then
         prepare_native_dem_removal
         # shellcheck disable=SC2086
-        apt-get remove netdata ${FLAG} || exit $?
+        apt-get "${deb_removal}" netdata ${FLAG} || exit $?
       else
         exit 0
       fi
@@ -506,6 +576,13 @@ portable_del_group() {
       info "Group ${groupname} already removed in a previous step."
       return 0
     fi
+  elif command -v delgroup 1> /dev/null 2>&1; then
+    if get_group "${groupname}"; then
+      run delgroup "${groupname}" && return 0
+    else
+      info "Group ${groupname} already removed in a previous step."
+      return 0
+    fi
   fi
 
   # mac OS
@@ -584,6 +661,8 @@ portable_del_user() {
   # Linux
   if command -v userdel 1> /dev/null 2>&1; then
     run userdel -f "${username}" && return 0
+  elif command -v deluser 1> /dev/null 2>&1; then
+    run deluser "${username}" && return 0
   fi
 
   # mac OS
@@ -796,6 +875,9 @@ remove_dem_runtime() {
     dem_prefix="${dem_prefix%/}"
   done
   dem_helper="${dem_prefix}/usr/libexec/netdata/netdata-dem-runtime.sh"
+  if [ -n "${had_manager}" ]; then
+    dem_helper="${manager_releases}/usr/libexec/netdata/netdata-dem-runtime.sh"
+  fi
   if [ -x "${dem_helper}" ]; then
     # This checks standalone consumers and retained execution proof too. Stopping
     # the Agent alone does not authorize deleting its executable runtime state.
@@ -824,6 +906,14 @@ remove_dem_runtime_or_exit() {
 
 prepare_native_dem_removal() {
   dem_native_prefix="${ndprefix%/}"
+  if [ -n "${had_manager}" ]; then
+    # Its helper is in the active release.
+    if [ -x "${manager_releases}/usr/libexec/netdata/netdata-dem-runtime.sh" ]; then
+      service netdata stop || error "Could not stop the Agent; DEM runtime drainage must still succeed."
+      remove_dem_runtime_or_exit "${dem_native_prefix}"
+    fi
+    return 0
+  fi
   if [ -e "${dem_native_prefix}/usr/libexec/netdata/netdata-dem-runtime.sh" ] ||
      [ -L "${dem_native_prefix}/usr/libexec/netdata/netdata-dem-runtime.sh" ] ||
      [ -e "${dem_native_prefix}/usr/libexec/netdata/plugins.d/dem.plugin" ]; then
@@ -833,6 +923,7 @@ prepare_native_dem_removal() {
   fi
 }
 
+remove_manager_of_archive
 remove_native_install
 
 trap quit_msg EXIT

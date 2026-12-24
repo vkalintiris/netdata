@@ -118,6 +118,26 @@ Links, files with more than one name, and other mounted file systems do not chan
 directory only if no user other than root can change the link. A group of the Agent must not be able to write in the
 directory above.
 
+## Kickstart
+
+`packaging/installer/kickstart.sh` installs versions with `nd-manager` and earlier versions. It selects the steps for
+`nd-manager` when `/usr/sbin/nd-manager` exists, and does not compare version numbers.
+
+- With `--no-updates`, it writes `updates: package` to `/etc/netdata-manager/config.yaml` before the installation, because
+  `nd-manager` starts its first download immediately. It does not change a file that exists.
+- After the installation, it starts the service if an RPM was installed. Then it waits until the Agent answers. It waits
+  10 minutes at most, or 30 minutes while a download continues.
+- If there is no Agent after that time, or if the service does not run, kickstart shows `nd-manager status` and ends with
+  an error. `nd-manager` continues to try.
+- If no service manager runs, for example in the build of an image, it shows a warning and ends without an error.
+- On a system that has `nd-manager`, it updates the package or the archive. Then it runs `nd-manager update`. If you stopped
+  the service, the service stays stopped.
+- It does not install an earlier version on top of `nd-manager`. Use `--reinstall-clean` for that. This option deletes the
+  metrics.
+
+`kickstart.sh --uninstall` removes the software, the settings, the metrics, and the logs. The package and the archive have
+the uninstaller in `/usr/libexec/netdata/netdata-uninstaller.sh`.
+
 ## Removal
 
 | Action | Deleted | Kept |

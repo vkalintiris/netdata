@@ -347,15 +347,25 @@ host_discover() {
     done
     [ -n "$host_plugin" ] || host_die 'an installed dem.plugin is required'
     host_plugin=$(host_resolve_executable "$host_plugin") || host_die 'a trusted installed dem.plugin and alias chain are required'
-    command -v runuser >/dev/null 2>&1 || host_die 'runuser (util-linux) is required to run runtime setup as the service account'
+    command -v runuser >/dev/null 2>&1 || command -v su >/dev/null 2>&1 ||
+        host_die 'runuser or su is required to run runtime setup as the service account'
 }
 host_cli() {
     host_executable "$host_plugin" || { host_error 'registered plugin is no longer trusted'; return 1; }
     host_uid=$(id -u -- "$host_user") || return $?
     case "$host_uid" in ''|*[!0-9]*|0) host_error 'registered service identity is no longer nonroot'; return 1 ;; esac
-    (exec 9>&-; cd / && host_run runuser -u "$host_user" -- env -i PATH="$PATH" \
+    (exec 9>&-; cd / && host_as_user env -i PATH="$PATH" \
         NETDATA_LIB_DIR="$host_lib" NETDATA_USER_CONFIG_DIR="$host_config" NETDATA_STOCK_CONFIG_DIR="$host_stock" \
         "$host_plugin" runtime "$@" --config-dir "$host_config")
+}
+host_as_user() {
+    if command -v runuser >/dev/null 2>&1; then
+        host_run runuser -u "$host_user" -- "$@"
+    else
+        # BusyBox hosts (Alpine) have no runuser: see dem_pair_as_user in netdata-dem-pair.sh.
+        # shellcheck disable=SC2016
+        host_run su -s /bin/sh -c 'exec "$0" "$@"' -- "$host_user" "$@"
+    fi
 }
 host_plan() {
     if [ -n "$host_cache" ]; then
@@ -433,7 +443,7 @@ Usage: netdata-dem-runtime.sh install|repair|preload|uninstall|status --agent /i
        netdata-dem-runtime.sh policy-prepare --deployment TOKEN --runtime-root /execution/visible/root
        netdata-dem-runtime.sh policy-status --deployment TOKEN
        netdata-dem-runtime.sh policy-remove --deployment TOKEN --deployments-stopped
-Host tools: flock/runuser, sha256sum and sync -f (util-linux/coreutils); AppArmor tools when enabled.
+Host tools: flock, runuser or su, sha256sum and sync -f (util-linux/coreutils); AppArmor tools when enabled.
 Runtime flags: --config-dir DIR --cache DIR --root DIR --release FILE --archive FILE --allow-download --manual-updates
 Setup prepares an administrator-owned namespace allowance and then runs signed runtime setup as the service user.
 Agent-linked setup is for static/source builds; native Agent builds use the optional runtime package.

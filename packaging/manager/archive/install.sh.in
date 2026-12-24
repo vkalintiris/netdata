@@ -178,7 +178,7 @@ make_plan() {
       /usr/lib/systemd/*) has_systemd || continue ;;
       /usr/lib/sysusers.d/* | /usr/lib/tmpfiles.d/*) has_systemd || [ -d "${path%/*}" ] || continue ;;
       "${config}/.install-type")
-        if is_from_kickstart "${static}${path}" || is_from_kickstart "${path}"; then
+        if [ "${NETDATA_INSTALL_TYPE:-}" = kickstart-static ] || is_from_kickstart "${static}${path}" || is_from_kickstart "${path}"; then
           sed 's/manual-static/kickstart-static/' "${here}/tree${path}" > "${here}/install-type"
           echo "file ${mode} $(sum_of "${here}/install-type") ${path} ${here}/install-type"
           continue
