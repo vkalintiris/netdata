@@ -1097,6 +1097,16 @@ update_available() {
   fi
 }
 
+# Sets newest_major to the major version that the channel $1 has now, or to 0.
+find_newest_major() {
+  newest_major=
+  create_exec_tmp_directory
+  if _safe_download "${RELEASE_ARTIFACT_URL_PREFIX}/${1}/latest/Version" "${ndtmpdir}/newest-version"; then
+    newest_major="$(sed -n '1s/^v\{0,1\}\([0-9][0-9]*\)\..*/\1/p' "${ndtmpdir}/newest-version")"
+  fi
+  newest_major="${newest_major:-0}"
+}
+
 set_tarball_urls() {
   case "${1}" in
     stable|nightly|preview) ;;
@@ -1120,6 +1130,13 @@ set_tarball_urls() {
     prefix_set=1
   elif [ "${1}" = preview ] || [ -z "${NETDATA_BASE_URL}" ]; then
     NETDATA_TARBALL_URL_PREFIX="${RELEASE_ARTIFACT_URL_PREFIX}/${1}/latest"
+    if [ "${2}" = yes ] && [ "${sysarch}" = armv6l ]; then
+      find_newest_major "${1}"
+      if [ "${newest_major}" -ge 3 ]; then
+        info "Netdata ${newest_major} is not available for ${sysarch} CPUs. This system stays with version 2."
+        NETDATA_TARBALL_URL_PREFIX="${RELEASE_ARTIFACT_URL_PREFIX}/stable/2"
+      fi
+    fi
   else
     # Preserve the legacy override used by existing local mirrors and CI.
     NETDATA_TARBALL_URL_PREFIX=""

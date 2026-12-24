@@ -160,5 +160,28 @@ echo "status $?"
         self.assertEqual('status 2', self.install('./netdata-installer.sh', 1))
 
 
+class ProcessorTest(Case):
+    def directory(self, arch, version, extra=''):
+        script = functions('find_newest_major', 'set_static_archive_urls') + f'''
+set_tmpdir() {{ tmpdir={shlex.quote(str(self.root))}; }}; check_for_remote_file() {{ :; }}
+download() {{ [ "$1" = https://host/nightly/latest/Version ] && [ -n "{version}" ] && echo "{version}" > "$2"; }}
+RELEASE_ARTIFACT_URL_PREFIX=https://host; SYSARCH={arch}
+{extra}
+set_static_archive_urls nightly
+echo "$NETDATA_STATIC_ARCHIVE_URL_PREFIX"
+'''
+        return self.sh(script).stdout.splitlines()[-1]
+
+    def test_armv6l_stays_with_version_2(self):
+        self.assertEqual('https://host/stable/2', self.directory('armv6l', 'v3.0.0-7-nightly'))
+        self.assertEqual('https://host/nightly/latest', self.directory('armv6l', 'v2.14.0-7-nightly'))
+        self.assertEqual('https://host/nightly/latest', self.directory('armv6l', ''))
+        self.assertEqual('https://host/nightly/latest', self.directory('armv7l', 'v3.0.0-7-nightly'))
+
+    def test_what_somebody_asks_for_counts(self):
+        self.assertEqual('https://host/nightly/v3.1.0', self.directory('armv6l', 'v3.1.0', 'INSTALL_VERSION=3.1.0'))
+        self.assertEqual('https://mirror', self.directory('armv6l', 'v3.1.0', 'NETDATA_ARTIFACT_URL_PREFIX=https://mirror'))
+
+
 if __name__ == '__main__':
     unittest.main()

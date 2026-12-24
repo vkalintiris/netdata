@@ -129,6 +129,34 @@ set_tarball_urls {channel} no
 [ "$NETDATA_TARBALL_URL_PREFIX" = 'https://github.com/netdata/{repo}/releases/download/v2.8.0' ]
 ''')
 
+    def test_armv6l_stays_with_version_2(self):
+        published = self.root / 'published'
+        for name, version in [('nightly/latest', 'v3.1.0-5-nightly'), ('stable/latest', 'v3.0.2'), ('stable/2', 'v2.14.1')]:
+            (published / name).mkdir(parents=True)
+            (published / name / 'Version').write_text(version + '\n')
+            (published / name / 'Manifest').write_text('')
+        for channel in ('nightly', 'stable'):
+            for arch, version in [('armv6l', 'v2.14.1'), ('armv7l', None)]:
+                expected = version or (published / channel / 'latest/Version').read_text().strip()
+                result = self.run_shell(f'''
+NETDATA_ARTIFACT_URL_PREFIX=
+RELEASE_ARTIFACT_URL_PREFIX='file://{published}'
+PREBUILT_ARCH={arch}
+set_tarball_urls {channel} yes
+get_latest_tag {channel}
+''')
+                self.assertEqual(result.stdout.strip().splitlines()[-1], expected)
+        # Without a version 3, nothing is different.
+        (published / 'nightly/latest/Version').write_text('v2.14.0-9-nightly\n')
+        result = self.run_shell(f'''
+NETDATA_ARTIFACT_URL_PREFIX=
+RELEASE_ARTIFACT_URL_PREFIX='file://{published}'
+PREBUILT_ARCH=armv6l
+set_tarball_urls nightly yes
+get_latest_tag nightly
+''')
+        self.assertEqual(result.stdout.strip().splitlines()[-1], 'v2.14.0-9-nightly')
+
     def test_legacy_base_override_and_manifest_at_fallback(self):
         self.run_shell('''
 NETDATA_BASE_URL=https://mirror.example

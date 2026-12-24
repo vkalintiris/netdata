@@ -2854,6 +2854,18 @@ try_package_install() {
 # ======================================================================
 # Static build install code
 # shellcheck disable=SC2034,SC2086,SC2126
+# Sets newest_major to the major version that the channel $1 has now, or to 0.
+find_newest_major() {
+  newest_major=
+  old_pwd="${PWD}"
+  set_tmpdir
+  cd "${old_pwd}" || true
+  if download "${RELEASE_ARTIFACT_URL_PREFIX}/${1}/latest/Version" "${tmpdir}/newest-version" force; then
+    newest_major="$(sed -n '1s/^v\{0,1\}\([0-9][0-9]*\)\..*/\1/p' "${tmpdir}/newest-version")"
+  fi
+  newest_major="${newest_major:-0}"
+}
+
 set_static_archive_urls() {
   if [ -z "${2}" ]; then
     arch="${SYSARCH}"
@@ -2873,6 +2885,13 @@ set_static_archive_urls() {
     NETDATA_STATIC_ARCHIVE_URL_PREFIX="${RELEASE_ARTIFACT_URL_PREFIX}/${1}/v${INSTALL_VERSION}"
   else
     NETDATA_STATIC_ARCHIVE_URL_PREFIX="${RELEASE_ARTIFACT_URL_PREFIX}/${1}/latest"
+    if [ "${arch}" = armv6l ]; then
+      find_newest_major "${1}"
+      if [ "${newest_major}" -ge 3 ]; then
+        warning "Netdata ${newest_major} is not available for ${arch} CPUs. The newest stable release of version 2 is used instead."
+        NETDATA_STATIC_ARCHIVE_URL_PREFIX="${RELEASE_ARTIFACT_URL_PREFIX}/stable/2"
+      fi
+    fi
   fi
 
   check_for_remote_file "${NETDATA_STATIC_ARCHIVE_URL_PREFIX}/Manifest"
