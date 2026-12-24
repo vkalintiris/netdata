@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import subprocess
 import tempfile
 import unittest
@@ -12,6 +13,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[3]
 FUNCTIONS = ROOT / 'packaging/installer/functions.sh'
 INSTALLER = (ROOT / 'netdata-installer.sh').read_text()
+SERVICE_SCRIPT = ROOT / 'system/install-service.sh.in'
 MODULES = ROOT / 'packaging/cmake/Modules'
 
 # The functions decide with these about the system. chown needs root, and is only written down.
@@ -39,9 +41,9 @@ class Shell(unittest.TestCase):
     def version(self, version):
         (self.source / 'packaging/version').write_text(version + '\n')
 
-    def shell(self, script, shell='sh', **env):
+    def shell(self, script, shell='sh', functions=FUNCTIONS, **env):
         env = dict(os.environ, NETDATA_SOURCE_DIR=str(self.source), HOME=str(self.root / 'home'), **env)
-        return subprocess.run([shell, '-c', f'. "{FUNCTIONS}"\n{SYSTEM}\n{script}'],
+        return subprocess.run([shell, '-c', f'. "{functions}"\n{SYSTEM}\n{script}'],
                               capture_output=True, text=True, env=env)
 
 
@@ -98,6 +100,18 @@ class PreconditionTests(Shell):
                 else:
                     self.assertEqual(output, 'FREEIPMI=0\n')
 
+    def test_rust_of_root_is_found_without_a_home(self):
+        # systemd sets none for the updater. The directory is an argument, because /root cannot be written here.
+        self.rust('1.95.0')
+        text = FUNCTIONS.read_text()
+        self.assertIn('"${HOME:-/root}/.cargo/bin:', text)
+        changed = self.root / 'functions.sh'
+        changed.write_text(text.replace('${HOME:-/root}', '${HOME:-' + str(self.root / 'home') + '}'))
+        result = subprocess.run(['sh', '-c', f'. "{changed}"\nunset HOME\nrust_covers_required_version && echo "$cargo_cmd"'],
+                                capture_output=True, text=True,
+                                env=dict(NETDATA_SOURCE_DIR=str(self.source), PATH='/usr/bin:/bin'))
+        self.assertEqual(result.stdout, f'{self.root}/home/.cargo/bin/cargo\n', result.stderr)
+
     def test_freeipmi_is_replaced(self):
         self.rust('1.95.0')
         output = self.check('others_can_change() { return 1; }', ENABLE_FREEIPMI='1')
@@ -106,29 +120,108 @@ class PreconditionTests(Shell):
 
     def test_the_directory_must_belong_to_root(self):
         self.rust('1.95.0')
-        output = self.check(NETDATA_PREFIX=str(self.root / 'mine/netdata'))
-        self.assertIn(f"fatal I0021: Users other than root can change the directory '{self.root}'", output)
+        prefix = self.root / 'mine/netdata'
+        output = self.check(NETDATA_PREFIX=str(prefix))
+        self.assertIn(f"fatal I0021: Users other than root can change '{self.root}'", output)
+        self.assertIn(f"programs of Netdata in '{prefix}/usr/sbin'", output)
+
+    def test_no_answer_is_not_a_yes(self):
+        self.rust('1.95.0')
+        for broken in ('ls() { return 1; }', 'ls() { echo "ls: unknown option"; }'):
+            with self.subTest(broken=broken):
+                output = self.check(broken)
+                self.assertIn("fatal I0021: Cannot find out whether users other than root can change '/'", output)
+                self.assertNotIn('Users other than root can change', output)
+
+    # The table with real owners and modes, which also asks nd-manager, needs root:
+    # src/crates/nd-manager/tests/privileged/paths.rs
+    def look(self, changed, script, **env):
+        """Runs the script with owners and modes from here: all belongs to root, except what 'changed' says."""
+        known = {f'{self.root}/{name}' if name else str(self.root): entry for name, entry in changed.items()}
+        cases = ''.join(f'"{name}") echo "{entry}" ;; ' for name, entry in known.items())
+        return self.shell(f'''ls() {{
+  case "$2" in {cases} *) if [ -L "$2" ]; then echo "lrwxrwxrwx 1 0 0"; else echo "drwxr-xr-x 1 0 0"; fi ;; esac
+}}
+{script}''', **env)
 
     def test_what_others_can_change(self):
-        # The modes and owners come from here, because only root could make such directories.
-        modes = {'/': '0 755', str(self.root): '0 755', str(self.root / 'a'): '0 755'}
-        (self.root / 'a/b').mkdir(parents=True)
+        for name in ('a/b', 'theirs', 'usr/local'):
+            (self.root / name).mkdir(parents=True)
         (self.root / 'link').symlink_to('a')
-        parent = self.root.parent
-        while str(parent) != '/':
-            modes[str(parent)] = '0 1777'
-            parent = parent.parent
-        for changed, path, expected in ((None, 'a/b', None), (None, 'a/new/x/y', None), (None, 'link/b', None),
-                                        ('1000 755', 'a/b', 'a'), ('0 775', 'link/b', 'a'), ('0 757', 'a/new/x', 'a'),
-                                        ('0 1777', 'a/b', None), ('0 2755', 'a/b', None), ('0 2775', 'a/b', 'a')):
+        (self.root / 'theirs/link').symlink_to(self.root / 'a')
+        (self.root / 'up').symlink_to('theirs/../a')
+        (self.root / 'loop').symlink_to('loop')
+        for changed, path, expected in (
+                ({}, 'a/b', None), ({}, 'a/new/x/y', None), ({}, 'link/b', None), ({}, 'loop', 'loop?'),
+                ({'a': 'drwxr-xr-x 1 1000 0'}, 'a/b', 'a'), ({'a': 'drwxrwxr-x 1 0 0'}, 'link/b', 'a'),
+                ({'a': 'drwxr-xrwx 1 0 0'}, 'a/new/x', 'a'), ({'a': 'drwxrwxrwt 1 0 0'}, 'a/b', None),
+                ({'a': 'drwxrwxrwT+ 1 0 0'}, 'a/b', None), ({'a': 'drwxr-sr-x. 1 0 50'}, 'a/b', None),
+                ({'a': 'drwxrwsr-x 1 0 50'}, 'a/b', 'a'), ({'a/b': 'drwxr-xr-x 1 1000 0'}, 'a/b', 'a/b'),
+                ({'link': 'lrwxrwxrwx 1 1000 0'}, 'link/b', 'link'),
+                # The directory of a link counts as much as what the link leads to.
+                ({'theirs': 'drwxr-xr-x 1 1000 0'}, 'theirs/link/b', 'theirs'),
+                ({'theirs': 'drwxr-xr-x 1 1000 0'}, 'up/b', 'theirs')):
             with self.subTest(changed=changed, path=path):
-                known = dict(modes)
-                if changed:
-                    known[str(self.root / 'a')] = changed
-                cases = ''.join(f'"{name}") echo "{mode}" ;; ' for name, mode in known.items())
-                result = self.shell(f'stat() {{ case "$3" in {cases} *) return 1 ;; esac; }}\n'
-                                    f'others_can_change "{self.root}/{path}" && echo "${{changeable}}"')
-                self.assertEqual(result.stdout.strip(), str(self.root / expected) if expected else '', result.stderr)
+                result = self.look(changed, f'''others_can_change "{self.root}/{path}"
+case $? in 0) echo "$changeable" ;; 1) ;; *) echo "$changeable?" ;; esac''')
+                self.assertEqual(result.stdout.strip(), f'{self.root}/{expected}' if expected else '', result.stderr)
+
+    def test_what_the_installer_corrects_is_no_reason_to_stop(self):
+        self.rust('1.95.0')
+        disk = self.root / 'disk'
+        for name in ('opt/netdata/usr/sbin', 'opt/netdata/usr/libexec/netdata/plugins.d', 'disk/theirs/nd', 'disk/nd/usr',
+                     'srv/usr/sbin'):
+            (self.root / name).mkdir(parents=True)
+        open_directory, theirs = 'drwxrwxr-x 1 0 0', 'drwxr-xr-x 1 1000 0'
+        for changed, prefix, links, expected in (
+                ({'opt/netdata': theirs, 'opt/netdata/usr': open_directory, 'opt/netdata/usr/sbin': theirs,
+                  'opt/netdata/usr/libexec/netdata/plugins.d': open_directory}, 'opt/netdata', {}, None),
+                ({'opt': open_directory}, 'opt/netdata', {}, 'opt'),
+                # The prefix is on another disk.
+                ({'disk/nd': theirs}, 'link/netdata', {'link/netdata': disk / 'nd'}, None),
+                ({'disk/theirs': theirs}, 'link/netdata', {'link/netdata': disk / 'theirs/nd'}, 'disk/theirs'),
+                ({'disk/theirs': theirs}, 'opt/netdata', {'opt/netdata/usr/lib': disk / 'theirs/nd'}, 'disk/theirs'),
+                # chown -R does not follow this one.
+                ({'disk/nd': open_directory}, 'opt/netdata', {'opt/netdata/usr/lib/netdata': disk / 'nd'}, 'disk/nd'),
+                # Any other directory can be one of the system. All of it counts, not only the part with the plugins.
+                ({'srv': open_directory}, 'srv', {}, 'srv'), ({'srv/usr/sbin': open_directory}, 'srv', {}, 'srv/usr/sbin'),
+                ({}, 'srv', {}, None)):
+            with self.subTest(changed=changed, prefix=prefix, links=links):
+                for name, target in links.items():
+                    (self.root / name).parent.mkdir(exist_ok=True)
+                    (self.root / name).symlink_to(target)
+                result = self.look(changed, 'check_for_manager', NETDATA_PREFIX=str(self.root / prefix))
+                for name in links:
+                    (self.root / name).unlink()
+                if expected:
+                    self.assertIn(f"fatal I0021: Users other than root can change '{self.root / expected}'", result.stdout)
+                else:
+                    self.assertEqual((result.returncode, result.stdout), (0, ''), result.stderr)
+
+    def test_the_agent_needs_a_user_without_privileges(self):
+        accounts = '''id() {
+  for last; do :; done
+  case "$last:$1:$2" in
+    root:-u:root | toor:-u:toor | wheel:-g:wheel) echo 0 ;;
+    nd:-u:nd | wheel:-u:wheel | netdata:-u:netdata | 1000:-u:1000) echo 1000 ;;
+    nd:-g:nd | netdata:-g:netdata) echo 1000 ;;
+    1000:-u:-n) echo nd ;;
+    *) return 1 ;;
+  esac
+}
+'''
+        for user, expected in (('netdata', None), ('nd', None), ('root', 'privileges of root'), ('toor', 'privileges of root'),
+                               ('wheel', 'privileges of root'), ('nobody2', 'does not exist'), ('1000', 'does not exist'),
+                               ('', 'does not exist')):
+            with self.subTest(user=user):
+                output = self.shell(f'{accounts}check_user_for_manager "{user}"', NETDATA_PREFIX='/opt/netdata').stdout
+                if expected:
+                    self.assertRegex(output, f"^fatal I0023: The user '{user}' (has the )?{expected}")
+                    self.assertIn("'/opt/netdata/etc/netdata/netdata.conf'", output)
+                else:
+                    self.assertEqual(output, '')
+        # The installer creates this one.
+        self.assertEqual(self.shell('id() { return 1; }\ncheck_user_for_manager netdata').stdout, '')
 
 
 class PermissionTests(Shell):
@@ -138,6 +231,7 @@ class PermissionTests(Shell):
             'usr/libexec/netdata/plugins.d/apps.plugin': 0o4750, 'usr/libexec/netdata/plugins.d/ndsudo': 0o4750,
             'usr/libexec/netdata/plugins.d/netflow-plugin': 0o755, 'usr/libexec/netdata/plugins.d/data': 0o6775,
             'usr/libexec/netdata/plugins.d/freeipmi.plugin': 0o4750,
+            'usr/libexec/netdata/plugins.d/apps-jvm-reader': 0o750,
             'usr/lib/netdata/nd-manager/policy.json': 0o664, 'etc/netdata/netdata.conf': 0o664,
         }
         for name, mode in files.items():
@@ -162,6 +256,7 @@ class PermissionTests(Shell):
                 'usr/libexec/netdata/nd-manager': 0o755, 'usr/libexec/netdata/install-service.sh': 0o755,
                 'usr/libexec/netdata/plugins.d/apps.plugin': 0o750, 'usr/libexec/netdata/plugins.d/ndsudo': 0o750,
                 'usr/libexec/netdata/plugins.d/netflow-plugin': 0o750, 'usr/libexec/netdata/plugins.d/data': 0o644,
+                'usr/libexec/netdata/plugins.d/apps-jvm-reader': 0o750,
                 'usr/lib/netdata/nd-manager/policy.json': 0o644, 'usr/lib/netdata/nd-manager': 0o755,
                 '': 0o755, 'usr': 0o755, 'usr/lib': 0o755, 'usr/libexec': 0o755, 'etc': 0o755,
                 # Not for this program to decide.
@@ -173,6 +268,23 @@ class PermissionTests(Shell):
         self.assertIn(f'chown root:nd {prefix}/usr/libexec/netdata/plugins.d/ndsudo\n', output)
         self.assertNotIn('warning', output)
 
+    def test_every_program_of_the_build_can_be_executed(self):
+        prefix = self.root / 'opt/netdata'
+        plugins = prefix / 'usr/libexec/netdata/plugins.d'
+        plugins.mkdir(parents=True)
+        (prefix / 'usr/lib/netdata').mkdir(parents=True)
+        (plugins.parent / 'nd-manager').touch()
+        # The installer removes this one.
+        programs = [name for name in installed_programs() if name != 'freeipmi.plugin']
+        # Fails if the search below stops finding them.
+        for name in ('apps.plugin', 'apps-jvm-reader', 'netflow-plugin', 'go.d.plugin', 'ndsudo', 'system-info.sh'):
+            self.assertIn(name, programs)
+        for name in programs:
+            (plugins / name).touch()
+        result = self.shell('set_manager_permissions', NETDATA_PREFIX=str(prefix), NETDATA_GROUP='nd')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([name for name in programs if self.mode(plugins / name) not in (oct(0o750), oct(0o755))], [])
+
     def test_directories_of_the_system_stay_as_they_are(self):
         prefix = self.root / 'usr/local'
         output = self.install(prefix)
@@ -180,15 +292,40 @@ class PermissionTests(Shell):
         self.assertNotIn(f'root:root {prefix}\n', output)
 
 
+def installed_programs():
+    """The names of the programs that CMake installs into plugins.d on Linux."""
+    names = set()
+    for path in sorted(MODULES.glob('*.cmake')):
+        text = re.sub(r'#.*', '', path.read_text())
+        variables = dict(re.findall(r'set\((\w+) "?([\w.-]+)"?\)', text))
+        # 'install(FILES ... PERMISSIONS OWNER_EXECUTE)' also installs programs.
+        for kind, arguments in re.findall(r'(?:corrosion_)?install\(\s*(TARGETS|PROGRAMS|FILES)\s([^()]*)\)', text):
+            words = arguments.split()
+            if '${PLUGINS_DEST}' not in words or kind == 'FILES' and 'OWNER_EXECUTE' not in words:
+                continue
+            for word in words:
+                if word in ('PERMISSIONS', 'COMPONENT', 'DESTINATION', 'RUNTIME'):
+                    break
+                name = re.sub(r'\$\{(\w+)\}', lambda match: variables.get(match[1], match[0]), word.strip('"').split('/')[-1])
+                if word == '${EBPF_DEV_INSTALL_DEPENDS}':
+                    continue
+                if '$' in name:
+                    raise AssertionError(f'{path.name}: cannot tell the name of {word}')
+                names.add(name.removesuffix('.exe'))
+    return sorted(names)
+
+
 class ServiceTests(Shell):
     def commands(self, script, **env):
         """What is run to stop or start, with the processes that are left after each command."""
         prelude = '''
 manager_pids() { cat "$TEST_STATE/manager" 2> /dev/null; }
-netdata_pids() { cat "$TEST_STATE/agent" 2> /dev/null; }
+agent_pids() { cat "$TEST_STATE/agent" 2> /dev/null; }
 stop_netdata_on_pid() { echo "kill $1"; rm -f "$TEST_STATE/agent" "$TEST_STATE/manager"; }
 sleep() { :; }
 run_install_service_script() { [ -z "$TEST_SERVICE" ] || { NETDATA_STOP_CMD="$TEST_SERVICE stop"; }; }
+tell() { echo "quietly: $*" >&3; }
+rc-service() { echo "rc-service $*"; }
 run() { echo "$*"; [ -z "$TEST_WORKS" ] || rm -f "$TEST_STATE/agent" "$TEST_STATE/manager"; }
 '''
         state = self.root / 'state'
@@ -208,10 +345,23 @@ run() { echo "$*"; [ -z "$TEST_WORKS" ] || rm -f "$TEST_STATE/agent" "$TEST_STAT
             with self.subTest(env=env):
                 result = self.commands('stop_before_manager', **env)
                 self.assertEqual((result.returncode, result.stdout), (0, expected), result.stderr)
+        # What crashed can still count as started, or start again.
+        result = self.commands('exec 3>&1\nstop_before_manager', TEST_SERVICE='tell')
+        self.assertEqual((result.returncode, result.stdout), (0, 'quietly: stop\n'), result.stderr)
         # Nothing may start next to it.
         result = self.commands('stop_before_manager', running='manager', TEST_SERVICE='sv', TEST_WORKS='')
         self.assertEqual((result.returncode, result.stdout),
                          (1, 'sv stop\n' + script + 'warning: Cannot stop the running netdata.\n'), result.stderr)
+
+    def test_processes_are_found_without_other_programs(self):
+        rename = 'printf "%s" "$1" > /proc/$$/comm; echo; read -r _'
+        for name, function in (('nd-manager', 'manager_pids'), ('netdata', 'agent_pids')):
+            with self.subTest(name=name):
+                process = subprocess.Popen(['sh', '-c', rename, 'sh', name], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+                process.stdout.readline()
+                found = self.shell(f'pidof() {{ return 1; }}\nps() {{ return 1; }}\n{function}').stdout.split()
+                process.communicate(b'\n')
+                self.assertIn(str(process.pid), found)
 
     def test_the_agent_never_starts_without_nd_manager(self):
         for running, expected in (('', 1), ('agent', 1), ('manager', 1), ('manager agent', 0)):
@@ -220,11 +370,144 @@ run() { echo "$*"; [ -z "$TEST_WORKS" ] || rm -f "$TEST_STATE/agent" "$TEST_STAT
                                        NETDATA_START_CMD='service start')
                 self.assertEqual((result.returncode, result.stdout), (expected, 'service start\n'), result.stderr)
 
+    def test_openrc_forgets_a_crashed_agent(self):
+        result = self.commands('start_through_manager', running='manager agent', TEST_WORKS='',
+                               NETDATA_START_CMD='rc-service netdata start')
+        self.assertEqual(result.stdout, 'rc-service --quiet netdata zap\nrc-service netdata start\n', result.stderr)
+
+    def test_the_first_start_can_also_enable_the_service(self):
+        for first, later in (('ln -s /etc/sv/netdata /var/service/netdata', 'sv start netdata'),
+                             ('dinitctl enable netdata', 'dinitctl start netdata'),
+                             ('systemctl start netdata', 'systemctl start netdata')):
+            with self.subTest(first=first):
+                result = self.commands('start_through_manager; echo "then: ${NETDATA_START_CMD}"', running='manager agent',
+                                       TEST_WORKS='', NETDATA_START_CMD=first)
+                self.assertEqual(result.stdout, f'{first}\nthen: {later}\n', result.stderr)
+
+    def test_runit_needs_time_to_find_a_service(self):
+        for tries, expected in ((0, 1), (4, 5), (99, 15)):
+            with self.subTest(tries=tries):
+                result = self.commands('sv() { n=$((${n:-0} + 1)); [ "$n" -gt "$TEST_TRIES" ]; }\n'
+                                       'start_through_manager; echo "$n"', running='manager agent', TEST_WORKS='',
+                                       TEST_TRIES=str(tries), NETDATA_START_CMD='sv start netdata')
+                self.assertEqual(result.stdout, f'sv start netdata\n{expected}\n', result.stderr)
+
+    def test_a_service_that_cannot_be_installed_ends_version_3(self):
+        script = self.root / 'usr/libexec/netdata/install-service.sh'
+        script.parent.mkdir(parents=True)
+        # Bash does not let anybody change it.
+        functions = self.root / 'functions.sh'
+        functions.write_text(FUNCTIONS.read_text().replace('"${UID}"', '0'))
+        for version, status, expected in (('v3.0.0', 0, 'done\n'), ('v3.0.0', 2, 'warning'), ('v3.0.0', 4, 'fatal I0024: '),
+                                          ('v2.13.0', 0, 'done\n'), ('v2.13.0', 4, 'warning')):
+            with self.subTest(version=version, status=status):
+                self.version(version)
+                script.write_text(f'#!/bin/sh\necho "$*" > "{self.root}/arguments"\nexit {status}\n')
+                script.chmod(0o755)
+                result = self.shell('install_netdata_service && echo done', functions=functions, NETDATA_PREFIX=str(self.root),
+                                    tmpdir=str(self.root))
+                self.assertIn(expected, result.stdout, result.stderr)
+                self.assertEqual('done\n' not in result.stdout, 'fatal' in expected)
+                if 'fatal' in expected:
+                    self.assertIn('Remove the cause, then run the installer again.', result.stdout)
+                self.assertEqual('--enable-on-start' in (self.root / 'arguments').read_text(), version == 'v3.0.0')
+
+    def test_the_installer_says_what_to_do_after_a_failure(self):
+        for code in ('I0022', 'I000D'):
+            lines = [line for line in INSTALLER.splitlines() if line.endswith(code) and 'manager' in line]
+            self.assertTrue(lines)
+            for line in lines:
+                self.assertIn('${UNFINISHED_INSTALLATION}', line)
+
     def test_the_installer_keeps_the_order(self):
-        order = ['  check_for_manager\n', 'if ! run ${cmake} --build', '  set_manager_permissions ||',
+        order = ['  check_for_manager\n', '  check_user_for_manager ', 'if ! run ${cmake} --build', '  set_manager_permissions ||',
                  '    stop_before_manager ||', 'install_netdata_service ||', '    start_through_manager ||']
         places = [INSTALLER.index(text) for text in order]
         self.assertEqual(places, sorted(places))
+
+
+class ServiceScriptTests(Shell):
+    """install-service.sh with the directories of a system with runit or dinit, and commands that only write down."""
+
+    def setUp(self):
+        super().setUp()
+        self.tools = self.root / 'tools'
+        self.files = self.root / 'files'
+        for name in ('tools', 'run', 'etc', 'files/runit', 'files/dinit'):
+            (self.root / name).mkdir(parents=True)
+        (self.files / 'runit/run').write_text('#!/bin/sh\n')
+        (self.files / 'dinit/netdata').write_text('type = process\n')
+        self.tool('install', f"""[ -z "$TEST_READ_ONLY" ] || exit 1
+for last; do from=$to; to=$last; done; mkdir -p "$(dirname "$to")"; cp "$from" "$to" """)
+        self.script = self.root / 'install-service.sh'
+        text = SERVICE_SCRIPT.read_text()
+        self.script.write_text(re.sub(r'(?<=[ "\'])/(etc|run|var|service|lib|usr/libexec)(?=[/ "\';])', f'{self.root}/\\1', text))
+
+    def tool(self, name, script=''):
+        (self.tools / name).write_text(f'#!/bin/sh\n{script}\n')
+        (self.tools / name).chmod(0o755)
+
+    def install(self, *options, **env):
+        result = subprocess.run(['sh', str(self.script), '--source', str(self.files), '--cmds', *options],
+                                capture_output=True, text=True,
+                                env=dict(PATH=f'{self.tools}:/usr/bin:/bin', TEST_LOG=str(self.root / 'log'), **env))
+        found = re.search("NETDATA_START_CMD='(.*)'", result.stdout)
+        return result.returncode, found[1] if found else None, result.stderr
+
+    def test_runit(self):
+        for name in ('etc/sv', 'var/service', 'run/runit'):
+            (self.root / name).mkdir(parents=True)
+        self.tool('runsvdir')
+        self.tool('runit')
+        link = self.root / 'var/service/netdata'
+        enables = f'ln -s {self.root}/etc/sv/netdata {link}'
+        # The link starts it. Without it, 'sv start' cannot work, also not in a later run of the installer.
+        for _ in range(2):
+            self.assertEqual(self.install('--enable-on-start')[:2], (0, enables))
+            self.assertFalse(link.is_symlink())
+        self.assertIn('/etc/sv/netdata', enables)
+        self.assertTrue((self.root / 'etc/sv/netdata/run').is_file())
+        subprocess.run(enables.split(), check=True)
+        self.assertEqual(self.install('--enable-on-start')[:2], (0, 'sv start netdata'))
+        # As before without the option.
+        link.unlink()
+        shutil.rmtree(self.root / 'etc/sv/netdata')
+        self.assertEqual(self.install()[:2], (0, 'sv start netdata'))
+        self.assertTrue(link.is_symlink())
+
+    def test_dinit(self):
+        boot = self.root / 'etc/dinit.d/boot.d'
+        boot.mkdir(parents=True)
+        self.tool('dinitctl', """echo "$*" >> "$TEST_LOG"
+case "$1" in reload) exit "${TEST_RELOAD:-0}" ;; is-started) exit "${TEST_STARTED:-1}" ;; esac""")
+        log = self.root / 'log'
+
+        def calls(*options, **env):
+            log.write_text('')
+            return *self.install(*options, **env)[:2], log.read_text().splitlines()
+
+        with socket.socket(socket.AF_UNIX) as control:
+            control.bind(str(self.root / 'run/dinitctl'))
+            for _ in range(2):
+                status, start, called = calls('--enable-on-start')
+                self.assertEqual((status, start), (0, 'dinitctl enable netdata'))
+                self.assertNotIn('enable netdata', called)
+                self.assertIn('reload netdata', called)
+            self.assertEqual((self.root / 'etc/dinit.d/netdata').read_text(), 'type = process\n')
+            (boot / 'netdata').symlink_to('../netdata')
+            self.assertEqual(calls('--enable-on-start'), (0, 'dinitctl start netdata', ['reload netdata']))
+            # It keeps the earlier command while that runs.
+            for started, expected in (('0', True), ('1', False)):
+                errors = self.install('--enable-on-start', TEST_RELOAD='1', TEST_STARTED=started)[2]
+                self.assertEqual('dinit cannot read the new service file' in errors, expected, errors)
+            (self.root / 'etc/dinit.d/netdata').unlink()
+            self.assertEqual(calls()[:2], (0, 'dinitctl start netdata'))
+            self.assertIn('enable netdata', log.read_text().splitlines())
+            self.assertEqual(self.install(TEST_READ_ONLY='1')[0], 4)
+        # Nothing starts where dinit does not run.
+        (self.root / 'run/dinitctl').unlink()
+        (self.root / 'etc/dinit.d/netdata').unlink()
+        self.assertIn('-o enable netdata', calls('--type', 'dinit', '--enable-on-start')[2])
 
 
 @unittest.skipUnless(shutil.which('cmake'), 'CMake is required')

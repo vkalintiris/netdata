@@ -2,7 +2,7 @@
 
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Next unused error code: I0023
+# Next unused error code: I0025
 
 export PATH="${PATH}:/sbin:/usr/sbin:/usr/local/bin:/usr/local/sbin"
 uniquepath() {
@@ -755,6 +755,9 @@ fi
 NETDATA_GROUP="$(id -g -n "${NETDATA_USER}" 2> /dev/null)"
 [ -z "${NETDATA_GROUP}" ] && NETDATA_GROUP="${NETDATA_USER}"
 echo >&2 "Netdata user and group set to: ${NETDATA_USER}/${NETDATA_GROUP}"
+if runs_through_manager; then
+  check_user_for_manager "${NETDATA_USER}"
+fi
 
 prepare_cmake_options
 
@@ -968,7 +971,7 @@ install_netdata_dirs
 # --- plugins ----
 
 if runs_through_manager; then
-  set_manager_permissions || fatal "Cannot set the permissions of the installed files." I0022
+  set_manager_permissions || fatal "Cannot set the permissions of the installed files. ${UNFINISHED_INSTALLATION}" I0022
 elif [ "$(id -u)" -eq 0 ]; then
   # Without nd-manager, files have setuid bits and capabilities: on Linux before version 3, on macOS and on FreeBSD.
 
@@ -1236,7 +1239,7 @@ NETDATA_STOP_CMD="${NETDATA_PREFIX}/usr/sbin/netdatacli shutdown-agent"
 NETDATA_START_CMD="${NETDATA_PREFIX}/usr/sbin/netdata"
 if runs_through_manager; then
   if [ ${DONOTSTART} -eq 0 ]; then
-    stop_before_manager || fatal "Cannot stop the running netdata!" I000D
+    stop_before_manager || fatal "Cannot stop the running netdata! ${UNFINISHED_INSTALLATION}" I000D
   fi
   NETDATA_STOP_CMD="$(manager_script) stop"
   NETDATA_START_CMD="$(manager_script) start"
@@ -1271,7 +1274,7 @@ if [ ${DONOTSTART} -eq 1 ]; then
   create_netdata_conf "${NETDATA_PREFIX}/etc/netdata/netdata.conf"
 else
   if runs_through_manager; then
-    start_through_manager || fatal "Cannot start netdata! See 'journalctl --namespace=netdata -u netdata', or /var/log/netdata-manager.log on systems without systemd." I000D
+    start_through_manager || fatal "Cannot start netdata! See 'journalctl --namespace=netdata -u netdata', or /var/log/netdata-manager.log on systems without systemd. ${UNFINISHED_INSTALLATION}" I000D
   elif ! restart_netdata "${NETDATA_PREFIX}/usr/sbin/netdata" "${@}"; then
     fatal "Cannot start netdata!" I000D
   fi

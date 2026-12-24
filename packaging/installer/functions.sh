@@ -746,8 +746,9 @@ run_install_service_script() {
   save_path="${tmpdir}/netdata-service-cmds"
   # shellcheck disable=SC2068
   "${NETDATA_PREFIX}/usr/libexec/netdata/install-service.sh" --save-cmds "${save_path}" ${@}
+  service_status=$?
 
-  case $? in
+  case ${service_status} in
     0)
       if [ -r "${save_path}" ]; then
         # shellcheck disable=SC1090
@@ -798,6 +799,12 @@ run_install_service_script() {
 install_netdata_service() {
   if [ "${UID}" -eq 0 ]; then
     if [ -x "${NETDATA_PREFIX}/usr/libexec/netdata/install-service.sh" ]; then
+      if runs_through_manager; then
+        run_install_service_script --enable-on-start
+        # The service of an earlier version would start the Agent without nd-manager, and its plugins without privileges.
+        [ "${service_status}" -ne 4 ] || fatal "Cannot install the service of Netdata: see the reason above. ${UNFINISHED_INSTALLATION}" I0024
+        return 0
+      fi
       run_install_service_script && return 0
     else
       warning "Could not find service install script, not installing Netdata as a system service."
@@ -1032,8 +1039,8 @@ rust_covers_required_version() {
   # and hidden the toolchain; probe the locations Corrosion's FindRust
   # considers, plus Homebrew's Apple Silicon prefix. Validate the rustc
   # that ships next to the selected cargo, so a mixed installation cannot
-  # pass the check with a different compiler.
-  cargo_cmd="$(PATH="${HOME}/.cargo/bin:/opt/homebrew/bin:${PATH}" command -v cargo 2>/dev/null)"
+  # pass the check with a different compiler. systemd gives the updater no HOME.
+  cargo_cmd="$(PATH="${HOME:-/root}/.cargo/bin:/opt/homebrew/bin:${PATH}" command -v cargo 2>/dev/null)"
   [ -n "${cargo_cmd}" ] || return 1
   rustc_cmd="${cargo_cmd%/*}/rustc"
   [ -x "${rustc_cmd}" ] || return 1
@@ -1050,13 +1057,16 @@ rust_covers_required_version() {
 # -----------------------------------------------------------------------------
 # nd-manager
 
+# After the files of the installation were replaced.
+UNFINISHED_INSTALLATION="The installation is not complete: the new files are there, but the plugins get no privileges, and Netdata may not start with the system. Remove the cause, then run the installer again."
+
 # Whether nd-manager runs the Agent of this installation from source, and gives the plugins their privileges. Otherwise
 # their files have setuid bits and capabilities.
 runs_through_manager() {
   [ "$(uname -s)" = "Linux" ] && [ "$(id -u)" -eq 0 ] || return 1
   # Releases have other ways to install and start it.
   [ -z "${STAGE_DIR}" ] && [ "${IS_NETDATA_STATIC_BINARY}" != "yes" ] || return 1
-  major_version="$(sed -n '1s/^v*\([0-9][0-9]*\)\..*/\1/p' "${NETDATA_SOURCE_DIR}/packaging/version")"
+  major_version="$(sed -n '1s/^v*\([0-9][0-9]*\)\..*/\1/p' "${NETDATA_SOURCE_DIR}/packaging/version" 2> /dev/null)"
   [ "${major_version:-0}" -ge 3 ]
 }
 
@@ -1071,14 +1081,14 @@ check_for_manager() {
   fi
   progress "Found Rust toolchain (${rustc_cmd}), nd-manager will be built with it."
 
-  # The directories below a prefix of our own are put right later.
-  case "${NETDATA_PREFIX}" in
-    */netdata) start_path="${NETDATA_PREFIX}" ;;
-    *) start_path="${NETDATA_PREFIX}/usr/libexec/netdata" ;;
-  esac
-  if others_can_change "${start_path}"; then
-    fatal "Users other than root can change the directory '${changeable}'. nd-manager runs programs with privileges and does not start any from there. Use another --install-prefix, or give the directory to root and take the write permission from all others." I0021
-  fi
+  put_right="$(directories_put_right)"
+  for path in /usr/sbin /usr/libexec/netdata/plugins.d /usr/lib/netdata/nd-manager; do
+    others_can_change "${NETDATA_PREFIX}${path}"
+    case $? in
+      0) fatal "Users other than root can change '${changeable}', and with that the programs of Netdata in '${NETDATA_PREFIX}${path}'. nd-manager runs programs with privileges and does not start any from there. Use another --install-prefix, or give '${changeable}' to root and take the write permission from all others." I0021 ;;
+      2) fatal "Cannot find out whether users other than root can change '${changeable}', because 'ls -ldn' or 'readlink' gives no usable answer for it. nd-manager only runs programs that nobody else can change, so nothing was installed." I0021 ;;
+    esac
+  done
 
   if [ "${ENABLE_FREEIPMI:-0}" -eq 1 ]; then
     warning "--enable-plugin-freeipmi has no effect: from version 3 on, ipmi.plugin takes the place of freeipmi.plugin on Linux."
@@ -1086,22 +1096,109 @@ check_for_manager() {
   ENABLE_FREEIPMI=0
 }
 
-# Whether users other than root can change a directory above this path, and with that what the path leads to. Sets
-# 'changeable' to that directory. In a sticky one, others cannot replace what belongs to root.
+# Whether users other than root can change what this absolute path leads to: 0 if they can, 1 if not, 2 if nothing tells.
+# nd-manager decides in the same way (trusted_path in src/crates/nd-manager/src/start.rs), but only when it starts. Each part
+# counts before a link is followed, because a link must be in a directory of root's as much as what it leads to. What does
+# not exist yet will belong to root. 'changeable' is the part that decided.
 others_can_change() {
-  changeable="$(dirname "${1}")"
-  while [ ! -d "${changeable}" ]; do
-    changeable="$(dirname "${changeable}")"
-  done
-  changeable="$(cd "${changeable}" && pwd -P)" || return 0
+  changeable=/
+  left="${1}"
+  real=
+  links=0
   while true; do
-    owner_and_mode="$(stat -c '%u %a' "${changeable}")" || return 0
-    mode="0${owner_and_mode#* }"
-    [ "${owner_and_mode% *}" -eq 0 ] || return 0
-    [ $((mode & 022)) -eq 0 ] || [ $((mode & 01000)) -ne 0 ] || return 0
-    [ "${changeable}" != / ] || return 1
-    changeable="$(dirname "${changeable}")"
+    # GNU, BusyBox and FreeBSD agree about this, but not about 'stat'.
+    entry="$(LC_ALL=C ls -ldn "${changeable}" 2> /dev/null)" || return 2
+    read -r mode _ owner _ << ENTRY
+${entry}
+ENTRY
+    case "${owner}" in '' | *[!0-9]*) return 2 ;; esac
+    can_change=
+    [ "${owner}" -eq 0 ] || can_change=1
+    case "${mode}" in
+      # The mode of a link means nothing. In a sticky directory, others cannot replace what belongs to root.
+      l* | d????????[tT]*) ;;
+      # The bit of the group also tells of an access list that lets others write.
+      ?????w* | ????????w*) can_change=1 ;;
+    esac
+    case "${mode}" in
+      l*)
+        [ -z "${can_change}" ] || return 0
+        links=$((links + 1))
+        [ ${links} -le 40 ] || return 2
+        target="$(readlink "${changeable}")" || return 2
+        case "${target}" in /*) real= ;; esac
+        left="${target}/${left}"
+        ;;
+      *)
+        [ -z "${can_change}" ] || is_put_right "${changeable}" || return 0
+        real="${changeable%/}"
+        ;;
+    esac
+
+    while true; do
+      left="${left#"${left%%[!/]*}"}"
+      part="${left%%/*}"
+      left="${left#"${part}"}"
+      case "${part}" in
+        '') return 1 ;;
+        .) ;;
+        ..) real="${real%/*}" ;;
+        *) break ;;
+      esac
+    done
+    changeable="${real}/${part}"
+    [ -e "${changeable}" ] || [ -L "${changeable}" ] || return 1
   done
+}
+
+# The directories, without links in their paths, whose owner and mode set_manager_permissions corrects.
+directories_put_right() {
+  for dir in $(directories_of_prefix); do
+    (cd "${NETDATA_PREFIX}${dir#.}" 2> /dev/null && pwd -P)
+  done
+  for dir in /usr/libexec/netdata /usr/libexec/netdata/plugins.d /usr/lib/netdata /usr/lib/netdata/nd-manager; do
+    # It does not follow these.
+    [ -L "${NETDATA_PREFIX}${dir}" ] || (cd "${NETDATA_PREFIX}${dir}" 2> /dev/null && pwd -P)
+  done
+}
+
+is_put_right() {
+  case "
+${put_right}
+" in
+    *"
+${1}
+"*) return 0 ;;
+  esac
+  return 1
+}
+
+# Below the prefix, which is '.' here. Any other prefix than */netdata can be a directory of the system.
+directories_of_prefix() {
+  case "${NETDATA_PREFIX}" in
+    */netdata) echo . /etc /usr /usr/lib /usr/libexec /usr/sbin /usr/share /var /var/cache /var/lib /var/log ;;
+  esac
+}
+
+# Says what would keep nd-manager from running the Agent as this user, before anything is built or changed. The installer
+# creates the usual user.
+check_user_for_manager() {
+  user_id="$(id -u "${1}" 2> /dev/null)"
+  case "${1}" in
+    *[!0-9]*) ;;
+    # Some versions of 'id' also take a number.
+    *) [ "$(id -u -n "${1}" 2> /dev/null)" = "${1}" ] || user_id= ;;
+  esac
+  if [ -z "${user_id}" ]; then
+    [ "${1}" != netdata ] || return 0
+    problem="does not exist"
+  elif [ "${user_id}" -eq 0 ] || [ "$(id -g "${1}")" -eq 0 ]; then
+    problem="has the privileges of root"
+  else
+    return 0
+  fi
+  trap - EXIT
+  fatal "The user '${1}' ${problem}. From version 3 on, nd-manager runs the Netdata Agent, and only as an existing user without the privileges of root. '${NETDATA_PREFIX}/etc/netdata/netdata.conf' names this user: in the section [global], change 'run as user' to 'netdata' or to another such user, or delete that line. Then run the installer again. Netdata was not changed." I0023
 }
 
 # No file gets setuid bits or capabilities, and those of earlier installations are taken away. nd-manager refuses programs
@@ -1121,8 +1218,9 @@ set_manager_permissions() {
   run find "${libexec_dir}" -type f -name \*.sh -exec chmod 0755 {} \; || return 1
   run find "${libexec_dir}" -type f -name \*plugin -exec chown "root:${NETDATA_GROUP}" {} \; || return 1
   run find "${libexec_dir}" -type f -name \*plugin -exec chmod 0750 {} \; || return 1
-  for helper in cgroup-name cgroup-network cgroup-network-helper.sh local-listeners ndsudo netdata-otelcol \
-    snmp-trap-profile-gen; do
+  # The programs whose names do not end in 'plugin' or '.sh'.
+  for helper in apps-jvm-reader cgroup-name cgroup-network cgroup-network-helper.sh local-listeners ndsudo \
+    netdata-otelcol snmp-trap-profile-gen; do
     if [ -f "${libexec_dir}/plugins.d/${helper}" ]; then
       run chown "root:${NETDATA_GROUP}" "${libexec_dir}/plugins.d/${helper}" || return 1
       run chmod 0750 "${libexec_dir}/plugins.d/${helper}" || return 1
@@ -1130,17 +1228,13 @@ set_manager_permissions() {
   done
   run chmod 0755 "${libexec_dir}/nd-manager" || return 1
 
-  # Earlier installers made them with the umask of the build. Any other prefix can be a directory of the system.
-  case "${NETDATA_PREFIX}" in
-    */netdata)
-      for dir in "" /etc /usr /usr/lib /usr/libexec /usr/sbin /usr/share /var /var/cache /var/lib /var/log; do
-        if [ -d "${NETDATA_PREFIX}${dir}" ]; then
-          run chown root:root "${NETDATA_PREFIX}${dir}" || return 1
-          run chmod go-w "${NETDATA_PREFIX}${dir}" || return 1
-        fi
-      done
-      ;;
-  esac
+  # Earlier installers made them with the umask of the build.
+  for dir in $(directories_of_prefix); do
+    if [ -d "${NETDATA_PREFIX}${dir#.}" ]; then
+      run chown root:root "${NETDATA_PREFIX}${dir#.}" || return 1
+      run chmod go-w "${NETDATA_PREFIX}${dir#.}" || return 1
+    fi
+  done
 }
 
 # Starts and stops nd-manager where no service manager does.
@@ -1148,35 +1242,50 @@ manager_script() {
   echo "${NETDATA_PREFIX}/usr/lib/netdata/system/initd/init.d/netdata"
 }
 
-manager_pids() {
+# Not with 'pidof' or 'ps', because not every system has them, or with these options.
+pids_named() {
   myns="$(readlink /proc/self/ns/pid 2> /dev/null)"
   for p in /proc/[0-9]*; do
     # A container has processes of its own.
-    [ "$(cat "${p}/comm" 2> /dev/null)" = "nd-manager" ] &&
+    [ "$(cat "${p}/comm" 2> /dev/null)" = "${1}" ] &&
       [ "$(readlink "${p}/ns/pid" 2> /dev/null)" = "${myns}" ] && echo "${p#/proc/}"
   done
 }
 
+manager_pids() {
+  pids_named nd-manager
+}
+
+agent_pids() {
+  pids_named netdata
+}
+
 # Before the files of the service are replaced, because the new ones do not know how to stop an earlier Agent.
 stop_before_manager() {
-  [ -n "$(manager_pids)$(netdata_pids)" ] || return 0
-  progress "Stopping the running netdata"
-
   NETDATA_STOP_CMD=
   run_install_service_script --cmds-only
   # runit gives up after 7 seconds otherwise.
   export SVWAIT=185
+
+  if [ -z "$(manager_pids)$(agent_pids)" ]; then
+    # The service manager can still count it as started, for example after a crash, or start it again at any time.
+    # shellcheck disable=SC2086
+    [ -z "${NETDATA_STOP_CMD}" ] || ${NETDATA_STOP_CMD} > /dev/null 2>&1 < /dev/null
+    return 0
+  fi
+  progress "Stopping the running netdata"
+
   # shellcheck disable=SC2086
   [ -z "${NETDATA_STOP_CMD}" ] || run ${NETDATA_STOP_CMD}
-  # Somebody can have started it without the service, and it would start the Agent again.
+  # Somebody can have started it without the service. Its script waits until the Agent has saved its database.
   [ -z "$(manager_pids)" ] || run "$(manager_script)" stop
 
   # Some service managers do not wait, and an Agent can run without a service.
-  for p in $(netdata_pids); do
+  for p in $(agent_pids); do
     stop_netdata_on_pid "${p}"
   done
   waited=0
-  while [ -n "$(manager_pids)$(netdata_pids)" ]; do
+  while [ -n "$(manager_pids)$(agent_pids)" ]; do
     if [ ${waited} -ge 30 ]; then
       warning "Cannot stop the running netdata."
       return 1
@@ -1188,8 +1297,25 @@ stop_before_manager() {
 
 start_through_manager() {
   progress "Starting netdata"
+  waited=0
+  case "${NETDATA_START_CMD}" in
+    # Nothing runs any more, but it keeps a crashed service as started, and would do nothing.
+    rc-service\ *) rc-service --quiet netdata zap ;;
+    # runsvdir looks for new services every five seconds.
+    sv\ *)
+      while [ ${waited} -lt 15 ] && ! sv status netdata > /dev/null 2>&1; do
+        waited=$((waited + 1))
+        sleep 1
+      done
+      ;;
+  esac
   # shellcheck disable=SC2086
   run ${NETDATA_START_CMD} || return 1
+  # That can have enabled the service. The installer tells how to start it from now on.
+  case "${NETDATA_START_CMD}" in
+    ln\ -s\ *) NETDATA_START_CMD="sv start netdata" ;;
+    dinitctl\ enable\ *) NETDATA_START_CMD="dinitctl start netdata" ;;
+  esac
 
   # systemd has waited until the Agent runs, but others have not.
   waited=0
@@ -1201,7 +1327,7 @@ start_through_manager() {
     sleep 1
   done
   # Reading a large database takes longer.
-  [ -n "$(manager_pids)" ] && [ -n "$(netdata_pids)" ]
+  [ -n "$(manager_pids)" ] && [ -n "$(agent_pids)" ]
 }
 
 # -----------------------------------------------------------------------------
