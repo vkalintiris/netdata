@@ -76,6 +76,8 @@ First, navigate to your plugins directory, usually they are located under `/usr/
 not the case on your system, open `netdata.conf` and look for the setting `plugins directory`. Once you're in the 
 plugin's directory, switch to the `netdata` user.
 
+From version 3 on, on Linux, this directory is `/var/lib/netdata-manager/store/current/usr/libexec/netdata/plugins.d/`. See [the new paths](/docs/netdata-agent/nd-manager.md#paths-that-changed).
+
 ```bash
 cd /usr/libexec/netdata/plugins.d/
 sudo su -s /bin/bash netdata

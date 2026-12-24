@@ -19,6 +19,8 @@ first.
 | `/usr/lib/netdata/conf.d/go.d/prometheus.profiles/default/` | Stock profiles shipped with Netdata |
 | `/etc/netdata/go.d/prometheus.profiles/`                    | User profiles                       |
 
+From version 3 on, on Linux, the stock profiles have a different path. See [the new paths](/docs/netdata-agent/nd-manager.md#paths-that-changed).
+
 To customize a stock profile, copy it to the user directory and keep the same filename -- a user profile fully replaces
 the stock profile with that basename. Restart the Netdata Agent (which restarts the go.d plugin) after changing profiles
 because the catalog is cached for the plugin's lifetime.
@@ -571,7 +573,8 @@ it with `sudo ./edit-config go.d/prometheus.conf` from your
 
    For a faster loop than restarting the Agent, run the plugin in debug mode. It loads user profiles from the same
    directories as the Agent and prints selection and validation messages at startup, then keeps collecting until you
-   press Ctrl+C. The plugin path varies by install type -- static installs keep it under `/opt/netdata`:
+   press Ctrl+C. The plugin path varies by install type -- static installs keep it under `/opt/netdata`, and version 3
+   and later in `/var/lib/netdata-manager/store/current/usr/libexec/netdata/plugins.d/`:
 
    ```bash
    sudo -u netdata /usr/libexec/netdata/plugins.d/go.d.plugin -d -m prometheus

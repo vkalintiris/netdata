@@ -10,7 +10,9 @@ On Linux, the Agent can run the Collector for you. The `otelcol.plugin` manager 
 
 ### Install the plugin
 
-The native package `netdata-plugin-otelcol` contains the manager and the worker. The `netdata` DEB and RPM packages recommend it, so package managers install it by default. Install it explicitly if your package manager skips recommended packages, or if it did not add the package when it upgraded an existing installation:
+From version 3 on, each installation on Linux has the plugin, and there is no package to install.
+
+Below version 3, the native package `netdata-plugin-otelcol` contains the manager and the worker. The `netdata` DEB and RPM packages recommend it, so package managers install it by default. Install it explicitly if your package manager skips recommended packages, or if it did not add the package when it upgraded an existing installation:
 
 ```bash
 sudo apt install netdata-plugin-otelcol    # Debian, Ubuntu
@@ -27,7 +29,8 @@ sudo -u netdata /usr/libexec/netdata/plugins.d/netdata-otelcol --version
 sudo -u netdata /usr/libexec/netdata/plugins.d/netdata-otelcol components
 ```
 
-Static installations keep the plugins under `/opt/netdata/usr/libexec/netdata/plugins.d/`.
+Static installations keep the plugins under `/opt/netdata/usr/libexec/netdata/plugins.d/`. From version 3 on, the plugins are in
+`/var/lib/netdata-manager/store/current/usr/libexec/netdata/plugins.d/`. This is also true for the commands below.
 
 ### Configure a job
 

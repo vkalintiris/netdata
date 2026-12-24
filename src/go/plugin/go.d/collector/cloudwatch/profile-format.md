@@ -8,6 +8,8 @@ covers one CloudWatch namespace and one exact resource-dimension grain.
 | `/usr/lib/netdata/conf.d/go.d/cloudwatch.profiles/default/` | Stock profiles shipped with Netdata |
 | `/etc/netdata/go.d/cloudwatch.profiles/`                    | User profiles                       |
 
+From version 3 on, on Linux, the stock profiles have a different path. See [the new paths](/docs/netdata-agent/nd-manager.md#paths-that-changed).
+
 To customize a stock profile, copy it to the user directory and keep the same filename -- a user profile fully replaces
 the stock profile with that basename. Restart the go.d process after changing profiles because the catalog is cached
 process-wide.

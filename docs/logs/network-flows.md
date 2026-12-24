@@ -13,7 +13,7 @@ and facets; they are not shown in the Logs tab.
 - **Command line:** on Linux with systemd 252 or later, `journalctl --file=<file> --output=json` reads the files;
   flow entries carry the flow fields and no `MESSAGE=`. Netdata reads them on every platform it writes them on.
 - **Availability:** on Linux native packages the plugin is a separate, optional package, `netdata-plugin-netflow` —
-  install it explicitly from Netdata's repository. Static builds (except 32-bit ARMv6) and all Docker images bundle
+  install it explicitly from Netdata's repository. From version 3 on, run `sudo nd-manager add netflow` instead. Static builds (except 32-bit ARMv6) and all Docker images bundle
   it. It is not available on Windows. Once the plugin is present, Netdata starts it automatically and it listens on
   UDP ports 2055 (NetFlow/IPFIX) and 6343 (sFlow).
 

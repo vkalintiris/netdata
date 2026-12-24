@@ -72,7 +72,8 @@ Profile lookup tries the exact trap OID first, then tries a single `.0.` inserti
 | `/etc/netdata/go.d/snmp.trap-profiles/` | Operator profile files and profile metric rules. Edits here survive package upgrades. |
 | `/usr/lib/netdata/conf.d/go.d/snmp.trap-profiles/default/` | Stock trap profiles shipped with Netdata. Reference only. |
 
-Depending on installation type, paths may be prefixed with `/opt/netdata`.
+Depending on installation type, paths may be prefixed with `/opt/netdata`. From version 3 on, on Linux, stock files are below
+`/var/lib/netdata-manager/store/current`. See [the new paths](/docs/netdata-agent/nd-manager.md#paths-that-changed).
 
 Operator profiles should normally stay as editable `.yaml` or `.yml` files. Stock profiles are reference-only; they are not the place for site-specific edits, and package updates can replace them.
 
@@ -90,6 +91,9 @@ If you have vendor MIBs that are not covered by the stock pack, convert them off
   --all \
   --out-dir ./snmp-trap-profile-gen-output
 ```
+
+From version 3 on, on Linux, the helper is in
+`/var/lib/netdata-manager/store/current/usr/libexec/netdata/plugins.d/`.
 
 The helper writes generated profile YAML files under:
 

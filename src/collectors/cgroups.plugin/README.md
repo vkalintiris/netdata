@@ -109,6 +109,9 @@ Renaming is configured with the following options:
  cgroup-name timeout = 120
 ```
 
+From version 3 on, on Linux, the default of `script to get cgroup names` has a different path. See
+[the new paths](/docs/netdata-agent/nd-manager.md#paths-that-changed).
+
 The additional pattern list serves to limit the number of times the resolver will be called. Without it, the resolver
 might be called thousands of times, depending on the number of cgroups available in the system.
 

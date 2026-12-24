@@ -22,7 +22,7 @@ Run this on the Netdata Agent that polls the affected devices:
 sudo netdata-support-bundle --include-snmp-diagnostics
 ```
 
-For a static installation:
+For a static installation of a version below 3:
 
 ```sh
 sudo /opt/netdata/usr/sbin/netdata-support-bundle --include-snmp-diagnostics

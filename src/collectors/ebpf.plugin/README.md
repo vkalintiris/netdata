@@ -353,6 +353,8 @@ cd /usr/libexec/netdata/plugins.d/
 sudo su -s /bin/bash ./ebpf.plugin
 ```
 
+From version 3 on, on Linux, this directory is `/var/lib/netdata-manager/store/current/usr/libexec/netdata/plugins.d/`. See [the new paths](/docs/netdata-agent/nd-manager.md#paths-that-changed).
+
 You can also use `grep` to search the Agent's `error.log` for messages related to eBPF monitoring.
 
 ```bash

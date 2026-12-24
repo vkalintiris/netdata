@@ -402,6 +402,9 @@ Also see our [guide on troubleshooting apps with eBPF metrics](/docs/developer-a
 During Netdata installation, `apps.plugin` is granted the `cap_dac_read_search` and `cap_sys_ptrace+ep` capabilities.
 If this fails (i.e., `setcap` fails), `apps.plugin` is setuid to `root`.
 
+From version 3 on, on Linux, [`nd-manager`](/src/collectors/README.md#privileges) gives the plugin its capabilities when it starts it.
+The file has none, and you must not set them.
+
 ## Security
 
 `apps.plugin` sends metrics to Netdata and exposes a local APPS_LOOKUP netipc socket so other Netdata components can request bounded per-PID metadata. The socket is a Unix domain socket created with owner-only permissions (`0600`) for the plugin's effective user.

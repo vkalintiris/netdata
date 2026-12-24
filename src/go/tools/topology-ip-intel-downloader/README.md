@@ -52,6 +52,8 @@ Important:
 - official static builds include the stock payload for DEM/RUM even on ARMv6, where NetFlow is disabled
 - native packages keep the stock payload in `netdata-ip-intel-data`, required by both `netdata-plugin-netflow`
   and `netdata-plugin-dem`; installing DEM does not require the NetFlow listener
+- from version 3 on, there are no such packages: `sudo nd-manager add netflow` installs this program as
+  `/var/lib/netdata-manager/store/current/usr/sbin/topology-ip-intel-downloader`
 
 Native package upgrades transfer the stock files from older `netdata-plugin-netflow` packages to the shared data
 package. Upgrade installed Netdata components together using the package manager. When downgrading to packages

@@ -627,6 +627,9 @@ ls -l /usr/libexec/netdata/plugins.d/systemd-journal.plugin
 
 # static install
 ls -l /opt/netdata/usr/libexec/netdata/plugins.d/systemd-journal.plugin
+
+# version 3 and later
+ls -l /var/lib/netdata-manager/store/current/usr/libexec/netdata/plugins.d/systemd-journal.plugin
 ```
 
 Confirm the Agent was built with the journal plugin. A line for `systemd-journal (monitor journal logs)` showing `YES` means the plugin is compiled into this build. `NO` means this build doesn't include it — for example, a non-Linux build (macOS, Windows, FreeBSD), a source build compiled with `--disable-plugin-systemd-journal`, or the ARMv6 static build (Raspberry Pi 1 / Zero):

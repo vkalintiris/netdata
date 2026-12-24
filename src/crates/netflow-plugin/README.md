@@ -128,7 +128,8 @@ packaged databases in this order:
 
 On native installs, `netdata-ip-intel-data` owns the stock MMDBs under
 `${NETDATA_STOCK_DATA_DIR}/topology-ip-intel`. Both `netdata-plugin-netflow` and
-`netdata-plugin-dem` require that package.
+`netdata-plugin-dem` require that package. From version 3 on, these packages do not exist: `sudo nd-manager add netflow`
+installs the plugin and the databases.
 
 Removing `netdata-plugin-netflow` on a systemd host briefly restarts an already-running Agent to stop the
 NetFlow listeners. A stopped Agent stays stopped. Debian service policy is respected; if it denies the restart,

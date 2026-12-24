@@ -59,4 +59,6 @@ Depending on where Netdata was installed, execute one of the following commands 
 /usr/libexec/netdata/plugins.d/python.d.plugin <module> debug trace
 ```
 
+From version 3 on, on Linux, the path is different. See [the new paths](/docs/netdata-agent/nd-manager.md#paths-that-changed).
+
 Where `[module]` is the directory name under <https://github.com/netdata/netdata/tree/master/src/collectors/python.d.plugin>

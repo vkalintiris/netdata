@@ -108,6 +108,8 @@ export NETDATA_ALARM_NOTIFY_DEBUG=1
 ./plugins.d/alarm-notify.sh test "webmaster"
 ```
 
+From version 3 on, on Linux, use the full path: `/var/lib/netdata-manager/store/current/usr/libexec/netdata/plugins.d/alarm-notify.sh`.
+
 </details>
 
 ## What Happens After Configuration

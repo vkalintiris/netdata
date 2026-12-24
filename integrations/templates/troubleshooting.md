@@ -27,6 +27,7 @@ should give you clues as to why the collector isn't working.
 
 - Navigate to the `plugins.d` directory, usually at `/usr/libexec/netdata/plugins.d/`. If that's not the case on
   your system, open `netdata.conf` and look for the `plugins` setting under `[directories]`.
+  From version 3 on, on Linux, this directory is `/var/lib/netdata-manager/store/current/usr/libexec/netdata/plugins.d/`. See [the new paths](/docs/netdata-agent/nd-manager.md#paths-that-changed).
 
   ```bash
   cd /usr/libexec/netdata/plugins.d/
@@ -120,6 +121,8 @@ export NETDATA_ALARM_NOTIFY_DEBUG=1
 ```
 
 Note that this will test _all_ alert mechanisms for the selected role.
+
+From version 3 on, on Linux, the script is in `/var/lib/netdata-manager/store/current/usr/libexec/netdata/plugins.d/`. See [the new paths](/docs/netdata-agent/nd-manager.md#paths-that-changed).
 
 [% endif %]
 [% if has_errors %]

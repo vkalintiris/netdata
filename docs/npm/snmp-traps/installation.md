@@ -38,6 +38,9 @@ If you configure SNMPv3 credentials, use Netdata secret references instead of pl
 
 SNMP traps are part of the Netdata Go collectors component. On native packages, that component is packaged as **`netdata-plugin-go`**. Standard Netdata package installs normally include it, but minimal, custom, or older installs may not.
 
+From version 3 on, each installation on Linux has it, there is no such package, and the [paths](/docs/netdata-agent/nd-manager.md#paths-that-changed)
+are different.
+
 Check for the runtime and stock configuration:
 
 ```bash
@@ -147,14 +150,14 @@ The listener requests a UDP receive buffer of `4194304` bytes by default. Harden
 
 ## UDP/162 permissions
 
-Binding to UDP/162 requires low-port privileges. Standard Netdata packages grant `CAP_NET_BIND_SERVICE` to `go.d.plugin`, and the systemd service allows that capability. Static installs set the same capability during installation.
+Binding to UDP/162 requires low-port privileges. Standard Netdata packages grant `CAP_NET_BIND_SERVICE` to `go.d.plugin`, and the systemd service allows that capability. Static installs set the same capability during installation. From version 3 on, `nd-manager` gives this capability to the plugin when it starts it. Do not use `setcap`.
 
 The official Docker image also handles low-port binding when run with the documented Docker command or Compose file. Custom containers, rootless or restricted runtimes, Kubernetes security contexts, `cap_drop` policies, or service overrides that remove low-port privileges may need extra configuration.
 
 If your deployment cannot bind UDP/162, use one of these approaches:
 
 - Use a high UDP port such as `9162` and configure devices to send traps to that port.
-- Grant `CAP_NET_BIND_SERVICE` to `go.d.plugin` or to the container/service that runs it.
+- Grant `CAP_NET_BIND_SERVICE` to `go.d.plugin` (only below version 3) or to the container/service that runs it.
 - Run Netdata in an environment where the service is allowed to bind UDP/162.
 
 After the job starts, verify that Netdata is listening:

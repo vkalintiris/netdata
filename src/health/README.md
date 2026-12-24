@@ -547,6 +547,8 @@ Check — compare filenames between your user and stock directories:
 comm -12 <(ls /etc/netdata/health.d/ | sort) <(ls /usr/lib/netdata/conf.d/health.d/ | sort)
 ```
 
+From version 3 on, on Linux, the stock directory is `/var/lib/netdata-manager/store/current/usr/lib/netdata/conf.d/health.d/`.
+
 Restore: if the user copy is no longer needed, remove it from your user health config directory:
 
 ```bash

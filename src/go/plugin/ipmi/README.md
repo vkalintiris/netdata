@@ -2,6 +2,7 @@
 
 This Go plugin collects local Linux OpenIPMI sensors and remote BMCs over LAN/LAN+. Linux source and static builds
 include it by default. For DEB/RPM installations, install the optional `netdata-plugin-ipmi` package separately.
+From version 3 on, run `sudo nd-manager add ipmi` if the plugin is not there.
 `freeipmi.plugin` remains available for rollback and capabilities listed under Compatibility below.
 
 ## Selection and rollback

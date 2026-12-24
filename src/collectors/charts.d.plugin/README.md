@@ -17,6 +17,7 @@ memory, collecting data with as little overheads as possible
 The scripts should have the filename suffix: `.chart.sh`.
 
 By default, `charts.d.plugin` is not included as part of the install when using [our official native DEB/RPM packages](/packaging/installer/methods/packages.md). You can install it by installing the `netdata-plugin-chartsd` package.
+From version 3 on, there is no such package: run `sudo nd-manager add chartsd`.
 
 ## Configuration
 
@@ -154,6 +155,8 @@ sudo su -s /bin/sh netdata
 /usr/libexec/netdata/plugins.d/charts.d.plugin debug 1 X Y Z
 ```
 
+From version 3 on, on Linux, the path is different. See [the new paths](/docs/netdata-agent/nd-manager.md#paths-that-changed).
+
 Charts.d will run in `debug` mode, with an update frequency of `1`, evaluating only the collector scripts
 `X`, `Y` and `Z`. You can define zero or more module scripts. If none is defined, charts.d will evaluate all
 module scripts available.
@@ -183,7 +186,9 @@ This is what you need to do:
     modules for each.
 
 3. link `/usr/libexec/netdata/plugins.d/charts.d.plugin` to `/usr/libexec/netdata/plugins.d/charts2.d.plugin`.
-    Netdata will spawn a new charts.d process.
+    Netdata will spawn a new charts.d process. From version 3 on, on Linux, link
+    `/var/lib/netdata-manager/store/current/usr/libexec/netdata/plugins.d/charts.d.plugin` to
+    `/etc/netdata/custom-plugins.d/charts2.d.plugin`.
 
 Execute the above in this order, since Netdata will (by default) attempt to start new plugins soon after they are
 created in `/usr/libexec/netdata/plugins.d/`.

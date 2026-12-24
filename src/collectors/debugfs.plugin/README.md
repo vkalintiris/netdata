@@ -23,6 +23,7 @@ The debugfs root directory is accessible only to the root user by default. Netda
 uses [Linux Capabilities](https://man7.org/linux/man-pages/man7/capabilities.7.html) to give the plugin access
 to debugfs. `CAP_DAC_READ_SEARCH` is added automatically during installation. This capability allows bypassing file read
 permission checks and directory read and execute permission checks. If file capabilities are not usable, then the plugin is instead installed with the SUID bit set in permissions so that it runs as root.
+From version 3 on, `nd-manager` gives the plugin this capability when it starts it.
 
 ## Metrics
 
@@ -47,6 +48,7 @@ should give you clues as to why the collector isn't working.
 
 - Navigate to the `plugins.d` directory, usually at `/usr/libexec/netdata/plugins.d/`. If that's not the case on
   your system, open `netdata.conf` and look for the `plugins` setting under `[directories]`.
+  From version 3 on, on Linux, this directory is `/var/lib/netdata-manager/store/current/usr/libexec/netdata/plugins.d/`. See [the new paths](/docs/netdata-agent/nd-manager.md#paths-that-changed).
 
   ```bash
   cd /usr/libexec/netdata/plugins.d/

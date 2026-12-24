@@ -75,6 +75,7 @@ Each collector has its own configuration format and options. Refer to the collec
    ```bash
    cd /usr/libexec/netdata/plugins.d/
    ```
+   From version 3 on, on Linux, this directory is `/var/lib/netdata-manager/store/current/usr/libexec/netdata/plugins.d/`. See [the new paths](/docs/netdata-agent/nd-manager.md#paths-that-changed).
 2. Switch to the netdata user.
    ```bash
    sudo su -s /bin/bash netdata

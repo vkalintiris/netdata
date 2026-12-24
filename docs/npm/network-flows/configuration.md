@@ -25,6 +25,8 @@ The plugin reads the user file when it exists, and the stock file otherwise. To 
 sudo cp /usr/lib/netdata/conf.d/netflow.yaml /etc/netdata/netflow.yaml
 ```
 
+From version 3 on, the stock file is `/var/lib/netdata-manager/store/current/usr/lib/netdata/conf.d/netflow.yaml`.
+
 ## Three things to know before you edit
 
 1. **Restart required.** There is no live-reload for plugin configuration. After saving the file, run `sudo systemctl restart netdata`. Only the GeoIP databases reload on a timer; everything else needs a restart.

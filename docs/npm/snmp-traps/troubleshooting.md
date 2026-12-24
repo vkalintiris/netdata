@@ -280,7 +280,8 @@ Check profile locations:
 /usr/lib/netdata/conf.d/go.d/snmp.trap-profiles/default/
 ```
 
-Depending on installation type, paths may be prefixed with `/opt/netdata`.
+Depending on installation type, paths may be prefixed with `/opt/netdata`. From version 3 on, on Linux, stock files are below
+`/var/lib/netdata-manager/store/current`. See [the new paths](/docs/netdata-agent/nd-manager.md#paths-that-changed).
 
 Common causes:
 

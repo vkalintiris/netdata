@@ -262,7 +262,7 @@ Netdata has no setting for this. To keep copies rare:
 
 ## Troubleshoot the pipeline
 
-- **The plugin is absent:** on Linux native packages, confirm the `netdata-plugin-otel` package is installed; on ARMv6 static builds, Windows, and FreeBSD the plugin is not available.
+- **The plugin is absent:** on Linux native packages of a version below 3, confirm the `netdata-plugin-otel` package is installed; from version 3 on, see `Components` in the output of `nd-manager status`; on ARMv6 static builds, Windows, and FreeBSD the plugin is not available.
 - **The plugin does not start:** check the Agent journal for `otel.yaml` or `NETDATA_OTEL_CFG_*` validation errors. A malformed value or a combination of values that is not valid stops the plugin.
 - **An option in `otel.yaml` or a `NETDATA_OTEL_CFG_*` variable has no effect:** the plugin ignores an option or a variable that it does not know, such as a misspelled name, and logs a warning in the Agent journal that names it. Correct the name and restart the Netdata Agent.
 - **The Collector connects but data is absent:** check that the exporter uses the right port: `4317` for `otlp_grpc`, `4318` for `otlp_http`. The `otlp_http` exporter needs the OTLP/HTTP listener, which is off by default. Then look for rejected exports in the Collector log and in the Agent journal. On a systemd-based Agent host, query recent plugin messages with `journalctl SYSLOG_IDENTIFIER=otel-plugin SYSLOG_IDENTIFIER=otel-plugin/ingestor --since "-10 min"`.

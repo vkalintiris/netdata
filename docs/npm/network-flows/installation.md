@@ -10,6 +10,19 @@ endmeta-->
 
 # Installation
 
+:::note
+
+**From version 3 on**, there is no separate package on Linux. The plugin is a [component](/docs/netdata-agent/nd-manager.md#components)
+that you add, with all packages and also after a static installation:
+
+```bash
+sudo nd-manager add netflow
+```
+
+The sections below about packages and static installations are for versions below 3.
+
+:::
+
 The netflow plugin is **packaged separately from the main Netdata Agent**. You install it on the same host where Netdata runs, after Netdata itself is in place.
 
 The package name is **`netdata-plugin-netflow`** on both Debian and RPM distributions. It is not installed by the standard `netdata` package or by the netdata-updater on its own — you have to install it explicitly on native-package systems.
@@ -130,7 +143,8 @@ This populates `/var/cache/netdata/topology-ip-intel/` with the DB-IP-based MMDB
 | `/usr/share/netdata/topology-ip-intel/topology-ip-asn.mmdb` | Stock ASN database (DB-IP)                                                                  |
 | `/usr/share/netdata/topology-ip-intel/topology-ip-geo.mmdb` | Stock geographic database (DB-IP)                                                           |
 
-(Paths assume native packages. Static installs put everything under `/opt/netdata/`.)
+(Paths assume native packages. Static installs put everything under `/opt/netdata/`. From version 3 on, everything is under
+`/var/lib/netdata-manager/store/current/`.)
 
 ## Verify the plugin is running
 
@@ -204,6 +218,12 @@ sudo dnf remove netdata-plugin-netflow
 
 # openSUSE
 sudo zypper remove netdata-plugin-netflow
+```
+
+From version 3 on:
+
+```bash
+sudo nd-manager remove netflow
 ```
 
 Remove the configuration if you also want to clean up:

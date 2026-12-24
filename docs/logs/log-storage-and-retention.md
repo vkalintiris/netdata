@@ -237,6 +237,9 @@ sudo /usr/libexec/netdata/plugins.d/otel-plugin logs \
   --name checkout --since -1h --filter 'level=error' --limit 1000
 ```
 
+From version 3 on, on Linux, the program is
+`/var/lib/netdata-manager/store/current/usr/libexec/netdata/plugins.d/otel-plugin`.
+
 - Select the window with `--since`/`--until` (epoch seconds, relative values such as `-1h`, or UTC datetimes), the
   stream with `--name`/`--namespace`, rows with `--filter 'field=value,field~regex'` and `--query REGEX`, and the
   output fields with `--fields`.

@@ -10,7 +10,8 @@ The Agent uses a notification script defined in `netdata.conf` under the `[healt
 script to execute on alarm = /usr/libexec/netdata/plugins.d/alarm-notify.sh
 ```
 
-The default script is `alarm-notify.sh`.
+The default script is `alarm-notify.sh`. You do not have to set this option to use it. From version 3 on, on Linux, the script has a
+different path. See [the new paths](/docs/netdata-agent/nd-manager.md#paths-that-changed).
 
 This script handles:
 

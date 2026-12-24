@@ -58,6 +58,7 @@ There may be different paths for it, depending on how you installed Netdata:
 
 - `/usr/bin/nd-mcp` or `/usr/sbin/nd-mcp`: Linux native packages (together with the `netdata` and `netdatacli` commands)
 - `/opt/netdata/usr/bin/nd-mcp`: Linux static Netdata installations
+- `/var/lib/netdata-manager/store/current/usr/sbin/nd-mcp`: Linux, from version 3 on
 - `/usr/local/netdata/usr/bin/nd-mcp`: MacOS installations from source
 - `C:\\Program Files\\Netdata\\usr\\bin\\nd-mcp.exe`: Windows installations
 

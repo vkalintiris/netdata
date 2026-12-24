@@ -271,6 +271,9 @@ Then run the plugin in debug mode, specifying your target collector:
 
 # For static installations (e.g., in /opt)
 /opt/netdata/usr/libexec/netdata/plugins.d/go.d.plugin -d -m <collector_name>
+
+# For version 3 and later on Linux
+/var/lib/netdata-manager/store/current/usr/libexec/netdata/plugins.d/go.d.plugin -d -m <collector_name>
 ```
 
 Replace `<collector_name>` with the [specific collector](#available-collectors) you wish to debug.

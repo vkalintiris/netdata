@@ -39,6 +39,8 @@ directory `snmp.trap-profiles/` subdirectory (typically `/etc/netdata/go.d/snmp.
 `.yaml` in the source repository for reviewability; installed packages ship them as `.yaml.zst`. The loader accepts
 `.yaml`, `.yml`, `.yaml.zst`, and `.yml.zst`.
 
+From version 3 on, on Linux, the stock files and the helper programs have different paths. See [the new paths](/docs/netdata-agent/nd-manager.md#paths-that-changed).
+
 Profiles are loaded **only when the first runnable SNMP trap job is created** — Netdata agents that do not receive traps
 never pay the memory footprint.
 

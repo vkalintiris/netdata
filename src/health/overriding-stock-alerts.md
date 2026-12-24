@@ -304,6 +304,9 @@ View a specific stock alert:
 cat /usr/lib/netdata/conf.d/health.d/cpu.conf
 ```
 
+From version 3 on, on Linux, the stock directory is
+`/var/lib/netdata-manager/store/current/usr/lib/netdata/conf.d/health.d/`.
+
 Or use the API to list all alert names without dealing with paths:
 
 ```bash
@@ -372,6 +375,9 @@ cat /etc/netdata/health.d/my-overrides.conf
 # Stock definition
 cat /usr/lib/netdata/conf.d/health.d/disks.conf
 ```
+
+From version 3 on, on Linux, the stock directory is
+`/var/lib/netdata-manager/store/current/usr/lib/netdata/conf.d/health.d/`.
 
 ### Why does editing an alert in the UI override my file-based config?
 
