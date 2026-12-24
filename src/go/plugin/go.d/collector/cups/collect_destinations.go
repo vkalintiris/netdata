@@ -35,6 +35,7 @@ func queryDestinations(ctx context.Context, c *client, state *serverState) error
 		"printer-uri-supported",
 		"printer-is-accepting-jobs",
 		"printer-is-shared",
+		"printer-is-temporary",
 		"printer-state",
 	), &reader)
 	if status, ok := errors.AsType[ippStatusError](err); ok && uint16(status) == ippStatusNotFound {
@@ -52,6 +53,7 @@ type destination struct {
 	hasURI      bool
 	isAccepting bool
 	isShared    bool
+	isTemporary bool
 	state       int32
 }
 
@@ -72,6 +74,8 @@ func (r *destinationReader) attribute(attr ippAttribute) {
 		r.current.isAccepting = attr.boolean()
 	case "printer-is-shared":
 		r.current.isShared = attr.boolean()
+	case "printer-is-temporary":
+		r.current.isTemporary = attr.boolean()
 	case "printer-state":
 		r.current.state = attr.integer(ippTagEnum)
 	}
@@ -101,5 +105,6 @@ func (r *destinationReader) finish() {
 	case printerStopped:
 		counts.stopped++
 	}
+	r.state.hasTemporary = r.state.hasTemporary || dest.isTemporary
 	r.state.jobsOf(dest.name) // A destination without jobs has charts too.
 }

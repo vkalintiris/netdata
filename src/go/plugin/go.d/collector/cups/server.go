@@ -5,6 +5,7 @@ package cups
 import (
 	"fmt"
 	"os"
+	"slices"
 
 	"github.com/netdata/netdata/go/plugins/pkg/pluginconfig"
 )
@@ -16,7 +17,7 @@ var defaultSockets = []string{
 	"/private/var/run/cupsd",
 }
 
-const defaultServerURL = "http://localhost:631"
+const defaultNetworkURL = "http://localhost:631"
 
 // serverURLs returns where the server can be. Like libcups, it prefers the socket.
 func (c *Collector) serverURLs() []string {
@@ -25,10 +26,22 @@ func (c *Collector) serverURLs() []string {
 	}
 	for _, path := range c.sockets {
 		if _, err := os.Stat(path); err == nil {
-			return []string{"unix://" + path, defaultServerURL}
+			return []string{"unix://" + path, c.networkURL}
 		}
 	}
-	return []string{defaultServerURL}
+	return []string{c.networkURL}
+}
+
+// isDefaultSocket returns whether the path leads to one of the places where the cupsd of this host listens.
+func (c *Collector) isDefaultSocket(path string) bool {
+	file, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(c.sockets, func(socket string) bool {
+		other, err := os.Stat(socket)
+		return err == nil && os.SameFile(file, other)
+	})
 }
 
 // checkOtherPlugin refuses to monitor the local server if the Agent can start cups.plugin for it. Whether it runs does

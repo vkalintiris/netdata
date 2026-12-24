@@ -105,7 +105,7 @@ func newTestCollector(t *testing.T) *Collector {
 	t.Setenv("NETDATA_USER_PLUGINS_DIRS", "")
 	c := New()
 	c.sockets = nil
-	c.idle.find = func(int) (scheduler, bool) { return scheduler{}, false }
+	c.idle.find = func(int) []scheduler { return nil }
 	c.idle.isListening = func(string) bool { return false }
 	return c
 }
@@ -561,35 +561,167 @@ func TestCollector_Collect_FailureIsAGap(t *testing.T) {
 	assert.EqualValues(t, 6, collected["destinations_total"])
 }
 
-func TestCollector_Collect_Sleeping(t *testing.T) {
-	server := &fakeCUPS{
+// onDemandCUPS is a server that systemd starts on a default socket.
+type onDemandCUPS struct {
+	*fakeCUPS
+	collector   *Collector
+	isRunning   bool
+	isListening bool
+}
+
+func newOnDemandCUPS(t *testing.T, server *fakeCUPS) *onDemandCUPS {
+	t.Helper()
+	o := &onDemandCUPS{
+		fakeCUPS:    server,
+		collector:   newTestCollector(t),
+		isRunning:   true,
+		isListening: true,
+	}
+	c := o.collector
+	c.sockets = []string{startOnSocket(t, server)}
+	c.idle.isListening = func(string) bool { return o.isListening }
+	c.idle.find = func(int) []scheduler {
+		if !o.isRunning {
+			return nil
+		}
+		return []scheduler{{
+			pid:           10,
+			exitsWhenIdle: true,
+		}}
+	}
+	return o
+}
+
+func (o *onDemandCUPS) start(t *testing.T) {
+	t.Helper()
+	require.NoError(t, o.collector.Init(context.Background()))
+	require.NoError(t, o.collector.Check(context.Background()))
+}
+
+// asked returns the number of requests for the next collections.
+func (o *onDemandCUPS) asked(t *testing.T, cycles int, wantErr error) int {
+	t.Helper()
+	before := o.requests
+	for range cycles {
+		_, err := collecttest.CollectScalarSeries(o.collector)
+		require.ErrorIs(t, err, wantErr)
+	}
+	return o.requests - before
+}
+
+func idleCUPS() *fakeCUPS {
+	return &fakeCUPS{
 		destinations: ippResponse(4, testDestination("a")),
 		jobs:         dataNoJobs,
 	}
+}
+
+func TestCollector_Collect_Sleeping(t *testing.T) {
+	o := newOnDemandCUPS(t, idleCUPS())
+	o.start(t)
+	o.isRunning = false
+	o.collector.idle.answeredAt = time.Now().Add(-time.Minute)
+	assert.Zero(t, o.asked(t, 3, nil), "a request starts cupsd")
+
+	o.isListening = false
+	assert.NotZero(t, o.asked(t, 1, nil), "nobody listens for cupsd, so that it does not sleep")
+}
+
+// "systemctl stop cups" can leave cups.socket active.
+func TestCollector_Collect_Stopped(t *testing.T) {
+	o := newOnDemandCUPS(t, idleCUPS())
+	o.start(t)
+	o.isRunning = false
+	assert.Zero(t, o.asked(t, 3, errSchedulerEnded), "a request starts cupsd again")
+	o.isRunning = true
+	assert.NotZero(t, o.asked(t, 1, nil))
+}
+
+func TestCollector_Collect_AsksAgain(t *testing.T) {
+	printing := testDestination("a")
+	printing["printer-state"] = "\x23\x00\x00\x00\x04"
+	temporary := testDestination("a")
+	temporary["printer-is-temporary"] = "\x22\x01"
+	notTemporary := testDestination("a")
+	notTemporary["printer-is-temporary"] = "\x22\x00"
+
+	tests := map[string]struct {
+		destination map[string]string
+		change      func(t *testing.T, c *Collector)
+		wantAsk     bool
+	}{
+		"idle": {
+			destination: notTemporary,
+		},
+		"the last job ended between the two requests": {
+			destination: printing,
+			wantAsk:     true,
+		},
+		"temporary queue": {
+			destination: temporary,
+			wantAsk:     true,
+		},
+		"url with a link to the default socket": {
+			destination: notTemporary,
+			change: func(t *testing.T, c *Collector) {
+				// Next to the directory, because of the limit for the path of a socket.
+				link := filepath.Dir(c.sockets[0]) + "-link"
+				require.NoError(t, os.Symlink(filepath.Dir(c.sockets[0]), link))
+				t.Cleanup(func() { _ = os.Remove(link) })
+				c.URL = "unix://" + filepath.Join(link, "cups.sock")
+			},
+		},
+		"url with another socket": {
+			destination: notTemporary,
+			change: func(t *testing.T, c *Collector) {
+				c.URL = "unix://" + c.sockets[0]
+				c.sockets = []string{startOnSocket(t, idleCUPS())}
+			},
+			wantAsk: true,
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			o := newOnDemandCUPS(t, &fakeCUPS{
+				destinations: ippResponse(4, test.destination),
+				jobs:         dataNoJobs,
+			})
+			if test.change != nil {
+				test.change(t, o.collector)
+			}
+			o.start(t)
+			want := 0
+			if test.wantAsk {
+				want = 6
+			}
+			assert.Equal(t, want, o.asked(t, 3, nil))
+		})
+	}
+}
+
+// If the socket fails or is missing for one cycle, the job must not stay on the network, where its requests keep cupsd awake.
+func TestCollector_Collect_ReturnsToTheSocket(t *testing.T) {
+	onSocket, onNetwork := busyCUPS(), busyCUPS()
 	c := newTestCollector(t)
-	c.sockets = []string{startOnSocket(t, server)}
-	isRunning, isListening := true, true
-	c.idle.find = func(int) (scheduler, bool) {
-		return scheduler{
-			pid:           10,
-			exitsWhenIdle: true,
-		}, isRunning
-	}
-	c.idle.isListening = func(string) bool { return isListening }
-
+	c.sockets = []string{startOnSocket(t, onSocket)}
+	c.networkURL = startOnNetwork(t, onNetwork)
 	require.NoError(t, c.Init(context.Background()))
-	require.NoError(t, c.Check(context.Background()))
-	asked := server.requests
-	isRunning = false
-	for range 3 {
-		collected, err := collecttest.CollectScalarSeries(c)
-		require.NoError(t, err)
-		assert.EqualValues(t, 1, collected["destinations_total"])
-	}
-	assert.Equal(t, asked, server.requests, "a request starts cupsd")
 
-	isListening = false
-	_, err := collecttest.CollectScalarSeries(c)
-	require.NoError(t, err)
-	assert.Greater(t, server.requests, asked, "nobody listens for cupsd, so that it does not sleep")
+	onSocket.httpStatus = http.StatusServiceUnavailable
+	require.NoError(t, c.Check(context.Background()))
+	assert.Equal(t, 2, onNetwork.requests)
+
+	sockets := c.sockets
+	c.sockets = nil
+	c.last = nil
+	require.NoError(t, c.Check(context.Background()))
+	assert.Equal(t, 4, onNetwork.requests)
+
+	c.sockets = sockets
+	onSocket.httpStatus = 0
+	c.last = nil
+	require.NoError(t, c.Check(context.Background()))
+	assert.Equal(t, 4, onNetwork.requests)
+	assert.Equal(t, 3, onSocket.requests)
 }

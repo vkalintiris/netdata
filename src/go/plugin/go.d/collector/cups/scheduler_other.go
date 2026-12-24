@@ -4,7 +4,7 @@
 
 package cups
 
-// findScheduler finds nothing, so that the server gets requests in each cycle.
-func findScheduler(string, int) (scheduler, bool) { return scheduler{}, false }
+// findSchedulers finds nothing, so that the server gets requests in each cycle.
+func findSchedulers(string, int) []scheduler { return nil }
 
 func isListening(string, string) bool { return false }

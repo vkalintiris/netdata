@@ -24,29 +24,26 @@ func writeProcess(t *testing.T, procfs, pid, comm, cmdline, namespacePIDs string
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "status"), []byte(status), 0o600))
 }
 
-func TestFindScheduler(t *testing.T) {
+func TestFindSchedulers(t *testing.T) {
 	tests := map[string]struct {
 		cmdline       string
 		namespacePIDs string
-		want          scheduler
-		wantFound     bool
+		want          []scheduler
 	}{
 		"on demand": {
 			cmdline:       "/usr/sbin/cupsd\x00-l\x00",
 			namespacePIDs: "20",
-			want: scheduler{
+			want: []scheduler{{
 				pid:           20,
 				exitsWhenIdle: true,
-			},
-			wantFound: true,
+			}},
 		},
 		"always": {
 			cmdline:       "/usr/sbin/cupsd\x00-f\x00-c\x00/etc/cups/local.conf\x00",
 			namespacePIDs: "20",
-			want: scheduler{
+			want: []scheduler{{
 				pid: 20,
-			},
-			wantFound: true,
+			}},
 		},
 		"in a container": {
 			cmdline:       "/usr/sbin/cupsd\x00-l\x00",
@@ -65,15 +62,19 @@ func TestFindScheduler(t *testing.T) {
 			writeProcess(t, procfs, "20", "cupsd", test.cmdline, test.namespacePIDs)
 
 			for _, lastPID := range []int{0, 1, 20, 99} {
-				got, found := findScheduler(procfs, lastPID)
-				assert.Equal(t, test.wantFound, found)
-				assert.Equal(t, test.want, got)
+				assert.Equal(t, test.want, findSchedulers(procfs, lastPID))
 			}
 		})
 	}
+	t.Run("two of them", func(t *testing.T) {
+		procfs := t.TempDir()
+		writeProcess(t, procfs, "20", "cupsd", "cupsd\x00-l\x00", "20")
+		writeProcess(t, procfs, "21", "cupsd", "cupsd\x00-f\x00", "21")
+		assert.Len(t, findSchedulers(procfs, 0), 2)
+		assert.Len(t, findSchedulers(procfs, 21), 1)
+	})
 	t.Run("no procfs", func(t *testing.T) {
-		_, found := findScheduler("/nonexistent", 0)
-		assert.False(t, found)
+		assert.Empty(t, findSchedulers("/nonexistent", 0))
 	})
 }
 
@@ -91,6 +92,10 @@ func TestIsListening(t *testing.T) {
 
 	assert.True(t, isListening("/proc", path))
 	assert.False(t, isListening("/proc", path+"2"))
+
+	link := filepath.Join(t.TempDir(), "link")
+	require.NoError(t, os.Symlink(dir, link))
+	assert.True(t, isListening("/proc", filepath.Join(link, "cups.sock")), "url has a link")
 	require.NoError(t, listener.Close())
 	require.FileExists(t, path)
 	assert.False(t, isListening("/proc", path), "the file stays when nobody listens")

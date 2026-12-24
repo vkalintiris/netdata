@@ -12,31 +12,33 @@ import (
 	"strings"
 )
 
-// findScheduler looks for cupsd in procfs. Any user can read these files, unless procfs is mounted with hidepid.
-func findScheduler(procfs string, lastPID int) (scheduler, bool) {
+// findSchedulers looks for cupsd in procfs. Any user can read these files, unless procfs is mounted with hidepid. If
+// lastPID is still a cupsd, it does not look for more.
+func findSchedulers(procfs string, lastPID int) []scheduler {
 	if lastPID > 0 {
 		if found, ok := readScheduler(procfs, lastPID); ok {
-			return found, true
+			return []scheduler{found}
 		}
 	}
 
 	dir, err := os.Open(procfs)
 	if err != nil {
-		return scheduler{}, false
+		return nil
 	}
 	defer func() { _ = dir.Close() }()
 	names, err := dir.Readdirnames(-1)
 	if err != nil {
-		return scheduler{}, false
+		return nil
 	}
+	var schedulers []scheduler
 	for _, name := range names {
 		if pid, err := strconv.Atoi(name); err == nil {
 			if found, ok := readScheduler(procfs, pid); ok {
-				return found, true
+				schedulers = append(schedulers, found)
 			}
 		}
 	}
-	return scheduler{}, false
+	return schedulers
 }
 
 func readScheduler(procfs string, pid int) (scheduler, bool) {
@@ -84,8 +86,17 @@ func isInContainer(dir string) bool {
 // acceptsConnections is the flag __SO_ACCEPTCON in /proc/net/unix.
 const acceptsConnections = 0x10000
 
-// isListening looks for the socket in the list of the kernel.
+// isListening looks for the socket in the list of the kernel. The kernel has the path that the server gave, which can
+// have other links in it.
 func isListening(procfs, path string) bool {
+	file, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return false
+	}
 	data, err := os.ReadFile(filepath.Join(procfs, "net", "unix"))
 	if err != nil {
 		return false
@@ -93,10 +104,14 @@ func isListening(procfs, path string) bool {
 	for line := range strings.Lines(string(data)) {
 		// Num RefCount Protocol Flags Type St Inode Path
 		fields := strings.Fields(line)
-		if len(fields) != 8 || fields[7] != path {
+		if len(fields) != 8 || filepath.Base(fields[7]) != filepath.Base(resolved) {
 			continue
 		}
-		if flags, err := strconv.ParseUint(fields[3], 16, 32); err == nil && flags&acceptsConnections != 0 {
+		flags, err := strconv.ParseUint(fields[3], 16, 32)
+		if err != nil || flags&acceptsConnections == 0 {
+			continue
+		}
+		if listening, err := os.Stat(fields[7]); err == nil && os.SameFile(listening, file) {
 			return true
 		}
 	}

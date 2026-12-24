@@ -16,6 +16,15 @@ type serverState struct {
 	// jobsByDestination has each configured destination, and each one that has jobs.
 	jobsByDestination map[string]*jobCounts
 	hasActiveJobs     bool
+	hasTemporary      bool
+}
+
+// isBusy returns whether the state can change without another client.
+func (s *serverState) isBusy() bool {
+	// If the last job ends between the two requests, a destination still prints and there is no job.
+	return s.hasActiveJobs || s.destinations.printing > 0 ||
+		// cupsd deletes temporary queues when it exits, and else five minutes after their last job.
+		s.hasTemporary
 }
 
 func (s *serverState) jobsOf(destination string) *jobCounts {
@@ -29,12 +38,17 @@ func (s *serverState) jobsOf(destination string) *jobCounts {
 
 // currentState asks the server, unless that would keep it awake or start it for nothing.
 func (c *Collector) currentState(ctx context.Context) (*serverState, error) {
-	if c.last != nil && c.idle.answerHolds(time.Now()) {
-		return c.last, nil
+	if c.last != nil {
+		switch c.idle.next(time.Now()) {
+		case holdAnswer:
+			return c.last, nil
+		case reportEnd:
+			return nil, errSchedulerEnded
+		}
 	}
 	c.last = nil
 
-	state, err := c.askServer(ctx)
+	state, server, err := c.askServer(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -42,39 +56,46 @@ func (c *Collector) currentState(ctx context.Context) (*serverState, error) {
 		return nil, err
 	}
 	c.last = state
-	if state.hasActiveJobs {
-		c.idle.isBusy()
-	} else {
-		c.idle.answered(time.Now(), c.client.socketPath)
+
+	socketPath := server.socketPath
+	if socketPath != "" && !c.isDefaultSocket(socketPath) {
+		socketPath = ""
 	}
+	c.idle.answered(time.Now(), socketPath, state.isBusy())
 	return state, nil
 }
 
 // askServer finds the server first if there was no answer before.
-func (c *Collector) askServer(ctx context.Context) (*serverState, error) {
+func (c *Collector) askServer(ctx context.Context) (*serverState, *client, error) {
 	if c.client != nil {
-		state, err := queryServer(ctx, c.client)
+		server := c.client
+		state, err := queryServer(ctx, server)
 		if err != nil {
-			err = fmt.Errorf("%s: %w", c.client.address, err)
+			err = fmt.Errorf("%s: %w", server.address, err)
 			c.client = nil
 		}
-		return state, err
+		return state, server, err
 	}
 
 	var errs []error
 	for _, rawURL := range c.serverURLs() {
-		client, err := newClient(ctx, rawURL, c.Config)
+		server, err := newClient(ctx, rawURL, c.Config)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		state, err := queryServer(ctx, client)
-		if err == nil {
-			c.client = client
-			return state, nil
+		state, err := queryServer(ctx, server)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", server.address, err))
+			continue
 		}
-		errs = append(errs, fmt.Errorf("%s: %w", client.address, err))
+		// Without a configured address, one on the network is for this cycle only. The socket can come back, and a cupsd
+		// that gets requests on the network does not exit when idle.
+		if c.URL != "" || server.socketPath != "" {
+			c.client = server
+		}
+		return state, server, nil
 	}
-	return nil, errors.Join(errs...)
+	return nil, nil, errors.Join(errs...)
 }
 
 func queryServer(ctx context.Context, c *client) (*serverState, error) {

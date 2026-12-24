@@ -30,12 +30,13 @@ func init() {
 func New() *Collector {
 	store := metrix.NewCollectorStore()
 	return &Collector{
-		Config:  defaultConfig(),
-		store:   store,
-		metrics: newMetrics(store),
-		sockets: defaultSockets,
+		Config:     defaultConfig(),
+		store:      store,
+		metrics:    newMetrics(store),
+		sockets:    defaultSockets,
+		networkURL: defaultNetworkURL,
 		idle: idleServer{
-			find:        func(lastPID int) (scheduler, bool) { return findScheduler("/proc", lastPID) },
+			find:        func(lastPID int) []scheduler { return findSchedulers("/proc", lastPID) },
 			isListening: func(path string) bool { return isListening("/proc", path) },
 		},
 	}
@@ -48,10 +49,11 @@ type Collector struct {
 	store   metrix.CollectorStore
 	metrics metrics
 
-	sockets []string
-	client  *client // nil until a server gives an answer, and after an error
-	last    *serverState
-	idle    idleServer
+	sockets    []string
+	networkURL string
+	client     *client // nil until a server gives an answer, and after an error
+	last       *serverState
+	idle       idleServer
 }
 
 func (c *Collector) Configuration() any { return c.Config }

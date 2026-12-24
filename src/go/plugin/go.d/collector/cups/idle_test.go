@@ -16,14 +16,19 @@ func askedAt(duration time.Duration, socketPath string, processAt func(second in
 	var asked []int
 	var process scheduler
 	idle := idleServer{
-		find:        func(int) (scheduler, bool) { return process, process.pid != 0 },
+		find: func(int) []scheduler {
+			if process.pid == 0 {
+				return nil
+			}
+			return []scheduler{process}
+		},
 		isListening: func(string) bool { return true },
 	}
 	last := 0
 	for second := 0; second < int(duration.Seconds()); second += 10 {
 		now := start.Add(time.Duration(second) * time.Second)
 		process = processAt(second, last)
-		if idle.answerHolds(now) {
+		if idle.next(now) != askNow {
 			continue
 		}
 		asked = append(asked, second)
@@ -32,7 +37,7 @@ func askedAt(duration time.Duration, socketPath string, processAt func(second in
 			process.pid = 1000 + second // The request starts it.
 			process.exitsWhenIdle = true
 		}
-		idle.answered(now, socketPath)
+		idle.answered(now, socketPath, false)
 	}
 	return asked
 }
@@ -93,22 +98,91 @@ func TestIdleServer(t *testing.T) {
 	t.Run("on the network", func(t *testing.T) {
 		assert.Len(t, askedAt(time.Hour, "", always(onDemand)), 360)
 	})
-	t.Run("not visible", func(t *testing.T) {
-		idle := idleServer{
-			find:        func(int) (scheduler, bool) { return scheduler{}, false },
-			isListening: func(string) bool { return false },
-		}
-		idle.answered(time.Now(), socket)
-		assert.False(t, idle.answerHolds(time.Now()))
-	})
-	t.Run("active jobs", func(t *testing.T) {
-		idle := idleServer{
-			find:        func(int) (scheduler, bool) { return onDemand, true },
-			isListening: func(string) bool { return true },
-		}
-		idle.answered(time.Now(), socket)
-		assert.True(t, idle.answerHolds(time.Now()))
-		idle.isBusy()
-		assert.False(t, idle.answerHolds(time.Now()))
-	})
+
+	// Each case has an answer at 0 seconds, and then one look at the server.
+	visible := func(processes ...scheduler) func(int) []scheduler {
+		return func(int) []scheduler { return processes }
+	}
+	tests := map[string]struct {
+		before, after          func(int) []scheduler
+		notListening, isClosed bool
+		isBusy                 bool
+		elapsed                time.Duration
+		want                   nextStep
+	}{
+		"idle": {
+			before: visible(onDemand),
+			after:  visible(onDemand),
+			want:   holdAnswer,
+		},
+		"active jobs": {
+			before: visible(onDemand),
+			after:  visible(onDemand),
+			isBusy: true,
+		},
+		"not visible": {
+			before: visible(),
+			after:  visible(),
+		},
+		"two of them": {
+			before: visible(onDemand, scheduler{
+				pid: 2,
+			}),
+			after: visible(onDemand),
+		},
+		"a second one starts": {
+			before: visible(onDemand),
+			after: visible(onDemand, scheduler{
+				pid: 2,
+			}),
+		},
+		"a socket that the kernel does not have": {
+			before:       visible(onDemand),
+			after:        visible(),
+			notListening: true,
+			elapsed:      time.Hour,
+		},
+		"exits by itself": {
+			before:  visible(onDemand),
+			after:   visible(),
+			elapsed: time.Minute,
+			want:    holdAnswer,
+		},
+		"stopped with its socket": {
+			before:   visible(onDemand),
+			after:    visible(),
+			isClosed: true,
+			elapsed:  time.Minute,
+		},
+		"stopped without its socket": {
+			before:  visible(onDemand),
+			after:   visible(),
+			elapsed: 10 * time.Second,
+			want:    reportEnd,
+		},
+		"stopped without its socket, with active jobs": {
+			before:  visible(onDemand),
+			after:   visible(),
+			isBusy:  true,
+			elapsed: time.Minute,
+			want:    reportEnd,
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			isListening := !test.notListening
+			idle := idleServer{
+				find:        test.before,
+				isListening: func(string) bool { return isListening },
+			}
+			now := time.Now()
+			idle.answered(now, socket, test.isBusy)
+			idle.find = test.after
+			isListening = isListening && !test.isClosed
+			assert.Equal(t, test.want, idle.next(now.Add(test.elapsed)))
+			if test.want == reportEnd {
+				assert.Equal(t, reportEnd, idle.next(now.Add(time.Hour)), "later, it still did not exit by itself")
+			}
+		})
+	}
 }
