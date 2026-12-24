@@ -33,6 +33,21 @@ copy_static_builds() {
     done
 }
 
+# From version 3 on, the static builds only have nd-manager, and these have the Agent for systems without a network.
+# See .github/scripts/agent-release/finish.sh.
+copy_releases() {
+    local arch file tag major="${VERSION#v}"
+    if (( 10#${major%%.*} < 3 )); then
+        return 0
+    fi
+    for arch in ${STATIC_ARCHES}; do
+        file="${artifacts}/netdata-release-${arch}-${VERSION}.tar"
+        for tag in "${@}"; do
+            cp -v "${file}" "./netdata-release-${arch}-${tag}.tar"
+        done
+    done
+}
+
 copy_source_tarball() {
     for ext in ${DISTFILE_EXTENSIONS} ; do
         distfile="$(shopt -s nullglob; for candidate in "${artifacts}"/netdata-*.tar."${ext}"; do if [[ -f "${candidate}" && -r "${candidate}" ]]; then printf '%s' "${candidate}"; break; fi; done)"
@@ -141,6 +156,7 @@ mkdir -p artifacts/github
 cd artifacts/github
 copy_source_tarball "" "${VERSION}" latest
 copy_static_builds "${VERSION}" latest
+copy_releases "${VERSION}"
 copy_msi_packages "" "${VERSION}" latest
 create_legacy_compat_files
 echo "${VERSION}" > Version
@@ -160,6 +176,7 @@ prepare_r2_artifacts() {
     cd "${r2_dir}/${VERSION}"
     copy_source_tarball "${VERSION}"
     copy_static_builds "${VERSION}"
+    copy_releases "${VERSION}"
     copy_msi_packages "${VERSION}"
     echo "${VERSION}" > Version
     create_manifest
@@ -258,6 +275,7 @@ prepare_r2_artifacts() {
         cd "${r2_dir}/latest"
         copy_source_tarball latest
         copy_static_builds latest
+        copy_releases latest
         copy_msi_packages latest
         echo "${VERSION}" > Version
         create_manifest

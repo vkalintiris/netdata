@@ -764,6 +764,70 @@ case_kickstart() { # booted systemd other
   same "no state, settings or accounts are left" "" "$(ls -d /etc/netdata /etc/netdata-manager /var/{lib,cache,log}/netdata 2> /dev/null; grep '^netdata' /etc/passwd /etc/group)"
 }
 # Without updates, the release is that of the archive, and a newer one waits.
+# Nothing but the prepared directory can be reached.
+case_kickstart-offline() { # booted systemd other
+  can_kickstart
+  local arch prefix=http://127.0.0.1:8099
+  arch=$(uname -m)
+  publish new
+  add_releases p300
+  NETDATA_ARTIFACT_URL_PREFIX=${prefix} with 0 kickstart --prepare-offline-install-source /media/first --offline-architecture "${arch}"
+  same "what it prepared" "Manifest Version channel install.sh kickstart.sh netdata-${arch}-latest.gz.run netdata-release-${arch}-latest.tar sha256sums.txt" \
+    "$(cd /media/first && echo Manifest Version channel install.sh kickstart.sh netdata-[!r]* netdata-r* sha256sums.txt)"
+  same "... and nothing else" 8 "$(ls /media/first | wc -l)"
+  publish newer
+  add_releases p301
+  NETDATA_ARTIFACT_URL_PREFIX=${prefix} with 0 kickstart --prepare-offline-install-source /media/all
+  check "without an option, it has all processors" test -e /media/all/netdata-release-other-latest.tar
+  pkill -f '^/nd-manager files'
+
+  # As a copy that ended too early.
+  cp -r /media/first /media/cut
+  truncate -s 1000 "/media/cut/netdata-release-${arch}-latest.tar"
+  with 1 sh /media/cut/install.sh --non-interactive --disable-telemetry
+  check "it notices a file that is cut" grep "Invalid file size for" /tmp/log
+  check "nothing was installed" test ! -e /usr/sbin/nd-manager
+  rm "/media/cut/netdata-release-${arch}-latest.tar"
+  with 1 sh /media/cut/install.sh --non-interactive --disable-telemetry
+  check "it notices a file that is missing" grep "is missing in /media/cut" /tmp/log
+  check "nothing was installed" test ! -e /usr/sbin/nd-manager
+
+  with 0 sh /media/first/install.sh --non-interactive --disable-telemetry
+  answers_now
+  installed_right 3.0.0
+  updates_are off
+  same "the settings" "updates: package" "$(cat /etc/netdata-manager/config.yaml)"
+
+  with 0 sh /media/all/install.sh --non-interactive
+  answers_now
+  installed_right 3.0.1
+  same "the Agent is the new one" v3.0.1 "$(nd-manager status --json | tr -d ' \n' | sed 's/.*"active":{[^}]*"version":"\([^"]*\)".*/\1/')"
+
+  service stop > /tmp/out 2>&1
+  with 0 sh /media/all/install.sh --non-interactive
+  sleep 3
+  same "a stopped service stays stopped" "" "$(all_running | grep -v runsv)"
+}
+# Whoever made the directory can also write its list. The signature is another matter.
+case_kickstart-offline-foreign() { # booted systemd other
+  can_kickstart
+  local file
+  publish new
+  add_releases p300
+  file=/mirror/netdata-release-$(uname -m)-latest.tar
+  mkdir /tmp/layout
+  tar -x -f "${file}" -C /tmp/layout
+  # The document is the only file with this text in it.
+  grep -l '"type": "netdata-release"' /tmp/layout/blobs/sha256/* > /tmp/document
+  sed 's/"description": "/&x/' "$(cat /tmp/document)" > /tmp/changed
+  cat /tmp/changed > "$(cat /tmp/document)"
+  tar -c -f "${file}" -C /tmp/layout oci-layout index.json blobs
+  sign_list
+  echo stable > /mirror/channel
+  with 1 kickstart --static-only --offline-install-source /mirror
+  check "it says why" grep "cannot install the Netdata Agent from /.*mirror/netdata-release" /tmp/log
+  check "nothing runs from it" test ! -e "${state}/store/current"
+}
 case_kickstart-pinned() { # booted systemd other
   can_kickstart
   mirror
@@ -1263,6 +1327,21 @@ case_real-updater() { # booted real
 }
 
 # An existing 2.13.1, with today's command to install and claim.
+# The updater of the static installation reads the directory too.
+case_real-kickstart-offline() { # booted real
+  local id prefix=http://127.0.0.1:8099
+  installed_static_real
+  id=$(static_id)
+  publish new
+  add_releases p300
+  NETDATA_ARTIFACT_URL_PREFIX=${prefix} with 0 kickstart --prepare-offline-install-source /media/all --offline-architecture "$(uname -m)"
+  pkill -f '^/nd-manager files'
+  patience=600
+  NETDATA_ACCEPT_MAJOR_VERSIONS="1 2 3" with 0 sh /media/all/install.sh --non-interactive
+  answers_now
+  installed_right 3.0.0
+  real_moved "${id} ${id}"
+}
 case_real-kickstart() { # booted real
   local id
   installed_static_real

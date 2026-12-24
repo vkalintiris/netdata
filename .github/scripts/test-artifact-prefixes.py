@@ -112,15 +112,15 @@ class ArtifactPrefixesTest(unittest.TestCase):
 
 
 class PrepareArtifactAliasesTest(unittest.TestCase):
-    def prepare(self, stable, preview, event='workflow_dispatch', build_type='release'):
+    def prepare(self, stable, preview, event='workflow_dispatch', build_type='release', version='v2.12.2', extra=()):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         root = Path(directory.name)
         (root / 'packaging').mkdir()
-        (root / 'packaging/version').write_text('v2.12.2')
+        (root / 'packaging/version').write_text(version)
         source = root / 'source'
         source.mkdir()
-        files = ['netdata-v2.12.2.tar.gz', 'netdata-v2.12.2.tar.zst', 'netdata-x64.msi']
+        files = [f'netdata-{version}.tar.gz', f'netdata-{version}.tar.zst', 'netdata-x64.msi', *extra]
         files += [f'netdata-{arch}-latest.gz.run'
                   for arch in ('x86_64', 'aarch64', 'armv6l', 'armv7l')]
         for name in files:
@@ -182,6 +182,17 @@ class PrepareArtifactAliasesTest(unittest.TestCase):
                 self.assert_tree(root, 'r2', ['latest'])
                 self.assertFalse((root / 'artifacts/r2-preview').exists())
                 self.assertFalse((root / 'lookups').exists())
+
+    def test_releases_of_the_agent_from_version_3_on(self):
+        names = [f'netdata-release-{arch}' for arch in ('x86_64', 'aarch64', 'armv6l', 'armv7l')]
+        root = self.prepare({}, {}, build_type='nightly', version='v3.0.0-5-nightly',
+                            extra=[f'{name}-v3.0.0-5-nightly.tar' for name in names])
+        for directory, tag in (('github', 'v3.0.0-5-nightly'), ('r2/v3.0.0-5-nightly', 'v3.0.0-5-nightly'),
+                               ('r2/latest', 'latest')):
+            with self.subTest(directory=directory):
+                manifest = (root / 'artifacts' / directory / 'Manifest').read_text()
+                found = [line.split()[0] for line in manifest.splitlines() if line.startswith('netdata-release-')]
+                self.assertEqual(sorted(f'{name}-{tag}.tar' for name in names), found)
 
 
 if __name__ == '__main__':

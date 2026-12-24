@@ -296,6 +296,18 @@ works "another key signs it" sign "${dir}/s4" "${a}/release.json" "${document}" 
 refused "finish with the wrong key" "is not a key of Netdata" finish "${dir}/f1" "${a}" "${a}/release.json" "${document}" "${dir}/s4/signature/release.json.sig"
 refused "finish with a changed document" "digest" finish "${dir}/f2" "${a}" "${dir}/changed.json" "${document}" "${right}"
 works "finish" finish "${a}/out" "${a}" "${a}/release.json" "${document}" "${right}"
+same "every processor has a file" "$(for arch in aarch64 armv6l armv7l x86_64; do echo "netdata-release-${arch}-v3.0.0.tar"; done)" \
+  "$(ls "${a}/out/files")"
+for arch in x86_64 armv6l; do
+  mkdir "${dir}/file-${arch}"
+  tar -x -f "${a}/out/files/netdata-release-${arch}-v3.0.0.tar" -C "${dir}/file-${arch}"
+  same "... with the signed document" "${document}" "$(cd "${dir}/file-${arch}/blobs/sha256" && ls -d "${document#sha256:}" | sed 's/^/sha256:/')"
+done
+digests() { jq -r '.components[].digest[7:]' "${a}/archives-$1/platform.json" | sort; }
+blobs=$(ls "${dir}/file-x86_64/blobs/sha256")
+same "... with all that is for it" "" "$(comm -13 <(echo "${blobs}") <(digests x86_64))"
+others=$(comm -13 <(digests x86_64) <(digests aarch64))
+same "... and nothing else" "0 of many" "$(comm -12 <(echo "${blobs}") <(echo "${others}") | wc -l) of $([ -z "${others}" ] || echo many)"
 one=$(jq '{"digest-x86_64": .["digest-x86_64"]}' <<< "${reported}")
 works "a trial with one processor" combine "${a}" "${a}-plan" 1800000000 "${dir}/trial.json" "${one}" x86_64 trial
 trial=$(value digest)

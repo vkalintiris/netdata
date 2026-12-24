@@ -10,9 +10,9 @@ on any Linux system with Docker. The comment at the top of a script has its argu
 | `tree` | `check-tree.sh`, `make-tool.sh`, `archive.sh`, `test-tree.sh` | the archives of one processor, and their digest |
 | `combine` | `combine.sh` | `release.json` and its digest |
 | `sign` | none: the job has no checkout | `release.json.sig` |
-| `finish` | `trusted-key.sh`, `finish.sh` | `release.tar` |
-| `manager` | `make-manager.sh`, `test-manager.sh` | `nd-manager` and its packages |
-| `try` | `get-release.sh`, `try.sh`, `try-checks.sh` | nothing: it installs the release from a local registry |
+| `finish` | `trusted-key.sh`, `finish.sh` | `release.tar`, and `netdata-release-ARCH-VERSION.tar` for systems without a registry |
+| `manager` | `make-manager.sh`, `test-manager.sh` | `nd-manager`, its packages, and the archive for other systems |
+| `try` | `get-release.sh`, `try.sh`, `try-checks.sh` | nothing: it installs the release from a local registry, and with kickstart without a network |
 | `publish` | `publish.sh`, `read-back.sh`, `read-back-client.sh` | the release under its version |
 | `packages` | `upload-packages.sh`, `destinations.py` | the packages in the repositories |
 | `channel` | `channel.sh` | the release under `stable` or `nightly`: from here on, systems install it |

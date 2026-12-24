@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Next unused error code: F053D
+# Next unused error code: F053E
 
 # ======================================================================
 # Constants
@@ -1330,6 +1330,9 @@ write_manager_settings() {
   fi
 
   if [ -e "${ND_MANAGER_CONFIG}" ]; then
+    if grep -qs '^updates: *package' "${ND_MANAGER_CONFIG}"; then
+      return 0
+    fi
     warning "Not changing ${ND_MANAGER_CONFIG}, because it exists already. For an Agent that is never newer than the installed package, it needs the line 'updates: package'."
     return 0
   fi
@@ -1425,6 +1428,44 @@ wait_for_manager() {
   done
 }
 
+# The release that --prepare-offline-install-source has put beside the archive. nd-manager checks its signature.
+offline_release() {
+  [ -n "${NETDATA_OFFLINE_INSTALL_SOURCE}" ] || return 1
+  for f in "${NETDATA_OFFLINE_INSTALL_SOURCE}/netdata-release-${SYSARCH}-"*.tar; do
+    if [ -r "${f}" ]; then
+      printf '%s\n' "${f}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Install that release, also without a service that runs. Whoever brings it here wants it, so a new major version is no
+# reason to ask.
+install_offline_release() {
+  release_file="$(offline_release)" || return 0
+  progress "Installing the Netdata Agent from ${release_file}"
+  waited=0
+  while true; do
+    run_as_root "${ND_MANAGER}" update --from "${release_file}" --accept-major && return 0
+    # The service or a migration looks for a release at the same time, and does not find one.
+    if [ "$?" -ne 6 ] || [ "${waited}" -ge "${ND_MANAGER_WAIT}" ]; then
+      return 1
+    fi
+    sleep 5
+    waited="$((waited + 5))"
+  done
+}
+
+# Without a network, the updater finds nothing.
+update_manager_offline() {
+  if [ -e /usr/share/netdata-manager/installed ]; then
+    try_static_install
+    return "$?"
+  fi
+  warning "Not updating the package 'netdata', because ${NETDATA_OFFLINE_INSTALL_SOURCE} has none. For that, copy the package to this system and install it."
+}
+
 show_manager_status() {
   printf >&2 "%s\n" "This is what nd-manager says:"
   "${ND_MANAGER}" status >&2
@@ -1442,6 +1483,11 @@ reload_claiming() {
 finish_manager_install() {
   if ! has_manager; then
     return 0
+  fi
+
+  if ! install_offline_release; then
+    show_manager_status
+    fatal "nd-manager is installed, but it cannot install the Netdata Agent from ${release_file}. The reason is above." F053B
   fi
 
   case "${NETDATA_INSTALLER_OPTIONS} " in
@@ -1480,12 +1526,16 @@ finish_manager_update() {
     return 0
   fi
 
+  if ! install_offline_release; then
+    warning "nd-manager cannot install the Netdata Agent from ${release_file}. The reason is above."
+  fi
+
   if [ "${1}" = "stopped" ]; then
     progress "The service does not run, and stays like that."
     return 0
   fi
 
-  if [ "${1}" = "runs" ]; then
+  if [ "${1}" = "runs" ] && [ -z "${NETDATA_OFFLINE_INSTALL_SOURCE}" ]; then
     # Its package is up to date now. What it runs can be a day behind.
     run_as_root "${ND_MANAGER}" update
     case "$?" in
@@ -1511,6 +1561,11 @@ finish_manager_update() {
 # Existing install handling code
 
 update() {
+  if [ -n "${NETDATA_OFFLINE_INSTALL_SOURCE}" ] && has_manager; then
+    update_manager_offline
+    return "$?"
+  fi
+
   updater="${ndprefix}/usr/libexec/netdata/netdata-updater.sh"
 
   if run_as_root test -x "${updater}"; then
@@ -2850,6 +2905,16 @@ try_static_install() {
     fi
   fi
 
+  # The release of the Agent is checked with the archive, because afterwards nd-manager is installed already.
+  if [ -n "${NETDATA_OFFLINE_INSTALL_SOURCE}" ] && [ "${NETDATA_MANIFEST_INSTALL}" -eq 1 ]; then
+    for f in $(awk '{ print $1 }' ./Manifest | grep -E "^netdata-release-${SYSARCH}-.*\\.tar$"); do
+      if [ ! -r "${NETDATA_OFFLINE_INSTALL_SOURCE}/${f}" ]; then
+        fatal "${f} is missing in ${NETDATA_OFFLINE_INSTALL_SOURCE}. Copy the whole directory again. Nothing was changed." F053D
+      fi
+      run ln -sf "${NETDATA_OFFLINE_INSTALL_SOURCE}/${f}" "./${f}"
+    done
+  fi
+
   verify_manifest ./ "${archive_name}"
 
   if [ "${INTERACTIVE}" -eq 0 ]; then
@@ -3194,11 +3259,12 @@ prepare_offline_install_source() {
           fatal "Unable to download release Version file. ${BADNET_MSG}" F0526
         fi
 
-        archive_info="$(grep -E "^netdata-.*-.*\\.run " ./Manifest)"
+        # From version 3 on, the archives have only nd-manager, and the release of the Agent is beside them.
+        archive_info="$(grep -E "^netdata-(.*-.*\\.run|release-.*\\.tar) " ./Manifest)"
 
         if [ -n "${NETDATA_OFFLINE_ARCHES}" ]; then
           wanted_arches="$(echo "${NETDATA_OFFLINE_ARCHES}" | sed -e 's/^ *//' -e 's/ *$//' -e 's/  */|/g')"
-          archive_info="$(echo "${archive_info}" | grep -E "^netdata-(${wanted_arches})-")"
+          archive_info="$(echo "${archive_info}" | grep -E "^netdata-(release-)?(${wanted_arches})-")"
         fi
 
         if [ -z "${archive_info}" ]; then
@@ -3219,7 +3285,7 @@ prepare_offline_install_source() {
           if ! download "${archive_url}" "${f}"; then
             failed="$((failed + 1))"
             warning "Failed to download ${archive_url}. ${BADNET_MSG}."
-          elif echo "${f}" | grep -qvE ".*-latest.*" ; then
+          elif echo "${f}" | grep -E "\\.run$" | grep -qvE ".*-latest.*" ; then
             latest_name="$(echo "${f}" | sed -e 's/v.*\.\([a-z]\+\)\.run$/latest.\1.run/' -)"
             ln -sf "${f}" "${latest_name}"
           fi

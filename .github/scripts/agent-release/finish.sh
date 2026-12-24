@@ -9,7 +9,8 @@
 #   DIGEST      its digest, as the job reported it that wrote it
 #   SIGNATURE   release.json.sig
 #   KEYS        a directory of trusted-key.sh, and not the key that came with the signature
-#   OUT         a new directory. It gets 'layout', and 'release.tar' with the same
+#   OUT         a new directory. It gets 'layout', and 'release.tar' with the same. 'files' has the release once for each
+#               processor, as netdata-release-ARCH-VERSION.tar, for systems that cannot reach a registry
 
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
@@ -25,7 +26,13 @@ directories=()
 for processor in "${processors[@]}"; do
   directories+=("${archives}/archives-${processor}")
 done
+trusted=(--public-key "${keys}/key.asc" --fingerprint "$(< "${keys}/fingerprint")")
 mkdir "${out}"
 "${tool}" finish --document "${document}" --document-digest "${digest}" --signature "${signature}" "${options[@]}" \
-  --public-key "${keys}/key.asc" --fingerprint "$(< "${keys}/fingerprint")" \
-  --out "${out}/layout" --archive "${out}/release.tar" "${directories[@]}"
+  "${trusted[@]}" --out "${out}/layout" --archive "${out}/release.tar" "${directories[@]}"
+version=$(jq -re .version "${document}")
+mkdir "${out}/files"
+for processor in "${processors[@]}"; do
+  "${tool}" extract --release "${out}/layout" --platform "$(platform_of "${processor}")" "${trusted[@]}" \
+    --out "${out}/files/netdata-release-${processor}-${version}.tar"
+done

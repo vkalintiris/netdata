@@ -4,8 +4,9 @@
 # Tries a release as its users get it, before anybody can: from a registry, with the packages of the same run, on systems
 # with systemd. The registry and the systems are containers in a network that leads nowhere.
 #
-# usage: try.sh RELEASE PACKAGES KEYS IMAGE [PREVIOUS]
+# usage: try.sh RELEASE FILES PACKAGES KEYS IMAGE [PREVIOUS]
 #   RELEASE   release.tar
+#   FILES     the directory 'files' of finish.sh
 #   PACKAGES  a directory of make-manager.sh, for this processor
 #   KEYS      a directory with the key that this nd-manager trusts
 #   IMAGE     a TAG of packaging/manager/tests/prepare-image.sh, which also made TAG-old with the packages of 2.13.1
@@ -17,9 +18,9 @@
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 
-usage="usage: try.sh RELEASE PACKAGES KEYS IMAGE [PREVIOUS]"
-: "${4:?${usage}}"
-release=$(realpath "$1") packages=$(realpath "$2") keys=$3 image=$4 previous=${5:-}
+usage="usage: try.sh RELEASE FILES PACKAGES KEYS IMAGE [PREVIOUS]"
+: "${5:?${usage}}"
+release=$(realpath "$1") files=$(realpath "$2") packages=$(realpath "$3") keys=$4 image=$5 previous=${6:-}
 zot=ghcr.io/project-zot/zot-minimal-linux-amd64@sha256:d471b023e81a1654d0c8bc85034d6424a50186af06aeb4f3ea75b69cb75d6568
 here=$(realpath "$(dirname "$0")")
 seccomp=${here}/../../../packaging/manager/tests/seccomp.json
@@ -64,12 +65,13 @@ version=$(tar -x -O -f "${release}" index.json | jq -re '.manifests[0].annotatio
 # As the job that publishes does it, but before anything is public.
 SSL_CERT_FILE=${scratch}/ca.crt NETWORK=${name} "${here}/read-back-client.sh" "${release}" registry:5000/netdata/agent "${packages}"
 
-options=(--network "${name}" --memory=2g --memory-swap=2g --pids-limit=4000 -v "${packages}:/packages:ro" -v "${here}:/try:ro"
-  -v "${scratch}/ca.crt:/ca.crt:ro" -e LC_ALL=C)
+options=(--memory=2g --memory-swap=2g --pids-limit=4000 -v "${packages}:/packages:ro" -v "${here}:/try:ro"
+  -v "${scratch}/ca.crt:/ca.crt:ro" -v "${files}:/files:ro"
+  -v "${here}/../../../packaging/installer/kickstart.sh:/kickstart.sh:ro" -e LC_ALL=C -e DISABLE_TELEMETRY=1)
 # What systemd and an Agent need, without --privileged. The Agent must not reach eBPF in the kernel of this machine.
 options+=(--cgroupns private --security-opt "seccomp=${seccomp}" --security-opt apparmor=unconfined
   --security-opt writable-cgroups=true --cap-add SYS_ADMIN --cap-add SYS_PTRACE --cap-add DAC_READ_SEARCH)
-cases=(new old)
+cases=(new old offline)
 before=
 if [ -n "${previous}" ] && [ -e "${previous}" ]; then
   options+=(-v "$(realpath "${previous}"):/previous:ro")
@@ -91,8 +93,10 @@ failed=0
 for case in "${cases[@]}"; do
   from=${image}
   [ "${case}" != old ] || from=${image}-old
-  echo "== ${from}"
-  docker run -d --name "${name}" "${options[@]}" "${from}" > /dev/null
+  echo "== ${from}, ${case}"
+  network=${name}
+  [ "${case}" != offline ] || network=none
+  docker run -d --name "${name}" --network "${network}" "${options[@]}" "${from}" > /dev/null
   # In the background, so a signal runs the trap at once.
   timeout 2400 docker exec "${name}" bash /try/try-checks.sh "${case}" "${version}" "${before}" "${oldest}" &
   wait $! || failed=$((failed + 1))

@@ -3,8 +3,9 @@
 #
 # Runs in a container of try.sh.
 #
-# usage: try-checks.sh new|old|next VERSION [PREVIOUS [OLDEST]]
+# usage: try-checks.sh new|old|offline|next VERSION [PREVIOUS [OLDEST]]
 #   new   on a system without Netdata
+#   offline  the same without a network, from the archive and the file with the release
 #   old   on one with the packages of 2.13.1
 #   next  on one with PREVIOUS, the release before
 #   OLDEST  the oldest release that VERSION can return to
@@ -68,6 +69,15 @@ use_registry() {
     >> /etc/netdata-manager/config.yaml
 }
 
+# As --prepare-offline-install-source leaves it.
+prepare_offline() {
+  mkdir /offline
+  cp /packages/archive/*.gz.run "/files/netdata-release-$(uname -m)-"*.tar /offline/
+  echo stable > /offline/channel
+  (cd /offline && for file in *; do echo "${file} $(stat -c %s "${file}") $(sha256sum "${file}" | cut -d ' ' -f 1)"; done > /Manifest)
+  mv /Manifest /offline/
+}
+
 within 60 test -S /run/systemd/private
 systemctl is-system-running --wait > /dev/null 2>&1
 
@@ -91,6 +101,12 @@ else
   mkdir -p /etc/netdata
   printf '[plugins]\n    ebpf = no\n    ebpf-go = no\n' > /etc/netdata/netdata.conf
   touch /etc/netdata/.opt-out-from-anonymous-statistics
+fi
+
+if [ "${case}" = offline ]; then
+  prepare_offline
+  check "kickstart installs without a network" sh /kickstart.sh --non-interactive --offline-install-source /offline
+elif [ "${case}" != old ]; then
   use_registry
   # The service would install the newest release at once.
   [ "${case}" != next ] || systemctl mask netdata.service > /dev/null 2>&1

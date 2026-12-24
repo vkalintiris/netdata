@@ -1968,6 +1968,33 @@ case_kickstart() { # clean deb rpm
   same "nothing is left" "" "$(ls -d /etc/netdata /etc/netdata-manager /var/{lib,cache,log}/netdata "${state}" /usr/sbin/nd-manager 2> /dev/null)"
 }
 # While an image is made, no service manager runs.
+# As .github/scripts/agent-release/finish.sh makes them, for this processor and another one.
+add_releases() { # LAYOUT
+  local arch
+  for arch in "$(uname -m)" other; do
+    tar -c -f "/mirror/netdata-release-${arch}-latest.tar" -C "/opt/t/releases/$1" oci-layout index.json blobs
+  done
+  sign_list
+}
+# The package cannot come from there, but the Agent does.
+case_kickstart-offline() { # clean deb rpm
+  publish_packages new
+  mkdir -p /etc/netdata-manager
+  echo 'updates: true' > /etc/netdata-manager/config.yaml
+  connect
+  with 0 kickstart --stable-channel
+  answers_now
+  rm -rf /mirror
+  mkdir /mirror
+  add_releases p301
+  echo stable > /mirror/channel
+  pkill -f '^/nd-manager serve'
+  with 0 kickstart --offline-install-source /mirror
+  check "it says that the package stays" grep "Not updating the package 'netdata'" /tmp/log
+  same "the version of the package" "${new}" "$(version_of netdata)"
+  same "the Agent is the new one" v3.0.1 "$(nd-manager status --json | tr -d ' \n' | sed 's/.*"active":{[^}]*"version":"\([^"]*\)".*/\1/')"
+  answers_now
+}
 case_kickstart-image() { # nothing deb rpm
   publish_packages new
   with 0 kickstart --stable-channel

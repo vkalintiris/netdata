@@ -14,13 +14,7 @@ set -euo pipefail
 
 usage="usage: archive.sh TOOL ARCH TREE VERSION COMMIT LEVEL OUT"
 : "${7:?${usage}}"
-case $2 in
-  x86_64) platform=linux/amd64 ;;
-  aarch64) platform=linux/arm64 ;;
-  armv7l) platform=linux/arm/v7 ;;
-  armv6l) platform=linux/arm/v6 ;;
-  *) fail "there are no releases for the processor '$2'" ;;
-esac
+platform=$(platform_of "$2")
 digest=$("$1" archive --tree "$3" --platform "${platform}" --version "$4" --commit "$5" --level "$6" --out "$7" \
   --components "$(dirname "$0")/../../../packaging/oci/components.json")
 is_digest "${digest}" || fail "nd-build-release printed '${digest}', which is not a digest"

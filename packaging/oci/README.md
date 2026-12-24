@@ -58,6 +58,8 @@ nd-build-release finish --document release.json --document-digest "${DOCUMENT}" 
 - An output that exists is an error, and a step that fails removes what it wrote. Until an output is complete and checked,
   its name ends with `.new`. A step that is killed leaves that, or a directory that ends with `.check`: delete them.
 - `--archive` must be in a directory that exists, and outside of `--out`.
+- `nd-build-release extract --release release.tar --platform linux/amd64 ... --out FILE` writes the same release with the
+  archives of one platform, for systems without a network. It checks the signature and reads the file back too.
 - `--partial` accepts missing platforms and digests, and `--secret-key` signs without gpg. Both are for tests. A release that
   was combined with `--partial` says so, and `finish` refuses it without the same option.
 

@@ -75,13 +75,14 @@ class PrepareTest(unittest.TestCase):
 
     def test_architectures(self):
         archives = ['netdata-aarch64-latest.gz.run', 'netdata-x86_64-latest.gz.run']
-        self.publish(*archives, 'netdata-x86_64-latest.msi')
+        releases = ['netdata-release-aarch64-latest.tar', 'netdata-release-x86_64-latest.tar']
+        self.publish(*archives, *releases, 'netdata-x86_64-latest.msi')
         x86_64 = ('--offline-architecture', 'x86_64')
         aarch64 = ('--offline-architecture', 'aarch64')
         for number, (options, expected) in enumerate((
-            ((), archives),
-            (x86_64, [archives[1]]),
-            (x86_64 + aarch64, archives),
+            ((), archives + releases),
+            (x86_64, [archives[1], releases[1]]),
+            (x86_64 + aarch64, archives + releases),
         )):
             with self.subTest(options=options):
                 result = self.prepare(f'./{number}', *options)

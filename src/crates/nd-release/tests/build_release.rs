@@ -286,7 +286,9 @@ impl Small {
         for entry in fs::read_dir(self.temp.path()).unwrap() {
             let name = entry.unwrap().file_name().into_string().unwrap();
             assert!(
-                !name.ends_with(".new") && !name.ends_with(".check"),
+                ![".new", ".check", ".layout"]
+                    .iter()
+                    .any(|end| name.ends_with(end)),
                 "{name}"
             );
         }
@@ -1122,6 +1124,99 @@ fn the_result_is_read_back() {
         assert!(!out.exists());
         small.is_tidy();
     }
+}
+
+/// What systems without a network get.
+#[test]
+fn one_platform_can_be_taken_out() {
+    let small = Small::new();
+    let gpg = Gpg::new();
+    let dirs = small.archives("a", "v2.14.0");
+    let both = dirs.each_ref().map(PathBuf::as_path);
+    let document = small.path("release.json");
+    run(&mut combine(&small.definition, 1, &both, &document));
+    let signature = gpg.sign(&document);
+    let (layout, file) = (small.path("layout"), small.path("release.tar"));
+    run(finish(&gpg, &document, &signature, &both, &layout)
+        .arg("--archive")
+        .arg(&file));
+    let extract = |from: &Path, platform: &str, gpg: &Gpg, out: &Path| {
+        let mut command = command(&["extract", "--platform", platform]);
+        command.args(["--fingerprint", &gpg.fingerprint]);
+        command.arg("--public-key").arg(gpg.public());
+        command.arg("--release").arg(from).arg("--out").arg(out);
+        command
+    };
+
+    let archives = |platform: usize| {
+        let entries = fs::read_dir(&dirs[platform]).unwrap();
+        let paths = entries.map(|e| e.unwrap().path());
+        let paths = paths.filter(|p| p.extension().is_some_and(|e| e == "zst"));
+        let names = paths.map(|p| Digest::of(&fs::read(p).unwrap()).hex().to_string());
+        names.collect::<BTreeSet<_>>()
+    };
+    for (i, platform) in PLATFORMS.iter().enumerate() {
+        let out = small.path(&format!("only{i}.tar"));
+        run(&mut extract(&file, platform, &gpg, &out));
+        let again = small.path(&format!("again{i}.tar"));
+        run(&mut extract(&layout, platform, &gpg, &again));
+        assert_eq!(fs::read(&out).unwrap(), fs::read(&again).unwrap());
+
+        let one = small.path(&format!("only{i}"));
+        tar::Archive::new(fs::File::open(&out).unwrap())
+            .unpack(&one)
+            .unwrap();
+        let blobs = contents(&one.join("blobs/sha256"));
+        let has = |name: &String| blobs.contains_key(Path::new(name));
+        assert!(archives(i).iter().all(has));
+        assert!(!archives(1 - i).difference(&archives(i)).any(has));
+        // Tools for registries copy it, so everything that it names has to be there, and nothing else.
+        let mut named = BTreeSet::new();
+        let mut pending = vec![one.join("index.json")];
+        while let Some(path) = pending.pop() {
+            let list: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+            let lists = ["manifests", "layers"]
+                .iter()
+                .map(|key| (*key, &list[*key]));
+            for (key, entry) in
+                lists.flat_map(|(k, l)| l.as_array().into_iter().flatten().map(move |e| (k, e)))
+            {
+                let digest = entry["digest"].as_str().unwrap().replace("sha256:", "");
+                if key == "manifests" {
+                    pending.push(one.join("blobs/sha256").join(&digest));
+                }
+                named.insert(digest);
+            }
+            if let Some(config) = list["config"]["digest"].as_str() {
+                named.insert(config.replace("sha256:", ""));
+            }
+        }
+        let names = blobs.keys().map(|p| p.to_str().unwrap().to_owned());
+        assert_eq!(names.collect::<BTreeSet<_>>(), named);
+
+        let signed = |path: &Path| Layout::open(path).unwrap().signed_document(None).unwrap();
+        assert_eq!(signed(&out), signed(&layout));
+        refused(&mut extract(&file, platform, &gpg, &out), "exists already");
+    }
+
+    let out = small.path("out.tar");
+    refused(
+        &mut extract(&file, "linux/arm64", &gpg, &out),
+        "nothing for linux/arm64",
+    );
+    refused(
+        &mut extract(&file, PLATFORMS[0], &Gpg::new(), &out),
+        "clients would refuse this release",
+    );
+    // Only for the platform that has it.
+    let only = archives(0).difference(&archives(1)).next().unwrap().clone();
+    fs::write(layout.join("blobs/sha256").join(only), "damaged").unwrap();
+    refused(
+        &mut extract(&layout, PLATFORMS[0], &gpg, &out),
+        "is damaged",
+    );
+    run(&mut extract(&layout, PLATFORMS[1], &gpg, &out));
+    small.is_tidy();
 }
 
 /// gpg takes a subkey if there is one, and clients only take the primary key.

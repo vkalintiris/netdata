@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Builds nd-manager for one processor, and its packages.
+# Builds nd-manager for one processor, its packages, and the archive for systems without packages.
 #
 # usage: make-manager.sh ARCH VERSION MODE KEYS OUT
 #   ARCH     as uname -m prints it. The builder image decides it, so this machine must be able to run such programs
 #   VERSION  of the release that it belongs to
 #   MODE     'release', or 'trial' for an nd-manager that trusts only the key in KEYS
 #   KEYS     a directory of the job that signs. Not used for a release, whose nd-manager trusts the key in its source
-#   OUT      a new directory. It gets 'nd-manager', 'deb' and 'rpm'
+#   OUT      a new directory. It gets 'nd-manager', 'deb', 'rpm' and 'archive'
 
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"

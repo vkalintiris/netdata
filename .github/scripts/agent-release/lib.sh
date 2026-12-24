@@ -38,6 +38,17 @@ channel_of() { # VERSION
   if [[ $1 == *-nightly ]]; then echo nightly; else echo stable; fi
 }
 
+# What a release calls the processor that uname -m prints.
+platform_of() { # ARCH
+  case $1 in
+    x86_64) echo linux/amd64 ;;
+    aarch64) echo linux/arm64 ;;
+    armv7l) echo linux/arm/v7 ;;
+    armv6l) echo linux/arm/v6 ;;
+    *) fail "there are no releases for the processor '$1'" ;;
+  esac
+}
+
 # KEYS is a directory with 'key.asc' and 'fingerprint': see trusted-key.sh.
 check_signature() { # DOCUMENT SIGNATURE KEYS
   local home fingerprint status

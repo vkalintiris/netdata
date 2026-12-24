@@ -103,6 +103,24 @@ enum Step {
         #[arg(required = true)]
         platforms: Vec<PathBuf>,
     },
+    /// Write a finished release again as an oci-archive with one platform only, for systems without a network
+    Extract {
+        /// The OCI layout that 'finish' wrote, or the oci-archive of it
+        #[arg(long)]
+        release: PathBuf,
+        /// Such as linux/arm/v7
+        #[arg(long, value_parser = |s: &str| Platform::try_from(s.to_owned()))]
+        platform: Platform,
+        /// The armored public key that clients have
+        #[arg(long)]
+        public_key: PathBuf,
+        /// The full fingerprint of that key
+        #[arg(long)]
+        fingerprint: String,
+        /// A new file
+        #[arg(long)]
+        out: PathBuf,
+    },
 }
 
 #[derive(Args)]
@@ -207,5 +225,12 @@ fn run(step: Step) -> Result<(), BuildError> {
                 archive.as_deref(),
             )
         }
+        Step::Extract {
+            release,
+            platform,
+            public_key,
+            fingerprint,
+            out,
+        } => steps::extract(&release, &platform, (&fingerprint, &public_key), &out),
     }
 }

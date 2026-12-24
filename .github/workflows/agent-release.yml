@@ -391,9 +391,13 @@ jobs:
           name: release
           path: ${{ runner.temp }}/release/release.tar
           compression-level: 0
+      - name: Store the files for systems without a registry
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: ${{ runner.temp }}/release/files/
+          compression-level: 0
 
-  # Not here yet: the self-extracting archive for systems without our packages. make-packages.sh will make it from the same
-  # programs.
   manager:
     name: Package for ${{ matrix.arch }}
     needs: [plan, sign]
@@ -432,7 +436,6 @@ jobs:
         if: matrix.arch == 'x86_64' # prepare-image.sh gets the earlier packages only for this one.
         run: .github/scripts/agent-release/test-manager.sh "${RUNNER_TEMP}/test-manager" debian:13 almalinux:9
 
-  # Not here yet: the archive, on a system without our packages.
   try:
     name: Try on ${{ matrix.image }}
     needs: [plan, finish, manager]
@@ -452,7 +455,7 @@ jobs:
       - name: Get the release, its packages and the key of this run
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: '{release,packages-x86_64,signature}'
+          pattern: '{release,release-files,packages-x86_64,signature}'
           path: parts
       - name: Get the key that nd-manager trusts
         if: needs.plan.outputs.mode == 'release'
@@ -474,7 +477,8 @@ jobs:
         env:
           KEYS: ${{ needs.plan.outputs.mode == 'release' && 'keys' || 'parts/signature' }}
         run: >-
-          .github/scripts/agent-release/try.sh parts/release/release.tar parts/packages-x86_64 "${KEYS}" try parts/previous
+          .github/scripts/agent-release/try.sh parts/release/release.tar parts/release-files parts/packages-x86_64
+          "${KEYS}" try parts/previous
 
   publish:
     name: Publish the release
@@ -533,7 +537,9 @@ jobs:
       - name: Install it from there
         run: .github/scripts/agent-release/read-back-client.sh parts/release/release.tar "${REGISTRY}" parts/packages-x86_64
 
-  # Not here yet: the archive, with Manifest and Manifest.sig.
+  # The archive and the files with the release go to the other downloads of a version, which prepare-artifacts.sh collects and
+  # signs. It takes everything away that it did not put there, so nothing else can publish them. Not here yet: build.yml has
+  # to wait for this workflow, and to hand it the files.
   packages:
     name: Publish the packages
     needs: [plan, publish]

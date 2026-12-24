@@ -5,7 +5,8 @@
 //! 1. [`archive`] turns the tree of one platform into archives, where it was built;
 //! 2. [`combine`] writes the release document for the archives of all platforms;
 //! 3. a detached signature of that document is made where the key is: `gpg --detach-sign`;
-//! 4. [`finish`] checks the signature, writes the OCI layout, and reads all of it back as a client does.
+//! 4. [`finish`] checks the signature, writes the OCI layout, and reads all of it back as a client does;
+//! 5. [`extract`] writes the same for one platform, which is what a system without a network needs.
 //!
 //! The document may change on its way to the key too, and nothing after the signature could undo that. So [`combine`]
 //! reports its digest, for whoever signs to compare before, and [`finish`] asks for it.
@@ -24,7 +25,7 @@ use super::{
 };
 use crate::digest::Digest;
 use crate::document::{Artifact, Component, Document, FORMAT, MAX_SIZE, Platform, TYPE};
-use crate::layout::{Layout, SignedDocument};
+use crate::layout::{Layout, LayoutError, SignedDocument};
 use crate::release::Release;
 use crate::signature::{KeyRing, MAX_SIZE as MAX_SIGNATURE_SIZE};
 use crate::store::{MergeError, Store, merge};
@@ -553,35 +554,116 @@ pub fn finish(
     }
 
     let fill = |layout: &Path| {
-        let mut builder = Builder::new(layout)?;
-        for (name, component) in components {
-            for (platform, artifact) in &component.platforms {
+        write_layout(
+            layout,
+            &release,
+            &signed,
+            None,
+            |name, platform, artifact| {
                 let Some(build) = builds.get(platform) else {
                     return refuse(format!("the archives of {platform} are missing"));
                 };
-                let data = read_archive(build.dir, name, artifact)?;
-                builder.archive(
-                    name,
-                    platform,
-                    &data,
-                    artifact.unpacked_size,
-                    artifact.entries,
-                )?;
-            }
-        }
-        builder.finish(release.document(), |data| {
-            if data != signed.document {
-                return Err(BuildError::Sign(
-                    "the document was written by another version of this program, combine again"
-                        .into(),
-                ));
-            }
-            Ok(signed.signature.clone())
-        })
+                read_archive(build.dir, name, artifact)
+            },
+        )
     };
     let scratch = with_suffix(out, ".check");
-    let check = |layout: &Path| read_back(layout, &keys, manager, &scratch);
+    let check = |layout: &Path| read_back(layout, &keys, manager, None, &scratch);
     place_layout(out, archive, fill, check)
+}
+
+/// Writes a finished release again as one file, with the archives of one platform only. It is a complete layout, because
+/// only its index is another one, and nobody signs that: clients go by the document.
+pub fn extract(
+    from: &Path,
+    platform: &Platform,
+    (fingerprint, public): (&str, &Path),
+    out: &Path,
+) -> Result<()> {
+    let public = read(public, MAX_SIZE)?;
+    let keys = KeyRing::new(&[(fingerprint, &String::from_utf8_lossy(&public))])
+        .map_err(|e| BuildError::Refused(e.to_string()))?;
+    let error = |e: LayoutError| BuildError::Refused(format!("{}: {e}", from.display()));
+    let source = Layout::open(from).map_err(error)?;
+    let signed = source.signed_document(None).map_err(error)?;
+    let manager = parse_document(&signed.document)?.minimum_manager;
+    let release = verify(signed.clone(), &keys, manager)?;
+    let components = &release.document().components;
+    if !components
+        .values()
+        .any(|c| c.platforms.contains_key(platform))
+    {
+        return refuse(format!(
+            "{}: the release has nothing for {platform}",
+            from.display()
+        ));
+    }
+
+    vacant(out)?;
+    let layout = with_suffix(out, ".layout");
+    with_scratch(&layout, || {
+        write_layout(
+            &layout,
+            &release,
+            &signed,
+            Some(platform),
+            |name, _, artifact| {
+                let mut data = Vec::new();
+                source
+                    .blob(&artifact.digest)
+                    .map_err(error)?
+                    .take(artifact.size + 1)
+                    .read_to_end(&mut data)
+                    .map_err(at(from))?;
+                if data.len() as u64 != artifact.size || Digest::of(&data) != artifact.digest {
+                    return refuse(format!(
+                        "{}: the archive of {name} is damaged",
+                        from.display()
+                    ));
+                }
+                Ok(data)
+            },
+        )?;
+        place(out, |file| {
+            export(&layout, file)?;
+            let scratch = with_suffix(out, ".check");
+            read_back(file, &keys, manager, Some(platform), &scratch)
+        })
+    })
+}
+
+/// Fills a new layout with a signed release, for all platforms or only for one.
+fn write_layout(
+    layout: &Path,
+    release: &Release,
+    signed: &SignedDocument,
+    only: Option<&Platform>,
+    archive: impl Fn(&str, &Platform, &Artifact) -> Result<Vec<u8>>,
+) -> Result<()> {
+    let mut builder = Builder::new(layout)?;
+    for (name, component) in &release.document().components {
+        for (platform, artifact) in &component.platforms {
+            if only.is_some_and(|only| only != platform) {
+                continue;
+            }
+            let data = archive(name, platform, artifact)?;
+            builder.archive(
+                name,
+                platform,
+                &data,
+                artifact.unpacked_size,
+                artifact.entries,
+            )?;
+        }
+    }
+    builder.finish(release.document(), |data| {
+        if data != signed.document {
+            return Err(BuildError::Sign(
+                "the document was written by another version of this program, combine again".into(),
+            ));
+        }
+        Ok(signed.signature.clone())
+    })
 }
 
 /// Makes a layout, and optionally the same as one file. They get their names when both are checked.
@@ -625,8 +707,14 @@ fn verify(signed: SignedDocument, keys: &KeyRing, manager: Version) -> Result<Re
     })
 }
 
-/// Installs all components of every platform from the finished layout.
-fn read_back(layout: &Path, keys: &KeyRing, manager: Version, scratch: &Path) -> Result<()> {
+/// Installs all components of every platform, or of the only one, from the finished layout.
+fn read_back(
+    layout: &Path,
+    keys: &KeyRing,
+    manager: Version,
+    only: Option<&Platform>,
+    scratch: &Path,
+) -> Result<()> {
     let error = |e: &dyn std::error::Error| {
         BuildError::Refused(format!("{} cannot be installed: {e}", layout.display()))
     };
@@ -635,7 +723,10 @@ fn read_back(layout: &Path, keys: &KeyRing, manager: Version, scratch: &Path) ->
     let release = verify(signed, keys, manager)?;
     let document = release.document();
     let components = document.components.iter();
-    let platforms: BTreeSet<&Platform> = components.flat_map(|(_, c)| c.platforms.keys()).collect();
+    let platforms: BTreeSet<&Platform> = components
+        .flat_map(|(_, c)| c.platforms.keys())
+        .filter(|platform| only.is_none_or(|only| only == *platform))
+        .collect();
     for platform in platforms {
         let components = document.components.iter();
         let chosen: BTreeSet<String> = components

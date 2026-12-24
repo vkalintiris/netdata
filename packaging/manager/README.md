@@ -132,6 +132,10 @@ directory above.
 - If no service manager runs, for example in the build of an image, it shows a warning and ends without an error.
 - On a system that has `nd-manager`, it updates the package or the archive. Then it runs `nd-manager update`. If you stopped
   the service, the service stays stopped.
+- `--prepare-offline-install-source DIRECTORY` also downloads `netdata-release-ARCH-VERSION.tar`, which contains the Agent.
+  `--offline-install-source DIRECTORY` compares both files with the list in the directory before it changes the system.
+  Then it installs the archive, and runs `nd-manager update --from` with the release. `nd-manager` verifies the signature
+  of the release. On a system that has the package, kickstart installs only the release.
 - It does not install an earlier version on top of `nd-manager`. Use `--reinstall-clean` for that. This option deletes the
   metrics.
 
