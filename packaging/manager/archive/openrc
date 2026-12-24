@@ -29,14 +29,39 @@ depend() {
     after bootmisc
 }
 
-# nd-manager goes on alone if its supervisor was killed, and no other can start then. The kernel tells who has its lock.
+# The nd-manager of this service, whether or not OpenRC knows it.
+manager_pid() {
+    local inode="" own="" path=""
+    case "${command_args}" in
+        run\ *)
+            # The kernel tells who has its lock.
+            inode=$(stat -c %i /run/netdata-manager/lock 2> /dev/null) || return 0
+            awk -v end=":${inode}" '$2 == "POSIX" && substr($6, length($6) - length(end) + 1) == end { print $5; exit }' /proc/locks
+            ;;
+        *)
+            # That of an installation from source takes no lock, but it has a path of its own. A container can have the same.
+            own=$(readlink -f "${command}")
+            for path in /proc/[0-9]*; do
+                case "$(readlink "${path}/exe" 2> /dev/null)" in
+                    "${own}" | "${own} (deleted)") ;;
+                    *) continue ;;
+                esac
+                [ "$(readlink "${path}/ns/pid")" = "$(readlink /proc/self/ns/pid)" ] || continue
+                echo "${path#/proc/}"
+                return
+            done
+            ;;
+    esac
+}
+
+# nd-manager goes on alone if its supervisor was killed, and a second one would be in its way.
 end_orphan() {
-    local inode="" pid="" waited=0
-    inode=$(stat -c %i /run/netdata-manager/lock 2> /dev/null) || return 0
+    local pid="" told="" waited=0
     while [ ${waited} -lt 185 ]; do
-        pid=$(awk -v end=":${inode}" '$2 == "POSIX" && substr($6, length($6) - length(end) + 1) == end { print $5; exit }' /proc/locks)
+        pid=$(manager_pid)
         [ "$(cat "/proc/${pid:-none}/comm" 2> /dev/null)" = nd-manager ] || return 0
-        [ ${waited} -ne 0 ] || kill -TERM "${pid}"
+        [ "${pid}" = "${told}" ] || kill -TERM "${pid}"
+        told=${pid}
         [ ${waited} -ne 180 ] || kill -KILL "${pid}"
         waited=$((waited + 1))
         sleep 1
