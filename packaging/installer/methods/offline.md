@@ -74,6 +74,9 @@ architecture, add its name:
 sh /tmp/netdata-kickstart.sh --release-channel stable --offline-architecture x86_64 --prepare-offline-install-source ./netdata-offline
 ```
 
+Version 3 is not available for `armv6l`. For these systems, use `--offline-architecture armv6l` alone, with a directory of its own.
+The script then prepares version 2.
+
 ## Step 2: Transfer to Offline System
 
 Copy the entire `netdata-offline` directory to your offline system using your preferred method (USB drive, secure copy, etc.).

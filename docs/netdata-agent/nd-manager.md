@@ -275,7 +275,7 @@ Your configuration, the identity of the node, the connection to Netdata Cloud an
 
 1. You install version 3, or your package manager does. The package `netdata` replaces all earlier packages of Netdata, also a
    static installation in `/opt/netdata` that is in use.
-2. The Agent of version 2 continues to run. `nd-manager` downloads a release with the same components as before.
+2. With systemd, the Agent of version 2 continues to run. On other systems, it can stop at this time. `nd-manager` downloads a release with the same components as before.
 3. `nd-manager` changes the settings that would stop the new Agent, and starts the new Agent.
 
 To see how that goes, run `nd-manager status` or `journalctl -u netdata-migrate`. The journal shows each change that `nd-manager` made:
@@ -307,7 +307,7 @@ These points can need a change in your scripts, playbooks and images:
 |:----------------|:------------------|
 | The package `netdata` has the Agent, and its version is that of the Agent | The package has `nd-manager`. The Agent can have a newer version. If they must be the same, set `updates: package` |
 | Packages with the names `netdata-plugin-*`, `netdata-ebpf-*`, `netdata-dashboard`, `netdata-ip-intel-data` and `netdata-user` | They end. The package `netdata` replaces them, and to install one of them has no effect. Use [components](#components) |
-| The package `netdata-dem-runtime` | It ends. See [the browser runtime](/packaging/installer/DEM-RUNTIME.md) |
+| The package `netdata-dem-runtime` | It is empty, and you can remove it. See [the browser runtime](/packaging/installer/DEM-RUNTIME.md) |
 | `setcap`, `chown` or `chmod 4750` for a plugin | Remove these steps. `nd-manager` gives the privileges |
 | Paths of plugins and stock configuration | See [the new paths](#paths-that-changed) |
 | After the installation, the Agent is there | The package manager does not wait for the download. The kickstart script waits. To test it, use `sudo netdatacli ping`, or `running.answers` in `nd-manager status --json` |

@@ -31,8 +31,8 @@ as Netdata's nonroot service account. DEM receives no host-policy privileges.
 
 | Installation | Explicit setup | Policy owner |
 |---|---|---|
-| Native DEB/RPM | Install the optional `netdata-dem-runtime` package | Package manager and package hooks |
-| Static or source | Installed `netdata-dem-runtime.sh`, or kickstart with `--install-dem-runtime` | Administrator-run helper |
+| Native DEB/RPM, below version 3 | Install the optional `netdata-dem-runtime` package | Package manager and package hooks |
+| Static or source, and all installations on Linux from version 3 on | Installed `netdata-dem-runtime.sh`, or kickstart with `--install-dem-runtime` | Administrator-run helper |
 | Local rootful Docker | Start a DEM image. Prepare host policy where required for browser jobs. | Host deployment administrator |
 | Protected preload | Prepare the policy before validation/sealing at the preload's final path | Preload/deployment administrator |
 
@@ -47,8 +47,8 @@ unreadable policy state are reported as prerequisites; the helper does not downl
 
 **Version 3 and later on Linux**
 
-From version 3 on, [`nd-manager`](/docs/netdata-agent/nd-manager.md) installs the Agent, and the package `netdata-dem-runtime` ends.
-Use the host helper also on systems with native packages. The paths of the Agent and the helper are:
+From version 3 on, [`nd-manager`](/docs/netdata-agent/nd-manager.md) installs the Agent, and the package `netdata-dem-runtime` is empty. You can
+remove it. Use the host helper, also on systems with native packages. First wait until `nd-manager status` shows that the Agent runs:
 
 ```sh
 sudo /var/lib/netdata-manager/store/current/usr/libexec/netdata/netdata-dem-runtime.sh install \

@@ -116,7 +116,7 @@ together with the package. For all settings, see the
 :::note
 
 The update from version 2 to version 3 keeps your configuration, the identity of the node, its connection to Netdata Cloud, and
-the metrics. The Agent of version 2 runs until the new Agent is downloaded and verified.
+the metrics. With systemd, the Agent of version 2 runs until the new Agent is downloaded and verified.
 
 :::
 

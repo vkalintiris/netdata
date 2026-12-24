@@ -86,6 +86,7 @@ Use these flags to customize your installation.
 |                         | `--install-version`    | Install specific version            |
 | **Auto-Updates**        | `--auto-update`        | Enable updates                      |
 |                         | `--no-updates`         | Disable updates. From version 3 on, the Agent then has the version of the installed package |
+|                         | `--dont-start-it`      | Do not start the Agent (static installations and local builds). From version 3 on, with runit and dinit, the service is also not enabled, and the installer shows the command that enables it |
 | **Synthetic monitoring** | `--install-dem-runtime` | Explicitly install the optional DEM browser runtime |
 | **Netdata Cloud**       | `--claim-token`        | Provide claim token                 |
 |                         | `--claim-rooms`        | Assign node to specific Cloud Rooms |
@@ -114,7 +115,7 @@ sudo sh ./kickstart.sh --install-dem-runtime
 
 For Docker, choose a [DEM image](/packaging/docker/README.md#enable-dem-in-docker) with the runtime included.
 
-From version 3 on, there is no native runtime package, and kickstart uses the host helper for native package installations too.
+From version 3 on, the package `netdata-dem-runtime` is empty, and kickstart uses the host helper for native package installations too.
 
 For native package installations of versions below 3, kickstart installs the optional `netdata-dem-runtime` package using the same package manager and interaction policy as the Agent. Native runtime packages require the named `netdata` service account. Package hooks qualify the runtime and may restart a previously running Agent. If package installation or runtime readiness fails, kickstart reports failure; it does not switch to managed delivery.
 
