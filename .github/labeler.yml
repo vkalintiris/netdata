@@ -106,6 +106,8 @@ collectors/cups:
       - changed-files:
           - any-glob-to-any-file:
               - src/collectors/cups.plugin/**
+              - src/go/plugin/go.d/collector/cups/**
+              - src/go/plugin/go.d/config/go.d/cups.conf
 
 collectors/debugfs:
   - any:
