@@ -1,6 +1,7 @@
 @COMMON@
 # Not in %%pre: if the files cannot be installed, rpm runs no script that could undo it.
 protect_agent
+drop_other_units
 add_users
 
 # The preset of the administrator or of the distribution decides whether the service starts with the system.

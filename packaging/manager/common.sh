@@ -21,12 +21,24 @@ rotation=/etc/logrotate.d/netdata
 
 systemd_runs() { [ -z "${DPKG_ROOT:-}" ] && [ -d /run/systemd/system ]; }
 
+# systemd before 230 does not know '--value'.
+property() { # NAME UNIT
+  systemctl show --property="$1" "$2" 2> /dev/null | sed "s/^$1=//"
+}
+
 runs() { # UNIT. A service that waits for its next start counts too
   systemd_runs || return 1
-  case "$(systemctl show --value --property=ActiveState "$1" 2> /dev/null)" in
+  case "$(property ActiveState "$1")" in
     active | activating | reloading) return 0 ;;
   esac
   return 1
+}
+
+# The user of the Agent could have put something there that never ends.
+recorded_pid() { # FILE
+  pid=
+  if [ -f "$1" ] && [ ! -L "$1" ]; then read -r pid < "$1" || true; fi
+  case "${pid}" in *[!0-9]*) ;; *) echo "${pid}" ;; esac
 }
 
 # Which installation is in use, 'static' or 'other': that of the program that runs as the service, or else the one that the
@@ -35,11 +47,10 @@ used_installation() {
   pids=
   command=
   if systemd_runs; then
-    pids=$(systemctl show --value --property=MainPID netdata.service 2> /dev/null)
-    command=$(systemctl show --value --property=ExecStart netdata.service 2> /dev/null)
+    pids=$(property MainPID netdata.service)
+    command=$(property ExecStart netdata.service)
   else
-    # The user of the Agent could have put something there that never ends.
-    pids=$(for file in /run/netdata/netdata.pid "${static}/var/run/netdata/netdata.pid"; do [ ! -f "${file}" ] || cat "${file}"; done)
+    pids=$(recorded_pid /run/netdata/netdata.pid && recorded_pid "${static}/var/run/netdata/netdata.pid")
     command=$(grep -hv '^ *#' /etc/init.d/netdata /etc/sv/netdata/run /etc/runit/sv/netdata/run /etc/dinit.d/netdata 2> /dev/null)
   fi
   real=$(readlink -f "${static}")
@@ -87,6 +98,13 @@ is_static_found() { case "${found}" in static*) return 0 ;; esac; return 1; }
 # Whether the Agent of a static installation is the one that runs, until its state is copied.
 is_static() { grep -qs '^\(static\|copying\) ' "${before}"; }
 
+starts_static() { # UNIT
+  for unit_file in /etc/systemd/system /usr/lib/systemd/system /lib/systemd/system; do
+    [ ! -f "${unit_file}/$1" ] || ! grep -q "^ExecStart=.*${static}/" "${unit_file}/$1" || return 0
+  done
+  return 1
+}
+
 is_kept() { [ ! -L "${kept}" ] && head -n 1 "${kept}" 2> /dev/null | grep -qxF "${kept_mark}"; }
 
 # The Agent of a static installation goes on over crashes and restarts of the system until its state is copied, so its unit
@@ -106,6 +124,19 @@ keep_unit() {
     # shellcheck disable=SC2015
     { echo "${kept_mark}" && cat "${unit}"; } > "${kept}.new" && mv -f "${kept}.new" "${kept}" || rm -f "${kept}.new"
     break
+  done
+  ! systemd_runs || systemctl daemon-reload || true
+}
+
+# Where /lib is not /usr/lib, systemd looks there first, and static installations put their units there. They would count
+# for ever.
+drop_other_units() {
+  other=/lib/systemd/system
+  [ -d "${other}" ] && [ "$(readlink -f "${other}")" != "$(readlink -f /usr/lib/systemd/system)" ] || return 0
+  # Until its state is copied, its Agent needs one.
+  ! is_static || [ -e "${kept}" ] || [ -L "${kept}" ] || return 0
+  for unit in netdata.service netdata-updater.service; do
+    ! grep -qs "^ExecStart=.*${static}/" "${other}/${unit}" || rm -f "${other}/${unit}"
   done
   ! systemd_runs || systemctl daemon-reload || true
 }
@@ -158,7 +189,7 @@ stop_updates() {
 
 # Without nd-manager, none of this means anything, and an Agent of before could not run with it.
 forget() {
-  rm -f "${before}" "${before}.new"
+  rm -f "${before}" "${before}.new" "${state}/unused-copy"
   for file in "${guard}" "${corrections}"/*zz-nd-manager.conf; do
     [ -e "${file}" ] || continue
     rm -f "${file}"

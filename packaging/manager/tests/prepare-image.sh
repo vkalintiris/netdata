@@ -31,7 +31,8 @@ step() { # IMAGE STEP RESULT
     docker rm "${container}" > /dev/null
     return 1
   fi
-  docker commit -c 'CMD ["/usr/lib/systemd/systemd"]' -c 'STOPSIGNAL SIGRTMIN+3' "${container}" "$3" > /dev/null
+  # Not all systems have it in /usr.
+  docker commit -c 'CMD ["/lib/systemd/systemd"]' -c 'STOPSIGNAL SIGRTMIN+3' "${container}" "$3" > /dev/null
   docker rm "${container}" > /dev/null
   echo "$3"
 }

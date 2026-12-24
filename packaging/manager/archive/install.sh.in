@@ -275,7 +275,7 @@ commit() { # PATH
 }
 
 # The files of the archive before stay in it until they are gone.
-write_list() { # complete | incomplete
+write_list() { # complete | not-restarted | incomplete
   {
     echo "# The files of the archive with nd-manager, for updates and for 'install.sh --remove'" &&
       echo "version ${version}" && echo "arch ${arch}" && echo "state $1" &&
@@ -357,6 +357,48 @@ disable_service() {
   esac
 }
 
+# The supervisor of an earlier service in OpenRC would start the Agent of before again whenever nd-manager stops it. If it
+# is killed, that Agent goes on. Those in containers have a supervisor of their own.
+end_supervisor() {
+  for process in /proc/[0-9]*; do
+    { read -r name < "${process}/comm"; } 2> /dev/null || continue
+    [ "${name}" = supervise-daemo ] && [ "$(readlink "${process}/ns/pid")" = "$(readlink /proc/self/ns/pid)" ] || continue
+    [ "$(tr '\0' '\n' < "${process}/cmdline" | sed -n 2p)" != netdata ] || kill -KILL "${process#/proc/}"
+  done
+}
+
+# That of an installation from source, which nd-manager does not take over. It needs some time to save its database.
+end_agent() {
+  pid=$(recorded_pid /run/netdata/netdata.pid)
+  waited=0
+  while [ -n "${pid}" ] && [ "$(cat "/proc/${pid}/comm" 2> /dev/null)" = netdata ]; do
+    [ ${waited} -ne 0 ] || kill -TERM "${pid}"
+    [ ${waited} -ne 180 ] || kill -KILL "${pid}"
+    [ ${waited} -lt 185 ] || return 1
+    waited=$((waited + 1))
+    sleep 1
+  done
+}
+
+# Whether nd-manager is the service now, so that a new one has to take its place.
+is_running() {
+  case "${manager}" in
+    # It may be the one of before, whose file is gone.
+    systemd)
+      case "$(readlink "/proc/$(property MainPID netdata.service)/exe")" in */nd-manager | */nd-manager' (deleted)') return 0 ;; esac
+      return 1
+      ;;
+    # There is no pid file.
+    runit) pid=$(cat "${live}/netdata/supervise/pid" 2> /dev/null) ;;
+    dinit) pid=$(dinitctl status netdata 2> /dev/null | sed -n 's/.*Process ID: *//p') ;;
+    *)
+      manager_runs
+      return
+      ;;
+  esac
+  [ -n "${pid}" ] && [ "$(cat "/proc/${pid}/comm" 2> /dev/null)" = nd-manager ]
+}
+
 # Starts it, or gives it the new nd-manager. The Agent of a static installation goes on meanwhile where that is possible:
 # nd-manager waits for it. Not for systemd.
 start_service() {
@@ -366,6 +408,8 @@ start_service() {
         [ -z "${changed}" ] || rc-service netdata restart
       else
         # OpenRC takes the Agent of before for this service.
+        end_supervisor
+        is_static || end_agent || return
         rc-service --quiet netdata zap
         rc-service netdata start
       fi
@@ -443,8 +487,12 @@ change_systemd() {
 # Commands
 
 lock() {
-  ! has flock || { exec 9> /run/netdata-manager-install.lock && flock -n 9; } ||
-    fail "another process installs or removes nd-manager now"
+  has flock || return 0
+  exec 9> /run/netdata-manager-install.lock || exit 1
+  # Some shells do not hand down what 'exec' has opened, unless it gets another number.
+  problem=$(flock -n 8 2>&1 8>&9) && return
+  [ -z "${problem}" ] || fail "cannot lock /run/netdata-manager-install.lock: ${problem}"
+  fail "another process installs or removes nd-manager now"
 }
 
 install() {
@@ -465,7 +513,9 @@ install() {
 
   changed=
   was_complete=
-  [ "$(field "${list}" state)" != complete ] || [ ! -e "${program}" ] || was_complete=1
+  case "$(field "${list}" state)" in complete | not-restarted) [ ! -e "${program}" ] || was_complete=1 ;; esac
+  # The nd-manager of before may still run.
+  [ "$(field "${list}" state)" != not-restarted ] || changed=1
   is_stopped=
   [ -z "${was_complete}" ] || changing || ! is_service_stopped || is_stopped=1
   # An interrupted run may have replaced files and restarted nothing.
@@ -480,7 +530,7 @@ install() {
   fi
   if [ -e "${program}.new" ] && ! "${program}.new" help > /dev/null; then
     unstage
-    refuse "nd-manager cannot run on this system. Nothing was changed"
+    refuse "nd-manager cannot run on this system, so it was not installed"
   fi
   # From here on, ending early only makes more work for the next run. A handler, because children inherit 'ignore'.
   trap ':' HUP INT TERM
@@ -496,10 +546,11 @@ install() {
   flush
   protect_agent
   keep_unit
+  drop_other_units
   keep_service_file
   if [ -e "${rotation}.new" ] && grep -qs "${static}/" "${rotation}"; then
-    # logrotate ignores files with this ending.
-    mv -f "${rotation}" "${rotation}.orig" || true
+    # logrotate ignores files with this ending. It read '.orig' before version 3.19.
+    mv -f "${rotation}" "${rotation}.dpkg-old" || true
   fi
   while read -r _ _ _ path _ <&3; do
     commit "${path}" || fail "cannot write ${path}. Run this again"
@@ -526,7 +577,9 @@ install() {
   flush
   start || fail "nd-manager ${version} is installed, but its service does not start"
   # Last, so that the next run starts what this one could not.
-  { write_list complete && commit "${list}" && flush; } || say "cannot write ${list}"
+  result=complete
+  [ -z "${is_quiet}" ] || [ -z "${changed}" ] || changing || ! is_running || result=not-restarted
+  { write_list "${result}" && commit "${list}" && flush; } || say "cannot write ${list}"
   tell_result
 }
 
@@ -615,6 +668,9 @@ remove() {
     start || say "cannot start the Agent in ${static}"
   elif [ "${manager}" != systemd ] && [ -n "${goes_back}" ]; then
     say "nothing starts the Agent in ${static} now, because it had no service. To start it: ${static}/bin/netdata"
+  fi
+  if [ -n "${goes_back}" ] && [ ! -e "${rotation}" ] && grep -qs "${static}/" "${rotation}.dpkg-old"; then
+    mv "${rotation}.dpkg-old" "${rotation}" || true
   fi
   forget
   ! systemd_runs || systemctl daemon-reload || true

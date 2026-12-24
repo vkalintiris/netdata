@@ -61,13 +61,21 @@ metrics, and identity to `/etc/netdata`, `/var/lib/netdata`, `/var/cache/netdata
 2. `nd-manager migrate` installs a release. While the static Agent runs, it copies the files that nobody changed for an
    hour.
 3. It stops the static Agent, and copies the other files. Then it removes the kept unit, and starts the new Agent.
-4. If a step fails, or if the new service does not start, the static Agent starts again. The next try is an hour later, and
+4. If a step fails, or if the new service does not start, the static Agent starts again, also after a loss of power. This
+   is not possible any more after an Agent has started with the copy. The next try is an hour later, and
    after that one a day later, because the host has no Agent during each try. `nd-manager migrate` tries immediately.
 5. After completion, `nd-manager migrate` does not delete `/opt/netdata`. But it removes the setuid bits, setgid bits, and
    file capabilities of the programs there, because these programs do not get updates. If your configuration has paths in
-   `/opt/netdata`, the journal tells you to look at them before you delete it.
+   `/opt/netdata`, or if a directory of the new installation is a link into it, the journal tells you this. Look at these
+   paths before you delete `/opt/netdata`.
 
-Files that belong to root and have more than one name are not copied. They can be private files from another directory.
+Metrics, logs, and state files that belong to root and have more than one name are not copied. They can be private files
+from another directory. For the same reason, the migration refuses to start in these two cases:
+
+- The identity of the Agent belongs to root and has more than one name.
+- A private `netdata.conf` or `stream.conf` has more than one name, and users other than root can change its directory.
+
+The static Agent then continues to run, and `nd-manager status` tells you what to do.
 
 If you remove the package before the copy is complete, the static Agent and its unit in `/etc/systemd/system` stay.
 Delete this unit if you update the static installation later, because it has priority over the unit of that update.
@@ -88,19 +96,27 @@ The Agent then does not start until the user of the Agent can read the file. `nd
 During an upgrade, `nd-manager migrate` does the same before it stops the earlier Agent. If it cannot change a file, the
 earlier Agent continues to run.
 
+Only the start of the service can do this, because the sandbox of the service does not let it change files in `/etc` later.
+If you replace one of these files, restart the service. Otherwise, the service restarts itself the next time that it must
+start the Agent.
+
 ## Directories that the Agent cannot write
 
 Before each start, `nd-manager` also makes sure that the user of the Agent can write in `/var/lib/netdata`,
 `/var/cache/netdata`, and `/var/log/netdata`. If one of them belongs to root, to `netdata`, or to a user whose directory the
 Agent cannot write, the user of the Agent becomes its owner. The files of the earlier owner in it go along.
 
-The user of the Agent also becomes the owner of the files of root in these directories, for example after you restore a
-backup as root. In `/var/cache/netdata`, this applies to all files. In `/var/lib/netdata` and `/var/log/netdata`, it applies
-to the files directly there and in `registry` and `cloud.d`, but not to other subdirectories. `nd-manager migrate` does it
-once for all files.
+The user of the Agent also becomes the owner of the files in these directories, for example after you restore a backup as
+root, or a backup from another system. In `/var/cache/netdata`, this applies to all files. In `/var/lib/netdata` and
+`/var/log/netdata`, it applies to the files directly there and in `registry` and `cloud.d`, but not to other
+subdirectories. There, `nd-manager migrate` does it once for the files of root.
+
+If `cache`, `lib`, or `log` in `netdata.conf` names another directory, the same applies to that directory. But if users
+other than root can change `netdata.conf` or a directory above it, `nd-manager` does not use these settings.
 
 Links, files with more than one name, and other mounted file systems do not change. `nd-manager` follows a link to such a
-directory only if no user other than root can change the link.
+directory only if no user other than root can change the link. A group of the Agent must not be able to write in the
+directory above.
 
 ## Removal
 

@@ -56,7 +56,7 @@ it or its directory.
 
 ## When the file refuses to install
 
-In these cases, the file changes nothing and ends with exit code 3:
+In these cases, the file installs nothing and ends with exit code 3:
 
 - A package `netdata` is installed (DEB, RPM, `pacman` or `apk`).
 - Root cannot write to a directory that it needs, such as `/usr/sbin`. Use the container image on these systems.
@@ -83,8 +83,11 @@ Without systemd, the log is `/var/log/netdata-manager.log`.
 ## Static installations
 
 The file takes over a static installation in `/opt/netdata`, as the package does. The static Agent continues to run until
-`nd-manager` has downloaded a release. If it had no service, `nd-manager` starts with the system from now on. With runit and dinit it restarts once before that. With systemd,
-`netdata-migrate.service` does this work. Without systemd, the service does it.
+`nd-manager` has downloaded a release. If it had no service, `nd-manager` starts with the system from now on. With runit and dinit it restarts once before that.
+With systemd, `netdata-migrate.service` does this work. Without systemd, the service does it.
+
+An Agent that you built from source is not taken over. Without systemd, the file stops it, and `nd-manager` starts the new
+Agent when it has downloaded a release.
 
 If you remove `nd-manager` before this is complete, the static Agent and its service file come back.
 If the static Agent had no service, it stops, and the output shows the command that starts it.

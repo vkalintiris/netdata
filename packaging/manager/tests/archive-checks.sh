@@ -100,10 +100,10 @@ refused() { # EXPECTED_STATUS WORDS COMMAND...
   nothing_changed "nothing was changed"
 }
 
-installed_right() { # VERSION
+installed_right() { # VERSION [STATE]
   local kind mode sum path wrong=
   same "the version" "$1" "$(version_of netdata)"
-  same "it is complete" "complete" "$(sed -n 's/^state //p' "${list}")"
+  same "the state of the list" "${2:-complete}" "$(sed -n 's/^state //p' "${list}")"
   while read -r kind mode sum path; do
     case ${kind} in
       file) [ "$(sha256sum < "${path}" | cut -d ' ' -f 1) 0$(stat -c '%a %u:%g' "${path}")" = "${sum} ${mode} 0:0" ] || wrong="${wrong} ${path}" ;;
@@ -282,9 +282,10 @@ case_update() { # booted systemd other
   echo "file 0644 $(sha256sum < /usr/libexec/netdata/gone | cut -d ' ' -f 1) /usr/libexec/netdata/gone" >> "${list}"
   echo '# mine' >> /etc/logrotate.d/netdata
   with 0 run_archive newer --dont-start-it
-  installed_right 3.0.1
+  installed_right 3.0.1 not-restarted
   same "with --dont-start-it, the old one goes on" "${first}" "$(manager_pid)"
-  rm -rf "${share:?}"/installed
+  with 0 run_archive newer --dont-start-it
+  installed_right 3.0.1 not-restarted
   with 0 run_archive newer
   installed_right 3.0.1
   within 20 is_new_service
@@ -349,6 +350,8 @@ case_refusals() { # booted systemd other
   cp /tmp/files /tmp/unpacked/files
   refused 3 'cannot run on this system' sh /tmp/unpacked/tree/usr/share/netdata-manager/install.sh
   with 1 run_archive new --certificates wrong
+  # It asks about the license, and nobody answers.
+  with 1 timeout 20 sh /packages/new/*.gz.run < /dev/null
   with 1 sh /tests/../packages/new/*.gz.run --accept -- --remove
   same "the static Agent goes on" "${old}" "$(static_pid)"
   check "and can be taken over still" test ! -e /usr/sbin/nd-manager
@@ -452,7 +455,7 @@ case_static() { # booted systemd other
     installed_right 3.0.0
     same "what the migration finds" "static /opt/netdata" "$(grep -v '^#' "${before}")"
     [ -z "${rotated}" ] || check "logrotate has the new file, and the one of before is there" \
-      grep -l /opt/netdata/ /etc/logrotate.d/netdata.orig
+      grep -l /opt/netdata/ /etc/logrotate.d/netdata.dpkg-old
     same "the installation type" kickstart-static "$(. /etc/netdata/.install-type && echo "${INSTALL_TYPE}")"
     within 20 static_alive
     report "the static Agent runs" $?
@@ -482,6 +485,73 @@ case_static() { # booted systemd other
   check "the state stays" test -s /var/lib/netdata/registry/netdata.public.unique.id
 }
 is_new_service_or_unit() { if [ ${init} = systemd ]; then active netdata-migrate.service; else within 20 is_new_service; fi; }
+
+# As before systemd 230, which has no option '--value'.
+use_old_systemctl() {
+  mv /usr/bin/systemctl /usr/bin/systemctl.new
+  cat > /usr/bin/systemctl << 'END'
+#!/bin/sh
+for word in "$@"; do
+  [ "${word}" != --value ] || { echo "systemctl: unrecognized option '--value'" >&2; exit 1; }
+done
+exec /usr/bin/systemctl.new "$@"
+END
+  chmod +x /usr/bin/systemctl
+}
+case_static-lib() { # booted systemd
+  static_service
+  move_static_units
+  with 0 run_archive new
+  within 20 static_alive
+  report "the static Agent runs" $?
+  # The way back needs a unit.
+  remove_it
+  within 20 static_alive
+  report "it runs after the removal" $?
+  check "and starts with the system" starts_with_system
+  with 0 run_archive new
+  static_moves
+  own_units
+  stops_and_starts
+  works
+}
+case_static-old-systemd() { # booted systemd
+  static_service
+  # Without this file, a static installation counts even if nobody can say what runs.
+  touch /opt/netdata/.moved-to-nd-manager
+  use_old_systemctl
+  with 0 run_archive new "${updater_options[@]}"
+  mv /usr/bin/systemctl.new /usr/bin/systemctl
+  same "what the migration finds" "static /opt/netdata" "$(grep -v '^#' "${before}")"
+  static_moves
+}
+
+# OpenRC can have a supervisor for the Agent, which starts it again whenever it ends.
+case_static-supervised() { # booted other
+  local old
+  [ ${init} = openrc ] || not_tested "only OpenRC has it"
+  static_service
+  rc-service netdata stop
+  printf '#!/sbin/openrc-run\ncommand=/opt/netdata/bin/netdata\n' > /etc/init.d/netdata
+  printf 'command_args="-D"\npidfile=/run/supervised.pid\nsupervisor=supervise-daemon\nrespawn_delay=1\n' > /etc/conf.d/netdata
+  rc-service netdata start
+  within 10 static_alive
+  report "the static Agent runs" $?
+  old=$(static_pid)
+  check "with a supervisor" pgrep -f 'supervise-daemon netdata .*/opt/netdata'
+  # The copy has to take longer than the supervisor needs.
+  mkdir -p /opt/netdata/var/cache/netdata/many
+  (cd /opt/netdata/var/cache/netdata/many && seq 40000 | xargs touch)
+  with 0 run_archive new
+  same "the static Agent goes on" "${old}" "$(static_pid)"
+  check "without that supervisor" fails pgrep -f 'supervise-daemon netdata .*/opt/netdata'
+  connect
+  within 150 test ! -e "${before}"
+  report "the migration ends" $? "$(service_log | tail -3)"
+  works
+  sleep 3
+  same "the static Agent stays away" "" "$(static_pid)"
+}
 
 # The static installer does not know each place where OpenRC can be, and then it only starts the Agent.
 case_static-alone() { # booted systemd other
@@ -641,11 +711,13 @@ case_kickstart() { # booted systemd other
 
 # Before its state is copied, the removal returns to the static installation.
 case_static-back() { # booted systemd other
-  local job
+  local job rotated
   static_service
+  rotated=$(cat /etc/logrotate.d/netdata)
   with 0 run_archive new
   within 20 static_alive
   remove_it
+  same "its logs are rotated" "${rotated}" "$(cat /etc/logrotate.d/netdata)"
   same "nothing of the archive is left" "" "$(ls -d /usr/sbin/nd-manager "${share}" "${state}" 2> /dev/null)"
   within 20 static_alive
   report "the static Agent runs" $?
@@ -900,6 +972,32 @@ case_static-disabled() { # booted systemd
   same "it does not start with the system" disabled "$(enabled)"
 }
 # Without a package: its files are replaced.
+# Not taken over. It would use the files and the port of the new one.
+case_source-other() { # booted other
+  local old
+  [ ${init} = openrc ] || not_tested "the others stop what the service of before has started"
+  mkdir -p /run/netdata /var/lib/netdata/registry
+  echo source-id > /var/lib/netdata/registry/netdata.public.unique.id
+  cp "$(command -v bash)" /usr/sbin/netdata
+  mkfifo /tmp/never
+  cat > /etc/init.d/netdata << 'END'
+#!/sbin/openrc-run
+command=/usr/sbin/netdata
+command_args="-c 'read -r _ <> /tmp/never'"
+command_background=yes
+pidfile=/run/netdata/netdata.pid
+END
+  chmod +x /etc/init.d/netdata
+  rc-service netdata start
+  within 10 pgrep -f '^/usr/sbin/netdata -c'
+  old=$(pgrep -f '^/usr/sbin/netdata -c')
+  check "the Agent from source runs" test -n "${old}"
+  sources
+  with 0 run_archive new
+  works
+  same "the Agent from source has ended" "" "$(pgrep -f '^/usr/sbin/netdata -c')"
+  same "its identity stays" source-id "$(cat /var/lib/netdata/registry/netdata.public.unique.id)"
+}
 case_source() { # booted systemd
   cp "$(command -v sleep)" /usr/sbin/netdata
   printf '[Service]\nExecStart=/usr/sbin/netdata 100000\n[Install]\nWantedBy=multi-user.target\n' > /usr/lib/systemd/system/netdata.service

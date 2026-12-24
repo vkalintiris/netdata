@@ -86,9 +86,14 @@ update() {
     # Somebody could show an old list again, which has a signature too.
     say "nd-manager ${installed} is newer than ${version} in ${source}"
     return
-  elif ! is_newer "${version}" "${installed}" && [ "$(field state)" = complete ]; then
-    say "nd-manager ${installed} is up to date"
-    return
+  elif ! is_newer "${version}" "${installed}"; then
+    # Who did not want a restart gets none from here either.
+    case "$(field state)" in
+      complete | not-restarted)
+        say "nd-manager ${installed} is up to date"
+        return
+        ;;
+    esac
   fi
   major=${version#v}
   accept "${major%%.*}" "run the archive of that version yourself"

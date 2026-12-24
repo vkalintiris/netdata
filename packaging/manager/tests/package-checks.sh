@@ -399,6 +399,7 @@ first_release() { # CHANNEL
   same "it can write everywhere" "netdata netdata netdata" \
     "$(stat -L -c %U /var/lib/netdata /var/cache/netdata /var/log/netdata 2>&1 | xargs)"
 }
+has_restarted() { [ "$(property NRestarts)" != 0 ]; }
 case_fresh-release() { # clean deb rpm
   new_system
   offer new
@@ -416,6 +417,31 @@ case_fresh-release() { # clean deb rpm
   same "which its user can read now" "root netdata 640" "$(stat -c '%U %G %a' /etc/netdata/stream.conf)"
   same "and with files of root" "netdata netdata" \
     "$(stat -c %U /var/cache/netdata/dbengine/restored /var/lib/netdata/registry/restored | xargs)"
+
+  # A backup of another system, and a larger disk.
+  printf '[directories]\n    cache = /data/cache\n' > /etc/netdata/netdata.conf
+  mkdir -p /data/cache/dbengine
+  touch /data/cache/dbengine/restored
+  chown 4711:4711 /data/cache/dbengine /var/lib/netdata/registry/restored
+  # Then the user of the Agent can change what is there, but not from inside of the service.
+  chown netdata /etc/netdata/edit-config
+  systemctl restart netdata.service
+  within 60 release_answers
+  report "it starts with the files of another system" $?
+  same "which belong to its user now" "netdata netdata netdata netdata" \
+    "$(stat -c %U /data/cache /data/cache/dbengine /data/cache/dbengine/restored /var/lib/netdata/registry/restored | xargs)"
+  fails nsenter -t "$(cat /opt/t/agent/pid)" -m setpriv --reuid netdata --clear-groups --bounding-set=-all \
+    sh -c 'echo changed >> /etc/netdata/edit-config' 2> /tmp/log
+  report "the Agent changes no settings" $? "$(cat /tmp/log)"
+  check "because of the sandbox" grep -i 'read-only' /tmp/log
+
+  # A tool replaces the settings, and later the Agent has to start again.
+  chown root:root /etc/netdata/stream.conf
+  chmod 0600 /etc/netdata/stream.conf
+  kill -9 "$(cat /opt/t/agent/pid)"
+  within 90 has_restarted && within 60 release_answers
+  report "the service starts again to read them" $? "$(nd-manager status 2>&1 | head -c 600 | tr '\n' ' ')"
+  same "and can" "root netdata 640" "$(stat -c '%U %G %a' /etc/netdata/stream.conf)"
 }
 # With the release of a real Agent.
 case_real-fresh() { # clean
@@ -1029,11 +1055,30 @@ install_static() {
     echo 0-1-2-3 > /opt/netdata/var/lib/netdata/registry/netdata.public.unique.id
     echo metrics > /opt/netdata/var/cache/netdata/marker
     printf '[directories]\n    cache = /opt/netdata/var/cache/netdata\n' > /opt/netdata/etc/netdata/netdata.conf
-    printf '[Service]\nExecStart=/opt/netdata/bin/netdata\nRestart=on-failure\n[Install]\nWantedBy=multi-user.target\n' > /usr/lib/systemd/system/netdata.service
+    printf '[Service]\nExecStart=/opt/netdata/bin/netdata\nRestart=on-failure\n[Install]\nWantedBy=multi-user.target\n' > "$(static_units)/netdata.service"
     printf '/opt/netdata/var/log/netdata/*.log {\n  daily\n}\n' > /etc/logrotate.d/netdata
     systemctl daemon-reload
     systemctl enable --now netdata.service 2> /dev/null
   fi
+}
+# Where its installer puts them.
+static_units() { if [ -d /usr/lib/systemd/system ]; then echo /usr/lib/systemd/system; else echo /lib/systemd/system; fi; }
+# Where /lib is not /usr/lib, systemd looks there first. Both the package and the archive have it.
+has_units_in_lib() { [ "$(readlink -f /lib/systemd/system)" != "$(readlink -f /usr/lib/systemd/system)" ]; }
+move_static_units() {
+  has_units_in_lib || not_tested "/lib is /usr/lib here"
+  if [ -e /usr/lib/systemd/system/netdata.service ]; then
+    mv /usr/lib/systemd/system/netdata.service /lib/systemd/system/
+    systemctl daemon-reload
+    systemctl reenable --quiet netdata.service
+  fi
+  printf '[Service]\nType=oneshot\nExecStart=/opt/netdata/usr/libexec/netdata/netdata-updater.sh\n' > /lib/systemd/system/netdata-updater.service
+  systemctl daemon-reload
+  same "the unit of the static installation" /lib/systemd/system/netdata.service "$(property FragmentPath)"
+}
+own_units() {
+  same "the unit is that of nd-manager" /usr/lib/systemd/system/netdata.service "$(property FragmentPath)"
+  same "and so is that of the daily job" /usr/lib/systemd/system/netdata-updater.service "$(property FragmentPath netdata-updater.service)"
 }
 static_runs() { active && pgrep -f '^/opt/netdata/bin/srv/netdata' > /dev/null && [ "$(program)" = netdata ]; }
 # What the package leaves until the state is copied: the earlier Agent, with a unit that a restart of the system starts.
@@ -1144,6 +1189,85 @@ case_static-new-fails() { # clean deb rpm
   same "what is off stays off" "disabled inactive" "$(enabled) $(property ActiveState)"
   moved 0-1-2-3
 }
+# The system ends in the middle of the first start of the new service, which does not work.
+case_static-restart() { # clean deb rpm
+  if [ ! -e /var/tmp/restarted ]; then
+    install_static
+    offer new
+    get install
+    use_drop_in flaky 'ExecStartPre=/bin/sh -c "! systemctl show -p FragmentPath netdata.service | grep -q =/etc/ || exit 0; test -e /var/tmp/restarted || sleep 60; test -e /var/tmp/works"'
+    connect
+    within 90 grep -q '^copied' "${before}"
+    report "the state is copied" $?
+    within 20 test ! -e /etc/systemd/system/netdata.service
+    report "the unit is that of the package" $?
+    touch /var/tmp/restarted
+    [ "${failed}" -ne 0 ] || exit 75
+    return
+  fi
+  connect
+  within 90 static_runs
+  static_goes_on enabled
+  same "with its own state" "0-1-2-3" "$(static_id)"
+  touch /var/tmp/works
+  systemctl restart netdata-migrate.service
+  complete_migration enabled
+  moved 0-1-2-3
+  check "nothing is left" test ! -e "${state}/unused-copy"
+}
+# A backup with 'cp -al' gives each file a second name.
+case_static-names() { # clean deb rpm
+  local old stream=/opt/netdata/etc/netdata/stream.conf identity=/opt/netdata/var/lib/netdata/registry/netdata.public.unique.id
+  install_static
+  getent group netdata > /dev/null || groupadd --system netdata
+  printf '[stream]\n    api key = x\n' > ${stream}
+  chown root:netdata ${stream}
+  chmod 0640 ${stream}
+  cp -al /opt/netdata/etc /opt/backup
+  ln ${identity} /opt/identity
+  old=$(pid)
+  offer new
+  get install
+  connect
+  within 60 inactive netdata-migrate.service
+  same "an identity of root with two names is refused" 3 "$(property ExecMainStatus netdata-migrate.service)"
+  check "status says what to do" grep "cp -p '${identity}'" <(nd-manager status)
+  same "before anything stops" "${old}" "$(pid)"
+  static_goes_on enabled
+
+  rm /opt/identity
+  chown netdata /opt/netdata/etc/netdata
+  systemctl restart netdata-migrate.service
+  within 60 inactive netdata-migrate.service
+  check "and so are settings, where others can have put them" grep "cp -p '${stream}'" <(nd-manager status)
+  same "again before anything stops" "${old}" "$(pid)"
+
+  chown root /opt/netdata/etc/netdata
+  systemctl restart netdata-migrate.service
+  complete_migration enabled
+  moved 0-1-2-3
+  check "the settings are there" cmp ${stream} /etc/netdata/stream.conf
+}
+# An administrator has made one directory of both.
+case_static-same() { # clean deb rpm
+  install_static
+  ln -s /opt/netdata/var/cache/netdata /var/cache/netdata
+  offer new
+  get install
+  complete_migration enabled
+  same "the metrics" metrics "$(cat /var/cache/netdata/marker)"
+  journalctl -o cat -u netdata-migrate.service > /tmp/log
+  check "the log says what is still in use" grep '^.*/var/cache/netdata is a link into /opt/netdata' /tmp/log
+  check "and does not say to delete it" fails grep 'rm -rf /opt/netdata' /tmp/log
+}
+case_static-lib() { # clean deb
+  install_static
+  move_static_units
+  offer new
+  get install
+  complete_migration enabled
+  own_units
+}
 tried_in_vain() { journalctl -o cat -u netdata-migrate.service | grep -q 'the new service does not start'; }
 
 # Back to the static installation, as nd-manager says, and there again.
@@ -1167,6 +1291,19 @@ case_static-back() { # clean deb rpm
   complete_migration enabled
   same "the state is the last one" "0-1-2-3 later" \
     "$(cat /var/lib/netdata/registry/netdata.public.unique.id /var/cache/netdata/marker | xargs)"
+  [ ${format} = deb ] || return 0
+
+  # Who has returned cleans up at some time.
+  get remove
+  cp /tmp/static.service /usr/lib/systemd/system/netdata.service
+  systemctl daemon-reload
+  systemctl enable --now netdata.service 2> /dev/null
+  with 0 dpkg --purge netdata
+  systemctl daemon-reload
+  within 20 static_runs
+  report "a purge leaves the static Agent alone" $?
+  same "with its start" enabled "$(enabled)"
+  same "no records are left" "" "$(find /var/lib/systemd/deb-systemd-helper-* -name 'netdata*' 2> /dev/null)"
 }
 
 # In the middle, the package goes, or gets an update, or the updater of the static installation comes.

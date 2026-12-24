@@ -62,6 +62,8 @@ case "$1" in
       rm -f /var/lib/dpkg/info/netdata-core.postrm
     fi
 
+    # Not in preinst: if the installation is given up, dpkg puts back only what it has replaced.
+    drop_other_units
     install_init_script || true
     with_systemd "$2" || true
     ;;

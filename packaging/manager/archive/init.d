@@ -66,7 +66,7 @@ start() {
   running
 }
 
-end() { # PIDFILE NAME: it may need some time to save its database
+end_process() { # PIDFILE NAME: it may need some time to save its database
   pid=$(process "$1" "$2") || return 0
   kill -TERM "${pid}" 2> /dev/null
   waited=0
@@ -78,10 +78,11 @@ end() { # PIDFILE NAME: it may need some time to save its database
   done
 }
 
-stop() {
-  end "${pidfile}" nd-manager || return
+# In some shells, 'stop' and 'end' have a meaning already.
+stop_all() {
+  end_process "${pidfile}" nd-manager || return
   rm -f "${pidfile}"
-  end "${agent_pidfile}" netdata && end "${static_pidfile}" netdata
+  end_process "${agent_pidfile}" netdata && end_process "${static_pidfile}" netdata
 }
 
 tell() { # WHAT COMMAND
@@ -92,8 +93,8 @@ tell() { # WHAT COMMAND
 
 case "$1" in
   start) tell "Starting Netdata" start ;;
-  stop) tell "Stopping Netdata" stop ;;
-  restart | force-reload) tell "Stopping Netdata" stop && tell "Starting Netdata" start ;;
+  stop) tell "Stopping Netdata" stop_all ;;
+  restart | force-reload) tell "Stopping Netdata" stop_all && tell "Starting Netdata" start ;;
   status)
     if running || running_alone; then
       echo "Netdata is running"

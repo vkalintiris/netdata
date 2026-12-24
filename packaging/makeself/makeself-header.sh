@@ -79,7 +79,8 @@ MS_PrintLicense()
       while true
       do
         MS_Printf "Please type y to accept, n otherwise: "
-        read yn
+        # Without anybody to answer, it would ask for ever.
+        read yn || yn=n
         if test x"\$yn" = xn; then
           keep=n
           eval \$finish; exit 1

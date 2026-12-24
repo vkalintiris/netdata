@@ -7,10 +7,10 @@ dpkg-maintscript-helper rm_conffile /etc/init.d/netdata @OLD_PACKAGES_BELOW@ net
 purge() {
   if [ -x /usr/bin/deb-systemd-helper ]; then
     for unit in netdata.service netdata-updater.timer; do
-      # This would disable the service of a static installation. Only the records go then.
-      if [ "${unit}" = netdata.service ] && is_kept; then
-        rm -f /var/lib/systemd/deb-systemd-helper-enabled/netdata.service.dsh-also \
-          /var/lib/systemd/deb-systemd-helper-enabled/*/netdata.service
+      # This would disable the units of a static installation that has come back. Only the records go then.
+      if starts_static "${unit%.*}.service"; then
+        rm -f "/var/lib/systemd/deb-systemd-helper-enabled/${unit}.dsh-also" \
+          /var/lib/systemd/deb-systemd-helper-enabled/*/"${unit}"
         continue
       fi
       deb-systemd-helper purge "${unit}" > /dev/null
