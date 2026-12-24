@@ -21,6 +21,8 @@ on:
       - .github/data/distros.yml
       - CMakeLists.txt
       - packaging/cmake/**
+      # A test of nd-manager compares both.
+      - packaging/installer/functions.sh
       - packaging/makeself/**
       - packaging/manager/**
       - packaging/oci/**

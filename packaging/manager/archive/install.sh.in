@@ -316,12 +316,18 @@ delete_old_files() {
 # ----------------------------------------------------------------------------------------------------------------------
 # The service
 
+# The name of a process that runs. One that has ended keeps its name until its parent collects it, which the first process of
+# some containers never does.
+name_of() { # PID
+  grep -qs '^State:.Z' "/proc/$1/status" || cat "/proc/$1/comm" 2> /dev/null
+}
+
 # Whether nd-manager is the service, or the one that supervises it. Not for systemd.
 manager_runs() {
   pid=
   { read -r pid < "${pidfile}"; } 2> /dev/null
   case "${pid}" in '' | *[!0-9]*) return 1 ;; esac
-  case "$(cat "/proc/${pid}/comm" 2> /dev/null)" in nd-manager | supervise-daemo*) return 0 ;; esac
+  case "$(name_of "${pid}")" in nd-manager | supervise-daemo*) return 0 ;; esac
   return 1
 }
 
@@ -373,7 +379,7 @@ end_supervisor() {
 end_agent() {
   pid=$(recorded_pid /run/netdata/netdata.pid)
   waited=0
-  while [ -n "${pid}" ] && [ "$(cat "/proc/${pid}/comm" 2> /dev/null)" = netdata ]; do
+  while [ -n "${pid}" ] && [ "$(name_of "${pid}")" = netdata ]; do
     [ ${waited} -ne 0 ] || kill -TERM "${pid}"
     [ ${waited} -ne 180 ] || kill -KILL "${pid}"
     [ ${waited} -lt 185 ] || return 1
@@ -398,7 +404,7 @@ is_running() {
       return
       ;;
   esac
-  [ -n "${pid}" ] && [ "$(cat "/proc/${pid}/comm" 2> /dev/null)" = nd-manager ]
+  [ -n "${pid}" ] && [ "$(name_of "${pid}")" = nd-manager ]
 }
 
 # Starts it, or gives it the new nd-manager. The Agent of a static installation goes on meanwhile where that is possible:

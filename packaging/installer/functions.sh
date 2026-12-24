@@ -796,14 +796,26 @@ run_install_service_script() {
   esac
 }
 
+# Whether an installation has left a service, for any service manager.
+has_service_file() {
+  for file in /etc/systemd/system/netdata.service /usr/lib/systemd/system/netdata.service \
+    /lib/systemd/system/netdata.service /usr/local/lib/systemd/system/netdata.service \
+    /etc/init.d/netdata /etc/dinit.d/netdata /etc/sv/netdata/run /etc/runit/sv/netdata/run; do
+    [ ! -e "${file}" ] || return 0
+  done
+  return 1
+}
+
 install_netdata_service() {
   if [ "${UID}" -eq 0 ]; then
     if [ -x "${NETDATA_PREFIX}/usr/libexec/netdata/install-service.sh" ]; then
       if runs_through_manager; then
-        run_install_service_script --enable-on-start
+        # What ran as a service is enabled or not because somebody wanted that.
+        if [ -n "${service_ran}" ]; then run_install_service_script; else run_install_service_script --enable-on-start; fi
+        [ "${service_status}" -eq 4 ] || return 0
         # The service of an earlier version would start the Agent without nd-manager, and its plugins without privileges.
-        [ "${service_status}" -ne 4 ] || fatal "Cannot install the service of Netdata: see the reason above. ${UNFINISHED_INSTALLATION}" I0024
-        return 0
+        ! has_service_file || fatal "Cannot install the service of Netdata: see the reason above. ${UNFINISHED_INSTALLATION}" I0024
+        return 1
       fi
       run_install_service_script && return 0
     else
@@ -886,6 +898,8 @@ pidisnetdata() {
     if [ -z "$1" ] || [ ! -f "/proc/$1/stat" ]; then
       return 1
     fi
+    # One that has ended keeps its name until its parent collects it, which the first process of some containers never does.
+    ! grep -qs '^State:.Z' "/proc/$1/status" || return 1
     [ "$(cut -d '(' -f 2 "/proc/$1/stat" | cut -d ')' -f 1)" = "netdata" ] && return 0
     return 1
   fi
@@ -1081,11 +1095,20 @@ check_for_manager() {
   fi
   progress "Found Rust toolchain (${rustc_cmd}), nd-manager will be built with it."
 
+  case "${NETDATA_PREFIX}" in
+    '' | /*) ;;
+    *) fatal "The installation directory '${NETDATA_PREFIX}' is a relative path. Use --install-prefix with an absolute path." I0025 ;;
+  esac
   put_right="$(directories_put_right)"
   for path in /usr/sbin /usr/libexec/netdata/plugins.d /usr/lib/netdata/nd-manager; do
     others_can_change "${NETDATA_PREFIX}${path}"
     case $? in
-      0) fatal "Users other than root can change '${changeable}', and with that the programs of Netdata in '${NETDATA_PREFIX}${path}'. nd-manager runs programs with privileges and does not start any from there. Use another --install-prefix, or give '${changeable}' to root and take the write permission from all others." I0021 ;;
+      0)
+        solution="Use another --install-prefix"
+        # /tmp must stay as it is.
+        [ -n "${is_for_all}" ] || solution="${solution}, or give '${changeable}' to root and take the write permission from all others"
+        fatal "Users other than root can change '${changeable}', and with that the programs of Netdata in '${NETDATA_PREFIX}${path}'. nd-manager runs programs with privileges and does not start any from there. ${solution}." I0021
+        ;;
       2) fatal "Cannot find out whether users other than root can change '${changeable}', because 'ls -ldn' or 'readlink' gives no usable answer for it. nd-manager only runs programs that nobody else can change, so nothing was installed." I0021 ;;
     esac
   done
@@ -1099,8 +1122,9 @@ check_for_manager() {
 # Whether users other than root can change what this absolute path leads to: 0 if they can, 1 if not, 2 if nothing tells.
 # nd-manager decides in the same way (trusted_path in src/crates/nd-manager/src/start.rs), but only when it starts. Each part
 # counts before a link is followed, because a link must be in a directory of root's as much as what it leads to. What does
-# not exist yet will belong to root. 'changeable' is the part that decided.
+# not exist yet will belong to root, unless others can make it first. 'changeable' is the part that decided.
 others_can_change() {
+  is_for_all=
   changeable=/
   left="${1}"
   real=
@@ -1108,12 +1132,12 @@ others_can_change() {
   while true; do
     # GNU, BusyBox and FreeBSD agree about this, but not about 'stat'.
     entry="$(LC_ALL=C ls -ldn "${changeable}" 2> /dev/null)" || return 2
-    read -r mode _ owner _ << ENTRY
+    read -r mode _ owner group _ << ENTRY
 ${entry}
 ENTRY
     case "${owner}" in '' | *[!0-9]*) return 2 ;; esac
+    [ "${owner}" -eq 0 ] || return 0
     can_change=
-    [ "${owner}" -eq 0 ] || can_change=1
     case "${mode}" in
       # The mode of a link means nothing. In a sticky directory, others cannot replace what belongs to root.
       l* | d????????[tT]*) ;;
@@ -1122,7 +1146,6 @@ ENTRY
     esac
     case "${mode}" in
       l*)
-        [ -z "${can_change}" ] || return 0
         links=$((links + 1))
         [ ${links} -le 40 ] || return 2
         target="$(readlink "${changeable}")" || return 2
@@ -1147,11 +1170,20 @@ ENTRY
       esac
     done
     changeable="${real}/${part}"
-    [ -e "${changeable}" ] || [ -L "${changeable}" ] || return 1
+    if [ ! -e "${changeable}" ] && [ ! -L "${changeable}" ]; then
+      case "$(LC_ALL=C ls -ldn "${real:-/}" 2> /dev/null)" in
+        d????w???[tT]* | d???????w[tT]*)
+          changeable="${real:-/}"
+          is_for_all=1
+          return 0
+          ;;
+      esac
+      return 1
+    fi
   done
 }
 
-# The directories, without links in their paths, whose owner and mode set_manager_permissions corrects.
+# The directories, without links in their paths, whose mode set_manager_permissions corrects.
 directories_put_right() {
   for dir in $(directories_of_prefix); do
     (cd "${NETDATA_PREFIX}${dir#.}" 2> /dev/null && pwd -P)
@@ -1162,7 +1194,13 @@ directories_put_right() {
   done
 }
 
-is_put_right() {
+# Only root can have put something there so far, although the mode is not right yet.
+is_put_right() { # DIRECTORY, with 'mode' and 'group'
+  [ "${group}" = 0 ] || return 1
+  case "${mode}" in
+    # The last one is an access list.
+    ????????w* | ??????????+*) return 1 ;;
+  esac
   case "
 ${put_right}
 " in
@@ -1247,11 +1285,27 @@ manager_script() {
 
 # Not with 'pidof' or 'ps', because not every system has them, or with these options.
 pids_named() {
-  myns="$(readlink /proc/self/ns/pid 2> /dev/null)"
   for p in /proc/[0-9]*; do
-    # A container has processes of its own.
-    [ "$(cat "${p}/comm" 2> /dev/null)" = "${1}" ] &&
-      [ "$(readlink "${p}/ns/pid" 2> /dev/null)" = "${myns}" ] && echo "${p#/proc/}"
+    [ "$(cat "${p}/comm" 2> /dev/null)" = "${1}" ] || continue
+    state=Z
+    inner=unknown
+    while read -r key value rest; do
+      case "${key}" in
+        State:) state="${value}" ;;
+        NSpid:) inner="${rest}" ;;
+      esac
+    done << STATUS
+$(cat "${p}/status" 2> /dev/null)
+STATUS
+    # It has ended, but its parent has not collected it. The first process of some containers never does.
+    [ "${state}" != Z ] || continue
+    # Linux 4.1 is the first one that says this. In a container, even root cannot always read the link.
+    if [ "${inner}" = unknown ]; then
+      inner="$(readlink "${p}/ns/pid" 2> /dev/null)"
+      [ "${inner}" != "$(readlink /proc/self/ns/pid 2> /dev/null)" ] || inner=
+    fi
+    # Those in containers of this system have a second number.
+    [ -n "${inner}" ] || echo "${p#/proc/}"
   done
 }
 
@@ -1269,6 +1323,10 @@ stop_before_manager() {
   run_install_service_script --cmds-only
   # runit gives up after 7 seconds otherwise.
   export SVWAIT=185
+  service_ran=
+  case "${NETDATA_STOP_CMD}" in
+    dinitctl\ *) ! dinitctl is-started netdata > /dev/null 2>&1 || service_ran=1 ;;
+  esac
 
   if [ -z "$(manager_pids)$(agent_pids)" ]; then
     # The service manager can still count it as started, for example after a crash, or start it again at any time.

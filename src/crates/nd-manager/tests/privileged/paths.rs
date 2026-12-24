@@ -130,6 +130,9 @@ pub fn paths() {
     // The installer makes it as root.
     assert_eq!(asks_installer(&path("mine/new/usr")).0, Some(1));
     assert_eq!(asks_installer(&path("theirs/new/usr")).0, Some(0));
+    // Unless others can be first.
+    let answer = asks_installer(&path("sticky/new/usr"));
+    assert_eq!(answer, (Some(0), path("sticky")));
     fs::remove_dir_all(TOP).unwrap();
     println!(
         "ok   the installer refuses the directories that nd-manager refuses: {} cases",

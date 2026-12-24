@@ -837,6 +837,16 @@ class HostPolicyTests(unittest.TestCase):
         self.assertEqual(self.registrations(), [])
         self.assertEqual([c for c in self.calls('dem.plugin') if c['args'][1] == 'uninstall'], [])
 
+    def test_owner_and_mode_with_each_stat(self):
+        text = HELPER.read_text()
+        function = text[text.index('host_owner_and_mode() {'):text.index('host_root_owned() {')]
+        # GNU and BusyBox have the first, FreeBSD and Chimera Linux the second.
+        for option, form in (('-c', '%u:%a'), ('-f', '%u:%Lp')):
+            with self.subTest(option=option):
+                stat = f'stat() {{ [ "$1 $2" = "{option} {form}" ] || return 1; echo "0:755 $3"; }}\n'
+                result = subprocess.run(['sh', '-c', stat + function + 'host_owner_and_mode /a'], capture_output=True, text=True)
+                self.assertEqual((result.returncode, result.stdout), (0, '0:755 /a\n'), result.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -151,7 +151,8 @@ capabilities. If the files of an earlier installation have them, the installer r
   from crates.io.
 - Only `root` can have write permission for the directories of the installation and for all directories above them. If the
   path contains links, this is also true for the directories that contain the links. The installer stops if other users
-  can change one of these directories.
+  can change one of these directories. Thus, you cannot install below a directory such as `/tmp`.
+- The installation directory must be an absolute path.
 - The Agent cannot run as `root`. If `run as user` in `netdata.conf` is a user with the privileges of `root`, or a user
   that does not exist, the installer stops before the build.
 - You cannot install from source if a Netdata package of version 3 or later is installed. Remove the package first.

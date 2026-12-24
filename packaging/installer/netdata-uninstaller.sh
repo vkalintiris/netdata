@@ -770,6 +770,8 @@ pidisnetdata() {
     if [ -z "$1" ] || [ ! -f "/proc/$1/stat" ]; then
       return 1
     fi
+    # One that has ended keeps its name until its parent collects it, which the first process of some containers never does.
+    ! grep -qs '^State:.Z' "/proc/$1/status" || return 1
     [ "$(cut -d '(' -f 2 "/proc/$1/stat" | cut -d ')' -f 1)" = "netdata" ] && return 0
     return 1
   fi

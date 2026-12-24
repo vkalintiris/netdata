@@ -162,7 +162,10 @@ class PreconditionTests(Shell):
                 ({'link': 'lrwxrwxrwx 1 1000 0'}, 'link/b', 'link'),
                 # The directory of a link counts as much as what the link leads to.
                 ({'theirs': 'drwxr-xr-x 1 1000 0'}, 'theirs/link/b', 'theirs'),
-                ({'theirs': 'drwxr-xr-x 1 1000 0'}, 'up/b', 'theirs')):
+                ({'theirs': 'drwxr-xr-x 1 1000 0'}, 'up/b', 'theirs'),
+                # Others can make it before the installer does.
+                ({'a': 'drwxrwxrwt 1 0 0'}, 'a/new/x', 'a'), ({'a': 'drwxrwx--T 1 0 50'}, 'link/new', 'a'),
+                ({'a': 'drwxr-xr-t 1 0 0'}, 'a/new', None), ({'': 'drwxrwxrwt 1 0 0'}, 'a/new', None)):
             with self.subTest(changed=changed, path=path):
                 result = self.look(changed, f'''others_can_change "{self.root}/{path}"
 case $? in 0) echo "$changeable" ;; 1) ;; *) echo "$changeable?" ;; esac''')
@@ -176,11 +179,18 @@ case $? in 0) echo "$changeable" ;; 1) ;; *) echo "$changeable?" ;; esac''')
             (self.root / name).mkdir(parents=True)
         open_directory, theirs = 'drwxrwxr-x 1 0 0', 'drwxr-xr-x 1 1000 0'
         for changed, prefix, links, expected in (
-                ({'opt/netdata': theirs, 'opt/netdata/usr': open_directory, 'opt/netdata/usr/sbin': theirs,
+                ({'opt/netdata': open_directory, 'opt/netdata/usr': open_directory, 'opt/netdata/usr/sbin': open_directory,
                   'opt/netdata/usr/libexec/netdata/plugins.d': open_directory}, 'opt/netdata', {}, None),
+                # Somebody else can have put a program there already.
+                ({'opt/netdata': theirs}, 'opt/netdata', {}, 'opt/netdata'),
+                ({'opt/netdata/usr/libexec/netdata/plugins.d': theirs}, 'opt/netdata', {},
+                 'opt/netdata/usr/libexec/netdata/plugins.d'),
+                ({'opt/netdata/usr': 'drwxrwxr-x 1 0 50'}, 'opt/netdata', {}, 'opt/netdata/usr'),
+                ({'opt/netdata/usr': 'drwxrwxrwx 1 0 0'}, 'opt/netdata', {}, 'opt/netdata/usr'),
+                ({'opt/netdata/usr': 'drwxrwxr-x+ 1 0 0'}, 'opt/netdata', {}, 'opt/netdata/usr'),
                 ({'opt': open_directory}, 'opt/netdata', {}, 'opt'),
                 # The prefix is on another disk.
-                ({'disk/nd': theirs}, 'link/netdata', {'link/netdata': disk / 'nd'}, None),
+                ({'disk/nd': open_directory}, 'link/netdata', {'link/netdata': disk / 'nd'}, None),
                 ({'disk/theirs': theirs}, 'link/netdata', {'link/netdata': disk / 'theirs/nd'}, 'disk/theirs'),
                 ({'disk/theirs': theirs}, 'opt/netdata', {'opt/netdata/usr/lib': disk / 'theirs/nd'}, 'disk/theirs'),
                 # chown -R does not follow this one.
@@ -199,6 +209,19 @@ case $? in 0) echo "$changeable" ;; 1) ;; *) echo "$changeable?" ;; esac''')
                     self.assertIn(f"fatal I0021: Users other than root can change '{self.root / expected}'", result.stdout)
                 else:
                     self.assertEqual((result.returncode, result.stdout), (0, ''), result.stderr)
+
+    def test_a_directory_for_everybody_stays_as_it_is(self):
+        self.rust('1.95.0')
+        result = self.look({'': 'drwxrwxrwt 1 0 0'}, 'check_for_manager', NETDATA_PREFIX=f'{self.root}/netdata')
+        self.assertIn(f"fatal I0021: Users other than root can change '{self.root}'", result.stdout)
+        self.assertIn('Use another --install-prefix.', result.stdout)
+        self.assertNotIn('take the write permission', result.stdout)
+
+    def test_a_relative_path_is_refused(self):
+        self.rust('1.95.0')
+        for prefix in ('./opt/netdata', 'opt/netdata'):
+            self.assertIn(f"fatal I0025: The installation directory '{prefix}' is a relative path.",
+                          self.check(NETDATA_PREFIX=prefix))
 
     def test_the_agent_needs_a_user_without_privileges(self):
         accounts = '''id() {
@@ -334,7 +357,6 @@ stop_netdata_on_pid() { echo "kill $1"; rm -f "$TEST_STATE/agent" "$TEST_STATE/m
 sleep() { :; }
 run_install_service_script() { [ -z "$TEST_SERVICE" ] || { NETDATA_STOP_CMD="$TEST_SERVICE stop"; }; }
 tell() { echo "quietly: $*" >&3; }
-rc-service() { echo "rc-service $*"; }
 run() { echo "$*"; [ -z "$TEST_WORKS" ] || rm -f "$TEST_STATE/agent" "$TEST_STATE/manager"; }
 '''
         state = self.root / 'state'
@@ -342,7 +364,13 @@ run() { echo "$*"; [ -z "$TEST_WORKS" ] || rm -f "$TEST_STATE/agent" "$TEST_STAT
         state.mkdir()
         for name in env.pop('running', '').split():
             (state / name).write_text('42\n')
-        env = dict(dict(TEST_SERVICE='', TEST_WORKS='1', NETDATA_PREFIX='/opt/netdata'), **env)
+        # Not every shell allows a function with this name.
+        tools = self.root / 'tools'
+        tools.mkdir(exist_ok=True)
+        (tools / 'rc-service').write_text('#!/bin/sh\necho "rc-service $*"\n')
+        (tools / 'rc-service').chmod(0o755)
+        env = dict(dict(TEST_SERVICE='', TEST_WORKS='1', NETDATA_PREFIX='/opt/netdata',
+                        PATH=f'{tools}:{os.environ["PATH"]}'), **env)
         return self.shell(prelude + script, TEST_STATE=str(state), **env)
 
     def test_the_earlier_agent_is_stopped(self):
@@ -371,6 +399,43 @@ run() { echo "$*"; [ -z "$TEST_WORKS" ] || rm -f "$TEST_STATE/agent" "$TEST_STAT
                 found = self.shell(f'pidof() {{ return 1; }}\nps() {{ return 1; }}\n{function}').stdout.split()
                 process.communicate(b'\n')
                 self.assertIn(str(process.pid), found)
+
+    def test_ended_processes_do_not_count(self):
+        # The first process of a container may never collect them. This one does not either, until the end of the test.
+        rename = 'printf "%s" "$1" > /proc/$$/comm; echo; read -r _'
+        for name, function in (('nd-manager', 'manager_pids'), ('netdata', 'agent_pids')):
+            with self.subTest(name=name):
+                process = subprocess.Popen(['sh', '-c', rename, 'sh', name], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+                self.addCleanup(process.communicate)
+                process.stdout.readline()
+                pid_file = self.root / 'pid'
+                pid_file.write_text(f'{process.pid}\n')
+                text = (ROOT / 'packaging/manager/archive/init.d').read_text()
+                script = re.search(r'^process\(\) \{.*?^\}\n', text, re.M | re.S)[0]
+                archive = (ROOT / 'packaging/manager/archive/install.sh.in').read_text()
+                script += re.search(r'^name_of\(\) \{.*?^\}\n', archive, re.M | re.S)[0]
+                script += (f'process "{pid_file}" {name}; [ -z "$(name_of {process.pid})" ] || echo named\n'
+                           f'{function} | grep -x {process.pid}\n! pidisnetdata {process.pid} || echo netdata')
+                found = f'{process.pid}\nnamed\n{process.pid}\n' + ('netdata\n' if name == 'netdata' else '')
+                self.assertEqual(self.shell(script).stdout, found)
+                process.stdin.write(b'\n')
+                process.stdin.flush()
+                os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)
+                self.assertEqual(Path(f'/proc/{process.pid}/comm').read_text(), f'{name}\n')
+                self.assertEqual(self.shell(script).stdout, '')
+
+    def test_processes_of_containers_do_not_count(self):
+        # In a container, root may not read the links of other users.
+        prelude = f'''cat() {{ case "$1" in /proc/{os.getpid()}/comm) echo netdata ;; */comm) ;; *) echo "$TEST_STATUS" ;; esac; }}
+readlink() {{ case "$1" in /proc/self/*) echo own ;; *) echo "$TEST_LINK" ;; esac; }}
+'''
+        running = 'Name:\tnetdata\nState:\tS (sleeping)\n'
+        for status, link, expected in ((running + 'NSpid:\t42', '', True), (running + 'NSpid:\t42\t7', '', False),
+                                       # Before Linux 4.1.
+                                       (running, 'own', True), (running, '', True), (running, 'other', False)):
+            with self.subTest(status=status, link=link):
+                result = self.shell(prelude + 'agent_pids', TEST_STATUS=status, TEST_LINK=link)
+                self.assertEqual(result.stdout, f'{os.getpid()}\n' if expected else '', result.stderr)
 
     def test_the_agent_never_starts_without_nd_manager(self):
         for running, expected in (('', 1), ('agent', 1), ('manager', 1), ('manager agent', 0)):
@@ -401,25 +466,51 @@ run() { echo "$*"; [ -z "$TEST_WORKS" ] || rm -f "$TEST_STATE/agent" "$TEST_STAT
                                        TEST_TRIES=str(tries), NETDATA_START_CMD='sv start netdata')
                 self.assertEqual(result.stdout, f'sv start netdata\n{expected}\n', result.stderr)
 
-    def test_a_service_that_cannot_be_installed_ends_version_3(self):
-        script = self.root / 'usr/libexec/netdata/install-service.sh'
-        script.parent.mkdir(parents=True)
-        # Bash does not let anybody change it.
+    def as_root(self):
+        """The functions for a UID of 0. Bash does not let anybody change it."""
         functions = self.root / 'functions.sh'
         functions.write_text(FUNCTIONS.read_text().replace('"${UID}"', '0'))
-        for version, status, expected in (('v3.0.0', 0, 'done\n'), ('v3.0.0', 2, 'warning'), ('v3.0.0', 4, 'fatal I0024: '),
-                                          ('v2.13.0', 0, 'done\n'), ('v2.13.0', 4, 'warning')):
-            with self.subTest(version=version, status=status):
+        return functions
+
+    def with_service_script(self):
+        script = self.root / 'usr/libexec/netdata/install-service.sh'
+        script.parent.mkdir(parents=True, exist_ok=True)
+        script.touch()
+        script.chmod(0o755)
+        return self.root
+
+    def test_a_service_that_cannot_be_installed_ends_version_3(self):
+        script = self.with_service_script() / 'usr/libexec/netdata/install-service.sh'
+        functions = self.as_root()
+        for version, status, has_file, expected in (
+                ('v3.0.0', 0, True, 'done\n'), ('v3.0.0', 2, True, 'warning'), ('v3.0.0', 4, True, 'fatal I0024: '),
+                # With fakeroot, for example. Nothing starts an earlier Agent.
+                ('v3.0.0', 4, False, 'warning'), ('v2.13.0', 0, True, 'done\n'), ('v2.13.0', 4, True, 'warning')):
+            with self.subTest(version=version, status=status, has_file=has_file):
                 self.version(version)
                 script.write_text(f'#!/bin/sh\necho "$*" > "{self.root}/arguments"\nexit {status}\n')
                 script.chmod(0o755)
-                result = self.shell('install_netdata_service && echo done', functions=functions, NETDATA_PREFIX=str(self.root),
-                                    tmpdir=str(self.root))
+                result = self.shell(f'has_service_file() {{ {str(has_file).lower()}; }}\n'
+                                    'if install_netdata_service; then echo done; else echo without; fi',
+                                    functions=functions, NETDATA_PREFIX=str(self.root), tmpdir=str(self.root))
                 self.assertIn(expected, result.stdout, result.stderr)
-                self.assertEqual('done\n' not in result.stdout, 'fatal' in expected)
+                self.assertEqual('fatal' in result.stdout, 'fatal' in expected)
+                self.assertEqual('without\n' in result.stdout, not has_file)
                 if 'fatal' in expected:
                     self.assertIn('Remove the cause, then run the installer again.', result.stdout)
                 self.assertEqual('--enable-on-start' in (self.root / 'arguments').read_text(), version == 'v3.0.0')
+
+    def test_an_update_does_not_enable_a_service(self):
+        # dinit can run one that is not enabled. If the Agent ran without a service, it gets one.
+        for started, expected in ((True, ''), (False, '--enable-on-start')):
+            with self.subTest(started=started):
+                result = self.commands(f'''run_install_service_script() {{ NETDATA_STOP_CMD="dinitctl stop netdata"; options="$*"; }}
+dinitctl() {{ {str(started).lower()}; }}
+stop_before_manager > /dev/null
+service_status=0
+install_netdata_service
+echo "options: $options"''', functions=self.as_root(), running='agent', NETDATA_PREFIX=str(self.with_service_script()))
+                self.assertEqual(result.stdout, f'options: {expected}\n', result.stderr)
 
     def test_the_installer_says_what_to_do_after_a_failure(self):
         for code in ('I0022', 'I000D'):
@@ -429,7 +520,7 @@ run() { echo "$*"; [ -z "$TEST_WORKS" ] || rm -f "$TEST_STATE/agent" "$TEST_STAT
                 self.assertIn('${UNFINISHED_INSTALLATION}', line)
 
     def test_the_installer_keeps_the_order(self):
-        order = ['  check_for_manager\n', '  check_user_for_manager ', 'if ! run ${cmake} --build', '  set_manager_permissions ||',
+        order = ['  check_for_manager\n', '  check_user_for_manager "${NETDATA_USER}"\n', 'if ! run ${cmake} --build', '  set_manager_permissions ||',
                  '    stop_before_manager ||', 'install_netdata_service ||', '    start_through_manager ||']
         places = [INSTALLER.index(text) for text in order]
         self.assertEqual(places, sorted(places))
@@ -444,6 +535,8 @@ class ServiceScriptTests(Shell):
         self.files = self.root / 'files'
         for name in ('tools', 'run', 'etc', 'files/runit', 'files/dinit'):
             (self.root / name).mkdir(parents=True)
+        # Not that of this system.
+        self.tool('systemctl', 'echo offline')
         (self.files / 'runit/run').write_text('#!/bin/sh\n')
         (self.files / 'dinit/netdata').write_text('type = process\n')
         self.tool('install', f"""[ -z "$TEST_READ_ONLY" ] || exit 1
@@ -570,7 +663,7 @@ netdata_install_manager_services()
                                                 f'Environment=NETDATA_LIB_DIR={prefix}/var/lib/netdata'],
                     'systemd/netdata.service.v235': [f'ExecStart={command}'],
                     'runit/run': [f'exec {command} >> "${{log}}" 2>&1'],
-                    'dinit/netdata': [f'command = {command}'],
+                    'dinit/netdata': [f'command = {command}', 'type = process'],
                     'openrc/init.d/netdata': [
                         f'command={program}', f'command_args="--release {prefix or "/"} --user nd '
                         '${NETDATA_EXTRA_ARGS} -P /run/netdata/netdata.pid -D"'],
@@ -587,6 +680,25 @@ netdata_install_manager_services()
             self.assertTrue(os.access(files / 'initd/init.d/netdata', os.X_OK))
             self.assertEqual((files / 'initd/init.d/netdata').read_text(), (files / 'lsb/init.d/netdata').read_text())
             self.assertTrue((stage / 'usr/lib/netdata/nd-manager/policy.json').is_file())
+
+    def test_openrc_finds_an_nd_manager_without_a_supervisor(self):
+        result, stage = self.build(str(self.root))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        text = (stage / str(self.root)[1:] / self.SYSTEM_FILES / 'openrc/init.d/netdata')
+        text = (text if text.exists() else stage / self.SYSTEM_FILES / 'openrc/init.d/netdata').read_text()
+        program = self.root / 'usr/libexec/netdata/nd-manager'
+        program.parent.mkdir(parents=True)
+        shutil.copy(shutil.which('sleep'), program)
+        process = subprocess.Popen([program, '60'])
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        script = self.root / 'openrc'
+        script.write_text(text)
+        # The installer replaces the file before the service starts again.
+        for change in (lambda: None, program.unlink, lambda: shutil.copy(shutil.which('sleep'), program)):
+            change()
+            result = subprocess.run(['sh', '-c', f'. "{script}"; manager_pid'], capture_output=True, text=True)
+            self.assertEqual(result.stdout, f'{process.pid}\n', result.stderr)
 
     def test_the_unit_allows_what_xenstat_needs(self):
         units = []
