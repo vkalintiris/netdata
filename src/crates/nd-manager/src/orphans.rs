@@ -96,8 +96,14 @@ pub fn is_zombie(pid: u32) -> bool {
     status(pid as libc::pid_t).is_none_or(|s| has_ended(&s))
 }
 
+/// While other threads still write to a disk, a process has not ended, although its first thread has.
 fn has_ended(status: &str) -> bool {
-    field(status, "State").is_some_and(|s| s.starts_with('Z') || s.starts_with('X'))
+    let has_threads = || {
+        let threads = field(status, "Threads").and_then(|count| count.parse().ok());
+        threads.is_some_and(|count: u32| count > 1)
+    };
+    field(status, "State")
+        .is_some_and(|s| s.starts_with('X') || s.starts_with('Z') && !has_threads())
 }
 
 /// Kills every process that runs as this user and has to do with this one: its children, and all that see the same files.
@@ -192,6 +198,20 @@ mod tests {
         child.kill().unwrap();
         child.wait().unwrap();
         assert!(!children().contains(&pid));
+    }
+
+    #[test]
+    fn the_first_thread_is_not_the_process() {
+        for (status, expected) in [
+            ("State:\tS (sleeping)\nThreads:\t1\n", false),
+            ("State:\tZ (zombie)\nThreads:\t1\n", true),
+            ("State:\tZ (zombie)\n", true),
+            ("State:\tX (dead)\nThreads:\t0\n", true),
+            ("State:\tZ (zombie)\nThreads:\t2\n", false),
+            ("State:\tZ (zombie)\nThreads:\t12\n", false),
+        ] {
+            assert_eq!(has_ended(status), expected, "{status}");
+        }
     }
 
     #[test]

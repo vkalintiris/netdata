@@ -11,6 +11,7 @@ use super::trace::KILLED;
 use std::fs::{self, File, Permissions};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt, chown, symlink};
+use std::os::unix::process::CommandExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -468,8 +469,15 @@ fn static_that_root_may_not_look_at() {
     };
     let mut system = as_its_user();
     let registry = Registry::with("r1");
+    // Anybody can take its name.
+    let mut other = std::process::Command::new(sleeper().0);
+    other.arg0(&program).args(sleeper().1.split(' '));
+    let mut other = other.uid(daemon().0).gid(daemon().1).spawn().unwrap();
     nd(&["migrate"]).is(0, &["Stopping the Agent of the static", "complete"]);
     assert!(!system.old_runs());
+    assert!(other.try_wait().unwrap().is_none());
+    other.kill().unwrap();
+    other.wait().unwrap();
     system.is_complete("v2.14.0");
     state_is_here();
     drop((system, registry));

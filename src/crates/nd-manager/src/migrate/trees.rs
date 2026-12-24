@@ -11,6 +11,7 @@ use super::{IDENTITY, STATE, STATIC};
 use crate::commands::Failure;
 use crate::files::{Places, room};
 use crate::launcher::Account;
+use crate::orphans::runs_as;
 use crate::say;
 use crate::service_lock::signal;
 use crate::state::{open_trusted, refuse_own_group};
@@ -398,22 +399,38 @@ pub fn static_agents() -> Vec<libc::pid_t> {
     crate::orphans::all_processes().filter(is_it).collect()
 }
 
+/// If its first thread has ended, only the others can tell. They can still write to a disk.
 fn is_program(pid: libc::pid_t, program: &fs::Metadata) -> bool {
-    match fs::metadata(format!("/proc/{pid}/exe")) {
-        Ok(exe) => (exe.dev(), exe.ino()) == (program.dev(), program.ino()),
-        // In a container without CAP_SYS_PTRACE, root cannot see what other users run. The script of the static installation
-        // starts the program by this name.
+    let runs_it = |thread: &Path| match fs::metadata(thread.join("exe")) {
+        Ok(exe) => Some((exe.dev(), exe.ino()) == (program.dev(), program.ino())),
         Err(e) if e.kind() == ErrorKind::PermissionDenied => {
-            let line = fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
-            let name = line.split(|byte| *byte == 0).next();
-            name == Some(
-                Path::new(STATIC)
-                    .join(PROGRAM)
-                    .as_os_str()
-                    .as_encoded_bytes(),
-            )
+            Some(has_its_name(thread) && has_its_user(pid))
         }
-        Err(_) => false,
+        Err(_) => None,
+    };
+    let process = PathBuf::from(format!("/proc/{pid}"));
+    runs_it(&process).unwrap_or_else(|| {
+        let threads = fs::read_dir(process.join("task")).into_iter().flatten();
+        threads
+            .flatten()
+            .any(|thread| runs_it(&thread.path()) == Some(true))
+    })
+}
+
+/// In a container without CAP_SYS_PTRACE, root cannot see what other users run. The script of the static installation starts
+/// the program by this name.
+fn has_its_name(process: &Path) -> bool {
+    let line = fs::read(process.join("cmdline")).unwrap_or_default();
+    let program = Path::new(STATIC).join(PROGRAM);
+    line.split(|byte| *byte == 0).next() == Some(program.as_os_str().as_encoded_bytes())
+}
+
+/// Anybody can give a process that name, and would then keep the migration from its end. If the directory of the state does
+/// not tell the user, the name is enough: two Agents would be worse.
+fn has_its_user(pid: libc::pid_t) -> bool {
+    match fs::metadata(Path::new(STATIC).join("var/lib/netdata")) {
+        Ok(state) if state.uid() != 0 => runs_as(pid, state.uid()) || runs_as(pid, 0),
+        _ => true,
     }
 }
 
@@ -526,4 +543,58 @@ fn read_identity(path: &Path) -> std::result::Result<Option<Vec<u8>>, String> {
         Ok(Some(data))
     };
     read().map_err(|e: io::Error| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    extern "C" fn wait_for_a_signal(_: *mut libc::c_void) -> *mut libc::c_void {
+        loop {
+            // SAFETY: it has no memory effects.
+            unsafe { libc::pause() };
+        }
+    }
+
+    /// A process whose first thread has ended, as if a slow disk held the other one back after a signal.
+    fn without_its_first_thread() -> libc::pid_t {
+        // SAFETY: the child only calls the C library, and does not return.
+        unsafe {
+            let pid = libc::fork();
+            assert!(pid >= 0);
+            if pid == 0 {
+                let mut thread = std::mem::zeroed();
+                let (attributes, argument) = (std::ptr::null(), std::ptr::null_mut());
+                if libc::pthread_create(&mut thread, attributes, wait_for_a_signal, argument) != 0 {
+                    libc::_exit(1);
+                }
+                libc::syscall(libc::SYS_exit, 0);
+            }
+            pid
+        }
+    }
+
+    #[test]
+    fn it_runs_until_its_last_thread_ends() {
+        let pid = without_its_first_thread();
+        let give_up_at = Instant::now() + Duration::from_secs(20);
+        let status = || fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+        while !status().contains("State:\tZ") {
+            assert!(Instant::now() < give_up_at, "{}", status());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let program = fs::metadata("/proc/self/exe").unwrap();
+        assert!(is_program(pid, &program), "{}", status());
+        assert!(!is_program(pid, &fs::metadata("/").unwrap()));
+        // SAFETY: neither has memory effects, and the process is a child that nobody has collected.
+        unsafe {
+            assert_eq!(libc::kill(pid, libc::SIGKILL), 0);
+            while is_program(pid, &program) {
+                assert!(Instant::now() < give_up_at);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(status().contains("State:\tZ"));
+            assert_eq!(libc::waitpid(pid, std::ptr::null_mut(), 0), pid);
+        }
+    }
 }
