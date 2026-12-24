@@ -281,6 +281,46 @@ mod tests {
         }
     }
 
+    /// A variable that no program may get is dropped without a word, and the plugin then works as if it was not set.
+    #[test]
+    fn every_variable_of_the_agent_is_allowed_or_known() {
+        let not_passed = [
+            // Plugins get it as an argument.
+            "NETDATA_UPDATE_EVERY",
+            // The manager sets these itself, or refuses them because they are paths.
+            "LC_ALL",
+            "NETDATA_HOST_PREFIX",
+            "NETDATA_USER_PLUGINS_DIRS",
+            "PATH",
+            "PYTHONPATH",
+            // No program of the policy reads them.
+            "NETDATA_LISTEN_PORT",
+            "NETDATA_VERSION",
+            "PYTHONUNBUFFERED",
+        ];
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let policy = std::fs::read_to_string(root.join("policy.json")).unwrap();
+        let policy = Policy::from_json(&policy).unwrap();
+        let agent = std::fs::read_to_string(root.join("../../daemon/environment.c")).unwrap();
+        let set: Vec<&str> = agent
+            .split("setenv(\"")
+            .skip(1)
+            .filter_map(|rest| rest.split('"').next())
+            .collect();
+        assert!(set.contains(&"NETDATA_HOSTNAME"), "{set:?}");
+        for name in set {
+            let allowed = policy.caller_env.contains(name)
+                || policy
+                    .programs
+                    .values()
+                    .any(|p| p.caller_env.contains(name));
+            assert!(
+                allowed != not_passed.contains(&name),
+                "the Agent sets {name}: add it to `caller_env` of the programs that read it, or to this list"
+            );
+        }
+    }
+
     #[test]
     fn grants_follow_what_the_system_has() {
         let set = |names: &[&str]| CapSet::from_names(names).unwrap();

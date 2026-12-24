@@ -40,7 +40,7 @@
       "user": "netdata",
       "first_of": [["dac_read_search"], ["dac_override"], []],
       "optional_capabilities": ["sys_ptrace"],
-      "caller_env": ["NETDATA_INTERNALS_MONITORING"],
+      "caller_env": ["NETDATA_APPS_JVM", "NETDATA_INTERNALS_MONITORING"],
       "max_args": 32
     },
     "debugfs.plugin": {
