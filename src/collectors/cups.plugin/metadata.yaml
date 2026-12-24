@@ -11,7 +11,9 @@ modules:
         icon_filename: "cups.png"
       related_resources:
         integrations:
-          list: []
+          list:
+            - plugin_name: go.d.plugin
+              module_name: cups
       info_provided_to_referring_integrations:
         description: ""
       keywords: []
@@ -36,7 +38,7 @@ modules:
       prerequisites:
         list:
           - title: Minimum setup
-            description: "The CUPS server must be installed and running. If you installed `netdata` using a package manager, it is also necessary to install the package `netdata-plugin-cups`. From version 3 on, the Linux packages of Netdata [do not have this plugin](/docs/netdata-agent/nd-manager.md#upgrade-from-version-2)."
+            description: "The CUPS server must be installed and running. If you installed `netdata` using a package manager, it is also necessary to install the package `netdata-plugin-cups`. From version 3 on, the Linux packages of Netdata [do not have this plugin](/docs/netdata-agent/nd-manager.md#upgrade-from-version-2). The collector [CUPS (Go collector)](/src/go/plugin/go.d/collector/cups/integrations/cups_go_collector.md) has the same charts and replaces it."
       configuration:
         file:
           name: "netdata.conf"

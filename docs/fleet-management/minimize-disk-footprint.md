@@ -277,7 +277,7 @@ Save the package manifest and checksum with the image release. Use the [image-co
 | `wmi` | `wmi.plugin` and its configuration, for agentless monitoring of remote Windows hosts over WMI | The device polls Windows hosts. Configure their jobs in `wmi/windows.conf` |
 | `ha` | `ha.plugin` and its configuration, for high availability groups that let several Agents share collection jobs | The device is a member of a high availability group. Configure the group in `ha/group.conf` |
 | `xen` | `xenstat.plugin`, for Xen host and domain resource statistics | The device is a Xen hypervisor host (dom0); this is not a guest-VM collector |
-| `cups` | CUPS printer and print-job metrics | The device operates a CUPS print service and the input package includes this plugin |
+| `cups` | `cups.plugin`, for CUPS printer and print-job metrics | The device operates a CUPS print service and the input package includes this plugin. The `cups` collector of `go` has the same metrics |
 | `ebpf` | The packaged C and Go eBPF plugins for kernel instrumentation | You need their kernel/network/process monitoring and have a supported package, kernel and required privileges |
 | `systemd-units` | The live `systemd-list-units` Function for service and other unit status over D-Bus | You need live service-status inspection and the input package includes this plugin; service metrics are also available from the separate Go systemd collector |
 | `ioping` | The legacy standalone collector, executable, and stock configuration in older packages | Your input package includes the standalone collector and its jobs are not yet in `go.d/ioping.conf` |
