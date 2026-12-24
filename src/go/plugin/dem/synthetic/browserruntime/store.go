@@ -19,6 +19,7 @@ var (
 	ErrUnavailable = errors.New("matching browser runtime is not prepared")
 	ErrPreparing   = errors.New("matching browser runtime is being prepared")
 	ErrAllowance   = errors.New("managed runtime allowance cannot accommodate preparation")
+	ErrDiskSpace   = errors.New("not enough free disk space for the browser runtime")
 )
 
 // AllowanceError reports the coordinated inventory at the failed reservation.
@@ -71,6 +72,7 @@ type Store struct {
 	ledger        *ownershipLedger
 	config        Config
 	now           func() time.Time
+	freeBytes     func(string) (int64, error)
 	syncSelection func() error // Directory durability barrier before selection-dependent operations.
 }
 
@@ -112,11 +114,12 @@ func openStore(config Config, create bool) (*Store, error) {
 		return nil, err
 	}
 	s := &Store{
-		path:   path,
-		root:   root,
-		ledger: newOwnershipLedger(path, root),
-		config: config,
-		now:    time.Now,
+		path:      path,
+		root:      root,
+		ledger:    newOwnershipLedger(path, root),
+		config:    config,
+		now:       time.Now,
+		freeBytes: freeBytes,
 	}
 	if err := requireManaged(root); err != nil {
 		root.Close()

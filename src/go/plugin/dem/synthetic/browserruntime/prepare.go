@@ -189,6 +189,14 @@ func (s *Store) reserve(m Manifest) (string, *flock.Flock, error) {
 			}
 			if status.UsedBytes <= s.config.MaxBytes && status.ReservedBytes <= s.config.MaxBytes-status.UsedBytes &&
 				needed <= s.config.MaxBytes-status.UsedBytes-status.ReservedBytes {
+				// The Agent's database is usually on the same file system.
+				free, err := s.freeBytes(s.path)
+				if err != nil {
+					return err
+				}
+				if free < needed {
+					return fmt.Errorf("%w in %s: need %d bytes, free %d", ErrDiskSpace, s.path, needed, free)
+				}
 				name, owner, err = s.ledger.newOwner(
 					"staging",
 					reservation{

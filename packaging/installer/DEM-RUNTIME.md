@@ -62,10 +62,20 @@ itself:
 
 - DEM waits 10 to 20 minutes after its start. If browser jobs cannot run with the installed runtime, it does not wait.
 - Browser jobs use the new runtime from their next run. You do not have to restart the Agent.
-- If the download fails, the installed runtime does not change. DEM writes one warning to its log and tries again, first
-  after 15 minutes and later once a day.
+- If the download fails, or if there is not enough free disk space, the installed runtime does not change. DEM writes one
+  warning to its log and tries again, first after 15 minutes and later once a day.
 - If `nd-manager` returns to the previous Agent, DEM returns to the runtime of that Agent. It does not need the network for this.
 - DEM never downloads a runtime if you did not install one, or if you installed it with `--manual-updates`.
+- `runtime rollback` has an effect only until DEM starts again. To keep an older runtime, install it with `--manual-updates`.
+
+**If the system needs a proxy,** set it for the Agent: run `sudo systemctl edit netdata`, add the two lines below, and restart
+the Agent. DEM does not use `download.proxy` of `nd-manager`. The host helper does not use a proxy, so for the first
+installation use the procedure without internet access.
+
+```ini
+[Service]
+Environment=HTTPS_PROXY=http://proxy.example.com:3128
+```
 
 **Without internet access,** or if you want to control each download, install the runtime with `--manual-updates`. DEM then
 downloads nothing. To get the files, use a system with internet access that has the same Agent version and architecture:
@@ -89,8 +99,9 @@ sudo /var/lib/netdata-manager/store/current/usr/libexec/netdata/netdata-dem-runt
 After each update of the Agent, run this command again with the files of the new version, and restart the Agent. Until then,
 browser jobs use the installed runtime if it is compatible. If it is not compatible, they wait.
 
-**After an update of a static installation from version 2,** run the host helper one time. The path of the runtime
-changes, and the AppArmor allowance is only for the old path.
+**After an update of a static installation from version 2,** run the host helper one time, before you delete `/opt/netdata`.
+The path of the runtime changes. The installed runtime still uses files in `/opt/netdata`, and the AppArmor allowance is
+only for the old path.
 
 The sections about native packages, static installations and paired updates by an installer below are for versions below 3.
 

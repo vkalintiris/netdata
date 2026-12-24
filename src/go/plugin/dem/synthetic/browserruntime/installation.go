@@ -101,6 +101,11 @@ func (s *Store) BeginPublishedInstall(
 		if err != nil {
 			return err
 		}
+		if options.Operation != PrepareRelease {
+			if err := s.dropAbandonedPair(&recovery); err != nil {
+				return err
+			}
+		}
 		previous, pending = recovery.Previous, recovery.Pending != nil
 		if pending && options.Operation != PrepareRelease {
 			return ErrPairPending
@@ -315,12 +320,26 @@ func (c *Candidate) Select() error {
 		if err := c.store.verifyPreparedAgent(c.manifest, c.agent); err != nil {
 			return err
 		}
-		if c.replaced != nil {
-			// First, so that an interruption leaves a recovery point that is the
-			// selection itself, and never one that nothing protects.
-			if err := c.store.savePairRecovery(pairRecovery{Format: 1, Previous: c.replaced}); err != nil {
+		if c.replaced == nil {
+			return c.store.selectLocked(c.publication)
+		}
+		recovery, err := c.store.readPairRecovery()
+		if err != nil {
+			return err
+		}
+		keep := func() error {
+			return c.store.savePairRecovery(pairRecovery{Format: 1, Previous: c.replaced})
+		}
+		// An interruption between the two writes must leave the release of the
+		// running Agent in one of the records, or nothing protects its bytes.
+		if recovery.Previous != nil && recovery.Previous.belongsTo(c.agent) {
+			if err := c.store.selectLocked(c.publication); err != nil {
 				return err
 			}
+			return keep()
+		}
+		if err := keep(); err != nil {
+			return err
 		}
 		return c.store.selectLocked(c.publication)
 	}))

@@ -262,7 +262,9 @@ host_register() {
     host_record_write
     host_registration=$HOST_STATE/registrations/$host_id
     if [ -e "$host_registration" ] || [ -L "$host_registration" ]; then
-        host_file "$host_registration" 600 && cmp -s "$host_registration" "$host_tmp/record" || host_die 'deployment already registered with different metadata; remove its old registration explicitly'
+        # Line 6 is the plugin and line 8 the stock configuration. Both move with each release of nd-manager.
+        host_file "$host_registration" 600 && sed '6d;8d' "$host_registration" > "$host_tmp/registered" &&
+            sed '6d;8d' "$host_tmp/record" | cmp -s - "$host_tmp/registered" || host_die 'deployment already registered with different metadata; remove its old registration explicitly'
     fi
     if [ "$host_owned" = no ]; then host_atomic "$host_tmp/owner" "$host_owner" 600 || return $?; fi
     host_atomic "$host_tmp/record" "$host_registration" 600 || return $?
@@ -401,6 +403,7 @@ host_runtime_remove() {
 }
 host_agent_remove() {
     host_identity=$host_agent
+    host_installed_plugin=$host_plugin
     # Inspect all retained records before deleting any runtime files.
     for host_item in "$HOST_STATE/registrations"/*; do
         [ -e "$host_item" ] || continue
@@ -414,6 +417,8 @@ host_agent_remove() {
         host_record_read "$host_item"
         [ "$host_agent" = "$host_identity" ] || continue
         host_id=${host_item##*/}
+        # nd-manager deletes old releases, and with them the plugin that made the registration.
+        [ -e "$host_plugin" ] || host_plugin=$host_installed_plugin
         if [ "$host_kind" = managed ]; then
             host_runtime_remove || return $?
             printf '%s\n' "$host_root" >> "$host_tmp/drained" || return $?

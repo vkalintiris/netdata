@@ -695,6 +695,45 @@ class HostPolicyTests(unittest.TestCase):
         self.assertEqual(self.registrations(), [])
         self.assertEqual(len([c for c in self.calls('dem.plugin') if c['args'][1] == 'uninstall']), 1)
 
+    def next_release(self, name):
+        """What nd-manager does to an update: other paths for the plugin and the stock configuration."""
+        directory = self.root / 'releases' / name
+        directory.mkdir(parents=True)
+        plugin = directory / 'dem.plugin'
+        plugin.write_text((self.bin / 'dem.plugin').read_text())
+        plugin.chmod(0o755)
+        self.settings['config']['directories/plugins'] = '"' + str(directory) + '"'
+        self.settings['config']['directories/stock config'] = str(directory / 'conf.d')
+        return plugin
+
+    def test_setup_follows_the_agent_to_its_next_release(self):
+        self.next_release('a')
+        self.assertOK(self.high('install', '--allow-download', '--manual-updates'))
+        before = self.registrations()
+        plugin = self.next_release('b')
+        for operation in ('install', 'repair'):
+            self.assertOK(self.high(operation, '--allow-download', '--manual-updates'))
+        self.assertEqual(self.registrations(), before)
+        self.assertIn(str(plugin), before[0].read_text())
+        for key in ('directories/config', 'directories/lib'):
+            with self.subTest(key):
+                old = self.settings['config'][key]
+                self.settings['config'][key] = str(self.root / 'another')
+                result = self.high('install', '--allow-download')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('different metadata', result.stderr)
+                self.settings['config'][key] = old
+
+    def test_agent_remove_after_the_registered_release_is_gone(self):
+        first = self.next_release('a')
+        self.assertOK(self.high('install', '--allow-download'))
+        Path(self.settings['runtime']).mkdir()
+        self.next_release('c')
+        first.unlink()
+        self.assertOK(self.high('agent-remove'))
+        self.assertEqual(len([c for c in self.calls('dem.plugin') if c['args'][1] == 'uninstall']), 1)
+        self.assertEqual(self.registrations(), [])
+
     def test_agent_remove_unregistered_present_cache_and_absent_cache(self):
         self.assertOK(self.high('agent-remove'))
         self.assertEqual([c['args'][1] for c in self.calls('dem.plugin')], ['setup-plan'])

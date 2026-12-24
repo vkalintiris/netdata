@@ -169,6 +169,80 @@ func TestFollowLeavesAPendingPairToItsOwner(t *testing.T) {
 	requireSelected(t, s, second, &first)
 }
 
+// The installers of version 2 are gone when nd-manager has replaced both Agents of an interrupted update.
+func TestAbandonedPairDoesNotBlockALaterAgent(t *testing.T) {
+	ctx := context.Background()
+	for name, operation := range map[string]ReleaseInstallOptions{
+		"follow":    followRelease,
+		"install":   {Operation: InstallRelease, Updates: AutomaticUpdates},
+		"repair":    {Operation: RepairRelease, Updates: AutomaticUpdates},
+		"uninstall": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "store")
+			agent, bundle := followFixture("v2.13.0")
+			first, archive := bundle(t)
+			before := openPairFixture(t, path, agent)
+			installRelease(t, before, first, archive, AutomaticUpdates)
+			agent, bundle = followFixture("v2.13.1")
+			second, archive := bundle(t)
+			preparePairFixture(t, openPairFixture(t, path, agent), second, archive)
+			_, err := before.BeginPublishedInstall(ctx, followRelease, noDiscovery(t))
+			require.ErrorIs(t, err, ErrPairPending, "the owner can still activate it or roll it back")
+
+			agent, bundle = followFixture("v3.0.0")
+			third, archive := bundle(t)
+			s := openPairFixture(t, path, agent)
+			if operation.Operation == "" {
+				require.NoError(t, s.Uninstall(ctx))
+				return
+			}
+			candidate, err := s.BeginPublishedInstall(ctx, operation, fixtureLoader(t, third))
+			require.NoError(t, err)
+			require.NoError(t, candidate.Import(ctx, archive))
+			require.NoError(t, candidate.Select())
+			require.NoError(t, candidate.Close())
+			requireSelected(t, s, third, &first)
+		})
+	}
+}
+
+func TestInterruptedReturnKeepsTheRuntimeOfTheEarlierAgent(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "store")
+	earlier, bundle := followFixture("v3.0.0")
+	first, archive := bundle(t)
+	installRelease(t, openPairFixture(t, path, earlier), first, archive, AutomaticUpdates)
+	agent, bundle := followFixture("v3.1.0")
+	second, archive := bundle(t)
+	installRelease(t, openPairFixture(t, path, agent), second, archive, AutomaticUpdates)
+
+	back := openPairFixture(t, path, earlier)
+	candidate, err := back.BeginPublishedInstall(ctx, followRelease, noDiscovery(t))
+	require.NoError(t, err)
+	require.NoError(t, candidate.Download(ctx))
+	sync, calls := back.syncSelection, 0
+	back.syncSelection = func() error {
+		// The first call precedes the selection; the second follows its write.
+		if calls++; calls == 2 {
+			return errors.New("interrupted")
+		}
+		return sync()
+	}
+	require.ErrorContains(t, candidate.Select(), "interrupted")
+	require.NoError(t, candidate.Close())
+	back.syncSelection = sync
+
+	require.NoError(t, back.Sweep())
+	candidate, err = back.BeginPublishedInstall(ctx, followRelease, noDiscovery(t))
+	require.NoError(t, err)
+	require.Nil(t, candidate)
+	requireSelected(t, back, first, &first)
+	consumer, err := back.AcquireSelected()
+	require.NoError(t, err)
+	require.NoError(t, consumer.Close())
+}
+
 func TestFailedFollowKeepsTheSelection(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "store")
@@ -189,6 +263,13 @@ func TestFailedFollowKeepsTheSelection(t *testing.T) {
 	require.ErrorIs(t, candidate.Import(ctx, archive), ErrAllowance)
 	require.NoError(t, candidate.Close())
 	s.config.MaxBytes = limit
+	requireSelected(t, s, first, nil)
+
+	s.freeBytes = func(string) (int64, error) { return second.Manifest.Archive.ExpandedBytes, nil }
+	candidate = begin()
+	require.ErrorIs(t, candidate.Import(ctx, archive), ErrDiskSpace, "the archive needs space too")
+	require.NoError(t, candidate.Close())
+	s.freeBytes = freeBytes
 	requireSelected(t, s, first, nil)
 
 	candidate = begin()

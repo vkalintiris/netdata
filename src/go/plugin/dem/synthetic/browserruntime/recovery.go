@@ -107,12 +107,28 @@ func (s *Store) readPairRecovery() (pairRecovery, error) {
 	return r, nil
 }
 
+// dropAbandonedPair ends a paired update that nobody can finish. This Agent is
+// neither side of it, so another installation owner has replaced both, as when
+// nd-manager takes over from the installers of version 2.
+func (s *Store) dropAbandonedPair(r *pairRecovery) error {
+	agent := s.config.Agent
+	if r.Pending == nil || agent == nil || r.Pending.Before.Release.Agent == nil ||
+		r.Pending.Before.belongsTo(agent) || r.Pending.After.belongsTo(agent) {
+		return nil
+	}
+	r.Previous, r.Pending = &r.Pending.Before, nil
+	return s.savePairRecovery(*r)
+}
+
 func (s *Store) savePairRecovery(r pairRecovery) error {
 	return saveJSON(s.root, "recovery.json", r)
 }
 
 func (s *Store) noPendingPair() error {
 	r, err := s.readPairRecovery()
+	if err == nil {
+		err = s.dropAbandonedPair(&r)
+	}
 	if err == nil && r.Pending != nil {
 		return ErrPairPending
 	}
