@@ -121,7 +121,7 @@ For native package installations of versions below 3, kickstart installs the opt
 
 For static and source installations, kickstart calls the installed `netdata-dem-runtime.sh` host helper. The helper prepares the necessary AppArmor launcher allowance, then runs `dem.plugin runtime install --allow-download` as the configured nonroot Netdata service user. It reads the installed Agent's normal configuration to find its plugin, administrator/stock configuration and persistent-state directories, including custom installation prefixes. The CLI reads `runtime.release_url` from `dem.conf` and fetches the canonical package keyring from `https://repository.netdata.cloud/netdatabot.gpg.key`; kickstart does not provide a substitute trust key or release URL.
 
-This managed action downloads the signed runtime matching the Agent and permits companion downloads during future
+This managed action downloads the signed runtime matching the Agent and permits companion downloads for future
 Agent updates. **Restart the Agent explicitly after first setup.** Kickstart does not perform that managed activation.
 The Agent's `--no-updates` option controls its update schedule. To require explicit runtime inputs or download consent
 for each paired update, use the installed helper with

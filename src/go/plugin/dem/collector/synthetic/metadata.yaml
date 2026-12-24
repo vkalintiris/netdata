@@ -118,6 +118,7 @@ modules:
           - title: Check the runtime
             description: |
               Enabling a monitor does not download the runtime. The Agent uses the runtime it finds at startup.
+              After an Agent update, an installed runtime follows the new Agent release.
               For Docker, pulling and recreating the container with a newer DEM image updates the Agent and runtime together.
 
               To check the runtime, run as the Netdata service account:

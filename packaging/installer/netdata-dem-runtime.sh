@@ -446,7 +446,7 @@ Usage: netdata-dem-runtime.sh install|repair|preload|uninstall|status --agent /i
 Host tools: flock, runuser or su, sha256sum and sync -f (util-linux/coreutils); AppArmor tools when enabled.
 Runtime flags: --config-dir DIR --cache DIR --root DIR --release FILE --archive FILE --allow-download --manual-updates
 Setup prepares an administrator-owned namespace allowance and then runs signed runtime setup as the service user.
-Agent-linked setup is for static/source builds; native Agent builds use the optional runtime package.
+Agent-linked setup is for static/source builds and for all Agents from version 3 on; older native Agent packages use the optional runtime package.
 It does not grant confinement or restrict eligibility to signed bytes. Automatic updates remain unprivileged.
 Policy-only operations run on the deployment host and require no installed Agent.
 Stop every deployment using a registration before removing it.

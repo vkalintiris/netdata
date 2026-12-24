@@ -247,8 +247,9 @@ USAGE: kickstart.sh [options]
 --install-dem-runtime uses the installed Agent's normal configuration. Custom service
 -c/-u arguments or environment overrides require direct runtime CLI setup after
 administrator preparation of any required host policy. Native
-runtime packages require the named netdata service account. Managed setup downloads
-the browser archive and enables daily preparation; restart the Agent to activate it.
+runtime packages (versions below 3) require the named netdata service account. Managed
+setup downloads the browser archive, also for later Agent updates; restart the Agent
+to activate it the first time.
 
 The following options are mutually exclusive and specifiy special operations other than trying to install Netdata normally or update an existing install:
 
@@ -2313,7 +2314,7 @@ setup_dem_runtime() {
       dem_action=status
       ;;
     kickstart-static|manual-static|legacy-static|kickstart-build|legacy-build)
-      progress "Explicit DEM setup prepares host browser policy, downloads the matching signed runtime, and permits companion downloads during Agent updates. First activation requires an operator Agent restart."
+      progress "Explicit DEM setup prepares host browser policy, downloads the matching signed runtime, and permits companion downloads for later Agent updates. First activation requires an operator Agent restart."
       dem_action=install
       ;;
     *)
@@ -2338,7 +2339,7 @@ setup_dem_runtime() {
       return 1
     fi
     if run_as_root "${dem_helper}" install --agent "${ndpath}" --allow-download; then
-      progress "Matching DEM runtime installed. Restart the Agent explicitly for first activation; future Agent updates use the paired installation owner."
+      progress "Matching DEM runtime installed. Restart the Agent explicitly for first activation. Later Agent updates also bring their matching runtime."
       return 0
     else
       dem_cli_status=$?

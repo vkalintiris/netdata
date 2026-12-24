@@ -21,7 +21,7 @@ descriptor, its archive and an administrator-provisioned public keyring.
 :::
 
 Enabling a browser monitor never downloads or installs the runtime. Without one, browser jobs wait for it and report
-no website failures. The plugin acquires its runtime at startup. **Restart the Agent after manual setup or repair.**
+no website failures. The plugin takes its runtime at startup. **Restart the Agent after manual setup or repair.**
 Native hooks and paired source/static installers restart a previously running Agent under their service policy.
 Starting a DEM Docker container activates the runtime bundled with its image.
 
@@ -55,10 +55,44 @@ sudo /var/lib/netdata-manager/store/current/usr/libexec/netdata/netdata-dem-runt
   --agent /usr/sbin/netdata --allow-download
 ```
 
-Then restart the Agent. `nd-manager` does not update the browser runtime. After an update of the Agent, run the same command
-again to get the runtime of the new version, and restart the Agent.
+Then restart the Agent.
 
-The sections about native packages, static installations and paired updates below are for versions below 3.
+`nd-manager` updates the Agent, but not the browser runtime. After an update of the Agent, DEM downloads the matching runtime
+itself:
+
+- DEM waits 10 to 20 minutes after its start. If browser jobs cannot run with the installed runtime, it does not wait.
+- Browser jobs use the new runtime from their next run. You do not have to restart the Agent.
+- If the download fails, the installed runtime does not change. DEM writes one warning to its log and tries again, first
+  after 15 minutes and later once a day.
+- If `nd-manager` returns to the previous Agent, DEM returns to the runtime of that Agent. It does not need the network for this.
+- DEM never downloads a runtime if you did not install one, or if you installed it with `--manual-updates`.
+
+**Without internet access,** or if you want to control each download, install the runtime with `--manual-updates`. DEM then
+downloads nothing. To get the files, use a system with internet access that has the same Agent version and architecture:
+
+```sh
+sudo install -d -o netdata -m 0700 /var/tmp/dem-runtime
+sudo -u netdata /var/lib/netdata-manager/store/current/usr/libexec/netdata/plugins.d/dem.plugin runtime fetch \
+  --allow-download --output /var/tmp/dem-runtime/files
+```
+
+This writes `release.json`, `runtime.tar.zst` and `release-public.gpg`. Copy them to the system without internet access. The
+service account `netdata` must be able to read them. Set `runtime.offline_keyring` in `dem.conf` to the path of
+`release-public.gpg`, and run:
+
+```sh
+sudo /var/lib/netdata-manager/store/current/usr/libexec/netdata/netdata-dem-runtime.sh install \
+  --agent /usr/sbin/netdata --manual-updates \
+  --release /absolute/path/release.json --archive /absolute/path/runtime.tar.zst
+```
+
+After each update of the Agent, run this command again with the files of the new version, and restart the Agent. Until then,
+browser jobs use the installed runtime if it is compatible. If it is not compatible, they wait.
+
+**After an update of a static installation from version 2,** run the host helper one time. The path of the runtime
+changes, and the AppArmor allowance is only for the old path.
+
+The sections about native packages, static installations and paired updates by an installer below are for versions below 3.
 
 :::
 
@@ -218,7 +252,8 @@ runtime:
 
 ## Paired Agent updates
 
-Each DEM process acquires the selected release when it starts and keeps it for its whole lifetime. A process started
+Each DEM process acquires the selected release when it starts. It changes to another release only when it updates the
+runtime itself; each browser run uses one release from start to end. A process started
 without a runtime stays unavailable until restarted, even after an installation succeeds. A runtime belongs to one
 Agent version, stable/nightly channel and source commit for publication, installation and updates. Browser fixes ship with an Agent release; keeping an old Agent
 does not provide a separate browser update stream. Every run records the actual runtime identity.
@@ -233,12 +268,13 @@ updates retain the installed runtime after checking its contract, platform, boun
 | Native DEB/RPM | Package manager; the Netdata updater requests the Agent, DEM plugin and runtime together when the runtime is installed | Hooks drain, validate the exact pair and restore prior service intent. Retry or downgrade the matching packages together. |
 | Released source/static | Agent installer/updater, only for an enrolled runtime | Verify target inputs, stop/drain, install Agent files normally, activate and restore prior service intent. Repair/retry a failed Agent installation; runtime selection and ownership records remain protected. |
 | Unstamped source | Source installer | Validate and retain the existing runtime, stop/drain, install Agent files and recheck before restoring service intent. No runtime download or selection change. |
+| All installations on Linux from version 3 on, except preloads | The running DEM plugin, only for an installed runtime with automatic updates | Download and verify the runtime, select it, and use it for the next browser runs. The previous runtime stays for a return to the previous Agent. |
 | Docker | Deployment administrator | Pull and recreate with a matching `-dem` image. Recreate with the previous pinned image to restore that Agent and runtime pair. |
 | Protected preload | Deployment administrator | For released builds, select the matching sealed root and Agent together and retain both for rollback. Unstamped source builds validate and retain the existing compatible root. |
 
-Source, static and native updates acquire the optional runtime only if it was already installed. DEM has no
-independent download timer. Initial `install` or `repair` permits companion acquisition during Agent updates unless
-`--manual-updates` is given. `runtime update` directs operators to the installation owner. Integrity and version
+All updates acquire the optional runtime only if it was already installed. The DEM plugin downloads only the runtime of its
+own Agent release, and only if the installer of the Agent did not install it. It does not look for newer releases.
+Initial `install` or `repair` permits companion acquisition for later Agent updates unless `--manual-updates` is given. `runtime update` only explains this. Integrity and version
 checks are mandatory. Browser smoke tests run in release CI, and `runtime qualify` remains an optional local diagnostic.
 
 ### Source/static controls and repair
@@ -319,9 +355,10 @@ account and environment. A skipped diagnostic is not a passing result. Failure d
 - **What signatures prove.** They authenticate the Agent identity and complete preparation instructions. They
   cannot detect withheld updates or guarantee freshness on a new installation.
 - **Pairing.** New descriptors bind the exact Agent version, channel and source commit. The installation owner changes
-  the pair. Managed deployments use `prepare` and `activate` and Docker deploys a single matching image.
+  the pair. Installers of managed deployments use `prepare` and `activate`, the DEM plugin updates the runtime of a
+  release that has no such installer, and Docker deploys a single matching image.
   Legacy sequence metadata remains readable for managed recovery.
-- **No network at run time.** Ordinary execution and `status` fetch no key, and an installed runtime keeps working
+- **No network at run time.** Browser runs and `status` fetch no key, and an installed runtime keeps working
   offline.
 
 ## Status, retry and removal
@@ -454,8 +491,8 @@ any required host policy is prepared, with the same installation directory and c
 
 | Command | What it does | Modes |
 |---|---|---|
-| `install` | Verifies and selects the matching release. Permits companion acquisition during Agent updates unless `--manual-updates` is given. | managed |
-| `update` | Compatibility command: reports how to update through the Agent installation owner; changes nothing. | every |
+| `install` | Verifies and selects the matching release. Permits companion acquisition for later Agent updates unless `--manual-updates` is given. | managed |
+| `update` | Compatibility command: explains how the runtime follows the Agent; changes nothing. | every |
 | `fetch` | Verifies and retains the target descriptor, archive and public keyring outside the managed store; no selection change. | every |
 | `prepare` | Imports and retains the exact target without activation; verifies identical selected contents as unchanged. | managed |
 | `activate` | Selects the prepared target after drainage, or validates an already selected exact target. | managed |
@@ -499,7 +536,6 @@ dem.plugin runtime install --release /absolute/path/release.json --archive /abso
 dem.plugin runtime install --allow-download
 # Require explicit acquisition on subsequent paired updates:
 dem.plugin runtime install --release /absolute/path/release.json --archive /absolute/path/runtime.tar.zst --manual-updates
-# Later updates use the Agent installer/updater or deployment owner.
 dem.plugin runtime status
 dem.plugin runtime qualify
 ```
@@ -517,7 +553,8 @@ dem.plugin runtime qualify
 ### Status
 
 `status` reports the selected installation and the storage inventory. It does not report the release that another
-running process holds; a running plugin keeps its startup release until restart. Status checks execution eligibility,
+running process holds; a running plugin changes its release only when it updates the runtime itself.
+Status checks execution eligibility,
 not release-stamp equality. Installation owners use explicit pair validation (`native-status` for native packages and
 `preload-validate` for protected preloads).
 
