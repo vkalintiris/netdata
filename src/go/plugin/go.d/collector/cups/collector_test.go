@@ -102,6 +102,7 @@ func (f *fakeCUPS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // newTestCollector returns a collector that sees no cupsd process and no plugin of version 2.
 func newTestCollector(t *testing.T) *Collector {
 	t.Setenv("NETDATA_PLUGINS_DIR", t.TempDir())
+	t.Setenv("NETDATA_USER_PLUGINS_DIRS", "")
 	c := New()
 	c.sockets = nil
 	c.idle.find = func(int) (scheduler, bool) { return scheduler{}, false }
@@ -209,19 +210,28 @@ func TestCollector_Init(t *testing.T) {
 	}
 }
 
-// Hosts of version 2 can have the package netdata-plugin-cups next to go.d.
 func TestCollector_Init_CPlugin(t *testing.T) {
 	withPlugin := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(withPlugin, "cups.plugin"), nil, 0o750))
+	path := filepath.Join(withPlugin, "cups.plugin")
+	if runtime.GOOS == "windows" {
+		path += ".exe"
+	}
+	require.NoError(t, os.WriteFile(path, nil, 0o750))
 
 	tests := map[string]struct {
-		pluginsDir string
-		url        string
-		wantErr    bool
+		pluginsDir     string
+		userPluginDirs string
+		url            string
+		wantErr        bool
 	}{
 		"installed": {
 			pluginsDir: withPlugin,
 			wantErr:    true,
+		},
+		"installed in a directory of the user": {
+			pluginsDir:     t.TempDir(),
+			userPluginDirs: t.TempDir() + " " + withPlugin,
+			wantErr:        true,
 		},
 		"installed, and an address in the configuration": {
 			pluginsDir: withPlugin,
@@ -230,18 +240,18 @@ func TestCollector_Init_CPlugin(t *testing.T) {
 		"not installed": {
 			pluginsDir: t.TempDir(),
 		},
-		"unknown directory": {},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			c := newTestCollector(t)
 			t.Setenv("NETDATA_PLUGINS_DIR", test.pluginsDir)
+			t.Setenv("NETDATA_USER_PLUGINS_DIRS", test.userPluginDirs)
 			c.URL = test.url
 
 			err := c.Init(context.Background())
 			if test.wantErr {
-				require.ErrorIs(t, err, errPluginInstalled)
+				require.ErrorContains(t, err, path+" is installed")
 			} else {
 				require.NoError(t, err)
 			}
