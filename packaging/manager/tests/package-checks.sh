@@ -302,7 +302,7 @@ components_as_before() {
       user | ibm-libs) continue ;;
       ebpf-legacy-code) name=ebpf-code-legacy ;;
       freeipmi) name=ipmi ;;
-      cups) name=go ;;
+      cups | systemd-units) name=go ;;
     esac
     case "${installed}" in *" ${name} "*) continue ;; esac
     grep -q "Goes away: '${name}'" /tmp/told || missing="${missing} ${name}"

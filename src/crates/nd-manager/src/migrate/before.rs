@@ -34,12 +34,14 @@ const MOVED: &CStr = c".moved-to-nd-manager";
 const ARCHIVE: &str = "/usr/share/netdata-manager/installed";
 
 /// Packages of ours whose components have another name.
-const RENAMED: [(&str, &str); 3] = [
+const RENAMED: [(&str, &str); 4] = [
     // It is a collector of go.d now.
     ("cups", "go"),
     // That of RPM.
     ("ebpf-legacy-code", "ebpf-code-legacy"),
     ("freeipmi", "ipmi"),
+    // go.d has its function now.
+    ("systemd-units", "go"),
 ];
 /// These have nothing that a component could have.
 const PARTS: [&str; 3] = ["netdata", "netdata-user", "netdata-plugin-ibm-libs"];
@@ -324,6 +326,10 @@ mod tests {
             (
                 "netdata 2.13.1\nnetdata-ebpf-legacy-code 2.13.1\nnetdata-plugin-freeipmi 2.13.1\nnetdata-plugin-cups 2.13.1",
                 Some("ebpf-code-legacy go ipmi"),
+            ),
+            (
+                "netdata 2.13.1\nnetdata-plugin-systemd-units 2.13.1",
+                Some("go"),
             ),
             // Somebody wanted nothing else.
             ("netdata 2.13.1\nnetdata-user 2.13.1", Some("")),
