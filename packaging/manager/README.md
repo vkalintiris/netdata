@@ -52,7 +52,7 @@ If the new Agent does not start or does not answer, `nd-manager status` shows th
 packages again.
 
 The package `netdata-dem-runtime`, the browser for tests of websites, is for exactly one version of the Agent. Its new version
-is empty. If you use such tests, install the runtime that DEM keeps up to date itself:
+is empty. If you use such tests, install the runtime for the Agent that runs:
 
 ```sh
 /var/lib/netdata-manager/store/current/usr/libexec/netdata/netdata-dem-runtime.sh install --agent /usr/sbin/netdata --allow-download

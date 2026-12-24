@@ -2,6 +2,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 @COMMON@
+# It can already be the file of an earlier package again.
+drop_mcp() {
+  case "$(readlink /usr/sbin/nd-mcp)" in /var/lib/netdata-manager/*) rm -f /usr/sbin/nd-mcp ;; esac
+}
+
 dpkg-maintscript-helper rm_conffile /etc/init.d/netdata @OLD_PACKAGES_BELOW@ netdata -- "$@" || true
 
 purge() {
@@ -56,6 +61,7 @@ case "$1" in
     # Packages usually mask the service here. But then a static installation that somebody returns to could not use it.
     mkdir -p "${removed%/*}" && : > "${removed}" || true
     forget
+    drop_mcp || true
     ! systemd_runs || systemctl daemon-reload || true
     delete_releases
     ;;
@@ -70,6 +76,7 @@ case "$1" in
       # That package has a unit of its own.
       ! is_kept || drop_unit
       forget
+      drop_mcp || true
       report_releases
     fi
     ;;
@@ -82,6 +89,7 @@ case "$1" in
       # dpkg has put the original back.
       ! is_kept || drop_unit
       forget
+      drop_mcp || true
     fi
     ;;
 esac

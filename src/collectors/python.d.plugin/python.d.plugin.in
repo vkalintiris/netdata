@@ -85,6 +85,9 @@ def dirs():
         ENV_NETDATA_STOCK_CONFIG_DIR,
         '@libconfigdir_POST@',
     )
+    if not os.path.isdir(plugin_stock_config):
+        # nd-manager keeps releases in a directory of its own.
+        plugin_stock_config = os.path.abspath(os.path.dirname(__file__) + '/../../../lib/netdata/conf.d')
     pluginsd = os.getenv(
         ENV_NETDATA_PLUGINS_DIR,
         os.path.dirname(__file__),

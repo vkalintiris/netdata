@@ -204,10 +204,7 @@ fn old_versions_are_downloaded() {
     registry.log();
     nd(&["rollback", "v2.14.0"]).is(0, &[]);
     assert_eq!(registry.log().len(), 0);
-    nd(&["rollback", "v2.13.0"]).is(
-        1,
-        &["v2.13.0 is not on this system any more", "no such release"],
-    );
+    nd(&["rollback", "v2.13.0"]).is(1, &["v2.13.0 is not on this system: ", "no such release"]);
     registry.publish("v2.13.0", "r2");
     nd(&["rollback", "v2.13.0"]).is(1, &["it has release v2.14.1 under the name of this one"]);
     registry.publish("v2.14.2", "r3");

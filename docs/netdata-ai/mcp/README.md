@@ -322,9 +322,8 @@ find / -name "nd-mcp" 2>/dev/null
 
 Common locations:
 
-- **Native packages (apt, yum, etc.)**: `/usr/sbin/nd-mcp` or `/usr/bin/nd-mcp`
-- **Static installations**: `/opt/netdata/usr/bin/nd-mcp`
-- **Version 3 and later on Linux**: `/var/lib/netdata-manager/store/current/usr/sbin/nd-mcp`
+- **Native packages (apt, yum, etc.), and all installations on Linux from version 3 on**: `/usr/sbin/nd-mcp` or `/usr/bin/nd-mcp`
+- **Static installations of versions below 3**: `/opt/netdata/usr/bin/nd-mcp`
 - **Built from source**: `/usr/local/netdata/usr/bin/nd-mcp`
 
 ##### macOS

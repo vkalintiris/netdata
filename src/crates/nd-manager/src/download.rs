@@ -228,7 +228,7 @@ fn cannot_download(e: Error) -> Failure {
     Failure::failed(match e {
         Error::Sources(_) => {
             return Failure::failed(format!(
-                "{e}. Without a network, copy a release to this system and run 'nd-manager update --from PATH'"
+                "{e}. Without a network, copy a release to this system and name it with '--from PATH', as in 'nd-manager update --from PATH'"
             ))
             .passing();
         }

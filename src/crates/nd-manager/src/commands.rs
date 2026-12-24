@@ -935,8 +935,13 @@ impl<'a> Commands<'a> {
                         self.download_and_return(version, &configuration?)
                             .map_err(|e| Failure {
                                 message: format!(
-                                    "{version} is not on this system any more: {}",
-                                    e.message
+                                    "{version} is not on this system: {}{}",
+                                    e.message,
+                                    if version.major() < 3 {
+                                        ". nd-manager cannot return to a version below 3"
+                                    } else {
+                                        ""
+                                    }
                                 ),
                                 ..e
                             })?

@@ -1342,8 +1342,12 @@ collect_install() {
     fi;
     [ "$found" = "0" ] && echo "(no netdata OS package installed via dpkg/rpm/apk - normal for docker, static and from-source installs; a \"not-installed\" stub above just means another package references the name. See install-type.txt for how this agent was installed.)";
     true'
+  if [ -x /usr/sbin/nd-manager ]; then
+    collect_cmd 02-install/nd-manager-status.txt "nd-manager: releases, components, updates, and what is wrong" /usr/sbin/nd-manager status
+  fi
   collect_cmd 02-install/install-type.txt "Install type inference" sh -c '
     o=0;
+    [ -x /usr/sbin/nd-manager ] && { echo "releases of nd-manager (see nd-manager-status.txt)"; o=1; };
     [ -d /opt/netdata/etc/netdata ] && { echo "static build (/opt/netdata)"; o=1; };
     [ -f /.dockerenv ] && { echo "docker container (/.dockerenv present)"; o=1; };
     [ -f /etc/netdata/.environment ] && { echo "kickstart-managed (/etc/netdata/.environment present)"; o=1; };
@@ -1740,7 +1744,8 @@ collect_permissions() {
     esac
     _add_pluginsd "$(dirname "$(dirname "$NETDATA_BIN")")/libexec/netdata/plugins.d"
   fi
-  for d in /usr/libexec/netdata/plugins.d /usr/lib/netdata/plugins.d \
+  for d in /var/lib/netdata-manager/store/current/usr/libexec/netdata/plugins.d \
+           /usr/libexec/netdata/plugins.d /usr/lib/netdata/plugins.d \
            /opt/netdata/usr/libexec/netdata/plugins.d \
            /usr/local/libexec/netdata/plugins.d \
            /opt/homebrew/libexec/netdata/plugins.d; do

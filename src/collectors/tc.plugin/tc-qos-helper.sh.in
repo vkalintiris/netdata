@@ -169,7 +169,11 @@ fi
 
 [ -z "${NETDATA_PLUGINS_DIR}" ] && NETDATA_PLUGINS_DIR="$(dirname "${0}")"
 [ -z "${NETDATA_USER_CONFIG_DIR}" ] && NETDATA_USER_CONFIG_DIR="@configdir_POST@"
-[ -z "${NETDATA_STOCK_CONFIG_DIR}" ] && NETDATA_STOCK_CONFIG_DIR="@libconfigdir_POST@"
+if [ -z "${NETDATA_STOCK_CONFIG_DIR}" ]; then
+	NETDATA_STOCK_CONFIG_DIR="@libconfigdir_POST@"
+	# nd-manager keeps releases in a directory of its own.
+	[ -d "${NETDATA_STOCK_CONFIG_DIR}" ] || NETDATA_STOCK_CONFIG_DIR="$(dirname "${0}")/../../../lib/netdata/conf.d"
+fi
 
 plugins_dir="${NETDATA_PLUGINS_DIR}"
 tc="$(command -v tc 2>/dev/null)"
