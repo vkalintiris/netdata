@@ -41,7 +41,7 @@ modules:
         list:
           - title: "Install charts.d plugin"
             description: |
-              If [using our official native DEB/RPM packages](/packaging/installer/UPDATE.md#determine-which-installation-method-you-used), make sure `netdata-plugin-chartsd` is installed.
+              If [using our official native DEB/RPM packages](/packaging/installer/UPDATE.md#determine-which-installation-method-you-used), make sure `netdata-plugin-chartsd` is installed. From version 3 on, run `sudo nd-manager add chartsd` if the plugin is not there.
           - title: "Permissions to execute `ipsec`"
             description: |
               The plugin executes 2 commands to collect all the information it needs:

@@ -63,6 +63,8 @@ modules:
           bypasses file read and directory search permission checks. DEB, source, and static installations can fall
           back to running the plugin setuid root, and the stock Docker image always does. In a container, also expose
           the destination inside the container and allow access to any disk device you select.
+
+          From version 3 on, `nd-manager` gives this capability to the plugin on Linux each time it starts it, and the plugin is never setuid. If the capability is missing, the container or your changes to the service `netdata` do not allow it.
       default_behavior:
         auto_detection:
           description: No jobs run by default. The collector probes only the destinations you configure.

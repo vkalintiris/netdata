@@ -37,7 +37,7 @@ modules:
       multi_instance: false
       additional_permissions:
         description: |
-          A standard installation needs nothing extra: the installer grants `go.d.plugin` the `CAP_DAC_READ_SEARCH` capability that reads the root-only firmware files, and the Agent's library directory is already writable.
+          A standard installation needs nothing extra: the installer grants `go.d.plugin` the `CAP_DAC_READ_SEARCH` capability that reads the root-only firmware files, and the Agent's library directory is already writable. From version 3 on, `nd-manager` gives this capability to the plugin on Linux each time it starts it. If the capability is missing, the container or your changes to the service `netdata` do not allow it.
 
           | Access | Needed when |
           |---|---|

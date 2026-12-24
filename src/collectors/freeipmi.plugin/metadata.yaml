@@ -46,7 +46,7 @@ modules:
         list:
           - title: Install freeipmi.plugin
             description: |
-              When using our official DEB/RPM packages, the FreeIPMI plugin is included in a separate package named `netdata-plugin-freeipmi` which needs to be manually installed using your system package manager. It is not installed automatically due to the large number of dependencies it requires.
+              When using our official DEB/RPM packages, the FreeIPMI plugin is included in a separate package named `netdata-plugin-freeipmi` which needs to be manually installed using your system package manager. It is not installed automatically due to the large number of dependencies it requires. From version 3 on, the Linux packages and static builds of Netdata [do not have this plugin](/docs/netdata-agent/nd-manager.md#upgrade-from-version-2): use the IPMI collector of `ipmi.plugin`.
 
               When using a static build of Netdata, the FreeIPMI plugin will be included and installed automatically, though you will still need to have FreeIPMI installed on your system to be able to use the plugin.
 

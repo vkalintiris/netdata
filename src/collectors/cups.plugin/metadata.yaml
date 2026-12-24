@@ -36,7 +36,7 @@ modules:
       prerequisites:
         list:
           - title: Minimum setup
-            description: "The CUPS server must be installed and running. If you installed `netdata` using a package manager, it is also necessary to install the package `netdata-plugin-cups`."
+            description: "The CUPS server must be installed and running. If you installed `netdata` using a package manager, it is also necessary to install the package `netdata-plugin-cups`. From version 3 on, the Linux packages of Netdata [do not have this plugin](/docs/netdata-agent/nd-manager.md#upgrade-from-version-2)."
       configuration:
         file:
           name: "netdata.conf"

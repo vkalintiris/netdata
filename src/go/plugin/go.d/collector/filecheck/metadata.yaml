@@ -48,6 +48,8 @@ modules:
           | Read and search permission on every directory below a monitored directory | `dirs.collect_dir_size`. |
 
           On Linux, DEB and RPM packages normally grant `go.d.plugin` the `CAP_DAC_READ_SEARCH` capability, which bypasses file read and directory search permission checks. DEB, source, and static installations can fall back to running the plugin setuid root, and the stock Docker image always does. In a container, also mount the paths you monitor into the container.
+
+          From version 3 on, `nd-manager` gives this capability to the plugin on Linux each time it starts it, and the plugin is never setuid. If the capability is missing, the container or your changes to the service `netdata` do not allow it.
       default_behavior:
         auto_detection:
           description: ""

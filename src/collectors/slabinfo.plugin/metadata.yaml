@@ -51,7 +51,7 @@ modules:
       prerequisites:
         list:
           - title: Minimum setup
-            description: "If you installed `netdata` using a package manager, it is also necessary to install the package `netdata-plugin-slabinfo`."
+            description: "If you installed `netdata` using a package manager, it is also necessary to install the package `netdata-plugin-slabinfo`. From version 3 on, each installation has the plugin, and there is no such package."
       configuration:
         file:
           name: "netdata.conf"

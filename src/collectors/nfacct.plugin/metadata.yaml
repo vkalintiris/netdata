@@ -24,7 +24,7 @@ modules:
         exclude: []
       multi_instance: true
       additional_permissions:
-        description: 'This plugin needs setuid.'
+        description: 'This plugin needs setuid. From version 3 on, `nd-manager` gives it the privileges that it needs, and you must not set setuid.'
       default_behavior:
         auto_detection:
           description: 'This plugin uses socket to connect with netfilter to collect data'

@@ -189,12 +189,14 @@ modules:
             fix: |
               Restore what Netdata installation sets, using your installation prefix, then restart the Netdata Agent: UDP checks stay off until the job restarts.
 
-              On Linux, check the plugin's capabilities, then set the installation's full set: `setcap` replaces every capability the file has, and other collectors need the rest.
+              On Linux, for versions below 3, check the plugin's capabilities, then set the installation's full set: `setcap` replaces every capability the file has, and other collectors need the rest.
 
               ```bash
               getcap /usr/libexec/netdata/plugins.d/go.d.plugin
               sudo setcap "cap_dac_read_search+epi cap_net_admin+epi cap_net_raw=eip cap_net_bind_service=eip" /usr/libexec/netdata/plugins.d/go.d.plugin
               ```
+
+              From version 3 on, do not do this on Linux: `nd-manager` gives the plugin its capabilities each time it starts it. If `CAP_NET_RAW` is missing, the container or your changes to the service `netdata` do not allow it. Allow it there, then restart the service.
 
               On other Unix systems, the plugin must be owned by `root` for the `setuid` bit to apply:
 

@@ -151,6 +151,8 @@ modules:
               sudo zypper install netdata-plugin-wmi # openSUSE
               ```
 
+              From version 3 on, each installation on Linux has the plugin, there is no such package, and no `setcap` is necessary.
+
               Installation gives `wmi.plugin` the `CAP_NET_RAW` capability, which ping needs. When it cannot, for example because the `setcap` tool is missing, it prints a warning and the plugin collects without ping charts (see `ICMP ping disabled` under Troubleshooting).
 
               Netdata for Windows includes `wmi.plugin` in its installer (MSI), so a Windows poller needs nothing more.
@@ -556,6 +558,7 @@ modules:
 
               - **Windows poller**: run the Netdata service as LocalSystem, its default, or as another administrator account, then restart it.
               - **Netdata Docker image**: the plugin is setuid root and needs no `setcap`. Keep the container's `NET_RAW` capability (`--cap-add NET_RAW` if your container runtime drops it) and recreate the container.
+              - **Version 3 and later on Linux**: do not use `setcap`, because `nd-manager` gives the capability. If it is missing, the container or your changes to the service `netdata` do not allow it. Allow `CAP_NET_RAW` there, then restart the service.
               - **Any other Linux installation on a host**: run the command below (static installations keep the plugin in `/opt/netdata/usr/libexec/netdata/plugins.d/`), then restart the Netdata service. If `getcap` already shows `cap_net_raw=ep`, the plugin started before the grant, for example during an upgrade: only the restart is missing.
               - **Any other Linux installation inside a container**: run it only when `capsh --print` lists `cap_net_raw` in the container's `Bounding set`; otherwise the plugin cannot start at all (see the next entry).
 

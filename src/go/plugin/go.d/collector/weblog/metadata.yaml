@@ -395,6 +395,7 @@ modules:
                  sudo -u netdata -s
                  ./go.d.plugin -d -m web_log
                  ```
+                 From version 3 on, on Linux, this directory is `/var/lib/netdata-manager/store/current/usr/libexec/netdata/plugins.d/`.
 
               2. Check the debug output for lines marked as unmatched to understand what format they have.
 

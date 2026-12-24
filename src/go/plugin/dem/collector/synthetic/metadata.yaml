@@ -110,8 +110,8 @@ modules:
 
               | Netdata installation | Browser runtime setup |
               |:--|:--|
-              | Native DEB or RPM packages | Install the optional `netdata-dem-runtime` package with your package manager. It requires systemd and restores the Agent's previous service state after installation. |
-              | Static or source installation | Use `kickstart.sh --install-dem-runtime` during an install or update, or the installed host helper. Restart the Agent after first setup. |
+              | Native DEB or RPM packages, below version 3 | Install the optional `netdata-dem-runtime` package with your package manager. It requires systemd and restores the Agent's previous service state after installation. |
+              | Static or source installation, and all installations on Linux from version 3 on | Use `kickstart.sh --install-dem-runtime` during an install or update, or the installed host helper. Restart the Agent after first setup. |
               | Docker | Use a `-dem` image such as `netdata/netdata:stable-dem`. It includes a matching browser runtime. Follow the [Docker host preparation guide](/packaging/installer/DEM-RUNTIME.md#docker-host-preparation) if your host restricts unprivileged user namespaces. |
 
               For offline setup, updates and removal, see [Browser runtime host setup](/packaging/installer/DEM-RUNTIME.md).
@@ -128,7 +128,8 @@ modules:
               ```
 
               `qualify` runs a test journey and a Lighthouse audit. Static installations keep the plugin under
-              `/opt/netdata/usr/libexec/netdata/plugins.d/`.
+              `/opt/netdata/usr/libexec/netdata/plugins.d/`, and version 3 and later in
+              `/var/lib/netdata-manager/store/current/usr/libexec/netdata/plugins.d/`.
       configuration:
         file:
           name: dem/journey.conf

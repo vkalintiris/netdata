@@ -143,6 +143,8 @@ modules:
             | Stock profiles | `/usr/lib/netdata/conf.d/go.d/azure_monitor.profiles/default/` |
             | User overrides | `/etc/netdata/go.d/azure_monitor.profiles/` |
 
+            From version 3 on, on Linux, the stock profiles have [a different path](/docs/netdata-agent/nd-manager.md#paths-that-changed).
+
             User profile files with the same basename as a [stock profile](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/config/go.d/azure_monitor.profiles/default) override it.
             Custom profiles extend the collector's catalog -- they do not replace the discovery mechanism.
 

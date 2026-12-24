@@ -235,7 +235,7 @@ modules:
           | **Stock profiles** | `/usr/lib/netdata/conf.d/go.d/snmp.profiles/default/` | Shipped with Netdata |
           | **User profiles** | `/etc/netdata/go.d/snmp.profiles/` | Place custom or modified profiles here |
 
-          > Depending on installation, paths may be prefixed with `/opt/netdata`.
+          > Depending on installation, paths may be prefixed with `/opt/netdata`. From version 3 on, on Linux, the stock profiles have [a different path](/docs/netdata-agent/nd-manager.md#paths-that-changed).
 
           A **profile** defines:
 

@@ -279,6 +279,7 @@ modules:
               Stock profiles live under `/usr/lib/netdata/conf.d/go.d/cloudwatch.profiles/default/`. To add a service or
               change a chart, put a profile under `/etc/netdata/go.d/cloudwatch.profiles/`; a file with the same basename
               as a stock profile overrides it. Profiles are read once at startup, so restart Netdata after changing one.
+              From version 3 on, on Linux, the stock profiles have [a different path](/docs/netdata-agent/nd-manager.md#paths-that-changed).
               Format and rules: [AWS CloudWatch profile format](/src/go/plugin/go.d/collector/cloudwatch/profile-format.md).
       configuration:
         file:
