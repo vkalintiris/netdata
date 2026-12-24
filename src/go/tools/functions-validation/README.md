@@ -106,8 +106,8 @@ Set `MSSQL_DSN` for a test SQL Server with metric collection and Function read p
 `src/go/`:
 
 ```bash
-go test -tags=integration -race -count=1 -v \
-  -run 'TestIntegration_(TopQueriesSQL|XEventFileIsolation|FunctionTimeout|FunctionsDoNotWait|MetricsDoNotWait|FunctionPool)' \
+go test -tags=integration -race -count=1 -p 1 -v \
+  -run 'TestIntegration_(TopQueriesSQL|QueryHistory|RunningQueries|SessionTotals|XEventFileIsolation|FunctionTimeout|FunctionsDoNotWait|MetricsDoNotWait|FunctionPool)' \
   ./plugin/go.d/collector/mssql/...
 ```
 
@@ -115,10 +115,28 @@ The SQL tests execute the production aggregation and event-file queries with con
 cases cover Windows, Linux and Azure-style paths and overlapping filename prefixes; wildcard matching alone does not
 isolate a session's rollover files. These cases validate SQL behavior, not live Azure Storage access.
 
-The timeout test briefly occupies the Function pool with `WAITFOR`, then calls each Function with a shorter metrics
-timeout. It verifies that waiting for another Function uses the Function budget. Isolation tests hold one pool's
-connection while exercising the other: all three handlers must succeed with metrics busy, and full metric collection
-must succeed while a real handler queues on the busy Function pool. Additional cases cover concurrent first use and
+The Query History tests use a `sysadmin` login to create temporary databases and a restricted login, then drop them.
+They hold a lock for several seconds and independently verify CPU and read totals. SQL Server 2017 and later also
+check wait totals and retained waits after disabling capture. On SQL Server 2016 the wait columns must be absent.
+
+When changing interval selection, compare a fixed window before and after `sys.sp_query_store_flush_db` without
+another execution. The active interval can split one plan and execution type across persisted and in-memory rows.
+The tests put the window boundary between those rows and check that runtime and wait totals stay consistent.
+
+The running-queries test needs a `sysadmin` login: it creates a database and logins with names of their own and drops
+them when it ends. It holds real locks and checks which session each blocked one is nested under, what an idle blocker
+shows, and what a login sees with and without the documented grant. Keep `-p 1`: while one package creates a database,
+SQL Server makes the database list that Functions of the other package read wait, and their short deadlines expire.
+
+The session-totals test checks the blocking and open transaction metrics against real locks, so nothing else may run on
+the server. The running-queries test compares the number of blocked sessions that the metrics count with the rows that
+name a blocker.
+
+The timeout test briefly occupies each Function's pool with `WAITFOR`, then calls the Function with a shorter metrics
+timeout. It verifies that waiting for a connection uses the Function budget. The Running Queries connection test
+disables idle reuse and checks that one physical connection serves the version probe and every read in a call.
+Isolation tests verify that every handler succeeds while the metrics connection is busy and that metrics collection
+succeeds while a handler queues on the busy Function pool. Additional cases cover concurrent first use and
 cancellation while waiting. These tests use normal collector initialization and create no persistent server objects.
 A passing controlled-delay test establishes this timeout mode, not the cause of an unrelated production 504.
 

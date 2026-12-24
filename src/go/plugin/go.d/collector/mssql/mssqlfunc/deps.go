@@ -6,9 +6,13 @@ package mssqlfunc
 import (
 	"context"
 	"database/sql"
+	"errors"
 )
 
-// Queryer exposes reads through the collector-owned Function connection pool.
+// ErrNotInitialized indicates that the collector has not created its pools yet.
+var ErrNotInitialized = errors.New("collector is still initializing, please retry in a few seconds")
+
+// Queryer exposes reads through a collector-owned pool or connection.
 type Queryer interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 	QueryRowContext(context.Context, string, ...any) *sql.Row
@@ -16,16 +20,19 @@ type Queryer interface {
 
 // ServerInfo is the server information needed to select diagnostic SQL and permissions.
 type ServerInfo struct {
-	MajorVersion     int
-	AzureSQLDatabase bool
+	MajorVersion            int
+	AzureSQLDatabase        bool
+	AzureSQLManagedInstance bool
 }
 
-// Deps provides the Function pool and the server information shared with metric collection.
-// DB returns nil before initialization. EnsureServerInfo uses the supplied context to load
-// missing information; ServerInfo returns a synchronized snapshot of the current values.
-// The collector owns connection lifetime; Functions never open or close a pool.
+// Deps provides access to collector-owned connections. DB serves the longer Functions
+// and returns nil before initialization. They share a server snapshot with metrics.
 type Deps interface {
 	DB() Queryer
 	ServerInfo() ServerInfo
-	EnsureServerInfo(context.Context) error
+	EnsureServerInfo(context.Context, Queryer) error
+
+	// WithSession calls read on a dedicated connection with its own server properties.
+	// It returns an error only if it cannot acquire or probe the connection.
+	WithSession(ctx context.Context, read func(Queryer, ServerInfo)) error
 }

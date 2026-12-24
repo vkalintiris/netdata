@@ -15,9 +15,17 @@ type testDeps struct {
 	info ServerInfo
 }
 
-func (d *testDeps) DB() Queryer                            { return d.db }
-func (d *testDeps) ServerInfo() ServerInfo                 { return d.info }
-func (d *testDeps) EnsureServerInfo(context.Context) error { return nil }
+func (d *testDeps) DB() Queryer                                     { return d.db }
+func (d *testDeps) ServerInfo() ServerInfo                          { return d.info }
+func (d *testDeps) EnsureServerInfo(context.Context, Queryer) error { return nil }
+
+func (d *testDeps) WithSession(_ context.Context, read func(Queryer, ServerInfo)) error {
+	if d.db == nil {
+		return ErrNotInitialized
+	}
+	read(d.db, d.info)
+	return nil
+}
 
 func newTestRouter(db Queryer) *router {
 	return newRouter(&testDeps{

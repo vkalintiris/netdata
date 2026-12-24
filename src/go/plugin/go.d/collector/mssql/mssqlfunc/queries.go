@@ -61,10 +61,11 @@ CROSS APPLY target_data.nodes('RingBufferTarget/event[@name="xml_deadlock_report
 ORDER BY deadlock_time DESC;
 `
 
-// queryDatabaseNamesByID retrieves database_id to name mappings.
+// queryDatabaseNamesByID retrieves database_id to name mappings. READPAST leaves out a
+// database that is being created or restored: without it the read waits until that ends.
 const queryDatabaseNamesByID = `
 SELECT database_id, name
-FROM sys.databases;
+FROM sys.databases WITH (READPAST);
 `
 
 // queryQueryStoreSupported reports whether this instance exposes Query Store.
@@ -78,6 +79,14 @@ INNER JOIN sys.all_objects AS o ON o.object_id = c.object_id
 WHERE o.name = 'databases'
   AND o.schema_id = SCHEMA_ID('sys')
   AND c.name = 'is_query_store_on';
+`
+
+// queryQueryStoreHasWaits reports whether this instance records the waits of queries in Query Store.
+const queryQueryStoreHasWaits = `
+SELECT COUNT(*)
+FROM sys.all_objects
+WHERE name = 'query_store_wait_stats'
+  AND schema_id = SCHEMA_ID('sys');
 `
 
 // queryPlanCacheColumns discovers which sys.dm_exec_query_stats columns this release has.

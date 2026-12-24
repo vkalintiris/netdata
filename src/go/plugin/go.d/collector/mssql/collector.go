@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	_ "embed"
+	"fmt"
 	"sync/atomic"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
@@ -49,11 +50,13 @@ type Collector struct {
 	store   metrix.CollectorStore
 	metrics *metrics
 
-	// Metrics and Functions use separate single-connection pools so a slow diagnostic
-	// query never delays metric collection. db connects on the first check or poll;
-	// functionDB is created in Init and never replaced by a request.
+	// Metrics, Functions and the reads of live sessions use separate single-connection pools,
+	// so a slow diagnostic query delays neither metric collection nor Running Queries. db
+	// connects on the first check or poll; the others are created in Init, connect on their
+	// first request and are never replaced by one.
 	db         *sql.DB
 	functionDB *sql.DB
+	sessionDB  *sql.DB
 
 	serverInfo atomic.Pointer[serverInfo]
 
@@ -73,11 +76,16 @@ func (c *Collector) Init(context.Context) error {
 		return err
 	}
 
-	db, err := c.newConnectionPool()
+	functionDB, err := c.newConnectionPool()
 	if err != nil {
 		return err
 	}
-	c.functionDB = db
+	c.functionDB = functionDB
+	sessionDB, err := c.newConnectionPool()
+	if err != nil {
+		return err
+	}
+	c.sessionDB = sessionDB
 	c.funcRouter = mssqlfunc.NewRouter(functionDeps{
 		collector: c,
 	}, c.Logger, c.Functions)
@@ -88,6 +96,12 @@ func (c *Collector) Init(context.Context) error {
 func (c *Collector) Check(ctx context.Context) error {
 	if err := c.ensureConnection(ctx); err != nil {
 		return err
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, c.Timeout.Duration())
+	err := c.ensureServerInfo(probeCtx, c.db)
+	cancel()
+	if err != nil {
+		return fmt.Errorf("failed to query version: %w", err)
 	}
 	return c.checkRequiredViews(ctx)
 }
@@ -102,10 +116,13 @@ func (c *Collector) Cleanup(ctx context.Context) {
 	if c.funcRouter != nil {
 		c.funcRouter.Cleanup(ctx)
 	}
-	// functionDB stays set after Close so an in-flight request fails with a closed-database
+	// The Function pools stay set after Close so an in-flight request fails with a closed-database
 	// error instead of a nil dereference; sql.DB.Close tolerates a repeated Cleanup.
-	if c.functionDB != nil {
-		if err := c.functionDB.Close(); err != nil {
+	for _, db := range []*sql.DB{c.functionDB, c.sessionDB} {
+		if db == nil {
+			continue
+		}
+		if err := db.Close(); err != nil {
 			c.Errorf("cleanup: error closing Function database connection: %v", err)
 		}
 	}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/internal/waitcategory"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
@@ -41,7 +42,7 @@ func TestIntegration_FullCollection(t *testing.T) {
 		reader := c.MetricStore().Read()
 		for _, metric := range []string{
 			"batch_requests", "sql_compilations", "sql_recompilations",
-			"user_connections", "blocked_processes", "memory_total",
+			"user_connections", "blocked_processes", "longest_block_duration", "oldest_transaction_age", "memory_total",
 		} {
 			value, ok := reader.Value(metric, nil)
 			require.True(t, ok, metric)
@@ -67,7 +68,7 @@ func TestIntegration_FullCollection(t *testing.T) {
 			wait, _ := labels.Get("wait_type")
 			category, _ := labels.Get("wait_category")
 			assert.NotEmpty(t, wait)
-			assert.Equal(t, waitCategory(wait), category)
+			assert.Equal(t, waitcategory.Of(wait), category)
 			assert.Positive(t, value)
 		})
 	}

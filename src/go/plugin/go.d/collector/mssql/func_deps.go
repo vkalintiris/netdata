@@ -21,16 +21,33 @@ func (d functionDeps) DB() mssqlfunc.Queryer {
 	return d.collector.functionDB
 }
 
-func (d functionDeps) ServerInfo() mssqlfunc.ServerInfo {
-	info := d.collector.currentServerInfo()
-	return mssqlfunc.ServerInfo{
-		MajorVersion:     info.majorVersion,
-		AzureSQLDatabase: info.engineEdition == engineEditionAzureSQLDatabase,
+// Session and metrics connections can move to a new server at different times.
+// Keep the probe and all reads that join on session IDs on one connection.
+func (d functionDeps) WithSession(ctx context.Context, read func(mssqlfunc.Queryer, mssqlfunc.ServerInfo)) error {
+	db := d.collector.sessionDB
+	if db == nil {
+		return mssqlfunc.ErrNotInitialized
 	}
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+
+	info, err := readServerInfo(ctx, conn)
+	if err != nil {
+		return err
+	}
+	read(conn, info.forDiagnostics())
+	return nil
 }
 
-func (d functionDeps) EnsureServerInfo(ctx context.Context) error {
-	return d.collector.ensureServerInfo(ctx, d.collector.functionDB)
+func (d functionDeps) ServerInfo() mssqlfunc.ServerInfo {
+	return d.collector.currentServerInfo().forDiagnostics()
+}
+
+func (d functionDeps) EnsureServerInfo(ctx context.Context, db mssqlfunc.Queryer) error {
+	return d.collector.ensureServerInfo(ctx, db)
 }
 
 func mssqlFunctionHandler(job collectorapi.RuntimeJob) funcapi.MethodHandler {
