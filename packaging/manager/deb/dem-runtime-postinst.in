@@ -1,0 +1,16 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+dpkg-maintscript-helper rm_conffile /etc/apparmor.d/netdata-dem-browser @DEM_RUNTIME_BELOW@ netdata-dem-runtime -- "$@" || true
+
+if [ "$1" = configure ] && dpkg --compare-versions "$2" lt-nl @DEM_RUNTIME_BELOW@; then
+  # The scripts of the earlier package stopped the Agent, and wrote down whether it ran.
+  if [ "$(cat /run/netdata-dem-runtime/restart-pending 2> /dev/null)" = active ]; then
+    deb-systemd-invoke start netdata.service || true
+  fi
+  rm -rf /run/netdata-dem-runtime
+  echo "netdata-dem-runtime: the browser of this package is gone. For browser tests of DEM, run"
+  echo "  /var/lib/netdata-manager/store/current/usr/libexec/netdata/netdata-dem-runtime.sh install --agent /usr/sbin/netdata --allow-download"
+fi
+
+exit 0

@@ -66,6 +66,10 @@ if(FORMAT STREQUAL "DEB")
 else()
   list(APPEND OLD_PACKAGES netdata-ebpf-legacy-code netdata-user)
 endif()
+# The browser of DEM, which is for exactly one version of the Agent, and the only package with an epoch. nd-manager updates
+# the Agent, so only the runtime that DEM downloads itself can have the same version. No package provides this name.
+set(DEM_RUNTIME netdata-dem-runtime)
+set(DEM_RUNTIME_BELOW "1:${OLD_PACKAGES_BELOW}")
 
 # ----------------------------------------------------------------------------------------------------------------------
 # Files
@@ -227,6 +231,7 @@ if(FORMAT STREQUAL "DEB")
     list(APPEND breaks "${name} (<< ${OLD_PACKAGES_BELOW})")
     list(APPEND provides "${name} (= ${PACKAGE_VERSION})")
   endforeach()
+  list(APPEND breaks "${DEM_RUNTIME} (<< ${DEM_RUNTIME_BELOW})")
   # Those of Debian and Ubuntu.
   set(distribution netdata-apache2 netdata-core netdata-core-no-sse netdata-plugins-bash netdata-plugins-python netdata-web)
   list(JOIN breaks ", " CPACK_DEBIAN_NETDATA_PACKAGE_BREAKS)
@@ -258,6 +263,25 @@ if(FORMAT STREQUAL "DEB")
     set(CPACK_COMPONENT_${key}_DESCRIPTION
         "Empty package for upgrades of Netdata\nThe package 'netdata' has taken its place. You can remove this one.")
   endforeach()
+
+  # An epoch is for all packages of a run of cpack, so make-packages.sh makes this one in a second run.
+  foreach(script preinst postinst prerm postrm)
+    generate(deb/dem-runtime-${script}.in dem-runtime/${script})
+  endforeach()
+  install(FILES ${COPYRIGHT} DESTINATION usr/share/doc/${DEM_RUNTIME} COMPONENT ${DEM_RUNTIME} EXCLUDE_FROM_ALL)
+  set(CPACK_DEBIAN_NETDATA-DEM-RUNTIME_PACKAGE_NAME ${DEM_RUNTIME})
+  set(CPACK_DEBIAN_NETDATA-DEM-RUNTIME_PACKAGE_SECTION oldlibs)
+  set(CPACK_DEBIAN_NETDATA-DEM-RUNTIME_PACKAGE_DEPENDS "netdata (>= ${OLD_PACKAGES_BELOW})")
+  # apt ignores files that have the colon of an epoch in their name.
+  set(CPACK_DEBIAN_NETDATA-DEM-RUNTIME_FILE_NAME "${DEM_RUNTIME}_${PACKAGE_VERSION}_${DEB_ARCH_${ARCH}}.deb")
+  set(CPACK_DEBIAN_NETDATA-DEM-RUNTIME_PACKAGE_CONTROL_EXTRA ${GENERATED}/dem-runtime/preinst
+      ${GENERATED}/dem-runtime/postinst ${GENERATED}/dem-runtime/prerm ${GENERATED}/dem-runtime/postrm)
+  set(CPACK_COMPONENT_NETDATA-DEM-RUNTIME_DESCRIPTION
+      "Empty package for upgrades of Netdata\nDEM downloads its browser itself now. You can remove this package.")
+  file(WRITE "${CMAKE_BINARY_DIR}/CPackDemRuntime.cmake" "include(\"${CMAKE_BINARY_DIR}/CPackConfig.cmake\")
+set(CPACK_COMPONENTS_ALL ${DEM_RUNTIME})
+set(CPACK_DEBIAN_PACKAGE_EPOCH 1)
+")
 else()
   # --------------------------------------------------------------------------------------------------------------------
   # One package only, so CPack uses the variables without a component.
@@ -286,6 +310,7 @@ else()
   endforeach()
   # Those of EPEL, and one that ended.
   list(APPEND obsoletes netdata-conf netdata-data netdata-freeipmi netdata-plugin-logs-management)
+  list(APPEND obsoletes "${DEM_RUNTIME} < ${DEM_RUNTIME_BELOW}")
   list(JOIN obsoletes ", " CPACK_RPM_PACKAGE_OBSOLETES)
   list(JOIN provides ", " CPACK_RPM_PACKAGE_PROVIDES)
 

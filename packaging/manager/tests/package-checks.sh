@@ -2136,6 +2136,26 @@ case_kickstart-chroot() { # nothing deb rpm
   with 0 kickstart --stable-channel
   check "it says that nothing runs" grep "no service manager runs on this system" /tmp/log
 }
+# The browser of DEM, 300 MB, which prepare-image.sh leaves out: put its package into /old for this case.
+case_dem-runtime() { # old deb rpm
+  local file
+  file=$(find /old -name 'netdata-dem-runtime*' | head -1)
+  [ -n "${file}" ] || not_tested "the image has no netdata-dem-runtime"
+  use_the_agent
+  # Without namespaces for users, its browser cannot be tried here, and it says so.
+  if [ ${format} = deb ]; then with any apt-get install -y -q "${file}"; else with any dnf install -y "${file}"; fi
+  check "the runtime is there" test -d /usr/lib/netdata/dem-runtime
+  within 60 agent_answers
+  report "the old Agent runs" $?
+  offer new
+  # dpkg says that a script of the earlier package failed, and goes on.
+  allowed_output='old netdata-dem-runtime package pre-removal script'
+  # Without a removal, as an administrator does it, and as automatic updates do.
+  if [ ${format} = deb ]; then with 0 apt-get upgrade -y -q; else with 0 dnf upgrade -y; fi
+  same "the version" "${new}" "$(version_of netdata)"
+  complete_migration enabled
+  same "the runtime of the earlier version is gone" "" "$(ls -d /usr/lib/netdata/dem-runtime /run/netdata-dem-runtime 2> /dev/null)"
+}
 case_kickstart-image() { # nothing deb rpm
   publish_packages new
   with 0 kickstart --stable-channel

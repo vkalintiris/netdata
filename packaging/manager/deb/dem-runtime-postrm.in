@@ -1,0 +1,4 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+dpkg-maintscript-helper rm_conffile /etc/apparmor.d/netdata-dem-browser @DEM_RUNTIME_BELOW@ netdata-dem-runtime -- "$@" || true

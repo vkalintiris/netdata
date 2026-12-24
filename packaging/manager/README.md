@@ -51,6 +51,16 @@ If a host has the earlier packages and a static installation, the package takes 
 If the new Agent does not start or does not answer, `nd-manager status` shows the command that installs the earlier
 packages again.
 
+The package `netdata-dem-runtime`, the browser for tests of websites, is for exactly one version of the Agent. The upgrade
+removes it. If you use such tests, install the runtime that DEM keeps up to date itself:
+
+```sh
+/var/lib/netdata-manager/store/current/usr/libexec/netdata/netdata-dem-runtime.sh install --agent /usr/sbin/netdata --allow-download
+```
+
+On systems with RPM packages, the scripts of `netdata-dem-runtime` 2.13 and earlier stop the Agent during the upgrade. It runs again
+when `nd-manager` has downloaded the new release.
+
 ## Upgrade from a static installation
 
 The package also replaces a static installation in `/opt/netdata`. `nd-manager migrate` then copies its configuration,

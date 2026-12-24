@@ -2,6 +2,7 @@
 # shellcheck shell=sh
 # Embedded in each maintscript: pre-unpack hooks cannot load new package files.
 NATIVE_HELPER=/usr/libexec/netdata/plugins.d/dem.plugin
+NATIVE_MANAGER=/usr/sbin/nd-manager
 NATIVE_INTENT_DIR=/run/netdata-dem-runtime
 NATIVE_SYSTEMD_DIR=/run/systemd/system
 NATIVE_UNIT=netdata.service
@@ -247,6 +248,13 @@ native_abort() {
 native_hook() {
     native_kind=$1
     shift
+    # nd-manager has taken the place of the Agent's packages, and this one goes away. The Agent that runs must go on until
+    # nd-manager has the new one, because its files are gone.
+    if [ -x "$NATIVE_MANAGER" ]; then
+        case "$native_kind:${1:-}" in
+            deb-prerm:*|deb-postrm:*|rpm-preun:0|rpm-postun:*) return 0 ;;
+        esac
+    fi
     case "$native_kind:${1:-}" in
         deb-preinst:install|deb-preinst:upgrade|deb-prerm:upgrade|deb-prerm:failed-upgrade) native_prepare ;;
         deb-prerm:remove|deb-prerm:deconfigure) native_remove ;;

@@ -3,6 +3,7 @@
 if is_static_rotation && [ -e "${rotation}.rpmnew" ]; then
   mv -f "${rotation}" "${rotation}.rpmsave" && mv "${rotation}.rpmnew" "${rotation}" || true
 fi
+rm -rf /run/netdata-dem-runtime
 if systemd_runs; then
   systemctl daemon-reload || true
   if changing; then

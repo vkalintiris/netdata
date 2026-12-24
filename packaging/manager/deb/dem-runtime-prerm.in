@@ -1,0 +1,6 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# dpkg asks here if the script of the earlier package fails, which it does when the plugin of DEM is gone already. There is
+# nothing to prepare for: nd-manager is there.
+exit 0

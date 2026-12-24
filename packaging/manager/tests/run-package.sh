@@ -82,6 +82,10 @@ for name in "${cases[@]}"; do
       command=(sleep 3600)
       ;;
   esac
+  if [ "${name}" = dem-runtime ]; then
+    # The AppArmor that a container sees is that of the host, which nothing here may change.
+    how+=(-v "${tests}/no-apparmor:/sys/module/apparmor/parameters/enabled:ro")
+  fi
   docker run -d --name "${container}" "${options[@]}" "${how[@]}" "${from}" "${command[@]}" > /dev/null
   while true; do
     # In the background, so a signal runs the trap at once.

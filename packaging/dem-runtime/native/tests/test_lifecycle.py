@@ -86,7 +86,7 @@ class LifecycleTests(unittest.TestCase):
 
     def hook(self, kind, action, family='deb'):
         # Arguments are positional, never interpreted as shell source.
-        script = ('. "$1"; NATIVE_HELPER=$2; NATIVE_INTENT_DIR=$3; NATIVE_SYSTEMD_DIR=$4; '
+        script = ('. "$1"; NATIVE_MANAGER=$FIXTURE/manager; NATIVE_HELPER=$2; NATIVE_INTENT_DIR=$3; NATIVE_SYSTEMD_DIR=$4; '
                   'NATIVE_FAMILY=$5; NATIVE_APPARMOR_ENABLED=$8; NATIVE_APPARMOR_PROFILES=$9; shift 9; '
                   'NATIVE_APPARMOR_PROFILE=$1; NATIVE_APPARMOR_DISABLED=$2; native_hook "$3" "$4"')
         env = dict(os.environ, FIXTURE=str(self.root), PATH=str(self.bin)+os.pathsep+os.environ['PATH'])
@@ -124,6 +124,20 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.hook('rpm-posttrans', '1', 'rpm').returncode, 0)
         self.assertEqual(self.state()['active'], 'inactive')
         self.assertFalse(any('start' in args for _, args in self.calls()))
+
+    def test_nd_manager_takes_over_without_a_stop(self):
+        manager = self.root / 'manager'
+        manager.write_text('')
+        manager.chmod(0o755)
+        # The plugin goes in the same transaction.
+        (self.bin / 'dem plugin').unlink()
+        for kind, action, family in [('deb-prerm', 'upgrade', 'deb'), ('deb-prerm', 'remove', 'deb'),
+                                     ('deb-postrm', 'upgrade', 'deb'), ('rpm-preun', '0', 'rpm')]:
+            with self.subTest(kind=kind, action=action):
+                result = self.hook(kind, action, family)
+                self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.state()['active'], 'active')
 
     def test_policy_denied_stop_refuses_before_helper(self):
         self.state(deny_stop=True)

@@ -5,4 +5,12 @@ fi | remember
 # Here, because %%post is too late: the file has another content then.
 keep_unit
 
+# When its package goes, a script of it would start the Agent again, which is not possible in the middle of the change. It
+# does not if this says that nothing ran before.
+if rpm -q netdata-dem-runtime > /dev/null 2>&1; then
+  (umask 077 && mkdir -p /run/netdata-dem-runtime && echo inactive > /run/netdata-dem-runtime/restart-pending) || true
+  echo "netdata: the browser of the package netdata-dem-runtime goes away. For browser tests of DEM, run"
+  echo "  /var/lib/netdata-manager/store/current/usr/libexec/netdata/netdata-dem-runtime.sh install --agent /usr/sbin/netdata --allow-download"
+fi
+
 exit 0
