@@ -1,0 +1,11 @@
+{
+  "vnode": "ok",
+  "update_every": 123,
+  "autodetection_retry": 123,
+  "url": "ok",
+  "timeout": 123.123,
+  "tls_ca": "ok",
+  "tls_cert": "ok",
+  "tls_key": "ok",
+  "tls_skip_verify": true
+}

@@ -1,0 +1,116 @@
+version: v1
+context_namespace: cups
+
+# With the explicit IDs, the charts of the stock job keep the IDs that they had in cups.plugin, and so their history.
+groups:
+  - family: overview
+    chart_defaults:
+      priority: 70000
+    metrics:
+      - destinations_idle
+      - destinations_printing
+      - destinations_stopped
+      - destinations_total
+      - destinations_accepting_jobs
+      - destinations_shared
+      - jobs_pending
+      - jobs_held
+      - jobs_processing
+      - jobs_pending_kilobytes
+      - jobs_held_kilobytes
+      - jobs_processing_kilobytes
+    charts:
+      - id: dest_state
+        context: dests_state
+        title: Destinations by state
+        units: dests
+        type: stacked
+        dimensions:
+          - selector: destinations_idle
+            name: idle
+          - selector: destinations_printing
+            name: printing
+          - selector: destinations_stopped
+            name: stopped
+
+      - id: dest_option
+        context: dests_option
+        title: Destinations by option
+        units: dests
+        dimensions:
+          - selector: destinations_total
+            name: total
+          - selector: destinations_accepting_jobs
+            name: acceptingjobs
+          - selector: destinations_shared
+            name: shared
+
+      - id: job_num
+        context: job_num
+        title: Active jobs
+        units: jobs
+        type: stacked
+        dimensions:
+          - selector: jobs_pending
+            name: pending
+          - selector: jobs_held
+            name: held
+          - selector: jobs_processing
+            name: processing
+
+      - id: job_size
+        context: job_size
+        title: Active jobs size
+        units: KB
+        type: stacked
+        dimensions:
+          - selector: jobs_pending_kilobytes
+            name: pending
+          - selector: jobs_held_kilobytes
+            name: held
+          - selector: jobs_processing_kilobytes
+            name: processing
+
+  - family: destinations
+    chart_defaults:
+      priority: 70100
+      instances:
+        by_labels: [destination]
+    metrics:
+      - destination_jobs_pending
+      - destination_jobs_held
+      - destination_jobs_processing
+      - destination_jobs_pending_kilobytes
+      - destination_jobs_held_kilobytes
+      - destination_jobs_processing_kilobytes
+    charts:
+      - id: job_num
+        context: destination_job_num
+        title: Active jobs of the destination
+        units: jobs
+        type: stacked
+        # Each answer of the server has all destinations.
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: destination_jobs_pending
+            name: pending
+          - selector: destination_jobs_held
+            name: held
+          - selector: destination_jobs_processing
+            name: processing
+
+      - id: job_size
+        context: destination_job_size
+        title: Active jobs size of the destination
+        units: KB
+        type: stacked
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: destination_jobs_pending_kilobytes
+            name: pending
+          - selector: destination_jobs_held_kilobytes
+            name: held
+          - selector: destination_jobs_processing_kilobytes
+            name: processing

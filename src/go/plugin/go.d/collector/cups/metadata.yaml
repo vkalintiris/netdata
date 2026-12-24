@@ -1,0 +1,278 @@
+plugin_name: go.d.plugin
+modules:
+  - meta:
+      id: collector-go.d.plugin-cups
+      plugin_name: go.d.plugin
+      module_name: cups
+      monitored_instance:
+        name: CUPS (Go collector)
+        link: https://openprinting.github.io/cups/
+        icon_filename: cups.png
+        categories:
+          - data-collection.applications
+      keywords:
+        - cups
+        - cupsd
+        - ipp
+        - openprinting
+        - printer
+        - print server
+        - print queue
+        - print jobs
+      related_resources:
+        integrations:
+          list:
+            - plugin_name: cups.plugin
+              module_name: cups.plugin
+      info_provided_to_referring_integrations:
+        description: monitors printers and print jobs of local and remote CUPS servers over IPP
+    overview:
+      data_collection:
+        metrics_description: |
+          Monitor the printers and the print jobs of CUPS servers.
+
+          The charts show:
+
+          - how many printers and classes are idle, printing, or stopped
+          - how many accept jobs, and how many are shared
+          - the number and the size of the active jobs, for the server and for each printer and class
+        method_description: |
+          Every 10 seconds by default, Netdata asks the CUPS server for its printers, classes, and active jobs. It uses the Internet Printing Protocol (IPP), over the Unix socket of CUPS or over HTTP. To see the same data, run `lpstat -t`.
+
+          Netdata only reads this data. It never changes a printer or a job, and it does not ask for the names or the owners of the jobs.
+      supported_platforms:
+        include: []
+        exclude: []
+      multi_instance: true
+      additional_permissions:
+        description: ""
+      default_behavior:
+        auto_detection:
+          description: |
+            When Netdata starts, it looks for a CUPS server on this host, and monitors it without any configuration. The stock job is named `cups`. It tries:
+
+            - the socket `/run/cups/cups.sock`, `/var/run/cups/cups.sock`, or `/private/var/run/cupsd` (macOS)
+            - `http://localhost:631`
+
+            If the package `netdata-plugin-cups` of version 2 is installed, its plugin monitors this server, and the stock job does not start.
+        limits:
+          description: |
+            - Netdata counts the jobs that exist at the time of a collection. It does not count a job that starts and ends between two collections.
+            - Stopped jobs are not in the charts.
+            - On systems with systemd, CUPS can stop when it has no work, and start again when a program needs it. Netdata lets it stop: when there are no jobs, it sometimes waits up to 85 seconds before it asks again. Then a new job can appear late in the charts, and a short job can be missed. While CUPS is stopped, the charts continue with the last values.
+        performance_impact:
+          description: |
+            The impact is very low. At each collection, Netdata sends two requests over one connection. It does not keep the connection open. It does not start CUPS again when CUPS stopped because it had no work.
+
+            If Netdata cannot see the process `cupsd`, for example because Netdata runs in a container, it sends requests at each collection. They prevent that CUPS stops when it has no work.
+    setup:
+      prerequisites:
+        list:
+          - title: Remove the CUPS plugin of version 2
+            description: |
+              Only if you have the package `netdata-plugin-cups` and want to use this integration for the local CUPS server. The two collect the same metrics, so only one of them runs. Remove the package, for example with `sudo apt remove netdata-plugin-cups`, and then restart Netdata. From version 3 on, there is no such package on Linux.
+          - title: Allow connections from Netdata to a remote CUPS server
+            description: |
+              Only for a CUPS server on another host. By default, CUPS accepts only connections from its own host.
+
+              1. In `/etc/cups/cupsd.conf` on the CUPS server, listen on the network, and allow the address of the Netdata host:
+
+                 ```text
+                 Port 631
+
+                 <Location />
+                   Order allow,deny
+                   Allow localhost
+                   Allow 192.0.2.10
+                 </Location>
+                 ```
+
+              2. Restart CUPS:
+
+                 ```bash
+                 sudo systemctl restart cups
+                 ```
+
+              3. On the Netdata host, check that you see the printers:
+
+                 ```bash
+                 lpstat -h print.example.com:631 -t
+                 ```
+          - title: Give a Netdata container access to CUPS
+            description: |
+              Only if Netdata runs in a container, and CUPS on the host. Mount the directory of the socket:
+
+              ```bash
+              -v /run/cups:/run/cups:ro
+              ```
+      configuration:
+        file:
+          name: go.d/cups.conf
+        options:
+          description: |
+            The following options can be defined globally: update_every, autodetection_retry.
+          folding:
+            title: Config options
+            enabled: true
+          list:
+            - name: url
+              description: "Address of the CUPS server: `http://` or `https://` with a host, or `unix://` with the path of a socket. Leave empty to find the server on this host."
+              default_value: ""
+              required: false
+              group: Target
+              detailed_description: |
+                Examples are `http://print.example.com:631` and `unix:///run/cups/cups.sock`. Without a port, Netdata uses port 631.
+
+                Netdata does not read `/etc/cups/client.conf` or the variable `CUPS_SERVER`. If the printers of this host are on another server, set its address here. It is sufficient to do that on one host.
+            - name: timeout
+              description: HTTP request timeout, in seconds.
+              default_value: 5
+              required: false
+              group: Target
+
+            - name: tls_skip_verify
+              description: Skip verification of the server certificate chain and hostname.
+              default_value: no
+              required: false
+              group: TLS
+              detailed_description: |
+                The TLS options apply only to `https://`. CUPS makes its own certificate by default, and Netdata does not trust such a certificate. If you do not want to skip the verification, use this certificate as `tls_ca`. It is in `/etc/cups/ssl` on the CUPS server.
+            - name: tls_ca
+              description: Path to a CA bundle used to verify the server certificate. Leave empty to use the system trust store.
+              default_value: ""
+              required: false
+              group: TLS
+            - name: tls_cert
+              description: Path to a client certificate file for mutual TLS. Requires a client key.
+              default_value: ""
+              required: false
+              group: TLS
+            - name: tls_key
+              description: Path to the client key file for mutual TLS. Requires a client certificate.
+              default_value: ""
+              required: false
+              group: TLS
+
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 10
+              required: false
+              group: Collection
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
+              group: Collection
+              detailed_description: |
+                Set it if CUPS can start later than Netdata. This is not necessary on systems where systemd starts CUPS on demand.
+
+            - name: vnode
+              description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
+              default_value: ""
+              required: false
+              group: Virtual Node
+        examples:
+          folding:
+            title: Config
+            enabled: true
+          list:
+            - name: Basic
+              description: The CUPS server on this host. This is the same as the stock job.
+              config: |
+                jobs:
+                  - name: cups
+            - name: Remote print server
+              description: A CUPS server on another host, together with the one on this host.
+              config: |
+                jobs:
+                  - name: cups
+
+                  - name: print_server
+                    url: http://print.example.com:631
+            - name: HTTPS with self-signed certificate
+              description: A remote CUPS server that accepts only encrypted connections, with the certificate that it made itself.
+              config: |
+                jobs:
+                  - name: print_server
+                    url: https://print.example.com:631
+                    tls_skip_verify: yes
+    troubleshooting:
+      errors:
+        list: []
+    metrics:
+      folding:
+        title: Metrics
+        enabled: false
+      description: |
+        CUPS calls its printers and classes destinations. A class is a group of printers with one queue.
+
+        | Dimension | Destinations or jobs |
+        |---|---|
+        | `idle` | Destinations that are ready and do not print |
+        | `printing` | Destinations that print a job |
+        | `stopped` | Destinations that somebody or an error stopped. They can continue to accept jobs |
+        | `acceptingjobs` | Destinations that accept new jobs |
+        | `shared` | Destinations that CUPS can share with other hosts. Whether it does that is one setting for the server |
+        | `pending` | Jobs that wait for their printer |
+        | `held` | Jobs that wait until somebody releases them, or for a time |
+        | `processing` | Jobs that print |
+      availability: []
+      scopes:
+        - name: global
+          description: The CUPS server.
+          labels: []
+          metrics:
+            - name: cups.dests_state
+              description: Destinations by state
+              unit: dests
+              chart_type: stacked
+              dimensions:
+                - name: idle
+                - name: printing
+                - name: stopped
+            - name: cups.dests_option
+              description: Destinations by option
+              unit: dests
+              chart_type: line
+              dimensions:
+                - name: total
+                - name: acceptingjobs
+                - name: shared
+            - name: cups.job_num
+              description: Active jobs
+              unit: jobs
+              chart_type: stacked
+              dimensions:
+                - name: pending
+                - name: held
+                - name: processing
+            - name: cups.job_size
+              description: Active jobs size
+              unit: KB
+              chart_type: stacked
+              dimensions:
+                - name: pending
+                - name: held
+                - name: processing
+        - name: destination
+          description: A printer or a class of the CUPS server.
+          labels:
+            - name: destination
+              description: The name of the printer or class, as `lpstat -e` shows it.
+          metrics:
+            - name: cups.destination_job_num
+              description: Active jobs of the destination
+              unit: jobs
+              chart_type: stacked
+              dimensions:
+                - name: pending
+                - name: held
+                - name: processing
+            - name: cups.destination_job_size
+              description: Active jobs size of the destination
+              unit: KB
+              chart_type: stacked
+              dimensions:
+                - name: pending
+                - name: held
+                - name: processing
