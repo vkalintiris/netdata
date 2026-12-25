@@ -6,7 +6,7 @@
 
 include_guard()
 
-if(ENABLE_NETDATA_JOURNAL_FILE_READER OR ENABLE_PLUGIN_OTEL OR ENABLE_PLUGIN_NETFLOW)
+if(ENABLE_PLUGIN_SYSTEMD_JOURNAL OR ENABLE_PLUGIN_OTEL OR ENABLE_PLUGIN_NETFLOW)
     # Check for the toolchain before fetching Corrosion: without this, a missing
     # rustc surfaces as an error deep inside Corrosion's FindRust with no hint of
     # which option to turn off (#23315). Corrosion's own Rust_COMPILER knob wins
@@ -21,7 +21,7 @@ if(ENABLE_NETDATA_JOURNAL_FILE_READER OR ENABLE_PLUGIN_OTEL OR ENABLE_PLUGIN_NET
         find_program(RUSTC_EXECUTABLE rustc HINTS "$ENV{CARGO_HOME}/bin" "$ENV{HOME}/.cargo/bin")
     endif()
     if(NOT RUSTC_EXECUTABLE)
-        message(FATAL_ERROR "A Rust toolchain (rustc) is required by the enabled Rust-based features but was not found. Install one (e.g. via rustup), or pass -DENABLE_PLUGIN_OTEL=Off -DENABLE_PLUGIN_NETFLOW=Off -DENABLE_NETDATA_JOURNAL_FILE_READER=Off to build without them.")
+        message(FATAL_ERROR "A Rust toolchain (rustc) is required by the enabled Rust-based features but was not found. Install one (e.g. via rustup), or pass -DENABLE_PLUGIN_OTEL=Off -DENABLE_PLUGIN_NETFLOW=Off -DENABLE_PLUGIN_SYSTEMD_JOURNAL=Off to build without them.")
     endif()
 
     file(STRINGS src/crates/Cargo.toml _nd_rust_version_line REGEX "^rust-version = \"")
@@ -37,7 +37,7 @@ if(ENABLE_NETDATA_JOURNAL_FILE_READER OR ENABLE_PLUGIN_OTEL OR ENABLE_PLUGIN_NET
                     OUTPUT_STRIP_TRAILING_WHITESPACE)
     string(REGEX REPLACE "^rustc ([0-9.]+).*$" "\\1" _nd_rustc_version "${_nd_rustc_version}")
     if(_nd_rustc_result OR _nd_rustc_version VERSION_LESS _nd_min_rust_version)
-        message(FATAL_ERROR "The enabled Rust-based features need rustc >= ${_nd_min_rust_version}, but ${RUSTC_EXECUTABLE} reports '${_nd_rustc_version}'. Update the toolchain, or pass -DENABLE_PLUGIN_OTEL=Off -DENABLE_PLUGIN_NETFLOW=Off -DENABLE_NETDATA_JOURNAL_FILE_READER=Off to build without them.")
+        message(FATAL_ERROR "The enabled Rust-based features need rustc >= ${_nd_min_rust_version}, but ${RUSTC_EXECUTABLE} reports '${_nd_rustc_version}'. Update the toolchain, or pass -DENABLE_PLUGIN_OTEL=Off -DENABLE_PLUGIN_NETFLOW=Off -DENABLE_PLUGIN_SYSTEMD_JOURNAL=Off to build without them.")
     endif()
     unset(_nd_rust_version_line)
     unset(_nd_min_rust_version)
@@ -58,11 +58,6 @@ if(ENABLE_NETDATA_JOURNAL_FILE_READER OR ENABLE_PLUGIN_OTEL OR ENABLE_PLUGIN_NET
     # path, this line must be updated to match.
     set_directory_properties(PROPERTIES ADDITIONAL_CLEAN_FILES "${CMAKE_BINARY_DIR}/cargo")
 
-    if(ENABLE_NETDATA_JOURNAL_FILE_READER)
-        corrosion_import_crate(MANIFEST_PATH src/crates/jf/Cargo.toml
-                               CRATES journal_reader_ffi)
-    endif()
-
     # Import crates from the main cargo workspace
     set(_WORKSPACE_CRATES "")
     if(ENABLE_PLUGIN_OTEL)
@@ -71,10 +66,11 @@ if(ENABLE_NETDATA_JOURNAL_FILE_READER OR ENABLE_PLUGIN_OTEL OR ENABLE_PLUGIN_NET
     if(ENABLE_PLUGIN_NETFLOW)
         list(APPEND _WORKSPACE_CRATES netflow-plugin)
     endif()
-    if(_WORKSPACE_CRATES)
-        corrosion_import_crate(MANIFEST_PATH src/crates/Cargo.toml
-                               CRATES ${_WORKSPACE_CRATES})
+    if(ENABLE_PLUGIN_SYSTEMD_JOURNAL)
+        list(APPEND _WORKSPACE_CRATES systemd-journal-plugin)
     endif()
+    corrosion_import_crate(MANIFEST_PATH src/crates/Cargo.toml
+                           CRATES ${_WORKSPACE_CRATES})
 
     # Cargo links the Rust executables through the bare compiler driver, so CMAKE_EXE_LINKER_FLAGS never reach those
     # links. When the build asks for the Cortex-A53 erratum workarounds (static aarch64), have the linker apply them to
@@ -102,16 +98,16 @@ if(ENABLE_NETDATA_JOURNAL_FILE_READER OR ENABLE_PLUGIN_OTEL OR ENABLE_PLUGIN_NET
               "CARGO_PROFILE_RELEASE_LTO=off"
               "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8")
     elseif((NOT USE_LTO AND NETDATA_PACKAGE_KIND STREQUAL "bundle") OR _nd_rust_lto_env MATCHES "^(OFF|0|NO|FALSE)$")
-      # A build that asked for no LTO builds otel-plugin and netflow-plugin
-      # without it too: fat LTO is a several-minute single-core step on every
-      # clean build and Rust rebuild. src/crates/jf keeps its own profile.
+      # A build that asked for no LTO builds the Rust plugins without it too:
+      # fat LTO is a several-minute single-core step on every clean build and
+      # Rust rebuild.
       # Native packages keep the workspace profile even with USE_LTO off.
       set(_nd_rust_release_env
               "CARGO_PROFILE_RELEASE_LTO=off"
               "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16")
     endif()
 
-    # otel-plugin and netflow-plugin share most of their dependencies. Give them identical RUSTFLAGS: when both build
+    # The plugins share most of their dependencies. Give them identical RUSTFLAGS: when they build
     # into one cargo target directory, differing RUSTFLAGS stop cargo from reusing the dependencies they share.
     set(_nd_rust_plugin_rustflags "")
     if(STATIC_BUILD)
@@ -141,6 +137,16 @@ if(ENABLE_NETDATA_JOURNAL_FILE_READER OR ENABLE_PLUGIN_OTEL OR ENABLE_PLUGIN_NET
       endif()
 
       corrosion_set_env_vars(netflow-plugin ${NETFLOW_PLUGIN_ENV_VARS})
+    endif()
+
+    if(ENABLE_PLUGIN_SYSTEMD_JOURNAL)
+      if(_nd_rust_plugin_rustflags)
+        corrosion_add_target_rustflags(systemd-journal-plugin ${_nd_rust_plugin_rustflags})
+      endif()
+
+      if(_nd_rust_release_env)
+        corrosion_set_env_vars(systemd-journal-plugin ${_nd_rust_release_env})
+      endif()
     endif()
 
     unset(_nd_rust_release_env)

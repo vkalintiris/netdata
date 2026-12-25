@@ -52,7 +52,7 @@ RUN chmod +x netdata-installer.sh && \
    --enable-plugin-otel \
    --enable-plugin-netflow \
    --disable-plugin-dem \
-   --internal-systemd-journal \
+   --enable-plugin-systemd-journal \
    ${EXTRA_INSTALL_OPTS} \
    --install-no-prefix / \
    "$([ "$RELEASE_CHANNEL" = stable ] && echo --stable-channel)"

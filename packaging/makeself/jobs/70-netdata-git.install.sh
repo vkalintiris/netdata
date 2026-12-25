@@ -37,7 +37,7 @@ case "${BUILDARCH}" in
         export INSTALLER_ARGS="--disable-plugin-systemd-journal --disable-plugin-otel --disable-plugin-netflow"
         ;;
     *)
-        export INSTALLER_ARGS="--enable-plugin-systemd-journal --internal-systemd-journal --enable-plugin-otel --enable-plugin-netflow"
+        export INSTALLER_ARGS="--enable-plugin-systemd-journal --enable-plugin-otel --enable-plugin-netflow"
         ;;
 esac
 

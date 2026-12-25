@@ -16,7 +16,6 @@ from pathlib import Path
 _PLUGINS_ON = {
     "ENABLE_PLUGIN_SYSTEMD_JOURNAL": "On",
     "ENABLE_PLUGIN_SYSTEMD_UNITS": "On",
-    "ENABLE_NETDATA_JOURNAL_FILE_READER": "On",
     "ENABLE_PLUGIN_LOCAL_LISTENERS": "On",  # service auto-discovery
     "ENABLE_PLUGIN_DEBUGFS": "On",          # extra kernel metrics
     # Heavy to build (pulls the Rust/arrow cone), but kept ON: this tool

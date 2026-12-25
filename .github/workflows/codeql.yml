@@ -219,7 +219,7 @@ jobs:
     strategy:
       matrix:
         tree:
-          - src/crates/jf
+          - src/crates
     permissions:
       security-events: write
     steps:

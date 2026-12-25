@@ -272,6 +272,46 @@ check_for_feature() {
   fi
 }
 
+required_rust_version() {
+  grep '^rust-version' "${NETDATA_SOURCE_DIR}/src/crates/Cargo.toml" 2>/dev/null | head -n 1 | sed -e 's/.*"\([0-9.]*\)".*/\1/'
+}
+
+# Succeeds when version ${2} >= version ${1}; components compared
+# numerically, missing components count as 0. Twin of the check in
+# packaging/installer/install-required-packages.sh (which is also used
+# standalone and cannot source this file).
+version_covers() {
+  _vc_i=1
+  while [ "${_vc_i}" -le 3 ]; do
+    _vc_r="$(echo "${1}." | cut -d . -f "${_vc_i}" | sed -e 's/[^0-9].*//')"
+    _vc_a="$(echo "${2}." | cut -d . -f "${_vc_i}" | sed -e 's/[^0-9].*//')"
+    [ "${_vc_a:-0}" -gt "${_vc_r:-0}" ] && return 0
+    [ "${_vc_a:-0}" -lt "${_vc_r:-0}" ] && return 1
+    _vc_i=$((_vc_i + 1))
+  done
+  return 0
+}
+
+rust_covers_required_version() {
+  # Sourcing /etc/profile above ran path_helper, which may have reset PATH
+  # and hidden the toolchain; probe the locations Corrosion's FindRust
+  # considers, plus Homebrew's Apple Silicon prefix. Validate the rustc
+  # that ships next to the selected cargo, so a mixed installation cannot
+  # pass the check with a different compiler.
+  cargo_cmd="$(PATH="${HOME}/.cargo/bin:/opt/homebrew/bin:${PATH}" command -v cargo 2>/dev/null)"
+  [ -n "${cargo_cmd}" ] || return 1
+  rustc_cmd="${cargo_cmd%/*}/rustc"
+  [ -x "${rustc_cmd}" ] || return 1
+  rust_version_min="$(required_rust_version)"
+  if [ -n "${rust_version_min}" ]; then
+    rust_version_have="$("${rustc_cmd}" --version 2>/dev/null | cut -d ' ' -f 2)"
+    [ -z "${rust_version_have}" ] && return 1
+    version_covers "${rust_version_min}" "${rust_version_have}" || return 1
+  fi
+  # Make the approved toolchain visible to CMake/Corrosion as well.
+  export PATH="${cargo_cmd%/*}:${PATH}"
+}
+
 prepare_cmake_options() {
   NETDATA_CMAKE_OPTIONS="-S ./ -B ${NETDATA_BUILD_DIR} ${CMAKE_OPTS} ${NETDATA_USER:+-DNETDATA_USER=${NETDATA_USER}} ${NETDATA_CMAKE_OPTIONS} "
 
@@ -349,24 +389,17 @@ prepare_cmake_options() {
   fi
 
   if [ -z "${ENABLE_SYSTEMD_JOURNAL}" ]; then
-    if check_for_module libsystemd; then
-      if check_for_module libelogind; then
-        ENABLE_SYSTEMD_JOURNAL=0
-      else
+    ENABLE_SYSTEMD_JOURNAL=0
+    if check_for_module libsystemd && ! check_for_module libelogind; then
+      if rust_covers_required_version; then
         ENABLE_SYSTEMD_JOURNAL=1
+      else
+        warning "Building without the systemd journal plugin: no Rust toolchain covering version $(required_rust_version) found. Install one (e.g. via rustup) and re-run the installer to include it."
       fi
-    else
-      ENABLE_SYSTEMD_JOURNAL=0
     fi
   fi
 
   enable_feature PLUGIN_SYSTEMD_JOURNAL "${ENABLE_SYSTEMD_JOURNAL}"
-
-  if [ "${ENABLE_SYSTEMD_JOURNAL}" -eq 1 ] && [ -n "${USE_RUST_JOURNAL_FILE}" ]; then
-    enable_feature NETDATA_JOURNAL_FILE_READER 1
-  else
-    enable_feature NETDATA_JOURNAL_FILE_READER 0
-  fi
 
   if check_for_module 'libsystemd >= 221'; then
     enable_feature PLUGIN_SYSTEMD_UNITS 1

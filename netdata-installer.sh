@@ -217,9 +217,8 @@ USAGE: ${PROGRAM} [options]
   --disable-plugin-nfacct    Explicitly disable the nfacct plugin.
   --enable-plugin-xenstat    Enable the xenstat plugin. Default: enable it when libxenstat and libyajl are available.
   --disable-plugin-xenstat   Explicitly disable the xenstat plugin.
-  --enable-plugin-systemd-journal Enable the systemd journal plugin. Default: enable it when libsystemd is available.
+  --enable-plugin-systemd-journal Enable the systemd journal plugin. Default: enable it when libsystemd and a suitable Rust toolchain are available.
   --disable-plugin-systemd-journal Explicitly disable the systemd journal plugin.
-  --internal-systemd-journal Enable the internal journal file reader instead of using libsystemd
   --enable-plugin-otel Enable the Netdata OpenTelemetry plugin. Default: disabled, except on macOS where it is enabled when a suitable Rust toolchain is found
   --disable-plugin-otel Explicitly disable the Netdata OpenTelemetry plugin.
   --enable-plugin-netflow    Enable the NetFlow/IPFIX/sFlow flow analysis plugin. Default: disabled.
@@ -341,7 +340,7 @@ while [ -n "${1}" ]; do
     "--disable-plugin-netflow") ENABLE_NETFLOW=0 ;;
     "--enable-plugin-systemd-journal") ENABLE_SYSTEMD_JOURNAL=1 ;;
     "--disable-plugin-systemd-journal") ENABLE_SYSTEMD_JOURNAL=0 ;;
-    "--internal-systemd-journal") USE_RUST_JOURNAL_FILE=1 ;;
+    "--internal-systemd-journal") ;; # No effect. Installations that used it still pass it when they update.
     "--enable-plugin-otel") ENABLE_OTEL=1 ;;
     "--disable-plugin-otel") ENABLE_OTEL=0 ;;
     "--enable-plugin-ibm") ENABLE_IBM=1 ;;
@@ -669,46 +668,6 @@ fi
 # and toolchain resolution is left to CMake/Corrosion, exactly as before.
 
 if [ "$(uname -s)" = "Darwin" ]; then
-  required_rust_version() {
-    grep '^rust-version' "${NETDATA_SOURCE_DIR}/src/crates/Cargo.toml" 2>/dev/null | head -n 1 | sed -e 's/.*"\([0-9.]*\)".*/\1/'
-  }
-
-  # Succeeds when version ${2} >= version ${1}; components compared
-  # numerically, missing components count as 0. Twin of the check in
-  # packaging/installer/install-required-packages.sh (which is also used
-  # standalone and cannot source this file).
-  version_covers() {
-    _vc_i=1
-    while [ "${_vc_i}" -le 3 ]; do
-      _vc_r="$(echo "${1}." | cut -d . -f "${_vc_i}" | sed -e 's/[^0-9].*//')"
-      _vc_a="$(echo "${2}." | cut -d . -f "${_vc_i}" | sed -e 's/[^0-9].*//')"
-      [ "${_vc_a:-0}" -gt "${_vc_r:-0}" ] && return 0
-      [ "${_vc_a:-0}" -lt "${_vc_r:-0}" ] && return 1
-      _vc_i=$((_vc_i + 1))
-    done
-    return 0
-  }
-
-  rust_covers_required_version() {
-    # Sourcing /etc/profile above ran path_helper, which may have reset PATH
-    # and hidden the toolchain; probe the locations Corrosion's FindRust
-    # considers, plus Homebrew's Apple Silicon prefix. Validate the rustc
-    # that ships next to the selected cargo, so a mixed installation cannot
-    # pass the check with a different compiler.
-    cargo_cmd="$(PATH="${HOME}/.cargo/bin:/opt/homebrew/bin:${PATH}" command -v cargo 2>/dev/null)"
-    [ -n "${cargo_cmd}" ] || return 1
-    rustc_cmd="${cargo_cmd%/*}/rustc"
-    [ -x "${rustc_cmd}" ] || return 1
-    rust_version_min="$(required_rust_version)"
-    if [ -n "${rust_version_min}" ]; then
-      rust_version_have="$("${rustc_cmd}" --version 2>/dev/null | cut -d ' ' -f 2)"
-      [ -z "${rust_version_have}" ] && return 1
-      version_covers "${rust_version_min}" "${rust_version_have}" || return 1
-    fi
-    # Make the approved toolchain visible to CMake/Corrosion as well.
-    export PATH="${cargo_cmd%/*}:${PATH}"
-  }
-
   if [ -z "${ENABLE_OTEL}" ]; then
     ENABLE_OTEL=0
     if rust_covers_required_version; then

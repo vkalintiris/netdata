@@ -252,7 +252,7 @@ else()
 endif()
 
 
-# Stack-trace, eBPF and journal-reader knobs. Declared after the plugin options
+# Stack-trace and eBPF knobs. Declared after the plugin options
 # above because their availability conditions read them.
 cmake_dependent_option(ENABLE_LIBBACKTRACE "Use libbacktrace for stack traces in log output" True "OS_LINUX OR OS_WINDOWS" False)
 mark_as_advanced(ENABLE_LIBBACKTRACE)
@@ -261,8 +261,6 @@ mark_as_advanced(ENABLE_LIBUNWIND)
 
 cmake_dependent_option(FORCE_LEGACY_LIBBPF "Force usage of libbpf 0.0.9 instead of the latest version." False "ENABLE_PLUGIN_EBPF" False)
 mark_as_advanced(FORCE_LEGACY_LIBBPF)
-
-cmake_dependent_option(ENABLE_NETDATA_JOURNAL_FILE_READER "Enable netdata's journal file reader implementation" False "ENABLE_PLUGIN_SYSTEMD_JOURNAL" False)
 
 # Knobs whose only readers live inside a single module. They are declared here
 # anyway: where a knob is read is a detail, where it is declared is the contract.
