@@ -403,50 +403,17 @@ where
         let selected_files = selected.files;
         let deadline = options.timeout.map(|timeout| Instant::now() + timeout);
         let mut combined = self.explore_files(&selected_files, &request, deadline, &mut options)?;
-        self.finalize_combined_result(
-            &request,
-            &selected_files,
-            deadline,
-            &mut options,
-            &mut combined,
-            collection.skipped,
-            collection.errors,
-        )?;
-        Ok(self.query_response(request, &annotation_paths, combined))
-    }
-
-    fn finalize_combined_result(
-        &self,
-        request: &NetdataRequest,
-        selected_files: &[SelectedJournalFile],
-        deadline: Option<Instant>,
-        options: &mut NetdataFunctionRunOptions<'_>,
-        combined: &mut CombinedResult,
-        skipped_files: u64,
-        file_errors: Vec<String>,
-    ) -> Result<()> {
-        combined.skipped_files = combined.skipped_files.saturating_add(skipped_files);
-        combined.file_errors.extend(file_errors);
-        if combined.cancelled {
-            return Ok(());
-        }
-        if !request.data_only {
+        combined.skipped_files = combined.skipped_files.saturating_add(collection.skipped);
+        combined.file_errors.extend(collection.errors);
+        // The dashboard also lists the values that no selected entry has.
+        if !combined.cancelled && !request.data_only {
             combined.add_zero_count_facet_values_from_files(
                 &request.facets,
                 self.config.reader_options,
             );
-            combined.add_zero_count_selected_filter_values(request);
+            combined.add_zero_count_selected_filter_values(&request);
         }
-        if should_collect_unfiltered_facet_vocabulary(request, combined) {
-            let vocabulary = self.explore_files(
-                selected_files,
-                &request.unfiltered_vocabulary(),
-                deadline,
-                options,
-            )?;
-            combined.add_zero_count_facet_values(&vocabulary.facets);
-        }
-        Ok(())
+        Ok(self.query_response(request, &annotation_paths, combined))
     }
 
     pub fn run_directory_request_bytes(&self, directory: &Path, request: &[u8]) -> Result<Value> {
@@ -1681,17 +1648,6 @@ impl NetdataRequest {
         query
     }
 
-    fn unfiltered_vocabulary(&self) -> Self {
-        let mut request = self.clone();
-        request.filters.clear();
-        request.histogram = None;
-        request.limit = 0;
-        request.fts_terms.clear();
-        request.fts_patterns.clear();
-        request.fts_negative_patterns.clear();
-        request
-    }
-
     fn distinct_filter_fields(&self) -> usize {
         self.filters
             .iter()
@@ -2290,18 +2246,6 @@ impl CombinedResult {
         self.stats.early_stops = self.stats.early_stops.saturating_add(stats.early_stops);
     }
 
-    fn add_zero_count_facet_values(
-        &mut self,
-        vocabulary: &BTreeMap<Vec<u8>, BTreeMap<Vec<u8>, u64>>,
-    ) {
-        for (field, values) in vocabulary {
-            let target = self.facets.entry(field.clone()).or_default();
-            for value in values.keys() {
-                add_netdata_facet_count(target, value, 0);
-            }
-        }
-    }
-
     fn add_zero_count_facet_values_from_files(
         &mut self,
         fields: &[Vec<u8>],
@@ -2661,13 +2605,6 @@ fn not_modified_before_scan_response(
     } else {
         None
     }
-}
-
-fn should_collect_unfiltered_facet_vocabulary(
-    request: &NetdataRequest,
-    combined: &CombinedResult,
-) -> bool {
-    !request.data_only && !combined.partial && !request.filters.is_empty()
 }
 
 fn progress_context(file_index: usize, total_files: usize, started: Instant) -> ProgressContext {
