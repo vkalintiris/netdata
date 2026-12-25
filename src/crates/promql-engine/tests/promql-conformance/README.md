@@ -78,7 +78,7 @@ When an input is present but cannot be prepared (for example, a build fails), it
 | `go` | the pinned Go release | a `go` command on `PATH` (any release): it is the pinned release, or it names the module cache that holds the pinned release |
 | `prometheus` | the pinned Prometheus module, and the oracle built from it | the Go module cache |
 | `testdata` | the PromQL test data | `NETDATA_PROMQL_TESTDATA_DIR`, else `src/go/testdata/promql` |
-| `cargo` | Cargo, for the check that `netdata-promql` refuses `panic=abort` | `cargo` on `PATH` |
+| `cargo` | Cargo, for the check that `netdata-rust` refuses `panic=abort` | `cargo` on `PATH` |
 | `rustfmt` | the Rust formatter, for the generated Rust files | `rustfmt` on `PATH` |
 
 [Getting the reference](#getting-the-reference) tells you how to get `go`, `prometheus` and `testdata`.
@@ -221,7 +221,7 @@ The run has four kinds of test.
 | `test_group[NAME]` | `GROUPS`, `test_conformance.py` | Runs one test group. |
 | `test_group_by_page_size[pageN-NAME]` | `GROUPS`, `test_conformance.py` | Runs one test group that replays queries, at page size N. |
 | `test_case_list[pageN-ROW]` | `ROWS`, `case_lists.py` | Replays one case list at page size N. |
-| tests in the other `test_*.py` files | those files | Unit tests of the harness itself. `test_build.py` also checks that `netdata-promql` does not build with `panic=abort`, and that each public function of the crates in its archive has a user: the Agent or the example of the engine. |
+| tests in the other `test_*.py` files | those files | Unit tests of the harness itself. `test_build.py` also checks that `netdata-rust` does not build with `panic=abort`, and that each public function of the crates in its archive has a user: the Agent or the example of the engine. |
 
 ### Test groups
 

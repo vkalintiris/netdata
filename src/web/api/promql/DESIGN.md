@@ -17,9 +17,10 @@ Alertmanager remains outside this work.
 ## Source and build ownership
 
 - The engine lives in `src/crates/promql-engine` as ordinary tracked files, and knows neither HTTP nor the Agent. The
-  crate `netdata-promql` has the HTTP API and the Agent's data as a data source of the engine, and is the library that
-  the Agent links. Both are members of the Cargo workspace in `src/crates`, so they share the other crates' dependency
-  lock, toolchain minimum, profiles and CI. Paths such as `src/agent/store.rs` below are those of `netdata-promql`.
+  crate `netdata-promql` has the HTTP API and the Agent's data as a data source of the engine. The Agent links it as a
+  part of `netdata-rust`, its one Rust library. All are members of the Cargo workspace in `src/crates`, so they share the
+  other crates' dependency lock, toolchain minimum, profiles and CI. Paths such as `src/agent/store.rs` below are those of
+  `netdata-promql`.
 - `api.c` calls `netdata-promql` once for each request, and `body.c` takes the answer. That crate reads the Agent's data
   through the crate `netdata-agent`, whose C functions are in the files `*-rust.c` beside the code of their area. The
   build makes the headers of both, `netdata-promql.h` and `netdata-agent.h`, from the crates, so the two sides cannot

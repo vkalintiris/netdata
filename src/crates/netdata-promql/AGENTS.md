@@ -3,8 +3,8 @@
 This directory is part of the Netdata repository. Follow the root [AGENTS.md](../../../AGENTS.md) and
 [src/crates/AGENTS.md](../AGENTS.md).
 
-The crate joins the PromQL engine and the Agent, and is the static library that the Agent links. PromQL itself is in
-[promql-engine](../promql-engine). The safe types over the Agent's data are in [netdata-agent](../netdata-agent).
+The crate joins the PromQL engine and the Agent, which links it as a part of [netdata-rust](../netdata-rust). PromQL
+itself is in [promql-engine](../promql-engine). The safe types over the Agent's data are in [netdata-agent](../netdata-agent).
 
 ## Scope
 

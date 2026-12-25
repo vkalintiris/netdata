@@ -30,10 +30,6 @@ netdata-agent = { workspace = true, features = ["fake"] }
 netdata-promql-engine = { workspace = true, features = ["fixtures"] }
 serde_json.workspace = true
 
-[lib]
-path = "src/lib.rs"
-crate-type = ["rlib", "staticlib"]
-
 [[bin]]
 name = "promql-protocol-fixture"
 path = "src/bin/protocol_fixture.rs"

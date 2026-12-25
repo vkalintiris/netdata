@@ -44,7 +44,7 @@ members = [
     # NetFlow plugin.
     "netflow-plugin",
 
-    # PromQL: the crates that reproduce Go, the engine, and the static library of the daemon with the HTTP API.
+    # PromQL: the crates that reproduce Go, the engine, and the HTTP API in the daemon.
     "go-compat/go-regex",
     "go-compat/go-std",
     "promql-engine",
@@ -53,9 +53,10 @@ members = [
     # The alert engine, compared with the C one in src/health.
     "health-engine",
 
-    # The Agent's data for Rust code that is linked into the daemon, and the C headers of such crates.
+    # Rust code in the daemon: the one library that it links, the Agent's data for the crates in it, and their C headers.
     "c-header",
     "netdata-agent",
+    "netdata-rust",
 
     # Plugin IPC library, Rust implementation (the C one is src/libnetdata/netipc).
     "netipc",
@@ -106,6 +107,7 @@ wal = { path = "wal" }
 # Internal crates: Rust code that is linked into the daemon.
 c-header = { path = "c-header" }
 netdata-agent = { path = "netdata-agent" }
+netdata-promql = { path = "netdata-promql" }
 
 # Internal crates: PromQL.
 go-regex = { path = "go-compat/go-regex" }

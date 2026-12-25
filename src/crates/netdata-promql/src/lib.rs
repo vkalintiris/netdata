@@ -15,9 +15,6 @@
     )
 )]
 
-#[cfg(panic = "abort")]
-compile_error!("PromQL requires panic=unwind for containment at its C boundary");
-
 mod agent;
 #[cfg(feature = "agent-tests")]
 mod agent_tests;

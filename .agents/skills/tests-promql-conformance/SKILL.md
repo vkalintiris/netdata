@@ -53,7 +53,7 @@ Paths below are relative to the repository root. Run Cargo and conformance comma
   Only when ranks cannot select the value do they sort its float bits in active-window RAM.
 - The Agent answers a request with one call into `src/crates/netdata-promql`. `src/crates/promql-engine/tests/promql-conformance/DESIGN.md#the-boundary-with-the-agent`
   owns the rules of that boundary and how to change it.
-- Ordinary C-boundary panics MUST unwind. `src/crates/netdata-promql/src/lib.rs` rejects an abort build; the harness
+- Ordinary C-boundary panics MUST unwind. `src/crates/netdata-rust/src/lib.rs` rejects an abort build; the harness
   test `test_panic_abort_does_not_compile` checks it.
 - Row order at the map boundaries Prometheus leaves unspecified is first-insertion order
   (`src/crates/promql-engine/tests/promql-conformance/DESIGN.md#9-define-deterministic-order-only-where-upstream-leaves-it-unspecified`).

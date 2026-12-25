@@ -1,8 +1,8 @@
 # PromQL in the Netdata Agent
 
-This crate connects the [PromQL engine](../promql-engine/README.md) to the Netdata Agent. It is the static library
-`libnetdata_promql.a` that the Agent links. The Agent's C code gives each request to the crate in one call. The crate
-reads the Agent's data, and gives back the JSON of the Prometheus HTTP API.
+This crate connects the [PromQL engine](../promql-engine/README.md) to the Netdata Agent. It is a part of the Rust
+library that the Agent links, [netdata-rust](../netdata-rust). The Agent's C code gives each request to the crate in one
+call. The crate reads the Agent's data, and gives back the JSON of the Prometheus HTTP API.
 
 | Part | Contents |
 |---|---|
@@ -19,9 +19,8 @@ Run these commands from `src/crates/netdata-promql`:
 The [boundary with the Agent](../promql-engine/tests/promql-conformance/DESIGN.md#the-boundary-with-the-agent) tells you
 which side owns what. The [operator guide](../../web/api/promql/README.md) describes the HTTP API.
 
-An ordinary Rust panic does not reach the C code. Build the library with `panic=unwind`, also when you build for size.
-The `release-min` profile of the workspace stops the program on a panic. Thus, set
-`CARGO_PROFILE_RELEASE_MIN_PANIC=unwind` for it.
+An ordinary Rust panic does not reach the C code. This needs a build with `panic=unwind`, and `netdata-rust` refuses
+another one.
 
-The library is GPL-3.0-or-later. [NOTICE](NOTICE) and the licence files keep the attribution of the code that it
+The crate is GPL-3.0-or-later. [NOTICE](NOTICE) and the licence files keep the attribution of the code that it
 derives from.
