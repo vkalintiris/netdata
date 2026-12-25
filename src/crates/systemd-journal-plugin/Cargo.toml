@@ -15,9 +15,19 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = { workspace = true }
+async-trait = { workspace = true }
 journal = { workspace = true }
 journal-core = { workspace = true }
+libc = { workspace = true }
+netdata-plugin-protocol = { workspace = true }
+netdata-plugin-rt = { workspace = true }
+nix = { workspace = true, features = ["fs", "net", "socket"] }
+notify = { workspace = true }
 serde_json = { workspace = true, features = ["preserve_order"] }
+tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread", "sync"] }
+tokio-util = { workspace = true }
+tracing = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+uuid = { workspace = true }
