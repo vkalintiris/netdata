@@ -1,0 +1,36 @@
+[package]
+name = "journal"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Pure-Rust systemd journal reader and writer"
+
+[lints]
+workspace = true
+
+[dependencies]
+# Internal crates
+journal-core = { workspace = true }
+journal-registry = { workspace = true }
+journal-log-writer = { workspace = true }
+
+# Serialization
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+
+# Utilities
+chrono = { workspace = true, features = ["serde"] }
+libc = { workspace = true }
+uuid = { workspace = true, features = ["v4", "serde"] }
+hex = { workspace = true }
+ouroboros = { workspace = true }
+tempfile = { workspace = true }
+
+# Compression
+ruzstd = { workspace = true }
+lz4_flex = { version = "0.14", default-features = false, features = ["std", "safe-decode", "checked-decode"] }
+lzma-rust2 = { workspace = true }
+
+# Cryptography for sealed verification
+hmac = { workspace = true }
+sha2 = { workspace = true }

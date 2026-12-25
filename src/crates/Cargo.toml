@@ -41,6 +41,16 @@ members = [
     "ng-ingest",
     "otel-streams",
 
+    # systemd journal files: format, reader, writer, directory registry, index
+    # and the Logs query engine.
+    "journal",
+    "journal-common",
+    "journal-core",
+    "journal-host",
+    "journal-index",
+    "journal-log-writer",
+    "journal-registry",
+
     # NetFlow plugin.
     "netflow-plugin",
 
@@ -64,6 +74,15 @@ netdata-plugin-metrics = { path = "netdata-plugin/metrics" }
 netdata-plugin-protocol = { path = "netdata-plugin/protocol" }
 netdata-plugin-rt = { path = "netdata-plugin/rt" }
 netdata-plugin-types = { path = "netdata-plugin/types" }
+
+# Internal crates: systemd journal files.
+journal = { path = "journal" }
+journal-common = { path = "journal-common" }
+journal-core = { path = "journal-core" }
+journal-host = { path = "journal-host" }
+journal-index = { path = "journal-index" }
+journal-log-writer = { path = "journal-log-writer" }
+journal-registry = { path = "journal-registry" }
 
 # Internal crates: OTel plugin.
 ferryboat = { path = "ferryboat" }
@@ -195,6 +214,20 @@ tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
 tower = "0.5"
 url = "2"
 zstd = "0.13"
+
+# External crates: systemd journal files only.
+hex = "0.4"
+hmac = "0.13"
+lzma-rust2 = { version = "0.18", default-features = false, features = ["std", "xz", "encoder"] }
+num-bigint = "0.5"
+ouroboros = "0.18"
+parking_lot = "0.12"
+ruzstd = "0.9"
+sha2 = "0.11"
+siphasher = "1"
+static_assertions = "1.1"
+walkdir = "2.5"
+windows-sys = { version = "0.61", default-features = false }
 
 # External crates: NetFlow only.
 

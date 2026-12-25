@@ -1,0 +1,7330 @@
+use crate::directory::is_journal_file_name;
+use crate::explorer::{
+    ExplorerSamplingState, empty_histogram_for_query, histogram_bucket_count_for_query,
+};
+use crate::{
+    Direction, ExplorerAnchor, ExplorerControl, ExplorerFieldMode, ExplorerFilter,
+    ExplorerFtsPattern, ExplorerHistogram, ExplorerProgress, ExplorerQuery, ExplorerResult,
+    ExplorerRow, ExplorerSampling, ExplorerStats, ExplorerStopReason, ExplorerStrategy, FileHeader,
+    FileReader, ReaderOptions, Result, SdkError,
+};
+use chrono::{DateTime, Utc};
+use serde_json::{Map, Value, json};
+use std::cell::RefCell;
+use std::cmp::{Ordering, Reverse};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashSet, VecDeque};
+#[cfg(unix)]
+use std::ffi::CStr;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const DEFAULT_FUNCTION_NAME: &str = "systemd-journal";
+const DEFAULT_SOURCE_SELECTOR_NAME: &str = "Journal Sources";
+const DEFAULT_SOURCE_SELECTOR_HELP: &str = "Select the logs source to query";
+const DEFAULT_ITEMS_TO_RETURN: usize = 200;
+const DEFAULT_TIME_WINDOW_SECONDS: i64 = 3600;
+const DEFAULT_ITEMS_SAMPLING: u64 = 1_000_000;
+const DATA_ONLY_CHECK_EVERY_ROWS: u64 = 128;
+const API_RELATIVE_TIME_MAX_SECONDS: i64 = 3 * 365 * 86_400;
+const MIN_MICROSECOND_TIMESTAMP: i64 = 1_000_000_000_000;
+const NETDATA_MISSING_AFTER_RELATIVE_SECONDS: i64 = 600;
+const DEFAULT_HISTOGRAM_BUCKETS: usize = 150;
+const EFFECTIVELY_DISABLED_TIMEOUT_SECONDS: u64 = 100 * 365 * 24 * 60 * 60;
+const NETDATA_JOURNAL_VS_REALTIME_DELTA_DEFAULT_USEC: u64 = 5_000_000;
+const NETDATA_JOURNAL_VS_REALTIME_DELTA_MAX_USEC: u64 = 2 * 60 * 1_000_000;
+const NETDATA_EMPTY_STRING_FACET_HASH_ID: &str = "CzGfAU2z3TC";
+const NETDATA_UNAVAILABLE_FIELD_LABEL: &str = "[unavailable field]";
+const NETDATA_FACET_MAX_VALUE_LENGTH: usize = 8192;
+const NETDATA_MAX_DIRECTORY_SCAN_DEPTH: usize = 64;
+const NETDATA_MAX_DIRECTORY_SCAN_COUNT: usize = 8192;
+const SOURCE_TYPE_ALL: u64 = 1 << 0;
+const SOURCE_TYPE_LOCAL_ALL: u64 = 1 << 1;
+const SOURCE_TYPE_REMOTE_ALL: u64 = 1 << 2;
+const SOURCE_TYPE_LOCAL_SYSTEM: u64 = 1 << 3;
+const SOURCE_TYPE_LOCAL_USER: u64 = 1 << 4;
+const SOURCE_TYPE_LOCAL_NAMESPACE: u64 = 1 << 5;
+const SOURCE_TYPE_LOCAL_OTHER: u64 = 1 << 6;
+
+pub const NETDATA_SOURCE_TYPE_ALL: u64 = SOURCE_TYPE_ALL;
+pub const NETDATA_SOURCE_TYPE_LOCAL_ALL: u64 = SOURCE_TYPE_LOCAL_ALL;
+pub const NETDATA_SOURCE_TYPE_REMOTE_ALL: u64 = SOURCE_TYPE_REMOTE_ALL;
+pub const NETDATA_SOURCE_TYPE_LOCAL_SYSTEM: u64 = SOURCE_TYPE_LOCAL_SYSTEM;
+pub const NETDATA_SOURCE_TYPE_LOCAL_USER: u64 = SOURCE_TYPE_LOCAL_USER;
+pub const NETDATA_SOURCE_TYPE_LOCAL_NAMESPACE: u64 = SOURCE_TYPE_LOCAL_NAMESPACE;
+pub const NETDATA_SOURCE_TYPE_LOCAL_OTHER: u64 = SOURCE_TYPE_LOCAL_OTHER;
+
+const NETDATA_ACCEPTED_PARAMS: &[&str] = &[
+    "info",
+    "__logs_sources",
+    "after",
+    "before",
+    "anchor",
+    "direction",
+    "last",
+    "query",
+    "facets",
+    "histogram",
+    "if_modified_since",
+    "data_only",
+    "delta",
+    "tail",
+    "sampling",
+    "slice",
+];
+
+const SYSTEMD_DEFAULT_VIEW_KEYS: &[&str] = &[
+    "_HOSTNAME",
+    "ND_JOURNAL_PROCESS",
+    "MESSAGE",
+    "PRIORITY",
+    "SYSLOG_FACILITY",
+    "ERRNO",
+    "ND_JOURNAL_FILE",
+    "SYSLOG_IDENTIFIER",
+    "UNIT",
+    "USER_UNIT",
+    "MESSAGE_ID",
+    "_BOOT_ID",
+    "_SYSTEMD_OWNER_UID",
+    "_UID",
+    "OBJECT_SYSTEMD_OWNER_UID",
+    "OBJECT_UID",
+    "_GID",
+    "OBJECT_GID",
+    "_CAP_EFFECTIVE",
+    "_AUDIT_LOGINUID",
+    "OBJECT_AUDIT_LOGINUID",
+    "_SOURCE_REALTIME_TIMESTAMP",
+];
+
+const SYSTEMD_DEFAULT_FACETS: &[&str] = &[
+    "_HOSTNAME",
+    "PRIORITY",
+    "SYSLOG_FACILITY",
+    "ERRNO",
+    "SYSLOG_IDENTIFIER",
+    "UNIT",
+    "USER_UNIT",
+    "MESSAGE_ID",
+    "_BOOT_ID",
+    "_SYSTEMD_OWNER_UID",
+    "_UID",
+    "OBJECT_SYSTEMD_OWNER_UID",
+    "OBJECT_UID",
+    "_GID",
+    "OBJECT_GID",
+    "_AUDIT_LOGINUID",
+    "OBJECT_AUDIT_LOGINUID",
+    "CODE_FILE",
+    "_SYSTEMD_UNIT",
+    "_SYSTEMD_USER_SLICE",
+    "CODE_FUNC",
+    "_TRANSPORT",
+    "_COMM",
+    "_RUNTIME_SCOPE",
+    "_MACHINE_ID",
+    "_SYSTEMD_SLICE",
+    "UNIT_RESULT",
+    "_SYSTEMD_CGROUP",
+    "_EXE",
+    "_SYSTEMD_USER_UNIT",
+    "_SYSTEMD_SESSION",
+    "COREDUMP_CGROUP",
+    "COREDUMP_USER_UNIT",
+    "COREDUMP_UNIT",
+    "COREDUMP_SIGNAL_NAME",
+    "COREDUMP_COMM",
+    "_UDEV_DEVNODE",
+    "_KERNEL_SUBSYSTEM",
+    "OBJECT_EXE",
+    "OBJECT_SYSTEMD_CGROUP",
+    "OBJECT_COMM",
+    "OBJECT_SYSTEMD_UNIT",
+    "OBJECT_SYSTEMD_USER_UNIT",
+    "_SELINUX_CONTEXT",
+    "_NAMESPACE",
+    "OBJECT_SYSTEMD_SESSION",
+    "CONTAINER_ID",
+    "CONTAINER_NAME",
+    "CONTAINER_TAG",
+    "IMAGE_NAME",
+    "ND_NIDL_NODE",
+    "ND_NIDL_CONTEXT",
+    "ND_LOG_SOURCE",
+    "ND_ALERT_NAME",
+    "ND_ALERT_CLASS",
+    "ND_ALERT_COMPONENT",
+    "ND_ALERT_TYPE",
+    "ND_ALERT_STATUS",
+];
+
+#[derive(Debug, Clone)]
+pub struct NetdataFunctionConfig {
+    pub function_name: String,
+    pub source_selector_name: String,
+    pub source_selector_help: String,
+    pub default_facets: Vec<String>,
+    pub default_view_keys: Vec<String>,
+    pub default_histogram: Option<String>,
+    pub reader_options: ReaderOptions,
+    pub explorer_strategy: ExplorerStrategy,
+}
+
+impl NetdataFunctionConfig {
+    pub fn systemd_journal() -> Self {
+        Self {
+            function_name: DEFAULT_FUNCTION_NAME.to_string(),
+            source_selector_name: DEFAULT_SOURCE_SELECTOR_NAME.to_string(),
+            source_selector_help: DEFAULT_SOURCE_SELECTOR_HELP.to_string(),
+            default_facets: SYSTEMD_DEFAULT_FACETS
+                .iter()
+                .map(|field| (*field).to_string())
+                .collect(),
+            default_view_keys: SYSTEMD_DEFAULT_VIEW_KEYS
+                .iter()
+                .map(|field| (*field).to_string())
+                .collect(),
+            default_histogram: Some("PRIORITY".to_string()),
+            reader_options: ReaderOptions::snapshot(),
+            explorer_strategy: ExplorerStrategy::Traversal,
+        }
+    }
+}
+
+impl Default for NetdataFunctionConfig {
+    fn default() -> Self {
+        Self::systemd_journal()
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct DisplayContext {
+    boot_first_realtime: BTreeMap<Vec<u8>, u64>,
+    uid_display_cache: RefCell<BTreeMap<String, String>>,
+    gid_display_cache: RefCell<BTreeMap<String, String>>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum DisplayScope {
+    Data,
+    Facet,
+    Histogram,
+}
+
+pub trait NetdataFunctionProfile {
+    fn field_display_value(
+        &self,
+        _context: &DisplayContext,
+        _scope: DisplayScope,
+        _field: &str,
+        value: &[u8],
+    ) -> Value {
+        Value::String(String::from_utf8_lossy(value).into_owned())
+    }
+
+    fn facet_option_name(&self, context: &DisplayContext, field: &str, raw_value: &[u8]) -> String {
+        match self.field_display_value(context, DisplayScope::Facet, field, raw_value) {
+            Value::String(value) => value,
+            other => other.to_string(),
+        }
+    }
+
+    fn row_options(&self, fields: &BTreeMap<String, Vec<Vec<u8>>>) -> Value {
+        if let Some(priority) = first_value(fields, "PRIORITY") {
+            return json!({ "severity": priority_to_row_severity(priority) });
+        }
+        json!({ "severity": "normal" })
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SystemdJournalProfile;
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SystemdJournalPluginProfile;
+
+impl NetdataFunctionProfile for SystemdJournalProfile {
+    fn field_display_value(
+        &self,
+        context: &DisplayContext,
+        scope: DisplayScope,
+        field: &str,
+        value: &[u8],
+    ) -> Value {
+        systemd_field_display_value(context, scope, field, value, false)
+    }
+}
+
+impl NetdataFunctionProfile for SystemdJournalPluginProfile {
+    fn field_display_value(
+        &self,
+        context: &DisplayContext,
+        scope: DisplayScope,
+        field: &str,
+        value: &[u8],
+    ) -> Value {
+        systemd_field_display_value(context, scope, field, value, true)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct NetdataJournalFunction<P = SystemdJournalProfile> {
+    observed_time_paging: bool,
+    config: NetdataFunctionConfig,
+    profile: P,
+}
+
+#[derive(Debug, Clone)]
+pub struct NetdataFunctionProgress {
+    pub current_file: usize,
+    pub total_files: usize,
+    pub matched_files: u64,
+    pub skipped_files: u64,
+    pub stats: ExplorerStats,
+    pub elapsed: Duration,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NetdataJournalFileMetadata {
+    pub source_type: Option<u64>,
+    pub source_name: Option<String>,
+    pub file_last_modified_usec: Option<u64>,
+    pub msg_first_realtime_usec: Option<u64>,
+    pub msg_last_realtime_usec: Option<u64>,
+    pub journal_vs_realtime_delta_usec: Option<u64>,
+}
+
+pub trait NetdataFunctionState {
+    fn file_metadata(&self, _path: &Path) -> Option<NetdataJournalFileMetadata> {
+        None
+    }
+
+    fn update_file_journal_vs_realtime_delta_usec(&mut self, _path: &Path, _delta_usec: u64) {}
+}
+
+pub struct NetdataFunctionRunOptions<'a> {
+    pub timeout: Option<Duration>,
+    pub progress_callback: Option<&'a mut dyn FnMut(NetdataFunctionProgress)>,
+    pub cancellation_callback: Option<&'a dyn Fn() -> bool>,
+    pub state: Option<&'a mut dyn NetdataFunctionState>,
+    pub progress_interval: Duration,
+}
+
+impl NetdataFunctionRunOptions<'_> {
+    pub fn from_timeout_seconds(seconds: u64) -> Self {
+        let seconds = if seconds == 0 {
+            EFFECTIVELY_DISABLED_TIMEOUT_SECONDS
+        } else {
+            seconds
+        };
+        Self {
+            timeout: Some(Duration::from_secs(seconds)),
+            progress_callback: None,
+            cancellation_callback: None,
+            state: None,
+            progress_interval: Duration::from_millis(250),
+        }
+    }
+}
+
+impl Default for NetdataFunctionRunOptions<'_> {
+    fn default() -> Self {
+        Self {
+            timeout: Some(Duration::from_secs(EFFECTIVELY_DISABLED_TIMEOUT_SECONDS)),
+            progress_callback: None,
+            cancellation_callback: None,
+            state: None,
+            progress_interval: Duration::from_millis(250),
+        }
+    }
+}
+
+impl NetdataJournalFunction<SystemdJournalProfile> {
+    pub fn systemd_journal() -> Self {
+        Self {
+            observed_time_paging: false,
+            config: NetdataFunctionConfig::systemd_journal(),
+            profile: SystemdJournalProfile,
+        }
+    }
+}
+
+impl NetdataJournalFunction<SystemdJournalPluginProfile> {
+    pub fn systemd_journal_plugin_compatible() -> Self {
+        Self {
+            observed_time_paging: false,
+            config: NetdataFunctionConfig::systemd_journal(),
+            profile: SystemdJournalPluginProfile,
+        }
+    }
+}
+
+impl<P> NetdataJournalFunction<P>
+where
+    P: NetdataFunctionProfile,
+{
+    pub fn new(mut config: NetdataFunctionConfig, profile: P) -> Self {
+        if config.source_selector_name.is_empty() {
+            config.source_selector_name = DEFAULT_SOURCE_SELECTOR_NAME.to_string();
+        }
+        if config.source_selector_help.is_empty() {
+            config.source_selector_help = DEFAULT_SOURCE_SELECTOR_HELP.to_string();
+        }
+        Self {
+            config,
+            profile,
+            observed_time_paging: false,
+        }
+    }
+
+    /// Select by observed time and page by unique journal time in one Log chain.
+    pub fn with_observed_time_paging(mut self) -> Self {
+        self.observed_time_paging = true;
+        self
+    }
+
+    pub fn run_directory_request_json(&self, directory: &Path, request: &Value) -> Result<Value> {
+        self.run_directory_request_json_with_options(
+            directory,
+            request,
+            NetdataFunctionRunOptions::default(),
+        )
+    }
+
+    pub fn run_directory_request_json_with_options(
+        &self,
+        directory: &Path,
+        request: &Value,
+        mut options: NetdataFunctionRunOptions<'_>,
+    ) -> Result<Value> {
+        let request = NetdataRequest::parse_mode(request, &self.config, self.observed_time_paging)?;
+        let collection = collect_journal_files(directory)?;
+        let paths = collection.files;
+        if request.info {
+            return Ok(self.info_response(request.echo, &paths, &options));
+        }
+        let annotation_paths = paths.clone();
+
+        let selected =
+            select_journal_files_for_request(paths, &request, self.config.reader_options, &options);
+        if let Some(response) = not_modified_before_scan_response(&request, &selected) {
+            return Ok(response);
+        }
+        let selected_files = selected.files;
+        let deadline = options.timeout.map(|timeout| Instant::now() + timeout);
+        let mut combined = self.explore_files(&selected_files, &request, deadline, &mut options)?;
+        self.finalize_combined_result(
+            &request,
+            &selected_files,
+            deadline,
+            &mut options,
+            &mut combined,
+            collection.skipped,
+            collection.errors,
+        )?;
+        Ok(self.query_response(request, &annotation_paths, combined))
+    }
+
+    fn finalize_combined_result(
+        &self,
+        request: &NetdataRequest,
+        selected_files: &[SelectedJournalFile],
+        deadline: Option<Instant>,
+        options: &mut NetdataFunctionRunOptions<'_>,
+        combined: &mut CombinedResult,
+        skipped_files: u64,
+        file_errors: Vec<String>,
+    ) -> Result<()> {
+        combined.skipped_files = combined.skipped_files.saturating_add(skipped_files);
+        combined.file_errors.extend(file_errors);
+        if combined.cancelled {
+            return Ok(());
+        }
+        if !request.data_only {
+            combined.add_zero_count_facet_values_from_files(
+                &request.facets,
+                self.config.reader_options,
+            );
+            combined.add_zero_count_selected_filter_values(request);
+        }
+        if should_collect_unfiltered_facet_vocabulary(request, combined) {
+            let vocabulary = self.explore_files(
+                selected_files,
+                &request.unfiltered_vocabulary(),
+                deadline,
+                options,
+            )?;
+            combined.add_zero_count_facet_values(&vocabulary.facets);
+        }
+        Ok(())
+    }
+
+    pub fn run_directory_request_bytes(&self, directory: &Path, request: &[u8]) -> Result<Value> {
+        self.run_directory_request_bytes_with_options(
+            directory,
+            request,
+            NetdataFunctionRunOptions::default(),
+        )
+    }
+
+    pub fn run_directory_request_bytes_with_options(
+        &self,
+        directory: &Path,
+        request: &[u8],
+        options: NetdataFunctionRunOptions<'_>,
+    ) -> Result<Value> {
+        let request: Value = serde_json::from_slice(request).map_err(|err| {
+            SdkError::InvalidPath(format!("invalid Netdata function JSON: {err}"))
+        })?;
+        self.run_directory_request_json_with_options(directory, &request, options)
+    }
+
+    fn explore_files(
+        &self,
+        files: &[SelectedJournalFile],
+        request: &NetdataRequest,
+        deadline: Option<Instant>,
+        options: &mut NetdataFunctionRunOptions<'_>,
+    ) -> Result<CombinedResult> {
+        let query = request.to_explorer_query(
+            files.len() as u64,
+            None,
+            NETDATA_JOURNAL_VS_REALTIME_DELTA_DEFAULT_USEC,
+        );
+        let mut combined = CombinedResult::default();
+        let page_window = RefCell::new(NetdataPageWindow::for_request(request));
+        combined.sampling_enabled = query.sampling.is_some();
+        let mut sampling_state =
+            ExplorerSamplingState::for_query(&query, histogram_bucket_count_for_query(&query));
+        let started = Instant::now();
+        let total_files = files.len();
+        for (file_index, file) in files.iter().enumerate() {
+            let path = &file.path;
+            if should_stop_before_file(&mut combined, deadline, options) {
+                break;
+            }
+            let Some(mut reader) = self.open_file_for_explore(
+                path,
+                &mut combined,
+                options,
+                progress_context(file_index, total_files, started),
+            )?
+            else {
+                continue;
+            };
+            combined.matched_files = combined.matched_files.saturating_add(1);
+            combined.matched_paths.push(path.clone());
+            let query = request.file_query(files.len(), reader.header(), &file.order);
+            collect_column_fields_for_file(&mut reader, request, path, &mut combined);
+            let explored = self.explore_single_file(
+                &mut reader,
+                request,
+                &query,
+                deadline,
+                options,
+                &combined,
+                &page_window,
+                sampling_state.as_mut(),
+                progress_context(file_index, total_files, started),
+                file.order.journal_vs_realtime_delta_usec,
+            );
+            let Some((result, stop_reason)) = record_explore_result(explored, path, &mut combined)
+            else {
+                continue;
+            };
+            if finish_explored_file(
+                options,
+                request,
+                file,
+                &query,
+                result,
+                stop_reason,
+                &mut combined,
+                files,
+                file_index,
+                progress_context(file_index, total_files, started),
+            )? {
+                break;
+            }
+        }
+        combined.expand_row_payloads(self.config.reader_options);
+        combined.page_counters = Some(page_window.into_inner().counters());
+        Ok(combined)
+    }
+
+    fn open_file_for_explore(
+        &self,
+        path: &Path,
+        combined: &mut CombinedResult,
+        options: &mut NetdataFunctionRunOptions<'_>,
+        progress: ProgressContext,
+    ) -> Result<Option<FileReader>> {
+        match FileReader::open_with_options(path, self.config.reader_options) {
+            Ok(reader) => Ok(Some(reader)),
+            Err(err) => {
+                combined.skipped_files = combined.skipped_files.saturating_add(1);
+                combined
+                    .file_errors
+                    .push(format!("{}: {err}", path.display()));
+                emit_progress_for_combined(options, combined, progress);
+                Ok(None)
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn explore_single_file(
+        &self,
+        reader: &mut FileReader,
+        request: &NetdataRequest,
+        query: &ExplorerQuery,
+        deadline: Option<Instant>,
+        options: &mut NetdataFunctionRunOptions<'_>,
+        combined: &CombinedResult,
+        page_window: &RefCell<NetdataPageWindow>,
+        sampling_state: Option<&mut ExplorerSamplingState>,
+        progress: ProgressContext,
+        realtime_delta_usec: u64,
+    ) -> Result<(ExplorerResult, Option<ExplorerStopReason>)> {
+        let cancellation_callback = options.cancellation_callback;
+        let progress_interval = options.progress_interval;
+        let mut explorer_progress = |explorer_progress: ExplorerProgress| {
+            emit_explorer_progress(options, combined, explorer_progress, progress);
+        };
+        let mut control = ExplorerControl::new();
+        if request.observed_time_paging {
+            control.observed_window =
+                Some((request.after_realtime_usec, request.before_realtime_usec));
+        }
+        control.set_deadline(deadline);
+        control.set_cancellation_callback(cancellation_callback);
+        control.set_progress_interval(progress_interval);
+        control.set_progress_callback(Some(&mut explorer_progress));
+        control.set_sampling_state(sampling_state);
+        let mut candidate_row =
+            |realtime_usec| page_window.borrow().candidate_to_keep(realtime_usec);
+        control.set_candidate_row_callback(Some(&mut candidate_row));
+        let mut matched_row = |realtime_usec, rows_matched| {
+            delta_scan_can_stop(
+                request,
+                page_window,
+                realtime_usec,
+                rows_matched,
+                realtime_delta_usec,
+            )
+        };
+        control.set_matched_row_callback(Some(&mut matched_row));
+        let result = reader.explore_with_strategy_cursor_rows_controlled(
+            query,
+            self.config.explorer_strategy,
+            &mut control,
+        )?;
+        Ok((result, control.stop_reason()))
+    }
+
+    fn info_response(
+        &self,
+        echo: Value,
+        paths: &[PathBuf],
+        options: &NetdataFunctionRunOptions<'_>,
+    ) -> Value {
+        json!({
+            "_request": echo,
+            "versions": { "netdata_function_api": 1, "sdk": env!("CARGO_PKG_VERSION") },
+            "v": 3,
+            "accepted_params": self.accepted_params_from_fields(&[]),
+            "required_params": self.required_source_params(paths, options),
+            "show_ids": true,
+            "has_history": true,
+            "pagination": {
+                "enabled": true,
+                "key": "anchor",
+                "column": pagination_column(self.observed_time_paging),
+                "units": "timestamp_usec",
+            },
+            "status": 200,
+            "type": "table",
+            "help": "Netdata-compatible journal log function backed by the Rust journal reader"
+        })
+    }
+
+    fn query_response(
+        &self,
+        request: NetdataRequest,
+        annotation_paths: &[PathBuf],
+        combined: CombinedResult,
+    ) -> Value {
+        if combined.cancelled {
+            return netdata_function_error(499, "Request cancelled.");
+        }
+        let artifacts = self.query_response_artifacts(&request, annotation_paths, &combined);
+        let mut response = base_query_response(&request, &combined, &artifacts);
+        let Some(object) = response.as_object_mut() else {
+            return netdata_function_error(500, "Internal Netdata function response error.");
+        };
+        self.add_query_response_metadata(object, &request, &combined, artifacts);
+        response
+    }
+
+    fn query_response_artifacts(
+        &self,
+        request: &NetdataRequest,
+        annotation_paths: &[PathBuf],
+        combined: &CombinedResult,
+    ) -> QueryResponseArtifacts {
+        let reportable_facet_fields = combined.reportable_facet_fields_bytes(&request.facets);
+        let reportable_facet_field_names = string_fields(&reportable_facet_fields);
+        let columns = self.build_columns(
+            &request,
+            &reportable_facet_fields,
+            &combined.rows,
+            &combined.facets,
+            &combined.column_fields,
+        );
+        let boot_ids = response_boot_ids(
+            &columns.order,
+            &combined.rows,
+            &combined.facets,
+            combined.histogram.as_ref(),
+        );
+        let context = DisplayContext {
+            boot_first_realtime: collect_boot_first_realtime(
+                annotation_paths,
+                self.config.reader_options,
+                &boot_ids,
+            ),
+            ..DisplayContext::default()
+        };
+        let data =
+            self.build_data_rows(&context, &columns.order, &combined.rows, request.direction);
+        let facets = self.build_facets(&context, &reportable_facet_fields, &combined.facets);
+        let histogram = self.query_histogram_artifact(request, combined, &context);
+        let message = query_message(combined.timed_out, &combined.stats);
+        let items = response_items(request, combined, data.len() as u64);
+        QueryResponseArtifacts {
+            reportable_facet_field_names,
+            columns,
+            data,
+            facets,
+            histogram,
+            message,
+            items,
+        }
+    }
+
+    fn add_query_response_metadata(
+        &self,
+        object: &mut Map<String, Value>,
+        request: &NetdataRequest,
+        combined: &CombinedResult,
+        artifacts: QueryResponseArtifacts,
+    ) {
+        if !request.data_only {
+            self.add_full_query_response_metadata(object, request, combined, &artifacts);
+        } else if request.histogram.is_some() {
+            object.insert(
+                "available_histograms".to_string(),
+                self.available_histograms(request, combined),
+            );
+        }
+        add_last_modified_if_needed(object, request, combined);
+        add_sampling_if_needed(object, combined);
+        add_analysis_outputs_if_needed(object, request, artifacts);
+    }
+
+    fn query_histogram_artifact(
+        &self,
+        request: &NetdataRequest,
+        combined: &CombinedResult,
+        context: &DisplayContext,
+    ) -> Option<Value> {
+        if let Some(histogram) = combined.histogram.as_ref() {
+            return Some(self.build_histogram(
+                context,
+                histogram,
+                combined.facets.get(&histogram.field),
+            ));
+        }
+        let histogram_field = request.histogram.as_ref()?;
+        if request.data_only && !request.delta {
+            return None;
+        }
+        let query = request.to_explorer_query(
+            combined.matched_files,
+            None,
+            NETDATA_JOURNAL_VS_REALTIME_DELTA_DEFAULT_USEC,
+        );
+        let histogram = empty_histogram_for_query(histogram_field.as_bytes(), &query);
+        Some(self.build_histogram(
+            context,
+            &histogram,
+            combined.facets.get(histogram.field.as_slice()),
+        ))
+    }
+
+    fn add_full_query_response_metadata(
+        &self,
+        object: &mut Map<String, Value>,
+        request: &NetdataRequest,
+        combined: &CombinedResult,
+        artifacts: &QueryResponseArtifacts,
+    ) {
+        object.insert("message".to_string(), artifacts.message.clone());
+        object.insert("update_every".to_string(), Value::from(1));
+        object.insert("help".to_string(), Value::Null);
+        object.insert(
+            "accepted_params".to_string(),
+            self.accepted_params_from_fields(&artifacts.reportable_facet_field_names),
+        );
+        object.insert("default_sort_column".to_string(), Value::from("timestamp"));
+        object.insert("default_charts".to_string(), Value::Array(Vec::new()));
+        object.insert(
+            "available_histograms".to_string(),
+            self.available_histograms(request, combined),
+        );
+    }
+
+    fn build_columns(
+        &self,
+        request: &NetdataRequest,
+        reportable_facet_fields: &[Vec<u8>],
+        rows: &[LocatedRow],
+        facets: &BTreeMap<Vec<u8>, BTreeMap<Vec<u8>, u64>>,
+        column_fields: &BTreeSet<String>,
+    ) -> Columns {
+        let mut order = vec!["timestamp".to_string(), "rowOptions".to_string()];
+        if self.observed_time_paging {
+            push_unique(&mut order, pagination_column(true));
+        }
+        push_unique_many(&mut order, &self.config.default_view_keys);
+        push_unique_many(&mut order, &string_fields(reportable_facet_fields));
+        if let Some(histogram) = &request.histogram {
+            push_unique(&mut order, histogram);
+        }
+        for field in column_fields {
+            push_unique(&mut order, field);
+        }
+
+        for (field, values) in facets {
+            if !facet_group_is_reportable(values) {
+                continue;
+            }
+            push_unique(&mut order, &String::from_utf8_lossy(field));
+        }
+        for row in rows {
+            let fields = row_fields(row);
+            for field in fields.keys() {
+                push_unique(&mut order, field);
+            }
+        }
+
+        let mut map = Map::new();
+        for (index, key) in order.iter().enumerate() {
+            let mut metadata = column_metadata(key, index);
+            if self.observed_time_paging && (key == "timestamp" || key == pagination_column(true)) {
+                let cursor = key == pagination_column(true);
+                metadata["unique_key"] = Value::from(cursor);
+                if cursor {
+                    metadata["type"] = Value::from("integer");
+                }
+            }
+            map.insert(key.clone(), metadata);
+        }
+        Columns { order, map }
+    }
+
+    fn build_data_rows(
+        &self,
+        context: &DisplayContext,
+        column_order: &[String],
+        rows: &[LocatedRow],
+        direction: Direction,
+    ) -> Vec<Value> {
+        let row_iter: Box<dyn Iterator<Item = &LocatedRow> + '_> = match direction {
+            Direction::Forward => Box::new(rows.iter().rev()),
+            Direction::Backward => Box::new(rows.iter()),
+        };
+        row_iter
+            .map(|located| {
+                let fields = row_fields(located);
+                let mut row = Vec::with_capacity(column_order.len());
+                for column in column_order {
+                    let value = match column.as_str() {
+                        "timestamp" if self.observed_time_paging => {
+                            let source = first_value(&fields, "_SOURCE_REALTIME_TIMESTAMP")
+                                .and_then(crate::explorer::parse_source_realtime);
+                            Value::from(crate::explorer::effective_realtime_from_scan(
+                                source,
+                                located.row.realtime_usec,
+                            ))
+                        }
+                        "journal_timestamp" if self.observed_time_paging => {
+                            Value::from(located.row.realtime_usec)
+                        }
+                        "timestamp" => Value::from(located.row.realtime_usec),
+                        "rowOptions" => self.profile.row_options(&fields),
+                        field => first_value(&fields, field)
+                            .map(|value| {
+                                self.profile.field_display_value(
+                                    context,
+                                    DisplayScope::Data,
+                                    field,
+                                    value,
+                                )
+                            })
+                            .unwrap_or(Value::Null),
+                    };
+                    row.push(value);
+                }
+                Value::Array(row)
+            })
+            .collect()
+    }
+
+    fn build_facets(
+        &self,
+        context: &DisplayContext,
+        requested: &[Vec<u8>],
+        facets: &BTreeMap<Vec<u8>, BTreeMap<Vec<u8>, u64>>,
+    ) -> Value {
+        let mut out = Vec::new();
+        for (order, field) in requested.iter().enumerate() {
+            let values = facets.get(field);
+            let field_name = String::from_utf8_lossy(field).into_owned();
+            let mut options: Vec<_> = values
+                .into_iter()
+                .flat_map(|values| values.iter())
+                .filter(|(value, count)| {
+                    (!value.is_empty() && value.as_slice() != b"-")
+                        || (**count == 0 && value.is_empty())
+                })
+                .map(|(value, count)| {
+                    if *count == 0 && value.is_empty() {
+                        return json!({
+                            "id": NETDATA_EMPTY_STRING_FACET_HASH_ID,
+                            "name": NETDATA_UNAVAILABLE_FIELD_LABEL,
+                            "count": count,
+                        });
+                    }
+                    json!({
+                        "id": String::from_utf8_lossy(value).into_owned(),
+                        "name": self.profile.facet_option_name(context, &field_name, value),
+                        "count": count,
+                    })
+                })
+                .collect();
+            sort_facet_options(&field_name, &mut options);
+            for (idx, option) in options.iter_mut().enumerate() {
+                if let Some(object) = option.as_object_mut() {
+                    object.insert("order".to_string(), Value::from((idx + 1) as u64));
+                }
+            }
+            out.push(json!({
+                "id": field_name,
+                "name": String::from_utf8_lossy(field).into_owned(),
+                "order": order + 1,
+                "options": options,
+            }));
+        }
+        Value::Array(out)
+    }
+
+    fn build_histogram(
+        &self,
+        context: &DisplayContext,
+        histogram: &ExplorerHistogram,
+        known_values: Option<&BTreeMap<Vec<u8>, u64>>,
+    ) -> Value {
+        let field = String::from_utf8_lossy(&histogram.field).into_owned();
+        let mut dimension_ids = BTreeSet::new();
+        let mut buckets = Vec::with_capacity(histogram.buckets.len());
+        for bucket in &histogram.buckets {
+            let mut values = BTreeMap::new();
+            for (value, count) in &bucket.values {
+                add_netdata_facet_count(&mut values, value, *count);
+            }
+            for value in values.keys() {
+                dimension_ids.insert(value.clone());
+            }
+            buckets.push((bucket.start_realtime_usec, values));
+        }
+        let actual_dimension_ids = dimension_ids.clone();
+        if let Some(known_values) = known_values {
+            for value in known_values.keys() {
+                if value.is_empty() || value.as_slice() == b"-" {
+                    continue;
+                }
+                dimension_ids.insert(value.clone());
+            }
+        }
+        let dimension_ids: Vec<Vec<u8>> = dimension_ids.into_iter().collect();
+        let metadata = self.histogram_chart_metadata(
+            context,
+            &field,
+            &buckets,
+            &actual_dimension_ids,
+            &dimension_ids,
+        );
+        let data: Vec<Value> = buckets
+            .iter()
+            .map(|(start_realtime_usec, values)| {
+                let mut point = Vec::with_capacity(dimension_ids.len() + 1);
+                point.push(Value::from(start_realtime_usec / 1000));
+                for value in &dimension_ids {
+                    let count = values
+                        .get(value)
+                        .copied()
+                        .map(Value::from)
+                        .unwrap_or_else(|| {
+                            if actual_dimension_ids.contains(value) {
+                                Value::from(0)
+                            } else {
+                                Value::Null
+                            }
+                        });
+                    point.push(Value::Array(vec![count, Value::from(0), Value::from(0)]));
+                }
+                Value::Array(point)
+            })
+            .collect();
+
+        json!({
+            "id": field,
+            "name": field,
+            "chart": {
+                "summary": metadata.summary,
+                "totals": metadata.totals,
+                "result": {
+                    "labels": metadata.result_labels,
+                    "point": { "value": 0, "arp": 1, "pa": 2 },
+                    "data": data,
+                },
+                "db": {
+                    "tiers": 1,
+                    "update_every": histogram_update_every_seconds(histogram),
+                    "units": "events",
+                    "dimensions": {
+                        "ids": metadata.ids.clone(),
+                        "names": metadata.names.clone(),
+                        "units": metadata.units.clone(),
+                        "sts": metadata.stats.clone(),
+                    },
+                    "per_tier": [{
+                        "tier": 0,
+                        "queries": 1,
+                        "points": metadata.points,
+                        "update_every": histogram_update_every_seconds(histogram),
+                    }],
+                },
+                "view": {
+                    "title": format!("Events Distribution by {}", String::from_utf8_lossy(&histogram.field)),
+                    "update_every": histogram_update_every_seconds(histogram),
+                    "after": histogram_after_seconds(histogram),
+                    "before": histogram_before_seconds(histogram),
+                    "units": "events",
+                    "chart_type": "stackedBar",
+                    "dimensions": {
+                        "grouped_by": ["dimension"],
+                        "ids": metadata.ids,
+                        "names": metadata.names,
+                        "colors": metadata.colors,
+                        "units": metadata.units,
+                        "sts": metadata.stats,
+                    },
+                    "min": metadata.min,
+                    "max": metadata.max,
+                },
+                "agents": [{
+                    "mg": "default",
+                    "nm": "facets.histogram",
+                    "now": now_unix_seconds(),
+                    "ai": 0,
+                }],
+            }
+        })
+    }
+
+    fn histogram_chart_metadata(
+        &self,
+        context: &DisplayContext,
+        field: &str,
+        buckets: &[(u64, BTreeMap<Vec<u8>, u64>)],
+        actual_dimensions: &BTreeSet<Vec<u8>>,
+        dimensions: &[Vec<u8>],
+    ) -> HistogramChartMetadata {
+        let mut ids = Vec::with_capacity(dimensions.len());
+        let mut names = Vec::with_capacity(dimensions.len());
+        let mut colors = Vec::with_capacity(dimensions.len());
+        let mut units = Vec::with_capacity(dimensions.len());
+        let mut min_values = Vec::with_capacity(dimensions.len());
+        let mut max_values = Vec::with_capacity(dimensions.len());
+        let mut avg_values = Vec::with_capacity(dimensions.len());
+        let mut arp_values = Vec::with_capacity(dimensions.len());
+        let mut con_values = Vec::with_capacity(dimensions.len());
+        let mut summary_dimensions = Vec::with_capacity(dimensions.len());
+        let mut result_labels = vec![Value::String("time".to_string())];
+
+        let total: u64 = dimensions
+            .iter()
+            .map(|dimension| {
+                buckets
+                    .iter()
+                    .map(|(_, values)| values.get(dimension).copied().unwrap_or(0))
+                    .sum::<u64>()
+            })
+            .sum();
+
+        let mut min = 0;
+        let mut max = 0;
+        let mut points = 0;
+        for (priority, dimension) in dimensions.iter().enumerate() {
+            let id = String::from_utf8_lossy(dimension).into_owned();
+            let display = match self.profile.field_display_value(
+                context,
+                DisplayScope::Histogram,
+                field,
+                dimension,
+            ) {
+                Value::String(value) => value,
+                other => other.to_string(),
+            };
+            let (dimension_min, dimension_max, dimension_sum, actual) =
+                histogram_dimension_stats(buckets, actual_dimensions, dimension);
+            let dimension_average = if actual && !buckets.is_empty() {
+                dimension_sum as f64 / buckets.len() as f64
+            } else {
+                0.0
+            };
+            if actual {
+                if points == 0 || dimension_min < min {
+                    min = dimension_min;
+                }
+                if dimension_max > max {
+                    max = dimension_max;
+                }
+                points += buckets.len() as u64;
+            }
+            let contribution = if total > 0 {
+                dimension_sum as f64 * 100.0 / total as f64
+            } else {
+                0.0
+            };
+
+            ids.push(Value::String(id.clone()));
+            names.push(Value::String(display.clone()));
+            colors.push(Value::Null);
+            units.push(Value::String("events".to_string()));
+            result_labels.push(Value::String(display.clone()));
+            min_values.push(Value::from(dimension_min));
+            max_values.push(Value::from(dimension_max));
+            avg_values.push(Value::from(dimension_average));
+            arp_values.push(Value::from(0));
+            con_values.push(Value::from(contribution));
+            summary_dimensions.push(json!({
+                "id": id,
+                "nm": display,
+                "ds": { "sl": bool_to_u64(actual), "qr": bool_to_u64(actual) },
+                "sts": {
+                    "min": dimension_min,
+                    "max": dimension_max,
+                    "avg": dimension_average,
+                    "con": contribution,
+                },
+                "pri": priority as u64,
+            }));
+        }
+
+        let stats = json!({
+            "min": min_values,
+            "max": max_values,
+            "avg": avg_values,
+            "arp": arp_values,
+            "con": con_values,
+        });
+        let summary_stats = json!({
+            "min": min,
+            "max": max,
+            "avg": histogram_average(total, points),
+            "con": 100.0,
+        });
+        let dimensions_len = dimensions.len() as u64;
+
+        HistogramChartMetadata {
+            ids,
+            names,
+            colors,
+            units,
+            stats,
+            summary: json!({
+                "nodes": [histogram_summary_node(dimensions_len, points, &summary_stats)],
+                "contexts": [histogram_summary_context(dimensions_len, points, &summary_stats)],
+                "instances": [histogram_summary_instance(dimensions_len, points, &summary_stats)],
+                "dimensions": summary_dimensions,
+                "labels": [],
+                "alerts": [],
+            }),
+            totals: histogram_totals(dimensions_len),
+            result_labels,
+            min,
+            max,
+            points,
+        }
+    }
+
+    fn accepted_params_from_fields(&self, fields: &[String]) -> Value {
+        NETDATA_ACCEPTED_PARAMS
+            .iter()
+            .copied()
+            .chain(fields.iter().map(String::as_str))
+            .map(|field| Value::String(field.to_string()))
+            .collect()
+    }
+
+    fn required_source_params(
+        &self,
+        paths: &[PathBuf],
+        options: &NetdataFunctionRunOptions<'_>,
+    ) -> Value {
+        let mut all = JournalSourceSummary::default();
+        let mut local = JournalSourceSummary::default();
+        let mut local_namespaces = JournalSourceSummary::default();
+        let mut local_system = JournalSourceSummary::default();
+        let mut local_user = JournalSourceSummary::default();
+        let mut remote = JournalSourceSummary::default();
+        let mut other = JournalSourceSummary::default();
+        let mut exact = BTreeMap::<String, JournalSourceSummary>::new();
+
+        for path in paths {
+            let metadata = file_metadata(options, path);
+            let source_type = metadata
+                .as_ref()
+                .and_then(|metadata| metadata.source_type)
+                .unwrap_or_else(|| journal_file_source_type(path));
+            all.add_path(path, self.config.reader_options, metadata.as_ref());
+            if source_type & SOURCE_TYPE_LOCAL_ALL != 0 {
+                local.add_path(path, self.config.reader_options, metadata.as_ref());
+            }
+            if source_type & SOURCE_TYPE_LOCAL_NAMESPACE != 0 {
+                local_namespaces.add_path(path, self.config.reader_options, metadata.as_ref());
+            }
+            if source_type & SOURCE_TYPE_LOCAL_SYSTEM != 0 {
+                local_system.add_path(path, self.config.reader_options, metadata.as_ref());
+            }
+            if source_type & SOURCE_TYPE_LOCAL_USER != 0 {
+                local_user.add_path(path, self.config.reader_options, metadata.as_ref());
+            }
+            if source_type & SOURCE_TYPE_REMOTE_ALL != 0 {
+                remote.add_path(path, self.config.reader_options, metadata.as_ref());
+            }
+            if source_type & SOURCE_TYPE_LOCAL_OTHER != 0 {
+                other.add_path(path, self.config.reader_options, metadata.as_ref());
+            }
+            let source_name = metadata
+                .as_ref()
+                .and_then(|metadata| metadata.source_name.as_deref().map(str::to_owned))
+                .or_else(|| journal_file_exact_source_name(path));
+            if let Some(source_name) = source_name {
+                exact.entry(source_name).or_default().add_path(
+                    path,
+                    self.config.reader_options,
+                    metadata.as_ref(),
+                );
+            }
+        }
+
+        let mut source_options = Vec::new();
+        push_source_option(&mut source_options, "all", &all);
+        push_source_option(&mut source_options, "all-local-logs", &local);
+        push_source_option(
+            &mut source_options,
+            "all-local-namespaces",
+            &local_namespaces,
+        );
+        push_source_option(&mut source_options, "all-local-system-logs", &local_system);
+        push_source_option(&mut source_options, "all-local-user-logs", &local_user);
+        push_source_option(&mut source_options, "all-remote-systems", &remote);
+        push_source_option(&mut source_options, "all-uncategorized", &other);
+        for (name, summary) in exact {
+            push_source_option(&mut source_options, &name, &summary);
+        }
+
+        json!([{
+            "id": "__logs_sources",
+            "name": self.config.source_selector_name.as_str(),
+            "help": self.config.source_selector_help.as_str(),
+            "type": "multiselect",
+            "options": source_options,
+        }])
+    }
+
+    fn available_histograms(&self, request: &NetdataRequest, combined: &CombinedResult) -> Value {
+        let mut fields = combined.reportable_facet_fields(&request.facets);
+        if request.data_only {
+            if let Some(histogram) = &request.histogram {
+                push_unique(&mut fields, histogram);
+            }
+        }
+        let mut sorted = fields.clone();
+        sorted.sort_by(|left, right| netdata_reorder_key(left).cmp(&netdata_reorder_key(right)));
+        let order_by_field: BTreeMap<String, usize> = sorted
+            .into_iter()
+            .enumerate()
+            .map(|(index, field)| (field, index + 1))
+            .collect();
+
+        fields
+            .into_iter()
+            .map(|field| {
+                let order = order_by_field.get(&field).copied().unwrap_or(0);
+                json!({
+                    "id": field,
+                    "name": field,
+                    "order": order,
+                })
+            })
+            .collect()
+    }
+}
+
+struct HistogramChartMetadata {
+    ids: Vec<Value>,
+    names: Vec<Value>,
+    colors: Vec<Value>,
+    units: Vec<Value>,
+    stats: Value,
+    summary: Value,
+    totals: Value,
+    result_labels: Vec<Value>,
+    min: u64,
+    max: u64,
+    points: u64,
+}
+
+fn histogram_dimension_stats(
+    buckets: &[(u64, BTreeMap<Vec<u8>, u64>)],
+    actual_dimensions: &BTreeSet<Vec<u8>>,
+    dimension: &[u8],
+) -> (u64, u64, u64, bool) {
+    if !actual_dimensions.contains(dimension) {
+        return (0, 0, 0, false);
+    }
+    let mut min = 0;
+    let mut max = 0;
+    let mut sum = 0;
+    for (idx, (_, values)) in buckets.iter().enumerate() {
+        let count = values.get(dimension).copied().unwrap_or(0);
+        if idx == 0 || count < min {
+            min = count;
+        }
+        if count > max {
+            max = count;
+        }
+        sum += count;
+    }
+    (min, max, sum, true)
+}
+
+fn histogram_average(total: u64, points: u64) -> f64 {
+    if points == 0 {
+        0.0
+    } else {
+        total as f64 / points as f64
+    }
+}
+
+fn histogram_summary_node(dimensions: u64, points: u64, stats: &Value) -> Value {
+    let mut node = json!({
+        "mg": "default",
+        "nm": "facets.histogram",
+        "ni": 0,
+        "st": { "ai": 0, "code": 200, "msg": "" },
+    });
+    add_histogram_summary_shape(&mut node, dimensions, points, stats, true);
+    node
+}
+
+fn histogram_summary_context(dimensions: u64, points: u64, stats: &Value) -> Value {
+    let mut context = json!({ "id": "facets.histogram" });
+    add_histogram_summary_shape(&mut context, dimensions, points, stats, true);
+    context
+}
+
+fn histogram_summary_instance(dimensions: u64, points: u64, stats: &Value) -> Value {
+    let mut instance = json!({ "id": "facets.histogram", "ni": 0 });
+    add_histogram_summary_shape(&mut instance, dimensions, points, stats, false);
+    instance
+}
+
+fn add_histogram_summary_shape(
+    object: &mut Value,
+    dimensions: u64,
+    points: u64,
+    stats: &Value,
+    include_instances: bool,
+) {
+    let Some(map) = object.as_object_mut() else {
+        return;
+    };
+    if dimensions > 0 {
+        if include_instances {
+            map.insert("is".to_string(), json!({ "sl": 1, "qr": 1 }));
+        }
+        map.insert(
+            "ds".to_string(),
+            json!({ "sl": dimensions, "qr": dimensions }),
+        );
+    }
+    if points > 0 {
+        map.insert("sts".to_string(), stats.clone());
+    }
+}
+
+fn histogram_totals(dimensions: u64) -> Value {
+    let mut totals = json!({ "nodes": { "sl": 1, "qr": 1 } });
+    if dimensions > 0 {
+        if let Some(map) = totals.as_object_mut() {
+            map.insert("contexts".to_string(), json!({ "sl": 1, "qr": 1 }));
+            map.insert("instances".to_string(), json!({ "sl": 1, "qr": 1 }));
+            map.insert(
+                "dimensions".to_string(),
+                json!({ "sl": dimensions, "qr": dimensions }),
+            );
+        }
+    }
+    totals
+}
+
+fn bool_to_u64(value: bool) -> u64 {
+    if value { 1 } else { 0 }
+}
+
+fn histogram_after_seconds(histogram: &ExplorerHistogram) -> u64 {
+    histogram
+        .buckets
+        .first()
+        .map(|bucket| bucket.start_realtime_usec / 1_000_000)
+        .unwrap_or(0)
+}
+
+fn histogram_before_seconds(histogram: &ExplorerHistogram) -> u64 {
+    histogram
+        .buckets
+        .last()
+        .map(|bucket| bucket.end_realtime_usec / 1_000_000)
+        .unwrap_or(0)
+}
+
+fn now_unix_seconds() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+#[derive(Debug, Clone)]
+struct NetdataRequest {
+    observed_time_paging: bool,
+    info: bool,
+    echo: Value,
+    after_realtime_usec: Option<u64>,
+    before_realtime_usec: Option<u64>,
+    if_modified_since_usec: u64,
+    anchor: ExplorerAnchor,
+    direction: Direction,
+    limit: usize,
+    data_only: bool,
+    delta: bool,
+    tail: bool,
+    sampling: u64,
+    source_type: u64,
+    exact_sources: Vec<String>,
+    filters: Vec<ExplorerFilter>,
+    facets: Vec<Vec<u8>>,
+    histogram: Option<String>,
+    fts_terms: Vec<ExplorerFtsPattern>,
+    fts_patterns: Vec<Vec<u8>>,
+    fts_negative_patterns: Vec<Vec<u8>>,
+}
+
+impl NetdataRequest {
+    #[cfg(test)]
+    fn parse(value: &Value, config: &NetdataFunctionConfig) -> Result<Self> {
+        Self::parse_mode(value, config, false)
+    }
+    fn parse_mode(
+        value: &Value,
+        config: &NetdataFunctionConfig,
+        observed_time_paging: bool,
+    ) -> Result<Self> {
+        let object = value.as_object().ok_or_else(|| {
+            SdkError::InvalidPath("Netdata function request must be a JSON object".to_string())
+        })?;
+        let now_seconds = unix_now_seconds();
+        let info = get_bool(object, "info").unwrap_or(false);
+        let after = get_i64(object, "after");
+        let before = get_i64(object, "before");
+        let (after_realtime_usec, before_realtime_usec) =
+            request_time_window(now_seconds, after, before, observed_time_paging);
+        let direction = request_direction(object);
+        let if_modified_since_usec = get_u64(object, "if_modified_since").unwrap_or_default();
+        let data_only = get_bool(object, "data_only").unwrap_or(false);
+        let delta = request_delta(data_only, object);
+        let tail = request_tail(data_only, if_modified_since_usec, object);
+        let sampling = get_u64(object, "sampling").unwrap_or(DEFAULT_ITEMS_SAMPLING);
+        let (anchor, direction) = request_anchor_and_direction(
+            object,
+            tail,
+            direction,
+            after_realtime_usec,
+            before_realtime_usec,
+            observed_time_paging,
+        );
+        let requested_limit = request_limit(object);
+        let limit = requested_limit.max(2);
+        let requested_facets = parse_string_array(object.get("facets"));
+        let facets = request_facets(&requested_facets, config);
+        let requested_histogram = request_histogram(object);
+        let histogram = request_histogram_or_default(&requested_histogram, config);
+        let requested_query = request_query(object);
+        let (fts_terms, fts_patterns, fts_negative_patterns) = requested_query
+            .as_deref()
+            .map(parse_fts_query_patterns)
+            .unwrap_or_default();
+        let source_selection = parse_source_selection(object.get("selections"));
+        let filters = parse_filters(object.get("selections"));
+
+        let echo_input = RequestEchoInput {
+            info,
+            after_realtime_usec,
+            before_realtime_usec,
+            if_modified_since_usec,
+            anchor,
+            direction,
+            limit: requested_limit,
+            data_only,
+            delta,
+            tail,
+            sampling,
+            source_type: source_selection.source_type,
+            requested_facets: requested_facets.as_deref(),
+            selections: object.get("selections"),
+            histogram: requested_histogram.as_deref(),
+            query: requested_query.as_deref(),
+        };
+        let mut echo = normalized_request_echo(&echo_input);
+        if observed_time_paging {
+            echo["after_usec"] = json!(after_realtime_usec);
+            echo["before_usec"] = json!(before_realtime_usec);
+        }
+
+        Ok(Self {
+            observed_time_paging,
+            info,
+            echo,
+            after_realtime_usec,
+            before_realtime_usec,
+            if_modified_since_usec,
+            anchor,
+            direction,
+            limit,
+            data_only,
+            delta,
+            tail,
+            sampling,
+            source_type: source_selection.source_type,
+            exact_sources: source_selection.exact_sources,
+            filters,
+            facets,
+            histogram,
+            fts_terms,
+            fts_patterns,
+            fts_negative_patterns,
+        })
+    }
+
+    fn matches_source(&self, path: &Path, metadata: Option<&NetdataJournalFileMetadata>) -> bool {
+        if self.source_type == SOURCE_TYPE_ALL && self.exact_sources.is_empty() {
+            return true;
+        }
+        if self.source_type & SOURCE_TYPE_ALL != 0 {
+            return true;
+        }
+        let file_source_type = metadata
+            .and_then(|metadata| metadata.source_type)
+            .unwrap_or_else(|| journal_file_source_type(path));
+        if file_source_type & self.source_type != 0 {
+            return true;
+        }
+        if self.exact_sources.is_empty() {
+            return false;
+        }
+        let source_name = metadata
+            .and_then(|metadata| metadata.source_name.as_deref().map(str::to_owned))
+            .or_else(|| journal_file_exact_source_name(path));
+        self.exact_sources
+            .iter()
+            .any(|source| source_name.as_deref() == Some(source.as_str()))
+    }
+
+    fn to_explorer_query(
+        &self,
+        matched_files: u64,
+        file_header: Option<FileHeader>,
+        realtime_slack_usec: u64,
+    ) -> ExplorerQuery {
+        let analysis_enabled = !self.data_only || self.delta;
+        let tail_anchor = self.tail && matches!(self.anchor, ExplorerAnchor::Realtime(_));
+        let backward_page_anchor = !tail_anchor
+            && self.direction == Direction::Backward
+            && matches!(self.anchor, ExplorerAnchor::Realtime(_));
+        let after_realtime_usec = if tail_anchor {
+            tail_after_realtime_bound(self.after_realtime_usec, self.anchor)
+        } else {
+            self.after_realtime_usec
+        };
+        let before_realtime_usec = if backward_page_anchor {
+            before_realtime_bound_excluding_anchor(self.before_realtime_usec, self.anchor)
+        } else {
+            self.before_realtime_usec
+        };
+        let anchor = if tail_anchor || backward_page_anchor {
+            ExplorerAnchor::Auto
+        } else {
+            self.anchor
+        };
+        let sampling = (!self.observed_time_paging
+            && analysis_enabled
+            && self.sampling != 0
+            && matched_files != 0
+            && after_realtime_usec.is_some()
+            && before_realtime_usec.is_some())
+        .then(|| {
+            let header = file_header.unwrap_or(FileHeader {
+                signature: [0; 8],
+                compatible_flags: 0,
+                incompatible_flags: 0,
+                state: 0,
+                file_id: [0; 16],
+                machine_id: [0; 16],
+                header_size: 0,
+                arena_size: 0,
+                data_hash_table_size: 0,
+                field_hash_table_size: 0,
+                n_objects: 0,
+                n_entries: 0,
+                head_entry_realtime: 0,
+                tail_entry_realtime: 0,
+                tail_entry_monotonic: 0,
+                head_entry_seqnum: 0,
+                tail_entry_seqnum: 0,
+                tail_entry_boot_id: [0; 16],
+                seqnum_id: [0; 16],
+                n_data: 0,
+                n_fields: 0,
+                n_tags: 0,
+                n_entry_arrays: 0,
+                data_hash_chain_depth: 0,
+                field_hash_chain_depth: 0,
+            });
+            let messages_in_file = header
+                .tail_entry_seqnum
+                .checked_sub(header.head_entry_seqnum)
+                .and_then(|span| span.checked_add(1))
+                .filter(|_| header.head_entry_seqnum != 0 && header.tail_entry_seqnum != 0)
+                .unwrap_or(header.n_entries);
+            ExplorerSampling {
+                budget: self.sampling,
+                matched_files,
+                file_head_realtime_usec: header.head_entry_realtime,
+                file_tail_realtime_usec: header.tail_entry_realtime,
+                file_head_seqnum: header.head_entry_seqnum,
+                file_tail_seqnum: header.tail_entry_seqnum,
+                file_entries: messages_in_file,
+            }
+        });
+        let (after_realtime_usec, before_realtime_usec, anchor, slack) =
+            if self.observed_time_paging {
+                // Effective observation time cannot exceed commit time. A delayed
+                // commit can match even when the file begins after the incident.
+                if !self.data_only {
+                    // Full analysis scans the incident; the anchor only limits
+                    // returned rows. Explorer's backward row anchor is inclusive.
+                    let anchor = match (self.direction, self.anchor) {
+                        (Direction::Backward, ExplorerAnchor::Realtime(cursor)) => {
+                            ExplorerAnchor::Realtime(cursor.saturating_sub(1))
+                        }
+                        (_, anchor) => anchor,
+                    };
+                    (self.after_realtime_usec, None, anchor, 0)
+                } else if tail_anchor || self.direction == Direction::Forward {
+                    (
+                        tail_after_realtime_bound(self.after_realtime_usec, self.anchor),
+                        None,
+                        ExplorerAnchor::Auto,
+                        0,
+                    )
+                } else {
+                    (
+                        self.after_realtime_usec,
+                        before_realtime_bound_excluding_anchor(None, self.anchor),
+                        ExplorerAnchor::Auto,
+                        0,
+                    )
+                }
+            } else {
+                (
+                    after_realtime_usec,
+                    before_realtime_usec,
+                    anchor,
+                    normalize_journal_vs_realtime_delta_usec(realtime_slack_usec),
+                )
+            };
+        ExplorerQuery {
+            after_realtime_usec,
+            before_realtime_usec,
+            anchor,
+            direction: self.direction,
+            limit: self.limit,
+            filters: self.filters.clone(),
+            facets: analysis_enabled
+                .then(|| self.facets.clone())
+                .unwrap_or_default(),
+            histogram: analysis_enabled
+                .then(|| {
+                    self.histogram
+                        .as_ref()
+                        .map(|field| field.as_bytes().to_vec())
+                })
+                .flatten(),
+            histogram_after_realtime_usec: self.after_realtime_usec,
+            histogram_before_realtime_usec: self.before_realtime_usec,
+            histogram_target_buckets: DEFAULT_HISTOGRAM_BUCKETS,
+            fts_terms: self.fts_terms.clone(),
+            fts_patterns: self.fts_patterns.clone(),
+            fts_negative_patterns: self.fts_negative_patterns.clone(),
+            field_mode: ExplorerFieldMode::FirstValue,
+            exclude_facet_field_filters: self.distinct_filter_fields() > 1,
+            use_source_realtime: true,
+            realtime_slack_usec: slack,
+            stop_when_rows_full: self.data_only && !tail_anchor,
+            stop_when_rows_full_check_every: DATA_ONLY_CHECK_EVERY_ROWS,
+            sampling,
+            debug_collect_column_fields_by_row_traversal: false,
+        }
+    }
+
+    fn file_query(
+        &self,
+        matched_files: usize,
+        file_header: FileHeader,
+        order: &JournalFileOrderInfo,
+    ) -> ExplorerQuery {
+        let mut query = self.to_explorer_query(
+            matched_files as u64,
+            Some(file_header),
+            order.journal_vs_realtime_delta_usec,
+        );
+        if self.data_only && self.delta {
+            query.stop_when_rows_full = false;
+        }
+        query
+    }
+
+    fn unfiltered_vocabulary(&self) -> Self {
+        let mut request = self.clone();
+        request.filters.clear();
+        request.histogram = None;
+        request.limit = 0;
+        request.fts_terms.clear();
+        request.fts_patterns.clear();
+        request.fts_negative_patterns.clear();
+        request
+    }
+
+    fn distinct_filter_fields(&self) -> usize {
+        self.filters
+            .iter()
+            .map(|filter| filter.field.as_slice())
+            .collect::<HashSet<_>>()
+            .len()
+    }
+}
+
+#[derive(Debug, Clone)]
+struct LocatedRow {
+    file_path: PathBuf,
+    row: ExplorerRow,
+}
+
+#[derive(Debug, Default)]
+struct JournalSourceSummary {
+    files: u64,
+    total_size: u64,
+    first_realtime_usec: Option<u64>,
+    last_realtime_usec: Option<u64>,
+}
+
+impl JournalSourceSummary {
+    #[cfg(test)]
+    fn from_paths(
+        paths: &[PathBuf],
+        reader_options: ReaderOptions,
+        options: &NetdataFunctionRunOptions<'_>,
+    ) -> Self {
+        let mut summary = Self::default();
+        for path in paths {
+            let metadata = file_metadata(options, path);
+            summary.add_path(path, reader_options, metadata.as_ref());
+        }
+        summary
+    }
+
+    fn add_path(
+        &mut self,
+        path: &Path,
+        reader_options: ReaderOptions,
+        metadata: Option<&NetdataJournalFileMetadata>,
+    ) {
+        if let Ok(metadata) = std::fs::metadata(path) {
+            self.files = self.files.saturating_add(1);
+            self.total_size = self.total_size.saturating_add(metadata.len());
+        }
+        if let Some(metadata) = metadata {
+            let metadata_first = metadata.msg_first_realtime_usec;
+            let metadata_last = metadata.msg_last_realtime_usec;
+            if let Some(first) = metadata_first {
+                self.first_realtime_usec = Some(
+                    self.first_realtime_usec
+                        .map_or(first, |current| current.min(first)),
+                );
+            }
+            if let Some(last) = metadata_last {
+                self.last_realtime_usec = Some(
+                    self.last_realtime_usec
+                        .map_or(last, |current| current.max(last)),
+                );
+            }
+            if metadata_first.is_some() && metadata_last.is_some() {
+                return;
+            }
+        }
+        let Ok(reader) = FileReader::open_with_options(path, reader_options) else {
+            return;
+        };
+        let header = reader.header();
+        if header.head_entry_realtime != 0 {
+            self.first_realtime_usec = Some(
+                self.first_realtime_usec
+                    .map_or(header.head_entry_realtime, |current| {
+                        current.min(header.head_entry_realtime)
+                    }),
+            );
+        }
+        if header.tail_entry_realtime != 0 {
+            self.last_realtime_usec = Some(
+                self.last_realtime_usec
+                    .map_or(header.tail_entry_realtime, |current| {
+                        current.max(header.tail_entry_realtime)
+                    }),
+            );
+        }
+    }
+
+    fn info(&self) -> String {
+        let coverage = match (self.first_realtime_usec, self.last_realtime_usec) {
+            (Some(first), Some(last)) if last > first && (last - first) >= 1_000_000 => {
+                human_duration_seconds((last - first) / 1_000_000)
+            }
+            _ => "off".to_string(),
+        };
+        let last_entry = self
+            .last_realtime_usec
+            .and_then(|usec| DateTime::<Utc>::from_timestamp((usec / 1_000_000) as i64, 0))
+            .map(|datetime| datetime.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+            .unwrap_or_else(|| "unknown".to_string());
+        format!(
+            "{} files, total size {}, covering {}, last entry at {}",
+            self.files,
+            human_binary_size(self.total_size),
+            coverage,
+            last_entry
+        )
+    }
+}
+
+fn push_source_option(target: &mut Vec<Value>, id: &str, summary: &JournalSourceSummary) {
+    if summary.files == 0 {
+        return;
+    }
+    target.push(json!({
+        "id": id,
+        "name": id,
+        "info": summary.info(),
+        "pill": human_binary_size(summary.total_size),
+    }));
+}
+
+fn expand_located_row_payloads(
+    located: &mut LocatedRow,
+    reader_options: ReaderOptions,
+) -> Result<()> {
+    let mut reader = FileReader::open_with_options(&located.file_path, reader_options)?;
+    reader.seek_cursor(&located.row.cursor)?;
+    if !reader.test_cursor(&located.row.cursor)? {
+        return Err(SdkError::InvalidCursor(format!(
+            "selected row cursor is no longer available: {}",
+            located.row.cursor
+        )));
+    }
+    reader.collect_entry_payloads(&mut located.row.payloads)
+}
+
+#[derive(Debug, Default)]
+struct CombinedResult {
+    rows: Vec<LocatedRow>,
+    facets: BTreeMap<Vec<u8>, BTreeMap<Vec<u8>, u64>>,
+    histogram: Option<ExplorerHistogram>,
+    column_fields: BTreeSet<String>,
+    stats: ExplorerStats,
+    page_counters: Option<NetdataPageCounters>,
+    matched_files: u64,
+    matched_paths: Vec<PathBuf>,
+    skipped_files: u64,
+    file_errors: Vec<String>,
+    partial: bool,
+    timed_out: bool,
+    cancelled: bool,
+    sampling_enabled: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct NetdataPageCounters {
+    matched: u64,
+    before: u64,
+    after: u64,
+}
+
+#[derive(Clone, Copy)]
+struct ProgressContext {
+    current_file: usize,
+    total_files: usize,
+    started: Instant,
+}
+
+#[derive(Debug)]
+enum NetdataPageHeap {
+    Backward(BinaryHeap<Reverse<u64>>),
+    Forward(BinaryHeap<u64>),
+}
+
+#[derive(Debug)]
+struct NetdataPageWindow {
+    direction: Direction,
+    anchor_start_usec: Option<u64>,
+    anchor_stop_usec: Option<u64>,
+    limit: usize,
+    heap: NetdataPageHeap,
+    oldest_retained_usec: Option<u64>,
+    newest_retained_usec: Option<u64>,
+    matched: u64,
+    skips_before: u64,
+    skips_after: u64,
+    shifts: u64,
+}
+
+impl NetdataPageWindow {
+    fn for_request(request: &NetdataRequest) -> Self {
+        let (anchor_start_usec, anchor_stop_usec) = match (request.tail, request.anchor) {
+            (true, ExplorerAnchor::Realtime(anchor)) => (None, Some(anchor)),
+            (false, ExplorerAnchor::Realtime(anchor)) => (Some(anchor), None),
+            _ => (None, None),
+        };
+        let heap = match request.direction {
+            Direction::Backward => NetdataPageHeap::Backward(BinaryHeap::new()),
+            Direction::Forward => NetdataPageHeap::Forward(BinaryHeap::new()),
+        };
+        Self {
+            direction: request.direction,
+            anchor_start_usec,
+            anchor_stop_usec,
+            limit: request.limit,
+            heap,
+            oldest_retained_usec: None,
+            newest_retained_usec: None,
+            matched: 0,
+            skips_before: 0,
+            skips_after: if request.tail
+                && request.delta
+                && matches!(request.anchor, ExplorerAnchor::Realtime(_))
+            {
+                1
+            } else {
+                0
+            },
+            shifts: 0,
+        }
+    }
+
+    fn candidate_to_keep(&self, realtime_usec: u64) -> bool {
+        if self.limit == 0 || !self.entry_within_anchor_readonly(realtime_usec) {
+            return false;
+        }
+        if self.retained_len() < self.limit {
+            return true;
+        }
+        self.oldest_retained_usec
+            .zip(self.newest_retained_usec)
+            .is_some_and(|(oldest, newest)| realtime_usec >= oldest && realtime_usec <= newest)
+    }
+
+    fn observe(&mut self, realtime_usec: u64) {
+        if !self.entry_within_anchor(realtime_usec) || self.limit == 0 {
+            return;
+        }
+        self.matched = self.matched.saturating_add(1);
+        match (&mut self.heap, self.direction) {
+            (NetdataPageHeap::Backward(heap), Direction::Backward) => {
+                if heap.len() < self.limit {
+                    heap.push(Reverse(realtime_usec));
+                    self.add_retained_bound(realtime_usec);
+                    return;
+                }
+                let Some(Reverse(oldest)) = heap.peek().copied() else {
+                    heap.push(Reverse(realtime_usec));
+                    self.refresh_retained_bounds();
+                    return;
+                };
+                if realtime_usec < oldest {
+                    self.skips_after = self.skips_after.saturating_add(1);
+                    return;
+                }
+                heap.pop();
+                heap.push(Reverse(realtime_usec));
+                self.refresh_retained_bounds();
+                if realtime_usec > oldest {
+                    self.shifts = self.shifts.saturating_add(1);
+                }
+            }
+            (NetdataPageHeap::Forward(heap), Direction::Forward) => {
+                if heap.len() < self.limit {
+                    heap.push(realtime_usec);
+                    self.add_retained_bound(realtime_usec);
+                    return;
+                }
+                let Some(newest) = heap.peek().copied() else {
+                    heap.push(realtime_usec);
+                    self.refresh_retained_bounds();
+                    return;
+                };
+                if realtime_usec > newest {
+                    self.skips_before = self.skips_before.saturating_add(1);
+                    return;
+                }
+                heap.pop();
+                heap.push(realtime_usec);
+                self.refresh_retained_bounds();
+                if realtime_usec < newest {
+                    self.shifts = self.shifts.saturating_add(1);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn retained_len(&self) -> usize {
+        match &self.heap {
+            NetdataPageHeap::Backward(heap) => heap.len(),
+            NetdataPageHeap::Forward(heap) => heap.len(),
+        }
+    }
+
+    fn add_retained_bound(&mut self, realtime_usec: u64) {
+        self.oldest_retained_usec = Some(
+            self.oldest_retained_usec
+                .map_or(realtime_usec, |current| current.min(realtime_usec)),
+        );
+        self.newest_retained_usec = Some(
+            self.newest_retained_usec
+                .map_or(realtime_usec, |current| current.max(realtime_usec)),
+        );
+    }
+
+    fn refresh_retained_bounds(&mut self) {
+        let (oldest, newest) = match &self.heap {
+            NetdataPageHeap::Backward(heap) => heap
+                .iter()
+                .map(|Reverse(usec)| *usec)
+                .fold((None, None), retained_bounds_fold),
+            NetdataPageHeap::Forward(heap) => heap
+                .iter()
+                .copied()
+                .fold((None, None), retained_bounds_fold),
+        };
+        self.oldest_retained_usec = oldest;
+        self.newest_retained_usec = newest;
+    }
+
+    fn entry_within_anchor(&mut self, realtime_usec: u64) -> bool {
+        match self.direction {
+            Direction::Backward => {
+                if self
+                    .anchor_start_usec
+                    .is_some_and(|anchor| realtime_usec >= anchor)
+                {
+                    self.skips_before = self.skips_before.saturating_add(1);
+                    return false;
+                }
+                if self
+                    .anchor_stop_usec
+                    .is_some_and(|anchor| realtime_usec <= anchor)
+                {
+                    self.skips_after = self.skips_after.saturating_add(1);
+                    return false;
+                }
+            }
+            Direction::Forward => {
+                if self
+                    .anchor_start_usec
+                    .is_some_and(|anchor| realtime_usec <= anchor)
+                {
+                    self.skips_after = self.skips_after.saturating_add(1);
+                    return false;
+                }
+                if self
+                    .anchor_stop_usec
+                    .is_some_and(|anchor| realtime_usec >= anchor)
+                {
+                    self.skips_before = self.skips_before.saturating_add(1);
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    fn entry_within_anchor_readonly(&self, realtime_usec: u64) -> bool {
+        match self.direction {
+            Direction::Backward => {
+                if self
+                    .anchor_start_usec
+                    .is_some_and(|anchor| realtime_usec >= anchor)
+                {
+                    return false;
+                }
+                if self
+                    .anchor_stop_usec
+                    .is_some_and(|anchor| realtime_usec <= anchor)
+                {
+                    return false;
+                }
+            }
+            Direction::Forward => {
+                if self
+                    .anchor_start_usec
+                    .is_some_and(|anchor| realtime_usec <= anchor)
+                {
+                    return false;
+                }
+                if self
+                    .anchor_stop_usec
+                    .is_some_and(|anchor| realtime_usec >= anchor)
+                {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    fn counters(&self) -> NetdataPageCounters {
+        NetdataPageCounters {
+            matched: self.matched,
+            before: self.skips_before,
+            after: self.skips_after.saturating_add(self.shifts),
+        }
+    }
+
+    fn can_stop_delta_file(&self, realtime_usec: u64, slack_usec: u64) -> bool {
+        if self.limit == 0 {
+            return false;
+        }
+        match (&self.heap, self.direction) {
+            (NetdataPageHeap::Backward(heap), Direction::Backward) => {
+                if heap.len() < self.limit {
+                    return false;
+                }
+                heap.peek().is_some_and(|Reverse(oldest)| {
+                    realtime_usec < oldest.saturating_sub(slack_usec)
+                })
+            }
+            (NetdataPageHeap::Forward(heap), Direction::Forward) => {
+                if heap.len() < self.limit {
+                    return false;
+                }
+                heap.peek()
+                    .is_some_and(|newest| realtime_usec > newest.saturating_add(slack_usec))
+            }
+            _ => false,
+        }
+    }
+}
+
+fn retained_bounds_fold(
+    (oldest, newest): (Option<u64>, Option<u64>),
+    realtime_usec: u64,
+) -> (Option<u64>, Option<u64>) {
+    (
+        Some(oldest.map_or(realtime_usec, |current| current.min(realtime_usec))),
+        Some(newest.map_or(realtime_usec, |current| current.max(realtime_usec))),
+    )
+}
+
+impl CombinedResult {
+    fn merge(
+        &mut self,
+        path: &Path,
+        result: ExplorerResult,
+        direction: Direction,
+        limit: usize,
+    ) -> Result<()> {
+        let ExplorerResult {
+            rows,
+            facets,
+            histogram,
+            stats,
+            column_fields,
+            ..
+        } = result;
+
+        if let Some(histogram) = histogram {
+            merge_histogram(&mut self.histogram, histogram)?;
+        }
+
+        self.merge_stats(stats);
+        for row in rows {
+            self.rows.push(LocatedRow {
+                file_path: path.to_path_buf(),
+                row,
+            });
+        }
+        for field in column_fields {
+            if let Ok(field) = String::from_utf8(field) {
+                self.column_fields.insert(field);
+            }
+        }
+        for (field, values) in facets {
+            let target = self.facets.entry(field).or_default();
+            for (value, count) in values {
+                add_netdata_facet_count(target, &value, count);
+            }
+        }
+        self.sort_and_limit(direction, limit);
+        Ok(())
+    }
+
+    fn add_column_fields<I>(&mut self, fields: I)
+    where
+        I: IntoIterator<Item = String>,
+    {
+        self.column_fields.extend(fields);
+    }
+
+    fn sort_and_limit(&mut self, direction: Direction, limit: usize) {
+        sort_rows_by_raw_realtime(&mut self.rows, direction);
+        retain_boundary_group(&mut self.rows, direction, limit);
+        make_row_timestamps_unique_same_file(&mut self.rows, direction);
+        self.stats.rows_returned = self.rows.len() as u64;
+    }
+
+    fn expand_row_payloads(&mut self, reader_options: ReaderOptions) {
+        if self.rows.is_empty() {
+            self.stats.rows_returned = 0;
+            return;
+        }
+
+        let mut rows = Vec::with_capacity(self.rows.len());
+        for mut located in self.rows.drain(..) {
+            if !located.row.payloads.is_empty() {
+                rows.push(located);
+                continue;
+            }
+            match expand_located_row_payloads(&mut located, reader_options) {
+                Ok(()) => {
+                    self.stats.returned_row_expansions =
+                        self.stats.returned_row_expansions.saturating_add(1);
+                    rows.push(located);
+                }
+                Err(err) => {
+                    self.partial = true;
+                    self.file_errors.push(format!(
+                        "{} cursor {}: {err}",
+                        located.file_path.display(),
+                        located.row.cursor
+                    ));
+                }
+            }
+        }
+        self.rows = rows;
+        self.stats.rows_returned = self.rows.len() as u64;
+    }
+
+    fn merge_stats(&mut self, stats: ExplorerStats) {
+        self.stats.rows_examined = self.stats.rows_examined.saturating_add(stats.rows_examined);
+        self.stats.rows_matched = self.stats.rows_matched.saturating_add(stats.rows_matched);
+        self.stats.facet_rows_matched = self
+            .stats
+            .facet_rows_matched
+            .saturating_add(stats.facet_rows_matched);
+        self.stats.rows_returned = self.stats.rows_returned.saturating_add(stats.rows_returned);
+        self.stats.rows_unsampled = self
+            .stats
+            .rows_unsampled
+            .saturating_add(stats.rows_unsampled);
+        self.stats.rows_estimated = self
+            .stats
+            .rows_estimated
+            .saturating_add(stats.rows_estimated);
+        self.stats.sampling_sampled = self
+            .stats
+            .sampling_sampled
+            .saturating_add(stats.sampling_sampled);
+        self.stats.sampling_unsampled = self
+            .stats
+            .sampling_unsampled
+            .saturating_add(stats.sampling_unsampled);
+        self.stats.sampling_estimated = self
+            .stats
+            .sampling_estimated
+            .saturating_add(stats.sampling_estimated);
+        if stats.last_realtime_usec > self.stats.last_realtime_usec {
+            self.stats.last_realtime_usec = stats.last_realtime_usec;
+        }
+        if stats.max_source_realtime_delta_usec > self.stats.max_source_realtime_delta_usec {
+            self.stats.max_source_realtime_delta_usec = stats.max_source_realtime_delta_usec;
+        }
+        self.stats.data_refs_seen = self
+            .stats
+            .data_refs_seen
+            .saturating_add(stats.data_refs_seen);
+        self.stats.data_refs_skipped = self
+            .stats
+            .data_refs_skipped
+            .saturating_add(stats.data_refs_skipped);
+        self.stats.data_payloads_loaded = self
+            .stats
+            .data_payloads_loaded
+            .saturating_add(stats.data_payloads_loaded);
+        self.stats.data_objects_classified = self
+            .stats
+            .data_objects_classified
+            .saturating_add(stats.data_objects_classified);
+        self.stats.data_cache_hits = self
+            .stats
+            .data_cache_hits
+            .saturating_add(stats.data_cache_hits);
+        self.stats.data_cache_misses = self
+            .stats
+            .data_cache_misses
+            .saturating_add(stats.data_cache_misses);
+        self.stats.payloads_decompressed = self
+            .stats
+            .payloads_decompressed
+            .saturating_add(stats.payloads_decompressed);
+        self.stats.fts_scans = self.stats.fts_scans.saturating_add(stats.fts_scans);
+        self.stats.facet_updates = self.stats.facet_updates.saturating_add(stats.facet_updates);
+        self.stats.histogram_updates = self
+            .stats
+            .histogram_updates
+            .saturating_add(stats.histogram_updates);
+        self.stats.returned_row_expansions = self
+            .stats
+            .returned_row_expansions
+            .saturating_add(stats.returned_row_expansions);
+        self.stats.early_stop_opportunities = self
+            .stats
+            .early_stop_opportunities
+            .saturating_add(stats.early_stop_opportunities);
+        self.stats.early_stops = self.stats.early_stops.saturating_add(stats.early_stops);
+    }
+
+    fn add_zero_count_facet_values(
+        &mut self,
+        vocabulary: &BTreeMap<Vec<u8>, BTreeMap<Vec<u8>, u64>>,
+    ) {
+        for (field, values) in vocabulary {
+            let target = self.facets.entry(field.clone()).or_default();
+            for value in values.keys() {
+                add_netdata_facet_count(target, value, 0);
+            }
+        }
+    }
+
+    fn add_zero_count_facet_values_from_files(
+        &mut self,
+        fields: &[Vec<u8>],
+        reader_options: ReaderOptions,
+    ) {
+        for path in &self.matched_paths {
+            let Ok(mut reader) = FileReader::open_with_options(path, reader_options) else {
+                continue;
+            };
+            for field in fields {
+                let Ok(field_name) = std::str::from_utf8(field) else {
+                    continue;
+                };
+                let Ok(values) = reader.query_unique(field_name) else {
+                    continue;
+                };
+                if values.is_empty() {
+                    continue;
+                }
+                let target = self.facets.entry(field.clone()).or_default();
+                for value in values {
+                    add_netdata_facet_count(target, &value, 0);
+                }
+            }
+        }
+    }
+
+    fn add_zero_count_selected_filter_values(&mut self, request: &NetdataRequest) {
+        let mut report_fields: HashSet<Vec<u8>> = request.facets.iter().cloned().collect();
+        if let Some(histogram) = &request.histogram {
+            report_fields.insert(histogram.as_bytes().to_vec());
+        }
+        for filter in &request.filters {
+            if !report_fields.contains(&filter.field) {
+                continue;
+            }
+            let target = self.facets.entry(filter.field.clone()).or_default();
+            for value in &filter.values {
+                add_netdata_facet_count(target, value, 0);
+            }
+        }
+    }
+
+    fn reportable_facet_fields(&self, requested: &[Vec<u8>]) -> Vec<String> {
+        string_fields(&self.reportable_facet_fields_bytes(requested))
+    }
+
+    fn reportable_facet_fields_bytes(&self, requested: &[Vec<u8>]) -> Vec<Vec<u8>> {
+        let mut fields = Vec::new();
+        for field in requested {
+            if !fields.contains(field) {
+                fields.push(field.clone());
+            }
+        }
+        fields
+    }
+}
+
+fn netdata_function_error(status: u64, message: &str) -> Value {
+    json!({
+        "status": status,
+        "errorMessage": message,
+    })
+}
+
+fn query_message(timed_out: bool, stats: &ExplorerStats) -> Value {
+    if !timed_out && stats.rows_unsampled == 0 && stats.rows_estimated == 0 {
+        return Value::String("OK".to_string());
+    }
+
+    let total = stats
+        .rows_examined
+        .saturating_add(stats.rows_unsampled)
+        .saturating_add(stats.rows_estimated)
+        .max(1);
+    let real_percent = stats.rows_examined as f64 * 100.0 / total as f64;
+    let unsampled_percent = stats.rows_unsampled as f64 * 100.0 / total as f64;
+    let estimated_percent = stats.rows_estimated as f64 * 100.0 / total as f64;
+
+    let mut title = String::new();
+    let mut description = String::new();
+    let mut status = "notice";
+    if timed_out {
+        title.push_str("Query timed-out, incomplete data. ");
+        description.push_str(
+            "QUERY TIMEOUT: The query timed out and may not include all the data of the selected window. ",
+        );
+        status = "warning";
+    }
+    if stats.rows_unsampled != 0 || stats.rows_estimated != 0 {
+        title.push_str(&format!("{real_percent:.2}% real data"));
+        description.push_str(&format!(
+            "ACTUAL DATA: The filters counters reflect {real_percent:.2}% of the data. "
+        ));
+    }
+    if stats.rows_unsampled != 0 {
+        title.push_str(&format!(", {unsampled_percent:.2}% unsampled"));
+        description.push_str(&format!(
+            "UNSAMPLED DATA: {unsampled_percent:.2}% of the events exist and have been counted, but their values have not been evaluated, so they are not included in the filters counters. "
+        ));
+    }
+    if stats.rows_estimated != 0 {
+        title.push_str(&format!(", {estimated_percent:.2}% estimated"));
+        description.push_str(&format!(
+            "ESTIMATED DATA: The query selected a large amount of data, so to avoid delaying too much, the presented data are estimated by {estimated_percent:.2}%. "
+        ));
+    }
+
+    json!({
+        "title": title,
+        "status": status,
+        "description": description,
+    })
+}
+
+fn merged_progress_stats(completed: &ExplorerStats, current: &ExplorerStats) -> ExplorerStats {
+    let mut stats = completed.clone();
+    stats.rows_examined = stats.rows_examined.saturating_add(current.rows_examined);
+    stats.rows_matched = stats.rows_matched.saturating_add(current.rows_matched);
+    stats.facet_rows_matched = stats
+        .facet_rows_matched
+        .saturating_add(current.facet_rows_matched);
+    stats.rows_returned = stats.rows_returned.saturating_add(current.rows_returned);
+    stats.rows_unsampled = stats.rows_unsampled.saturating_add(current.rows_unsampled);
+    stats.rows_estimated = stats.rows_estimated.saturating_add(current.rows_estimated);
+    stats.sampling_sampled = stats
+        .sampling_sampled
+        .saturating_add(current.sampling_sampled);
+    stats.sampling_unsampled = stats
+        .sampling_unsampled
+        .saturating_add(current.sampling_unsampled);
+    stats.sampling_estimated = stats
+        .sampling_estimated
+        .saturating_add(current.sampling_estimated);
+    if current.last_realtime_usec > stats.last_realtime_usec {
+        stats.last_realtime_usec = current.last_realtime_usec;
+    }
+    if current.max_source_realtime_delta_usec > stats.max_source_realtime_delta_usec {
+        stats.max_source_realtime_delta_usec = current.max_source_realtime_delta_usec;
+    }
+    stats.data_refs_seen = stats.data_refs_seen.saturating_add(current.data_refs_seen);
+    stats.data_refs_skipped = stats
+        .data_refs_skipped
+        .saturating_add(current.data_refs_skipped);
+    stats.data_payloads_loaded = stats
+        .data_payloads_loaded
+        .saturating_add(current.data_payloads_loaded);
+    stats.data_objects_classified = stats
+        .data_objects_classified
+        .saturating_add(current.data_objects_classified);
+    stats.data_cache_hits = stats
+        .data_cache_hits
+        .saturating_add(current.data_cache_hits);
+    stats.data_cache_misses = stats
+        .data_cache_misses
+        .saturating_add(current.data_cache_misses);
+    stats.payloads_decompressed = stats
+        .payloads_decompressed
+        .saturating_add(current.payloads_decompressed);
+    stats.fts_scans = stats.fts_scans.saturating_add(current.fts_scans);
+    stats.facet_updates = stats.facet_updates.saturating_add(current.facet_updates);
+    stats.histogram_updates = stats
+        .histogram_updates
+        .saturating_add(current.histogram_updates);
+    stats.returned_row_expansions = stats
+        .returned_row_expansions
+        .saturating_add(current.returned_row_expansions);
+    stats.early_stop_opportunities = stats
+        .early_stop_opportunities
+        .saturating_add(current.early_stop_opportunities);
+    stats.early_stops = stats.early_stops.saturating_add(current.early_stops);
+    stats
+}
+
+struct Columns {
+    order: Vec<String>,
+    map: Map<String, Value>,
+}
+
+struct QueryResponseArtifacts {
+    reportable_facet_field_names: Vec<String>,
+    columns: Columns,
+    data: Vec<Value>,
+    facets: Value,
+    histogram: Option<Value>,
+    message: Value,
+    items: Value,
+}
+
+fn pagination_column(observed_time_paging: bool) -> &'static str {
+    if observed_time_paging {
+        "journal_timestamp"
+    } else {
+        "timestamp"
+    }
+}
+
+fn base_query_response(
+    request: &NetdataRequest,
+    combined: &CombinedResult,
+    artifacts: &QueryResponseArtifacts,
+) -> Value {
+    json!({
+        "_request": &request.echo,
+        "versions": { "netdata_function_api": 1, "sdk": env!("CARGO_PKG_VERSION") },
+        "_journal_files": {
+            "matched": combined.matched_files,
+            "skipped": combined.skipped_files,
+            "errors": &combined.file_errors,
+        },
+        "status": 200,
+        "partial": combined.partial,
+        "type": "table",
+        "show_ids": true,
+        "has_history": true,
+        "pagination": {
+            "enabled": true,
+            "key": "anchor",
+            "column": pagination_column(request.observed_time_paging),
+            "units": "timestamp_usec",
+        },
+        "columns": &artifacts.columns.map,
+        "data": &artifacts.data,
+        "_stats": {
+            "sdk_explorer": &combined.stats,
+        },
+        "expires": if request.data_only {
+            unix_now_seconds().saturating_add(3600)
+        } else {
+            0
+        }
+    })
+}
+
+fn response_items(request: &NetdataRequest, combined: &CombinedResult, returned: u64) -> Value {
+    let unsampled = combined.stats.rows_unsampled;
+    let estimated = combined.stats.rows_estimated;
+    let fallback_rows_after_returned =
+        response_fallback_rows_after_returned(&combined.stats, returned);
+    let page_counters = combined
+        .page_counters
+        .unwrap_or_else(|| NetdataPageCounters {
+            matched: combined.stats.rows_matched,
+            before: 0,
+            after: fallback_rows_after_returned,
+        });
+    json!({
+        "evaluated": combined.stats.rows_examined.saturating_add(unsampled).saturating_add(estimated),
+        "matched": page_counters.matched.saturating_add(unsampled).saturating_add(estimated),
+        "unsampled": unsampled,
+        "estimated": estimated,
+        "returned": returned,
+        "max_to_return": request.limit as u64,
+        "before": page_counters.before,
+        "after": page_counters.after,
+    })
+}
+
+fn response_fallback_rows_after_returned(stats: &ExplorerStats, returned: u64) -> u64 {
+    let source_rows = if stats.rows_unsampled != 0 || stats.rows_estimated != 0 {
+        stats.rows_examined
+    } else {
+        stats.rows_matched
+    };
+    source_rows.saturating_sub(returned)
+}
+
+fn add_last_modified_if_needed(
+    object: &mut Map<String, Value>,
+    request: &NetdataRequest,
+    combined: &CombinedResult,
+) {
+    if !request.data_only || request.tail {
+        object.insert(
+            "last_modified".to_string(),
+            Value::from(combined.stats.last_realtime_usec),
+        );
+    }
+}
+
+fn add_sampling_if_needed(object: &mut Map<String, Value>, combined: &CombinedResult) {
+    if combined.sampling_enabled {
+        object.insert(
+            "_sampling".to_string(),
+            json!({
+                "enabled": true,
+                "sampled": combined.stats.sampling_sampled,
+                "unsampled": combined.stats.sampling_unsampled,
+                "estimated": combined.stats.sampling_estimated,
+            }),
+        );
+    }
+}
+
+fn add_analysis_outputs_if_needed(
+    object: &mut Map<String, Value>,
+    request: &NetdataRequest,
+    artifacts: QueryResponseArtifacts,
+) {
+    if !request.data_only || request.delta {
+        let (facets_key, histogram_key, items_key) = response_analysis_keys(request.data_only);
+        object.insert(facets_key.to_string(), artifacts.facets);
+        object.insert(
+            histogram_key.to_string(),
+            artifacts.histogram.unwrap_or(Value::Null),
+        );
+        object.insert(items_key.to_string(), artifacts.items);
+    }
+}
+
+fn response_analysis_keys(data_only: bool) -> (&'static str, &'static str, &'static str) {
+    if data_only {
+        ("facets_delta", "histogram_delta", "items_delta")
+    } else {
+        ("facets", "histogram", "items")
+    }
+}
+
+fn merge_histogram(
+    target: &mut Option<ExplorerHistogram>,
+    source: ExplorerHistogram,
+) -> Result<()> {
+    let Some(target) = target else {
+        *target = Some(source);
+        return Ok(());
+    };
+    if target.field != source.field
+        || target.buckets.len() != source.buckets.len()
+        || target
+            .buckets
+            .iter()
+            .zip(source.buckets.iter())
+            .any(|(target_bucket, source_bucket)| {
+                target_bucket.start_realtime_usec != source_bucket.start_realtime_usec
+                    || target_bucket.end_realtime_usec != source_bucket.end_realtime_usec
+            })
+    {
+        return Err(SdkError::Unsupported(
+            "inconsistent Netdata histogram bucket shape",
+        ));
+    }
+    for (index, source_bucket) in source.buckets.into_iter().enumerate() {
+        let Some(target_bucket) = target.buckets.get_mut(index) else {
+            return Err(SdkError::Unsupported(
+                "inconsistent Netdata histogram bucket shape",
+            ));
+        };
+        for (value, count) in source_bucket.values {
+            *target_bucket.values.entry(value).or_default() += count;
+        }
+    }
+    Ok(())
+}
+
+fn facet_group_is_reportable(values: &BTreeMap<Vec<u8>, u64>) -> bool {
+    values
+        .iter()
+        .any(|(value, _count)| !value.is_empty() && value.as_slice() != b"-")
+}
+
+fn netdata_facet_value(value: &[u8]) -> &[u8] {
+    if value.len() > NETDATA_FACET_MAX_VALUE_LENGTH {
+        &value[..NETDATA_FACET_MAX_VALUE_LENGTH]
+    } else {
+        value
+    }
+}
+
+fn add_netdata_facet_count(target: &mut BTreeMap<Vec<u8>, u64>, value: &[u8], count: u64) {
+    *target
+        .entry(netdata_facet_value(value).to_vec())
+        .or_default() += count;
+}
+
+fn not_modified_before_scan_response(
+    request: &NetdataRequest,
+    selected: &SelectedJournalFiles,
+) -> Option<Value> {
+    if request.if_modified_since_usec != 0 && !selected.files_are_newer {
+        Some(netdata_function_error(
+            304,
+            "No new data since the previous call.",
+        ))
+    } else {
+        None
+    }
+}
+
+fn should_collect_unfiltered_facet_vocabulary(
+    request: &NetdataRequest,
+    combined: &CombinedResult,
+) -> bool {
+    !request.data_only && !combined.partial && !request.filters.is_empty()
+}
+
+fn progress_context(file_index: usize, total_files: usize, started: Instant) -> ProgressContext {
+    ProgressContext {
+        current_file: file_index + 1,
+        total_files,
+        started,
+    }
+}
+
+fn emit_netdata_progress(
+    options: &mut NetdataFunctionRunOptions<'_>,
+    progress: NetdataFunctionProgress,
+) {
+    if let Some(callback) = options.progress_callback.as_deref_mut() {
+        callback(progress);
+    }
+}
+
+fn emit_progress_for_combined(
+    options: &mut NetdataFunctionRunOptions<'_>,
+    combined: &CombinedResult,
+    context: ProgressContext,
+) {
+    emit_netdata_progress(
+        options,
+        NetdataFunctionProgress {
+            current_file: context.current_file,
+            total_files: context.total_files,
+            matched_files: combined.matched_files,
+            skipped_files: combined.skipped_files,
+            stats: combined.stats.clone(),
+            elapsed: context.started.elapsed(),
+        },
+    );
+}
+
+fn emit_explorer_progress(
+    options: &mut NetdataFunctionRunOptions<'_>,
+    combined: &CombinedResult,
+    progress: ExplorerProgress,
+    context: ProgressContext,
+) {
+    let stats = merged_progress_stats(&combined.stats, &progress.stats);
+    if let Some(callback) = options.progress_callback.as_deref_mut() {
+        callback(NetdataFunctionProgress {
+            current_file: context.current_file,
+            total_files: context.total_files,
+            matched_files: combined.matched_files,
+            skipped_files: combined.skipped_files,
+            stats,
+            elapsed: context.started.elapsed(),
+        });
+    }
+}
+
+fn request_cancelled(options: &NetdataFunctionRunOptions<'_>) -> bool {
+    options
+        .cancellation_callback
+        .is_some_and(|is_cancelled| is_cancelled())
+}
+
+fn should_stop_before_file(
+    combined: &mut CombinedResult,
+    deadline: Option<Instant>,
+    options: &NetdataFunctionRunOptions<'_>,
+) -> bool {
+    if request_cancelled(options) {
+        combined.partial = true;
+        combined.cancelled = true;
+        return true;
+    }
+    if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        combined.partial = true;
+        combined.timed_out = true;
+        return true;
+    }
+    false
+}
+
+fn collect_column_fields_for_file(
+    reader: &mut FileReader,
+    request: &NetdataRequest,
+    path: &Path,
+    combined: &mut CombinedResult,
+) {
+    if request.data_only {
+        return;
+    }
+    match reader.enumerate_fields_indexed() {
+        Ok(fields) => combined.add_column_fields(fields),
+        Err(err) => combined.file_errors.push(format!(
+            "{}: FIELD index enumeration failed: {err}",
+            path.display()
+        )),
+    }
+}
+
+fn record_explore_result(
+    result: Result<(ExplorerResult, Option<ExplorerStopReason>)>,
+    path: &Path,
+    combined: &mut CombinedResult,
+) -> Option<(ExplorerResult, Option<ExplorerStopReason>)> {
+    match result {
+        Ok(result) => Some(result),
+        Err(err) => {
+            combined.skipped_files = combined.skipped_files.saturating_add(1);
+            combined
+                .file_errors
+                .push(format!("{}: {err}", path.display()));
+            None
+        }
+    }
+}
+
+fn delta_scan_can_stop(
+    request: &NetdataRequest,
+    page_window: &RefCell<NetdataPageWindow>,
+    realtime_usec: u64,
+    rows_matched: u64,
+    realtime_delta_usec: u64,
+) -> bool {
+    let mut page_window = page_window.borrow_mut();
+    page_window.observe(realtime_usec);
+    // Exact delta aggregates include matches beyond the retained rows.
+    !request.observed_time_paging
+        && request.data_only
+        && request.delta
+        && rows_matched % DATA_ONLY_CHECK_EVERY_ROWS == 0
+        && page_window.can_stop_delta_file(realtime_usec, realtime_delta_usec)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_explored_file(
+    options: &mut NetdataFunctionRunOptions<'_>,
+    request: &NetdataRequest,
+    file: &SelectedJournalFile,
+    query: &ExplorerQuery,
+    result: ExplorerResult,
+    stop_reason: Option<ExplorerStopReason>,
+    combined: &mut CombinedResult,
+    files: &[SelectedJournalFile],
+    file_index: usize,
+    progress: ProgressContext,
+) -> Result<bool> {
+    update_learned_realtime_delta(options, &file.path, &file.order, &result.stats);
+    combined.merge(&file.path, result, query.direction, request.limit)?;
+    emit_progress_for_combined(options, combined, progress);
+    if request_cancelled(options) {
+        combined.partial = true;
+        combined.cancelled = true;
+        return Ok(true);
+    }
+    if let Some(reason) = stop_reason {
+        combined.partial = true;
+        match reason {
+            ExplorerStopReason::TimedOut => combined.timed_out = true,
+            ExplorerStopReason::Cancelled => combined.cancelled = true,
+        }
+        return Ok(true);
+    }
+    Ok(request.data_only
+        && !request.delta
+        && !request.tail
+        && combined.rows.len() >= request.limit
+        && remaining_files_cannot_affect_data_page(combined, request, files, file_index + 1))
+}
+
+fn file_metadata(
+    options: &NetdataFunctionRunOptions<'_>,
+    path: &Path,
+) -> Option<NetdataJournalFileMetadata> {
+    options
+        .state
+        .as_deref()
+        .and_then(|state| state.file_metadata(path))
+}
+
+fn update_learned_realtime_delta(
+    options: &mut NetdataFunctionRunOptions<'_>,
+    path: &Path,
+    order: &JournalFileOrderInfo,
+    stats: &ExplorerStats,
+) {
+    let learned_delta = stats.max_source_realtime_delta_usec;
+    if learned_delta == 0 || learned_delta <= order.journal_vs_realtime_delta_usec {
+        return;
+    }
+    let learned_delta = normalize_journal_vs_realtime_delta_usec(learned_delta);
+    if learned_delta <= order.journal_vs_realtime_delta_usec {
+        return;
+    }
+    if let Some(state) = options.state.as_deref_mut() {
+        state.update_file_journal_vs_realtime_delta_usec(path, learned_delta);
+    }
+}
+
+fn normalize_journal_vs_realtime_delta_usec(delta_usec: u64) -> u64 {
+    delta_usec
+        .max(NETDATA_JOURNAL_VS_REALTIME_DELTA_DEFAULT_USEC)
+        .min(NETDATA_JOURNAL_VS_REALTIME_DELTA_MAX_USEC)
+}
+
+#[cfg(test)]
+fn file_may_overlap_request(header: crate::FileHeader, request: &NetdataRequest) -> bool {
+    if header.tail_entry_realtime == 0 {
+        return true;
+    }
+
+    let first = header
+        .head_entry_realtime
+        .saturating_sub(NETDATA_JOURNAL_VS_REALTIME_DELTA_MAX_USEC);
+    let last = header
+        .tail_entry_realtime
+        .saturating_add(NETDATA_JOURNAL_VS_REALTIME_DELTA_MAX_USEC);
+
+    if request
+        .after_realtime_usec
+        .is_some_and(|after| last < after)
+    {
+        return false;
+    }
+    if request
+        .before_realtime_usec
+        .is_some_and(|before| first > before)
+    {
+        return false;
+    }
+
+    true
+}
+
+#[derive(Debug)]
+struct SelectedJournalFile {
+    path: PathBuf,
+    order: JournalFileOrderInfo,
+}
+
+#[derive(Debug, Default)]
+struct SelectedJournalFiles {
+    files: Vec<SelectedJournalFile>,
+    files_are_newer: bool,
+}
+
+fn select_journal_files_for_request(
+    paths: Vec<PathBuf>,
+    request: &NetdataRequest,
+    reader_options: ReaderOptions,
+    options: &NetdataFunctionRunOptions<'_>,
+) -> SelectedJournalFiles {
+    let mut selected = Vec::new();
+    for path in paths {
+        let metadata = file_metadata(options, &path);
+        if !request.matches_source(&path, metadata.as_ref()) {
+            continue;
+        }
+        let order = journal_file_order_info(&path, reader_options, metadata.as_ref());
+        if !journal_file_order_may_overlap_request(&order, request) {
+            continue;
+        }
+        selected.push(SelectedJournalFile { path, order });
+    }
+    selected.sort_by(|left, right| {
+        compare_journal_file_order(&left.order, &right.order, request.direction)
+            .then_with(|| left.path.cmp(&right.path))
+    });
+    let files_are_newer = selected
+        .iter()
+        .any(|file| file.order.msg_last_realtime_usec > request.if_modified_since_usec);
+    SelectedJournalFiles {
+        files: selected,
+        files_are_newer,
+    }
+}
+
+fn remaining_files_cannot_affect_data_page(
+    combined: &CombinedResult,
+    request: &NetdataRequest,
+    files: &[SelectedJournalFile],
+    next_file_index: usize,
+) -> bool {
+    let Some(next) = files.get(next_file_index) else {
+        return true;
+    };
+    let slack = next.order.journal_vs_realtime_delta_usec;
+    match request.direction {
+        Direction::Backward => {
+            let Some(oldest_retained) = combined.rows.iter().map(|row| row.row.realtime_usec).min()
+            else {
+                return false;
+            };
+            next.order.msg_last_realtime_usec < oldest_retained.saturating_sub(slack)
+        }
+        Direction::Forward => {
+            let Some(newest_retained) = combined.rows.iter().map(|row| row.row.realtime_usec).max()
+            else {
+                return false;
+            };
+            next.order.msg_first_realtime_usec > newest_retained.saturating_add(slack)
+        }
+    }
+}
+
+fn journal_file_order_may_overlap_request(
+    info: &JournalFileOrderInfo,
+    request: &NetdataRequest,
+) -> bool {
+    if info.msg_last_realtime_usec == 0 {
+        return true;
+    }
+
+    let first = info
+        .msg_first_realtime_usec
+        .saturating_sub(NETDATA_JOURNAL_VS_REALTIME_DELTA_MAX_USEC);
+    let last = info
+        .msg_last_realtime_usec
+        .saturating_add(NETDATA_JOURNAL_VS_REALTIME_DELTA_MAX_USEC);
+
+    if request
+        .after_realtime_usec
+        .is_some_and(|after| last < after)
+    {
+        return false;
+    }
+    if !request.observed_time_paging
+        && request
+            .before_realtime_usec
+            .is_some_and(|before| first > before)
+    {
+        return false;
+    }
+
+    true
+}
+
+fn collect_boot_first_realtime(
+    paths: &[PathBuf],
+    reader_options: ReaderOptions,
+    needed_boot_ids: &BTreeSet<Vec<u8>>,
+) -> BTreeMap<Vec<u8>, u64> {
+    let mut out = BTreeMap::new();
+    if needed_boot_ids.is_empty() {
+        return out;
+    }
+    for path in paths {
+        let Ok(mut reader) = FileReader::open_with_options(path, reader_options) else {
+            continue;
+        };
+        let Ok(boot_ids) = reader.query_unique("_BOOT_ID") else {
+            continue;
+        };
+        for boot_id in boot_ids {
+            if !needed_boot_ids.contains(&boot_id) {
+                continue;
+            }
+            let mut match_payload = b"_BOOT_ID=".to_vec();
+            match_payload.extend_from_slice(&boot_id);
+            reader.flush_matches();
+            reader.add_match(&match_payload);
+            reader.seek_head();
+            if !reader.next().unwrap_or(false) {
+                continue;
+            }
+            if let Ok(realtime) = reader.get_realtime_usec() {
+                record_boot_first_realtime(&mut out, boot_id, realtime);
+            }
+        }
+        reader.flush_matches();
+    }
+    out
+}
+
+fn response_boot_ids(
+    column_order: &[String],
+    rows: &[LocatedRow],
+    facets: &BTreeMap<Vec<u8>, BTreeMap<Vec<u8>, u64>>,
+    histogram: Option<&ExplorerHistogram>,
+) -> BTreeSet<Vec<u8>> {
+    let mut boot_ids = BTreeSet::new();
+    let row_needs_boot_id = column_order.iter().any(|field| field == "_BOOT_ID");
+    if row_needs_boot_id {
+        for row in rows {
+            if let Some(values) = row_fields(row).get("_BOOT_ID") {
+                boot_ids.extend(values.iter().cloned());
+            }
+        }
+    }
+    if let Some(values) = facets.get(b"_BOOT_ID".as_slice()) {
+        boot_ids.extend(
+            values
+                .keys()
+                .filter(|value| !value.is_empty() && value.as_slice() != b"-")
+                .cloned(),
+        );
+    }
+    if let Some(histogram) = histogram.filter(|histogram| histogram.field == b"_BOOT_ID") {
+        for bucket in &histogram.buckets {
+            boot_ids.extend(
+                bucket
+                    .values
+                    .keys()
+                    .filter(|value| !value.is_empty() && value.as_slice() != b"-")
+                    .cloned(),
+            );
+        }
+    }
+    boot_ids
+}
+
+fn record_boot_first_realtime(
+    target: &mut BTreeMap<Vec<u8>, u64>,
+    boot_id: Vec<u8>,
+    realtime_usec: u64,
+) {
+    let existing = target.entry(boot_id).or_insert(realtime_usec);
+    if realtime_usec < *existing {
+        *existing = realtime_usec;
+    }
+}
+
+fn row_fields(row: &LocatedRow) -> BTreeMap<String, Vec<Vec<u8>>> {
+    let mut fields = BTreeMap::new();
+    for payload in &row.row.payloads {
+        let Some((field, value)) = split_payload(payload) else {
+            continue;
+        };
+        fields
+            .entry(String::from_utf8_lossy(field).into_owned())
+            .or_insert_with(Vec::new)
+            .push(value.to_vec());
+    }
+    fields.insert(
+        "ND_JOURNAL_FILE".to_string(),
+        vec![row.file_path.display().to_string().into_bytes()],
+    );
+    if !fields.contains_key("ND_JOURNAL_PROCESS") {
+        let process = dynamic_process_name(&fields);
+        if !process.is_empty() {
+            fields.insert("ND_JOURNAL_PROCESS".to_string(), vec![process.into_bytes()]);
+        }
+    }
+    fields
+}
+
+fn dynamic_process_name(fields: &BTreeMap<String, Vec<Vec<u8>>>) -> String {
+    let base = first_value(fields, "CONTAINER_NAME")
+        .or_else(|| first_value(fields, "SYSLOG_IDENTIFIER"))
+        .or_else(|| first_value(fields, "_COMM"))
+        .map(|value| String::from_utf8_lossy(value).into_owned())
+        .unwrap_or_default();
+    if base.is_empty() {
+        return "-".to_string();
+    }
+    match first_value(fields, "_PID") {
+        Some(pid) if !pid.is_empty() => {
+            let pid = String::from_utf8_lossy(pid);
+            format!("{base}[{pid}]")
+        }
+        Some(_) => base,
+        None => format!("{base}[-]"),
+    }
+}
+
+fn first_value<'a>(fields: &'a BTreeMap<String, Vec<Vec<u8>>>, field: &str) -> Option<&'a [u8]> {
+    fields
+        .get(field)
+        .and_then(|values| values.first())
+        .map(Vec::as_slice)
+}
+
+fn split_payload(payload: &[u8]) -> Option<(&[u8], &[u8])> {
+    let split = payload.iter().position(|byte| *byte == b'=')?;
+    Some((&payload[..split], &payload[split + 1..]))
+}
+
+fn sort_rows_by_raw_realtime(rows: &mut [LocatedRow], direction: Direction) {
+    rows.sort_by(|left, right| {
+        let left_usec = left.row.realtime_usec;
+        let right_usec = right.row.realtime_usec;
+        let timestamp = match direction {
+            Direction::Forward => left_usec.cmp(&right_usec),
+            Direction::Backward => right_usec.cmp(&left_usec),
+        };
+        timestamp
+            .then_with(|| left.file_path.cmp(&right.file_path))
+            .then_with(|| left.row.cursor.cmp(&right.row.cursor))
+    });
+}
+
+fn retain_boundary_group(rows: &mut Vec<LocatedRow>, direction: Direction, limit: usize) {
+    if limit == 0 || rows.is_empty() {
+        if limit == 0 {
+            rows.clear();
+        }
+        return;
+    }
+    if rows.len() <= limit {
+        return;
+    }
+    let boundary_index = limit - 1;
+    let boundary_timestamp = rows[boundary_index].row.realtime_usec;
+    let keep_count = match direction {
+        Direction::Backward => rows
+            .iter()
+            .position(|row| row.row.realtime_usec < boundary_timestamp)
+            .unwrap_or(rows.len()),
+        Direction::Forward => rows
+            .iter()
+            .rposition(|row| row.row.realtime_usec <= boundary_timestamp)
+            .map(|index| index + 1)
+            .unwrap_or(0),
+    };
+    rows.truncate(keep_count);
+}
+
+fn make_row_timestamps_unique_same_file(rows: &mut [LocatedRow], direction: Direction) {
+    let mut last_from = 0u64;
+    let mut last_to = 0u64;
+    let mut last_file: Option<&std::path::Path> = None;
+    let mut initialized = false;
+    for row in rows.iter_mut() {
+        let timestamp = row.row.realtime_usec;
+        let same_file = last_file == Some(row.file_path.as_path());
+        if initialized && same_file && timestamp >= last_from && timestamp <= last_to {
+            match direction {
+                Direction::Backward => {
+                    last_from = last_from.saturating_sub(1);
+                    row.row.realtime_usec = last_from;
+                }
+                Direction::Forward => {
+                    last_to = last_to.saturating_add(1);
+                    row.row.realtime_usec = last_to;
+                }
+            }
+            continue;
+        }
+        last_from = timestamp;
+        last_to = timestamp;
+        last_file = Some(row.file_path.as_path());
+        initialized = true;
+    }
+}
+
+fn column_metadata(key: &str, index: usize) -> Value {
+    let (visible, filter, full_width) = match key {
+        "timestamp" => (true, "none", false),
+        "rowOptions" => (false, "none", false),
+        "_HOSTNAME" => (true, "facet", false),
+        "ND_JOURNAL_PROCESS" | "MESSAGE" => (true, "none", key == "MESSAGE"),
+        "ND_JOURNAL_FILE" | "_SOURCE_REALTIME_TIMESTAMP" => (false, "none", false),
+        _ if systemd_column_is_facet(key) => (false, "facet", false),
+        _ => (false, "none", false),
+    };
+    let column_type = if key == "timestamp" {
+        "timestamp"
+    } else if key == "rowOptions" {
+        "none"
+    } else {
+        "string"
+    };
+    let visualization = if key == "rowOptions" {
+        "rowOptions"
+    } else {
+        "value"
+    };
+    let mut metadata = json!({
+        "index": index,
+        "unique_key": key == "timestamp",
+        "name": if key == "timestamp" { "Timestamp" } else { key },
+        "visible": visible,
+        "type": column_type,
+        "visualization": visualization,
+        "value_options": {
+            "transform": if key == "timestamp" { "datetime_usec" } else { "none" },
+            "decimal_points": 0,
+            "default_value": if key == "timestamp" || key == "rowOptions" {
+                Value::Null
+            } else {
+                Value::String("-".to_string())
+            },
+        },
+        "sort": "ascending",
+        "sortable": false,
+        "sticky": false,
+        "summary": "count",
+        "filter": filter,
+        "full_width": full_width,
+        "wrap": key != "rowOptions",
+        "default_expanded_filter": matches!(key, "PRIORITY" | "SYSLOG_FACILITY" | "MESSAGE_ID"),
+    });
+    if key == "rowOptions" {
+        if let Some(object) = metadata.as_object_mut() {
+            object.insert("dummy".to_string(), Value::Bool(true));
+        }
+    }
+    metadata
+}
+
+fn systemd_column_is_facet(key: &str) -> bool {
+    if key == "MESSAGE_ID" {
+        return true;
+    }
+    if key.contains("MESSAGE") || key.contains("TIMESTAMP") || key.starts_with("__") {
+        return false;
+    }
+    true
+}
+
+fn sort_facet_options(field: &str, options: &mut [Value]) {
+    options.sort_by(|left, right| {
+        let left_id = left.get("id").and_then(Value::as_str).unwrap_or_default();
+        let right_id = right.get("id").and_then(Value::as_str).unwrap_or_default();
+        if field == "PRIORITY" {
+            return parse_priority(left_id).cmp(&parse_priority(right_id));
+        }
+        let left_count = left
+            .get("count")
+            .and_then(Value::as_u64)
+            .unwrap_or_default();
+        let right_count = right
+            .get("count")
+            .and_then(Value::as_u64)
+            .unwrap_or_default();
+        right_count
+            .cmp(&left_count)
+            .then_with(|| left_id.cmp(right_id))
+    });
+}
+
+fn parse_fts_query_patterns(query: &str) -> (Vec<ExplorerFtsPattern>, Vec<Vec<u8>>, Vec<Vec<u8>>) {
+    let bytes = query.as_bytes();
+    let mut index = 0usize;
+    let mut terms = Vec::new();
+    let mut positives = Vec::new();
+    let mut negatives = Vec::new();
+
+    while let Some((pattern, negative)) = next_fts_pattern(bytes, &mut index) {
+        push_fts_pattern(
+            pattern,
+            negative,
+            &mut terms,
+            &mut positives,
+            &mut negatives,
+        );
+    }
+
+    (terms, positives, negatives)
+}
+
+fn next_fts_pattern(bytes: &[u8], index: &mut usize) -> Option<(Vec<u8>, bool)> {
+    while *index < bytes.len() {
+        skip_fts_separators(bytes, index);
+        let negative = consume_fts_negative_marker(bytes, index);
+        let pattern = read_fts_pattern(bytes, index);
+        if !pattern.is_empty() {
+            return Some((pattern, negative));
+        }
+    }
+    None
+}
+
+fn skip_fts_separators(bytes: &[u8], index: &mut usize) {
+    while *index < bytes.len() && bytes[*index] == b'|' {
+        *index += 1;
+    }
+}
+
+fn consume_fts_negative_marker(bytes: &[u8], index: &mut usize) -> bool {
+    if bytes.get(*index) == Some(&b'!') {
+        *index += 1;
+        true
+    } else {
+        false
+    }
+}
+
+fn read_fts_pattern(bytes: &[u8], index: &mut usize) -> Vec<u8> {
+    let mut pattern = Vec::new();
+    let mut escaped = false;
+    while *index < bytes.len() {
+        let byte = bytes[*index];
+        *index += 1;
+        if byte == b'\\' && !escaped {
+            escaped = true;
+            continue;
+        }
+        if byte == b'|' && !escaped {
+            break;
+        }
+        pattern.push(byte);
+        escaped = false;
+    }
+    pattern
+}
+
+fn push_fts_pattern(
+    pattern: Vec<u8>,
+    negative: bool,
+    terms: &mut Vec<ExplorerFtsPattern>,
+    positives: &mut Vec<Vec<u8>>,
+    negatives: &mut Vec<Vec<u8>>,
+) {
+    terms.push(ExplorerFtsPattern::substring(pattern.clone(), negative));
+    if negative {
+        negatives.push(pattern);
+    } else {
+        positives.push(pattern);
+    }
+}
+
+fn parse_filters(value: Option<&Value>) -> Vec<ExplorerFilter> {
+    let Some(Value::Object(selections)) = value else {
+        return Vec::new();
+    };
+    let mut filters = Vec::new();
+    for (field, values) in selections {
+        if matches!(field.as_str(), "query" | "source" | "__logs_sources") {
+            continue;
+        }
+        let Some(values) = parse_string_array(Some(values)) else {
+            continue;
+        };
+        filters.push(ExplorerFilter::new(
+            field.as_bytes().to_vec(),
+            values
+                .into_iter()
+                .map(|value| normalize_filter_value(field, &value)),
+        ));
+    }
+    filters
+}
+
+#[derive(Debug, Clone)]
+struct SourceSelection {
+    source_type: u64,
+    exact_sources: Vec<String>,
+}
+
+fn parse_source_selection(value: Option<&Value>) -> SourceSelection {
+    let mut selection = SourceSelection {
+        source_type: SOURCE_TYPE_ALL,
+        exact_sources: Vec::new(),
+    };
+    let Some(Value::Object(selections)) = value else {
+        return selection;
+    };
+    let Some(values) = parse_string_array(selections.get("__logs_sources")) else {
+        return selection;
+    };
+    selection.source_type = 0;
+    for value in values {
+        match source_type_for_name(&value) {
+            Some(source_type) => selection.source_type |= source_type,
+            None => selection.exact_sources.push(value),
+        }
+    }
+    selection
+}
+
+fn source_type_for_name(value: &str) -> Option<u64> {
+    match value {
+        "all" => Some(SOURCE_TYPE_ALL),
+        "all-local-logs" => Some(SOURCE_TYPE_LOCAL_ALL),
+        "all-remote-systems" => Some(SOURCE_TYPE_REMOTE_ALL),
+        "all-local-system-logs" => Some(SOURCE_TYPE_LOCAL_SYSTEM),
+        "all-local-user-logs" => Some(SOURCE_TYPE_LOCAL_USER),
+        "all-local-namespaces" => Some(SOURCE_TYPE_LOCAL_NAMESPACE),
+        "all-uncategorized" => Some(SOURCE_TYPE_LOCAL_OTHER),
+        _ => None,
+    }
+}
+
+fn journal_file_source_type(path: &Path) -> u64 {
+    let text = path.to_string_lossy();
+    // Names are bytes; classify them as bytes so non-UTF-8 names match too.
+    let name = path
+        .file_name()
+        .map(|name| name.as_encoded_bytes())
+        .unwrap_or_default();
+    if text.contains("/remote/") {
+        return SOURCE_TYPE_ALL | SOURCE_TYPE_REMOTE_ALL;
+    }
+    if local_namespace_source_name(path).is_some() {
+        return SOURCE_TYPE_ALL | SOURCE_TYPE_LOCAL_ALL | SOURCE_TYPE_LOCAL_NAMESPACE;
+    }
+    if name.starts_with(b"system") {
+        return SOURCE_TYPE_ALL | SOURCE_TYPE_LOCAL_ALL | SOURCE_TYPE_LOCAL_SYSTEM;
+    }
+    if name.starts_with(b"user") {
+        return SOURCE_TYPE_ALL | SOURCE_TYPE_LOCAL_ALL | SOURCE_TYPE_LOCAL_USER;
+    }
+    SOURCE_TYPE_ALL | SOURCE_TYPE_LOCAL_ALL | SOURCE_TYPE_LOCAL_OTHER
+}
+
+fn local_namespace_source_name(path: &Path) -> Option<String> {
+    let parent = path.parent()?.file_name()?.to_string_lossy();
+    let (_, namespace) = parent.rsplit_once('.')?;
+    (!namespace.is_empty()).then(|| format!("namespace-{namespace}"))
+}
+
+fn journal_file_exact_source_name(path: &Path) -> Option<String> {
+    let text = path.to_string_lossy();
+    if text.contains("/remote/") {
+        let name = path.file_name()?.to_string_lossy();
+        let name = name.as_ref();
+        let source = name
+            .split_once('@')
+            .map(|(prefix, _)| prefix)
+            .unwrap_or_else(|| {
+                name.strip_suffix(".journal~.zst")
+                    .or_else(|| name.strip_suffix(".journal.zst"))
+                    .or_else(|| name.strip_suffix(".journal~"))
+                    .or_else(|| name.strip_suffix(".journal"))
+                    .unwrap_or(name)
+            });
+        return source.starts_with("remote-").then(|| source.to_string());
+    }
+    local_namespace_source_name(path)
+}
+
+fn normalize_filter_value(field: &str, value: &str) -> Vec<u8> {
+    if field == "PRIORITY" {
+        if let Some(priority) = priority_name_to_number(value) {
+            return priority.as_bytes().to_vec();
+        }
+    }
+    value.as_bytes().to_vec()
+}
+
+fn parse_string_array(value: Option<&Value>) -> Option<Vec<String>> {
+    let Value::Array(items) = value? else {
+        return None;
+    };
+    Some(
+        items
+            .iter()
+            .filter_map(Value::as_str)
+            .map(ToOwned::to_owned)
+            .collect(),
+    )
+}
+
+fn request_direction(object: &Map<String, Value>) -> Direction {
+    match get_str(object, "direction").unwrap_or("backward") {
+        "forward" | "forwards" | "next" => Direction::Forward,
+        _ => Direction::Backward,
+    }
+}
+
+fn request_delta(data_only: bool, object: &Map<String, Value>) -> bool {
+    data_only && get_bool(object, "delta").unwrap_or(false)
+}
+
+fn request_tail(data_only: bool, if_modified_since_usec: u64, object: &Map<String, Value>) -> bool {
+    data_only && if_modified_since_usec != 0 && get_bool(object, "tail").unwrap_or(false)
+}
+
+fn tail_after_realtime_bound(
+    after_realtime_usec: Option<u64>,
+    anchor: ExplorerAnchor,
+) -> Option<u64> {
+    let ExplorerAnchor::Realtime(anchor) = anchor else {
+        return after_realtime_usec;
+    };
+    let tail_after = anchor.saturating_add(1);
+    Some(
+        after_realtime_usec
+            .map(|after| after.max(tail_after))
+            .unwrap_or(tail_after),
+    )
+}
+
+fn before_realtime_bound_excluding_anchor(
+    before_realtime_usec: Option<u64>,
+    anchor: ExplorerAnchor,
+) -> Option<u64> {
+    let ExplorerAnchor::Realtime(anchor) = anchor else {
+        return before_realtime_usec;
+    };
+    let before_anchor = anchor.saturating_sub(1);
+    Some(
+        before_realtime_usec
+            .map(|before| before.min(before_anchor))
+            .unwrap_or(before_anchor),
+    )
+}
+
+fn request_anchor_and_direction(
+    object: &Map<String, Value>,
+    tail: bool,
+    direction: Direction,
+    after_realtime_usec: Option<u64>,
+    before_realtime_usec: Option<u64>,
+    observed_time_paging: bool,
+) -> (ExplorerAnchor, Direction) {
+    let anchor = match get_u64(object, "anchor") {
+        None | Some(0) => ExplorerAnchor::Auto,
+        Some(cursor) if observed_time_paging => ExplorerAnchor::Realtime(cursor),
+        Some(value) => ExplorerAnchor::Realtime(normalize_timestamp_to_usec(value)),
+    };
+    if tail && matches!(anchor, ExplorerAnchor::Realtime(_)) {
+        return (anchor, Direction::Backward);
+    }
+    if !observed_time_paging
+        && anchor_outside_window(anchor, after_realtime_usec, before_realtime_usec)
+    {
+        (ExplorerAnchor::Auto, Direction::Backward)
+    } else {
+        (anchor, direction)
+    }
+}
+
+fn anchor_outside_window(
+    anchor: ExplorerAnchor,
+    after_realtime_usec: Option<u64>,
+    before_realtime_usec: Option<u64>,
+) -> bool {
+    let ExplorerAnchor::Realtime(anchor_usec) = anchor else {
+        return false;
+    };
+    after_realtime_usec.is_some_and(|after| anchor_usec < after)
+        || before_realtime_usec.is_some_and(|before| anchor_usec > before)
+}
+
+fn request_limit(object: &Map<String, Value>) -> usize {
+    get_u64(object, "last")
+        .filter(|value| *value != 0)
+        .map(|value| value as usize)
+        .unwrap_or(DEFAULT_ITEMS_TO_RETURN)
+}
+
+fn request_facets(
+    requested_facets: &Option<Vec<String>>,
+    config: &NetdataFunctionConfig,
+) -> Vec<Vec<u8>> {
+    requested_facets
+        .clone()
+        .unwrap_or_else(|| config.default_facets.clone())
+        .into_iter()
+        .map(Vec::from)
+        .collect()
+}
+
+fn request_histogram(object: &Map<String, Value>) -> Option<String> {
+    get_str(object, "histogram")
+        .filter(|histogram| !histogram.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn request_histogram_or_default(
+    requested_histogram: &Option<String>,
+    config: &NetdataFunctionConfig,
+) -> Option<String> {
+    requested_histogram
+        .clone()
+        .or_else(|| config.default_histogram.clone())
+}
+
+fn request_query(object: &Map<String, Value>) -> Option<String> {
+    get_str(object, "query")
+        .filter(|query| !query.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn get_bool(object: &Map<String, Value>, key: &str) -> Option<bool> {
+    object.get(key).and_then(Value::as_bool)
+}
+
+fn get_i64(object: &Map<String, Value>, key: &str) -> Option<i64> {
+    object.get(key).and_then(Value::as_i64)
+}
+
+fn get_u64(object: &Map<String, Value>, key: &str) -> Option<u64> {
+    object.get(key).and_then(Value::as_u64)
+}
+
+fn get_str<'a>(object: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
+    object.get(key).and_then(Value::as_str)
+}
+
+fn request_time_window(
+    now_seconds: i64,
+    after: Option<i64>,
+    before: Option<i64>,
+    observed_time_paging: bool,
+) -> (Option<u64>, Option<u64>) {
+    if observed_time_paging {
+        match (after.unwrap_or(0), before.unwrap_or(0)) {
+            (a, b) if a > API_RELATIVE_TIME_MAX_SECONDS && b > API_RELATIVE_TIME_MAX_SECONDS => {
+                let (a, b) = (a as u64, b as u64);
+                let lower = normalize_timestamp_to_usec(a);
+                let upper = normalize_timestamp_to_usec_with_rounding(b, true);
+                if lower <= upper {
+                    return (Some(lower), Some(upper));
+                }
+                return (
+                    Some(normalize_timestamp_to_usec(b)),
+                    Some(normalize_timestamp_to_usec_with_rounding(a, true)),
+                );
+            }
+            (a, 0) if a >= MIN_MICROSECOND_TIMESTAMP => {
+                return (
+                    Some(a as u64),
+                    Some(normalize_timestamp_to_usec_with_rounding(
+                        now_seconds as u64,
+                        true,
+                    )),
+                );
+            }
+            (0, b) if b >= MIN_MICROSECOND_TIMESTAMP => {
+                let upper = b as u64;
+                // Both ends are inclusive, so a 600-second window spans 599,999,999 microseconds.
+                let lower = upper - NETDATA_MISSING_AFTER_RELATIVE_SECONDS as u64 * 1_000_000 + 1;
+                return (Some(lower), Some(upper));
+            }
+            _ => {}
+        }
+    }
+    normalize_time_window(now_seconds, after, before)
+}
+
+fn normalize_time_window(
+    now_seconds: i64,
+    after: Option<i64>,
+    before: Option<i64>,
+) -> (Option<u64>, Option<u64>) {
+    let mut after = after.unwrap_or(0);
+    let mut before = before.unwrap_or(0);
+
+    if after == 0 && before == 0 {
+        before = now_seconds;
+        after = before.saturating_sub(DEFAULT_TIME_WINDOW_SECONDS);
+    } else {
+        (after, before) = relative_window_to_absolute(now_seconds, after, before);
+    }
+
+    if after > before {
+        std::mem::swap(&mut after, &mut before);
+    }
+    if after == before {
+        after = before.saturating_sub(DEFAULT_TIME_WINDOW_SECONDS);
+    }
+
+    (
+        Some(normalize_timestamp_to_usec_with_rounding(
+            after.max(0) as u64,
+            false,
+        )),
+        Some(normalize_timestamp_to_usec_with_rounding(
+            before.max(0) as u64,
+            true,
+        )),
+    )
+}
+
+fn relative_window_to_absolute(now_seconds: i64, after: i64, before: i64) -> (i64, i64) {
+    let mut after = after;
+    let mut before = before;
+
+    if before.unsigned_abs() <= API_RELATIVE_TIME_MAX_SECONDS as u64 {
+        if before > 0 {
+            before = -before;
+        }
+        before = now_seconds.saturating_add(before);
+    }
+
+    if after.unsigned_abs() <= API_RELATIVE_TIME_MAX_SECONDS as u64 {
+        if after > 0 {
+            after = -after;
+        }
+        if after == 0 {
+            after = -NETDATA_MISSING_AFTER_RELATIVE_SECONDS;
+        }
+        after = before.saturating_add(after).saturating_add(1);
+    }
+
+    if after > before {
+        std::mem::swap(&mut after, &mut before);
+    }
+
+    if before > now_seconds {
+        let delta = before.saturating_sub(now_seconds);
+        before = before.saturating_sub(delta);
+        after = after.saturating_sub(delta);
+    }
+
+    (after, before)
+}
+
+struct RequestEchoInput<'a> {
+    info: bool,
+    after_realtime_usec: Option<u64>,
+    before_realtime_usec: Option<u64>,
+    if_modified_since_usec: u64,
+    anchor: ExplorerAnchor,
+    direction: Direction,
+    limit: usize,
+    data_only: bool,
+    delta: bool,
+    tail: bool,
+    sampling: u64,
+    source_type: u64,
+    requested_facets: Option<&'a [String]>,
+    selections: Option<&'a Value>,
+    histogram: Option<&'a str>,
+    query: Option<&'a str>,
+}
+
+fn normalized_request_echo(input: &RequestEchoInput<'_>) -> Value {
+    let anchor_usec = match input.anchor {
+        ExplorerAnchor::Realtime(usec) => usec,
+        ExplorerAnchor::Auto | ExplorerAnchor::Head | ExplorerAnchor::Tail => 0,
+    };
+    let mut out = json!({
+        "info": input.info,
+        // This module always uses indexed slice semantics. The
+        // field remains in the echo because it is part of the plugin request
+        // shape and downstream fixtures compare normalized requests.
+        "slice": true,
+        "data_only": input.data_only,
+        "delta": input.delta,
+        "tail": input.tail,
+        "sampling": input.sampling,
+        "source_type": input.source_type,
+        "after": input.after_realtime_usec.unwrap_or(0) / 1_000_000,
+        "before": input.before_realtime_usec.unwrap_or(0) / 1_000_000,
+        "if_modified_since": input.if_modified_since_usec,
+        "anchor": anchor_usec,
+        "direction": match input.direction {
+            Direction::Forward => "forward",
+            Direction::Backward => "backward",
+        },
+        "last": input.limit,
+        "query": input.query,
+        "histogram": input.histogram,
+    });
+    if let Some(facets) = input.requested_facets {
+        if let Some(object) = out.as_object_mut() {
+            object.insert(
+                "facets".to_string(),
+                facets
+                    .iter()
+                    .map(|field| Value::String(field.clone()))
+                    .collect(),
+            );
+        }
+    }
+    if let Some(Value::Object(selections)) = input.selections {
+        let mut selections = selections.clone();
+        if let Some(Value::Array(sources)) = selections.get_mut("__logs_sources") {
+            for source in sources {
+                *source = Value::Null;
+            }
+        }
+        if let Some(object) = out.as_object_mut() {
+            object.insert("selections".to_string(), Value::Object(selections));
+        }
+    }
+    out
+}
+
+fn normalize_timestamp_to_usec(value: u64) -> u64 {
+    normalize_timestamp_to_usec_with_rounding(value, false)
+}
+
+fn normalize_timestamp_to_usec_with_rounding(value: u64, end_of_second: bool) -> u64 {
+    if value >= MIN_MICROSECOND_TIMESTAMP as u64 {
+        value
+    } else if end_of_second {
+        value.saturating_mul(1_000_000).saturating_add(999_999)
+    } else {
+        value.saturating_mul(1_000_000)
+    }
+}
+
+fn unix_now_seconds() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or_default()
+}
+
+fn human_binary_size(bytes: u64) -> String {
+    const UNITS: &[&str] = &["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut value = bytes as f64;
+    let mut unit = 0usize;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{}{}", bytes, UNITS[unit])
+    } else if value.fract() == 0.0 {
+        format!("{value:.0}{}", UNITS[unit])
+    } else {
+        let mut formatted = format!("{value:.2}");
+        while formatted.contains('.') && formatted.ends_with('0') {
+            formatted.pop();
+        }
+        if formatted.ends_with('.') {
+            formatted.pop();
+        }
+        format!("{formatted}{}", UNITS[unit])
+    }
+}
+
+fn human_duration_seconds(seconds: u64) -> String {
+    let years = seconds / (365 * 86_400);
+    let seconds = seconds % (365 * 86_400);
+    let months = seconds / (30 * 86_400);
+    let seconds = seconds % (30 * 86_400);
+    let days = seconds / 86_400;
+    let seconds = seconds % 86_400;
+    let hours = seconds / 3600;
+    let minutes = (seconds % 3600) / 60;
+    let seconds = seconds % 60;
+    let mut parts = Vec::new();
+    if years != 0 {
+        parts.push(format!("{years}y"));
+    }
+    if months != 0 {
+        parts.push(format!("{months}mo"));
+    }
+    if days != 0 {
+        parts.push(format!("{days}d"));
+    }
+    if hours != 0 {
+        parts.push(format!("{hours}h"));
+    }
+    if minutes != 0 {
+        parts.push(format!("{minutes}m"));
+    }
+    if seconds != 0 || parts.is_empty() {
+        parts.push(format!("{seconds}s"));
+    }
+    parts.join(" ")
+}
+
+#[derive(Debug, Default)]
+struct JournalFileCollection {
+    files: Vec<PathBuf>,
+    skipped: u64,
+    errors: Vec<String>,
+}
+
+fn collect_journal_files(path: &Path) -> Result<JournalFileCollection> {
+    if !path.is_dir() {
+        return Err(SdkError::InvalidPath(format!(
+            "not a directory: {}",
+            path.display()
+        )));
+    }
+    let mut collection = JournalFileCollection::default();
+    let mut pending = VecDeque::from([(path.to_path_buf(), 0usize)]);
+    let mut visited = HashSet::new();
+    while let Some((directory, depth)) = pending.pop_front() {
+        let visited_key = std::fs::canonicalize(&directory).unwrap_or_else(|_| directory.clone());
+        if visited.contains(&visited_key) {
+            continue;
+        }
+        if visited.len() >= NETDATA_MAX_DIRECTORY_SCAN_COUNT {
+            collection.skipped = collection.skipped.saturating_add(1);
+            collection.errors.push(format!(
+                "{}: directory scan limit reached",
+                directory.display()
+            ));
+            continue;
+        }
+        visited.insert(visited_key);
+        let entries = match std::fs::read_dir(&directory) {
+            Ok(entries) => entries,
+            Err(err) if directory == path => return Err(err.into()),
+            Err(err) => {
+                collection.skipped = collection.skipped.saturating_add(1);
+                collection
+                    .errors
+                    .push(format!("{}: {err}", directory.display()));
+                continue;
+            }
+        };
+        for entry in entries.flatten() {
+            let entry_path = entry.path();
+            if entry_path.is_file() && is_journal_file_name(&entry_path) {
+                collection.files.push(entry_path);
+            } else if depth < NETDATA_MAX_DIRECTORY_SCAN_DEPTH && entry_path.is_dir() {
+                pending.push_back((entry_path, depth + 1));
+            }
+        }
+    }
+    collection.files.sort();
+    dedup_journal_files_by_canonical_path(&mut collection.files);
+    Ok(collection)
+}
+
+fn dedup_journal_files_by_canonical_path(files: &mut Vec<PathBuf>) {
+    let mut seen = HashSet::new();
+    files.retain(|path| {
+        let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+        seen.insert(key)
+    });
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct JournalFileOrderInfo {
+    msg_first_realtime_usec: u64,
+    msg_last_realtime_usec: u64,
+    file_last_modified_usec: u64,
+    journal_vs_realtime_delta_usec: u64,
+}
+
+fn journal_file_order_info(
+    path: &Path,
+    reader_options: ReaderOptions,
+    metadata: Option<&NetdataJournalFileMetadata>,
+) -> JournalFileOrderInfo {
+    let file_last_modified_usec = std::fs::metadata(path)
+        .ok()
+        .and_then(|metadata| metadata.modified().ok())
+        .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_micros().min(u128::from(u64::MAX)) as u64)
+        .unwrap_or_default();
+    let file_last_modified_usec = metadata
+        .and_then(|metadata| metadata.file_last_modified_usec)
+        .unwrap_or(file_last_modified_usec);
+    let journal_vs_realtime_delta_usec = metadata
+        .and_then(|metadata| metadata.journal_vs_realtime_delta_usec)
+        .map(normalize_journal_vs_realtime_delta_usec)
+        .unwrap_or(NETDATA_JOURNAL_VS_REALTIME_DELTA_DEFAULT_USEC);
+
+    let Ok(reader) = FileReader::open_with_options(path, reader_options) else {
+        return JournalFileOrderInfo {
+            msg_first_realtime_usec: 0,
+            msg_last_realtime_usec: file_last_modified_usec,
+            file_last_modified_usec,
+            journal_vs_realtime_delta_usec,
+        };
+    };
+    let header = reader.header();
+    let msg_first_realtime_usec = metadata
+        .and_then(|metadata| metadata.msg_first_realtime_usec)
+        .unwrap_or(header.head_entry_realtime);
+    let msg_last_realtime_usec = metadata
+        .and_then(|metadata| metadata.msg_last_realtime_usec)
+        .unwrap_or_else(|| {
+            if header.tail_entry_realtime == 0 {
+                file_last_modified_usec
+            } else {
+                header.tail_entry_realtime
+            }
+        });
+    JournalFileOrderInfo {
+        msg_first_realtime_usec,
+        msg_last_realtime_usec,
+        file_last_modified_usec,
+        journal_vs_realtime_delta_usec,
+    }
+}
+
+fn compare_journal_file_order(
+    left: &JournalFileOrderInfo,
+    right: &JournalFileOrderInfo,
+    direction: Direction,
+) -> Ordering {
+    let backward = right
+        .msg_last_realtime_usec
+        .cmp(&left.msg_last_realtime_usec)
+        .then_with(|| {
+            right
+                .file_last_modified_usec
+                .cmp(&left.file_last_modified_usec)
+        })
+        .then_with(|| {
+            right
+                .msg_first_realtime_usec
+                .cmp(&left.msg_first_realtime_usec)
+        });
+    match direction {
+        Direction::Backward => backward,
+        Direction::Forward => backward.reverse(),
+    }
+}
+
+fn push_unique_many(target: &mut Vec<String>, values: &[String]) {
+    for value in values {
+        push_unique(target, value);
+    }
+}
+
+fn string_fields(fields: &[Vec<u8>]) -> Vec<String> {
+    fields
+        .iter()
+        .filter_map(|field| String::from_utf8(field.clone()).ok())
+        .collect()
+}
+
+fn push_unique(target: &mut Vec<String>, value: impl AsRef<str>) {
+    let value = value.as_ref();
+    if !target.iter().any(|existing| existing == value) {
+        target.push(value.to_string());
+    }
+}
+
+fn netdata_reorder_key(value: &str) -> String {
+    value
+        .trim_start_matches(|character: char| character.is_ascii_punctuation())
+        .to_ascii_lowercase()
+}
+
+fn histogram_update_every_seconds(histogram: &ExplorerHistogram) -> u64 {
+    histogram
+        .buckets
+        .first()
+        .map(|bucket| {
+            bucket
+                .end_realtime_usec
+                .saturating_sub(bucket.start_realtime_usec)
+                .checked_div(1_000_000)
+                .unwrap_or(1)
+                .max(1)
+        })
+        .unwrap_or(1)
+}
+
+enum TimestampPrecision {
+    Seconds,
+    Micros,
+}
+
+fn format_realtime_usec(timestamp: u64, precision: TimestampPrecision) -> String {
+    let seconds = (timestamp / 1_000_000) as i64;
+    let micros = (timestamp % 1_000_000) as u32;
+    DateTime::<Utc>::from_timestamp(seconds, micros.saturating_mul(1000))
+        .map(|datetime| match precision {
+            TimestampPrecision::Seconds => datetime.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+            TimestampPrecision::Micros => datetime.format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string(),
+        })
+        .unwrap_or_else(|| timestamp.to_string())
+}
+
+fn priority_name(raw: &str) -> Option<&'static str> {
+    match parse_priority(raw)? {
+        0 => Some("panic"),
+        1 => Some("alert"),
+        2 => Some("critical"),
+        3 => Some("error"),
+        4 => Some("warning"),
+        5 => Some("notice"),
+        6 => Some("info"),
+        7 => Some("debug"),
+        _ => None,
+    }
+}
+
+fn priority_name_to_number(value: &str) -> Option<&'static str> {
+    match value {
+        "panic" | "emergency" | "emerg" => Some("0"),
+        "alert" => Some("1"),
+        "critical" | "crit" => Some("2"),
+        "error" | "err" => Some("3"),
+        "warning" | "warn" => Some("4"),
+        "notice" => Some("5"),
+        "info" => Some("6"),
+        "debug" => Some("7"),
+        _ => None,
+    }
+}
+
+fn parse_priority(raw: &str) -> Option<u8> {
+    raw.parse::<u8>().ok()
+}
+
+fn priority_to_row_severity(raw: &[u8]) -> &'static str {
+    let raw = String::from_utf8_lossy(raw);
+    match parse_priority(&raw) {
+        Some(priority) if priority <= 3 => "critical",
+        Some(4) => "warning",
+        Some(5) => "notice",
+        Some(priority) if priority >= 7 => "debug",
+        _ => "normal",
+    }
+}
+
+fn syslog_facility_name(raw: &str) -> Option<&'static str> {
+    match raw.parse::<u8>().ok()? {
+        0 => Some("kern"),
+        1 => Some("user"),
+        2 => Some("mail"),
+        3 => Some("daemon"),
+        4 => Some("auth"),
+        5 => Some("syslog"),
+        6 => Some("lpr"),
+        7 => Some("news"),
+        8 => Some("uucp"),
+        9 => Some("cron"),
+        10 => Some("authpriv"),
+        11 => Some("ftp"),
+        16 => Some("local0"),
+        17 => Some("local1"),
+        18 => Some("local2"),
+        19 => Some("local3"),
+        20 => Some("local4"),
+        21 => Some("local5"),
+        22 => Some("local6"),
+        23 => Some("local7"),
+        _ => None,
+    }
+}
+
+const ERRNO_NAMES: &[(u32, &str)] = &[
+    (1, "EPERM"),
+    (2, "ENOENT"),
+    (3, "ESRCH"),
+    (4, "EINTR"),
+    (5, "EIO"),
+    (6, "ENXIO"),
+    (7, "E2BIG"),
+    (8, "ENOEXEC"),
+    (9, "EBADF"),
+    (10, "ECHILD"),
+    (11, "EAGAIN"),
+    (12, "ENOMEM"),
+    (13, "EACCES"),
+    (14, "EFAULT"),
+    (15, "ENOTBLK"),
+    (16, "EBUSY"),
+    (17, "EEXIST"),
+    (18, "EXDEV"),
+    (19, "ENODEV"),
+    (20, "ENOTDIR"),
+    (21, "EISDIR"),
+    (22, "EINVAL"),
+    (23, "ENFILE"),
+    (24, "EMFILE"),
+    (25, "ENOTTY"),
+    (26, "ETXTBSY"),
+    (27, "EFBIG"),
+    (28, "ENOSPC"),
+    (29, "ESPIPE"),
+    (30, "EROFS"),
+    (31, "EMLINK"),
+    (32, "EPIPE"),
+    (33, "EDOM"),
+    (34, "ERANGE"),
+    (35, "EDEADLK"),
+    (36, "ENAMETOOLONG"),
+    (37, "ENOLCK"),
+    (38, "ENOSYS"),
+    (39, "ENOTEMPTY"),
+    (40, "ELOOP"),
+    (42, "ENOMSG"),
+    (43, "EIDRM"),
+    (44, "ECHRNG"),
+    (45, "EL2NSYNC"),
+    (46, "EL3HLT"),
+    (47, "EL3RST"),
+    (48, "ELNRNG"),
+    (49, "EUNATCH"),
+    (50, "ENOCSI"),
+    (51, "EL2HLT"),
+    (52, "EBADE"),
+    (53, "EBADR"),
+    (54, "EXFULL"),
+    (55, "ENOANO"),
+    (56, "EBADRQC"),
+    (57, "EBADSLT"),
+    (59, "EBFONT"),
+    (60, "ENOSTR"),
+    (61, "ENODATA"),
+    (62, "ETIME"),
+    (63, "ENOSR"),
+    (64, "ENONET"),
+    (65, "ENOPKG"),
+    (66, "EREMOTE"),
+    (67, "ENOLINK"),
+    (68, "EADV"),
+    (69, "ESRMNT"),
+    (70, "ECOMM"),
+    (71, "EPROTO"),
+    (72, "EMULTIHOP"),
+    (73, "EDOTDOT"),
+    (74, "EBADMSG"),
+    (75, "EOVERFLOW"),
+    (76, "ENOTUNIQ"),
+    (77, "EBADFD"),
+    (78, "EREMCHG"),
+    (79, "ELIBACC"),
+    (80, "ELIBBAD"),
+    (81, "ELIBSCN"),
+    (82, "ELIBMAX"),
+    (83, "ELIBEXEC"),
+    (84, "EILSEQ"),
+    (85, "ERESTART"),
+    (86, "ESTRPIPE"),
+    (87, "EUSERS"),
+    (88, "ENOTSOCK"),
+    (89, "EDESTADDRREQ"),
+    (90, "EMSGSIZE"),
+    (91, "EPROTOTYPE"),
+    (92, "ENOPROTOOPT"),
+    (93, "EPROTONOSUPPORT"),
+    (94, "ESOCKTNOSUPPORT"),
+    (95, "ENOTSUP"),
+    (96, "EPFNOSUPPORT"),
+    (97, "EAFNOSUPPORT"),
+    (98, "EADDRINUSE"),
+    (99, "EADDRNOTAVAIL"),
+    (100, "ENETDOWN"),
+    (101, "ENETUNREACH"),
+    (102, "ENETRESET"),
+    (103, "ECONNABORTED"),
+    (104, "ECONNRESET"),
+    (105, "ENOBUFS"),
+    (106, "EISCONN"),
+    (107, "ENOTCONN"),
+    (108, "ESHUTDOWN"),
+    (109, "ETOOMANYREFS"),
+    (110, "ETIMEDOUT"),
+    (111, "ECONNREFUSED"),
+    (112, "EHOSTDOWN"),
+    (113, "EHOSTUNREACH"),
+    (114, "EALREADY"),
+    (115, "EINPROGRESS"),
+    (116, "ESTALE"),
+    (117, "EUCLEAN"),
+    (118, "ENOTNAM"),
+    (119, "ENAVAIL"),
+    (120, "EISNAM"),
+    (121, "EREMOTEIO"),
+    (122, "EDQUOT"),
+    (123, "ENOMEDIUM"),
+    (124, "EMEDIUMTYPE"),
+    (125, "ECANCELED"),
+    (126, "ENOKEY"),
+    (127, "EKEYEXPIRED"),
+    (128, "EKEYREVOKED"),
+    (129, "EKEYREJECTED"),
+    (130, "EOWNERDEAD"),
+    (131, "ENOTRECOVERABLE"),
+    (132, "ERFKILL"),
+    (133, "EHWPOISON"),
+];
+
+fn errno_name(raw: &str) -> Option<String> {
+    let errno = raw.parse::<u32>().ok()?;
+    let name = ERRNO_NAMES
+        .iter()
+        .find_map(|(candidate, name)| (*candidate == errno).then_some(*name))?;
+    Some(format!("{errno} ({name})"))
+}
+
+fn cap_effective_display(raw: &str) -> String {
+    if !raw.bytes().next().is_some_and(|byte| byte.is_ascii_digit()) {
+        return raw.to_string();
+    }
+    let Ok(value) = u64::from_str_radix(raw, 16) else {
+        return raw.to_string();
+    };
+    if value == 0 {
+        return raw.to_string();
+    }
+    const CAPABILITIES: &[&str] = &[
+        "CHOWN",
+        "DAC_OVERRIDE",
+        "DAC_READ_SEARCH",
+        "FOWNER",
+        "FSETID",
+        "KILL",
+        "SETGID",
+        "SETUID",
+        "SETPCAP",
+        "LINUX_IMMUTABLE",
+        "NET_BIND_SERVICE",
+        "NET_BROADCAST",
+        "NET_ADMIN",
+        "NET_RAW",
+        "IPC_LOCK",
+        "IPC_OWNER",
+        "SYS_MODULE",
+        "SYS_RAWIO",
+        "SYS_CHROOT",
+        "SYS_PTRACE",
+        "SYS_PACCT",
+        "SYS_ADMIN",
+        "SYS_BOOT",
+        "SYS_NICE",
+        "SYS_RESOURCE",
+        "SYS_TIME",
+        "SYS_TTY_CONFIG",
+        "MKNOD",
+        "LEASE",
+        "AUDIT_WRITE",
+        "AUDIT_CONTROL",
+        "SETFCAP",
+        "MAC_OVERRIDE",
+        "MAC_ADMIN",
+        "SYSLOG",
+        "WAKE_ALARM",
+        "BLOCK_SUSPEND",
+        "AUDIT_READ",
+        "PERFMON",
+        "BPF",
+        "CHECKPOINT_RESTORE",
+    ];
+    let names: Vec<&str> = CAPABILITIES
+        .iter()
+        .enumerate()
+        .filter_map(|(index, name)| ((value & (1u64 << index)) != 0).then_some(*name))
+        .collect();
+    if names.is_empty() {
+        raw.to_string()
+    } else {
+        format!("{raw} ({})", names.join(" | "))
+    }
+}
+
+fn systemd_field_display_value(
+    context: &DisplayContext,
+    scope: DisplayScope,
+    field: &str,
+    value: &[u8],
+    resolve_user_group_names: bool,
+) -> Value {
+    let raw = String::from_utf8_lossy(value);
+    match field {
+        "PRIORITY" => Value::String(priority_name(&raw).unwrap_or(&raw).to_string()),
+        "SYSLOG_FACILITY" => Value::String(syslog_facility_name(&raw).unwrap_or(&raw).to_string()),
+        "ERRNO" => Value::String(errno_name(&raw).unwrap_or_else(|| raw.to_string())),
+        "MESSAGE_ID" => Value::String(match (message_id_name(&raw), scope) {
+            (Some(name), DisplayScope::Data) => format!("{raw} ({name})"),
+            (Some(name), DisplayScope::Facet | DisplayScope::Histogram) => name.to_string(),
+            (None, _) => raw.into_owned(),
+        }),
+        "_BOOT_ID" => Value::String(match (context.boot_first_realtime.get(value), scope) {
+            (Some(timestamp), DisplayScope::Data) => format!(
+                "{} ({})  ",
+                raw,
+                format_realtime_usec(*timestamp, TimestampPrecision::Seconds)
+            ),
+            (Some(timestamp), DisplayScope::Facet | DisplayScope::Histogram) => {
+                format_realtime_usec(*timestamp, TimestampPrecision::Seconds)
+            }
+            (None, _) => raw.into_owned(),
+        }),
+        "_UID"
+        | "_SYSTEMD_OWNER_UID"
+        | "OBJECT_SYSTEMD_OWNER_UID"
+        | "OBJECT_UID"
+        | "_AUDIT_LOGINUID"
+        | "OBJECT_AUDIT_LOGINUID" => {
+            if resolve_user_group_names {
+                Value::String(cached_uid_display(context, raw.as_ref()))
+            } else {
+                Value::String(raw.into_owned())
+            }
+        }
+        "_GID" | "OBJECT_GID" => {
+            if resolve_user_group_names {
+                Value::String(cached_gid_display(context, raw.as_ref()))
+            } else {
+                Value::String(raw.into_owned())
+            }
+        }
+        "_CAP_EFFECTIVE" => Value::String(cap_effective_display(&raw)),
+        "_SOURCE_REALTIME_TIMESTAMP" => Value::String(match raw.parse::<u64>() {
+            Ok(timestamp) if timestamp != 0 => {
+                format!(
+                    "{} ({})",
+                    raw,
+                    format_realtime_usec(timestamp, TimestampPrecision::Micros)
+                )
+            }
+            _ => raw.into_owned(),
+        }),
+        _ => Value::String(raw.into_owned()),
+    }
+}
+
+fn cached_uid_display(context: &DisplayContext, raw: &str) -> String {
+    if let Some(value) = context.uid_display_cache.borrow().get(raw) {
+        return value.clone();
+    }
+    let value = resolve_uid_name(raw).unwrap_or_else(|| raw.to_string());
+    context
+        .uid_display_cache
+        .borrow_mut()
+        .insert(raw.to_string(), value.clone());
+    value
+}
+
+fn cached_gid_display(context: &DisplayContext, raw: &str) -> String {
+    if let Some(value) = context.gid_display_cache.borrow().get(raw) {
+        return value.clone();
+    }
+    let value = resolve_gid_name(raw).unwrap_or_else(|| raw.to_string());
+    context
+        .gid_display_cache
+        .borrow_mut()
+        .insert(raw.to_string(), value.clone());
+    value
+}
+
+#[cfg(unix)]
+fn resolve_uid_name(raw: &str) -> Option<String> {
+    let uid = raw.parse::<libc::uid_t>().ok()?;
+    let mut pwd = std::mem::MaybeUninit::<libc::passwd>::uninit();
+    let mut result = std::ptr::null_mut();
+    let mut buffer = vec![0 as libc::c_char; 16_384];
+    let rc = unsafe {
+        libc::getpwuid_r(
+            uid,
+            pwd.as_mut_ptr(),
+            buffer.as_mut_ptr(),
+            buffer.len(),
+            &mut result,
+        )
+    };
+    if rc != 0 || result.is_null() {
+        return None;
+    }
+    let pwd = unsafe { pwd.assume_init() };
+    Some(
+        unsafe { CStr::from_ptr(pwd.pw_name) }
+            .to_string_lossy()
+            .into_owned(),
+    )
+}
+
+#[cfg(not(unix))]
+fn resolve_uid_name(_raw: &str) -> Option<String> {
+    None
+}
+
+#[cfg(unix)]
+fn resolve_gid_name(raw: &str) -> Option<String> {
+    let gid = raw.parse::<libc::gid_t>().ok()?;
+    let mut grp = std::mem::MaybeUninit::<libc::group>::uninit();
+    let mut result = std::ptr::null_mut();
+    let mut buffer = vec![0 as libc::c_char; 16_384];
+    let rc = unsafe {
+        libc::getgrgid_r(
+            gid,
+            grp.as_mut_ptr(),
+            buffer.as_mut_ptr(),
+            buffer.len(),
+            &mut result,
+        )
+    };
+    if rc != 0 || result.is_null() {
+        return None;
+    }
+    let grp = unsafe { grp.assume_init() };
+    Some(
+        unsafe { CStr::from_ptr(grp.gr_name) }
+            .to_string_lossy()
+            .into_owned(),
+    )
+}
+
+#[cfg(not(unix))]
+fn resolve_gid_name(_raw: &str) -> Option<String> {
+    None
+}
+
+const MESSAGE_ID_NAMES: &[(&str, &str)] = &[
+    ("f77379a8490b408bbe5f6940505a777b", "Journal started"),
+    ("d93fb3c9c24d451a97cea615ce59c00b", "Journal stopped"),
+    (
+        "a596d6fe7bfa4994828e72309e95d61e",
+        "Journal messages suppressed",
+    ),
+    (
+        "e9bf28e6e834481bb6f48f548ad13606",
+        "Journal messages missed",
+    ),
+    (
+        "ec387f577b844b8fa948f33cad9a75e6",
+        "Journal disk space usage",
+    ),
+    ("fc2e22bc6ee647b6b90729ab34a250b1", "Coredump"),
+    ("5aadd8e954dc4b1a8c954d63fd9e1137", "Coredump truncated"),
+    ("1f4e0a44a88649939aaea34fc6da8c95", "Backtrace"),
+    ("8d45620c1a4348dbb17410da57c60c66", "User Session created"),
+    (
+        "3354939424b4456d9802ca8333ed424a",
+        "User Session terminated",
+    ),
+    ("fcbefc5da23d428093f97c82a9290f7b", "Seat started"),
+    ("e7852bfe46784ed0accde04bc864c2d5", "Seat removed"),
+    (
+        "24d8d4452573402496068381a6312df2",
+        "VM or container started",
+    ),
+    (
+        "58432bd3bace477cb514b56381b8a758",
+        "VM or container stopped",
+    ),
+    ("c7a787079b354eaaa9e77b371893cd27", "Time change"),
+    ("45f82f4aef7a4bbf942ce861d1f20990", "Timezone change"),
+    (
+        "50876a9db00f4c40bde1a2ad381c3a1b",
+        "System configuration issues",
+    ),
+    (
+        "b07a249cd024414a82dd00cd181378ff",
+        "System start-up completed",
+    ),
+    (
+        "eed00a68ffd84e31882105fd973abdd1",
+        "User start-up completed",
+    ),
+    ("6bbd95ee977941e497c48be27c254128", "Sleep start"),
+    ("8811e6df2a8e40f58a94cea26f8ebf14", "Sleep stop"),
+    (
+        "98268866d1d54a499c4e98921d93bc40",
+        "System shutdown initiated",
+    ),
+    (
+        "c14aaf76ec284a5fa1f105f88dfb061c",
+        "System factory reset initiated",
+    ),
+    ("d9ec5e95e4b646aaaea2fd05214edbda", "Container init crashed"),
+    (
+        "3ed0163e868a4417ab8b9e210407a96c",
+        "System reboot failed after crash",
+    ),
+    ("645c735537634ae0a32b15a7c6cba7d4", "Init execution froze"),
+    (
+        "5addb3a06a734d3396b794bf98fb2d01",
+        "Init crashed no coredump",
+    ),
+    ("5c9e98de4ab94c6a9d04d0ad793bd903", "Init crashed no fork"),
+    (
+        "5e6f1f5e4db64a0eaee3368249d20b94",
+        "Init crashed unknown signal",
+    ),
+    (
+        "83f84b35ee264f74a3896a9717af34cb",
+        "Init crashed systemd signal",
+    ),
+    (
+        "3a73a98baf5b4b199929e3226c0be783",
+        "Init crashed process signal",
+    ),
+    (
+        "2ed18d4f78ca47f0a9bc25271c26adb4",
+        "Init crashed waitpid failed",
+    ),
+    (
+        "56b1cd96f24246c5b607666fda952356",
+        "Init crashed coredump failed",
+    ),
+    ("4ac7566d4d7548f4981f629a28f0f829", "Init crashed coredump"),
+    (
+        "38e8b1e039ad469291b18b44c553a5b7",
+        "Crash shell failed to fork",
+    ),
+    (
+        "872729b47dbe473eb768ccecd477beda",
+        "Crash shell failed to execute",
+    ),
+    ("658a67adc1c940b3b3316e7e8628834a", "Selinux failed"),
+    ("e6f456bd92004d9580160b2207555186", "Battery low warning"),
+    (
+        "267437d33fdd41099ad76221cc24a335",
+        "Battery low powering off",
+    ),
+    (
+        "79e05b67bc4545d1922fe47107ee60c5",
+        "Manager mainloop failed",
+    ),
+    ("dbb136b10ef4457ba47a795d62f108c9", "Manager no xdgdir path"),
+    (
+        "ed158c2df8884fa584eead2d902c1032",
+        "Init failed to drop capability bounding set of usermode",
+    ),
+    (
+        "42695b500df048298bee37159caa9f2e",
+        "Init failed to drop capability bounding set",
+    ),
+    (
+        "bfc2430724ab44499735b4f94cca9295",
+        "User manager can't disable new privileges",
+    ),
+    (
+        "59288af523be43a28d494e41e26e4510",
+        "Manager failed to start default target",
+    ),
+    (
+        "689b4fcc97b4486ea5da92db69c9e314",
+        "Manager failed to isolate default target",
+    ),
+    (
+        "5ed836f1766f4a8a9fc5da45aae23b29",
+        "Manager failed to collect passed file descriptors",
+    ),
+    (
+        "6a40fbfbd2ba4b8db02fb40c9cd090d7",
+        "Init failed to fix up environment variables",
+    ),
+    (
+        "0e54470984ac419689743d957a119e2e",
+        "Manager failed to allocate",
+    ),
+    (
+        "d67fa9f847aa4b048a2ae33535331adb",
+        "Manager failed to write Smack",
+    ),
+    (
+        "af55a6f75b544431b72649f36ff6d62c",
+        "System shutdown critical error",
+    ),
+    (
+        "d18e0339efb24a068d9c1060221048c2",
+        "Init failed to fork off valgrind",
+    ),
+    ("7d4958e842da4a758f6c1cdc7b36dcc5", "Unit starting"),
+    ("39f53479d3a045ac8e11786248231fbf", "Unit started"),
+    ("be02cf6855d2428ba40df7e9d022f03d", "Unit failed"),
+    ("de5b426a63be47a7b6ac3eaac82e2f6f", "Unit stopping"),
+    ("9d1aaa27d60140bd96365438aad20286", "Unit stopped"),
+    ("d34d037fff1847e6ae669a370e694725", "Unit reloading"),
+    ("7b05ebc668384222baa8881179cfda54", "Unit reloaded"),
+    ("5eb03494b6584870a536b337290809b3", "Unit restart scheduled"),
+    ("ae8f7b866b0347b9af31fe1c80b127c0", "Unit resources"),
+    ("7ad2d189f7e94e70a38c781354912448", "Unit success"),
+    ("0e4284a0caca4bfc81c0bb6786972673", "Unit skipped"),
+    ("d9b373ed55a64feb8242e02dbe79a49c", "Unit failure result"),
+    (
+        "641257651c1b4ec9a8624d7a40a9e1e7",
+        "Process execution failed",
+    ),
+    ("98e322203f7a4ed290d09fe03c09fe15", "Unit process exited"),
+    ("0027229ca0644181a76c4e92458afa2e", "Syslog forward missed"),
+    (
+        "1dee0369c7fc4736b7099b38ecb46ee7",
+        "Mount point is not empty",
+    ),
+    ("d989611b15e44c9dbf31e3c81256e4ed", "Unit oomd kill"),
+    ("fe6faa94e7774663a0da52717891d8ef", "Unit out of memory"),
+    ("b72ea4a2881545a0b50e200e55b9b06f", "Lid opened"),
+    ("b72ea4a2881545a0b50e200e55b9b070", "Lid closed"),
+    ("f5f416b862074b28927a48c3ba7d51ff", "System docked"),
+    ("51e171bd585248568110144c517cca53", "System undocked"),
+    ("b72ea4a2881545a0b50e200e55b9b071", "Power key"),
+    ("3e0117101eb243c1b9a50db3494ab10b", "Power key long press"),
+    ("9fa9d2c012134ec385451ffe316f97d0", "Reboot key"),
+    ("f1c59a58c9d943668965c337caec5975", "Reboot key long press"),
+    ("b72ea4a2881545a0b50e200e55b9b072", "Suspend key"),
+    ("bfdaf6d312ab4007bc1fe40a15df78e8", "Suspend key long press"),
+    ("b72ea4a2881545a0b50e200e55b9b073", "Hibernate key"),
+    (
+        "167836df6f7f428e98147227b2dc8945",
+        "Hibernate key long press",
+    ),
+    ("c772d24e9a884cbeb9ea12625c306c01", "Invalid configuration"),
+    (
+        "1675d7f172174098b1108bf8c7dc8f5d",
+        "DNSSEC validation failed",
+    ),
+    (
+        "4d4408cfd0d144859184d1e65d7c8a65",
+        "DNSSEC trust anchor revoked",
+    ),
+    ("36db2dfa5a9045e1bd4af5f93e1cf057", "DNSSEC turned off"),
+    ("b61fdac612e94b9182285b998843061f", "Username unsafe"),
+    (
+        "1b3bb94037f04bbf81028e135a12d293",
+        "Mount point path not suitable",
+    ),
+    (
+        "010190138f494e29a0ef6669749531aa",
+        "Device path not suitable",
+    ),
+    ("b480325f9c394a7b802c231e51a2752c", "Nobody user unsuitable"),
+    (
+        "1c0454c1bd2241e0ac6fefb4bc631433",
+        "Systemd udev settle deprecated",
+    ),
+    ("7c8a41f37b764941a0e1780b1be2f037", "Time initial sync"),
+    ("7db73c8af0d94eeb822ae04323fe6ab6", "Time initial bump"),
+    ("9e7066279dc8403da79ce4b1a69064b2", "Shutdown scheduled"),
+    ("249f6fb9e6e2428c96f3f0875681ffa3", "Shutdown canceled"),
+    ("3f7d5ef3e54f4302b4f0b143bb270cab", "TPM PCR Extended"),
+    ("f9b0be465ad540d0850ad32172d57c21", "Memory Trimmed"),
+    ("a8fa8dacdb1d443e9503b8be367a6adb", "SysV Service Found"),
+    (
+        "187c62eb1e7f463bb530394f52cb090f",
+        "Portable Service attached",
+    ),
+    (
+        "76c5c754d628490d8ecba4c9d042112b",
+        "Portable Service detached",
+    ),
+    (
+        "9cf56b8baf9546cf9478783a8de42113",
+        "systemd-networkd sysctl changed by foreign process",
+    ),
+    (
+        "ad7089f928ac4f7ea00c07457d47ba8a",
+        "SRK into TPM authorization failure",
+    ),
+    (
+        "b2bcbaf5edf948e093ce50bbea0e81ec",
+        "Secure Attention Key (SAK) was pressed",
+    ),
+    ("7fc63312330b479bb32e598d47cef1a8", "dbus activate no unit"),
+    (
+        "ee9799dab1e24d81b7bee7759a543e1b",
+        "dbus activate masked unit",
+    ),
+    ("a0fa58cafd6f4f0c8d003d16ccf9e797", "dbus broker exited"),
+    ("c8c6cde1c488439aba371a664353d9d8", "dbus dirwatch"),
+    ("8af3357071af4153af414daae07d38e7", "dbus dispatch stats"),
+    ("199d4300277f495f84ba4028c984214c", "dbus no sopeergroup"),
+    (
+        "b209c0d9d1764ab38d13b8e00d1784d6",
+        "dbus protocol violation",
+    ),
+    ("6fa70fa776044fa28be7a21daf42a108", "dbus receive failed"),
+    (
+        "0ce0fa61d1a9433dabd67417f6b8e535",
+        "dbus service failed open",
+    ),
+    ("24dc708d9e6a4226a3efe2033bb744de", "dbus service invalid"),
+    ("f15d2347662d483ea9bcd8aa1a691d28", "dbus sighup"),
+    (
+        "0ce153587afa4095832d233c17a88001",
+        "Gnome SM startup succeeded",
+    ),
+    (
+        "10dd2dc188b54a5e98970f56499d1f73",
+        "Gnome SM unrecoverable failure",
+    ),
+    ("f3ea493c22934e26811cd62abe8e203a", "Gnome shell started"),
+    ("c7b39b1e006b464599465e105b361485", "Flatpak cache"),
+    ("75ba3deb0af041a9a46272ff85d9e73e", "Flathub pulls"),
+    ("f02bce89a54e4efab3a94a797d26204a", "Flathub pull errors"),
+    ("dd11929c788e48bdbb6276fb5f26b08a", "Boltd starting"),
+    ("1e6061a9fbd44501b3ccc368119f2b69", "Netdata startup"),
+    (
+        "ed4cdb8f1beb4ad3b57cb3cae2d162fa",
+        "Netdata connection from child",
+    ),
+    (
+        "6e2e3839067648968b646045dbf28d66",
+        "Netdata connection to parent",
+    ),
+    (
+        "9ce0cb58ab8b44df82c4bf1ad9ee22de",
+        "Netdata alert transition",
+    ),
+    (
+        "6db0018e83e34320ae2a659d78019fb7",
+        "Netdata alert notification",
+    ),
+    ("23e93dfccbf64e11aac858b9410d8a82", "Netdata fatal message"),
+    (
+        "8ddaf5ba33a74078b609250db1e951f3",
+        "Sensor state transition",
+    ),
+    (
+        "ec87a56120d5431bace51e2fb8bba243",
+        "Netdata log flood protection",
+    ),
+    (
+        "acb33cb95778476baac702eb7e4e151d",
+        "Netdata Cloud connection",
+    ),
+    (
+        "d1f59606dd4d41e3b217a0cfcae8e632",
+        "Netdata extreme cardinality",
+    ),
+    ("02f47d350af5449197bf7a95b605a468", "Netdata exit reason"),
+    (
+        "4fdf40816c124623a032b7fe73beacb8",
+        "Netdata dynamic configuration",
+    ),
+];
+
+fn message_id_name(raw: &str) -> Option<&'static str> {
+    MESSAGE_ID_NAMES
+        .iter()
+        .find_map(|(candidate, name)| (*candidate == raw).then_some(*name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ExplorerHistogramBucket;
+    use journal_core::file::{JournalFile, JournalFileOptions, JournalWriter, MmapMut};
+    use journal_core::repository::File as RepoFile;
+    use std::cell::Cell;
+    use std::collections::HashMap;
+    use tempfile::TempDir;
+
+    #[derive(Default)]
+    struct TestNetdataState {
+        metadata: HashMap<PathBuf, NetdataJournalFileMetadata>,
+        updates: Vec<(PathBuf, u64)>,
+    }
+
+    impl NetdataFunctionState for TestNetdataState {
+        fn file_metadata(&self, path: &Path) -> Option<NetdataJournalFileMetadata> {
+            self.metadata.get(path).cloned()
+        }
+
+        fn update_file_journal_vs_realtime_delta_usec(&mut self, path: &Path, delta_usec: u64) {
+            self.updates.push((path.to_path_buf(), delta_usec));
+        }
+    }
+
+    fn test_uuid(seed: u8) -> uuid::Uuid {
+        uuid::Uuid::from_bytes([seed; 16])
+    }
+
+    fn write_netdata_test_journal(directory: &std::path::Path, count: usize) {
+        write_named_netdata_test_journal(
+            directory,
+            "netdata-api-test.journal",
+            count,
+            1_700_000_000_000_000,
+        );
+    }
+
+    fn write_named_netdata_test_journal(
+        directory: &std::path::Path,
+        name: &str,
+        count: usize,
+        start_realtime_usec: u64,
+    ) {
+        write_stepped_netdata_test_journal(directory, name, count, start_realtime_usec, 1);
+    }
+
+    fn write_stepped_netdata_test_journal(
+        directory: &std::path::Path,
+        name: &str,
+        count: usize,
+        start_realtime_usec: u64,
+        step_realtime_usec: u64,
+    ) {
+        std::fs::create_dir_all(directory).expect("create journal dir");
+        let path = directory.join(name);
+        let repo_file = RepoFile::from_path(&path).expect("repo file");
+        let options = JournalFileOptions::new(test_uuid(1), test_uuid(2), test_uuid(3));
+        let mut file = JournalFile::<MmapMut>::create(&repo_file, options).expect("create journal");
+        let mut writer = JournalWriter::new(&mut file, 1, test_uuid(4)).expect("writer");
+        for index in 0..count {
+            let message = format!("MESSAGE=row-{index}");
+            let service = if index % 2 == 0 {
+                b"SERVICE=even".as_slice()
+            } else {
+                b"SERVICE=odd".as_slice()
+            };
+            let payloads: [&[u8]; 3] = [message.as_bytes(), service, b"PRIORITY=6"];
+            let realtime = start_realtime_usec
+                .saturating_add((index as u64).saturating_mul(step_realtime_usec));
+            writer
+                .add_entry(&mut file, &payloads, realtime, realtime)
+                .expect("write entry");
+        }
+        file.sync().expect("sync journal");
+    }
+
+    struct NetdataCollectedPages {
+        messages: Vec<String>,
+        timestamps: Vec<u64>,
+    }
+
+    fn collect_netdata_pages(
+        directory: &std::path::Path,
+        direction: Direction,
+        page_size: usize,
+    ) -> NetdataCollectedPages {
+        let mut out = NetdataCollectedPages {
+            messages: Vec::new(),
+            timestamps: Vec::new(),
+        };
+        let mut anchor = None;
+        for page in 0..100 {
+            let mut request = json!({
+                "after": 1_700_000_000,
+                "before": 1_800_000_000,
+                "last": page_size,
+                "direction": direction_name(direction),
+                "data_only": true,
+            });
+            if let Some(anchor) = anchor {
+                request["anchor"] = Value::from(anchor);
+            }
+            let response = run_netdata_contract_request(directory, request);
+            assert_eq!(
+                response["status"], 200,
+                "page {page} response = {response:#}"
+            );
+            let messages = response_column_strings(&response, "MESSAGE");
+            let timestamps = response_column_u64s(&response, "timestamp");
+            assert_eq!(messages.len(), timestamps.len());
+            if messages.is_empty() {
+                break;
+            }
+            out.messages.extend(messages);
+            out.timestamps.extend(timestamps.iter().copied());
+            anchor = Some(match direction {
+                Direction::Forward => timestamps[0],
+                Direction::Backward => *timestamps.last().expect("page timestamp"),
+            });
+            if timestamps.len() < page_size {
+                break;
+            }
+        }
+        assert!(!out.messages.is_empty(), "pagination returned no rows");
+        out
+    }
+
+    fn run_netdata_contract_request(directory: &std::path::Path, request: Value) -> Value {
+        NetdataJournalFunction::systemd_journal_plugin_compatible()
+            .run_directory_request_json_with_options(
+                directory,
+                &request,
+                NetdataFunctionRunOptions::from_timeout_seconds(0),
+            )
+            .expect("run function")
+    }
+
+    fn direction_name(direction: Direction) -> &'static str {
+        match direction {
+            Direction::Forward => "forward",
+            Direction::Backward => "backward",
+        }
+    }
+
+    fn response_column_strings(response: &Value, field: &str) -> Vec<String> {
+        let index = response_column_index(response, field);
+        response["data"]
+            .as_array()
+            .expect("data")
+            .iter()
+            .map(|row| {
+                row.as_array().expect("row")[index]
+                    .as_str()
+                    .expect("string cell")
+                    .to_string()
+            })
+            .collect()
+    }
+
+    fn response_column_u64s(response: &Value, field: &str) -> Vec<u64> {
+        let index = response_column_index(response, field);
+        response["data"]
+            .as_array()
+            .expect("data")
+            .iter()
+            .map(|row| {
+                row.as_array().expect("row")[index]
+                    .as_u64()
+                    .expect("u64 cell")
+            })
+            .collect()
+    }
+
+    fn response_column_index(response: &Value, field: &str) -> usize {
+        response["columns"][field]["index"]
+            .as_u64()
+            .expect("column index") as usize
+    }
+
+    fn response_facet_count(response: &Value, key: &str, field: &str, value: &str) -> u64 {
+        for facet in response[key].as_array().expect("facets") {
+            if facet["id"] != field {
+                continue;
+            }
+            for option in facet["options"].as_array().expect("facet options") {
+                if option["id"] == value {
+                    return option["count"].as_u64().expect("facet count");
+                }
+            }
+            panic!("{key} facet {field} missing value {value}");
+        }
+        panic!("{key} missing facet {field}");
+    }
+
+    fn response_histogram_total(response: &Value, key: &str, value: &str) -> u64 {
+        let chart = &response[key]["chart"];
+        let names = chart["view"]["dimensions"]["names"]
+            .as_array()
+            .expect("histogram names");
+        let dimension_index = names
+            .iter()
+            .position(|name| name.as_str() == Some(value))
+            .expect("histogram dimension");
+        chart["result"]["data"]
+            .as_array()
+            .expect("histogram data")
+            .iter()
+            .map(|point| {
+                point.as_array().expect("histogram point")[dimension_index + 1]
+                    .as_array()
+                    .expect("histogram cell")[0]
+                    .as_u64()
+                    .unwrap_or_default()
+            })
+            .sum()
+    }
+
+    fn assert_unique_messages(messages: &[String]) {
+        let mut seen = HashSet::new();
+        for message in messages {
+            assert!(
+                seen.insert(message),
+                "duplicate message {message} in {messages:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn parses_netdata_selections_as_and_fields_or_values() {
+        let request = json!({
+            "after": 200_000_000,
+            "before": 200_000_100,
+            "direction": "forward",
+            "last": 25,
+            "facets": ["PRIORITY"],
+            "selections": {
+                "PRIORITY": ["warning", "error"],
+                "_HOSTNAME": ["node-a"],
+                "__logs_sources": ["all-local-system-logs"],
+            }
+        });
+
+        let parsed = NetdataRequest::parse(&request, &NetdataFunctionConfig::systemd_journal())
+            .expect("parse request");
+        assert_eq!(parsed.after_realtime_usec, Some(200_000_000_000_000));
+        assert_eq!(parsed.before_realtime_usec, Some(200_000_100_999_999));
+        assert_eq!(parsed.direction, Direction::Forward);
+        assert_eq!(parsed.limit, 25);
+        assert_eq!(parsed.filters.len(), 2);
+        assert_eq!(parsed.filters[0].field, b"PRIORITY");
+        assert_eq!(parsed.filters[0].values, vec![b"4".to_vec(), b"3".to_vec()]);
+        assert_eq!(parsed.filters[1].field, b"_HOSTNAME");
+        assert_eq!(parsed.filters[1].values, vec![b"node-a".to_vec()]);
+    }
+
+    #[test]
+    fn netdata_last_one_keeps_echo_and_uses_effective_minimum_two() {
+        let request = json!({
+            "after": 200_000_000,
+            "before": 200_000_100,
+            "last": 1
+        });
+
+        let parsed = NetdataRequest::parse(&request, &NetdataFunctionConfig::systemd_journal())
+            .expect("parse request");
+        let query =
+            parsed.to_explorer_query(1, None, NETDATA_JOURNAL_VS_REALTIME_DELTA_DEFAULT_USEC);
+
+        assert_eq!(parsed.echo.get("last").and_then(Value::as_u64), Some(1));
+        assert_eq!(parsed.limit, 2);
+        assert_eq!(query.limit, 2);
+    }
+
+    #[test]
+    fn netdata_facet_counts_use_native_sliced_filter_semantics() {
+        let request = json!({
+            "after": 200_000_000,
+            "before": 200_000_100,
+            "facets": ["PRIORITY"],
+            "selections": {
+                "PRIORITY": ["warning"]
+            }
+        });
+
+        let parsed = NetdataRequest::parse(&request, &NetdataFunctionConfig::systemd_journal())
+            .expect("parse request");
+        let query =
+            parsed.to_explorer_query(1, None, NETDATA_JOURNAL_VS_REALTIME_DELTA_DEFAULT_USEC);
+
+        assert!(!query.exclude_facet_field_filters);
+    }
+
+    #[test]
+    fn netdata_multi_filter_facet_counts_exclude_same_field_filter() {
+        let request = json!({
+            "after": 200_000_000,
+            "before": 200_000_100,
+            "facets": ["PRIORITY", "_BOOT_ID"],
+            "selections": {
+                "PRIORITY": ["warning"],
+                "_BOOT_ID": ["738043aea7b3417cbc3e9941ad26f769"]
+            }
+        });
+
+        let parsed = NetdataRequest::parse(&request, &NetdataFunctionConfig::systemd_journal())
+            .expect("parse request");
+        let query =
+            parsed.to_explorer_query(1, None, NETDATA_JOURNAL_VS_REALTIME_DELTA_DEFAULT_USEC);
+
+        assert!(query.exclude_facet_field_filters);
+    }
+
+    #[test]
+    fn parses_netdata_fts_query_like_simple_pattern() {
+        let (terms, positives, negatives) =
+            parse_fts_query_patterns(r"error|warning|!debug|escaped\|pipe|\!literal| a*B");
+
+        assert_eq!(
+            positives,
+            vec![
+                b"error".to_vec(),
+                b"warning".to_vec(),
+                b"escaped|pipe".to_vec(),
+                b"!literal".to_vec(),
+                b" a*B".to_vec(),
+            ]
+        );
+        assert_eq!(negatives, vec![b"debug".to_vec()]);
+        assert_eq!(terms.len(), 6);
+        assert!(!terms[0].negative);
+        assert!(terms[2].negative);
+        assert_eq!(
+            terms[5],
+            ExplorerFtsPattern {
+                parts: vec![b" a".to_vec(), b"B".to_vec()],
+                negative: false,
+            }
+        );
+
+        let request = json!({
+            "query": r"alpha|!debug|needle\|pipe",
+            "facets": ["PRIORITY"],
+        });
+        let parsed = NetdataRequest::parse(&request, &NetdataFunctionConfig::systemd_journal())
+            .expect("parse request");
+        let query =
+            parsed.to_explorer_query(1, None, NETDATA_JOURNAL_VS_REALTIME_DELTA_DEFAULT_USEC);
+        assert_eq!(
+            query.fts_patterns,
+            vec![b"alpha".to_vec(), b"needle|pipe".to_vec()]
+        );
+        assert_eq!(query.fts_negative_patterns, vec![b"debug".to_vec()]);
+        assert_eq!(query.fts_terms.len(), 3);
+    }
+
+    #[test]
+    fn netdata_requests_never_enable_debug_row_traversal_column_collection() {
+        let request = json!({
+            "facets": ["PRIORITY", "_HOSTNAME"],
+            "histogram": "PRIORITY",
+            "last": 25
+        });
+
+        let parsed = NetdataRequest::parse(&request, &NetdataFunctionConfig::systemd_journal())
+            .expect("parse request");
+        let query =
+            parsed.to_explorer_query(1, None, NETDATA_JOURNAL_VS_REALTIME_DELTA_DEFAULT_USEC);
+
+        assert!(!query.debug_collect_column_fields_by_row_traversal);
+    }
+
+    #[test]
+    fn netdata_timestamp_column_does_not_advertise_range_filter() {
+        let dir = TempDir::new().expect("tempdir");
+        write_netdata_test_journal(dir.path(), 1);
+        let response = run_netdata_contract_request(
+            dir.path(),
+            json!({
+                "after": 1_700_000_000,
+                "before": 1_700_000_010,
+                "last": 5,
+            }),
+        );
+
+        let columns = response["columns"].as_object().expect("columns");
+        assert_eq!(columns["timestamp"]["filter"], "none");
+        for (field, metadata) in columns {
+            assert_ne!(
+                metadata["filter"], "range",
+                "column {field} advertises an unsupported range filter"
+            );
+        }
+    }
+
+    #[test]
+    fn netdata_function_reports_requested_facet_groups_even_when_absent() {
+        let dir = TempDir::new().expect("tempdir");
+        write_netdata_test_journal(dir.path(), 10);
+        let request = json!({
+            "after": 1_700_000_000,
+            "before": 1_700_000_010,
+            "facets": ["SERVICE", "MISSING_FIELD"],
+            "histogram": "SERVICE",
+            "last": 5,
+            "slice": true
+        });
+        let function = NetdataJournalFunction::systemd_journal_plugin_compatible();
+
+        let response = function
+            .run_directory_request_json_with_options(
+                dir.path(),
+                &request,
+                NetdataFunctionRunOptions::from_timeout_seconds(0),
+            )
+            .expect("run function");
+
+        let columns = response["columns"].as_object().expect("columns");
+        assert!(columns.contains_key("SERVICE"));
+        assert!(columns.contains_key("MISSING_FIELD"));
+        let facets = response["facets"].as_array().expect("facets");
+        assert_eq!(
+            facets
+                .iter()
+                .filter_map(|facet| facet["id"].as_str())
+                .collect::<Vec<_>>(),
+            vec!["SERVICE", "MISSING_FIELD"]
+        );
+        assert_eq!(
+            facets[1]["options"].as_array().expect("missing options"),
+            &Vec::<Value>::new()
+        );
+        let accepted = response["accepted_params"]
+            .as_array()
+            .expect("accepted params");
+        assert!(accepted.iter().any(|value| value == "SERVICE"));
+        assert!(accepted.iter().any(|value| value == "MISSING_FIELD"));
+        let histograms = response["available_histograms"]
+            .as_array()
+            .expect("available histograms");
+        assert!(histograms.iter().any(|value| value["id"] == "SERVICE"));
+        assert!(
+            histograms
+                .iter()
+                .any(|value| value["id"] == "MISSING_FIELD")
+        );
+    }
+
+    #[test]
+    fn netdata_function_reports_zero_count_existing_facets_for_empty_results() {
+        let dir = TempDir::new().expect("tempdir");
+        write_netdata_test_journal(dir.path(), 10);
+        let request = json!({
+            "after": 1_700_000_000,
+            "before": 1_700_000_010,
+            "facets": ["PRIORITY"],
+            "histogram": "PRIORITY",
+            "selections": {
+                "SERVICE": ["missing"]
+            },
+            "last": 5,
+            "slice": true
+        });
+        let function = NetdataJournalFunction::systemd_journal_plugin_compatible();
+
+        let response = function
+            .run_directory_request_json_with_options(
+                dir.path(),
+                &request,
+                NetdataFunctionRunOptions::from_timeout_seconds(0),
+            )
+            .expect("run function");
+
+        let facets = response["facets"].as_array().expect("facets");
+        assert_eq!(facets.len(), 1);
+        assert_eq!(facets[0]["id"], "PRIORITY");
+        let options = facets[0]["options"].as_array().expect("options");
+        assert!(options.iter().any(|option| {
+            option["id"] == "6" && option["name"] == "info" && option["count"] == 0
+        }));
+        assert_eq!(response["items"]["matched"], 0);
+    }
+
+    #[test]
+    fn netdata_function_api_reports_progress() {
+        let dir = TempDir::new().expect("tempdir");
+        write_netdata_test_journal(dir.path(), 9_000);
+        let request = json!({
+            "after": 1_700_000_000,
+            "before": 1_700_000_010,
+            "facets": ["SERVICE"],
+            "histogram": "SERVICE",
+            "last": 0
+        });
+        let function = NetdataJournalFunction::systemd_journal_plugin_compatible();
+        let mut reports = 0u64;
+        let mut progress = |progress: NetdataFunctionProgress| {
+            reports = reports.saturating_add(1);
+            assert_eq!(progress.current_file, 1);
+            assert_eq!(progress.total_files, 1);
+            assert!(progress.stats.rows_examined <= 9_000);
+        };
+        let mut options = NetdataFunctionRunOptions::from_timeout_seconds(0);
+        options.progress_interval = Duration::ZERO;
+        options.progress_callback = Some(&mut progress);
+
+        let response = function
+            .run_directory_request_json_with_options(dir.path(), &request, options)
+            .expect("run function");
+
+        assert_eq!(response["status"], 200);
+        assert!(reports > 0);
+        assert_eq!(response["last_modified"], 1_700_000_000_008_999u64);
+    }
+
+    #[test]
+    fn netdata_function_api_reports_file_end_progress_for_small_scans() {
+        let dir = TempDir::new().expect("tempdir");
+        write_netdata_test_journal(dir.path(), 10);
+        let request = json!({
+            "after": 1_700_000_000,
+            "before": 1_700_000_010,
+            "facets": ["SERVICE"],
+            "histogram": "SERVICE",
+            "last": 0
+        });
+        let function = NetdataJournalFunction::systemd_journal_plugin_compatible();
+        let mut reports = 0u64;
+        let mut last_rows_examined = 0u64;
+        let mut progress = |progress: NetdataFunctionProgress| {
+            reports = reports.saturating_add(1);
+            last_rows_examined = progress.stats.rows_examined;
+        };
+        let mut options = NetdataFunctionRunOptions::from_timeout_seconds(0);
+        options.progress_callback = Some(&mut progress);
+
+        let response = function
+            .run_directory_request_json_with_options(dir.path(), &request, options)
+            .expect("run function");
+
+        assert_eq!(response["status"], 200);
+        assert_eq!(reports, 1);
+        assert_eq!(last_rows_examined, 10);
+    }
+
+    #[test]
+    fn netdata_function_progress_counts_only_query_files() {
+        let dir = TempDir::new().expect("tempdir");
+        write_named_netdata_test_journal(
+            dir.path(),
+            "old-window.journal",
+            10,
+            1_600_000_000_000_000,
+        );
+        write_named_netdata_test_journal(
+            dir.path(),
+            "current-window.journal",
+            10,
+            1_700_000_000_000_000,
+        );
+        let request = json!({
+            "after": 1_700_000_000,
+            "before": 1_700_000_010,
+            "facets": ["SERVICE"],
+            "histogram": "SERVICE",
+            "last": 0
+        });
+        let function = NetdataJournalFunction::systemd_journal_plugin_compatible();
+        let mut reports = Vec::new();
+        let mut progress = |progress: NetdataFunctionProgress| {
+            reports.push((progress.current_file, progress.total_files));
+        };
+        let mut options = NetdataFunctionRunOptions::from_timeout_seconds(0);
+        options.progress_callback = Some(&mut progress);
+
+        let response = function
+            .run_directory_request_json_with_options(dir.path(), &request, options)
+            .expect("run function");
+
+        assert_eq!(response["status"], 200);
+        assert_eq!(response["_journal_files"]["matched"], 1);
+        assert_eq!(reports, vec![(1, 1)]);
+    }
+
+    #[test]
+    fn netdata_function_api_reports_cancellation() {
+        let dir = TempDir::new().expect("tempdir");
+        write_netdata_test_journal(dir.path(), 9_000);
+        let request = json!({
+            "after": 1_700_000_000,
+            "before": 1_700_000_010,
+            "facets": ["SERVICE"],
+            "histogram": "SERVICE",
+            "last": 0
+        });
+        let function = NetdataJournalFunction::systemd_journal_plugin_compatible();
+        let is_cancelled = || true;
+        let mut options = NetdataFunctionRunOptions::from_timeout_seconds(0);
+        options.cancellation_callback = Some(&is_cancelled);
+
+        let response = function
+            .run_directory_request_json_with_options(dir.path(), &request, options)
+            .expect("run function");
+
+        assert_eq!(response["status"], 499);
+        assert_eq!(response["errorMessage"], "Request cancelled.");
+        assert_eq!(
+            response.as_object().expect("response object").len(),
+            2,
+            "plugin-compatible function errors only include status and errorMessage"
+        );
+    }
+
+    #[test]
+    fn netdata_function_api_cancels_during_active_scan() {
+        let dir = TempDir::new().expect("tempdir");
+        write_netdata_test_journal(dir.path(), 9_000);
+        let request = json!({
+            "after": 1_700_000_000,
+            "before": 1_700_000_010,
+            "facets": ["SERVICE"],
+            "histogram": "SERVICE",
+            "last": 0
+        });
+        let function = NetdataJournalFunction::systemd_journal_plugin_compatible();
+        let should_cancel = Cell::new(false);
+        let mut reports = 0u64;
+        let mut progress = |progress: NetdataFunctionProgress| {
+            reports = reports.saturating_add(1);
+            if progress.stats.rows_examined > 0 {
+                should_cancel.set(true);
+            }
+        };
+        let is_cancelled = || should_cancel.get();
+        let mut options = NetdataFunctionRunOptions::from_timeout_seconds(0);
+        options.progress_interval = Duration::ZERO;
+        options.progress_callback = Some(&mut progress);
+        options.cancellation_callback = Some(&is_cancelled);
+
+        let response = function
+            .run_directory_request_json_with_options(dir.path(), &request, options)
+            .expect("run function");
+
+        assert_eq!(response["status"], 499);
+        assert_eq!(response["errorMessage"], "Request cancelled.");
+        assert!(reports > 0);
+        assert!(should_cancel.get());
+    }
+
+    #[test]
+    fn netdata_function_api_honors_cancellation_after_final_file_progress() {
+        let dir = TempDir::new().expect("tempdir");
+        write_netdata_test_journal(dir.path(), 10);
+        let request = json!({
+            "after": 1_700_000_000,
+            "before": 1_700_000_010,
+            "facets": ["SERVICE"],
+            "histogram": "SERVICE",
+            "last": 0
+        });
+        let function = NetdataJournalFunction::systemd_journal_plugin_compatible();
+        let should_cancel = Cell::new(false);
+        let mut progress = |_progress: NetdataFunctionProgress| {
+            should_cancel.set(true);
+        };
+        let is_cancelled = || should_cancel.get();
+        let mut options = NetdataFunctionRunOptions::from_timeout_seconds(0);
+        options.progress_callback = Some(&mut progress);
+        options.cancellation_callback = Some(&is_cancelled);
+
+        let response = function
+            .run_directory_request_json_with_options(dir.path(), &request, options)
+            .expect("run function");
+
+        assert_eq!(response["status"], 499);
+        assert_eq!(response["errorMessage"], "Request cancelled.");
+        assert!(should_cancel.get());
+    }
+
+    #[test]
+    fn netdata_function_api_reports_timeout_as_partial_table() {
+        let dir = TempDir::new().expect("tempdir");
+        write_netdata_test_journal(dir.path(), 10);
+        let request = json!({
+            "after": 1_700_000_000,
+            "before": 1_700_000_010,
+            "facets": ["SERVICE"],
+            "histogram": "SERVICE",
+            "last": 0
+        });
+        let function = NetdataJournalFunction::systemd_journal_plugin_compatible();
+        let options = NetdataFunctionRunOptions {
+            timeout: Some(Duration::ZERO),
+            ..NetdataFunctionRunOptions::default()
+        };
+
+        let response = function
+            .run_directory_request_json_with_options(dir.path(), &request, options)
+            .expect("run function");
+
+        assert_eq!(response["status"], 200);
+        assert_eq!(response["partial"], true);
+        assert_eq!(response["message"]["status"], "warning");
+        assert_eq!(
+            response["message"]["title"],
+            "Query timed-out, incomplete data. "
+        );
+    }
+
+    #[test]
+    fn netdata_function_api_reports_sampling_counters() {
+        let dir = TempDir::new().expect("tempdir");
+        write_stepped_netdata_test_journal(
+            dir.path(),
+            "netdata-api-test.journal",
+            5_000,
+            1_700_000_000_000_000,
+            1_000,
+        );
+        let request = json!({
+            "after": 1_700_000_000,
+            "before": 1_700_000_005,
+            "facets": ["SERVICE"],
+            "histogram": "SERVICE",
+            "last": 5,
+            "sampling": 20
+        });
+        let function = NetdataJournalFunction::systemd_journal_plugin_compatible();
+
+        let response = function
+            .run_directory_request_json_with_options(
+                dir.path(),
+                &request,
+                NetdataFunctionRunOptions::from_timeout_seconds(0),
+            )
+            .expect("run function");
+
+        assert_eq!(response["status"], 200);
+        assert!(
+            response["_sampling"]["sampled"]
+                .as_u64()
+                .unwrap_or_default()
+                > 0
+        );
+        assert!(
+            response["_sampling"]["unsampled"]
+                .as_u64()
+                .unwrap_or_default()
+                > 0
+        );
+        assert!(
+            response["_sampling"]["estimated"]
+                .as_u64()
+                .unwrap_or_default()
+                > 0
+        );
+        assert_eq!(
+            response["items"]["estimated"],
+            response["_sampling"]["estimated"]
+        );
+        assert!(
+            response["items"]["unsampled"].as_u64().unwrap_or_default()
+                < response["_sampling"]["unsampled"]
+                    .as_u64()
+                    .unwrap_or_default()
+        );
+        assert_eq!(response["message"]["status"], "notice");
+    }
+
+    #[test]
+    fn netdata_function_api_disables_sampling_for_data_only() {
+        let dir = TempDir::new().expect("tempdir");
+        write_netdata_test_journal(dir.path(), 5_000);
+        let request = json!({
+            "after": 1_700_000_000,
+            "before": 1_700_000_010,
+            "data_only": true,
+            "last": 5,
+            "sampling": 20
+        });
+        let function = NetdataJournalFunction::systemd_journal_plugin_compatible();
+
+        let response = function
+            .run_directory_request_json_with_options(
+                dir.path(),
+                &request,
+                NetdataFunctionRunOptions::from_timeout_seconds(0),
+            )
+            .expect("run function");
+
+        assert_eq!(response["status"], 200);
+        assert!(response.get("_sampling").is_none());
+    }
+
+    #[test]
+    fn normalizes_missing_time_window_to_last_hour_like_plugin() {
+        assert_eq!(
+            normalize_time_window(1_000_000_000, None, None),
+            (Some(999_996_400_000_000), Some(1_000_000_000_999_999))
+        );
+    }
+
+    #[test]
+    fn normalizes_inverted_time_window_like_plugin() {
+        assert_eq!(
+            normalize_time_window(1_000_000_000, Some(200_000_100), Some(200_000_000)),
+            (Some(200_000_000_000_000), Some(200_000_100_999_999))
+        );
+    }
+
+    #[test]
+    fn normalizes_equal_time_window_like_plugin() {
+        assert_eq!(
+            normalize_time_window(1_000_000_000, Some(200_000_000), Some(200_000_000)),
+            (Some(199_996_400_000_000), Some(200_000_000_999_999))
+        );
+    }
+
+    #[test]
+    fn normalizes_relative_time_window_like_plugin() {
+        assert_eq!(
+            normalize_time_window(1_000_000_000, Some(100), Some(200)),
+            (Some(999_999_701_000_000), Some(999_999_800_999_999))
+        );
+    }
+
+    #[test]
+    fn normalizes_missing_after_with_supplied_before_like_plugin() {
+        assert_eq!(
+            normalize_time_window(1_000_000_000, None, Some(200_000_000)),
+            (Some(199_999_401_000_000), Some(200_000_000_999_999))
+        );
+    }
+
+    #[test]
+    fn systemd_profile_transforms_priority_and_facility_for_display() {
+        let profile = SystemdJournalProfile;
+        let context = DisplayContext::default();
+        assert_eq!(
+            profile.field_display_value(&context, DisplayScope::Data, "PRIORITY", b"7"),
+            json!("debug")
+        );
+        assert_eq!(
+            profile.field_display_value(&context, DisplayScope::Data, "SYSLOG_FACILITY", b"3"),
+            json!("daemon")
+        );
+        assert_eq!(priority_to_row_severity(b"3"), "critical");
+        assert_eq!(priority_to_row_severity(b"6"), "normal");
+    }
+
+    #[test]
+    fn dynamic_process_name_matches_plugin_fallback_order() {
+        let mut fields = BTreeMap::new();
+        fields.insert("SYSLOG_IDENTIFIER".to_string(), vec![b"syslog".to_vec()]);
+        fields.insert("_COMM".to_string(), vec![b"comm".to_vec()]);
+        fields.insert("_PID".to_string(), vec![b"42".to_vec()]);
+        fields.insert("SYSLOG_PID".to_string(), vec![b"99".to_vec()]);
+        assert_eq!(dynamic_process_name(&fields), "syslog[42]");
+
+        fields.insert("CONTAINER_NAME".to_string(), vec![b"container".to_vec()]);
+        assert_eq!(dynamic_process_name(&fields), "container[42]");
+
+        fields.remove("CONTAINER_NAME");
+        fields.remove("SYSLOG_IDENTIFIER");
+        fields.remove("_PID");
+        assert_eq!(dynamic_process_name(&fields), "comm[-]");
+
+        fields.insert("_PID".to_string(), vec![Vec::new()]);
+        assert_eq!(dynamic_process_name(&fields), "comm");
+
+        fields.remove("_COMM");
+        fields.remove("_PID");
+        fields.insert("_EXE".to_string(), vec![b"/usr/bin/app".to_vec()]);
+        assert_eq!(dynamic_process_name(&fields), "-");
+    }
+
+    #[test]
+    fn facet_values_are_truncated_and_collapsed_like_plugin() {
+        let prefix = vec![b'a'; NETDATA_FACET_MAX_VALUE_LENGTH];
+        let mut first = prefix.clone();
+        first.extend_from_slice(b"-first");
+        let mut second = prefix.clone();
+        second.extend_from_slice(b"-second");
+
+        let mut values = BTreeMap::new();
+        add_netdata_facet_count(&mut values, &first, 2);
+        add_netdata_facet_count(&mut values, &second, 3);
+
+        assert_eq!(values.len(), 1);
+        assert_eq!(values.get(&prefix), Some(&5));
+    }
+
+    #[test]
+    fn histogram_values_are_truncated_and_collapsed_like_plugin() {
+        let prefix = vec![b'b'; NETDATA_FACET_MAX_VALUE_LENGTH];
+        let mut first = prefix.clone();
+        first.extend_from_slice(b"-first");
+        let mut second = prefix.clone();
+        second.extend_from_slice(b"-second");
+
+        let mut values = HashMap::new();
+        values.insert(first, 2);
+        values.insert(second, 3);
+        let histogram = ExplorerHistogram {
+            field: b"TEST_FIELD".to_vec(),
+            buckets: vec![ExplorerHistogramBucket {
+                start_realtime_usec: 1_000_000,
+                end_realtime_usec: 2_000_000,
+                values,
+            }],
+        };
+
+        let function = NetdataJournalFunction::systemd_journal();
+        let rendered = function.build_histogram(&DisplayContext::default(), &histogram, None);
+        let labels = rendered["chart"]["result"]["labels"]
+            .as_array()
+            .expect("labels");
+        assert_eq!(labels.len(), 2);
+        assert_eq!(labels[1], Value::String(String::from_utf8(prefix).unwrap()));
+        assert_eq!(rendered["chart"]["result"]["data"][0][1][0], json!(5));
+    }
+
+    #[test]
+    fn histogram_chart_metadata_includes_empty_dimension_arrays() {
+        let function = NetdataJournalFunction::systemd_journal_plugin_compatible();
+        let empty = function.build_histogram(
+            &DisplayContext::default(),
+            &ExplorerHistogram {
+                field: b"TRAP_SEVERITY".to_vec(),
+                buckets: vec![ExplorerHistogramBucket {
+                    start_realtime_usec: 1_700_000_000_000_000,
+                    end_realtime_usec: 1_700_000_005_000_000,
+                    values: HashMap::new(),
+                }],
+            },
+            None,
+        );
+
+        assert_eq!(empty["chart"]["view"]["dimensions"]["names"], json!([]));
+        assert_eq!(empty["chart"]["view"]["dimensions"]["ids"], json!([]));
+        assert_eq!(empty["chart"]["db"]["dimensions"]["names"], json!([]));
+
+        let mut values = HashMap::new();
+        values.insert(b"warning".to_vec(), 7);
+        let with_value = function.build_histogram(
+            &DisplayContext::default(),
+            &ExplorerHistogram {
+                field: b"TRAP_SEVERITY".to_vec(),
+                buckets: vec![ExplorerHistogramBucket {
+                    start_realtime_usec: 1_700_000_000_000_000,
+                    end_realtime_usec: 1_700_000_005_000_000,
+                    values,
+                }],
+            },
+            None,
+        );
+
+        assert_eq!(
+            with_value["chart"]["view"]["dimensions"]["names"],
+            json!(["warning"])
+        );
+        assert_eq!(
+            with_value["chart"]["view"]["dimensions"]["sts"]["min"],
+            json!([7])
+        );
+    }
+
+    #[test]
+    fn duplicate_row_timestamps_match_plugin_direction_adjustment() {
+        let mut backward = vec![
+            test_located_row(100),
+            test_located_row(100),
+            test_located_row(100),
+            test_located_row(90),
+        ];
+        make_row_timestamps_unique_same_file(&mut backward, Direction::Backward);
+        assert_eq!(
+            backward
+                .iter()
+                .map(|row| row.row.realtime_usec)
+                .collect::<Vec<_>>(),
+            vec![100, 99, 98, 90]
+        );
+
+        let mut forward = vec![
+            test_located_row(90),
+            test_located_row(100),
+            test_located_row(100),
+            test_located_row(100),
+        ];
+        make_row_timestamps_unique_same_file(&mut forward, Direction::Forward);
+        assert_eq!(
+            forward
+                .iter()
+                .map(|row| row.row.realtime_usec)
+                .collect::<Vec<_>>(),
+            vec![90, 100, 101, 102]
+        );
+    }
+
+    #[test]
+    fn sort_and_limit_retains_full_raw_boundary_group_when_last_cuts_through_it() {
+        let mut rows = vec![
+            test_located_row_in_file("c.journal", 100, "c0"),
+            test_located_row_in_file("b.journal", 100, "b0"),
+            test_located_row_in_file("a.journal", 100, "a0"),
+        ];
+        rows.sort_by(|left, right| {
+            left.file_path
+                .cmp(&right.file_path)
+                .then_with(|| left.row.cursor.cmp(&right.row.cursor))
+        });
+        sort_rows_by_raw_realtime(&mut rows, Direction::Backward);
+        retain_boundary_group(&mut rows, Direction::Backward, 2);
+        make_row_timestamps_unique_same_file(&mut rows, Direction::Backward);
+
+        assert_eq!(rows.len(), 3);
+        let messages: Vec<&str> = rows
+            .iter()
+            .map(|row| row.file_path.to_str().unwrap())
+            .collect();
+        assert_eq!(messages, vec!["a.journal", "b.journal", "c.journal"]);
+    }
+
+    #[test]
+    fn sort_and_limit_retains_full_raw_boundary_group_for_forward_query() {
+        let mut rows = vec![
+            test_located_row_in_file("c.journal", 100, "c0"),
+            test_located_row_in_file("b.journal", 100, "b0"),
+            test_located_row_in_file("a.journal", 100, "a0"),
+        ];
+        rows.sort_by(|left, right| {
+            left.file_path
+                .cmp(&right.file_path)
+                .then_with(|| left.row.cursor.cmp(&right.row.cursor))
+        });
+        sort_rows_by_raw_realtime(&mut rows, Direction::Forward);
+        retain_boundary_group(&mut rows, Direction::Forward, 2);
+        make_row_timestamps_unique_same_file(&mut rows, Direction::Forward);
+
+        assert_eq!(rows.len(), 3);
+    }
+
+    #[test]
+    fn sort_and_limit_keeps_cross_file_equal_timestamps_for_anchor_continuity() {
+        let mut rows = vec![
+            test_located_row_in_file("c.journal", 100, "c0"),
+            test_located_row_in_file("b.journal", 100, "b0"),
+            test_located_row_in_file("a.journal", 100, "a0"),
+            test_located_row_in_file("d.journal", 90, "d0"),
+        ];
+        sort_rows_by_raw_realtime(&mut rows, Direction::Backward);
+        make_row_timestamps_unique_same_file(&mut rows, Direction::Backward);
+
+        let boundary_group: Vec<u64> = rows
+            .iter()
+            .filter(|row| row.row.realtime_usec == 100)
+            .map(|row| row.row.realtime_usec)
+            .collect();
+        assert_eq!(boundary_group.len(), 3);
+    }
+
+    #[test]
+    fn sort_and_limit_keeps_same_file_duplicate_display_adjustment() {
+        let mut rows = vec![
+            test_located_row_in_file("a.journal", 100, "a0"),
+            test_located_row_in_file("a.journal", 100, "a1"),
+            test_located_row_in_file("a.journal", 100, "a2"),
+            test_located_row_in_file("a.journal", 90, "a3"),
+        ];
+        sort_rows_by_raw_realtime(&mut rows, Direction::Backward);
+        make_row_timestamps_unique_same_file(&mut rows, Direction::Backward);
+
+        let same_file_timestamps: Vec<u64> = rows
+            .iter()
+            .filter(|row| row.file_path == Path::new("a.journal"))
+            .map(|row| row.row.realtime_usec)
+            .collect();
+        assert_eq!(same_file_timestamps, vec![100, 99, 98, 90]);
+    }
+
+    #[test]
+    fn backward_realtime_anchor_is_exclusive_for_non_data_only_requests() {
+        let config = NetdataFunctionConfig::systemd_journal();
+        let parsed = NetdataRequest::parse(
+            &json!({
+                "after": 1_700_000_000,
+                "before": 1_700_000_010,
+                "anchor": 1_700_000_005_000_000u64,
+                "direction": "backward",
+                "last": 5
+            }),
+            &config,
+        )
+        .expect("parse non-data-only backward request");
+        let query =
+            parsed.to_explorer_query(1, None, NETDATA_JOURNAL_VS_REALTIME_DELTA_DEFAULT_USEC);
+
+        assert_eq!(query.before_realtime_usec, Some(1_700_000_004_999_999));
+        assert!(matches!(query.anchor, ExplorerAnchor::Auto));
+    }
+
+    #[test]
+    fn backward_realtime_anchor_remains_exclusive_for_data_only_requests() {
+        let config = NetdataFunctionConfig::systemd_journal();
+        let parsed = NetdataRequest::parse(
+            &json!({
+                "after": 1_700_000_000,
+                "before": 1_700_000_010,
+                "anchor": 1_700_000_005_000_000u64,
+                "data_only": true,
+                "direction": "backward",
+                "last": 5
+            }),
+            &config,
+        )
+        .expect("parse data-only backward request");
+        let query =
+            parsed.to_explorer_query(1, None, NETDATA_JOURNAL_VS_REALTIME_DELTA_DEFAULT_USEC);
+
+        assert_eq!(query.before_realtime_usec, Some(1_700_000_004_999_999));
+        assert!(matches!(query.anchor, ExplorerAnchor::Auto));
+    }
+
+    #[test]
+    fn sort_and_limit_clears_rows_when_limit_is_zero() {
+        let mut rows = vec![
+            test_located_row_in_file("a.journal", 100, "a0"),
+            test_located_row_in_file("b.journal", 90, "b0"),
+        ];
+        sort_rows_by_raw_realtime(&mut rows, Direction::Backward);
+        retain_boundary_group(&mut rows, Direction::Backward, 0);
+
+        assert!(rows.is_empty());
+    }
+
+    #[test]
+    fn page_window_counts_forward_anchor_like_netdata_facets() {
+        let config = NetdataFunctionConfig::systemd_journal();
+        let request = NetdataRequest::parse(
+            &json!({
+                "after": 1_700_000_000,
+                "before": 1_700_000_010,
+                "anchor": 1_700_000_005_000_000u64,
+                "direction": "forward",
+                "last": 2
+            }),
+            &config,
+        )
+        .expect("parse request");
+        let mut window = NetdataPageWindow::for_request(&request);
+
+        for realtime_usec in [
+            1_700_000_003_000_000,
+            1_700_000_004_000_000,
+            1_700_000_006_000_000,
+            1_700_000_007_000_000,
+            1_700_000_008_000_000,
+        ] {
+            window.observe(realtime_usec);
+        }
+
+        let counters = window.counters();
+        assert_eq!(counters.matched, 3);
+        assert_eq!(counters.before, 1);
+        assert_eq!(counters.after, 2);
+    }
+
+    #[test]
+    fn page_window_counts_backward_anchor_like_netdata_facets() {
+        let config = NetdataFunctionConfig::systemd_journal();
+        let request = NetdataRequest::parse(
+            &json!({
+                "after": 1_700_000_000,
+                "before": 1_700_000_010,
+                "anchor": 1_700_000_008_000_000u64,
+                "direction": "backward",
+                "last": 2
+            }),
+            &config,
+        )
+        .expect("parse request");
+        let mut window = NetdataPageWindow::for_request(&request);
+
+        for realtime_usec in [
+            1_700_000_009_000_000,
+            1_700_000_007_000_000,
+            1_700_000_006_000_000,
+            1_700_000_005_000_000,
+        ] {
+            window.observe(realtime_usec);
+        }
+
+        let counters = window.counters();
+        assert_eq!(counters.matched, 3);
+        assert_eq!(counters.before, 1);
+        assert_eq!(counters.after, 1);
+    }
+
+    #[test]
+    fn page_window_counts_tail_anchor_like_netdata_facets() {
+        let config = NetdataFunctionConfig::systemd_journal();
+        let request = NetdataRequest::parse(
+            &json!({
+                "after": 1_700_000_000,
+                "before": 1_700_000_010,
+                "anchor": 1_700_000_008_000_000u64,
+                "if_modified_since": 1_700_000_008_000_000u64,
+                "data_only": true,
+                "tail": true,
+                "last": 2
+            }),
+            &config,
+        )
+        .expect("parse request");
+        let mut window = NetdataPageWindow::for_request(&request);
+
+        for realtime_usec in [
+            1_700_000_009_000_000,
+            1_700_000_008_000_000,
+            1_700_000_007_000_000,
+        ] {
+            window.observe(realtime_usec);
+        }
+
+        let counters = window.counters();
+        assert_eq!(counters.matched, 1);
+        assert_eq!(counters.before, 0);
+        assert_eq!(counters.after, 2);
+    }
+
+    #[test]
+    fn netdata_function_tail_anchor_with_newer_filtered_out_rows_returns_empty_200() {
+        let dir = TempDir::new().expect("tempdir");
+        let start_realtime_usec = 1_700_000_000_000_000;
+        write_stepped_netdata_test_journal(
+            dir.path(),
+            "netdata-api-test.journal",
+            2,
+            start_realtime_usec,
+            1_000_000,
+        );
+        let request = json!({
+            "after": 1_700_000_000,
+            "before": 1_700_000_002,
+            "anchor": start_realtime_usec,
+            "if_modified_since": start_realtime_usec,
+            "data_only": true,
+            "tail": true,
+            "last": 5,
+            "selections": {
+                "SERVICE": ["even"]
+            }
+        });
+        let function = NetdataJournalFunction::systemd_journal_plugin_compatible();
+
+        let response = function
+            .run_directory_request_json_with_options(
+                dir.path(),
+                &request,
+                NetdataFunctionRunOptions::from_timeout_seconds(0),
+            )
+            .expect("run function");
+
+        assert_eq!(response["status"], 200);
+        assert_eq!(
+            response_column_strings(&response, "MESSAGE"),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn netdata_function_pages_with_anchor_without_duplicate_or_missing_rows() {
+        let dir = TempDir::new().expect("tempdir");
+        let start_realtime_usec = 1_700_000_000_000_000;
+        write_stepped_netdata_test_journal(
+            dir.path(),
+            "paging-contract.journal",
+            7,
+            start_realtime_usec,
+            1,
+        );
+
+        let backward = collect_netdata_pages(dir.path(), Direction::Backward, 2);
+        assert_eq!(
+            backward.messages,
+            vec![
+                "row-6", "row-5", "row-4", "row-3", "row-2", "row-1", "row-0"
+            ]
+        );
+        assert_unique_messages(&backward.messages);
+        assert_eq!(
+            backward.timestamps,
+            vec![
+                start_realtime_usec + 6,
+                start_realtime_usec + 5,
+                start_realtime_usec + 4,
+                start_realtime_usec + 3,
+                start_realtime_usec + 2,
+                start_realtime_usec + 1,
+                start_realtime_usec,
+            ]
+        );
+
+        let forward = collect_netdata_pages(dir.path(), Direction::Forward, 2);
+        assert_eq!(
+            forward.messages,
+            vec![
+                "row-1", "row-0", "row-3", "row-2", "row-5", "row-4", "row-6"
+            ]
+        );
+        assert_unique_messages(&forward.messages);
+        assert_eq!(
+            forward.timestamps,
+            vec![
+                start_realtime_usec + 1,
+                start_realtime_usec,
+                start_realtime_usec + 3,
+                start_realtime_usec + 2,
+                start_realtime_usec + 5,
+                start_realtime_usec + 4,
+                start_realtime_usec + 6,
+            ]
+        );
+    }
+
+    #[test]
+    fn netdata_function_boundary_expansion_does_not_report_more_rows() {
+        let dir = TempDir::new().expect("tempdir");
+        let boundary_realtime_usec = 1_700_000_000_000_000;
+        for name in ["a.journal", "b.journal", "c.journal"] {
+            write_named_netdata_test_journal(dir.path(), name, 1, boundary_realtime_usec);
+        }
+
+        for direction in [Direction::Backward, Direction::Forward] {
+            let response = run_netdata_contract_request(
+                dir.path(),
+                json!({
+                    "after": 1_700_000_000,
+                    "before": 1_700_000_001,
+                    "last": 2,
+                    "direction": direction_name(direction),
+                    "facets": ["PRIORITY"],
+                    "histogram": "PRIORITY"
+                }),
+            );
+            assert_eq!(response["status"], 200);
+            assert_eq!(response_column_u64s(&response, "timestamp").len(), 3);
+            assert_eq!(response["items"]["returned"], 3);
+            assert_eq!(response["items"]["max_to_return"], 2);
+            assert_eq!(response["items"]["after"], 0);
+            assert_eq!(response["items"]["before"], 0);
+        }
+    }
+
+    #[test]
+    fn netdata_function_tail_polls_return_only_rows_after_anchor_then_304() {
+        let dir = TempDir::new().expect("tempdir");
+        let start_realtime_usec = 1_700_000_000_000_000;
+        write_stepped_netdata_test_journal(
+            dir.path(),
+            "tail-contract.journal",
+            5,
+            start_realtime_usec,
+            1,
+        );
+        let anchor = start_realtime_usec + 2;
+
+        for requested_direction in [Direction::Backward, Direction::Forward] {
+            let response = run_netdata_contract_request(
+                dir.path(),
+                json!({
+                    "after": 1_700_000_000,
+                    "before": 1_700_000_010,
+                    "last": 5,
+                    "direction": direction_name(requested_direction),
+                    "data_only": true,
+                    "tail": true,
+                    "if_modified_since": anchor,
+                    "anchor": anchor,
+                }),
+            );
+            assert_eq!(response["status"], 200);
+            assert_eq!(response["_request"]["direction"], "backward");
+            assert_eq!(
+                response_column_strings(&response, "MESSAGE"),
+                vec!["row-4", "row-3"]
+            );
+            assert_eq!(
+                response_column_u64s(&response, "timestamp"),
+                vec![start_realtime_usec + 4, start_realtime_usec + 3]
+            );
+        }
+
+        let no_change = run_netdata_contract_request(
+            dir.path(),
+            json!({
+                "after": 1_700_000_000,
+                "before": 1_700_000_010,
+                "last": 5,
+                "direction": "backward",
+                "data_only": true,
+                "tail": true,
+                "if_modified_since": start_realtime_usec + 4,
+                "anchor": start_realtime_usec + 4,
+            }),
+        );
+        assert_eq!(no_change["status"], 304);
+        assert_eq!(
+            no_change["errorMessage"],
+            "No new data since the previous call."
+        );
+    }
+
+    #[test]
+    fn netdata_function_tail_delta_reports_exact_incremental_facets_and_histogram() {
+        let dir = TempDir::new().expect("tempdir");
+        let start_realtime_usec = 1_700_000_000_000_000;
+        write_stepped_netdata_test_journal(
+            dir.path(),
+            "delta-contract.journal",
+            5,
+            start_realtime_usec,
+            1,
+        );
+        let anchor = start_realtime_usec + 1;
+
+        let response = run_netdata_contract_request(
+            dir.path(),
+            json!({
+                "after": 1_700_000_000,
+                "before": 1_700_000_010,
+                "last": 2,
+                "direction": "backward",
+                "data_only": true,
+                "delta": true,
+                "tail": true,
+                "if_modified_since": anchor,
+                "anchor": anchor,
+                "facets": ["SERVICE"],
+                "histogram": "SERVICE",
+            }),
+        );
+
+        assert_eq!(response["status"], 200);
+        assert_eq!(
+            response_column_strings(&response, "MESSAGE"),
+            vec!["row-4", "row-3"]
+        );
+        assert_eq!(
+            response_facet_count(&response, "facets_delta", "SERVICE", "even"),
+            2
+        );
+        assert_eq!(
+            response_facet_count(&response, "facets_delta", "SERVICE", "odd"),
+            1
+        );
+        assert_eq!(
+            response_histogram_total(&response, "histogram_delta", "even"),
+            2
+        );
+        assert_eq!(
+            response_histogram_total(&response, "histogram_delta", "odd"),
+            1
+        );
+        let items = response["items_delta"].as_object().expect("items_delta");
+        assert_eq!(items["matched"], 3);
+        assert_eq!(items["returned"], 2);
+        assert_eq!(items["after"], 2);
+    }
+
+    #[test]
+    fn systemd_profile_keeps_user_group_ids_raw_by_default() {
+        let context = DisplayContext::default();
+        let profile = SystemdJournalProfile;
+        assert_eq!(
+            profile.field_display_value(&context, DisplayScope::Facet, "_UID", b"0"),
+            json!("0")
+        );
+        assert_eq!(
+            profile.field_display_value(&context, DisplayScope::Facet, "_GID", b"0"),
+            json!("0")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn plugin_compatible_profile_resolves_user_group_ids_explicitly() {
+        let context = DisplayContext::default();
+        let profile = SystemdJournalPluginProfile;
+        assert_eq!(
+            profile.field_display_value(&context, DisplayScope::Facet, "_UID", b"0"),
+            json!("root")
+        );
+        assert_eq!(
+            profile.field_display_value(&context, DisplayScope::Facet, "_GID", b"0"),
+            json!("root")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn plugin_compatible_profile_caches_user_group_resolution() {
+        let context = DisplayContext::default();
+        let profile = SystemdJournalPluginProfile;
+
+        assert_eq!(
+            profile.field_display_value(&context, DisplayScope::Facet, "_UID", b"0"),
+            json!("root")
+        );
+        assert_eq!(
+            profile.field_display_value(&context, DisplayScope::Data, "_UID", b"0"),
+            json!("root")
+        );
+        assert_eq!(
+            profile.field_display_value(&context, DisplayScope::Facet, "_GID", b"0"),
+            json!("root")
+        );
+        assert_eq!(
+            profile.field_display_value(&context, DisplayScope::Data, "_GID", b"0"),
+            json!("root")
+        );
+
+        assert_eq!(context.uid_display_cache.borrow().len(), 1);
+        assert_eq!(context.gid_display_cache.borrow().len(), 1);
+    }
+
+    #[test]
+    fn file_overlap_uses_netdata_max_realtime_slack() {
+        let file_first_seconds = 200_000_000u64;
+        let file_last_seconds = 200_000_100u64;
+        let slack_seconds = NETDATA_JOURNAL_VS_REALTIME_DELTA_MAX_USEC / 1_000_000;
+        let header = crate::FileHeader {
+            signature: *b"LPKSHHRH",
+            compatible_flags: 0,
+            incompatible_flags: 0,
+            state: 0,
+            file_id: [0; 16],
+            machine_id: [0; 16],
+            header_size: 0,
+            arena_size: 0,
+            data_hash_table_size: 0,
+            field_hash_table_size: 0,
+            n_objects: 0,
+            n_entries: 0,
+            head_entry_realtime: file_first_seconds * 1_000_000,
+            tail_entry_realtime: file_last_seconds * 1_000_000,
+            tail_entry_monotonic: 0,
+            head_entry_seqnum: 0,
+            tail_entry_seqnum: 0,
+            tail_entry_boot_id: [0; 16],
+            seqnum_id: [0; 16],
+            n_data: 0,
+            n_fields: 0,
+            n_tags: 0,
+            n_entry_arrays: 0,
+            data_hash_chain_depth: 0,
+            field_hash_chain_depth: 0,
+        };
+        let config = NetdataFunctionConfig::systemd_journal();
+
+        let inside_slack = NetdataRequest::parse(
+            &json!({
+                "after": file_last_seconds + slack_seconds - 1,
+                "before": file_last_seconds + slack_seconds + 500
+            }),
+            &config,
+        )
+        .expect("parse request");
+        assert!(file_may_overlap_request(header, &inside_slack));
+
+        let outside_slack = NetdataRequest::parse(
+            &json!({
+                "after": file_last_seconds + slack_seconds + 1,
+                "before": file_last_seconds + slack_seconds + 500
+            }),
+            &config,
+        )
+        .expect("parse request");
+        assert!(!file_may_overlap_request(header, &outside_slack));
+    }
+
+    #[test]
+    fn journal_file_order_matches_plugin_comparator_shape() {
+        let older = JournalFileOrderInfo {
+            msg_first_realtime_usec: 100,
+            msg_last_realtime_usec: 200,
+            file_last_modified_usec: 200,
+            journal_vs_realtime_delta_usec: NETDATA_JOURNAL_VS_REALTIME_DELTA_DEFAULT_USEC,
+        };
+        let newer = JournalFileOrderInfo {
+            msg_first_realtime_usec: 100,
+            msg_last_realtime_usec: 300,
+            file_last_modified_usec: 100,
+            journal_vs_realtime_delta_usec: NETDATA_JOURNAL_VS_REALTIME_DELTA_DEFAULT_USEC,
+        };
+        assert_eq!(
+            compare_journal_file_order(&newer, &older, Direction::Backward),
+            Ordering::Less
+        );
+        assert_eq!(
+            compare_journal_file_order(&newer, &older, Direction::Forward),
+            Ordering::Greater
+        );
+
+        let newer_mtime = JournalFileOrderInfo {
+            msg_first_realtime_usec: 100,
+            msg_last_realtime_usec: 200,
+            file_last_modified_usec: 300,
+            journal_vs_realtime_delta_usec: NETDATA_JOURNAL_VS_REALTIME_DELTA_DEFAULT_USEC,
+        };
+        assert_eq!(
+            compare_journal_file_order(&newer_mtime, &older, Direction::Backward),
+            Ordering::Less
+        );
+
+        let newer_first = JournalFileOrderInfo {
+            msg_first_realtime_usec: 150,
+            msg_last_realtime_usec: 200,
+            file_last_modified_usec: 200,
+            journal_vs_realtime_delta_usec: NETDATA_JOURNAL_VS_REALTIME_DELTA_DEFAULT_USEC,
+        };
+        assert_eq!(
+            compare_journal_file_order(&newer_first, &older, Direction::Backward),
+            Ordering::Less
+        );
+    }
+
+    #[test]
+    fn boot_first_realtime_keeps_earliest_timestamp_like_plugin() {
+        let mut boot_first = BTreeMap::new();
+        record_boot_first_realtime(&mut boot_first, b"boot-a".to_vec(), 300);
+        record_boot_first_realtime(&mut boot_first, b"boot-a".to_vec(), 100);
+        record_boot_first_realtime(&mut boot_first, b"boot-a".to_vec(), 200);
+
+        assert_eq!(boot_first.get(b"boot-a".as_slice()), Some(&100));
+    }
+
+    #[test]
+    fn merge_histogram_rejects_inconsistent_bucket_shape() {
+        let mut target = Some(ExplorerHistogram {
+            field: b"PRIORITY".to_vec(),
+            buckets: vec![ExplorerHistogramBucket {
+                start_realtime_usec: 1_000_000,
+                end_realtime_usec: 2_000_000,
+                values: HashMap::new(),
+            }],
+        });
+        let source = ExplorerHistogram {
+            field: b"PRIORITY".to_vec(),
+            buckets: vec![ExplorerHistogramBucket {
+                start_realtime_usec: 1_000_000,
+                end_realtime_usec: 1_500_000,
+                values: HashMap::new(),
+            }],
+        };
+
+        let err = merge_histogram(&mut target, source).expect_err("shape mismatch");
+        assert!(matches!(
+            err,
+            SdkError::Unsupported("inconsistent Netdata histogram bucket shape")
+        ));
+    }
+
+    #[test]
+    fn collect_journal_files_recurses_nested_directories() {
+        let dir = TempDir::new().expect("tempdir");
+        let nested = dir.path().join("machine").join("nested");
+        write_named_netdata_test_journal(&nested, "system.journal", 1, 1_700_000_000_000_000);
+
+        let collection = collect_journal_files(dir.path()).expect("collect files");
+
+        assert_eq!(collection.files.len(), 1);
+        assert_eq!(collection.skipped, 0);
+        assert!(collection.errors.is_empty());
+        assert_eq!(
+            collection.files[0]
+                .file_name()
+                .and_then(|name| name.to_str()),
+            Some("system.journal")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn collect_journal_files_deduplicates_symlinked_directories() {
+        let dir = TempDir::new().expect("tempdir");
+        let real = dir.path().join("real");
+        let link = dir.path().join("link");
+        write_named_netdata_test_journal(&real, "system.journal", 1, 1_700_000_000_000_000);
+        std::os::unix::fs::symlink(&real, &link).expect("symlink");
+
+        let collection = collect_journal_files(dir.path()).expect("collect files");
+
+        assert_eq!(collection.files.len(), 1);
+        assert_eq!(collection.skipped, 0);
+        assert!(collection.errors.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn collect_journal_files_deduplicates_symlinked_files() {
+        let dir = TempDir::new().expect("tempdir");
+        write_named_netdata_test_journal(dir.path(), "system.journal", 1, 1_700_000_000_000_000);
+        std::os::unix::fs::symlink(
+            dir.path().join("system.journal"),
+            dir.path().join("system-copy.journal"),
+        )
+        .expect("symlink");
+
+        let collection = collect_journal_files(dir.path()).expect("collect files");
+
+        assert_eq!(collection.files.len(), 1);
+        assert_eq!(collection.skipped, 0);
+        assert!(collection.errors.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn collect_journal_files_reports_unreadable_subdirectories() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(dir.path().join("visible.journal"), b"").expect("journal");
+        let locked = dir.path().join("locked");
+        std::fs::create_dir(&locked).expect("locked dir");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000))
+            .expect("lock dir");
+
+        let collection = collect_journal_files(dir.path()).expect("collect files");
+
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700))
+            .expect("unlock dir");
+        assert_eq!(collection.files.len(), 1);
+        assert_eq!(collection.skipped, 1);
+        assert_eq!(collection.errors.len(), 1);
+        assert!(collection.errors[0].contains("locked"));
+    }
+
+    #[test]
+    fn source_summary_fills_missing_caller_metadata_from_header() {
+        let dir = TempDir::new().expect("tempdir");
+        write_named_netdata_test_journal(dir.path(), "system.journal", 2, 1_700_000_000_000_000);
+        let path = dir.path().join("system.journal");
+        let mut state = TestNetdataState::default();
+        state.metadata.insert(
+            path.clone(),
+            NetdataJournalFileMetadata {
+                msg_first_realtime_usec: Some(1_699_999_999_000_000),
+                ..NetdataJournalFileMetadata::default()
+            },
+        );
+        let options = NetdataFunctionRunOptions {
+            state: Some(&mut state),
+            ..NetdataFunctionRunOptions::default()
+        };
+
+        let summary = JournalSourceSummary::from_paths(&[path], ReaderOptions::default(), &options);
+
+        assert_eq!(summary.first_realtime_usec, Some(1_699_999_999_000_000));
+        assert_eq!(summary.last_realtime_usec, Some(1_700_000_000_000_001));
+    }
+
+    #[test]
+    fn source_summary_coverage_is_off_below_one_second() {
+        let first = 1_700_000_000_000_000;
+        let mut summary = JournalSourceSummary {
+            files: 1,
+            total_size: 0,
+            first_realtime_usec: Some(first),
+            last_realtime_usec: Some(first + 999_999),
+        };
+
+        assert!(summary.info().contains("covering off"));
+
+        summary.last_realtime_usec = Some(first + 1_000_000);
+        assert!(summary.info().contains("covering 1s"));
+    }
+
+    #[test]
+    fn netdata_function_uses_default_source_selector_metadata() {
+        let dir = TempDir::new().expect("tempdir");
+        let response = NetdataJournalFunction::systemd_journal_plugin_compatible()
+            .run_directory_request_json(dir.path(), &json!({"info": true}))
+            .expect("run info request");
+        let source = response["required_params"]
+            .as_array()
+            .expect("required params")
+            .iter()
+            .find(|param| param["id"] == "__logs_sources")
+            .expect("source selector param");
+
+        assert_eq!(source["id"], "__logs_sources");
+        assert_eq!(source["name"], DEFAULT_SOURCE_SELECTOR_NAME);
+        assert_eq!(source["help"], DEFAULT_SOURCE_SELECTOR_HELP);
+    }
+
+    #[test]
+    fn netdata_function_uses_custom_source_selector_metadata() {
+        let dir = TempDir::new().expect("tempdir");
+        let mut config = NetdataFunctionConfig::systemd_journal();
+        config.source_selector_name = "Trap Jobs".to_string();
+        config.source_selector_help = "Select the trap job to query".to_string();
+        let function = NetdataJournalFunction::new(config, SystemdJournalPluginProfile);
+
+        let response = function
+            .run_directory_request_json(dir.path(), &json!({"info": true}))
+            .expect("run info request");
+        let source = response["required_params"]
+            .as_array()
+            .expect("required params")
+            .iter()
+            .find(|param| param["id"] == "__logs_sources")
+            .expect("source selector param");
+
+        assert_eq!(source["id"], "__logs_sources");
+        assert_eq!(source["name"], "Trap Jobs");
+        assert_eq!(source["help"], "Select the trap job to query");
+    }
+
+    #[test]
+    fn netdata_function_empty_source_selector_metadata_falls_back_to_defaults() {
+        let dir = TempDir::new().expect("tempdir");
+        let mut config = NetdataFunctionConfig::systemd_journal();
+        config.source_selector_name.clear();
+        config.source_selector_help.clear();
+        let function = NetdataJournalFunction::new(config, SystemdJournalPluginProfile);
+
+        let response = function
+            .run_directory_request_json(dir.path(), &json!({"info": true}))
+            .expect("run info request");
+        let source = response["required_params"]
+            .as_array()
+            .expect("required params")
+            .iter()
+            .find(|param| param["id"] == "__logs_sources")
+            .expect("source selector param");
+
+        assert_eq!(source["id"], "__logs_sources");
+        assert_eq!(source["name"], DEFAULT_SOURCE_SELECTOR_NAME);
+        assert_eq!(source["help"], DEFAULT_SOURCE_SELECTOR_HELP);
+    }
+
+    #[test]
+    fn source_selection_echoes_and_filters_known_groups() {
+        let config = NetdataFunctionConfig::systemd_journal();
+        let request = NetdataRequest::parse(
+            &json!({
+                "selections": {
+                    "__logs_sources": ["all-local-system-logs"]
+                }
+            }),
+            &config,
+        )
+        .expect("parse source-filtered request");
+
+        assert_eq!(request.source_type, SOURCE_TYPE_LOCAL_SYSTEM);
+        assert_eq!(
+            request.echo.get("source_type").and_then(Value::as_u64),
+            Some(SOURCE_TYPE_LOCAL_SYSTEM)
+        );
+        assert!(
+            request
+                .echo
+                .pointer("/selections/__logs_sources/0")
+                .is_some_and(Value::is_null)
+        );
+        assert!(request.matches_source(Path::new("/var/log/journal/machine/system.journal"), None));
+        assert!(!request.matches_source(
+            Path::new("/var/log/journal/machine/user-1000.journal"),
+            None
+        ));
+    }
+
+    #[test]
+    fn source_selection_uses_caller_metadata_before_filename_fallback() {
+        let dir = TempDir::new().expect("tempdir");
+        write_named_netdata_test_journal(dir.path(), "user-1000.journal", 1, 1_700_000_000_000_000);
+        let path = dir.path().join("user-1000.journal");
+        let config = NetdataFunctionConfig::systemd_journal();
+        let request = NetdataRequest::parse(
+            &json!({
+                "after": 1_700_000_000,
+                "before": 1_700_000_001,
+                "selections": {
+                    "__logs_sources": ["all-local-system-logs"]
+                }
+            }),
+            &config,
+        )
+        .expect("parse source-filtered request");
+        assert!(!request.matches_source(&path, None));
+
+        let mut state = TestNetdataState::default();
+        state.metadata.insert(
+            path.clone(),
+            NetdataJournalFileMetadata {
+                source_type: Some(NETDATA_SOURCE_TYPE_LOCAL_SYSTEM),
+                source_name: Some("system-registry".to_string()),
+                ..NetdataJournalFileMetadata::default()
+            },
+        );
+        let options = NetdataFunctionRunOptions {
+            state: Some(&mut state),
+            ..NetdataFunctionRunOptions::default()
+        };
+        let selected =
+            select_journal_files_for_request(vec![path], &request, config.reader_options, &options);
+
+        assert_eq!(selected.files.len(), 1);
+    }
+
+    #[test]
+    fn netdata_function_state_receives_learned_source_realtime_delta() {
+        let dir = TempDir::new().expect("tempdir");
+        let commit_realtime_usec = 1_700_000_030_000_000;
+        let source_realtime_usec = commit_realtime_usec - 30_000_000;
+        write_source_realtime_delta_journal(
+            dir.path(),
+            "system.journal",
+            commit_realtime_usec,
+            source_realtime_usec,
+        );
+        let request = json!({
+            "after": 1_700_000_029,
+            "before": 1_700_000_031,
+            "facets": ["SERVICE"],
+            "histogram": "SERVICE",
+            "last": 1,
+            "sampling": 0
+        });
+        let function = NetdataJournalFunction::systemd_journal_plugin_compatible();
+        let mut state = TestNetdataState::default();
+        let options = NetdataFunctionRunOptions {
+            state: Some(&mut state),
+            ..NetdataFunctionRunOptions::from_timeout_seconds(0)
+        };
+
+        let response = function
+            .run_directory_request_json_with_options(dir.path(), &request, options)
+            .expect("run function");
+
+        assert_eq!(response["status"], 200);
+        assert_eq!(state.updates.len(), 1);
+        assert_eq!(state.updates[0].1, 30_000_000);
+    }
+
+    #[test]
+    fn source_classification_matches_plugin_filename_shape() {
+        assert_eq!(
+            journal_file_source_type(Path::new("/var/log/journal/machine/system.journal")),
+            SOURCE_TYPE_ALL | SOURCE_TYPE_LOCAL_ALL | SOURCE_TYPE_LOCAL_SYSTEM
+        );
+        assert_eq!(
+            journal_file_source_type(Path::new("/var/log/journal/machine/user-1000.journal")),
+            SOURCE_TYPE_ALL | SOURCE_TYPE_LOCAL_ALL | SOURCE_TYPE_LOCAL_USER
+        );
+        assert_eq!(
+            journal_file_source_type(Path::new("/var/log/journal/machine/other.journal")),
+            SOURCE_TYPE_ALL | SOURCE_TYPE_LOCAL_ALL | SOURCE_TYPE_LOCAL_OTHER
+        );
+        assert_eq!(
+            journal_file_source_type(Path::new(
+                "/var/log/journal/machine.namespace/system.journal"
+            )),
+            SOURCE_TYPE_ALL | SOURCE_TYPE_LOCAL_ALL | SOURCE_TYPE_LOCAL_NAMESPACE
+        );
+        assert_eq!(
+            journal_file_source_type(Path::new(
+                "/var/log/journal/remote/remote-host-a@machine.journal"
+            )),
+            SOURCE_TYPE_ALL | SOURCE_TYPE_REMOTE_ALL
+        );
+    }
+
+    #[test]
+    fn exact_source_names_follow_plugin_prefixes() {
+        assert_eq!(
+            journal_file_exact_source_name(Path::new(
+                "/var/log/journal/machine.namespace/system.journal"
+            ))
+            .as_deref(),
+            Some("namespace-namespace")
+        );
+        assert_eq!(
+            journal_file_exact_source_name(Path::new(
+                "/var/log/journal/remote/remote-host-a@machine.journal"
+            ))
+            .as_deref(),
+            Some("remote-host-a")
+        );
+        assert_eq!(
+            journal_file_exact_source_name(Path::new(
+                "/var/log/journal/remote/remote-host-b.journal~.zst"
+            ))
+            .as_deref(),
+            Some("remote-host-b")
+        );
+    }
+
+    /// File names are bytes on Unix, so non-UTF-8 names must be listed and
+    /// classified too.
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_journal_names_are_listed_and_classified() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = TempDir::new().expect("tempdir");
+        // The temp directory name has a dot, which marks a namespace parent.
+        let machine = dir.path().join("machine");
+        std::fs::create_dir(&machine).expect("create machine dir");
+        let name = std::ffi::OsStr::from_bytes(b"system\xff.journal");
+        std::fs::write(machine.join(name), b"").expect("write file");
+
+        let collection = collect_journal_files(dir.path()).expect("collect files");
+        assert_eq!(collection.files, vec![machine.join(name)]);
+        assert_eq!(
+            journal_file_source_type(&collection.files[0]),
+            SOURCE_TYPE_ALL | SOURCE_TYPE_LOCAL_ALL | SOURCE_TYPE_LOCAL_SYSTEM
+        );
+
+        let remote = Path::new("/var/log/journal/remote")
+            .join(std::ffi::OsStr::from_bytes(b"remote-h\xffst@x.journal"));
+        assert_eq!(
+            journal_file_exact_source_name(&remote).as_deref(),
+            Some("remote-h\u{fffd}st")
+        );
+    }
+
+    #[test]
+    fn disposed_journal_extension_matches_plugin_scan_contract() {
+        assert!(is_journal_file_name(Path::new("active.journal")));
+        assert!(is_journal_file_name(Path::new("archived.journal~")));
+        assert!(is_journal_file_name(Path::new("active.journal.zst")));
+        assert!(is_journal_file_name(Path::new("archived.journal~.zst")));
+    }
+
+    fn test_located_row(realtime_usec: u64) -> LocatedRow {
+        LocatedRow {
+            file_path: PathBuf::from("test.journal"),
+            row: ExplorerRow {
+                realtime_usec,
+                cursor: String::new(),
+                payloads: Vec::new(),
+            },
+        }
+    }
+
+    fn test_located_row_in_file(file_path: &str, realtime_usec: u64, cursor: &str) -> LocatedRow {
+        LocatedRow {
+            file_path: PathBuf::from(file_path),
+            row: ExplorerRow {
+                realtime_usec,
+                cursor: cursor.to_string(),
+                payloads: Vec::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn observed_time_one_sided_microseconds() {
+        let directory = TempDir::new().unwrap();
+        let cutoff = 1_720_000_000_500_000u64;
+        let earliest = cutoff - 600_000_000 + 1; // First included microsecond when after is omitted.
+        let future = (unix_now_seconds() as u64 + 86400) * 1_000_000;
+        for (i, observed) in [
+            earliest - 1,
+            earliest,
+            cutoff - 1,
+            cutoff,
+            cutoff + 1,
+            future,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            write_source_realtime_delta_journal(
+                directory.path(),
+                &format!("part{i}.journal"),
+                observed + 10,
+                observed,
+            );
+        }
+        let function =
+            NetdataJournalFunction::systemd_journal_plugin_compatible().with_observed_time_paging();
+        let after_rows = [cutoff + 1, cutoff];
+        let before_rows = [cutoff, cutoff - 1, earliest];
+        for (request, want) in [
+            (json!({"after": cutoff}), &after_rows[..]),
+            (json!({"after": cutoff, "before": 0}), &after_rows[..]),
+            (json!({"before": cutoff}), &before_rows[..]),
+            (json!({"after": 0, "before": cutoff}), &before_rows[..]),
+        ] {
+            let response = function
+                .run_directory_request_json(directory.path(), &request)
+                .unwrap();
+            assert_eq!(
+                response_column_u64s(&response, "timestamp"),
+                want,
+                "{request}"
+            );
+        }
+    }
+
+    #[test]
+    fn observed_time_cursor_below_bound_threshold() {
+        let directory = TempDir::new().unwrap();
+        let end = 1_000_000_000_000u64;
+        write_named_netdata_test_journal(directory.path(), "early.journal", 4, end - 3);
+        let function =
+            NetdataJournalFunction::systemd_journal_plugin_compatible().with_observed_time_paging();
+        let older = &[end - 2, end - 3][..];
+        let newer = &[end, end - 1][..];
+        for (direction, anchor_index, pages) in [
+            ("backward", 1, [newer, older, &[][..]]),
+            ("forward", 0, [older, newer, &[][..]]),
+        ] {
+            let mut request = json!({"before": end, "last": 2, "direction": direction});
+            for want in pages {
+                let response = function
+                    .run_directory_request_json(directory.path(), &request)
+                    .unwrap();
+                let key = response["pagination"]["column"].as_str().unwrap();
+                let cursors = response_column_u64s(&response, key);
+                assert_eq!(cursors, want, "{request}");
+                if !cursors.is_empty() {
+                    request["anchor"] = json!(cursors[anchor_index]);
+                    request["data_only"] = json!(true);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn observed_time_window_and_bidirectional_paging_across_files() {
+        let directory = TempDir::new().unwrap();
+        let second = 1_755_000_000u64;
+        let end = (second + 1) * 1_000_000 - 1;
+        let events = [
+            (end - 1, end - 1),
+            (end, end),
+            (end + 1, end),
+            (end + 2, end + 1),
+            (end + 240_000_000, end),
+        ];
+        for (i, (commit, source)) in events.into_iter().enumerate() {
+            write_source_realtime_delta_journal(
+                directory.path(),
+                &format!("part{i}.journal"),
+                commit,
+                source,
+            );
+        }
+        let function = NetdataJournalFunction::systemd_journal_plugin_compatible();
+        let info = |f: &NetdataJournalFunction<SystemdJournalPluginProfile>| {
+            f.run_directory_request_json(directory.path(), &json!({"info":true}))
+                .unwrap()
+        };
+        assert_eq!(info(&function)["pagination"]["column"], "timestamp");
+        let function = function.with_observed_time_paging();
+        let info = info(&function);
+        let key = info["pagination"]["column"].as_str().unwrap();
+        assert_ne!(key, "timestamp");
+        let point = function
+            .run_directory_request_json(directory.path(), &json!({"after":end,"before":end}))
+            .unwrap();
+        assert_eq!(
+            response_column_u64s(&point, key),
+            [events[4].0, events[2].0, events[1].0]
+        );
+        let tail = function.run_directory_request_json(directory.path(), &json!({"after":second,"before":second,"data_only":true,"tail":true,"anchor":end+1,"if_modified_since":end+1})).unwrap();
+        assert_eq!(response_column_u64s(&tail, key), [events[4].0]);
+        for direction in ["forward", "backward"] {
+            let mut query = json!({"after": second-1,"before":second,"direction":direction,"last":2,"histogram":"SERVICE","facets":["SERVICE"]});
+            let mut found = Vec::new();
+            for page in 0..4 {
+                let response = function
+                    .run_directory_request_json(directory.path(), &query)
+                    .unwrap();
+                assert_eq!(response["pagination"]["column"], key);
+                if page == 0 {
+                    assert_eq!(response_histogram_total(&response, "histogram", "delta"), 4);
+                    assert_eq!(
+                        response_facet_count(&response, "facets", "SERVICE", "delta"),
+                        4
+                    );
+                }
+                let anchors = response_column_u64s(&response, key);
+                if anchors.is_empty() {
+                    break;
+                }
+                let times = response_column_u64s(&response, "timestamp");
+                found.extend(anchors.iter().copied().zip(times));
+                query["anchor"] = json!(if direction == "forward" {
+                    anchors[0]
+                } else {
+                    *anchors.last().unwrap()
+                });
+                query["data_only"] = json!(true);
+            }
+            found.sort_unstable();
+            assert_eq!(
+                found,
+                [events[0], events[1], events[2], events[4]],
+                "{direction}"
+            );
+        }
+    }
+
+    #[test]
+    fn observed_time_anchored_pages_keep_full_window_aggregates() {
+        let directory = TempDir::new().unwrap();
+        let start = 1_755_000_000_000_000u64;
+        let anchor = start + 2_000_000;
+        let events = [
+            (start + 100, start + 100),
+            (start + 1_000_001, start + 100),
+            (anchor, start + 300),
+            (start + 3_000_000, start + 200),
+            (start + 4_000_000, start + 1_000_000), // Outside the incident.
+        ];
+        for (i, (commit, observed)) in events.into_iter().enumerate() {
+            write_source_realtime_delta_journal(
+                directory.path(),
+                &format!("part{i}.journal"),
+                commit,
+                observed,
+            );
+        }
+        let function =
+            NetdataJournalFunction::systemd_journal_plugin_compatible().with_observed_time_paging();
+        let query = |mut params: Value| {
+            params["after"] = json!(start);
+            params["before"] = json!(start + 999_999);
+            params["histogram"] = json!("SERVICE");
+            params["facets"] = json!(["SERVICE"]);
+            function
+                .run_directory_request_json(directory.path(), &params)
+                .unwrap()
+        };
+        let check_analysis = |response: &Value, suffix: &str, count: u64| {
+            assert_eq!(
+                response_facet_count(response, &format!("facets{suffix}"), "SERVICE", "delta"),
+                count,
+            );
+            assert_eq!(
+                response_histogram_total(response, &format!("histogram{suffix}"), "delta"),
+                count,
+            );
+        };
+        let full = query(json!({}));
+        check_analysis(&full, "", 4);
+        let key = full["pagination"]["column"].as_str().unwrap();
+        for (direction, cursors) in [
+            ("backward", &[events[1].0, events[0].0][..]),
+            ("forward", &[events[3].0][..]),
+        ] {
+            let mut params = json!({"direction": direction, "anchor": anchor, "last": 2});
+            let response = query(params.clone());
+            assert_eq!(response_column_u64s(&response, key), cursors);
+            assert_eq!(response["items"]["matched"], json!(cursors.len()));
+            params["data_only"] = json!(true);
+            let data_only = query(params.clone());
+            assert_eq!(response_column_u64s(&data_only, key), cursors);
+            for name in [
+                "facets",
+                "histogram",
+                "items",
+                "facets_delta",
+                "histogram_delta",
+                "items_delta",
+            ] {
+                assert!(data_only.get(name).is_none(), "{name}");
+            }
+            params["delta"] = json!(true);
+            let delta = query(params);
+            assert_eq!(response_column_u64s(&delta, key), cursors);
+            check_analysis(&delta, "_delta", cursors.len() as u64);
+            check_analysis(&response, "", 4);
+        }
+        let tail = query(json!({
+            "anchor": anchor, "if_modified_since": anchor, "tail": true, "data_only": true, "delta": true
+        }));
+        check_analysis(&tail, "_delta", 1);
+        assert_eq!(response_column_u64s(&tail, key), [events[3].0]);
+        assert_eq!(tail["items_delta"]["matched"], 1);
+    }
+
+    fn check_observed_delta_page(
+        direction: &str,
+        tail: bool,
+        anchor: u64,
+        page: [u64; 2],
+        counts: [u64; 2],
+    ) {
+        let directory = TempDir::new().unwrap();
+        let start = 1_755_000_000_000_000u64;
+        let stamp = |i: u64| start + i * 50_000;
+        write_stepped_netdata_test_journal(directory.path(), "delta.journal", 601, start, 50_000);
+        let function =
+            NetdataJournalFunction::systemd_journal_plugin_compatible().with_observed_time_paging();
+        let query = |params: &Value| {
+            function
+                .run_directory_request_json(directory.path(), params)
+                .unwrap()
+        };
+        let mut params = json!({
+            "after": start + 1, "before": stamp(600), "last": 2, "direction": direction,
+            "anchor": stamp(anchor), "data_only": true, "delta": true,
+            "histogram": "SERVICE", "facets": ["SERVICE"],
+        });
+        if tail {
+            params["tail"] = json!(true);
+            params["if_modified_since"] = json!(start);
+        }
+        let response = query(&params);
+        assert_eq!(response["status"], 200);
+        assert_eq!(response["partial"], false);
+        let cursors = response_column_u64s(&response, "journal_timestamp");
+        assert_eq!(cursors, page.map(stamp));
+        assert_eq!(
+            response["items_delta"]["matched"],
+            counts.iter().sum::<u64>()
+        );
+        for (service, count) in ["even", "odd"].into_iter().zip(counts) {
+            assert_eq!(
+                response_facet_count(&response, "facets_delta", "SERVICE", service),
+                count
+            );
+            assert_eq!(
+                response_histogram_total(&response, "histogram_delta", service),
+                count
+            );
+        }
+        if tail {
+            assert_eq!(response["last_modified"], stamp(600));
+            params["anchor"] = json!(cursors[0]);
+            params["if_modified_since"] = response["last_modified"].clone();
+            assert_eq!(query(&params)["status"], 304);
+        }
+    }
+
+    #[test]
+    fn observed_time_delta_beyond_page_tail() {
+        check_observed_delta_page("backward", true, 0, [600, 599], [300, 300]);
+    }
+
+    #[test]
+    fn observed_time_delta_beyond_page_forward() {
+        check_observed_delta_page("forward", false, 101, [103, 102], [250, 249]);
+    }
+
+    #[test]
+    fn observed_time_delta_beyond_page_backward() {
+        check_observed_delta_page("backward", false, 401, [400, 399], [200, 200]);
+    }
+
+    fn write_source_realtime_delta_journal(
+        directory: &std::path::Path,
+        name: &str,
+        commit_realtime_usec: u64,
+        source_realtime_usec: u64,
+    ) {
+        std::fs::create_dir_all(directory).expect("create journal dir");
+        let path = directory.join(name);
+        let repo_file = RepoFile::from_path(&path).expect("repo file");
+        let options = JournalFileOptions::new(test_uuid(1), test_uuid(2), test_uuid(3));
+        let mut file = JournalFile::<MmapMut>::create(&repo_file, options).expect("create journal");
+        let mut writer = JournalWriter::new(&mut file, 1, test_uuid(4)).expect("writer");
+        let source = format!("_SOURCE_REALTIME_TIMESTAMP={source_realtime_usec}");
+        let payloads: [&[u8]; 4] = [
+            b"MESSAGE=source lag test".as_slice(),
+            b"SERVICE=delta".as_slice(),
+            b"PRIORITY=6".as_slice(),
+            source.as_bytes(),
+        ];
+        writer
+            .add_entry(
+                &mut file,
+                &payloads,
+                commit_realtime_usec,
+                commit_realtime_usec,
+            )
+            .expect("write entry");
+        file.sync().expect("sync journal");
+    }
+}

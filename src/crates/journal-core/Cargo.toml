@@ -1,0 +1,54 @@
+[package]
+name = "journal-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Core pure Rust systemd journal file reader and writer primitives"
+
+[lints]
+workspace = true
+
+[features]
+allocative = ["dep:allocative"]
+
+[dependencies]
+journal-common = { workspace = true }
+journal-registry = { workspace = true }
+
+# Core dependencies
+static_assertions = { workspace = true }
+thiserror = { workspace = true }
+zerocopy = { workspace = true , features = ["derive"] }
+libc = { workspace = true }
+memmap2 = { workspace = true }
+uuid = { workspace = true , features = ["v4", "rng", "serde"] }
+
+# File format dependencies
+ruzstd = { workspace = true }
+zstd = { version = "0.13", default-features = false }
+siphasher = { workspace = true }
+
+lz4_flex = { version = "0.14", default-features = false, features = ["std", "safe-decode", "checked-decode"] }
+lzma-rust2 = { workspace = true }
+
+serde = { workspace = true, features = ["derive"] }
+
+rustc-hash = { workspace = true }
+
+# Registry dependencies
+serde_json = { workspace = true }
+
+tracing = { workspace = true }
+allocative = { workspace = true, optional = true }
+
+# FSPRG dependencies
+num-bigint = { workspace = true }
+sha2 = { workspace = true }
+hmac = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading", "Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+hex = { workspace = true }
