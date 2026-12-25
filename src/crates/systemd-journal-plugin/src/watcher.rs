@@ -60,8 +60,23 @@ pub(crate) fn start(files: Arc<JournalFiles>) -> std::io::Result<WatcherHandle> 
     let have_directories_changed = Arc::clone(&handle.have_directories_changed);
     std::thread::Builder::new()
         .name("journal-files".to_string())
-        .spawn(move || Watcher::new(files, have_directories_changed, signals).run(&receiver))?;
+        .spawn(move || {
+            let _guard = ExitOnPanic;
+            Watcher::new(files, have_directories_changed, signals).run(&receiver)
+        })?;
     Ok(handle)
+}
+
+/// Without its watcher the plugin would answer from an old list of files forever. The Agent
+/// starts a plugin that exits again.
+struct ExitOnPanic;
+
+impl Drop for ExitOnPanic {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            std::process::exit(1);
+        }
+    }
 }
 
 struct Watcher {
@@ -279,6 +294,7 @@ fn read_changes(signals: SyncSender<Signal>) -> std::io::Result<inotify::Watches
     std::thread::Builder::new()
         .name("journal-changes".to_string())
         .spawn(move || {
+            let _guard = ExitOnPanic;
             let mut buffer = [0u8; 16 * 1024];
             loop {
                 let events = match inotify.read_events_blocking(&mut buffer) {
