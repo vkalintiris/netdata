@@ -1089,7 +1089,9 @@ void health_dyncfg_register_all_prototypes(void) {
     });
 
     dfe_start_read(health_globals.prototypes.dict, ap) {
-        if(ap->config.source_type != DYNCFG_SOURCE_TYPE_DYNCFG)
+        // An alert that is only in dyncfg has registered itself above. One of the files may have been saved by a user since it
+        // was loaded: then its source is dyncfg, and it is not registered yet.
+        if(ap->_internal.is_on_disk)
             health_dyncfg_register_prototype(ap);
     }
     dfe_done(ap);
