@@ -12,6 +12,8 @@ builds do not contain the driver. Without `--agent` the tests are skipped.
 
 - `test_scenarios.py` compares the trace of each directory in `scenarios/` with the stored `trace.jsonl`. If a change of
   behavior is intended, run it with `--update` and review the difference.
+- `test_stock_statuses.py` drives every stock alert through every status that it can have, with charts and values that
+  `drive.py` makes from the text of the alerts. It takes minutes; run it with `-n 6` of pytest-xdist.
 - `test_stock_alerts.py` checks that stock alerts fire and clear on charts as their collectors send them.
 
 ## How it works
@@ -43,6 +45,7 @@ Charts and alert states are written only when they change.
 
 | `r` | What it is |
 |---|---|
+| `config`, `rejected` | a rule as read from a file: the text that its hash is computed from; a rule that is not used |
 | `host`, `rules`, `rule`, `chart`, `setvar`, `silence` | the setup, in the order that the engine uses |
 | `data` | a chart before a pass: times, and per dimension the stored value, the raw value, its time |
 | `pass`, `sleep` | the engine runs; the time of its next run |

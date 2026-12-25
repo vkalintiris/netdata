@@ -2,6 +2,7 @@
 
 #include "health_internals.h"
 #include "health-alert-entry.h"
+#include "health-trace.h"
 #include "database/sqlite/sqlite_aclk_alert.h"
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -398,6 +399,7 @@ void health_prototype_hash_id(RRD_ALERT_PROTOTYPE *ap) {
     health_prototype_to_json(wb, ap, true);
     ND_UUID uuid = UUID_generate_from_hash(buffer_tostring(wb), buffer_strlen(wb));
     uuid_copy(ap->config.hash_id, uuid.uuid);
+    HEALTH_TRACE(config(ap, buffer_tostring(wb)));
 
     sql_alert_store_config(ap);
 
@@ -448,6 +450,7 @@ bool health_prototype_add(RRD_ALERT_PROTOTYPE *ap, const char **msg) {
             "HEALTH: alert '%s' rule %zu is invalid: %s. Source: %s",
             string2str(ap->config.name), rule, reason,
             string2str(t->config.source));
+        HEALTH_TRACE(rejected(t, reason));
 
         if(msg)
             *msg = reason;

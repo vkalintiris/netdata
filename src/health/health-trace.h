@@ -3,7 +3,7 @@
 #ifndef NETDATA_HEALTH_TRACE_H
 #define NETDATA_HEALTH_TRACE_H
 
-#include "health.h"
+#include "health_internals.h"
 
 // Plays a scenario against the health engine and writes down everything the engine reads and decides:
 //   netdata -c <netdata.conf> -W health-trace=DIR
@@ -22,6 +22,8 @@ int health_trace_run(void);
 // Called where the event loop would sleep. Plays the scenario until next_run; false when the scenario is over.
 bool health_trace_wait(time_t next_run);
 
+void health_trace_config(RRD_ALERT_PROTOTYPE *ap, const char *hashed_text);
+void health_trace_rejected(RRD_ALERT_PROTOTYPE *ap, const char *reason);
 void health_trace_pass(time_t now, bool resumed);
 void health_trace_lookup(RRDCALC *rc, int code, bool is_null);
 void health_trace_variable(RRDCALC *rc, STRING *name, bool found, NETDATA_DOUBLE value, const char *source, RRDSET *st);

@@ -164,24 +164,47 @@ static int64_t chart_number(RRDSET *st) {
 // ----------------------------------------------------------------------------
 // what the engine reads
 
-static int out_label_cb(const char *name, const char *value, RRDLABEL_SRC ls __maybe_unused, void *data) {
-    bool *first = data;
-    if(!*first)
-        buffer_putc(trace.wb, ',');
-    *first = false;
+struct label_list {
+    size_t used, size;
+    struct label { const char *name, *value; } *label;
+};
 
-    out_text_value(name);
-    buffer_putc(trace.wb, ':');
-    out_text_value(value);
+static int collect_label_cb(const char *name, const char *value, RRDLABEL_SRC ls __maybe_unused, void *data) {
+    struct label_list *list = data;
+    if(list->used == list->size) {
+        list->size = list->size ? list->size * 2 : 16;
+        list->label = reallocz(list->label, list->size * sizeof(*list->label));
+    }
+    list->label[list->used++] = (struct label){ strdupz(name), strdupz(value) };
     return 1;
 }
 
+static int compare_labels(const void *a, const void *b) {
+    const struct label *la = a, *lb = b;
+    int by_name = strcmp(la->name, lb->name);
+    return by_name ? by_name : strcmp(la->value, lb->value);
+}
+
+// Sorted: the order of the labels in memory changes from run to run, and the engine does not depend on it.
 static void out_labels(RRDLABELS *labels) {
+    struct label_list list = { 0 };
+    rrdlabels_walkthrough_read(labels, collect_label_cb, &list);
+    if(list.used)
+        qsort(list.label, list.used, sizeof(*list.label), compare_labels);
+
     out_key("labels");
     buffer_putc(trace.wb, '{');
-    bool first = true;
-    rrdlabels_walkthrough_read(labels, out_label_cb, &first);
+    for(size_t i = 0; i < list.used; i++) {
+        if(i)
+            buffer_putc(trace.wb, ',');
+        out_text_value(list.label[i].name);
+        buffer_putc(trace.wb, ':');
+        out_text_value(list.label[i].value);
+        freez((void *)list.label[i].name);
+        freez((void *)list.label[i].value);
+    }
     buffer_putc(trace.wb, '}');
+    freez(list.label);
 }
 
 static void write_host(void) {
@@ -214,6 +237,24 @@ static void write_chart(size_t c) {
         buffer_putc(trace.wb, ']');
     }
     buffer_putc(trace.wb, ']');
+    out_end();
+}
+
+// a rule as it was read from a file, before the defaults are filled in: the text that its hash is computed from
+void health_trace_config(RRD_ALERT_PROTOTYPE *ap, const char *hashed_text) {
+    char hash[UUID_STR_LEN];
+    uuid_unparse_lower(ap->config.hash_id, hash);
+
+    out_begin("config");
+    out_text("hash", hash);
+    out_text("text", hashed_text);
+    out_end();
+}
+
+void health_trace_rejected(RRD_ALERT_PROTOTYPE *ap, const char *reason) {
+    out_begin("rejected");
+    out_text("name", string2str(ap->config.name));
+    out_text("why", reason);
     out_end();
 }
 
