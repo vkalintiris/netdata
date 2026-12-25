@@ -4,9 +4,11 @@
 //! A static library of Rust contains the standard library, so a program can link only one. Each crate that the Agent's C
 //! code calls is a dependency here. It exports its functions itself, and its build script makes its C header.
 
-// Each of these crates catches a panic before it returns to C.
+// A panic never reaches C. That of a PromQL query ends only the query; that of the alert engine stops the Agent.
 #[cfg(panic = "abort")]
-compile_error!("The Agent's Rust library requires panic=unwind, so that a panic does not reach C");
+compile_error!(
+    "The Agent's Rust library requires panic=unwind, so that the panic of a query ends only the query"
+);
 
 // The name brings each crate, with its exported functions, into the library.
 use netdata_health as _;

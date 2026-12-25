@@ -2,10 +2,9 @@
 //! The engines of the hosts, and the rules and silencers that all of them share.
 
 use std::ffi::c_void;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
-use netdata_health_engine::engine::{Engine, Rules, Status};
+use netdata_health_engine::engine::{Engine, Pass, Rules, Status};
 use netdata_health_engine::expression::Expression;
 use netdata_health_engine::pattern::Pattern;
 use netdata_health_engine::rule::{Delay, Repeat, Rule};
@@ -39,38 +38,23 @@ impl Drop for Prototype {
 static RULES: LazyLock<Mutex<Arc<RuleSet>>> = LazyLock::new(Mutex::default);
 static SILENCERS: LazyLock<Mutex<Arc<Silencers>>> = LazyLock::new(Mutex::default);
 
-/// After a panic the value is what the panic left, which is still valid for Rust.
+/// No lock is ever poisoned: a panic stops the Agent.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Runs `operation`, whose panic must not unwind into C. A panic gives nothing.
-fn contain<T>(operation: impl FnOnce() -> T) -> Option<T> {
-    let mut payload = match catch_unwind(AssertUnwindSafe(operation)) {
-        Ok(value) => return Some(value),
-        Err(payload) => payload,
-    };
-    // The drop of what a panic carries may panic again.
-    while let Err(next) = catch_unwind(AssertUnwindSafe(|| drop(payload))) {
-        payload = next;
-    }
-    None
 }
 
 /// # Safety
 /// As `netdata_health_set_rules`.
 pub(crate) unsafe fn set_rules(rules: &[c::Rule], enabled_alerts: &[u8]) {
-    contain(|| {
-        let mut prototypes = Vec::with_capacity(rules.len());
-        prototypes.extend(rules.iter().map(|rule| Prototype(rule.prototype)));
-        // SAFETY: the caller promises that the texts are valid.
-        let read = rules.iter().map(|rule| unsafe { (read(rule), rule.hash) });
-        let rules = Rules::new(read, &Pattern::new(enabled_alerts));
-        let new = Arc::new(RuleSet { rules, prototypes });
-        let old = std::mem::replace(&mut *lock(&RULES), new);
-        // not under the lock: it may free all of them
-        drop(old);
-    });
+    let mut prototypes = Vec::with_capacity(rules.len());
+    prototypes.extend(rules.iter().map(|rule| Prototype(rule.prototype)));
+    // SAFETY: the caller promises that the texts are valid.
+    let read = rules.iter().map(|rule| unsafe { (read(rule), rule.hash) });
+    let rules = Rules::new(read, &Pattern::new(enabled_alerts));
+    let new = Arc::new(RuleSet { rules, prototypes });
+    let old = std::mem::replace(&mut *lock(&RULES), new);
+    // not under the lock: it may free all of them
+    drop(old);
 }
 
 /// # Safety
@@ -111,32 +95,30 @@ unsafe fn read(rule: &c::Rule) -> Rule {
 /// # Safety
 /// As `netdata_health_set_silencers`.
 pub(crate) unsafe fn set_silencers(silence: c::Silence, all: bool, selectors: &[c::Selector]) {
-    contain(|| {
-        let pattern = |text: c::Bytes| {
-            if text.data.is_null() {
-                Pattern::default()
-            } else {
-                // SAFETY: the caller promises that the texts are valid.
-                Pattern::new(unsafe { text.get() })
-            }
-        };
-        let selector = |selector: &c::Selector| Selector {
-            alerts: pattern(selector.alerts),
-            charts: pattern(selector.charts),
-            contexts: pattern(selector.contexts),
-            hosts: pattern(selector.hosts),
-        };
-        let silencers = Silencers {
-            all,
-            kind: match silence {
-                c::Silence::None => Silence::None,
-                c::Silence::Notifications => Silence::Notifications,
-                c::Silence::Alerts => Silence::Alerts,
-            },
-            selectors: selectors.iter().map(selector).collect(),
-        };
-        *lock(&SILENCERS) = Arc::new(silencers);
-    });
+    let pattern = |text: c::Bytes| {
+        if text.data.is_null() {
+            Pattern::default()
+        } else {
+            // SAFETY: the caller promises that the texts are valid.
+            Pattern::new(unsafe { text.get() })
+        }
+    };
+    let selector = |selector: &c::Selector| Selector {
+        alerts: pattern(selector.alerts),
+        charts: pattern(selector.charts),
+        contexts: pattern(selector.contexts),
+        hosts: pattern(selector.hosts),
+    };
+    let silencers = Silencers {
+        all,
+        kind: match silence {
+            c::Silence::None => Silence::None,
+            c::Silence::Notifications => Silence::Notifications,
+            c::Silence::Alerts => Silence::Alerts,
+        },
+        selectors: selectors.iter().map(selector).collect(),
+    };
+    *lock(&SILENCERS) = Arc::new(silencers);
 }
 
 /// The engine of a host.
@@ -157,7 +139,7 @@ impl Host {
     }
 
     pub(crate) fn restore(&self, alert: u32, entry: u32, due: i64) {
-        contain(|| lock(&self.0).engine.restore(alert, entry, due));
+        lock(&self.0).engine.restore(alert, entry, due);
     }
 
     pub(crate) unsafe fn attach(&self, host: *mut c::RRDHOST, chart: *mut c::RRDSET, name: &[u8]) {
@@ -165,7 +147,7 @@ impl Host {
         let mut agent = unsafe { Agent::new(host) };
         let name = (!name.is_empty()).then_some(name);
         // the rules may be replaced at any time: then the alerts of the new ones are missing
-        contain(|| while !self.attach_from(&mut agent, chart, name) {});
+        while !self.attach_from(&mut agent, chart, name) {}
     }
 
     /// `false` if the rules were replaced meanwhile.
@@ -196,26 +178,22 @@ impl Host {
     pub(crate) unsafe fn detach_chart(&self, host: *mut c::RRDHOST, chart: *mut c::RRDSET) {
         // SAFETY: the caller promises that the host is valid.
         let mut agent = unsafe { Agent::new(host) };
-        contain(|| {
-            let mut state = lock(&self.0);
-            state.engine.detach_chart(chart_id(chart), &mut agent);
-        });
+        let mut state = lock(&self.0);
+        state.engine.detach_chart(chart_id(chart), &mut agent);
     }
 
     pub(crate) unsafe fn detach_name(&self, host: *mut c::RRDHOST, name: &[u8]) {
         // SAFETY: the caller promises that the host is valid.
         let mut agent = unsafe { Agent::new(host) };
-        contain(|| lock(&self.0).engine.detach_name(name, &mut agent));
+        lock(&self.0).engine.detach_name(name, &mut agent);
     }
 
     pub(crate) unsafe fn detach_all(&self, host: *mut c::RRDHOST, close: bool) {
         // SAFETY: the caller promises that the host is valid.
         let mut agent = unsafe { Agent::new(host) };
-        contain(|| {
-            let mut state = lock(&self.0);
-            state.is_open &= !close;
-            state.engine.detach_all(&mut agent);
-        });
+        let mut state = lock(&self.0);
+        state.is_open &= !close;
+        state.engine.detach_all(&mut agent);
     }
 
     pub(crate) unsafe fn pass(
@@ -226,30 +204,30 @@ impl Host {
     ) -> c::Outcome {
         // SAFETY: the caller promises that the host is valid.
         let mut agent = unsafe { Agent::in_pass(host, scratch) };
-        let evaluated = contain(|| {
-            let silencers = lock(&SILENCERS).clone();
-            let mut state = lock(&self.0);
-            state.engine.silencers = silencers;
-            let pass = state.engine.run(now, &mut agent)?;
-            // Under the lock: otherwise another thread could replace an entry, and free it, before it is kept.
-            agent.keep(&pass.entries().collect::<Vec<u32>>());
-            let mut outcome = count(&state.engine);
-            outcome.next = pass.next.unwrap_or(0);
-            Some((pass, outcome))
-        });
+        let evaluated = self.evaluate(now, &mut agent);
         agent.save();
 
         let mut outcome = c::Outcome::default();
-        if let Some((pass, evaluated)) = evaluated.flatten() {
+        if let Some((pass, evaluated)) = evaluated {
             outcome = evaluated;
-            contain(|| {
-                if !pass.notify(&mut Letters(&agent)) {
-                    lock(&self.0).engine.keep(&pass);
-                }
-            });
+            if !pass.notify(&mut Letters(&agent)) {
+                lock(&self.0).engine.keep(&pass);
+            }
         }
         agent.end_pass();
         outcome
+    }
+
+    fn evaluate(&self, now: i64, agent: &mut Agent) -> Option<(Pass, c::Outcome)> {
+        let silencers = lock(&SILENCERS).clone();
+        let mut state = lock(&self.0);
+        state.engine.silencers = silencers;
+        let pass = state.engine.run(now, agent)?;
+        // Under the lock: otherwise another thread could replace an entry, and free it, before it is kept.
+        agent.keep(&pass.entries().collect::<Vec<u32>>());
+        let mut outcome = count(&state.engine);
+        outcome.next = pass.next.unwrap_or(0);
+        Some((pass, outcome))
     }
 }
 

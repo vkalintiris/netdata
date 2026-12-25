@@ -12,7 +12,8 @@
 //!   inside. The pointer of `Bytes` may be null when the length is 0.
 //! - A chart that has alerts stays valid while the engine is locked: before it is freed, its alerts are detached.
 //! - A status has the number that it has in `RRDCALC_STATUS`. Times are seconds since 1970, 0 for never.
-//! - A panic does not leave Rust: the call ends early, and the next ones go on with what the engine has.
+//! - A panic stops the Agent, with a stack trace in its log: an engine that lost count of its alerts would use freed charts. No
+//!   function here lets a panic out, as `extern "C"` functions of Rust never do.
 use crate::entry;
 use std::ffi::{c_char, c_void};
 

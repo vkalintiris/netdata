@@ -129,10 +129,12 @@ impl Engine {
         for place in 0..self.alerts.len() {
             self.delete(place, node);
         }
-        self.alerts.clear();
+        // not `clear`: a node that does not come back would keep the memory
+        self.alerts = Vec::new();
         self.holes = 0;
-        self.of_chart.clear();
-        self.of_name.clear();
+        self.of_chart = HashMap::new();
+        self.of_name = HashMap::new();
+        self.workspace = Workspace::default();
     }
 
     /// The labels or the name of the chart changed, or it does not exist any more: the node is not asked for it again.

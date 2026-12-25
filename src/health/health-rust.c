@@ -155,6 +155,10 @@ void health_rust_restore(RRDHOST *host) {
     if(!health_rust_is_used())
         return;
 
+    // the lock of the engine is not taken under the lock of the log
+    struct { uint32_t alert, entry; time_t due; } *left = NULL;
+    size_t used = 0, size = 0;
+
     rw_spinlock_read_lock(&host->health_log.spinlock);
 
     // the newest is the first, and its prev is the oldest
@@ -162,11 +166,23 @@ void health_rust_restore(RRDHOST *host) {
     for(ALARM_ENTRY *ae = newest ? newest->prev : NULL; ae; ae = ae == newest ? NULL : ae->prev) {
         // the others are marked UPDATED before the first pass
         if(ae->new_status == RRDCALC_STATUS_REMOVED &&
-           !atomic_flags_check(&ae->flags, HEALTH_ENTRY_FLAG_PROCESSED | HEALTH_ENTRY_FLAG_UPDATED))
-            netdata_health_restore(host->health_engine, ae->alarm_id, ae->unique_id, ae->delay_up_to_timestamp);
+           !atomic_flags_check(&ae->flags, HEALTH_ENTRY_FLAG_PROCESSED | HEALTH_ENTRY_FLAG_UPDATED)) {
+            if(used == size) {
+                size = size ? size * 2 : 16;
+                left = reallocz(left, size * sizeof(*left));
+            }
+            left[used].alert = ae->alarm_id;
+            left[used].entry = ae->unique_id;
+            left[used++].due = ae->delay_up_to_timestamp;
+        }
     }
 
     rw_spinlock_read_unlock(&host->health_log.spinlock);
+
+    for(size_t i = 0; i < used; i++)
+        netdata_health_restore(host->health_engine, left[i].alert, left[i].entry, left[i].due);
+
+    freez(left);
 }
 
 void health_rust_attach(RRDSET *st, STRING *name) {
@@ -248,20 +264,17 @@ size_t nd_health_common_labels(RRDSET *a, RRDSET *b) {
 }
 
 void nd_health_chart_texts(RRDSET *chart, netdata_health_chart_texts_visitor_t visit, void *context) {
-    // another thread may rename the chart meanwhile
-    STRING *id = string_dup(chart->id);
-    STRING *name = string_dup(chart->name);
-    STRING *chart_context = string_dup(chart->context);
-    STRING *family = string_dup(chart->family);
+    STRING *name = rrdset_text_dup(chart, &chart->name);
+    STRING *chart_context = rrdset_text_dup(chart, &chart->context);
+    STRING *family = rrdset_text_dup(chart, &chart->family);
 
     visit(context, &(netdata_health_chart_texts_t){
-        .id = bytes_of_string(id),
+        .id = bytes_of_string(chart->id), // never changes
         .name = bytes_of_string(name),
         .context = bytes_of_string(chart_context),
         .family = bytes_of_string(family),
     });
 
-    string_freez(id);
     string_freez(name);
     string_freez(chart_context);
     string_freez(family);
