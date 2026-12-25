@@ -300,7 +300,6 @@ pub struct ExplorerProgress {
 }
 
 pub struct ExplorerControl<'a> {
-    pub(crate) observed_window: Option<(Option<u64>, Option<u64>)>,
     deadline: Option<Instant>,
     cancellation: Option<&'a dyn Fn() -> bool>,
     progress: Option<&'a mut dyn FnMut(ExplorerProgress)>,
@@ -318,7 +317,6 @@ impl<'a> ExplorerControl<'a> {
     pub fn new() -> Self {
         let now = Instant::now();
         Self {
-            observed_window: None,
             deadline: None,
             cancellation: None,
             progress: None,
@@ -1586,18 +1584,11 @@ impl FileReader {
         scan: &RowScan,
         commit_realtime: u64,
         stats: &mut ExplorerStats,
-        control: Option<&mut ExplorerControl<'_>>,
     ) -> Option<u64> {
         let effective_realtime = effective_realtime_from_scan(scan.timestamp, commit_realtime);
         record_source_realtime_delta(stats, scan.timestamp, commit_realtime);
-        let in_window = match control.and_then(|c| c.observed_window) {
-            Some((after, before)) => {
-                after.is_none_or(|v| effective_realtime >= v)
-                    && before.is_none_or(|v| effective_realtime <= v)
-            }
-            None => timestamp_in_range(query, effective_realtime),
-        };
-        (in_window && !row_rejected_by_fts(query, scan)).then_some(effective_realtime)
+        (timestamp_in_range(query, effective_realtime) && !row_rejected_by_fts(query, scan))
+            .then_some(effective_realtime)
     }
 
     fn push_explorer_row_if_wanted(
@@ -1626,7 +1617,7 @@ impl FileReader {
         scanned: MainScannedRow<'_>,
         control: Option<&mut ExplorerControl<'_>>,
     ) -> Result<bool> {
-        let page_time = scanned.page_time(control.as_deref());
+        let page_time = scanned.effective_realtime;
         if query.debug_collect_column_fields_by_row_traversal {
             result.column_fields.extend(scanned.scan.column_fields);
         }
@@ -1777,7 +1768,7 @@ impl FileReader {
         scanned: MainScannedRow<'_>,
         control: Option<&mut ExplorerControl<'_>>,
     ) -> Result<bool> {
-        let page_time = scanned.page_time(control.as_deref());
+        let page_time = scanned.effective_realtime;
         if query.debug_collect_column_fields_by_row_traversal {
             result.column_fields.extend(scanned.scan.column_fields);
         }
@@ -1846,7 +1837,6 @@ impl FileReader {
                 &scan,
                 frame.commit_realtime,
                 &mut result.stats,
-                control.as_deref_mut(),
             ) else {
                 continue;
             };
@@ -1926,7 +1916,6 @@ impl FileReader {
                 &scan,
                 frame.commit_realtime,
                 &mut result.stats,
-                control.as_deref_mut(),
             ) else {
                 continue;
             };
@@ -1991,14 +1980,8 @@ impl FileReader {
             } else {
                 self.scan_current_row(query, accumulator, row_id, ScanApply::Immediate, stats)?
             };
-            if Self::accepted_effective_realtime(
-                query,
-                &scan,
-                frame.commit_realtime,
-                stats,
-                control.as_deref_mut(),
-            )
-            .is_none()
+            if Self::accepted_effective_realtime(query, &scan, frame.commit_realtime, stats)
+                .is_none()
             {
                 continue;
             }
@@ -2174,15 +2157,6 @@ struct MainScannedRow<'a> {
     effective_realtime: u64,
     scan: RowScan,
     deferred_values: &'a [usize],
-}
-impl MainScannedRow<'_> {
-    fn page_time(&self, control: Option<&ExplorerControl<'_>>) -> u64 {
-        if control.is_some_and(|c| c.observed_window.is_some()) {
-            self.commit_realtime
-        } else {
-            self.effective_realtime
-        }
-    }
 }
 
 struct RowScanState {

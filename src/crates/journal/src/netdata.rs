@@ -269,7 +269,6 @@ impl NetdataFunctionProfile for SystemdJournalPluginProfile {
 
 #[derive(Debug, Clone)]
 pub struct NetdataJournalFunction<P = SystemdJournalProfile> {
-    observed_time_paging: bool,
     config: NetdataFunctionConfig,
     profile: P,
 }
@@ -342,7 +341,6 @@ impl Default for NetdataFunctionRunOptions<'_> {
 impl NetdataJournalFunction<SystemdJournalProfile> {
     pub fn systemd_journal() -> Self {
         Self {
-            observed_time_paging: false,
             config: NetdataFunctionConfig::systemd_journal(),
             profile: SystemdJournalProfile,
         }
@@ -352,7 +350,6 @@ impl NetdataJournalFunction<SystemdJournalProfile> {
 impl NetdataJournalFunction<SystemdJournalPluginProfile> {
     pub fn systemd_journal_plugin_compatible() -> Self {
         Self {
-            observed_time_paging: false,
             config: NetdataFunctionConfig::systemd_journal(),
             profile: SystemdJournalPluginProfile,
         }
@@ -370,17 +367,7 @@ where
         if config.source_selector_help.is_empty() {
             config.source_selector_help = DEFAULT_SOURCE_SELECTOR_HELP.to_string();
         }
-        Self {
-            config,
-            profile,
-            observed_time_paging: false,
-        }
-    }
-
-    /// Select by observed time and page by unique journal time in one Log chain.
-    pub fn with_observed_time_paging(mut self) -> Self {
-        self.observed_time_paging = true;
-        self
+        Self { config, profile }
     }
 
     pub fn run_directory_request_json(&self, directory: &Path, request: &Value) -> Result<Value> {
@@ -397,7 +384,7 @@ where
         request: &Value,
         mut options: NetdataFunctionRunOptions<'_>,
     ) -> Result<Value> {
-        let request = NetdataRequest::parse_mode(request, &self.config, self.observed_time_paging)?;
+        let request = NetdataRequest::parse(request, &self.config)?;
         let collection = collect_journal_files(directory)?;
         let paths = collection.files;
         if request.info {
@@ -592,10 +579,6 @@ where
             emit_explorer_progress(options, combined, explorer_progress, progress);
         };
         let mut control = ExplorerControl::new();
-        if request.observed_time_paging {
-            control.observed_window =
-                Some((request.after_realtime_usec, request.before_realtime_usec));
-        }
         control.set_deadline(deadline);
         control.set_cancellation_callback(cancellation_callback);
         control.set_progress_interval(progress_interval);
@@ -639,7 +622,7 @@ where
             "pagination": {
                 "enabled": true,
                 "key": "anchor",
-                "column": pagination_column(self.observed_time_paging),
+                "column": "timestamp",
                 "units": "timestamp_usec",
             },
             "status": 200,
@@ -793,9 +776,6 @@ where
         column_fields: &BTreeSet<String>,
     ) -> Columns {
         let mut order = vec!["timestamp".to_string(), "rowOptions".to_string()];
-        if self.observed_time_paging {
-            push_unique(&mut order, pagination_column(true));
-        }
         push_unique_many(&mut order, &self.config.default_view_keys);
         push_unique_many(&mut order, &string_fields(reportable_facet_fields));
         if let Some(histogram) = &request.histogram {
@@ -820,15 +800,7 @@ where
 
         let mut map = Map::new();
         for (index, key) in order.iter().enumerate() {
-            let mut metadata = column_metadata(key, index);
-            if self.observed_time_paging && (key == "timestamp" || key == pagination_column(true)) {
-                let cursor = key == pagination_column(true);
-                metadata["unique_key"] = Value::from(cursor);
-                if cursor {
-                    metadata["type"] = Value::from("integer");
-                }
-            }
-            map.insert(key.clone(), metadata);
+            map.insert(key.clone(), column_metadata(key, index));
         }
         Columns { order, map }
     }
@@ -850,17 +822,6 @@ where
                 let mut row = Vec::with_capacity(column_order.len());
                 for column in column_order {
                     let value = match column.as_str() {
-                        "timestamp" if self.observed_time_paging => {
-                            let source = first_value(&fields, "_SOURCE_REALTIME_TIMESTAMP")
-                                .and_then(crate::explorer::parse_source_realtime);
-                            Value::from(crate::explorer::effective_realtime_from_scan(
-                                source,
-                                located.row.realtime_usec,
-                            ))
-                        }
-                        "journal_timestamp" if self.observed_time_paging => {
-                            Value::from(located.row.realtime_usec)
-                        }
                         "timestamp" => Value::from(located.row.realtime_usec),
                         "rowOptions" => self.profile.row_options(&fields),
                         field => first_value(&fields, field)
@@ -1423,7 +1384,6 @@ fn now_unix_seconds() -> u64 {
 
 #[derive(Debug, Clone)]
 struct NetdataRequest {
-    observed_time_paging: bool,
     info: bool,
     echo: Value,
     after_realtime_usec: Option<u64>,
@@ -1447,15 +1407,7 @@ struct NetdataRequest {
 }
 
 impl NetdataRequest {
-    #[cfg(test)]
     fn parse(value: &Value, config: &NetdataFunctionConfig) -> Result<Self> {
-        Self::parse_mode(value, config, false)
-    }
-    fn parse_mode(
-        value: &Value,
-        config: &NetdataFunctionConfig,
-        observed_time_paging: bool,
-    ) -> Result<Self> {
         let object = value.as_object().ok_or_else(|| {
             SdkError::InvalidPath("Netdata function request must be a JSON object".to_string())
         })?;
@@ -1464,7 +1416,7 @@ impl NetdataRequest {
         let after = get_i64(object, "after");
         let before = get_i64(object, "before");
         let (after_realtime_usec, before_realtime_usec) =
-            request_time_window(now_seconds, after, before, observed_time_paging);
+            normalize_time_window(now_seconds, after, before);
         let direction = request_direction(object);
         let if_modified_since_usec = get_u64(object, "if_modified_since").unwrap_or_default();
         let data_only = get_bool(object, "data_only").unwrap_or(false);
@@ -1477,7 +1429,6 @@ impl NetdataRequest {
             direction,
             after_realtime_usec,
             before_realtime_usec,
-            observed_time_paging,
         );
         let requested_limit = request_limit(object);
         let limit = requested_limit.max(2);
@@ -1511,14 +1462,9 @@ impl NetdataRequest {
             histogram: requested_histogram.as_deref(),
             query: requested_query.as_deref(),
         };
-        let mut echo = normalized_request_echo(&echo_input);
-        if observed_time_paging {
-            echo["after_usec"] = json!(after_realtime_usec);
-            echo["before_usec"] = json!(before_realtime_usec);
-        }
+        let echo = normalized_request_echo(&echo_input);
 
         Ok(Self {
-            observed_time_paging,
             info,
             echo,
             after_realtime_usec,
@@ -1592,8 +1538,7 @@ impl NetdataRequest {
         } else {
             self.anchor
         };
-        let sampling = (!self.observed_time_paging
-            && analysis_enabled
+        let sampling = (analysis_enabled
             && self.sampling != 0
             && matched_files != 0
             && after_realtime_usec.is_some()
@@ -1642,43 +1587,6 @@ impl NetdataRequest {
                 file_entries: messages_in_file,
             }
         });
-        let (after_realtime_usec, before_realtime_usec, anchor, slack) =
-            if self.observed_time_paging {
-                // Effective observation time cannot exceed commit time. A delayed
-                // commit can match even when the file begins after the incident.
-                if !self.data_only {
-                    // Full analysis scans the incident; the anchor only limits
-                    // returned rows. Explorer's backward row anchor is inclusive.
-                    let anchor = match (self.direction, self.anchor) {
-                        (Direction::Backward, ExplorerAnchor::Realtime(cursor)) => {
-                            ExplorerAnchor::Realtime(cursor.saturating_sub(1))
-                        }
-                        (_, anchor) => anchor,
-                    };
-                    (self.after_realtime_usec, None, anchor, 0)
-                } else if tail_anchor || self.direction == Direction::Forward {
-                    (
-                        tail_after_realtime_bound(self.after_realtime_usec, self.anchor),
-                        None,
-                        ExplorerAnchor::Auto,
-                        0,
-                    )
-                } else {
-                    (
-                        self.after_realtime_usec,
-                        before_realtime_bound_excluding_anchor(None, self.anchor),
-                        ExplorerAnchor::Auto,
-                        0,
-                    )
-                }
-            } else {
-                (
-                    after_realtime_usec,
-                    before_realtime_usec,
-                    anchor,
-                    normalize_journal_vs_realtime_delta_usec(realtime_slack_usec),
-                )
-            };
         ExplorerQuery {
             after_realtime_usec,
             before_realtime_usec,
@@ -1705,7 +1613,7 @@ impl NetdataRequest {
             field_mode: ExplorerFieldMode::FirstValue,
             exclude_facet_field_filters: self.distinct_filter_fields() > 1,
             use_source_realtime: true,
-            realtime_slack_usec: slack,
+            realtime_slack_usec: normalize_journal_vs_realtime_delta_usec(realtime_slack_usec),
             stop_when_rows_full: self.data_only && !tail_anchor,
             stop_when_rows_full_check_every: DATA_ONLY_CHECK_EVERY_ROWS,
             sampling,
@@ -2548,14 +2456,6 @@ struct QueryResponseArtifacts {
     items: Value,
 }
 
-fn pagination_column(observed_time_paging: bool) -> &'static str {
-    if observed_time_paging {
-        "journal_timestamp"
-    } else {
-        "timestamp"
-    }
-}
-
 fn base_query_response(
     request: &NetdataRequest,
     combined: &CombinedResult,
@@ -2577,7 +2477,7 @@ fn base_query_response(
         "pagination": {
             "enabled": true,
             "key": "anchor",
-            "column": pagination_column(request.observed_time_paging),
+            "column": "timestamp",
             "units": "timestamp_usec",
         },
         "columns": &artifacts.columns.map,
@@ -2877,8 +2777,7 @@ fn delta_scan_can_stop(
     let mut page_window = page_window.borrow_mut();
     page_window.observe(realtime_usec);
     // Exact delta aggregates include matches beyond the retained rows.
-    !request.observed_time_paging
-        && request.data_only
+    request.data_only
         && request.delta
         && rows_matched % DATA_ONLY_CHECK_EVERY_ROWS == 0
         && page_window.can_stop_delta_file(realtime_usec, realtime_delta_usec)
@@ -3076,10 +2975,9 @@ fn journal_file_order_may_overlap_request(
     {
         return false;
     }
-    if !request.observed_time_paging
-        && request
-            .before_realtime_usec
-            .is_some_and(|before| first > before)
+    if request
+        .before_realtime_usec
+        .is_some_and(|before| first > before)
     {
         return false;
     }
@@ -3645,19 +3543,15 @@ fn request_anchor_and_direction(
     direction: Direction,
     after_realtime_usec: Option<u64>,
     before_realtime_usec: Option<u64>,
-    observed_time_paging: bool,
 ) -> (ExplorerAnchor, Direction) {
     let anchor = match get_u64(object, "anchor") {
         None | Some(0) => ExplorerAnchor::Auto,
-        Some(cursor) if observed_time_paging => ExplorerAnchor::Realtime(cursor),
         Some(value) => ExplorerAnchor::Realtime(normalize_timestamp_to_usec(value)),
     };
     if tail && matches!(anchor, ExplorerAnchor::Realtime(_)) {
         return (anchor, Direction::Backward);
     }
-    if !observed_time_paging
-        && anchor_outside_window(anchor, after_realtime_usec, before_realtime_usec)
-    {
+    if anchor_outside_window(anchor, after_realtime_usec, before_realtime_usec) {
         (ExplorerAnchor::Auto, Direction::Backward)
     } else {
         (anchor, direction)
@@ -3730,47 +3624,6 @@ fn get_u64(object: &Map<String, Value>, key: &str) -> Option<u64> {
 
 fn get_str<'a>(object: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
     object.get(key).and_then(Value::as_str)
-}
-
-fn request_time_window(
-    now_seconds: i64,
-    after: Option<i64>,
-    before: Option<i64>,
-    observed_time_paging: bool,
-) -> (Option<u64>, Option<u64>) {
-    if observed_time_paging {
-        match (after.unwrap_or(0), before.unwrap_or(0)) {
-            (a, b) if a > API_RELATIVE_TIME_MAX_SECONDS && b > API_RELATIVE_TIME_MAX_SECONDS => {
-                let (a, b) = (a as u64, b as u64);
-                let lower = normalize_timestamp_to_usec(a);
-                let upper = normalize_timestamp_to_usec_with_rounding(b, true);
-                if lower <= upper {
-                    return (Some(lower), Some(upper));
-                }
-                return (
-                    Some(normalize_timestamp_to_usec(b)),
-                    Some(normalize_timestamp_to_usec_with_rounding(a, true)),
-                );
-            }
-            (a, 0) if a >= MIN_MICROSECOND_TIMESTAMP => {
-                return (
-                    Some(a as u64),
-                    Some(normalize_timestamp_to_usec_with_rounding(
-                        now_seconds as u64,
-                        true,
-                    )),
-                );
-            }
-            (0, b) if b >= MIN_MICROSECOND_TIMESTAMP => {
-                let upper = b as u64;
-                // Both ends are inclusive, so a 600-second window spans 599,999,999 microseconds.
-                let lower = upper - NETDATA_MISSING_AFTER_RELATIVE_SECONDS as u64 * 1_000_000 + 1;
-                return (Some(lower), Some(upper));
-            }
-            _ => {}
-        }
-    }
-    normalize_time_window(now_seconds, after, before)
 }
 
 fn normalize_time_window(
@@ -6998,304 +6851,6 @@ mod tests {
                 payloads: Vec::new(),
             },
         }
-    }
-
-    #[test]
-    fn observed_time_one_sided_microseconds() {
-        let directory = TempDir::new().unwrap();
-        let cutoff = 1_720_000_000_500_000u64;
-        let earliest = cutoff - 600_000_000 + 1; // First included microsecond when after is omitted.
-        let future = (unix_now_seconds() as u64 + 86400) * 1_000_000;
-        for (i, observed) in [
-            earliest - 1,
-            earliest,
-            cutoff - 1,
-            cutoff,
-            cutoff + 1,
-            future,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            write_source_realtime_delta_journal(
-                directory.path(),
-                &format!("part{i}.journal"),
-                observed + 10,
-                observed,
-            );
-        }
-        let function =
-            NetdataJournalFunction::systemd_journal_plugin_compatible().with_observed_time_paging();
-        let after_rows = [cutoff + 1, cutoff];
-        let before_rows = [cutoff, cutoff - 1, earliest];
-        for (request, want) in [
-            (json!({"after": cutoff}), &after_rows[..]),
-            (json!({"after": cutoff, "before": 0}), &after_rows[..]),
-            (json!({"before": cutoff}), &before_rows[..]),
-            (json!({"after": 0, "before": cutoff}), &before_rows[..]),
-        ] {
-            let response = function
-                .run_directory_request_json(directory.path(), &request)
-                .unwrap();
-            assert_eq!(
-                response_column_u64s(&response, "timestamp"),
-                want,
-                "{request}"
-            );
-        }
-    }
-
-    #[test]
-    fn observed_time_cursor_below_bound_threshold() {
-        let directory = TempDir::new().unwrap();
-        let end = 1_000_000_000_000u64;
-        write_named_netdata_test_journal(directory.path(), "early.journal", 4, end - 3);
-        let function =
-            NetdataJournalFunction::systemd_journal_plugin_compatible().with_observed_time_paging();
-        let older = &[end - 2, end - 3][..];
-        let newer = &[end, end - 1][..];
-        for (direction, anchor_index, pages) in [
-            ("backward", 1, [newer, older, &[][..]]),
-            ("forward", 0, [older, newer, &[][..]]),
-        ] {
-            let mut request = json!({"before": end, "last": 2, "direction": direction});
-            for want in pages {
-                let response = function
-                    .run_directory_request_json(directory.path(), &request)
-                    .unwrap();
-                let key = response["pagination"]["column"].as_str().unwrap();
-                let cursors = response_column_u64s(&response, key);
-                assert_eq!(cursors, want, "{request}");
-                if !cursors.is_empty() {
-                    request["anchor"] = json!(cursors[anchor_index]);
-                    request["data_only"] = json!(true);
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn observed_time_window_and_bidirectional_paging_across_files() {
-        let directory = TempDir::new().unwrap();
-        let second = 1_755_000_000u64;
-        let end = (second + 1) * 1_000_000 - 1;
-        let events = [
-            (end - 1, end - 1),
-            (end, end),
-            (end + 1, end),
-            (end + 2, end + 1),
-            (end + 240_000_000, end),
-        ];
-        for (i, (commit, source)) in events.into_iter().enumerate() {
-            write_source_realtime_delta_journal(
-                directory.path(),
-                &format!("part{i}.journal"),
-                commit,
-                source,
-            );
-        }
-        let function = NetdataJournalFunction::systemd_journal_plugin_compatible();
-        let info = |f: &NetdataJournalFunction<SystemdJournalPluginProfile>| {
-            f.run_directory_request_json(directory.path(), &json!({"info":true}))
-                .unwrap()
-        };
-        assert_eq!(info(&function)["pagination"]["column"], "timestamp");
-        let function = function.with_observed_time_paging();
-        let info = info(&function);
-        let key = info["pagination"]["column"].as_str().unwrap();
-        assert_ne!(key, "timestamp");
-        let point = function
-            .run_directory_request_json(directory.path(), &json!({"after":end,"before":end}))
-            .unwrap();
-        assert_eq!(
-            response_column_u64s(&point, key),
-            [events[4].0, events[2].0, events[1].0]
-        );
-        let tail = function.run_directory_request_json(directory.path(), &json!({"after":second,"before":second,"data_only":true,"tail":true,"anchor":end+1,"if_modified_since":end+1})).unwrap();
-        assert_eq!(response_column_u64s(&tail, key), [events[4].0]);
-        for direction in ["forward", "backward"] {
-            let mut query = json!({"after": second-1,"before":second,"direction":direction,"last":2,"histogram":"SERVICE","facets":["SERVICE"]});
-            let mut found = Vec::new();
-            for page in 0..4 {
-                let response = function
-                    .run_directory_request_json(directory.path(), &query)
-                    .unwrap();
-                assert_eq!(response["pagination"]["column"], key);
-                if page == 0 {
-                    assert_eq!(response_histogram_total(&response, "histogram", "delta"), 4);
-                    assert_eq!(
-                        response_facet_count(&response, "facets", "SERVICE", "delta"),
-                        4
-                    );
-                }
-                let anchors = response_column_u64s(&response, key);
-                if anchors.is_empty() {
-                    break;
-                }
-                let times = response_column_u64s(&response, "timestamp");
-                found.extend(anchors.iter().copied().zip(times));
-                query["anchor"] = json!(if direction == "forward" {
-                    anchors[0]
-                } else {
-                    *anchors.last().unwrap()
-                });
-                query["data_only"] = json!(true);
-            }
-            found.sort_unstable();
-            assert_eq!(
-                found,
-                [events[0], events[1], events[2], events[4]],
-                "{direction}"
-            );
-        }
-    }
-
-    #[test]
-    fn observed_time_anchored_pages_keep_full_window_aggregates() {
-        let directory = TempDir::new().unwrap();
-        let start = 1_755_000_000_000_000u64;
-        let anchor = start + 2_000_000;
-        let events = [
-            (start + 100, start + 100),
-            (start + 1_000_001, start + 100),
-            (anchor, start + 300),
-            (start + 3_000_000, start + 200),
-            (start + 4_000_000, start + 1_000_000), // Outside the incident.
-        ];
-        for (i, (commit, observed)) in events.into_iter().enumerate() {
-            write_source_realtime_delta_journal(
-                directory.path(),
-                &format!("part{i}.journal"),
-                commit,
-                observed,
-            );
-        }
-        let function =
-            NetdataJournalFunction::systemd_journal_plugin_compatible().with_observed_time_paging();
-        let query = |mut params: Value| {
-            params["after"] = json!(start);
-            params["before"] = json!(start + 999_999);
-            params["histogram"] = json!("SERVICE");
-            params["facets"] = json!(["SERVICE"]);
-            function
-                .run_directory_request_json(directory.path(), &params)
-                .unwrap()
-        };
-        let check_analysis = |response: &Value, suffix: &str, count: u64| {
-            assert_eq!(
-                response_facet_count(response, &format!("facets{suffix}"), "SERVICE", "delta"),
-                count,
-            );
-            assert_eq!(
-                response_histogram_total(response, &format!("histogram{suffix}"), "delta"),
-                count,
-            );
-        };
-        let full = query(json!({}));
-        check_analysis(&full, "", 4);
-        let key = full["pagination"]["column"].as_str().unwrap();
-        for (direction, cursors) in [
-            ("backward", &[events[1].0, events[0].0][..]),
-            ("forward", &[events[3].0][..]),
-        ] {
-            let mut params = json!({"direction": direction, "anchor": anchor, "last": 2});
-            let response = query(params.clone());
-            assert_eq!(response_column_u64s(&response, key), cursors);
-            assert_eq!(response["items"]["matched"], json!(cursors.len()));
-            params["data_only"] = json!(true);
-            let data_only = query(params.clone());
-            assert_eq!(response_column_u64s(&data_only, key), cursors);
-            for name in [
-                "facets",
-                "histogram",
-                "items",
-                "facets_delta",
-                "histogram_delta",
-                "items_delta",
-            ] {
-                assert!(data_only.get(name).is_none(), "{name}");
-            }
-            params["delta"] = json!(true);
-            let delta = query(params);
-            assert_eq!(response_column_u64s(&delta, key), cursors);
-            check_analysis(&delta, "_delta", cursors.len() as u64);
-            check_analysis(&response, "", 4);
-        }
-        let tail = query(json!({
-            "anchor": anchor, "if_modified_since": anchor, "tail": true, "data_only": true, "delta": true
-        }));
-        check_analysis(&tail, "_delta", 1);
-        assert_eq!(response_column_u64s(&tail, key), [events[3].0]);
-        assert_eq!(tail["items_delta"]["matched"], 1);
-    }
-
-    fn check_observed_delta_page(
-        direction: &str,
-        tail: bool,
-        anchor: u64,
-        page: [u64; 2],
-        counts: [u64; 2],
-    ) {
-        let directory = TempDir::new().unwrap();
-        let start = 1_755_000_000_000_000u64;
-        let stamp = |i: u64| start + i * 50_000;
-        write_stepped_netdata_test_journal(directory.path(), "delta.journal", 601, start, 50_000);
-        let function =
-            NetdataJournalFunction::systemd_journal_plugin_compatible().with_observed_time_paging();
-        let query = |params: &Value| {
-            function
-                .run_directory_request_json(directory.path(), params)
-                .unwrap()
-        };
-        let mut params = json!({
-            "after": start + 1, "before": stamp(600), "last": 2, "direction": direction,
-            "anchor": stamp(anchor), "data_only": true, "delta": true,
-            "histogram": "SERVICE", "facets": ["SERVICE"],
-        });
-        if tail {
-            params["tail"] = json!(true);
-            params["if_modified_since"] = json!(start);
-        }
-        let response = query(&params);
-        assert_eq!(response["status"], 200);
-        assert_eq!(response["partial"], false);
-        let cursors = response_column_u64s(&response, "journal_timestamp");
-        assert_eq!(cursors, page.map(stamp));
-        assert_eq!(
-            response["items_delta"]["matched"],
-            counts.iter().sum::<u64>()
-        );
-        for (service, count) in ["even", "odd"].into_iter().zip(counts) {
-            assert_eq!(
-                response_facet_count(&response, "facets_delta", "SERVICE", service),
-                count
-            );
-            assert_eq!(
-                response_histogram_total(&response, "histogram_delta", service),
-                count
-            );
-        }
-        if tail {
-            assert_eq!(response["last_modified"], stamp(600));
-            params["anchor"] = json!(cursors[0]);
-            params["if_modified_since"] = response["last_modified"].clone();
-            assert_eq!(query(&params)["status"], 304);
-        }
-    }
-
-    #[test]
-    fn observed_time_delta_beyond_page_tail() {
-        check_observed_delta_page("backward", true, 0, [600, 599], [300, 300]);
-    }
-
-    #[test]
-    fn observed_time_delta_beyond_page_forward() {
-        check_observed_delta_page("forward", false, 101, [103, 102], [250, 249]);
-    }
-
-    #[test]
-    fn observed_time_delta_beyond_page_backward() {
-        check_observed_delta_page("backward", false, 401, [400, 399], [200, 200]);
     }
 
     fn write_source_realtime_delta_journal(
