@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::Chart;
+use crate::expression::Expression;
 use crate::pattern::{Label, LabelPattern, Pattern};
 use crate::rule::Rule;
 
@@ -31,7 +32,7 @@ impl Rules {
     pub fn new(rules: impl IntoIterator<Item = Rule>, names: &Pattern) -> Self {
         let mut order: HashMap<Arc<[u8]>, usize> = HashMap::new();
         let mut sorted = Vec::new();
-        for rule in rules {
+        for mut rule in rules {
             let next = order.len();
             let (name, first) = match order.get_key_value(&rule.name[..]) {
                 Some((name, first)) => (name.clone(), *first),
@@ -44,8 +45,16 @@ impl Rules {
             if !rule.enabled || !names.accepts(&rule.name) {
                 continue;
             }
+            let hash = rule.hash();
+            // C gives each alert the text of an expression and parses it there. `$green` and `$red` are numbers with 7 digits in
+            // it by then, and a text that this has broken is no expression.
+            for expression in [&mut rule.calculation, &mut rule.warning, &mut rule.critical] {
+                *expression = expression
+                    .take()
+                    .and_then(|parsed| Expression::parse(parsed.source()).ok());
+            }
             let shared = Shared {
-                hash: rule.hash(),
+                hash,
                 name,
                 host_labels: LabelPattern::new(&rule.host_labels),
                 chart_labels: LabelPattern::new(&rule.chart_labels),

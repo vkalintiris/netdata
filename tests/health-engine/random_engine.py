@@ -15,6 +15,7 @@ LABELS = {"kind": ["a", "ab", "b", "!x", "a b", "=x", "x=y", "größe"], "device
 NAMES = ["pretty", "nice", "a", "x y", "test.a"]
 FAMILIES = ["disks", "", "other", "a/b"]
 VALUES = [0, 0, 1, 2, 5, 10, 50, 90, 100, 100, 1000, -5, 10 ** 15, 2 ** 53 + 1]
+THRESHOLDS = VALUES + ["12.345678901", "0.00000004", "-0.00000004", "-1e999", "1e999", "nan", "123456789012345678901", "1e-300"]
 SPECIAL = ["$this", "$this", "$this", "$status", "$now", "$after", "$before", "$last_collected_t", "$update_every", "$WARNING", "$CLEAR", "$REMOVED", "$UNDEFINED", "$UNINITIALIZED", "$unknown"]
 
 
@@ -35,6 +36,8 @@ def label_pattern(draw):
 
 
 def variable(draw):
+    if draw.random() < 0.1:
+        return draw.choice(["$green", "$red", "${red}", "$greenish"])
     kind = draw.random()
     if kind < 0.5:
         return draw.choice(SPECIAL)
@@ -99,6 +102,8 @@ def rule(draw):
         0.21: lambda: f"to: {draw.choice(['sysadmin', 'silent'])}",
         0.1: lambda: "exec: /bin/true",
         0.05: lambda: "os: !*",
+        0.51: lambda: f"green: {draw.choice(THRESHOLDS)}",
+        0.52: lambda: f"red: {draw.choice(THRESHOLDS)}",
     }
     lines += [line() for probability, line in optional.items() if draw.random() < probability]
     return "\n".join(lines) + "\n\n"

@@ -1,0 +1,124 @@
+{"r":"host","name":"unittest","labels":{}}
+{"r":"file","name":"alerts.conf","text":"# The product shows which digits are left.\n template: seven_digits\n       on: test.load\n    every: 1s\n    green: 12.345678901\n      red: 0.00000001\n     calc: $x * $green * 1000000000 + $red * 1000000000\n     warn: $this > 12345678900\n     crit: $red > 0\n\n# Infinity loses its sign.\n template: infinite\n       on: test.load\n    every: 1s\n    green: -1e999\n     calc: $x\n     warn: $this > $green\n     crit: $this < $green\n\n# The replacement hits the start of the longer name too, and \"80ish + 80\" is no expression.\n template: longer_name\n       on: test.load\n    every: 1s\n    green: 80\n     calc: $greenish + $green\n     warn: $greenish + $green > 1\n     crit: $x > 0\n"}
+{"r":"config","line":2,"hash":"c841e229-a75c-4d89-b10c-68e3aea6e4f6","text":"{\"format_version\":1,\"name\":\"seven_digits\",\"rules\":[{\"enabled\":true,\"type\":\"template\",\"config\":{\"match\":{\"on\":\"test.load\",\"host_labels\":\"*\",\"instance_labels\":\"*\"},\"summary\":\"\",\"info\":\"\",\"type\":\"\",\"component\":\"\",\"classification\":\"\",\"value\":{\"database_lookup\":{\"after\":0,\"before\":0,\"time_group\":\"average\",\"time_group_condition\":\"=\",\"time_group_value\":0,\"dims_group\":\"sum\",\"data_source\":\"samples\",\"options\":[],\"dimensions\":\"\"},\"calculation\":\"$x * 12.3456789 * 1000000000 + 0 * 1000000000\",\"units\":\"\",\"update_every\":1},\"conditions\":{\"warning_condition\":\"$this > 12345678900\",\"critical_condition\":\"0 > 0\"},\"action\":{\"options\":[],\"execute\":\"\",\"recipient\":\"\",\"delay\":{\"up\":0,\"down\":0,\"max\":0,\"multiplier\":1},\"repeat\":{\"enabled\":false,\"warning\":0,\"critical\":0}}}}]}","options":0,"operand":0,"multiplier":1}
+{"r":"config","line":12,"hash":"6a5b04d6-9979-4041-965d-df50f9ebb945","text":"{\"format_version\":1,\"name\":\"infinite\",\"rules\":[{\"enabled\":true,\"type\":\"template\",\"config\":{\"match\":{\"on\":\"test.load\",\"host_labels\":\"*\",\"instance_labels\":\"*\"},\"summary\":\"\",\"info\":\"\",\"type\":\"\",\"component\":\"\",\"classification\":\"\",\"value\":{\"database_lookup\":{\"after\":0,\"before\":0,\"time_group\":\"average\",\"time_group_condition\":\"=\",\"time_group_value\":0,\"dims_group\":\"sum\",\"data_source\":\"samples\",\"options\":[],\"dimensions\":\"\"},\"calculation\":\"$x\",\"units\":\"\",\"update_every\":1},\"conditions\":{\"warning_condition\":\"$this > inf\",\"critical_condition\":\"$this < inf\"},\"action\":{\"options\":[],\"execute\":\"\",\"recipient\":\"\",\"delay\":{\"up\":0,\"down\":0,\"max\":0,\"multiplier\":1},\"repeat\":{\"enabled\":false,\"warning\":0,\"critical\":0}}}}]}","options":0,"operand":0,"multiplier":1}
+{"r":"config","line":21,"hash":"a95e134a-5839-421f-883e-1ac62a5f24e0","text":"{\"format_version\":1,\"name\":\"longer_name\",\"rules\":[{\"enabled\":true,\"type\":\"template\",\"config\":{\"match\":{\"on\":\"test.load\",\"host_labels\":\"*\",\"instance_labels\":\"*\"},\"summary\":\"\",\"info\":\"\",\"type\":\"\",\"component\":\"\",\"classification\":\"\",\"value\":{\"database_lookup\":{\"after\":0,\"before\":0,\"time_group\":\"average\",\"time_group_condition\":\"=\",\"time_group_value\":0,\"dims_group\":\"sum\",\"data_source\":\"samples\",\"options\":[],\"dimensions\":\"\"},\"calculation\":\"80ish + 80\",\"units\":\"\",\"update_every\":1},\"conditions\":{\"warning_condition\":\"80ish + 80 > 1\",\"critical_condition\":\"$x > 0\"},\"action\":{\"options\":[],\"execute\":\"\",\"recipient\":\"\",\"delay\":{\"up\":0,\"down\":0,\"max\":0,\"multiplier\":1},\"repeat\":{\"enabled\":false,\"warning\":0,\"critical\":0}}}}]}","options":0,"operand":0,"multiplier":1}
+{"r":"settings","run_at_least_every":10,"postpone_after_suspend":60,"repeat_warning":0,"repeat_critical":0,"enabled_alarms":"*","exec":"/bin/true","recipient":"root","use_summary":1,"silencers":{"all":false,"type":"None","silencers":[]}}
+{"r":"rules"}
+{"r":"rule","name":"seven_digits","kind":"template","on":"test.load","hash":"c841e229-a75c-4d89-b10c-68e3aea6e4f6"}
+{"r":"rule","name":"infinite","kind":"template","on":"test.load","hash":"6a5b04d6-9979-4041-965d-df50f9ebb945"}
+{"r":"rule","name":"longer_name","kind":"template","on":"test.load","hash":"a95e134a-5839-421f-883e-1ac62a5f24e0"}
+{"r":"pass","now":1700000000}
+{"r":"sleep","until":1700000010}
+{"r":"chart","c":0,"id":"test.load","name":"test.load","context":"test.load","family":"family","units":"units","every":1,"labels_version":0,"labels":{"_collect_module":"[none]","_collect_plugin":"health-trace"},"dims":[["x","x"]]}
+{"r":"context","name":"test.load","charts":[0]}
+{"r":"data","c":0,"collected":1700000010,"collections":10,"first":1700000001,"last":1700000010,"dims":[[1,1,1700000010]]}
+{"r":"pass","now":1700000010}
+{"r":"begin"}
+{"r":"entry","e":0,"a":0,"event":1,"name":"seven_digits","chart":"test.load","hash":"c841e229-a75c-4d89-b10c-68e3aea6e4f6","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"flags":0}
+{"r":"entry","e":1,"a":1,"event":1,"name":"infinite","chart":"test.load","hash":"6a5b04d6-9979-4041-965d-df50f9ebb945","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"flags":0}
+{"r":"entry","e":2,"a":2,"event":1,"name":"longer_name","chart":"test.load","hash":"a95e134a-5839-421f-883e-1ac62a5f24e0","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"flags":0}
+{"r":"changed","c":0,"labels":1}
+{"r":"entry","e":3,"a":0,"event":2,"when":1700000010,"from":"UNINITIALIZED","to":"REMOVED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":0,"flags":0}
+{"r":"entry","e":4,"a":1,"event":2,"when":1700000010,"from":"UNINITIALIZED","to":"REMOVED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":1,"flags":0}
+{"r":"entry","e":5,"a":2,"event":2,"when":1700000010,"from":"UNINITIALIZED","to":"REMOVED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":2,"flags":0}
+{"r":"entry","e":6,"a":0,"event":3,"name":"seven_digits","chart":"test.load","hash":"c841e229-a75c-4d89-b10c-68e3aea6e4f6","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":3,"flags":0}
+{"r":"entry","e":7,"a":1,"event":3,"name":"infinite","chart":"test.load","hash":"6a5b04d6-9979-4041-965d-df50f9ebb945","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":4,"flags":0}
+{"r":"entry","e":8,"a":2,"event":3,"name":"longer_name","chart":"test.load","hash":"a95e134a-5839-421f-883e-1ac62a5f24e0","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":5,"flags":0}
+{"r":"var","a":0,"name":"x","v":1,"from":"last stored value of dimension","c":0}
+{"r":"eval","a":0,"x":"calc","v":12345678900}
+{"r":"var","a":1,"name":"x","v":1,"from":"last stored value of dimension","c":0}
+{"r":"eval","a":1,"x":"calc","v":1}
+{"r":"var","a":0,"name":"this","v":12345678900,"from":"current alert value","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"entry","e":9,"a":0,"event":4,"when":1700000010,"from":"UNINITIALIZED","to":"CLEAR","old":"nan","new":12345678900,"old_text":"-","new_text":"12345678900 units","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":6,"flags":0}
+{"r":"var","a":1,"name":"this","v":1,"from":"current alert value","c":0}
+{"r":"eval","a":1,"x":"warn","v":0}
+{"r":"var","a":1,"name":"this","v":1,"from":"current alert value","c":0}
+{"r":"eval","a":1,"x":"crit","v":1}
+{"r":"entry","e":10,"a":1,"event":4,"when":1700000010,"from":"UNINITIALIZED","to":"CRITICAL","old":"nan","new":1,"old_text":"-","new_text":"1 units","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":7,"flags":0}
+{"r":"var","a":2,"name":"x","v":1,"from":"last stored value of dimension","c":0}
+{"r":"eval","a":2,"x":"crit","v":1}
+{"r":"entry","e":11,"a":2,"event":4,"when":1700000010,"from":"UNINITIALIZED","to":"CRITICAL","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":8,"flags":0}
+{"r":"last_notified","e":11}
+{"r":"notify","e":11,"outcome":"sent"}
+{"r":"message","e":11,"exec":"/bin/true","to":"root","summary":"longer_name","info":"","expression":"$x > 0","error":"[ ${x} = 1 ] ","raised_for":0,"warning_count":0,"critical_count":1,"warnings":"","criticals":"infinite=1700000010"}
+{"r":"last_notified","e":10}
+{"r":"notify","e":10,"outcome":"sent"}
+{"r":"message","e":10,"exec":"/bin/true","to":"root","summary":"infinite","info":"","expression":"$this < inf","error":"[ ${this} = 1 ] ","raised_for":0,"warning_count":0,"critical_count":1,"warnings":"","criticals":"longer_name=1700000010"}
+{"r":"last_notified","e":9}
+{"r":"notify","e":9,"outcome":"clear, and nothing sent before"}
+{"r":"state","a":0,"status":"CLEAR","old_status":"UNINITIALIZED","value":12345678900,"old_value":"nan","change_value":12345678900,"change":1700000010,"updated":1700000010,"next":1700000011,"after":0,"before":0,"delay_until":1700000010,"delay_up":0,"delay_down":0,"delay_last":0,"last_repeat":0,"repeats":0,"flags":64,"summary":"","info":""}
+{"r":"state","a":1,"status":"CRITICAL","old_status":"UNINITIALIZED","value":1,"old_value":"nan","change_value":1,"change":1700000010,"updated":1700000010,"next":1700000011,"after":0,"before":0,"delay_until":1700000010,"delay_up":0,"delay_down":0,"delay_last":0,"last_repeat":0,"repeats":0,"flags":64,"summary":"","info":""}
+{"r":"state","a":2,"status":"CRITICAL","old_status":"UNINITIALIZED","value":"nan","old_value":"nan","change_value":"nan","change":1700000010,"updated":1700000010,"next":1700000011,"after":0,"before":0,"delay_until":1700000010,"delay_up":0,"delay_down":0,"delay_last":0,"last_repeat":0,"repeats":0,"flags":64,"summary":"","info":""}
+{"r":"sleep","until":1700000011}
+{"r":"data","c":0,"collected":1700000011,"collections":11,"first":1700000001,"last":1700000011,"dims":[[1,1,1700000011]]}
+{"r":"pass","now":1700000011}
+{"r":"var","a":0,"name":"x","v":1,"from":"last stored value of dimension","c":0}
+{"r":"eval","a":0,"x":"calc","v":12345678900}
+{"r":"var","a":1,"name":"x","v":1,"from":"last stored value of dimension","c":0}
+{"r":"eval","a":1,"x":"calc","v":1}
+{"r":"var","a":0,"name":"this","v":12345678900,"from":"current alert value","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"var","a":1,"name":"this","v":1,"from":"current alert value","c":0}
+{"r":"eval","a":1,"x":"warn","v":0}
+{"r":"var","a":1,"name":"this","v":1,"from":"current alert value","c":0}
+{"r":"eval","a":1,"x":"crit","v":1}
+{"r":"var","a":2,"name":"x","v":1,"from":"last stored value of dimension","c":0}
+{"r":"eval","a":2,"x":"crit","v":1}
+{"r":"state","a":0,"old_value":12345678900,"updated":1700000011,"next":1700000012}
+{"r":"state","a":1,"old_value":1,"updated":1700000011,"next":1700000012}
+{"r":"state","a":2,"updated":1700000011,"next":1700000012}
+{"r":"sleep","until":1700000012}
+{"r":"data","c":0,"collected":1700000012,"collections":12,"first":1700000001,"last":1700000012,"dims":[[1,1,1700000012]]}
+{"r":"pass","now":1700000012}
+{"r":"var","a":0,"name":"x","v":1,"from":"last stored value of dimension","c":0}
+{"r":"eval","a":0,"x":"calc","v":12345678900}
+{"r":"var","a":1,"name":"x","v":1,"from":"last stored value of dimension","c":0}
+{"r":"eval","a":1,"x":"calc","v":1}
+{"r":"var","a":0,"name":"this","v":12345678900,"from":"current alert value","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"var","a":1,"name":"this","v":1,"from":"current alert value","c":0}
+{"r":"eval","a":1,"x":"warn","v":0}
+{"r":"var","a":1,"name":"this","v":1,"from":"current alert value","c":0}
+{"r":"eval","a":1,"x":"crit","v":1}
+{"r":"var","a":2,"name":"x","v":1,"from":"last stored value of dimension","c":0}
+{"r":"eval","a":2,"x":"crit","v":1}
+{"r":"state","a":0,"updated":1700000012,"next":1700000013}
+{"r":"state","a":1,"updated":1700000012,"next":1700000013}
+{"r":"state","a":2,"updated":1700000012,"next":1700000013}
+{"r":"sleep","until":1700000013}
+{"r":"data","c":0,"collected":1700000013,"collections":13,"first":1700000001,"last":1700000013,"dims":[[1,1,1700000013]]}
+{"r":"pass","now":1700000013}
+{"r":"var","a":0,"name":"x","v":1,"from":"last stored value of dimension","c":0}
+{"r":"eval","a":0,"x":"calc","v":12345678900}
+{"r":"var","a":1,"name":"x","v":1,"from":"last stored value of dimension","c":0}
+{"r":"eval","a":1,"x":"calc","v":1}
+{"r":"var","a":0,"name":"this","v":12345678900,"from":"current alert value","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"var","a":1,"name":"this","v":1,"from":"current alert value","c":0}
+{"r":"eval","a":1,"x":"warn","v":0}
+{"r":"var","a":1,"name":"this","v":1,"from":"current alert value","c":0}
+{"r":"eval","a":1,"x":"crit","v":1}
+{"r":"var","a":2,"name":"x","v":1,"from":"last stored value of dimension","c":0}
+{"r":"eval","a":2,"x":"crit","v":1}
+{"r":"state","a":0,"updated":1700000013,"next":1700000014}
+{"r":"state","a":1,"updated":1700000013,"next":1700000014}
+{"r":"state","a":2,"updated":1700000013,"next":1700000014}
+{"r":"sleep","until":1700000014}
+{"r":"saved","e":0,"a":0,"status":"UNINITIALIZED","when":1700000010,"replaced_by":3,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":1,"a":1,"status":"UNINITIALIZED","when":1700000010,"replaced_by":4,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":2,"a":2,"status":"UNINITIALIZED","when":1700000010,"replaced_by":5,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":3,"a":0,"status":"REMOVED","when":1700000010,"replaced_by":6,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":4,"a":1,"status":"REMOVED","when":1700000010,"replaced_by":7,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":5,"a":2,"status":"REMOVED","when":1700000010,"replaced_by":8,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":6,"a":0,"status":"UNINITIALIZED","when":1700000010,"replaced_by":9,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":7,"a":1,"status":"UNINITIALIZED","when":1700000010,"replaced_by":10,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":8,"a":2,"status":"UNINITIALIZED","when":1700000010,"replaced_by":11,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":9,"a":0,"status":"CLEAR","when":1700000010,"flags":268435457,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":10,"a":1,"status":"CRITICAL","when":1700000010,"flags":268435525,"sent":1700000010,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":11,"a":2,"status":"CRITICAL","when":1700000010,"flags":268435525,"sent":1700000010,"exit_code":0,"delay_until":1700000010,"last_repeat":0}

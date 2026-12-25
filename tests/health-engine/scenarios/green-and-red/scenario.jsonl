@@ -1,0 +1,4 @@
+# An alert parses the text of its rule again, where green and red were already replaced by numbers with 7 digits.
+{"do": "start"}
+{"do": "chart", "id": "test.load", "context": "test.load", "dims": [{"id": "x"}]}
+{"do": "run", "n": 13, "set": {"test.load": {"x": 1}}}
