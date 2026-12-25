@@ -428,7 +428,10 @@ where
         request: &Value,
         options: &mut NetdataFunctionRunOptions<'_>,
     ) -> Result<Value> {
-        let request = NetdataRequest::parse(request, &self.config)?;
+        let request = match NetdataRequest::parse(request, &self.config) {
+            Ok(request) => request,
+            Err(message) => return Ok(netdata_function_error(400, &message)),
+        };
         let paths = collection.files;
         if request.info {
             return Ok(self.info_response(request.echo, &paths, options));
@@ -1470,10 +1473,12 @@ struct NetdataRequest {
 }
 
 impl NetdataRequest {
-    fn parse(value: &Value, config: &NetdataFunctionConfig) -> Result<Self> {
-        let object = value.as_object().ok_or_else(|| {
-            SdkError::InvalidPath("Netdata function request must be a JSON object".to_string())
-        })?;
+    /// The error is a message for the client.
+    fn parse(value: &Value, config: &NetdataFunctionConfig) -> std::result::Result<Self, String> {
+        let object = value
+            .as_object()
+            .ok_or("the request payload is not a JSON object")?;
+        let object = &typed_request_members(object)?;
         let now_seconds = unix_now_seconds();
         let info = get_bool(object, "info").unwrap_or(false);
         let after = get_i64(object, "after");
@@ -3668,6 +3673,91 @@ fn request_query(object: &Map<String, Value>) -> Option<String> {
     get_str(object, "query")
         .filter(|query| !query.is_empty())
         .map(ToOwned::to_owned)
+}
+
+/// Checks the members of a request and converts numbers and booleans that came as text. A member of
+/// a wrong type is an error, because ignoring it would answer another question than the one asked.
+fn typed_request_members(
+    object: &Map<String, Value>,
+) -> std::result::Result<Map<String, Value>, String> {
+    let mut members = object.clone();
+    for (key, value) in &mut members {
+        let converted = match key.as_str() {
+            "info" | "delta" | "tail" | "slice" | "data_only" => boolean_member(value),
+            "after" | "before" => integer_member::<i64>(value),
+            "sampling" | "if_modified_since" | "anchor" | "last" => integer_member::<u64>(value),
+            "direction" | "query" | "histogram" => text_member(value),
+            "facets" => {
+                require_strings(value, "member 'facets'", "facets array")?;
+                continue;
+            }
+            "selections" => {
+                let selections = value
+                    .as_object()
+                    .ok_or("member 'selections' is not an object")?;
+                for (field, values) in selections.iter().filter(|(field, _)| *field != "query") {
+                    let name = format!("selection '{field}'");
+                    require_strings(values, &name, &format!("{name} array"))?;
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        *value = converted.ok_or_else(|| format!("invalid value {value} for '{key}'"))?;
+    }
+    Ok(members)
+}
+
+fn require_strings(value: &Value, name: &str, array: &str) -> std::result::Result<(), String> {
+    let items = value
+        .as_array()
+        .ok_or_else(|| format!("{name} is not an array"))?;
+    match items.iter().position(|item| !item.is_string()) {
+        Some(index) => Err(format!("{array} item {index} is not a string")),
+        None => Ok(()),
+    }
+}
+
+fn boolean_member(value: &Value) -> Option<Value> {
+    let value = match value {
+        Value::Null => false,
+        Value::Bool(value) => *value,
+        Value::Number(value) => value.as_f64()? != 0.0,
+        Value::String(value) => match value.to_ascii_lowercase().as_str() {
+            "true" | "yes" | "on" => true,
+            "false" | "no" | "off" => false,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some(Value::from(value))
+}
+
+fn integer_member<T>(value: &Value) -> Option<Value>
+where
+    T: TryFrom<i128> + Into<Value>,
+{
+    let value = match value {
+        Value::Null => 0,
+        Value::Bool(value) => i128::from(*value),
+        Value::Number(value) => match (value.as_i64(), value.as_u64(), value.as_f64()) {
+            (Some(value), _, _) => i128::from(value),
+            (_, Some(value), _) => i128::from(value),
+            (_, _, value) => value? as i128,
+        },
+        Value::String(value) => value.trim_start().parse().ok()?,
+        _ => return None,
+    };
+    T::try_from(value).ok().map(Into::into)
+}
+
+fn text_member(value: &Value) -> Option<Value> {
+    match value {
+        Value::Null => Some(Value::from("")),
+        Value::String(_) => Some(value.clone()),
+        Value::Bool(_) | Value::Number(_) => Some(Value::from(value.to_string())),
+        _ => None,
+    }
 }
 
 fn get_bool(object: &Map<String, Value>, key: &str) -> Option<bool> {
@@ -7233,5 +7323,53 @@ mod tests {
             (info.msg_first_realtime_usec, info.msg_last_realtime_usec),
             (10, 20)
         );
+    }
+
+    #[test]
+    fn request_members_may_be_text_but_not_of_a_wrong_type() {
+        let config = NetdataFunctionConfig::systemd_journal();
+        let parse = |request: Value| NetdataRequest::parse(&request, &config);
+        let request = parse(json!({
+            "after": "-600", "before": null, "last": "7", "slice": "no", "sampling": 5.0,
+            "query": 12, "selections": {"query": "ignored", "PRIORITY": ["3"]},
+        }))
+        .unwrap();
+        assert_eq!(request.limit, 7);
+        assert!(!request.slice);
+        assert_eq!(request.echo["sampling"], 5);
+        assert_eq!(request.echo["query"], "12");
+        assert_eq!(request.filters.len(), 1);
+
+        for (request, message) in [
+            (json!([]), "the request payload is not a JSON object"),
+            (json!({"last": -1}), "invalid value -1 for 'last'"),
+            (json!({"after": "x"}), "invalid value \"x\" for 'after'"),
+            (
+                json!({"tail": "maybe"}),
+                "invalid value \"maybe\" for 'tail'",
+            ),
+            (json!({"info": {}}), "invalid value {} for 'info'"),
+            (json!({"facets": "a"}), "member 'facets' is not an array"),
+            (
+                json!({"facets": ["a", 1]}),
+                "facets array item 1 is not a string",
+            ),
+            (
+                json!({"selections": []}),
+                "member 'selections' is not an object",
+            ),
+            (
+                json!({"selections": {"A": "b"}}),
+                "selection 'A' is not an array",
+            ),
+            (
+                json!({"selections": {"A": [1]}}),
+                "selection 'A' array item 0 is not a string",
+            ),
+        ] {
+            assert_eq!(parse(request).unwrap_err(), message);
+        }
+        let response = run_files(&[], json!({"last": -1}), None);
+        assert_eq!(response["status"], 400);
     }
 }
