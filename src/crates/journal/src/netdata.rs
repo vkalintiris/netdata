@@ -18,6 +18,7 @@ use std::ffi::CStr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+const DEFAULT_FUNCTION_HELP: &str = "View, search and analyze systemd journal entries.";
 const DEFAULT_FUNCTION_NAME: &str = "systemd-journal";
 const DEFAULT_SOURCE_SELECTOR_NAME: &str = "Journal Sources";
 const DEFAULT_SOURCE_SELECTOR_HELP: &str = "Select the logs source to query";
@@ -161,6 +162,7 @@ const SYSTEMD_DEFAULT_FACETS: &[&str] = &[
 #[derive(Debug, Clone)]
 pub struct NetdataFunctionConfig {
     pub function_name: String,
+    pub function_help: String,
     pub source_selector_name: String,
     pub source_selector_help: String,
     pub default_facets: Vec<String>,
@@ -174,6 +176,7 @@ impl NetdataFunctionConfig {
     pub fn systemd_journal() -> Self {
         Self {
             function_name: DEFAULT_FUNCTION_NAME.to_string(),
+            function_help: DEFAULT_FUNCTION_HELP.to_string(),
             source_selector_name: DEFAULT_SOURCE_SELECTOR_NAME.to_string(),
             source_selector_help: DEFAULT_SOURCE_SELECTOR_HELP.to_string(),
             default_facets: SYSTEMD_DEFAULT_FACETS
@@ -627,7 +630,7 @@ where
             },
             "status": 200,
             "type": "table",
-            "help": "Netdata-compatible journal log function backed by the Rust journal reader"
+            "help": self.config.function_help.as_str(),
         })
     }
 
@@ -754,7 +757,10 @@ where
     ) {
         object.insert("message".to_string(), artifacts.message.clone());
         object.insert("update_every".to_string(), Value::from(1));
-        object.insert("help".to_string(), Value::Null);
+        object.insert(
+            "help".to_string(),
+            Value::from(self.config.function_help.as_str()),
+        );
         object.insert(
             "accepted_params".to_string(),
             self.accepted_params_from_fields(&artifacts.reportable_facet_field_names),
@@ -1418,6 +1424,7 @@ struct NetdataRequest {
     anchor: Option<u64>,
     direction: Direction,
     limit: usize,
+    slice: bool,
     data_only: bool,
     delta: bool,
     tail: bool,
@@ -1450,7 +1457,8 @@ impl NetdataRequest {
         let data_only = get_bool(object, "data_only").unwrap_or(false);
         let delta = request_delta(data_only, object);
         let tail = request_tail(data_only, if_modified_since_usec, object);
-        // `slice: false` asks for a query that reads all entries, so nothing may be sampled.
+        // `slice: false` asks for a query that reads all entries: nothing is sampled, and the facet
+        // of a filtered field also counts the values that the filter leaves out.
         let slice = get_bool(object, "slice").unwrap_or(true);
         let sampling = get_u64(object, "sampling").unwrap_or(DEFAULT_ITEMS_SAMPLING);
         let (anchor, direction) = request_anchor_and_direction(
@@ -1504,6 +1512,7 @@ impl NetdataRequest {
             anchor,
             direction,
             limit,
+            slice,
             data_only,
             delta,
             tail,
@@ -1645,7 +1654,7 @@ impl NetdataRequest {
             fts_patterns: self.fts_patterns.clone(),
             fts_negative_patterns: self.fts_negative_patterns.clone(),
             field_mode: ExplorerFieldMode::FirstValue,
-            exclude_facet_field_filters: self.distinct_filter_fields() > 1,
+            exclude_facet_field_filters: !self.slice || self.distinct_filter_fields() > 1,
             use_source_realtime: true,
             realtime_slack_usec: normalize_journal_vs_realtime_delta_usec(realtime_slack_usec),
             stop_when_rows_full: self.data_only && !(self.tail && self.anchor.is_some()),
@@ -2345,22 +2354,21 @@ fn netdata_function_error(status: u64, message: &str) -> Value {
 }
 
 fn query_message(timed_out: bool, stats: &ExplorerStats) -> Value {
-    if !timed_out && stats.rows_unsampled == 0 && stats.rows_estimated == 0 {
-        return Value::String("OK".to_string());
-    }
-
     let total = stats
-        .rows_examined
+        .sampling_sampled
         .saturating_add(stats.rows_unsampled)
         .saturating_add(stats.rows_estimated)
         .max(1);
-    let real_percent = stats.rows_examined as f64 * 100.0 / total as f64;
+    let real_percent = stats.sampling_sampled as f64 * 100.0 / total as f64;
     let unsampled_percent = stats.rows_unsampled as f64 * 100.0 / total as f64;
     let estimated_percent = stats.rows_estimated as f64 * 100.0 / total as f64;
 
     let mut title = String::new();
     let mut description = String::new();
-    let mut status = "notice";
+    let mut status = "info";
+    if stats.rows_unsampled != 0 || stats.rows_estimated != 0 {
+        status = "notice";
+    }
     if timed_out {
         title.push_str("Query timed-out, incomplete data. ");
         description.push_str(
@@ -2497,11 +2505,7 @@ fn base_query_response(
         "_stats": {
             "sdk_explorer": &combined.stats,
         },
-        "expires": if request.data_only {
-            unix_now_seconds().saturating_add(3600)
-        } else {
-            0
-        }
+        "expires": unix_now_seconds() + if request.data_only { 3600 } else { 0 },
     })
 }
 
@@ -3239,11 +3243,11 @@ fn systemd_column_is_facet(key: &str) -> bool {
     true
 }
 
-/// Orders the options of a facet by value, as numbers when all of them are. Message and boot ids
-/// say nothing to a reader, so they are ordered by the text shown for them.
+/// Orders the options of a facet by value, as numbers when all of them are. Message ids, boot
+/// ids and facility numbers say nothing to a reader, so they are ordered by the text shown for them.
 fn sort_facet_options(field: &str, options: &mut [Value]) {
     let by = match field {
-        "MESSAGE_ID" | "_BOOT_ID" => "name",
+        "MESSAGE_ID" | "_BOOT_ID" | "SYSLOG_FACILITY" => "name",
         _ => "id",
     };
     let text = |option: &Value| option[by].as_str().unwrap_or_default().to_string();
