@@ -655,7 +655,7 @@ where
         annotation_paths: &[PathBuf],
         combined: &CombinedResult,
     ) -> QueryResponseArtifacts {
-        let reportable_facet_fields = combined.reportable_facet_fields_bytes(&request.facets);
+        let reportable_facet_fields = self.reportable_facet_fields(request, combined);
         let reportable_facet_field_names = string_fields(&reportable_facet_fields);
         let columns = self.build_columns(
             &request,
@@ -776,6 +776,10 @@ where
         column_fields: &BTreeSet<String>,
     ) -> Columns {
         let mut order = vec!["timestamp".to_string(), "rowOptions".to_string()];
+        // What the user asked for comes first.
+        if request.facets_are_requested {
+            push_unique_many(&mut order, &string_fields(reportable_facet_fields));
+        }
         push_unique_many(&mut order, &self.config.default_view_keys);
         push_unique_many(&mut order, &string_fields(reportable_facet_fields));
         if let Some(histogram) = &request.histogram {
@@ -849,7 +853,8 @@ where
         facets: &BTreeMap<Vec<u8>, BTreeMap<Vec<u8>, u64>>,
     ) -> Value {
         let mut out = Vec::new();
-        for (order, field) in requested.iter().enumerate() {
+        let order_by_field = display_order(&string_fields(requested));
+        for field in requested {
             let values = facets.get(field);
             let field_name = String::from_utf8_lossy(field).into_owned();
             let mut options: Vec<_> = values
@@ -881,9 +886,9 @@ where
                 }
             }
             out.push(json!({
-                "id": field_name,
-                "name": String::from_utf8_lossy(field).into_owned(),
-                "order": order + 1,
+                "id": &field_name,
+                "name": &field_name,
+                "order": order_by_field.get(&field_name).copied().unwrap_or(0),
                 "options": options,
             }));
         }
@@ -1218,20 +1223,41 @@ where
         }])
     }
 
+    /// The facets a request names are all reported. Without any, a default facet is reported when
+    /// the view always has it, or when the journals have the field.
+    fn reportable_facet_fields(
+        &self,
+        request: &NetdataRequest,
+        combined: &CombinedResult,
+    ) -> Vec<Vec<u8>> {
+        let is_known = |field: &[u8]| {
+            let Ok(name) = std::str::from_utf8(field) else {
+                return false;
+            };
+            self.config.default_view_keys.iter().any(|key| key == name)
+                || combined.column_fields.contains(name)
+                || combined
+                    .facets
+                    .get(field)
+                    .is_some_and(facet_group_is_reportable)
+        };
+        let mut fields: Vec<Vec<u8>> = Vec::new();
+        for field in &request.facets {
+            if !fields.contains(field) && (request.facets_are_requested || is_known(field)) {
+                fields.push(field.clone());
+            }
+        }
+        fields
+    }
+
     fn available_histograms(&self, request: &NetdataRequest, combined: &CombinedResult) -> Value {
-        let mut fields = combined.reportable_facet_fields(&request.facets);
+        let mut fields = string_fields(&self.reportable_facet_fields(request, combined));
         if request.data_only {
             if let Some(histogram) = &request.histogram {
                 push_unique(&mut fields, histogram);
             }
         }
-        let mut sorted = fields.clone();
-        sorted.sort_by(|left, right| netdata_reorder_key(left).cmp(&netdata_reorder_key(right)));
-        let order_by_field: BTreeMap<String, usize> = sorted
-            .into_iter()
-            .enumerate()
-            .map(|(index, field)| (field, index + 1))
-            .collect();
+        let order_by_field = display_order(&fields);
 
         fields
             .into_iter()
@@ -1400,6 +1426,8 @@ struct NetdataRequest {
     exact_sources: Vec<String>,
     filters: Vec<ExplorerFilter>,
     facets: Vec<Vec<u8>>,
+    /// False when `facets` are the defaults of the function.
+    facets_are_requested: bool,
     histogram: Option<String>,
     fts_terms: Vec<ExplorerFtsPattern>,
     fts_patterns: Vec<Vec<u8>>,
@@ -1422,6 +1450,8 @@ impl NetdataRequest {
         let data_only = get_bool(object, "data_only").unwrap_or(false);
         let delta = request_delta(data_only, object);
         let tail = request_tail(data_only, if_modified_since_usec, object);
+        // `slice: false` asks for a query that reads all entries, so nothing may be sampled.
+        let slice = get_bool(object, "slice").unwrap_or(true);
         let sampling = get_u64(object, "sampling").unwrap_or(DEFAULT_ITEMS_SAMPLING);
         let (anchor, direction) = request_anchor_and_direction(
             object,
@@ -1452,6 +1482,7 @@ impl NetdataRequest {
             anchor,
             direction,
             limit: requested_limit,
+            slice,
             data_only,
             delta,
             tail,
@@ -1476,11 +1507,12 @@ impl NetdataRequest {
             data_only,
             delta,
             tail,
-            sampling,
+            sampling: if slice { sampling } else { 0 },
             source_type: source_selection.source_type,
             exact_sources: source_selection.exact_sources,
             filters,
             facets,
+            facets_are_requested: requested_facets.is_some(),
             histogram,
             fts_terms,
             fts_patterns,
@@ -2303,20 +2335,6 @@ impl CombinedResult {
             }
         }
     }
-
-    fn reportable_facet_fields(&self, requested: &[Vec<u8>]) -> Vec<String> {
-        string_fields(&self.reportable_facet_fields_bytes(requested))
-    }
-
-    fn reportable_facet_fields_bytes(&self, requested: &[Vec<u8>]) -> Vec<Vec<u8>> {
-        let mut fields = Vec::new();
-        for field in requested {
-            if !fields.contains(field) {
-                fields.push(field.clone());
-            }
-        }
-        fields
-    }
 }
 
 fn netdata_function_error(status: u64, message: &str) -> Value {
@@ -3102,8 +3120,7 @@ fn dynamic_process_name(fields: &BTreeMap<String, Vec<Vec<u8>>>) -> String {
             let pid = String::from_utf8_lossy(pid);
             format!("{base}[{pid}]")
         }
-        Some(_) => base,
-        None => format!("{base}[-]"),
+        _ => base,
     }
 }
 
@@ -3222,25 +3239,26 @@ fn systemd_column_is_facet(key: &str) -> bool {
     true
 }
 
+/// Orders the options of a facet by value, as numbers when all of them are. Message and boot ids
+/// say nothing to a reader, so they are ordered by the text shown for them.
 fn sort_facet_options(field: &str, options: &mut [Value]) {
-    options.sort_by(|left, right| {
-        let left_id = left.get("id").and_then(Value::as_str).unwrap_or_default();
-        let right_id = right.get("id").and_then(Value::as_str).unwrap_or_default();
-        if field == "PRIORITY" {
-            return parse_priority(left_id).cmp(&parse_priority(right_id));
-        }
-        let left_count = left
-            .get("count")
-            .and_then(Value::as_u64)
-            .unwrap_or_default();
-        let right_count = right
-            .get("count")
-            .and_then(Value::as_u64)
-            .unwrap_or_default();
-        right_count
-            .cmp(&left_count)
-            .then_with(|| left_id.cmp(right_id))
-    });
+    let by = match field {
+        "MESSAGE_ID" | "_BOOT_ID" => "name",
+        _ => "id",
+    };
+    let text = |option: &Value| option[by].as_str().unwrap_or_default().to_string();
+    let is_number = |text: &str| text.bytes().all(|byte| byte.is_ascii_digit());
+    if options.iter().all(|option| is_number(&text(option))) {
+        options.sort_by_cached_key(|option| {
+            let digits = text(option).trim_start_matches('0').to_string();
+            (digits.len(), digits)
+        });
+    } else {
+        options.sort_by_cached_key(|option| {
+            let text = text(option);
+            (netdata_reorder_key(&text), text)
+        });
+    }
 }
 
 fn parse_fts_query_patterns(query: &str) -> (Vec<ExplorerFtsPattern>, Vec<Vec<u8>>, Vec<Vec<u8>>) {
@@ -3626,6 +3644,7 @@ struct RequestEchoInput<'a> {
     anchor: Option<u64>,
     direction: Direction,
     limit: usize,
+    slice: bool,
     data_only: bool,
     delta: bool,
     tail: bool,
@@ -3640,10 +3659,7 @@ struct RequestEchoInput<'a> {
 fn normalized_request_echo(input: &RequestEchoInput<'_>) -> Value {
     let mut out = json!({
         "info": input.info,
-        // This module always uses indexed slice semantics. The
-        // field remains in the echo because it is part of the plugin request
-        // shape and downstream fixtures compare normalized requests.
-        "slice": true,
+        "slice": input.slice,
         "data_only": input.data_only,
         "delta": input.delta,
         "tail": input.tail,
@@ -3925,6 +3941,17 @@ fn push_unique(target: &mut Vec<String>, value: impl AsRef<str>) {
     if !target.iter().any(|existing| existing == value) {
         target.push(value.to_string());
     }
+}
+
+/// Fields in the order the dashboard lists them: by name, without the leading underscores.
+fn display_order(fields: &[String]) -> BTreeMap<String, usize> {
+    let mut sorted = fields.to_vec();
+    sorted.sort_by_cached_key(|field| netdata_reorder_key(field));
+    sorted
+        .into_iter()
+        .enumerate()
+        .map(|(index, field)| (field, index + 1))
+        .collect()
 }
 
 fn netdata_reorder_key(value: &str) -> String {
@@ -5576,7 +5603,7 @@ mod tests {
         fields.remove("CONTAINER_NAME");
         fields.remove("SYSLOG_IDENTIFIER");
         fields.remove("_PID");
-        assert_eq!(dynamic_process_name(&fields), "comm[-]");
+        assert_eq!(dynamic_process_name(&fields), "comm");
 
         fields.insert("_PID".to_string(), vec![Vec::new()]);
         assert_eq!(dynamic_process_name(&fields), "comm");
@@ -6916,5 +6943,60 @@ mod tests {
             response_column_strings(&response, "MESSAGE"),
             ["new2", "new1", "new0"]
         );
+    }
+
+    #[test]
+    fn facet_options_are_ordered_by_value() {
+        let ordered = |field: &str, options: &[(&str, &str)]| -> Vec<String> {
+            let mut options: Vec<Value> = options
+                .iter()
+                .map(|(id, name)| json!({"id": id, "name": name}))
+                .collect();
+            sort_facet_options(field, &mut options);
+            options
+                .iter()
+                .map(|option| option["id"].as_str().unwrap().to_string())
+                .collect()
+        };
+        // Numbers as numbers, whatever the shown name is.
+        assert_eq!(
+            ordered("_UID", &[("1000", "alice"), ("0", "root"), ("33", "www")]),
+            ["0", "33", "1000"]
+        );
+        // Text without case and leading punctuation.
+        assert_eq!(
+            ordered(
+                "_EXE",
+                &[("/usr/b", ""), ("Zed", ""), ("10", ""), ("/bin/a", "")]
+            ),
+            ["10", "/bin/a", "/usr/b", "Zed"]
+        );
+        // Ids that mean nothing to a reader, by the text shown for them.
+        assert_eq!(
+            ordered("MESSAGE_ID", &[("aa", "Unit started"), ("bb", "Boot")]),
+            ["bb", "aa"]
+        );
+    }
+
+    #[test]
+    fn default_facets_without_entries_are_not_reported() {
+        let directory = TempDir::new().unwrap();
+        write_netdata_test_journal(directory.path(), 3);
+        let ids = |request: Value| -> Vec<String> {
+            run_netdata_contract_request(directory.path(), request)["facets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|facet| facet["id"].as_str().unwrap().to_string())
+                .collect()
+        };
+        let window = json!({"after": 1_699_999_000, "before": 1_700_001_000});
+        let defaults = ids(window.clone());
+        assert!(defaults.contains(&"PRIORITY".to_string()));
+        assert!(!defaults.contains(&"CONTAINER_NAME".to_string()));
+
+        let mut request = window;
+        request["facets"] = json!(["CONTAINER_NAME", "PRIORITY"]);
+        assert_eq!(ids(request), ["CONTAINER_NAME", "PRIORITY"]);
     }
 }
