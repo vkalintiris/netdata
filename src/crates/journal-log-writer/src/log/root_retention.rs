@@ -494,7 +494,7 @@ impl Log {
         self.retention_on_open_applied = false;
         self.rotation_state.reset();
         self.poisoned = true;
-        active.journal_file.journal_header_mut().state = JournalState::Archived as u8;
+        active.mark_archived();
         #[cfg(test)]
         if self.root_faults.archive_sync {
             return Err(injected_error());
@@ -536,7 +536,7 @@ impl Log {
             self.sync_empty_root_directory(file.path.parent().unwrap())?;
             return Ok(());
         }
-        active.journal_file.journal_header_mut().state = JournalState::Archived as u8;
+        active.mark_archived();
         #[cfg(test)]
         if self.root_faults.archive_sync {
             return Err(injected_error());

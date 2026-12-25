@@ -21,8 +21,8 @@ use journal_common::{Microseconds, RealtimeClock};
 use journal_core::error::JournalError;
 use journal_core::file::mmap::MmapMut;
 use journal_core::file::{
-    Compression, EntryField, EntryWriteOptions, FieldNamePolicy, JournalFile, JournalFileOptions,
-    JournalWriter, StructuredField,
+    EntryField, EntryWriteOptions, FieldNamePolicy, JournalFile, JournalFileOptions, JournalWriter,
+    StructuredField,
 };
 use journal_registry::repository;
 use std::path::{Path, PathBuf};
@@ -63,6 +63,9 @@ pub struct Log {
     /// Makes the next writes report a full active file.
     #[cfg(test)]
     injected_file_full: u32,
+    /// Makes the next attempts to create a file fail like a full disk.
+    #[cfg(test)]
+    injected_create_failures: u32,
     configured_dir: PathBuf,
     chain: OwnedChain,
     config: Config,
@@ -94,6 +97,9 @@ pub enum LogLifecycleEvent {
         active: repository::File,
         reason: LogLifecycleReason,
     },
+    /// Reports a file finalized without a successor. If rotation retries
+    /// creation, Archived precedes retention and a successful retry reports
+    /// Created with the rotation reason.
     Archived {
         archived: repository::File,
         reason: LogLifecycleReason,
@@ -373,6 +379,8 @@ impl Log {
             root_faults: root_retention::RootFaults::default(),
             #[cfg(test)]
             injected_file_full: 0,
+            #[cfg(test)]
+            injected_create_failures: 0,
             configured_dir: path.to_path_buf(),
             chain: startup.chain,
             config: startup.config,
@@ -476,19 +484,19 @@ impl Log {
             options,
         );
         if self.active_file_full(&result) {
-            self.rotate(realtime, LogLifecycleReason::Rotation)?;
-            result = self.write_raw_entry_fields(
-                write_items,
-                timestamps.source_realtime_usec,
-                realtime,
-                monotonic,
-                options,
-            );
+            result = self
+                .rotate(realtime, LogLifecycleReason::Rotation)
+                .and_then(|()| {
+                    self.write_raw_entry_fields(
+                        write_items,
+                        timestamps.source_realtime_usec,
+                        realtime,
+                        monotonic,
+                        options,
+                    )
+                });
         }
-        if matches!(
-            result,
-            Err(WriterError::Journal(JournalError::JournalFileFull))
-        ) {
+        if result.is_err() && !self.is_poisoned() {
             // Refused before mutation: leave the clocks where they were.
             self.restore_clock_state(clocks);
         }
@@ -579,19 +587,19 @@ impl Log {
             options,
         );
         if self.active_file_full(&result) {
-            self.rotate(realtime, LogLifecycleReason::Rotation)?;
-            result = self.write_structured_entry_fields(
-                write_fields,
-                timestamps.source_realtime_usec,
-                realtime,
-                monotonic,
-                options,
-            );
+            result = self
+                .rotate(realtime, LogLifecycleReason::Rotation)
+                .and_then(|()| {
+                    self.write_structured_entry_fields(
+                        write_fields,
+                        timestamps.source_realtime_usec,
+                        realtime,
+                        monotonic,
+                        options,
+                    )
+                });
         }
-        if matches!(
-            result,
-            Err(WriterError::Journal(JournalError::JournalFileFull))
-        ) {
+        if result.is_err() && !self.is_poisoned() {
             // Refused before mutation: leave the clocks where they were.
             self.restore_clock_state(clocks);
         }
@@ -776,8 +784,6 @@ impl Log {
     }
 
     fn close_impl(mut self, enforce_retention: bool) -> Result<()> {
-        use journal_core::file::JournalState;
-
         if let Err(error) = self.validate_root_hooks() {
             self.active_file.take();
             return Err(error);
@@ -817,7 +823,7 @@ impl Log {
             &active_file.repository_file,
             active_file.current_file_size(),
         );
-        active_file.journal_file.journal_header_mut().state = JournalState::Archived as u8;
+        active_file.mark_archived();
         sync_archive_journal_file(self.config.sync_on_archive, &mut active_file.journal_file)?;
 
         let protected_file = if self.config.strict_systemd_naming {
@@ -928,64 +934,87 @@ impl Log {
         )
     }
 
-    fn rotate_existing_active_file(
+    /// Archives the outgoing file and keeps its place in the sequence, so that a
+    /// later write can continue it when no successor can be created now. Returns
+    /// the archive and the options of the successor.
+    fn archive_outgoing_file(
         &mut self,
         mut old_file: ActiveFile,
-        max_file_size: Option<u64>,
-        head_realtime: u64,
-    ) -> Result<(ActiveFile, LogLifecycleEvent)> {
-        use journal_core::file::JournalState;
-
-        old_file.journal_file.journal_header_mut().state = JournalState::Archived as u8;
+    ) -> Result<(repository::File, JournalFileOptions)> {
+        old_file.mark_archived();
         sync_archive_journal_file(self.config.sync_on_archive, &mut old_file.journal_file)?;
         let archived = self.archive_rotated_file(&old_file)?;
-        let new_file = if self.config.root_retention {
-            // Root allocation checks and all new root files use current config.
-            // A recovered file may have a different compact layout.
-            let next_seqnum = old_file.writer.next_seqnum();
-            let boot_id = old_file.writer.boot_id();
-            let seqnum_id =
-                uuid::Uuid::from_bytes(old_file.journal_file.journal_header_ref().seqnum_id);
-            drop(old_file);
-            ActiveFile::create(
-                &mut self.chain,
-                seqnum_id,
-                boot_id,
-                next_seqnum,
-                head_realtime,
-                &self.config,
-            )?
+        self.seqnum_id =
+            uuid::Uuid::from_bytes(old_file.journal_file.journal_header_ref().seqnum_id);
+        self.current_seqnum = old_file.writer.next_seqnum() - 1;
+        // Root allocation checks and all new root files use current config. A
+        // recovered file may have a different compact layout.
+        let options = if self.config.root_retention {
+            self.new_file_options()
         } else {
-            old_file.rotate(
-                &mut self.chain,
-                max_file_size,
-                head_realtime,
-                self.config.compression,
-                self.config.compression_threshold,
-                self.config.strict_systemd_naming,
-                self.config.live_publish_every_entries,
+            old_file.journal_file.successor_options(
+                self.config.rotation_policy.size_of_journal_file,
                 self.config.file_mode,
-            )?
+            )
         };
-        let active = new_file.repository_file.clone();
-        Ok((new_file, LogLifecycleEvent::Rotated { archived, active }))
+        Ok((archived, options))
     }
 
-    fn create_initial_active_file(
+    fn new_file_options(&self) -> JournalFileOptions {
+        startup::configured_file_options(
+            &self.config,
+            self.chain.machine_id,
+            self.boot_id,
+            self.seqnum_id,
+        )
+    }
+
+    /// Leaves the log poisoned only when a failed attempt left its file behind:
+    /// another attempt would truncate it.
+    fn try_create_file(
         &mut self,
         head_realtime: u64,
-        reason: LogLifecycleReason,
-    ) -> Result<(ActiveFile, LogLifecycleEvent)> {
-        let new_file = ActiveFile::create(
-            &mut self.chain,
-            self.seqnum_id,
+        options: JournalFileOptions,
+    ) -> Result<ActiveFile> {
+        self.poisoned = true;
+        let head_seqnum = self.current_seqnum + 1;
+        let repository_file = if self.config.strict_systemd_naming {
+            self.chain.create_active_file()?
+        } else {
+            self.chain
+                .create_chain_file(self.seqnum_id, head_seqnum, head_realtime)?
+        };
+        let result = self.create_file(repository_file.clone(), options, head_seqnum);
+        if result.is_err() {
+            match std::fs::symlink_metadata(repository_file.path()) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                _ => return result,
+            }
+            self.chain.remove_tracked_file(&repository_file);
+        }
+        self.poisoned = false;
+        result
+    }
+
+    fn create_file(
+        &mut self,
+        repository_file: repository::File,
+        options: JournalFileOptions,
+        head_seqnum: u64,
+    ) -> Result<ActiveFile> {
+        #[cfg(test)]
+        if self.injected_create_failures > 0 {
+            self.injected_create_failures -= 1;
+            let full = std::io::Error::from(std::io::ErrorKind::StorageFull);
+            return Err(JournalError::from(full).into());
+        }
+        ActiveFile::create(
+            repository_file,
+            options,
             self.boot_id,
-            self.current_seqnum + 1,
-            head_realtime,
+            head_seqnum,
             &self.config,
-        )?;
-        let active = new_file.repository_file.clone();
-        Ok((new_file, LogLifecycleEvent::Created { active, reason }))
+        )
     }
 
     fn emit_lifecycle_event(&self, event: &LogLifecycleEvent) {
@@ -1008,11 +1037,35 @@ impl Log {
         }
         self.poisoned = true;
         self.prepare_initial_rotation()?;
-        let max_file_size = self.config.rotation_policy.size_of_journal_file;
-        let (new_file, lifecycle_event) = if let Some(old_file) = self.active_file.take() {
-            self.rotate_existing_active_file(old_file, max_file_size, head_realtime)?
-        } else {
-            self.create_initial_active_file(head_realtime, reason)?
+        let (mut archived, options) = match self.active_file.take() {
+            Some(old_file) => {
+                let (archived, options) = self.archive_outgoing_file(old_file)?;
+                (Some(archived), options)
+            }
+            None => (None, self.new_file_options()),
+        };
+        let new_file = match self.try_create_file(head_realtime, options.clone()) {
+            Ok(new_file) => new_file,
+            Err(error) => {
+                // Report the outgoing archive before retention can remove it.
+                // A retry then creates a file with no pending archive.
+                if let Some(archived) = archived.take() {
+                    self.emit_lifecycle_event(&LogLifecycleEvent::Archived {
+                        archived,
+                        reason: LogLifecycleReason::Rotation,
+                    });
+                }
+                if self.poisoned {
+                    return Err(error);
+                }
+                self.apply_retention(None)?;
+                self.try_create_file(head_realtime, options)?
+            }
+        };
+        let active = new_file.repository_file.clone();
+        let lifecycle_event = match archived {
+            Some(archived) => LogLifecycleEvent::Rotated { archived, active },
+            None => LogLifecycleEvent::Created { active, reason },
         };
 
         tracing::Span::current().record("new_file", new_file.repository_file.path());
@@ -1166,8 +1219,6 @@ mod serde_api_tests;
 
 impl Drop for Log {
     fn drop(&mut self) {
-        use journal_core::file::JournalState;
-
         if self.is_poisoned() || self.validate_root_hooks().is_err() {
             return;
         }
@@ -1180,7 +1231,7 @@ impl Drop for Log {
             // Keep the active path stable on close so file-backed readers that
             // already follow system.journal can finish. The next writer startup
             // archives this stale active file before creating a fresh one.
-            active_file.journal_file.journal_header_mut().state = JournalState::Archived as u8;
+            active_file.mark_archived();
 
             // Best/Last-effort sync just to be on the cautious side.
             let _ = sync_archive_journal_file(
@@ -1525,6 +1576,9 @@ mod tests {
 }
 
 #[cfg(test)]
+mod disk_full_tests;
+
+#[cfg(test)]
 mod poison_tests {
     use super::*;
 
@@ -1550,22 +1604,23 @@ mod poison_tests {
                 log.prepare_append_for_realtime(1_000_000).unwrap();
                 let path = log.active_path().unwrap().to_path_buf();
                 let active = log.active_file.as_mut().unwrap();
-                // A real partial mutation: first DATA is linked, then the next
-                // streamed field fails validation before ENTRY publication.
+                // A bad index is discovered only after DATA and ENTRY have been
+                // written. Validation failures now precede every mutation.
+                active.journal_file.journal_header_mut().entry_array_offset =
+                    std::num::NonZeroU64::new(8);
                 assert!(
                     active
                         .write_entry_fields(
-                            [
-                                EntryField::raw(b"MESSAGE=partial"),
-                                EntryField::raw(b"invalid")
-                            ],
+                            [EntryField::raw(b"MESSAGE=partial")],
                             1_000_000,
                             1,
                             EntryWriteOptions::default()
                         )
                         .is_err()
                 );
-                assert_eq!(active.journal_file.journal_header_ref().n_entries, 0);
+                let header = active.journal_file.journal_header_ref();
+                assert_eq!(header.n_data, 1);
+                assert_eq!(header.n_entries, 0);
                 assert!(log.is_poisoned());
                 let before = std::fs::read(&path).unwrap();
                 assert!(log.sync().is_err());

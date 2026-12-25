@@ -53,6 +53,9 @@ pub(super) struct ActiveFile {
     pub(super) journal_file: JournalFile<MmapMut>,
     pub(super) writer: JournalWriter,
     pub(super) identity: ([u8; 16], [u8; 16], [u8; 16]),
+    /// This process made the file, so nothing follows its last object. A file
+    /// that a crash left open can have data there.
+    created: bool,
 }
 
 impl ActiveFile {
@@ -83,29 +86,37 @@ impl ActiveFile {
             journal_file,
             writer,
             identity,
+            created: false,
         })
     }
 
-    /// Creates a new journal file with the given parameters
+    /// Creates the file and its writer. A failure leaves no file behind, unless
+    /// it cannot be removed.
     pub(super) fn create(
-        chain: &mut OwnedChain,
-        seqnum_id: uuid::Uuid,
+        repository_file: repository::File,
+        options: JournalFileOptions,
         boot_id: uuid::Uuid,
-        next_seqnum: u64,
-        head_realtime: u64,
+        head_seqnum: u64,
         config: &Config,
     ) -> Result<Self> {
-        let head_seqnum = next_seqnum;
+        let journal_file = JournalFile::create(&repository_file, options)?;
+        let path = repository_file.path().to_string();
+        // The writer takes the file, so a failed attempt has closed it.
+        let result =
+            Self::start_created(repository_file, journal_file, boot_id, head_seqnum, config);
+        if result.is_err() {
+            let _ = std::fs::remove_file(path);
+        }
+        result
+    }
 
-        let repository_file = if config.strict_systemd_naming {
-            chain.create_active_file()?
-        } else {
-            chain.create_chain_file(seqnum_id, head_seqnum, head_realtime)?
-        };
-
-        let options = configured_file_options(config, chain.machine_id, boot_id, seqnum_id);
-
-        let mut journal_file = JournalFile::create(&repository_file, options)?;
+    fn start_created(
+        repository_file: repository::File,
+        mut journal_file: JournalFile<MmapMut>,
+        boot_id: uuid::Uuid,
+        head_seqnum: u64,
+        config: &Config,
+    ) -> Result<Self> {
         let mut writer = JournalWriter::new_with_compression(
             &mut journal_file,
             head_seqnum,
@@ -122,56 +133,18 @@ impl ActiveFile {
             journal_file,
             writer,
             identity,
+            created: true,
         })
     }
 
-    /// Creates a successor file, inheriting settings from this file
-    pub(super) fn rotate(
-        self,
-        chain: &mut OwnedChain,
-        max_file_size: Option<u64>,
-        _head_realtime: u64,
-        compression: Compression,
-        compression_threshold: usize,
-        strict_systemd_naming: bool,
-        live_publish_every_entries: u64,
-        file_mode: u32,
-    ) -> Result<Self> {
-        let next_seqnum = self.writer.next_seqnum();
-        let boot_id = self.writer.boot_id();
-
-        let head_seqnum = next_seqnum;
-
-        let seqnum_id = uuid::Uuid::from_bytes(self.journal_file.journal_header_ref().seqnum_id);
-        let repository_file = if strict_systemd_naming {
-            chain.create_active_file()?
-        } else {
-            chain.create_chain_file(seqnum_id, head_seqnum, _head_realtime)?
-        };
-
-        let old_journal_file = self.journal_file;
-        let mut journal_file = old_journal_file.create_successor_with_file_mode(
-            &repository_file,
-            max_file_size,
-            file_mode,
-        )?;
-        let mut writer = JournalWriter::new_with_compression(
-            &mut journal_file,
-            head_seqnum,
-            boot_id,
-            compression,
-            compression_threshold,
-        )?;
-        writer.set_live_publish_every_entries(live_publish_every_entries);
-
-        let header = journal_file.journal_header_ref();
-        let identity = (header.file_id, header.machine_id, header.seqnum_id);
-        Ok(Self {
-            repository_file,
-            journal_file,
-            writer,
-            identity,
-        })
+    /// Marks the file archived. It takes no more entries, so the space reserved
+    /// for them goes back to the file system.
+    pub(super) fn mark_archived(&mut self) {
+        self.journal_file.journal_header_mut().state =
+            journal_core::file::JournalState::Archived as u8;
+        if self.created {
+            self.writer.release_unused_space(&mut self.journal_file);
+        }
     }
 
     pub(super) fn write_entry_fields<'a>(
@@ -301,10 +274,8 @@ pub(super) fn replace_strict_online_chain_file(
         return Ok(());
     };
 
-    use journal_core::file::JournalState;
-
     chain.update_file_size(&repository_file, opened.current_file_size());
-    opened.journal_file.journal_header_mut().state = JournalState::Archived as u8;
+    opened.mark_archived();
     super::sync_archive_journal_file(sync_on_archive, &mut opened.journal_file)?;
     Ok(())
 }

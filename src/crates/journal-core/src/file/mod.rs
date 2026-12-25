@@ -3,6 +3,8 @@ mod array_chain;
 mod chain_guard;
 pub mod cursor;
 mod cursor_direction;
+#[cfg(test)]
+mod disk_full_tests;
 #[doc(hidden)]
 pub use cursor_direction::CursorAnchor;
 pub mod file;
@@ -23,6 +25,7 @@ mod object_hash;
 pub mod offset_array;
 pub mod reader;
 mod reader_recovery;
+mod reserve;
 pub use reader_recovery::{RecoveryReason, RecoveryStatus};
 mod row_view;
 pub mod sigbus;

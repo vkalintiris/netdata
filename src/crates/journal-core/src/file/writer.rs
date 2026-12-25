@@ -115,7 +115,8 @@ pub enum FieldNamePolicy {
     /// compatibility is not guaranteed for names outside JOURNALD.
     Raw,
     /// Untrusted application input accepted by journald. Invalid or protected
-    /// caller fields are dropped.
+    /// names are dropped. Raw items require a nonempty key and an equals sign
+    /// before name filtering, as in every policy.
     JournalApp,
 }
 
@@ -202,6 +203,10 @@ pub fn accept_entry_field(field: EntryField<'_>, policy: FieldNamePolicy) -> Res
     let Some(field_name) = field.field_name() else {
         return Err(JournalError::InvalidField);
     };
+    // A raw item must be framed as KEY=value before name filtering applies.
+    if matches!(field, EntryField::Raw(_)) && field_name.is_empty() {
+        return Err(JournalError::InvalidField);
+    }
     let valid = match policy {
         FieldNamePolicy::Raw => is_raw_field_name_valid(field_name),
         FieldNamePolicy::Journald => is_journal_field_name_valid(field_name, true),
@@ -300,9 +305,9 @@ pub struct JournalWriter {
     live_publish_every_entries: u64,
     entries_since_live_publication: u64,
     pub(super) seal: Option<crate::seal::SealState>,
-    /// Reserved growth of the entry being appended; entry arrays stop doubling
-    /// when doubling would eat into it.
-    pub(super) entry_growth_bound: u64,
+    /// During publication each DATA link after the current array can still
+    /// need one minimum array. Earlier objects are already in append_offset.
+    pub(super) remaining_data_links: u64,
 }
 
 impl JournalWriter {
@@ -447,7 +452,7 @@ impl JournalWriter {
             live_publish_every_entries: 1,
             entries_since_live_publication: 0,
             seal,
-            entry_growth_bound: 0,
+            remaining_data_links: 0,
         };
 
         if writer.seal.is_some() && journal_file.journal_header_ref().n_tags == 0 {
@@ -563,11 +568,15 @@ impl JournalWriter {
         if let Some(seal) = &self.seal {
             seal.need_evolve(realtime)?;
         }
-        // The growth pre-check needs every field before the first write.
+        // Validate the entire entry before reserving space or advancing seals.
+        // Only accepted fields contribute to the growth bound.
         let mut stack = [EntryField::Raw(&[]); STACK_ENTRY_FIELDS];
         let mut heap = Vec::new();
         let mut count = 0;
         for field in fields {
+            if !accept_entry_field(field, options.field_name_policy)? {
+                continue;
+            }
             if count < STACK_ENTRY_FIELDS {
                 stack[count] = field;
             } else {
@@ -577,6 +586,9 @@ impl JournalWriter {
                 heap.push(field);
             }
             count += 1;
+        }
+        if count == 0 {
+            return Err(JournalError::InvalidField);
         }
         let fields = if heap.is_empty() {
             &stack[..count]
@@ -589,8 +601,10 @@ impl JournalWriter {
         {
             return Err(JournalError::JournalFileFull);
         }
-        self.entry_growth_bound = bound;
-        let result = self.add_bounded_entry(
+        // Take the space of the whole entry before writing any of it. A full
+        // disk is then an error that leaves the file and the writer as they were.
+        self.reserve_arena(journal_file, append_offset + bound)?;
+        self.add_bounded_entry(
             journal_file,
             fields,
             entry_seqnum,
@@ -598,15 +612,13 @@ impl JournalWriter {
             realtime,
             monotonic,
             options,
-        );
-        self.entry_growth_bound = 0;
-        result
+        )
     }
 
-    /// Bounds the bytes one entry can append from payload sizes alone, without
-    /// lookups: every field as a new DATA and FIELD object (a field name is
-    /// shorter than its payload) with a minimum entry array, the ENTRY object, a
-    /// minimum global entry array, and the TAGs it may write. Saturates above
+    /// Bounds the bytes one entry can append from payload sizes and field name
+    /// sizes alone, without lookups: every field as a new DATA and FIELD object
+    /// with a minimum entry array, the ENTRY object, a minimum global entry
+    /// array, and the TAGs it may write. Saturates above
     /// `JOURNAL_APPEND_CEILING`.
     pub(super) fn bound_entry_growth(
         &self,
@@ -616,13 +628,9 @@ impl JournalWriter {
     ) -> Result<u64> {
         const OVER: u64 = JOURNAL_APPEND_CEILING + 1;
         let align = |n: u64| (n + (OBJECT_ALIGNMENT - 1)) & !(OBJECT_ALIGNMENT - 1);
-        let is_compact = journal_file
-            .journal_header_ref()
-            .has_incompatible_flag(HeaderIncompatibleFlags::Compact);
-        let (entry_item, array_item) = if is_compact { (4, 4) } else { (16, 8) };
-        let min_array = align(
-            std::mem::size_of::<super::object::OffsetArrayObjectHeader>() as u64 + 4 * array_item,
-        );
+        let is_compact = Self::is_compact(journal_file);
+        let entry_item = Self::entry_item_size(is_compact);
+        let min_array = Self::entry_array_bytes(is_compact, 4);
         let field_header = std::mem::size_of::<FieldObjectHeader>() as u64;
         let mut bound = align(
             std::mem::size_of::<EntryObjectHeader>() as u64 + fields.len() as u64 * entry_item,
@@ -632,8 +640,10 @@ impl JournalWriter {
             if n > JOURNAL_APPEND_CEILING || bound > JOURNAL_APPEND_CEILING {
                 return Ok(OVER);
             }
-            bound +=
-                align(Self::data_object_size(is_compact, n)) + align(field_header + n) + min_array;
+            let name = field.field_name().map_or(n, |name| name.len() as u64);
+            bound += align(Self::data_object_size(is_compact, n))
+                + align(field_header + name)
+                + min_array;
         }
         if let Some(seal) = &self.seal {
             // add_entry_fields_with_options validated the epoch.
@@ -653,35 +663,68 @@ impl JournalWriter {
         Ok(bound)
     }
 
+    fn entry_array_bytes(is_compact: bool, capacity: u64) -> u64 {
+        let size = std::mem::size_of::<super::object::OffsetArrayObjectHeader>() as u64
+            + capacity * Self::offset_array_item_size(is_compact);
+        (size + OBJECT_ALIGNMENT - 1) & !(OBJECT_ALIGNMENT - 1)
+    }
+
     /// Returns the doubled capacity, or the 4-slot minimum the growth bound
     /// reserved when doubling could leave the rest of the entry without room
-    /// below the ceiling. Readers use each array's own size.
+    /// below the ceiling, or when the disk has no space for it. Readers use each
+    /// array's own size.
     pub(super) fn entry_array_capacity(
         &self,
-        journal_file: &JournalFile<MmapMut>,
+        journal_file: &mut JournalFile<MmapMut>,
         capacity: u64,
     ) -> u64 {
-        if capacity <= 4 || self.entry_growth_bound == 0 {
+        if capacity <= 4 {
             return capacity;
         }
-        let is_compact = journal_file
-            .journal_header_ref()
-            .has_incompatible_flag(HeaderIncompatibleFlags::Compact);
-        let align = |n: u64| (n + (OBJECT_ALIGNMENT - 1)) & !(OBJECT_ALIGNMENT - 1);
-        let reserve = align(self.append_offset.get()) + self.entry_growth_bound;
+        let is_compact = Self::is_compact(journal_file);
+        let offset = (self.append_offset.get() + OBJECT_ALIGNMENT - 1) & !(OBJECT_ALIGNMENT - 1);
+        let reserve = offset + self.remaining_data_links * Self::entry_array_bytes(is_compact, 4);
         let Some(room) = JOURNAL_APPEND_CEILING.checked_sub(reserve) else {
             return 4;
         };
-        let item = if is_compact { 4 } else { 8 };
-        if capacity > room / item
-            || align(
-                std::mem::size_of::<super::object::OffsetArrayObjectHeader>() as u64
-                    + capacity * item,
-            ) > room
-        {
+        if capacity > room / Self::offset_array_item_size(is_compact) {
+            return 4;
+        }
+        let array = Self::entry_array_bytes(is_compact, capacity);
+        if array > room || self.reserve_arena(journal_file, reserve + array).is_err() {
             return 4;
         }
         capacity
+    }
+
+    /// Grows the arena to reach `end`. A failure changes neither the file nor
+    /// the writer.
+    fn reserve_arena(&self, journal_file: &mut JournalFile<MmapMut>, end: u64) -> Result<()> {
+        let header = journal_file.journal_header_ref();
+        let header_size = header.header_size;
+        let old_size = header_size
+            .checked_add(header.arena_size)
+            .ok_or(JournalError::ObjectExceedsFileBounds)?;
+        if end <= old_size {
+            return Ok(());
+        }
+        let new_size = round_up_to_file_size_increment(end)?;
+        // The append pre-check keeps entries below this; a file at 4 GiB would
+        // truncate the tail entry array hint and compact offsets.
+        if new_size > JOURNAL_COMPACT_SIZE_MAX {
+            return Err(JournalError::ObjectExceedsFileBounds);
+        }
+        journal_file.grow_file(new_size)?;
+        journal_file.journal_header_mut().arena_size = new_size - header_size;
+        Ok(())
+    }
+
+    /// Returns the space after the last object to the file system; the file size
+    /// does not change. Only for a file that this writer created and that takes
+    /// no more entries: a file that a crash left open can have data there.
+    #[doc(hidden)]
+    pub fn release_unused_space(&self, journal_file: &mut JournalFile<MmapMut>) {
+        journal_file.release_space_from(self.append_offset.get().next_multiple_of(4096));
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -771,12 +814,8 @@ impl JournalWriter {
     ) -> Result<u64> {
         let mut xor_hash = 0;
         self.entry_items.clear();
-        let mut publication_ready = false;
+        self.ensure_entry_publication_ready(journal_file, realtime)?;
         for field in fields {
-            if !accept_entry_field(field, options.field_name_policy)? {
-                continue;
-            }
-            self.ensure_entry_publication_ready(journal_file, realtime, &mut publication_ready)?;
             xor_hash ^= self.add_entry_field_item(journal_file, field)?;
             #[cfg(test)]
             AFTER_ENTRY_ITEM.with(|hook| {
@@ -785,7 +824,7 @@ impl JournalWriter {
                 }
             });
         }
-        self.finish_entry_items(options.trusted_unique_payloads)?;
+        self.finish_entry_items(options.trusted_unique_payloads);
         Ok(xor_hash)
     }
 
@@ -793,11 +832,7 @@ impl JournalWriter {
         &mut self,
         journal_file: &mut JournalFile<MmapMut>,
         realtime: u64,
-        publication_ready: &mut bool,
     ) -> Result<()> {
-        if *publication_ready {
-            return Ok(());
-        }
         // Set before any potentially partial I/O; only a fully published append clears it.
         // Seal state is publication state too, even before the next file write.
         if let Some(seal) = &self.seal {
@@ -806,9 +841,7 @@ impl JournalWriter {
             }
         }
         self.ensure_first_tag(journal_file)?;
-        self.maybe_append_tag(journal_file, realtime)?;
-        *publication_ready = true;
-        Ok(())
+        self.maybe_append_tag(journal_file, realtime)
     }
 
     fn add_entry_field_item(
@@ -821,10 +854,8 @@ impl JournalWriter {
         Ok(jenkins_hash64_parts(field.payload_parts().iter()))
     }
 
-    fn finish_entry_items(&mut self, trusted_unique_payloads: bool) -> Result<()> {
-        if self.entry_items.is_empty() {
-            return Err(JournalError::InvalidField);
-        }
+    fn finish_entry_items(&mut self, trusted_unique_payloads: bool) {
+        debug_assert!(!self.entry_items.is_empty());
         if !self.entry_items_are_sorted() {
             self.entry_items
                 .sort_unstable_by(|a, b| a.offset.cmp(&b.offset));
@@ -838,7 +869,6 @@ impl JournalWriter {
                 }
             }
         }
-        Ok(())
     }
 
     fn entry_items_are_sorted(&self) -> bool {
@@ -894,8 +924,10 @@ impl JournalWriter {
         journal_file: &mut JournalFile<MmapMut>,
         entry_offset: NonZeroU64,
     ) -> Result<()> {
+        self.remaining_data_links = self.entry_items.len() as u64;
         self.append_to_entry_array(journal_file, entry_offset)?;
         for entry_item_index in 0..self.entry_items.len() {
+            self.remaining_data_links -= 1;
             self.link_data_to_entry(journal_file, entry_offset, entry_item_index)?;
         }
         Ok(())
@@ -928,25 +960,7 @@ impl JournalWriter {
             .checked_add(object_size)
             .ok_or(JournalError::ObjectExceedsFileBounds)?;
         self.num_written_objects += 1;
-
-        let header = journal_file.journal_header_mut();
-        let old_size = header
-            .header_size
-            .checked_add(header.arena_size)
-            .ok_or(JournalError::ObjectExceedsFileBounds)?;
-        if self.append_offset.get() > old_size {
-            let new_size = round_up_to_file_size_increment(self.append_offset.get())?;
-            // The append pre-check keeps entries below this; a file at 4 GiB
-            // would truncate the tail entry array hint and compact offsets.
-            if new_size > JOURNAL_COMPACT_SIZE_MAX {
-                return Err(JournalError::ObjectExceedsFileBounds);
-            }
-            header.arena_size = new_size
-                .checked_sub(header.header_size)
-                .ok_or(JournalError::ObjectExceedsFileBounds)?;
-        }
-
-        Ok(())
+        self.reserve_arena(journal_file, self.append_offset.get())
     }
 
     fn entry_added(

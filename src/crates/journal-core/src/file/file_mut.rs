@@ -4,6 +4,7 @@ use super::file::{
 };
 use super::mmap::{MemoryMap, MemoryMapMut, WindowManager, read_file_exact_at};
 use super::object::*;
+use super::reserve::reserve_file_space;
 use crate::error::{JournalError, Result};
 use crate::file::guarded_cell::GuardedCell;
 use crate::file::value_guard::ValueGuard;
@@ -106,11 +107,15 @@ fn validate_entry_append_target(header: &JournalHeader, file_size: u64) -> Resul
 }
 
 impl JournalFile<super::mmap::MmapMut> {
+    /// Opens an existing file to append entries. Reservation errors preserve
+    /// the bytes and length, though timestamps and allocation may change.
     pub fn open_for_append(file: &crate::repository::File, window_size: u64) -> Result<Self> {
         Self::open_writable(file, window_size, false)
     }
 
     /// Opens an existing file only to close or archive it, never to append.
+    /// That rewrites only the header, which has storage, so it also works on a
+    /// full disk.
     #[doc(hidden)]
     pub fn open_for_archive(file: &crate::repository::File, window_size: u64) -> Result<Self> {
         Self::open_writable(file, window_size, true)
@@ -140,6 +145,9 @@ impl JournalFile<super::mmap::MmapMut> {
         Self::validate_committed_arena_header(&header, file_size, |offset, bytes| {
             read_file_exact_at(&fd, offset, bytes)
         })?;
+        if !archive_only {
+            reserve_file_space(&fd, 0, file_size)?;
+        }
         let header_map = super::mmap::MmapMut::create_checked(&fd, 0, header_size, file_size)?;
 
         let data_hash_table_map = map_hash_table(
@@ -197,6 +205,18 @@ impl<M: MemoryMapMut> JournalFile<M> {
         Ok(())
     }
 
+    /// Extends the file to `size` bytes that all have storage. On failure
+    /// nothing changes.
+    pub(super) fn grow_file(&mut self, size: u64) -> Result<()> {
+        self.window_manager.get_mut().grow(size)
+    }
+
+    /// Returns the storage from `offset` to the end of the file to the file
+    /// system. The file size does not change.
+    pub(super) fn release_space_from(&mut self, offset: u64) {
+        self.window_manager.get_mut().release_from(offset);
+    }
+
     /// Trigger a stock-reader-visible post-change notification after mmap append.
     pub fn post_change(&mut self) -> Result<()> {
         let logical_size = {
@@ -221,6 +241,17 @@ impl<M: MemoryMapMut> JournalFile<M> {
         max_file_size: Option<u64>,
         file_mode: u32,
     ) -> Result<Self> {
+        Self::create(file, self.successor_options(max_file_size, file_mode))
+    }
+
+    /// The options `create_successor` uses, for callers that close this file
+    /// before they create the next one.
+    #[doc(hidden)]
+    pub fn successor_options(
+        &self,
+        max_file_size: Option<u64>,
+        file_mode: u32,
+    ) -> JournalFileOptions {
         let header = self.journal_header_ref();
         let bucket_utilization = self.bucket_utilization();
 
@@ -235,7 +266,7 @@ impl<M: MemoryMapMut> JournalFile<M> {
         .with_file_mode(file_mode)
         .with_optimized_buckets(bucket_utilization, max_file_size);
 
-        let options = if header.has_incompatible_flag(HeaderIncompatibleFlags::CompressedZstd) {
+        if header.has_incompatible_flag(HeaderIncompatibleFlags::CompressedZstd) {
             options.with_compression(Compression::Zstd)
         } else if header.has_incompatible_flag(HeaderIncompatibleFlags::CompressedXz) {
             options.with_compression(Compression::Xz)
@@ -243,11 +274,12 @@ impl<M: MemoryMapMut> JournalFile<M> {
             options.with_compression(Compression::Lz4)
         } else {
             options
-        };
-
-        Self::create(file, options)
+        }
     }
 
+    /// Creates a journal file and reserves its space. When the disk is full, or
+    /// the file cannot be initialized for another reason, this removes the file
+    /// and returns the cause.
     pub fn create(file: &crate::repository::File, options: JournalFileOptions) -> Result<Self> {
         // Refuse before opening, which creates or truncates the target.
         let layout = Self::create_layout(&options)?;
@@ -255,7 +287,22 @@ impl<M: MemoryMapMut> JournalFile<M> {
             return Err(JournalError::ObjectExceedsFileBounds);
         }
         let fd = Self::open_new_file(file, options.file_mode)?;
-        fd.set_len(layout.file_size)?;
+        // The mappings of a failed attempt are gone when this returns, which
+        // Windows needs to delete the file.
+        let result = Self::initialize_new_file(fd, file, options, layout);
+        if result.is_err() {
+            let _ = std::fs::remove_file(file.as_path());
+        }
+        result
+    }
+
+    fn initialize_new_file(
+        fd: File,
+        file: &crate::repository::File,
+        options: JournalFileOptions,
+        layout: CreateLayout,
+    ) -> Result<Self> {
+        reserve_file_space(&fd, 0, layout.file_size)?;
         let mut header = Self::create_header(&options, layout);
         let data_hash_table_map = map_hash_table(
             &fd,

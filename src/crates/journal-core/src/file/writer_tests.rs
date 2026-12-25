@@ -72,7 +72,7 @@ fn trusted_unique_duplicate_offsets_use_authoritative_fallback_state() {
         },
     ];
 
-    writer.finish_entry_items(true).unwrap();
+    writer.finish_entry_items(true);
 
     assert_eq!(writer.entry_items[0].link_state, Some(link_state));
     assert_eq!(writer.entry_items[1].link_state, None);
@@ -97,7 +97,7 @@ fn default_duplicate_elimination_keeps_one_resolved_state() {
         },
     ];
 
-    writer.finish_entry_items(false).unwrap();
+    writer.finish_entry_items(false);
 
     assert_eq!(writer.entry_items.len(), 1);
     assert_eq!(writer.entry_items[0].link_state, Some(link_state));
@@ -219,7 +219,7 @@ fn zstd_writer(threshold: usize) -> JournalWriter {
         live_publish_every_entries: 1,
         entries_since_live_publication: 0,
         seal: None,
-        entry_growth_bound: 0,
+        remaining_data_links: 0,
     }
 }
 
@@ -1067,13 +1067,13 @@ fn compact_preflight_failure_without_mutation_allows_retry() {
 }
 
 #[test]
-fn append_validation_poison_depends_on_prior_publication_mutation() {
+fn late_invalid_field_leaves_seal_and_writer_unchanged() {
     for structured in [false, true] {
         for sealed in [false, true] {
-            for (value, realtime, poisoned) in [
-                ("value", 1_500_001, false),
-                ("new", 1_500_001, true),
-                ("value", 2_500_000, sealed),
+            for (value, realtime) in [
+                ("value", 1_500_001),
+                ("new", 1_500_001),
+                ("value", 2_500_000),
             ] {
                 let dir = TempDir::new().unwrap();
                 let path = dir.path().join("validation.journal");
@@ -1097,28 +1097,16 @@ fn append_validation_poison_depends_on_prior_publication_mutation() {
                 } else {
                     [EntryField::raw(payload.as_bytes()), EntryField::raw(b"bad")]
                 };
-                assert!(
-                    writer
-                        .add_entry_fields(&mut file, fields, realtime, 2)
-                        .is_err()
-                );
-                assert_eq!(
-                    writer.is_poisoned(),
-                    poisoned,
-                    "sealed={sealed} value={value} realtime={realtime}"
-                );
-                if poisoned {
-                    assert!(matches!(
-                        writer.add_entry(&mut file, &[b"MESSAGE=value"], realtime, 2),
-                        Err(JournalError::WriterPoisoned)
-                    ));
-                } else {
-                    assert_eq!(before, std::fs::read(&path).unwrap());
-                    writer
-                        .add_entry(&mut file, &[b"MESSAGE=value"], realtime, 2)
-                        .unwrap();
-                    assert_eq!(file.journal_header_ref().n_entries, 2);
-                }
+                assert!(matches!(
+                    writer.add_entry_fields(&mut file, fields, realtime, 2),
+                    Err(JournalError::InvalidField)
+                ));
+                assert!(!writer.is_poisoned());
+                assert_eq!(before, std::fs::read(&path).unwrap());
+                writer
+                    .add_entry(&mut file, &[b"MESSAGE=value"], realtime, 2)
+                    .unwrap();
+                assert_eq!(file.journal_header_ref().n_entries, 2);
             }
         }
     }

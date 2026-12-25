@@ -11,13 +11,10 @@ pub(super) fn log_writer_field_name_policy(policy: FieldNamePolicy) -> FieldName
 pub(super) fn filter_raw_items_for_journal_app<'a>(items: &'a [&'a [u8]]) -> Result<Vec<&'a [u8]>> {
     let mut filtered = Vec::with_capacity(items.len());
     for item in items.iter().copied() {
-        let Some(pos) = item.iter().position(|&b| b == b'=') else {
-            return Err(JournalError::InvalidField.into());
-        };
-        if pos == 0 {
-            return Err(JournalError::InvalidField.into());
-        }
-        if is_journal_app_field_name(&item[..pos]) {
+        if journal_core::file::writer::accept_entry_field(
+            EntryField::raw(item),
+            FieldNamePolicy::JournalApp,
+        )? {
             filtered.push(item);
         }
     }

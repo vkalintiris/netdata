@@ -35,9 +35,6 @@ serde = { workspace = true, features = ["derive"] }
 
 rustc-hash = { workspace = true }
 
-# Registry dependencies
-serde_json = { workspace = true }
-
 tracing = { workspace = true }
 allocative = { workspace = true, optional = true }
 
@@ -52,3 +49,4 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_
 [dev-dependencies]
 tempfile = { workspace = true }
 hex = { workspace = true }
+serde_json = { workspace = true }

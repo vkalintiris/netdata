@@ -1,3 +1,4 @@
+use super::reserve::{release_file_space, reserve_file_space};
 use crate::error::{JournalError, Result};
 use journal_common::compat::is_multiple_of;
 use std::fs::File;
@@ -455,7 +456,31 @@ impl<M: MemoryMap> WindowManager<M> {
             .ok_or(JournalError::ObjectExceedsFileBounds)
     }
 
-    fn create_window(&mut self, window_start: u64, chunk_count: u64) -> Result<Window<M>> {
+    /// Extends the file to `size` bytes that all have storage. On failure
+    /// nothing changes.
+    pub(super) fn grow(&mut self, size: u64) -> Result<()> {
+        if size > self.file_size {
+            reserve_file_space(&self.file, self.file_size, size)?;
+            self.file_size = size;
+        }
+        Ok(())
+    }
+
+    /// Returns the storage from `offset` to the end of the file to the file
+    /// system. The file size does not change.
+    pub(super) fn release_from(&self, offset: u64) {
+        release_file_space(&self.file, offset, self.file_size);
+    }
+
+    /// Maps whole chunks as far as the file reaches. `needed_end` is the end of
+    /// the range the caller wants; only a writer that needs more than the file
+    /// has extends it.
+    fn create_window(
+        &mut self,
+        window_start: u64,
+        chunk_count: u64,
+        needed_end: u64,
+    ) -> Result<Window<M>> {
         debug_assert_ne!(chunk_count, 0);
 
         let requested_size = chunk_count
@@ -481,11 +506,10 @@ impl<M: MemoryMap> WindowManager<M> {
                 requested_size.min(self.file_size - window_start)
             }
             BoundsMode::WriterOwned => {
-                if requested_end > self.file_size {
-                    self.file.set_len(requested_end)?;
-                    self.file_size = requested_end;
+                if needed_end > self.file_size {
+                    self.grow(requested_end)?;
                 }
-                requested_size
+                requested_size.min(self.file_size - window_start)
             }
         };
         let mmap =
@@ -634,7 +658,7 @@ impl<M: MemoryMap> WindowManager<M> {
 
     fn push_new_window_for_range(&mut self, position: u64, size_needed: u64) -> Result<usize> {
         let (window_start, num_chunks) = self.chunk_span_for_range(position, size_needed)?;
-        let new_window = self.create_window(window_start, num_chunks)?;
+        let new_window = self.create_window(window_start, num_chunks, position + size_needed)?;
         Ok(self.push_window(new_window))
     }
 
@@ -647,7 +671,7 @@ impl<M: MemoryMap> WindowManager<M> {
         let (window_start, num_chunks) = self.chunk_span_for_range(position, size_needed)?;
         let _window = self.windows.remove(idx);
         self.active_window_idx = None;
-        let new_window = self.create_window(window_start, num_chunks)?;
+        let new_window = self.create_window(window_start, num_chunks, position + size_needed)?;
         self.remap_count += 1;
         Ok(self.push_window(new_window))
     }
@@ -813,7 +837,7 @@ impl<M: MemoryMap> WindowManager<M> {
             self.row_overflow_objects.clear();
         }
 
-        let new_window = self.create_window(0, chunk_count)?;
+        let new_window = self.create_window(0, chunk_count, requested_end)?;
         if had_windows {
             self.remap_count += 1;
         }
@@ -1347,7 +1371,10 @@ mod tests {
                 )
                 .unwrap();
                 for (requested, expected) in [(1, 2), (3, 3), (1, 3)] {
-                    wm.get_slice_mut(0, 16).unwrap().copy_from_slice(&[7; 16]);
+                    // The file is shorter than this, so the window extends it.
+                    wm.get_slice_mut(PAGE_SIZE_TEST * 3, 16)
+                        .unwrap()
+                        .copy_from_slice(&[7; 16]);
                     assert_eq!(wm.stats().file_size, PAGE_SIZE_TEST * 4);
                     if sync {
                         wm.sync(PAGE_SIZE_TEST * requested, &[]).unwrap();
@@ -1361,6 +1388,46 @@ mod tests {
                     assert_eq!(wm.stats().window_count, 0);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn writer_window_grows_the_file_only_for_a_range_past_its_end() {
+        use crate::file::reserve::REFUSE_RESERVATION;
+
+        for strategy in [
+            ExperimentalMmapStrategy::Windowed,
+            ExperimentalMmapStrategy::WholeFile,
+        ] {
+            let temp_file = NamedTempFile::new().unwrap();
+            // Not a whole number of chunks, like a file that a size limit capped.
+            temp_file.as_file().set_len(PAGE_SIZE_TEST * 6).unwrap();
+            let mut wm: WindowManager<MmapMut> = WindowManager::new_writer_owned_with_strategy(
+                temp_file.reopen().unwrap(),
+                PAGE_SIZE_TEST * 4,
+                32,
+                strategy,
+            )
+            .unwrap();
+            let size = || temp_file.as_file().metadata().unwrap().len();
+            REFUSE_RESERVATION.with(|refuse| *refuse.borrow_mut() = Some(Box::new(|| true)));
+            wm.get_slice_mut(PAGE_SIZE_TEST * 6 - 16, 16)
+                .unwrap()
+                .copy_from_slice(&[1; 16]);
+            assert_eq!(size(), PAGE_SIZE_TEST * 6);
+            assert!(wm.get_slice_mut(PAGE_SIZE_TEST * 6 - 8, 16).is_err());
+            assert!(wm.grow(PAGE_SIZE_TEST * 8).is_err());
+            assert_eq!(size(), PAGE_SIZE_TEST * 6);
+            REFUSE_RESERVATION.with(|refuse| *refuse.borrow_mut() = None);
+
+            wm.get_slice_mut(PAGE_SIZE_TEST * 6 - 8, 16)
+                .unwrap()
+                .copy_from_slice(&[2; 16]);
+            assert_eq!(size(), PAGE_SIZE_TEST * 8);
+            assert_eq!(
+                wm.get_slice(PAGE_SIZE_TEST * 6 - 16, 24).unwrap(),
+                [[1; 8], [2; 8], [2; 8]].concat()
+            );
         }
     }
 
@@ -1382,7 +1449,9 @@ mod tests {
         )
         .unwrap();
 
-        wm.get_slice_mut(0, 16).unwrap().copy_from_slice(&[1; 16]);
+        wm.get_slice_mut(PAGE_SIZE_TEST, 16)
+            .unwrap()
+            .copy_from_slice(&[1; 16]);
         assert_eq!(wm.stats().current_mapped_bytes, oversized_window);
 
         wm.post_change(PAGE_SIZE_TEST * 2).unwrap();

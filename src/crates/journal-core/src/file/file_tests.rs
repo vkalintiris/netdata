@@ -974,10 +974,10 @@ fn live_readers_open_and_follow_during_arena_growth() {
                     *hook.borrow_mut() = Some(Box::new(move || {
                         let header = existing.journal_header_ref();
                         assert_eq!(header.n_entries, 1);
-                        assert!(
-                            header.header_size + header.arena_size
-                                > std::fs::metadata(&path).unwrap().len()
-                        );
+                        let end = header.header_size + header.arena_size;
+                        assert!(end > 8 * 1024 * 1024, "the arena did not grow");
+                        // The space is there before the header declares it.
+                        assert!(std::fs::metadata(&path).unwrap().len() >= end);
                         observed_growth.set(true);
                         assert_live_growth_entries(&existing, 1);
                         let opened = JournalFile::<Mmap>::open_path_with_strategy(
@@ -1558,22 +1558,25 @@ fn append_refuses_entry_that_could_reach_four_gib() {
 #[test]
 fn entry_arrays_stop_doubling_near_the_ceiling() {
     use crate::file::writer::JOURNAL_APPEND_CEILING;
-    let dir = TempDir::new().expect("create temp dir");
-    let (_, repo_file) = header_gate_journal(&dir, false);
-    let mut journal_file =
-        JournalFile::<MmapMut>::open_for_append(&repo_file, 8 * 1024 * 1024).expect("open");
-    let mut writer = JournalWriter::new(&mut journal_file, 2, test_uuid(4)).expect("writer");
-    writer.entry_growth_bound = 4096;
-    writer.append_offset = std::num::NonZeroU64::new(1 << 20).unwrap();
-    assert_eq!(writer.entry_array_capacity(&journal_file, 1024), 1024);
-    // Room for the reserved growth plus 1023 items, not 1024.
-    writer.append_offset =
-        std::num::NonZeroU64::new(JOURNAL_APPEND_CEILING - 4096 - (24 + 1023 * 8)).unwrap();
-    assert_eq!(writer.entry_array_capacity(&journal_file, 1023), 1023);
-    assert_eq!(writer.entry_array_capacity(&journal_file, 1024), 4);
-    // Outside an append no reservation applies.
-    writer.entry_growth_bound = 0;
-    assert_eq!(writer.entry_array_capacity(&journal_file, 1024), 1024);
+    use std::num::NonZeroU64;
+    for compact in [false, true] {
+        let dir = TempDir::new().unwrap();
+        let (_, repo_file) = header_gate_journal(&dir, compact);
+        let mut file = JournalFile::<MmapMut>::open_for_append(&repo_file, 8 << 20).unwrap();
+        let mut writer = JournalWriter::new(&mut file, 2, test_uuid(4)).unwrap();
+        // Only the arithmetic is under test. Pretend the full arena exists.
+        let header = file.journal_header_mut();
+        header.arena_size = JOURNAL_APPEND_CEILING - header.header_size;
+        let item = if compact { 4 } else { 8 };
+        for remaining in [2, 1, 0] {
+            writer.remaining_data_links = remaining;
+            let fit = JOURNAL_APPEND_CEILING - (24 + 1024 * item) - remaining * (24 + 4 * item);
+            writer.append_offset = NonZeroU64::new(fit).unwrap();
+            assert_eq!(writer.entry_array_capacity(&mut file, 1024), 1024);
+            writer.append_offset = NonZeroU64::new(fit + 1).unwrap();
+            assert_eq!(writer.entry_array_capacity(&mut file, 1024), 4);
+        }
+    }
 }
 
 /// Regular files stop at the 4 GiB append ceiling, so a larger max file size

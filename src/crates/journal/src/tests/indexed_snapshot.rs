@@ -226,11 +226,24 @@ fn writer_failure_poison_preserves_bytes_and_prevalidation_reuses() {
         assert!(writer.add_entry(&mut journal, &[b"invalid"], 1, 1).is_err());
         assert!(!writer.is_poisoned());
         append(&mut journal, &mut writer, 1);
+        let before = std::fs::read(&path).unwrap();
+        assert!(matches!(
+            writer.add_entry(&mut journal, &[b"NEW=data", b"invalid"], 2, 2),
+            Err(JournalError::InvalidField)
+        ));
+        assert!(!writer.is_poisoned());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        append(&mut journal, &mut writer, 2);
+
+        // A broken tail is detected during linking, after publishing new DATA.
+        let data_count = journal.journal_header_ref().n_data;
+        journal.journal_header_mut().tail_entry_array_offset = 8;
         assert!(
             writer
-                .add_entry(&mut journal, &[b"NEW=data", b"invalid"], 2, 2)
+                .add_entry(&mut journal, &[b"NEW=data"], 3, 3)
                 .is_err()
         );
+        assert_eq!(journal.journal_header_ref().n_data, data_count + 1);
         assert!(writer.is_poisoned());
         let before = std::fs::read(&path).unwrap();
         assert!(matches!(
