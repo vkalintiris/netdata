@@ -459,23 +459,25 @@ impl<M: MemoryMap> JournalFile<M> {
             .ok_or(JournalError::MissingHashTable)?;
         let context = self.data_payload_read_context();
         let mut decompression_buffer = Vec::new();
-        let mut object_offset = hash_table.hash_item_ref(hash).head_hash_offset;
-        let mut chain = super::chain_guard::ChainGuard::default();
+        for head in super::object_hash::chain_heads(&hash_table, hash) {
+            let mut object_offset = Some(head);
+            let mut chain = super::chain_guard::ChainGuard::default();
 
-        while let Some(offset) = object_offset {
-            let result = self.data_lookup_result_at(
-                context,
-                offset,
-                hash,
-                payload,
-                &mut decompression_buffer,
-                &matched,
-            )?;
-            if let Some(match_value) = result.match_value {
-                return Ok(Some((offset, match_value)));
+            while let Some(offset) = object_offset {
+                let result = self.data_lookup_result_at(
+                    context,
+                    offset,
+                    hash,
+                    payload,
+                    &mut decompression_buffer,
+                    &matched,
+                )?;
+                if let Some(match_value) = result.match_value {
+                    return Ok(Some((offset, match_value)));
+                }
+                chain.advance(offset, result.next_hash_offset, false)?;
+                object_offset = result.next_hash_offset;
             }
-            chain.advance(offset, result.next_hash_offset, false)?;
-            object_offset = result.next_hash_offset;
         }
 
         Ok(None)

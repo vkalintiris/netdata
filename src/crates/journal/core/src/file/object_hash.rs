@@ -71,6 +71,23 @@ fn bucket_index(hash: u64, buckets: usize) -> usize {
     (hash % buckets as u64) as usize
 }
 
+/// The first objects of the chains that can have an object with this hash.
+///
+/// Netdata built for 32 bits once took the bucket from the low half of the hash. NetFlow files
+/// of these versions stay in use after an update.
+pub(super) fn chain_heads(
+    table: &impl HashTable,
+    hash: u64,
+) -> std::iter::Flatten<std::array::IntoIter<Option<NonZeroU64>, 2>> {
+    let head = |hash| table.hash_item_ref(hash).head_hash_offset;
+    let first = head(hash);
+    let is_32_bit = cfg!(any(test, target_pointer_width = "32"));
+    let old = is_32_bit
+        .then(|| head(hash & u64::from(u32::MAX)))
+        .flatten();
+    [first, old.filter(|_| old != first)].into_iter().flatten()
+}
+
 // Implement HashTable for DataHashTable
 impl<B: ByteSlice> HashTable for DataHashTable<B> {
     type Object = DataObject<B>;

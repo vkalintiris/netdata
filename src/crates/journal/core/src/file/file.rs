@@ -532,20 +532,21 @@ impl<M: MemoryMap> JournalFile<M> {
         V: BucketVisitor<'a>,
     {
         let hash_table = hash_table.ok_or(JournalError::MissingHashTable)?;
-        let bucket = hash_table.hash_item_ref(hash);
-        let mut object_offset = bucket.head_hash_offset;
-        let mut chain = super::chain_guard::ChainGuard::default();
+        for head in super::object_hash::chain_heads(&hash_table, hash) {
+            let mut object_offset = Some(head);
+            let mut chain = super::chain_guard::ChainGuard::default();
 
-        while let Some(offset) = object_offset {
-            let object_guard = self.journal_object_ref::<V::Object>(offset)?;
+            while let Some(offset) = object_offset {
+                let object_guard = self.journal_object_ref::<V::Object>(offset)?;
 
-            if let Some(output) = visitor.visit(&object_guard)? {
-                return Ok(Some(output));
+                if let Some(output) = visitor.visit(&object_guard)? {
+                    return Ok(Some(output));
+                }
+
+                let next = object_guard.next_hash_offset();
+                chain.advance(offset, next, false)?;
+                object_offset = next;
             }
-
-            let next = object_guard.next_hash_offset();
-            chain.advance(offset, next, false)?;
-            object_offset = next;
         }
 
         Ok(None)

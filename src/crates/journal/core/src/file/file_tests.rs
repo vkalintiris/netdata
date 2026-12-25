@@ -1591,3 +1591,62 @@ fn regular_create_allows_large_max_file_size() {
         .create::<MmapMut>(&repo)
         .expect("regular create with 200 GiB max file size");
 }
+
+/// Moves the objects of a hash table to the buckets that the old 32-bit versions used.
+fn use_32_bit_buckets(bytes: &mut [u8], header_offset: usize) -> usize {
+    let u64_at =
+        |bytes: &[u8], at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+    let table = u64_at(bytes, header_offset) as usize;
+    let buckets = u64_at(bytes, header_offset + 8) / 16;
+    let mut moved = Vec::new();
+    for bucket in 0..buckets as usize {
+        let at = table + bucket * 16;
+        let item: [u8; 16] = bytes[at..at + 16].try_into().unwrap();
+        if item == [0; 16] {
+            continue;
+        }
+        assert_eq!(item[..8], item[8..], "one object in each chain");
+        let hash = u64_at(bytes, u64_at(&item, 0) as usize + 16);
+        bytes[at..at + 16].fill(0);
+        moved.push((table + (hash as u32 as u64 % buckets) as usize * 16, item));
+    }
+    for (at, item) in &moved {
+        assert_eq!(bytes[*at..at + 16], [0; 16], "a free bucket");
+        bytes[*at..at + 16].copy_from_slice(item);
+    }
+    moved.len()
+}
+
+#[test]
+fn files_of_the_old_32_bit_versions_are_readable() {
+    use crate::file::Mmap;
+
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("system.journal");
+    let repo = crate::repository::File::from_path(&path).unwrap();
+    let mut writable = JournalFileOptions::new(test_uuid(1), test_uuid(2), test_uuid(3))
+        .create::<MmapMut>(&repo)
+        .unwrap();
+    let mut writer = JournalWriter::new(&mut writable, 1, test_uuid(2)).unwrap();
+    let values: [&[u8]; 3] = [b"PROTOCOL=6", b"SRC_PORT=53", b"DST_PORT=443"];
+    writer.add_entry(&mut writable, &values, 1000, 1).unwrap();
+    drop(writer);
+    drop(writable);
+    let mut bytes = std::fs::read(&path).unwrap();
+    assert_eq!(use_32_bit_buckets(&mut bytes, 104), values.len());
+    assert_eq!(use_32_bit_buckets(&mut bytes, 120), values.len());
+    std::fs::write(&path, bytes).unwrap();
+
+    let file = JournalFile::<Mmap>::open_path(&path, 64 * 1024).unwrap();
+    for value in values {
+        let data = file.find_data_offset(file.hash(value), value).unwrap();
+        assert!(data.is_some());
+        let name = value.split(|byte| *byte == b'=').next().unwrap();
+        let field = file.find_field_offset(file.hash(name), name).unwrap();
+        assert!(field.is_some());
+        assert_eq!(file.field_data_objects(name).unwrap().count(), 1);
+    }
+    let absent = b"PROTOCOL=17";
+    let data = file.find_data_offset(file.hash(absent), absent).unwrap();
+    assert_eq!(data, None);
+}
