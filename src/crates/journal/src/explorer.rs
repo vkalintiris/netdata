@@ -287,7 +287,7 @@ pub struct ExplorerProgress {
 }
 
 pub struct ExplorerControl<'a> {
-    deadline: Option<Instant>,
+    deadline: Option<&'a dyn Fn() -> Instant>,
     cancellation: Option<&'a dyn Fn() -> bool>,
     progress: Option<&'a mut dyn FnMut(ExplorerProgress)>,
     candidate_row: Option<&'a mut dyn FnMut(u64) -> bool>,
@@ -318,7 +318,8 @@ impl<'a> ExplorerControl<'a> {
         }
     }
 
-    pub fn set_deadline(&mut self, deadline: Option<Instant>) {
+    /// The deadline is asked for at every check, because it may move while the query runs.
+    pub fn set_deadline(&mut self, deadline: Option<&'a dyn Fn() -> Instant>) {
         self.deadline = deadline;
     }
 
@@ -377,7 +378,7 @@ impl<'a> ExplorerControl<'a> {
             self.emit_progress(stats, now);
             return true;
         }
-        if self.deadline.is_some_and(|deadline| now >= deadline) {
+        if self.deadline.is_some_and(|deadline| now >= deadline()) {
             self.stop_reason = Some(ExplorerStopReason::TimedOut);
             self.emit_progress(stats, now);
             return true;

@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashSet, VecDeque};
 #[cfg(unix)]
 use std::ffi::CStr;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const DEFAULT_FUNCTION_HELP: &str = "View, search and analyze systemd journal entries.";
@@ -202,6 +203,8 @@ impl Default for NetdataFunctionConfig {
 
 #[derive(Debug, Default)]
 pub struct DisplayContext {
+    user_names: Arc<BTreeMap<u32, String>>,
+    group_names: Arc<BTreeMap<u32, String>>,
     boot_first_realtime: BTreeMap<Vec<u8>, u64>,
     uid_display_cache: RefCell<BTreeMap<String, String>>,
     gid_display_cache: RefCell<BTreeMap<String, String>>,
@@ -315,6 +318,15 @@ pub trait NetdataFunctionState {
         None
     }
 
+    /// Names of the users and groups of the host, for when it is not the system that this runs in.
+    fn user_names(&self) -> Arc<BTreeMap<u32, String>> {
+        Arc::default()
+    }
+
+    fn group_names(&self) -> Arc<BTreeMap<u32, String>> {
+        Arc::default()
+    }
+
     /// False until all journal directories were scanned once; the response then says so.
     fn is_scan_complete(&self) -> bool {
         true
@@ -323,6 +335,8 @@ pub trait NetdataFunctionState {
 
 pub struct NetdataFunctionRunOptions<'a> {
     pub timeout: Option<Duration>,
+    /// Replaces `timeout` when the deadline may move while the query runs.
+    pub deadline_callback: Option<&'a dyn Fn() -> Instant>,
     pub progress_callback: Option<&'a mut dyn FnMut(NetdataFunctionProgress)>,
     pub cancellation_callback: Option<&'a dyn Fn() -> bool>,
     pub state: Option<&'a mut dyn NetdataFunctionState>,
@@ -338,6 +352,7 @@ impl NetdataFunctionRunOptions<'_> {
         };
         Self {
             timeout: Some(Duration::from_secs(seconds)),
+            deadline_callback: None,
             progress_callback: None,
             cancellation_callback: None,
             state: None,
@@ -350,6 +365,7 @@ impl Default for NetdataFunctionRunOptions<'_> {
     fn default() -> Self {
         Self {
             timeout: Some(Duration::from_secs(EFFECTIVELY_DISABLED_TIMEOUT_SECONDS)),
+            deadline_callback: None,
             progress_callback: None,
             cancellation_callback: None,
             state: None,
@@ -443,7 +459,11 @@ where
         if let Some(response) = not_modified_before_scan_response(&request, &selected) {
             return Ok(response);
         }
-        let deadline = options.timeout.map(|timeout| Instant::now() + timeout);
+        let fixed_deadline = options.timeout.map(|timeout| Instant::now() + timeout);
+        let fixed_deadline = fixed_deadline.map(|deadline| move || deadline);
+        let deadline = options
+            .deadline_callback
+            .or_else(|| fixed_deadline.as_ref().map(|deadline| deadline as _));
         let mut combined = self.explore_files(&selected.files, &request, deadline, options)?;
         combined.skipped_files = combined.skipped_files.saturating_add(collection.skipped);
         combined.file_errors.extend(collection.errors);
@@ -485,7 +505,7 @@ where
         &self,
         files: &[SelectedJournalFile],
         request: &NetdataRequest,
-        deadline: Option<Instant>,
+        deadline: Option<&dyn Fn() -> Instant>,
         options: &mut NetdataFunctionRunOptions<'_>,
     ) -> Result<CombinedResult> {
         let query = request.to_explorer_query(
@@ -591,7 +611,7 @@ where
         reader: &mut FileReader,
         request: &NetdataRequest,
         query: &ExplorerQuery,
-        deadline: Option<Instant>,
+        deadline: Option<&dyn Fn() -> Instant>,
         options: &mut NetdataFunctionRunOptions<'_>,
         combined: &CombinedResult,
         page_window: &RefCell<NetdataPageWindow>,
@@ -703,6 +723,16 @@ where
                 boot_ids,
                 options.state.as_deref(),
             ),
+            user_names: options
+                .state
+                .as_deref()
+                .map(|state| state.user_names())
+                .unwrap_or_default(),
+            group_names: options
+                .state
+                .as_deref()
+                .map(|state| state.group_names())
+                .unwrap_or_default(),
             ..DisplayContext::default()
         };
         let data =
@@ -2790,7 +2820,7 @@ fn unusable_result_response(request: &NetdataRequest, combined: &CombinedResult)
 
 fn should_stop_before_file(
     combined: &mut CombinedResult,
-    deadline: Option<Instant>,
+    deadline: Option<&dyn Fn() -> Instant>,
     slowest_file: Duration,
     options: &NetdataFunctionRunOptions<'_>,
 ) -> bool {
@@ -2800,7 +2830,7 @@ fn should_stop_before_file(
         return true;
     }
     // Leave time to build the response: do not start a file that may not finish.
-    if deadline.is_some_and(|deadline| Instant::now() + slowest_file * 3 >= deadline) {
+    if deadline.is_some_and(|deadline| Instant::now() + slowest_file * 3 >= deadline()) {
         combined.partial = true;
         combined.timed_out = true;
         return true;
@@ -3101,6 +3131,31 @@ fn boots_first_realtime(
     known
 }
 
+/// The time of the first entry in a file of each boot that is wanted.
+pub fn file_boots_first_realtime(
+    reader: &mut FileReader,
+    is_wanted: impl Fn(&[u8]) -> bool,
+) -> Vec<(Vec<u8>, u64)> {
+    let mut boots = Vec::new();
+    for boot_id in reader.query_unique("_BOOT_ID").unwrap_or_default() {
+        if !is_wanted(&boot_id) {
+            continue;
+        }
+        let mut match_payload = b"_BOOT_ID=".to_vec();
+        match_payload.extend_from_slice(&boot_id);
+        reader.flush_matches();
+        reader.add_match(&match_payload);
+        reader.seek_head();
+        if reader.next().unwrap_or(false)
+            && let Ok(realtime) = reader.get_realtime_usec()
+        {
+            boots.push((boot_id, realtime));
+        }
+    }
+    reader.flush_matches();
+    boots
+}
+
 fn collect_boot_first_realtime(
     paths: &[PathBuf],
     reader_options: ReaderOptions,
@@ -3114,26 +3169,11 @@ fn collect_boot_first_realtime(
         let Ok(mut reader) = FileReader::open_with_options(path, reader_options) else {
             continue;
         };
-        let Ok(boot_ids) = reader.query_unique("_BOOT_ID") else {
-            continue;
-        };
-        for boot_id in boot_ids {
-            if !needed_boot_ids.contains(&boot_id) {
-                continue;
-            }
-            let mut match_payload = b"_BOOT_ID=".to_vec();
-            match_payload.extend_from_slice(&boot_id);
-            reader.flush_matches();
-            reader.add_match(&match_payload);
-            reader.seek_head();
-            if !reader.next().unwrap_or(false) {
-                continue;
-            }
-            if let Ok(realtime) = reader.get_realtime_usec() {
-                record_boot_first_realtime(&mut out, boot_id, realtime);
-            }
+        for (boot_id, realtime) in
+            file_boots_first_realtime(&mut reader, |boot_id| needed_boot_ids.contains(boot_id))
+        {
+            record_boot_first_realtime(&mut out, boot_id, realtime);
         }
-        reader.flush_matches();
     }
     out
 }
@@ -3527,6 +3567,30 @@ fn source_type_for_name(value: &str) -> Option<u64> {
     }
 }
 
+/// The type bits of a journal file and the name of its source, when it has one.
+pub fn journal_file_source(path: &Path) -> (u64, Option<String>) {
+    (
+        journal_file_source_type(path),
+        journal_file_exact_source_name(path),
+    )
+}
+
+/// Names of sources go through the parameters of the Function, so only some characters may be in
+/// them, and they are short.
+pub fn journal_source_name(prefix: &str, name: &str) -> String {
+    const MAX_BYTES: usize = 63;
+    let mut out = String::from(prefix);
+    for c in name.chars() {
+        let allowed = !c.is_ascii() || c.is_ascii_alphanumeric() || "#()-./:;<>[]_{}~".contains(c);
+        let c = if allowed { c } else { '_' };
+        if out.len() + c.len_utf8() > MAX_BYTES {
+            break;
+        }
+        out.push(c);
+    }
+    out
+}
+
 fn journal_file_source_type(path: &Path) -> u64 {
     let text = path.to_string_lossy();
     // Names are bytes; classify them as bytes so non-UTF-8 names match too.
@@ -3552,7 +3616,7 @@ fn journal_file_source_type(path: &Path) -> u64 {
 fn local_namespace_source_name(path: &Path) -> Option<String> {
     let parent = path.parent()?.file_name()?.to_string_lossy();
     let (_, namespace) = parent.rsplit_once('.')?;
-    (!namespace.is_empty()).then(|| format!("namespace-{namespace}"))
+    (!namespace.is_empty()).then(|| journal_source_name("namespace-", namespace))
 }
 
 fn journal_file_exact_source_name(path: &Path) -> Option<String> {
@@ -3570,7 +3634,9 @@ fn journal_file_exact_source_name(path: &Path) -> Option<String> {
                     .or_else(|| name.strip_suffix(".journal"))
                     .unwrap_or(name)
             });
-        return source.starts_with("remote-").then(|| source.to_string());
+        return source
+            .strip_prefix("remote-")
+            .map(|name| journal_source_name("remote-", name));
     }
     local_namespace_source_name(path)
 }
@@ -4551,11 +4617,17 @@ fn systemd_field_display_value(
     }
 }
 
+fn known_name(names: &BTreeMap<u32, String>, raw: &str) -> Option<String> {
+    names.get(&raw.parse().ok()?).cloned()
+}
+
 fn cached_uid_display(context: &DisplayContext, raw: &str) -> String {
     if let Some(value) = context.uid_display_cache.borrow().get(raw) {
         return value.clone();
     }
-    let value = resolve_uid_name(raw).unwrap_or_else(|| raw.to_string());
+    let value = known_name(&context.user_names, raw)
+        .or_else(|| resolve_uid_name(raw))
+        .unwrap_or_else(|| raw.to_string());
     context
         .uid_display_cache
         .borrow_mut()
@@ -4567,7 +4639,9 @@ fn cached_gid_display(context: &DisplayContext, raw: &str) -> String {
     if let Some(value) = context.gid_display_cache.borrow().get(raw) {
         return value.clone();
     }
-    let value = resolve_gid_name(raw).unwrap_or_else(|| raw.to_string());
+    let value = known_name(&context.group_names, raw)
+        .or_else(|| resolve_gid_name(raw))
+        .unwrap_or_else(|| raw.to_string());
     context
         .gid_display_cache
         .borrow_mut()
@@ -7371,5 +7445,47 @@ mod tests {
         }
         let response = run_files(&[], json!({"last": -1}), None);
         assert_eq!(response["status"], 400);
+    }
+
+    #[test]
+    fn source_names_are_short_and_have_no_special_characters() {
+        let source = |path: &str| journal_file_source(Path::new(path)).1;
+        assert_eq!(
+            source("/var/log/journal/remote/remote-a b,c@1-2-3.journal").as_deref(),
+            Some("remote-a_b_c")
+        );
+        assert_eq!(source("/var/log/journal/remote/other.journal"), None);
+        assert_eq!(
+            source("/var/log/journal/0123.my|space/system.journal").as_deref(),
+            Some("namespace-my_space")
+        );
+        let long = format!("/var/log/journal/remote/remote-{}.journal", "é".repeat(80));
+        assert_eq!(source(&long).unwrap().len(), 63);
+    }
+
+    #[test]
+    fn a_deadline_that_moves_is_followed() {
+        let directory = TempDir::new().unwrap();
+        write_named_netdata_test_journal(directory.path(), "a.journal", 2, PAGING_START_USEC);
+        let request = json!({"after": 1_700_000_000, "before": 1_900_000_000});
+        let run = |deadline: &dyn Fn() -> Instant| {
+            NetdataJournalFunction::systemd_journal_plugin_compatible()
+                .run_directory_request_json_with_options(
+                    directory.path(),
+                    &request,
+                    NetdataFunctionRunOptions {
+                        timeout: Some(Duration::ZERO),
+                        deadline_callback: Some(deadline),
+                        ..NetdataFunctionRunOptions::default()
+                    },
+                )
+                .unwrap()
+        };
+        let response = run(&|| Instant::now() + Duration::from_secs(5));
+        assert_eq!(response["partial"], false);
+        let past = Instant::now();
+        let response = run(&|| past);
+        assert_eq!(response["partial"], true);
+        assert_eq!(response["message"]["status"], "warning");
     }
 }
