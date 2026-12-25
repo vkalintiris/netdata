@@ -476,8 +476,8 @@ The user approved both.
     The code is 500 then.
   - C calls Rust back only to ask whether long work goes on (`Poll`, crate `netdata-agent`). That function reads a flag
     and the clock, and does not panic.
-- **Unwind builds.** Containment needs `panic=unwind`: `lib.rs` of `netdata-promql` refuses to compile with
-  `panic=abort`. The workspace's `release-min` profile aborts, so a `release-min` build MUST set
+- **Unwind builds.** Containment needs `panic=unwind`: the crate [netdata-rust](../../../netdata-rust), the one Rust
+  library that the Agent links, refuses to compile with `panic=abort`. The workspace's `release-min` profile aborts, so a `release-min` build MUST set
   `CARGO_PROFILE_RELEASE_MIN_PANIC=unwind`.
 - **Upstream runtime errors.** A fault that Prometheus recovers from a Go panic keeps its runtime-error form
   (`EvaluationError::Runtime`, `WrappedRuntime`) and is not reported as an engine bug. Pinned by

@@ -1,0 +1,20 @@
+[package]
+name = "netdata-rust"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+# The cases that run inside the Agent, on its real data. Only its debug builds with ENABLE_UNITTESTS turn it on.
+agent-tests = ["netdata-promql/agent-tests"]
+
+[dependencies]
+netdata-promql = { workspace = true }
+
+[lib]
+crate-type = ["staticlib"]

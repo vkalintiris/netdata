@@ -48,25 +48,29 @@ def test_panic_abort_does_not_compile(toolbox):
     toolbox.need("cargo")
     # A target directory of its own neither needs nor disturbs another build.
     env = dict(os.environ, CARGO_TARGET_DIR=str(scratch_root("panic-abort-target")), CARGO_PROFILE_DEV_PANIC="abort")
-    done = subprocess.run(["cargo", "check", "--locked", "--lib"], cwd=layout.AGENT_CRATE, env=env,
+    done = subprocess.run(["cargo", "check", "--locked", "--lib"], cwd=layout.LIBRARY_CRATE, env=env,
                           capture_output=True, text=True, timeout=1800)
     assert done.returncode != 0
     assert "requires panic=unwind" in done.stderr
 
 
-ENTRY = "netdata_promql_respond"  # the one function that the Agent calls
+ENTRIES = ["netdata_promql_respond"]  # the functions that the Agent calls
 
 EXAMPLE = "in_memory"  # the other user of the engine: a Rust program with a storage of its own
 
 
 def archive_crates():
-    """The crates of this repository whose code gets into the Agent's archive, as Rust names them in symbols."""
+    """The crates of this repository whose code gets into the Agent's archive, as Rust names them in symbols.
+
+    The crate of the archive itself has no code.
+    """
     metadata = json.loads(subprocess.check_output(["cargo", "metadata", "--locked", "--format-version", "1"],
-                                                  cwd=layout.AGENT_CRATE, stderr=subprocess.DEVNULL, timeout=600))
+                                                  cwd=layout.LIBRARY_CRATE, stderr=subprocess.DEVNULL, timeout=600))
     packages = {package["id"]: package for package in metadata["packages"]}
     nodes = {node["id"]: node for node in metadata["resolve"]["nodes"]}
-    waiting = [name for name, package in packages.items()
-               if Path(package["manifest_path"]).parent == layout.AGENT_CRATE]
+    archive = next(name for name, package in packages.items()
+                   if Path(package["manifest_path"]).parent == layout.LIBRARY_CRATE)
+    waiting = [archive]
     found = set()
     while waiting:
         crate = waiting.pop()
@@ -75,7 +79,7 @@ def archive_crates():
             # The kind is null for a normal dependency, and "dev" or "build" for the others.
             waiting += [dependency["pkg"] for dependency in nodes[crate]["deps"]
                         if any(kind["kind"] is None for kind in dependency["dep_kinds"])]
-    return {packages[crate]["name"].replace("-", "_") for crate in found}
+    return {packages[crate]["name"].replace("-", "_") for crate in found - {archive}}
 
 
 def functions(program, crates):
@@ -103,7 +107,7 @@ def demangled(names):
 
 @pytest.mark.skipif(sys.platform != "linux", reason="the flags are those of the linkers on Linux")
 def test_every_public_function_has_a_user(toolbox, tmp_path):
-    """The compiler reports unused code only inside a crate. Here the linker drops what ENTRY and EXAMPLE do not reach.
+    """The compiler reports unused code only inside a crate. Here the linker drops what ENTRIES and EXAMPLE do not reach.
 
     The build has no features, as in a packaged Agent, so it also fails on code that only tests or helper programs use.
     What it cannot see: generic and inlined functions, methods of traits, types and constants.
@@ -112,13 +116,12 @@ def test_every_public_function_has_a_user(toolbox, tmp_path):
     target = scratch_root("unused-target")
     # Without optimisation no function is inlined, and so missing from the archive.
     env = dict(os.environ, CARGO_PROFILE_DEV_OPT_LEVEL="0", RUSTFLAGS="-Csymbol-mangling-version=v0")
-    build.run(["cargo", "rustc", "--locked", "--lib", "--crate-type", "staticlib", "--target-dir", target],
-              layout.AGENT_CRATE, env)
-    archive = target / "debug/libnetdata_promql.a"
+    build.run(["cargo", "build", "--locked", "--target-dir", target], layout.LIBRARY_CRATE, env)
+    archive = target / "debug/libnetdata_rust.a"
     exported, linked = tmp_path / "exported", tmp_path / "linked.so"
-    exported.write_text(f"{{ global: {ENTRY}; local: *; }};\n")
+    exported.write_text(f"{{ global: {'; '.join(ENTRIES)}; local: *; }};\n")
     build.run(["cc", "-shared", f"-Wl,--gc-sections,--version-script={exported},--unresolved-symbols=ignore-all",
-               f"-Wl,-u,{ENTRY}", archive, "-o", linked], layout.AGENT_CRATE, env)
+               *(f"-Wl,-u,{entry}" for entry in ENTRIES), archive, "-o", linked], layout.LIBRARY_CRATE, env)
 
     # Its own build uses the same compiled engine, so the names are the same.
     build.run(["cargo", "build", "--locked", "--example", EXAMPLE, "--target-dir", target], layout.CRATE, env)
