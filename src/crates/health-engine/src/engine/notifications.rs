@@ -187,9 +187,12 @@ impl Engine {
 
         let raised = raised.get_or_insert_with(|| self.raised(node));
         let others = |status| self.others(raised, alert, status);
-        let own = self.alerts().find(|own| own.id == alert);
+        // C looks for it among the alerts of collected charts, and takes the status it has now
+        let own = self
+            .alerts()
+            .find(|own| own.id == alert && node.collection(own.chart).last != 0);
         let (expression, log) = own.map_or((None, &[][..]), |own| {
-            if event.status == Status::Critical {
+            if own.status == Status::Critical {
                 (own.rule().critical.as_ref(), &own.critical_log[..])
             } else {
                 (own.rule().warning.as_ref(), &own.warning_log[..])

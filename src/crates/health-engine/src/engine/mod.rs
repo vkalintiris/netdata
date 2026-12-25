@@ -97,6 +97,8 @@ impl Engine {
         if now < self.paused_until {
             return None;
         }
+        // a clock that is set back does not bring the pause back
+        self.paused_until = 0;
 
         let mut next = None;
         let mut any = false;
