@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Plays a trace on the engine. What C recorded in a pass is the answer to what the engine asks, and what it has to do.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
@@ -43,6 +43,9 @@ pub(super) struct Replay {
     /// Read from the files since they were last used.
     rules: Vec<Rule>,
     first_rules: Arc<Rules>,
+    /// All rules in use, and the names of the alerts that a user switched off.
+    used: Vec<Rule>,
+    switched_off: BTreeSet<Vec<u8>>,
     /// C has begun with the node.
     is_running: bool,
     resumed: bool,
@@ -54,9 +57,10 @@ pub(super) struct Replay {
 struct Recorded {
     settings: Value,
     now: i64,
+    /// By their numbers.
     charts: Vec<Series>,
-    /// The labels of the node itself changed since the last pass: that is a change of every chart.
-    has_new_labels: bool,
+    changed: Vec<(ChartId, Change)>,
+    contexts: HashMap<Vec<u8>, Vec<ChartId>>,
     variables: HashMap<Vec<u8>, f64>,
     /// By their kind, with their lines.
     records: HashMap<&'static str, VecDeque<(usize, Value)>>,
@@ -74,7 +78,8 @@ struct Series {
     labels: Vec<Label>,
     dimensions: Vec<[Vec<u8>; 2]>,
     variables: HashMap<Vec<u8>, f64>,
-    change: Option<Change>,
+    labels_version: u32,
+    is_freed: bool,
     /// The last record `data`.
     data: Value,
 }
@@ -96,7 +101,8 @@ impl Replay {
                 settings,
                 now: 0,
                 charts: Vec::new(),
-                has_new_labels: false,
+                changed: Vec::new(),
+                contexts: HashMap::new(),
                 variables: HashMap::new(),
                 records: HashMap::new(),
                 entries: HashMap::new(),
@@ -104,6 +110,8 @@ impl Replay {
             },
             rules: Vec::new(),
             first_rules: Arc::default(),
+            used: Vec::new(),
+            switched_off: BTreeSet::new(),
             is_running: false,
             resumed: false,
             states: BTreeMap::new(),
@@ -131,9 +139,37 @@ impl Replay {
             "host" => {
                 self.engine.host = member(&record, "name");
                 self.engine.labels = labels(&record);
-                self.node.has_new_labels = true;
             }
             "chart" => self.node.set_chart(&record),
+            "context" => {
+                let charts = record["charts"].as_array().expect("numbers").iter();
+                let charts = charts.map(|c| ChartId(c.as_u64().expect("a number")));
+                let name = member(&record, "name");
+                self.node.contexts.insert(name, charts.collect());
+            }
+            "changed" => {
+                let is_labels = !record["labels"].is_null();
+                let change = if is_labels {
+                    Change::Labels
+                } else {
+                    Change::New
+                };
+                let chart = ChartId(integer(&record, "c") as u64);
+                self.node.changed.push((chart, change));
+            }
+            "freed" => {
+                self.node.now = integer(&record, "now");
+                let chart = integer(&record, "c") as u64;
+                self.node.charts[chart as usize].is_freed = true;
+                self.engine.detach_chart(ChartId(chart), &mut self.node);
+                self.node.finish(line);
+            }
+            "disconnected" => {
+                self.node.now = integer(&record, "now");
+                self.engine.detach_all(&mut self.node);
+                self.node.finish(line);
+            }
+            "switched" => self.switch(line, &record),
             "setvar" => self.node.set_variable(&record),
             "silence" => {
                 let query = record["query"].as_str().expect("a query");
@@ -164,10 +200,40 @@ impl Replay {
         self.node.report.differences.is_empty()
     }
 
-    fn use_rules(&mut self, line: usize) {
+    fn rules_in_use(&self) -> Arc<Rules> {
         let enabled = member(&self.node.settings, "enabled_alarms");
-        let rules = std::mem::take(&mut self.rules);
-        let rules = Arc::new(Rules::new(rules, &Pattern::new(&enabled)));
+        let mut rules = self.used.clone();
+        for rule in &mut rules {
+            rule.enabled &= !self.switched_off.contains(&rule.name);
+        }
+        Arc::new(Rules::new(rules, &Pattern::new(&enabled)))
+    }
+
+    /// A user switched an alert on or off.
+    fn switch(&mut self, line: usize, record: &Value) {
+        self.node.now = integer(record, "now");
+        let name = member(record, "alert");
+        let is_changed = match record["on"].as_u64() {
+            Some(0) => self.switched_off.insert(name.clone()),
+            Some(_) => self.switched_off.remove(&name),
+            None => false,
+        };
+        if is_changed {
+            let rules = self.rules_in_use();
+            if self.is_running {
+                self.engine.set_rules_of(&name, rules, &mut self.node);
+            } else {
+                self.first_rules = rules;
+            }
+        }
+        self.node.finish(line);
+    }
+
+    fn use_rules(&mut self, line: usize) {
+        self.used = std::mem::take(&mut self.rules);
+        // in an Agent, DynCfg then switches off again what the user switched off
+        self.switched_off.clear();
+        let rules = self.rules_in_use();
         if self.is_running {
             self.engine.set_rules(rules, &mut self.node);
             self.node.finish(line);
@@ -250,22 +316,15 @@ impl Recorded {
                 .map(pair)
                 .collect(),
             variables: HashMap::new(),
-            change: Some(Change::New),
+            labels_version: integer(record, "labels_version") as u32,
+            is_freed: false,
             data: Value::Null,
         };
         let place = integer(record, "c") as usize;
         let Some(old) = self.charts.get_mut(place) else {
-            // these are there from the start, all others come a moment later and are a change
-            let is_first = |(name, _): &Label| name.starts_with(b"_collect_");
-            if !chart.labels.iter().all(is_first) {
-                chart.change = Some(Change::Labels);
-            }
             self.charts.push(chart);
             return;
         };
-        if old.labels != chart.labels || old.change == Some(Change::Labels) {
-            chart.change = Some(Change::Labels);
-        }
         chart.variables = std::mem::take(&mut old.variables);
         chart.data = std::mem::take(&mut old.data);
         *old = chart;
@@ -340,17 +399,13 @@ impl Node for Recorded {
     }
 
     fn charts(&mut self) -> Vec<ChartId> {
-        (0..self.charts.len() as u64).map(ChartId).collect()
+        let charts = (0..).map(ChartId).zip(&self.charts);
+        let charts = charts.filter(|(_, chart)| !chart.is_freed);
+        charts.map(|(id, _)| id).collect()
     }
 
     fn changed_charts(&mut self) -> Vec<(ChartId, Change)> {
-        let of_all = std::mem::take(&mut self.has_new_labels).then_some(Change::Labels);
-        let changes = self.charts.iter_mut().map(|chart| chart.change.take());
-        (0..)
-            .map(ChartId)
-            .zip(changes)
-            .filter_map(|(chart, change)| Some((chart, of_all.or(change)?)))
-            .collect()
+        std::mem::take(&mut self.changed)
     }
 
     fn chart(&self, chart: ChartId) -> Chart<'_> {
@@ -374,9 +429,11 @@ impl Node for Recorded {
     }
 
     fn collection(&self, chart: ChartId) -> Collection {
-        let Series { data, every, .. } = self.series(chart);
+        let chart = self.series(chart);
+        let data = &chart.data;
         Collection {
-            every: *every,
+            every: chart.every,
+            labels_version: chart.labels_version,
             last: integer(data, "collected"),
             samples: integer(data, "collections") as u64,
             obsolete: !data["obsolete"].is_null(),
@@ -409,11 +466,17 @@ impl Node for Recorded {
     }
 
     fn charts_of(&self, name: &[u8]) -> Vec<ChartId> {
-        let is_alive = |chart: &Series| chart.data["obsolete"].is_null();
-        let charts = || (0..).map(ChartId).zip(&self.charts);
-        let same_id = charts().filter(|(_, chart)| chart.id == name && is_alive(chart));
-        let same_context = charts().filter(|(_, chart)| chart.context == name);
-        same_id.chain(same_context).map(|(id, _)| id).collect()
+        let charts = (0..).map(ChartId).zip(&self.charts);
+        let same_id = charts.filter(|(_, chart)| {
+            chart.id == name && !chart.is_freed && chart.data["obsolete"].is_null()
+        });
+        // the record of a context without charts is an old one
+        let of_context = self.contexts.get(name).into_iter().flatten().copied();
+        let of_context = of_context.filter(|chart| {
+            let chart = self.series(*chart);
+            chart.context == name && !chart.is_freed
+        });
+        same_id.map(|(id, _)| id).chain(of_context).collect()
     }
 
     fn query(&mut self, alert: u32, _chart: ChartId, _rule: &Rule) -> Answer {

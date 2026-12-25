@@ -68,9 +68,11 @@ impl Rules {
         result
     }
 
-    /// The rules that fit a chart, some of them twice. `labels` gives those of the chart, if a rule asks for them.
+    /// The rules that fit a chart, some of them twice; with `name` only those of that name. `labels` gives those of the chart,
+    /// if a rule asks for them.
     pub(super) fn matching(
         &self,
+        name: Option<&[u8]>,
         chart: &Chart<'_>,
         host_labels: &[Label],
         labels: impl FnOnce() -> Vec<Label>,
@@ -92,6 +94,7 @@ impl Rules {
         places
             .into_iter()
             .map(|place| &self.rules[place])
+            .filter(|shared| name.is_none_or(|name| *shared.name == *name))
             .filter(|shared| {
                 if !shared.chart_labels.is_empty()
                     && let Some(read) = read.take()

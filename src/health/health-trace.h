@@ -37,6 +37,7 @@ void health_trace_problem(const char *format, ...) PRINTFLIKE(1, 2);
 void health_trace_config(RRD_ALERT_PROTOTYPE *ap, const char *hashed_text);
 void health_trace_rejected(RRD_ALERT_PROTOTYPE *ap, const char *reason);
 void health_trace_pass(time_t now, bool resumed);
+void health_trace_changed(RRDSET *st, bool labels);
 void health_trace_lookup(RRDCALC *rc, int code, bool is_null);
 void health_trace_variable(RRDCALC *rc, STRING *name, bool found, NETDATA_DOUBLE value, const char *source, RRDSET *st);
 void health_trace_expression(RRDCALC *rc, EVAL_EXPRESSION *expression, bool evaluated);

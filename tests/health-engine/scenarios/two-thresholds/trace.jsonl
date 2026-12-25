@@ -6,11 +6,13 @@
 {"r":"rule","name":"cpu","kind":"template","on":"test.cpu","hash":"004d0796-4ae6-45eb-8033-0d78a84c6533"}
 {"r":"pass","now":1700000000}
 {"r":"sleep","until":1700000010}
-{"r":"chart","c":0,"id":"test.cpu0","name":"test.cpu0","context":"test.cpu","family":"family","units":"%","every":1,"labels":{"_collect_module":"[none]","_collect_plugin":"health-trace","host":"a"},"dims":[["user","user"],["system","system"]]}
+{"r":"chart","c":0,"id":"test.cpu0","name":"test.cpu0","context":"test.cpu","family":"family","units":"%","every":1,"labels_version":1,"labels":{"_collect_module":"[none]","_collect_plugin":"health-trace","host":"a"},"dims":[["user","user"],["system","system"]]}
+{"r":"context","name":"test.cpu","charts":[0]}
 {"r":"data","c":0,"collected":1700000010,"collections":10,"first":1700000001,"last":1700000010,"dims":[[10,10,1700000010],[5,5,1700000010]]}
 {"r":"pass","now":1700000010}
 {"r":"begin"}
 {"r":"entry","e":0,"a":0,"event":1,"name":"cpu","chart":"test.cpu0","hash":"004d0796-4ae6-45eb-8033-0d78a84c6533","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"flags":0}
+{"r":"changed","c":0,"labels":1}
 {"r":"entry","e":1,"a":0,"event":2,"when":1700000010,"from":"UNINITIALIZED","to":"REMOVED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":0,"flags":0}
 {"r":"entry","e":2,"a":0,"event":3,"name":"cpu","chart":"test.cpu0","hash":"004d0796-4ae6-45eb-8033-0d78a84c6533","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":1,"flags":0}
 {"r":"lookup","a":0,"v":10,"after":1700000000,"before":1700000009}

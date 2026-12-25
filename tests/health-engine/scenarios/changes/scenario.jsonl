@@ -1,0 +1,31 @@
+# value 10 is between the thresholds: an alert that is made again forgets that it was raised
+{"do":"start"}
+{"do":"chart","id":"test.a","context":"test.context","family":" ","dims":[{"id":"value"}]}
+{"do":"chart","id":"test.b","context":"test.other","family":"disks","labels":{"kind":"x"},"dims":[{"id":"value"}]}
+{"do":"run","n":20,"set":{"test.a":{"value":50},"test.b":{"value":50}}}
+{"do":"run","n":20,"set":{"test.a":{"value":10},"test.b":{"value":10}}}
+# a label that is there without a new look: only the texts change
+{"do":"label","chart":"test.a","name":"kind","value":"new"}
+{"do":"run","n":10,"set":{"test.a":{"value":10},"test.b":{"value":10}}}
+# another alert is switched off and on: this one stays raised
+{"do":"switch","alert":"other","on":false}
+{"do":"run","n":10,"set":{"test.a":{"value":10},"test.b":{"value":10}}}
+{"do":"switch","alert":"other","on":false}
+{"do":"switch","alert":"none","on":false}
+{"do":"switch","alert":"other","on":true}
+{"do":"run","n":10,"set":{"test.a":{"value":10},"test.b":{"value":10}}}
+# a chart joins the context as the last one, and gets the name that a rule is for
+{"do":"chart","id":"test.c","context":"test.context","name":"pretty","dims":[{"id":"value"}]}
+{"do":"run","n":10,"set":{"test.c":{"value":30},"test.b":{"value":30}}}
+{"do":"chart","id":"test.b","context":"test.context","name":"pretty2","labels":{"kind":"x"}}
+{"do":"run","n":10,"set":{"test.c":{"value":30},"test.b":{"value":30}}}
+{"do":"chart","id":"test.c","context":"test.context","name":"plain"}
+{"do":"run","n":10,"set":{"test.a":{"value":30},"test.b":{"value":30},"test.c":{"value":30}}}
+# a freed chart, that comes back
+{"do":"free","chart":"test.a"}
+{"do":"run","n":20,"set":{"test.b":{"value":30},"test.c":{"value":30}}}
+{"do":"chart","id":"test.a","context":"test.context","name":"pretty","dims":[{"id":"value"}]}
+{"do":"run","n":20,"set":{"test.a":{"value":40},"test.b":{"value":40},"test.c":{"value":40}}}
+# the node disconnects, and is there again
+{"do":"disconnect"}
+{"do":"run","n":20,"set":{"test.a":{"value":10},"test.b":{"value":10},"test.c":{"value":10}}}

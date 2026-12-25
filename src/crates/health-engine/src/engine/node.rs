@@ -19,8 +19,9 @@ pub struct Chart<'a> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Change {
+    /// The chart gets the alerts that it does not have.
     New,
-    /// The labels of the chart or of the node: its alerts are made again.
+    /// The labels of the chart or of the node, or the name of the chart: its alerts are made again.
     Labels,
 }
 
@@ -33,6 +34,8 @@ pub struct Collection {
     pub samples: u64,
     /// The chart is not collected any more.
     pub obsolete: bool,
+    /// Another number when the labels of the chart are others: they can change without a [`Change`].
+    pub labels_version: u32,
 }
 
 /// Which number of a dimension.
@@ -197,7 +200,8 @@ pub trait Node {
 
     fn node_variable(&self, name: &[u8]) -> Option<f64>;
 
-    /// The chart with this id, then the charts of the context with this name.
+    /// The chart with this id, then the charts of the context with this name, in the order in which they joined it: the first
+    /// of several that fit equally gives the value.
     fn charts_of(&self, name: &[u8]) -> Vec<ChartId>;
 
     /// Runs the `lookup` of the rule.

@@ -39,11 +39,15 @@ One JSON object per line; lines that start with `#` are comments. The first line
 | `do` | Members |
 |---|---|
 | `start` | `at` (Unix time), `labels` (of the host), `history` (samples kept per dimension). `save`: keep the database of the run in `DIR/state.db`; `restart`: start with it, as after a restart of the Agent |
-| `chart` | `id` (`type.name`), `context`, `family`, `units`, `every`, `labels`, `dims`: a list of `id`, `name`, `algo`, `mul`, `div`. A second one with the same `id` changes the labels |
+| `chart` | `id` (`type.name`), `context`, `family`, `units`, `every`, `labels`, `dims`: a list of `id`, `name`, `algo`, `mul`, `div`. A second one with the same `id` changes all but the dimensions |
 | `run` | `n` seconds, `set`: chart to dimension to value, or to a list of values that repeats. `null`: not collected |
 | `variable` | `name`, `value`; `chart` for a chart variable, else it is a host variable |
 | `labels` | `labels`: the new labels of the host |
+| `label` | `chart`, `name`, `value`: adds a label as `tc.plugin` does, without a new look at the alerts of the chart |
 | `obsolete` | `chart` |
+| `free` | `chart`: it does not exist any more, as after the cleanup of obsolete charts |
+| `disconnect` | the node disconnects; it is there again at the next pass |
+| `switch` | `alert`, `on`: switches an alert on or off as in the dashboard; a `reload` switches all on |
 | `silence` | `query`: as for `/api/v1/manage/health` |
 | `suspend` | `seconds` that the machine sleeps; a negative number sets the clock back |
 | `file` | `name`, `text`: writes an alert file, for the next `reload` |
@@ -64,6 +68,9 @@ Charts and alert states are written only when they change.
 | `settings` | what netdata.conf says about health, and the silencers of the last run |
 | `host`, `rules`, `rule`, `chart`, `setvar`, `silence` | the setup, in the order that the engine uses |
 | `data` | a chart before a pass: times, and per dimension the stored value, the raw value, its time |
+| `context` | the charts of a context, in the order in which they joined it |
+| `changed` | a chart that the engine looks at again before it evaluates; `labels`: its alerts are made again |
+| `freed`, `disconnected`, `switched` | these steps; the transitions that they cause come before |
 | `reload` | the alert files are read again: `file` to `rule` follow, and the transitions of the alerts that go and come |
 | `pass`, `sleep` | the engine runs; the time of its next run |
 | `lookup` | the result of a database query |

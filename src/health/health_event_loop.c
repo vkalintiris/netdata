@@ -215,6 +215,7 @@ static void health_execute_delayed_initializations(RRDHOST *host) {
             continue;
 
         worker_is_busy(WORKER_HEALTH_JOB_DELAYED_INIT_RRDSET);
+        HEALTH_TRACE(changed(st, needs_recheck));
 
         // recheck path subsumes init: reset detaches all current alerts on the
         // chart and reattaches by re-evaluating every prototype against the

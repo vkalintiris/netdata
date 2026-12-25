@@ -17,6 +17,8 @@ pub struct Alert {
     /// The texts of the rule with the labels of the chart in them, if it asks for some.
     summary: Option<Box<[u8]>>,
     info: Option<Box<[u8]>>,
+    /// Of the labels that are in the texts.
+    pub(super) labels_version: u32,
 
     pub status: Status,
     pub old_status: Status,
@@ -75,23 +77,14 @@ impl Flags {
 }
 
 impl Alert {
-    pub(super) fn new(
-        shared: Arc<Shared>,
-        id: ChartId,
-        chart: &Chart<'_>,
-        labels: impl Fn() -> Vec<Label>,
-        now: i64,
-    ) -> Self {
-        let filled = |text: &[u8]| {
-            let has_variables = text.windows(2).any(|pair| pair == b"${");
-            has_variables.then(|| fill_in(text, chart.family, &labels()).into())
-        };
+    pub(super) fn new(shared: Arc<Shared>, chart: ChartId, now: i64) -> Self {
         Self {
             id: 0,
-            chart: id,
+            chart,
             next_event: 1,
-            summary: filled(&shared.rule.summary),
-            info: filled(&shared.rule.info),
+            summary: None,
+            info: None,
+            labels_version: 0,
             shared,
             status: Status::Uninitialized,
             old_status: Status::Uninitialized,
@@ -114,6 +107,19 @@ impl Alert {
             warning_log: Box::default(),
             critical_log: Box::default(),
         }
+    }
+
+    pub(super) fn fill_texts(&mut self, chart: &Chart<'_>, labels: impl Fn() -> Vec<Label>) {
+        let filled = |text: &[u8]| -> Option<Box<[u8]>> {
+            if !text.windows(2).any(|pair| pair == b"${") {
+                return None;
+            }
+            // as in C, nothing at all is not a text: then the one of the rule is shown
+            let filled = fill_in(text, chart.family, &labels());
+            (!filled.is_empty()).then(|| filled.into())
+        };
+        self.summary = filled(&self.shared.rule.summary);
+        self.info = filled(&self.shared.rule.info);
     }
 
     pub fn rule(&self) -> &Rule {

@@ -24,7 +24,9 @@ struct trace_dimension {
 };
 
 struct trace_chart {
-    RRDSET *st;
+    RRDSET *st;                     // NULL after it was freed
+    uint32_t labels_version;        // of the last record of the chart
+    char *context;                  // the last record of its context, kept at the first chart of it
     bool written;                   // the data below has been written once
 
     time_t collected;
@@ -251,6 +253,8 @@ static void write_chart(size_t c) {
     out_text("family", rrdset_family(st));
     out_text("units", rrdset_units(st));
     out_int("every", st->update_every);
+    trace.chart[c].labels_version = rrdlabels_version(st->rrdlabels);
+    out_int("labels_version", trace.chart[c].labels_version);
     out_labels(st->rrdlabels);
     out_key("dims");
     buffer_putc(trace.wb, '[');
@@ -392,11 +396,49 @@ static void write_rules(void) {
     dfe_done(ap);
 }
 
+static int add_chart_of_context(RRDSET *st, void *data) {
+    BUFFER *numbers = data;
+    buffer_sprintf(numbers, "%s%" PRId64, buffer_strlen(numbers) ? "," : "", chart_number(st));
+    return 1;
+}
+
+// The charts of a context in the order in which an expression sees them: that of joining it.
+static void write_changed_context(size_t c) {
+    RRDSET *st = trace.chart[c].st;
+    for(size_t i = 0; i < c; i++)
+        if(trace.chart[i].st && trace.chart[i].st->context == st->context)
+            return;
+
+    CLEAN_BUFFER *numbers = buffer_create(0, NULL);
+    rrdcontext_foreach_instance_with_rrdset_in_context(localhost, rrdset_context(st), add_chart_of_context, numbers);
+
+    // with its name: the first chart of a context may move to another one
+    CLEAN_BUFFER *context = buffer_create(0, NULL);
+    buffer_sprintf(context, "%s %s", rrdset_context(st), buffer_tostring(numbers));
+    if(trace.chart[c].context && strcmp(trace.chart[c].context, buffer_tostring(context)) == 0)
+        return;
+
+    freez(trace.chart[c].context);
+    trace.chart[c].context = strdupz(buffer_tostring(context));
+
+    out_begin("context");
+    out_text("name", rrdset_context(st));
+    out_key("charts");
+    buffer_sprintf(trace.wb, "[%s]", buffer_tostring(numbers));
+    out_end();
+}
+
 // The chart state that the coming pass will see. Nothing else changes it during the pass.
 static void write_changed_data(void) {
     for(size_t c = 0; c < trace.charts; c++) {
         struct trace_chart *tc = &trace.chart[c];
         RRDSET *st = tc->st;
+        if(!st)
+            continue;
+
+        if(tc->labels_version != rrdlabels_version(st->rrdlabels))
+            write_chart(c);
+        write_changed_context(c);
 
         time_t collected = st->last_collected_time.tv_sec;
         time_t first = rrdset_first_entry_s(st), last = rrdset_last_entry_s(st);
@@ -456,6 +498,14 @@ void health_trace_pass(time_t now, bool resumed) {
     out_int("now", now);
     if(resumed)
         out_int("resumed", 1);
+    out_end();
+}
+
+void health_trace_changed(RRDSET *st, bool labels) {
+    out_begin("changed");
+    out_int("c", chart_number(st));
+    if(labels)
+        out_int("labels", 1);
     out_end();
 }
 
@@ -726,7 +776,7 @@ static void set_clock(usec_t realtime_ut, usec_t monotonic_ut) {
 static size_t find_chart(const char *id) {
     if(id) {
         for(size_t c = 0; c < trace.charts; c++)
-            if(strcmp(rrdset_id(trace.chart[c].st), id) == 0)
+            if(trace.chart[c].st && strcmp(rrdset_id(trace.chart[c].st), id) == 0)
                 return c;
     }
 
@@ -795,6 +845,50 @@ static void play_chart(struct json_object *step) {
     }
 
     write_chart((size_t)c);
+}
+
+// as a collector does it that does not ask for a new look at the alerts of the chart
+static void play_label(struct json_object *step) {
+    RRDSET *st = trace.chart[find_chart(member_text(step, "chart", NULL))].st;
+    rrdlabels_add(st->rrdlabels, member_text(step, "name", ""), member_text(step, "value", ""), RRDLABEL_SRC_AUTO);
+}
+
+// as the service thread does it with a chart that is obsolete for long
+static void play_free(struct json_object *step) {
+    size_t c = find_chart(member_text(step, "chart", NULL));
+    struct trace_chart *tc = &trace.chart[c];
+    rrdset_flag_set(tc->st, RRDSET_FLAG_OBSOLETE);
+    rrdset_free(tc->st);
+    dictionary_garbage_collect(localhost->rrdset_root_index_name);
+    dictionary_garbage_collect(localhost->rrdset_root_index);
+    freez(tc->dimension);
+    freez(tc->context);
+    *tc = (struct trace_chart){ 0 };
+
+    out_begin("freed");
+    out_int("c", (int64_t)c);
+    out_int("now", now_realtime_sec());
+    out_end();
+}
+
+// a user switches an alert off or on in the dashboard
+static void play_switch(struct json_object *step) {
+    const char *name = member_text(step, "alert", "");
+    bool on = json_object_get_boolean(member(step, "on"));
+
+    char id[FILENAME_MAX + 1];
+    snprintfz(id, FILENAME_MAX, "health:alert:prototype:%s", name);
+    CLEAN_BUFFER *result = buffer_create(0, NULL);
+    int code = dyncfg_health_cb("health-trace", id, on ? DYNCFG_CMD_ENABLE : DYNCFG_CMD_DISABLE, NULL, NULL,
+                                NULL, NULL, result, HTTP_ACCESS_ALL, "health-trace", NULL);
+
+    out_begin("switched");
+    out_text("alert", name);
+    // refused for an alert that does not exist, or has no rule to switch on
+    if(DYNCFG_RESP_SUCCESS(code))
+        out_int("on", on);
+    out_int("now", now_realtime_sec());
+    out_end();
 }
 
 static void play_variable(struct json_object *step) {
@@ -934,6 +1028,21 @@ static void play_step(struct json_object *step) {
     else if(strcmp(what, "obsolete") == 0)
         rrdset_is_obsolete___safe_from_collector_thread(trace.chart[find_chart(member_text(step, "chart", NULL))].st);
 
+    else if(strcmp(what, "label") == 0)
+        play_label(step);
+
+    else if(strcmp(what, "free") == 0)
+        play_free(step);
+
+    else if(strcmp(what, "switch") == 0)
+        play_switch(step);
+
+    else if(strcmp(what, "disconnect") == 0) {
+        rrdcalc_child_disconnected(localhost);
+        out_begin("disconnected");
+        out_int("now", now_realtime_sec());
+        out_end();
+    }
     else if(strcmp(what, "file") == 0)
         play_file(step);
 

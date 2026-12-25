@@ -77,7 +77,8 @@
 {"r":"rule","name":"t7","kind":"template","on":"test.context","hash":"0e1cf48a-647f-4ba4-9452-1932f6d6634d"}
 {"r":"pass","now":1700000000}
 {"r":"sleep","until":1700000010}
-{"r":"chart","c":0,"id":"test.a","name":"test.a","context":"test.context","family":"disks","units":"units","every":1,"labels":{"_collect_module":"[none]","_collect_plugin":"health-trace","device":"sda","kind":"a b","nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn":"long","nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn":"longer"},"dims":[["value","value"]]}
+{"r":"chart","c":0,"id":"test.a","name":"test.a","context":"test.context","family":"disks","units":"units","every":1,"labels_version":4,"labels":{"_collect_module":"[none]","_collect_plugin":"health-trace","device":"sda","kind":"a b","nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn":"long","nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn":"longer"},"dims":[["value","value"]]}
+{"r":"context","name":"test.context","charts":[0]}
 {"r":"data","c":0,"collected":1700000010,"collections":10,"first":1700000001,"last":1700000010,"dims":[[1,1,1700000010]]}
 {"r":"pass","now":1700000010}
 {"r":"begin"}
@@ -101,6 +102,7 @@
 {"r":"entry","e":17,"a":17,"event":1,"name":"t5","chart":"test.a","hash":"d40b6165-d9f2-4130-ba53-92285e048607","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"flags":0}
 {"r":"entry","e":18,"a":18,"event":1,"name":"t6","chart":"test.a","hash":"54775bbc-815e-4d5d-94ad-8adda8690b94","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"flags":0}
 {"r":"entry","e":19,"a":19,"event":1,"name":"t7","chart":"test.a","hash":"0e1cf48a-647f-4ba4-9452-1932f6d6634d","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"flags":0}
+{"r":"changed","c":0,"labels":1}
 {"r":"entry","e":20,"a":0,"event":2,"when":1700000010,"from":"UNINITIALIZED","to":"REMOVED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":0,"flags":0}
 {"r":"entry","e":21,"a":1,"event":2,"when":1700000010,"from":"UNINITIALIZED","to":"REMOVED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":1,"flags":0}
 {"r":"entry","e":22,"a":2,"event":2,"when":1700000010,"from":"UNINITIALIZED","to":"REMOVED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":2,"flags":0}

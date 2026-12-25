@@ -1,18 +1,21 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Random scenarios of the whole engine: few charts, few names and few values, so that rules meet often.
 
-The rules use each other, all sources of values, delays, repeats, labels. In between, labels and variables change, charts
-come and go, alerts are silenced, files are read again, the machine sleeps, and the Agent starts again.
+The rules use each other, all sources of values, delays, repeats, labels. In between, labels, names and variables change,
+charts come and go, alerts are silenced or switched off, files are read again, the machine sleeps, the node disconnects,
+and the Agent starts again.
 """
 
-CONTEXTS = ["test.disk", "test.net", "test.dotted.name"]
+CONTEXTS = ["test.disk", "test.net", "test.dotted.name", "test.a"]
 CHARTS = ["test.a", "test.b", "test.c", "test.d", "test.e", "test.dotted.name"]
 DIMENSIONS = ["value", "used", "free", "two words", "dotted.name"]
-ALERTS = ["one", "two", "three", "four", "five", "value", "limit"]
-VARIABLES = ["limit", "used", "size", "dotted.name", "test.disk.value"]
-LABELS = {"kind": ["a", "ab", "b", "!x", "a b"], "device": ["sda", "sdb", ""], "role": ["db", "web", "web1"]}
-VALUES = [0, 0, 1, 2, 5, 10, 50, 90, 100, 100, 1000, -5, 10 ** 15]
-SPECIAL = ["$this", "$this", "$this", "$status", "$now", "$after", "$before", "$last_collected_t", "$update_every", "$WARNING", "$unknown"]
+ALERTS = ["one", "two", "three", "four", "five", "value", "limit", "value_raw", "dotted.name"]
+VARIABLES = ["limit", "used", "size", "value", "value_raw", "dotted.name", "test.disk.value", "test.a.value"]
+LABELS = {"kind": ["a", "ab", "b", "!x", "a b", "=x", "x=y", "größe"], "device": ["sda", "sdb", "", "/dev/x*y"], "role": ["db", "web", "web1", "*"], "ro": ["w"]}
+NAMES = ["pretty", "nice", "a", "x y", "test.a"]
+FAMILIES = ["disks", "", "other", "a/b"]
+VALUES = [0, 0, 1, 2, 5, 10, 50, 90, 100, 100, 1000, -5, 10 ** 15, 2 ** 53 + 1]
+SPECIAL = ["$this", "$this", "$this", "$status", "$now", "$after", "$before", "$last_collected_t", "$update_every", "$WARNING", "$CLEAR", "$REMOVED", "$UNDEFINED", "$UNINITIALIZED", "$unknown"]
 
 
 def labels(draw, most=3):
@@ -67,6 +70,8 @@ def condition(draw):
 
 
 def duration(draw):
+    if draw.random() < 0.1:
+        return draw.choice(["-10s", "-1s", "7s", "1h", "2000000000s", "2147483647s", "-2147483648s"])
     return f"{draw.choice([0, 1, 3, 5, 10, 20, 45, 120])}s"
 
 
@@ -84,7 +89,7 @@ def rule(draw):
     optional = {
         0.7: lambda: f"warn: {condition(draw)}",
         0.6: lambda: f"crit: {condition(draw)}",
-        0.4: lambda: f"delay: up {duration(draw)} down {duration(draw)} multiplier {draw.choice([1, 1.5, 2, 0.5, 1e9])} max {draw.choice(['', duration(draw)])}",
+        0.4: lambda: f"delay: up {duration(draw)} down {duration(draw)} multiplier {draw.choice([1, 1.5, 2, 0.5, 1e9, 1e30, 1.1, 0, -1, -2.5])} max {draw.choice(['', duration(draw)])}",
         0.3: lambda: f"repeat: {draw.choice(['off', f'warning {duration(draw)}', f'critical {duration(draw)}', f'warning {duration(draw)} critical {duration(draw)}'])}",
         0.25: lambda: f"chart labels: {label_pattern(draw)}",
         0.15: lambda: f"host labels: {label_pattern(draw)}",
@@ -130,7 +135,11 @@ class Run:
         name = self.draw.choice(list(self.charts))
         chart = self.charts[name]
         if name in self.present:
-            chart["labels"] = labels(self.draw)
+            for member, probability, value in (("labels", 0.7, lambda: labels(self.draw)), ("name", 0.2, lambda: self.draw.choice(NAMES)),
+                                               ("context", 0.2, lambda: self.draw.choice(CONTEXTS)), ("family", 0.2, lambda: self.draw.choice(FAMILIES)),
+                                               ("every", 0.1, lambda: self.draw.choice([1, 2, 3, 5]))):
+                if self.draw.random() < probability:
+                    chart[member] = value()
         else:
             self.present.append(name)
         return {"do": "chart", "id": name, **chart}
@@ -150,17 +159,28 @@ class Run:
         kind = draw.random()
         if kind < 0.2 or not self.present:
             return [self.chart()]
-        if kind < 0.4:
+        if kind < 0.35:
             where = {"chart": draw.choice(self.present)} if draw.random() < 0.5 else {}
             return [{"do": "variable", **where, "name": draw.choice(VARIABLES), "value": draw.choice(VALUES)}]
-        if kind < 0.5:
+        if kind < 0.42:
             return [{"do": "labels", "labels": labels(draw)}]
-        if kind < 0.6:
-            return [{"do": "obsolete", "chart": draw.choice(self.present)}]
+        if kind < 0.47:
+            name = draw.choice(list(LABELS))
+            return [{"do": "label", "chart": draw.choice(self.present), "name": name, "value": draw.choice(LABELS[name])}]
+        if kind < 0.54:
+            name = draw.choice(self.present)
+            back = [self.run(), {"do": "chart", "id": name, **self.charts[name]}] if draw.random() < 0.5 else []
+            return [{"do": "obsolete", "chart": name}, *back]
+        if kind < 0.59:
+            return [{"do": "free", "chart": self.present.pop(draw.randrange(len(self.present)))}]
+        if kind < 0.61:
+            return [{"do": "disconnect"}]
+        if kind < 0.68:
+            return [{"do": "switch", "alert": draw.choice(ALERTS), "on": draw.random() < 0.5}]
         if kind < 0.8:
             return [silence(draw)]
         if kind < 0.87:
-            return [{"do": "suspend", "seconds": draw.choice([30, 100, 1000, 100000, -5, -100])}]
+            return [{"do": "suspend", "seconds": draw.choice([1, 2, 30, 100, 1000, 100_000, 31_536_000, -1, -5, -100, -100_000])}]
         change = [{"do": "file", "name": draw.choice(["a.conf", "b.conf"]), "text": alert_file(draw)}] if draw.random() < 0.7 else []
         return [*change, {"do": "reload"}]
 
@@ -177,7 +197,7 @@ def scenario(draw):
     for name in CHARTS:
         dimensions = draw.sample(DIMENSIONS, draw.randint(1, 4))
         charts[name] = {
-            "context": draw.choice(CONTEXTS), "family": draw.choice(["disks", ""]), "labels": labels(draw), "every": draw.choice([1, 1, 1, 2, 5, 10]),
+            "context": draw.choice(CONTEXTS), "family": draw.choice(FAMILIES), "labels": labels(draw), "every": draw.choice([1, 1, 1, 2, 5, 10]),
             "dims": [{"id": name, "algo": draw.choice(["absolute", "absolute", "incremental"]), "div": draw.choice([1, 1, 3])} for name in dimensions],
         }
     charts["test.b"]["name"] = "pretty"

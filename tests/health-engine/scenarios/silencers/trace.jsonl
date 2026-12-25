@@ -8,16 +8,20 @@
 {"r":"rule","name":"two","kind":"template","on":"test.second","hash":"7a050032-680c-4152-b34c-bc42201995d0"}
 {"r":"pass","now":1700000000}
 {"r":"sleep","until":1700000010}
-{"r":"chart","c":0,"id":"test.a","name":"test.a","context":"test.first","family":"family","units":"units","every":1,"labels":{"_collect_module":"[none]","_collect_plugin":"health-trace"},"dims":[["value","value"]]}
-{"r":"chart","c":1,"id":"test.b","name":"test.bee","context":"test.second","family":"family","units":"units","every":1,"labels":{"_collect_module":"[none]","_collect_plugin":"health-trace"},"dims":[["value","value"]]}
+{"r":"chart","c":0,"id":"test.a","name":"test.a","context":"test.first","family":"family","units":"units","every":1,"labels_version":0,"labels":{"_collect_module":"[none]","_collect_plugin":"health-trace"},"dims":[["value","value"]]}
+{"r":"chart","c":1,"id":"test.b","name":"test.bee","context":"test.second","family":"family","units":"units","every":1,"labels_version":0,"labels":{"_collect_module":"[none]","_collect_plugin":"health-trace"},"dims":[["value","value"]]}
+{"r":"context","name":"test.first","charts":[0]}
 {"r":"data","c":0,"collected":1700000010,"collections":10,"first":1700000001,"last":1700000010,"dims":[[0,0,1700000010]]}
+{"r":"context","name":"test.second","charts":[1]}
 {"r":"data","c":1,"collected":1700000010,"collections":10,"first":1700000001,"last":1700000010,"dims":[[0,0,1700000010]]}
 {"r":"pass","now":1700000010}
 {"r":"begin"}
 {"r":"entry","e":0,"a":0,"event":1,"name":"one","chart":"test.a","hash":"afd04401-2232-486e-9d18-49e2e70b57d5","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"flags":0}
 {"r":"entry","e":1,"a":1,"event":1,"name":"two","chart":"test.b","hash":"7a050032-680c-4152-b34c-bc42201995d0","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"flags":0}
+{"r":"changed","c":0,"labels":1}
 {"r":"entry","e":2,"a":0,"event":2,"when":1700000010,"from":"UNINITIALIZED","to":"REMOVED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":0,"flags":0}
 {"r":"entry","e":3,"a":0,"event":3,"name":"one","chart":"test.a","hash":"afd04401-2232-486e-9d18-49e2e70b57d5","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":2,"flags":0}
+{"r":"changed","c":1,"labels":1}
 {"r":"entry","e":4,"a":1,"event":2,"when":1700000010,"from":"UNINITIALIZED","to":"REMOVED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":1,"flags":0}
 {"r":"entry","e":5,"a":1,"event":3,"name":"two","chart":"test.b","hash":"7a050032-680c-4152-b34c-bc42201995d0","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":4,"flags":0}
 {"r":"var","a":0,"name":"value","v":0,"from":"last stored value of dimension","c":0}

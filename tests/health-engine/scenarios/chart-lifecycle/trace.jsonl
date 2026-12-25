@@ -8,8 +8,9 @@
 {"r":"rule","name":"without_lookup","kind":"template","on":"test.disk","hash":"bfecc60a-23cb-4175-a1b6-f1fc109d4629"}
 {"r":"pass","now":1700000000}
 {"r":"sleep","until":1700000010}
-{"r":"chart","c":0,"id":"test.sda","name":"test.sda","context":"test.disk","family":"family","units":"units","every":1,"labels":{"_collect_module":"[none]","_collect_plugin":"health-trace","device":"sda","kind":"physical"},"dims":[["used","used"]]}
-{"r":"chart","c":1,"id":"test.loop0","name":"test.loop0","context":"test.disk","family":"family","units":"units","every":1,"labels":{"_collect_module":"[none]","_collect_plugin":"health-trace","device":"loop0","kind":"virtual"},"dims":[["used","used"]]}
+{"r":"chart","c":0,"id":"test.sda","name":"test.sda","context":"test.disk","family":"family","units":"units","every":1,"labels_version":2,"labels":{"_collect_module":"[none]","_collect_plugin":"health-trace","device":"sda","kind":"physical"},"dims":[["used","used"]]}
+{"r":"chart","c":1,"id":"test.loop0","name":"test.loop0","context":"test.disk","family":"family","units":"units","every":1,"labels_version":2,"labels":{"_collect_module":"[none]","_collect_plugin":"health-trace","device":"loop0","kind":"virtual"},"dims":[["used","used"]]}
+{"r":"context","name":"test.disk","charts":[0,1]}
 {"r":"data","c":0,"collected":1700000010,"collections":10,"first":1700000001,"last":1700000010,"dims":[[90,90,1700000010]]}
 {"r":"data","c":1,"collected":1700000010,"collections":10,"first":1700000001,"last":1700000010,"dims":[[90,90,1700000010]]}
 {"r":"pass","now":1700000010}
@@ -17,10 +18,12 @@
 {"r":"entry","e":0,"a":0,"event":1,"name":"with_lookup","chart":"test.sda","hash":"5386719f-0945-408f-878f-e8d2a8008bd2","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"flags":0}
 {"r":"entry","e":1,"a":1,"event":1,"name":"without_lookup","chart":"test.sda","hash":"bfecc60a-23cb-4175-a1b6-f1fc109d4629","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"flags":0}
 {"r":"entry","e":2,"a":2,"event":1,"name":"without_lookup","chart":"test.loop0","hash":"bfecc60a-23cb-4175-a1b6-f1fc109d4629","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"flags":0}
+{"r":"changed","c":0,"labels":1}
 {"r":"entry","e":3,"a":0,"event":2,"when":1700000010,"from":"UNINITIALIZED","to":"REMOVED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":0,"flags":0}
 {"r":"entry","e":4,"a":1,"event":2,"when":1700000010,"from":"UNINITIALIZED","to":"REMOVED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":1,"flags":0}
 {"r":"entry","e":5,"a":0,"event":3,"name":"with_lookup","chart":"test.sda","hash":"5386719f-0945-408f-878f-e8d2a8008bd2","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":3,"flags":0}
 {"r":"entry","e":6,"a":1,"event":3,"name":"without_lookup","chart":"test.sda","hash":"bfecc60a-23cb-4175-a1b6-f1fc109d4629","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":4,"flags":0}
+{"r":"changed","c":1,"labels":1}
 {"r":"entry","e":7,"a":2,"event":2,"when":1700000010,"from":"UNINITIALIZED","to":"REMOVED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":2,"flags":0}
 {"r":"entry","e":8,"a":2,"event":3,"name":"without_lookup","chart":"test.loop0","hash":"bfecc60a-23cb-4175-a1b6-f1fc109d4629","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":7,"flags":0}
 {"r":"lookup","a":0,"v":90.000000000000014,"after":1700000005,"before":1700000009}
@@ -72,15 +75,17 @@
 {"r":"state","a":1,"old_value":90,"updated":1700000015,"next":1700000020}
 {"r":"state","a":2,"old_value":90,"updated":1700000015,"next":1700000020}
 {"r":"sleep","until":1700000020}
-{"r":"chart","c":0,"id":"test.sda","name":"test.sda","context":"test.disk","family":"family","units":"units","every":1,"labels":{"_collect_module":"[none]","_collect_plugin":"health-trace","device":"sda","kind":"ssd"},"dims":[["used","used"]]}
-{"r":"chart","c":1,"id":"test.loop0","name":"test.loop0","context":"test.disk","family":"family","units":"units","every":1,"labels":{"_collect_module":"[none]","_collect_plugin":"health-trace","device":"loop0","kind":"physical"},"dims":[["used","used"]]}
+{"r":"chart","c":0,"id":"test.sda","name":"test.sda","context":"test.disk","family":"family","units":"units","every":1,"labels_version":2,"labels":{"_collect_module":"[none]","_collect_plugin":"health-trace","device":"sda","kind":"ssd"},"dims":[["used","used"]]}
+{"r":"chart","c":1,"id":"test.loop0","name":"test.loop0","context":"test.disk","family":"family","units":"units","every":1,"labels_version":2,"labels":{"_collect_module":"[none]","_collect_plugin":"health-trace","device":"loop0","kind":"physical"},"dims":[["used","used"]]}
 {"r":"data","c":0,"collected":1700000020,"collections":20,"first":1700000001,"last":1700000020,"dims":[[60,60,1700000020]]}
 {"r":"data","c":1,"collected":1700000020,"collections":20,"first":1700000001,"last":1700000020,"dims":[[90,90,1700000020]]}
 {"r":"pass","now":1700000020}
+{"r":"changed","c":0,"labels":1}
 {"r":"entry","e":12,"a":0,"event":5,"when":1700000020,"from":"WARNING","to":"REMOVED","old":90.000000000000014,"new":90.000000000000014,"old_text":"90 units","new_text":"90 units","delay":0,"delay_until":1700000020,"duration":10,"raised_for":10,"replaces":9,"flags":0}
 {"r":"entry","e":13,"a":1,"event":5,"when":1700000020,"from":"WARNING","to":"REMOVED","old":90,"new":90,"old_text":"90 units","new_text":"90 units","delay":0,"delay_until":1700000020,"duration":10,"raised_for":10,"replaces":10,"flags":0}
 {"r":"entry","e":14,"a":0,"event":6,"name":"with_lookup","chart":"test.sda","hash":"5386719f-0945-408f-878f-e8d2a8008bd2","when":1700000020,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000020,"duration":0,"raised_for":0,"replaces":12,"flags":0}
 {"r":"entry","e":15,"a":1,"event":6,"name":"without_lookup","chart":"test.sda","hash":"bfecc60a-23cb-4175-a1b6-f1fc109d4629","when":1700000020,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000020,"duration":0,"raised_for":0,"replaces":13,"flags":0}
+{"r":"changed","c":1,"labels":1}
 {"r":"entry","e":16,"a":2,"event":5,"when":1700000020,"from":"WARNING","to":"REMOVED","old":90,"new":90,"old_text":"90 units","new_text":"90 units","delay":0,"delay_until":1700000020,"duration":10,"raised_for":10,"replaces":11,"flags":0}
 {"r":"entry","e":17,"a":3,"event":1,"name":"with_lookup","chart":"test.loop0","hash":"5386719f-0945-408f-878f-e8d2a8008bd2","when":1700000020,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000020,"duration":0,"raised_for":0,"flags":0}
 {"r":"entry","e":18,"a":2,"event":6,"name":"without_lookup","chart":"test.loop0","hash":"bfecc60a-23cb-4175-a1b6-f1fc109d4629","when":1700000020,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000020,"duration":0,"raised_for":0,"replaces":16,"flags":0}

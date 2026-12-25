@@ -8,7 +8,7 @@ mod notifications;
 mod rules;
 mod variables;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 pub use alert::{Alert, Flags};
@@ -42,7 +42,7 @@ pub struct Engine {
     alerts: Vec<Option<Alert>>,
     holes: usize,
     of_chart: HashMap<ChartId, Vec<usize>>,
-    of_name: HashMap<Arc<[u8]>, Vec<usize>>,
+    of_name: HashMap<Arc<[u8]>, BTreeSet<usize>>,
     /// By the number of the alert: a new event takes the place of one that waits.
     waiting: HashMap<u32, Waiting>,
     /// How many events there were: they are decided from the last to the first.
@@ -69,6 +69,31 @@ impl Engine {
 
     /// Makes all alerts again.
     pub fn set_rules(&mut self, rules: Arc<Rules>, node: &mut impl Node) {
+        self.detach_all(node);
+        self.rules = rules;
+        for chart in node.charts() {
+            self.attach(chart, None, node);
+        }
+    }
+
+    /// The rules of one name changed: only their alerts are made again. `rules` are all rules.
+    pub fn set_rules_of(&mut self, name: &[u8], rules: Arc<Rules>, node: &mut impl Node) {
+        for place in self.of_name.remove(name).unwrap_or_default() {
+            if let Some(alert) = self.delete(place, node)
+                && let Some(places) = self.of_chart.get_mut(&alert.chart)
+            {
+                places.retain(|other| *other != place);
+            }
+        }
+        self.fill_holes();
+        self.rules = rules;
+        for chart in node.charts() {
+            self.attach(chart, Some(name), node);
+        }
+    }
+
+    /// The node is not collected any more. If it returns, all its charts are [`Change::New`].
+    pub fn detach_all(&mut self, node: &mut impl Node) {
         for place in 0..self.alerts.len() {
             self.delete(place, node);
         }
@@ -76,19 +101,27 @@ impl Engine {
         self.holes = 0;
         self.of_chart.clear();
         self.of_name.clear();
-        self.rules = rules;
-        for chart in node.charts() {
-            self.attach(chart, node);
+    }
+
+    /// The chart does not exist any more: the node is not asked for it again.
+    pub fn detach_chart(&mut self, chart: ChartId, node: &mut impl Node) {
+        for place in self.of_chart.remove(&chart).unwrap_or_default() {
+            if let Some(alert) = self.delete(place, node)
+                && let Some(places) = self.of_name.get_mut(&alert.shared.name)
+            {
+                places.remove(&place);
+            }
         }
+        self.fill_holes();
     }
 
     /// One pass over the alerts. Gives the time at which the next one is due.
     pub fn run(&mut self, now: i64, resumed: bool, node: &mut impl Node) -> Option<i64> {
         for (chart, change) in node.changed_charts() {
             if change == Change::Labels {
-                self.detach(chart, node);
+                self.detach_chart(chart, node);
             }
-            self.attach(chart, node);
+            self.attach(chart, None, node);
         }
 
         if resumed {
@@ -114,11 +147,11 @@ impl Engine {
         next
     }
 
-    fn attach(&mut self, id: ChartId, node: &mut impl Node) {
+    fn attach(&mut self, id: ChartId, name: Option<&[u8]>, node: &mut impl Node) {
         let chart = node.chart(id);
         for shared in self
             .rules
-            .matching(&chart, &self.labels, || node.labels(id))
+            .matching(name, &chart, &self.labels, || node.labels(id))
         {
             let of_chart = self.of_chart.get(&id).into_iter().flatten();
             let mut names = of_chart.flat_map(|place| &self.alerts[*place]);
@@ -127,8 +160,9 @@ impl Engine {
             }
 
             let now = node.clock();
-            let mut alert =
-                Alert::new(shared.clone(), id, &node.chart(id), || node.labels(id), now);
+            let mut alert = Alert::new(shared.clone(), id, now);
+            alert.labels_version = node.collection(id).labels_version;
+            alert.fill_texts(&node.chart(id), || node.labels(id));
             let known = node.known(&shared.name, id, &shared.hash);
             alert.id = known.alert;
             alert.next_event = known.next_event;
@@ -139,7 +173,7 @@ impl Engine {
             self.of_name
                 .entry(shared.name.clone())
                 .or_default()
-                .push(place);
+                .insert(place);
             let made = Transition {
                 old: Status::Removed,
                 new: Status::Uninitialized,
@@ -149,19 +183,6 @@ impl Engine {
                 delay: 0,
             };
             self.change(place, &made, node);
-        }
-    }
-
-    fn detach(&mut self, chart: ChartId, node: &mut impl Node) {
-        for place in self.of_chart.remove(&chart).unwrap_or_default() {
-            if let Some(alert) = self.delete(place, node)
-                && let Some(places) = self.of_name.get_mut(&alert.shared.name)
-            {
-                places.retain(|other| *other != place);
-            }
-        }
-        if self.holes > self.alerts.len() / 2 {
-            self.fill_holes();
         }
     }
 
@@ -183,7 +204,11 @@ impl Engine {
         self.alerts[place].take()
     }
 
+    /// Once most places are empty.
     fn fill_holes(&mut self) {
+        if self.holes <= self.alerts.len() / 2 {
+            return;
+        }
         self.alerts.retain(Option::is_some);
         self.holes = 0;
         self.of_chart.clear();
@@ -194,7 +219,7 @@ impl Engine {
             self.of_name
                 .entry(alert.shared.name.clone())
                 .or_default()
-                .push(place);
+                .insert(place);
         }
     }
 
@@ -209,6 +234,12 @@ impl Engine {
         let Some(alert) = &mut self.alerts[place] else {
             return false;
         };
+        let collection = node.collection(alert.chart);
+        if alert.labels_version != collection.labels_version {
+            alert.labels_version = collection.labels_version;
+            let chart = alert.chart;
+            alert.fill_texts(&node.chart(chart), || node.labels(chart));
+        }
 
         let silence = if self.silencers.are_set() {
             let chart = node.chart(alert.chart);
@@ -225,7 +256,6 @@ impl Engine {
             return false;
         }
 
-        let collection = node.collection(alert.chart);
         if collection.obsolete
             && alert.status != Status::Removed
             && !alert.is_repeating()
