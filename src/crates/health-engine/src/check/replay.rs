@@ -8,8 +8,8 @@ use serde_json::{Map, Value, json};
 
 use super::{Report, bytes, double, number, same, text, uuid};
 use crate::engine::{
-    Alert, Answer, Chart, ChartId, Collection, Engine, Event, Known, Message, Node, Outbox, Part,
-    Reading, Resolved, Rules, Status, Unsent,
+    Alert, Answer, Chart, ChartId, Collection, Engine, Event, Handle, Made, Message, Node, Outbox,
+    Part, Reading, Resolved, Rules, Shared, Status, Unsent,
 };
 use crate::expression::Error;
 use crate::pattern::{Label, Pattern};
@@ -203,7 +203,11 @@ impl Replay {
         for rule in &mut rules {
             rule.enabled &= !self.switched_off.contains(&rule.name);
         }
-        Rules::new(rules, &Pattern::new(&enabled))
+        let with_hash = |rule: Rule| {
+            let hash = rule.hash();
+            (rule, hash)
+        };
+        Rules::new(rules.into_iter().map(with_hash), &Pattern::new(&enabled))
     }
 
     /// A user switched an alert on or off.
@@ -281,6 +285,7 @@ impl Replay {
             }
             if self.engine.begin(now, self.resumed) {
                 let pass = self.engine.run(now, &mut self.node);
+                let pass = pass.expect("nothing ends it");
                 pass.notify(&mut self.node);
                 next = pass.next.map_or(longest, |next| next.min(longest));
             }
@@ -414,6 +419,10 @@ impl Node for Recorded {
         self.now
     }
 
+    fn goes_on(&self) -> bool {
+        true
+    }
+
     fn chart(&self, chart: ChartId) -> Chart<'_> {
         let chart = self.series(chart);
         Chart {
@@ -434,16 +443,16 @@ impl Node for Recorded {
         common.count()
     }
 
-    fn collection(&self, chart: ChartId) -> Collection {
+    fn collection(&self, chart: ChartId) -> Option<Collection> {
         let chart = self.series(chart);
         let data = &chart.data;
-        Collection {
+        Some(Collection {
             every: chart.every,
             labels_version: chart.labels_version,
             last: integer(data, "collected"),
             samples: integer(data, "collections") as u64,
             obsolete: !data["obsolete"].is_null(),
-        }
+        })
     }
 
     fn stored(&self, chart: ChartId) -> (i64, i64) {
@@ -485,8 +494,8 @@ impl Node for Recorded {
         same_id.map(|(id, _)| id).chain(of_context).for_each(visit);
     }
 
-    fn query(&mut self, alert: u32, _chart: ChartId, _rule: &Rule) -> Answer {
-        let Some(c) = self.next("lookup", &json!({"a": alert})) else {
+    fn query(&mut self, alert: Handle, _chart: ChartId) -> Answer {
+        let Some(c) = self.next("lookup", &json!({"a": alert.0})) else {
             return Answer {
                 value: None,
                 empty: true,
@@ -503,13 +512,15 @@ impl Node for Recorded {
     }
 
     /// The transition of the new alert is the next one that C recorded.
-    fn known(&mut self, _name: &[u8], _chart: ChartId, _hash: &[u8; 16]) -> Known {
+    fn make(&mut self, _chart: ChartId, _rule: &Shared) -> Option<Made> {
         let entry = self.records.get("entry").and_then(VecDeque::front);
         let number = |key| entry.map_or(0, |(_, entry)| integer(entry, key) as u32);
-        Known {
-            alert: number("a"),
+        let alert = number("a");
+        Some(Made {
+            handle: Handle(alert.into()),
+            alert,
             next_event: number("event"),
-        }
+        })
     }
 
     fn record(&mut self, event: &Event<'_>) -> u32 {
@@ -556,11 +567,11 @@ impl Node for Recorded {
         entry
     }
 
-    fn resolved(&mut self, alert: u32, name: &[u8], value: Option<Resolved>) {
+    fn resolved(&mut self, alert: Handle, name: &[u8], value: Option<Resolved>) {
         self.next(
             "var",
             &json!({
-                "a": alert,
+                "a": alert.0,
                 "name": text(name),
                 "v": value.map(|resolved| double(resolved.value)),
                 "from": value.map(|resolved| resolved.source),
@@ -569,7 +580,7 @@ impl Node for Recorded {
         );
     }
 
-    fn evaluated(&mut self, alert: u32, part: Part, result: Result<f64, Error>, log: &[u8]) {
+    fn evaluated(&mut self, alert: Handle, part: Part, result: Result<f64, Error>, log: &[u8]) {
         let part = match part {
             Part::Calculation => "calc",
             Part::Warning => "warn",
@@ -578,7 +589,7 @@ impl Node for Recorded {
         self.next(
             "eval",
             &json!({
-                "a": alert,
+                "a": alert.0,
                 "x": part,
                 "v": result.ok().map(double),
                 "error": result.is_err().then(|| text(log)),

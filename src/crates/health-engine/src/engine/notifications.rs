@@ -114,6 +114,16 @@ impl Engine {
         self.waiting.insert(alert, Waiting { order, ..waiting });
     }
 
+    /// Takes back the events of a pass that did not become messages, for a later one.
+    pub fn keep(&mut self, pass: &Pass) {
+        for due in &pass.due {
+            // a repetition has no order, and comes again when it is time for it
+            if due.event.order != 0 {
+                self.waiting.entry(due.alert).or_insert(due.event);
+            }
+        }
+    }
+
     pub(super) fn finish(
         &mut self,
         now: i64,
@@ -155,10 +165,16 @@ impl Engine {
         if !alert.is_repeating() || alert.delay_until > now {
             return None;
         }
-        alert.flags.set(Flags::REPEATED, false);
         // as in C, where a number that does not fit is negative
         let every = every as i32;
-        if every <= 0 || alert.last_repeat.saturating_add(every.into()) > now {
+        if every <= 0
+            || alert.last_repeat.saturating_add(every.into()) > now
+            || node.collection(alert.chart).is_none()
+        {
+            if alert.flags.has(Flags::REPEATED) {
+                alert.flags.set(Flags::REPEATED, false);
+                self.publish(place, node);
+            }
             return None;
         }
 
@@ -191,7 +207,9 @@ impl Engine {
         let entry = node.record(&event(alert, &last, &waiting, true));
         alert.next_event += 1;
         alert.flags.set(Flags::REPEATED, true);
-        Some((alert.id, Waiting { entry, ..waiting }))
+        let id = alert.id;
+        self.publish(place, node);
+        Some((id, Waiting { entry, ..waiting }))
     }
 
     /// C looks for the alert among those of collected charts, and takes the expression of the status that it has now.
@@ -204,7 +222,7 @@ impl Engine {
             for (place, alert) in self.alerts.iter().enumerate() {
                 if let Some(alert) = alert
                     && let Some(found @ None) = places.get_mut(&alert.id)
-                    && node.collection(alert.chart).last != 0
+                    && is_collected(alert, node)
                 {
                     *found = Some(place);
                 }
@@ -231,8 +249,7 @@ impl Engine {
     }
 
     fn raised(&self, node: &impl Node) -> Vec<Raised> {
-        let is_shown =
-            |alert: &&Alert| alert.status.is_raised() && node.collection(alert.chart).last != 0;
+        let is_shown = |alert: &&Alert| alert.status.is_raised() && is_collected(alert, node);
         let mut raised: Vec<Raised> = self
             .alerts()
             .filter(is_shown)
@@ -246,6 +263,11 @@ impl Engine {
         raised.sort_by_key(|raised| (std::cmp::Reverse(raised.since), raised.alert));
         raised
     }
+}
+
+fn is_collected(alert: &Alert, node: &impl Node) -> bool {
+    let collection = node.collection(alert.chart);
+    collection.is_some_and(|collection| collection.last != 0)
 }
 
 impl Waiting {
@@ -278,6 +300,12 @@ impl Waiting {
 }
 
 impl Pass {
+    /// The entries of the log that the pass decides, in this order; the repetitions of raised alerts are not in the log.
+    pub fn entries(&self) -> impl Iterator<Item = u32> {
+        let events = self.due.iter().filter(|due| due.event.order != 0);
+        events.map(|due| due.event.entry)
+    }
+
     /// Decides the notifications one after the other: each one depends on what was sent before it.
     pub fn notify(&self, outbox: &mut impl Outbox) {
         for due in &self.due {
@@ -337,6 +365,7 @@ fn event<'a>(
     repetition: bool,
 ) -> Event<'a> {
     Event {
+        handle: alert.handle,
         alert: alert.id,
         number: alert.next_event,
         rule: alert.rule(),

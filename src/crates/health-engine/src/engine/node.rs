@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the engine asks from the node it runs for, and what it tells it.
 
+use super::{Alert, Shared};
 use crate::expression;
 use crate::pattern::Label;
 use crate::rule::Rule;
@@ -8,6 +9,10 @@ use crate::rule::Rule;
 /// The number of a chart, given by the node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ChartId(pub u64);
+
+/// What the node knows an alert by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Handle(pub u64);
 
 #[derive(Debug, Clone, Copy)]
 pub struct Chart<'a> {
@@ -49,10 +54,11 @@ pub struct Answer {
     pub before: i64,
 }
 
-/// What the log knows of an alert, also from before a restart.
+/// An alert that the node has made. The log may know it from before a restart.
 #[derive(Debug, Clone, Copy)]
-pub struct Known {
-    /// The number of the alert, a new one if it is not known.
+pub struct Made {
+    pub handle: Handle,
+    /// The number of the alert, a new one if the log does not know it.
     pub alert: u32,
     pub next_event: u32,
 }
@@ -89,6 +95,7 @@ impl Status {
 /// A change of the status of an alert, or one more notification of a raised alert.
 #[derive(Debug, Clone, Copy)]
 pub struct Event<'a> {
+    pub handle: Handle,
     pub alert: u32,
     /// Counts the events of the alert.
     pub number: u32,
@@ -168,6 +175,9 @@ pub struct Resolved {
 pub trait Node {
     fn clock(&mut self) -> i64;
 
+    /// `false` once the pass has to end: the Agent stops, or the node is not collected any more.
+    fn goes_on(&self) -> bool;
+
     fn chart(&self, chart: ChartId) -> Chart<'_>;
 
     fn labels(&self, chart: ChartId) -> Vec<Label>;
@@ -175,7 +185,8 @@ pub trait Node {
     /// How many labels, with their values, both charts have.
     fn common_labels(&self, a: ChartId, b: ChartId) -> usize;
 
-    fn collection(&self, chart: ChartId) -> Collection;
+    /// `None` if the chart is about to be freed: its alerts wait for that.
+    fn collection(&self, chart: ChartId) -> Option<Collection>;
 
     /// The times of the first and the last sample in the database.
     fn stored(&self, chart: ChartId) -> (i64, i64);
@@ -192,18 +203,28 @@ pub trait Node {
     fn charts_of(&self, name: &[u8], visit: &mut dyn FnMut(ChartId));
 
     /// Runs the `lookup` of the rule.
-    fn query(&mut self, alert: u32, chart: ChartId, rule: &Rule) -> Answer;
+    fn query(&mut self, alert: Handle, chart: ChartId) -> Answer;
 
-    fn known(&mut self, name: &[u8], chart: ChartId, hash: &[u8; 16]) -> Known;
+    /// Makes an alert for others to see. `None` if the chart gets none.
+    fn make(&mut self, chart: ChartId, rule: &Shared) -> Option<Made>;
+
+    /// The summary and the info of the alert, when it is made and when labels have changed them.
+    fn texts(&mut self, _alert: Handle, _summary: &[u8], _info: &[u8]) {}
+
+    /// Shows the alert to others as it is now.
+    fn publish(&mut self, _alert: &Alert) {}
+
+    /// Removes the alert that others see.
+    fn unmake(&mut self, _alert: Handle) {}
 
     /// Writes the event to the log and gives the number of the entry.
     fn record(&mut self, event: &Event<'_>) -> u32;
 
-    fn resolved(&mut self, _alert: u32, _name: &[u8], _value: Option<Resolved>) {}
+    fn resolved(&mut self, _alert: Handle, _name: &[u8], _value: Option<Resolved>) {}
 
     fn evaluated(
         &mut self,
-        _alert: u32,
+        _alert: Handle,
         _part: Part,
         _result: Result<f64, expression::Error>,
         _log: &[u8],

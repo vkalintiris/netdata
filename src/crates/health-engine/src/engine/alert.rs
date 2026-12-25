@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use super::node::{Chart, ChartId, Part, Status};
+use super::node::{ChartId, Handle, Made, Node, Part, Status};
 use super::rules::Shared;
 use crate::pattern::Label;
 use crate::rule::Rule;
@@ -10,6 +10,7 @@ use crate::rule::Rule;
 /// A rule on a chart. Times are in seconds since 1970, 0 for never.
 #[derive(Debug)]
 pub struct Alert {
+    pub handle: Handle,
     pub id: u32,
     pub chart: ChartId,
     pub(super) shared: Arc<Shared>,
@@ -77,11 +78,12 @@ impl Flags {
 }
 
 impl Alert {
-    pub(super) fn new(shared: Arc<Shared>, chart: ChartId, now: i64) -> Self {
+    pub(super) fn new(shared: Arc<Shared>, chart: ChartId, made: &Made, now: i64) -> Self {
         Self {
-            id: 0,
+            handle: made.handle,
+            id: made.alert,
             chart,
-            next_event: 1,
+            next_event: made.next_event,
             summary: None,
             info: None,
             labels_version: 0,
@@ -109,17 +111,21 @@ impl Alert {
         }
     }
 
-    pub(super) fn fill_texts(&mut self, chart: &Chart<'_>, labels: impl Fn() -> Vec<Label>) {
+    /// Puts the labels of the chart into the texts.
+    pub(super) fn fill_texts(&mut self, labels_version: u32, node: &mut impl Node) {
+        let chart = node.chart(self.chart);
         let filled = |text: &[u8]| -> Option<Box<[u8]>> {
             if !text.windows(2).any(|pair| pair == b"${") {
                 return None;
             }
             // as in C, nothing at all is not a text: then the one of the rule is shown
-            let filled = fill_in(text, chart.family, &labels());
+            let filled = fill_in(text, chart.family, &node.labels(self.chart));
             (!filled.is_empty()).then(|| filled.into())
         };
         self.summary = filled(&self.shared.rule.summary);
         self.info = filled(&self.shared.rule.info);
+        self.labels_version = labels_version;
+        node.texts(self.handle, self.summary(), self.info());
     }
 
     pub fn rule(&self) -> &Rule {

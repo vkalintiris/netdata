@@ -13,8 +13,8 @@ use std::sync::Arc;
 
 pub use alert::{Alert, Flags};
 pub use node::{
-    Answer, Chart, ChartId, Collection, Event, Known, Message, Node, Others, Outbox, Part, Reading,
-    Resolved, Status, Unsent,
+    Answer, Chart, ChartId, Collection, Event, Handle, Made, Message, Node, Others, Outbox, Part,
+    Reading, Resolved, Status, Unsent,
 };
 pub use notifications::Pass;
 pub use rules::{Rules, Shared};
@@ -94,14 +94,16 @@ impl Engine {
         if self.has(chart, &shared.name) {
             return;
         }
+        let Some(collection) = node.collection(chart) else {
+            return;
+        };
+        let Some(made) = node.make(chart, shared) else {
+            return;
+        };
 
         let now = node.clock();
-        let mut alert = Alert::new(shared.clone(), chart, now);
-        alert.labels_version = node.collection(chart).labels_version;
-        alert.fill_texts(&node.chart(chart), || node.labels(chart));
-        let known = node.known(&shared.name, chart, &shared.hash);
-        alert.id = known.alert;
-        alert.next_event = known.next_event;
+        let mut alert = Alert::new(shared.clone(), chart, &made, now);
+        alert.fill_texts(collection.labels_version, node);
 
         let place = self.alerts.len();
         self.alerts.push(Some(alert));
@@ -117,6 +119,13 @@ impl Engine {
             delay: 0,
         };
         self.change(place, &made, node);
+        self.publish(place, node);
+    }
+
+    fn publish(&self, place: usize, node: &mut impl Node) {
+        if let Some(alert) = &self.alerts[place] {
+            node.publish(alert);
+        }
     }
 
     /// The rules of a name changed.
@@ -167,19 +176,25 @@ impl Engine {
         true
     }
 
-    /// Evaluates the alerts that are due.
-    pub fn run(&mut self, now: i64, node: &mut impl Node) -> Pass {
+    /// Evaluates the alerts that are due. `None` if the node ended the pass.
+    pub fn run(&mut self, now: i64, node: &mut impl Node) -> Option<Pass> {
         let mut next = None;
         let mut any = false;
         for place in 0..self.alerts.len() {
+            if !node.goes_on() {
+                return None;
+            }
             any |= self.compute_value(place, now, &mut next, node);
         }
         if any {
             for place in 0..self.alerts.len() {
+                if !node.goes_on() {
+                    return None;
+                }
                 self.decide_status(place, now, &mut next, node);
             }
         }
-        self.finish(now, any, next, node)
+        Some(self.finish(now, any, next, node))
     }
 
     /// The indexes are left to the caller.
@@ -196,8 +211,10 @@ impl Engine {
             };
             self.change(place, &deleted, node);
         }
+        let alert = self.alerts[place].take()?;
+        node.unmake(alert.handle);
         self.holes += 1;
-        self.alerts[place].take()
+        Some(alert)
     }
 
     /// Once most places are empty.
@@ -227,14 +244,32 @@ impl Engine {
         next: &mut Option<i64>,
         node: &mut impl Node,
     ) -> bool {
+        let shown = |alert: &Option<Alert>| alert.as_ref().map(|alert| (alert.flags, alert.status));
+        let before = shown(&self.alerts[place]);
+        let is_due = self.compute_value_if_due(place, now, next, node);
+        // the others are shown after the second half
+        if !is_due && shown(&self.alerts[place]) != before {
+            self.publish(place, node);
+        }
+        is_due
+    }
+
+    fn compute_value_if_due(
+        &mut self,
+        place: usize,
+        now: i64,
+        next: &mut Option<i64>,
+        node: &mut impl Node,
+    ) -> bool {
         let Some(alert) = &mut self.alerts[place] else {
             return false;
         };
-        let collection = node.collection(alert.chart);
+        let Some(collection) = node.collection(alert.chart) else {
+            alert.flags.set(Flags::RUNNABLE, false);
+            return false;
+        };
         if alert.labels_version != collection.labels_version {
-            alert.labels_version = collection.labels_version;
-            let chart = alert.chart;
-            alert.fill_texts(&node.chart(chart), || node.labels(chart));
+            alert.fill_texts(collection.labels_version, node);
         }
 
         let silence = if self.silencers.are_set() {
@@ -269,7 +304,7 @@ impl Engine {
 
         alert.old_value = alert.value;
         if alert.rule().lookup.after != 0 {
-            let answer = node.query(alert.id, alert.chart, &alert.shared.rule);
+            let answer = node.query(alert.handle, alert.chart);
             alert.flags.set(Flags::QUERY_FAILED, answer.value.is_none());
             alert.flags.set(Flags::QUERY_EMPTY, answer.empty);
             alert.value = answer.value.filter(|_| !answer.empty).unwrap_or(f64::NAN);
@@ -313,10 +348,15 @@ impl Engine {
         next: &mut Option<i64>,
         node: &mut impl Node,
     ) {
-        let Some(alert) = &self.alerts[place] else {
+        let Some(alert) = &mut self.alerts[place] else {
             return;
         };
         if !alert.flags.has(Flags::RUNNABLE) || alert.flags.has(Flags::DISABLED) {
+            return;
+        }
+        if node.collection(alert.chart).is_none() {
+            alert.flags.set(Flags::RUNNABLE, false);
+            self.publish(place, node);
             return;
         }
 
@@ -377,6 +417,7 @@ impl Engine {
         alert.updated = now;
         alert.next = now.saturating_add(alert.rule().every.into());
         earliest(next, alert.next);
+        self.publish(place, node);
     }
 
     /// `None` if the rule has no such expression.
@@ -399,10 +440,10 @@ impl Engine {
             let now = node.clock();
             let result = expression.evaluate(&mut workspace, |name| {
                 let resolved = self.resolve(alert, name, now, node);
-                node.resolved(alert.id, name, resolved);
+                node.resolved(alert.handle, name, resolved);
                 resolved.map(|resolved| resolved.value)
             });
-            node.evaluated(alert.id, part, result, workspace.log());
+            node.evaluated(alert.handle, part, result, workspace.log());
             result
         });
 

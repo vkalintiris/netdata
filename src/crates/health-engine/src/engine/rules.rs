@@ -15,6 +15,8 @@ pub struct Shared {
     pub(super) rule: Rule,
     pub(super) hash: [u8; 16],
     pub(super) name: Arc<[u8]>,
+    /// Its place in what [`Rules::new`] got.
+    pub number: usize,
     host_labels: LabelPattern,
     chart_labels: LabelPattern,
 }
@@ -28,11 +30,12 @@ pub struct Rules {
 }
 
 impl Rules {
-    /// `rules` in the order of their files, each one valid; `names` are the alerts that `netdata.conf` allows.
-    pub fn new(rules: impl IntoIterator<Item = Rule>, names: &Pattern) -> Self {
+    /// `rules` in the order of their files, each one valid, with their identities; `names` are the alerts that `netdata.conf`
+    /// allows.
+    pub fn new(rules: impl IntoIterator<Item = (Rule, [u8; 16])>, names: &Pattern) -> Self {
         let mut order: HashMap<Arc<[u8]>, usize> = HashMap::new();
         let mut sorted = Vec::new();
-        for mut rule in rules {
+        for (number, (mut rule, hash)) in rules.into_iter().enumerate() {
             let next = order.len();
             let (name, first) = match order.get_key_value(&rule.name[..]) {
                 Some((name, first)) => (name.clone(), *first),
@@ -45,7 +48,6 @@ impl Rules {
             if !rule.enabled || !names.accepts(&rule.name) {
                 continue;
             }
-            let hash = rule.hash();
             // C gives each alert the text of an expression and parses it there. `$green` and `$red` are numbers with 7 digits in
             // it by then, and a text that this has broken is no expression.
             for expression in [&mut rule.calculation, &mut rule.warning, &mut rule.critical] {
@@ -56,6 +58,7 @@ impl Rules {
             let shared = Shared {
                 hash,
                 name,
+                number,
                 host_labels: LabelPattern::new(&rule.host_labels),
                 chart_labels: LabelPattern::new(&rule.chart_labels),
                 rule,
