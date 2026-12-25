@@ -12,6 +12,7 @@ builds do not contain the driver. Without `--agent` the tests are skipped.
 
 - `test_scenarios.py` compares the trace of each directory in `scenarios/` with the stored `trace.jsonl`. If a change of
   behavior is intended, run it with `--update` and review the difference.
+- `test_behaviors.py` shows, one by one, what the engine does where a user might expect something else.
 - `test_stock_statuses.py` drives every stock alert through every status that it can have, with charts and values that
   `drive.py` makes from the text of the alerts. It takes minutes; run it with `-n 6` of pytest-xdist.
 - `test_stock_alerts.py` checks that stock alerts fire and clear on charts as their collectors send them.
@@ -28,7 +29,7 @@ One JSON object per line; lines that start with `#` are comments. The first line
 
 | `do` | Members |
 |---|---|
-| `start` | `at` (Unix time), `labels` (of the host), `history` (samples kept per dimension) |
+| `start` | `at` (Unix time), `labels` (of the host), `history` (samples kept per dimension). `save`: keep the database of the run in `DIR/state.db`; `restart`: start with it, as after a restart of the Agent |
 | `chart` | `id` (`type.name`), `context`, `family`, `units`, `every`, `labels`, `dims`: a list of `id`, `name`, `algo`, `mul`, `div`. A second one with the same `id` changes the labels |
 | `run` | `n` seconds, `set`: chart to dimension to value, or to a list of values that repeats. `null`: not collected |
 | `variable` | `name`, `value`; `chart` for a chart variable, else it is a host variable |

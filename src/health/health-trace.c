@@ -830,6 +830,37 @@ bool health_trace_open(const char *directory) {
     return true;
 }
 
+// The database of the run, in memory, to or from DIR/state.db: a later run that loads it continues as after a restart.
+static bool copy_database(bool save) {
+    char filename[FILENAME_MAX + 1];
+    snprintfz(filename, FILENAME_MAX, "%s/state.db", trace.directory);
+
+    sqlite3 *file = NULL;
+    bool ok = sqlite3_open(filename, &file) == SQLITE_OK;
+    if(ok) {
+        sqlite3_backup *copy = sqlite3_backup_init(save ? file : db_meta, "main", save ? db_meta : file, "main");
+        ok = copy && sqlite3_backup_step(copy, -1) == SQLITE_DONE;
+        ok = sqlite3_backup_finish(copy) == SQLITE_OK && ok;
+    }
+    sqlite3_close(file);
+
+    if(!ok)
+        fprintf(stderr, "cannot %s %s\n", save ? "write" : "read", filename);
+    return ok;
+}
+
+// the numbers of alerts and entries go on from the run before
+static void continue_ids(void) {
+    sqlite3_stmt *res = NULL;
+    if(sqlite3_prepare_v2(db_meta, "SELECT (SELECT MIN(alarm_id) FROM health_log), (SELECT MIN(unique_id) FROM health_log_detail)",
+                          -1, &res, NULL) == SQLITE_OK && sqlite3_step(res) == SQLITE_ROW &&
+        sqlite3_column_type(res, 0) != SQLITE_NULL && sqlite3_column_type(res, 1) != SQLITE_NULL) {
+        alert_number((uint32_t)sqlite3_column_int64(res, 0));
+        entry_number((uint32_t)sqlite3_column_int64(res, 1));
+    }
+    sqlite3_finalize(res);
+}
+
 int health_trace_run(void) {
     char filename[FILENAME_MAX + 1];
     snprintfz(filename, FILENAME_MAX, "%s/health.d", trace.directory);
@@ -853,7 +884,15 @@ int health_trace_run(void) {
     health_trace_enabled = true;
 
     play_host_labels(trace.start);
+    bool save = member_int(trace.start, "save", 0);
+    bool restart = member_int(trace.start, "restart", 0);
     json_object_put(trace.start);
+
+    if(restart) {
+        if(!copy_database(false))
+            return 1;
+        continue_ids();
+    }
 
     health_plugin_init();
     write_rules();
@@ -861,6 +900,9 @@ int health_trace_run(void) {
     health_main(NULL);
 
     health_trace_enabled = false;
+    if(save && !copy_database(true))
+        return 1;
+
     if(fclose(trace.trace) != 0) {
         fprintf(stderr, "cannot write %s/trace.jsonl\n", trace.directory);
         return 1;
