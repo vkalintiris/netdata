@@ -4,8 +4,9 @@ Netdata exposes PromQL instant queries, range queries and label discovery over i
 The Rust expression engine reads the existing contexts catalogue and the stored samples through Netdata's C adapter.
 Agents and Parents use the same API; a Parent can query the hosts whose data it retains.
 
-PromQL works in the [database modes](../../../database/README.md) `dbengine`, `ram` and `alloc`. In the mode `none`, the
-Agent keeps no samples, so queries return no series.
+PromQL works in the [database modes](../../../database/README.md) `dbengine`, `ram` and `alloc`. In the mode `none`,
+the Agent does not keep the samples of tier 0. Queries then return data only if the Agent has higher tiers in DBengine
+for that host.
 
 For a source installation and example queries over collected Linux data, see
 [Install and try the PromQL API](../../../../tests/promql-integration/GETTING_STARTED.md).
@@ -153,10 +154,11 @@ stored rollups. Instant queries have no step and select by retention.
 
 Use `tier=0` to read the base resolution. Higher tier indices select the records stored at that tier for each series. For example, `count_over_time` counts the numeric records in its window. A forced tier contributes no samples for times outside its retention or beyond its latest published record. The query's lookback still applies. An empty, malformed or unconfigured tier index returns HTTP 400. With `stats=all`, the storage section reports the points read per tier.
 
-In the modes `ram` and `alloc`, tier 0 is in memory. A query copies the samples that it needs when it opens a series. A
-restart of the Agent, or a change of the collection interval of a chart, removes these samples. When the algorithm of a
-dimension changes between `incremental` and another one, only the samples after the change are available. If the Agent
-also has higher tiers in DBengine for that host, PromQL uses them for the time before the samples in memory.
+In the modes `ram` and `alloc`, tier 0 is in memory. A query copies the samples that it needs when it opens a series, and
+keeps the copy until it completes. A restart of the Agent, or a change of the collection interval of a chart, removes
+the samples in memory. When the algorithm of a dimension changes between `incremental` and another one, only the
+samples after the change are available. If the Agent also has higher tiers in DBengine for that host, PromQL uses them
+for the time before the samples in memory.
 
 Counter pages contain one 8-byte counter anchor per page at every tier. Higher-tier counter records retain aggregate
 statistics and reset/gap flags. Counter levels are reconstructed page by page, with reset applied before adding
@@ -195,7 +197,7 @@ and concurrency limits are disabled. A query without a `timeout` and without a c
 To let a query run longer, set a longer `timeout`. Discovery and metadata requests have no default time limit. Native
 request-size and transport packet ceilings remain in force.
 
-Raw samples are read in bounded pages rather than loading a complete series or time-by-series dataset. Retained
+Raw samples in DBengine are read in bounded pages rather than loading a complete series or time-by-series dataset. Retained
 metadata references, aggregation state and result indexes still grow with query cardinality.
 With `pin window pages` disabled, the DBengine reader pins the pages touched by its two live cursor positions
 and temporarily borrows one interior page at a time during replay. The upper cursor can touch a successor page

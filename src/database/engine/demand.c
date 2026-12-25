@@ -85,12 +85,12 @@ struct rrdeng_ring {
     RRDENG_DEMAND_PAGE pages[];
 };
 
-RRDENG_RING *rrdeng_ring_create(nd_uuid_t *uuid, time_t first, time_t last) {
+RRDENG_RING *rrdeng_ring_create(nd_uuid_t *uuid, time_t first, time_t last, bool with_samples) {
     UUIDMAP_ID id = uuidmap_peek_id(*uuid);
     STORAGE_METRIC_HANDLE *metric = id ? rrddim_metric_get_by_id(NULL, id) : NULL;
     if(!metric) return NULL;
     RRDDIM_METRIC_COPY copy;
-    bool found = rrddim_metric_copy(metric, first, last, &copy);
+    bool found = rrddim_metric_copy(metric, first, last, with_samples, &copy);
     rrddim_metric_release(metric);
     if(!found) return NULL;
 
@@ -999,14 +999,13 @@ RRDENG_DEMAND_STATUS rrdeng_reader_acquire(RRDENG_READER *reader, time_t minimum
 bool rrdeng_read_check_cadence(RRDENG_READ_PROMISE *promise, time_t first, time_t last, bool need_endpoint,
                                const RRDENG_READ_OPERATION *operation, bool *matches, RRDENG_READ_ERROR *error) {
     RRDENG_READER *reader;
-    CADENCE_CHECK check = {.expected = promise->cadence, .endpoint = need_endpoint ? last : 0};
     if(promise->ring) {
-        // The ring has one cadence.
-        check_page_cadence(&check, promise->first, promise->last, promise->cadence);
-        *matches = !check.mismatch && (!need_endpoint || check.covers_endpoint);
+        // The ring has one cadence and no holes, so what the planner compared is right for all of it.
+        *matches = true;
         return true;
     }
     if(!rrdeng_reader_open(promise->metric, promise, first, last, operation, &reader, error)) return false;
+    CADENCE_CHECK check = {.expected = promise->cadence, .endpoint = need_endpoint ? last : 0};
     DEMAND_CANDIDATE candidate = {0};
     bool ok = select_candidate(reader, first, &candidate, &check, operation, error);
     candidate_release(&candidate);

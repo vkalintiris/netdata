@@ -25,6 +25,9 @@ pub struct SeriesRequest {
     pub tier: Option<u32>,
     /// Coarser samples than the finest ones are enough.
     pub resolution: Option<Resolution>,
+    /// The caller only wants to know whether there is data, and makes no cursor. A host that keeps its samples in memory
+    /// then does not copy them.
+    pub only_presence: bool,
 }
 
 /// How coarse the samples may be.
@@ -54,6 +57,7 @@ struct SeriesRef {
     first: i64,
     last: i64,
     counter: bool,
+    only_presence: bool,
     /// The series belongs to the storage of the host.
     _host: Host,
 }
@@ -94,6 +98,7 @@ impl Series {
             max_cadence: resolution.map_or(0, |resolution| resolution.max_cadence_s),
             fine_tail: resolution.is_some_and(|resolution| resolution.fine_tail),
             counter: request.counter,
+            only_presence: request.only_presence,
         };
         let mut spans = [const { MaybeUninit::<sys::SeriesSpan>::uninit() }; sys::SERIES_MAX_SPANS];
         let (mut raw, mut count, mut error) = (ptr::null_mut(), 0, MaybeUninit::uninit());
@@ -124,6 +129,7 @@ impl Series {
                 first,
                 last,
                 counter: request.counter,
+                only_presence: request.only_presence,
                 _host: host.clone(),
             })))),
             Some(sys::SeriesOpen::NoData) => Ok(None),
@@ -135,6 +141,10 @@ impl Series {
 
     /// Makes a cursor for a part of the range. It reads nothing yet, and cannot fail.
     pub fn cursor(&self, group: &ReadGroup, options: CursorOptions) -> Cursor {
+        debug_assert!(
+            !self.0.only_presence,
+            "the series was opened without samples"
+        );
         Cursor::new(self.clone(), group.clone(), options)
     }
 

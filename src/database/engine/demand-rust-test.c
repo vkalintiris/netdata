@@ -131,8 +131,8 @@ static void add_holes(RRDSET *chart, const char *id) {
     rrddim_finalize_collection_and_check_retention(metric);
 }
 
-static RRDSET *samples_chart(RRDHOST *host) {
-    return rrdset_create(host, "cases", "samples", NULL, "cases", "cases.samples", "Stored samples", "things",
+static RRDSET *samples_chart(RRDHOST *host, const char *id) {
+    return rrdset_create(host, "cases", id, NULL, "cases", "cases.samples", "Stored samples", "things",
                          "cases", "cases", 1, 1, RRDSET_TYPE_LINE);
 }
 
@@ -168,17 +168,49 @@ static bool each_thousand(unsigned second) {
     return second % 1000 == 0;
 }
 
+static void add_ring_after_a_gauge(RRDSET *chart, const char *id, unsigned last) {
+    RRDDIM *metric = new_metric(chart, id, true);
+    for(unsigned second = 1; second <= last; second++)
+        store(metric, 0, second, second > 10 ? 2 : 7, 0, 1, second > 10, SN_FLAG_NONE);
+    rrddim_finalize_collection_and_check_retention(metric);
+}
+
+// The interval changes while the metric is not collected.
+static RRDDIM *new_slower_metric(RRDSET *chart, const char *id) {
+    RRDDIM *metric = new_metric(chart, id, true);
+    for(unsigned second = 1; second <= 10; second++) store(metric, 0, second, 5, 5, 1, true, SN_FLAG_NONE);
+    rrddim_finalize_collection_and_check_retention(metric);
+    chart->update_every = 2;
+    return new_metric(chart, id, true);
+}
+
+static void add_slower_ring(RRDSET *chart, const char *id) {
+    RRDDIM *metric = new_slower_metric(chart, id);
+    for(unsigned second = 12; second <= 12000; second += 2) store(metric, 0, second, 3, 3, 1, true, SN_FLAG_NONE);
+    rrddim_finalize_collection_and_check_retention(metric);
+}
+
+static void add_slow_ring(RRDSET *chart, const char *id) {
+    RRDDIM *metric = new_slower_metric(chart, id);
+    for(unsigned second = 12; second <= 20; second += 2) store(metric, 0, second, 7, 7, 1, false, SN_FLAG_NONE);
+    for(unsigned second = 22; second <= 1000; second += 2) store(metric, 0, second, 3, 3, 1, true, SN_FLAG_NONE);
+    // The ring has no room for all slots that are missing here.
+    for(unsigned second = 12000; second <= 12200; second += 2) store(metric, 0, second, 3, 3, 1, true, SN_FLAG_NONE);
+    rrddim_finalize_collection_and_check_retention(metric);
+}
+
 static bool add_ring(RRDHOST *host) {
     if(host->db[0].mode != RRD_DB_MODE_RAM || nd_profile.storage_tiers < 2) return false;
 
-    RRDSET *chart = samples_chart(host);
+    RRDSET *chart = samples_chart(host, "ring");
     add_ring_seconds(chart, "ring_native", true, 1, always_two, NULL);
     add_ring_seconds(chart, "ring_restarts", true, 1, with_empty_slots, each_thousand);
     add_ring_seconds(chart, "ring_gauge", false, 1, with_a_hole, NULL);
 
-    RRDDIM *turned = new_metric(chart, "ring_turned", true);
-    for(unsigned second = 1; second <= 20; second++) store(turned, 0, second, second > 10 ? 2 : 7, 0, 1, second > 10, SN_FLAG_NONE);
-    rrddim_finalize_collection_and_check_retention(turned);
+    add_ring_after_a_gauge(chart, "ring_turned", 20);
+    add_ring_after_a_gauge(chart, "ring_wrapped", CASES_RING_POINTS);
+    add_slow_ring(samples_chart(host, "ring_slow"), "ring_slow");
+    add_slower_ring(samples_chart(host, "ring_slower"), "ring_slower");
 
     RRDDIM *boundary = new_metric(chart, "ring_boundary", true);
     storage_engine_store_change_collection_frequency(boundary->tiers[1].sch, 10);
@@ -203,7 +235,7 @@ static bool add_samples(RRDHOST *host) {
     host->db[0].eng = storage_engine_get(RRD_DB_MODE_DBENGINE);
     host->db[0].si = (STORAGE_INSTANCE *)multidb_ctx[0];
 
-    RRDSET *chart = samples_chart(host);
+    RRDSET *chart = samples_chart(host, "samples");
     add_small_pages(chart, "native", 2, 0, false);
     add_small_pages(chart, "legacy", 2, CASES_POINTS, false);
     add_small_pages(chart, "legacy_negative", -2, CASES_POINTS, false);
@@ -230,14 +262,23 @@ static bool add_samples(RRDHOST *host) {
     return true;
 }
 
-// The cache evicts a clean page only when nobody else holds it.
+// The cache evicts a clean page only when nobody else holds it, and until it is on the disk, the writer does. A page that
+// nobody has read can be gone already.
 static bool evict_page(RRDHOST *host, uint32_t number) {
+    struct rrdengine_instance *ctx = multidb_ctx[0];
+    pgc_flush_all_hot_and_dirty_pages(main_cache, (Word_t)ctx);
+    for(usec_t end = now_monotonic_usec() + 10 * USEC_PER_SEC;
+        __atomic_load_n(&ctx->atomic.extents_currently_being_flushed, __ATOMIC_ACQUIRE);) {
+        if(now_monotonic_usec() > end) return false;
+        sleep_usec(1000);
+    }
+
     RRDDIM *native = rrddim_find(rrdset_find(host, "cases.samples", true), "native", true);
     METRIC *metric = (METRIC *)native->tiers[0].smh;
     PGC_PAGE *page = pgc_page_get_and_acquire(main_cache, mrg_metric_section(main_mrg, metric),
                                               mrg_metric_id(main_mrg, metric), CASES_BASE + 1 + CASES_PAGE * (time_t)number,
                                               PGC_SEARCH_EXACT);
-    return page && pgc_page_to_clean_evict_or_release(main_cache, page);
+    return !page || pgc_page_to_clean_evict_or_release(main_cache, page);
 }
 
 bool nd_agent_cases_samples_step(RRDHOST *host, nd_agent_cases_step_t step, uint32_t page) {

@@ -137,6 +137,9 @@ AGENT_CASES = {
     "a_ring_is_read_from_anywhere",
     "a_metric_has_no_samples_before_its_first_one",
     "a_ring_goes_on_after_a_coarse_tier",
+    "a_counter_goes_on_after_the_ring_was_emptied",
+    "a_ring_is_read_beside_pages",
+    "a_series_without_samples_is_there",
     "random_calls_agree_with_one_plain_read_of_a_ring",
 }
 METADATA_REF_CASES = {

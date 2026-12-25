@@ -95,6 +95,8 @@ pub struct SeriesRequest {
     pub fine_tail: bool,
     /// The metric is a counter.
     pub counter: bool,
+    /// The caller makes no cursor. It only wants to know whether there is data.
+    pub only_presence: bool,
 }
 
 /// A part of a series that one tier serves.

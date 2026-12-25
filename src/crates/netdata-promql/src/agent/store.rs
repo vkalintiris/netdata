@@ -22,6 +22,8 @@ pub(crate) struct Reading {
     pub(crate) plans_tiers: bool,
     pub(crate) absolute: bool,
     pub(crate) names_only: bool,
+    /// The samples are not read.
+    pub(crate) only_labels: bool,
     /// Only label names and values are wanted, so a series may come twice.
     pub(crate) may_repeat: bool,
     pub(crate) count_selection: bool,

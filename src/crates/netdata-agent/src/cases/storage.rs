@@ -64,8 +64,8 @@ fn open_tiers(
 ) -> Option<Series> {
     let host = open_host(agent);
     let context = host.context(b"cases.samples").expect("a context");
-    let instance = context.instances().next().expect("an instance");
-    let mut infos = instance.metrics().filter_map(|metric| metric.info());
+    let metrics = context.instances().flat_map(|instance| instance.metrics());
+    let mut infos = metrics.filter_map(|metric| metric.info());
     let info = infos.find(|info| info.name.as_bytes() == name.as_bytes());
     let info = info.expect("a metric");
     let request = SeriesRequest {
@@ -74,6 +74,7 @@ fn open_tiers(
         counter: info.counter,
         tier,
         resolution,
+        only_presence: false,
     };
     let series = Series::open(&host, info.uuid, &request, &Stop::never());
     series.expect("the series opens")
@@ -1114,10 +1115,30 @@ impl<'a> Walk<'a> {
     }
 }
 
+/// The metrics that have lost their first samples.
+const RINGS: [&str; 4] = ["ring_native", "ring_restarts", "ring_gauge", "ring_wrapped"];
+
+/// The last second of `ring_slow`.
+const SLOW_END: i64 = 12200;
+/// The last second of `ring_slower`.
+const SLOWER_END: i64 = 12000;
+
+/// The counter `ring_slow` or `ring_slower` after a second that they have at the end.
+pub(crate) fn slow_value(name: &str, second: i64) -> f64 {
+    // The seconds 1 to 10 count 50. In `ring_slow`, the slots from 22 to 1000 count 2940.
+    let value = match name {
+        "ring_slow" => 50 + 2940 + 3 * (second - 11998),
+        _ => 50 + 3 * (second - 10),
+    };
+    value as f64
+}
+
 /// What a second of a metric in the ring stores.
 pub(crate) fn ring_slot(name: &str, second: i64) -> Option<f64> {
     let value = match name {
-        "ring_native" => 2,
+        // As a gauge it had another value.
+        "ring_wrapped" if second <= 10 => 0,
+        "ring_native" | "ring_wrapped" => 2,
         "ring_restarts" if second % 37 == 0 => return None,
         "ring_restarts" => 1 + second % 5,
         "ring_gauge" if (4941..=4949).contains(&second) => return None,
@@ -1149,7 +1170,7 @@ fn ring_values(name: &str) -> Values {
 
 pub(super) fn a_ring_is_read_again(agent: Agent) {
     step(Step::AddRing);
-    for name in ["ring_native", "ring_restarts", "ring_gauge"] {
+    for name in RINGS {
         let series = open(agent, name, 1, RING_POINTS);
         let mut cursor = whole(&series, &ReadGroup::new(agent), RING_POINTS, true);
         let (time, _) = one(cursor.next(ms(RING_POINTS), &Stop::never())).expect("a sample");
@@ -1165,7 +1186,7 @@ pub(super) fn a_ring_is_read_again(agent: Agent) {
 pub(super) fn a_ring_is_read_from_anywhere(agent: Agent) {
     step(Step::AddRing);
     let stop = Stop::never();
-    for name in ["ring_native", "ring_restarts", "ring_gauge"] {
+    for name in RINGS {
         let values = ring_values(name);
         for first in (3802..RING_POINTS - 40).step_by(97) {
             let last = first + 40;
@@ -1221,6 +1242,87 @@ pub(super) fn a_ring_goes_on_after_a_coarse_tier(agent: Agent) {
     }
 }
 
+pub(super) fn a_counter_goes_on_after_the_ring_was_emptied(agent: Agent) {
+    step(Step::AddRing);
+    let values = |name, first, last| {
+        let slots = (first..=last).step_by(2);
+        let values = slots.map(|second| (second, Some(slow_value(name, second))));
+        values.collect::<Values>()
+    };
+    let firsts = [1, 12000, 12101, SLOW_END];
+    let expected = values("ring_slow", 12000, SLOW_END);
+    reads_again(agent, "ring_slow", &expected, &firsts);
+
+    // This one was also filled again.
+    let series = open(agent, "ring_slower", 1, SLOWER_END);
+    let mut cursor = whole(&series, &ReadGroup::new(agent), SLOWER_END, true);
+    let (time, _) = one(cursor.next(ms(SLOWER_END), &Stop::never())).expect("a sample");
+    let first = time / 1000 - BASE;
+    assert!((3202..=9602).contains(&first), "it begins at {first}");
+    let expected = values("ring_slower", first, SLOWER_END);
+    reads_again(agent, "ring_slower", &expected, &[1, first + 2, 11001]);
+}
+
+/// When a page is read from the disk, C asks the other cursors of the group what they need next.
+pub(super) fn a_ring_is_read_beside_pages(agent: Agent) {
+    step(Step::AddRing);
+    let (group, stop) = (ReadGroup::new(agent), Stop::never());
+    let ring = open(agent, "ring_native", 4001, 4000 + POINTS);
+    let mut in_ring = ring.cursor(
+        &group,
+        CursorOptions {
+            start_ms: ms(4001),
+            end_ms: ms(4000 + POINTS),
+            pin_window: true,
+            absolute: false,
+        },
+    );
+    step(Step::AddSamples);
+    for page in 0..POINTS / PAGE {
+        assert!(can_evict(page as u32), "page {page}");
+    }
+    let pages = open(agent, "native", 1, POINTS);
+    let mut in_pages = whole(&pages, &group, POINTS, true);
+    for second in 1..RING_POINTS - 4000 {
+        for (cursor, second) in [(&mut in_ring, 4000 + second), (&mut in_pages, second)] {
+            let sample = Some((ms(second), Some(bits((2 * second) as f64))));
+            assert_eq!(one(cursor.next(ms(second), &stop)), sample);
+        }
+    }
+}
+
+pub(super) fn a_series_without_samples_is_there(agent: Agent) {
+    step(Step::AddRing);
+    let host = open_host(agent);
+    let context = host.context(b"cases.samples").expect("a context");
+    let metrics = context.instances().flat_map(|instance| instance.metrics());
+    let (mut there, mut opened) = (0, 0);
+    for info in metrics.filter_map(|metric| metric.info()) {
+        for (first, last) in [(1, 20), (4000, 4100), (6000, 7000), (1, SLOW_END)] {
+            let request = SeriesRequest {
+                start_ms: ms(first),
+                end_ms: ms(last),
+                counter: info.counter,
+                tier: None,
+                resolution: None,
+                only_presence: false,
+            };
+            let is_there = |only_presence| {
+                let request = SeriesRequest {
+                    only_presence,
+                    ..request
+                };
+                let series = Series::open(&host, info.uuid, &request, &Stop::never());
+                series.expect("the series opens").is_some()
+            };
+            assert_eq!(is_there(true), is_there(false));
+            there += u32::from(is_there(true));
+            opened += 1;
+        }
+    }
+    assert!(0 < there && there < opened);
+}
+
 pub(super) fn random_calls_agree_with_one_plain_read_of_a_ring(agent: Agent) {
     step(Step::AddRing);
     let metrics = [
@@ -1229,6 +1331,9 @@ pub(super) fn random_calls_agree_with_one_plain_read_of_a_ring(agent: Agent) {
         ("ring_gauge", RING_POINTS),
         ("ring_late_gauge", RING_POINTS),
         ("ring_turned", 20),
+        ("ring_wrapped", RING_POINTS),
+        ("ring_slow", SLOW_END),
+        ("ring_slower", SLOWER_END),
         ("ring_boundary", 90),
     ];
     random_calls_agree(agent, &metrics, 1000);

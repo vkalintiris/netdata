@@ -6,7 +6,7 @@ use crate::{
         GUID,
         storage::{
             BASE, COST_POINTS, PAGE, POINTS, RING_POINTS, TIERS_END, is_empty, ring_slot,
-            starts_again,
+            slow_value, starts_again,
         },
     },
     sys::cases::CasesStep,
@@ -230,8 +230,9 @@ fn add_samples(host: FakeHost) {
 
 /// The ring is one tier like the others. It has room for 4096 seconds here.
 fn add_ring(host: FakeHost) {
-    let chart = host.context("cases.samples").instance("cases.samples");
-    for name in ["ring_native", "ring_restarts"] {
+    let context = host.context("cases.samples");
+    let chart = context.instance("cases.ring");
+    for name in ["ring_native", "ring_restarts", "ring_wrapped"] {
         let slot = |second| StoredSlot {
             reset: name == "ring_restarts" && second % 1000 == 0,
             ..ring_slot(name, second).map_or(StoredSlot::empty(), StoredSlot::number)
@@ -266,6 +267,14 @@ fn add_ring(host: FakeHost) {
     };
     let turned = chart.metric("ring_turned").set_counter(true);
     turned.set_pages(0, vec![page(11, 1, 10, 2.0)]);
+    for (name, first, slots) in [("ring_slow", 12000, 101), ("ring_slower", 3810, 4096)] {
+        let metric = context.instance(&format!("cases.{name}")).metric(name);
+        let page = StoredPage {
+            start: Some(slow_value(name, first - 2)),
+            ..page(first, 2, slots, 3.0)
+        };
+        metric.set_counter(true).set_pages(0, vec![page]);
+    }
     let boundary = chart.metric("ring_boundary").set_counter(true);
     boundary
         .set_pages(1, vec![page(10, 10, 6, 2.0)])

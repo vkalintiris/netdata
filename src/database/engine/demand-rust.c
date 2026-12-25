@@ -124,7 +124,7 @@ nd_agent_series_open_t nd_agent_series_open(RRDHOST *host, const uint8_t *uuid, 
             series->metrics[tier] = (METRIC *)rrdeng_metric_get_by_uuid(host->db[tier].si, &key);
     }
     if(has_ring && request->tier <= 0)
-        series->ring = rrdeng_ring_create(&key, to_time(request->first), to_time(request->last));
+        series->ring = rrdeng_ring_create(&key, to_time(request->first), to_time(request->last), !request->only_presence);
     const RRDENG_READ_RESOLUTION resolution = {
         .max_cadence = request->max_cadence, .last_evaluation = to_time(request->last_evaluation), .fine_tail = request->fine_tail,
     };

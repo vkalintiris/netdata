@@ -327,6 +327,7 @@ fn query(
         plans_tiers: range && tier.is_none(),
         absolute: absolute(form)?,
         names_only: false,
+        only_labels: false,
         may_repeat: false,
         count_selection: stats == b"all",
     };
