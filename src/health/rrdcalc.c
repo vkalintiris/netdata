@@ -467,6 +467,8 @@ static void rrdcalc_rrdhost_insert_callback(const DICTIONARY_ITEM *item, void *r
     expression_set_variable_lookup_callback(rc->config.warning, alert_variable_lookup, rc);
     expression_set_variable_lookup_callback(rc->config.critical, alert_variable_lookup, rc);
 
+    // any other version than that of the chart, which is 0 if no labels were ever sent for it
+    rc->labels_version = rrdlabels_version(st->rrdlabels) - 1;
     rrdcalc_update_info_using_rrdset_labels(rc);
     rrdcalc_runtime_snapshot_publish(rc, 0, NULL);
 
