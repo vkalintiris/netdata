@@ -673,7 +673,11 @@ int health_readfile(const char *filename, void *data __maybe_unused, bool stock_
         int stop_appending = !s;
         line++;
         s = trim(buffer);
-        if(!s || *s == '#') continue;
+        if(!s || *s == '#') {
+            // a lone backslash before a blank line or a comment: there is nothing to append to
+            append = 0;
+            continue;
+        }
 
         append = strlen(s);
         if(!stop_appending && s[append - 1] == '\\') {
