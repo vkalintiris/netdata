@@ -4,9 +4,13 @@
 {"do":"chart","id":"test.reader1","context":"test.reader","labels":{"x":"1"},"dims":[{"id":"value","mul":3,"div":7},{"id":"two words"}]}
 {"do":"chart","id":"test.reader2","context":"test.reader","labels":{"x":"1","y":"2"},"dims":[{"id":"value","mul":-1},{"id":"two words"}]}
 {"do":"chart","id":"test.o","context":"test.other","dims":[{"id":"dotted.name"}]}
+{"do":"chart","id":"test.x","context":"test.x","dims":[{"id":"y.value"}]}
+{"do":"chart","id":"test.x2","context":"test.x.y","dims":[{"id":"value"}]}
+{"do":"chart","id":"test.plain","context":"plain","dims":[{"id":"value"}]}
+{"do":"chart","id":"test.f","context":"test.far","labels":{"x":"1","y":"2"},"dims":[{"id":"value"}]}
 {"do":"variable","chart":"test.a","name":"in_all","value":10}
 {"do":"variable","chart":"test.a","name":"in_chart","value":11}
 {"do":"variable","name":"in_all","value":20}
 {"do":"variable","name":"in_chart","value":21}
 {"do":"variable","name":"in_host","value":22}
-{"do":"run","n":20,"set":{"test.a":{"in_all":1,"value":2},"test.b":{"in_all":3,"value":4},"test.reader1":{"value":5,"two words":6},"test.reader2":{"value":7,"two words":8},"test.o":{"dotted.name":9}}}
+{"do":"run","n":20,"set":{"test.a":{"in_all":1,"value":2},"test.b":{"in_all":3,"value":4},"test.reader1":{"value":5,"two words":6},"test.reader2":{"value":7,"two words":8},"test.o":{"dotted.name":9},"test.x":{"y.value":10},"test.x2":{"value":11},"test.plain":{"value":12},"test.f":{"value":13}}}

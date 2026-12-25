@@ -79,9 +79,8 @@ impl Expression {
         &self.printed
     }
 
-    /// Puts a number in place of a variable, as is done for `$green` and `$red`. In the source, C replaces as many
-    /// occurrences of the name as the expression has, also where the name is the start of a longer one, and nothing if the
-    /// result is longer than C expects.
+    /// Puts a number in place of a variable, as is done for `$green` and `$red`. In the source, C replaces the
+    /// name also where it is the start of a longer one, and nothing if the result is longer than C expects.
     pub fn set_constant(&mut self, variable: &[u8], number: f64) {
         let mut matches = 0;
         for instruction in &mut self.code {

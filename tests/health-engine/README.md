@@ -16,10 +16,15 @@ builds do not contain the driver. Without `--agent` the tests are skipped.
 - `test_behaviors.py` shows, one by one, what the engine does where a user might expect something else.
 - `test_stock_statuses.py` drives every stock alert through every status that it can have, with charts and values that
   `drive.py` makes from the text of the alerts. It takes minutes; run it with `-n 6` of pytest-xdist.
-- `test_rust.py` compares the Rust engine (`src/crates/health-engine`) with the C engine on random input. It needs
-  `--health-check src/crates/target/debug/health-check`, which `cargo build -p netdata-health-engine --features fixtures`
-  makes. `--count` sets how many inputs. The stored traces are compared by `cargo test -p netdata-health-engine`.
+- `test_rust.py` compares the Rust engine (`src/crates/health-engine`) with the C engine on random input: expressions,
+  alert files, and whole runs of the engine (`random_engine.py`). `--count` sets how many inputs, `--seed` gives others.
 - `test_stock_alerts.py` checks that stock alerts fire and clear on charts as their collectors send them.
+
+## The Rust engine
+
+With `--health-check src/crates/target/debug/health-check` every test also plays its trace on the Rust engine and fails
+at the first pass where it does something else. `cargo build -p netdata-health-engine --features fixtures` makes the
+program. `cargo test -p netdata-health-engine` does the same with the stored traces, without an Agent.
 
 ## How it works
 
@@ -55,14 +60,15 @@ Charts and alert states are written only when they change.
 | `r` | What it is |
 |---|---|
 | `file`, `problem` | an alert file, before it is read: a byte B that is no UTF-8 is the character U+F700 + B; what is wrong in it, as in the log |
-| `config`, `rejected` | a rule as read from the last file: the text that its hash is computed from; a rule that is not used |
+| `config`, `rejected` | a rule as read from the last file: the text that its hash is computed from, and what that text leaves out; a rule that is not used |
 | `settings` | what netdata.conf says about health, and the silencers of the last run |
 | `host`, `rules`, `rule`, `chart`, `setvar`, `silence` | the setup, in the order that the engine uses |
 | `data` | a chart before a pass: times, and per dimension the stored value, the raw value, its time |
+| `reload` | the alert files are read again: `file` to `rule` follow, and the transitions of the alerts that go and come |
 | `pass`, `sleep` | the engine runs; the time of its next run |
 | `lookup` | the result of a database query |
 | `var`, `eval` | what a name in an expression resolved to; the result of an expression, or its error |
-| `loaded` | an entry of the log that a restart begins with |
+| `begin`, `loaded` | the first pass that looks at the host; an entry of the log that a restart begins with |
 | `entry` | a transition, or a repetition |
 | `expression` | the step, and what C made of it: `at`, the place of an error, or the text as printed, the result and the log |
 | `last_notified`, `notify`, `message` | the status sent before; sent, or why not; what the notification said |

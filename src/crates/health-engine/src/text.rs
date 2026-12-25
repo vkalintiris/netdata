@@ -43,6 +43,8 @@ pub(crate) fn alert_name(text: &[u8]) -> Vec<u8> {
         .iter()
         .take_while(|c| c.is_ascii() && !c.is_ascii_graphic())
         .count();
+    // not the same as the end of `name`: a byte for which there is no room is lost, and C still takes it for a character
+    let mut after_space = true;
 
     while at < text.len() && name.len() < room {
         let length = match text[at] {
@@ -52,13 +54,17 @@ pub(crate) fn alert_name(text: &[u8]) -> Vec<u8> {
             0xf8.. => 1,
             c => {
                 match name_character(c) {
-                    b' ' if matches!(name.last(), None | Some(b' ')) => {}
-                    c => name.push(c),
+                    b' ' if after_space => {}
+                    c => {
+                        name.push(c);
+                        after_space = c == b' ';
+                    }
                 }
                 at += 1;
                 continue;
             }
         };
+        after_space = false;
 
         let is_continuation = |c: &u8| c & 0xc0 == 0x80;
         let character = text
@@ -82,7 +88,7 @@ pub(crate) fn alert_name(text: &[u8]) -> Vec<u8> {
         at = end;
     }
 
-    if name.last() == Some(&b' ') {
+    while name.last() == Some(&b' ') {
         name.pop();
     }
     if name.iter().all(|c| *c == b'_') {

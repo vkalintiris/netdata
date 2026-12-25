@@ -1,0 +1,19 @@
+{"do":"start","history":60}
+{"do":"chart","id":"test.a","context":"test.context","dims":[{"id":"value"}]}
+{"do":"chart","id":"test.b","context":"test.context","dims":[{"id":"value"}]}
+{"do":"run","n":100,"set":{"test.a":{"value":[1,1,1,1,1,1,1,10]},"test.b":{"value":[1,1,1,1,1,1,1,10]}}}
+# asleep for 5 minutes, then a pause of one minute
+{"do":"suspend","seconds":300}
+{"do":"run","n":70,"set":{"test.a":{"value":10},"test.b":{"value":10}}}
+# back into the pause
+{"do":"suspend","seconds":-30}
+{"do":"run","n":40,"set":{"test.a":{"value":1},"test.b":{"value":1}}}
+# back to a time before all stored samples
+{"do":"suspend","seconds":-100}
+{"do":"run","n":120,"set":{"test.a":{"value":10},"test.b":{"value":10}}}
+# the value changed since the status did; the chart goes, and later the rules are read again
+{"do":"run","n":20,"set":{"test.a":{"value":20},"test.b":{"value":20}}}
+{"do":"obsolete","chart":"test.b"}
+{"do":"run","n":100,"set":{"test.a":{"value":20}}}
+{"do":"reload"}
+{"do":"run","n":20,"set":{"test.a":{"value":20}}}

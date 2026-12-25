@@ -91,8 +91,14 @@ impl Rule {
         json.close(b'}');
         json.open("repeat", b'{');
         let repeat = self.repeat;
-        let seconds = |seconds: u32| if repeat.custom { seconds.into() } else { 0 };
-        json.boolean("enabled", repeat.custom);
+        let seconds = |seconds: u32| {
+            if self.custom_repeat {
+                seconds.into()
+            } else {
+                0
+            }
+        };
+        json.boolean("enabled", self.custom_repeat);
         json.integer("warning", seconds(repeat.warning));
         json.integer("critical", seconds(repeat.critical));
         json.close(b'}');

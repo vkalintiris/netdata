@@ -1,0 +1,675 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Plays a trace on the engine. What C recorded in a pass is the answer to what the engine asks, and what it has to do.
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::Arc;
+
+use serde_json::{Map, Value, json};
+
+use super::{Report, bytes, double, number, same, text, uuid};
+use crate::engine::{
+    Alert, Answer, Change, Chart, ChartId, Collection, Engine, Event, Known, Message, Node, Part,
+    Reading, Resolved, Rules, Status, Unsent,
+};
+use crate::expression::Error;
+use crate::pattern::{Label, Pattern};
+use crate::rule::Rule;
+use crate::silencers::{Selector, Silence, Silencers};
+use crate::text::alert_name;
+
+/// Flags of an entry, as `HEALTH_ENTRY_FLAGS` in C.
+const PROCESSED: u64 = 1;
+const UPDATED: u64 = 1 << 1;
+const SILENCED: u64 = 1 << 4;
+const REPEATING: u64 = 1 << 7;
+const NO_CLEAR_NOTIFICATION: u64 = 1 << 31;
+
+/// The kinds of records that belong to what the engine does at one time.
+const KINDS: [&str; 9] = [
+    "begin",
+    "loaded",
+    "entry",
+    "lookup",
+    "var",
+    "eval",
+    "last_notified",
+    "notify",
+    "message",
+];
+
+pub(super) struct Replay {
+    engine: Engine,
+    node: Recorded,
+    /// Read from the files since they were last used.
+    rules: Vec<Rule>,
+    first_rules: Arc<Rules>,
+    /// C has begun with the node.
+    is_running: bool,
+    resumed: bool,
+    /// All that C wrote about each alert.
+    states: BTreeMap<u64, Map<String, Value>>,
+}
+
+/// The node as the trace shows it.
+struct Recorded {
+    settings: Value,
+    now: i64,
+    charts: Vec<Series>,
+    /// The labels of the node itself changed since the last pass: that is a change of every chart.
+    has_new_labels: bool,
+    variables: HashMap<Vec<u8>, f64>,
+    /// By their kind, with their lines.
+    records: HashMap<&'static str, VecDeque<(usize, Value)>>,
+    /// By the number of the entry: what its message says of the rule and the chart.
+    entries: HashMap<u32, Texts>,
+    report: Report,
+}
+
+struct Series {
+    id: Vec<u8>,
+    name: Vec<u8>,
+    context: Vec<u8>,
+    family: Vec<u8>,
+    every: i32,
+    labels: Vec<Label>,
+    dimensions: Vec<[Vec<u8>; 2]>,
+    variables: HashMap<Vec<u8>, f64>,
+    change: Option<Change>,
+    /// The last record `data`.
+    data: Value,
+}
+
+struct Texts {
+    exec: Value,
+    recipient: Value,
+    summary: Value,
+    info: Value,
+}
+
+impl Replay {
+    pub(super) fn new(settings: Value) -> Self {
+        let mut engine = Engine::new(integer(&settings, "postpone_after_suspend"));
+        engine.silencers = Arc::new(silencers(&settings["silencers"]));
+        Self {
+            engine,
+            node: Recorded {
+                settings,
+                now: 0,
+                charts: Vec::new(),
+                has_new_labels: false,
+                variables: HashMap::new(),
+                records: HashMap::new(),
+                entries: HashMap::new(),
+                report: Report::default(),
+            },
+            rules: Vec::new(),
+            first_rules: Arc::default(),
+            is_running: false,
+            resumed: false,
+            states: BTreeMap::new(),
+        }
+    }
+
+    pub(super) fn add_rules(&mut self, rules: &[Rule]) {
+        let valid = rules.iter().filter(|rule| rule.validate().is_ok());
+        self.rules.extend(valid.cloned());
+    }
+
+    pub(super) fn into_report(self) -> Report {
+        self.node.report
+    }
+
+    /// `false` if the engines went apart: later differences would only follow from the first ones.
+    pub(super) fn play(&mut self, line: usize, record: Value) -> bool {
+        let kind = record["r"].as_str().expect("the kind of a record");
+        if let Some(kind) = KINDS.into_iter().find(|known| *known == kind) {
+            let records = self.node.records.entry(kind).or_default();
+            records.push_back((line, record));
+            return true;
+        }
+        match kind {
+            "host" => {
+                self.engine.host = member(&record, "name");
+                self.engine.labels = labels(&record);
+                self.node.has_new_labels = true;
+            }
+            "chart" => self.node.set_chart(&record),
+            "setvar" => self.node.set_variable(&record),
+            "silence" => {
+                let query = record["query"].as_str().expect("a query");
+                command(Arc::make_mut(&mut self.engine.silencers), query);
+            }
+            "data" => {
+                let chart = integer(&record, "c") as usize;
+                self.node.charts[chart].data = record;
+            }
+            "reload" => self.node.now = integer(&record, "now"),
+            "rules" => self.use_rules(line),
+            "pass" => {
+                self.node.now = integer(&record, "now");
+                self.resumed = !record["resumed"].is_null();
+            }
+            "state" => {
+                let state = self.states.entry(integer(&record, "a") as u64);
+                let members = record.as_object().expect("an object").clone();
+                state.or_default().extend(members);
+                self.node.report.compared += 1;
+            }
+            "gone" => {
+                self.states.remove(&(integer(&record, "a") as u64));
+            }
+            "sleep" => self.run(line, &record),
+            _ => {}
+        }
+        self.node.report.differences.is_empty()
+    }
+
+    fn use_rules(&mut self, line: usize) {
+        let enabled = member(&self.node.settings, "enabled_alarms");
+        let rules = std::mem::take(&mut self.rules);
+        let rules = Arc::new(Rules::new(rules, &Pattern::new(&enabled)));
+        if self.is_running {
+            self.engine.set_rules(rules, &mut self.node);
+            self.node.finish(line);
+        } else {
+            self.first_rules = rules;
+        }
+    }
+
+    /// The end of a pass: everything that C did in it is known.
+    fn run(&mut self, line: usize, record: &Value) {
+        if self.node.records.remove("begin").is_some() {
+            self.is_running = true;
+            // the newest is the first in the trace
+            let loaded = self.node.records.remove("loaded").unwrap_or_default();
+            for (_, entry) in loaded.into_iter().rev() {
+                if integer(&entry, "flags") as u64 & (PROCESSED | UPDATED) == 0
+                    && entry["to"] == "REMOVED"
+                {
+                    let (alert, entry_number) = (integer(&entry, "a"), integer(&entry, "e"));
+                    let due = integer(&entry, "delay_until");
+                    self.engine.restore(alert as u32, entry_number as u32, due);
+                }
+            }
+            self.engine
+                .set_rules(self.first_rules.clone(), &mut self.node);
+        }
+
+        let now = self.node.now;
+        let longest = now + integer(&self.node.settings, "run_at_least_every");
+        let next = if self.is_running {
+            self.engine.run(now, self.resumed, &mut self.node)
+        } else {
+            None
+        };
+        let next = next.map_or(longest, |next| next.min(longest));
+        let mine = json!({"until": next});
+        self.node.compare(line, record, &mine);
+        self.compare_states(line);
+        self.node.finish(line);
+    }
+
+    fn compare_states(&mut self, line: usize) {
+        let mut ours: BTreeMap<u64, Value> = self
+            .engine
+            .alerts()
+            .map(|alert| (alert.id.into(), state(alert)))
+            .collect();
+        for (alert, c) in &self.states {
+            match ours.remove(alert) {
+                Some(ours) => self
+                    .node
+                    .compare_members(line, &Value::Object(c.clone()), &ours),
+                None => self
+                    .node
+                    .differ(line, format!("alert {alert} is only in C")),
+            }
+        }
+        for alert in ours.keys() {
+            self.node
+                .differ(line, format!("alert {alert} is only in Rust"));
+        }
+    }
+}
+
+impl Recorded {
+    fn set_chart(&mut self, record: &Value) {
+        let pair =
+            |dimension: &Value| [0, 1].map(|i| bytes(dimension[i].as_str().expect("a name")));
+        let mut chart = Series {
+            id: member(record, "id"),
+            name: member(record, "name"),
+            context: member(record, "context"),
+            family: member(record, "family"),
+            every: integer(record, "every") as i32,
+            labels: labels(record),
+            dimensions: record["dims"]
+                .as_array()
+                .expect("dimensions")
+                .iter()
+                .map(pair)
+                .collect(),
+            variables: HashMap::new(),
+            change: Some(Change::New),
+            data: Value::Null,
+        };
+        let place = integer(record, "c") as usize;
+        let Some(old) = self.charts.get_mut(place) else {
+            // these are there from the start, all others come a moment later and are a change
+            let is_first = |(name, _): &Label| name.starts_with(b"_collect_");
+            if !chart.labels.iter().all(is_first) {
+                chart.change = Some(Change::Labels);
+            }
+            self.charts.push(chart);
+            return;
+        };
+        if old.labels != chart.labels || old.change == Some(Change::Labels) {
+            chart.change = Some(Change::Labels);
+        }
+        chart.variables = std::mem::take(&mut old.variables);
+        chart.data = std::mem::take(&mut old.data);
+        *old = chart;
+    }
+
+    fn set_variable(&mut self, record: &Value) {
+        let variables = match record["c"].as_u64() {
+            Some(chart) => &mut self.charts[chart as usize].variables,
+            None => &mut self.variables,
+        };
+        variables.insert(alert_name(&member(record, "name")), number(&record["v"]));
+    }
+
+    fn series(&self, chart: ChartId) -> &Series {
+        &self.charts[chart.0 as usize]
+    }
+
+    fn differ(&mut self, line: usize, what: String) {
+        self.report.differences.push(format!("line {line}: {what}"));
+    }
+
+    fn compare(&mut self, line: usize, c: &Value, ours: &Value) {
+        self.report.compared += 1;
+        self.compare_members(line, c, ours);
+    }
+
+    /// Members of C that the engine does not decide are not in `ours`.
+    fn compare_members(&mut self, line: usize, c: &Value, ours: &Value) {
+        for (key, ours) in ours.as_object().expect("an object") {
+            if !same(&c[key], ours) {
+                self.differ(line, format!("{key}: C {}, Rust {ours}; in C: {c}", c[key]));
+            }
+        }
+    }
+
+    /// What C did when the engine does the same. `None` if C did not.
+    fn next(&mut self, kind: &str, ours: &Value) -> Option<Value> {
+        let next = self
+            .records
+            .get_mut(kind)
+            .and_then(|records| records.pop_front());
+        if let Some((line, c)) = next {
+            self.compare(line, &c, ours);
+            Some(c)
+        } else {
+            self.differ(0, format!("{kind}: only in Rust, at {}: {ours}", self.now));
+            None
+        }
+    }
+
+    /// Nothing that C did is left.
+    fn finish(&mut self, line: usize) {
+        for kind in KINDS {
+            for (at, c) in self.records.remove(kind).unwrap_or_default() {
+                self.differ(line, format!("{kind}: only in C, line {at}: {c}"));
+            }
+        }
+    }
+
+    fn setting(&self, own: &[u8], key: &str) -> Value {
+        if own.is_empty() {
+            self.settings[key].clone()
+        } else {
+            text(own)
+        }
+    }
+}
+
+impl Node for Recorded {
+    fn clock(&mut self) -> i64 {
+        self.now
+    }
+
+    fn charts(&mut self) -> Vec<ChartId> {
+        (0..self.charts.len() as u64).map(ChartId).collect()
+    }
+
+    fn changed_charts(&mut self) -> Vec<(ChartId, Change)> {
+        let of_all = std::mem::take(&mut self.has_new_labels).then_some(Change::Labels);
+        let changes = self.charts.iter_mut().map(|chart| chart.change.take());
+        (0..)
+            .map(ChartId)
+            .zip(changes)
+            .filter_map(|(chart, change)| Some((chart, of_all.or(change)?)))
+            .collect()
+    }
+
+    fn chart(&self, chart: ChartId) -> Chart<'_> {
+        let chart = self.series(chart);
+        Chart {
+            id: &chart.id,
+            name: &chart.name,
+            context: &chart.context,
+            family: &chart.family,
+        }
+    }
+
+    fn labels(&self, chart: ChartId) -> Vec<Label> {
+        self.series(chart).labels.clone()
+    }
+
+    fn common_labels(&self, a: ChartId, b: ChartId) -> usize {
+        let b = &self.series(b).labels;
+        let common = self.series(a).labels.iter().filter(|a| b.contains(a));
+        common.count()
+    }
+
+    fn collection(&self, chart: ChartId) -> Collection {
+        let Series { data, every, .. } = self.series(chart);
+        Collection {
+            every: *every,
+            last: integer(data, "collected"),
+            samples: integer(data, "collections") as u64,
+            obsolete: !data["obsolete"].is_null(),
+        }
+    }
+
+    fn stored(&self, chart: ChartId) -> (i64, i64) {
+        let data = &self.series(chart).data;
+        (integer(data, "first"), integer(data, "last"))
+    }
+
+    fn dimension(&self, chart: ChartId, name: &[u8], reading: Reading) -> Option<f64> {
+        let chart = self.series(chart);
+        let mut dimensions = chart.dimensions.iter();
+        let place = dimensions.position(|names| names.iter().any(|own| own == name))?;
+        let column = match reading {
+            Reading::Stored => 0,
+            Reading::Collected => 1,
+            Reading::CollectedAt => 2,
+        };
+        Some(number(&chart.data["dims"][place][column]))
+    }
+
+    fn chart_variable(&self, chart: ChartId, name: &[u8]) -> Option<f64> {
+        self.series(chart).variables.get(name).copied()
+    }
+
+    fn node_variable(&self, name: &[u8]) -> Option<f64> {
+        self.variables.get(name).copied()
+    }
+
+    fn charts_of(&self, name: &[u8]) -> Vec<ChartId> {
+        let is_alive = |chart: &Series| chart.data["obsolete"].is_null();
+        let charts = || (0..).map(ChartId).zip(&self.charts);
+        let same_id = charts().filter(|(_, chart)| chart.id == name && is_alive(chart));
+        let same_context = charts().filter(|(_, chart)| chart.context == name);
+        same_id.chain(same_context).map(|(id, _)| id).collect()
+    }
+
+    fn query(&mut self, alert: u32, _chart: ChartId, _rule: &Rule) -> Answer {
+        let Some(c) = self.next("lookup", &json!({"a": alert})) else {
+            return Answer {
+                value: None,
+                empty: true,
+                after: 0,
+                before: 0,
+            };
+        };
+        Answer {
+            value: c["code"].is_null().then(|| number(&c["v"])),
+            empty: !c["null"].is_null(),
+            after: integer(&c, "after"),
+            before: integer(&c, "before"),
+        }
+    }
+
+    /// The transition of the new alert is the next one that C recorded.
+    fn known(&mut self, _name: &[u8], _chart: ChartId, _hash: &[u8; 16]) -> Known {
+        let entry = self.records.get("entry").and_then(VecDeque::front);
+        let number = |key| entry.map_or(0, |(_, entry)| integer(entry, key) as u32);
+        Known {
+            alert: number("a"),
+            next_event: number("event"),
+        }
+    }
+
+    fn last_sent(&mut self, _alert: u32, entry: u32) -> Option<Status> {
+        let c = self.next("last_notified", &json!({"e": entry}))?;
+        let status = c["status"].as_str()?;
+        Some(status_of(status))
+    }
+
+    fn record(&mut self, event: &Event<'_>) -> u32 {
+        let flags = [
+            (event.silenced, SILENCED),
+            (event.repeating, REPEATING),
+            (event.no_clear, NO_CLEAR_NOTIFICATION),
+        ];
+        let flags = flags.iter().filter(|(on, _)| *on).map(|(_, flag)| flag);
+        let mut ours = json!({
+            "a": event.alert,
+            "event": event.number,
+            "when": event.time,
+            "from": event.old_status.name(),
+            "to": event.status.name(),
+            "old": double(event.old_value),
+            "new": double(event.value),
+            "delay": event.delay,
+            "delay_until": event.time + i64::from(event.delay),
+            "duration": event.duration,
+            "raised_for": event.raised_for,
+            "flags": flags.sum::<u64>(),
+        });
+        if event.old_status == Status::Removed {
+            ours["name"] = text(&event.rule.name);
+            ours["chart"] = text(&self.series(event.chart).id);
+            ours["hash"] = text(&uuid(event.hash));
+        }
+        let c = self.next("entry", &ours);
+        let entry = c.map_or(u32::MAX, |c| integer(&c, "e") as u32);
+
+        let has_summary = self.settings["use_summary"] == 1 && !event.summary.is_empty();
+        let texts = Texts {
+            exec: self.setting(&event.rule.exec, "exec"),
+            recipient: self.setting(&event.rule.recipient, "recipient"),
+            summary: text(if has_summary {
+                event.summary
+            } else {
+                &event.rule.name
+            }),
+            info: text(event.info),
+        };
+        self.entries.insert(entry, texts);
+        entry
+    }
+
+    fn not_sent(&mut self, entry: u32, why: Unsent) {
+        let outcome = match why {
+            Unsent::InternalStatus => "internal status",
+            Unsent::NoClearNotification => "no-clear-notification",
+            Unsent::SameAsLastSent => "same as the last one sent",
+            Unsent::NothingToClear => "clear, and nothing sent before",
+            Unsent::Silenced => "silenced",
+        };
+        self.next("notify", &json!({"e": entry, "outcome": outcome}));
+    }
+
+    fn send(&mut self, message: &Message<'_>) {
+        // whether the script takes arguments of this length is not the matter of the engine: then C has the message too
+        self.next("notify", &json!({"e": message.entry}));
+        let mut ours = json!({
+            "e": message.entry,
+            "expression": text(message.expression),
+            "error": text(message.log),
+            "raised_for": message.raised_for,
+            "warning_count": message.warnings.count,
+            "critical_count": message.criticals.count,
+            "warnings": text(&message.warnings.list),
+            "criticals": text(&message.criticals.list),
+        });
+        if let Some(texts) = self.entries.get(&message.entry) {
+            ours["exec"] = texts.exec.clone();
+            ours["to"] = texts.recipient.clone();
+            ours["summary"] = texts.summary.clone();
+            ours["info"] = texts.info.clone();
+        }
+        self.next("message", &ours);
+    }
+
+    fn resolved(&mut self, alert: u32, name: &[u8], value: Option<Resolved>) {
+        self.next(
+            "var",
+            &json!({
+                "a": alert,
+                "name": text(name),
+                "v": value.map(|resolved| double(resolved.value)),
+                "from": value.map(|resolved| resolved.source),
+                "c": value.map(|resolved| resolved.chart.0),
+            }),
+        );
+    }
+
+    fn evaluated(&mut self, alert: u32, part: Part, result: Result<f64, Error>, log: &[u8]) {
+        let part = match part {
+            Part::Calculation => "calc",
+            Part::Warning => "warn",
+            Part::Critical => "crit",
+        };
+        self.next(
+            "eval",
+            &json!({
+                "a": alert,
+                "x": part,
+                "v": result.ok().map(double),
+                "error": result.is_err().then(|| text(log)),
+            }),
+        );
+    }
+}
+
+/// As in the record `state`.
+fn state(alert: &Alert) -> Value {
+    json!({
+        "status": alert.status.name(),
+        "old_status": alert.old_status.name(),
+        "value": double(alert.value),
+        "old_value": double(alert.old_value),
+        "change_value": double(alert.changed_value),
+        "change": alert.changed,
+        "updated": alert.updated,
+        "next": alert.next,
+        "after": alert.after,
+        "before": alert.before,
+        "delay_until": alert.delay_until,
+        "delay_up": alert.delay_up,
+        "delay_down": alert.delay_down,
+        "delay_last": alert.last_delay,
+        "last_repeat": alert.last_repeat,
+        "repeats": alert.repeats,
+        "flags": alert.flags.0,
+        "summary": text(alert.summary()),
+        "info": text(alert.info()),
+    })
+}
+
+fn status_of(name: &str) -> Status {
+    let all = [
+        Status::Removed,
+        Status::Undefined,
+        Status::Uninitialized,
+        Status::Clear,
+        Status::Warning,
+        Status::Critical,
+    ];
+    all.into_iter()
+        .find(|status| status.name() == name)
+        .expect("a status")
+}
+
+/// 0 if there is none.
+fn integer(record: &Value, key: &str) -> i64 {
+    record[key].as_i64().unwrap_or(0)
+}
+
+fn member(record: &Value, key: &str) -> Vec<u8> {
+    bytes(record[key].as_str().unwrap_or_default())
+}
+
+fn labels(record: &Value) -> Vec<Label> {
+    let labels = record["labels"].as_object().expect("labels");
+    let value = |value: &Value| bytes(value.as_str().expect("the value of a label"));
+    labels
+        .iter()
+        .map(|(name, text)| (bytes(name), value(text)))
+        .collect()
+}
+
+/// As the Agent writes them to its file.
+fn silencers(record: &Value) -> Silencers {
+    let mut silencers = Silencers {
+        all: record["all"] == true,
+        kind: match record["type"].as_str() {
+            Some("SILENCE") => Silence::Notifications,
+            Some("DISABLE") => Silence::Alerts,
+            _ => Silence::None,
+        },
+        selectors: Vec::new(),
+    };
+    for record in record["silencers"].as_array().into_iter().flatten() {
+        let mut selector = Selector::default();
+        for (key, value) in record.as_object().expect("a selector") {
+            select(&mut selector, key, value.as_str().expect("a pattern"));
+        }
+        silencers.selectors.push(selector);
+    }
+    silencers
+}
+
+/// `false` if the key is none of a selector.
+fn select(selector: &mut Selector, key: &str, value: &str) -> bool {
+    let pattern = match key.to_ascii_lowercase().as_str() {
+        "alarm" => &mut selector.alerts,
+        "chart" => &mut selector.charts,
+        "context" => &mut selector.contexts,
+        "hosts" => &mut selector.hosts,
+        // makes a selector without a pattern
+        "template" => return true,
+        _ => return false,
+    };
+    *pattern = Pattern::new(&bytes(value));
+    true
+}
+
+/// A call of `/api/v1/manage/health`.
+fn command(silencers: &mut Silencers, query: &str) {
+    let mut selector = Selector::default();
+    let mut is_selector = false;
+    let pairs = query.split('&').filter_map(|pair| pair.split_once('='));
+    for (key, value) in pairs.filter(|(key, value)| !key.is_empty() && !value.is_empty()) {
+        if key != "cmd" {
+            is_selector |= select(&mut selector, key, value);
+            continue;
+        }
+        match value {
+            "SILENCE ALL" => (silencers.all, silencers.kind) = (true, Silence::Notifications),
+            "DISABLE ALL" => (silencers.all, silencers.kind) = (true, Silence::Alerts),
+            "SILENCE" => silencers.kind = Silence::Notifications,
+            "DISABLE" => silencers.kind = Silence::Alerts,
+            "RESET" => *silencers = Silencers::default(),
+            _ => {}
+        }
+    }
+    if is_selector {
+        silencers.selectors.push(selector);
+    }
+}

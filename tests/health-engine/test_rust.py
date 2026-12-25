@@ -5,9 +5,10 @@ The driver runs the C code and records input and answer; `health-check` of the c
 """
 
 import random
-import re
-import subprocess
 
+import pytest
+
+import random_engine
 import scenario
 
 NAMES = ["this", "green", "red", "greenish", "g", "a.b", "x:y", "unknown", "größe"]
@@ -92,6 +93,13 @@ OPTIONS = ["no-clear-notification", "No-Clear", "no-clear x", "x", "y" * 100 + "
 RULE_NAMES = ["cpu", "10min_cpu_usage", "a b", " a  b ", "!x", "a,b", "a|b$c", "größe", "x\udcffy", "\udce4\udca4", "***", "_", "a\\b", "n" * 1100, "ö" * 600, "z" * 1023 + "ö"]
 
 
+def rule_name(draw):
+    """Often about as long as a name may be, with bytes that are no UTF-8."""
+    parts = ["a", "b", " ", "_", "\t", "!", ",", "ö", "€", "\udcff", "\udcc3", "\udce2\udc82", "\udcf0"]
+    name = "".join(draw.choice(parts) for _ in range(draw.randint(1, 12)))
+    return "n" * draw.choice([0, 0, 1000, 1010, 1015, 1020]) + name
+
+
 def lookup(draw):
     group = draw.choice(GROUPS)
     if draw.random() < 0.4:
@@ -146,7 +154,7 @@ def alert_file(draw):
     if draw.random() < 0.1:
         lines.append(draw.choice(["on: system.cpu", "no colon", ":", "a:", "\\", "# comment \\"]))
     for _ in range(draw.randint(1, 12)):
-        name = draw.choice(RULE_NAMES) if draw.random() < 0.3 else f"alert_{draw.randint(1, 10 ** 6)}"
+        name = draw.choice([draw.choice(RULE_NAMES), rule_name(draw), *[f"alert_{draw.randint(1, 10 ** 6)}"] * 3])
         lines.append(line_of(draw, draw.choice(["alarm", "template"]), name))
         # what a good rule has, and then anything
         keys = [key for key in ("on", "lookup", "every", "calc", "warn", "crit") if draw.random() < 0.85]
@@ -162,29 +170,35 @@ def alert_file(draw):
     return "\n".join(lines) + draw.choice(["\n", "\n", "", "\\", "\n\\", "\\\n"])
 
 
-def compare(health_check, trace):
-    """Returns how many answers were the same."""
-    result = subprocess.run([health_check, trace], capture_output=True, text=True)
-    assert result.returncode == 0, result.stdout[-4000:] + result.stderr[-4000:]
-    trace.unlink()
-    return int(re.search(r"(\d+) compared", result.stdout)[1])
-
-
 def test_expressions(play, health_check, pytestconfig):
-    draw = random.Random(1)
+    draw = random.Random(pytestconfig.getoption("--seed"))
     count = pytestconfig.getoption("--count")
     trace = play([{"do": "start"}, *(expression(draw) for _ in range(count))], {"none.conf": "# no alerts\n"})
-    assert compare(health_check, trace) == count
+    assert scenario.compare(health_check, trace) >= count
 
 
 def test_stock_files(play, health_check):
     names = [path.name for path in scenario.STOCK_ALERTS.glob("*.conf")]
     trace = play([{"do": "start"}], scenario.stock(*names))
-    assert compare(health_check, trace) > 500
+    assert scenario.compare(health_check, trace) > 500
 
 
 def test_random_files(play, health_check, pytestconfig):
-    draw = random.Random(1)
+    draw = random.Random(pytestconfig.getoption("--seed"))
     count = pytestconfig.getoption("--count") // 100
     trace = play([{"do": "start"}], {f"{n}.conf": alert_file(draw) for n in range(count)})
-    assert compare(health_check, trace) > count
+    assert scenario.compare(health_check, trace) > count
+
+
+@pytest.mark.parametrize("part", range(8))
+def test_random_engines(play, health_check, pytestconfig, part):
+    seed = pytestconfig.getoption("--seed")
+    count = pytestconfig.getoption("--count") // 200
+    for number in range(part, count, 8):
+        name = f"{seed} {number}"
+        runs, alerts, conf = random_engine.scenario(random.Random(name))
+        for steps in runs:
+            try:
+                play(steps, alerts, conf)
+            except (AssertionError, RuntimeError) as error:
+                pytest.fail(f"scenario '{name}': {error}")

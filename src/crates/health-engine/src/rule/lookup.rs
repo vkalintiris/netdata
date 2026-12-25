@@ -148,7 +148,8 @@ impl Comparison {
     }
 }
 
-/// How the numbers of the dimensions become one.
+/// How the numbers of the dimensions become one, as the identity of a rule says it. With several of these words the query
+/// takes another one: it has to use [`Lookup::options`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DimensionGroup {
     Sum,

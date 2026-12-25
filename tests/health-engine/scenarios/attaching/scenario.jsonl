@@ -1,6 +1,7 @@
 {"do":"start","labels":{"_os":"linux","role":"db"}}
 {"do":"chart","id":"test.one","context":"test.context","labels":{"kind":"abc"},"dims":[{"id":"value"}]}
 {"do":"chart","id":"test.two","name":"nice","context":"test.context","labels":{"kind":"abc"},"dims":[{"id":"value"}]}
+{"do":"chart","id":"test.plain","context":"test.context","labels":{},"dims":[{"id":"value"}]}
 {"do":"run","n":12,"set":{"test.one":{"value":1},"test.two":{"value":1}}}
 # a chart that comes later
 {"do":"chart","id":"test.three","context":"test.context","labels":{"kind":"b"},"dims":[{"id":"value"}]}

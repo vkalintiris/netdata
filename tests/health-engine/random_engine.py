@@ -1,0 +1,199 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Random scenarios of the whole engine: few charts, few names and few values, so that rules meet often.
+
+The rules use each other, all sources of values, delays, repeats, labels. In between, labels and variables change, charts
+come and go, alerts are silenced, files are read again, the machine sleeps, and the Agent starts again.
+"""
+
+CONTEXTS = ["test.disk", "test.net", "test.dotted.name"]
+CHARTS = ["test.a", "test.b", "test.c", "test.d", "test.e", "test.dotted.name"]
+DIMENSIONS = ["value", "used", "free", "two words", "dotted.name"]
+ALERTS = ["one", "two", "three", "four", "five", "value", "limit"]
+VARIABLES = ["limit", "used", "size", "dotted.name", "test.disk.value"]
+LABELS = {"kind": ["a", "ab", "b", "!x", "a b"], "device": ["sda", "sdb", ""], "role": ["db", "web", "web1"]}
+VALUES = [0, 0, 1, 2, 5, 10, 50, 90, 100, 100, 1000, -5, 10 ** 15]
+SPECIAL = ["$this", "$this", "$this", "$status", "$now", "$after", "$before", "$last_collected_t", "$update_every", "$WARNING", "$unknown"]
+
+
+def labels(draw, most=3):
+    return {name: draw.choice(LABELS[name]) for name in draw.sample(list(LABELS), draw.randint(0, most))}
+
+
+def pattern(draw, words):
+    word = draw.choice([*words, "*", "a*", "*b", "*o*", "t*e*", "x"]).replace(" ", "\\ ")
+    return draw.choice(["", "", "", "!"]) + word
+
+
+def label_pattern(draw):
+    parts = []
+    for name in draw.sample(list(LABELS), draw.randint(1, 2)):
+        parts.append(name + draw.choice(["=", "=", " = "]) + " ".join(pattern(draw, LABELS[name]) for _ in range(draw.randint(1, 3))))
+    return " ".join(parts + draw.choice([[], [], ["*"], [draw.choice(list(LABELS))]]))
+
+
+def variable(draw):
+    kind = draw.random()
+    if kind < 0.5:
+        return draw.choice(SPECIAL)
+    name = draw.choice(DIMENSIONS + ALERTS + VARIABLES)
+    if kind < 0.65:
+        name = f"{draw.choice(CONTEXTS + CHARTS)}.{name}"
+    if kind > 0.9:
+        name += draw.choice(["_raw", "_last_collected_t"])
+    return f"${{{name}}}"
+
+
+def expression(draw):
+    kind = draw.random()
+    if kind < 0.5:
+        return variable(draw)
+    if kind < 0.9:
+        operator = draw.choice(["+", "-", "*", "/", "%"])
+        return f"{variable(draw)} {operator} {draw.choice([variable(draw), draw.choice(VALUES)])}"
+    return draw.choice(["1 / 0", "nan", "0", "5"])
+
+
+def condition(draw):
+    limit = draw.choice(VALUES)
+    kind = draw.random()
+    if kind < 0.3:
+        level = draw.choice(["WARNING", "CRITICAL"])
+        return f"$this {draw.choice('<>')} (($status >= ${level}) ? ({limit}) : ({draw.choice(VALUES)}))"
+    if kind < 0.8:
+        return f"{expression(draw)} {draw.choice(['>', '<', '>=', '==', '!='])} {limit}"
+    if kind < 0.9:
+        return f"$this > {limit} {draw.choice(['AND', 'OR'])} {expression(draw)}"
+    return expression(draw)
+
+
+def duration(draw):
+    return f"{draw.choice([0, 1, 3, 5, 10, 20, 45, 120])}s"
+
+
+def rule(draw):
+    template = draw.random() < 0.75
+    lines = [f"{'template' if template else 'alarm'}: {draw.choice(ALERTS)}", f"on: {draw.choice(CONTEXTS if template else CHARTS + ['test.pretty'])}"]
+    if draw.random() < 0.4:
+        at = draw.choice(["", "", f" at -{draw.choice([5, 10, 30])}s"])
+        options = draw.choice(["", " unaligned", " percentage", " absolute", " null2zero"])
+        of = draw.choice(["", f" of {draw.choice(DIMENSIONS[:3])}", " of used,free"])
+        lines.append(f"lookup: {draw.choice(['average', 'max', 'min', 'sum', 'countif(>5)', 'latest'])} -{draw.choice([5, 10, 30, 60])}s{at}{options}{of}")
+    if draw.random() < 0.6 or len(lines) == 2:
+        lines.append(f"calc: {expression(draw)}")
+    lines.append(f"every: {draw.choice([1, 1, 2, 3, 5, 5, 7, 10, 60])}s")
+    optional = {
+        0.7: lambda: f"warn: {condition(draw)}",
+        0.6: lambda: f"crit: {condition(draw)}",
+        0.4: lambda: f"delay: up {duration(draw)} down {duration(draw)} multiplier {draw.choice([1, 1.5, 2, 0.5, 1e9])} max {draw.choice(['', duration(draw)])}",
+        0.3: lambda: f"repeat: {draw.choice(['off', f'warning {duration(draw)}', f'critical {duration(draw)}', f'warning {duration(draw)} critical {duration(draw)}'])}",
+        0.25: lambda: f"chart labels: {label_pattern(draw)}",
+        0.15: lambda: f"host labels: {label_pattern(draw)}",
+        0.2: lambda: "options: no-clear-notification",
+        0.31: lambda: f"info: {text(draw)}",
+        0.32: lambda: f"summary: {text(draw)}",
+        0.21: lambda: f"to: {draw.choice(['sysadmin', 'silent'])}",
+        0.1: lambda: "exec: /bin/true",
+        0.05: lambda: "os: !*",
+    }
+    lines += [line() for probability, line in optional.items() if draw.random() < probability]
+    return "\n".join(lines) + "\n\n"
+
+
+def text(draw):
+    parts = ["on ", "${family}", "${label:kind}", "${label:device}", "${label:none}", "${label:", "$family", "$", "}", "${x}", "${label:" + "k" * 95 + "}", " %"]
+    return "".join(draw.choice(parts) for _ in range(draw.randint(1, 5)))
+
+
+def alert_file(draw):
+    return "".join(rule(draw) for _ in range(draw.randint(1, 10)))
+
+
+def silence(draw):
+    parts = [f"cmd={draw.choice(['SILENCE', 'SILENCE', 'DISABLE', 'RESET', 'RESET', 'SILENCE ALL', 'DISABLE ALL', 'LIST'])}"]
+    words = {"alarm": ALERTS, "template": ALERTS, "chart": CHARTS + ["test.pretty"], "context": CONTEXTS, "hosts": ["unittest"]}
+    for key in draw.sample(list(words), draw.choice([0, 1, 1, 2])):
+        patterns = [pattern(draw, words[key]) for _ in range(draw.randint(1, 2))]
+        parts.append(f"{draw.choice([key, key.upper()])}={' '.join(patterns)}")
+    draw.shuffle(parts)
+    return {"do": "silence", "query": "&".join(parts)}
+
+
+class Run:
+    """The steps of one run of the Agent. Charts are the same after a restart."""
+
+    def __init__(self, draw, charts):
+        self.draw = draw
+        self.charts = charts
+        self.present = []
+
+    def chart(self):
+        name = self.draw.choice(list(self.charts))
+        chart = self.charts[name]
+        if name in self.present:
+            chart["labels"] = labels(self.draw)
+        else:
+            self.present.append(name)
+        return {"do": "chart", "id": name, **chart}
+
+    def run(self):
+        draw = self.draw
+        values = {}
+        for name in self.present:
+            if draw.random() < 0.85:
+                dimensions = [dimension["id"] for dimension in self.charts[name]["dims"] if draw.random() < 0.95]
+                values[name] = {dimension: [draw.choice([*VALUES, None]) for _ in range(draw.randint(1, 4))] if draw.random() < 0.3
+                                else draw.choice(VALUES) for dimension in dimensions}
+        return {"do": "run", "n": draw.choice([1, 3, 10, 10, 20, 30, 70]), "set": values}
+
+    def other(self):
+        draw = self.draw
+        kind = draw.random()
+        if kind < 0.2 or not self.present:
+            return [self.chart()]
+        if kind < 0.4:
+            where = {"chart": draw.choice(self.present)} if draw.random() < 0.5 else {}
+            return [{"do": "variable", **where, "name": draw.choice(VARIABLES), "value": draw.choice(VALUES)}]
+        if kind < 0.5:
+            return [{"do": "labels", "labels": labels(draw)}]
+        if kind < 0.6:
+            return [{"do": "obsolete", "chart": draw.choice(self.present)}]
+        if kind < 0.8:
+            return [silence(draw)]
+        if kind < 0.87:
+            return [{"do": "suspend", "seconds": draw.choice([30, 100, 1000, 100000, -5, -100])}]
+        change = [{"do": "file", "name": draw.choice(["a.conf", "b.conf"]), "text": alert_file(draw)}] if draw.random() < 0.7 else []
+        return [*change, {"do": "reload"}]
+
+    def steps(self, start):
+        steps = [start, *(self.chart() for _ in range(self.draw.randint(1, 5))), self.run()]
+        for _ in range(self.draw.randint(5, 25)):
+            steps += self.run(), *(self.other() if self.draw.random() < 0.5 else [])
+        return steps
+
+
+def scenario(draw):
+    """Returns the lists of steps of one or two runs, the alert files, and what is in netdata.conf."""
+    charts = {}
+    for name in CHARTS:
+        dimensions = draw.sample(DIMENSIONS, draw.randint(1, 4))
+        charts[name] = {
+            "context": draw.choice(CONTEXTS), "family": draw.choice(["disks", ""]), "labels": labels(draw), "every": draw.choice([1, 1, 1, 2, 5, 10]),
+            "dims": [{"id": name, "algo": draw.choice(["absolute", "absolute", "incremental"]), "div": draw.choice([1, 1, 3])} for name in dimensions],
+        }
+    charts["test.b"]["name"] = "pretty"
+
+    conf = "[health]\n"
+    for name, value in {
+        "default repeat warning": duration(draw), "default repeat critical": duration(draw), "run at least every": f"{draw.choice([1, 4, 10, 60])}s",
+        "enabled alarms": draw.choice(["!one *", "t* f*", "*"]), "postpone alarms during hibernation for": duration(draw),
+        "use summary for notifications": draw.choice(["yes", "no"]),
+    }.items():
+        if draw.random() < 0.3:
+            conf += f"    {name} = {value}\n"
+
+    start = {"do": "start", "labels": labels(draw), "history": draw.choice([3600, 3600, 60])}
+    runs = [Run(draw, charts).steps(start)]
+    if draw.random() < 0.4:
+        runs[0][0] = {**start, "save": True}
+        runs.append(Run(draw, charts).steps({**start, "at": 1_700_000_000 + draw.choice([2000, 100_000]), "restart": True}))
+    return runs, {"a.conf": alert_file(draw), "b.conf": alert_file(draw)}, conf

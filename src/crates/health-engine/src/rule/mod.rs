@@ -43,6 +43,8 @@ pub struct Rule {
     pub recipient: Vec<u8>,
     pub delay: Delay,
     pub repeat: Repeat,
+    /// The rule has a `repeat` line: a number that it leaves out is that of `netdata.conf`, also in its identity.
+    pub custom_repeat: bool,
 }
 
 /// How long a notification waits, in seconds.
@@ -70,13 +72,16 @@ impl Delay {
     pub(crate) fn multiplied(&self, delay: i32) -> f32 {
         delay as f32 * self.multiplier
     }
+
+    /// The same as a whole number, at most the longest one.
+    pub(crate) fn after_change(&self, delay: i32) -> i32 {
+        (self.multiplied(delay) as i32).min(self.max)
+    }
 }
 
 /// Seconds between two notifications of an alert that stays raised, 0 for none.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Repeat {
-    /// The rule says it, at least in part: a number that it leaves out is that of `netdata.conf`, also in its identity.
-    pub custom: bool,
     pub warning: u32,
     pub critical: u32,
 }

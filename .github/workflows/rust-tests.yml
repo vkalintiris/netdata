@@ -32,6 +32,7 @@ jobs:
           files: |
             .github/workflows/rust-tests.yml
             src/crates/**
+            tests/health-engine/scenarios/**
           files_ignore: |
             **/*.md
             src/crates/**/metadata.yaml

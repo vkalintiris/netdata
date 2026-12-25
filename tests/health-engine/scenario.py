@@ -2,6 +2,7 @@
 """Plays a scenario on the C health engine (netdata -W health-trace=DIR) and reads its trace."""
 
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -38,6 +39,13 @@ def play(agent, root, steps, alerts, conf=""):
         tail = "".join(open(root / "agent.log").readlines()[-20:])
         raise RuntimeError(f"the driver ended with status {done.returncode}\n{tail}")
     return root / "trace.jsonl"
+
+
+def compare(health_check, trace):
+    """Runs the Rust engine on a trace of the C engine. Returns how many answers were the same."""
+    result = subprocess.run([health_check, trace], capture_output=True, text=True, timeout=600)
+    assert result.returncode == 0, result.stdout[-4000:] + result.stderr[-4000:]
+    return int(re.search(r"(\d+) compared", result.stdout)[1])
 
 
 def records(trace, *kinds):

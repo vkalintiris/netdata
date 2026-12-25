@@ -214,7 +214,7 @@ impl Reader<'_> {
             b"options" => options(&value, &mut rule.no_clear_notification, problems),
             b"repeat" => {
                 repeat(&value, &mut rule.repeat, problems);
-                rule.repeat.custom = true;
+                rule.custom_repeat = true;
             }
             _ if matches!(key, b"families" | b"charts") => {}
             _ => problems.here(&[

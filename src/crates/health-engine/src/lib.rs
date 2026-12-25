@@ -6,7 +6,10 @@
 #[cfg(any(test, feature = "fixtures"))]
 pub mod check;
 mod duration;
+pub mod engine;
 pub mod expression;
 mod number;
+pub mod pattern;
 pub mod rule;
+pub mod silencers;
 mod text;

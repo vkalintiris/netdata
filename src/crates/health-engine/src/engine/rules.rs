@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The rules of an Agent, ready to be attached to charts.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use super::Chart;
+use crate::pattern::{Label, LabelPattern, Pattern};
+use crate::rule::Rule;
+
+/// A rule that all its alerts share.
+#[derive(Debug)]
+pub(super) struct Shared {
+    pub rule: Rule,
+    pub hash: [u8; 16],
+    pub name: Arc<[u8]>,
+    host_labels: LabelPattern,
+    chart_labels: LabelPattern,
+}
+
+/// In the order in which a chart gets them: names as they were first read, and of one name the rules for one chart first.
+#[derive(Debug, Default)]
+pub struct Rules {
+    rules: Vec<Arc<Shared>>,
+    of_context: HashMap<Vec<u8>, Vec<usize>>,
+    of_chart: HashMap<Vec<u8>, Vec<usize>>,
+}
+
+impl Rules {
+    /// `rules` in the order of their files, each one valid; `names` are the alerts that `netdata.conf` allows.
+    pub fn new(rules: impl IntoIterator<Item = Rule>, names: &Pattern) -> Self {
+        let mut order: HashMap<Arc<[u8]>, usize> = HashMap::new();
+        let mut sorted = Vec::new();
+        for rule in rules {
+            let next = order.len();
+            let (name, first) = match order.get_key_value(&rule.name[..]) {
+                Some((name, first)) => (name.clone(), *first),
+                None => {
+                    let name: Arc<[u8]> = rule.name.clone().into();
+                    order.insert(name.clone(), next);
+                    (name, next)
+                }
+            };
+            if !rule.enabled || !names.accepts(&rule.name) {
+                continue;
+            }
+            let shared = Shared {
+                hash: rule.hash(),
+                name,
+                host_labels: LabelPattern::new(&rule.host_labels),
+                chart_labels: LabelPattern::new(&rule.chart_labels),
+                rule,
+            };
+            sorted.push(((first, shared.rule.template), Arc::new(shared)));
+        }
+        sorted.sort_by_key(|(place, _)| *place);
+
+        let mut result = Self::default();
+        for (place, (_, shared)) in sorted.into_iter().enumerate() {
+            let index = if shared.rule.template {
+                &mut result.of_context
+            } else {
+                &mut result.of_chart
+            };
+            index.entry(shared.rule.on.clone()).or_default().push(place);
+            result.rules.push(shared);
+        }
+        result
+    }
+
+    /// The rules that fit a chart, some of them twice. `labels` gives those of the chart, if a rule asks for them.
+    pub(super) fn matching(
+        &self,
+        chart: &Chart<'_>,
+        host_labels: &[Label],
+        labels: impl FnOnce() -> Vec<Label>,
+    ) -> Vec<Arc<Shared>> {
+        let mut places: Vec<usize> = [
+            self.of_context.get(chart.context),
+            self.of_chart.get(chart.id),
+            self.of_chart.get(chart.name),
+        ]
+        .into_iter()
+        .flatten()
+        .flatten()
+        .copied()
+        .collect();
+        places.sort_unstable();
+
+        let mut read = Some(labels);
+        let mut chart_labels = Vec::new();
+        places
+            .into_iter()
+            .map(|place| &self.rules[place])
+            .filter(|shared| {
+                if !shared.chart_labels.is_empty()
+                    && let Some(read) = read.take()
+                {
+                    chart_labels = read();
+                }
+                shared.chart_labels.accepts(&chart_labels)
+                    && shared.host_labels.accepts(host_labels)
+            })
+            .cloned()
+            .collect()
+    }
+}

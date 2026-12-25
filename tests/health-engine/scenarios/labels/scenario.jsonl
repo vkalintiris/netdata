@@ -1,0 +1,3 @@
+{"do":"start"}
+{"do":"chart","id":"test.a","context":"test.context","family":"disks","labels":{"kind":"a b","device":"sda","nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn":"long","nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn":"longer"},"dims":[{"id":"value"}]}
+{"do":"run","n":12,"set":{"test.a":{"value":1}}}

@@ -99,10 +99,20 @@ static void out_end(void) {
         fatal("HEALTH TRACE: cannot write the trace");
 }
 
+// a byte that is no UTF-8, or the start of one of the characters that stand for such bytes (U+F780 to U+F7FF)
+static const char *next_byte_to_escape(const char *text) {
+    const char *bad = (const char *)utf8_check((unsigned char *)text);
+    for(const char *s = text; *s && s != bad; s++)
+        if(s[0] == '\xef' && (s[1] == '\x9e' || s[1] == '\x9f'))
+            return s;
+
+    return bad;
+}
+
 // JSON is UTF-8, an alert file may be anything: a byte B that does not fit is written as the character U+F700 + B
 static void out_characters(const char *text) {
     const char *bad;
-    while((bad = (const char *)utf8_check((unsigned char *)text))) {
+    while((bad = next_byte_to_escape(text))) {
         char *good = strndupz(text, bad - text);
         buffer_json_strcat(trace.wb, good);
         freez(good);
@@ -324,6 +334,10 @@ void health_trace_config(RRD_ALERT_PROTOTYPE *ap, const char *hashed_text) {
     out_line_of_rule(ap);
     out_text("hash", hash);
     out_text("text", hashed_text);
+    // what the text does not say, or not with all digits
+    out_int("options", (int64_t)ap->config.options);
+    out_double("operand", ap->config.time_group_value);
+    out_double("multiplier", ap->config.delay_multiplier);
     out_end();
 }
 
@@ -513,8 +527,10 @@ void health_trace_entry(ALARM_ENTRY *ae) {
     out_end();
 }
 
-// the log that a run starts with, newest first
+// the engine begins with the host: the log that it starts with, newest first
 void health_trace_loaded(RRDHOST *host) {
+    out_begin("begin");
+    out_end();
     for(ALARM_ENTRY *ae = host->health_log.alarms; ae; ae = ae->next) {
         out_begin("loaded");
         out_int("e", entry_number(ae->unique_id));
@@ -925,6 +941,9 @@ static void play_step(struct json_object *step) {
         play_expression(step);
 
     else if(strcmp(what, "reload") == 0) {
+        out_begin("reload");
+        out_int("now", now_realtime_sec());
+        out_end();
         health_plugin_reload();
         write_rules();
     }

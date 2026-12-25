@@ -219,6 +219,16 @@ def test_a_message_lists_as_many_alerts_as_fit(history):
     assert message["warnings"].endswith(f"={START + 10}")
 
 
+@pytest.mark.parametrize("size, fits", [(8190, True), (8191, False)])
+def test_the_longest_list(history, size, fits):
+    """The others are seven items of 1024 bytes with their commas, and the one that makes the list as long as `size`."""
+    names = [f"n{n}{'x' * 1010}" for n in range(7)] + ["z" * (size - 7 * 1024 - 11), "own"]
+    h = history("".join(alert(name, "calc: $value", "every: 5s", "warn: $this > 80") for name in names), run(20, 90))
+    message = h.messages["own"][0]
+    assert message["warning_count"] == 8
+    assert len(message["warnings"]) == (size if fits else 7 * 1024 - 1)
+
+
 def test_a_restart_sends_a_raised_alert_again(history):
     """The loading of the log adds REMOVED to each alert and copies "sent" from the event before: REMOVED was sent last."""
     rule = alert("a", "calc: $value", "every: 5s", "warn: $this > (($status >= $WARNING) ? (50) : (80))")

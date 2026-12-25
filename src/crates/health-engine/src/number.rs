@@ -169,7 +169,7 @@ fn exponent_length(text: &[u8], letter: u8) -> usize {
 }
 
 /// Prints a finite number as `print_netdata_double()` does: up to 7 digits after the point, and an exponent for numbers
-/// that do not fit in 64 bits.
+/// above `u64::MAX / 10`.
 pub(crate) fn print(out: &mut Vec<u8>, mut number: f64) {
     debug_assert!(number.is_finite());
 

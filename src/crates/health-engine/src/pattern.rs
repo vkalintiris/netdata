@@ -1,0 +1,210 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Lists of names with `*` and `!`, as `simple_pattern.c` reads them, and conditions on labels made of them.
+
+use crate::text::is_space;
+
+/// Words, the first that fits decides; one that begins with `!` says no. Without any word there is no condition.
+#[derive(Debug, Clone, Default)]
+pub struct Pattern(Vec<Word>);
+
+#[derive(Debug, Clone)]
+struct Word {
+    negative: bool,
+    parts: Vec<Part>,
+}
+
+/// What is found one after the other in a name. `Whole` and `End` are the last of their word.
+#[derive(Debug, Clone)]
+enum Part {
+    Whole(Vec<u8>),
+    Start(Vec<u8>),
+    Middle(Vec<u8>),
+    End(Vec<u8>),
+}
+
+/// C does not look further in a word with more `*`.
+const MOST_PARTS: usize = 1000;
+
+impl Pattern {
+    pub fn new(list: &[u8]) -> Self {
+        let mut words = Vec::new();
+        let mut rest = list;
+        loop {
+            rest = &rest[rest.iter().take_while(|c| is_space(**c)).count()..];
+            let negative = rest.first() == Some(&b'!');
+            rest = &rest[usize::from(negative)..];
+            if rest.is_empty() {
+                return Self(words);
+            }
+
+            let mut word = Vec::new();
+            let mut escaped = false;
+            while let Some((c, after)) = rest.split_first() {
+                rest = after;
+                if *c == b'\\' && !escaped {
+                    escaped = true;
+                } else if is_space(*c) && !escaped {
+                    break;
+                } else {
+                    word.push(*c);
+                    escaped = false;
+                }
+            }
+            if !word.is_empty() {
+                words.push(Word {
+                    negative,
+                    parts: parts(&word),
+                });
+            }
+        }
+    }
+
+    /// `None` if no word fits.
+    fn find(&self, name: &[u8]) -> Option<bool> {
+        if name.is_empty() {
+            return None;
+        }
+        let word = self.0.iter().find(|word| fits(&word.parts, name))?;
+        Some(!word.negative)
+    }
+
+    pub fn accepts(&self, name: &[u8]) -> bool {
+        self.0.is_empty() || self.find(name) == Some(true)
+    }
+}
+
+/// Only the first and the last `*` of several in a row count, the others are characters of the name.
+fn parts(mut word: &[u8]) -> Vec<Part> {
+    let mut parts = Vec::new();
+    while parts.len() < MOST_PARTS {
+        let stars = word.iter().take_while(|c| **c == b'*').count();
+        let next = word[stars..].iter().position(|c| *c == b'*');
+        let end = match next {
+            Some(next) if stars + next + 1 < word.len() => stars + next,
+            _ => word.len(),
+        };
+        let has_more = end < word.len();
+        let text = &word[..if has_more { end + 1 } else { end }];
+
+        let (part, characters): (fn(Vec<u8>) -> Part, _) = match text {
+            [b'*', inner @ .., b'*'] => (Part::Middle, inner),
+            [b'*', inner @ ..] => (Part::End, inner),
+            [inner @ .., b'*'] => (Part::Start, inner),
+            _ => (Part::Whole, text),
+        };
+        parts.push(if characters.is_empty() {
+            Part::Middle(Vec::new())
+        } else {
+            part(characters.to_vec())
+        });
+
+        if !has_more {
+            break;
+        }
+        word = &word[end..];
+    }
+    parts
+}
+
+fn fits(parts: &[Part], mut name: &[u8]) -> bool {
+    for part in parts {
+        match part {
+            Part::Whole(text) => return name == text,
+            Part::End(text) => return name.ends_with(text),
+            Part::Middle(text) if text.is_empty() => return true,
+            Part::Middle(text) => {
+                let Some(at) = name.windows(text.len()).position(|part| part == text) else {
+                    return false;
+                };
+                name = &name[at + text.len()..];
+            }
+            Part::Start(text) => {
+                let Some(rest) = name.strip_prefix(&text[..]) else {
+                    return false;
+                };
+                name = rest;
+            }
+        }
+    }
+    true
+}
+
+pub type Label = (Vec<u8>, Vec<u8>);
+
+/// `host labels` or `chart labels` of a rule: for each name, one of its values has to fit.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct LabelPattern(Vec<(Vec<u8>, Vec<Pattern>)>);
+
+impl LabelPattern {
+    /// A word without `=` is one more value of the name before it.
+    pub(crate) fn new(text: &[u8]) -> Self {
+        let text = without_space_around_equal(text);
+        let mut names: Vec<(Vec<u8>, Vec<Pattern>)> = Vec::new();
+        let mut name = Vec::new();
+        let mut words = text.split(|c| *c == b' ').peekable();
+        while let Some(word) = words.next() {
+            let mut value = word;
+            while let Some(equal) = value.iter().position(|c| *c == b'=') {
+                name = value[..equal].to_vec();
+                value = &value[equal + 1..];
+            }
+            if value.is_empty() && words.peek().is_none() {
+                break;
+            }
+
+            let (not, value) = match value.strip_prefix(b"!") {
+                Some(value) => (&b"!"[..], value),
+                None => (&b""[..], value),
+            };
+            // the space matters after a `\`: C reads each word with one
+            let pattern = Pattern::new(&[not, &name, b"=", value, b" "].concat());
+            if pattern.0.is_empty() {
+                continue;
+            }
+            match names.iter_mut().find(|(other, _)| *other == name) {
+                Some((_, patterns)) => patterns.push(pattern),
+                None => names.push((name.clone(), vec![pattern])),
+            }
+        }
+        Self(names)
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(crate) fn accepts(&self, labels: &[Label]) -> bool {
+        self.0.iter().all(|(_, patterns)| {
+            let found = patterns.iter().find_map(|pattern| {
+                let mut both = labels
+                    .iter()
+                    .map(|(name, value)| [name, &b"="[..], value].concat());
+                both.find_map(|label| pattern.find(&label))
+            });
+            found == Some(true)
+        })
+    }
+}
+
+fn without_space_around_equal(text: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((c, after)) = rest.split_first() {
+        rest = after;
+        if *c != b'=' {
+            out.push(*c);
+            continue;
+        }
+        if out.last() == Some(&b' ') {
+            out.pop();
+        }
+        out.push(b'=');
+        rest = rest.strip_prefix(b" ").unwrap_or(rest);
+        // C copies what follows without a look at it
+        if let Some((c, after)) = rest.split_first() {
+            out.push(*c);
+            rest = after;
+        }
+    }
+    out
+}

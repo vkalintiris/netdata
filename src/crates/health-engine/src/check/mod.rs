@@ -1,12 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Runs the Rust code on what the C engine has read, as recorded in a trace of `-W health-trace`, and compares the answers.
 
-use std::fmt::Write as _;
+mod replay;
 
-use serde_json::Value;
+use std::fmt::Write as _;
+use std::fs::File;
+use std::io::{self, BufRead as _, BufReader};
+use std::path::Path;
+
+use serde_json::{Value, json};
 
 use crate::expression::{Expression, Workspace};
 use crate::rule::{Repeat, Rule, read_file};
+use replay::Replay;
 
 /// What a trace has shown.
 #[derive(Debug, Default)]
@@ -16,23 +22,24 @@ pub struct Report {
     pub differences: Vec<String>,
 }
 
-/// Panics if the trace is not one: it is written by our own driver.
-pub fn check(trace: &str) -> Report {
-    let records: Vec<Value> = trace
-        .lines()
-        .map(|record| serde_json::from_str(record).expect("a line of a trace is JSON"))
-        .collect();
+/// Reads the trace as it goes, for one of all stock alerts has millions of records. Panics if it is not a trace: it is
+/// written by our own driver.
+pub fn check(trace: &Path) -> io::Result<Report> {
     // They do not change in a run, and are written after the first files.
-    let settings = records.iter().find(|record| record["r"] == "settings");
+    let settings = records(trace)?
+        .find(|record| record["r"] == "settings")
+        .expect("settings");
 
     let mut report = Report::default();
     let mut file = None;
-    for (line, record) in records.iter().enumerate() {
+    let mut replay = Replay::new(settings.clone());
+    let mut is_same = true;
+    for (line, record) in records(trace)?.enumerate() {
         let line = line + 1;
         match record["r"].as_str().expect("the kind of a record") {
             "expression" => {
                 report.compared += 1;
-                for (key, ours) in expression(record) {
+                for (key, ours) in expression(&record) {
                     let c = record.get(key).unwrap_or(&Value::Null);
                     if !same(c, &ours) {
                         report.differences.push(format!(
@@ -43,40 +50,52 @@ pub fn check(trace: &str) -> Report {
                 }
             }
             "file" => {
-                if let Some(file) = file.replace(File::read(record, settings)) {
+                let contents = AlertFile::read(&record, &settings);
+                replay.add_rules(contents.rules.as_slice());
+                if let Some(file) = file.replace(contents) {
                     file.finish(&mut report);
                 }
             }
             "problem" | "rejected" | "config" => file
                 .as_mut()
                 .expect("a rule comes from a file")
-                .compare(line, record, &mut report),
-            _ => {}
+                .compare(line, &record, &mut report),
+            _ => is_same = is_same && replay.play(line, record),
         }
     }
     if let Some(file) = file {
         file.finish(&mut report);
     }
-    report
+    let replayed = replay.into_report();
+    report.compared += replayed.compared;
+    report.differences.extend(replayed.differences);
+    Ok(report)
+}
+
+fn records(trace: &Path) -> io::Result<impl Iterator<Item = Value>> {
+    let lines = BufReader::new(File::open(trace)?).lines();
+    Ok(lines.map(|line| {
+        let line = line.expect("a trace is a text");
+        serde_json::from_str(&line).expect("a line of a trace is JSON")
+    }))
 }
 
 /// What Rust has read from an alert file, and C has not reported yet.
-struct File {
+struct AlertFile {
     name: String,
     problems: std::vec::IntoIter<Vec<u8>>,
     rules: std::vec::IntoIter<Rule>,
 }
 
-impl File {
-    fn read(record: &Value, settings: Option<&Value>) -> Self {
+impl AlertFile {
+    fn read(record: &Value, settings: &Value) -> Self {
         let name = record["name"].as_str().expect("the name of a file");
         let text = record["text"].as_str().expect("the text of a file");
         let seconds = |key: &str| {
-            let seconds = settings.and_then(|settings| settings[key].as_u64());
-            seconds.map_or(0, |seconds| u32::try_from(seconds).expect("a setting"))
+            let seconds = settings[key].as_u64().expect("a setting");
+            u32::try_from(seconds).expect("a setting")
         };
         let repeat = Repeat {
-            custom: false,
             warning: seconds("repeat_warning"),
             critical: seconds("repeat_critical"),
         };
@@ -90,34 +109,43 @@ impl File {
 
     fn compare(&mut self, line: usize, record: &Value, report: &mut Report) {
         report.compared += 1;
-        let c = |key: &str| bytes(record[key].as_str().unwrap_or_default());
-        let (c, ours) = if record["r"] == "problem" {
-            (vec![c("text")], self.problems.next().map(|text| vec![text]))
+        let ours = if record["r"] == "problem" {
+            self.problems
+                .next()
+                .map(|problem| json!({"text": text(&problem)}))
         } else {
-            let number = record["line"].to_string().into_bytes();
-            let ours = self.rules.next().map(|rule| {
-                let line = rule.line.to_string().into_bytes();
-                match rule.validate() {
-                    Ok(()) => vec![line, uuid(rule.hash()), rule.json()],
-                    Err(why) => vec![line, rule.name, why.into()],
-                }
-            });
-            let keys = if record["r"] == "config" {
-                ["hash", "text"]
-            } else {
-                ["name", "why"]
-            };
-            (vec![number, c(keys[0]), c(keys[1])], ours)
+            self.rules.next().map(|rule| match rule.validate() {
+                Ok(()) => json!({
+                    "r": "config",
+                    "line": rule.line,
+                    "hash": text(&uuid(rule.hash())),
+                    "text": text(&rule.json()),
+                    "options": rule.lookup.options.0,
+                    "operand": double(rule.lookup.operand),
+                    "multiplier": rule.delay.multiplier,
+                }),
+                Err(why) => json!({
+                    "r": "rejected",
+                    "line": rule.line,
+                    "name": text(&rule.name),
+                    "why": why,
+                }),
+            })
         };
 
-        if ours.as_ref() != Some(&c) {
-            let show = |texts: &[Vec<u8>]| String::from_utf8_lossy(&texts.join(&b' ')).into_owned();
-            report.differences.push(format!(
-                "line {line}: {}:\n     C {}\n  Rust {}",
-                self.name,
-                show(&c),
-                ours.map_or("nothing".into(), |ours| show(&ours))
-            ));
+        let Some(ours) = ours else {
+            report
+                .differences
+                .push(format!("line {line}: {}: only in C: {record}", self.name));
+            return;
+        };
+        for (key, ours) in ours.as_object().expect("an object") {
+            if !same(&record[key], ours) {
+                report.differences.push(format!(
+                    "line {line}: {}: {key}:\n     C {}\n  Rust {ours}",
+                    self.name, record[key]
+                ));
+            }
         }
     }
 
@@ -138,7 +166,8 @@ impl File {
     }
 }
 
-/// The driver writes a byte B that is no UTF-8 as the character U+F700 + B.
+/// The driver writes a byte B that is no UTF-8 as the character U+F700 + B, and so each byte of the characters U+F780 to
+/// U+F7FF.
 fn bytes(text: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(text.len());
     for c in text.chars() {
@@ -161,10 +190,22 @@ fn uuid(bytes: [u8; 16]) -> Vec<u8> {
     text.into_bytes()
 }
 
-/// Numbers are the same if their bits are.
+/// A text for [`same`], whatever its bytes are.
+fn text(bytes: &[u8]) -> Value {
+    let character = |byte: &u8| match byte {
+        0..0x80 => char::from(*byte),
+        _ => char::from_u32(0xf700 + u32::from(*byte)).expect("a character"),
+    };
+    bytes.iter().map(character).collect::<String>().into()
+}
+
+/// Numbers are the same if their bits are, texts if their bytes are.
 fn same(a: &Value, b: &Value) -> bool {
-    match (a.as_f64(), b.as_f64()) {
-        (Some(a), Some(b)) => a.to_bits() == b.to_bits(),
+    match (a, b) {
+        (Value::Number(a), Value::Number(b)) => {
+            a.as_f64().map(f64::to_bits) == b.as_f64().map(f64::to_bits)
+        }
+        (Value::String(a), Value::String(b)) => bytes(a) == bytes(b),
         _ => a == b,
     }
 }
@@ -178,13 +219,20 @@ fn number(value: &Value) -> f64 {
     }
 }
 
-fn text(bytes: &[u8]) -> Value {
-    String::from_utf8_lossy(bytes).into()
+/// The inverse of [`number`].
+fn double(number: f64) -> Value {
+    if number.is_nan() {
+        "nan".into()
+    } else if number.is_infinite() {
+        if number > 0.0 { "inf" } else { "-inf" }.into()
+    } else {
+        number.into()
+    }
 }
 
 fn expression(record: &Value) -> Vec<(&'static str, Value)> {
-    let source = record["text"].as_str().expect("the text of an expression");
-    let mut expression = match Expression::parse(source.as_bytes()) {
+    let source = bytes(record["text"].as_str().expect("the text of an expression"));
+    let mut expression = match Expression::parse(&source) {
         Ok(expression) => expression,
         Err(error) => return vec![("at", error.at.into()), ("printed", Value::Null)],
     };
@@ -204,7 +252,7 @@ fn expression(record: &Value) -> Vec<(&'static str, Value)> {
         ("at", Value::Null),
         ("source", text(expression.source())),
         ("printed", text(expression.printed())),
-        ("v", result.map_or(Value::Null, Value::from)),
+        ("v", result.map_or(Value::Null, double)),
         ("log", text(workspace.log())),
     ]
 }
@@ -220,7 +268,7 @@ mod tests {
         let mut compared = 0;
         for directory in std::fs::read_dir(scenarios).unwrap() {
             let trace = directory.unwrap().path().join("trace.jsonl");
-            let report = super::check(&std::fs::read_to_string(&trace).unwrap());
+            let report = super::check(&trace).unwrap();
             assert!(
                 report.differences.is_empty(),
                 "{}: {:#?}",
