@@ -4,9 +4,9 @@ use super::{
 };
 use chrono::Utc;
 use etherparse::{SlicedPacket, TransportSlice};
-use journal_sdk_core::file::{JournalState, Mmap};
-use journal_sdk_core::repository::File as RepoFile;
-use journal_sdk_core::{Direction, JournalFile, JournalReader, Location};
+use journal_core::file::{JournalState, Mmap};
+use journal_core::repository::File as RepoFile;
+use journal_core::{Direction, JournalFile, JournalReader, Location};
 use netdata_plugin_rt::ProgressState;
 use pcap_file::pcap::PcapReader;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -1185,7 +1185,7 @@ fn write_raw_flows(
     head_seqnum: u64,
     flows: &[(u64, u8)],
 ) {
-    use journal_sdk_core::{JournalFileOptions, JournalWriter};
+    use journal_core::{JournalFileOptions, JournalWriter};
 
     let head_realtime = flows.first().expect("at least one flow").0;
     let machine_dir = cfg

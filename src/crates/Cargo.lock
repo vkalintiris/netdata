@@ -2522,6 +2522,12 @@ dependencies = [
  "jaq-core",
  "jaq-json",
  "jaq-std",
+ "journal-common",
+ "journal-core",
+ "journal-host",
+ "journal-index",
+ "journal-log-writer",
+ "journal-registry",
  "libc",
  "lru 0.19.0",
  "maxminddb",
@@ -2549,12 +2555,6 @@ dependencies = [
  "serde_yaml",
  "sflow-parser",
  "socket2",
- "systemd-journal-sdk-common",
- "systemd-journal-sdk-core",
- "systemd-journal-sdk-host",
- "systemd-journal-sdk-index",
- "systemd-journal-sdk-log-writer",
- "systemd-journal-sdk-registry",
  "tempfile",
  "thiserror 2.0.20",
  "tokio",
@@ -4742,108 +4742,6 @@ checksum = "8e1d1b10ced5ca923a1fcb8d03e96b8d3268065d724548c0211415ff6ac6bac4"
 dependencies = [
  "core-foundation-sys",
  "libc",
-]
-
-[[package]]
-name = "systemd-journal-sdk-common"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "736a54910ca932bd7c9830d1e6921823818e1ec1a30d6be1434788c978106132"
-dependencies = [
- "libc",
- "rustc-hash",
- "serde",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "systemd-journal-sdk-core"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "496450238e436ab3f1b258bc5dab2ff020bb18bc5fda76da87aa6d6fd6c5cd44"
-dependencies = [
- "hmac",
- "libc",
- "lz4_flex 0.14.0",
- "lzma-rust2",
- "memmap2",
- "num-bigint 0.5.1",
- "rustc-hash",
- "ruzstd",
- "serde",
- "serde_json",
- "sha2",
- "siphasher",
- "static_assertions",
- "systemd-journal-sdk-common",
- "systemd-journal-sdk-registry",
- "thiserror 2.0.20",
- "tracing",
- "uuid",
- "windows-sys 0.61.2",
- "zerocopy 0.9.0-alpha.0",
- "zstd",
-]
-
-[[package]]
-name = "systemd-journal-sdk-host"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3b476843c0ce1847d40bc1c5c7e4999d79c7015a0b28df27572f999e1c4b79e2"
-dependencies = [
- "libc",
- "systemd-journal-sdk-common",
- "uuid",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "systemd-journal-sdk-index"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "192d6ac41a227756baf64003e478afa57e77aef69da375b34c389986312eb04f"
-dependencies = [
- "regex",
- "roaring 0.11.5",
- "serde",
- "static_assertions",
- "systemd-journal-sdk-common",
- "systemd-journal-sdk-core",
- "systemd-journal-sdk-registry",
- "thiserror 2.0.20",
- "tracing",
-]
-
-[[package]]
-name = "systemd-journal-sdk-log-writer"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6667c63ed21fd46f63d3812427f34eea45c3d49802ed010acf873c07ccbf1a14"
-dependencies = [
- "itoa",
- "systemd-journal-sdk-common",
- "systemd-journal-sdk-core",
- "systemd-journal-sdk-registry",
- "thiserror 2.0.20",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "systemd-journal-sdk-registry"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "207172dffa4955d80f414f7fa6a704d84e6e500ed746f8001286e6f835eb3e4a"
-dependencies = [
- "notify",
- "parking_lot",
- "serde",
- "systemd-journal-sdk-common",
- "thiserror 2.0.20",
- "tokio",
- "tracing",
- "uuid",
- "walkdir",
 ]
 
 [[package]]

@@ -98,8 +98,8 @@ from a facet reconciliation rejection. Compare scan timestamps with both the
 plugin and Agent logs, including the configured systemd journal namespace,
 before rotation removes the failure window.
 
-Journal lifecycle behavior comes from the published `systemd-journal-sdk-*`
-dependencies in `Cargo.toml`, not the similarly named in-tree journal crates.
+Journal lifecycle behavior comes from the `journal-*` crates in this workspace,
+mainly `src/crates/journal-log-writer`.
 
 ## Configuration
 

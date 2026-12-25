@@ -37,7 +37,7 @@ pub(crate) fn sidecar_path(journal_path: &Path, field: &str) -> PathBuf {
     PathBuf::from(path)
 }
 
-pub(super) fn journal_sidecar_bytes(journal_path: &Path) -> journal_sdk_log_writer::Result<u64> {
+pub(super) fn journal_sidecar_bytes(journal_path: &Path) -> journal_log_writer::Result<u64> {
     let mut total = 0_u64;
 
     for spec in FACET_FIELD_SPECS.iter().filter(|spec| spec.uses_sidecar) {
@@ -47,7 +47,7 @@ pub(super) fn journal_sidecar_bytes(journal_path: &Path) -> journal_sdk_log_writ
                 total = total.saturating_add(metadata.len());
             }
             Ok(_) => {
-                return Err(journal_sdk_log_writer::WriterError::InvalidPath(format!(
+                return Err(journal_log_writer::WriterError::InvalidPath(format!(
                     "facet sidecar is not a regular file: {}",
                     path.display()
                 )));
@@ -224,7 +224,7 @@ mod tests {
             .expect_err("directory at exact sidecar path must fail");
         assert!(matches!(
             error,
-            journal_sdk_log_writer::WriterError::InvalidPath(_)
+            journal_log_writer::WriterError::InvalidPath(_)
         ));
         fs::remove_dir(&path).expect("remove exact sidecar directory");
 
@@ -239,7 +239,7 @@ mod tests {
                 .expect_err("symlink at exact sidecar path must fail");
             assert!(matches!(
                 error,
-                journal_sdk_log_writer::WriterError::InvalidPath(_)
+                journal_log_writer::WriterError::InvalidPath(_)
             ));
         }
     }

@@ -15,12 +15,12 @@ use crate::tiering::{
     MATERIALIZED_TIERS, OpenTierState, TierAccumulator, TierFlowIndexStore, TierKind,
 };
 use anyhow::{Context, Result, anyhow};
-use journal_sdk_host::LocalJournalProvider;
-use journal_sdk_index::Seconds;
-use journal_sdk_log_writer::{
+use journal_host::LocalJournalProvider;
+use journal_index::Seconds;
+use journal_log_writer::{
     Compression, Config, EntryTimestamps, Log, RetentionPolicy, RotationPolicy,
 };
-use journal_sdk_registry::{Monitor, Origin, Registry, Source};
+use journal_registry::{Monitor, Origin, Registry, Source};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Read;

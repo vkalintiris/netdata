@@ -15,8 +15,8 @@ use crate::query::{
 };
 use anyhow::{Context, Result, bail};
 use ipnet::IpNet;
-use journal_sdk_core::file::JournalFileMap;
-use journal_sdk_registry::FileInfo;
+use journal_core::file::JournalFileMap;
+use journal_registry::FileInfo;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -154,8 +154,8 @@ pub(crate) struct FacetRuntime {
     persistence: FacetPersistence,
 }
 
-impl journal_sdk_log_writer::LogArtifactSizer for FacetRuntime {
-    fn journal_artifact_size(&self, journal_path: &Path) -> journal_sdk_log_writer::Result<u64> {
+impl journal_log_writer::LogArtifactSizer for FacetRuntime {
+    fn journal_artifact_size(&self, journal_path: &Path) -> journal_log_writer::Result<u64> {
         sidecar::journal_sidecar_bytes(journal_path)
     }
 }
@@ -1761,10 +1761,10 @@ mod tests {
     use super::*;
     use crate::flow::{FlowDirection, FlowFields};
     use allocative::size_of_unique_allocated_data;
-    use journal_sdk_core::file::{JournalState, Mmap};
-    use journal_sdk_core::repository::File as JournalRepositoryFile;
-    use journal_sdk_core::{JournalFile, JournalFileOptions, JournalWriter};
-    use journal_sdk_registry::TimeRange;
+    use journal_core::file::{JournalState, Mmap};
+    use journal_core::repository::File as JournalRepositoryFile;
+    use journal_core::{JournalFile, JournalFileOptions, JournalWriter};
+    use journal_registry::TimeRange;
     use std::cell::Cell;
     use std::sync::Arc;
     use std::sync::MutexGuard;
@@ -1854,7 +1854,7 @@ mod tests {
         drop(journal_file);
 
         FileInfo {
-            file: journal_sdk_registry::repository::File::from_path(&path)
+            file: journal_registry::repository::File::from_path(&path)
                 .expect("parse archived registry path"),
             time_range: TimeRange::Unknown,
         }
@@ -1912,7 +1912,7 @@ mod tests {
         drop(journal_file);
 
         FileInfo {
-            file: journal_sdk_registry::repository::File::from_path(&path)
+            file: journal_registry::repository::File::from_path(&path)
                 .expect("parse archived registry path"),
             time_range: TimeRange::Unknown,
         }
@@ -2208,8 +2208,8 @@ mod tests {
                 .unwrap();
             runtime.observe_active_path_created(&active_path).unwrap();
             let inventory = [FileInfo {
-                file: journal_sdk_registry::repository::File::from_path(&other_path).unwrap(),
-                time_range: journal_sdk_registry::TimeRange::Unknown,
+                file: journal_registry::repository::File::from_path(&other_path).unwrap(),
+                time_range: journal_registry::TimeRange::Unknown,
             }];
             let plan = runtime.build_reconcile_plan(&inventory);
             assert!(plan.rebuild_archived);
@@ -2310,7 +2310,7 @@ mod tests {
             .observe_active_path_created(&active_path)
             .expect("observe writer active path");
         let file_info = FileInfo {
-            file: journal_sdk_registry::repository::File::from_path(&active_path)
+            file: journal_registry::repository::File::from_path(&active_path)
                 .expect("parse non-strict writer path"),
             time_range: TimeRange::Unknown,
         };

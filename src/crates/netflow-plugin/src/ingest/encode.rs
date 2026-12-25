@@ -31,9 +31,9 @@ impl JournalEncodeBuffer {
     pub(super) fn encode_record_and_write(
         &mut self,
         record: &crate::flow::FlowRecord,
-        journal: &mut journal_sdk_log_writer::Log,
-        timestamps: journal_sdk_log_writer::EntryTimestamps,
-    ) -> journal_sdk_log_writer::Result<()> {
+        journal: &mut journal_log_writer::Log,
+        timestamps: journal_log_writer::EntryTimestamps,
+    ) -> journal_log_writer::Result<()> {
         record.encode_to_journal_buf(&mut self.data, &mut self.refs, &mut self.value_starts);
         debug_assert_eq!(self.refs.len(), self.value_starts.len());
         self.debug_assert_unique_payloads();
@@ -42,10 +42,10 @@ impl JournalEncodeBuffer {
         // writer pre-split key/value slices rather than making it rescan
         // every `KEY=value` payload for its `=` separator.
         let mut fields =
-            [journal_sdk_log_writer::StructuredField::new(&[], &[]); MAX_CANONICAL_JOURNAL_FIELDS];
+            [journal_log_writer::StructuredField::new(&[], &[]); MAX_CANONICAL_JOURNAL_FIELDS];
         let n = self.refs.len();
         if n > fields.len() {
-            return Err(journal_sdk_log_writer::WriterError::Serialization(format!(
+            return Err(journal_log_writer::WriterError::Serialization(format!(
                 "canonical journal encoder emitted {n} fields, schema capacity is {}",
                 fields.len()
             )));
@@ -57,7 +57,7 @@ impl JournalEncodeBuffer {
         {
             debug_assert!(range.start < *value_start);
             debug_assert!(*value_start <= range.end);
-            fields[i] = journal_sdk_log_writer::StructuredField::new(
+            fields[i] = journal_log_writer::StructuredField::new(
                 &self.data[range.start..(*value_start - 1)],
                 &self.data[*value_start..range.end],
             );
@@ -65,7 +65,7 @@ impl JournalEncodeBuffer {
         journal.write_fields_with_options(
             &fields[..n],
             timestamps,
-            journal_sdk_log_writer::EntryWriteOptions::default().trusted_unique_payloads(true),
+            journal_log_writer::EntryWriteOptions::default().trusted_unique_payloads(true),
         )
     }
 
@@ -118,9 +118,9 @@ impl JournalEncodeBuffer {
 
     pub(crate) fn write_encoded(
         &self,
-        journal: &mut journal_sdk_log_writer::Log,
-        timestamps: journal_sdk_log_writer::EntryTimestamps,
-    ) -> journal_sdk_log_writer::Result<()> {
+        journal: &mut journal_log_writer::Log,
+        timestamps: journal_log_writer::EntryTimestamps,
+    ) -> journal_log_writer::Result<()> {
         // Tier rows emit at most 56 fields today (54 rollup dimensions plus
         // BYTES and PACKETS); the 96 slots leave slack for schema growth, and
         // rows beyond 96 fields are silently truncated by the `min` below.
@@ -174,13 +174,13 @@ impl JournalEncodeBuffer {
 mod tests {
     use super::{JournalEncodeBuffer, MAX_CANONICAL_JOURNAL_FIELDS};
     use crate::flow::{CANONICAL_FLOW_DEFAULTS, FlowFields, FlowRecord};
-    use journal_sdk_core::file::Mmap;
-    use journal_sdk_core::repository::File as JournalRepositoryFile;
-    use journal_sdk_core::{Direction, JournalFile, JournalReader, Location};
-    use journal_sdk_log_writer::{
+    use journal_core::file::Mmap;
+    use journal_core::repository::File as JournalRepositoryFile;
+    use journal_core::{Direction, JournalFile, JournalReader, Location};
+    use journal_log_writer::{
         Compression, Config, EntryTimestamps, Log, RetentionPolicy, RotationPolicy,
     };
-    use journal_sdk_registry::{Origin, Source};
+    use journal_registry::{Origin, Source};
     use std::collections::BTreeSet;
     use std::num::NonZeroU64;
     use std::path::PathBuf;

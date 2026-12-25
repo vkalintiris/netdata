@@ -186,7 +186,7 @@ impl TierHandoffShared {
 }
 
 /// Everything a tier commit worker owns. Constructed on the main thread
-/// (the SDK `Log` is `Send`) and moved into the worker.
+/// (`Log` is `Send`) and moved into the worker.
 pub(super) struct TierWorker {
     pub(super) tier: TierKind,
     pub(super) index: usize,
@@ -583,14 +583,14 @@ mod tests {
     }
     use std::time::{Duration, Instant};
 
-    /// Compile-time gate for the whole worker-ownership design: the SDK's
+    /// Compile-time gate for the whole worker-ownership design: the
     /// `Log` must be movable into a thread. (`Log` is `!Sync`, which exclusive
-    /// per-worker ownership satisfies.) If an SDK upgrade ever regresses this,
+    /// per-worker ownership satisfies.) If a journal crate change ever regresses this,
     /// the failure surfaces here, not in a worker spawn at runtime.
     #[test]
     fn journal_log_is_send() {
         fn assert_send<T: Send>() {}
-        assert_send::<journal_sdk_log_writer::Log>();
+        assert_send::<journal_log_writer::Log>();
     }
 
     /// Age semantics of the tick mirror: a never-claimed slot reports 0 (not
