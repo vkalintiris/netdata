@@ -86,15 +86,25 @@ fn log_sets_aside_active_file_it_cannot_extend() {
                 ))
             };
             write_online_test_journal(&path, machine_id, boot_id, seqnum_id, head_realtime);
+            if strict {
+                // Closed, so only the damage can make the writer refuse it.
+                patch(&path, 16, &[JournalState::Offline as u8]);
+            }
             mutate(&path);
 
             let mut log =
                 Log::new(dir.path(), test_config().with_strict_systemd_naming(strict)).unwrap();
+            // With an archive name, a file that readers can open stays where it is.
+            let kept = !strict && name != "header-size-280";
+            assert_eq!(path.exists(), kept, "{name}, strict={strict}");
             assert_eq!(
                 disposed_journal_paths(&journal_dir).len(),
-                1,
+                usize::from(!kept),
                 "{name}, strict={strict}"
             );
+            if kept {
+                assert_eq!(fs::read(&path).unwrap()[16], JournalState::Archived as u8);
+            }
             // An out-of-range tail is not a clock floor for the new file. A fresh
             // Rust chain floors realtime at the current time.
             let realtime = Microseconds::now().get() + 10_000_000;

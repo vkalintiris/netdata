@@ -89,6 +89,8 @@ pub enum LogLifecycleReason {
     EagerOpen,
     Rotation,
     Retention,
+    /// An earlier process did not close the file.
+    Recovery,
 }
 
 #[derive(Debug, Clone)]
@@ -97,7 +99,8 @@ pub enum LogLifecycleEvent {
         active: repository::File,
         reason: LogLifecycleReason,
     },
-    /// Reports a file finalized without a successor. If rotation retries
+    /// Reports a file finalized without a successor, or closed at startup
+    /// because an earlier process did not close it. If rotation retries
     /// creation, Archived precedes retention and a successful retry reports
     /// Created with the rotation reason.
     Archived {
@@ -397,6 +400,12 @@ impl Log {
             boot_id_field: format!("_BOOT_ID={}", startup.boot_id.as_simple()).into_bytes(),
             source_realtime_field: Vec::with_capacity(SOURCE_REALTIME_PREFIX.len() + 20),
         };
+        for archived in startup.crashed_files {
+            log.emit_lifecycle_event(&LogLifecycleEvent::Archived {
+                archived,
+                reason: LogLifecycleReason::Recovery,
+            });
+        }
         if log.config.open_mode == LogOpenMode::Eager && log.active_file.is_none() {
             let realtime = log.peek_entry_realtime(&EntryTimestamps::default());
             log.rotate(realtime, LogLifecycleReason::EagerOpen)?;

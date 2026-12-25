@@ -75,14 +75,6 @@ impl IngestService {
             Arc::clone(&lifecycle_observer),
             Arc::clone(&artifact_sizer),
         )?;
-        Self::register_open_active_journal(&facet_runtime, &raw_journal)?;
-        for writer in [
-            &tier_writers.minute_1,
-            &tier_writers.minute_5,
-            &tier_writers.hour_1,
-        ] {
-            Self::register_open_active_journal(&facet_runtime, writer)?;
-        }
         let tier_accumulators = Self::build_tier_accumulators();
         let (decoders, routing_runtime, network_sources_runtime) = Self::build_decoder_stack(&cfg)?;
         let decoder_state_dir = cfg.journal.decoder_state_dir();
@@ -124,23 +116,6 @@ impl IngestService {
 
     pub(crate) fn network_sources_runtime(&self) -> Option<NetworkSourcesRuntime> {
         self.network_sources_runtime.clone()
-    }
-
-    fn register_open_active_journal(
-        facet_runtime: &crate::facet_runtime::FacetRuntime,
-        journal: &Log,
-    ) -> Result<()> {
-        let Some(active_file) = journal.active_file() else {
-            return Ok(());
-        };
-        facet_runtime
-            .observe_active_path_created(Path::new(active_file.path()))
-            .with_context(|| {
-                format!(
-                    "failed to register reopened active journal {}",
-                    active_file.path()
-                )
-            })
     }
 
     fn build_raw_journal(
@@ -386,79 +361,6 @@ mod tests {
         } else {
             config
         }
-    }
-
-    #[test]
-    fn reopened_non_strict_active_journal_is_registered_for_facets() {
-        let tmp = tempfile::tempdir().expect("create temp dir");
-        let machine_id = uuid::Uuid::from_bytes([1; 16]);
-        let boot_id = uuid::Uuid::from_bytes([2; 16]);
-        let config = || {
-            Config::new(
-                Origin {
-                    machine_id: Some(machine_id),
-                    namespace: None,
-                    source: Source::System,
-                },
-                RotationPolicy::default().with_size_of_journal_file(5_000_000),
-                RetentionPolicy::default(),
-            )
-            .with_boot_id(boot_id)
-            .with_compact(true)
-            .with_compression(Compression::None)
-            .with_live_publish_every_entries(0)
-        };
-
-        let active_path = {
-            let mut journal = Log::new(tmp.path(), config()).expect("create journal");
-            journal
-                .write_entry_with_timestamps(
-                    &[b"MESSAGE=test"],
-                    EntryTimestamps::default()
-                        .with_entry_realtime_usec(1_000_000)
-                        .with_entry_monotonic_usec(1),
-                )
-                .expect("write journal entry");
-            journal.sync().expect("sync journal");
-            journal
-                .active_file()
-                .expect("active journal")
-                .path()
-                .to_string()
-        };
-
-        // A clean drop archives the journal. Restore the Online state left by
-        // an unclean shutdown so startup exercises the reopen path.
-        // Write the header state byte directly: `open_for_append` refuses archived files.
-        let mut journal = std::fs::OpenOptions::new()
-            .write(true)
-            .open(&active_path)
-            .expect("open journal for state update");
-        std::io::Seek::seek(&mut journal, std::io::SeekFrom::Start(16))
-            .expect("seek to header state");
-        std::io::Write::write_all(
-            &mut journal,
-            &[journal_core::file::JournalState::Online as u8],
-        )
-        .expect("write journal state");
-        journal.sync_all().expect("persist journal state");
-        drop(journal);
-
-        let reopened = Log::new(tmp.path(), config()).expect("reopen journal");
-        assert_eq!(
-            reopened.active_file().expect("reopened active").path(),
-            active_path
-        );
-        let facet_runtime = crate::facet_runtime::FacetRuntime::new(tmp.path());
-        IngestService::register_open_active_journal(&facet_runtime, &reopened)
-            .expect("register reopened journal");
-
-        assert!(
-            facet_runtime
-                .build_reconcile_plan(&[])
-                .current_active_paths
-                .contains(&active_path)
-        );
     }
 
     #[test]

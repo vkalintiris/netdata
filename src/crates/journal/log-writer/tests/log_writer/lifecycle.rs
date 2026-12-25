@@ -147,3 +147,76 @@ fn test_lifecycle_observer_reports_missing_retention_deletions() {
         "files removed from chain/accounting must still be reported for retention follow-up"
     );
 }
+
+/// A kill can stop the writer between any two writes to the file. The numbers in the header then
+/// disagree with each other, or the next object is already linked but not yet counted.
+#[test]
+fn a_kill_inside_an_entry_does_not_stop_the_next_writer() {
+    type Patch = fn(&mut Vec<u8>);
+    let u64_at = |b: &[u8], at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
+    let cases: [(&str, Patch); 3] = [
+        ("healthy header", |_| {}),
+        ("objects not counted", |bytes| {
+            let objects = u64::from_le_bytes(bytes[144..152].try_into().unwrap());
+            bytes[208..216].copy_from_slice(&objects.to_le_bytes()); // n_data
+        }),
+        ("object after the last one", |bytes| {
+            let tail = u64::from_le_bytes(bytes[136..144].try_into().unwrap()) as usize;
+            let size = u64::from_le_bytes(bytes[tail + 8..tail + 16].try_into().unwrap());
+            let next = tail + (size as usize + 7) / 8 * 8;
+            bytes[next..next + 8].copy_from_slice(&[1, 0, 0, 0, 0, 0, 0, 0]);
+            bytes[next + 8..next + 16].copy_from_slice(&80u64.to_le_bytes());
+        }),
+    ];
+    for (name, patch) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = Log::new(dir.path(), test_config()).unwrap();
+        for _ in 0..3 {
+            write_test_entry(&mut log, &[b"MESSAGE=before"]).unwrap();
+        }
+        let crashed = log.active_path().unwrap().to_path_buf();
+        std::mem::forget(log);
+        let mut bytes = fs::read(&crashed).unwrap();
+        patch(&mut bytes);
+        fs::write(&crashed, &bytes).unwrap();
+
+        let observer = Arc::new(RecordingObserver::default());
+        let mut log =
+            Log::new_with_lifecycle_observer(dir.path(), test_config(), observer.clone()).unwrap();
+        let events = std::mem::take(&mut *observer.events.lock().unwrap());
+        assert!(
+            matches!(
+                &events[..],
+                [LogLifecycleEvent::Archived { archived, reason: LogLifecycleReason::Recovery }]
+                    if Path::new(archived.path()) == crashed
+            ),
+            "{name}: {events:?}"
+        );
+        write_test_entry(&mut log, &[b"MESSAGE=after"]).unwrap();
+        let active = log.active_path().unwrap().to_path_buf();
+        assert_ne!(active, crashed, "{name}");
+        log.close().unwrap();
+
+        bytes[16] = JournalState::Archived as u8;
+        assert_eq!(fs::read(&crashed).unwrap(), bytes, "{name}");
+        let first_seqnum = u64_at(&fs::read(&active).unwrap(), 168);
+        assert_eq!(first_seqnum, 4, "{name}");
+    }
+}
+
+#[test]
+fn two_writers_of_one_directory_do_not_write_to_one_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut first = Log::new(dir.path(), test_config()).unwrap();
+    write_test_entry(&mut first, &[b"MESSAGE=first"]).unwrap();
+    let mut second = Log::new(dir.path(), test_config()).unwrap();
+    write_test_entry(&mut second, &[b"MESSAGE=second"]).unwrap();
+    assert_ne!(first.active_path(), second.active_path());
+    write_test_entry(&mut first, &[b"MESSAGE=first"]).unwrap();
+    write_test_entry(&mut second, &[b"MESSAGE=second"]).unwrap();
+    first.close().unwrap();
+    second.close().unwrap();
+    for path in journal_file_paths(&dir) {
+        verify_journalctl_file(&path);
+    }
+}

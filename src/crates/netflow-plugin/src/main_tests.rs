@@ -101,7 +101,7 @@ async fn background_facet_work_waits_for_udp_listener_readiness() {
 }
 
 #[tokio::test]
-async fn startup_reconciles_reopened_online_journal_as_active_across_restarts() {
+async fn startup_indexes_the_journals_that_a_crash_left_open() {
     let (mut cfg, _tmp) = offline_journal_cfg();
     cfg.listener.sync_every_entries = 1;
     let raw_dir = cfg.journal.raw_tier_dir();
@@ -136,7 +136,7 @@ async fn startup_reconciles_reopened_online_journal_as_active_across_restarts() 
     set_journal_state(&active_path, JournalState::Online);
 
     // Production startup order: start watching, construct writers so they
-    // register reopened files, then reconcile from a fresh disk inventory.
+    // close crashed files, then reconcile from a fresh disk inventory.
     let second_runtime = Arc::new(crate::facet_runtime::FacetRuntime::new(
         &cfg.journal.base_dir(),
     ));
@@ -145,13 +145,14 @@ async fn startup_reconciles_reopened_online_journal_as_active_across_restarts() 
             .await
             .expect("create second query service");
     let mut second_ingest = offline_ingest_with_facet_runtime(&cfg, Arc::clone(&second_runtime));
-    assert_eq!(
+    assert!(
         second_runtime
             .build_reconcile_plan(&[])
-            .current_active_paths,
-        BTreeSet::from([active_path.to_string_lossy().into_owned()]),
-        "the first restart must reopen and register the original journal as the sole active path"
+            .current_active_paths
+            .is_empty(),
+        "a crashed journal must not become active again"
     );
+    assert_eq!(journal_state(&active_path), JournalState::Archived as u8);
     second_query
         .initialize_facets_before_ingest()
         .await
@@ -197,7 +198,11 @@ async fn startup_reconciles_reopened_online_journal_as_active_across_restarts() 
     drop(second_ingest);
     drop(second_query);
     drop(second_runtime);
-    set_journal_state(&active_path, JournalState::Online);
+    let journal_paths = journal_files(&raw_dir);
+    assert_eq!(journal_paths.len(), 2, "the second record has its own file");
+    for path in &journal_paths {
+        set_journal_state(path, JournalState::Online);
+    }
 
     let third_runtime = Arc::new(crate::facet_runtime::FacetRuntime::new(
         &cfg.journal.base_dir(),
@@ -207,11 +212,9 @@ async fn startup_reconciles_reopened_online_journal_as_active_across_restarts() 
             .await
             .expect("create third query service");
     let third_ingest = offline_ingest_with_facet_runtime(&cfg, Arc::clone(&third_runtime));
-    assert_eq!(
-        third_runtime.build_reconcile_plan(&[]).current_active_paths,
-        BTreeSet::from([active_path.to_string_lossy().into_owned()]),
-        "the second restart must reopen and register the original journal as the sole active path"
-    );
+    for path in &journal_paths {
+        assert_eq!(journal_state(path), JournalState::Archived as u8);
+    }
     third_query
         .initialize_facets_before_ingest()
         .await
@@ -1097,6 +1100,10 @@ fn offline_ingest_with_facet_runtime(
         facet_runtime,
     )
     .expect("create offline ingest service")
+}
+
+fn journal_state(path: &Path) -> u8 {
+    fs::read(path).expect("read journal")[16]
 }
 
 fn set_journal_state(path: &Path, state: JournalState) {

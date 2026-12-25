@@ -212,7 +212,13 @@ pub(super) fn open_existing_active_file(
     boot_id: uuid::Uuid,
     unsupported: UnsupportedActive,
 ) -> Result<Option<ActiveFile>> {
-    match ActiveFile::open(repository_file.clone(), boot_id) {
+    let opened = if chain::is_online_with_entries(&repository_file) {
+        // A crash left it open: see `close_crashed_files()`.
+        Err(JournalError::UnsupportedJournalFile.into())
+    } else {
+        ActiveFile::open(repository_file.clone(), boot_id)
+    };
+    match opened {
         Ok(opened) => {
             if opened.journal_file.journal_header_ref().n_entries == 0 {
                 match std::fs::remove_file(repository_file.path()) {
@@ -252,43 +258,36 @@ pub(super) fn initial_sequence_identity(
     Ok((boot_id, seqnum_id, current_seqnum))
 }
 
-pub(super) fn replace_strict_online_chain_file(
-    chain: &mut OwnedChain,
-    strict_systemd_naming: bool,
-    boot_id: uuid::Uuid,
-    sync_on_archive: bool,
-) -> Result<()> {
-    if !strict_systemd_naming {
-        return Ok(());
+/// Closes the chain files that a crash left online, and returns those it kept.
+///
+/// Like journald, the writer never appends to such a file: the crash can have interrupted an
+/// entry. Its header can then be out of step with its objects, and an append could overwrite
+/// objects that the interrupted entry already linked. Readers stop at the committed entries.
+fn close_crashed_files(chain: &mut OwnedChain, sync: bool) -> Result<Vec<repository::File>> {
+    let mut closed = Vec::new();
+    for (file, entries) in chain.online_chain_files()? {
+        if entries == 0 {
+            match std::fs::remove_file(file.path()) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err.into()),
+            }
+            chain.remove_tracked_file(&file);
+            continue;
+        }
+        match JournalFile::<journal_core::file::Mmap>::open(&file, 4096) {
+            Ok(_) => {
+                chain.mark_file_archived(&file, sync)?;
+                closed.push(file);
+            }
+            Err(JournalError::Io(err)) if err.kind() != std::io::ErrorKind::UnexpectedEof => {
+                return Err(JournalError::Io(err).into());
+            }
+            // Nothing can read it, so keep it out of the way of readers.
+            Err(_) => chain.dispose_replaceable_active_file(&file)?,
+        }
     }
-    let Some(repository_file) = chain.online_chain_file()? else {
-        return Ok(());
-    };
-    let Some(mut opened) = open_existing_active_file(
-        chain,
-        repository_file.clone(),
-        boot_id,
-        UnsupportedActive::Dispose,
-    )?
-    else {
-        return Ok(());
-    };
-
-    chain.update_file_size(&repository_file, opened.current_file_size());
-    opened.mark_archived();
-    super::sync_archive_journal_file(sync_on_archive, &mut opened.journal_file)?;
-    Ok(())
-}
-
-pub(super) fn existing_active_file_for_config(
-    chain: &mut OwnedChain,
-    strict_systemd_naming: bool,
-) -> Result<Option<repository::File>> {
-    if strict_systemd_naming {
-        Ok(chain.existing_active_file())
-    } else {
-        chain.online_chain_file()
-    }
+    Ok(closed)
 }
 
 pub(super) fn open_existing_active_for_config(
@@ -296,9 +295,9 @@ pub(super) fn open_existing_active_for_config(
     config: &Config,
     boot_id: uuid::Uuid,
 ) -> Result<Option<ActiveFile>> {
-    let Some(repository_file) =
-        existing_active_file_for_config(chain, config.strict_systemd_naming)?
-    else {
+    // Without strict names the active file has the name of an archive, and it is closed by now.
+    let active = chain.existing_active_file();
+    let Some(repository_file) = active.filter(|_| config.strict_systemd_naming) else {
         return Ok(None);
     };
     // Root inventory refuses disposed files, so root mode archives an
@@ -339,6 +338,7 @@ pub(super) fn initial_log_clock(chain: &OwnedChain, config: &Config) -> Result<R
 }
 
 pub(super) struct StartupActiveFile {
+    pub(super) crashed_files: Vec<repository::File>,
     pub(super) active_file: Option<ActiveFile>,
     pub(super) boot_id: uuid::Uuid,
     pub(super) seqnum_id: uuid::Uuid,
@@ -346,6 +346,7 @@ pub(super) struct StartupActiveFile {
 }
 
 pub(super) struct StartupState {
+    pub(super) crashed_files: Vec<repository::File>,
     pub(super) chain: OwnedChain,
     pub(super) config: Config,
     pub(super) active_file: Option<ActiveFile>,
@@ -373,12 +374,7 @@ pub(super) fn open_startup_active_file(
     config: &Config,
 ) -> Result<StartupActiveFile> {
     let (boot_id, mut seqnum_id, mut current_seqnum) = initial_sequence_identity(chain, config)?;
-    replace_strict_online_chain_file(
-        chain,
-        config.strict_systemd_naming,
-        boot_id,
-        config.sync_on_archive,
-    )?;
+    let crashed_files = close_crashed_files(chain, config.sync_on_archive)?;
     let active_file = open_existing_active_for_config(chain, config, boot_id)?;
     if let Some(active_file) = &active_file {
         let header = active_file.journal_file.journal_header_ref();
@@ -387,6 +383,7 @@ pub(super) fn open_startup_active_file(
     }
 
     Ok(StartupActiveFile {
+        crashed_files,
         active_file,
         boot_id,
         seqnum_id,
@@ -412,6 +409,7 @@ pub(super) fn build_startup_state(path: &Path, config: Config) -> Result<Startup
     let clock = initial_log_clock(&chain, &config)?;
 
     Ok(StartupState {
+        crashed_files: startup_active.crashed_files,
         chain,
         config,
         active_file: startup_active.active_file,

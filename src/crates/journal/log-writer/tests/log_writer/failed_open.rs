@@ -25,10 +25,12 @@ fn failed_open_releases_writer() {
         seed.close().unwrap();
         let original = fs::read(&archive).unwrap();
 
-        if mode == LogOpenMode::Lazy {
-            seed_interrupted_active(dir.path());
+        let strict = mode == LogOpenMode::Lazy;
+        if strict {
+            seed_closed_active(&archive);
         }
         let config = test_config()
+            .with_strict_systemd_naming(strict)
             .with_open_mode(mode)
             .with_retention_policy(RetentionPolicy::default().with_size_of_journal_files(1 << 30));
         let sizer = Arc::new(FailingStartupSizer {
@@ -50,18 +52,11 @@ fn failed_open_releases_writer() {
     }
 }
 
-fn seed_interrupted_active(root: &Path) {
-    let mut log = Log::new(root, test_config()).unwrap();
-    write_test_entry(&mut log, &[b"MESSAGE=interrupted writer"]).unwrap();
-    let active = log.active_file().unwrap().clone();
-    log.close().unwrap();
-
-    // Recreate the state a committed active file has before a writer shuts down.
-    // Closing archived it, and archived files refuse append opens, so rewrite
-    // the header through the archive-only open.
-    let mut file = JournalFile::<MmapMut>::open_for_archive(&active, 8 * 1024 * 1024).unwrap();
-    file.journal_header_mut().state = JournalState::Online as u8;
-    file.sync().unwrap();
+/// Leaves a closed active file, which a lazy writer opens at once.
+fn seed_closed_active(archive: &Path) {
+    let mut bytes = fs::read(archive).unwrap();
+    bytes[16] = JournalState::Offline as u8;
+    fs::write(archive.with_file_name("system.journal"), bytes).unwrap();
 }
 
 fn journal_process_resources(root: &Path) -> (usize, bool) {

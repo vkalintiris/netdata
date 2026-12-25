@@ -167,7 +167,7 @@ fn collision_log(root: &Path, events: Arc<Events>, raw: bool) -> (Log, PathBuf) 
     append(&mut log, now, raw).unwrap();
     log.sync().unwrap();
     let active = log.active_path().unwrap().to_path_buf();
-    let earlier = fs::read(&active).unwrap();
+    let mut earlier = fs::read(&active).unwrap();
     append(&mut log, now + Duration::from_secs(1), raw).unwrap();
     log.close_without_retention().unwrap();
     let archive = inspect_root_retention(root, &source()).unwrap().files[0]
@@ -175,6 +175,8 @@ fn collision_log(root: &Path, events: Arc<Events>, raw: bool) -> (Log, PathBuf) 
         .clone();
     let archived = fs::read(&archive).unwrap();
     fs::remove_file(&archive).unwrap();
+    // Offline: the writer extends an active file only if it was closed.
+    earlier[16] = 0;
     fs::write(&active, earlier).unwrap();
     let log = Log::new_with_lifecycle_observer(
         root,

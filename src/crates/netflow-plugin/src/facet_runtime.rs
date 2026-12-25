@@ -507,8 +507,33 @@ impl FacetRuntime {
     }
 
     pub(crate) fn observe_rotation(&self, archived_path: &Path, active_path: &Path) -> Result<()> {
+        self.observe_finished_file(archived_path, Some(active_path))
+    }
+
+    /// The writer closed a file and has no successor for it yet.
+    pub(crate) fn observe_archived(&self, archived_path: &Path) -> Result<()> {
+        let path = archived_path.to_string_lossy();
+        let was_active = self
+            .state
+            .lock()
+            .map_err(|_| anyhow::anyhow!("facet runtime lock poisoned"))?
+            .active_contributions
+            .contains_key(path.as_ref());
+        if was_active {
+            return self.observe_finished_file(archived_path, None);
+        }
+        // An earlier process left the file open. An index made before that process ended can
+        // miss its last flows, so forget what is known about the file and scan it again.
+        self.observe_deleted_paths(&[archived_path.to_path_buf()])
+    }
+
+    fn observe_finished_file(
+        &self,
+        archived_path: &Path,
+        active_path: Option<&Path>,
+    ) -> Result<()> {
         let archived_path_str = archived_path.to_string_lossy().to_string();
-        let active_path_str = active_path.to_string_lossy().to_string();
+        let active_path_str = active_path.map(|path| path.to_string_lossy().to_string());
         let (sidecar_write, persist_snapshot) = {
             let mut state = self
                 .state
@@ -519,8 +544,10 @@ impl FacetRuntime {
             let contribution = state
                 .active_contributions
                 .remove(&archived_path_str)
-                .or_else(|| state.active_contributions.remove(&active_path_str));
-            ensure_active_contribution_entry(&mut state, &active_path_str);
+                .or_else(|| state.active_contributions.remove(active_path_str.as_ref()?));
+            if let Some(active_path_str) = &active_path_str {
+                ensure_active_contribution_entry(&mut state, active_path_str);
+            }
             if let Some(contribution) = contribution {
                 merge_global_contribution(&mut state.archived_fields, &contribution);
                 rebuild_published_fields(&mut state);

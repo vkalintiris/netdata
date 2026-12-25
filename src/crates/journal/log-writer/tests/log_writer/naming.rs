@@ -212,7 +212,7 @@ fn test_default_chain_reopen_preserves_sequence_identity() {
 }
 
 #[test]
-fn test_default_chain_reopens_online_file() {
+fn test_default_chain_closes_online_file_and_continues_sequence() {
     let dir = TempDir::new().unwrap();
     let machine_id = test_machine_id();
     let journal_dir = dir.path().join(machine_id.as_simple().to_string());
@@ -261,8 +261,12 @@ fn test_default_chain_reopens_online_file() {
     let config =
         test_config().with_rotation_policy(RotationPolicy::default().with_number_of_entries(3));
     let mut log = Log::new(dir.path(), config).unwrap();
-    let active = log.active_file().expect("active file after reopen");
-    assert_eq!(active.path(), path.to_str().unwrap());
+    assert!(
+        log.active_file().is_none(),
+        "a crashed file is not extended"
+    );
+    let closed = fs::read(&path).unwrap();
+    assert_eq!(closed[16], JournalState::Archived as u8);
 
     log.write_entry_with_timestamps(
         &[b"MESSAGE=online reopen 2"],
@@ -285,18 +289,15 @@ fn test_default_chain_reopens_online_file() {
         .into_iter()
         .filter(|path| path != &corrupt_path)
         .collect();
-    assert_eq!(
-        valid_paths.len(),
-        2,
-        "reopened file should rotate at count limit"
-    );
+    assert_eq!(valid_paths.len(), 2, "the crashed file and its successor");
     let first_file = File::from_path(&valid_paths[0]).expect("journal path should parse");
     let first_journal = JournalFile::<Mmap>::open(&first_file, 4096).expect("open first journal");
-    assert_eq!(first_journal.journal_header_ref().tail_entry_seqnum, 3);
+    assert_eq!(first_journal.journal_header_ref().tail_entry_seqnum, 2);
+    assert_eq!(fs::read(&path).unwrap(), closed, "the closed file changed");
     let second_file = File::from_path(&valid_paths[1]).expect("journal path should parse");
     let second_journal =
         JournalFile::<Mmap>::open(&second_file, 4096).expect("open second journal");
-    assert_eq!(second_journal.journal_header_ref().head_entry_seqnum, 4);
+    assert_eq!(second_journal.journal_header_ref().head_entry_seqnum, 3);
 }
 
 #[test]
@@ -394,6 +395,8 @@ fn test_strict_systemd_naming_reopens_existing_system_journal() {
             1,
         )
         .unwrap();
+    // A crash leaves the file online, and then the writer sets it aside.
+    journal.journal_header_mut().state = JournalState::Offline as u8;
     journal.sync().unwrap();
     drop(journal);
 
@@ -554,8 +557,9 @@ fn test_default_chain_tail_ignores_lower_strict_system_journal() {
     .unwrap();
     log.sync().unwrap();
 
-    let reopened = JournalFile::<Mmap>::open(&chain_file, 4096).expect("open chain journal");
-    let header = reopened.journal_header_ref();
+    let active = log.active_file().expect("active file");
+    let successor = JournalFile::<Mmap>::open(active, 4096).expect("open chain journal");
+    let header = successor.journal_header_ref();
     assert_eq!(header.seqnum_id, chain_seqnum_id.as_bytes().to_owned());
     assert_eq!(header.tail_entry_seqnum, 6);
 }

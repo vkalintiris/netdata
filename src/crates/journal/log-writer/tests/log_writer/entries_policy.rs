@@ -812,7 +812,7 @@ fn append_recovery_entries(dir: &Path, boot_a: uuid::Uuid, boot_b: uuid::Uuid, o
 fn collect_recovery_rows(machine_dir: &Path, seqnum_id: [u8; 16]) -> Vec<(u64, uuid::Uuid, u64)> {
     let mut rows = Vec::new();
     let files = sorted_journal_paths(machine_dir);
-    assert_eq!(files.len(), 3);
+    assert_eq!(files.len(), 4);
     for path in files {
         if journalctl_available() {
             verify_journalctl_file(&path);

@@ -705,12 +705,23 @@ mod tests {
         journal.sync_all().expect("persist journal state");
         drop(journal);
 
-        let reopened = Log::new(&tmp.path().join("raw"), writer_config()).expect("reopen writer");
-        assert_eq!(reopened.active_file().unwrap().path(), path);
+        struct Observer(Arc<FacetRuntime>);
+        impl journal_log_writer::LogLifecycleObserver for Observer {
+            fn on_event(&self, event: &journal_log_writer::LogLifecycleEvent) {
+                let journal_log_writer::LogLifecycleEvent::Archived { archived, .. } = event else {
+                    panic!("unexpected event {event:?}");
+                };
+                self.0.observe_archived(Path::new(archived.path())).unwrap();
+            }
+        }
         let runtime = Arc::new(FacetRuntime::new(tmp.path()));
-        runtime
-            .observe_active_path_created(Path::new(&path))
-            .expect("register reopened writer");
+        let reopened = Log::new_with_lifecycle_observer(
+            &tmp.path().join("raw"),
+            writer_config(),
+            Arc::new(Observer(Arc::clone(&runtime))),
+        )
+        .expect("reopen writer");
+        assert!(reopened.active_file().is_none());
         let startup = facet_test_service(tmp.path(), runtime);
         startup
             .initialize_facets_before_ingest()
@@ -725,10 +736,10 @@ mod tests {
             .build_reconcile_plan(&startup.enumerate_facet_files_from_disk().unwrap());
         assert!(
             !plan.rebuild_archived,
-            "the stale archived membership must be removed"
+            "the stale archived membership must be replaced"
         );
-        assert!(plan.current_active_paths.contains(&path));
-        assert!(!plan.current_archived_paths.contains(&path));
+        assert!(plan.current_archived_paths.contains(&path));
+        assert!(plan.archived_files_to_scan.is_empty());
         let persisted = FacetRuntime::new(tmp.path());
         let mut persisted_values = persisted.snapshot().fields["PROTOCOL"].values.clone();
         persisted_values.sort();

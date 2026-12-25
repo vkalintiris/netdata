@@ -6,7 +6,7 @@ use journal_core::collections::HashMap;
 use journal_core::file::{JournalState, Mmap};
 use journal_registry::repository;
 use journal_registry::repository::{File, Source};
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
@@ -117,6 +117,11 @@ fn tail_state_from_raw_header(file: &repository::File) -> Option<TailState> {
     })
 }
 
+pub(super) fn is_online_with_entries(file: &repository::File) -> bool {
+    tail_state_from_raw_header(file)
+        .is_some_and(|tail| tail.state == JournalState::Online as u8 && tail.n_entries != 0)
+}
+
 /// Reads a chain file's tail state from its parsed header, or from the raw
 /// header bytes when the file does not open.
 fn tail_state_of(file: &repository::File) -> Option<TailState> {
@@ -205,40 +210,41 @@ impl OwnedChain {
             .map(|tail| (tail.seqnum_id, tail.tail_seqnum)))
     }
 
-    pub(super) fn online_chain_file(&self) -> Result<Option<repository::File>> {
-        let mut selected: Option<(repository::File, u64, u64)> = None;
+    /// The files with an archive name that are not closed, and their numbers of entries.
+    pub(super) fn online_chain_files(&self) -> Result<Vec<(repository::File, u64)>> {
+        let mut online = Vec::new();
         for entry in std::fs::read_dir(&self.path)? {
             let Ok(entry) = entry else {
                 continue;
             };
-            let file_path = entry.path();
-            let Some(file) = repository::File::from_path(&file_path) else {
+            let Some(file) = repository::File::from_path(&entry.path()) else {
                 continue;
             };
             if file.origin().source != self.source || !file.is_archived() {
                 continue;
             }
-
-            let Some(candidate) = tail_state_of(&file) else {
-                continue;
-            };
-            if candidate.state != JournalState::Online as u8 {
-                continue;
-            }
-
-            let replace = selected
-                .as_ref()
-                .is_none_or(|(_, tail_seqnum, head_realtime)| {
-                    candidate.tail_seqnum > *tail_seqnum
-                        || (candidate.tail_seqnum == *tail_seqnum
-                            && candidate.head_realtime > *head_realtime)
-                });
-            if replace {
-                selected = Some((file, candidate.tail_seqnum, candidate.head_realtime));
+            if let Some(tail) = tail_state_from_raw_header(&file)
+                && tail.state == JournalState::Online as u8
+            {
+                online.push((file, tail.n_entries));
             }
         }
+        Ok(online)
+    }
 
-        Ok(selected.map(|(file, _, _)| file))
+    /// Closes a file that has its archive name. This writes only the state: a crash can leave a
+    /// header that the checks of a full open refuse, but the committed entries are still good.
+    pub(super) fn mark_file_archived(&self, file: &repository::File, sync: bool) -> Result<()> {
+        const STATE_OFFSET: u64 = 16;
+        let mut handle = std::fs::OpenOptions::new().write(true).open(file.path())?;
+        handle.seek(SeekFrom::Start(STATE_OFFSET))?;
+        handle.write_all(&[JournalState::Archived as u8])?;
+        if sync {
+            #[cfg(test)]
+            super::ARCHIVE_SYNC_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            handle.sync_all()?;
+        }
+        Ok(())
     }
 
     pub(super) fn tail_realtime(&self, include_active: bool) -> Result<Option<Microseconds>> {
