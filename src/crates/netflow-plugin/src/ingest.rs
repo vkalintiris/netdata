@@ -33,12 +33,14 @@ use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
 
 pub(crate) use encode::JournalEncodeBuffer;
+use flow_log::FlowLog;
 
 const REBUILD_WINDOW_SECONDS: u32 = 60 * 60;
 const REBUILD_TIMEOUT_SECONDS: u64 = 30;
 const DECODER_STATE_PERSIST_INTERVAL_USEC: u64 = 30 * 1_000_000;
 
 mod encode;
+mod flow_log;
 mod metrics;
 mod persistence;
 mod rebuild;

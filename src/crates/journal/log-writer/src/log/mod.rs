@@ -125,13 +125,31 @@ pub trait LogArtifactSizer: Send + Sync {
 }
 
 impl Log {
-    /// An uncertain writer must only be dropped/closed to release resources.
+    /// An uncertain writer must only be dropped, closed or restarted.
     pub fn is_poisoned(&self) -> bool {
         self.poisoned
             || self
                 .active_file
                 .as_ref()
                 .is_some_and(|file| file.writer.is_poisoned())
+    }
+
+    /// Leaves the active file as it is and starts again, like a new process
+    /// after a crash: the file is closed, and the next entry gets a new one.
+    /// On failure the log does not change.
+    pub fn restart(&mut self) -> Result<()> {
+        self.validate_root_hooks()?;
+        let mut config = self.config.clone();
+        config.rotation_policy = self.root_rotation;
+        let restarted = Self::new_inner(
+            &self.configured_dir,
+            config,
+            self.lifecycle_observer.clone(),
+            self.artifact_sizer.clone(),
+        )?;
+        self.poisoned = true;
+        *self = restarted;
+        Ok(())
     }
 
     fn ensure_healthy(&self) -> Result<()> {

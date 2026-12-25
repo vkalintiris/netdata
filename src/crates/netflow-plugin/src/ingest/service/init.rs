@@ -123,9 +123,9 @@ impl IngestService {
         build_journal_cfg: &impl Fn(TierKind) -> Config,
         lifecycle_observer: Arc<dyn journal_log_writer::LogLifecycleObserver>,
         artifact_sizer: Arc<dyn journal_log_writer::LogArtifactSizer>,
-    ) -> Result<Log> {
+    ) -> Result<FlowLog> {
         let raw_dir = cfg.journal.raw_tier_dir();
-        Log::new_with_hooks(
+        FlowLog::open(
             &raw_dir,
             build_journal_cfg(TierKind::Raw),
             Some(lifecycle_observer),
@@ -150,7 +150,7 @@ impl IngestService {
         let hour_1_dir = cfg.journal.hour_1_tier_dir();
 
         Ok(MaterializedTierWriters {
-            minute_1: Log::new_with_hooks(
+            minute_1: FlowLog::open(
                 &minute_1_dir,
                 build_journal_cfg(TierKind::Minute1),
                 Some(Arc::clone(&lifecycle_observer)),
@@ -162,7 +162,7 @@ impl IngestService {
                     minute_1_dir.display()
                 )
             })?,
-            minute_5: Log::new_with_hooks(
+            minute_5: FlowLog::open(
                 &minute_5_dir,
                 build_journal_cfg(TierKind::Minute5),
                 Some(Arc::clone(&lifecycle_observer)),
@@ -174,7 +174,7 @@ impl IngestService {
                     minute_5_dir.display()
                 )
             })?,
-            hour_1: Log::new_with_hooks(
+            hour_1: FlowLog::open(
                 &hour_1_dir,
                 build_journal_cfg(TierKind::Hour1),
                 Some(Arc::clone(&lifecycle_observer)),

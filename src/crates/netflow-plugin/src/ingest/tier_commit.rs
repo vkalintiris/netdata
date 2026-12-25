@@ -190,7 +190,7 @@ impl TierHandoffShared {
 pub(super) struct TierWorker {
     pub(super) tier: TierKind,
     pub(super) index: usize,
-    pub(super) writer: Log,
+    pub(super) writer: FlowLog,
     pub(super) tier_flow_indexes: Arc<RwLock<TierFlowIndexStore>>,
     pub(super) facet_runtime: Arc<crate::facet_runtime::FacetRuntime>,
     pub(super) metrics: Arc<IngestMetrics>,
@@ -481,7 +481,7 @@ pub(super) fn commit_batch(
     bucket_usec: u64,
     batch: &[(u64, MetricBucket)],
     tier_flow_indexes: &RwLock<TierFlowIndexStore>,
-    writer: &mut Log,
+    writer: &mut FlowLog,
     encode_buf: &mut JournalEncodeBuffer,
     facet_runtime: &crate::facet_runtime::FacetRuntime,
     metrics: &IngestMetrics,
@@ -518,9 +518,8 @@ pub(super) fn commit_batch(
                 .with_source_realtime_usec(row_timestamp_usec)
                 .with_entry_realtime_usec(row_timestamp_usec)
                 .with_entry_monotonic_usec(entry_monotonic_usec);
-            if let Err(err) = encode_buf.write_encoded(writer, timestamps) {
+            if !writer.write(|journal| encode_buf.write_encoded(journal, timestamps)) {
                 metrics.tier_write_errors.fetch_add(1, Ordering::Relaxed);
-                tracing::warn!("tier writer {:?} write failed: {}", tier, err);
                 continue;
             }
             if let Some(active_file) = writer.active_file() {
@@ -651,7 +650,7 @@ mod tests {
         };
         let rotation = RotationPolicy::default().with_size_of_journal_file(1024 * 1024);
         let retention = RetentionPolicy::default();
-        let mut writer = Log::new(
+        let writer = Log::new(
             tmp.path(),
             Config::new(origin, rotation, retention)
                 .with_compact(true)
@@ -660,6 +659,7 @@ mod tests {
                 .with_live_publish_every_entries(0),
         )
         .expect("create tier writer");
+        let mut writer = FlowLog::new(writer);
         let facet_runtime = crate::facet_runtime::FacetRuntime::new(tmp.path());
         let metrics = IngestMetrics::default();
         let store = Arc::new(RwLock::new(TierFlowIndexStore::default()));
