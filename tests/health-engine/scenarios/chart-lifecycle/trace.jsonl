@@ -1,7 +1,7 @@
 {"r":"host","name":"unittest","labels":{"_os":"linux"}}
 {"r":"config","hash":"5386719f-0945-408f-878f-e8d2a8008bd2","text":"{\"format_version\":1,\"name\":\"with_lookup\",\"rules\":[{\"enabled\":true,\"type\":\"template\",\"config\":{\"match\":{\"on\":\"test.disk\",\"host_labels\":\"*\",\"instance_labels\":\"kind=!virtual *\"},\"summary\":\"\",\"info\":\"disk ${label:device} of kind ${label:kind}\",\"type\":\"\",\"component\":\"\",\"classification\":\"\",\"value\":{\"database_lookup\":{\"after\":-5,\"before\":0,\"time_group\":\"max\",\"time_group_condition\":\"=\",\"time_group_value\":null,\"dims_group\":\"sum\",\"data_source\":\"samples\",\"options\":[\"unaligned\"],\"dimensions\":\"used\"},\"calculation\":\"\",\"units\":\"\",\"update_every\":5},\"conditions\":{\"warning_condition\":\"$this > (($status >= $WARNING) ? (50) : (80))\",\"critical_condition\":\"\"},\"action\":{\"options\":[],\"execute\":\"\",\"recipient\":\"sysadmin\",\"delay\":{\"up\":0,\"down\":0,\"max\":0,\"multiplier\":1},\"repeat\":{\"enabled\":false,\"warning\":0,\"critical\":0}}}}]}"}
 {"r":"config","hash":"bfecc60a-23cb-4175-a1b6-f1fc109d4629","text":"{\"format_version\":1,\"name\":\"without_lookup\",\"rules\":[{\"enabled\":true,\"type\":\"template\",\"config\":{\"match\":{\"on\":\"test.disk\",\"host_labels\":\"*\",\"instance_labels\":\"*\"},\"summary\":\"\",\"info\":\"\",\"type\":\"\",\"component\":\"\",\"classification\":\"\",\"value\":{\"database_lookup\":{\"after\":0,\"before\":0,\"time_group\":\"average\",\"time_group_condition\":\"=\",\"time_group_value\":0,\"dims_group\":\"sum\",\"data_source\":\"samples\",\"options\":[],\"dimensions\":\"\"},\"calculation\":\"$used\",\"units\":\"\",\"update_every\":5},\"conditions\":{\"warning_condition\":\"$this > 80\",\"critical_condition\":\"\"},\"action\":{\"options\":[],\"execute\":\"\",\"recipient\":\"sysadmin\",\"delay\":{\"up\":0,\"down\":0,\"max\":0,\"multiplier\":1},\"repeat\":{\"enabled\":false,\"warning\":0,\"critical\":0}}}}]}"}
-{"r":"settings","run_at_least_every":10,"postpone_after_suspend":60,"repeat_warning":0,"repeat_critical":0,"enabled_alarms":"*","exec":"/bin/true","recipient":"root"}
+{"r":"settings","run_at_least_every":10,"postpone_after_suspend":60,"repeat_warning":0,"repeat_critical":0,"enabled_alarms":"*","exec":"/bin/true","recipient":"root","use_summary":1,"silencers":{"all":false,"type":"None","silencers":[]}}
 {"r":"rules"}
 {"r":"rule","name":"with_lookup","kind":"template","on":"test.disk","hash":"5386719f-0945-408f-878f-e8d2a8008bd2"}
 {"r":"rule","name":"without_lookup","kind":"template","on":"test.disk","hash":"bfecc60a-23cb-4175-a1b6-f1fc109d4629"}
@@ -39,13 +39,13 @@
 {"r":"entry","e":11,"a":2,"event":4,"when":1700000010,"from":"UNINITIALIZED","to":"WARNING","old":"nan","new":90,"old_text":"-","new_text":"90 units","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":8,"flags":0}
 {"r":"last_notified","e":11}
 {"r":"notify","e":11,"outcome":"sent"}
-{"r":"message","e":11,"exec":"/bin/true","to":"sysadmin","expression":"$this > 80","error":"[ ${this} = 90 ] ","warnings":"with_lookup=1700000010,without_lookup=1700000010","criticals":""}
+{"r":"message","e":11,"exec":"/bin/true","to":"sysadmin","summary":"without_lookup","info":"","expression":"$this > 80","error":"[ ${this} = 90 ] ","raised_for":0,"warning_count":2,"critical_count":0,"warnings":"with_lookup=1700000010,without_lookup=1700000010","criticals":""}
 {"r":"last_notified","e":10}
 {"r":"notify","e":10,"outcome":"sent"}
-{"r":"message","e":10,"exec":"/bin/true","to":"sysadmin","expression":"$this > 80","error":"[ ${this} = 90 ] ","warnings":"with_lookup=1700000010,without_lookup=1700000010","criticals":""}
+{"r":"message","e":10,"exec":"/bin/true","to":"sysadmin","summary":"without_lookup","info":"","expression":"$this > 80","error":"[ ${this} = 90 ] ","raised_for":0,"warning_count":2,"critical_count":0,"warnings":"with_lookup=1700000010,without_lookup=1700000010","criticals":""}
 {"r":"last_notified","e":9}
 {"r":"notify","e":9,"outcome":"sent"}
-{"r":"message","e":9,"exec":"/bin/true","to":"sysadmin","expression":"$this > (($status >= $WARNING) ? (50) : (80))","error":"[ ${this} = 90 ] [ ${status} = 0 ] [ ${WARNING} = 3 ] ","warnings":"without_lookup=1700000010,without_lookup=1700000010","criticals":""}
+{"r":"message","e":9,"exec":"/bin/true","to":"sysadmin","summary":"with_lookup","info":"disk sda of kind physical","expression":"$this > (($status >= $WARNING) ? (50) : (80))","error":"[ ${this} = 90 ] [ ${status} = 0 ] [ ${WARNING} = 3 ] ","raised_for":0,"warning_count":2,"critical_count":0,"warnings":"without_lookup=1700000010,without_lookup=1700000010","criticals":""}
 {"r":"state","a":0,"status":"WARNING","old_status":"UNINITIALIZED","value":90.000000000000014,"old_value":"nan","change_value":90.000000000000014,"change":1700000010,"updated":1700000010,"next":1700000015,"after":1700000005,"before":1700000009,"delay_until":1700000010,"delay_up":0,"delay_down":0,"delay_last":0,"last_repeat":0,"repeats":0,"flags":64,"summary":"","info":"disk sda of kind physical"}
 {"r":"state","a":1,"status":"WARNING","old_status":"UNINITIALIZED","value":90,"old_value":"nan","change_value":90,"change":1700000010,"updated":1700000010,"next":1700000015,"after":0,"before":0,"delay_until":1700000010,"delay_up":0,"delay_down":0,"delay_last":0,"last_repeat":0,"repeats":0,"flags":64,"summary":"","info":""}
 {"r":"state","a":2,"status":"WARNING","old_status":"UNINITIALIZED","value":90,"old_value":"nan","change_value":90,"change":1700000010,"updated":1700000010,"next":1700000015,"after":0,"before":0,"delay_until":1700000010,"delay_up":0,"delay_down":0,"delay_last":0,"last_repeat":0,"repeats":0,"flags":64,"summary":"","info":""}
@@ -108,10 +108,10 @@
 {"r":"notify","e":22,"outcome":"same as the last one sent"}
 {"r":"last_notified","e":21}
 {"r":"notify","e":21,"outcome":"sent"}
-{"r":"message","e":21,"exec":"/bin/true","to":"sysadmin","expression":"$this > (($status >= $WARNING) ? (50) : (80))","error":"[ ${this} = 90 ] [ ${status} = 0 ] [ ${WARNING} = 3 ] ","warnings":"with_lookup=1700000020,without_lookup=1700000020","criticals":""}
+{"r":"message","e":21,"exec":"/bin/true","to":"sysadmin","summary":"with_lookup","info":"disk loop0 of kind physical","expression":"$this > (($status >= $WARNING) ? (50) : (80))","error":"[ ${this} = 90 ] [ ${status} = 0 ] [ ${WARNING} = 3 ] ","raised_for":0,"warning_count":2,"critical_count":0,"warnings":"with_lookup=1700000020,without_lookup=1700000020","criticals":""}
 {"r":"last_notified","e":20,"status":"WARNING"}
 {"r":"notify","e":20,"outcome":"sent"}
-{"r":"message","e":20,"exec":"/bin/true","to":"sysadmin","expression":"$this > 80","error":"[ ${this} = 60 ] ","warnings":"with_lookup=1700000020,with_lookup=1700000020,without_lookup=1700000020","criticals":""}
+{"r":"message","e":20,"exec":"/bin/true","to":"sysadmin","summary":"without_lookup","info":"","expression":"$this > 80","error":"[ ${this} = 60 ] ","raised_for":0,"warning_count":3,"critical_count":0,"warnings":"with_lookup=1700000020,without_lookup=1700000020,with_lookup=1700000020","criticals":""}
 {"r":"last_notified","e":19,"status":"WARNING"}
 {"r":"notify","e":19,"outcome":"same as the last one sent"}
 {"r":"state","a":0,"old_value":"nan","change":1700000020,"updated":1700000020,"next":1700000025,"after":1700000015,"before":1700000019,"delay_until":1700000020,"info":"disk sda of kind ssd"}
@@ -215,7 +215,7 @@
 {"r":"notify","e":33,"outcome":"same as the last one sent"}
 {"r":"last_notified","e":32,"status":"CLEAR"}
 {"r":"notify","e":32,"outcome":"sent"}
-{"r":"message","e":32,"exec":"/bin/true","to":"sysadmin","expression":"$this > 80","error":"[ ${this} = 90 ] ","warnings":"with_lookup=1700000035,with_lookup=1700000035,without_lookup=1700000035","criticals":""}
+{"r":"message","e":32,"exec":"/bin/true","to":"sysadmin","summary":"without_lookup","info":"","expression":"$this > 80","error":"[ ${this} = 90 ] ","raised_for":0,"warning_count":3,"critical_count":0,"warnings":"with_lookup=1700000035,without_lookup=1700000035,with_lookup=1700000035","criticals":""}
 {"r":"last_notified","e":31,"status":"WARNING"}
 {"r":"notify","e":31,"outcome":"same as the last one sent"}
 {"r":"state","a":0,"value":90.000000000000014,"old_value":"nan","change":1700000035,"updated":1700000035,"next":1700000040,"after":1700000030,"before":1700000034,"delay_until":1700000035}
@@ -641,16 +641,16 @@
 {"r":"entry","e":42,"a":2,"event":11,"when":1700000800,"from":"WARNING","to":"CLEAR","old":90,"new":10,"old_text":"90 units","new_text":"10 units","delay":0,"delay_until":1700000800,"duration":765,"raised_for":765,"replaces":34,"flags":0}
 {"r":"last_notified","e":42,"status":"WARNING"}
 {"r":"notify","e":42,"outcome":"sent"}
-{"r":"message","e":42,"exec":"/bin/true","to":"sysadmin","expression":"$this > 80","error":"[ ${this} = 10 ] ","warnings":"","criticals":""}
+{"r":"message","e":42,"exec":"/bin/true","to":"sysadmin","summary":"without_lookup","info":"","expression":"$this > 80","error":"[ ${this} = 10 ] ","raised_for":765,"warning_count":0,"critical_count":0,"warnings":"","criticals":""}
 {"r":"last_notified","e":41,"status":"WARNING"}
 {"r":"notify","e":41,"outcome":"sent"}
-{"r":"message","e":41,"exec":"/bin/true","to":"sysadmin","expression":"$this > (($status >= $WARNING) ? (50) : (80))","error":"[ ${this} = 10 ] [ ${status} = 3 ] [ ${WARNING} = 3 ] ","warnings":"","criticals":""}
+{"r":"message","e":41,"exec":"/bin/true","to":"sysadmin","summary":"with_lookup","info":"disk loop0 of kind physical","expression":"$this > (($status >= $WARNING) ? (50) : (80))","error":"[ ${this} = 10 ] [ ${status} = 3 ] [ ${WARNING} = 3 ] ","raised_for":765,"warning_count":0,"critical_count":0,"warnings":"","criticals":""}
 {"r":"last_notified","e":40,"status":"WARNING"}
 {"r":"notify","e":40,"outcome":"sent"}
-{"r":"message","e":40,"exec":"/bin/true","to":"sysadmin","expression":"$this > 80","error":"[ ${this} = 10 ] ","warnings":"","criticals":""}
+{"r":"message","e":40,"exec":"/bin/true","to":"sysadmin","summary":"without_lookup","info":"","expression":"$this > 80","error":"[ ${this} = 10 ] ","raised_for":670,"warning_count":0,"critical_count":0,"warnings":"","criticals":""}
 {"r":"last_notified","e":39,"status":"WARNING"}
 {"r":"notify","e":39,"outcome":"sent"}
-{"r":"message","e":39,"exec":"/bin/true","to":"sysadmin","expression":"$this > (($status >= $WARNING) ? (50) : (80))","error":"[ ${this} = 10 ] [ ${status} = 3 ] [ ${WARNING} = 3 ] ","warnings":"","criticals":""}
+{"r":"message","e":39,"exec":"/bin/true","to":"sysadmin","summary":"with_lookup","info":"disk sda of kind ssd","expression":"$this > (($status >= $WARNING) ? (50) : (80))","error":"[ ${this} = 10 ] [ ${status} = 3 ] [ ${WARNING} = 3 ] ","raised_for":670,"warning_count":0,"critical_count":0,"warnings":"","criticals":""}
 {"r":"state","a":0,"status":"CLEAR","old_status":"WARNING","value":10,"change_value":10,"change":1700000800,"updated":1700000800,"next":1700000805,"after":1700000795,"before":1700000799,"delay_until":1700000800}
 {"r":"state","a":1,"status":"CLEAR","old_status":"WARNING","value":10,"change_value":10,"change":1700000800,"updated":1700000800,"next":1700000805,"delay_until":1700000800}
 {"r":"state","a":3,"status":"CLEAR","old_status":"WARNING","value":10,"change_value":10,"change":1700000800,"updated":1700000800,"next":1700000805,"after":1700000795,"before":1700000799,"delay_until":1700000800}
@@ -812,3 +812,46 @@
 {"r":"state","a":3,"updated":1700000830,"next":1700000835,"after":1700000825,"before":1700000829}
 {"r":"state","a":2,"updated":1700000830,"next":1700000835}
 {"r":"sleep","until":1700000835}
+{"r":"saved","e":0,"a":0,"status":"UNINITIALIZED","when":1700000010,"replaced_by":3,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":1,"a":1,"status":"UNINITIALIZED","when":1700000010,"replaced_by":4,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":2,"a":2,"status":"UNINITIALIZED","when":1700000010,"replaced_by":7,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":3,"a":0,"status":"REMOVED","when":1700000010,"replaced_by":5,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":4,"a":1,"status":"REMOVED","when":1700000010,"replaced_by":6,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":5,"a":0,"status":"UNINITIALIZED","when":1700000010,"replaced_by":9,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":6,"a":1,"status":"UNINITIALIZED","when":1700000010,"replaced_by":10,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":7,"a":2,"status":"REMOVED","when":1700000010,"replaced_by":8,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":8,"a":2,"status":"UNINITIALIZED","when":1700000010,"replaced_by":11,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":9,"a":0,"status":"WARNING","when":1700000010,"replaced_by":12,"flags":268435463,"sent":1700000010,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":10,"a":1,"status":"WARNING","when":1700000010,"replaced_by":13,"flags":268435463,"sent":1700000010,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":11,"a":2,"status":"WARNING","when":1700000010,"replaced_by":16,"flags":268435463,"sent":1700000010,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":12,"a":0,"status":"REMOVED","when":1700000020,"replaced_by":14,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000020,"last_repeat":0}
+{"r":"saved","e":13,"a":1,"status":"REMOVED","when":1700000020,"replaced_by":15,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000020,"last_repeat":0}
+{"r":"saved","e":14,"a":0,"status":"UNINITIALIZED","when":1700000020,"replaced_by":19,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000020,"last_repeat":0}
+{"r":"saved","e":15,"a":1,"status":"UNINITIALIZED","when":1700000020,"replaced_by":20,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000020,"last_repeat":0}
+{"r":"saved","e":16,"a":2,"status":"REMOVED","when":1700000020,"replaced_by":18,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000020,"last_repeat":0}
+{"r":"saved","e":17,"a":3,"status":"UNINITIALIZED","when":1700000020,"replaced_by":21,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000020,"last_repeat":0}
+{"r":"saved","e":18,"a":2,"status":"UNINITIALIZED","when":1700000020,"replaced_by":22,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000020,"last_repeat":0}
+{"r":"saved","e":19,"a":0,"status":"WARNING","when":1700000020,"replaced_by":23,"flags":268435459,"sent":0,"exit_code":0,"delay_until":1700000020,"last_repeat":0}
+{"r":"saved","e":20,"a":1,"status":"CLEAR","when":1700000020,"replaced_by":24,"flags":268435463,"sent":1700000020,"exit_code":0,"delay_until":1700000020,"last_repeat":0}
+{"r":"saved","e":21,"a":3,"status":"WARNING","when":1700000020,"replaced_by":25,"flags":268435463,"sent":1700000020,"exit_code":0,"delay_until":1700000020,"last_repeat":0}
+{"r":"saved","e":22,"a":2,"status":"WARNING","when":1700000020,"replaced_by":26,"flags":268435459,"sent":0,"exit_code":0,"delay_until":1700000020,"last_repeat":0}
+{"r":"saved","e":23,"a":0,"status":"REMOVED","when":1700000030,"replaced_by":27,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000030,"last_repeat":0}
+{"r":"saved","e":24,"a":1,"status":"REMOVED","when":1700000030,"replaced_by":28,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000030,"last_repeat":0}
+{"r":"saved","e":25,"a":3,"status":"REMOVED","when":1700000030,"replaced_by":29,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000030,"last_repeat":0}
+{"r":"saved","e":26,"a":2,"status":"REMOVED","when":1700000030,"replaced_by":30,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000030,"last_repeat":0}
+{"r":"saved","e":27,"a":0,"status":"UNINITIALIZED","when":1700000030,"replaced_by":31,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000030,"last_repeat":0}
+{"r":"saved","e":28,"a":1,"status":"UNINITIALIZED","when":1700000030,"replaced_by":32,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000030,"last_repeat":0}
+{"r":"saved","e":29,"a":3,"status":"UNINITIALIZED","when":1700000030,"replaced_by":33,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000030,"last_repeat":0}
+{"r":"saved","e":30,"a":2,"status":"UNINITIALIZED","when":1700000030,"replaced_by":34,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000030,"last_repeat":0}
+{"r":"saved","e":31,"a":0,"status":"WARNING","when":1700000035,"replaced_by":35,"flags":268435459,"sent":0,"exit_code":0,"delay_until":1700000035,"last_repeat":0}
+{"r":"saved","e":32,"a":1,"status":"WARNING","when":1700000035,"replaced_by":36,"flags":268435463,"sent":1700000035,"exit_code":0,"delay_until":1700000035,"last_repeat":0}
+{"r":"saved","e":33,"a":3,"status":"WARNING","when":1700000035,"replaced_by":41,"flags":268435459,"sent":0,"exit_code":0,"delay_until":1700000035,"last_repeat":0}
+{"r":"saved","e":34,"a":2,"status":"WARNING","when":1700000035,"replaced_by":42,"flags":268435459,"sent":0,"exit_code":0,"delay_until":1700000035,"last_repeat":0}
+{"r":"saved","e":35,"a":0,"status":"REMOVED","when":1700000110,"replaced_by":37,"flags":268435459,"sent":0,"exit_code":0,"delay_until":1700000110,"last_repeat":0}
+{"r":"saved","e":36,"a":1,"status":"REMOVED","when":1700000110,"replaced_by":38,"flags":268435459,"sent":0,"exit_code":0,"delay_until":1700000110,"last_repeat":0}
+{"r":"saved","e":37,"a":0,"status":"WARNING","when":1700000130,"replaced_by":39,"flags":268435459,"sent":0,"exit_code":0,"delay_until":1700000130,"last_repeat":0}
+{"r":"saved","e":38,"a":1,"status":"WARNING","when":1700000130,"replaced_by":40,"flags":268435459,"sent":0,"exit_code":0,"delay_until":1700000130,"last_repeat":0}
+{"r":"saved","e":39,"a":0,"status":"CLEAR","when":1700000800,"flags":268435525,"sent":1700000800,"exit_code":0,"delay_until":1700000800,"last_repeat":0}
+{"r":"saved","e":40,"a":1,"status":"CLEAR","when":1700000800,"flags":268435525,"sent":1700000800,"exit_code":0,"delay_until":1700000800,"last_repeat":0}
+{"r":"saved","e":41,"a":3,"status":"CLEAR","when":1700000800,"flags":268435525,"sent":1700000800,"exit_code":0,"delay_until":1700000800,"last_repeat":0}
+{"r":"saved","e":42,"a":2,"status":"CLEAR","when":1700000800,"flags":268435525,"sent":1700000800,"exit_code":0,"delay_until":1700000800,"last_repeat":0}

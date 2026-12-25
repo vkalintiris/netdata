@@ -6,6 +6,7 @@
 #include "sqlite_metadata.h"
 #include "health/health_internals.h"
 #include "health/health-alert-entry.h"
+#include "health/health-trace.h"
 #include "database/contexts/api_v2_contexts_alerts.h"
 
 extern __thread bool is_health_thread;
@@ -1060,7 +1061,19 @@ done:
 
 void sql_alert_store_config(RRD_ALERT_PROTOTYPE *ap)
 {
-    metadata_execute_store_statement(alert_config_bind(ap));
+    sqlite3_stmt *stmt = alert_config_bind(ap);
+
+#ifdef NETDATA_HEALTH_TRACE
+    // there is no metadata thread, and the log of a restart is loaded only for alerts that are stored here
+    if(health_trace_enabled && stmt) {
+        if(sqlite3_step(stmt) != SQLITE_DONE)
+            error_report("HEALTH TRACE: cannot store an alert");
+        SQLITE_FINALIZE(stmt);
+        return;
+    }
+#endif
+
+    metadata_execute_store_statement(stmt);
 }
 
 #define SQL_SELECT_HEALTH_LAST_EXECUTED_EVENT                                                                          \

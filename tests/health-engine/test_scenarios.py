@@ -12,9 +12,11 @@ SCENARIOS = sorted(p.parent for p in (Path(__file__).parent / "scenarios").glob(
 
 @pytest.mark.parametrize("directory", SCENARIOS, ids=[d.name for d in SCENARIOS])
 def test_trace_is_unchanged(play, request, directory):
-    steps = (directory / "scenario.jsonl").read_text().splitlines()
     conf = directory / "netdata.conf"
-    trace = play(steps, {"alerts.conf": (directory / "alerts.conf").read_text()}, conf.read_text() if conf.exists() else "")
+    before = directory / "before.jsonl"  # the run that a restart continues
+    for steps in [before, directory / "scenario.jsonl"] if before.exists() else [directory / "scenario.jsonl"]:
+        trace = play(steps.read_text().splitlines(), {"alerts.conf": (directory / "alerts.conf").read_text()},
+                     conf.read_text() if conf.exists() else "")
     stored = directory / "trace.jsonl"
 
     if request.config.getoption("--update"):

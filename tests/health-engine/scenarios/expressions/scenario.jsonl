@@ -1,0 +1,247 @@
+{"do": "start"}
+# numbers
+{"do": "expression", "text": "0", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "007", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1.5", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": ".5", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "5.", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1e3", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1E+3", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1.5e-3", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": ".5e2", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "5.e1", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "12345678901234567890123", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "0.1", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "0.123456789", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1e18", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "2e18", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1.7976931348623157e308", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1e400", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1e-400", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "nan", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "NaN", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "null", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "NULL", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "inf", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "InFinity", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1e", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1. 5", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1.\t+ 5", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "0.99999999", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "4.9e-324", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "184467440737095516.15", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "0.00390625", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "0.01171875", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+# names
+{"do": "expression", "text": "$a", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "${a}", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "${with space}", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "$with space", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "$x.y", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "$a+$b", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "$a:$b", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "$unknown", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "${}", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "${", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "${a", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "$", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "$ a", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "$a}", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "$nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "${nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn}", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "${$a}", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "$\u00e4", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+# operators and how they bind
+{"do": "expression", "text": "1+2*3", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1*2+3", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1-2-3", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "8/4/2", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "7%4", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "-7%4", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "7%-4", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "7.5%2", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1+2 == 3", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1 == 1 == 1", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1 < 2 < 3", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "3 > 2 > 1", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1 = 1", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1 <> 2", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1 != 2", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1 <= 1", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1 >= 2", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1 && 0 || 1", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1 || 0 && 0", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1 AND 0 oR 1", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "not 1", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "NOT 0", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "!0", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "!!5", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "!1 + 1", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "-1 + 2", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "-(1 + 2)", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "--1", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "-+-1", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "+5", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "- - 1", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "2 - -1", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "2--1", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1 == 2 < 3", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "nota", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1and 1", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "5and6", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1 &1", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1 | 1", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "5 & & 6", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+# choices
+{"do": "expression", "text": "1 ? 2 : 3", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "0 ? 2 : 3", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1 ? 0 ? 4 : 5 : 6", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "0 ? 1 : 0 ? 2 : 3", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1 || 0 ? 2 : 3", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1 ? 2 : 3 + 4", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "(1 ? 2 : 3) + 4", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "nan ? 1 : 2", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "inf ? 1 : 2", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1 ? 2", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1 ? : 2", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1 : 2", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1 ? 2 : 3 : 4", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "-1 ? 2 : 3", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1 ? 2 : 3 ? 4 : 5", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1 ? $a : $unknown", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "0 ? $a : $unknown", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1 ? 2 , 3", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+# functions
+{"do": "expression", "text": "abs(-5)", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "ABS(5)", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "abs (-5)", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "abs -5", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "abs", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "abs(", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "abs()", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "-abs(-5)", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "abs(abs(-5) - 10)", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "abs(1) + 1", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "abs(-inf)", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "abs(nan)", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "abs(-0)", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "!abs(0)", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "absolute", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+# unset, infinite and unknown
+{"do": "expression", "text": "nan + inf", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "inf - inf", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "0 - inf", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "-inf", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "inf * 0", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "inf * -1", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "nan == nan", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "inf == -inf", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "nan == 1", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "inf == 1", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "nan != nan", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1/0", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "-1/0", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "0/0", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1%0", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1 / 0 > 5", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1 / nan", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "nan / 0", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "inf / 1", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "inf % 2", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "nan > 1", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "nan < 1", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "!nan", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "nan && 1", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "nan || 1", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "$unknown + 1", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "$unknown > 1", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "$unknown > 1 || $a", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "$unknown || 1 / 2", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1 / 2 || $unknown", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "$unknown / $a", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "$a / $unknown", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "$zero / $a + $a / $zero", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "0 && $unknown", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1 || $unknown", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1 && $unknown", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "$inf", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "$minus", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "$minus == $inf", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "$nan", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "$minus < 0", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "0.00000009 == 0", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "0.0000001 == 0", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1 / 0 ? 2 : 3", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "-1 / 0 < 0 ? $a : $b", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "0 / 0 < 0 ? $a : $b", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+# text that is no expression
+{"do": "expression", "text": " ", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "  1  ", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1 2", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1 +", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "+", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "(", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "()", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "(1", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1)", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "((1)", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "(1))", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1 + * 2", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1 # 2", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1 + #", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "#", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1;", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1 , 2", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "[1]", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "a", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1\n+\n2", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "\r1", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "\u000b1", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "$a $b", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "($a", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1 > ", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "! ", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "? 1 : 2", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "(1 + 2) (3)", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+# the stack of the parser holds 99 symbols
+{"do": "expression", "text": "(((((((((((((((((((((((((((((((((((((((((((((((((1)))))))))))))))))))))))))))))))))))))))))))))))))", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "(((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "(((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "-------------------------------------------------------------------------------------------------1", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "--------------------------------------------------------------------------------------------------1", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "---------------------------------------------------------------------------------------------------1", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "----------------------------------------------------------------------------------------------------1", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "-----------------------------------------------------------------------------------------------------1", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------1", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------1", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "--------------------------------------------------------------------------------------------------$a + 7", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 3", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 3", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 1 ? 2 : 3", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "((((((((((((((((((((((((((((((((((((((((((((((((((abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(1)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!(1)", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!(1)", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 1 && 0", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 0 || 5", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+{"do": "expression", "text": "2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 1", "values": {"a": 3, "b": -2.5, "zero": 0, "nan": "nan", "inf": "inf", "minus": "-inf", "with space": 7, "x.y": 9}}
+# a constant in place of a name
+{"do": "expression", "text": "$this > $green", "values": {"this": 85, "greenish": 5, "gg": 2}, "constants": [["green", 80], ["red", 95.5]]}
+{"do": "expression", "text": "$this > ${green}", "values": {"this": 85, "greenish": 5, "gg": 2}, "constants": [["green", 80], ["red", 95.5]]}
+{"do": "expression", "text": "$green + ${green} + $green", "values": {"this": 85, "greenish": 5, "gg": 2}, "constants": [["green", 80], ["red", 95.5]]}
+{"do": "expression", "text": "$greenish + $green", "values": {"this": 85, "greenish": 5, "gg": 2}, "constants": [["green", 80], ["red", 95.5]]}
+{"do": "expression", "text": "$green + $greenish", "values": {"this": 85, "greenish": 5, "gg": 2}, "constants": [["green", 80], ["red", 95.5]]}
+{"do": "expression", "text": "${green} > $red", "values": {"this": 85, "greenish": 5, "gg": 2}, "constants": [["green", 80], ["red", 95.5]]}
+{"do": "expression", "text": "$green", "values": {"this": 85, "greenish": 5, "gg": 2}, "constants": [["green", "nan"]]}
+{"do": "expression", "text": "$green", "values": {"this": 85, "greenish": 5, "gg": 2}, "constants": [["green", "inf"]]}
+{"do": "expression", "text": "$green", "values": {"this": 85, "greenish": 5, "gg": 2}, "constants": [["green", -1234567.891]]}
+{"do": "expression", "text": "$g + $g", "values": {"this": 85, "greenish": 5, "gg": 2}, "constants": [["g", 123456789]]}
+{"do": "expression", "text": "${green}+$green", "values": {"this": 85, "greenish": 5, "gg": 2}, "constants": [["green", 1]]}
+{"do": "expression", "text": "$this > 5", "values": {"this": 85, "greenish": 5, "gg": 2}, "constants": [["green", 80], ["red", 95.5]]}
+{"do": "expression", "text": "$gg + $g", "values": {"this": 85, "greenish": 5, "gg": 2}, "constants": [["g", 1]]}
+{"do": "expression", "text": "$gg + ${g}", "values": {"this": 85, "greenish": 5, "gg": 2}, "constants": [["g", 123456]]}
+{"do": "expression", "text": "${g} + ${g}", "values": {"this": 85, "greenish": 5, "gg": 2}, "constants": [["g", 1e+300]]}
+{"do": "expression", "text": "$g$g", "values": {"this": 85, "greenish": 5, "gg": 2}, "constants": [["g", 1]]}

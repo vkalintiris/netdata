@@ -1,0 +1,7 @@
+{"do":"start","save":true}
+{"do":"chart","id":"test.raised","context":"test.context","dims":[{"id":"value"}]}
+{"do":"chart","id":"test.recovered","context":"test.context","dims":[{"id":"value"}]}
+{"do":"chart","id":"test.lost","context":"test.context","dims":[{"id":"value"}]}
+{"do":"run","n":20,"set":{"test.raised":{"value":10},"test.recovered":{"value":10},"test.lost":{"value":10}}}
+{"do":"run","n":30,"set":{"test.raised":{"value":90},"test.recovered":{"value":90},"test.lost":{"value":90}}}
+{"do":"run","n":20,"set":{"test.raised":{"value":90},"test.recovered":{"value":0},"test.lost":{"value":99}}}

@@ -10,11 +10,15 @@ python3 -m pytest tests/health-engine --agent <netdata>
 `<netdata>` is a binary built with `ENABLE_UNITTESTS` (the default) and `-DNETDATA_INTERNAL_CHECKS=1` in `CFLAGS`. Other
 builds do not contain the driver. Without `--agent` the tests are skipped.
 
-- `test_scenarios.py` compares the trace of each directory in `scenarios/` with the stored `trace.jsonl`. If a change of
+- `test_scenarios.py` compares the trace of each directory in `scenarios/` with the stored `trace.jsonl`.
+  If there is a `before.jsonl`, it is played first, and `scenario.jsonl` is the run after a restart. If a change of
   behavior is intended, run it with `--update` and review the difference.
 - `test_behaviors.py` shows, one by one, what the engine does where a user might expect something else.
 - `test_stock_statuses.py` drives every stock alert through every status that it can have, with charts and values that
   `drive.py` makes from the text of the alerts. It takes minutes; run it with `-n 6` of pytest-xdist.
+- `test_rust.py` compares the Rust engine (`src/crates/health-engine`) with the C engine on random input. It needs
+  `--health-check src/crates/target/debug/health-check`, which `cargo build -p netdata-health-engine --features fixtures`
+  makes. `--count` sets how many inputs. The stored traces are compared by `cargo test -p netdata-health-engine`.
 - `test_stock_alerts.py` checks that stock alerts fire and clear on charts as their collectors send them.
 
 ## How it works
@@ -39,6 +43,9 @@ One JSON object per line; lines that start with `#` are comments. The first line
 | `suspend` | `seconds` that the machine sleeps; a negative number sets the clock back |
 | `file` | `name`, `text`: writes an alert file, for the next `reload` |
 | `reload` | reads the alert files again |
+| `expression` | `text`; `values`: name to number; `constants`: a list of name and number, put in place of the names first, one after the other, as for `$green`. No alert is involved |
+
+The run ends at the first pass that the steps do not reach. Samples after the last pass are in the trace as `data`.
 
 ## Trace
 
@@ -48,12 +55,15 @@ Charts and alert states are written only when they change.
 | `r` | What it is |
 |---|---|
 | `config`, `rejected` | a rule as read from a file: the text that its hash is computed from; a rule that is not used |
-| `settings` | what netdata.conf says about health |
+| `settings` | what netdata.conf says about health, and the silencers of the last run |
 | `host`, `rules`, `rule`, `chart`, `setvar`, `silence` | the setup, in the order that the engine uses |
 | `data` | a chart before a pass: times, and per dimension the stored value, the raw value, its time |
 | `pass`, `sleep` | the engine runs; the time of its next run |
 | `lookup` | the result of a database query |
 | `var`, `eval` | what a name in an expression resolved to; the result of an expression, or its error |
+| `loaded` | an entry of the log that a restart begins with |
 | `entry` | a transition, or a repetition |
+| `expression` | the step, and what C made of it: `at`, the place of an error, or the text as printed, the result and the log |
 | `last_notified`, `notify`, `message` | the status sent before; sent, or why not; what the notification said |
-| `state` | the members of an alert that this pass changed |
+| `state`, `gone` | the members of an alert that this pass changed; the alert does not exist any more |
+| `saved` | the log in the database at the end of the run, which a restart starts from |

@@ -1,6 +1,6 @@
 {"r":"host","name":"unittest","labels":{"_os":"linux"}}
 {"r":"config","hash":"004d0796-4ae6-45eb-8033-0d78a84c6533","text":"{\"format_version\":1,\"name\":\"cpu\",\"rules\":[{\"enabled\":true,\"type\":\"template\",\"config\":{\"match\":{\"on\":\"test.cpu\",\"host_labels\":\"*\",\"instance_labels\":\"*\"},\"summary\":\"\",\"info\":\"cpu of ${label:host}\",\"type\":\"\",\"component\":\"\",\"classification\":\"\",\"value\":{\"database_lookup\":{\"after\":-10,\"before\":0,\"time_group\":\"average\",\"time_group_condition\":\"=\",\"time_group_value\":null,\"dims_group\":\"sum\",\"data_source\":\"samples\",\"options\":[\"unaligned\"],\"dimensions\":\"user\"},\"calculation\":\"\",\"units\":\"%\",\"update_every\":5},\"conditions\":{\"warning_condition\":\"$this > (($status >= $WARNING) ? (50) : (80))\",\"critical_condition\":\"$this > (($status == $CRITICAL) ? (90) : (95))\"},\"action\":{\"options\":[],\"execute\":\"\",\"recipient\":\"sysadmin\",\"delay\":{\"up\":5,\"down\":10,\"max\":60,\"multiplier\":1.5},\"repeat\":{\"enabled\":false,\"warning\":0,\"critical\":0}}}}]}"}
-{"r":"settings","run_at_least_every":10,"postpone_after_suspend":60,"repeat_warning":0,"repeat_critical":0,"enabled_alarms":"*","exec":"/bin/true","recipient":"root"}
+{"r":"settings","run_at_least_every":10,"postpone_after_suspend":60,"repeat_warning":0,"repeat_critical":0,"enabled_alarms":"*","exec":"/bin/true","recipient":"root","use_summary":1,"silencers":{"all":false,"type":"None","silencers":[]}}
 {"r":"rules"}
 {"r":"rule","name":"cpu","kind":"template","on":"test.cpu","hash":"004d0796-4ae6-45eb-8033-0d78a84c6533"}
 {"r":"pass","now":1700000000}
@@ -130,7 +130,7 @@
 {"r":"eval","a":0,"x":"crit","v":0}
 {"r":"last_notified","e":4}
 {"r":"notify","e":4,"outcome":"sent"}
-{"r":"message","e":4,"exec":"/bin/true","to":"sysadmin","expression":"$this > (($status >= $WARNING) ? (50) : (80))","error":"[ ${this} = 85 ] [ ${status} = 3 ] [ ${WARNING} = 3 ] ","warnings":"","criticals":""}
+{"r":"message","e":4,"exec":"/bin/true","to":"sysadmin","summary":"cpu","info":"cpu of a","expression":"$this > (($status >= $WARNING) ? (50) : (80))","error":"[ ${this} = 85 ] [ ${status} = 3 ] [ ${WARNING} = 3 ] ","raised_for":0,"warning_count":0,"critical_count":0,"warnings":"","criticals":""}
 {"r":"state","a":0,"old_value":85,"updated":1700000050,"next":1700000055,"after":1700000040,"before":1700000049}
 {"r":"sleep","until":1700000055}
 {"r":"data","c":0,"collected":1700000055,"collections":55,"first":1700000001,"last":1700000055,"dims":[[85,85,1700000055],[5,5,1700000055]]}
@@ -277,7 +277,7 @@
 {"r":"eval","a":0,"x":"crit","v":1}
 {"r":"last_notified","e":5,"status":"WARNING"}
 {"r":"notify","e":5,"outcome":"sent"}
-{"r":"message","e":5,"exec":"/bin/true","to":"sysadmin","expression":"$this > (($status == $CRITICAL) ? (90) : (95))","error":"[ ${this} = 100 ] [ ${status} = 4 ] [ ${CRITICAL} = 4 ] ","warnings":"","criticals":""}
+{"r":"message","e":5,"exec":"/bin/true","to":"sysadmin","summary":"cpu","info":"cpu of a","expression":"$this > (($status == $CRITICAL) ? (90) : (95))","error":"[ ${this} = 100 ] [ ${status} = 4 ] [ ${CRITICAL} = 4 ] ","raised_for":55,"warning_count":0,"critical_count":0,"warnings":"","criticals":""}
 {"r":"state","a":0,"value":100.00000000000001,"old_value":96.000000000000014,"updated":1700000105,"next":1700000110,"after":1700000095,"before":1700000104}
 {"r":"sleep","until":1700000110}
 {"r":"data","c":0,"collected":1700000110,"collections":110,"first":1700000001,"last":1700000110,"dims":[[100,100,1700000110],[5,5,1700000110]]}
@@ -464,7 +464,7 @@
 {"r":"eval","a":0,"x":"crit","v":0}
 {"r":"last_notified","e":7,"status":"CRITICAL"}
 {"r":"notify","e":7,"outcome":"sent"}
-{"r":"message","e":7,"exec":"/bin/true","to":"sysadmin","expression":"$this > (($status >= $WARNING) ? (50) : (80))","error":"[ ${this} = 64 ] [ ${status} = 1 ] [ ${WARNING} = 3 ] ","warnings":"","criticals":""}
+{"r":"message","e":7,"exec":"/bin/true","to":"sysadmin","summary":"cpu","info":"cpu of a","expression":"$this > (($status >= $WARNING) ? (50) : (80))","error":"[ ${this} = 64 ] [ ${status} = 1 ] [ ${WARNING} = 3 ] ","raised_for":115,"warning_count":0,"critical_count":0,"warnings":"","criticals":""}
 {"r":"state","a":0,"value":64,"old_value":46.000000000000007,"updated":1700000175,"next":1700000180,"after":1700000165,"before":1700000174}
 {"r":"sleep","until":1700000180}
 {"r":"data","c":0,"collected":1700000180,"collections":180,"first":1700000001,"last":1700000180,"dims":[[10,10,1700000180],[5,5,1700000180]]}
@@ -905,3 +905,11 @@
 {"r":"eval","a":0,"x":"crit","v":0}
 {"r":"state","a":0,"updated":1700000390,"next":1700000395,"after":1700000380,"before":1700000389}
 {"r":"sleep","until":1700000395}
+{"r":"saved","e":0,"a":0,"status":"UNINITIALIZED","when":1700000010,"replaced_by":1,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":1,"a":0,"status":"REMOVED","when":1700000010,"replaced_by":2,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":2,"a":0,"status":"UNINITIALIZED","when":1700000010,"replaced_by":3,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"saved","e":3,"a":0,"status":"CLEAR","when":1700000010,"replaced_by":4,"flags":268435459,"sent":0,"exit_code":0,"delay_until":1700000015,"last_repeat":0}
+{"r":"saved","e":4,"a":0,"status":"WARNING","when":1700000045,"replaced_by":5,"flags":268435463,"sent":1700000050,"exit_code":0,"delay_until":1700000050,"last_repeat":0}
+{"r":"saved","e":5,"a":0,"status":"CRITICAL","when":1700000100,"replaced_by":6,"flags":268435463,"sent":1700000105,"exit_code":0,"delay_until":1700000105,"last_repeat":0}
+{"r":"saved","e":6,"a":0,"status":"WARNING","when":1700000155,"replaced_by":7,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000165,"last_repeat":0}
+{"r":"saved","e":7,"a":0,"status":"CLEAR","when":1700000160,"flags":268435525,"sent":1700000175,"exit_code":0,"delay_until":1700000175,"last_repeat":0}

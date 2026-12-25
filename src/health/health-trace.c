@@ -40,6 +40,7 @@ struct trace_chart {
 // what a state record shows, as of the last record of the alert
 struct trace_alert {
     bool written;
+    size_t pass;                    // the last one that saw it
     RRDCALC_STATUS status, old_status;
     NETDATA_DOUBLE value, old_value, change_value;
     time_t updated, next, change, delay_until, last_repeat, after, before;
@@ -72,6 +73,7 @@ static struct {
     bool has_first_alert, has_first_entry;
     uint32_t first_alert, first_entry;
 
+    size_t passes;
     size_t alerts;
     struct trace_alert *alert;
 } trace;
@@ -259,6 +261,10 @@ void health_trace_rejected(RRD_ALERT_PROTOTYPE *ap, const char *reason) {
 }
 
 static void write_settings(void) {
+    BUFFER *silencers = buffer_create(0, NULL);
+    health_silencers2json(silencers);
+    struct json_object *json = json_tokener_parse(buffer_tostring(silencers));
+
     out_begin("settings");
     out_int("run_at_least_every", health_globals.config.run_at_least_every_seconds);
     out_int("postpone_after_suspend", health_globals.config.postpone_alarms_during_hibernation_for_seconds);
@@ -267,7 +273,13 @@ static void write_settings(void) {
     out_text("enabled_alarms", inicfg_get(&netdata_config, CONFIG_SECTION_HEALTH, "enabled alarms", "*"));
     out_text("exec", string2str(health_globals.config.default_exec));
     out_text("recipient", string2str(health_globals.config.default_recipient));
+    out_int("use_summary", health_globals.config.use_summary_for_notifications);
+    out_key("silencers");
+    buffer_strcat(trace.wb, json_object_to_json_string_ext(json, JSON_C_TO_STRING_PLAIN));
     out_end();
+
+    json_object_put(json);
+    buffer_free(silencers);
 }
 
 static void write_rules(void) {
@@ -426,6 +438,26 @@ void health_trace_entry(ALARM_ENTRY *ae) {
     out_end();
 }
 
+// the log that a run starts with, newest first
+void health_trace_loaded(RRDHOST *host) {
+    for(ALARM_ENTRY *ae = host->health_log.alarms; ae; ae = ae->next) {
+        out_begin("loaded");
+        out_int("e", entry_number(ae->unique_id));
+        out_int("a", alert_number(ae->alarm_id));
+        out_int("event", ae->alarm_event_id);
+        out_text("name", ae_name(ae));
+        out_text("chart", ae_chart_id(ae));
+        out_int("when", ae->when);
+        out_text("from", rrdcalc_status2string(ae->old_status));
+        out_text("to", rrdcalc_status2string(ae->new_status));
+        out_int("delay_until", ae->delay_up_to_timestamp);
+        out_int("sent", ae->exec_run_timestamp);
+        out_int("last_repeat", ae->last_repeat);
+        out_int("flags", ae->flags);
+        out_end();
+    }
+}
+
 void health_trace_last_notified(ALARM_ENTRY *ae, int found, RRDCALC_STATUS status) {
     out_begin("last_notified");
     out_int("e", entry_number(ae->unique_id));
@@ -443,20 +475,26 @@ void health_trace_notification(ALARM_ENTRY *ae, const char *outcome) {
     out_end();
 }
 
-void health_trace_message(ALARM_ENTRY *ae, const char *exec, const char *recipient, const char *expression,
-                          const char *error, const char *other_warnings, const char *other_criticals) {
+void health_trace_message(ALARM_ENTRY *ae, const struct health_trace_message *message) {
     out_begin("message");
     out_int("e", entry_number(ae->unique_id));
-    out_text("exec", exec);
-    out_text("to", recipient);
-    out_text("expression", expression);
-    out_text("error", error);
-    out_text("warnings", other_warnings);
-    out_text("criticals", other_criticals);
+    out_text("exec", message->exec);
+    out_text("to", message->recipient);
+    out_text("summary", message->summary);
+    out_text("info", ae_info(ae));
+    out_text("expression", message->expression);
+    out_text("error", message->error);
+    out_int("raised_for", message->raised_for);
+    out_int("warning_count", (int64_t)message->warnings);
+    out_int("critical_count", (int64_t)message->criticals);
+    out_text("warnings", message->other_warnings);
+    out_text("criticals", message->other_criticals);
     out_end();
 }
 
 static void write_changed_states(void) {
+    trace.passes++;
+
     RRDCALC *rc;
     foreach_rrdcalc_in_rrdhost_read(localhost, rc) {
         size_t n = alert_number(rc->id);
@@ -471,6 +509,7 @@ static void write_changed_states(void) {
         struct trace_alert *old = &trace.alert[n];
         struct trace_alert now = {
             .written = true,
+            .pass = trace.passes,
             .status = rc->status,
             .old_status = rc->old_status,
             .value = rc->value,
@@ -537,6 +576,15 @@ static void write_changed_states(void) {
         *old = now;
     }
     foreach_rrdcalc_in_rrdhost_done(rc);
+
+    for(size_t n = 0; n < trace.alerts; n++) {
+        if(trace.alert[n].written && trace.alert[n].pass != trace.passes) {
+            trace.alert[n].written = false;
+            out_begin("gone");
+            out_int("a", (int64_t)n);
+            out_end();
+        }
+    }
 }
 
 // ----------------------------------------------------------------------------
@@ -716,6 +764,65 @@ static void play_file(struct json_object *step) {
         scenario_fatal("cannot write '%s'", filename);
 }
 
+static NETDATA_DOUBLE json_to_double(struct json_object *value) {
+    if(!json_object_is_type(value, json_type_string))
+        return json_object_get_double(value);
+
+    const char *text = json_object_get_string(value);
+    return strcmp(text, "nan") == 0 ? NAN : strcmp(text, "-inf") == 0 ? -INFINITY : INFINITY;
+}
+
+static bool expression_value(STRING *name, void *data, NETDATA_DOUBLE *result) {
+    struct json_object *value = data ? member(data, string2str(name)) : NULL;
+    if(!value)
+        return false;
+
+    *result = json_to_double(value);
+    return true;
+}
+
+// parses, prints and evaluates an expression that belongs to no alert
+static void play_expression(struct json_object *step) {
+    const char *text = member_text(step, "text", "");
+    struct json_object *constants = member(step, "constants"), *values = member(step, "values");
+
+    out_begin("expression");
+    out_text("text", text);
+    if(constants) {
+        out_key("constants");
+        buffer_strcat(trace.wb, json_object_to_json_string_ext(constants, JSON_C_TO_STRING_PLAIN));
+    }
+    if(values) {
+        out_key("values");
+        buffer_strcat(trace.wb, json_object_to_json_string_ext(values, JSON_C_TO_STRING_PLAIN));
+    }
+
+    const char *failed_at = text;
+    EVAL_EXPRESSION *expression = expression_parse(text, &failed_at, NULL);
+    if(!expression)
+        out_int("at", failed_at - text);
+    else {
+        if(constants) {
+            for(size_t i = 0; i < json_object_array_length(constants); i++) {
+                struct json_object *constant = json_object_array_get_idx(constants, i);
+                STRING *variable = string_strdupz(json_object_get_string(json_object_array_get_idx(constant, 0)));
+                expression_hardcode_variable(expression, variable, json_to_double(json_object_array_get_idx(constant, 1)));
+                string_freez(variable);
+            }
+        }
+
+        expression_set_variable_lookup_callback(expression, expression_value, values);
+        bool evaluated = expression_evaluate(expression);
+        out_text("source", expression_source(expression));
+        out_text("printed", expression_parsed_as(expression));
+        if(evaluated)
+            out_double("v", expression_result(expression));
+        out_text("log", expression_error_msg(expression));
+        expression_free(expression);
+    }
+    out_end();
+}
+
 static void play_step(struct json_object *step) {
     const char *what = member_text(step, "do", "");
 
@@ -738,6 +845,9 @@ static void play_step(struct json_object *step) {
 
     else if(strcmp(what, "file") == 0)
         play_file(step);
+
+    else if(strcmp(what, "expression") == 0)
+        play_expression(step);
 
     else if(strcmp(what, "reload") == 0) {
         health_plugin_reload();
@@ -813,8 +923,10 @@ bool health_trace_wait(time_t next_run) {
         }
 
         struct json_object *step = read_step();
-        if(!step)
+        if(!step) {
+            write_changed_data();
             return false;
+        }
 
         play_step(step);
         json_object_put(step);
@@ -875,6 +987,38 @@ static bool copy_database(bool save) {
     return ok;
 }
 
+// SQLite reads the clock of the system
+static void sql_unixepoch(sqlite3_context *context, int argc __maybe_unused, sqlite3_value **argv __maybe_unused) {
+    sqlite3_result_int64(context, now_realtime_sec());
+}
+
+// what the run leaves for the next start: the log as it is in the database
+static void write_saved_entries(void) {
+    sqlite3_stmt *res = NULL;
+    if(sqlite3_prepare_v2(db_meta,
+                          "SELECT unique_id, alarm_id, new_status, when_key, updated_by_id, flags, exec_run_timestamp, "
+                          "exec_code, delay_up_to_timestamp, last_repeat FROM health_log_detail ORDER BY unique_id, rowid",
+                          -1, &res, NULL) != SQLITE_OK)
+        fatal("HEALTH TRACE: cannot read the log: %s", sqlite3_errmsg(db_meta));
+
+    while(sqlite3_step(res) == SQLITE_ROW) {
+        out_begin("saved");
+        out_int("e", entry_number((uint32_t)sqlite3_column_int64(res, 0)));
+        out_int("a", alert_number((uint32_t)sqlite3_column_int64(res, 1)));
+        out_text("status", rrdcalc_status2string((RRDCALC_STATUS)sqlite3_column_int(res, 2)));
+        out_int("when", sqlite3_column_int64(res, 3));
+        if(sqlite3_column_int64(res, 4))
+            out_int("replaced_by", entry_number((uint32_t)sqlite3_column_int64(res, 4)));
+        out_int("flags", sqlite3_column_int64(res, 5));
+        out_int("sent", sqlite3_column_int64(res, 6));
+        out_int("exit_code", sqlite3_column_int64(res, 7));
+        out_int("delay_until", sqlite3_column_int64(res, 8));
+        out_int("last_repeat", sqlite3_column_int64(res, 9));
+        out_end();
+    }
+    sqlite3_finalize(res);
+}
+
 // the numbers of alerts and entries go on from the run before
 static void continue_ids(void) {
     sqlite3_stmt *res = NULL;
@@ -914,6 +1058,11 @@ int health_trace_run(void) {
     bool restart = member_int(trace.start, "restart", 0);
     json_object_put(trace.start);
 
+    if(sqlite3_create_function(db_meta, "unixepoch", 0, SQLITE_UTF8, NULL, sql_unixepoch, NULL, NULL) != SQLITE_OK) {
+        fprintf(stderr, "cannot set the clock of SQLite\n");
+        return 1;
+    }
+
     if(restart) {
         if(!copy_database(false))
             return 1;
@@ -926,6 +1075,7 @@ int health_trace_run(void) {
 
     health_main(NULL);
 
+    write_saved_entries();
     health_trace_enabled = false;
     if(save && !copy_database(true))
         return 1;

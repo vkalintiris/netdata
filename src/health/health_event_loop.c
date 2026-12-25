@@ -249,6 +249,7 @@ static void health_initialize_rrdhost(RRDHOST *host) {
 
     rw_spinlock_init(&host->health_log.spinlock);
     sql_health_alarm_log_load(host);
+    HEALTH_TRACE(loaded(host));
     rrdhost_flag_set(host, RRDHOST_FLAG_INITIALIZED_HEALTH);
 
 

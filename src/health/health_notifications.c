@@ -467,8 +467,6 @@ void health_send_notification(RRDHOST *host, ALARM_ENTRY *ae, struct health_rais
         goto done;
     }
 
-    HEALTH_TRACE(notification(ae, "sent"));
-
     nd_log(NDLS_DAEMON, NDLP_DEBUG,
            "[%s]: Sending notification for alarm '%s.%s' status %s.",
            rrdhost_hostname(host), ae_chart_id(ae), ae_name(ae), rrdcalc_status2string(ae->new_status));
@@ -490,6 +488,11 @@ void health_send_notification(RRDHOST *host, ALARM_ENTRY *ae, struct health_rais
     size_t n_warn = health_raised_summary_entries(hrm, warn_alarms, ae, RRDCALC_STATUS_WARNING);
     size_t n_crit = health_raised_summary_entries(hrm, crit_alarms, ae, RRDCALC_STATUS_CRITICAL);
 
+    uint32_t raised_for = nd_duration_to_uint32_saturating(
+        (flags & HEALTH_ENTRY_FLAG_IS_REPEATING && ae->new_status >= RRDCALC_STATUS_WARNING) ?
+            ae->duration : ae->non_clear_duration);
+    const char *summary = host->health.use_summary_for_notifications && ae->summary ? ae_summary(ae) : ae_name(ae);
+
     BUFFER *wb = buffer_create(8192, &netdata_buffers_statistics.buffers_health);
     bool ok = prepare_command(wb,
                               exec,
@@ -507,9 +510,7 @@ void health_send_notification(RRDHOST *host, ALARM_ENTRY *ae, struct health_rais
                               ae->old_value,
                               ae->source?ae_source(ae):"UNKNOWN",
                               nd_duration_to_uint32_saturating(ae->duration),
-                              nd_duration_to_uint32_saturating(
-                                  (flags & HEALTH_ENTRY_FLAG_IS_REPEATING && ae->new_status >= RRDCALC_STATUS_WARNING) ?
-                                      ae->duration : ae->non_clear_duration),
+                              raised_for,
                               ae_units(ae),
                               ae_info(ae),
                               ae_new_value_string(ae),
@@ -524,16 +525,25 @@ void health_send_notification(RRDHOST *host, ALARM_ENTRY *ae, struct health_rais
                               edit_command,
                               host->machine_guid,
                               &ae->transition_id,
-                              host->health.use_summary_for_notifications && ae->summary?ae_summary(ae):ae_name(ae),
+                              summary,
                               string2str(ae->chart_context),
                               string2str(ae->component),
                               string2str(ae->type)
     );
 
-    HEALTH_TRACE(message(ae, exec, recipient,
-                         health_raised_summary_my_expression_source(hrm, ae),
-                         health_raised_summary_my_expression_error(hrm, ae),
-                         buffer_tostring(warn_alarms), buffer_tostring(crit_alarms)));
+    HEALTH_TRACE(notification(ae, ok ? "sent" : "an argument of the command is too long"));
+    HEALTH_TRACE(message(ae, &(struct health_trace_message){
+        .exec = exec,
+        .recipient = recipient,
+        .summary = summary,
+        .expression = health_raised_summary_my_expression_source(hrm, ae),
+        .error = health_raised_summary_my_expression_error(hrm, ae),
+        .raised_for = raised_for,
+        .warnings = n_warn,
+        .criticals = n_crit,
+        .other_warnings = buffer_tostring(warn_alarms),
+        .other_criticals = buffer_tostring(crit_alarms),
+    }));
 
     const char *command_to_run = buffer_tostring(wb);
     if (ok) {

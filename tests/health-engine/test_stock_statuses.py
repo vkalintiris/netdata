@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Every stock alert is driven through every status that its conditions can give.
 
+Some are shipped switched off: they ask for a label with the pattern '!*', which nothing matches, and wait for the user
+to name something. Here they get a pattern that matches.
+
 It shows that the traces of the stock alerts, which other engines are compared with, cover them. It does not show that
 an alert fits its collector: the charts are made from the alerts (drive.py).
 """
@@ -39,8 +42,7 @@ UNREACHED = {
 
 
 def statuses(rule):
-    if not rule.attaches():
-        return set()
+    assert rule.attaches(), rule.name
     if not rule.warn and not rule.crit:
         return {"UNDEFINED"}
     wanted = {"CLEAR"} | ({"WARNING"} if rule.warn else set()) | ({"CRITICAL"} if rule.crit else set())
@@ -49,8 +51,10 @@ def statuses(rule):
 
 @pytest.mark.parametrize("file", sorted(p.name for p in scenario.STOCK_ALERTS.glob("*.conf")))
 def test_every_status_is_reached(play, file):
-    alerts = scenario.stock(file)
-    rules = [drive.Rule(r["text"]) for r in scenario.records(play([{"do": "start"}], alerts), "config")]
+    alerts = {name: text.replace("=!*", "=*") for name, text in scenario.stock(file).items()}
+    trace = play([{"do": "start"}], alerts)
+    assert not list(scenario.records(trace, "rejected"))
+    rules = [drive.Rule(r["text"]) for r in scenario.records(trace, "config")]
 
     for host_labels, group in drive.groups(rules):
         missing = {rule.name: statuses(rule) for rule in group}
@@ -61,6 +65,8 @@ def test_every_status_is_reached(play, file):
                 reached[name].add(to)
             trace.unlink()
 
+            for rule in group:
+                assert not reached[rule.name] & UNREACHED.get(rule.name, (set(), ""))[0], rule.name
             for name in missing:
                 missing[name] -= reached[name]
             missing = {name: rest for name, rest in missing.items() if rest}

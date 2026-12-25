@@ -39,9 +39,9 @@ class History:
 
     def __init__(self, trace):
         self.statuses, self.sent, self.outcomes, self.values, self.messages = {}, {}, {}, {}, {}
-        self.delays = {}
+        self.delays, self.saved = {}, {}
         names, entries = {}, {}
-        for r in scenario.records(trace, "entry", "notify", "eval", "message"):
+        for r in scenario.records(trace, "entry", "notify", "eval", "message", "saved"):
             if r["r"] == "entry":
                 names[r["a"]] = name = r.get("name", names.get(r["a"]))
                 entries[r["e"]] = name, r["to"]
@@ -55,6 +55,9 @@ class History:
                     self.sent.setdefault(name, []).append(status)
             elif r["r"] == "message":
                 self.messages.setdefault(entries[r["e"]][0], []).append(r)
+            elif r["r"] == "saved":
+                if r["e"] in entries:
+                    self.saved.setdefault(entries[r["e"]][0], []).append(r)
             elif r["x"] == "calc":
                 self.values.setdefault(names[r["a"]], []).append(r.get("v"))
 
@@ -96,6 +99,7 @@ def test_two_thresholds_are_forgotten_at_a_reload(history):
 def test_a_failed_message_is_not_sent_again(history):
     h = history(alert("a", "calc: $value", "every: 5s", "warn: $this > 80", "exec: /bin/false"),
                 run(20, 90), {"do": "reload"}, run(20, 90))
+    assert [r["exit_code"] for r in h.saved["a"] if r["sent"]] == [1]
     assert h.outcomes["a"] == [("WARNING", "sent"), ("WARNING", "same as the last one sent")]
 
 
@@ -110,7 +114,8 @@ def test_silence_is_decided_when_the_status_changes(history):
     silence, reset = {"do": "silence", "query": "cmd=SILENCE&alarm=a"}, {"do": "silence", "query": "cmd=RESET"}
     rule = alert("a", "calc: $value", "every: 5s", "delay: up 20s", "warn: $this > 80")
     # raised in silence: not sent after the silence either
-    assert "a" not in history(rule, run(20, 0), silence, run(40, 90), reset, run(100, 90)).sent
+    assert history(rule, run(20, 0), silence, run(40, 90), reset, run(100, 90)).outcomes["a"] == \
+        [("WARNING", "silenced")]
     # raised before the silence, due during it: sent
     assert history(rule, run(20, 0), run(6, 90), silence, run(60, 90)).sent["a"] == ["WARNING"]
 
@@ -199,7 +204,19 @@ def test_a_repeating_alert_goes_on_after_its_chart_is_gone(history):
 def test_a_silencer_by_template_silences_everything(history):
     h = history(alert("a", "calc: $value", "every: 5s", "warn: $this > 80"),
                 run(20, 0), {"do": "silence", "query": "cmd=SILENCE&template=other"}, run(20, 90))
-    assert "a" not in h.sent
+    assert h.outcomes["a"][1:] == [("WARNING", "silenced")]
+
+
+def test_a_message_lists_as_many_alerts_as_fit(history):
+    """The arguments of the command are limited: the list is cut, the count is not."""
+    count = 400
+    h = history("".join(alert(f"service_response_time_{n}", "calc: $value", "every: 5s", "warn: $this > 80")
+                        for n in range(count)), run(20, 90))
+    assert len(h.sent) == count
+    message = h.messages["service_response_time_7"][0]
+    assert message["warning_count"] == count - 1
+    assert 8191 - 50 < len(message["warnings"]) < 8191
+    assert message["warnings"].endswith(f"={START + 10}")
 
 
 def test_a_restart_sends_a_raised_alert_again(history):
@@ -228,6 +245,8 @@ def test_a_restart_sends_a_recovery_again(history):
 
 def test_a_restart_drops_a_message_that_waits(history):
     rule = alert("a", "calc: $value", "every: 5s", "delay: up 60s", "warn: $this > 80")
-    assert "a" not in history(rule, run(20, 0), run(20, 90), start={"save": True}).sent
+    h = history(rule, run(20, 0), run(20, 90), start={"save": True})
+    assert h.statuses["a"] == ["CLEAR", "WARNING"]
+    assert "a" not in h.sent
     h = history(rule, run(200, 0), start={"at": START + 60, "restart": True})
     assert h.outcomes["a"] == [("CLEAR", "clear, and nothing sent before")]
