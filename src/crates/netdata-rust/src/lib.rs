@@ -8,5 +8,6 @@
 #[cfg(panic = "abort")]
 compile_error!("The Agent's Rust library requires panic=unwind, so that a panic does not reach C");
 
-// The name brings the crate, with its exported functions, into the library.
+// The name brings each crate, with its exported functions, into the library.
+use netdata_health as _;
 use netdata_promql as _;

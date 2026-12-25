@@ -243,6 +243,7 @@ static inline int rrdcalc_isrepeating(RRDCALC *rc) {
 
 void rrdcalc_unlink_and_delete_all_rrdset_alerts(RRDSET *st);
 void rrdcalc_delete_all(RRDHOST *host);
+void rrdcalc_delete_all_of_name(RRDHOST *host, STRING *name);
 
 void rrdcalc_rrdhost_index_init(RRDHOST *host);
 void rrdcalc_rrdhost_index_destroy(RRDHOST *host);
@@ -271,6 +272,29 @@ void rrdcalc_name_index_verify(RRDHOST *host, RRDCALC *rc);
 #endif
 
 void rrdcalc_unlink_and_delete(RRDHOST *host, RRDCALC *rc, bool having_ll_wrlock);
+
+// The id of a new alert: re-used from the in-memory health log, else from the database, else a new one.
+// The database lookup is the slow part (synchronous SQLite, scanning the host's health_log rows), so it is
+// split out: prepare runs it, commit picks the id. Commit is cheap and must run under the alert index write
+// lock (it allocates ids); prepare may run before that lock is taken.
+struct rrdcalc_alarm_id_prep {
+    bool ready;                 // prepare ran for this insert
+    bool from_log;              // alarm_id was copied from the in-memory health log
+    uint32_t alarm_id;          // found in the health log or the database; 0 = none
+    uint32_t next_event_id;
+};
+
+void rrdcalc_alarm_id_prepare(RRDHOST *host, STRING *chart, STRING *name, nd_uuid_t *config_hash_id,
+                              struct rrdcalc_alarm_id_prep *prep);
+bool rrdcalc_caller_owns_host(RRDHOST *host);
+
+struct rrd_alert_prototype;
+
+// For the Rust engine, which decides itself what happens to an alert: these neither fill in its texts nor add anything to the
+// health log. The caller holds the lock of the engine.
+RRDCALC *rrdcalc_make(RRDHOST *host, RRDSET *st, struct rrd_alert_prototype *ap, const struct rrdcalc_alarm_id_prep *id);
+void rrdcalc_unmake(RRDHOST *host, RRDCALC *rc);
+void rrdcalc_set_texts(RRDCALC *rc, STRING *summary, STRING *info);
 
 #define RRDCALC_VAR_MAX 100
 #define RRDCALC_VAR_FAMILY "${family}"

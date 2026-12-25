@@ -251,6 +251,7 @@ static void health_initialize_rrdhost(RRDHOST *host) {
     rw_spinlock_init(&host->health_log.spinlock);
     sql_health_alarm_log_load(host);
     HEALTH_TRACE(loaded(host));
+    health_rust_restore(host);
     rrdhost_flag_set(host, RRDHOST_FLAG_INITIALIZED_HEALTH);
 
 
@@ -307,7 +308,11 @@ static void do_eval_expression(
     rrdcalc_rrdset_read_unlock(st);
 
     bool evaluated = expression_evaluate(expression);
-    HEALTH_TRACE(expression(rc, expression, evaluated));
+    HEALTH_TRACE(expression(
+        rc,
+        expression == rc->config.calculation ? "calc" : expression == rc->config.warning ? "warn" : "crit",
+        expression_result(expression),
+        evaluated ? NULL : expression_error_msg(expression)));
 
     if (unlikely(!evaluated)) {
         // calculation failed
@@ -339,7 +344,7 @@ static __thread struct {
     size_t size;
 } health_pending_saves = { 0 };
 
-static void health_pending_saves_add(RRDHOST *host, ALARM_ENTRY *ae) {
+void health_pending_saves_add(RRDHOST *host, ALARM_ENTRY *ae) {
     if(unlikely(health_pending_saves.used == health_pending_saves.size)) {
         health_pending_saves.size = health_pending_saves.size ? health_pending_saves.size * 2 : 64;
         health_pending_saves.array = reallocz(
@@ -351,27 +356,66 @@ static void health_pending_saves_add(RRDHOST *host, ALARM_ENTRY *ae) {
     health_pending_saves.used++;
 }
 
-static void health_pending_saves_drain(RRDHOST *host) {
+void health_pending_saves_drain(RRDHOST *host) {
     for(size_t i = 0; i < health_pending_saves.used; i++)
         health_alarm_log_save_linked(host, health_pending_saves.array[i].update_ae, health_pending_saves.array[i].ae);
 
     health_pending_saves.used = 0;
 }
 
-// returns the number of runnable alerts
-//
-// The caller owns `owa` and provides it so a single arena can be reused
-// across all hosts of one iteration (and, in the multi-threaded variant,
-// across all hosts a single worker processes). The arena is reset between
-// alerts inside this function, so peak memory stays bounded by one alert's
-// scratch no matter how many hosts flow through it.
-static void health_event_loop_for_host(RRDHOST *host, bool apply_hibernation_delay, time_t now, time_t *next_run, ONEWAYALLOC *owa) {
-    size_t runnable = 0;
-    struct health_alert_status_counts status_counts = { 0 };
-    bool snapshot_complete = true;
+int health_query_alert(RRDCALC *rc, RRDSET *st, ONEWAYALLOC *owa, int *value_is_null) {
+    worker_is_busy(WORKER_HEALTH_JOB_DB_QUERY);
 
+    // the condition as the user wrote it; only the groupings
+    // that take a bare number still need formatting
+    char group_options_buf[100];
+    const char *group_options = rrdcalc_time_group_options(rc);
+    if(!group_options) {
+        switch(rc->config.time_group) {
+            case RRDR_GROUPING_PERCENTILE:
+            case RRDR_GROUPING_TRIMMED_MEAN:
+            case RRDR_GROUPING_TRIMMED_MEDIAN:
+                snprintfz(group_options_buf, sizeof(group_options_buf),
+                          NETDATA_DOUBLE_FORMAT_AUTO,
+                          rc->config.time_group_value);
+                group_options = group_options_buf;
+                break;
+
+            case RRDR_GROUPING_COUNTIF:
+            case RRDR_GROUPING_PERCENTAGE_OF_TIME:
+            case RRDR_GROUPING_NUMBER_OF_FLAPS:
+            case RRDR_GROUPING_NUMBER_OF_TIMES:
+                // an alert stored before the expression column
+                // existed carries only the condition/value pair
+                snprintfz(group_options_buf, sizeof(group_options_buf),
+                          "%s" NETDATA_DOUBLE_FORMAT_AUTO,
+                          alerts_group_conditions_id2txt(rc->config.time_group_condition),
+                          rc->config.time_group_value);
+                group_options = group_options_buf;
+                break;
+
+            default:
+                break;
+        }
+    }
+
+    int ret = rrdset2value_api_v1_with_owa(owa,
+                                  st, NULL, &rc->value, rrdcalc_dimensions(rc), 1,
+                                  rc->config.after, rc->config.before, rc->config.time_group, group_options,
+                                  0, rc->config.options | RRDR_OPTION_SELECTED_TIER,
+                                  &rc->db_after,&rc->db_before,
+                                  NULL, NULL, NULL,
+                                  value_is_null, NULL, 0, 0,
+                                  QUERY_SOURCE_HEALTH, STORAGE_PRIORITY_SYNCHRONOUS);
+
+    HEALTH_TRACE(lookup(rc, ret, *value_is_null));
+    return ret;
+}
+
+// Everything before the evaluation of the alerts of a host. Returns false if they are not evaluated now.
+static bool health_prepare_host(RRDHOST *host, bool apply_hibernation_delay, time_t now) {
     if(unlikely(!rrdhost_should_run_health(host)))
-        return;
+        return false;
 
     rrdhost_set_health_evloop_iteration(host);
 
@@ -381,7 +425,7 @@ static void health_event_loop_for_host(RRDHOST *host, bool apply_hibernation_del
         nd_log(NDLS_DAEMON, NDLP_DEBUG,
                "Host \"%s\" has pending alert transitions to save, postponing health checks",
                rrdhost_hostname(host));
-        return;
+        return false;
     }
 
     if (unlikely(!rrdhost_flag_check(host, RRDHOST_FLAG_INITIALIZED_HEALTH)))
@@ -401,7 +445,7 @@ static void health_event_loop_for_host(RRDHOST *host, bool apply_hibernation_del
 
     if (unlikely(host->health.delay_up_to)) {
         if (unlikely(now < host->health.delay_up_to))
-            return;
+            return false;
 
         nd_log(NDLS_DAEMON, NDLP_DEBUG,
                "[%s]: Resuming health checks after delay.",
@@ -414,8 +458,24 @@ static void health_event_loop_for_host(RRDHOST *host, bool apply_hibernation_del
     {
         struct aclk_sync_cfg_t *aclk_host_config = __atomic_load_n(&host->aclk_host_config, __ATOMIC_ACQUIRE);
         if (aclk_host_config && aclk_alert_snapshot_state_get(aclk_host_config) == ACLK_ALERT_SNAPSHOT_READY)
-            return;
+            return false;
     }
+
+    return true;
+}
+
+// The C engine: evaluates the alerts of a host and sends the notifications that are due. Returns false if health stopped, or the
+// host stopped being collected.
+//
+// The caller owns `owa` and provides it so a single arena can be reused
+// across all hosts of one iteration (and, in the multi-threaded variant,
+// across all hosts a single worker processes). The arena is reset between
+// alerts inside this function, so peak memory stays bounded by one alert's
+// scratch no matter how many hosts flow through it.
+static bool health_evaluate_and_notify(RRDHOST *host, time_t now, time_t *next_run, ONEWAYALLOC *owa) {
+    size_t runnable = 0;
+    struct health_alert_status_counts status_counts = { 0 };
+    bool snapshot_complete = true;
 
     // Reuse query scratch across alerts. All arena pages are retained until
     // the caller destroys the arena at the end of this health iteration.
@@ -525,54 +585,8 @@ static void health_event_loop_for_host(RRDHOST *host, bool apply_hibernation_del
         // if there is database lookup, do it
 
         if (unlikely(RRDCALC_HAS_DB_LOOKUP(rc))) {
-            worker_is_busy(WORKER_HEALTH_JOB_DB_QUERY);
-
-            /* time_t old_db_timestamp = rc->db_before; */
             int value_is_null = 0;
-
-            // the condition as the user wrote it; only the groupings
-            // that take a bare number still need formatting
-            char group_options_buf[100];
-            const char *group_options = rrdcalc_time_group_options(rc);
-            if(!group_options) {
-                switch(rc->config.time_group) {
-                    case RRDR_GROUPING_PERCENTILE:
-                    case RRDR_GROUPING_TRIMMED_MEAN:
-                    case RRDR_GROUPING_TRIMMED_MEDIAN:
-                        snprintfz(group_options_buf, sizeof(group_options_buf),
-                                  NETDATA_DOUBLE_FORMAT_AUTO,
-                                  rc->config.time_group_value);
-                        group_options = group_options_buf;
-                        break;
-
-                    case RRDR_GROUPING_COUNTIF:
-                    case RRDR_GROUPING_PERCENTAGE_OF_TIME:
-                    case RRDR_GROUPING_NUMBER_OF_FLAPS:
-                    case RRDR_GROUPING_NUMBER_OF_TIMES:
-                        // an alert stored before the expression column
-                        // existed carries only the condition/value pair
-                        snprintfz(group_options_buf, sizeof(group_options_buf),
-                                  "%s" NETDATA_DOUBLE_FORMAT_AUTO,
-                                  alerts_group_conditions_id2txt(rc->config.time_group_condition),
-                                  rc->config.time_group_value);
-                        group_options = group_options_buf;
-                        break;
-
-                    default:
-                        break;
-                }
-            }
-
-            int ret = rrdset2value_api_v1_with_owa(owa,
-                                          st, NULL, &rc->value, rrdcalc_dimensions(rc), 1,
-                                          rc->config.after, rc->config.before, rc->config.time_group, group_options,
-                                          0, rc->config.options | RRDR_OPTION_SELECTED_TIER,
-                                          &rc->db_after,&rc->db_before,
-                                          NULL, NULL, NULL,
-                                          &value_is_null, NULL, 0, 0,
-                                          QUERY_SOURCE_HEALTH, STORAGE_PRIORITY_SYNCHRONOUS);
-
-            HEALTH_TRACE(lookup(rc, ret, value_is_null));
+            int ret = health_query_alert(rc, st, owa, &value_is_null);
 
             if (unlikely(ret != 200)) {
                 // database lookup failed
@@ -981,7 +995,7 @@ static void health_event_loop_for_host(RRDHOST *host, bool apply_hibernation_del
         if(health_alarm_log_notifications_collected())
             health_alarm_log_discard_notifications();
         alerts_raised_summary_free(hrm);
-        return;
+        return false;
     }
 
     // execute notifications
@@ -992,6 +1006,43 @@ static void health_event_loop_for_host(RRDHOST *host, bool apply_hibernation_del
         health_alarm_log_collect_notifications(host);
     health_alarm_log_send_notifications(host, hrm);
     alerts_raised_summary_free(hrm);
+
+    return true;
+}
+
+#ifdef ENABLE_HEALTH_RUST
+// The same with the Rust engine.
+static bool health_evaluate_and_notify_rust(RRDHOST *host, time_t now, time_t *next_run, ONEWAYALLOC *owa) {
+    worker_is_busy(WORKER_HEALTH_JOB_CALC_EVAL);
+
+    struct health_alert_status_counts status_counts = { 0 };
+    if(likely(health_rust_pass(host, now, next_run, owa, &status_counts))) {
+        uint64_t snapshot_generation = health_alert_status_snapshot_begin_update(host);
+        health_alert_status_snapshot_finish_update(host, &status_counts, snapshot_generation);
+    }
+
+    if(unlikely(!service_running(SERVICE_HEALTH) || !rrdhost_should_run_health(host)))
+        return false;
+
+    worker_is_busy(WORKER_HEALTH_JOB_ALARM_LOG_PROCESS);
+    health_alarm_log_free_finished(host);
+    return true;
+}
+#endif
+
+static void health_event_loop_for_host(RRDHOST *host, bool apply_hibernation_delay, time_t now, time_t *next_run, ONEWAYALLOC *owa) {
+    if(!health_prepare_host(host, apply_hibernation_delay, now))
+        return;
+
+#ifdef ENABLE_HEALTH_RUST
+    if(health_rust_is_used()) {
+        if(!health_evaluate_and_notify_rust(host, now, next_run, owa))
+            return;
+    }
+    else
+#endif
+    if(!health_evaluate_and_notify(host, now, next_run, owa))
+        return;
 
     int32_t pending = __atomic_load_n(&host->health.pending_transitions, __ATOMIC_RELAXED);
     if (pending)

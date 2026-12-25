@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The rules of an Agent, ready to be attached to charts.
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::Chart;
+use super::{ChartId, Node};
 use crate::expression::Expression;
-use crate::pattern::{Label, LabelPattern, Pattern};
+use crate::pattern::{LabelPattern, Pattern};
 use crate::rule::Rule;
 
 /// A rule that all its alerts share.
@@ -80,19 +81,18 @@ impl Rules {
         result
     }
 
-    /// The rules that fit a chart, some of them twice; with `name` only those of that name. `labels` gives those of the chart,
-    /// if a rule asks for them.
+    /// The rules that fit a chart, some of them twice; with `name` only those of that name.
     pub(super) fn matching(
         &self,
         name: Option<&[u8]>,
-        chart: &Chart<'_>,
-        host_labels: &[Label],
-        labels: impl FnOnce() -> Vec<Label>,
+        id: ChartId,
+        node: &impl Node,
     ) -> Vec<Arc<Shared>> {
+        let chart = node.chart(id);
         let mut places: Vec<usize> = [
-            self.of_context.get(chart.context),
-            self.of_chart.get(chart.id),
-            self.of_chart.get(chart.name),
+            self.of_context.get(&chart.context[..]),
+            self.of_chart.get(&chart.id[..]),
+            self.of_chart.get(&chart.name[..]),
         ]
         .into_iter()
         .flatten()
@@ -101,20 +101,18 @@ impl Rules {
         .collect();
         places.sort_unstable();
 
-        let mut read = Some(labels);
-        let mut chart_labels = Vec::new();
+        let labels = OnceCell::new();
+        let host_labels = OnceCell::new();
         places
             .into_iter()
             .map(|place| &self.rules[place])
             .filter(|shared| name.is_none_or(|name| *shared.name == *name))
             .filter(|shared| {
-                if !shared.chart_labels.is_empty()
-                    && let Some(read) = read.take()
-                {
-                    chart_labels = read();
-                }
-                shared.chart_labels.accepts(&chart_labels)
-                    && shared.host_labels.accepts(host_labels)
+                let of_chart = &shared.chart_labels;
+                let of_host = &shared.host_labels;
+                (of_chart.is_empty() || of_chart.accepts(labels.get_or_init(|| node.labels(id))))
+                    && (of_host.is_empty()
+                        || of_host.accepts(host_labels.get_or_init(|| node.host_labels())))
             })
             .cloned()
             .collect()

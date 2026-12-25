@@ -52,6 +52,7 @@ members = [
 
     # The alert engine, compared with the C one in src/health.
     "health-engine",
+    "netdata-health",
 
     # Rust code in the daemon: the one library that it links, the Agent's data for the crates in it, and their C headers.
     "c-header",
@@ -107,7 +108,11 @@ wal = { path = "wal" }
 # Internal crates: Rust code that is linked into the daemon.
 c-header = { path = "c-header" }
 netdata-agent = { path = "netdata-agent" }
+netdata-health = { path = "netdata-health" }
 netdata-promql = { path = "netdata-promql" }
+
+# Internal crates: alerts.
+netdata-health-engine = { path = "health-engine" }
 
 # Internal crates: PromQL.
 go-regex = { path = "go-compat/go-regex" }

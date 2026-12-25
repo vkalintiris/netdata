@@ -1,6 +1,6 @@
 # Tests of the health engine
 
-They play scenarios on the engine that runs in the Agent and check what it decided. No daemon, no waiting: a test clock
+They play scenarios on the engines that run in the Agent and check what they decided. No daemon, no waiting: a test clock
 moves the time, so ten minutes of samples take milliseconds.
 
 ```
@@ -22,8 +22,12 @@ builds do not contain the driver. Without `--agent` the tests are skipped.
 
 ## The Rust engine
 
-With `--health-check src/crates/target/debug/health-check` every test also plays its trace on the Rust engine and fails
-at the first pass where it does something else. `cargo build -p netdata-health-engine --features fixtures` makes the
+Every test plays its scenario twice through the whole Agent, with `engine = c` and `engine = rust` in the section
+`[health]` of `netdata.conf`. Both have to write the same trace, byte for byte. The binary needs the Rust engine, which is
+in every build with `ENABLE_PROMQL`.
+
+With `--health-check src/crates/target/debug/health-check` a test also gives the trace of the C engine to the Rust engine
+alone, without an Agent, and fails at the first pass where it does something else. That tells which pass went wrong and why. `cargo build -p netdata-health-engine --features fixtures` makes the
 program. `cargo test -p netdata-health-engine` does the same with the stored traces, without an Agent.
 
 ## How it works

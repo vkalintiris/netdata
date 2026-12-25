@@ -521,6 +521,8 @@ void health_reload_prototypes(void) {
     __atomic_store_n(&health_globals.prototypes.registering, true, __ATOMIC_RELAXED);
     health_dyncfg_register_all_prototypes();
     __atomic_store_n(&health_globals.prototypes.registering, false, __ATOMIC_RELAXED);
+
+    health_rust_rules_changed();
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -625,6 +627,11 @@ static void health_prototype_apply_to_rrdset(RRDSET *st, RRD_ALERT_PROTOTYPE *ap
     if(!ap->_internal.enabled)
         return;
 
+    if(health_rust_is_used()) {
+        health_rust_attach(st, ap->config.name);
+        return;
+    }
+
     rw_spinlock_read_lock(&ap->_internal.rw_spinlock);
     for(size_t template = 0; template < 2; template++) {
         bool want_template = template ? true : false;
@@ -656,6 +663,11 @@ static void health_prototype_apply_to_rrdset(RRDSET *st, RRD_ALERT_PROTOTYPE *ap
 extern __thread bool is_health_thread;
 
 void health_prototype_alerts_for_rrdset_incrementally(RRDSET *st) {
+    if(health_rust_is_used()) {
+        health_rust_attach(st, NULL);
+        return;
+    }
+
     RRD_ALERT_PROTOTYPE *ap;
     dfe_start_read(health_globals.prototypes.dict, ap) {
         if (is_health_thread && !service_running(SERVICE_HEALTH))
@@ -687,20 +699,14 @@ void health_apply_prototype_to_host(RRDHOST *host, RRD_ALERT_PROTOTYPE *ap) {
 }
 
 void health_prototype_apply_to_all_hosts(RRD_ALERT_PROTOTYPE *ap) {
+    health_rust_rules_changed();
+
     RRDHOST *host;
     dfe_start_reentrant(rrdhost_root_index, host){
         if(unlikely(!host->health.enabled || !rrdhost_flag_check(host, RRDHOST_FLAG_INITIALIZED_HEALTH)))
             continue;
 
-        RRDCALC *rc;
-        foreach_rrdcalc_in_rrdhost_reentrant(host, rc) {
-            if(rc->config.name != ap->config.name)
-                continue;
-
-            rrdcalc_unlink_and_delete(host, rc, false);
-        }
-        foreach_rrdcalc_in_rrdhost_done(rc);
-        dictionary_garbage_collect(host->rrdcalc_root_index);
+        rrdcalc_delete_all_of_name(host, ap->config.name);
 
         if(ap->_internal.enabled)
             health_apply_prototype_to_host(host, ap);

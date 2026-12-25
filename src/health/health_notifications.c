@@ -400,72 +400,30 @@ static const char *health_raised_summary_my_expression_error(struct health_raise
     return "";
 }
 
-void health_send_notification(RRDHOST *host, ALARM_ENTRY *ae, struct health_raised_summary *hrm) {
+// Only the health thread decides notifications. The entry is published in the health log and no health-log lock is held
+// here: other threads set UPDATED (a newer transition) and SAVED (the metadata worker) on it concurrently, so every flag
+// change is atomic.
 
-    // The entry is published in the health log and no health-log lock is held here: other threads set
-    // UPDATED (a newer transition) and SAVED (the metadata worker) on it concurrently, so every flag change
-    // is atomic. The flags tested below are set when the entry is created and never change.
-    uint32_t flags = atomic_flags_set(&ae->flags, HEALTH_ENTRY_FLAG_PROCESSED);
+void health_notification_not_sent(RRDHOST *host, ALARM_ENTRY *ae, const char *reason) {
+    atomic_flags_set(&ae->flags, HEALTH_ENTRY_FLAG_PROCESSED);
 
-    if(unlikely(ae->new_status < RRDCALC_STATUS_CLEAR)) {
-        // do not send notifications for internal statuses
-        HEALTH_TRACE(notification(ae, "internal status"));
-        goto done;
-    }
+    nd_log(NDLS_DAEMON, NDLP_DEBUG,
+           "[%s]: Health not sending notification for alarm '%s.%s' status %s (%s)",
+           rrdhost_hostname(host), ae_chart_id(ae), ae_name(ae), rrdcalc_status2string(ae->new_status), reason);
 
-    if(unlikely(ae->new_status <= RRDCALC_STATUS_CLEAR && (flags & HEALTH_ENTRY_FLAG_NO_CLEAR_NOTIFICATION))) {
-        // do not send notifications for disabled statuses
+    HEALTH_TRACE(notification(ae, reason));
+    health_alarm_log_save(host, ae, false);
+}
 
-        nd_log(NDLS_DAEMON, NDLP_DEBUG,
-               "[%s]: Health not sending notification for alarm '%s.%s' status %s (it has no-clear-notification enabled)",
-               rrdhost_hostname(host), ae_chart_id(ae), ae_name(ae), rrdcalc_status2string(ae->new_status));
+// Finds the previous notification of the same alert that ran the script. Returns 1 if there is one.
+int health_notification_last_sent(RRDHOST *host, ALARM_ENTRY *ae, RRDCALC_STATUS *status) {
+    int ret = sql_health_get_last_executed_event(host, ae, status);
+    HEALTH_TRACE(last_notified(ae, ret, *status));
+    return ret;
+}
 
-        // mark it as run, so that we will send the same alarm if it happens again
-        HEALTH_TRACE(notification(ae, "no-clear-notification"));
-        goto done;
-    }
-
-    // find the previous notification for the same alarm
-    // which we have run the exec script
-    // exception: alarms with HEALTH_ENTRY_FLAG_NO_CLEAR_NOTIFICATION set
-    RRDCALC_STATUS last_executed_status = -3;
-    if(likely(!(flags & HEALTH_ENTRY_FLAG_NO_CLEAR_NOTIFICATION))) {
-        int ret = sql_health_get_last_executed_event(host, ae, &last_executed_status);
-        HEALTH_TRACE(last_notified(ae, ret, last_executed_status));
-
-        if (likely(ret == 1)) {
-            // we have executed this alarm notification in the past
-            if(last_executed_status == ae->new_status && !(flags & HEALTH_ENTRY_FLAG_IS_REPEATING)) {
-                // don't send the notification for the same status again
-                nd_log(NDLS_DAEMON, NDLP_DEBUG,
-                       "[%s]: Health not sending again notification for alarm '%s.%s' status %s",
-                       rrdhost_hostname(host), ae_chart_id(ae), ae_name(ae),
-                       rrdcalc_status2string(ae->new_status));
-                HEALTH_TRACE(notification(ae, "same as the last one sent"));
-                goto done;
-            }
-        }
-        else {
-            // we have not executed this alarm notification in the past
-            // so, don't send CLEAR notifications
-            if(unlikely(ae->new_status == RRDCALC_STATUS_CLEAR)) {
-                if((!(flags & HEALTH_ENTRY_RUN_ONCE)) || (flags & HEALTH_ENTRY_RUN_ONCE && ae->old_status < RRDCALC_STATUS_RAISED) ) {
-                    HEALTH_TRACE(notification(ae, "clear, and nothing sent before"));
-                    goto done;
-                }
-            }
-        }
-    }
-
-    // Check if alarm notifications are silenced
-    if (flags & HEALTH_ENTRY_FLAG_SILENCED) {
-        nd_log(NDLS_DAEMON, NDLP_DEBUG,
-               "[%s]: Health not sending notification for alarm '%s.%s' status %s "
-               "(command API has disabled notifications)",
-               rrdhost_hostname(host), ae_chart_id(ae), ae_name(ae), rrdcalc_status2string(ae->new_status));
-        HEALTH_TRACE(notification(ae, "silenced"));
-        goto done;
-    }
+void health_notification_send(RRDHOST *host, ALARM_ENTRY *ae, const struct health_notification *n) {
+    atomic_flags_set(&ae->flags, HEALTH_ENTRY_FLAG_PROCESSED);
 
     nd_log(NDLS_DAEMON, NDLP_DEBUG,
            "[%s]: Sending notification for alarm '%s.%s' status %s.",
@@ -476,21 +434,6 @@ void health_send_notification(RRDHOST *host, ALARM_ENTRY *ae, struct health_rais
 
     char *edit_command = ae->source ? health_edit_command_from_source(ae_source(ae)) : strdupz("UNKNOWN=0=UNKNOWN");
 
-    // Built here, past every bail-out above, so it costs nothing unless a
-    // notification is actually rendered. Idempotent across repeated calls.
-    // It walks the alert dictionary, so no health-log lock may be held here
-    // (see health_alarm_log_collect_notifications()).
-    alerts_raised_summary_populate(hrm);
-
-    BUFFER *warn_alarms = buffer_create(1024, &netdata_buffers_statistics.buffers_health);
-    BUFFER *crit_alarms = buffer_create(1024, &netdata_buffers_statistics.buffers_health);
-
-    size_t n_warn = health_raised_summary_entries(hrm, warn_alarms, ae, RRDCALC_STATUS_WARNING);
-    size_t n_crit = health_raised_summary_entries(hrm, crit_alarms, ae, RRDCALC_STATUS_CRITICAL);
-
-    uint32_t raised_for = nd_duration_to_uint32_saturating(
-        (flags & HEALTH_ENTRY_FLAG_IS_REPEATING && ae->new_status >= RRDCALC_STATUS_WARNING) ?
-            ae->duration : ae->non_clear_duration);
     const char *summary = host->health.use_summary_for_notifications && ae->summary ? ae_summary(ae) : ae_name(ae);
 
     BUFFER *wb = buffer_create(8192, &netdata_buffers_statistics.buffers_health);
@@ -510,17 +453,17 @@ void health_send_notification(RRDHOST *host, ALARM_ENTRY *ae, struct health_rais
                               ae->old_value,
                               ae->source?ae_source(ae):"UNKNOWN",
                               nd_duration_to_uint32_saturating(ae->duration),
-                              raised_for,
+                              n->raised_for,
                               ae_units(ae),
                               ae_info(ae),
                               ae_new_value_string(ae),
                               ae_old_value_string(ae),
-                              health_raised_summary_my_expression_source(hrm, ae),
-                              health_raised_summary_my_expression_error(hrm, ae),
-                              n_warn,
-                              n_crit,
-                              buffer_tostring(warn_alarms),
-                              buffer_tostring(crit_alarms),
+                              n->expression,
+                              n->error,
+                              n->warnings,
+                              n->criticals,
+                              n->other_warnings,
+                              n->other_criticals,
                               ae->classification?ae_classification(ae):"Unknown",
                               edit_command,
                               host->machine_guid,
@@ -532,18 +475,7 @@ void health_send_notification(RRDHOST *host, ALARM_ENTRY *ae, struct health_rais
     );
 
     HEALTH_TRACE(notification(ae, ok ? "sent" : "an argument of the command is too long"));
-    HEALTH_TRACE(message(ae, &(struct health_trace_message){
-        .exec = exec,
-        .recipient = recipient,
-        .summary = summary,
-        .expression = health_raised_summary_my_expression_source(hrm, ae),
-        .error = health_raised_summary_my_expression_error(hrm, ae),
-        .raised_for = raised_for,
-        .warnings = n_warn,
-        .criticals = n_crit,
-        .other_warnings = buffer_tostring(warn_alarms),
-        .other_criticals = buffer_tostring(crit_alarms),
-    }));
+    HEALTH_TRACE(message(ae, exec, recipient, summary, n));
 
     const char *command_to_run = buffer_tostring(wb);
     if (ok) {
@@ -563,14 +495,84 @@ void health_send_notification(RRDHOST *host, ALARM_ENTRY *ae, struct health_rais
     else
         netdata_log_error("Failed to format command arguments");
 
-    buffer_free(warn_alarms);
-    buffer_free(crit_alarms);
     buffer_free(wb);
     freez(edit_command);
+}
 
-    return; //health_alarm_wait_for_execution
-done:
-    health_alarm_log_save(host, ae, false);
+void health_send_notification(RRDHOST *host, ALARM_ENTRY *ae, struct health_raised_summary *hrm) {
+    // the flags tested below are set when the entry is created and never change
+    uint32_t flags = atomic_flags_get(&ae->flags);
+
+    if(unlikely(ae->new_status < RRDCALC_STATUS_CLEAR)) {
+        // do not send notifications for internal statuses
+        health_notification_not_sent(host, ae, "internal status");
+        return;
+    }
+
+    if(unlikely(ae->new_status <= RRDCALC_STATUS_CLEAR && (flags & HEALTH_ENTRY_FLAG_NO_CLEAR_NOTIFICATION))) {
+        // do not send notifications for disabled statuses
+        // mark it as run, so that we will send the same alarm if it happens again
+        health_notification_not_sent(host, ae, "no-clear-notification");
+        return;
+    }
+
+    // find the previous notification for the same alarm
+    // which we have run the exec script
+    // exception: alarms with HEALTH_ENTRY_FLAG_NO_CLEAR_NOTIFICATION set
+    RRDCALC_STATUS last_executed_status = -3;
+    if(likely(!(flags & HEALTH_ENTRY_FLAG_NO_CLEAR_NOTIFICATION))) {
+        if (likely(health_notification_last_sent(host, ae, &last_executed_status) == 1)) {
+            // we have executed this alarm notification in the past
+            if(last_executed_status == ae->new_status && !(flags & HEALTH_ENTRY_FLAG_IS_REPEATING)) {
+                // don't send the notification for the same status again
+                health_notification_not_sent(host, ae, "same as the last one sent");
+                return;
+            }
+        }
+        else {
+            // we have not executed this alarm notification in the past
+            // so, don't send CLEAR notifications
+            if(unlikely(ae->new_status == RRDCALC_STATUS_CLEAR)) {
+                if((!(flags & HEALTH_ENTRY_RUN_ONCE)) || (flags & HEALTH_ENTRY_RUN_ONCE && ae->old_status < RRDCALC_STATUS_RAISED) ) {
+                    health_notification_not_sent(host, ae, "clear, and nothing sent before");
+                    return;
+                }
+            }
+        }
+    }
+
+    // Check if alarm notifications are silenced
+    if (flags & HEALTH_ENTRY_FLAG_SILENCED) {
+        health_notification_not_sent(host, ae, "silenced");
+        return;
+    }
+
+    // Built here, past every bail-out above, so it costs nothing unless a
+    // notification is actually rendered. Idempotent across repeated calls.
+    // It walks the alert dictionary, so no health-log lock may be held here
+    // (see health_alarm_log_collect_notifications()).
+    alerts_raised_summary_populate(hrm);
+
+    BUFFER *warn_alarms = buffer_create(1024, &netdata_buffers_statistics.buffers_health);
+    BUFFER *crit_alarms = buffer_create(1024, &netdata_buffers_statistics.buffers_health);
+
+    size_t n_warn = health_raised_summary_entries(hrm, warn_alarms, ae, RRDCALC_STATUS_WARNING);
+    size_t n_crit = health_raised_summary_entries(hrm, crit_alarms, ae, RRDCALC_STATUS_CRITICAL);
+
+    health_notification_send(host, ae, &(struct health_notification){
+        .expression = health_raised_summary_my_expression_source(hrm, ae),
+        .error = health_raised_summary_my_expression_error(hrm, ae),
+        .raised_for = nd_duration_to_uint32_saturating(
+            (flags & HEALTH_ENTRY_FLAG_IS_REPEATING && ae->new_status >= RRDCALC_STATUS_WARNING) ?
+                ae->duration : ae->non_clear_duration),
+        .warnings = n_warn,
+        .criticals = n_crit,
+        .other_warnings = buffer_tostring(warn_alarms),
+        .other_criticals = buffer_tostring(crit_alarms),
+    });
+
+    buffer_free(warn_alarms);
+    buffer_free(crit_alarms);
 }
 
 // The entries due for a notification, collected under the health-log lock and sent after it is released.
@@ -670,7 +672,11 @@ void health_alarm_log_send_notifications(RRDHOST *host, struct health_raised_sum
     // remember this for the next iteration
     host->health_last_processed_id = first_waiting;
 
-    //delete those that are updated, no in progress execution, and is not repeating
+    health_alarm_log_free_finished(host);
+}
+
+// Free the log entries that are updated, have no execution in progress, and are not repeating.
+void health_alarm_log_free_finished(RRDHOST *host) {
     rw_spinlock_write_lock(&host->health_log.spinlock);
 
     ALARM_ENTRY *ae = host->health_log.alarms;

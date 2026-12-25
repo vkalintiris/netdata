@@ -365,7 +365,10 @@ struct rrdhost {
     // all RRDCALCs are primarily allocated and linked here
     DICTIONARY *rrdcalc_root_index;
 
-    // Secondary index of the above, keyed by the interned STRING* of
+    // The alert engine in Rust, for as long as the host exists. See src/health/health-rust.h.
+    struct netdata_health_engine_t *health_engine;
+
+    // Secondary index of rrdcalc_root_index, keyed by the interned STRING* of
     // rc->config.name, so health expression variable lookups can resolve an
     // alert name without scanning every alert of the host. Alert names are not
     // unique per host (the primary key is "{alert},on[{chart}]"), so each entry

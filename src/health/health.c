@@ -55,6 +55,11 @@ void health_load_config_defaults(void) {
                            "enable stock health configuration",
                            health_globals.config.stock_enabled);
 
+#ifdef ENABLE_HEALTH_RUST
+    health_globals.config.rust_engine =
+        strcmp(inicfg_get(&netdata_config, CONFIG_SECTION_HEALTH, "engine", "c"), "rust") == 0;
+#endif
+
     health_globals.config.use_summary_for_notifications =
         inicfg_get_boolean(&netdata_config, CONFIG_SECTION_HEALTH,
                            "use summary for notifications",
@@ -190,6 +195,8 @@ void health_plugin_destroy(void) {
         dictionary_destroy(health_globals.prototypes.dict);
         health_globals.prototypes.dict = NULL;
     }
+
+    health_rust_forget_rules();
 
     // Free allocated strings
     string_freez(health_globals.config.default_exec);

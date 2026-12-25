@@ -49,7 +49,10 @@ pub(super) struct Replay {
     switched_off: BTreeSet<Vec<u8>>,
     /// C has begun with the node.
     is_running: bool,
+    /// The machine was suspended before this pass.
     resumed: bool,
+    /// There are no evaluations for some time after that.
+    paused_until: i64,
     /// The charts to look at again, and whether their alerts are made again.
     changed: Vec<(ChartId, bool)>,
     /// All that C wrote about each alert.
@@ -59,6 +62,8 @@ pub(super) struct Replay {
 /// The node as the trace shows it.
 struct Recorded {
     settings: Value,
+    host: Vec<u8>,
+    labels: Vec<Label>,
     now: i64,
     /// By their numbers.
     charts: Vec<Series>,
@@ -95,12 +100,14 @@ struct Texts {
 
 impl Replay {
     pub(super) fn new(settings: Value) -> Self {
-        let mut engine = Engine::new(integer(&settings, "postpone_after_suspend"));
+        let mut engine = Engine::default();
         engine.silencers = Arc::new(silencers(&settings["silencers"]));
         Self {
             engine,
             node: Recorded {
                 settings,
+                host: Vec::new(),
+                labels: Vec::new(),
                 now: 0,
                 charts: Vec::new(),
                 contexts: HashMap::new(),
@@ -115,6 +122,7 @@ impl Replay {
             switched_off: BTreeSet::new(),
             is_running: false,
             resumed: false,
+            paused_until: 0,
             changed: Vec::new(),
             states: BTreeMap::new(),
         }
@@ -139,8 +147,8 @@ impl Replay {
         }
         match kind {
             "host" => {
-                self.engine.host = member(&record, "name");
-                self.engine.labels = labels(&record);
+                self.node.host = member(&record, "name");
+                self.node.labels = labels(&record);
             }
             "chart" => self.node.set_chart(&record),
             "context" => {
@@ -283,7 +291,13 @@ impl Replay {
                 }
                 self.attach(chart, None);
             }
-            if self.engine.begin(now, self.resumed) {
+            if self.resumed {
+                let pause = integer(&self.node.settings, "postpone_after_suspend");
+                self.paused_until = now + pause;
+            }
+            if now >= self.paused_until {
+                // a clock that is set back does not bring the pause back
+                self.paused_until = 0;
                 let pass = self.engine.run(now, &mut self.node);
                 let pass = pass.expect("nothing ends it");
                 pass.notify(&mut self.node);
@@ -423,18 +437,26 @@ impl Node for Recorded {
         true
     }
 
-    fn chart(&self, chart: ChartId) -> Chart<'_> {
+    fn chart(&self, chart: ChartId) -> Chart {
         let chart = self.series(chart);
         Chart {
-            id: &chart.id,
-            name: &chart.name,
-            context: &chart.context,
-            family: &chart.family,
+            id: chart.id[..].into(),
+            name: chart.name[..].into(),
+            context: chart.context[..].into(),
+            family: chart.family[..].into(),
         }
     }
 
     fn labels(&self, chart: ChartId) -> Vec<Label> {
         self.series(chart).labels.clone()
+    }
+
+    fn host(&self) -> Vec<u8> {
+        self.host.clone()
+    }
+
+    fn host_labels(&self) -> Vec<Label> {
+        self.labels.clone()
     }
 
     fn common_labels(&self, a: ChartId, b: ChartId) -> usize {
@@ -443,16 +465,16 @@ impl Node for Recorded {
         common.count()
     }
 
-    fn collection(&self, chart: ChartId) -> Option<Collection> {
+    fn collection(&self, chart: ChartId) -> Collection {
         let chart = self.series(chart);
         let data = &chart.data;
-        Some(Collection {
+        Collection {
             every: chart.every,
             labels_version: chart.labels_version,
             last: integer(data, "collected"),
             samples: integer(data, "collections") as u64,
             obsolete: !data["obsolete"].is_null(),
-        })
+        }
     }
 
     fn stored(&self, chart: ChartId) -> (i64, i64) {
@@ -599,6 +621,10 @@ impl Node for Recorded {
 }
 
 impl Outbox for Recorded {
+    fn goes_on(&self) -> bool {
+        true
+    }
+
     fn last_sent(&mut self, _alert: u32, entry: u32) -> Option<Status> {
         let c = self.next("last_notified", &json!({"e": entry}))?;
         let status = c["status"].as_str()?;

@@ -11,9 +11,10 @@ workspace = true
 
 [features]
 # The cases that run inside the Agent, on its real data. Only its debug builds with ENABLE_UNITTESTS turn it on.
-agent-tests = ["netdata-promql/agent-tests"]
+agent-tests = ["netdata-health/agent-tests", "netdata-promql/agent-tests"]
 
 [dependencies]
+netdata-health = { workspace = true }
 netdata-promql = { workspace = true }
 
 [lib]

@@ -2357,6 +2357,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "netdata-health"
+version = "0.1.0"
+dependencies = [
+ "c-header",
+ "netdata-health-engine",
+]
+
+[[package]]
 name = "netdata-health-engine"
 version = "0.1.0"
 dependencies = [
@@ -2448,6 +2456,7 @@ dependencies = [
 name = "netdata-rust"
 version = "0.1.0"
 dependencies = [
+ "netdata-health",
  "netdata-promql",
 ]
 

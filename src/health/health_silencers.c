@@ -23,6 +23,11 @@ SILENCERS *silencers;
 
 static RW_SPINLOCK silencers_rw_spinlock = RW_SPINLOCK_INITIALIZER;
 
+// Call with the write lock, after each change.
+static void health_silencers_changed_unsafe(void) {
+    health_rust_set_silencers(silencers);
+}
+
 /**
  * Create Silencer
  *
@@ -52,6 +57,7 @@ static void health_silencers_add_unsafe(SILENCER *silencer) {
 void health_silencers_add(SILENCER *silencer) {
     rw_spinlock_write_lock(&silencers_rw_spinlock);
     health_silencers_add_unsafe(silencer);
+    health_silencers_changed_unsafe();
     rw_spinlock_write_unlock(&silencers_rw_spinlock);
 }
 
@@ -159,6 +165,7 @@ int health_initialize_global_silencers() {
     silencers->all_alarms = 0;
     silencers->stype = STYPE_NONE;
     silencers->silencers = NULL;
+    health_silencers_changed_unsafe();
     rw_spinlock_write_unlock(&silencers_rw_spinlock);
 
     return 0;
@@ -350,6 +357,8 @@ int web_client_api_request_v1_mgmt_health(RRDHOST *host, struct web_client *w, c
                 jsonb = buffer_create(200, &netdata_buffers_statistics.buffers_health);
                 health_silencers2json_unsafe(jsonb);
             }
+            // always: LIST together with a selector adds the selector
+            health_silencers_changed_unsafe();
             rw_spinlock_write_unlock(&silencers_rw_spinlock);
         }
     }
@@ -394,6 +403,7 @@ void health_silencers_init(void) {
 
     rw_spinlock_write_lock(&silencers_rw_spinlock);
     int rc = json_parse(wb->buffer, NULL, health_silencers_json_read_callback);
+    health_silencers_changed_unsafe();
     rw_spinlock_write_unlock(&silencers_rw_spinlock);
 
     if (rc == JSON_OK)
@@ -426,6 +436,20 @@ SILENCE_TYPE health_silencers_check_silenced(RRDCALC *rc, const char *host) {
     return st;
 }
 
+void health_silencers_log_change(RRDHOST *host, RRDCALC *rc, uint32_t old_flags) {
+    if(!((old_flags ^ rc->run_flags) & (RRDCALC_FLAG_DISABLED | RRDCALC_FLAG_SILENCED)))
+        return;
+
+    netdata_log_info(
+        "Alarm silencing changed for host '%s' alarm '%s': Disabled %s->%s Silenced %s->%s",
+        rrdhost_hostname(host),
+        rrdcalc_name(rc),
+        (old_flags & RRDCALC_FLAG_DISABLED) ? "true" : "false",
+        (rc->run_flags & RRDCALC_FLAG_DISABLED) ? "true" : "false",
+        (old_flags & RRDCALC_FLAG_SILENCED) ? "true" : "false",
+        (rc->run_flags & RRDCALC_FLAG_SILENCED) ? "true" : "false");
+}
+
 int health_silencers_update_disabled_silenced(RRDHOST *host, RRDCALC *rc) {
     uint32_t rrdcalc_flags_old = rc->run_flags;
     // Clear the flags
@@ -439,16 +463,7 @@ int health_silencers_update_disabled_silenced(RRDHOST *host, RRDCALC *rc) {
     if (st == STYPE_DISABLE_ALARMS) rc->run_flags |= RRDCALC_FLAG_DISABLED;
     else if (st == STYPE_SILENCE_NOTIFICATIONS) rc->run_flags |= RRDCALC_FLAG_SILENCED;
 
-    if (rrdcalc_flags_old != rc->run_flags) {
-        netdata_log_info(
-            "Alarm silencing changed for host '%s' alarm '%s': Disabled %s->%s Silenced %s->%s",
-            rrdhost_hostname(host),
-            rrdcalc_name(rc),
-            (rrdcalc_flags_old & RRDCALC_FLAG_DISABLED) ? "true" : "false",
-            (rc->run_flags & RRDCALC_FLAG_DISABLED) ? "true" : "false",
-            (rrdcalc_flags_old & RRDCALC_FLAG_SILENCED) ? "true" : "false",
-            (rc->run_flags & RRDCALC_FLAG_SILENCED) ? "true" : "false");
-    }
+    health_silencers_log_change(host, rc, rrdcalc_flags_old);
     if (rc->run_flags & RRDCALC_FLAG_DISABLED)
         return 1;
     else

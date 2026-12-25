@@ -20,7 +20,6 @@ pub use notifications::Pass;
 pub use rules::{Rules, Shared};
 
 use crate::expression::{Error, Workspace};
-use crate::pattern::Label;
 use crate::silencers::{Silence, Silencers};
 use notifications::{Transition, Waiting};
 
@@ -33,12 +32,7 @@ const OBSOLETE_AFTER: i64 = 60;
 /// the number of an alert, or to run scripts.
 #[derive(Debug, Default)]
 pub struct Engine {
-    pub host: Vec<u8>,
-    pub labels: Vec<Label>,
     pub silencers: Arc<Silencers>,
-    /// Seconds without evaluations after the machine was suspended.
-    pause: i64,
-    paused_until: i64,
 
     /// In the order in which they were made: an alert that uses another one sees its value of this pass if the other
     /// one is older. A deleted alert leaves a hole.
@@ -54,13 +48,6 @@ pub struct Engine {
 }
 
 impl Engine {
-    pub fn new(pause: i64) -> Self {
-        Self {
-            pause,
-            ..Self::default()
-        }
-    }
-
     pub fn alerts(&self) -> impl Iterator<Item = &Alert> {
         self.alerts.iter().flatten()
     }
@@ -78,7 +65,7 @@ impl Engine {
         rules: &Rules,
         node: &impl Node,
     ) -> Vec<Arc<Shared>> {
-        let mut matching = rules.matching(name, &node.chart(id), &self.labels, || node.labels(id));
+        let mut matching = rules.matching(name, id, node);
         matching.retain(|shared| !self.has(id, &shared.name));
         matching
     }
@@ -94,16 +81,13 @@ impl Engine {
         if self.has(chart, &shared.name) {
             return;
         }
-        let Some(collection) = node.collection(chart) else {
-            return;
-        };
         let Some(made) = node.make(chart, shared) else {
             return;
         };
 
         let now = node.clock();
         let mut alert = Alert::new(shared.clone(), chart, &made, now);
-        alert.fill_texts(collection.labels_version, node);
+        alert.fill_texts(node.collection(chart).labels_version, node);
 
         let place = self.alerts.len();
         self.alerts.push(Some(alert));
@@ -161,19 +145,6 @@ impl Engine {
             }
         }
         self.fill_holes();
-    }
-
-    /// `false` while the alerts pause, after the machine was suspended.
-    pub fn begin(&mut self, now: i64, resumed: bool) -> bool {
-        if resumed {
-            self.paused_until = now.saturating_add(self.pause);
-        }
-        if now < self.paused_until {
-            return false;
-        }
-        // a clock that is set back does not bring the pause back
-        self.paused_until = 0;
-        true
     }
 
     /// Evaluates the alerts that are due. `None` if the node ended the pass.
@@ -264,10 +235,7 @@ impl Engine {
         let Some(alert) = &mut self.alerts[place] else {
             return false;
         };
-        let Some(collection) = node.collection(alert.chart) else {
-            alert.flags.set(Flags::RUNNABLE, false);
-            return false;
-        };
+        let collection = node.collection(alert.chart);
         if alert.labels_version != collection.labels_version {
             alert.fill_texts(collection.labels_version, node);
         }
@@ -275,7 +243,7 @@ impl Engine {
         let silence = if self.silencers.are_set() {
             let chart = node.chart(alert.chart);
             self.silencers
-                .silence(&alert.shared.name, chart.id, chart.context, &self.host)
+                .silence(&alert.shared.name, &chart.id, &chart.context, &node.host())
         } else {
             Silence::None
         };
@@ -348,15 +316,10 @@ impl Engine {
         next: &mut Option<i64>,
         node: &mut impl Node,
     ) {
-        let Some(alert) = &mut self.alerts[place] else {
+        let Some(alert) = &self.alerts[place] else {
             return;
         };
         if !alert.flags.has(Flags::RUNNABLE) || alert.flags.has(Flags::DISABLED) {
-            return;
-        }
-        if node.collection(alert.chart).is_none() {
-            alert.flags.set(Flags::RUNNABLE, false);
-            self.publish(place, node);
             return;
         }
 

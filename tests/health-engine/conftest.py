@@ -22,13 +22,16 @@ def pytest_addoption(parser):
 
 @pytest.fixture
 def play(request, tmp_path):
-    """Plays a scenario on the C engine, and compares the Rust engine with it if there is a --health-check."""
+    """Plays a scenario on the C engine and compares the Rust engine with it: in the Agent, and alone if there is a --health-check."""
     agent = request.config.getoption("--agent")
     if not agent:
         pytest.skip("no --agent given")
 
     def run(steps, alerts, conf=""):
-        trace = scenario.play(Path(agent).resolve(), tmp_path, steps, alerts, conf)
+        steps = list(steps)
+        trace = scenario.play(Path(agent).resolve(), tmp_path / "c", steps, alerts, conf)
+        rust = scenario.play(Path(agent).resolve(), tmp_path / "rust", steps, alerts, conf, engine="rust")
+        scenario.assert_same(trace, rust)
         health_check = request.config.getoption("--health-check")
         if health_check:
             scenario.compare(Path(health_check).resolve(), trace)

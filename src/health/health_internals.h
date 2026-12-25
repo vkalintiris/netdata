@@ -4,6 +4,7 @@
 #define NETDATA_HEALTH_INTERNALS_H
 
 #include "health.h"
+#include "health-rust.h"
 #include "../web/api/queries/tg-expression.h"
 
 // The legacy condition/value pair is DERIVED from the written expression,
@@ -127,6 +128,7 @@ struct health_plugin_globals {
     struct {
         bool enabled;
         bool stock_enabled;
+        bool rust_engine;                       // alerts are evaluated by the Rust engine, not by the C one
         bool use_summary_for_notifications;
 
         unsigned int health_log_entries_max;
@@ -177,6 +179,27 @@ void health_dyncfg_register_all_prototypes(void);
 void health_prototype_to_json(BUFFER *wb, RRD_ALERT_PROTOTYPE *ap, bool for_hashing);
 
 bool alert_variable_lookup(STRING *variable, void *data, NETDATA_DOUBLE *result);
+
+// The query of the lookup of an alert, for both engines. Writes the value and the times of the result to rc; returns 200 if the
+// query worked.
+int health_query_alert(RRDCALC *rc, RRDSET *st, ONEWAYALLOC *owa, int *value_is_null);
+
+// Transitions that a pass links into the health log now and saves to SQLite later, for both engines.
+void health_pending_saves_add(RRDHOST *host, ALARM_ENTRY *ae);
+void health_pending_saves_drain(RRDHOST *host);
+
+// What a notification says beside its entry of the health log.
+struct health_notification {
+    const char *expression, *error;     // what raised the alert, and what is wrong with it
+    uint32_t raised_for;
+    size_t warnings, criticals;         // how many other alerts of the host are raised
+    const char *other_warnings, *other_criticals;
+};
+
+void health_notification_send(RRDHOST *host, ALARM_ENTRY *ae, const struct health_notification *n);
+void health_notification_not_sent(RRDHOST *host, ALARM_ENTRY *ae, const char *reason);
+int health_notification_last_sent(RRDHOST *host, ALARM_ENTRY *ae, RRDCALC_STATUS *status);
+void health_alarm_log_free_finished(RRDHOST *host);
 
 struct health_raised_summary;
 struct health_raised_summary *alerts_raised_summary_create(RRDHOST *host);

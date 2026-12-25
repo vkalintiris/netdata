@@ -1,0 +1,26 @@
+[package]
+name = "netdata-health"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+# Writes each name and each expression that the engine evaluates to the trace of a test. Only debug builds of the Agent
+# with ENABLE_UNITTESTS turn it on.
+agent-tests = []
+
+[dependencies]
+netdata-health-engine = { workspace = true }
+
+[build-dependencies]
+c-header.workspace = true
+
+[lib]
+# Its functions need the Agent.
+test = false
+doctest = false

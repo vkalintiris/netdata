@@ -119,7 +119,7 @@ impl Alert {
                 return None;
             }
             // as in C, nothing at all is not a text: then the one of the rule is shown
-            let filled = fill_in(text, chart.family, &node.labels(self.chart));
+            let filled = fill_in(text, &chart.family, &node.labels(self.chart));
             (!filled.is_empty()).then(|| filled.into())
         };
         self.summary = filled(&self.shared.rule.summary);

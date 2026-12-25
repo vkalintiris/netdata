@@ -25,7 +25,6 @@ struct trace_dimension {
 
 struct trace_chart {
     RRDSET *st;                     // NULL after it was freed
-    uint32_t labels_version;        // of the last record of the chart
     char *context;                  // the last record of its context, kept at the first chart of it
     bool written;                   // the data below has been written once
 
@@ -253,8 +252,7 @@ static void write_chart(size_t c) {
     out_text("family", rrdset_family(st));
     out_text("units", rrdset_units(st));
     out_int("every", st->update_every);
-    trace.chart[c].labels_version = rrdlabels_version(st->rrdlabels);
-    out_int("labels_version", trace.chart[c].labels_version);
+    out_int("labels_version", rrdlabels_version(st->rrdlabels));
     out_labels(st->rrdlabels);
     out_key("dims");
     buffer_putc(trace.wb, '[');
@@ -436,8 +434,6 @@ static void write_changed_data(void) {
         if(!st)
             continue;
 
-        if(tc->labels_version != rrdlabels_version(st->rrdlabels))
-            write_chart(c);
         write_changed_context(c);
 
         time_t collected = st->last_collected_time.tv_sec;
@@ -525,11 +521,11 @@ void health_trace_lookup(RRDCALC *rc, int code, bool is_null) {
 // ----------------------------------------------------------------------------
 // what the engine decides
 
-void health_trace_variable(RRDCALC *rc, STRING *name, bool found, NETDATA_DOUBLE value, const char *source, RRDSET *st) {
+void health_trace_variable(RRDCALC *rc, const char *name, NETDATA_DOUBLE value, const char *source, RRDSET *st) {
     out_begin("var");
     out_int("a", alert_number(rc->id));
-    out_text("name", string2str(name));
-    if(found) {
+    out_text("name", name);
+    if(source) {
         out_double("v", value);
         out_text("from", source);
         out_int("c", chart_number(st));
@@ -537,14 +533,14 @@ void health_trace_variable(RRDCALC *rc, STRING *name, bool found, NETDATA_DOUBLE
     out_end();
 }
 
-void health_trace_expression(RRDCALC *rc, EVAL_EXPRESSION *expression, bool evaluated) {
+void health_trace_expression(RRDCALC *rc, const char *part, NETDATA_DOUBLE value, const char *error) {
     out_begin("eval");
     out_int("a", alert_number(rc->id));
-    out_text("x", expression == rc->config.calculation ? "calc" : expression == rc->config.warning ? "warn" : "crit");
-    if(evaluated)
-        out_double("v", expression_result(expression));
+    out_text("x", part);
+    if(error)
+        out_text("error", error);
     else
-        out_text("error", expression_error_msg(expression));
+        out_double("v", value);
     out_end();
 }
 
@@ -616,20 +612,21 @@ void health_trace_notification(ALARM_ENTRY *ae, const char *outcome) {
     out_end();
 }
 
-void health_trace_message(ALARM_ENTRY *ae, const struct health_trace_message *message) {
+void health_trace_message(ALARM_ENTRY *ae, const char *exec, const char *recipient, const char *summary,
+                          const struct health_notification *n) {
     out_begin("message");
     out_int("e", entry_number(ae->unique_id));
-    out_text("exec", message->exec);
-    out_text("to", message->recipient);
-    out_text("summary", message->summary);
+    out_text("exec", exec);
+    out_text("to", recipient);
+    out_text("summary", summary);
     out_text("info", ae_info(ae));
-    out_text("expression", message->expression);
-    out_text("error", message->error);
-    out_int("raised_for", message->raised_for);
-    out_int("warning_count", (int64_t)message->warnings);
-    out_int("critical_count", (int64_t)message->criticals);
-    out_text("warnings", message->other_warnings);
-    out_text("criticals", message->other_criticals);
+    out_text("expression", n->expression);
+    out_text("error", n->error);
+    out_int("raised_for", n->raised_for);
+    out_int("warning_count", (int64_t)n->warnings);
+    out_int("critical_count", (int64_t)n->criticals);
+    out_text("warnings", n->other_warnings);
+    out_text("criticals", n->other_criticals);
     out_end();
 }
 
@@ -849,8 +846,10 @@ static void play_chart(struct json_object *step) {
 
 // as a collector does it that does not ask for a new look at the alerts of the chart
 static void play_label(struct json_object *step) {
-    RRDSET *st = trace.chart[find_chart(member_text(step, "chart", NULL))].st;
+    size_t c = find_chart(member_text(step, "chart", NULL));
+    RRDSET *st = trace.chart[c].st;
     rrdlabels_add(st->rrdlabels, member_text(step, "name", ""), member_text(step, "value", ""), RRDLABEL_SRC_AUTO);
+    write_chart(c);
 }
 
 // as the service thread does it with a chart that is obsolete for long
@@ -1273,6 +1272,8 @@ int health_trace_run(void) {
     }
 
     health_plugin_init();
+    // not in the trace, which is the same for both
+    fprintf(stderr, "alert engine: %s\n", health_rust_is_used() ? "rust" : "c");
     write_settings();
     write_rules();
 

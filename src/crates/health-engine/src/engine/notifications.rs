@@ -167,10 +167,7 @@ impl Engine {
         }
         // as in C, where a number that does not fit is negative
         let every = every as i32;
-        if every <= 0
-            || alert.last_repeat.saturating_add(every.into()) > now
-            || node.collection(alert.chart).is_none()
-        {
+        if every <= 0 || alert.last_repeat.saturating_add(every.into()) > now {
             if alert.flags.has(Flags::REPEATED) {
                 alert.flags.set(Flags::REPEATED, false);
                 self.publish(place, node);
@@ -222,7 +219,7 @@ impl Engine {
             for (place, alert) in self.alerts.iter().enumerate() {
                 if let Some(alert) = alert
                     && let Some(found @ None) = places.get_mut(&alert.id)
-                    && is_collected(alert, node)
+                    && node.collection(alert.chart).last != 0
                 {
                     *found = Some(place);
                 }
@@ -249,7 +246,8 @@ impl Engine {
     }
 
     fn raised(&self, node: &impl Node) -> Vec<Raised> {
-        let is_shown = |alert: &&Alert| alert.status.is_raised() && is_collected(alert, node);
+        let is_shown =
+            |alert: &&Alert| alert.status.is_raised() && node.collection(alert.chart).last != 0;
         let mut raised: Vec<Raised> = self
             .alerts()
             .filter(is_shown)
@@ -263,11 +261,6 @@ impl Engine {
         raised.sort_by_key(|raised| (std::cmp::Reverse(raised.since), raised.alert));
         raised
     }
-}
-
-fn is_collected(alert: &Alert, node: &impl Node) -> bool {
-    let collection = node.collection(alert.chart);
-    collection.is_some_and(|collection| collection.last != 0)
 }
 
 impl Waiting {
@@ -306,10 +299,19 @@ impl Pass {
         events.map(|due| due.event.entry)
     }
 
-    /// Decides the notifications one after the other: each one depends on what was sent before it.
-    pub fn notify(&self, outbox: &mut impl Outbox) {
+    /// Decides the notifications one after the other: each one depends on what was sent before it. `false` if the outbox did not
+    /// go on: then the engine has to [keep](Engine::keep) the events, and the repetitions that are left are lost.
+    pub fn notify(&self, outbox: &mut impl Outbox) -> bool {
+        // as in C, events are not stopped once the first one is decided
+        let mut are_events = false;
         for due in &self.due {
             let event = &due.event;
+            if !are_events {
+                if !outbox.goes_on() {
+                    return false;
+                }
+                are_events = event.order != 0;
+            }
             if let Some(why) = event.why_not_sent(due.alert, outbox) {
                 outbox.not_sent(event.entry, why);
                 continue;
@@ -328,6 +330,7 @@ impl Pass {
                 criticals: &self.others(due.alert, Status::Critical),
             });
         }
+        true
     }
 
     fn others(&self, than: u32, status: Status) -> Others {

@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The alert engine in the Netdata Agent: it connects the crate `netdata-health-engine` with the charts, the log and the
+//! notifications of the Agent, which `src/health/health-rust.c` gives it.
+
+// The Agent calls the functions of `interface`, so the modules are private and the compiler reports code that they do not
+// reach. A development build fails on such code; a release build only warns, so a newer compiler that finds more cannot
+// break a packaged build.
+#![cfg_attr(
+    debug_assertions,
+    deny(
+        dead_code,
+        unused_imports,
+        unused_macros,
+        unfulfilled_lint_expectations
+    )
+)]
+#![deny(
+    clippy::missing_safety_doc,
+    clippy::undocumented_unsafe_blocks,
+    improper_ctypes,
+    unsafe_op_in_unsafe_fn
+)]
+
+mod entry;
+mod interface;
+mod node;

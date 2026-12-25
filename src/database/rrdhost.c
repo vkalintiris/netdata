@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "rrd.h"
+#include "health/health-rust.h"
 
 #if RRD_STORAGE_TIERS != 5
 #error RRD_STORAGE_TIERS is not 5 - you need to update the grouping iterations per tier
@@ -1360,6 +1361,7 @@ static void rrdhost_free_unlinked(RRDHOST *host) {
     string_freez(host->registry_hostname);
     string_freez(host->stream.snd.api_key);
     string_freez(host->stream.snd.destination);
+    health_rust_free(host);
     freez(host);
 }
 

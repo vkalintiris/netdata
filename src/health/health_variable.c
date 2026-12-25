@@ -517,7 +517,7 @@ find_best_scored:
     }
 
 log:
-    HEALTH_TRACE(variable(rc, variable, found, *result, source, source_st));
+    HEALTH_TRACE(variable(rc, string2str(variable), *result, found ? source : NULL, source_st));
 
 #ifdef NETDATA_LOG_HEALTH_VARIABLES_LOOKUP
     if(found) {

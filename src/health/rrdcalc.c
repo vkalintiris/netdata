@@ -127,19 +127,8 @@ static ALARM_ENTRY *rrdcalc_find_alarm_entry(RRDHOST *host, STRING *chart, STRIN
     return NULL;
 }
 
-// The id of a new alert: re-used from the in-memory health log, else from the database, else a new one.
-// The database lookup is the slow part (synchronous SQLite, scanning the host's health_log rows), so it is
-// split out: prepare runs it, commit picks the id. Commit is cheap and must run under the alert index write
-// lock (it allocates ids); prepare may run before that lock is taken.
-struct rrdcalc_alarm_id_prep {
-    bool ready;                 // prepare ran for this insert
-    bool from_log;              // alarm_id was copied from the in-memory health log
-    uint32_t alarm_id;          // found in the health log or the database; 0 = none
-    uint32_t next_event_id;
-};
-
-static void rrdcalc_alarm_id_prepare(RRDHOST *host, STRING *chart, STRING *name, nd_uuid_t *config_hash_id,
-                                     struct rrdcalc_alarm_id_prep *prep) {
+void rrdcalc_alarm_id_prepare(RRDHOST *host, STRING *chart, STRING *name, nd_uuid_t *config_hash_id,
+                              struct rrdcalc_alarm_id_prep *prep) {
     prep->ready = true;
     prep->from_log = false;
     prep->alarm_id = 0;
@@ -270,8 +259,14 @@ static STRING *rrdcalc_replace_variables_with_rrdset_labels(const char *line, RR
     return ret;
 }
 
+void rrdcalc_set_texts(RRDCALC *rc, STRING *summary, STRING *info) {
+    rrdcalc_runtime_string_replace(rc, &rc->summary, summary);
+    rrdcalc_runtime_string_replace(rc, &rc->info, info);
+}
+
 void rrdcalc_update_info_using_rrdset_labels(RRDCALC *rc) {
-    if(rc->rrdset && rc->rrdset->rrdlabels) {
+    // the Rust engine fills in the labels itself
+    if(!health_rust_is_used() && rc->rrdset && rc->rrdset->rrdlabels) {
         uint32_t labels_version = rrdlabels_version(rc->rrdset->rrdlabels);
         if (rc->labels_version != labels_version) {
             STRING *info = rrdcalc_replace_variables_with_rrdset_labels(string2str(rc->config.info), rc);
@@ -341,6 +336,12 @@ static void rrdcalc_link_to_rrdset(RRDCALC *rc) {
     DOUBLE_LINKED_LIST_APPEND_ITEM_UNSAFE(st->alerts.base, rc, prev, next);
     rw_spinlock_write_unlock(&st->alerts.spinlock);
 
+    if(health_rust_is_used()) {
+        // the engine records the event
+        rrdset_flag_set(st, RRDSET_FLAG_HAS_RRDCALC_LINKED);
+        return;
+    }
+
     time_t now = now_realtime_sec();
     ALARM_ENTRY *ae = health_create_alarm_entry(
         host,
@@ -362,6 +363,19 @@ static void rrdcalc_link_to_rrdset(RRDCALC *rc) {
     health_alarm_log_add_entry(host, ae);
     rrdcalc_runtime_snapshot_publish(rc, global_id, &transition_id);
     rrdset_flag_set(st, RRDSET_FLAG_HAS_RRDCALC_LINKED);
+}
+
+static void rrdcalc_remove_from_list_of_rrdset(RRDCALC *rc, RRDSET *st, bool having_ll_wrlock) {
+    if(!having_ll_wrlock)
+        rw_spinlock_write_lock(&st->alerts.spinlock);
+
+    if(rc->prev)
+        DOUBLE_LINKED_LIST_REMOVE_ITEM_UNSAFE(st->alerts.base, rc, prev, next);
+
+    rc->rrdset = NULL;
+
+    if(!having_ll_wrlock)
+        rw_spinlock_write_unlock(&st->alerts.spinlock);
 }
 
 static void rrdcalc_unlink_from_rrdset(RRDCALC *rc, bool having_ll_wrlock) {
@@ -389,16 +403,7 @@ static void rrdcalc_unlink_from_rrdset(RRDCALC *rc, bool having_ll_wrlock) {
         }
     }
 
-    if(!having_ll_wrlock)
-        rw_spinlock_write_lock(&st->alerts.spinlock);
-
-    if(rc->prev)
-        DOUBLE_LINKED_LIST_REMOVE_ITEM_UNSAFE(st->alerts.base, rc, prev, next);
-
-    rc->rrdset = NULL;
-
-    if(!having_ll_wrlock)
-        rw_spinlock_write_unlock(&st->alerts.spinlock);
+    rrdcalc_remove_from_list_of_rrdset(rc, st, having_ll_wrlock);
 }
 
 // ----------------------------------------------------------------------------
@@ -700,10 +705,13 @@ void rrdcalc_rrdhost_index_init(RRDHOST *host) {
         dictionary_register_conflict_callback(host->rrdcalc_root_index, rrdcalc_rrdhost_conflict_callback, NULL);
         dictionary_register_react_callback(host->rrdcalc_root_index, rrdcalc_rrdhost_react_callback, NULL);
         dictionary_register_delete_callback(host->rrdcalc_root_index, rrdcalc_rrdhost_delete_callback, host);
+
+        health_rust_open(host);
     }
 }
 
 void rrdcalc_rrdhost_index_destroy(RRDHOST *host) {
+    health_rust_close(host);
     rrdcalc_delete_all(host);
     dictionary_destroy(host->rrdcalc_root_index);
     host->rrdcalc_root_index = NULL;
@@ -734,8 +742,22 @@ extern __thread bool is_health_thread;
 // The id lookup may run without the alert index write lock only when the host cannot be archived meanwhile:
 // the health thread pins the hosts it works on, and localhost lives until shutdown. Other callers (DynCfg,
 // reload) rely on that lock to hold off the host's teardown, so they keep looking up under it.
-static bool rrdcalc_caller_owns_host(RRDHOST *host) {
+bool rrdcalc_caller_owns_host(RRDHOST *host) {
     return is_health_thread || host == localhost;
+}
+
+// a child that went offline while the health thread was looking up the id has had its alerts deleted
+// already (rrdcalc_child_disconnected() takes the lock of the index after clearing the online flag): do not add one back.
+// Only the atomic flag: the full eligibility check takes the receiver lock, which can wait on network I/O.
+// This pass may already have consumed the pending flags that cleanup raised for the reconnect: raise them
+// again (chart first, host last, as cleanup does), or a child that re-sends identical charts gets no alerts.
+static bool rrdcalc_host_went_offline(RRDHOST *host, RRDSET *st) {
+    if(!is_health_thread || rrdhost_flag_check(host, RRDHOST_FLAG_COLLECTOR_ONLINE))
+        return false;
+
+    rrdset_flag_set(st, RRDSET_FLAG_PENDING_HEALTH_INITIALIZATION);
+    rrdhost_flag_set(host, RRDHOST_FLAG_PENDING_HEALTH_INITIALIZATION);
+    return true;
 }
 
 bool rrdcalc_add_from_prototype(RRDHOST *host, RRDSET *st, RRD_ALERT_PROTOTYPE *ap) {
@@ -784,15 +806,8 @@ bool rrdcalc_add_from_prototype(RRDHOST *host, RRDSET *st, RRD_ALERT_PROTOTYPE *
     if(!locked)
         dictionary_write_lock(dict);
 
-    // a child that went offline while the health thread was looking up the id has had its alerts deleted
-    // already (rrdcalc_child_disconnected() takes this lock after clearing the online flag): do not add one back.
-    // Only the atomic flag: the full eligibility check takes the receiver lock, which can wait on network I/O.
-    // This pass may already have consumed the pending flags that cleanup raised for the reconnect: raise them
-    // again (chart first, host last, as cleanup does), or a child that re-sends identical charts gets no alerts.
-    if(is_health_thread && !rrdhost_flag_check(host, RRDHOST_FLAG_COLLECTOR_ONLINE)) {
+    if(rrdcalc_host_went_offline(host, st)) {
         dictionary_write_unlock(dict);
-        rrdset_flag_set(st, RRDSET_FLAG_PENDING_HEALTH_INITIALIZATION);
-        rrdhost_flag_set(host, RRDHOST_FLAG_PENDING_HEALTH_INITIALIZATION);
         return false;
     }
 
@@ -803,6 +818,44 @@ bool rrdcalc_add_from_prototype(RRDHOST *host, RRDSET *st, RRD_ALERT_PROTOTYPE *
         ret = false;
 
     return ret;
+}
+
+RRDCALC *rrdcalc_make(RRDHOST *host, RRDSET *st, RRD_ALERT_PROTOTYPE *ap, const struct rrdcalc_alarm_id_prep *id) {
+    char key[RRDCALC_MAX_KEY_SIZE + 1];
+    size_t key_len = rrdcalc_key(key, RRDCALC_MAX_KEY_SIZE, string2str(st->id), string2str(ap->config.name));
+
+    struct rrdcalc_constructor tmp = {
+        .ap = ap,
+        .rrdset = st,
+        .id_prep = *id,
+        .react_action = RRDCALC_REACT_NONE,
+    };
+
+    DICTIONARY *dict = host->rrdcalc_root_index;
+    if(unlikely(!dict))
+        return NULL;
+
+    // as in rrdcalc_add_from_prototype()
+    dictionary_write_lock(dict);
+    RRDCALC *rc = NULL;
+    if(!rrdcalc_host_went_offline(host, st))
+        rc = dictionary_set_advanced(dict, key, (ssize_t)key_len, NULL, sizeof(RRDCALC), &tmp);
+    dictionary_write_unlock(dict);
+
+    return tmp.react_action == RRDCALC_REACT_NEW ? rc : NULL;
+}
+
+void rrdcalc_unmake(RRDHOST *host, RRDCALC *rc) {
+    // as in rrdcalc_unlink_and_delete()
+    DICTIONARY *dict = host->rrdcalc_root_index;
+    if(unlikely(!dict))
+        return;
+
+    dictionary_write_lock(dict);
+    rrdcalc_name_index_del(host, rc);
+    rrdcalc_remove_from_list_of_rrdset(rc, rc->rrdset, false);
+    dictionary_del_advanced(dict, string2str(rc->key), (ssize_t)string_strlen(rc->key));
+    dictionary_write_unlock(dict);
 }
 
 void rrdcalc_unlink_and_delete(RRDHOST *host, RRDCALC *rc, bool having_ll_wrlock) {
@@ -835,6 +888,11 @@ void rrdcalc_unlink_and_delete(RRDHOST *host, RRDCALC *rc, bool having_ll_wrlock
 // RRDCALC cleanup API functions
 
 void rrdcalc_unlink_and_delete_all_rrdset_alerts(RRDSET *st) {
+    if(health_rust_is_used()) {
+        health_rust_detach_chart(st);
+        return;
+    }
+
     RRDHOST *host = st->rrdhost;
     RRDCALC *rc, *last = NULL;
 
@@ -867,11 +925,29 @@ void rrdcalc_unlink_and_delete_all_rrdset_alerts(RRDSET *st) {
 }
 
 void rrdcalc_delete_all(RRDHOST *host) {
-    RRDCALC *rc;
-    foreach_rrdcalc_in_rrdhost_write(host, rc) {
-        rrdcalc_unlink_and_delete(host, rc, false);
+    if(health_rust_is_used())
+        health_rust_detach_all(host);
+    else {
+        RRDCALC *rc;
+        foreach_rrdcalc_in_rrdhost_write(host, rc) {
+            rrdcalc_unlink_and_delete(host, rc, false);
+        }
+        foreach_rrdcalc_in_rrdhost_done(rc);
     }
-    foreach_rrdcalc_in_rrdhost_done(rc);
+    dictionary_garbage_collect(host->rrdcalc_root_index);
+}
+
+void rrdcalc_delete_all_of_name(RRDHOST *host, STRING *name) {
+    if(health_rust_is_used())
+        health_rust_detach_name(host, name);
+    else {
+        RRDCALC *rc;
+        foreach_rrdcalc_in_rrdhost_reentrant(host, rc) {
+            if(rc->config.name == name)
+                rrdcalc_unlink_and_delete(host, rc, false);
+        }
+        foreach_rrdcalc_in_rrdhost_done(rc);
+    }
     dictionary_garbage_collect(host->rrdcalc_root_index);
 }
 

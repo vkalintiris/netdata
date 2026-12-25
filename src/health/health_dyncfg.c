@@ -739,28 +739,15 @@ int dyncfg_health_prototype_to_conf(BUFFER *wb, RRD_ALERT_PROTOTYPE *ap, const c
 
 // ---------------------------------------------------------------------------------------------------------------------
 
-static size_t dyncfg_health_remove_all_rrdcalc_of_prototype(STRING *alert_name) {
-    size_t removed = 0;
-
+static void dyncfg_health_remove_all_rrdcalc_of_prototype(STRING *alert_name) {
     RRDHOST *host;
     dfe_start_reentrant(rrdhost_root_index, host) {
         if(!host->health.enabled || !rrdhost_flag_check(host, RRDHOST_FLAG_INITIALIZED_HEALTH))
             continue;
 
-        RRDCALC *rc;
-        foreach_rrdcalc_in_rrdhost_reentrant(host, rc) {
-            if(rc->config.name != alert_name)
-                continue;
-
-            rrdcalc_unlink_and_delete(host, rc, false);
-            removed++;
-        }
-        foreach_rrdcalc_in_rrdhost_done(rc);
-        dictionary_garbage_collect(host->rrdcalc_root_index);
+        rrdcalc_delete_all_of_name(host, alert_name);
     }
     dfe_done(host);
-
-    return removed;
 }
 
 static void dyncfg_health_prototype_reapply(RRD_ALERT_PROTOTYPE *ap) {
@@ -955,8 +942,10 @@ static int dyncfg_health_prototype_job_action(BUFFER *result, DYNCFG_CMDS cmd, B
         break;
 
         case DYNCFG_CMD_REMOVE:
-            dyncfg_health_remove_all_rrdcalc_of_prototype(ap->config.name);
+            // the prototype first, or a new chart could get the alert again; item keeps ap valid
             dictionary_del(health_globals.prototypes.dict, dictionary_acquired_item_name(item));
+            health_rust_rules_changed();
+            dyncfg_health_remove_all_rrdcalc_of_prototype(ap->config.name);
             code = dyncfg_default_response(result, HTTP_RESP_OK, "deleted");
             dyncfg_del(localhost, alert_name_dyncfg);
             break;

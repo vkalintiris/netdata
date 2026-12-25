@@ -62,13 +62,13 @@ impl Engine {
             b"last_collected_t" => {
                 return time(
                     "current instance last_collected_t",
-                    node.collection(chart)?.last,
+                    node.collection(chart).last,
                 );
             }
             b"update_every" => {
                 return time(
                     "current instance update_every",
-                    node.collection(chart)?.every.into(),
+                    node.collection(chart).every.into(),
                 );
             }
             _ => {}

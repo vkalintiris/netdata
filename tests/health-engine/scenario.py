@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Plays a scenario on the C health engine (netdata -W health-trace=DIR) and reads its trace."""
 
+import itertools
 import json
 import re
 import subprocess
@@ -18,14 +19,15 @@ NETDATA_CONF = """
 """
 
 
-def play(agent, root, steps, alerts, conf=""):
-    """Returns the path of the trace. steps: the lines of a scenario. alerts: file name -> text of an alert file.
+def play(agent, root, steps, alerts, conf="", engine="c"):
+    """Returns the path of the trace. engine: "c" or "rust". steps: the lines of a scenario. alerts: file name -> text of an alert file.
 
     conf is added to the netdata.conf of the run.
     """
     for name in ("etc", "lib", "cache", "log", "run", "health.d"):
         (root / name).mkdir(parents=True, exist_ok=True)
-    (root / "etc/netdata.conf").write_text(NETDATA_CONF.format(root=root) + conf)
+    (root / "etc/netdata.conf").write_text(
+        NETDATA_CONF.format(root=root) + conf + f"\n[health]\n    engine = {engine}\n")
     for name, text in alerts.items():
         (root / "health.d" / name).write_text(text, errors="surrogateescape")
     with open(root / "scenario.jsonl", "w") as out:
@@ -35,10 +37,19 @@ def play(agent, root, steps, alerts, conf=""):
     with open(root / "agent.log", "w") as log:
         done = subprocess.run([agent, "-c", root / "etc/netdata.conf", "-W", f"health-trace={root}"],
                               stdout=log, stderr=log, timeout=600, env={"NETDATA_RUN_DIR": str(root / "run"), "TZ": "UTC"})
+    lines = open(root / "agent.log", errors="replace").readlines()
     if done.returncode != 0:
-        tail = "".join(open(root / "agent.log").readlines()[-20:])
-        raise RuntimeError(f"the driver ended with status {done.returncode}\n{tail}")
+        raise RuntimeError(f"the driver ended with status {done.returncode}\n{''.join(lines[-20:])}")
+    if f"alert engine: {engine}\n" not in lines:
+        raise RuntimeError(f"the driver did not use the {engine} engine; does {agent} have it?")
     return root / "trace.jsonl"
+
+
+def assert_same(c, rust):
+    """Both engines in the same Agent have to leave the same trace, byte for byte."""
+    with open(c, "rb") as c_lines, open(rust, "rb") as rust_lines:
+        for number, (expected, got) in enumerate(itertools.zip_longest(c_lines, rust_lines), 1):
+            assert expected == got, f"line {number} of {c} and {rust}"
 
 
 def compare(health_check, trace):

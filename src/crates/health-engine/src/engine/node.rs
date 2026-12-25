@@ -14,12 +14,13 @@ pub struct ChartId(pub u64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Handle(pub u64);
 
-#[derive(Debug, Clone, Copy)]
-pub struct Chart<'a> {
-    pub id: &'a [u8],
-    pub name: &'a [u8],
-    pub context: &'a [u8],
-    pub family: &'a [u8],
+/// The texts of a chart at one moment: the node may change them at any time.
+#[derive(Debug, Clone, Default)]
+pub struct Chart {
+    pub id: Box<[u8]>,
+    pub name: Box<[u8]>,
+    pub context: Box<[u8]>,
+    pub family: Box<[u8]>,
 }
 
 /// Times are in seconds since 1970, 0 for never.
@@ -178,15 +179,19 @@ pub trait Node {
     /// `false` once the pass has to end: the Agent stops, or the node is not collected any more.
     fn goes_on(&self) -> bool;
 
-    fn chart(&self, chart: ChartId) -> Chart<'_>;
+    fn chart(&self, chart: ChartId) -> Chart;
 
     fn labels(&self, chart: ChartId) -> Vec<Label>;
+
+    /// The name of the node.
+    fn host(&self) -> Vec<u8>;
+
+    fn host_labels(&self) -> Vec<Label>;
 
     /// How many labels, with their values, both charts have.
     fn common_labels(&self, a: ChartId, b: ChartId) -> usize;
 
-    /// `None` if the chart is about to be freed: its alerts wait for that.
-    fn collection(&self, chart: ChartId) -> Option<Collection>;
+    fn collection(&self, chart: ChartId) -> Collection;
 
     /// The times of the first and the last sample in the database.
     fn stored(&self, chart: ChartId) -> (i64, i64);
@@ -234,6 +239,9 @@ pub trait Node {
 
 /// Where the notifications of a pass go, once the engine is not locked any more.
 pub trait Outbox {
+    /// `false` once nothing may be sent any more, as [`Node::goes_on`].
+    fn goes_on(&self) -> bool;
+
     /// The status in the last message that was sent for the alert, before this entry.
     fn last_sent(&mut self, alert: u32, entry: u32) -> Option<Status>;
 
