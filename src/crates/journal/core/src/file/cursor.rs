@@ -297,13 +297,7 @@ impl JournalCursor {
         let Some(entry_list) = Self::entry_list(journal_file)? else {
             return Ok(None);
         };
-        let predicate = |entry_offset| {
-            let entry_object = journal_file.entry_ref(entry_offset)?;
-            Ok(match direction {
-                Direction::Forward => entry_object.header.realtime < realtime,
-                Direction::Backward => entry_object.header.realtime <= realtime,
-            })
-        };
+        let predicate = |entry| journal_file.entry_is_before(entry, realtime, direction);
 
         entry_list.directed_partition_point(journal_file, predicate, direction)
     }
@@ -431,31 +425,16 @@ impl JournalCursor {
             .map(Location::ResolvedEntry))
     }
 
-    fn resolve_filter_at_offset<M: MemoryMap>(
-        &mut self,
-        journal_file: &JournalFile<M>,
-        direction: Direction,
-        entry_offset: NonZeroU64,
-    ) -> Result<Option<Location>> {
-        Ok(self
-            .filter_expr_mut()?
-            .seek_realtime(journal_file, entry_offset, direction)?
-            .map(Location::ResolvedEntry))
-    }
-
     fn resolve_filter_realtime<M: MemoryMap>(
         &mut self,
         journal_file: &JournalFile<M>,
         realtime: u64,
         direction: Direction,
     ) -> Result<Option<Location>> {
-        let Some(cursor) = Self::realtime_array_cursor(journal_file, realtime, direction)? else {
-            return Ok(None);
-        };
-        let Some(entry_offset) = cursor.value(journal_file)? else {
-            return Ok(None);
-        };
-        self.resolve_filter_at_offset(journal_file, direction, entry_offset)
+        Ok(self
+            .filter_expr_mut()?
+            .seek_realtime(journal_file, realtime, direction)?
+            .map(Location::ResolvedEntry))
     }
 
     fn filter_after_resolved<M: MemoryMap>(

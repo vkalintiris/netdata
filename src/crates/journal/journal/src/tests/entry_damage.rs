@@ -381,3 +381,67 @@ fn backward_entry_array_link_over_current_array_is_rejected() {
         offsets.len()
     );
 }
+
+#[test]
+fn a_time_search_reads_the_entries_before_a_missing_item() {
+    use journal_core::file::{JournalCursor, JournalReader};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = journal_path(dir.path());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let (start, count) = (1_700_000_000_000_000_u64, 1500_u64);
+    let repo_file = RepoFile::from_path(&path).unwrap();
+    let options = JournalFileOptions::new(test_uuid(1), test_uuid(2), test_uuid(3));
+    let mut file = JournalFile::<MmapMut>::create(&repo_file, options).unwrap();
+    let mut writer = JournalWriter::new(&mut file, 1, test_uuid(4)).unwrap();
+    for index in 0..count {
+        writer
+            .add_entry(&mut file, &[b"KEY=a"], start + index, index + 1)
+            .unwrap();
+    }
+    file.sync().unwrap();
+    drop(file);
+
+    let healthy = std::fs::read(&path).unwrap();
+    let number = |at: usize| u64::from_le_bytes(healthy[at..at + 8].try_into().unwrap());
+    let (mut array, mut left) = (number(176) as usize, count as usize);
+    let mut items = Vec::new();
+    while left > 0 {
+        let used = ((number(array + 8) as usize - 24) / 8).min(left);
+        items.extend((0..used).map(|item| array + 24 + item * 8));
+        left -= used;
+        array = number(array + 16) as usize;
+    }
+
+    for missing in [1499..1500_usize, 1400..1500] {
+        let mut damaged = healthy.clone();
+        for item in &items[missing.clone()] {
+            damaged[*item..item + 8].fill(0);
+        }
+        std::fs::write(&path, damaged).unwrap();
+        for filter in [false, true] {
+            for after in [100, 1200, 1390] {
+                let file = JournalFile::<Mmap>::open_path(&path, 1 << 20).unwrap();
+                let mut cursor = JournalCursor::new();
+                if filter {
+                    let mut reader = JournalReader::default();
+                    reader.add_match(b"KEY=a");
+                    cursor.set_filter(reader.build_filter(&file).unwrap().unwrap());
+                }
+                cursor.set_location(Location::Realtime(start + after));
+                let mut read = 0;
+                while cursor.step(&file, Direction::Forward).unwrap_or(false) {
+                    read += 1;
+                }
+                // The list of the value is complete.
+                let end = if filter { count } else { missing.start as u64 };
+                assert_eq!(read, end - after, "{missing:?} {filter} {after}");
+            }
+        }
+        // The wanted entry can be a missing one.
+        let file = JournalFile::<Mmap>::open_path(&path, 1 << 20).unwrap();
+        let mut cursor = JournalCursor::new();
+        cursor.set_location(Location::Realtime(start + count - 1));
+        assert!(cursor.step(&file, Direction::Forward).is_err());
+    }
+}

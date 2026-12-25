@@ -456,6 +456,14 @@ pub(super) struct ArrayDamage {
     pub(super) lost_arrays: std::cell::Cell<bool>,
 }
 
+impl ArrayDamage {
+    #[cold]
+    pub(super) fn count_missing_item(&self) {
+        self.missing_items
+            .set(self.missing_items.get().saturating_add(1));
+    }
+}
+
 pub(super) fn map_hash_table<M: MemoryMap>(
     file: &File,
     header_size: u64,
@@ -934,6 +942,21 @@ impl<M: MemoryMap> JournalFile<M> {
 
     pub fn tag_ref(&self, offset: NonZeroU64) -> Result<ValueGuard<'_, TagObject<&[u8]>>> {
         self.journal_object_ref(offset)
+    }
+
+    /// Whether a search by time has to go on after this entry (forward), or can end at it
+    /// (backward).
+    pub(super) fn entry_is_before(
+        &self,
+        entry: NonZeroU64,
+        realtime: u64,
+        direction: offset_array::Direction,
+    ) -> Result<bool> {
+        let entry = self.entry_ref(entry)?;
+        Ok(match direction {
+            offset_array::Direction::Forward => entry.header.realtime < realtime,
+            offset_array::Direction::Backward => entry.header.realtime <= realtime,
+        })
     }
 
     #[doc(hidden)]

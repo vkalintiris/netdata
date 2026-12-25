@@ -108,16 +108,38 @@ impl Node {
         journal_file: &JournalFile<M>,
         index: usize,
     ) -> Result<Option<NonZeroU64>> {
-        if index >= self.len().get() {
-            return Err(JournalError::InvalidOffsetArrayIndex);
-        }
-
-        let array = journal_file.reader_offset_array_ref(self.offset)?;
-        let item = array.get(index, self.remaining_items.get())?;
+        let item = self.item(journal_file, index)?;
         if item.is_none() && !journal_file.array_damage.pass.get() {
             return Err(JournalError::InvalidOffset);
         }
         Ok(item)
+    }
+
+    /// The item at the index, or `None` if it is missing.
+    fn item<M: MemoryMap>(
+        &self,
+        journal_file: &JournalFile<M>,
+        index: usize,
+    ) -> Result<Option<NonZeroU64>> {
+        if index >= self.len().get() {
+            return Err(JournalError::InvalidOffsetArrayIndex);
+        }
+        let array = journal_file.reader_offset_array_ref(self.offset)?;
+        array.get(index, self.remaining_items.get())
+    }
+
+    /// A search passes over missing items. If one of them is next to the place that it found,
+    /// the wanted item can be the missing one: this is an error, or counts as damage if the
+    /// reader passes over damage.
+    fn check_neighbor<M: MemoryMap>(
+        &self,
+        journal_file: &JournalFile<M>,
+        index: usize,
+    ) -> Result<()> {
+        if self.get(journal_file, index)?.is_none() {
+            journal_file.array_damage.count_missing_item();
+        }
+        Ok(())
     }
 
     /// The first or last item in a range that is not missing.
@@ -131,7 +153,7 @@ impl Node {
             Direction::Forward => range.next(),
             Direction::Backward => range.next_back(),
         } {
-            if let Some(offset) = self.get(journal_file, index)? {
+            if let Some(offset) = self.item(journal_file, index)? {
                 return Ok(Some((index, offset)));
             }
         }
@@ -155,11 +177,17 @@ impl Node {
             let Some((first, offset)) =
                 self.outer_item(journal_file, start..end, Direction::Forward)?
             else {
+                self.check_neighbor(journal_file, start)?;
                 return Ok(NodeSearch::Later(None));
             };
             match predicate(offset) {
                 Ok(true) => {}
-                Ok(false) => return Ok(NodeSearch::Earlier),
+                Ok(false) => {
+                    if first > start {
+                        self.check_neighbor(journal_file, start)?;
+                    }
+                    return Ok(NodeSearch::Earlier);
+                }
                 // The items after it can still answer.
                 Err(err) if err.is_damaged_object() => {}
                 Err(err) => return Err(err),
@@ -170,10 +198,18 @@ impl Node {
         let Some((last, offset)) =
             self.outer_item(journal_file, start..end, Direction::Backward)?
         else {
+            if start < end {
+                self.check_neighbor(journal_file, start)?;
+            }
             return Ok(NodeSearch::Later(found));
         };
         let index = match predicate(offset) {
-            Ok(true) => return Ok(NodeSearch::Later(Some(last))),
+            Ok(true) => {
+                if last + 1 < end {
+                    self.check_neighbor(journal_file, last + 1)?;
+                }
+                return Ok(NodeSearch::Later(Some(last)));
+            }
             Ok(false) => self.partition_point(journal_file, start, last, predicate)?,
             // A crash can tear the last entry. That matters only if all the others are before
             // the wanted position.
@@ -208,6 +244,7 @@ impl Node {
         M: MemoryMap,
         F: Fn(NonZeroU64) -> Result<bool>,
     {
+        let start = left;
         let mut left = left;
         let mut right = right;
 
@@ -223,6 +260,9 @@ impl Node {
             }
         }
 
+        if left > start {
+            self.check_neighbor(journal_file, left - 1)?;
+        }
         Ok(left)
     }
 }
@@ -536,8 +576,7 @@ impl Cursor {
             self.node = Some(node);
             self.cached_value = node.get(journal_file, self.array_index)?;
             if self.cached_value.is_none() {
-                let missing = &journal_file.array_damage.missing_items;
-                missing.set(missing.get().saturating_add(1));
+                journal_file.array_damage.count_missing_item();
                 let Some(next) = (match direction {
                     Direction::Forward => self.next(journal_file)?,
                     Direction::Backward => self.previous(journal_file)?,
@@ -948,7 +987,7 @@ impl InlinedCursor {
         Ok(None)
     }
 
-    pub(super) fn seek_realtime<M: MemoryMap>(
+    pub(super) fn seek_offset<M: MemoryMap>(
         &mut self,
         file: &JournalFile<M>,
         needle: NonZeroU64,
@@ -1015,6 +1054,8 @@ impl InlinedCursor {
                 if current_offset >= offset {
                     return Ok(Some(current_offset));
                 }
+            } else {
+                journal_file.array_damage.count_missing_item();
             }
             let Some(ic) = self.next(journal_file)? else {
                 return Ok(None);
@@ -1037,6 +1078,8 @@ impl InlinedCursor {
                 if current_offset <= offset {
                     return Ok(Some(current_offset));
                 }
+            } else {
+                journal_file.array_damage.count_missing_item();
             }
             let Some(ic) = self.previous(journal_file)? else {
                 return Ok(None);

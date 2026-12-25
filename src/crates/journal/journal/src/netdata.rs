@@ -7476,17 +7476,201 @@ mod tests {
 
     /// The offset of each array of the main entry list, and the offsets of its items.
     fn entry_arrays(bytes: &[u8]) -> Vec<(usize, Vec<usize>)> {
-        let number = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
-        let (mut array, mut left) = (number(176) as usize, number(152) as usize);
+        array_items(bytes, le64(bytes, 176), le64(bytes, 152))
+    }
+
+    /// The same for the entries that have a value. The first entry of a value is not in an array.
+    fn value_arrays(bytes: &[u8], payload: &[u8]) -> Vec<(usize, Vec<usize>)> {
+        let payload = bytes
+            .windows(payload.len())
+            .position(|window| window == payload);
+        let data = payload.expect("value") - 64;
+        array_items(bytes, le64(bytes, data + 48), le64(bytes, data + 56) - 1)
+    }
+
+    fn le64(bytes: &[u8], at: usize) -> usize {
+        u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap()) as usize
+    }
+
+    fn array_items(bytes: &[u8], mut array: usize, mut left: usize) -> Vec<(usize, Vec<usize>)> {
         let mut arrays = Vec::new();
         while left > 0 {
-            let items = (number(array + 8) as usize - 24) / 8;
+            let items = (le64(bytes, array + 8) - 24) / 8;
             let used = items.min(left);
             arrays.push((array, (0..used).map(|item| array + 24 + item * 8).collect()));
             left -= used;
-            array = number(array + 16) as usize;
+            array = le64(bytes, array + 16);
         }
         arrays
+    }
+
+    /// One entry each second, with four priorities and three units.
+    fn write_priorities_journal(path: &Path, count: u64, step: impl Fn(u64) -> u64) {
+        let repo_file = RepoFile::from_path(path).unwrap();
+        let options = JournalFileOptions::new(test_uuid(1), test_uuid(2), test_uuid(3));
+        let mut file = JournalFile::<MmapMut>::create(&repo_file, options).unwrap();
+        let mut writer = JournalWriter::new(&mut file, 1, test_uuid(4)).unwrap();
+        for index in 0..count {
+            let time = 1_700_000_000_000_000 + (index + step(index)) * 1_000_000;
+            let priority = format!("PRIORITY={}", index % 4);
+            let unit = format!("UNIT=u{}", index % 3);
+            let payloads = [priority.as_bytes(), unit.as_bytes()];
+            writer
+                .add_entry(&mut file, &payloads, time, index + 1)
+                .unwrap();
+        }
+        file.sync().unwrap();
+    }
+
+    #[test]
+    fn missing_items_in_the_list_of_a_value_count_as_damage() {
+        let directory = TempDir::new().unwrap();
+        let path = directory.path().join("netdata-api-test.journal");
+        write_priorities_journal(&path, 900, |_| 0);
+        let mut damaged = std::fs::read(&path).unwrap();
+        let arrays = value_arrays(&damaged, b"PRIORITY=3");
+        let (_, items) = &arrays[arrays.len() - 2];
+        for item in &items[20..40] {
+            damaged[*item..item + 8].fill(0);
+        }
+        std::fs::write(&path, damaged).unwrap();
+        for direction in ["backward", "forward"] {
+            let selections = json!({"PRIORITY": ["3"]});
+            let response = damage_query(directory.path(), direction, &selections);
+            assert_eq!(response["items"]["matched"], 225 - 20, "{direction}");
+            let damaged = &response["_stats"]["sdk_explorer"]["damaged_entries"];
+            assert_eq!(*damaged, 20, "{direction}");
+        }
+    }
+
+    #[test]
+    fn every_pass_over_a_damaged_file_reads_the_same_entries() {
+        let directory = TempDir::new().unwrap();
+        let path = directory.path().join("netdata-api-test.journal");
+        write_priorities_journal(&path, 1500, |_| 0);
+        let healthy = std::fs::read(&path).unwrap();
+        let arrays = entry_arrays(&healthy);
+        let (array, items) = &arrays[arrays.len() - 2];
+        let mut looped = healthy.clone();
+        looped[array + 16..array + 24].copy_from_slice(&(*array as u64).to_le_bytes());
+        let mut holes = healthy;
+        for item in &items[100..400] {
+            holes[*item..item + 8].fill(0);
+        }
+        let start = 1_700_000_000;
+        for (name, bytes) in [("loop", looped), ("holes", holes)] {
+            std::fs::write(&path, bytes).unwrap();
+            for direction in ["backward", "forward"] {
+                for (after, before) in [(0, 1500), (750, 1500), (0, 599)] {
+                    let expected = (after..=before)
+                        .filter(|index| *index < 1500 && index % 4 == 3 && index % 3 != 0)
+                        .count();
+                    let response = run_netdata_contract_request(
+                        directory.path(),
+                        json!({
+                            "after": start + after, "before": start + before, "last": 500,
+                            "direction": direction, "slice": false, "facets": ["PRIORITY"],
+                            "selections": {"PRIORITY": ["3"], "UNIT": ["u1", "u2"]},
+                        }),
+                    );
+                    let case = format!("{name} {direction} {after}");
+                    assert_eq!(row_times(&response).len(), expected, "{case}");
+                    assert_eq!(
+                        facet_counts(&response, "PRIORITY")["3"],
+                        expected as u64,
+                        "{case}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_clock_step_that_misleads_the_main_list_does_not_hide_selected_entries() {
+        let directory = TempDir::new().unwrap();
+        let path = directory.path().join("netdata-api-test.journal");
+        let count = 3000;
+        let mut tested = 0;
+        for ahead in (0..count - 400).step_by(97) {
+            let stepped = ahead..ahead + 200;
+            write_priorities_journal(&path, count, |index| {
+                if stepped.contains(&index) { 86_400 } else { 0 }
+            });
+            let bytes = std::fs::read(&path).unwrap();
+            let offsets: Vec<_> = entry_arrays(&bytes)
+                .iter()
+                .flat_map(|(_, items)| items)
+                .map(|item| le64(&bytes, *item))
+                .collect();
+            let misled = |arrays: &[(usize, Vec<usize>)]| {
+                arrays
+                    .iter()
+                    .flat_map(|(_, items)| [items[0], items[items.len() - 1]])
+                    .map(|item| offsets.binary_search(&le64(&bytes, item)).unwrap() as u64)
+                    .any(|index| stepped.contains(&index))
+            };
+            if !misled(&entry_arrays(&bytes)) || misled(&value_arrays(&bytes, b"PRIORITY=3")) {
+                continue;
+            }
+            tested += 1;
+            let end = 1_700_000_000 + count;
+            for direction in ["backward", "forward"] {
+                let response = run_netdata_contract_request(
+                    directory.path(),
+                    json!({
+                        "after": end - 100, "before": end, "last": 200, "direction": direction,
+                        "selections": {"PRIORITY": ["3"]},
+                    }),
+                );
+                assert_eq!(row_times(&response).len(), 25, "{ahead} {direction}");
+            }
+        }
+        assert!(tested > 2, "{tested}");
+    }
+
+    #[test]
+    fn many_damaged_entries_are_passed_quickly_and_the_query_can_stop() {
+        let directory = TempDir::new().unwrap();
+        let path = directory.path().join("netdata-api-test.journal");
+        let count = 20_000;
+        write_priorities_journal(&path, count, |_| 0);
+        let healthy = std::fs::read(&path).unwrap();
+        let entries: Vec<_> = entry_arrays(&healthy)
+            .iter()
+            .flat_map(|(_, items)| items)
+            .map(|item| le64(&healthy, *item))
+            .collect();
+        let run = |lost: std::ops::Range<usize>| {
+            let mut damaged = healthy.clone();
+            for entry in &entries[lost] {
+                damaged[*entry..entry + 64].fill(0);
+            }
+            std::fs::write(&path, damaged).unwrap();
+            let checks = Cell::new(0);
+            let cancelled = || {
+                checks.set(checks.get() + 1);
+                false
+            };
+            let mut options = NetdataFunctionRunOptions::from_timeout_seconds(0);
+            options.cancellation_callback = Some(&cancelled);
+            let start = Instant::now();
+            let response = NetdataJournalFunction::systemd_journal_plugin_compatible()
+                .run_files_request_json(
+                    vec![path.clone()],
+                    &json!({"after": 1_699_999_000, "before": 1_700_100_000, "last": 5}),
+                    options,
+                )
+                .map(parsed)
+                .expect("run function");
+            (response, checks.get(), start.elapsed())
+        };
+        let (response, _, elapsed) = run(10_000..19_000);
+        assert_eq!(response["items"]["matched"], count - 9_000);
+        // One walk over all the entries for each damaged one takes minutes.
+        assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
+
+        let (_, checks_of_few_steps, _) = run(1..20_000);
+        assert!(checks_of_few_steps >= 2, "{checks_of_few_steps}");
     }
 
     fn damage_query(directory: &Path, direction: &str, selections: &Value) -> Value {
@@ -7533,16 +7717,10 @@ mod tests {
                     count - missing.len(),
                     "{missing:?} {direction}"
                 );
-                // The entries of a value have their own list. A missing end is a lost tail, and
-                // nothing after a lost tail is read.
-                let lost_tail = missing.end == count && direction == "backward";
+                // The entries of a value have their own list.
                 let selections = json!({"PRIORITY": ["6"]});
                 let response = damage_query(directory.path(), direction, &selections);
-                assert_eq!(
-                    row_times(&response).len(),
-                    count - usize::from(lost_tail),
-                    "{missing:?} {direction}"
-                );
+                assert_eq!(row_times(&response).len(), count, "{missing:?} {direction}");
             }
         }
     }

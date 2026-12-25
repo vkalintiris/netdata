@@ -1581,7 +1581,7 @@ impl FileReader {
             .as_ref()
             .is_some_and(|control| control.keep_result_on_error);
         let passed_before = damage.passed;
-        let moved = self.step_valid(query.direction, pass_damage.then_some(&mut *damage))?;
+        let step = self.step_once(query.direction, pass_damage.then_some(&mut *damage))?;
         stats.damaged_entries = stats
             .damaged_entries
             .saturating_add(damage.passed - passed_before);
@@ -1589,11 +1589,13 @@ impl FileReader {
             stats.entries_lost |=
                 damage.lost || self.inner.with_file(|file| file.has_lost_entries());
         }
-        if !moved {
+        if matches!(step, StepStatus::End)
+            || control.is_some_and(|control| control.should_stop_after_row(stats))
+        {
             return Ok(ExplorerLoopStep::Stop);
         }
-        if control.is_some_and(|control| control.should_stop_after_row(stats)) {
-            return Ok(ExplorerLoopStep::Stop);
+        if matches!(step, StepStatus::Skip) {
+            return Ok(ExplorerLoopStep::Skip);
         }
         let Some(metadata) = self.row.metadata() else {
             return Ok(ExplorerLoopStep::Skip);
@@ -2124,6 +2126,8 @@ impl FileReader {
     /// Seeks far enough outside the scan window to meet the entries that were committed later than
     /// their own timestamp says, and all entries that share the timestamp a page starts at.
     fn seek_for_explorer(&mut self, query: &ExplorerQuery) {
+        // Each pass has to find the damage itself: that is what makes it scan more of the file.
+        self.inner.with_file(|file| file.pass_array_damage(false));
         let (after, before) = scan_window(query);
         match query.direction {
             Direction::Forward => match after {

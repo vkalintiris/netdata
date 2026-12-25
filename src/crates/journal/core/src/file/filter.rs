@@ -171,7 +171,7 @@ impl FilterExpr {
         Ok(())
     }
 
-    pub(super) fn seek_realtime<M: MemoryMap>(
+    pub(super) fn seek_offset<M: MemoryMap>(
         &mut self,
         file: &JournalFile<M>,
         needle: NonZeroU64,
@@ -179,10 +179,65 @@ impl FilterExpr {
     ) -> Result<Option<NonZeroU64>> {
         self.prepare_recovery(file, false)?;
         self.invalidate_position();
-        self.seek_realtime_inner(file, needle, direction)
+        self.seek_offset_inner(file, needle, direction)
     }
 
-    fn seek_realtime_inner<M: MemoryMap>(
+    /// Searches the lists of the selected values by time, as libsystemd does. The list of all the
+    /// entries has its arrays elsewhere, so after a clock step a search there can stop at another
+    /// step and hide entries that these lists find.
+    pub(super) fn seek_realtime<M: MemoryMap>(
+        &mut self,
+        file: &JournalFile<M>,
+        realtime: u64,
+        direction: Direction,
+    ) -> Result<Option<NonZeroU64>> {
+        self.prepare_recovery(file, false)?;
+        match self.realtime_offset(file, realtime, direction)? {
+            Some(needle) => self.seek_offset(file, needle, direction),
+            None => Ok(None),
+        }
+    }
+
+    /// The entry to start from: no matching entry inside the time range is before it.
+    fn realtime_offset<M: MemoryMap>(
+        &self,
+        file: &JournalFile<M>,
+        realtime: u64,
+        direction: Direction,
+    ) -> Result<Option<NonZeroU64>> {
+        let (children, all) = match self {
+            Self::None => return Ok(None),
+            Self::Match(_, cursor) => {
+                let found = cursor.head().directed_partition_point(
+                    file,
+                    |entry| file.entry_is_before(entry, realtime, direction),
+                    direction,
+                )?;
+                return found.map_or(Ok(None), |cursor| cursor.value(file));
+            }
+            Self::Conjunction(children) => (children, true),
+            Self::Disjunction(children) => (children, false),
+        };
+        let mut best: Option<NonZeroU64> = None;
+        for child in children {
+            let Some(offset) = child.realtime_offset(file, realtime, direction)? else {
+                if all {
+                    return Ok(None);
+                }
+                continue;
+            };
+            // All the children must match: start from the last one to begin. Else from the first.
+            let take_larger = all == (direction == Direction::Forward);
+            best = Some(match best {
+                Some(old) if take_larger => old.max(offset),
+                Some(old) => old.min(offset),
+                None => offset,
+            });
+        }
+        Ok(best)
+    }
+
+    fn seek_offset_inner<M: MemoryMap>(
         &mut self,
         file: &JournalFile<M>,
         mut needle: NonZeroU64,
@@ -190,7 +245,7 @@ impl FilterExpr {
     ) -> Result<Option<NonZeroU64>> {
         match self {
             Self::None => Ok(None),
-            Self::Match(_, cursor) => cursor.seek_realtime(file, needle, direction),
+            Self::Match(_, cursor) => cursor.seek_offset(file, needle, direction),
             Self::Conjunction(children) => {
                 let initial = needle;
                 for i in 0..children.len() {
@@ -199,8 +254,7 @@ impl FilterExpr {
                     } else {
                         children.len() - 1 - i
                     };
-                    let Some(value) =
-                        children[index].seek_realtime_inner(file, needle, direction)?
+                    let Some(value) = children[index].seek_offset_inner(file, needle, direction)?
                     else {
                         return Ok(None);
                     };
@@ -217,7 +271,7 @@ impl FilterExpr {
             Self::Disjunction(children) => {
                 let mut best = None;
                 for child in children {
-                    if let Some(value) = child.seek_realtime_inner(file, needle, direction)? {
+                    if let Some(value) = child.seek_offset_inner(file, needle, direction)? {
                         best = Some(match (best, direction) {
                             (Some(old), Direction::Forward) => value.min(old),
                             (Some(old), Direction::Backward) => value.max(old),

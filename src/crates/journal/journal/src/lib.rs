@@ -731,20 +731,31 @@ impl FileReader {
     }
 
     pub fn next(&mut self) -> Result<bool> {
-        self.step_valid(Direction::Forward, None)
+        self.step_valid(Direction::Forward)
     }
 
     pub fn previous(&mut self) -> Result<bool> {
-        self.step_valid(Direction::Backward, None)
+        self.step_valid(Direction::Backward)
+    }
+
+    fn step_valid(&mut self, direction: Direction) -> Result<bool> {
+        loop {
+            match self.step_once(direction, None)? {
+                StepStatus::Valid => return Ok(true),
+                StepStatus::Skip => {}
+                StepStatus::End => return Ok(false),
+            }
+        }
     }
 
     /// With `damage`, entries that cannot be read are passed over, as libsystemd does. Without it,
-    /// they are an error, and the reader does not move.
-    fn step_valid(
+    /// they are an error, and the reader does not move. After `Skip`, the caller has to step
+    /// again: a file can have many damaged entries, and the caller can stop between them.
+    fn step_once(
         &mut self,
         direction: Direction,
         mut damage: Option<&mut DamagedEntries>,
-    ) -> Result<bool> {
+    ) -> Result<StepStatus> {
         self.inner
             .with_file(|file| {
                 if damage.is_none() {
@@ -753,103 +764,92 @@ impl FileReader {
                 self.row.clear_current(file)
             })
             .map_err(SdkError::from)?;
-        loop {
-            let row = &mut self.row;
-            let status = self.inner.with_mut(|fields| {
-                let before_entry = fields.reader.get_entry_offset().ok();
-                let before_anchor = if before_entry.is_none() {
-                    fields.reader.location()
-                } else {
-                    Location::Head
-                };
-                let moved = fields.reader.step(fields.file, direction);
-                if let Some(damage) = damage.as_deref_mut() {
-                    let missing = fields.file.take_missing_array_items();
-                    damage.passed = damage.passed.saturating_add(missing);
-                }
-                match moved {
-                    Ok(true) => {}
-                    Ok(false) => return Ok(StepStatus::End),
-                    Err(err)
-                        if damage.is_some()
-                            && err.is_damaged_array()
-                            && !fields.file.passes_array_damage() =>
+        let row = &mut self.row;
+        let status = self.inner.with_mut(|fields| {
+            let before_entry = fields.reader.get_entry_offset().ok();
+            let before_anchor = if before_entry.is_none() {
+                fields.reader.location()
+            } else {
+                Location::Head
+            };
+            let moved = fields.reader.step(fields.file, direction);
+            if let Some(damage) = damage.as_deref_mut() {
+                let missing = fields.file.take_missing_array_items();
+                damage.passed = damage.passed.saturating_add(missing);
+            }
+            match moved {
+                Ok(true) => {}
+                Ok(false) => return Ok(StepStatus::End),
+                Err(err)
+                    if damage.is_some()
+                        && err.is_damaged_array()
+                        && !fields.file.passes_array_damage() =>
+                {
+                    // Only now: the error is what starts the recovery of a file with a
+                    // lost tail, and that recovery did not help.
+                    fields.file.pass_array_damage(true);
+                    // A search in a damaged list can stop too early. A scan of it reads more.
+                    if matches!(before_anchor, Location::Realtime(_)) && fields.reader.has_filter()
                     {
-                        // Only now: the error is what starts the recovery of a file with a
-                        // lost tail, and that recovery did not help.
-                        fields.file.pass_array_damage(true);
-                        // The search by time uses the main list of entries. The lists of the
-                        // selected values can be complete, so a scan of them reads more.
-                        if matches!(before_anchor, Location::Realtime(_))
-                            && fields.reader.has_filter()
-                        {
-                            fields.reader.set_location(scan_start(direction));
-                        }
-                        return Ok(StepStatus::Skip);
-                    }
-                    Err(err)
-                        if damage.is_some()
-                            && err.is_damaged_object()
-                            && matches!(before_anchor, Location::Realtime(_)) =>
-                    {
-                        // The search by time met a damaged entry. A scan checks the time of every
-                        // entry, so it can start from the end of the file.
                         fields.reader.set_location(scan_start(direction));
-                        return Ok(StepStatus::Skip);
                     }
-                    Err(err) => return Err(err),
+                    return Ok(StepStatus::Skip);
                 }
+                Err(err)
+                    if damage.is_some()
+                        && err.is_damaged_object()
+                        && matches!(before_anchor, Location::Realtime(_)) =>
+                {
+                    // The search by time met a damaged entry. A scan checks the time of every
+                    // entry, so it can start from the end of the file.
+                    fields.reader.set_location(scan_start(direction));
+                    return Ok(StepStatus::Skip);
+                }
+                Err(err) => return Err(err),
+            }
 
-                let offset = fields.reader.get_entry_offset();
-                if let (Some(damage), Ok(offset)) = (damage.as_deref_mut(), &offset) {
-                    if !damage.moves_on(*offset, direction, fields.reader.has_filter()) {
-                        damage.lost = true;
-                        return Ok(StepStatus::End);
-                    }
-                }
-                match offset.and_then(|offset| row.load_entry(fields.file, offset)) {
-                    Ok(_) => Ok(StepStatus::Valid),
-                    Err(err) if damage.is_some() && err.is_damaged_object() => {
-                        if let Some(damage) = damage.as_deref_mut() {
-                            damage.passed = damage.passed.saturating_add(1);
-                        }
-                        fields.reader.recover_or_pass_entry(
-                            fields.file,
-                            before_entry
-                                .map(Location::ResolvedEntry)
-                                .unwrap_or(before_anchor),
-                            &err,
-                        )?;
-                        Ok(StepStatus::Skip)
-                    }
-                    Err(err)
-                        if fields.reader.recover_after_error(
-                            fields.file,
-                            before_entry
-                                .map(Location::ResolvedEntry)
-                                .unwrap_or(before_anchor),
-                            &err,
-                        )? =>
-                    {
-                        Ok(StepStatus::Skip)
-                    }
-                    Err(err) => Err(err),
-                }
-            })?;
-
-            match status {
-                StepStatus::Valid => {
-                    return Ok(true);
-                }
-                StepStatus::Skip => continue,
-                StepStatus::End => {
-                    self.inner
-                        .with_file(|file| self.row.clear_current(file))
-                        .map_err(SdkError::from)?;
-                    return Ok(false);
+            let offset = fields.reader.get_entry_offset();
+            if let (Some(damage), Ok(offset)) = (damage.as_deref_mut(), &offset) {
+                if !damage.moves_on(*offset, direction, fields.reader.has_filter()) {
+                    damage.lost = true;
+                    return Ok(StepStatus::End);
                 }
             }
+            match offset.and_then(|offset| row.load_entry(fields.file, offset)) {
+                Ok(_) => Ok(StepStatus::Valid),
+                Err(err) if damage.is_some() && err.is_damaged_object() => {
+                    if let Some(damage) = damage.as_deref_mut() {
+                        damage.passed = damage.passed.saturating_add(1);
+                    }
+                    fields.reader.recover_or_pass_entry(
+                        fields.file,
+                        before_entry
+                            .map(Location::ResolvedEntry)
+                            .unwrap_or(before_anchor),
+                        &err,
+                    )?;
+                    Ok(StepStatus::Skip)
+                }
+                Err(err)
+                    if fields.reader.recover_after_error(
+                        fields.file,
+                        before_entry
+                            .map(Location::ResolvedEntry)
+                            .unwrap_or(before_anchor),
+                        &err,
+                    )? =>
+                {
+                    Ok(StepStatus::Skip)
+                }
+                Err(err) => Err(err),
+            }
+        })?;
+        if matches!(status, StepStatus::End) {
+            self.inner
+                .with_file(|file| self.row.clear_current(file))
+                .map_err(SdkError::from)?;
         }
+        Ok(status)
     }
 
     pub fn get_entry(&mut self) -> Result<Entry> {

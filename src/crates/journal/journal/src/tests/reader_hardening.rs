@@ -1856,7 +1856,7 @@ fn resolved_backward_filter_skips_unvisited_leaf() {
 }
 
 #[test]
-fn explicit_filtered_time_seek_checks_only_visited_slots() {
+fn filtered_time_seek_passes_missing_slots_that_it_does_not_need() {
     for compact in [false, true] {
         let temp = tempfile::tempdir().unwrap();
         let source_path = temp.path().join("source.journal");
@@ -1903,13 +1903,7 @@ fn explicit_filtered_time_seek_checks_only_visited_slots() {
                     let mut reader = PositionTestReader::open(&path, facade);
                     reader.add_match(b"COMMON=all");
                     reader.seek_realtime(1500);
-                    if probed {
-                        use std::io::{Seek, SeekFrom, Write};
-                        assert!(reader.step(backward).is_err(), "visited zero slot");
-                        let mut file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
-                        file.seek(SeekFrom::Start(at as u64)).unwrap();
-                        file.write_all(&source[at..at + width]).unwrap();
-                    }
+                    // The missing slot is not next to the wanted entry.
                     reader.want(backward, 1500);
                     if !probed {
                         if backward {

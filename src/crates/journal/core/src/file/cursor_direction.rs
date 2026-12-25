@@ -225,7 +225,7 @@ impl FilterExpr {
                     });
                 }
                 match best {
-                    Some(offset) => self.seek_realtime(file, offset, direction),
+                    Some(offset) => self.seek_offset(file, offset, direction),
                     None => Ok(None),
                 }
             }

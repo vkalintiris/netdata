@@ -43,6 +43,9 @@ pub(super) struct RecoveredPrefix {
 #[derive(Default)]
 pub(super) struct ReaderRecoveryCell(
     std::cell::OnceCell<Box<std::cell::Cell<Option<RecoveredPrefix>>>>,
+    /// The size and the entries of the file when a recovery changed nothing. A recovery reads
+    /// all the entries, so it must not run again for each damaged one.
+    std::cell::Cell<Option<(u64, u64)>>,
 );
 
 impl ReaderRecoveryCell {
@@ -424,11 +427,19 @@ impl<M: MemoryMap> JournalFile<M> {
                 return Ok(false);
             }
         }
-        let next = self.discover_reader_prefix()?;
+        let state = (self.reader_extent()?, self.journal_header_ref().n_entries);
+        if self.recovery.1.get() == Some(state) {
+            return Ok(false);
+        }
+        let next = self
+            .discover_reader_prefix()
+            .inspect_err(|_| self.recovery.1.set(Some(state)))?;
         let changed = next != self.recovery.get();
         self.recovery.set(next);
         if changed {
             self.recovery_changed.set(true);
+        } else {
+            self.recovery.1.set(Some(state));
         }
         Ok(changed)
     }
