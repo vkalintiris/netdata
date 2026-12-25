@@ -103,15 +103,12 @@ impl MemoryMap for Mmap {
         if end > file_size {
             return Err(JournalError::ObjectExceedsFileBounds);
         }
+        // A 32-bit host cannot map more than its address space.
+        let len = usize::try_from(size).map_err(|_| JournalError::ObjectExceedsFileBounds)?;
         // SAFETY: `offset + size` was checked against the current file size
         // above, so this read-only mapping stays within file bounds.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        let mmap = unsafe {
-            MmapOptions::new()
-                .offset(offset)
-                .len(size as usize)
-                .map(file)?
-        };
+        let mmap = unsafe { MmapOptions::new().offset(offset).len(len).map(file)? };
 
         Ok(mmap)
     }
@@ -138,16 +135,12 @@ impl MemoryMap for MmapMut {
         if required_size > file_size {
             return Err(JournalError::ObjectExceedsFileBounds);
         }
+        let len = usize::try_from(size).map_err(|_| JournalError::ObjectExceedsFileBounds)?;
 
         // SAFETY: `required_size` was checked against the file size above, and
         // `create` extends the file before calling this checked constructor.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        let mmap = unsafe {
-            MmapOptions::new()
-                .offset(offset)
-                .len(size as usize)
-                .map_mut(file)?
-        };
+        let mmap = unsafe { MmapOptions::new().offset(offset).len(len).map_mut(file)? };
 
         Ok(mmap)
     }

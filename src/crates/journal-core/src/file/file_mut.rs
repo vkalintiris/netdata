@@ -16,8 +16,8 @@ use zerocopy::FromBytes;
 
 #[derive(Debug, Clone, Copy)]
 struct CreateLayout {
-    data_hash_table_size: usize,
-    field_hash_table_size: usize,
+    data_hash_table_size: u64,
+    field_hash_table_size: u64,
     data_hash_table_offset: u64,
     field_hash_table_offset: u64,
     data_hash_table_object_offset: u64,
@@ -368,17 +368,17 @@ impl<M: MemoryMapMut> JournalFile<M> {
 
     fn create_layout(options: &JournalFileOptions) -> Result<CreateLayout> {
         let data_hash_table_size =
-            options.data_hash_table_buckets * std::mem::size_of::<HashItem>();
+            options.data_hash_table_buckets as u64 * std::mem::size_of::<HashItem>() as u64;
         let field_hash_table_size =
-            options.field_hash_table_buckets * std::mem::size_of::<HashItem>();
+            options.field_hash_table_buckets as u64 * std::mem::size_of::<HashItem>() as u64;
         let field_hash_table_offset = std::mem::size_of::<JournalHeader>() as u64
             + std::mem::size_of::<ObjectHeader>() as u64;
         let data_hash_table_offset = field_hash_table_offset
-            + field_hash_table_size as u64
+            + field_hash_table_size
             + std::mem::size_of::<ObjectHeader>() as u64;
         let data_hash_table_object_offset =
             data_hash_table_offset - std::mem::size_of::<ObjectHeader>() as u64;
-        let append_offset = data_hash_table_offset + data_hash_table_size as u64;
+        let append_offset = data_hash_table_offset + data_hash_table_size;
         let file_size = round_up_to_file_size_increment(append_offset)?;
         Ok(CreateLayout {
             data_hash_table_size,
@@ -406,9 +406,9 @@ impl<M: MemoryMapMut> JournalFile<M> {
             header.compatible_flags |= HeaderCompatibleFlags::SealedContinuous as u32;
         }
         header.data_hash_table_offset = NonZeroU64::new(layout.data_hash_table_offset);
-        header.data_hash_table_size = NonZeroU64::new(layout.data_hash_table_size as u64);
+        header.data_hash_table_size = NonZeroU64::new(layout.data_hash_table_size);
         header.field_hash_table_offset = NonZeroU64::new(layout.field_hash_table_offset);
-        header.field_hash_table_size = NonZeroU64::new(layout.field_hash_table_size as u64);
+        header.field_hash_table_size = NonZeroU64::new(layout.field_hash_table_size);
         header.tail_object_offset = NonZeroU64::new(layout.data_hash_table_object_offset);
         header.header_size = std::mem::size_of::<JournalHeader>() as u64;
         header.n_objects = 2;

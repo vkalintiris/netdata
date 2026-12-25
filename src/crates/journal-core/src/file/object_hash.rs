@@ -65,13 +65,18 @@ pub struct FieldHashTable<B: ByteSlice> {
     pub items: Ref<B, [HashItem]>,
 }
 
+/// The bucket of a hash. The remainder is taken before the conversion to `usize`:
+/// a 32-bit `usize` does not hold the whole hash.
+fn bucket_index(hash: u64, buckets: usize) -> usize {
+    (hash % buckets as u64) as usize
+}
+
 // Implement HashTable for DataHashTable
 impl<B: ByteSlice> HashTable for DataHashTable<B> {
     type Object = DataObject<B>;
 
     fn hash_item_ref(&self, hash: u64) -> &HashItem {
-        let bucket_index = hash as usize % self.items.len();
-        &self.items[bucket_index]
+        &self.items[bucket_index(hash, self.items.len())]
     }
 
     fn len(&self) -> usize {
@@ -84,8 +89,7 @@ impl<B: ByteSlice> HashTable for FieldHashTable<B> {
     type Object = FieldObject<B>;
 
     fn hash_item_ref(&self, hash: u64) -> &HashItem {
-        let bucket_index = hash as usize % self.items.len();
-        &self.items[bucket_index]
+        &self.items[bucket_index(hash, self.items.len())]
     }
 
     fn len(&self) -> usize {
@@ -96,16 +100,16 @@ impl<B: ByteSlice> HashTable for FieldHashTable<B> {
 // Implement HashTableMut for DataHashTable
 impl<B: ByteSliceMut> HashTableMut for DataHashTable<B> {
     fn hash_item_mut(&mut self, hash: u64) -> &mut HashItem {
-        let bucket_index = hash as usize % self.items.len();
-        &mut self.items[bucket_index]
+        let index = bucket_index(hash, self.items.len());
+        &mut self.items[index]
     }
 }
 
 // Implement HashTableMut for FieldHashTable
 impl<B: ByteSliceMut> HashTableMut for FieldHashTable<B> {
     fn hash_item_mut(&mut self, hash: u64) -> &mut HashItem {
-        let bucket_index = hash as usize % self.items.len();
-        &mut self.items[bucket_index]
+        let index = bucket_index(hash, self.items.len());
+        &mut self.items[index]
     }
 }
 
@@ -237,5 +241,16 @@ impl HashableObjectMut for DataObject<&mut [u8]> {
                 payload.copy_from_slice(data);
             }
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bucket_index;
+
+    #[test]
+    fn bucket_index_uses_the_high_bits_of_the_hash() {
+        assert_eq!(bucket_index(1 << 32, 333), ((1u64 << 32) % 333) as usize);
+        assert_eq!(bucket_index(u64::MAX, 233_016), 1_023);
     }
 }

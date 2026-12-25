@@ -306,8 +306,7 @@ impl<M: MemoryMap> JournalFile<M> {
     fn discover_reader_prefix(&self) -> Result<Option<RecoveredPrefix>> {
         let extent = self.reader_extent()?;
         let header = self.journal_header_ref();
-        let mut remaining =
-            usize::try_from(header.n_entries).map_err(|_| JournalError::InvalidOffset)?;
+        let mut remaining = usize::try_from(header.n_entries).unwrap_or(usize::MAX);
         let mut offset = header.entry_array_offset;
         let mut count = 0u64;
         let mut last_entry = None;
