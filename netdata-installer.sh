@@ -2,7 +2,7 @@
 
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Next unused error code: I0019
+# Next unused error code: I0020
 
 export PATH="${PATH}:/sbin:/usr/sbin:/usr/local/bin:/usr/local/sbin"
 uniquepath() {
@@ -998,6 +998,11 @@ if [ "$(id -u)" -eq 0 ]; then
       # fix debugfs.plugin to be setuid to root
       run chmod 4750 "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/debugfs.plugin"
     fi
+  fi
+
+  # A plugin left by an earlier installation would keep its privileges and get no more updates.
+  if [ "${ENABLE_SYSTEMD_JOURNAL}" -eq 0 ]; then
+    run rm -f "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/systemd-journal.plugin"
   fi
 
   if [ -f "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/systemd-journal.plugin" ]; then

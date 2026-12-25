@@ -397,6 +397,8 @@ prepare_cmake_options() {
         warning "Building without the systemd journal plugin: no Rust toolchain covering version $(required_rust_version) found. Install one (e.g. via rustup) and re-run the installer to include it."
       fi
     fi
+  elif [ "${ENABLE_SYSTEMD_JOURNAL}" -eq 1 ] && ! rust_covers_required_version; then
+    fatal "The systemd journal plugin was explicitly enabled, but no Rust toolchain covering version $(required_rust_version) was found. Install one (e.g. via rustup) and re-run the installer." I0019
   fi
 
   enable_feature PLUGIN_SYSTEMD_JOURNAL "${ENABLE_SYSTEMD_JOURNAL}"
