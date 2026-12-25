@@ -55,4 +55,22 @@ time_t rrddim_query_latest_time_s(STORAGE_METRIC_HANDLE *smh);
 time_t rrddim_query_oldest_time_s(STORAGE_METRIC_HANDLE *smh);
 time_t rrddim_query_align_to_optimal_before(struct storage_engine_query_handle *seqh);
 
+// Samples of a metric that the ring cannot overwrite any more.
+typedef struct {
+    storage_number *data;       // the caller frees it with freez()
+    size_t entries;
+    time_t first_s;             // the time of the first copied sample
+    double total;               // of a counter, before the first copied sample
+
+    bool is_counter;            // the samples are rates of a counter
+    uint32_t update_every_s;
+    time_t retention_first_s;   // the times of the first and of the last sample in the ring
+    time_t retention_last_s;
+} RRDDIM_METRIC_COPY;
+
+// Copies the samples from first_s to last_s, both included. Only the last samples that are all of a counter, or all not, count
+// as the samples in the ring. Returns false, with nothing to free, when the ring has none. When it has some, but none between
+// first_s and last_s, returns true with 0 entries.
+bool rrddim_metric_copy(STORAGE_METRIC_HANDLE *smh, time_t first_s, time_t last_s, RRDDIM_METRIC_COPY *copy);
+
 #endif

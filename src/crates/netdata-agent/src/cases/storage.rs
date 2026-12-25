@@ -12,6 +12,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub(crate) const BASE: i64 = 1_700_002_800;
 /// The number of samples in the metrics that are not made for one case.
 pub(crate) const POINTS: i64 = 1028;
+/// The last second of the metrics in the ring.
+pub(crate) const RING_POINTS: i64 = 5000;
 /// The number of slots on their pages.
 pub(crate) const PAGE: i64 = 4;
 
@@ -1112,11 +1114,129 @@ impl<'a> Walk<'a> {
     }
 }
 
+/// What a second of a metric in the ring stores.
+pub(crate) fn ring_slot(name: &str, second: i64) -> Option<f64> {
+    let value = match name {
+        "ring_native" => 2,
+        "ring_restarts" if second % 37 == 0 => return None,
+        "ring_restarts" => 1 + second % 5,
+        "ring_gauge" if (4941..=4949).contains(&second) => return None,
+        "ring_gauge" => second,
+        "ring_late_gauge" => 42,
+        _ => unreachable!("there is no {name}"),
+    };
+    Some(value as f64)
+}
+
+/// The value of each second of a metric in the ring, from second 1 to the last one.
+fn ring_values(name: &str) -> Values {
+    let mut sum = 0.0;
+    let seconds = 1..=RING_POINTS;
+    seconds
+        .map(|second| {
+            let value = ring_slot(name, second);
+            if name.ends_with("gauge") {
+                return (second, value);
+            }
+            if name == "ring_restarts" && second % 1000 == 0 {
+                sum = 0.0;
+            }
+            sum += value.unwrap_or(0.0);
+            (second, value.map(|_| sum))
+        })
+        .collect()
+}
+
+pub(super) fn a_ring_is_read_again(agent: Agent) {
+    step(Step::AddRing);
+    for name in ["ring_native", "ring_restarts", "ring_gauge"] {
+        let series = open(agent, name, 1, RING_POINTS);
+        let mut cursor = whole(&series, &ReadGroup::new(agent), RING_POINTS, true);
+        let (time, _) = one(cursor.next(ms(RING_POINTS), &Stop::never())).expect("a sample");
+        // The start of the counter is what the lost seconds have added.
+        let first = time / 1000 - BASE;
+        assert!((601..=3801).contains(&first), "{name} begins at {first}");
+        let expected = ring_values(name).split_off(first as usize - 1);
+        let firsts = [1, first + 1, 3999, 4000, 4500, 4945, RING_POINTS];
+        reads_again(agent, name, &expected, &firsts);
+    }
+}
+
+pub(super) fn a_ring_is_read_from_anywhere(agent: Agent) {
+    step(Step::AddRing);
+    let stop = Stop::never();
+    for name in ["ring_native", "ring_restarts", "ring_gauge"] {
+        let values = ring_values(name);
+        for first in (3802..RING_POINTS - 40).step_by(97) {
+            let last = first + 40;
+            let series = open(agent, name, first, last);
+            let options = CursorOptions {
+                start_ms: ms(first),
+                end_ms: ms(last),
+                pin_window: false,
+                absolute: false,
+            };
+            let mut cursor = series.cursor(&ReadGroup::new(agent), options);
+            for &(second, value) in &values[first as usize - 1..last as usize] {
+                let sample = Some((ms(second), value.map(bits)));
+                assert_eq!(one(cursor.next(ms(last), &stop)), sample, "{name}");
+            }
+            assert_eq!(cursor.next(ms(last), &stop), Ok(Next::End));
+        }
+    }
+}
+
+pub(super) fn a_metric_has_no_samples_before_its_first_one(agent: Agent) {
+    step(Step::AddRing);
+    let late = (4901..=RING_POINTS).map(|second| (second, Some(42.0)));
+    reads_again(agent, "ring_late_gauge", &late.collect(), &[1, 4901, 4950]);
+    assert!(open_tiers(agent, "ring_late_gauge", 4000, 4900, None, None).is_none());
+    // What the metric was before it became a counter is not a part of the counter.
+    let turned = (11..=20).map(|second| (second, Some((2 * (second - 10)) as f64)));
+    reads_again(agent, "ring_turned", &turned.collect(), &[1, 11, 15]);
+}
+
+pub(super) fn a_ring_goes_on_after_a_coarse_tier(agent: Agent) {
+    step(Step::AddRing);
+    // The slot at 60 has its complete interval, and the ring goes on after it.
+    let coarse = (10..=60).step_by(10).map(|second| (second, 2 * second));
+    let fine = (61..=90).map(|second| (second, 120 + 3 * (second - 60)));
+    let expected = coarse.chain(fine);
+    let expected = expected.map(|(second, sum)| (second, Some(sum as f64)));
+    let firsts = [1, 45, 55, 60, 61, 70];
+    reads_again(agent, "ring_boundary", &expected.collect(), &firsts);
+    for (tier, first, last) in [(0, 52, 90), (1, 10, 60)] {
+        let series = open_tiers(agent, "ring_boundary", 1, 90, Some(tier), None);
+        let mut cursor = whole(
+            &series.expect("there is data"),
+            &ReadGroup::new(agent),
+            90,
+            true,
+        );
+        let mut seconds = Vec::new();
+        while let Some((time, _)) = one(cursor.next(ms(90), &Stop::never())) {
+            seconds.push(time / 1000 - BASE);
+        }
+        assert_eq!((seconds[0], seconds[seconds.len() - 1]), (first, last));
+    }
+}
+
+pub(super) fn random_calls_agree_with_one_plain_read_of_a_ring(agent: Agent) {
+    step(Step::AddRing);
+    let metrics = [
+        ("ring_native", RING_POINTS),
+        ("ring_restarts", RING_POINTS),
+        ("ring_gauge", RING_POINTS),
+        ("ring_late_gauge", RING_POINTS),
+        ("ring_turned", 20),
+        ("ring_boundary", 90),
+    ];
+    random_calls_agree(agent, &metrics, 1000);
+}
+
 pub(super) fn random_calls_agree_with_one_plain_read(agent: Agent) {
     step(Step::AddSamples);
-    let stop = Stop::never();
-    let mut plains = Vec::new();
-    for (name, last) in [
+    let metrics = [
         ("native", 200),
         ("legacy", 200),
         ("legacy_negative", 100),
@@ -1136,7 +1256,14 @@ pub(super) fn random_calls_agree_with_one_plain_read(agent: Agent) {
         ("three_tiers", 130),
         ("mean_gauge", 400),
         ("holes_gauge", 200),
-    ] {
+    ];
+    random_calls_agree(agent, &metrics, 3000);
+}
+
+fn random_calls_agree(agent: Agent, metrics: &[(&'static str, i64)], seeds: u64) {
+    let stop = Stop::never();
+    let mut plains = Vec::new();
+    for &(name, last) in metrics {
         let resolution = TWO_TIERS.contains(&name).then(|| at_most(10, 75, true));
         let series = open_tiers(agent, name, 1, last, None, resolution.flatten());
         let series = series.expect("there is data");
@@ -1166,7 +1293,7 @@ pub(super) fn random_calls_agree_with_one_plain_read(agent: Agent) {
             });
         }
     }
-    for seed in 1..=3000 {
+    for seed in 1..=seeds {
         let mut random = Random(u64::wrapping_mul(seed, 0x9E37_79B9_7F4A_7C15));
         let group = ReadGroup::new(agent);
         let count = 1 + random.below(3);

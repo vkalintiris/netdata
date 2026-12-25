@@ -42,6 +42,12 @@ struct mem_metric_handle {
     time_t last_updated_s;
     time_t update_every_s;
 
+    // The collector and rrddim_metric_copy() hold the lock. The queries only load the fields above.
+    SPINLOCK spinlock;
+    bool is_counter;                // the last sample is the rate of a counter
+    size_t kind_since;              // the number of samples before the first one of this kind
+    double total;                   // of the counter, before its oldest sample in the ring
+
     UUIDMAP_ID uuid_id;             // stored locally so cleanup doesn't need rd
     REFCOUNT refcount;
 };
@@ -137,10 +143,7 @@ static void update_metric_handle_from_rrddim(struct mem_metric_handle *mh, RRDDI
     rrddim_metric_handle_data_store(mh, rd->db.data);
     mh->memsize        = rd->db.memsize;
     mh->memory_mode    = rd->rrd_memory_mode;
-    rrddim_metric_handle_counter_store(mh, rd->rrdset->counter);
     rrddim_metric_handle_entries_store(mh, rd->rrdset->db.entries);
-    rrddim_metric_handle_current_entry_store(mh, rd->rrdset->db.current_entry);
-    rrddim_metric_handle_last_updated_s_store(mh, rd->rrdset->last_updated.tv_sec);
     rrddim_metric_handle_update_every_s_store(mh, rd->rrdset->update_every);
 }
 
@@ -210,6 +213,7 @@ STORAGE_METRIC_HANDLE *rrddim_metric_get_or_create(RRDDIM *rd, STORAGE_INSTANCE 
                 mh->uuid_id = rd->uuid;
                 mh->refcount = 1;
                 mh->indexed = true;
+                spinlock_init(&mh->spinlock);
                 update_metric_handle_from_rrddim(mh, rd);
                 *PValue = mh;
                 pulse_db_rrd_memory_change(judy_mem + (int64_t)sizeof(struct mem_metric_handle));
@@ -359,21 +363,101 @@ void rrddim_retention_delete_by_id(STORAGE_INSTANCE *si __maybe_unused, UUIDMAP_
     ;
 }
 
+// The same sum that dbengine keeps for its pages, so both give the same counter.
+static void rrddim_metric_add_slot(const struct mem_metric_handle *mh, size_t slot, double *total) {
+    storage_number n = rrddim_metric_handle_slot_load(mh, slot);
+    STORAGE_POINT sp = {
+        .sum = unpack_storage_number(n),
+        .end_time_s = rrddim_metric_handle_update_every_s_load(mh),
+        .count = 1,
+        .flags = n & SN_USER_FLAGS,
+    };
+    (void)storage_counter_fold(total, &sp, true);
+}
+
+// The number of the last samples that are in the ring and are all of the present kind.
+static size_t rrddim_metric_samples_of_kind(const struct mem_metric_handle *mh) {
+    return MIN(rrddim_metric_handle_counter_load(mh) - mh->kind_since, rrddim_metric_handle_entries_load(mh));
+}
+
+// The slot of the first of the last samples.
+static size_t rrddim_metric_slot_of_last(const struct mem_metric_handle *mh, size_t samples) {
+    size_t current_entry = rrddim_metric_handle_current_entry_load(mh);
+    return current_entry >= samples ? current_entry - samples : current_entry + rrddim_metric_handle_entries_load(mh) - samples;
+}
+
+static void rrddim_metric_add_all_to_total(struct mem_metric_handle *mh) {
+    if(!mh->is_counter)
+        return;
+
+    size_t entries = rrddim_metric_handle_entries_load(mh);
+    size_t samples = rrddim_metric_samples_of_kind(mh);
+    size_t slot = rrddim_metric_slot_of_last(mh, samples);
+
+    for(size_t i = 0; i < samples; i++) {
+        rrddim_metric_add_slot(mh, slot, &mh->total);
+        slot = slot + 1 >= entries ? 0 : slot + 1;
+    }
+}
+
+static void rrddim_metric_append(struct mem_metric_handle *mh, storage_number value) {
+    size_t entries = rrddim_metric_handle_entries_load(mh);
+    size_t current_entry = rrddim_metric_handle_current_entry_load(mh);
+
+    if(mh->is_counter && rrddim_metric_samples_of_kind(mh) == entries)
+        rrddim_metric_add_slot(mh, current_entry, &mh->total);
+
+    rrddim_metric_handle_slot_store(mh, current_entry, value);
+    rrddim_metric_handle_counter_store(mh, rrddim_metric_handle_counter_load(mh) + 1);
+    rrddim_metric_handle_current_entry_store(mh, (current_entry + 1) >= entries ? 0 : current_entry + 1);
+}
+
+static void rrddim_metric_flush(struct mem_metric_handle *mh) {
+    rrddim_metric_add_all_to_total(mh);
+
+    size_t entries = rrddim_metric_handle_entries_load(mh);
+    storage_number empty = pack_storage_number(NAN, SN_FLAG_NONE);
+
+    for(size_t i = 0; i < entries ;i++)
+        rrddim_metric_handle_slot_store(mh, i, empty);
+
+    mh->kind_since = 0;
+    rrddim_metric_handle_counter_store(mh, 0);
+    rrddim_metric_handle_last_updated_s_store(mh, 0);
+    rrddim_metric_handle_current_entry_store(mh, 0);
+}
+
+void rrddim_store_metric_flush(STORAGE_COLLECT_HANDLE *sch) {
+    struct mem_collect_handle *ch = (struct mem_collect_handle *)sch;
+    struct mem_metric_handle *mh = (struct mem_metric_handle *)ch->smh;
+
+    spinlock_lock(&mh->spinlock);
+    rrddim_metric_flush(mh);
+    spinlock_unlock(&mh->spinlock);
+}
+
 void rrddim_store_metric_change_collection_frequency(STORAGE_COLLECT_HANDLE *sch, uint32_t update_every) {
     struct mem_collect_handle *ch = (struct mem_collect_handle *)sch;
     struct mem_metric_handle *mh = (struct mem_metric_handle *)ch->smh;
 
-    rrddim_store_metric_flush(sch);
+    spinlock_lock(&mh->spinlock);
+    rrddim_metric_flush(mh);
     rrddim_metric_handle_update_every_s_store(mh, update_every);
+    spinlock_unlock(&mh->spinlock);
 }
 
-STORAGE_COLLECT_HANDLE *rrddim_collect_init(STORAGE_METRIC_HANDLE *smh, uint32_t update_every __maybe_unused, STORAGE_METRICS_GROUP *smg __maybe_unused) {
+STORAGE_COLLECT_HANDLE *rrddim_collect_init(STORAGE_METRIC_HANDLE *smh, uint32_t update_every, STORAGE_METRICS_GROUP *smg __maybe_unused) {
     struct mem_metric_handle *mh = (struct mem_metric_handle *)smh;
     RRDDIM *rd = rrddim_metric_handle_rrddim_load(mh);
 
-    update_metric_handle_from_rrddim(mh, rd);
-    internal_fatal((uint32_t)rrddim_metric_handle_update_every_s_load(mh) != update_every,
-                   "RRDDIM: update requested does not match the dimension");
+    // A dimension that is collected again goes on after its own last sample. The chart may have changed its update every since then.
+    if(unlikely((uint32_t)rrddim_metric_handle_update_every_s_load(mh) != update_every)) {
+        spinlock_lock(&mh->spinlock);
+        rrddim_metric_flush(mh);
+        rrddim_metric_handle_update_every_s_store(mh, update_every);
+        spinlock_unlock(&mh->spinlock);
+    }
+    check_metric_handle_from_rrddim(mh);
 
     struct mem_collect_handle *ch = callocz(1, sizeof(struct mem_collect_handle));
     ch->common.seb = STORAGE_ENGINE_BACKEND_RRDDIM;
@@ -385,51 +469,20 @@ STORAGE_COLLECT_HANDLE *rrddim_collect_init(STORAGE_METRIC_HANDLE *smh, uint32_t
     return (STORAGE_COLLECT_HANDLE *)ch;
 }
 
-void rrddim_store_metric_flush(STORAGE_COLLECT_HANDLE *sch) {
-    struct mem_collect_handle *ch = (struct mem_collect_handle *)sch;
-    struct mem_metric_handle *mh = (struct mem_metric_handle *)ch->smh;
-
-    size_t entries = rrddim_metric_handle_entries_load(mh);
-    storage_number empty = pack_storage_number(NAN, SN_FLAG_NONE);
-
-    for(size_t i = 0; i < entries ;i++)
-        rrddim_metric_handle_slot_store(mh, i, empty);
-
-    rrddim_metric_handle_counter_store(mh, 0);
-    rrddim_metric_handle_last_updated_s_store(mh, 0);
-    rrddim_metric_handle_current_entry_store(mh, 0);
-}
-
-static inline void rrddim_fill_the_gap(STORAGE_COLLECT_HANDLE *sch, time_t now_collect_s) {
-    struct mem_collect_handle *ch = (struct mem_collect_handle *)sch;
-    struct mem_metric_handle *mh = (struct mem_metric_handle *)ch->smh;
-
-    internal_fatal(ch->rd != rrddim_metric_handle_rrddim_load(mh), "RRDDIM: dimensions do not match");
-    check_metric_handle_from_rrddim(mh);
-
+static void rrddim_fill_the_gap(struct mem_metric_handle *mh, time_t now_collect_s) {
     size_t entries = rrddim_metric_handle_entries_load(mh);
     time_t update_every_s = rrddim_metric_handle_update_every_s_load(mh);
     time_t last_stored_s = rrddim_metric_handle_last_updated_s_load(mh);
     size_t gap_entries = (now_collect_s - last_stored_s) / update_every_s;
     if(gap_entries >= entries)
-        rrddim_store_metric_flush(sch);
+        rrddim_metric_flush(mh);
 
     else {
         storage_number empty = pack_storage_number(NAN, SN_FLAG_NONE);
-        size_t current_entry = rrddim_metric_handle_current_entry_load(mh);
-        time_t now_store_s = last_stored_s + update_every_s;
 
         // fill only the missed intervals; the caller stores the sample at now_collect_s
-        size_t c;
-        for(c = 0; c < entries && now_store_s < now_collect_s ; now_store_s += update_every_s, c++) {
-            rrddim_metric_handle_slot_store(mh, current_entry++, empty);
-
-            if(unlikely(current_entry >= entries))
-                current_entry = 0;
-        }
-        rrddim_metric_handle_counter_store(mh, rrddim_metric_handle_counter_load(mh) + c);
-        rrddim_metric_handle_current_entry_store(mh, current_entry);
-        rrddim_metric_handle_last_updated_s_store(mh, now_store_s);
+        for(time_t now_store_s = last_stored_s + update_every_s; now_store_s < now_collect_s; now_store_s += update_every_s)
+            rrddim_metric_append(mh, empty);
     }
 }
 
@@ -456,16 +509,22 @@ void rrddim_collect_store_metric(STORAGE_COLLECT_HANDLE *sch,
     if(unlikely(point_in_time_s <= last_updated_s))
         return;
 
+    spinlock_lock(&mh->spinlock);
+
     if(unlikely(last_updated_s && point_in_time_s - update_every_s > last_updated_s))
-        rrddim_fill_the_gap(sch, point_in_time_s);
+        rrddim_fill_the_gap(mh, point_in_time_s);
 
-    size_t current_entry = rrddim_metric_handle_current_entry_load(mh);
-    size_t entries = rrddim_metric_handle_entries_load(mh);
+    bool is_counter = (flags & SP_SOURCE_FLAGS) == SP_FLAG_COUNTER_SOURCE;
+    if(unlikely(is_counter != mh->is_counter)) {
+        rrddim_metric_add_all_to_total(mh);
+        mh->is_counter = is_counter;
+        mh->kind_since = rrddim_metric_handle_counter_load(mh);
+    }
 
-    rrddim_metric_handle_slot_store(mh, current_entry, pack_storage_number(n, flags));
-    rrddim_metric_handle_counter_store(mh, rrddim_metric_handle_counter_load(mh) + 1);
-    rrddim_metric_handle_current_entry_store(mh, (current_entry + 1) >= entries ? 0 : current_entry + 1);
+    rrddim_metric_append(mh, pack_storage_number(n, flags));
     rrddim_metric_handle_last_updated_s_store(mh, point_in_time_s);
+
+    spinlock_unlock(&mh->spinlock);
 }
 
 int rrddim_collect_finalize(STORAGE_COLLECT_HANDLE *sch) {
@@ -652,4 +711,50 @@ time_t rrddim_query_latest_time_s(STORAGE_METRIC_HANDLE *smh) {
 time_t rrddim_query_oldest_time_s(STORAGE_METRIC_HANDLE *smh) {
     struct mem_metric_handle *mh = (struct mem_metric_handle *)smh;
     return (time_t)(rrddim_metric_handle_last_updated_s_load(mh) - rrddim_metric_handle_duration_s(mh));
+}
+
+bool rrddim_metric_copy(STORAGE_METRIC_HANDLE *smh, time_t first_s, time_t last_s, RRDDIM_METRIC_COPY *copy) {
+    struct mem_metric_handle *mh = (struct mem_metric_handle *)smh;
+    *copy = (RRDDIM_METRIC_COPY){ 0 };
+
+    // The memory is allocated before the lock is taken, for the largest number of samples that can be copied.
+    size_t entries = rrddim_metric_handle_entries_load(mh);
+    time_t update_every_s = rrddim_metric_handle_update_every_s_load(mh);
+    if(first_s > last_s || !entries || update_every_s <= 0)
+        return false;
+
+    copy->data = mallocz(MIN((size_t)(last_s - first_s) / update_every_s + 1, entries) * sizeof(*copy->data));
+
+    spinlock_lock(&mh->spinlock);
+
+    size_t samples = rrddim_metric_samples_of_kind(mh);
+    if(!samples || rrddim_metric_handle_update_every_s_load(mh) != update_every_s) {
+        spinlock_unlock(&mh->spinlock);
+        freez(copy->data);
+        copy->data = NULL;
+        return false;
+    }
+
+    copy->is_counter = mh->is_counter;
+    copy->update_every_s = update_every_s;
+    copy->retention_last_s = rrddim_metric_handle_last_updated_s_load(mh);
+    copy->retention_first_s = copy->retention_last_s - (time_t)(samples - 1) * update_every_s;
+    copy->total = mh->total;
+
+    size_t slot = rrddim_metric_slot_of_last(mh, samples);
+    time_t end_s = MIN(last_s, copy->retention_last_s);
+    for(time_t t = copy->retention_first_s; t <= end_s; t += update_every_s) {
+        if(t >= first_s) {
+            if(!copy->entries)
+                copy->first_s = t;
+            copy->data[copy->entries++] = rrddim_metric_handle_slot_load(mh, slot);
+        }
+        else if(copy->is_counter)
+            rrddim_metric_add_slot(mh, slot, &copy->total);
+
+        slot = slot + 1 >= entries ? 0 : slot + 1;
+    }
+
+    spinlock_unlock(&mh->spinlock);
+    return true;
 }

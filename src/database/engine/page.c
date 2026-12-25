@@ -607,6 +607,17 @@ ALWAYS_INLINE PGD *pgd_create_from_disk_data(uint8_t type, void *base, uint32_t 
     return pg;
 }
 
+PGD *pgd_create_over_samples(storage_number *samples, uint16_t slots, bool is_counter, double counter) {
+    PGD *pg = callocz(1, sizeof(*pg));
+    pg->type = is_counter ? RRDENG_PAGE_TYPE_ARRAY_32BIT_COUNTER : RRDENG_PAGE_TYPE_ARRAY_32BIT;
+    pg->states = PGD_STATE_CREATED_FROM_DISK;
+    pg->options = PAGE_OPTION_ARAL_UNMARKED;
+    pg->used = pg->slots = slots;
+    pg->counter_anchor = counter;
+    pg->raw.data = (uint8_t *)samples;
+    return pg;
+}
+
 void pgd_set_counter_anchor(PGD *pg, double counter) {
     internal_fatal(!pg || pg == PGD_EMPTY || !rrdeng_page_type_is_counter(pg->type) || pg->used,
                    "Counter anchor must be set before the first record");

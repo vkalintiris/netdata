@@ -47,7 +47,7 @@ path as the tests to run, and then stops at the unknown option.
 | Test | Needs | What it checks |
 |---|---|---|
 | `test_agent.py::test_storage[CODEC-PHASE]` | `agent` | DBengine storage, its reading, the API and delivery, in five phases per codec |
-| `test_agent.py::test_live[CODEC]` | `agent` | The ordinary HTTP server over collected DBengine data |
+| `test_agent.py::test_live[CODEC]` | `agent` | The ordinary HTTP server over collected data: in DBengine with each codec, and in the modes `ram` and `alloc` |
 | `test_c_probes.py::test_journal_lookup` | `cc` | The [journal metric lookup](#journal-metric-lookup) in `src/database/engine/demand.c` |
 | `test_c_probes.py::test_journal_pages` | `cc` | The [journal page search](#journal-page-search) in `src/database/engine/demand.c` |
 | `grafana/test_workloads.py` | `helpers` for two tests | [The Grafana dashboards](grafana/README.md), their catalogue and generator |

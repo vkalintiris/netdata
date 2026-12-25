@@ -4,7 +4,10 @@ use super::{FakeHost, HostState, LabelState, StoredPage, StoredSlot, c_string, w
 use crate::{
     cases::{
         GUID,
-        storage::{BASE, COST_POINTS, PAGE, POINTS, TIERS_END, is_empty, starts_again},
+        storage::{
+            BASE, COST_POINTS, PAGE, POINTS, RING_POINTS, TIERS_END, is_empty, ring_slot,
+            starts_again,
+        },
     },
     sys::cases::CasesStep,
 };
@@ -225,6 +228,50 @@ fn add_samples(host: FakeHost) {
     chart.metric("holes_gauge").set_samples(&samples);
 }
 
+/// The ring is one tier like the others. It has room for 4096 seconds here.
+fn add_ring(host: FakeHost) {
+    let chart = host.context("cases.samples").instance("cases.samples");
+    for name in ["ring_native", "ring_restarts"] {
+        let slot = |second| StoredSlot {
+            reset: name == "ring_restarts" && second % 1000 == 0,
+            ..ring_slot(name, second).map_or(StoredSlot::empty(), StoredSlot::number)
+        };
+        let mut pages = pages(RING_POINTS, 8, slot, |_| true);
+        pages.retain(|page| page.first > BASE + RING_POINTS - 4096);
+        chart.metric(name).set_counter(true).set_pages(0, pages);
+    }
+    for (name, first) in [
+        ("ring_gauge", RING_POINTS - 4095),
+        ("ring_late_gauge", 4901),
+    ] {
+        let seconds = first..=RING_POINTS;
+        let samples: Vec<_> = seconds
+            .map(|second| (BASE + second, ring_slot(name, second)))
+            .collect();
+        chart.metric(name).set_samples(&samples);
+    }
+
+    let page = |first, cadence, count, value: f64| StoredPage {
+        first: BASE + first,
+        cadence,
+        start: Some(0.0),
+        slots: vec![
+            StoredSlot {
+                sum: Some(value * f64::from(cadence)),
+                count: cadence,
+                ..StoredSlot::empty()
+            };
+            count
+        ],
+    };
+    let turned = chart.metric("ring_turned").set_counter(true);
+    turned.set_pages(0, vec![page(11, 1, 10, 2.0)]);
+    let boundary = chart.metric("ring_boundary").set_counter(true);
+    boundary
+        .set_pages(1, vec![page(10, 10, 6, 2.0)])
+        .set_pages(0, vec![page(52, 1, 39, 3.0)]);
+}
+
 fn remove() -> bool {
     let there = with(|state| state.find(None, &c_string(GUID)).is_some());
     !there || host().remove()
@@ -288,6 +335,7 @@ agent_functions! { cases:
                 live.metric("level").set_uuid(None);
             }
             CasesStep::AddSamples => add_samples(host),
+            CasesStep::AddRing => add_ring(host),
             CasesStep::EvictPage => {
                 let samples = host.context("cases.samples").instance("cases.samples");
                 return !samples.metric("native").holds_page(page as usize);

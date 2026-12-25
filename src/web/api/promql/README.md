@@ -1,8 +1,11 @@
 # PromQL API
 
-Netdata exposes PromQL instant queries, range queries and label discovery over its retained DBengine data.
-The Rust expression engine reads the existing contexts catalogue and DBengine pages through Netdata's C adapter.
+Netdata exposes PromQL instant queries, range queries and label discovery over its retained data.
+The Rust expression engine reads the existing contexts catalogue and the stored samples through Netdata's C adapter.
 Agents and Parents use the same API; a Parent can query the hosts whose data it retains.
+
+PromQL works in the [database modes](../../../database/README.md) `dbengine`, `ram` and `alloc`. In the mode `none`, the
+Agent keeps no samples, so queries return no series.
 
 For a source installation and example queries over collected Linux data, see
 [Install and try the PromQL API](../../../../tests/promql-integration/GETTING_STARTED.md).
@@ -89,7 +92,7 @@ Netdata dashboard shaping options are not supported by these endpoints.
 
 Metric-name discovery (`/api/v1/label/__name__/values`) uses the existing contexts catalogue. With no selector,
 or for each `match[]` containing only `__name__` predicates, it stops at the first metric in each context that has
-retained DBengine data overlapping the requested time range. Both name aliases are still matched by the Rust
+retained data overlapping the requested time range. Both name aliases are still matched by the Rust
 engine, and the usual union, sorting and limit rules apply. This path does not load or validate unrelated chart
 labels, so an unrelated archived-label loading failure does not prevent listing a name. A selector that filters
 other labels uses full series metadata. There is no separate metadata catalogue or persistent discovery cache.
@@ -150,6 +153,11 @@ stored rollups. Instant queries have no step and select by retention.
 
 Use `tier=0` to read the base resolution. Higher tier indices select the records stored at that tier for each series. For example, `count_over_time` counts the numeric records in its window. A forced tier contributes no samples for times outside its retention or beyond its latest published record. The query's lookback still applies. An empty, malformed or unconfigured tier index returns HTTP 400. With `stats=all`, the storage section reports the points read per tier.
 
+In the modes `ram` and `alloc`, tier 0 is in memory. A query copies the samples that it needs when it opens a series. A
+restart of the Agent, or a change of the collection interval of a chart, removes these samples. When the algorithm of a
+dimension changes between `incremental` and another one, only the samples after the change are available. If the Agent
+also has higher tiers in DBengine for that host, PromQL uses them for the time before the samples in memory.
+
 Counter pages contain one 8-byte counter anchor per page at every tier. Higher-tier counter records retain aggregate
 statistics and reset/gap flags. Counter levels are reconstructed page by page, with reset applied before adding
 the flagged contribution. Coarse buckets do not retain exact reset order, missing-point positions or original
@@ -208,7 +216,8 @@ no temporary files. DBengine page formats are unchanged.
 
 ## Building and scope
 
-PromQL is enabled by default with DBengine. Source builds need Rust 1.91 or newer and the locked Cargo dependencies.
+PromQL is enabled by default in builds with DBengine. A build without DBengine has no PromQL in any database mode.
+Source builds need Rust 1.91 or newer and the locked Cargo dependencies.
 The complete engine source and conformance suite are included under `src/crates/promql-engine`. The crate that connects
 the engine to the Agent is under `src/crates/netdata-promql`. No separate PromQL repository is required. Custom builds
 can opt out with `--disable-promql` in `netdata-installer.sh` or `-DENABLE_PROMQL=Off` in CMake. An ordinary Rust panic

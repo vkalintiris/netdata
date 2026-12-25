@@ -96,6 +96,12 @@ Alertmanager remains outside this work.
 
 ## Paged reads
 
+- Hosts in the modes `ram` and `alloc` have no pages of tier 0. When a series opens, `rrdeng_ring_create()` copies the
+  samples that the query needs from the ring of the metric, and the readers get the copy as pages in memory
+  (`demand.c`). Everything above the readers is the same for all modes. The ring stores the same rates as tier 0, and
+  keeps the value of the counter before its oldest sample (`rrddim_mem.c`). It has no list of older kinds, so after a
+  change between gauge and counter only the samples of the present kind are read. Pinned by the cases `a_ring_*` in
+  `src/crates/netdata-agent/src/cases/storage.rs`.
 - Demand cursors acquire one page at a time and decode into bounded batches. They reuse DBengine's shared page
   and extent LRUs rather than retaining all raw pages across a time range or all selected series.
 - Forward evaluation reuses the current page; computed selectors retain bounded streaming state where supported.

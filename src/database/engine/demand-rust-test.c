@@ -14,6 +14,7 @@
 #define CASES_PAGE 4
 #define CASES_COST_POINTS 256
 #define CASES_TIERS_POINTS 85
+#define CASES_RING_POINTS 5000
 
 static RRDDIM *new_metric(RRDSET *chart, const char *id, bool counter) {
     return rrddim_add(chart, id, NULL, 1, 1, counter ? RRD_ALGORITHM_INCREMENTAL : RRD_ALGORITHM_ABSOLUTE);
@@ -130,6 +131,69 @@ static void add_holes(RRDSET *chart, const char *id) {
     rrddim_finalize_collection_and_check_retention(metric);
 }
 
+static RRDSET *samples_chart(RRDHOST *host) {
+    return rrdset_create(host, "cases", "samples", NULL, "cases", "cases.samples", "Stored samples", "things",
+                         "cases", "cases", 1, 1, RRDSET_TYPE_LINE);
+}
+
+static void add_ring_seconds(RRDSET *chart, const char *id, bool counter, unsigned first, double (*value)(unsigned second),
+                             bool (*restarts)(unsigned second)) {
+    RRDDIM *metric = new_metric(chart, id, counter);
+    for(unsigned second = first; second <= CASES_RING_POINTS; second++) {
+        double sum = value(second);
+        if(isinf(sum)) continue;
+        store(metric, 0, second, sum, sum, 1, counter, restarts && restarts(second) ? SN_FLAG_RESET : SN_FLAG_NONE);
+    }
+    rrddim_finalize_collection_and_check_retention(metric);
+}
+
+static double always_two(unsigned second __maybe_unused) {
+    return 2;
+}
+
+static double always_42(unsigned second __maybe_unused) {
+    return 42;
+}
+
+static double with_empty_slots(unsigned second) {
+    return second % 37 ? 1 + second % 5 : NAN;
+}
+
+// Infinity is a second that is not stored.
+static double with_a_hole(unsigned second) {
+    return second > 4940 && second < 4950 ? INFINITY : second;
+}
+
+static bool each_thousand(unsigned second) {
+    return second % 1000 == 0;
+}
+
+static bool add_ring(RRDHOST *host) {
+    if(host->db[0].mode != RRD_DB_MODE_RAM || nd_profile.storage_tiers < 2) return false;
+
+    RRDSET *chart = samples_chart(host);
+    add_ring_seconds(chart, "ring_native", true, 1, always_two, NULL);
+    add_ring_seconds(chart, "ring_restarts", true, 1, with_empty_slots, each_thousand);
+    add_ring_seconds(chart, "ring_gauge", false, 1, with_a_hole, NULL);
+
+    RRDDIM *turned = new_metric(chart, "ring_turned", true);
+    for(unsigned second = 1; second <= 20; second++) store(turned, 0, second, second > 10 ? 2 : 7, 0, 1, second > 10, SN_FLAG_NONE);
+    rrddim_finalize_collection_and_check_retention(turned);
+
+    RRDDIM *boundary = new_metric(chart, "ring_boundary", true);
+    storage_engine_store_change_collection_frequency(boundary->tiers[1].sch, 10);
+    for(unsigned second = 10; second <= 60; second += 10) store(boundary, 1, second, 20, 2, 10, true, SN_FLAG_NONE);
+    for(unsigned second = 52; second <= 90; second++) store(boundary, 0, second, 3, 3, 1, true, SN_FLAG_NONE);
+    rrddim_finalize_collection_and_check_retention(boundary);
+
+    // As the collection of the other dimensions leaves the chart.
+    chart->counter = 4900;
+    chart->db.current_entry = chart->counter % chart->db.entries;
+    chart->last_updated.tv_sec = CASES_BASE + chart->counter;
+    add_ring_seconds(chart, "ring_late_gauge", false, chart->counter + 1, always_42, NULL);
+    return true;
+}
+
 static bool add_samples(RRDHOST *host) {
     if(!multidb_ctx[0] || nd_profile.storage_tiers < 3) return false;
 
@@ -139,8 +203,7 @@ static bool add_samples(RRDHOST *host) {
     host->db[0].eng = storage_engine_get(RRD_DB_MODE_DBENGINE);
     host->db[0].si = (STORAGE_INSTANCE *)multidb_ctx[0];
 
-    RRDSET *chart = rrdset_create(host, "cases", "samples", NULL, "cases", "cases.samples", "Stored samples", "things",
-                                  "cases", "cases", 1, 1, RRDSET_TYPE_LINE);
+    RRDSET *chart = samples_chart(host);
     add_small_pages(chart, "native", 2, 0, false);
     add_small_pages(chart, "legacy", 2, CASES_POINTS, false);
     add_small_pages(chart, "legacy_negative", -2, CASES_POINTS, false);
@@ -178,7 +241,11 @@ static bool evict_page(RRDHOST *host, uint32_t number) {
 }
 
 bool nd_agent_cases_samples_step(RRDHOST *host, nd_agent_cases_step_t step, uint32_t page) {
-    return step == ND_AGENT_CASES_STEP_ADD_SAMPLES ? add_samples(host) : evict_page(host, page);
+    switch(step) {
+        case ND_AGENT_CASES_STEP_ADD_SAMPLES: return add_samples(host);
+        case ND_AGENT_CASES_STEP_ADD_RING: return add_ring(host);
+        default: return evict_page(host, page);
+    }
 }
 
 #endif
