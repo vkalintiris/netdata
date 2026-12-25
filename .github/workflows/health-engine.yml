@@ -1,0 +1,109 @@
+---
+# The alert engine in the Agent. Every scenario of tests/health-engine runs on the engine in C and on the engine in Rust,
+# through the whole Agent and with a clock that the test sets, and both have to write the same trace.
+name: Alert engine
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/health-engine.yml'
+      - 'src/crates/c-header/**'
+      - 'src/crates/health-engine/**'
+      - 'src/crates/netdata-agent/**'
+      - 'src/crates/netdata-health/**'
+      - 'src/crates/netdata-rust/**'
+      - 'src/crates/Cargo.toml'
+      - 'src/crates/Cargo.lock'
+      - 'src/health/**'
+      - 'src/libnetdata/eval/**'
+      - 'src/libnetdata/simple_pattern/**'
+      - 'src/database/rrdlabels.*'
+      - 'src/web/api/queries/**'
+      - 'packaging/cmake/Modules/NetdataRust.cmake'
+      - 'packaging/cmake/Modules/NetdataDaemon.cmake'
+      - 'tests/health-engine/**'
+  push:
+    branches:
+      - master
+    paths:
+      - '.github/workflows/health-engine.yml'
+      - 'src/crates/c-header/**'
+      - 'src/crates/health-engine/**'
+      - 'src/crates/netdata-agent/**'
+      - 'src/crates/netdata-health/**'
+      - 'src/crates/netdata-rust/**'
+      - 'src/crates/Cargo.toml'
+      - 'src/crates/Cargo.lock'
+      - 'src/health/**'
+      - 'src/libnetdata/eval/**'
+      - 'src/libnetdata/simple_pattern/**'
+      - 'src/database/rrdlabels.*'
+      - 'src/web/api/queries/**'
+      - 'packaging/cmake/Modules/NetdataRust.cmake'
+      - 'packaging/cmake/Modules/NetdataDaemon.cmake'
+      - 'tests/health-engine/**'
+permissions:
+  contents: read
+concurrency: # A new push to a pull request cancels its older run; every push to master runs to the end.
+  group: health-engine-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  scenarios:
+    name: Scenarios on both alert engines
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: 0
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive # the ACLK schemas are compiled into the Agent
+      - name: Install the build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config \
+            libcurl4-openssl-dev libjson-c-dev liblz4-dev \
+            libprotobuf-dev libssl-dev libuv1-dev libyaml-dev \
+            protobuf-compiler uuid-dev zlib1g-dev
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install pytest
+        run: |
+          python3 -m pip install --disable-pip-version-check --only-binary :all: \
+            pytest==9.1.1 iniconfig==2.3.1 packaging==26.4 pluggy==1.7.0 Pygments==2.21.0 \
+            pytest-xdist==3.9.0 execnet==2.1.2
+      - name: Configure the Agent
+        # The driver of the scenarios exists only in a build with these checks.
+        env:
+          CFLAGS: -O1 -DNETDATA_INTERNAL_CHECKS=1 -DNETDATA_VERIFY_LOCKS=1
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug -DDEFAULT_FEATURE_STATE=Off \
+            -DENABLE_PLUGIN_SCRIPTS=Off -DENABLE_DASHBOARD=Off -DENABLE_LOG2JOURNAL=Off \
+            -DENABLE_DBENGINE=On -DENABLE_PROMQL=On -DENABLE_UNITTESTS=On
+      - name: Build the Agent
+        run: cmake --build build --target netdata
+      - name: Build the program that replays a trace
+        working-directory: src/crates
+        run: cargo build --locked -p netdata-health-engine --features fixtures
+      - name: Play the scenarios
+        run: |
+          python3 -m pytest tests/health-engine -n auto --agent build/netdata \
+            --health-check src/crates/target/debug/health-check --junitxml="${RUNNER_TEMP}/health-engine.xml"
+      - name: Fail on skipped tests
+        run: |
+          python3 - "${RUNNER_TEMP}/health-engine.xml" <<'EOP'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          skipped = [case.get("name") for case in ET.parse(sys.argv[1]).getroot().iter("testcase") if case.find("skipped") is not None]
+          if skipped:
+              print(f"::error::skipped, but this job must skip none: {skipped}")
+              sys.exit(1)
+          EOP
