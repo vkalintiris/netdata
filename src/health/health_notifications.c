@@ -10,6 +10,9 @@ static ALARM_ENTRY *alarm_notifications_in_progress = NULL;
 // how often the notification wait loop wakes up to re-check shutdown and the deadline
 #define HEALTH_NOTIFICATION_WAIT_SLICE_MS 1000
 
+// the size of an argument of the notification command, with its terminating zero
+#define NOTIFICATION_ARGUMENT_SIZE 8191
+
 struct health_raised_summary {
     RRDHOST *host;
     DICTIONARY *rrdcalc_dict;
@@ -143,8 +146,8 @@ static bool prepare_command(BUFFER *wb,
                             const char *component,
                             const char *type
 ) {
-    char buf[8192];
-    size_t n = sizeof(buf) - 1;
+    char buf[NOTIFICATION_ARGUMENT_SIZE];
+    size_t n = sizeof(buf);
 
     buffer_strcat(wb, "exec");
 
@@ -276,8 +279,11 @@ static inline int compare_raised_alerts(const void *a, const void *b) {
     RRDCALC *rc1 = dictionary_acquired_item_value(item1);
     RRDCALC *rc2 = dictionary_acquired_item_value(item2);
 
-    return (rc1->last_status_change < rc2->last_status_change) -
-           (rc1->last_status_change > rc2->last_status_change);
+    if(rc1->last_status_change != rc2->last_status_change)
+        return rc1->last_status_change < rc2->last_status_change ? 1 : -1;
+
+    // qsort() gives no order to equal elements
+    return (rc1->id > rc2->id) - (rc1->id < rc2->id);
 }
 
 static void health_raised_summary_add_alert(struct health_raised_summary *hrm, const DICTIONARY_ITEM  *item) {
@@ -336,19 +342,31 @@ void alerts_raised_summary_populate(struct health_raised_summary *hrm) {
         qsort(hrm->active_alerts.array, hrm->active_alerts.used, sizeof(const DICTIONARY_ITEM *), compare_raised_alerts);
 }
 
+// Lists as many alerts as fit in an argument of the command: a list that is too long would stop the notification.
+// Returns the number of all of them.
 static size_t
 health_raised_summary_entries(struct health_raised_summary *hrm, BUFFER *dst, ALARM_ENTRY *ae, RRDCALC_STATUS status) {
     buffer_flush(dst);
 
     size_t count = 0;
+    bool full = false;
     for(size_t i = 0; i < hrm->active_alerts.used ;i++) {
         RRDCALC *rc = dictionary_acquired_item_value(hrm->active_alerts.array[i]);
         if(rc->status != status) continue;
         if(rc->id == ae->alarm_id) continue;
 
         count++;
-        if(buffer_strlen(dst)) buffer_putc(dst, ',');
+        if(full) continue;
+
+        size_t length = buffer_strlen(dst);
+        if(length) buffer_putc(dst, ',');
         buffer_sprintf(dst, "%s=%" PRId64, string2str(rc->config.name), (int64_t)rc->last_status_change);
+
+        if(buffer_strlen(dst) >= NOTIFICATION_ARGUMENT_SIZE) {
+            dst->len = length;
+            dst->buffer[length] = '\0';
+            full = true;
+        }
     }
 
     return count;
