@@ -5,7 +5,10 @@ The driver runs the C code and records input and answer; `health-check` of the c
 """
 
 import random
+import re
 import subprocess
+
+import scenario
 
 NAMES = ["this", "green", "red", "greenish", "g", "a.b", "x:y", "unknown", "größe"]
 SPACED = ["two words", "a-b", "$green"]
@@ -70,11 +73,118 @@ def expression(draw):
     return step
 
 
+DURATIONS = ["10s", "-10m", "1h", "5", "0", "-1", "1.5m", "1h30m", "2 d", "1M", "3mo", "1w ago", "10sago", "5 ago", "2m 3 ago", "2m 3 ago x", "0.4999999999s", "never", "OFF",
+             "1y", "100y", "-2147483648", "2147483647", "2147483648", "0.4999s", "0.5s", "-0.5s", "500ms", "3QUARTERS", "1e3", "x", "5x", "-",
+             "- 5s", "10s-3s", "nan", "inf", "999999999999d", "1Hr", "7us", "+5m", "5minutesago x", "1microsecondsseconds"]
+FLOATS = ["1", "1.5", "2", "0", "-1", "0.1", "1e2", "1e50", "1e-50", "nan", "inf", "x", "1.5x", "0x1.8p1", "0x", "1.00000017881393432617187501",
+          "3.4028235e38", "3.4028236e38", ".5", "5.", "1e", "16777217"]
+GROUPS = """average avg mean trimmed-mean trimmed-mean1 trimmed-mean5 trimmed-mean25 trimmed-median trimmed-median3 incremental_sum
+    incremental-sum median percentile percentile25 percentile95 percentile99 min max sum stddev cv rsd coefficient-of-variation ses ema ewma des
+    countif percentage-of-samples percentage-of-time number-of-flaps number-of-times extremes latest Average unknown""".split()
+CONDITIONS = [">5", " > 5 ", "<=3.5", "<:2", ">:2", "!=0", "!:1", "!", "<>4", "==7", "=7", ":7", "5", "-5", "+.5", ".", "gap", "!=GAP", "null", "empty x",
+              "previous", "<last", "lasting", "nan", "", " ", "> 1 2", "1. 5", ">1e3", "&", "99.12345678", "(1", "1e999", "=:1"]
+WORDS = """absolute ABS absolute_sum absolute-sum min2max average min max sum null2zero percentage unaligned anomaly-bit match-ids
+    match_ids match-names match_names nonzero foreach""".split()
+DIMENSIONS = ["user", "user,system", "!a *", "all", "ALL", "", "a b c", "x foreach y", "x FOREACH max", "all foreach *", "a foreach of b", "*"]
+PATTERNS = ["*", "!*", "!* *", "linux", "a=b", "a=b c=d", "!x *", "a = b", "* !*", "größe=1"]
+TEXTS = ["System", "some text", "'quoted'", '"', "$family is ${label:x}", "%", "a \\ b", "größe", "tab\there", "\x01\x1f\x7f", "\udcff\udce4", "x" * 300, ":", "#1"]
+OPTIONS = ["no-clear-notification", "No-Clear", "no-clear x", "x", "y" * 100 + "no-clear", "y" * 99 + " no-clear"]
+RULE_NAMES = ["cpu", "10min_cpu_usage", "a b", " a  b ", "!x", "a,b", "a|b$c", "größe", "x\udcffy", "\udce4\udca4", "***", "_", "a\\b", "n" * 1100, "ö" * 600, "z" * 1023 + "ö"]
+
+
+def lookup(draw):
+    group = draw.choice(GROUPS)
+    if draw.random() < 0.4:
+        group += draw.choice(["", " "]) + f"({draw.choice(CONDITIONS)}" + draw.choice([")"] * 9 + [""])
+    parts = [group, draw.choice(DURATIONS[:12] if draw.random() < 0.8 else DURATIONS + [""])]
+    for _ in range(draw.randint(0, 4)):
+        kind = draw.random()
+        parts.append(f"{draw.choice(['at', 'AT', 'every'])} {draw.choice(DURATIONS)}" if kind < 0.3 else draw.choice(WORDS))
+    if draw.random() < 0.6:
+        parts.append(f"{draw.choice(['of', 'OF'])} {draw.choice(DIMENSIONS)}")
+    return " ".join(parts)
+
+
+def pairs(draw, keys, values):
+    return " ".join(draw.choice([f"{draw.choice(keys)} {draw.choice(values)}", draw.choice(keys + ["x"])][:draw.choice([1, 1, 1, 2])])
+                    for _ in range(draw.randint(1, 5)))
+
+
+VALUES_OF = {
+    "on": lambda draw: draw.choice(["system.cpu", "disk.io", "a b"]),
+    **dict.fromkeys(["os", "hosts", "host labels", "plugin", "module", "chart labels"], lambda draw: draw.choice(PATTERNS)),
+    **dict.fromkeys(["class", "component", "type", "units", "summary", "info", "exec", "to"], lambda draw: draw.choice(TEXTS)),
+    "lookup": lookup,
+    "every": lambda draw: draw.choice(DURATIONS),
+    **dict.fromkeys(["green", "red"], lambda draw: draw.choice(FLOATS + ["12.345678901", "5 x"])),
+    **dict.fromkeys(["calc", "warn", "crit"], lambda draw: expression(draw)["text"]),
+    "delay": lambda draw: pairs(draw, ["up", "down", "DOWN", "max", "multiplier"], [draw.choice(DURATIONS + FLOATS) for _ in range(5)]),
+    "options": lambda draw: draw.choice(OPTIONS),
+    "repeat": lambda draw: pairs(draw, ["warning", "critical", "Critical", "off", "other"], DURATIONS),
+    **dict.fromkeys(["families", "charts", "Charts", "unknown", ""], lambda draw: draw.choice(PATTERNS)),
+}
+
+
+def line_of(draw, key, value):
+    if draw.random() < 0.1:
+        key = draw.choice([key.upper(), key.replace(" ", " \t "), f" {key}"])
+    text = f"{key}{draw.choice([':', ':', ': ', ' : ', ' ' * 8 + ': '])}{value}"
+    if draw.random() < 0.1:  # goes on in the next line
+        at = draw.randint(0, len(text))
+        text = text[:at] + draw.choice(["\\\n", "\\ \n", "\\\n   ", "\\\\\n", "\\\n#", "\\\n\n"]) + text[at:]
+    if draw.random() < 0.02:  # around the size of the buffer
+        at = draw.randint(0, len(text))
+        text = text[:at] + draw.choice([" ", "x", "\\\n", "\\"]) * draw.choice([1300, 4000, 4090, 4095, 4096, 8200]) + text[at:]
+    if draw.random() < 0.03:
+        at = draw.randint(0, len(text))
+        text = text[:at] + draw.choice(["\0", "\udcff", "\r", "\v", ":", "#", "\\", "\n"]) + text[at:]
+    return text
+
+
+def alert_file(draw):
+    lines = []
+    if draw.random() < 0.1:
+        lines.append(draw.choice(["on: system.cpu", "no colon", ":", "a:", "\\", "# comment \\"]))
+    for _ in range(draw.randint(1, 12)):
+        name = draw.choice(RULE_NAMES) if draw.random() < 0.3 else f"alert_{draw.randint(1, 10 ** 6)}"
+        lines.append(line_of(draw, draw.choice(["alarm", "template"]), name))
+        # what a good rule has, and then anything
+        keys = [key for key in ("on", "lookup", "every", "calc", "warn", "crit") if draw.random() < 0.85]
+        keys += draw.choices(list(VALUES_OF), k=draw.randint(0, 10))
+        draw.shuffle(keys)
+        for key in keys:
+            value = VALUES_OF[key](draw)
+            if key in ("calc", "warn", "crit") and draw.random() < 0.5:
+                value = draw.choice(["$this", "$this > $green", "$this > (($status >= $WARNING) ? ($green) : (${red}))"])
+            lines.append(line_of(draw, key, value))
+            if draw.random() < 0.05:
+                lines.append(draw.choice(["", "   ", "# comment", "  # x: \\", "no colon", ": x", "x:", "\\"]))
+    return "\n".join(lines) + draw.choice(["\n", "\n", "", "\\", "\n\\", "\\\n"])
+
+
+def compare(health_check, trace):
+    """Returns how many answers were the same."""
+    result = subprocess.run([health_check, trace], capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout[-4000:] + result.stderr[-4000:]
+    trace.unlink()
+    return int(re.search(r"(\d+) compared", result.stdout)[1])
+
+
 def test_expressions(play, health_check, pytestconfig):
     draw = random.Random(1)
     count = pytestconfig.getoption("--count")
     trace = play([{"do": "start"}, *(expression(draw) for _ in range(count))], {"none.conf": "# no alerts\n"})
-    result = subprocess.run([health_check, trace], capture_output=True, text=True)
-    assert result.returncode == 0, result.stdout[-4000:] + result.stderr[-4000:]
-    assert f"{count} compared" in result.stdout
-    trace.unlink()
+    assert compare(health_check, trace) == count
+
+
+def test_stock_files(play, health_check):
+    names = [path.name for path in scenario.STOCK_ALERTS.glob("*.conf")]
+    trace = play([{"do": "start"}], scenario.stock(*names))
+    assert compare(health_check, trace) > 500
+
+
+def test_random_files(play, health_check, pytestconfig):
+    draw = random.Random(1)
+    count = pytestconfig.getoption("--count") // 100
+    trace = play([{"do": "start"}], {f"{n}.conf": alert_file(draw) for n in range(count)})
+    assert compare(health_check, trace) > count

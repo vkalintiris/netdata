@@ -57,6 +57,7 @@ static struct {
     size_t line;
     BUFFER *wb;
     struct json_object *start;
+    char alert_file[FILENAME_MAX + 1];  // the one being read
 
     usec_t realtime_ut;
     usec_t monotonic_ut;
@@ -98,13 +99,26 @@ static void out_end(void) {
         fatal("HEALTH TRACE: cannot write the trace");
 }
 
+// JSON is UTF-8, an alert file may be anything: a byte B that does not fit is written as the character U+F700 + B
+static void out_characters(const char *text) {
+    const char *bad;
+    while((bad = (const char *)utf8_check((unsigned char *)text))) {
+        char *good = strndupz(text, bad - text);
+        buffer_json_strcat(trace.wb, good);
+        freez(good);
+        buffer_sprintf(trace.wb, "\\uf7%02x", (unsigned char)*bad);
+        text = bad + 1;
+    }
+    buffer_json_strcat(trace.wb, text);
+}
+
 static void out_text_value(const char *text) {
     if(!text) {
         buffer_strcat(trace.wb, "null");
         return;
     }
     buffer_putc(trace.wb, '"');
-    buffer_json_strcat(trace.wb, text);
+    out_characters(text);
     buffer_putc(trace.wb, '"');
 }
 
@@ -242,12 +256,72 @@ static void write_chart(size_t c) {
     out_end();
 }
 
+static const char *name_of_file(const char *path) {
+    const char *slash = strrchr(path, '/');
+    return slash ? slash + 1 : path;
+}
+
+void health_trace_file(const char *filename) {
+    snprintfz(trace.alert_file, FILENAME_MAX, "%s", filename);
+
+    struct stat st;
+    FILE *fp = fopen(filename, "r");
+    if(!fp || fstat(fileno(fp), &st) != 0)
+        fatal("HEALTH TRACE: cannot read '%s'", filename);
+    char *text = callocz(1, (size_t)st.st_size + 1);
+    size_t size = fread(text, 1, (size_t)st.st_size, fp);
+    fclose(fp);
+
+    out_begin("file");
+    out_text("name", name_of_file(filename));
+    out_key("text");
+    buffer_putc(trace.wb, '"');
+    for(const char *s = text; ; ) {
+        out_characters(s);
+        s += strlen(s);
+        if(s >= &text[size])
+            break;
+        buffer_strcat(trace.wb, "\\u0000");
+        s++;
+    }
+    buffer_putc(trace.wb, '"');
+    out_end();
+    freez(text);
+}
+
+// a message about an alert file, with the name of the file instead of its path
+void health_trace_problem(const char *format, ...) {
+    BUFFER *message = buffer_create(0, NULL);
+    va_list args;
+    va_start(args, format);
+    buffer_vsprintf(message, format, args);
+    va_end(args);
+
+    char *path = strstr(buffer_tostring(message), trace.alert_file);
+    if(path) {
+        const char *name = name_of_file(trace.alert_file);
+        memmove(path, &path[name - trace.alert_file], strlen(&path[name - trace.alert_file]) + 1);
+    }
+
+    out_begin("problem");
+    out_text("text", buffer_tostring(message));
+    out_end();
+    buffer_free(message);
+}
+
+static void out_line_of_rule(RRD_ALERT_PROTOTYPE *ap) {
+    size_t line;
+    if(sscanf(string2str(ap->config.source), "line=%zu,", &line) == 1)
+        out_int("line", (int64_t)line);
+}
+
 // a rule as it was read from a file, before the defaults are filled in: the text that its hash is computed from
 void health_trace_config(RRD_ALERT_PROTOTYPE *ap, const char *hashed_text) {
     char hash[UUID_STR_LEN];
     uuid_unparse_lower(ap->config.hash_id, hash);
 
     out_begin("config");
+    out_line_of_rule(ap);
     out_text("hash", hash);
     out_text("text", hashed_text);
     out_end();
@@ -255,6 +329,7 @@ void health_trace_config(RRD_ALERT_PROTOTYPE *ap, const char *hashed_text) {
 
 void health_trace_rejected(RRD_ALERT_PROTOTYPE *ap, const char *reason) {
     out_begin("rejected");
+    out_line_of_rule(ap);
     out_text("name", string2str(ap->config.name));
     out_text("why", reason);
     out_end();

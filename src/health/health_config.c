@@ -2,7 +2,14 @@
 
 #include "health.h"
 #include "health_internals.h"
+#include "health-trace.h"
 #include "../web/api/queries/tg-expression.h"
+
+// what is wrong with an alert file goes to the log, and to the traces of the tests
+#define health_file_error(...) do {             \
+        netdata_log_error(__VA_ARGS__);         \
+        HEALTH_TRACE(problem(__VA_ARGS__));     \
+    } while(0)
 
 int health_parse_delay(
         size_t line, const char *filename, char *string,
@@ -31,14 +38,14 @@ int health_parse_delay(
 
         if(!strcasecmp(key, "up")) {
             if (!duration_parse_seconds(value, delay_up_duration)) {
-                netdata_log_error("Health configuration at line %zu of file '%s': invalid value '%s' for '%s' keyword",
+                health_file_error("Health configuration at line %zu of file '%s': invalid value '%s' for '%s' keyword",
                                   line, filename, value, key);
             }
             else given_up = 1;
         }
         else if(!strcasecmp(key, "down")) {
             if (!duration_parse_seconds(value, delay_down_duration)) {
-                netdata_log_error("Health configuration at line %zu of file '%s': invalid value '%s' for '%s' keyword",
+                health_file_error("Health configuration at line %zu of file '%s': invalid value '%s' for '%s' keyword",
                                   line, filename, value, key);
             }
             else given_down = 1;
@@ -46,7 +53,7 @@ int health_parse_delay(
         else if(!strcasecmp(key, "multiplier")) {
             *delay_multiplier = strtof(value, NULL);
             if(isnan(*delay_multiplier) || isinf(*delay_multiplier) || islessequal(*delay_multiplier, 0)) {
-                netdata_log_error("Health configuration at line %zu of file '%s': invalid value '%s' for '%s' keyword",
+                health_file_error("Health configuration at line %zu of file '%s': invalid value '%s' for '%s' keyword",
                                   line, filename, value, key);
 
                 // strtof() has already written the rejected value, and unlike the duration keywords
@@ -59,13 +66,13 @@ int health_parse_delay(
         }
         else if(!strcasecmp(key, "max")) {
             if (!duration_parse_seconds(value, delay_max_duration)) {
-                netdata_log_error("Health configuration at line %zu of file '%s': invalid value '%s' for '%s' keyword",
+                health_file_error("Health configuration at line %zu of file '%s': invalid value '%s' for '%s' keyword",
                                   line, filename, value, key);
             }
             else given_max = 1;
         }
         else {
-            netdata_log_error("Health configuration at line %zu of file '%s': unknown keyword '%s'",
+            health_file_error("Health configuration at line %zu of file '%s': unknown keyword '%s'",
                               line, filename, key);
         }
     }
@@ -112,7 +119,7 @@ static inline ALERT_ACTION_OPTIONS health_parse_options(const char *s) {
             if(!strcasecmp(buf, "no-clear-notification") || !strcasecmp(buf, "no-clear"))
                 options |= ALERT_ACTION_OPTION_NO_CLEAR_NOTIFICATION;
             else
-                netdata_log_error("Ignoring unknown alarm option '%s'", buf);
+                health_file_error("Ignoring unknown alarm option '%s'", buf);
         }
     }
 
@@ -157,11 +164,11 @@ static inline int health_parse_repeat(
         if(!strcasecmp(key, "warning")) {
             int repeat_every;
             if (!duration_parse_seconds(value, &repeat_every)) {
-                netdata_log_error("Health configuration at line %zu of file '%s': invalid value '%s' for '%s' keyword",
+                health_file_error("Health configuration at line %zu of file '%s': invalid value '%s' for '%s' keyword",
                                   line, file, value, key);
             }
             else if (repeat_every < 0) {
-                netdata_log_error("Health configuration at line %zu of file '%s': negative value '%s' for '%s' keyword",
+                health_file_error("Health configuration at line %zu of file '%s': negative value '%s' for '%s' keyword",
                                   line, file, value, key);
             }
             else
@@ -170,11 +177,11 @@ static inline int health_parse_repeat(
         else if(!strcasecmp(key, "critical")) {
             int repeat_every;
             if (!duration_parse_seconds(value, &repeat_every)) {
-                netdata_log_error("Health configuration at line %zu of file '%s': invalid value '%s' for '%s' keyword",
+                health_file_error("Health configuration at line %zu of file '%s': invalid value '%s' for '%s' keyword",
                                   line, file, value, key);
             }
             else if (repeat_every < 0) {
-                netdata_log_error("Health configuration at line %zu of file '%s': negative value '%s' for '%s' keyword",
+                health_file_error("Health configuration at line %zu of file '%s': negative value '%s' for '%s' keyword",
                                   line, file, value, key);
             }
             else
@@ -204,7 +211,7 @@ int health_parse_db_lookup(size_t line, const char *filename, char *string, stru
     while(*s && !isspace((uint8_t)*s) && *s != '(') s++;
     while(*s && isspace((uint8_t)*s)) *s++ = '\0';
     if(!*s) {
-        netdata_log_error("Health configuration invalid chart calculation at line %zu of file '%s': expected group method followed by the 'after' time, but got '%s'",
+        health_file_error("Health configuration invalid chart calculation at line %zu of file '%s': expected group method followed by the 'after' time, but got '%s'",
                           line, filename, key);
         return 0;
     }
@@ -216,7 +223,7 @@ int health_parse_db_lookup(size_t line, const char *filename, char *string, stru
     }
 
     if((ac->time_group = time_grouping_parse(key, RRDR_GROUPING_UNDEFINED)) == RRDR_GROUPING_UNDEFINED) {
-        netdata_log_error("Health configuration at line %zu of file '%s': invalid group method '%s'",
+        health_file_error("Health configuration at line %zu of file '%s': invalid group method '%s'",
                           line, filename, key);
         return 0;
     }
@@ -229,7 +236,7 @@ int health_parse_db_lookup(size_t line, const char *filename, char *string, stru
         // the API but not here.
         char *close = strchr(s, ')');
         if(!close) {
-            netdata_log_error("Health configuration at line %zu of file '%s': missing closing parenthesis after aggregation method on '%s'",
+            health_file_error("Health configuration at line %zu of file '%s': missing closing parenthesis after aggregation method on '%s'",
                               line, filename, key);
             return 0;
         }
@@ -246,7 +253,7 @@ int health_parse_db_lookup(size_t line, const char *filename, char *string, stru
         if(expr && *expr) {
             TG_EXPRESSION e;
             if(!tg_expression_parse(&e, expr)) {
-                netdata_log_error("Health configuration at line %zu of file '%s': invalid condition '%s' in aggregation method options on '%s'",
+                health_file_error("Health configuration at line %zu of file '%s': invalid condition '%s' in aggregation method options on '%s'",
                                   line, filename, expr, key);
                 return 0;
             }
@@ -258,7 +265,7 @@ int health_parse_db_lookup(size_t line, const char *filename, char *string, stru
             // into a plain average, both silently.
             if(!time_grouping_is_expression(ac->time_group)) {
                 if(e.operand != TG_EXPRESSION_OPERAND_NUMBER) {
-                    netdata_log_error("Health configuration at line %zu of file '%s': '%s' takes a number, not the condition '%s'",
+                    health_file_error("Health configuration at line %zu of file '%s': '%s' takes a number, not the condition '%s'",
                                       line, filename, key, expr);
                     return 0;
                 }
@@ -269,7 +276,7 @@ int health_parse_db_lookup(size_t line, const char *filename, char *string, stru
                     // it for as long as it has accepted one. Saying so is
                     // new; refusing the alert over it is not, because
                     // `percentile(>=99)` has always run as percentile 99.
-                    netdata_log_error("Health configuration at line %zu of file '%s': '%s' takes a plain number - "
+                    health_file_error("Health configuration at line %zu of file '%s': '%s' takes a plain number - "
                                       "the comparison in '%s' is ignored",
                                       line, filename, key, expr);
             }
@@ -334,7 +341,7 @@ int health_parse_db_lookup(size_t line, const char *filename, char *string, stru
     while(*s && isspace((uint8_t)*s)) *s++ = '\0';
 
     if(!duration_parse_seconds(key, &ac->after)) {
-        netdata_log_error("Health configuration at line %zu of file '%s': invalid duration '%s' after group method",
+        health_file_error("Health configuration at line %zu of file '%s': invalid duration '%s' after group method",
                           line, filename, key);
         return 0;
     }
@@ -356,7 +363,7 @@ int health_parse_db_lookup(size_t line, const char *filename, char *string, stru
             while(*s && isspace((uint8_t)*s)) *s++ = '\0';
 
             if (!duration_parse_seconds(value, &ac->before)) {
-                netdata_log_error("Health configuration at line %zu of file '%s': invalid duration '%s' for '%s' keyword",
+                health_file_error("Health configuration at line %zu of file '%s': invalid duration '%s' for '%s' keyword",
                                   line, filename, value, key);
                 return 0;
             }
@@ -367,7 +374,7 @@ int health_parse_db_lookup(size_t line, const char *filename, char *string, stru
             while(*s && isspace((uint8_t)*s)) *s++ = '\0';
 
             if (!health_parse_update_every(value, &ac->update_every)) {
-                netdata_log_error("Health configuration at line %zu of file '%s': invalid duration '%s' for '%s' keyword",
+                health_file_error("Health configuration at line %zu of file '%s': invalid duration '%s' for '%s' keyword",
                                   line, filename, value, key);
                 return 0;
             }
@@ -424,7 +431,7 @@ int health_parse_db_lookup(size_t line, const char *filename, char *string, stru
             s = ++find;
         }
         else {
-            netdata_log_error("Health configuration at line %zu of file '%s': unknown keyword '%s'",
+            health_file_error("Health configuration at line %zu of file '%s': unknown keyword '%s'",
                               line, filename, key);
         }
     }
@@ -531,7 +538,7 @@ static void lookup_data_source_from_rrdr_options(RRD_ALERT_PROTOTYPE *ap) {
 
 #define PARSE_HEALTH_CONFIG_LOG_DUPLICATE_STRING_MSG(ax, member) do {                               \
     if(strcmp(string2str(ax->member), value) != 0)                                                  \
-        netdata_log_error(                                                                          \
+        health_file_error(                                                                          \
             "Health configuration at line %zu of file '%s' for alarm '%s' has key '%s' twice, "     \
             "once with value '%s' and later with value '%s'. Using ('%s').",                        \
             line, filename, string2str(ac->name), key,                                              \
@@ -559,7 +566,7 @@ static void lookup_data_source_from_rrdr_options(RRD_ALERT_PROTOTYPE *ap) {
     }                                                                                               \
                                                                                                     \
     if(value && !_label && !strchr(value, '=')) {                                                   \
-        netdata_log_error(                                                                          \
+        health_file_error(                                                                          \
             "Health configuration at line %zu of file '%s' for alarm '%s' has key '%s' "            \
             "with value '%s' that does not match label=pattern. Ignoring it.",                      \
             line, filename, string2str(ac->name), key, value);                                      \
@@ -657,9 +664,10 @@ int health_readfile(const char *filename, void *data __maybe_unused, bool stock_
 
     FILE *fp = fopen(filename, "r");
     if(!fp) {
-        netdata_log_error("Health configuration cannot read file '%s'.", filename);
+        health_file_error("Health configuration cannot read file '%s'.", filename);
         return 0;
     }
+    HEALTH_TRACE(file(filename));
 
     RRD_ALERT_PROTOTYPE *ap = NULL;
     struct rrd_alert_config *ac = NULL;
@@ -686,7 +694,7 @@ int health_readfile(const char *filename, void *data __maybe_unused, bool stock_
             if(append < HEALTH_CONF_MAX_LINE)
                 continue;
             else
-                netdata_log_error(
+                health_file_error(
                     "Health configuration has too long multi-line at line %zu of file '%s'.",
                     line, filename);
         }
@@ -695,7 +703,7 @@ int health_readfile(const char *filename, void *data __maybe_unused, bool stock_
         char *key = s;
         while(*s && *s != ':') s++;
         if(!*s) {
-            netdata_log_error(
+            health_file_error(
                 "Health configuration has invalid line %zu of file '%s'. It does not contain a ':'. Ignoring it.",
                 line, filename);
             continue;
@@ -708,7 +716,7 @@ int health_readfile(const char *filename, void *data __maybe_unused, bool stock_
         value = trim_all(value);
 
         if(!key || !*key) {
-            netdata_log_error(
+            health_file_error(
                 "Health configuration has invalid line %zu of file '%s'. Keyword is empty. Ignoring it.",
                 line, filename);
 
@@ -716,7 +724,7 @@ int health_readfile(const char *filename, void *data __maybe_unused, bool stock_
         }
 
         if(!value || !*value) {
-            netdata_log_error(
+            health_file_error(
                 "Health configuration has invalid line %zu of file '%s'. value is empty. Ignoring it.",
                 line, filename);
             continue;
@@ -740,7 +748,7 @@ int health_readfile(const char *filename, void *data __maybe_unused, bool stock_
             {
                 char *tmp = strdupz(value);
                 if(rrdvar_fix_name(tmp))
-                    netdata_log_error("Health configuration renamed alarm '%s' to '%s'", value, tmp);
+                    health_file_error("Health configuration renamed alarm '%s' to '%s'", value, tmp);
 
                 ap->config.name = string_strdupz(tmp);
                 freez(tmp);
@@ -758,7 +766,7 @@ int health_readfile(const char *filename, void *data __maybe_unused, bool stock_
             ap->config.crit_repeat_every = health_globals.config.default_crit_repeat_every;
         }
         else if(!am || !ac || !ap) {
-            netdata_log_error(
+            health_file_error(
                 "Health configuration at line %zu of file '%s' has unknown key '%s'. "
                 "Expected either '" HEALTH_ALARM_KEY "' or '" HEALTH_TEMPLATE_KEY "'.",
                 line, filename, key);
@@ -809,7 +817,7 @@ int health_readfile(const char *filename, void *data __maybe_unused, bool stock_
         }
         else if(hash == hash_every && !strcasecmp(key, HEALTH_EVERY_KEY)) {
             if(!health_parse_update_every(value, &ac->update_every))
-                netdata_log_error(
+                health_file_error(
                     "Health configuration at line %zu of file '%s' for alarm '%s' at key '%s' "
                     "cannot parse duration: '%s'.",
                     line, filename, string2str(ac->name), key, value);
@@ -818,7 +826,7 @@ int health_readfile(const char *filename, void *data __maybe_unused, bool stock_
             char *e;
             green = str2ndd(value, &e);
             if(e && *e) {
-                netdata_log_error(
+                health_file_error(
                     "Health configuration at line %zu of file '%s' for alarm '%s' at key '%s' "
                     "leaves this string unmatched: '%s'.",
                     line, filename, string2str(ac->name), key, e);
@@ -828,7 +836,7 @@ int health_readfile(const char *filename, void *data __maybe_unused, bool stock_
             char *e;
             red = str2ndd(value, &e);
             if(e && *e) {
-                netdata_log_error(
+                health_file_error(
                     "Health configuration at line %zu of file '%s' for alarm '%s' at key '%s' "
                     "leaves this string unmatched: '%s'.",
                     line, filename, string2str(ac->name), key, e);
@@ -839,7 +847,7 @@ int health_readfile(const char *filename, void *data __maybe_unused, bool stock_
             int error = 0;
             ac->calculation = expression_parse(value, &failed_at, &error);
             if(!ac->calculation) {
-                netdata_log_error(
+                health_file_error(
                     "Health configuration at line %zu of file '%s' for alarm '%s' at key '%s' "
                     "has non-parseable expression '%s': %s at '%s'",
                     line, filename, string2str(ac->name), key, value, expression_strerror(error), failed_at);
@@ -851,7 +859,7 @@ int health_readfile(const char *filename, void *data __maybe_unused, bool stock_
             int error = 0;
             ac->warning = expression_parse(value, &failed_at, &error);
             if(!ac->warning) {
-                netdata_log_error(
+                health_file_error(
                     "Health configuration at line %zu of file '%s' for alarm '%s' at key '%s' "
                     "has non-parseable expression '%s': %s at '%s'",
                     line, filename, string2str(ac->name), key, value, expression_strerror(error), failed_at);
@@ -863,7 +871,7 @@ int health_readfile(const char *filename, void *data __maybe_unused, bool stock_
             int error = 0;
             ac->critical = expression_parse(value, &failed_at, &error);
             if(!ac->critical) {
-                netdata_log_error(
+                health_file_error(
                     "Health configuration at line %zu of file '%s' for alarm '%s' at key '%s' "
                     "has non-parseable expression '%s': %s at '%s'",
                     line, filename, string2str(ac->name), key, value, expression_strerror(error), failed_at);
@@ -906,7 +914,7 @@ int health_readfile(const char *filename, void *data __maybe_unused, bool stock_
         }
         else {
             if (strcmp(key, "families") != 0 && strcmp(key, "charts") != 0)
-                netdata_log_error(
+                health_file_error(
                     "Health configuration at line %zu of file '%s' for alarm/template '%s' has unknown key '%s'.",
                     line, filename, string2str(ac->name), key);
         }

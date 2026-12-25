@@ -25,4 +25,7 @@ bool url_is_request_complete_and_extract_payload(
     const char *begin, const char *end, size_t length, BUFFER **post_payload, size_t *expected_size);
 char *url_find_protocol(char *s, const char *end);
 
+// the first byte that is not UTF-8, NULL if there is none
+unsigned char *utf8_check(unsigned char *s);
+
 #endif /* NETDATA_URL_H */

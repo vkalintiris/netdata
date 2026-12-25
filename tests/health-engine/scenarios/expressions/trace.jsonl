@@ -1,4 +1,5 @@
 {"r":"host","name":"unittest","labels":{}}
+{"r":"file","name":"alerts.conf","text":"# No alerts: the scenario runs expressions alone.\n"}
 {"r":"settings","run_at_least_every":10,"postpone_after_suspend":60,"repeat_warning":0,"repeat_critical":0,"enabled_alarms":"*","exec":"/bin/true","recipient":"root","use_summary":1,"silencers":{"all":false,"type":"None","silencers":[]}}
 {"r":"rules"}
 {"r":"pass","now":1700000000}

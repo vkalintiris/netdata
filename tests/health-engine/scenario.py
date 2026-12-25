@@ -26,7 +26,7 @@ def play(agent, root, steps, alerts, conf=""):
         (root / name).mkdir(parents=True, exist_ok=True)
     (root / "etc/netdata.conf").write_text(NETDATA_CONF.format(root=root) + conf)
     for name, text in alerts.items():
-        (root / "health.d" / name).write_text(text)
+        (root / "health.d" / name).write_text(text, errors="surrogateescape")
     with open(root / "scenario.jsonl", "w") as out:
         for step in steps:
             out.write((step if isinstance(step, str) else json.dumps(step)).rstrip("\n") + "\n")

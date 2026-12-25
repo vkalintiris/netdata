@@ -6,6 +6,7 @@ use std::fmt::Write as _;
 use serde_json::Value;
 
 use crate::expression::{Expression, Workspace};
+use crate::rule::{Repeat, Rule, read_file};
 
 /// What a trace has shown.
 #[derive(Debug, Default)]
@@ -17,29 +18,147 @@ pub struct Report {
 
 /// Panics if the trace is not one: it is written by our own driver.
 pub fn check(trace: &str) -> Report {
+    let records: Vec<Value> = trace
+        .lines()
+        .map(|record| serde_json::from_str(record).expect("a line of a trace is JSON"))
+        .collect();
+    // They do not change in a run, and are written after the first files.
+    let settings = records.iter().find(|record| record["r"] == "settings");
+
     let mut report = Report::default();
-    for (line, record) in trace.lines().enumerate() {
-        let record: Value = serde_json::from_str(record).expect("a line of a trace is JSON");
-        if record["r"] == "expression" {
-            report.compared += 1;
-            let ours = expression(&record);
-            for (key, ours) in ours {
-                let c = record.get(key).unwrap_or(&Value::Null);
-                if !same(c, &ours) {
-                    let mut text = String::new();
-                    write!(
-                        text,
-                        "line {}: {}: {key}: C {c}, Rust {ours}",
-                        line + 1,
-                        record["text"]
-                    )
-                    .expect("a string takes all");
-                    report.differences.push(text);
+    let mut file = None;
+    for (line, record) in records.iter().enumerate() {
+        let line = line + 1;
+        match record["r"].as_str().expect("the kind of a record") {
+            "expression" => {
+                report.compared += 1;
+                for (key, ours) in expression(record) {
+                    let c = record.get(key).unwrap_or(&Value::Null);
+                    if !same(c, &ours) {
+                        report.differences.push(format!(
+                            "line {line}: {}: {key}: C {c}, Rust {ours}",
+                            record["text"]
+                        ));
+                    }
                 }
             }
+            "file" => {
+                if let Some(file) = file.replace(File::read(record, settings)) {
+                    file.finish(&mut report);
+                }
+            }
+            "problem" | "rejected" | "config" => file
+                .as_mut()
+                .expect("a rule comes from a file")
+                .compare(line, record, &mut report),
+            _ => {}
         }
     }
+    if let Some(file) = file {
+        file.finish(&mut report);
+    }
     report
+}
+
+/// What Rust has read from an alert file, and C has not reported yet.
+struct File {
+    name: String,
+    problems: std::vec::IntoIter<Vec<u8>>,
+    rules: std::vec::IntoIter<Rule>,
+}
+
+impl File {
+    fn read(record: &Value, settings: Option<&Value>) -> Self {
+        let name = record["name"].as_str().expect("the name of a file");
+        let text = record["text"].as_str().expect("the text of a file");
+        let seconds = |key: &str| {
+            let seconds = settings.and_then(|settings| settings[key].as_u64());
+            seconds.map_or(0, |seconds| u32::try_from(seconds).expect("a setting"))
+        };
+        let repeat = Repeat {
+            custom: false,
+            warning: seconds("repeat_warning"),
+            critical: seconds("repeat_critical"),
+        };
+        let contents = read_file(&bytes(text), name.as_bytes(), repeat);
+        Self {
+            name: name.to_owned(),
+            problems: contents.problems.into_iter(),
+            rules: contents.rules.into_iter(),
+        }
+    }
+
+    fn compare(&mut self, line: usize, record: &Value, report: &mut Report) {
+        report.compared += 1;
+        let c = |key: &str| bytes(record[key].as_str().unwrap_or_default());
+        let (c, ours) = if record["r"] == "problem" {
+            (vec![c("text")], self.problems.next().map(|text| vec![text]))
+        } else {
+            let number = record["line"].to_string().into_bytes();
+            let ours = self.rules.next().map(|rule| {
+                let line = rule.line.to_string().into_bytes();
+                match rule.validate() {
+                    Ok(()) => vec![line, uuid(rule.hash()), rule.json()],
+                    Err(why) => vec![line, rule.name, why.into()],
+                }
+            });
+            let keys = if record["r"] == "config" {
+                ["hash", "text"]
+            } else {
+                ["name", "why"]
+            };
+            (vec![number, c(keys[0]), c(keys[1])], ours)
+        };
+
+        if ours.as_ref() != Some(&c) {
+            let show = |texts: &[Vec<u8>]| String::from_utf8_lossy(&texts.join(&b' ')).into_owned();
+            report.differences.push(format!(
+                "line {line}: {}:\n     C {}\n  Rust {}",
+                self.name,
+                show(&c),
+                ours.map_or("nothing".into(), |ours| show(&ours))
+            ));
+        }
+    }
+
+    fn finish(self, report: &mut Report) {
+        for problem in self.problems {
+            report.differences.push(format!(
+                "{}: only in Rust: {}",
+                self.name,
+                String::from_utf8_lossy(&problem)
+            ));
+        }
+        for rule in self.rules {
+            report.differences.push(format!(
+                "{}: only in Rust: the rule of line {}",
+                self.name, rule.line
+            ));
+        }
+    }
+}
+
+/// The driver writes a byte B that is no UTF-8 as the character U+F700 + B.
+fn bytes(text: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len());
+    for c in text.chars() {
+        match u32::from(c) {
+            byte @ 0xf780..=0xf7ff => out.push(byte as u8),
+            _ => out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()),
+        }
+    }
+    out
+}
+
+fn uuid(bytes: [u8; 16]) -> Vec<u8> {
+    let mut text = String::new();
+    for (i, byte) in bytes.iter().enumerate() {
+        if matches!(i, 4 | 6 | 8 | 10) {
+            text.push('-');
+        }
+        write!(text, "{byte:02x}").expect("a string takes all");
+    }
+    text.into_bytes()
 }
 
 /// Numbers are the same if their bits are.

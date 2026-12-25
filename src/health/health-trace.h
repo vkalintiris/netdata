@@ -32,6 +32,8 @@ int health_trace_run(void);
 // Called where the event loop would sleep. Plays the scenario until next_run; false when the scenario is over.
 bool health_trace_wait(time_t next_run);
 
+void health_trace_file(const char *filename);
+void health_trace_problem(const char *format, ...) PRINTFLIKE(1, 2);
 void health_trace_config(RRD_ALERT_PROTOTYPE *ap, const char *hashed_text);
 void health_trace_rejected(RRD_ALERT_PROTOTYPE *ap, const char *reason);
 void health_trace_pass(time_t now, bool resumed);

@@ -54,7 +54,8 @@ Charts and alert states are written only when they change.
 
 | `r` | What it is |
 |---|---|
-| `config`, `rejected` | a rule as read from a file: the text that its hash is computed from; a rule that is not used |
+| `file`, `problem` | an alert file, before it is read: a byte B that is no UTF-8 is the character U+F700 + B; what is wrong in it, as in the log |
+| `config`, `rejected` | a rule as read from the last file: the text that its hash is computed from; a rule that is not used |
 | `settings` | what netdata.conf says about health, and the silencers of the last run |
 | `host`, `rules`, `rule`, `chart`, `setvar`, `silence` | the setup, in the order that the engine uses |
 | `data` | a chart before a pass: times, and per dimension the stored value, the raw value, its time |

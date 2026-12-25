@@ -15,7 +15,7 @@ def test_trace_is_unchanged(play, request, directory):
     conf = directory / "netdata.conf"
     before = directory / "before.jsonl"  # the run that a restart continues
     for steps in [before, directory / "scenario.jsonl"] if before.exists() else [directory / "scenario.jsonl"]:
-        trace = play(steps.read_text().splitlines(), {"alerts.conf": (directory / "alerts.conf").read_text()},
+        trace = play(steps.read_text().splitlines(), {"alerts.conf": (directory / "alerts.conf").read_text(errors="surrogateescape")},
                      conf.read_text() if conf.exists() else "")
     stored = directory / "trace.jsonl"
 

@@ -2361,6 +2361,7 @@ name = "netdata-health-engine"
 version = "0.1.0"
 dependencies = [
  "serde_json",
+ "twox-hash",
 ]
 
 [[package]]
