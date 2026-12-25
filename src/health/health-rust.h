@@ -17,8 +17,10 @@ struct health_alert_status_counts;
 // It cannot change once there are alerts.
 bool health_rust_is_used(void);
 
-// Gives the engine the prototypes as they are now. Call it after each change, before any alert is deleted or made for it.
+// Gives the engine the prototypes as they are now, all or those of a name. Call it after each change, before any alert is
+// deleted or made for it.
 void health_rust_rules_changed(void);
+void health_rust_rules_of_changed(STRING *name);
 void health_rust_forget_rules(void);
 
 // silencers may not change during the call.
@@ -47,6 +49,7 @@ bool health_rust_pass(RRDHOST *host, time_t now, time_t *next_run, ONEWAYALLOC *
 
 static inline bool health_rust_is_used(void) { return false; }
 static inline void health_rust_rules_changed(void) { }
+static inline void health_rust_rules_of_changed(STRING *name __maybe_unused) { }
 static inline void health_rust_forget_rules(void) { }
 static inline void health_rust_set_silencers(const struct silencers *silencers __maybe_unused) { }
 static inline void health_rust_open(RRDHOST *host __maybe_unused) { }

@@ -67,7 +67,8 @@ impl Bytes {
 /// What the engine needs of the definition of an alert.
 #[repr(C)]
 pub struct Rule {
-    /// A copy that belongs to Rust, which gives it back with `nd_health_prototype_free`. The alerts are made from it.
+    /// A copy that belongs to Rust, which gives it back with `nd_health_prototype_free`. The alerts are made from it. Null for
+    /// a rule that is switched off: then only `name` counts, which keeps its place among the names.
     pub prototype: *mut RRD_ALERT_PROTOTYPE,
     pub hash: [u8; 16],
     pub name: Bytes,
@@ -462,6 +463,21 @@ pub unsafe extern "C" fn netdata_health_set_rules(
 ) {
     // SAFETY: the caller follows the rules above.
     unsafe { entry::set_rules(slice(rules, count), enabled_alerts.get()) }
+}
+
+/// As `netdata_health_set_rules`, for the rules of one name. Without any the name does not exist any more: if it gets rules
+/// again, it is the last.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_health_set_rules_of(
+    name: Bytes,
+    rules: *const Rule,
+    count: usize,
+) {
+    // SAFETY: the caller follows the rules above.
+    unsafe { entry::set_rules_of(name.get(), slice(rules, count)) }
 }
 
 /// Replaces what users silence, from the next pass on. `silence` is for the alerts that a selector fits, or for all.

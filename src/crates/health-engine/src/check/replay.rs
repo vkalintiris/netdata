@@ -209,12 +209,13 @@ impl Replay {
 
     fn rules_in_use(&self) -> Rules {
         let enabled = member(&self.node.settings, "enabled_alarms");
-        let rules = self.used.iter().map(|definition| {
+        let mut rules = Rules::new(Pattern::new(&enabled));
+        for (number, definition) in self.used.iter().enumerate() {
             let mut rule = definition.rule.clone();
             rule.enabled &= !self.switched_off.contains(&rule.name);
-            (rule, definition.hash())
-        });
-        Rules::new(rules, &Pattern::new(&enabled))
+            rules.add(number, rule, definition.hash());
+        }
+        rules
     }
 
     /// A user switched an alert on or off.

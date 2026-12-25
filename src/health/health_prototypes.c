@@ -721,9 +721,7 @@ bool health_host_pin(const DICTIONARY_ITEM *item, RRDHOST *host) {
 }
 
 void health_prototype_apply_to_all_hosts(RRD_ALERT_PROTOTYPE *ap) {
-    // a reload switches off, one by one, what the user switched off, and hands over the rules at its end
-    if(ap->_internal.enabled || !__atomic_load_n(&health_globals.prototypes.registering, __ATOMIC_RELAXED))
-        health_rust_rules_changed();
+    health_rust_rules_of_changed(ap->config.name);
 
     RRDHOST *host;
     dfe_start_reentrant(rrdhost_root_index, host){

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The engines of the hosts, and the rules and silencers that all of them share.
 
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
@@ -14,11 +15,40 @@ use crate::interface as c;
 use crate::node::{Agent, Letters, chart_id};
 
 /// The rules in use, with the copies of the C prototypes that their alerts are made from.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct RuleSet {
     rules: Rules,
-    /// In the order in which C gave the rules.
-    prototypes: Vec<Prototype>,
+    /// By the number of the rule.
+    prototypes: HashMap<usize, Arc<Prototype>>,
+    next_number: usize,
+}
+
+impl RuleSet {
+    /// # Safety
+    /// The texts of the rule must be valid.
+    unsafe fn add(&mut self, rule: &c::Rule) {
+        let number = self.next_number;
+        self.next_number += 1;
+        if !rule.prototype.is_null() {
+            let prototype = Arc::new(Prototype(rule.prototype));
+            self.prototypes.insert(number, prototype);
+        }
+        // SAFETY: the caller promises it.
+        self.rules.add(number, unsafe { read(rule) }, rule.hash);
+    }
+
+    /// Takes out the rules of a name, which keeps its place among the others.
+    fn take(&mut self, name: &[u8]) {
+        for shared in self.rules.take(name) {
+            self.prototypes.remove(&shared.number);
+        }
+    }
+
+    fn put_in_use(self) {
+        let old = std::mem::replace(&mut *lock(&RULES), Arc::new(self));
+        // not under the lock: it may free all rules
+        drop(old);
+    }
 }
 
 struct Prototype(*mut c::RRD_ALERT_PROTOTYPE);
@@ -46,15 +76,30 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// # Safety
 /// As `netdata_health_set_rules`.
 pub(crate) unsafe fn set_rules(rules: &[c::Rule], enabled_alerts: &[u8]) {
-    let mut prototypes = Vec::with_capacity(rules.len());
-    prototypes.extend(rules.iter().map(|rule| Prototype(rule.prototype)));
-    // SAFETY: the caller promises that the texts are valid.
-    let read = rules.iter().map(|rule| unsafe { (read(rule), rule.hash) });
-    let rules = Rules::new(read, &Pattern::new(enabled_alerts));
-    let new = Arc::new(RuleSet { rules, prototypes });
-    let old = std::mem::replace(&mut *lock(&RULES), new);
-    // not under the lock: it may free all of them
-    drop(old);
+    let mut set = RuleSet {
+        rules: Rules::new(Pattern::new(enabled_alerts)),
+        ..RuleSet::default()
+    };
+    for rule in rules {
+        // SAFETY: the caller promises that the texts are valid.
+        unsafe { set.add(rule) };
+    }
+    set.put_in_use();
+}
+
+/// # Safety
+/// As `netdata_health_set_rules_of`.
+pub(crate) unsafe fn set_rules_of(name: &[u8], rules: &[c::Rule]) {
+    let mut set = RuleSet::clone(&lock(&RULES).clone());
+    set.take(name);
+    if rules.is_empty() {
+        set.rules.forget(name);
+    }
+    for rule in rules {
+        // SAFETY: the caller promises that the texts are valid.
+        unsafe { set.add(rule) };
+    }
+    set.put_in_use();
 }
 
 /// # Safety
@@ -65,7 +110,7 @@ unsafe fn read(rule: &c::Rule) -> Rule {
     let expression = |source: c::Bytes| Expression::parse(&text(source)).ok();
     Rule {
         name: text(rule.name),
-        enabled: true,
+        enabled: !rule.prototype.is_null(),
         template: rule.is_template,
         on: text(rule.on),
         host_labels: text(rule.host_labels),
@@ -156,7 +201,7 @@ impl Host {
         let set = lock(&RULES).clone();
         let missing = lock(&self.0).engine.missing(id, name, &set.rules, agent);
         for shared in missing {
-            let prototype = set.prototypes[shared.number].0;
+            let prototype = set.prototypes[&shared.number].0;
             // not under the lock of the engine if it can be: this may wait for the disk, and who deletes a chart waits for us
             let known = agent.host_stays().then(|| agent.find(chart, prototype));
 

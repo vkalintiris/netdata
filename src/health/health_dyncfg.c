@@ -947,7 +947,7 @@ static int dyncfg_health_prototype_job_action(BUFFER *result, DYNCFG_CMDS cmd, B
         case DYNCFG_CMD_REMOVE:
             // the prototype first, or a new chart could get the alert again; item keeps ap valid
             dictionary_del(health_globals.prototypes.dict, dictionary_acquired_item_name(item));
-            health_rust_rules_changed();
+            health_rust_rules_of_changed(ap->config.name);
             dyncfg_health_remove_all_rrdcalc_of_prototype(ap->config.name);
             code = dyncfg_default_response(result, HTTP_RESP_OK, "deleted");
             dyncfg_del(localhost, alert_name_dyncfg);

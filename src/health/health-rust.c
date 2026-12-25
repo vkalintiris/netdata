@@ -62,42 +62,66 @@ static netdata_health_rule_t rule_of(RRD_ALERT_PROTOTYPE *t) {
     return rule;
 }
 
+struct rule_list {
+    netdata_health_rule_t *rules;
+    size_t used, size;
+};
+
+static void add_rules_of(struct rule_list *list, RRD_ALERT_PROTOTYPE *ap) {
+    rw_spinlock_read_lock(&ap->_internal.rw_spinlock);
+    for(RRD_ALERT_PROTOTYPE *t = ap; t; t = t->_internal.next) {
+        if(list->used == list->size) {
+            list->size = list->size ? list->size * 2 : 16;
+            list->rules = reallocz(list->rules, list->size * sizeof(*list->rules));
+        }
+        list->rules[list->used++] = ap->_internal.enabled && t->match.enabled ?
+            rule_of(t) : (netdata_health_rule_t){ .name = bytes_of_string(t->config.name) };
+    }
+    rw_spinlock_read_unlock(&ap->_internal.rw_spinlock);
+}
+
+// whoever reads the prototypes last has to be the last to hand them over
+static SPINLOCK rules_spinlock = SPINLOCK_INITIALIZER;
+
 void health_rust_rules_changed(void) {
     if(!health_rust_is_used())
         return;
 
-    // whoever reads the prototypes last has to be the last to set them
-    static SPINLOCK spinlock = SPINLOCK_INITIALIZER;
-    spinlock_lock(&spinlock);
+    spinlock_lock(&rules_spinlock);
 
-    netdata_health_rule_t *rules = NULL;
-    size_t used = 0, size = 0;
-
+    struct rule_list list = { 0 };
     RRD_ALERT_PROTOTYPE *ap;
     dfe_start_read(health_globals.prototypes.dict, ap) {
-        if(!ap->_internal.enabled)
-            continue;
-
-        rw_spinlock_read_lock(&ap->_internal.rw_spinlock);
-        for(RRD_ALERT_PROTOTYPE *t = ap; t; t = t->_internal.next) {
-            if(!t->match.enabled)
-                continue;
-
-            if(used == size) {
-                size = size ? size * 2 : 1024;
-                rules = reallocz(rules, size * sizeof(*rules));
-            }
-            rules[used++] = rule_of(t);
-        }
-        rw_spinlock_read_unlock(&ap->_internal.rw_spinlock);
+        add_rules_of(&list, ap);
     }
     dfe_done(ap);
 
     netdata_health_set_rules(
-        rules, used, bytes_of(inicfg_get(&netdata_config, CONFIG_SECTION_HEALTH, "enabled alarms", "*")));
+        list.rules, list.used, bytes_of(inicfg_get(&netdata_config, CONFIG_SECTION_HEALTH, "enabled alarms", "*")));
 
-    freez(rules);
-    spinlock_unlock(&spinlock);
+    freez(list.rules);
+    spinlock_unlock(&rules_spinlock);
+}
+
+void health_rust_rules_of_changed(STRING *name) {
+    if(!health_rust_is_used())
+        return;
+
+    spinlock_lock(&rules_spinlock);
+
+    // not the prototype of the caller: a reload may have taken it out meanwhile
+    struct rule_list list = { 0 };
+    const DICTIONARY_ITEM *item = dictionary_get_and_acquire_item(health_globals.prototypes.dict, string2str(name));
+    if(item) {
+        add_rules_of(&list, dictionary_acquired_item_value(item));
+        netdata_health_set_rules_of(bytes_of_string(name), list.rules, list.used);
+        dictionary_acquired_item_release(health_globals.prototypes.dict, item);
+    }
+    else
+        netdata_health_set_rules_of(bytes_of_string(name), NULL, 0);
+
+    freez(list.rules);
+    spinlock_unlock(&rules_spinlock);
 }
 
 void health_rust_forget_rules(void) {
