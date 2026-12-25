@@ -54,8 +54,6 @@ def test_panic_abort_does_not_compile(toolbox):
     assert "requires panic=unwind" in done.stderr
 
 
-ENTRIES = ["netdata_promql_respond"]  # the functions that the Agent calls
-
 EXAMPLE = "in_memory"  # the other user of the engine: a Rust program with a storage of its own
 
 
@@ -80,6 +78,23 @@ def archive_crates():
             waiting += [dependency["pkg"] for dependency in nodes[crate]["deps"]
                         if any(kind["kind"] is None for kind in dependency["dep_kinds"])]
     return {packages[crate]["name"].replace("-", "_") for crate in found - {archive}}
+
+
+def exported_functions(archive):
+    """The functions that the crates export for the Agent's C code. Their names are not mangled."""
+    lines = subprocess.run(["nm", "--defined-only", archive], capture_output=True, text=True, timeout=600).stdout
+    return set(re.findall(r"^[0-9a-f]+ T (netdata_\w+)$", lines, re.MULTILINE))
+
+
+def called_in_c():
+    """The names like those of `exported_functions` that the Agent's C and C++ code calls, without its tests."""
+    source = layout.REPOSITORY / "src"
+    called = set()
+    for path in source.rglob("*"):
+        if path.suffix in (".c", ".cc", ".h") and path.is_file() and not path.stem.endswith("test") \
+                and path.relative_to(source).parts[0] not in ("crates", "go"):
+            called.update(re.findall(r"\b(netdata_\w+)\s*\(", path.read_text(encoding="utf-8", errors="replace")))
+    return called
 
 
 def functions(program, crates):
@@ -107,7 +122,8 @@ def demangled(names):
 
 @pytest.mark.skipif(sys.platform != "linux", reason="the flags are those of the linkers on Linux")
 def test_every_public_function_has_a_user(toolbox, tmp_path):
-    """The compiler reports unused code only inside a crate. Here the linker drops what ENTRIES and EXAMPLE do not reach.
+    """The compiler reports unused code only inside a crate. Here the linker drops what neither the Agent's C code nor
+    EXAMPLE reaches.
 
     The build has no features, as in a packaged Agent, so it also fails on code that only tests or helper programs use.
     What it cannot see: generic and inlined functions, methods of traits, types and constants.
@@ -118,10 +134,14 @@ def test_every_public_function_has_a_user(toolbox, tmp_path):
     env = dict(os.environ, CARGO_PROFILE_DEV_OPT_LEVEL="0", RUSTFLAGS="-Csymbol-mangling-version=v0")
     build.run(["cargo", "build", "--locked", "--target-dir", target], layout.LIBRARY_CRATE, env)
     archive = target / "debug/libnetdata_rust.a"
-    exported, linked = tmp_path / "exported", tmp_path / "linked.so"
-    exported.write_text(f"{{ global: {'; '.join(ENTRIES)}; local: *; }};\n")
-    build.run(["cc", "-shared", f"-Wl,--gc-sections,--version-script={exported},--unresolved-symbols=ignore-all",
-               *(f"-Wl,-u,{entry}" for entry in ENTRIES), archive, "-o", linked], layout.LIBRARY_CRATE, env)
+    exported = exported_functions(archive)
+    assert exported, "the archive exports nothing for the Agent"
+    uncalled = sorted(exported - called_in_c())
+    assert not uncalled, "exported functions that no C code calls, except perhaps a test:\n" + "\n".join(uncalled)
+    script, linked = tmp_path / "exported", tmp_path / "linked.so"
+    script.write_text(f"{{ global: {'; '.join(sorted(exported))}; local: *; }};\n")
+    build.run(["cc", "-shared", f"-Wl,--gc-sections,--version-script={script},--unresolved-symbols=ignore-all",
+               *(f"-Wl,-u,{entry}" for entry in sorted(exported)), archive, "-o", linked], layout.LIBRARY_CRATE, env)
 
     # Its own build uses the same compiled engine, so the names are the same.
     build.run(["cargo", "build", "--locked", "--example", EXAMPLE, "--target-dir", target], layout.CRATE, env)
