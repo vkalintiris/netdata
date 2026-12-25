@@ -63,8 +63,8 @@ int rrdset_reset_name(RRDSET *st, const char *name) {
     bool renamed = false;
     if(st->name) {
         rrdset_index_del_name(host, st);
-        SWAP(name_string, st->name);
-        // after the SWAP, name_string holds the old name; STRING is interned, so
+        name_string = rrdset_text_replace(st, &st->name, name_string);
+        // name_string is now the old name; STRING is interned, so
         // pointer inequality means the name really changed
         renamed = (name_string != st->name);
         string_freez(name_string);

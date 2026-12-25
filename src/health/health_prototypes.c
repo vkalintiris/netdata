@@ -698,18 +698,39 @@ void health_apply_prototype_to_host(RRDHOST *host, RRD_ALERT_PROTOTYPE *ap) {
     rrdset_foreach_done(st);
 }
 
+bool health_host_pin(const DICTIONARY_ITEM *item, RRDHOST *host) {
+    while(true) {
+        // the walk keeps the item, not the host: see query_scope_foreach_host_pinned()
+        rrd_rdlock();
+        bool has_alerts = !dictionary_acquired_item_is_deleted(item) && host->health.enabled &&
+                          rrdhost_flag_check(host, RRDHOST_FLAG_INITIALIZED_HEALTH);
+        bool pinned = has_alerts && rrdhost_pin_try(host);
+        rrd_rdunlock();
+
+        if(pinned || !has_alerts)
+            return pinned;
+
+        // somebody tries to remove the host: it either goes or stays, and then it needs the change
+        microsleep(1000);
+    }
+}
+
 void health_prototype_apply_to_all_hosts(RRD_ALERT_PROTOTYPE *ap) {
-    health_rust_rules_changed();
+    // a reload switches off, one by one, what the user switched off, and hands over the rules at its end
+    if(ap->_internal.enabled || !__atomic_load_n(&health_globals.prototypes.registering, __ATOMIC_RELAXED))
+        health_rust_rules_changed();
 
     RRDHOST *host;
     dfe_start_reentrant(rrdhost_root_index, host){
-        if(unlikely(!host->health.enabled || !rrdhost_flag_check(host, RRDHOST_FLAG_INITIALIZED_HEALTH)))
+        if(!health_host_pin(host_dfe.item, host))
             continue;
 
         rrdcalc_delete_all_of_name(host, ap->config.name);
 
         if(ap->_internal.enabled)
             health_apply_prototype_to_host(host, ap);
+
+        rrdhost_pin_release(host);
     }
     dfe_done(host);
 }
@@ -746,7 +767,11 @@ void health_apply_prototypes_to_host(RRDHOST *host) {
 void health_apply_prototypes_to_all_hosts(void) {
     RRDHOST *host;
     dfe_start_reentrant(rrdhost_root_index, host){
+        if(!health_host_pin(host_dfe.item, host))
+            continue;
+
         health_apply_prototypes_to_host(host);
+        rrdhost_pin_release(host);
     }
     dfe_done(host);
 }

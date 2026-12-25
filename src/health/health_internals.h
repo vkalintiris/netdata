@@ -222,6 +222,10 @@ void health_alarm_log_save_linked(RRDHOST *host, ALARM_ENTRY *update_ae, ALARM_E
 void health_apply_prototype_to_host(RRDHOST *host, RRD_ALERT_PROTOTYPE *ap);
 void health_prototype_apply_to_all_hosts(RRD_ALERT_PROTOTYPE *ap);
 
+// For a walk over all hosts that changes their alerts: keeps the host from being freed. False if it is gone or has no alerts.
+// The caller holds no lock and releases the host with rrdhost_pin_release().
+bool health_host_pin(const DICTIONARY_ITEM *item, RRDHOST *host);
+
 // the lookup condition exactly as configured, or NULL when the alert did
 // not carry one
 static inline const char *rrdcalc_time_group_options(RRDCALC *rc) {

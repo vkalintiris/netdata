@@ -227,9 +227,10 @@ static STRING *rrdcalc_replace_variables_with_rrdset_labels(const char *line, RR
         pos = match_pos + 1;
 
         if (!strcmp(var, RRDCALC_VAR_FAMILY)) {
-            const char *family = (rc->rrdset && rc->rrdset->family) ? rrdset_family(rc->rrdset) : "";
-            char *buf = find_and_replace(temp, var, family, m);
-            pos = match_pos + strlen(family);
+            STRING *family = rc->rrdset ? rrdset_text_dup(rc->rrdset, &rc->rrdset->family) : NULL;
+            char *buf = find_and_replace(temp, var, string2str(family), m);
+            pos = match_pos + string_strlen(family);
+            string_freez(family);
             freez(temp);
             temp = buf;
         }
@@ -305,7 +306,9 @@ const RRDCALC_ACQUIRED *rrdcalc_from_rrdset_get(RRDSET *st, const char *alert_na
     const RRDCALC_ACQUIRED *rca = (const RRDCALC_ACQUIRED *)dictionary_get_and_acquire_item_advanced(st->rrdhost->rrdcalc_root_index, key, (ssize_t)key_len);
 
     if(!rca) {
-        key_len = rrdcalc_key(key, RRDCALC_MAX_KEY_SIZE, rrdset_name(st), alert_name);
+        STRING *name = rrdset_text_dup(st, &st->name);
+        key_len = rrdcalc_key(key, RRDCALC_MAX_KEY_SIZE, string2str(name), alert_name);
+        string_freez(name);
         rca = (const RRDCALC_ACQUIRED *)dictionary_get_and_acquire_item_advanced(st->rrdhost->rrdcalc_root_index, key, (ssize_t)key_len);
     }
 

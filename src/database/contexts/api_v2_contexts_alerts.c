@@ -156,7 +156,8 @@ bool rrdcontext_matches_alert(struct rrdcontext_to_json_v2_data *ctl, RRDCONTEXT
 
                 if (ctl->options & (CONTEXTS_OPTION_INSTANCES | CONTEXTS_OPTION_VALUES)) {
                     char key[20 + 1];
-                    snprintfz(key, sizeof(key) - 1, "%p", rcl);
+                    // not the address of the alert: a freed alert can give its address to a new one while we walk
+                    snprintfz(key, sizeof(key) - 1, "%zu", dictionary_entries(ctl->alerts.alert_instances));
 
                     struct sql_alert_instance_v2_entry z = {
                         .ati = ati,
@@ -705,10 +706,10 @@ static void alert_instances_v2_insert_callback(const DICTIONARY_ITEM *item __may
     RRDCALC *rc = t->tmp;
 
     // the entry outlives the chart reference held while the alerts are walked, so it owns its strings
-    t->context = string_dup(rc->rrdset->context);
+    t->context = rrdset_text_dup(rc->rrdset, &rc->rrdset->context);
     t->chart_id = string_dup(rc->rrdset->id);
-    t->chart_name = string_dup(rc->rrdset->name);
-    t->family = string_dup(rc->rrdset->family);
+    t->chart_name = rrdset_text_dup(rc->rrdset, &rc->rrdset->name);
+    t->family = rrdset_text_dup(rc->rrdset, &rc->rrdset->family);
     t->units = string_dup(rc->config.units);
     t->classification = string_dup(rc->config.classification);
     t->type = string_dup(rc->config.type);

@@ -742,10 +742,11 @@ int dyncfg_health_prototype_to_conf(BUFFER *wb, RRD_ALERT_PROTOTYPE *ap, const c
 static void dyncfg_health_remove_all_rrdcalc_of_prototype(STRING *alert_name) {
     RRDHOST *host;
     dfe_start_reentrant(rrdhost_root_index, host) {
-        if(!host->health.enabled || !rrdhost_flag_check(host, RRDHOST_FLAG_INITIALIZED_HEALTH))
+        if(!health_host_pin(host_dfe.item, host))
             continue;
 
         rrdcalc_delete_all_of_name(host, alert_name);
+        rrdhost_pin_release(host);
     }
     dfe_done(host);
 }

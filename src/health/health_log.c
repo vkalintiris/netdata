@@ -202,8 +202,6 @@ inline ALARM_ENTRY* health_create_alarm_entry(
     uint32_t alarm_event_id = rc->next_event_id++;
     STRING *name = rc->config.name;
     STRING *chart = rc->rrdset->id;
-    STRING *chart_context = rc->rrdset->context;
-    STRING *chart_name = rc->rrdset->name;
     STRING *class = rc->config.classification;
     STRING *component = rc->config.component;
     STRING *type = rc->config.type;
@@ -221,8 +219,8 @@ inline ALARM_ENTRY* health_create_alarm_entry(
     ALARM_ENTRY *ae = health_alarm_entry_create();
     ae->name = string_dup(name);
     ae->chart = string_dup(chart);
-    ae->chart_context = string_dup(chart_context);
-    ae->chart_name = string_dup(chart_name);
+    ae->chart_context = rrdset_text_dup(rc->rrdset, &rc->rrdset->context);
+    ae->chart_name = rrdset_text_dup(rc->rrdset, &rc->rrdset->name);
 
     uuid_copy(ae->config_hash_id, rc->config.hash_id);
 

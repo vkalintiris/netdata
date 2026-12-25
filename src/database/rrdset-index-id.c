@@ -65,6 +65,7 @@ static void rrdset_insert_callback(const DICTIONARY_ITEM *item __maybe_unused, v
     RRDSET *st = rrdset;
 
     spinlock_init(&st->destroy_lock);
+    spinlock_init(&st->texts_spinlock);
 
     const char *chart_full_id = dictionary_acquired_item_name(item);
 
@@ -220,12 +221,11 @@ static void rrdset_delete_callback(const DICTIONARY_ITEM *item __maybe_unused, v
 // would hand back the very same STRING - the whole update is provably a no-op and can be
 // skipped. A mismatch (including one that only sanitizing would resolve) falls through to
 // the full path, so this is one-directional and cannot skip a real change.
-static inline bool rrdset_metadata_field_update(STRING **field, const char *value) {
+static inline bool rrdset_metadata_field_update(RRDSET *st, STRING **field, const char *value) {
     if(!value || !*value || string_strcmp(*field, value) == 0)
         return false;
 
-    STRING *old = *field;
-    *field = rrd_string_strdupz(value);
+    STRING *old = rrdset_text_replace(st, field, rrd_string_strdupz(value));
     bool changed = (old != *field);
     string_freez(old);
 
@@ -253,22 +253,22 @@ static bool rrdset_conflict_callback(const DICTIONARY_ITEM *item __maybe_unused,
         ctr->react_action |= RRDSET_REACT_UPDATED;
     }
 
-    if(rrdset_metadata_field_update(&st->plugin_name, ctr->plugin))
+    if(rrdset_metadata_field_update(st, &st->plugin_name, ctr->plugin))
         ctr->react_action |= RRDSET_REACT_PLUGIN_UPDATED;
 
-    if(rrdset_metadata_field_update(&st->module_name, ctr->module))
+    if(rrdset_metadata_field_update(st, &st->module_name, ctr->module))
         ctr->react_action |= RRDSET_REACT_MODULE_UPDATED;
 
-    if(rrdset_metadata_field_update(&st->title, ctr->title))
+    if(rrdset_metadata_field_update(st, &st->title, ctr->title))
         ctr->react_action |= RRDSET_REACT_UPDATED;
 
-    if(rrdset_metadata_field_update(&st->units, ctr->units))
+    if(rrdset_metadata_field_update(st, &st->units, ctr->units))
         ctr->react_action |= RRDSET_REACT_UPDATED;
 
-    if(rrdset_metadata_field_update(&st->family, ctr->family))
+    if(rrdset_metadata_field_update(st, &st->family, ctr->family))
         ctr->react_action |= RRDSET_REACT_UPDATED;
 
-    if(rrdset_metadata_field_update(&st->context, ctr->context))
+    if(rrdset_metadata_field_update(st, &st->context, ctr->context))
         ctr->react_action |= RRDSET_REACT_CONTEXT_UPDATED;
 
     if(st->chart_type != ctr->chart_type) {

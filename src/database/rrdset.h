@@ -150,6 +150,7 @@ struct rrdset {
     STRING *context;                                // the template of this data set
     STRING *plugin_name;                            // the name of the plugin that generated this
     STRING *module_name;                            // the name of the plugin module that generated this
+    SPINLOCK texts_spinlock;                        // held to replace one of the texts above, see rrdset_text_dup()
 
     int32_t priority;                               // the sorting priority of this chart
     int32_t update_every;                           // data collection frequency
@@ -296,6 +297,25 @@ struct rrdset {
 #define rrdset_context(st) string2str((st)->context)
 #define rrdset_name(st) string2str((st)->name)
 #define rrdset_id(st) string2str((st)->id)
+
+// The name, family, title, units, context, plugin and module of a chart that is collected can be replaced at any time, and the
+// old text is then freed. A thread that is not the collector of the chart has to take its own reference to them:
+//     STRING *family = rrdset_text_dup(st, &st->family);
+static inline STRING *rrdset_text_dup(RRDSET *st, STRING *const *text) {
+    spinlock_lock(&st->texts_spinlock);
+    STRING *mine = string_dup(*text);
+    spinlock_unlock(&st->texts_spinlock);
+    return mine;
+}
+
+// Returns the old text, which the caller has to free.
+static inline STRING *rrdset_text_replace(RRDSET *st, STRING **text, STRING *new_text) {
+    spinlock_lock(&st->texts_spinlock);
+    STRING *old = *text;
+    *text = new_text;
+    spinlock_unlock(&st->texts_spinlock);
+    return old;
+}
 
 // --------------------------------------------------------------------------------------------------------------------
 
