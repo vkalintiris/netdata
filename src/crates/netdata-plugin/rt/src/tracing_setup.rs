@@ -90,8 +90,8 @@ fn log_level_to_filter(level: &LogLevel) -> &'static str {
 /// own name ("netflow-plugin") or a per-worker one ("otel-plugin/ingestor"),
 /// keeping the processes distinguishable with `journalctl -t`.
 ///
-/// Panics if the journal sink is selected but the journald socket cannot be
-/// reached (`expect` on the layer connection): the plugin aborts at startup.
+/// When the journal sink is selected but the journald socket cannot be reached,
+/// as in a container without it, the stderr sink is used instead.
 pub fn init_tracing_with_identifier(syslog_identifier: &str) {
     let netdata_env = NetdataEnv::from_environment();
 
@@ -112,14 +112,24 @@ pub fn init_tracing_with_identifier(syslog_identifier: &str) {
 
     let registry = tracing_subscriber::registry().with(env_filter);
 
-    match log_method {
-        LogMethod::Journal => {
-            let journald_layer = tracing_journald::layer()
-                .expect("failed to connect to journald")
-                .with_syslog_identifier(syslog_identifier.to_string());
+    let (journald_layer, journald_error) = match log_method {
+        LogMethod::Journal => match tracing_journald::layer() {
+            Ok(layer) => (Some(layer), None),
+            Err(err) => (None, Some(err)),
+        },
+        LogMethod::Stderr | LogMethod::Syslog | LogMethod::None => (None, None),
+    };
+    let log_method = match journald_error {
+        Some(_) => LogMethod::Stderr,
+        None => log_method,
+    };
+
+    match journald_layer {
+        Some(layer) => {
+            let journald_layer = layer.with_syslog_identifier(syslog_identifier.to_string());
             registry.with(journald_layer).init();
         }
-        LogMethod::Stderr | LogMethod::Syslog | LogMethod::None => {
+        None => {
             // Syslog is not implemented and `None` does not disable logging:
             // both fall through to the stderr sink.
             let fmt_layer = tracing_subscriber::fmt::layer()
@@ -130,6 +140,10 @@ pub fn init_tracing_with_identifier(syslog_identifier: &str) {
                 .with_ansi(false);
             registry.with(fmt_layer).init();
         }
+    }
+
+    if let Some(err) = journald_error {
+        tracing::warn!("cannot connect to journald, logging to stderr: {err}");
     }
 
     tracing::info!(
