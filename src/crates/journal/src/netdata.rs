@@ -302,6 +302,23 @@ pub trait NetdataFunctionState {
     }
 
     fn update_file_journal_vs_realtime_delta_usec(&mut self, _path: &Path, _delta_usec: u64) {}
+
+    /// Changes when the set of journal files does, so that a client knows its list of sources is
+    /// old.
+    fn sources_version(&self) -> u64 {
+        0
+    }
+
+    /// Time of the first entry of a boot, over all known files. The files are searched for the
+    /// boots that this does not know.
+    fn boot_first_realtime_usec(&self, _boot_id: &[u8]) -> Option<u64> {
+        None
+    }
+
+    /// False until all journal directories were scanned once; the response then says so.
+    fn is_scan_complete(&self) -> bool {
+        true
+    }
 }
 
 pub struct NetdataFunctionRunOptions<'a> {
@@ -387,33 +404,58 @@ where
         request: &Value,
         mut options: NetdataFunctionRunOptions<'_>,
     ) -> Result<Value> {
-        let request = NetdataRequest::parse(request, &self.config)?;
         let collection = collect_journal_files(directory)?;
+        self.run_request(collection, request, &mut options)
+    }
+
+    /// Runs a request over the given files, whatever directories they are in.
+    pub fn run_files_request_json(
+        &self,
+        files: Vec<PathBuf>,
+        request: &Value,
+        mut options: NetdataFunctionRunOptions<'_>,
+    ) -> Result<Value> {
+        let collection = JournalFileCollection {
+            files,
+            ..JournalFileCollection::default()
+        };
+        self.run_request(collection, request, &mut options)
+    }
+
+    fn run_request(
+        &self,
+        collection: JournalFileCollection,
+        request: &Value,
+        options: &mut NetdataFunctionRunOptions<'_>,
+    ) -> Result<Value> {
+        let request = NetdataRequest::parse(request, &self.config)?;
         let paths = collection.files;
         if request.info {
-            return Ok(self.info_response(request.echo, &paths, &options));
+            return Ok(self.info_response(request.echo, &paths, options));
         }
         let annotation_paths = paths.clone();
 
         let selected =
-            select_journal_files_for_request(paths, &request, self.config.reader_options, &options);
+            select_journal_files_for_request(paths, &request, self.config.reader_options, options);
         if let Some(response) = not_modified_before_scan_response(&request, &selected) {
             return Ok(response);
         }
-        let selected_files = selected.files;
         let deadline = options.timeout.map(|timeout| Instant::now() + timeout);
-        let mut combined = self.explore_files(&selected_files, &request, deadline, &mut options)?;
+        let mut combined = self.explore_files(&selected.files, &request, deadline, options)?;
         combined.skipped_files = combined.skipped_files.saturating_add(collection.skipped);
         combined.file_errors.extend(collection.errors);
+        if let Some(response) = unusable_result_response(&request, &combined) {
+            return Ok(response);
+        }
         // The dashboard also lists the values that no selected entry has.
-        if !combined.cancelled && !request.data_only {
+        if !request.data_only {
             combined.add_zero_count_facet_values_from_files(
                 &request.facets,
                 self.config.reader_options,
             );
             combined.add_zero_count_selected_filter_values(&request);
         }
-        Ok(self.query_response(request, &annotation_paths, combined))
+        Ok(self.query_response(request, &annotation_paths, combined, options))
     }
 
     pub fn run_directory_request_bytes(&self, directory: &Path, request: &[u8]) -> Result<Value> {
@@ -455,11 +497,13 @@ where
             ExplorerSamplingState::for_query(&query, histogram_bucket_count_for_query(&query));
         let started = Instant::now();
         let total_files = files.len();
+        let mut slowest_file = Duration::ZERO;
         for (file_index, file) in files.iter().enumerate() {
             let path = &file.path;
-            if should_stop_before_file(&mut combined, deadline, options) {
+            if should_stop_before_file(&mut combined, deadline, slowest_file, options) {
                 break;
             }
+            let file_started = Instant::now();
             let Some(mut reader) = self.open_file_for_explore(
                 path,
                 &mut combined,
@@ -469,8 +513,6 @@ where
             else {
                 continue;
             };
-            combined.matched_files = combined.matched_files.saturating_add(1);
-            combined.matched_paths.push(path.clone());
             let query = request.file_query(files.len(), reader.header(), &file.order);
             collect_column_fields_for_file(&mut reader, request, path, &mut combined);
             let explored = self.explore_single_file(
@@ -489,6 +531,16 @@ where
             else {
                 continue;
             };
+            combined.matched_files = combined.matched_files.saturating_add(1);
+            combined.matched_paths.push(path.clone());
+            let duration = file_started.elapsed();
+            slowest_file = slowest_file.max(duration);
+            combined.file_reports.push(file_report(
+                file,
+                &result.stats,
+                duration,
+                combined.sampling_enabled,
+            ));
             if finish_explored_file(
                 options,
                 request,
@@ -519,6 +571,7 @@ where
         match FileReader::open_with_options(path, self.config.reader_options) {
             Ok(reader) => Ok(Some(reader)),
             Err(err) => {
+                combined.partial = true;
                 combined.skipped_files = combined.skipped_files.saturating_add(1);
                 combined
                     .file_errors
@@ -583,7 +636,7 @@ where
     ) -> Value {
         json!({
             "_request": echo,
-            "versions": { "netdata_function_api": 1, "sdk": env!("CARGO_PKG_VERSION") },
+            "versions": { "sources": sources_version(options) },
             "v": 3,
             "accepted_params": self.accepted_params_from_fields(&[]),
             "required_params": self.required_source_params(paths, options),
@@ -606,12 +659,11 @@ where
         request: NetdataRequest,
         annotation_paths: &[PathBuf],
         combined: CombinedResult,
+        options: &NetdataFunctionRunOptions<'_>,
     ) -> Value {
-        if combined.cancelled {
-            return netdata_function_error(499, "Request cancelled.");
-        }
-        let artifacts = self.query_response_artifacts(&request, annotation_paths, &combined);
-        let mut response = base_query_response(&request, &combined, &artifacts);
+        let artifacts =
+            self.query_response_artifacts(&request, annotation_paths, &combined, options);
+        let mut response = base_query_response(&request, &combined, &artifacts, options);
         let Some(object) = response.as_object_mut() else {
             return netdata_function_error(500, "Internal Netdata function response error.");
         };
@@ -624,6 +676,7 @@ where
         request: &NetdataRequest,
         annotation_paths: &[PathBuf],
         combined: &CombinedResult,
+        options: &NetdataFunctionRunOptions<'_>,
     ) -> QueryResponseArtifacts {
         let reportable_facet_fields = self.reportable_facet_fields(request, combined);
         let reportable_facet_field_names = string_fields(&reportable_facet_fields);
@@ -641,10 +694,11 @@ where
             combined.histogram.as_ref(),
         );
         let context = DisplayContext {
-            boot_first_realtime: collect_boot_first_realtime(
+            boot_first_realtime: boots_first_realtime(
                 annotation_paths,
                 self.config.reader_options,
-                &boot_ids,
+                boot_ids,
+                options.state.as_deref(),
             ),
             ..DisplayContext::default()
         };
@@ -652,7 +706,14 @@ where
             self.build_data_rows(&context, &columns.order, &combined.rows, request.direction);
         let facets = self.build_facets(&context, &reportable_facet_fields, &combined.facets);
         let histogram = self.query_histogram_artifact(request, combined, &context);
-        let message = query_message(combined.timed_out, &combined.stats);
+        let message = query_message(
+            combined.timed_out,
+            options
+                .state
+                .as_deref()
+                .is_none_or(|state| state.is_scan_complete()),
+            &combined.stats,
+        );
         let items = response_items(request, combined, data.len() as u64);
         QueryResponseArtifacts {
             reportable_facet_field_names,
@@ -1496,28 +1557,13 @@ impl NetdataRequest {
         })
     }
 
-    fn matches_source(&self, path: &Path, metadata: Option<&NetdataJournalFileMetadata>) -> bool {
-        if self.source_type == SOURCE_TYPE_ALL && self.exact_sources.is_empty() {
-            return true;
-        }
-        if self.source_type & SOURCE_TYPE_ALL != 0 {
-            return true;
-        }
-        let file_source_type = metadata
-            .and_then(|metadata| metadata.source_type)
-            .unwrap_or_else(|| journal_file_source_type(path));
-        if file_source_type & self.source_type != 0 {
-            return true;
-        }
-        if self.exact_sources.is_empty() {
-            return false;
-        }
-        let source_name = metadata
-            .and_then(|metadata| metadata.source_name.as_deref().map(str::to_owned))
-            .or_else(|| journal_file_exact_source_name(path));
-        self.exact_sources
-            .iter()
-            .any(|source| source_name.as_deref() == Some(source.as_str()))
+    fn matches_source(&self, source_type: u64, source_name: Option<&str>) -> bool {
+        self.source_type & (SOURCE_TYPE_ALL | source_type) != 0
+            || source_name.is_some_and(|name| {
+                self.exact_sources
+                    .iter()
+                    .any(|pattern| wildcard_matches(pattern, name))
+            })
     }
 
     /// A tail request returns what is newer than its anchor, although it reads backward.
@@ -1798,6 +1844,7 @@ struct CombinedResult {
     matched_paths: Vec<PathBuf>,
     skipped_files: u64,
     file_errors: Vec<String>,
+    file_reports: Vec<Value>,
     partial: bool,
     timed_out: bool,
     cancelled: bool,
@@ -2297,7 +2344,7 @@ fn netdata_function_error(status: u64, message: &str) -> Value {
     })
 }
 
-fn query_message(timed_out: bool, stats: &ExplorerStats) -> Value {
+fn query_message(timed_out: bool, scan_complete: bool, stats: &ExplorerStats) -> Value {
     let total = stats
         .sampling_sampled
         .saturating_add(stats.rows_unsampled)
@@ -2312,6 +2359,13 @@ fn query_message(timed_out: bool, stats: &ExplorerStats) -> Value {
     let mut status = "info";
     if stats.rows_unsampled != 0 || stats.rows_estimated != 0 {
         status = "notice";
+    }
+    if !scan_complete {
+        title.push_str("Journals are still being scanned. ");
+        description.push_str(
+            "LIBRARY SCAN: The journal files are still being scanned, you are probably viewing incomplete data. ",
+        );
+        status = "warning";
     }
     if timed_out {
         title.push_str("Query timed-out, incomplete data. ");
@@ -2424,15 +2478,12 @@ fn base_query_response(
     request: &NetdataRequest,
     combined: &CombinedResult,
     artifacts: &QueryResponseArtifacts,
+    options: &NetdataFunctionRunOptions<'_>,
 ) -> Value {
     json!({
         "_request": &request.echo,
-        "versions": { "netdata_function_api": 1, "sdk": env!("CARGO_PKG_VERSION") },
-        "_journal_files": {
-            "matched": combined.matched_files,
-            "skipped": combined.skipped_files,
-            "errors": &combined.file_errors,
-        },
+        "versions": { "sources": sources_version(options) },
+        "_journal_files": &combined.file_reports,
         "status": 200,
         "partial": combined.partial,
         "type": "table",
@@ -2447,6 +2498,9 @@ fn base_query_response(
         "columns": &artifacts.columns.map,
         "data": &artifacts.data,
         "_stats": {
+            "files_read": combined.matched_files,
+            "files_skipped": combined.skipped_files,
+            "file_errors": &combined.file_errors,
             "sdk_explorer": &combined.stats,
         },
         "expires": unix_now_seconds() + if request.data_only { 3600 } else { 0 },
@@ -2504,7 +2558,6 @@ fn add_sampling_if_needed(object: &mut Map<String, Value>, combined: &CombinedRe
         object.insert(
             "_sampling".to_string(),
             json!({
-                "enabled": true,
                 "sampled": combined.stats.sampling_sampled,
                 "unsampled": combined.stats.sampling_unsampled,
                 "estimated": combined.stats.sampling_estimated,
@@ -2667,9 +2720,73 @@ fn request_cancelled(options: &NetdataFunctionRunOptions<'_>) -> bool {
         .is_some_and(|is_cancelled| is_cancelled())
 }
 
+fn file_report(
+    file: &SelectedJournalFile,
+    stats: &ExplorerStats,
+    duration: Duration,
+    sampling_enabled: bool,
+) -> Value {
+    let per_second = |count: u64| count as f64 / duration.as_secs_f64().max(1e-6);
+    let mut report = json!({
+        "_filename": file.path.display().to_string(),
+        "_source_type": file.source_type,
+        "_source": file.source_name.as_deref().unwrap_or_default(),
+        "_last_modified_ut": file.order.file_last_modified_usec,
+        "_msg_first_ut": file.order.msg_first_realtime_usec,
+        "_msg_last_ut": file.order.msg_last_realtime_usec,
+        "_journal_vs_realtime_delta_ut": file.order.journal_vs_realtime_delta_usec,
+        "duration_ut": duration.as_micros() as u64,
+        "rows_read": stats.rows_examined,
+        "rows_useful": stats
+            .rows_matched
+            .saturating_sub(stats.rows_unsampled + stats.rows_estimated),
+        "rows_per_second": per_second(stats.rows_examined),
+    });
+    if sampling_enabled {
+        report["_sampling"] = json!({
+            "sampled": stats.sampling_sampled,
+            "unsampled": stats.sampling_unsampled,
+            "estimated": stats.sampling_estimated,
+        });
+    }
+    report
+}
+
+fn sources_version(options: &NetdataFunctionRunOptions<'_>) -> u64 {
+    options
+        .state
+        .as_deref()
+        .map_or(0, |state| state.sources_version())
+}
+
+/// The response of a scan that has nothing to show, for a reason that the client must know.
+fn unusable_result_response(request: &NetdataRequest, combined: &CombinedResult) -> Option<Value> {
+    if combined.cancelled {
+        return Some(netdata_function_error(499, "Request cancelled."));
+    }
+    if combined.matched_files == 0 && combined.partial && !combined.timed_out {
+        return Some(netdata_function_error(
+            500,
+            "Failed to open systemd journal file.",
+        ));
+    }
+    if request.if_modified_since_usec != 0
+        && !combined.partial
+        && combined.matched_files != 0
+        && combined.stats.rows_matched == 0
+    {
+        return Some(netdata_function_error(
+            304,
+            "No additional useful data since the previous call.",
+        ));
+    }
+    None
+}
+
 fn should_stop_before_file(
     combined: &mut CombinedResult,
     deadline: Option<Instant>,
+    slowest_file: Duration,
     options: &NetdataFunctionRunOptions<'_>,
 ) -> bool {
     if request_cancelled(options) {
@@ -2677,7 +2794,8 @@ fn should_stop_before_file(
         combined.cancelled = true;
         return true;
     }
-    if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+    // Leave time to build the response: do not start a file that may not finish.
+    if deadline.is_some_and(|deadline| Instant::now() + slowest_file * 3 >= deadline) {
         combined.partial = true;
         combined.timed_out = true;
         return true;
@@ -2711,6 +2829,7 @@ fn record_explore_result(
     match result {
         Ok(result) => Some(result),
         Err(err) => {
+            combined.partial = true;
             combined.skipped_files = combined.skipped_files.saturating_add(1);
             combined
                 .file_errors
@@ -2839,6 +2958,8 @@ fn file_may_overlap_request(header: crate::FileHeader, request: &NetdataRequest)
 #[derive(Debug)]
 struct SelectedJournalFile {
     path: PathBuf,
+    source_type: u64,
+    source_name: Option<String>,
     order: JournalFileOrderInfo,
 }
 
@@ -2857,14 +2978,27 @@ fn select_journal_files_for_request(
     let mut selected = Vec::new();
     for path in paths {
         let metadata = file_metadata(options, &path);
-        if !request.matches_source(&path, metadata.as_ref()) {
+        let source_type = metadata
+            .as_ref()
+            .and_then(|metadata| metadata.source_type)
+            .unwrap_or_else(|| journal_file_source_type(&path));
+        let source_name = metadata
+            .as_ref()
+            .and_then(|metadata| metadata.source_name.clone())
+            .or_else(|| journal_file_exact_source_name(&path));
+        if !request.matches_source(source_type, source_name.as_deref()) {
             continue;
         }
         let order = journal_file_order_info(&path, reader_options, metadata.as_ref());
         if !journal_file_order_may_overlap_request(&order, request) {
             continue;
         }
-        selected.push(SelectedJournalFile { path, order });
+        selected.push(SelectedJournalFile {
+            path,
+            source_type,
+            source_name,
+            order,
+        });
     }
     selected.sort_by(|left, right| {
         compare_journal_file_order(&left.order, &right.order, request.direction)
@@ -2936,6 +3070,30 @@ fn journal_file_order_may_overlap_request(
     }
 
     true
+}
+
+fn boots_first_realtime(
+    paths: &[PathBuf],
+    reader_options: ReaderOptions,
+    mut boot_ids: BTreeSet<Vec<u8>>,
+    state: Option<&dyn NetdataFunctionState>,
+) -> BTreeMap<Vec<u8>, u64> {
+    let mut known = BTreeMap::new();
+    if let Some(state) = state {
+        boot_ids.retain(|boot_id| match state.boot_first_realtime_usec(boot_id) {
+            Some(realtime) => {
+                known.insert(boot_id.clone(), realtime);
+                false
+            }
+            None => true,
+        });
+    }
+    known.extend(collect_boot_first_realtime(
+        paths,
+        reader_options,
+        &boot_ids,
+    ));
+    known
 }
 
 fn collect_boot_first_realtime(
@@ -3330,6 +3488,25 @@ fn parse_source_selection(value: Option<&Value>) -> SourceSelection {
         }
     }
     selection
+}
+
+/// Matches a source name that may have `*` in place of any text, such as `remote-*`.
+fn wildcard_matches(pattern: &str, text: &str) -> bool {
+    let Some((prefix, rest)) = pattern.split_once('*') else {
+        return pattern == text;
+    };
+    let Some(mut text) = text.strip_prefix(prefix) else {
+        return false;
+    };
+    let mut parts: Vec<&str> = rest.split('*').collect();
+    let suffix = parts.pop().unwrap_or_default();
+    for part in parts {
+        let Some(position) = text.find(part) else {
+            return false;
+        };
+        text = &text[position + part.len()..];
+    }
+    text.ends_with(suffix)
 }
 
 fn source_type_for_name(value: &str) -> Option<u64> {
@@ -3810,6 +3987,20 @@ fn journal_file_order_info(
         .and_then(|metadata| metadata.journal_vs_realtime_delta_usec)
         .map(normalize_journal_vs_realtime_delta_usec)
         .unwrap_or(NETDATA_JOURNAL_VS_REALTIME_DELTA_DEFAULT_USEC);
+
+    if let Some((Some(first), Some(last))) = metadata.map(|metadata| {
+        (
+            metadata.msg_first_realtime_usec,
+            metadata.msg_last_realtime_usec,
+        )
+    }) {
+        return JournalFileOrderInfo {
+            msg_first_realtime_usec: first,
+            msg_last_realtime_usec: last,
+            file_last_modified_usec,
+            journal_vs_realtime_delta_usec,
+        };
+    }
 
     let Ok(reader) = FileReader::open_with_options(path, reader_options) else {
         return JournalFileOrderInfo {
@@ -4704,6 +4895,14 @@ mod tests {
         }
     }
 
+    fn matches_path(request: &NetdataRequest, path: impl AsRef<Path>) -> bool {
+        let path = path.as_ref();
+        request.matches_source(
+            journal_file_source_type(path),
+            journal_file_exact_source_name(path).as_deref(),
+        )
+    }
+
     fn test_uuid(seed: u8) -> uuid::Uuid {
         uuid::Uuid::from_bytes([seed; 16])
     }
@@ -5259,7 +5458,7 @@ mod tests {
             .expect("run function");
 
         assert_eq!(response["status"], 200);
-        assert_eq!(response["_journal_files"]["matched"], 1);
+        assert_eq!(response["_stats"]["files_read"], 1);
         assert_eq!(reports, vec![(1, 1)]);
     }
 
@@ -5856,7 +6055,7 @@ mod tests {
     }
 
     #[test]
-    fn netdata_function_tail_anchor_with_newer_filtered_out_rows_returns_empty_200() {
+    fn netdata_function_tail_with_only_filtered_out_new_rows_is_not_modified() {
         let dir = TempDir::new().expect("tempdir");
         let start_realtime_usec = 1_700_000_000_000_000;
         write_stepped_netdata_test_journal(
@@ -5888,11 +6087,7 @@ mod tests {
             )
             .expect("run function");
 
-        assert_eq!(response["status"], 200);
-        assert_eq!(
-            response_column_strings(&response, "MESSAGE"),
-            Vec::<String>::new()
-        );
+        assert_eq!(response["status"], 304);
     }
 
     #[test]
@@ -6495,10 +6690,13 @@ mod tests {
                 .pointer("/selections/__logs_sources/0")
                 .is_some_and(Value::is_null)
         );
-        assert!(request.matches_source(Path::new("/var/log/journal/machine/system.journal"), None));
-        assert!(!request.matches_source(
-            Path::new("/var/log/journal/machine/user-1000.journal"),
-            None
+        assert!(matches_path(
+            &request,
+            "/var/log/journal/machine/system.journal"
+        ));
+        assert!(!matches_path(
+            &request,
+            "/var/log/journal/machine/user-1000.journal"
         ));
     }
 
@@ -6519,7 +6717,7 @@ mod tests {
             &config,
         )
         .expect("parse source-filtered request");
-        assert!(!request.matches_source(&path, None));
+        assert!(!matches_path(&request, &path));
 
         let mut state = TestNetdataState::default();
         state.metadata.insert(
@@ -6939,5 +7137,101 @@ mod tests {
         let mut request = window;
         request["facets"] = json!(["CONTAINER_NAME", "PRIORITY"]);
         assert_eq!(ids(request), ["CONTAINER_NAME", "PRIORITY"]);
+    }
+
+    fn run_files(files: &[PathBuf], request: Value, state: Option<&mut TestNetdataState>) -> Value {
+        let mut options = NetdataFunctionRunOptions::from_timeout_seconds(0);
+        options.state = state.map(|state| state as &mut dyn NetdataFunctionState);
+        NetdataJournalFunction::systemd_journal_plugin_compatible()
+            .run_files_request_json(files.to_vec(), &request, options)
+            .expect("run function")
+    }
+
+    #[test]
+    fn files_of_several_directories_are_one_result() {
+        let (first, second) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+        write_named_netdata_test_journal(first.path(), "a.journal", 2, PAGING_START_USEC);
+        write_named_netdata_test_journal(second.path(), "b.journal", 3, PAGING_START_USEC + 10);
+        let files = [
+            first.path().join("a.journal"),
+            second.path().join("b.journal"),
+        ];
+        let response = run_files(
+            &files,
+            json!({"after": 1_700_000_000, "before": 1_800_000_000}),
+            None,
+        );
+        assert_eq!(response["status"], 200);
+        assert_eq!(response["partial"], false);
+        assert_eq!(response["items"]["matched"], 5);
+        let names: Vec<_> = response["_journal_files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| (file["_filename"].clone(), file["rows_useful"].clone()))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                (json!(files[1].display().to_string()), json!(3)),
+                (json!(files[0].display().to_string()), json!(2)),
+            ]
+        );
+    }
+
+    #[test]
+    fn unreadable_files_make_the_result_partial_and_fail_it_when_none_is_left() {
+        let directory = TempDir::new().unwrap();
+        write_named_netdata_test_journal(directory.path(), "good.journal", 2, PAGING_START_USEC);
+        let (good, bad) = (
+            directory.path().join("good.journal"),
+            directory.path().join("bad.journal"),
+        );
+        std::fs::write(&bad, b"not a journal").unwrap();
+        let request = json!({"after": 1_700_000_000, "before": 1_900_000_000});
+
+        let response = run_files(&[good, bad.clone()], request.clone(), None);
+        assert_eq!(response["status"], 200);
+        assert_eq!(response["partial"], true);
+        assert_eq!(response["items"]["matched"], 2);
+
+        let response = run_files(&[bad], request.clone(), None);
+        assert_eq!(response["status"], 500);
+
+        let response = run_files(&[], request, None);
+        assert_eq!(response["status"], 200);
+        assert_eq!(response["data"], json!([]));
+    }
+
+    #[test]
+    fn sources_are_selected_by_name_or_wildcard() {
+        for (pattern, name, want) in [
+            ("remote-a", "remote-a", true),
+            ("remote-a", "remote-ab", false),
+            ("remote-*", "remote-ab", true),
+            ("*-ab", "remote-ab", true),
+            ("r*te*b", "remote-ab", true),
+            ("r*x*b", "remote-ab", false),
+            ("*", "", true),
+            ("ab*b", "ab", false),
+        ] {
+            assert_eq!(wildcard_matches(pattern, name), want, "{pattern} {name}");
+        }
+    }
+
+    #[test]
+    fn known_file_times_are_used_without_opening_the_file() {
+        let missing = Path::new("/nonexistent/system.journal");
+        let metadata = NetdataJournalFileMetadata {
+            file_last_modified_usec: Some(30),
+            msg_first_realtime_usec: Some(10),
+            msg_last_realtime_usec: Some(20),
+            ..NetdataJournalFileMetadata::default()
+        };
+        let info = journal_file_order_info(missing, ReaderOptions::snapshot(), Some(&metadata));
+        assert_eq!(
+            (info.msg_first_realtime_usec, info.msg_last_realtime_usec),
+            (10, 20)
+        );
     }
 }
