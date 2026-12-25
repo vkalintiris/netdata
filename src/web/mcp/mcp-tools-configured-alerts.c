@@ -53,6 +53,7 @@ MCP_RETURN_CODE mcp_tool_list_configured_alerts_execute(MCP_CLIENT *mcpc, struct
         dfe_start_read(health_globals.prototypes.dict, ap) {
             // Only use the first rule for each prototype
             if (ap) {
+                rw_spinlock_read_lock(&ap->_internal.rw_spinlock); // a saved alert frees the texts of the old one
                 buffer_json_add_array_item_array(t); // Start row
                 {
                     // name
@@ -83,6 +84,7 @@ MCP_RETURN_CODE mcp_tool_list_configured_alerts_execute(MCP_CLIENT *mcpc, struct
                     buffer_json_add_array_item_string(t, string2str(ap->config.recipient));
                 }
                 buffer_json_array_close(t); // End row
+                rw_spinlock_read_unlock(&ap->_internal.rw_spinlock);
                 
                 count++;
             }

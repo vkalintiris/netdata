@@ -866,7 +866,9 @@ static int dyncfg_health_prototype_job_action(BUFFER *result, DYNCFG_CMDS cmd, B
             break;
 
         case DYNCFG_CMD_GET:
+            rw_spinlock_read_lock(&ap->_internal.rw_spinlock);
             health_prototype_to_json(result, ap, false);
+            rw_spinlock_read_unlock(&ap->_internal.rw_spinlock);
             code = HTTP_RESP_OK;
             break;
 
@@ -1026,21 +1028,28 @@ static void health_dyncfg_register_prototype(RRD_ALERT_PROTOTYPE *ap) {
 //    if(string_strcmp(ap->config.name, "ram_available") == 0)
 //        trace = true;
 
+    // not under the lock while it is added: that can call us back to switch the alert off
+    rw_spinlock_read_lock(&ap->_internal.rw_spinlock);
+    STRING *source = string_dup(ap->config.source);
+    DYNCFG_SOURCE_TYPE source_type = ap->config.source_type;
+    rw_spinlock_read_unlock(&ap->_internal.rw_spinlock);
+
     dyncfg_add(&(struct dyncfg_add_inline_spec) {
         .host = localhost,
         .id = key,
         .path = "/health/alerts/prototypes",
         .status = ap->_internal.enabled ? DYNCFG_STATUS_ACCEPTED : DYNCFG_STATUS_DISABLED,
         .type = DYNCFG_TYPE_JOB,
-        .source_type = ap->config.source_type,
-        .source = string2str(ap->config.source),
+        .source_type = source_type,
+        .source = string2str(source),
         .cmds = DYNCFG_CMD_SCHEMA | DYNCFG_CMD_GET | DYNCFG_CMD_ENABLE | DYNCFG_CMD_DISABLE |
                 DYNCFG_CMD_UPDATE | DYNCFG_CMD_USERCONFIG |
-                (ap->config.source_type == DYNCFG_SOURCE_TYPE_DYNCFG /* && !ap->_internal.is_on_disk */ ? DYNCFG_CMD_REMOVE : 0),
+                (source_type == DYNCFG_SOURCE_TYPE_DYNCFG /* && !ap->_internal.is_on_disk */ ? DYNCFG_CMD_REMOVE : 0),
         .view_access = HTTP_ACCESS_NONE,
         .edit_access = HTTP_ACCESS_NONE,
         .cb = dyncfg_health_cb,
     });
+    string_freez(source);
 
 #ifdef NETDATA_TEST_HEALTH_PROTOTYPES_JSON_AND_PARSING
     {

@@ -263,11 +263,16 @@ bool health_prototype_conflict_cb(const DICTIONARY_ITEM *item __maybe_unused, vo
         // alerts with the same name replace the existing one
         rw_spinlock_init(&nap->_internal.rw_spinlock);
 
-        rw_spinlock_write_lock(&nap->_internal.rw_spinlock);
+        // The locks stay where they are: another thread may be trying to take that of ap, and what it has counted in
+        // it so far would stay in nap for ever.
         rw_spinlock_write_lock(&ap->_internal.rw_spinlock);
-        SWAP(*ap, *nap);
+        SWAP(ap->match, nap->match);
+        SWAP(ap->config, nap->config);
+        SWAP(ap->_internal.enabled, nap->_internal.enabled);
+        SWAP(ap->_internal.is_on_disk, nap->_internal.is_on_disk);
+        SWAP(ap->_internal.prev, nap->_internal.prev);
+        SWAP(ap->_internal.next, nap->_internal.next);
         rw_spinlock_write_unlock(&ap->_internal.rw_spinlock);
-        rw_spinlock_write_unlock(&nap->_internal.rw_spinlock);
     }
 
     health_prototype_cleanup(nap);
@@ -781,7 +786,9 @@ void health_apply_prototypes_to_all_hosts(void) {
 void health_prototype_metadata_foreach(void *data, prototype_metadata_cb_t cb) {
     RRD_ALERT_PROTOTYPE *ap;
     dfe_start_read(health_globals.prototypes.dict, ap) {
+        rw_spinlock_read_lock(&ap->_internal.rw_spinlock);
         cb(data, ap->config.type, ap->config.component, ap->config.classification, ap->config.recipient);
+        rw_spinlock_read_unlock(&ap->_internal.rw_spinlock);
     }
     dfe_done(ap);
 }
