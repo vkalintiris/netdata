@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The database query of an alert: `lookup: GROUP(CONDITION) AFTER OPTIONS... of DIMENSIONS`.
+//! What the database query of an alert is, but for its time: `lookup: GROUP(CONDITION) AFTER OPTIONS... of DIMENSIONS`.
 
 use super::file::Problems;
-use crate::text::{split_word, trim};
-use crate::{duration, number};
+use super::words::{split_word, trim};
+use super::{Definition, duration};
+use crate::number;
 
 #[derive(Debug, Clone)]
 pub struct Lookup {
-    /// Seconds, relative to `before`. 0 means that there is no query.
-    pub after: i32,
-    pub before: i32,
     pub group: TimeGroup,
     pub comparison: Comparison,
     /// Not a number if the group needs none, or if the condition compares with something else.
@@ -25,8 +23,6 @@ pub struct Lookup {
 impl Default for Lookup {
     fn default() -> Self {
         Self {
-            after: 0,
-            before: 0,
             group: TimeGroup::default(),
             comparison: Comparison::Equal,
             operand: 0.0,
@@ -288,20 +284,16 @@ fn condition(text: &[u8]) -> Option<Condition> {
     Some((comparison, operand))
 }
 
-/// Reads the line into `lookup` and `every`, which the line sets too. If it has an error, what is read before it stays, as
+/// Reads the line, which also says how often to evaluate. If it has an error, what is read before it stays, as
 /// in C; `false` tells so.
-pub(super) fn read(
-    line: &[u8],
-    lookup: &mut Lookup,
-    every: &mut i32,
-    problems: &mut Problems<'_>,
-) -> bool {
+pub(super) fn read(line: &[u8], definition: &mut Definition, problems: &mut Problems<'_>) -> bool {
+    let Definition { rule, lookup, .. } = definition;
     *lookup = Lookup {
         group: lookup.group,
         operand: f64::NAN,
         ..Lookup::default()
     };
-    *every = 0;
+    (rule.after, rule.before, rule.every) = (0, 0, 0);
 
     let name = line.iter().position(|c| matches!(c, b' ' | b'('));
     let (name, rest) = line.split_at(name.unwrap_or(line.len()));
@@ -353,8 +345,8 @@ pub(super) fn read(
         problems.here(&[b": invalid duration '", after, b"' after group method"]);
         return false;
     };
-    lookup.after = seconds;
-    *every = seconds.checked_abs().unwrap_or(0);
+    rule.after = seconds;
+    rule.every = seconds.checked_abs().unwrap_or(0);
 
     while !rest.is_empty() {
         let word;
@@ -365,8 +357,8 @@ pub(super) fn read(
             let value;
             (value, rest) = split_word(rest);
             match duration::seconds(value).filter(|seconds| is_at || *seconds >= 0) {
-                Some(seconds) if is_at => lookup.before = seconds,
-                Some(seconds) => *every = seconds,
+                Some(seconds) if is_at => rule.before = seconds,
+                Some(seconds) => rule.every = seconds,
                 None => {
                     problems.here(&[
                         b": invalid duration '",

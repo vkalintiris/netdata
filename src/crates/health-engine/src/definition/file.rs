@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Alert files: lines of `key: value`, where `alarm` and `template` start a rule.
 
-use super::{Delay, Repeat, Rule, lookup};
+use super::words::{alert_name, single_spaced, trim, words};
+use super::{Definition, duration, float, lookup};
 use crate::expression::Expression;
-use crate::text::{alert_name, is_space, single_spaced, trim, words};
-use crate::{duration, number};
+use crate::number;
+use crate::rule::{Delay, Repeat, Rule};
+use crate::text::is_space;
 
 /// The buffer of C for a line. A longer line is read in pieces, as if they were lines.
 const LINE_SIZE: usize = 4096;
@@ -12,16 +14,16 @@ const LINE_SIZE: usize = 4096;
 /// What a file holds.
 #[derive(Debug, Default)]
 pub struct Contents {
-    pub rules: Vec<Rule>,
+    pub definitions: Vec<Definition>,
     /// Messages for the log.
     pub problems: Vec<Vec<u8>>,
 }
 
-/// Reads the text of an alert file. Rules that [`Rule::validate`] refuses are returned too. `name` is for the messages.
+/// Reads the text of an alert file. Those that [`Definition::validate`] refuses are returned too. `name` is for the messages.
 /// `repeat` is for rules that do not say how often to repeat.
 pub fn read_file(text: &[u8], name: &[u8], repeat: Repeat) -> Contents {
     let mut reader = Reader {
-        rules: Vec::new(),
+        definitions: Vec::new(),
         green: f64::NAN,
         red: f64::NAN,
         repeat,
@@ -59,7 +61,7 @@ pub fn read_file(text: &[u8], name: &[u8], repeat: Repeat) -> Contents {
 
     reader.finish_rule();
     Contents {
-        rules: reader.rules,
+        definitions: reader.definitions,
         problems: reader.problems.texts,
     }
 }
@@ -119,7 +121,7 @@ impl<'a> Problems<'a> {
 }
 
 struct Reader<'a> {
-    rules: Vec<Rule>,
+    definitions: Vec<Definition>,
     green: f64,
     red: f64,
     repeat: Repeat,
@@ -152,7 +154,7 @@ impl Reader<'_> {
         }
 
         let problems = &mut self.problems;
-        let Some(rule) = self.rules.last_mut() else {
+        let Some(definition) = self.definitions.last_mut() else {
             problems.here(&[
                 b" has unknown key '",
                 key,
@@ -172,14 +174,15 @@ impl Reader<'_> {
             }
         }
 
+        let rule = &mut definition.rule;
         match &*lower {
             b"on" => set(&mut rule.on, value, &rule.name, key, problems),
-            b"class" => set(&mut rule.class, value, &rule.name, key, problems),
-            b"component" => set(&mut rule.component, value, &rule.name, key, problems),
-            b"type" => set(&mut rule.kind, value, &rule.name, key, problems),
-            b"exec" => set(&mut rule.exec, value, &rule.name, key, problems),
-            b"to" => set(&mut rule.recipient, value, &rule.name, key, problems),
-            b"units" => set(&mut rule.units, value, &rule.name, key, problems),
+            b"class" => set(&mut definition.class, value, &rule.name, key, problems),
+            b"component" => set(&mut definition.component, value, &rule.name, key, problems),
+            b"type" => set(&mut definition.kind, value, &rule.name, key, problems),
+            b"exec" => set(&mut definition.exec, value, &rule.name, key, problems),
+            b"to" => set(&mut definition.recipient, value, &rule.name, key, problems),
+            b"units" => set(&mut definition.units, value, &rule.name, key, problems),
             b"summary" => set(&mut rule.summary, value, &rule.name, key, problems),
             b"info" => set(&mut rule.info, value, &rule.name, key, problems),
             b"os" => labels(rule, "_os", &value, key, problems),
@@ -189,8 +192,8 @@ impl Reader<'_> {
             b"module" => labels(rule, "_collect_module", &value, key, problems),
             b"chart labels" => labels(rule, "", &value, key, problems),
             b"lookup" => {
-                if !lookup::read(&value, &mut rule.lookup, &mut rule.every, problems) {
-                    rule.enabled = false;
+                if !lookup::read(&value, definition, problems) {
+                    definition.rule.enabled = false;
                 }
             }
             b"every" => match duration::seconds(&value) {
@@ -214,7 +217,7 @@ impl Reader<'_> {
             b"options" => options(&value, &mut rule.no_clear_notification, problems),
             b"repeat" => {
                 repeat(&value, &mut rule.repeat, problems);
-                rule.custom_repeat = true;
+                definition.custom_repeat = true;
             }
             _ if matches!(key, b"families" | b"charts") => {}
             _ => problems.here(&[
@@ -240,21 +243,25 @@ impl Reader<'_> {
         }
         self.green = f64::NAN;
         self.red = f64::NAN;
-        self.rules.push(Rule {
-            name,
+        self.definitions.push(Definition {
+            rule: Rule {
+                name,
+                enabled: true,
+                template,
+                repeat: self.repeat,
+                ..Rule::default()
+            },
             line: self.problems.line,
-            enabled: true,
-            template,
-            repeat: self.repeat,
-            ..Rule::default()
+            ..Definition::default()
         });
     }
 
     fn finish_rule(&mut self) {
-        let Some(rule) = self.rules.last_mut() else {
+        let Some(definition) = self.definitions.last_mut() else {
             return;
         };
-        rule.lookup.finish();
+        definition.lookup.finish();
+        let rule = &mut definition.rule;
         for (name, number) in [("green", self.green), ("red", self.red)] {
             if number.is_nan() {
                 continue;
@@ -393,7 +400,7 @@ fn delay(value: &[u8], delay: &mut Delay, problems: &mut Problems<'_>) {
             b"down" => &mut down,
             b"max" => &mut max,
             b"multiplier" => {
-                multiplier = Some(number::read_float(value)).filter(|m| m.is_finite() && *m > 0.0);
+                multiplier = Some(float::read(value)).filter(|m| m.is_finite() && *m > 0.0);
                 if multiplier.is_none() {
                     invalid_value(value, word, problems);
                 }

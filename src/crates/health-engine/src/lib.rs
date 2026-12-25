@@ -2,10 +2,14 @@
 //! The alert engine of Netdata, without the Agent: it gives the same answers as the C engine in `src/health`.
 //!
 //! Text is bytes: alert files may hold any, and the identity of an alert is a hash over them.
+//!
+//! With the feature `fixtures` there is also what only the tests use: reading alert files, which the Agent still does in C, and
+//! the comparison with a trace of the C engine.
 
 #[cfg(any(test, feature = "fixtures"))]
 pub mod check;
-mod duration;
+#[cfg(any(test, feature = "fixtures"))]
+pub mod definition;
 pub mod engine;
 pub mod expression;
 mod number;

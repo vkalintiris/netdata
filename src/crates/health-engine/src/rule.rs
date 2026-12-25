@@ -1,12 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The definition of an alert, as an alert file gives it.
-
-mod file;
-mod json;
-mod lookup;
-
-pub use file::{Contents, read_file};
-pub use lookup::{Comparison, DataSource, DimensionGroup, Lookup, Options, TimeGroup};
+//! The rule of an alert, as the engine uses it.
 
 use crate::expression::Expression;
 
@@ -14,8 +7,6 @@ use crate::expression::Expression;
 #[derive(Debug, Clone, Default)]
 pub struct Rule {
     pub name: Vec<u8>,
-    /// Where the rule starts in its file.
-    pub line: usize,
     /// A rule may be read and never used, for example because an expression does not parse.
     pub enabled: bool,
     /// `on` is the context of charts, not one chart.
@@ -26,12 +17,10 @@ pub struct Rule {
 
     pub summary: Vec<u8>,
     pub info: Vec<u8>,
-    pub kind: Vec<u8>,
-    pub component: Vec<u8>,
-    pub class: Vec<u8>,
-    pub units: Vec<u8>,
 
-    pub lookup: Lookup,
+    /// The database query covers this many seconds, relative to `before`. 0 means that there is no query.
+    pub after: i32,
+    pub before: i32,
     pub calculation: Option<Expression>,
     pub warning: Option<Expression>,
     pub critical: Option<Expression>,
@@ -39,12 +28,8 @@ pub struct Rule {
     pub every: i32,
 
     pub no_clear_notification: bool,
-    pub exec: Vec<u8>,
-    pub recipient: Vec<u8>,
     pub delay: Delay,
     pub repeat: Repeat,
-    /// The rule has a `repeat` line: a number that it leaves out is that of `netdata.conf`, also in its identity.
-    pub custom_repeat: bool,
 }
 
 /// How long a notification waits, in seconds.
@@ -84,29 +69,4 @@ impl Delay {
 pub struct Repeat {
     pub warning: u32,
     pub critical: u32,
-}
-
-impl Rule {
-    /// Why the rule cannot be used, if so.
-    pub fn validate(&self) -> Result<(), &'static str> {
-        if self.on.is_empty() {
-            Err(if self.template {
-                "missing match 'on' parameter for context"
-            } else {
-                "missing match 'on' parameter for instance"
-            })
-        } else if self.every <= 0 {
-            Err("missing update frequency")
-        } else if self.lookup.after == 0
-            && self.calculation.is_none()
-            && self.warning.is_none()
-            && self.critical.is_none()
-        {
-            Err("no db lookup, calculation and warning/critical conditions")
-        } else if !self.delay.multiplier.is_finite() {
-            Err("non-finite delay multiplier")
-        } else {
-            Ok(())
-        }
-    }
 }

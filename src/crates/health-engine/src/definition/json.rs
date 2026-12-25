@@ -3,23 +3,23 @@
 
 use twox_hash::XxHash3_128;
 
-use super::Rule;
+use super::Definition;
 use crate::expression::Expression;
 use crate::number;
 
-impl Rule {
+impl Definition {
     /// What the identity is computed from.
     pub fn json(&self) -> Vec<u8> {
         let mut json = Json::default();
         json.begin(b'{');
         json.integer("format_version", 1);
-        json.text("name", &self.name);
+        json.text("name", &self.rule.name);
         json.open("rules", b'[');
         json.begin(b'{');
-        json.boolean("enabled", self.enabled);
+        json.boolean("enabled", self.rule.enabled);
         json.text(
             "type",
-            if self.template {
+            if self.rule.template {
                 "template"
             } else {
                 "instance"
@@ -28,19 +28,19 @@ impl Rule {
 
         json.open("config", b'{');
         json.open("match", b'{');
-        json.text("on", &self.on);
-        json.text("host_labels", pattern(&self.host_labels));
-        json.text("instance_labels", pattern(&self.chart_labels));
+        json.text("on", &self.rule.on);
+        json.text("host_labels", pattern(&self.rule.host_labels));
+        json.text("instance_labels", pattern(&self.rule.chart_labels));
         json.close(b'}');
-        json.text("summary", &self.summary);
-        json.text("info", &self.info);
+        json.text("summary", &self.rule.summary);
+        json.text("info", &self.rule.info);
         json.text("type", &self.kind);
         json.text("component", &self.component);
         json.text("classification", &self.class);
         self.value(&mut json);
         json.open("conditions", b'{');
-        json.text("warning_condition", source(&self.warning));
-        json.text("critical_condition", source(&self.critical));
+        json.text("warning_condition", source(&self.rule.warning));
+        json.text("critical_condition", source(&self.rule.critical));
         json.close(b'}');
         self.action(&mut json);
         json.close(b'}');
@@ -54,8 +54,8 @@ impl Rule {
     fn value(&self, json: &mut Json) {
         json.open("value", b'{');
         json.open("database_lookup", b'{');
-        json.integer("after", self.lookup.after.into());
-        json.integer("before", self.lookup.before.into());
+        json.integer("after", self.rule.after.into());
+        json.integer("before", self.rule.before.into());
         json.text("time_group", self.lookup.group.name());
         json.text("time_group_condition", self.lookup.comparison.name());
         json.number("time_group_value", self.lookup.operand);
@@ -67,9 +67,9 @@ impl Rule {
         json.texts("options", self.lookup.options.names());
         json.text("dimensions", &self.lookup.dimensions);
         json.close(b'}');
-        json.text("calculation", source(&self.calculation));
+        json.text("calculation", source(&self.rule.calculation));
         json.text("units", &self.units);
-        json.integer("update_every", self.every.into());
+        json.integer("update_every", self.rule.every.into());
         json.close(b'}');
     }
 
@@ -77,20 +77,21 @@ impl Rule {
         json.open("action", b'{');
         json.texts(
             "options",
-            self.no_clear_notification
+            self.rule
+                .no_clear_notification
                 .then_some("no-clear-notification")
                 .into_iter(),
         );
         json.text("execute", &self.exec);
         json.text("recipient", &self.recipient);
         json.open("delay", b'{');
-        json.integer("up", self.delay.up.into());
-        json.integer("down", self.delay.down.into());
-        json.integer("max", self.delay.max.into());
-        json.number("multiplier", self.delay.multiplier.into());
+        json.integer("up", self.rule.delay.up.into());
+        json.integer("down", self.rule.delay.down.into());
+        json.integer("max", self.rule.delay.max.into());
+        json.number("multiplier", self.rule.delay.multiplier.into());
         json.close(b'}');
         json.open("repeat", b'{');
-        let repeat = self.repeat;
+        let repeat = self.rule.repeat;
         let seconds = |seconds: u32| {
             if self.custom_repeat {
                 seconds.into()

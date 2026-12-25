@@ -7,15 +7,14 @@ use std::sync::Arc;
 use serde_json::{Map, Value, json};
 
 use super::{Report, bytes, double, number, same, text, uuid};
+use crate::definition::{Definition, alert_name};
 use crate::engine::{
     Alert, Answer, Chart, ChartId, Collection, Engine, Event, Handle, Made, Message, Node, Outbox,
     Part, Reading, Resolved, Rules, Shared, Status, Unsent,
 };
 use crate::expression::Error;
 use crate::pattern::{Label, Pattern};
-use crate::rule::Rule;
 use crate::silencers::{Selector, Silence, Silencers};
-use crate::text::alert_name;
 
 /// Flags of an entry, as `HEALTH_ENTRY_FLAGS` in C.
 const PROCESSED: u64 = 1;
@@ -41,11 +40,11 @@ pub(super) struct Replay {
     engine: Engine,
     node: Recorded,
     /// Read from the files since they were last used.
-    rules: Vec<Rule>,
+    definitions: Vec<Definition>,
     /// Those of `used` that the alerts are made from.
     in_use: Rules,
     /// All rules in use, and the names of the alerts that a user switched off.
-    used: Vec<Rule>,
+    used: Vec<Definition>,
     switched_off: BTreeSet<Vec<u8>>,
     /// C has begun with the node.
     is_running: bool,
@@ -71,6 +70,8 @@ struct Recorded {
     variables: HashMap<Vec<u8>, f64>,
     /// By their kind, with their lines.
     records: HashMap<&'static str, VecDeque<(usize, Value)>>,
+    /// By the identity of a rule: `exec` and `to`.
+    scripts: HashMap<[u8; 16], [Vec<u8>; 2]>,
     /// By the number of the entry: what its message says of the rule and the chart.
     entries: HashMap<u32, Texts>,
     report: Report,
@@ -113,10 +114,11 @@ impl Replay {
                 contexts: HashMap::new(),
                 variables: HashMap::new(),
                 records: HashMap::new(),
+                scripts: HashMap::new(),
                 entries: HashMap::new(),
                 report: Report::default(),
             },
-            rules: Vec::new(),
+            definitions: Vec::new(),
             in_use: Rules::default(),
             used: Vec::new(),
             switched_off: BTreeSet::new(),
@@ -128,9 +130,9 @@ impl Replay {
         }
     }
 
-    pub(super) fn add_rules(&mut self, rules: &[Rule]) {
-        let valid = rules.iter().filter(|rule| rule.validate().is_ok());
-        self.rules.extend(valid.cloned());
+    pub(super) fn add_definitions(&mut self, definitions: &[Definition]) {
+        let valid = definitions.iter().filter(|rule| rule.validate().is_ok());
+        self.definitions.extend(valid.cloned());
     }
 
     pub(super) fn into_report(self) -> Report {
@@ -207,15 +209,12 @@ impl Replay {
 
     fn rules_in_use(&self) -> Rules {
         let enabled = member(&self.node.settings, "enabled_alarms");
-        let mut rules = self.used.clone();
-        for rule in &mut rules {
+        let rules = self.used.iter().map(|definition| {
+            let mut rule = definition.rule.clone();
             rule.enabled &= !self.switched_off.contains(&rule.name);
-        }
-        let with_hash = |rule: Rule| {
-            let hash = rule.hash();
-            (rule, hash)
-        };
-        Rules::new(rules.into_iter().map(with_hash), &Pattern::new(&enabled))
+            (rule, definition.hash())
+        });
+        Rules::new(rules, &Pattern::new(&enabled))
     }
 
     /// A user switched an alert on or off.
@@ -238,7 +237,11 @@ impl Replay {
     }
 
     fn use_rules(&mut self, line: usize) {
-        self.used = std::mem::take(&mut self.rules);
+        self.used = std::mem::take(&mut self.definitions);
+        for definition in &self.used {
+            let script = [&definition.exec, &definition.recipient].map(Clone::clone);
+            self.node.scripts.insert(definition.hash(), script);
+        }
         // in an Agent, DynCfg then switches off again what the user switched off
         self.switched_off.clear();
         self.in_use = self.rules_in_use();
@@ -556,8 +559,8 @@ impl Node for Recorded {
             "a": event.alert,
             "event": event.number,
             "when": event.time,
-            "from": event.old_status.name(),
-            "to": event.status.name(),
+            "from": status_name(event.old_status),
+            "to": status_name(event.status),
             "old": double(event.old_value),
             "new": double(event.value),
             "delay": event.delay,
@@ -575,9 +578,10 @@ impl Node for Recorded {
         let entry = c.map_or(u32::MAX, |c| integer(&c, "e") as u32);
 
         let has_summary = self.settings["use_summary"] == 1 && !event.summary.is_empty();
+        let [exec, recipient] = &self.scripts[&event.hash];
         let texts = Texts {
-            exec: self.setting(&event.rule.exec, "exec"),
-            recipient: self.setting(&event.rule.recipient, "recipient"),
+            exec: self.setting(exec, "exec"),
+            recipient: self.setting(recipient, "recipient"),
             summary: text(if has_summary {
                 event.summary
             } else {
@@ -668,8 +672,8 @@ impl Outbox for Recorded {
 /// As in the record `state`.
 fn state(alert: &Alert) -> Value {
     json!({
-        "status": alert.status.name(),
-        "old_status": alert.old_status.name(),
+        "status": status_name(alert.status),
+        "old_status": status_name(alert.old_status),
         "value": double(alert.value),
         "old_value": double(alert.old_value),
         "change_value": double(alert.changed_value),
@@ -700,8 +704,19 @@ fn status_of(name: &str) -> Status {
         Status::Critical,
     ];
     all.into_iter()
-        .find(|status| status.name() == name)
+        .find(|status| status_name(*status) == name)
         .expect("a status")
+}
+
+fn status_name(status: Status) -> &'static str {
+    match status {
+        Status::Removed => "REMOVED",
+        Status::Undefined => "UNDEFINED",
+        Status::Uninitialized => "UNINITIALIZED",
+        Status::Clear => "CLEAR",
+        Status::Warning => "WARNING",
+        Status::Critical => "CRITICAL",
+    }
 }
 
 /// 0 if there is none.

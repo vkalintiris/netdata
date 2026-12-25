@@ -38,7 +38,7 @@ struct Parser {
     pieces: Vec<Piece>,
 }
 
-pub(super) fn parse(text: &[u8]) -> Result<Expression, SyntaxError> {
+pub(super) fn parse(text: &[u8]) -> Result<(Expression, Vec<u8>), SyntaxError> {
     let mut parser = Parser::default();
     let mut last = 0;
     let mut at = 0;
@@ -69,11 +69,11 @@ pub(super) fn parse(text: &[u8]) -> Result<Expression, SyntaxError> {
         printed.resize(printed.len() + piece.parentheses, b'(');
         printed.extend_from_slice(&piece.text);
     }
-    Ok(Expression {
+    let expression = Expression {
         code: parser.code,
         source: text.to_vec(),
-        printed,
-    })
+    };
+    Ok((expression, printed))
 }
 
 /// `and` and `or` bind equally.

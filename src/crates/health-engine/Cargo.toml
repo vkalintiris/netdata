@@ -11,15 +11,16 @@ autobins = false
 workspace = true
 
 [features]
-fixtures = ["dep:serde_json"]
+fixtures = ["dep:serde_json", "dep:twox-hash"]
 
 [dependencies]
 # The traces hold doubles with all their digits: they must be read to the last bit.
 serde_json = { workspace = true, optional = true, features = ["float_roundtrip"] }
-twox-hash = { workspace = true, features = ["xxhash3_128"] }
+twox-hash = { workspace = true, optional = true, features = ["xxhash3_128"] }
 
 [dev-dependencies]
 serde_json = { workspace = true, features = ["float_roundtrip"] }
+twox-hash = { workspace = true, features = ["xxhash3_128"] }
 
 [[bin]]
 name = "health-check"

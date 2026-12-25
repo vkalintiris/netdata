@@ -271,7 +271,7 @@ impl Engine {
         }
 
         alert.old_value = alert.value;
-        if alert.rule().lookup.after != 0 {
+        if alert.rule().after != 0 {
             let answer = node.query(alert.handle, alert.chart);
             alert.flags.set(Flags::QUERY_FAILED, answer.value.is_none());
             alert.flags.set(Flags::QUERY_EMPTY, answer.empty);
@@ -448,7 +448,7 @@ fn is_due(
     if now + every < first {
         return false;
     }
-    let lookup = &alert.rule().lookup;
-    let start = now + i64::from(lookup.before) + i64::from(lookup.after);
-    lookup.after == 0 || (start + every >= first && start - every <= last)
+    let rule = alert.rule();
+    let start = now + i64::from(rule.before) + i64::from(rule.after);
+    rule.after == 0 || (start + every >= first && start - every <= last)
 }

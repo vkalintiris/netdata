@@ -77,17 +77,6 @@ pub enum Status {
 }
 
 impl Status {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Removed => "REMOVED",
-            Self::Undefined => "UNDEFINED",
-            Self::Uninitialized => "UNINITIALIZED",
-            Self::Clear => "CLEAR",
-            Self::Warning => "WARNING",
-            Self::Critical => "CRITICAL",
-        }
-    }
-
     pub fn is_raised(self) -> bool {
         self >= Self::Warning
     }

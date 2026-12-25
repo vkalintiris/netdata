@@ -8,7 +8,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use netdata_health_engine::engine::{Engine, Rules, Status};
 use netdata_health_engine::expression::Expression;
 use netdata_health_engine::pattern::Pattern;
-use netdata_health_engine::rule::{Delay, Lookup, Repeat, Rule};
+use netdata_health_engine::rule::{Delay, Repeat, Rule};
 use netdata_health_engine::silencers::{Selector, Silence, Silencers};
 
 use crate::interface as c;
@@ -88,11 +88,8 @@ unsafe fn read(rule: &c::Rule) -> Rule {
         chart_labels: text(rule.chart_labels),
         summary: text(rule.summary),
         info: text(rule.info),
-        lookup: Lookup {
-            after: rule.after,
-            before: rule.before,
-            ..Lookup::default()
-        },
+        after: rule.after,
+        before: rule.before,
         calculation: expression(rule.calculation),
         warning: expression(rule.warning),
         critical: expression(rule.critical),
@@ -108,7 +105,6 @@ unsafe fn read(rule: &c::Rule) -> Rule {
             warning: rule.repeat_warning,
             critical: rule.repeat_critical,
         },
-        ..Rule::default()
     }
 }
 

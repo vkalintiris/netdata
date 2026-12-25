@@ -10,8 +10,9 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
+use crate::definition::{Definition, read_file};
 use crate::expression::{Expression, Workspace};
-use crate::rule::{Repeat, Rule, read_file};
+use crate::rule::Repeat;
 use replay::Replay;
 
 /// What a trace has shown.
@@ -51,7 +52,7 @@ pub fn check(trace: &Path) -> io::Result<Report> {
             }
             "file" => {
                 let contents = AlertFile::read(&record, &settings);
-                replay.add_rules(contents.rules.as_slice());
+                replay.add_definitions(contents.definitions.as_slice());
                 if let Some(file) = file.replace(contents) {
                     file.finish(&mut report);
                 }
@@ -84,7 +85,7 @@ fn records(trace: &Path) -> io::Result<impl Iterator<Item = Value>> {
 struct AlertFile {
     name: String,
     problems: std::vec::IntoIter<Vec<u8>>,
-    rules: std::vec::IntoIter<Rule>,
+    definitions: std::vec::IntoIter<Definition>,
 }
 
 impl AlertFile {
@@ -103,7 +104,7 @@ impl AlertFile {
         Self {
             name: name.to_owned(),
             problems: contents.problems.into_iter(),
-            rules: contents.rules.into_iter(),
+            definitions: contents.definitions.into_iter(),
         }
     }
 
@@ -114,20 +115,20 @@ impl AlertFile {
                 .next()
                 .map(|problem| json!({"text": text(&problem)}))
         } else {
-            self.rules.next().map(|rule| match rule.validate() {
+            self.definitions.next().map(|ours| match ours.validate() {
                 Ok(()) => json!({
                     "r": "config",
-                    "line": rule.line,
-                    "hash": text(&uuid(rule.hash())),
-                    "text": text(&rule.json()),
-                    "options": rule.lookup.options.0,
-                    "operand": double(rule.lookup.operand),
-                    "multiplier": rule.delay.multiplier,
+                    "line": ours.line,
+                    "hash": text(&uuid(ours.hash())),
+                    "text": text(&ours.json()),
+                    "options": ours.lookup.options.0,
+                    "operand": double(ours.lookup.operand),
+                    "multiplier": ours.rule.delay.multiplier,
                 }),
                 Err(why) => json!({
                     "r": "rejected",
-                    "line": rule.line,
-                    "name": text(&rule.name),
+                    "line": ours.line,
+                    "name": text(&ours.rule.name),
                     "why": why,
                 }),
             })
@@ -157,10 +158,10 @@ impl AlertFile {
                 String::from_utf8_lossy(&problem)
             ));
         }
-        for rule in self.rules {
+        for definition in self.definitions {
             report.differences.push(format!(
                 "{}: only in Rust: the rule of line {}",
-                self.name, rule.line
+                self.name, definition.line
             ));
         }
     }
@@ -232,8 +233,8 @@ fn double(number: f64) -> Value {
 
 fn expression(record: &Value) -> Vec<(&'static str, Value)> {
     let source = bytes(record["text"].as_str().expect("the text of an expression"));
-    let mut expression = match Expression::parse(&source) {
-        Ok(expression) => expression,
+    let (mut expression, printed) = match Expression::parse_and_print(&source) {
+        Ok(parsed) => parsed,
         Err(error) => return vec![("at", error.at.into()), ("printed", Value::Null)],
     };
 
@@ -251,7 +252,7 @@ fn expression(record: &Value) -> Vec<(&'static str, Value)> {
     vec![
         ("at", Value::Null),
         ("source", text(expression.source())),
-        ("printed", text(expression.printed())),
+        ("printed", text(&printed)),
         ("v", result.map_or(Value::Null, double)),
         ("log", text(workspace.log())),
     ]
