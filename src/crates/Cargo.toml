@@ -1,6 +1,5 @@
 [workspace]
 resolver = "2"
-exclude = ["jf"]
 members = [
     # Shared Rust plugin SDK: the pluginsd protocol, the plugin runtime,
     # derived-metrics charts and the value types any Netdata Rust plugin builds
@@ -43,13 +42,13 @@ members = [
 
     # systemd journal files: format, reader, writer, directory registry, index
     # and the Logs query engine.
-    "journal",
-    "journal-common",
-    "journal-core",
-    "journal-host",
-    "journal-index",
-    "journal-log-writer",
-    "journal-registry",
+    "journal/journal",
+    "journal/common",
+    "journal/core",
+    "journal/host",
+    "journal/index",
+    "journal/log-writer",
+    "journal/registry",
 
     # systemd journal plugin.
     "systemd-journal-plugin",
@@ -79,13 +78,13 @@ netdata-plugin-rt = { path = "netdata-plugin/rt" }
 netdata-plugin-types = { path = "netdata-plugin/types" }
 
 # Internal crates: systemd journal files.
-journal = { path = "journal" }
-journal-common = { path = "journal-common" }
-journal-core = { path = "journal-core" }
-journal-host = { path = "journal-host" }
-journal-index = { path = "journal-index" }
-journal-log-writer = { path = "journal-log-writer" }
-journal-registry = { path = "journal-registry" }
+journal = { path = "journal/journal" }
+journal-common = { path = "journal/common" }
+journal-core = { path = "journal/core" }
+journal-host = { path = "journal/host" }
+journal-index = { path = "journal/index" }
+journal-log-writer = { path = "journal/log-writer" }
+journal-registry = { path = "journal/registry" }
 
 # Internal crates: OTel plugin.
 ferryboat = { path = "ferryboat" }

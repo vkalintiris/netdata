@@ -47,7 +47,7 @@ jobs:
             src/crates/Cargo.toml
             src/crates/Cargo.lock
             src/crates/.cargo/**
-            src/crates/journal*/**
+            src/crates/journal/**
             src/crates/netdata-plugin/**
             src/crates/netflow-plugin/**
           files_ignore: |

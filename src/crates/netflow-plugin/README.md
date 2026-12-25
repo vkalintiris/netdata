@@ -99,7 +99,7 @@ plugin and Agent logs, including the configured systemd journal namespace,
 before rotation removes the failure window.
 
 Journal lifecycle behavior comes from the `journal-*` crates in this workspace,
-mainly `src/crates/journal-log-writer`.
+mainly `src/crates/journal/log-writer`.
 
 ## Configuration
 
