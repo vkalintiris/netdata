@@ -98,6 +98,6 @@ fn print_sample_query(files: &JournalFiles) -> Result<()> {
     };
     let response = NetdataJournalFunction::systemd_journal_plugin_compatible()
         .run_files_request_json(files.paths(), &request, options)?;
-    println!("{response}");
+    println!("{}", serde_json::to_string(&response)?);
     Ok(())
 }

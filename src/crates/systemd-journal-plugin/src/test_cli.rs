@@ -4,7 +4,7 @@ use crate::function::DEFAULT_TIMEOUT_SECONDS;
 use anyhow::{Context, Result, bail};
 use journal::netdata::{NetdataFunctionRunOptions, NetdataJournalFunction};
 use std::ffi::OsString;
-use std::io::{Read, Write};
+use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
 pub(crate) const FUNCTION_NAME: &str = "systemd-journal";
@@ -95,16 +95,17 @@ pub(crate) fn run(command: &TestCommand) -> Result<()> {
             NetdataFunctionRunOptions::from_timeout_seconds(command.timeout_seconds),
         )?;
 
-    let mut stdout = std::io::stdout().lock();
+    // Standard output alone looks for a line end in every piece of the response.
+    let mut stdout = BufWriter::new(std::io::stdout().lock());
     serde_json::to_writer(&mut stdout, &response).context("failed to write the response")?;
     stdout
         .write_all(b"\n")
         .and_then(|()| stdout.flush())
         .context("failed to write the response")?;
 
-    match response["status"].as_u64() {
-        Some(200..=299) => Ok(()),
-        status => bail!("the function returned status {}", status.unwrap_or(0)),
+    match response.status() {
+        200..=299 => Ok(()),
+        status => bail!("the function returned status {status}"),
     }
 }
 

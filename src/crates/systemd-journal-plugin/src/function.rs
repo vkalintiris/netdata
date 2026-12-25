@@ -137,33 +137,40 @@ fn run(
     };
     let response = NetdataJournalFunction::systemd_journal_plugin_compatible()
         .run_files_request_json(files.paths(), request, options);
-    match response {
-        Ok(body) => json_response(&body),
+    let response = match response {
+        Ok(response) => response,
         Err(err) => {
             tracing::error!("journal query failed: {err}");
+            return error_response(500, "The query failed.");
+        }
+    };
+    let status = response.status().try_into().unwrap_or(500);
+    match serde_json::to_vec(&response) {
+        Ok(body) => Response {
+            status,
+            format: "application/json",
+            expires: match status {
+                200 => response.expires().unwrap_or_else(|| unix_now() + 1),
+                _ => 0,
+            },
+            body,
+        },
+        Err(err) => {
+            tracing::error!("cannot write the response of a journal query: {err}");
             error_response(500, "The query failed.")
         }
     }
 }
 
-fn json_response(body: &Value) -> Response {
-    let status = body["status"]
-        .as_u64()
-        .and_then(|status| status.try_into().ok())
-        .unwrap_or(500);
+fn error_response(status: u32, message: &str) -> Response {
     Response {
         status,
         format: "application/json",
-        expires: match status {
-            200 => body["expires"].as_u64().unwrap_or_else(|| unix_now() + 1),
-            _ => 0,
-        },
-        body: body.to_string().into_bytes(),
+        expires: 0,
+        body: json!({"status": status, "errorMessage": message})
+            .to_string()
+            .into_bytes(),
     }
-}
-
-fn error_response(status: u32, message: &str) -> Response {
-    json_response(&json!({"status": status, "errorMessage": message}))
 }
 
 fn unix_now() -> u64 {

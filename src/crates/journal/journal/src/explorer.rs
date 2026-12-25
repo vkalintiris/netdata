@@ -1,7 +1,7 @@
 use super::*;
 use crate::page::{RowClock, insert_page_row, page_accepts};
 use journal_core::file::{DataObject, offset_array::InlinedCursor};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::time::{Duration, Instant};
 
 const DEFAULT_HISTOGRAM_TARGET_BUCKETS: usize = 150;
@@ -85,6 +85,9 @@ pub struct ExplorerQuery {
     pub stop_when_rows_full: bool,
     pub stop_when_rows_full_check_every: u64,
     pub sampling: Option<ExplorerSampling>,
+    /// Longer values are cut to this many bytes before they are searched and counted. The payloads
+    /// of rows are not cut.
+    pub max_value_length: usize,
     /// Debug-only discrepancy tool. Production explorer callers must never set
     /// this; column catalogs belong to FIELD indexes, not row traversal.
     #[doc(hidden)]
@@ -115,6 +118,7 @@ impl Default for ExplorerQuery {
             stop_when_rows_full: false,
             stop_when_rows_full_check_every: DEFAULT_ROWS_FULL_CHECK_EVERY_ROWS,
             sampling: None,
+            max_value_length: usize::MAX,
             debug_collect_column_fields_by_row_traversal: false,
         }
     }
@@ -254,13 +258,43 @@ pub(crate) enum ExplorerRowPayloadMode {
 pub struct ExplorerHistogramBucket {
     pub start_realtime_usec: u64,
     pub end_realtime_usec: u64,
-    pub values: HashMap<Vec<u8>, u64>,
 }
 
 #[derive(Debug, Clone)]
 pub struct ExplorerHistogram {
     pub field: Vec<u8>,
     pub buckets: Vec<ExplorerHistogramBucket>,
+    /// The counts of each value that has any, one for each bucket.
+    pub values: HashMap<Vec<u8>, Vec<u64>>,
+}
+
+impl ExplorerHistogram {
+    fn add(&mut self, value: &[u8], bucket_index: usize, count: u64) {
+        if !self.values.contains_key(value) {
+            self.values
+                .insert(value.to_vec(), vec![0; self.buckets.len()]);
+        }
+        if let Some(total) = self
+            .values
+            .get_mut(value)
+            .and_then(|counts| counts.get_mut(bucket_index))
+        {
+            *total = total.saturating_add(count);
+        }
+    }
+
+    pub(crate) fn add_counts(&mut self, value: Vec<u8>, counts: Vec<u64>) {
+        match self.values.entry(value) {
+            Entry::Vacant(entry) => {
+                entry.insert(counts);
+            }
+            Entry::Occupied(mut entry) => {
+                for (total, count) in entry.get_mut().iter_mut().zip(counts) {
+                    *total = total.saturating_add(count);
+                }
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -303,7 +337,7 @@ pub struct ExplorerControl<'a> {
     progress_interval: Duration,
     started: Instant,
     last_progress: Instant,
-    next_check_rows: u64,
+    rows_until_check: u64,
     stop_reason: Option<ExplorerStopReason>,
     keep_result_on_error: bool,
     scan_error: Option<SdkError>,
@@ -322,7 +356,7 @@ impl<'a> ExplorerControl<'a> {
             progress_interval: Duration::from_millis(250),
             started: now,
             last_progress: now,
-            next_check_rows: EXPLORER_CONTROL_CHECK_EVERY_ROWS,
+            rows_until_check: EXPLORER_CONTROL_CHECK_EVERY_ROWS,
             stop_reason: None,
             keep_result_on_error: false,
             scan_error: None,
@@ -378,14 +412,16 @@ impl<'a> ExplorerControl<'a> {
         self.stop_reason
     }
 
-    fn should_stop_after_rows(&mut self, rows_seen: u64, stats: &ExplorerStats) -> bool {
+    /// Counts the rows itself, because a query may go over a file in several passes.
+    fn should_stop_after_row(&mut self, stats: &ExplorerStats) -> bool {
         if self.stop_reason.is_some() {
             return true;
         }
-        if rows_seen < self.next_check_rows {
+        self.rows_until_check -= 1;
+        if self.rows_until_check != 0 {
             return false;
         }
-        self.next_check_rows = rows_seen.saturating_add(EXPLORER_CONTROL_CHECK_EVERY_ROWS);
+        self.rows_until_check = EXPLORER_CONTROL_CHECK_EVERY_ROWS;
         self.check(stats)
     }
 
@@ -1048,8 +1084,7 @@ impl ExplorerAccumulator {
             } else {
                 None
             });
-        self.value_histogram_buckets
-            .push((flags & FACET_HISTOGRAM != 0).then(|| vec![0; self.histogram_bucket_count]));
+        self.value_histogram_buckets.push(None);
         self.values_by_field[field_index].push(value_index);
         value_index
     }
@@ -1076,21 +1111,20 @@ impl ExplorerAccumulator {
             self.value_counts[value_index] = self.value_counts[value_index].saturating_add(1);
             stats.facet_updates = stats.facet_updates.saturating_add(1);
         }
-        if flags & FACET_HISTOGRAM != 0 {
-            if let (Some(realtime_usec), Some(buckets)) = (
+        if flags & FACET_HISTOGRAM != 0
+            && let Some(realtime_usec) = realtime_usec
+            && let Some(bucket_index) = histogram_bucket_index_from_bounds(
                 realtime_usec,
-                self.value_histogram_buckets[value_index].as_mut(),
-            ) {
-                if let Some(bucket_index) = histogram_bucket_index_from_bounds(
-                    realtime_usec,
-                    self.histogram_start_realtime_usec,
-                    self.histogram_bucket_width_usec,
-                    buckets.len(),
-                ) {
-                    buckets[bucket_index] = buckets[bucket_index].saturating_add(1);
-                    stats.histogram_updates = stats.histogram_updates.saturating_add(1);
-                }
-            }
+                self.histogram_start_realtime_usec,
+                self.histogram_bucket_width_usec,
+                self.histogram_bucket_count,
+            )
+        {
+            // Many values are only in rows that the query does not select.
+            let buckets = self.value_histogram_buckets[value_index]
+                .get_or_insert_with(|| vec![0; self.histogram_bucket_count]);
+            buckets[bucket_index] = buckets[bucket_index].saturating_add(1);
+            stats.histogram_updates = stats.histogram_updates.saturating_add(1);
         }
     }
 
@@ -1150,35 +1184,22 @@ impl ExplorerAccumulator {
         }
     }
 
-    fn finish_histogram(&self, histogram: Option<&mut ExplorerHistogram>) {
+    /// Moves the counts and their values to the histogram, so that they are in memory once. Nothing
+    /// can be read from the accumulator after it.
+    fn finish_histogram(&mut self, histogram: Option<&mut ExplorerHistogram>) {
         let Some(histogram) = histogram else {
             return;
         };
-        for buckets in self.field_histogram_unset_buckets.iter().flatten() {
-            for (bucket_index, count) in buckets.iter().enumerate() {
-                if *count == 0 {
-                    continue;
-                }
-                if let Some(bucket) = histogram.buckets.get_mut(bucket_index) {
-                    increment_counter_by(&mut bucket.values, UNSET_VALUE, *count);
-                }
+        for buckets in self.field_histogram_unset_buckets.iter_mut() {
+            if let Some(buckets) = buckets.take()
+                && buckets.iter().any(|count| *count != 0)
+            {
+                histogram.add_counts(UNSET_VALUE.to_vec(), buckets);
             }
         }
-        for value_index in 0..self.value_histogram_buckets.len() {
-            let Some(buckets) = &self.value_histogram_buckets[value_index] else {
-                continue;
-            };
-            for (bucket_index, count) in buckets.iter().enumerate() {
-                if *count == 0 {
-                    continue;
-                }
-                if let Some(bucket) = histogram.buckets.get_mut(bucket_index) {
-                    increment_counter_by(
-                        &mut bucket.values,
-                        &self.value_labels[value_index],
-                        *count,
-                    );
-                }
+        for (value_index, buckets) in self.value_histogram_buckets.iter_mut().enumerate() {
+            if let Some(buckets) = buckets.take() {
+                histogram.add_counts(std::mem::take(&mut self.value_labels[value_index]), buckets);
             }
         }
     }
@@ -1552,7 +1573,6 @@ impl FileReader {
     fn next_explorer_row_frame(
         &mut self,
         query: &ExplorerQuery,
-        rows_seen: &mut u64,
         damage: &mut DamagedEntries,
         stats: &mut ExplorerStats,
         control: Option<&mut ExplorerControl<'_>>,
@@ -1572,8 +1592,7 @@ impl FileReader {
         if !moved {
             return Ok(ExplorerLoopStep::Stop);
         }
-        *rows_seen = rows_seen.saturating_add(1);
-        if control.is_some_and(|control| control.should_stop_after_rows(*rows_seen, stats)) {
+        if control.is_some_and(|control| control.should_stop_after_row(stats)) {
             return Ok(ExplorerLoopStep::Stop);
         }
         let Some(metadata) = self.row.metadata() else {
@@ -1838,14 +1857,12 @@ impl FileReader {
     ) -> Result<()> {
         self.seek_for_explorer(query);
         let mut row_id = 0u64;
-        let mut rows_seen = 0u64;
         let mut damage = DamagedEntries::default();
         let mut deferred_values = Vec::new();
         let mut clock = row_clock(query);
         loop {
             let frame = match self.next_explorer_row_frame(
                 query,
-                &mut rows_seen,
                 &mut damage,
                 &mut result.stats,
                 control.as_deref_mut(),
@@ -1913,7 +1930,6 @@ impl FileReader {
             include_facets,
         };
         let mut row_id = 0u64;
-        let mut rows_seen = 0u64;
         let mut damage = DamagedEntries::default();
         let mut deferred_values = Vec::new();
         let mut clock = row_clock(query);
@@ -1921,7 +1937,6 @@ impl FileReader {
         loop {
             let frame = match self.next_explorer_row_frame(
                 query,
-                &mut rows_seen,
                 &mut damage,
                 &mut result.stats,
                 control.as_deref_mut(),
@@ -2002,14 +2017,12 @@ impl FileReader {
             || query.page.ignore_rows_outside
             || query_has_fts(query);
         let mut row_id = 0u64;
-        let mut rows_seen = 0u64;
         let mut damage = DamagedEntries::default();
         let mut deferred_values = Vec::new();
         let mut clock = row_clock(query);
         loop {
             let frame = match self.next_explorer_row_frame(
                 query,
-                &mut rows_seen,
                 &mut damage,
                 stats,
                 control.as_deref_mut(),
@@ -2305,8 +2318,14 @@ fn indexed_count_facet_group(
 
         for item in file.field_data_objects_with_offsets(field)? {
             let (_, data) = item?;
-            let Some((value, cursor)) =
-                indexed_value_and_cursor(file, &data, field, &mut decompressed, &mut result.stats)?
+            let Some((value, cursor)) = indexed_value_and_cursor(
+                file,
+                &data,
+                field,
+                query.max_value_length,
+                &mut decompressed,
+                &mut result.stats,
+            )?
             else {
                 continue;
             };
@@ -2354,8 +2373,14 @@ fn indexed_count_histogram(
 
     for item in file.field_data_objects_with_offsets(&field)? {
         let (_, data) = item?;
-        let Some((value, cursor)) =
-            indexed_value_and_cursor(file, &data, &field, &mut decompressed, &mut result.stats)?
+        let Some((value, cursor)) = indexed_value_and_cursor(
+            file,
+            &data,
+            &field,
+            query.max_value_length,
+            &mut decompressed,
+            &mut result.stats,
+        )?
         else {
             continue;
         };
@@ -2389,6 +2414,7 @@ fn indexed_value_and_cursor(
     file: &JournalFile<Mmap>,
     data: &DataObject<&[u8]>,
     field: &[u8],
+    max_value_length: usize,
     decompressed: &mut Vec<u8>,
     stats: &mut ExplorerStats,
 ) -> Result<Option<(Vec<u8>, Option<InlinedCursor>)>> {
@@ -2410,7 +2436,7 @@ fn indexed_value_and_cursor(
         return Ok(None);
     }
     Ok(Some((
-        value.to_vec(),
+        cut_value(value, max_value_length).to_vec(),
         file.reader_inlined_cursor(&data.header)?,
     )))
 }
@@ -2481,10 +2507,8 @@ fn indexed_count_histogram_entries(
         ) else {
             return Ok(());
         };
-        if let Some(bucket) = histogram.buckets.get_mut(bucket_index) {
-            increment_counter_by(&mut bucket.values, value, 1);
-            stats.histogram_updates = stats.histogram_updates.saturating_add(1);
-        }
+        histogram.add(value, bucket_index, 1);
+        stats.histogram_updates = stats.histogram_updates.saturating_add(1);
         Ok(())
     })
 }
@@ -2532,10 +2556,8 @@ fn indexed_count_histogram_unset_entries(
         ) else {
             return Ok(());
         };
-        if let Some(bucket) = histogram.buckets.get_mut(bucket_index) {
-            increment_counter_by(&mut bucket.values, UNSET_VALUE, 1);
-            stats.histogram_updates = stats.histogram_updates.saturating_add(1);
-        }
+        histogram.add(UNSET_VALUE, bucket_index, 1);
+        stats.histogram_updates = stats.histogram_updates.saturating_add(1);
         Ok(())
     };
 
@@ -2772,6 +2794,7 @@ fn classify_data_for_accumulator(
     if let Some(column_fields) = column_fields {
         column_fields.push(field.to_vec());
     }
+    let value = cut_value(value, query.max_value_length);
 
     let (fts_matches, fts_negative_match) = fts_flags_for_value(value, needs_fts, query, stats);
     let class = structured_payload_class(
@@ -2944,8 +2967,8 @@ fn explorer_histograms_match(
                     .all(|(left, right)| {
                         left.start_realtime_usec == right.start_realtime_usec
                             && left.end_realtime_usec == right.end_realtime_usec
-                            && left.values == right.values
                     })
+                && left.values == right.values
         }
         _ => false,
     }
@@ -3089,10 +3112,8 @@ fn add_special_histogram_value(
     let Some(bucket_index) = histogram_bucket_index(histogram, realtime_usec) else {
         return;
     };
-    if let Some(bucket) = histogram.buckets.get_mut(bucket_index) {
-        increment_counter_by(&mut bucket.values, value, count);
-        stats.histogram_updates = stats.histogram_updates.saturating_add(1);
-    }
+    histogram.add(value, bucket_index, count);
+    stats.histogram_updates = stats.histogram_updates.saturating_add(1);
 }
 
 fn add_estimated_histogram_range(
@@ -3123,7 +3144,8 @@ fn add_estimated_histogram_range(
 
     let total = to_realtime_usec.saturating_sub(from_realtime_usec).max(1);
     let mut touched = 0u64;
-    for bucket in &mut histogram.buckets {
+    for bucket_index in 0..histogram.buckets.len() {
+        let bucket = &histogram.buckets[bucket_index];
         if bucket.start_realtime_usec > to_realtime_usec {
             break;
         }
@@ -3135,7 +3157,7 @@ fn add_estimated_histogram_range(
         let bucket_entries = ((overlap_end.saturating_sub(overlap_start) as u128 * entries as u128)
             / total as u128) as u64;
         if bucket_entries != 0 {
-            increment_counter_by(&mut bucket.values, EXPLORER_ESTIMATED_VALUE, bucket_entries);
+            histogram.add(EXPLORER_ESTIMATED_VALUE, bucket_index, bucket_entries);
         }
         touched = touched.saturating_add(1);
     }
@@ -3154,6 +3176,10 @@ fn histogram_bucket_index(histogram: &ExplorerHistogram, realtime_usec: u64) -> 
         width,
         histogram.buckets.len(),
     )
+}
+
+pub(crate) fn cut_value(value: &[u8], max_length: usize) -> &[u8] {
+    &value[..value.len().min(max_length)]
 }
 
 fn payload_from_parts(field: &[u8], value: &[u8]) -> Vec<u8> {
@@ -3370,12 +3396,12 @@ fn new_histogram(field: &[u8], query: &ExplorerQuery) -> ExplorerHistogram {
         buckets.push(ExplorerHistogramBucket {
             start_realtime_usec: bucket_start,
             end_realtime_usec: bucket_end,
-            values: HashMap::new(),
         });
     }
     ExplorerHistogram {
         field: field.to_vec(),
         buckets,
+        values: HashMap::new(),
     }
 }
 
@@ -3546,6 +3572,35 @@ mod tests {
 
         assert_eq!(control.stop_reason(), Some(ExplorerStopReason::Cancelled));
         assert!(result.stats.rows_examined < 9_000);
+    }
+
+    #[test]
+    fn explorer_control_checks_across_the_passes_of_a_split_scan() {
+        let dir = TempDir::new().expect("tempdir");
+        let path = dir.path().join("split-cancel.journal");
+        write_many_entries(&path, 5_000);
+
+        let is_cancelled = || true;
+        let mut control = ExplorerControl::new();
+        control.set_cancellation_callback(Some(&is_cancelled));
+        let mut reader = FileReader::open(&path).expect("open reader");
+        // The facet has a filter, so the second pass counts it without the filter.
+        let query = ExplorerQuery {
+            filters: vec![ExplorerFilter::new(
+                b"SERVICE".to_vec(),
+                [b"even".to_vec(), b"odd".to_vec()],
+            )],
+            facets: vec![b"SERVICE".to_vec()],
+            ..ExplorerQuery::default()
+        };
+
+        let result = reader
+            .explore_with_strategy_and_control(&query, ExplorerStrategy::Traversal, &mut control)
+            .expect("explore");
+
+        assert_eq!(control.stop_reason(), Some(ExplorerStopReason::Cancelled));
+        assert_eq!(result.stats.rows_matched, 5_000);
+        assert!(result.stats.facet_rows_matched < 5_000);
     }
 
     #[test]
@@ -3749,9 +3804,9 @@ mod tests {
             .histogram
             .as_ref()
             .expect("histogram")
-            .buckets
-            .iter()
-            .flat_map(|bucket| bucket.values.values())
+            .values
+            .values()
+            .flatten()
             .sum::<u64>();
         assert_eq!(histogram_total, 2);
     }
@@ -3814,36 +3869,24 @@ mod tests {
                 ExplorerHistogramBucket {
                     start_realtime_usec: 0,
                     end_realtime_usec: 10,
-                    values: HashMap::new(),
                 },
                 ExplorerHistogramBucket {
                     start_realtime_usec: 10,
                     end_realtime_usec: 20,
-                    values: HashMap::new(),
                 },
                 ExplorerHistogramBucket {
                     start_realtime_usec: 20,
                     end_realtime_usec: 30,
-                    values: HashMap::new(),
                 },
             ],
+            values: HashMap::new(),
         };
         let mut stats = ExplorerStats::default();
 
         add_estimated_histogram_range(Some(&mut histogram), 0, 30, 10, &mut stats);
 
-        let counts = histogram
-            .buckets
-            .iter()
-            .map(|bucket| {
-                bucket
-                    .values
-                    .get(EXPLORER_ESTIMATED_VALUE)
-                    .copied()
-                    .unwrap_or_default()
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(counts, vec![3, 3, 3]);
+        let counts = &histogram.values[EXPLORER_ESTIMATED_VALUE];
+        assert_eq!(counts, &[3, 3, 3]);
         assert_eq!(counts.iter().sum::<u64>(), 9);
     }
 
@@ -4009,9 +4052,9 @@ mod tests {
         assert_eq!(service.get(UNSET_VALUE), Some(&1));
         let histogram = result.histogram.as_ref().expect("histogram");
         assert_eq!(histogram.buckets.len(), 2);
-        assert_eq!(histogram.buckets[0].values.get(b"a".as_slice()), Some(&1));
-        assert_eq!(histogram.buckets[0].values.get(b"b".as_slice()), Some(&1));
-        assert_eq!(histogram.buckets[0].values.get(UNSET_VALUE), Some(&1));
+        assert_eq!(histogram.values[b"a".as_slice()][0], 1);
+        assert_eq!(histogram.values[b"b".as_slice()][0], 1);
+        assert_eq!(histogram.values[UNSET_VALUE][0], 1);
     }
 
     #[test]
@@ -4159,9 +4202,9 @@ mod tests {
                 .histogram
                 .as_ref()
                 .expect("histogram")
-                .buckets
-                .iter()
-                .flat_map(|bucket| bucket.values.values())
+                .values
+                .values()
+                .flatten()
                 .sum::<u64>(),
             1
         );
@@ -4192,9 +4235,9 @@ mod tests {
                 .histogram
                 .as_ref()
                 .expect("histogram")
-                .buckets
-                .iter()
-                .flat_map(|bucket| bucket.values.values())
+                .values
+                .values()
+                .flatten()
                 .sum::<u64>(),
             2
         );
@@ -4480,9 +4523,9 @@ mod tests {
                 .histogram
                 .as_ref()
                 .expect("histogram")
-                .buckets
-                .iter()
-                .flat_map(|bucket| bucket.values.values())
+                .values
+                .values()
+                .flatten()
                 .sum::<u64>(),
             1
         );
@@ -4519,9 +4562,9 @@ mod tests {
                 .histogram
                 .as_ref()
                 .expect("histogram")
-                .buckets
-                .iter()
-                .flat_map(|bucket| bucket.values.values())
+                .values
+                .values()
+                .flatten()
                 .sum::<u64>(),
             1
         );

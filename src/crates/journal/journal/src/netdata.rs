@@ -1,6 +1,6 @@
 use crate::directory::is_journal_file_name;
 use crate::explorer::{
-    ExplorerSamplingState, empty_histogram_for_query, histogram_bucket_count_for_query,
+    ExplorerSamplingState, cut_value, empty_histogram_for_query, histogram_bucket_count_for_query,
 };
 use crate::{
     Direction, ExplorerControl, ExplorerFieldMode, ExplorerFilter, ExplorerFtsPattern,
@@ -18,6 +18,11 @@ use std::ffi::CStr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+mod response;
+
+pub use response::NetdataFunctionResponse;
+use response::{HistogramChart, HistogramDimension};
 
 const UNSET_VALUE: &[u8] = b"-";
 const DEFAULT_FUNCTION_HELP: &str = "View, search and analyze systemd journal entries.";
@@ -407,7 +412,11 @@ where
         Self { config, profile }
     }
 
-    pub fn run_directory_request_json(&self, directory: &Path, request: &Value) -> Result<Value> {
+    pub fn run_directory_request_json(
+        &self,
+        directory: &Path,
+        request: &Value,
+    ) -> Result<NetdataFunctionResponse> {
         self.run_directory_request_json_with_options(
             directory,
             request,
@@ -420,7 +429,7 @@ where
         directory: &Path,
         request: &Value,
         mut options: NetdataFunctionRunOptions<'_>,
-    ) -> Result<Value> {
+    ) -> Result<NetdataFunctionResponse> {
         let collection = collect_journal_files(directory)?;
         self.run_request(collection, request, &mut options)
     }
@@ -431,7 +440,7 @@ where
         files: Vec<PathBuf>,
         request: &Value,
         mut options: NetdataFunctionRunOptions<'_>,
-    ) -> Result<Value> {
+    ) -> Result<NetdataFunctionResponse> {
         let collection = JournalFileCollection {
             files,
             ..JournalFileCollection::default()
@@ -444,7 +453,7 @@ where
         collection: JournalFileCollection,
         request: &Value,
         options: &mut NetdataFunctionRunOptions<'_>,
-    ) -> Result<Value> {
+    ) -> Result<NetdataFunctionResponse> {
         let request = match NetdataRequest::parse(request, &self.config) {
             Ok(request) => request,
             Err(message) => return Ok(netdata_function_error(400, &message)),
@@ -482,7 +491,11 @@ where
         Ok(self.query_response(request, &annotation_paths, combined, options))
     }
 
-    pub fn run_directory_request_bytes(&self, directory: &Path, request: &[u8]) -> Result<Value> {
+    pub fn run_directory_request_bytes(
+        &self,
+        directory: &Path,
+        request: &[u8],
+    ) -> Result<NetdataFunctionResponse> {
         self.run_directory_request_bytes_with_options(
             directory,
             request,
@@ -495,7 +508,7 @@ where
         directory: &Path,
         request: &[u8],
         options: NetdataFunctionRunOptions<'_>,
-    ) -> Result<Value> {
+    ) -> Result<NetdataFunctionResponse> {
         let request: Value = serde_json::from_slice(request).map_err(|err| {
             SdkError::InvalidPath(format!("invalid Netdata function JSON: {err}"))
         })?;
@@ -670,8 +683,8 @@ where
         echo: Value,
         paths: &[PathBuf],
         options: &NetdataFunctionRunOptions<'_>,
-    ) -> Value {
-        json!({
+    ) -> NetdataFunctionResponse {
+        response_of(json!({
             "_request": echo,
             "versions": { "sources": sources_version(options) },
             "v": 3,
@@ -688,23 +701,20 @@ where
             "status": 200,
             "type": "table",
             "help": self.config.function_help.as_str(),
-        })
+        }))
     }
 
     fn query_response(
         &self,
         request: NetdataRequest,
         annotation_paths: &[PathBuf],
-        combined: CombinedResult,
+        mut combined: CombinedResult,
         options: &NetdataFunctionRunOptions<'_>,
-    ) -> Value {
+    ) -> NetdataFunctionResponse {
         let artifacts =
-            self.query_response_artifacts(&request, annotation_paths, &combined, options);
-        let mut response = base_query_response(&request, &combined, &artifacts, options);
-        let Some(object) = response.as_object_mut() else {
-            return netdata_function_error(500, "Internal Netdata function response error.");
-        };
-        self.add_query_response_metadata(object, &request, &combined, artifacts);
+            self.query_response_artifacts(&request, annotation_paths, &mut combined, options);
+        let mut response = base_query_response(&request, &combined, options);
+        self.add_query_response_metadata(&mut response, &request, &combined, artifacts);
         response
     }
 
@@ -712,7 +722,7 @@ where
         &self,
         request: &NetdataRequest,
         annotation_paths: &[PathBuf],
-        combined: &CombinedResult,
+        combined: &mut CombinedResult,
         options: &NetdataFunctionRunOptions<'_>,
     ) -> QueryResponseArtifacts {
         let reportable_facet_fields = self.reportable_facet_fields(request, combined);
@@ -776,11 +786,12 @@ where
 
     fn add_query_response_metadata(
         &self,
-        object: &mut Map<String, Value>,
+        response: &mut NetdataFunctionResponse,
         request: &NetdataRequest,
         combined: &CombinedResult,
         artifacts: QueryResponseArtifacts,
     ) {
+        let object = &mut response.members;
         if !request.data_only {
             self.add_full_query_response_metadata(object, request, combined, &artifacts);
         } else if request.histogram.is_some() {
@@ -791,37 +802,46 @@ where
         }
         add_last_modified_if_needed(object, request, combined);
         add_sampling_if_needed(object, combined);
-        add_analysis_outputs_if_needed(object, request, artifacts);
+        // Moved, because the rows can take many megabytes.
+        object.insert("columns".to_string(), Value::Object(artifacts.columns.map));
+        object.insert("data".to_string(), Value::Array(artifacts.data));
+        if !request.data_only || request.delta {
+            let (facets_key, histogram_key, items_key) = response_analysis_keys(request.data_only);
+            object.insert(facets_key.to_string(), artifacts.facets);
+            object.insert(items_key.to_string(), artifacts.items);
+            match artifacts.histogram {
+                Some(histogram) => response.histogram = Some((histogram_key, histogram)),
+                None => {
+                    object.insert(histogram_key.to_string(), Value::Null);
+                }
+            }
+        }
     }
 
+    /// Takes the histogram out of the result.
     fn query_histogram_artifact(
         &self,
         request: &NetdataRequest,
-        combined: &CombinedResult,
+        combined: &mut CombinedResult,
         context: &DisplayContext,
-    ) -> Option<Value> {
-        if let Some(histogram) = combined.histogram.as_ref() {
-            return Some(self.build_histogram(
-                context,
-                histogram,
-                combined.facets.get(&histogram.field),
-            ));
-        }
-        let histogram_field = request.histogram.as_ref()?;
-        if request.data_only && !request.delta {
-            return None;
-        }
-        let query = request.to_explorer_query(
-            combined.matched_files,
-            None,
-            NETDATA_JOURNAL_VS_REALTIME_DELTA_DEFAULT_USEC,
-        );
-        let histogram = empty_histogram_for_query(histogram_field.as_bytes(), &query);
-        Some(self.build_histogram(
-            context,
-            &histogram,
-            combined.facets.get(histogram.field.as_slice()),
-        ))
+    ) -> Option<HistogramChart> {
+        let histogram = match combined.histogram.take() {
+            Some(histogram) => histogram,
+            None => {
+                let histogram_field = request.histogram.as_ref()?;
+                if request.data_only && !request.delta {
+                    return None;
+                }
+                let query = request.to_explorer_query(
+                    combined.matched_files,
+                    None,
+                    NETDATA_JOURNAL_VS_REALTIME_DELTA_DEFAULT_USEC,
+                );
+                empty_histogram_for_query(histogram_field.as_bytes(), &query)
+            }
+        };
+        let known_values = combined.facets.get(histogram.field.as_slice());
+        Some(self.build_histogram(context, histogram, known_values))
     }
 
     fn add_full_query_response_metadata(
@@ -980,243 +1000,46 @@ where
     fn build_histogram(
         &self,
         context: &DisplayContext,
-        histogram: &ExplorerHistogram,
+        histogram: ExplorerHistogram,
         known_values: Option<&BTreeMap<Vec<u8>, u64>>,
-    ) -> Value {
+    ) -> HistogramChart {
         let field = String::from_utf8_lossy(&histogram.field).into_owned();
-        let mut dimension_ids = BTreeSet::new();
-        let mut buckets = Vec::with_capacity(histogram.buckets.len());
-        for bucket in &histogram.buckets {
-            let mut values = BTreeMap::new();
-            for (value, count) in &bucket.values {
-                add_netdata_facet_count(&mut values, value, *count);
-            }
-            for value in values.keys() {
-                dimension_ids.insert(value.clone());
-            }
-            buckets.push((bucket.start_realtime_usec, values));
-        }
-        let actual_dimension_ids = dimension_ids.clone();
-        if let Some(known_values) = known_values {
-            for value in known_values.keys() {
-                if value.is_empty() || value.as_slice() == UNSET_VALUE {
-                    continue;
-                }
-                dimension_ids.insert(value.clone());
-            }
-        }
-        let dimension_ids: Vec<Vec<u8>> = dimension_ids.into_iter().collect();
-        let metadata = self.histogram_chart_metadata(
-            context,
-            &field,
-            &buckets,
-            &actual_dimension_ids,
-            &dimension_ids,
+        let update_every = histogram_update_every_seconds(&histogram);
+        let window = (
+            histogram_after_seconds(&histogram),
+            histogram_before_seconds(&histogram),
         );
-        let data: Vec<Value> = buckets
+        let slots = histogram
+            .buckets
             .iter()
-            .map(|(start_realtime_usec, values)| {
-                let mut point = Vec::with_capacity(dimension_ids.len() + 1);
-                point.push(Value::from(start_realtime_usec / 1000));
-                for value in &dimension_ids {
-                    let count = values
-                        .get(value)
-                        .copied()
-                        .map(Value::from)
-                        .unwrap_or_else(|| {
-                            if actual_dimension_ids.contains(value) {
-                                Value::from(0)
-                            } else {
-                                Value::Null
-                            }
-                        });
-                    point.push(Value::Array(vec![count, Value::from(0), Value::from(0)]));
-                }
-                Value::Array(point)
+            .map(|bucket| bucket.start_realtime_usec / 1000)
+            .collect();
+        let mut values: BTreeMap<Vec<u8>, Option<Vec<u64>>> = histogram
+            .values
+            .into_iter()
+            .map(|(value, counts)| (value, Some(counts)))
+            .collect();
+        for value in known_values.into_iter().flat_map(BTreeMap::keys) {
+            if !value.is_empty() && value.as_slice() != UNSET_VALUE && !values.contains_key(value) {
+                values.insert(value.clone(), None);
+            }
+        }
+        let dimensions = values
+            .into_iter()
+            .map(|(value, counts)| {
+                let name = match self.profile.field_display_value(
+                    context,
+                    DisplayScope::Histogram,
+                    &field,
+                    &value,
+                ) {
+                    Value::String(name) => name,
+                    other => other.to_string(),
+                };
+                HistogramDimension::new(string_from_utf8_lossy(value), name, counts)
             })
             .collect();
-
-        json!({
-            "id": field,
-            "name": field,
-            "chart": {
-                "summary": metadata.summary,
-                "totals": metadata.totals,
-                "result": {
-                    "labels": metadata.result_labels,
-                    "point": { "value": 0, "arp": 1, "pa": 2 },
-                    "data": data,
-                },
-                "db": {
-                    "tiers": 1,
-                    "update_every": histogram_update_every_seconds(histogram),
-                    "units": "events",
-                    "dimensions": {
-                        "ids": metadata.ids.clone(),
-                        "names": metadata.names.clone(),
-                        "units": metadata.units.clone(),
-                        "sts": metadata.stats.clone(),
-                    },
-                    "per_tier": [{
-                        "tier": 0,
-                        "queries": 1,
-                        "points": metadata.points,
-                        "update_every": histogram_update_every_seconds(histogram),
-                    }],
-                },
-                "view": {
-                    "title": format!("Events Distribution by {}", String::from_utf8_lossy(&histogram.field)),
-                    "update_every": histogram_update_every_seconds(histogram),
-                    "after": histogram_after_seconds(histogram),
-                    "before": histogram_before_seconds(histogram),
-                    "units": "events",
-                    "chart_type": "stackedBar",
-                    "dimensions": {
-                        "grouped_by": ["dimension"],
-                        "ids": metadata.ids,
-                        "names": metadata.names,
-                        "colors": metadata.colors,
-                        "units": metadata.units,
-                        "sts": metadata.stats,
-                    },
-                    "min": metadata.min,
-                    "max": metadata.max,
-                },
-                "agents": [{
-                    "mg": "default",
-                    "nm": "facets.histogram",
-                    "now": now_unix_seconds(),
-                    "ai": 0,
-                }],
-            }
-        })
-    }
-
-    fn histogram_chart_metadata(
-        &self,
-        context: &DisplayContext,
-        field: &str,
-        buckets: &[(u64, BTreeMap<Vec<u8>, u64>)],
-        actual_dimensions: &BTreeSet<Vec<u8>>,
-        dimensions: &[Vec<u8>],
-    ) -> HistogramChartMetadata {
-        let mut ids = Vec::with_capacity(dimensions.len());
-        let mut names = Vec::with_capacity(dimensions.len());
-        let mut colors = Vec::with_capacity(dimensions.len());
-        let mut units = Vec::with_capacity(dimensions.len());
-        let mut min_values = Vec::with_capacity(dimensions.len());
-        let mut max_values = Vec::with_capacity(dimensions.len());
-        let mut avg_values = Vec::with_capacity(dimensions.len());
-        let mut arp_values = Vec::with_capacity(dimensions.len());
-        let mut con_values = Vec::with_capacity(dimensions.len());
-        let mut summary_dimensions = Vec::with_capacity(dimensions.len());
-        let mut result_labels = vec![Value::String("time".to_string())];
-
-        let total: u64 = dimensions
-            .iter()
-            .map(|dimension| {
-                buckets
-                    .iter()
-                    .map(|(_, values)| values.get(dimension).copied().unwrap_or(0))
-                    .sum::<u64>()
-            })
-            .sum();
-
-        let mut min = 0;
-        let mut max = 0;
-        let mut points = 0;
-        for (priority, dimension) in dimensions.iter().enumerate() {
-            let id = String::from_utf8_lossy(dimension).into_owned();
-            let display = match self.profile.field_display_value(
-                context,
-                DisplayScope::Histogram,
-                field,
-                dimension,
-            ) {
-                Value::String(value) => value,
-                other => other.to_string(),
-            };
-            let (dimension_min, dimension_max, dimension_sum, actual) =
-                histogram_dimension_stats(buckets, actual_dimensions, dimension);
-            let dimension_average = if actual && !buckets.is_empty() {
-                dimension_sum as f64 / buckets.len() as f64
-            } else {
-                0.0
-            };
-            if actual {
-                if points == 0 || dimension_min < min {
-                    min = dimension_min;
-                }
-                if dimension_max > max {
-                    max = dimension_max;
-                }
-                points += buckets.len() as u64;
-            }
-            let contribution = if total > 0 {
-                dimension_sum as f64 * 100.0 / total as f64
-            } else {
-                0.0
-            };
-
-            ids.push(Value::String(id.clone()));
-            names.push(Value::String(display.clone()));
-            colors.push(Value::Null);
-            units.push(Value::String("events".to_string()));
-            result_labels.push(Value::String(display.clone()));
-            min_values.push(Value::from(dimension_min));
-            max_values.push(Value::from(dimension_max));
-            avg_values.push(Value::from(dimension_average));
-            arp_values.push(Value::from(0));
-            con_values.push(Value::from(contribution));
-            summary_dimensions.push(json!({
-                "id": id,
-                "nm": display,
-                "ds": { "sl": bool_to_u64(actual), "qr": bool_to_u64(actual) },
-                "sts": {
-                    "min": dimension_min,
-                    "max": dimension_max,
-                    "avg": dimension_average,
-                    "con": contribution,
-                },
-                "pri": priority as u64,
-            }));
-        }
-
-        let stats = json!({
-            "min": min_values,
-            "max": max_values,
-            "avg": avg_values,
-            "arp": arp_values,
-            "con": con_values,
-        });
-        let summary_stats = json!({
-            "min": min,
-            "max": max,
-            "avg": histogram_average(total, points),
-            "con": 100.0,
-        });
-        let dimensions_len = dimensions.len() as u64;
-
-        HistogramChartMetadata {
-            ids,
-            names,
-            colors,
-            units,
-            stats,
-            summary: json!({
-                "nodes": [histogram_summary_node(dimensions_len, points, &summary_stats)],
-                "contexts": [histogram_summary_context(dimensions_len, points, &summary_stats)],
-                "instances": [histogram_summary_instance(dimensions_len, points, &summary_stats)],
-                "dimensions": summary_dimensions,
-                "labels": [],
-                "alerts": [],
-            }),
-            totals: histogram_totals(dimensions_len),
-            result_labels,
-            min,
-            max,
-            points,
-        }
+        HistogramChart::new(field, slots, update_every, window, dimensions)
     }
 
     fn accepted_params_from_fields(&self, fields: &[String]) -> Value {
@@ -1355,116 +1178,10 @@ where
     }
 }
 
-struct HistogramChartMetadata {
-    ids: Vec<Value>,
-    names: Vec<Value>,
-    colors: Vec<Value>,
-    units: Vec<Value>,
-    stats: Value,
-    summary: Value,
-    totals: Value,
-    result_labels: Vec<Value>,
-    min: u64,
-    max: u64,
-    points: u64,
-}
-
-fn histogram_dimension_stats(
-    buckets: &[(u64, BTreeMap<Vec<u8>, u64>)],
-    actual_dimensions: &BTreeSet<Vec<u8>>,
-    dimension: &[u8],
-) -> (u64, u64, u64, bool) {
-    if !actual_dimensions.contains(dimension) {
-        return (0, 0, 0, false);
-    }
-    let mut min = 0;
-    let mut max = 0;
-    let mut sum = 0;
-    for (idx, (_, values)) in buckets.iter().enumerate() {
-        let count = values.get(dimension).copied().unwrap_or(0);
-        if idx == 0 || count < min {
-            min = count;
-        }
-        if count > max {
-            max = count;
-        }
-        sum += count;
-    }
-    (min, max, sum, true)
-}
-
-fn histogram_average(total: u64, points: u64) -> f64 {
-    if points == 0 {
-        0.0
-    } else {
-        total as f64 / points as f64
-    }
-}
-
-fn histogram_summary_node(dimensions: u64, points: u64, stats: &Value) -> Value {
-    let mut node = json!({
-        "mg": "default",
-        "nm": "facets.histogram",
-        "ni": 0,
-        "st": { "ai": 0, "code": 200, "msg": "" },
-    });
-    add_histogram_summary_shape(&mut node, dimensions, points, stats, true);
-    node
-}
-
-fn histogram_summary_context(dimensions: u64, points: u64, stats: &Value) -> Value {
-    let mut context = json!({ "id": "facets.histogram" });
-    add_histogram_summary_shape(&mut context, dimensions, points, stats, true);
-    context
-}
-
-fn histogram_summary_instance(dimensions: u64, points: u64, stats: &Value) -> Value {
-    let mut instance = json!({ "id": "facets.histogram", "ni": 0 });
-    add_histogram_summary_shape(&mut instance, dimensions, points, stats, false);
-    instance
-}
-
-fn add_histogram_summary_shape(
-    object: &mut Value,
-    dimensions: u64,
-    points: u64,
-    stats: &Value,
-    include_instances: bool,
-) {
-    let Some(map) = object.as_object_mut() else {
-        return;
-    };
-    if dimensions > 0 {
-        if include_instances {
-            map.insert("is".to_string(), json!({ "sl": 1, "qr": 1 }));
-        }
-        map.insert(
-            "ds".to_string(),
-            json!({ "sl": dimensions, "qr": dimensions }),
-        );
-    }
-    if points > 0 {
-        map.insert("sts".to_string(), stats.clone());
-    }
-}
-
-fn histogram_totals(dimensions: u64) -> Value {
-    let mut totals = json!({ "nodes": { "sl": 1, "qr": 1 } });
-    if dimensions > 0 {
-        if let Some(map) = totals.as_object_mut() {
-            map.insert("contexts".to_string(), json!({ "sl": 1, "qr": 1 }));
-            map.insert("instances".to_string(), json!({ "sl": 1, "qr": 1 }));
-            map.insert(
-                "dimensions".to_string(),
-                json!({ "sl": dimensions, "qr": dimensions }),
-            );
-        }
-    }
-    totals
-}
-
-fn bool_to_u64(value: bool) -> u64 {
-    if value { 1 } else { 0 }
+/// Copies only when the bytes are not UTF-8.
+fn string_from_utf8_lossy(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes)
+        .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned())
 }
 
 fn histogram_after_seconds(histogram: &ExplorerHistogram) -> u64 {
@@ -1731,6 +1448,7 @@ impl NetdataRequest {
             field_mode: ExplorerFieldMode::LastValue,
             exclude_facet_field_filters: !self.slice,
             use_source_realtime: true,
+            max_value_length: NETDATA_FACET_MAX_VALUE_LENGTH,
             realtime_slack_usec: normalize_journal_vs_realtime_delta_usec(realtime_slack_usec),
             stop_when_rows_full: self.data_only && !(self.tail && self.anchor.is_some()),
             stop_when_rows_full_check_every: DATA_ONLY_CHECK_EVERY_ROWS,
@@ -1891,7 +1609,15 @@ fn expand_located_row_payloads(
             located.row.cursor
         )));
     }
-    reader.collect_entry_payloads(&mut located.row.payloads)
+    let payloads = &mut located.row.payloads;
+    payloads.clear();
+    reader.visit_entry_payloads(|payload| {
+        if let Some((field, value)) = split_payload(payload) {
+            let length = field.len() + 1 + netdata_facet_value(value).len();
+            payloads.push(payload[..length].to_vec());
+        }
+        Ok(())
+    })
 }
 
 #[derive(Debug, Default)]
@@ -2210,10 +1936,8 @@ impl CombinedResult {
         } = result;
 
         if let Some(mut histogram) = histogram {
-            for bucket in &mut histogram.buckets {
-                if let Some(count) = bucket.values.remove(b"".as_slice()) {
-                    *bucket.values.entry(UNSET_VALUE.to_vec()).or_default() += count;
-                }
+            if let Some(counts) = histogram.values.remove(b"".as_slice()) {
+                histogram.add_counts(UNSET_VALUE.to_vec(), counts);
             }
             merge_histogram(&mut self.histogram, histogram)?;
         }
@@ -2394,10 +2118,12 @@ impl CombinedResult {
                 let Ok(field_name) = std::str::from_utf8(field) else {
                     continue;
                 };
-                let Ok(values) = reader.query_unique(field_name) else {
-                    continue;
-                };
-                if values.is_empty() {
+                let mut values = Vec::new();
+                let visited = reader.visit_unique_values(field_name, |value| {
+                    values.push(netdata_facet_value(value).to_vec());
+                    Ok(())
+                });
+                if visited.is_err() || values.is_empty() {
                     continue;
                 }
                 let target = self.facets.entry(field.clone()).or_default();
@@ -2425,11 +2151,22 @@ impl CombinedResult {
     }
 }
 
-fn netdata_function_error(status: u64, message: &str) -> Value {
-    json!({
+fn netdata_function_error(status: u64, message: &str) -> NetdataFunctionResponse {
+    response_of(json!({
         "status": status,
         "errorMessage": message,
-    })
+    }))
+}
+
+/// `value` is a JSON object.
+fn response_of(value: Value) -> NetdataFunctionResponse {
+    let Value::Object(members) = value else {
+        unreachable!("a response is a JSON object");
+    };
+    NetdataFunctionResponse {
+        members,
+        histogram: None,
+    }
 }
 
 fn query_message(
@@ -2569,7 +2306,7 @@ struct QueryResponseArtifacts {
     columns: Columns,
     data: Vec<Value>,
     facets: Value,
-    histogram: Option<Value>,
+    histogram: Option<HistogramChart>,
     message: Value,
     items: Value,
 }
@@ -2577,10 +2314,9 @@ struct QueryResponseArtifacts {
 fn base_query_response(
     request: &NetdataRequest,
     combined: &CombinedResult,
-    artifacts: &QueryResponseArtifacts,
     options: &NetdataFunctionRunOptions<'_>,
-) -> Value {
-    json!({
+) -> NetdataFunctionResponse {
+    response_of(json!({
         "_request": &request.echo,
         "versions": { "sources": sources_version(options) },
         "_journal_files": &combined.file_reports,
@@ -2595,8 +2331,6 @@ fn base_query_response(
             "column": "timestamp",
             "units": "timestamp_usec",
         },
-        "columns": &artifacts.columns.map,
-        "data": &artifacts.data,
         "_stats": {
             "files_read": combined.matched_files,
             "files_skipped": combined.skipped_files,
@@ -2604,7 +2338,7 @@ fn base_query_response(
             "sdk_explorer": &combined.stats,
         },
         "expires": unix_now_seconds() + if request.data_only { 3600 } else { 0 },
-    })
+    }))
 }
 
 fn response_items(request: &NetdataRequest, combined: &CombinedResult, returned: u64) -> Value {
@@ -2666,22 +2400,6 @@ fn add_sampling_if_needed(object: &mut Map<String, Value>, combined: &CombinedRe
     }
 }
 
-fn add_analysis_outputs_if_needed(
-    object: &mut Map<String, Value>,
-    request: &NetdataRequest,
-    artifacts: QueryResponseArtifacts,
-) {
-    if !request.data_only || request.delta {
-        let (facets_key, histogram_key, items_key) = response_analysis_keys(request.data_only);
-        object.insert(facets_key.to_string(), artifacts.facets);
-        object.insert(
-            histogram_key.to_string(),
-            artifacts.histogram.unwrap_or(Value::Null),
-        );
-        object.insert(items_key.to_string(), artifacts.items);
-    }
-}
-
 fn response_analysis_keys(data_only: bool) -> (&'static str, &'static str, &'static str) {
     if data_only {
         ("facets_delta", "histogram_delta", "items_delta")
@@ -2713,15 +2431,8 @@ fn merge_histogram(
             "inconsistent Netdata histogram bucket shape",
         ));
     }
-    for (index, source_bucket) in source.buckets.into_iter().enumerate() {
-        let Some(target_bucket) = target.buckets.get_mut(index) else {
-            return Err(SdkError::Unsupported(
-                "inconsistent Netdata histogram bucket shape",
-            ));
-        };
-        for (value, count) in source_bucket.values {
-            *target_bucket.values.entry(value).or_default() += count;
-        }
+    for (value, counts) in source.values {
+        target.add_counts(value, counts);
     }
     Ok(())
 }
@@ -2733,11 +2444,7 @@ fn facet_group_is_reportable(values: &BTreeMap<Vec<u8>, u64>) -> bool {
 }
 
 fn netdata_facet_value(value: &[u8]) -> &[u8] {
-    if value.len() > NETDATA_FACET_MAX_VALUE_LENGTH {
-        &value[..NETDATA_FACET_MAX_VALUE_LENGTH]
-    } else {
-        value
-    }
+    cut_value(value, NETDATA_FACET_MAX_VALUE_LENGTH)
 }
 
 fn add_netdata_facet_count(target: &mut BTreeMap<Vec<u8>, u64>, value: &[u8], count: u64) {
@@ -2755,7 +2462,7 @@ fn add_netdata_facet_count(target: &mut BTreeMap<Vec<u8>, u64>, value: &[u8], co
 fn not_modified_before_scan_response(
     request: &NetdataRequest,
     selected: &SelectedJournalFiles,
-) -> Option<Value> {
+) -> Option<NetdataFunctionResponse> {
     if request.if_modified_since_usec != 0 && !selected.files_are_newer {
         Some(netdata_function_error(
             304,
@@ -2866,7 +2573,10 @@ fn sources_version(options: &NetdataFunctionRunOptions<'_>) -> u64 {
 }
 
 /// The response of a scan that has nothing to show, for a reason that the client must know.
-fn unusable_result_response(request: &NetdataRequest, combined: &CombinedResult) -> Option<Value> {
+fn unusable_result_response(
+    request: &NetdataRequest,
+    combined: &CombinedResult,
+) -> Option<NetdataFunctionResponse> {
     if combined.cancelled {
         return Some(netdata_function_error(499, "Request cancelled."));
     }
@@ -3264,15 +2974,13 @@ fn response_boot_ids(
         );
     }
     if let Some(histogram) = histogram.filter(|histogram| histogram.field == b"_BOOT_ID") {
-        for bucket in &histogram.buckets {
-            boot_ids.extend(
-                bucket
-                    .values
-                    .keys()
-                    .filter(|value| !value.is_empty() && value.as_slice() != UNSET_VALUE)
-                    .cloned(),
-            );
-        }
+        boot_ids.extend(
+            histogram
+                .values
+                .keys()
+                .filter(|value| !value.is_empty() && value.as_slice() != UNSET_VALUE)
+                .cloned(),
+        );
     }
     boot_ids
 }
@@ -5248,7 +4956,12 @@ mod tests {
                 &request,
                 NetdataFunctionRunOptions::from_timeout_seconds(0),
             )
+            .map(parsed)
             .expect("run function")
+    }
+
+    fn parsed(response: NetdataFunctionResponse) -> Value {
+        serde_json::to_value(&response).expect("response as JSON")
     }
 
     fn direction_name(direction: Direction) -> &'static str {
@@ -5531,6 +5244,7 @@ mod tests {
                 &request,
                 NetdataFunctionRunOptions::from_timeout_seconds(0),
             )
+            .map(parsed)
             .expect("run function");
 
         let columns = response["columns"].as_object().expect("columns");
@@ -5587,6 +5301,7 @@ mod tests {
                 &request,
                 NetdataFunctionRunOptions::from_timeout_seconds(0),
             )
+            .map(parsed)
             .expect("run function");
 
         let facets = response["facets"].as_array().expect("facets");
@@ -5625,6 +5340,7 @@ mod tests {
 
         let response = function
             .run_directory_request_json_with_options(dir.path(), &request, options)
+            .map(parsed)
             .expect("run function");
 
         assert_eq!(response["status"], 200);
@@ -5655,6 +5371,7 @@ mod tests {
 
         let response = function
             .run_directory_request_json_with_options(dir.path(), &request, options)
+            .map(parsed)
             .expect("run function");
 
         assert_eq!(response["status"], 200);
@@ -5694,6 +5411,7 @@ mod tests {
 
         let response = function
             .run_directory_request_json_with_options(dir.path(), &request, options)
+            .map(parsed)
             .expect("run function");
 
         assert_eq!(response["status"], 200);
@@ -5719,6 +5437,7 @@ mod tests {
 
         let response = function
             .run_directory_request_json_with_options(dir.path(), &request, options)
+            .map(parsed)
             .expect("run function");
 
         assert_eq!(response["status"], 499);
@@ -5758,6 +5477,7 @@ mod tests {
 
         let response = function
             .run_directory_request_json_with_options(dir.path(), &request, options)
+            .map(parsed)
             .expect("run function");
 
         assert_eq!(response["status"], 499);
@@ -5789,6 +5509,7 @@ mod tests {
 
         let response = function
             .run_directory_request_json_with_options(dir.path(), &request, options)
+            .map(parsed)
             .expect("run function");
 
         assert_eq!(response["status"], 499);
@@ -5815,6 +5536,7 @@ mod tests {
 
         let response = function
             .run_directory_request_json_with_options(dir.path(), &request, options)
+            .map(parsed)
             .expect("run function");
 
         assert_eq!(response["status"], 200);
@@ -5852,6 +5574,7 @@ mod tests {
                 &request,
                 NetdataFunctionRunOptions::from_timeout_seconds(0),
             )
+            .map(parsed)
             .expect("run function");
 
         assert_eq!(response["status"], 200);
@@ -5905,6 +5628,7 @@ mod tests {
                 &request,
                 NetdataFunctionRunOptions::from_timeout_seconds(0),
             )
+            .map(parsed)
             .expect("run function");
 
         assert_eq!(response["status"], 200);
@@ -6010,70 +5734,42 @@ mod tests {
     }
 
     #[test]
-    fn histogram_values_are_truncated_and_collapsed_like_plugin() {
-        let prefix = vec![b'b'; NETDATA_FACET_MAX_VALUE_LENGTH];
-        let mut first = prefix.clone();
-        first.extend_from_slice(b"-first");
-        let mut second = prefix.clone();
-        second.extend_from_slice(b"-second");
-
-        let mut values = HashMap::new();
-        values.insert(first, 2);
-        values.insert(second, 3);
-        let histogram = ExplorerHistogram {
-            field: b"TEST_FIELD".to_vec(),
-            buckets: vec![ExplorerHistogramBucket {
-                start_realtime_usec: 1_000_000,
-                end_realtime_usec: 2_000_000,
-                values,
-            }],
-        };
-
-        let function = NetdataJournalFunction::systemd_journal();
-        let rendered = function.build_histogram(&DisplayContext::default(), &histogram, None);
-        let labels = rendered["chart"]["result"]["labels"]
-            .as_array()
-            .expect("labels");
-        assert_eq!(labels.len(), 2);
-        assert_eq!(labels[1], Value::String(String::from_utf8(prefix).unwrap()));
-        assert_eq!(rendered["chart"]["result"]["data"][0][1][0], json!(5));
-    }
-
-    #[test]
     fn histogram_chart_metadata_includes_empty_dimension_arrays() {
         let function = NetdataJournalFunction::systemd_journal_plugin_compatible();
         let empty = function.build_histogram(
             &DisplayContext::default(),
-            &ExplorerHistogram {
+            ExplorerHistogram {
                 field: b"TRAP_SEVERITY".to_vec(),
                 buckets: vec![ExplorerHistogramBucket {
                     start_realtime_usec: 1_700_000_000_000_000,
                     end_realtime_usec: 1_700_000_005_000_000,
-                    values: HashMap::new(),
                 }],
+                values: HashMap::new(),
             },
             None,
         );
 
+        let empty = serde_json::to_value(&empty).unwrap();
         assert_eq!(empty["chart"]["view"]["dimensions"]["names"], json!([]));
         assert_eq!(empty["chart"]["view"]["dimensions"]["ids"], json!([]));
         assert_eq!(empty["chart"]["db"]["dimensions"]["names"], json!([]));
 
         let mut values = HashMap::new();
-        values.insert(b"warning".to_vec(), 7);
+        values.insert(b"warning".to_vec(), vec![7]);
         let with_value = function.build_histogram(
             &DisplayContext::default(),
-            &ExplorerHistogram {
+            ExplorerHistogram {
                 field: b"TRAP_SEVERITY".to_vec(),
                 buckets: vec![ExplorerHistogramBucket {
                     start_realtime_usec: 1_700_000_000_000_000,
                     end_realtime_usec: 1_700_000_005_000_000,
-                    values,
                 }],
+                values,
             },
             None,
         );
 
+        let with_value = serde_json::to_value(&with_value).unwrap();
         assert_eq!(
             with_value["chart"]["view"]["dimensions"]["names"],
             json!(["warning"])
@@ -6082,6 +5778,96 @@ mod tests {
             with_value["chart"]["view"]["dimensions"]["sts"]["min"],
             json!([7])
         );
+    }
+
+    #[test]
+    fn histogram_chart_has_the_format_of_the_plugin() {
+        let bucket = |start_realtime_usec| ExplorerHistogramBucket {
+            start_realtime_usec,
+            end_realtime_usec: start_realtime_usec + 5_000_000,
+        };
+        let histogram = ExplorerHistogram {
+            field: b"PRIORITY".to_vec(),
+            buckets: vec![bucket(1_700_000_000_000_000), bucket(1_700_000_005_000_000)],
+            values: HashMap::from([
+                (b"6".to_vec(), vec![1, 2]),
+                (UNSET_VALUE.to_vec(), vec![0, 1]),
+            ]),
+        };
+        // No selected entry has the last one.
+        let known_values = [b"6".as_slice(), b"3", b"", UNSET_VALUE].map(|value| (value.into(), 0));
+        let chart = NetdataJournalFunction::systemd_journal_plugin_compatible().build_histogram(
+            &DisplayContext::default(),
+            histogram,
+            Some(&BTreeMap::from(known_values)),
+        );
+        let mut chart = serde_json::to_value(&chart).unwrap();
+        chart["chart"]["agents"][0]["now"].take();
+
+        let ids = json!(["-", "3", "6"]);
+        let names = json!(["-", "error", "info"]);
+        let units = json!(["events", "events", "events"]);
+        let stats = json!({
+            "min": [0, 0, 1], "max": [1, 0, 2], "avg": [0.5, 0.0, 1.5],
+            "arp": [0, 0, 0], "con": [25.0, 0.0, 75.0],
+        });
+        let all = json!({ "min": 0, "max": 2, "avg": 1.0, "con": 100.0 });
+        let one = json!({ "sl": 1, "qr": 1 });
+        let three = json!({ "sl": 3, "qr": 3 });
+        let dimension = |priority: usize, queried: u64| {
+            json!({
+                "id": ids[priority], "nm": names[priority], "pri": priority,
+                "ds": { "sl": queried, "qr": queried },
+                "sts": {
+                    "min": stats["min"][priority], "max": stats["max"][priority],
+                    "avg": stats["avg"][priority], "con": stats["con"][priority],
+                },
+            })
+        };
+        let expected = json!({
+            "id": "PRIORITY",
+            "name": "PRIORITY",
+            "chart": {
+                "summary": {
+                    "nodes": [{
+                        "mg": "default", "nm": "facets.histogram", "ni": 0,
+                        "st": { "ai": 0, "code": 200, "msg": "" },
+                        "is": one, "ds": three, "sts": all,
+                    }],
+                    "contexts": [{ "id": "facets.histogram", "is": one, "ds": three, "sts": all }],
+                    "instances": [{ "id": "facets.histogram", "ni": 0, "ds": three, "sts": all }],
+                    "dimensions": [dimension(0, 1), dimension(1, 0), dimension(2, 1)],
+                    "labels": [],
+                    "alerts": [],
+                },
+                "totals": { "nodes": one, "contexts": one, "instances": one, "dimensions": three },
+                "result": {
+                    "labels": ["time", "-", "error", "info"],
+                    "point": { "value": 0, "arp": 1, "pa": 2 },
+                    "data": [
+                        [1_700_000_000_000u64, [0, 0, 0], [null, 0, 0], [1, 0, 0]],
+                        [1_700_000_005_000u64, [1, 0, 0], [null, 0, 0], [2, 0, 0]],
+                    ],
+                },
+                "db": {
+                    "tiers": 1, "update_every": 5, "units": "events",
+                    "dimensions": { "ids": ids, "names": names, "units": units, "sts": stats },
+                    "per_tier": [{ "tier": 0, "queries": 1, "points": 4, "update_every": 5 }],
+                },
+                "view": {
+                    "title": "Events Distribution by PRIORITY",
+                    "update_every": 5, "after": 1_700_000_000, "before": 1_700_000_010,
+                    "units": "events", "chart_type": "stackedBar",
+                    "dimensions": {
+                        "grouped_by": ["dimension"], "ids": ids, "names": names,
+                        "colors": [null, null, null], "units": units, "sts": stats,
+                    },
+                    "min": 0, "max": 2,
+                },
+                "agents": [{ "mg": "default", "nm": "facets.histogram", "now": null, "ai": 0 }],
+            },
+        });
+        assert_eq!(chart, expected);
     }
 
     #[test]
@@ -6324,6 +6110,7 @@ mod tests {
                 &request,
                 NetdataFunctionRunOptions::from_timeout_seconds(0),
             )
+            .map(parsed)
             .expect("run function");
 
         assert_eq!(response["status"], 304);
@@ -6703,16 +6490,16 @@ mod tests {
             buckets: vec![ExplorerHistogramBucket {
                 start_realtime_usec: 1_000_000,
                 end_realtime_usec: 2_000_000,
-                values: HashMap::new(),
             }],
+            values: HashMap::new(),
         });
         let source = ExplorerHistogram {
             field: b"PRIORITY".to_vec(),
             buckets: vec![ExplorerHistogramBucket {
                 start_realtime_usec: 1_000_000,
                 end_realtime_usec: 1_500_000,
-                values: HashMap::new(),
             }],
+            values: HashMap::new(),
         };
 
         let err = merge_histogram(&mut target, source).expect_err("shape mismatch");
@@ -6846,6 +6633,7 @@ mod tests {
         let dir = TempDir::new().expect("tempdir");
         let response = NetdataJournalFunction::systemd_journal_plugin_compatible()
             .run_directory_request_json(dir.path(), &json!({"info": true}))
+            .map(parsed)
             .expect("run info request");
         let source = response["required_params"]
             .as_array()
@@ -6869,6 +6657,7 @@ mod tests {
 
         let response = function
             .run_directory_request_json(dir.path(), &json!({"info": true}))
+            .map(parsed)
             .expect("run info request");
         let source = response["required_params"]
             .as_array()
@@ -6892,6 +6681,7 @@ mod tests {
 
         let response = function
             .run_directory_request_json(dir.path(), &json!({"info": true}))
+            .map(parsed)
             .expect("run info request");
         let source = response["required_params"]
             .as_array()
@@ -7005,6 +6795,7 @@ mod tests {
 
         let response = function
             .run_directory_request_json_with_options(dir.path(), &request, options)
+            .map(parsed)
             .expect("run function");
 
         assert_eq!(response["status"], 200);
@@ -7384,6 +7175,7 @@ mod tests {
         options.state = state.map(|state| state as &mut dyn NetdataFunctionState);
         NetdataJournalFunction::systemd_journal_plugin_compatible()
             .run_files_request_json(files.to_vec(), &request, options)
+            .map(parsed)
             .expect("run function")
     }
 
@@ -7987,6 +7779,48 @@ mod tests {
     }
 
     #[test]
+    fn values_are_cut_at_the_length_of_the_plugin() {
+        let directory = TempDir::new().unwrap();
+        let fits = "a".repeat(NETDATA_FACET_MAX_VALUE_LENGTH);
+        let inside_a_character = format!("{}é", "b".repeat(NETDATA_FACET_MAX_VALUE_LENGTH - 1));
+        let payloads: Vec<[String; 2]> = [&fits, &format!("{fits}needle"), &inside_a_character]
+            .iter()
+            .map(|value| [format!("MESSAGE={value}"), format!("UNIT={value}")])
+            .collect();
+        let payloads: Vec<Vec<&str>> = payloads
+            .iter()
+            .map(|fields| fields.iter().map(String::as_str).collect())
+            .collect();
+        let entries: Vec<(u64, &[&str])> = payloads
+            .iter()
+            .zip(PAGING_START_USEC..)
+            .map(|(fields, realtime)| (realtime, fields.as_slice()))
+            .collect();
+        write_payload_test_journal(directory.path(), "a.journal", &entries);
+        let run = |query: &str| {
+            run_netdata_contract_request(
+                directory.path(),
+                json!({
+                    "after": 1_699_999_000, "before": 1_700_001_000, "query": query,
+                    "facets": ["UNIT"], "histogram": "UNIT",
+                }),
+            )
+        };
+
+        let response = run("");
+        let cut_character = format!("{}\u{fffd}", &inside_a_character[..fits.len() - 1]);
+        let column = response_column_strings(&response, "MESSAGE");
+        assert!(column == [cut_character.as_str(), &fits, &fits]);
+        let expected = counts(&[(&fits, 2), (&cut_character, 1)]);
+        assert!(facet_counts(&response, "UNIT") == expected);
+        assert_eq!(response_histogram_total(&response, "histogram", &fits), 2);
+
+        // The text that was cut off cannot be found.
+        assert_eq!(run("needle")["items"]["matched"], 0);
+        assert_eq!(run("!needle|aaa")["items"]["matched"], 2);
+    }
+
+    #[test]
     fn a_deadline_that_moves_is_followed() {
         let directory = TempDir::new().unwrap();
         write_named_netdata_test_journal(directory.path(), "a.journal", 2, PAGING_START_USEC);
@@ -8002,6 +7836,7 @@ mod tests {
                         ..NetdataFunctionRunOptions::default()
                     },
                 )
+                .map(parsed)
                 .unwrap()
         };
         let response = run(&|| Instant::now() + Duration::from_secs(5));
