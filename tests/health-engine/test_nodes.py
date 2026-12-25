@@ -7,16 +7,16 @@ import scenario
 
 ALERTS = """
 template: usage
-      on: test.disk
+      on: context.disk
     calc: $used + $offset
    every: 1s
     warn: $this > 50
       to: sysadmin
 
 template: databases
-      on: test.disk
+      on: context.disk
 host labels: role=db
-    calc: $test.other.used
+    calc: $context.other.used
    every: 1s
     warn: $this > 5
       to: sysadmin
@@ -26,7 +26,7 @@ host labels: role=db
 @pytest.fixture
 def nodes(play):
     def go(*steps):
-        charts = [{"do": "chart", "id": id, "context": id, "dims": [{"id": "used"}]} for id in ("test.disk", "test.other")]
+        charts = [{"do": "chart", "id": id, "context": id.replace("test", "context"), "dims": [{"id": "used"}]} for id in ("test.disk", "test.other")]
         values = {"test.disk": {"used": 5}, "test.other": {"used": 1}, "web:test.disk": {"used": 60}, "web:test.other": {"used": 2},
                   "db:test.disk": {"used": 40}, "db:test.other": {"used": 30}}
         run = {"do": "run", "n": 20, "set": values}

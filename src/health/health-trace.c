@@ -1384,6 +1384,20 @@ static void write_saved_entries(void) {
     sqlite3_finalize(res);
 }
 
+// The end of the Agent: the alerts go, and that is no event. An entry that something still holds would never leave memory.
+static void play_exit(void) {
+    exit_initiated_set(EXIT_REASON_API_QUIT);
+    for(size_t node = 0; node < trace.nodes; node++) {
+        RRDHOST *host = trace.node[node].host;
+        for(ALARM_ENTRY *ae = host->health_log.alarms; ae; ae = ae->next)
+            if(__atomic_load_n(&ae->pending_save_count, __ATOMIC_RELAXED))
+                fatal("HEALTH TRACE: entry %" PRIu32 " of '%s' is still held", entry_number(ae->unique_id), ae_name(ae));
+
+        rrdcalc_rrdhost_index_destroy(host);
+        rrdcalc_rrdhost_index_init(host);
+    }
+}
+
 // the numbers of alerts and entries go on from the run before
 static void continue_ids(void) {
     sqlite3_stmt *res = NULL;
@@ -1444,6 +1458,7 @@ int health_trace_run(void) {
     health_main(NULL);
 
     write_saved_entries();
+    play_exit();
     health_trace_enabled = false;
     if(save && !copy_database(true))
         return 1;

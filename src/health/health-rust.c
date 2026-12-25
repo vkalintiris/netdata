@@ -638,8 +638,11 @@ void nd_health_send(RRDHOST *host, uint32_t entry, const netdata_health_message_
 void nd_health_end_pass(RRDHOST *host __maybe_unused) {
     for(size_t i = 0; i < kept.used; i++) {
         ALARM_ENTRY *ae = kept.array[i];
-        if(i < kept.repetitions)
+        if(i < kept.repetitions) {
+            internal_fatal(atomic_flags_check(&ae->flags, HEALTH_ENTRY_FLAG_EXEC_IN_PROGRESS),
+                           "HEALTH: a repetition is freed while its script runs");
             health_alarm_log_free_one_nochecks_nounlink(ae);
+        }
         else
             // release: the last use of this entry above happens before whoever frees it sees the pin drop
             __atomic_sub_fetch(&ae->pending_save_count, 1, __ATOMIC_RELEASE);
