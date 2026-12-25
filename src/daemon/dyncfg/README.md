@@ -471,9 +471,9 @@ It supports multiple configuration objects, validation of alert definitions, and
 
 ### systemd-journal.plugin (External Plugin)
 
-The systemd-journal.plugin is an external plugin written in C that uses DynCfg to manage journal directory configurations:
+The systemd-journal.plugin is an external plugin written in Rust that uses DynCfg to manage journal directory configurations:
 
-- `src/collectors/systemd-journal.plugin/systemd-journal-dyncfg.c`: Implements DynCfg integration
+- `src/crates/systemd-journal-plugin/src/directories_config.rs`: Implements DynCfg integration
 - Registers as `systemd-journal:monitored-directories` ID
 - Uses a SINGLE configuration type for its directory list
 - Provides validation of directory paths for security

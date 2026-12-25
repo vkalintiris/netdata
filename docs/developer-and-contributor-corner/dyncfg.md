@@ -150,11 +150,11 @@ The health module manages alert definitions through DynCfg:
 </details>
 
 <details>
-<summary><strong>systemd-journal.plugin (External Plugin, C)</strong></summary><br/>
+<summary><strong>systemd-journal.plugin (External Plugin, Rust)</strong></summary><br/>
 
-External C plugin that manages journal directory configurations:
+External Rust plugin that manages journal directory configurations:
 
-- **File**: `src/collectors/systemd-journal.plugin/systemd-journal-dyncfg.c`
+- **File**: `src/crates/systemd-journal-plugin/src/directories_config.rs`
 - **Pattern**: SINGLE configuration type
 - **Use Case**: Managing journal directory paths
 

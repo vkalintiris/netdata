@@ -597,7 +597,7 @@ Netdata provides logs at two levels: **Logs Monitoring** queries logs where oper
 - **[systemd-journal](/src/collectors/systemd-journal.plugin/README.md)** (Linux; Function `systemd-journal`)
   - System, user and namespace journals; remote journals received by `systemd-journal-remote` are detected automatically and presented per host (`remote-<host>`)
   - [Journal centralization guides](/docs/observability-centralization-points/logs-centralization-points-with-systemd-journald/README.md): passive and active, with or without TLS (self-signed certificate helper), forward-secure sealing
-  - Two readers: libsystemd (native packages) and Netdata's own Rust journal reader (static and Docker builds; no libsystemd required)
+  - Netdata's own Rust journal reader, the same in all builds; no libsystemd required
   - Monitored journal directories configurable at runtime (DynCfg)
   - Sampling for very large journals: fully evaluates the first 500k rows of a query, then samples up to 1M, with estimated counts for the rest
   - Human-readable field values: priority, facility, errno, message IDs (~130 known), boot IDs (as boot time), UIDs/GIDs (as user and group names), capabilities

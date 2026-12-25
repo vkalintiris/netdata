@@ -1070,7 +1070,7 @@ buffer_json_object_close(wb);
 - **Example Functions**: 
   - `apps.plugin/apps_functions.c`
   - `network-viewer.plugin/network-viewer.c`
-  - `systemd-journal.plugin/systemd-journal.c`
+  - `windows-events.plugin/windows-events.c`
 
 ## Best Practices
 

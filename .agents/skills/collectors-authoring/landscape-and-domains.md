@@ -13,7 +13,8 @@ which data type it produces, or how the closest existing collectors in its domai
 | `cgroups.plugin` | C | Linux | `src/collectors/cgroups.plugin/` | Containers and control groups |
 | `ebpf.plugin` | C + eBPF | Linux | `src/collectors/ebpf.plugin/` | Kernel function tracing |
 | `network-viewer.plugin` | C | Linux | `src/collectors/network-viewer.plugin/` | L3/L4 sockets; `topology:` Functions |
-| `systemd-journal.plugin` / `windows-events.plugin` | C | Linux/Windows | `src/collectors/{systemd-journal,windows-events}.plugin/` | Log/event explorers via Functions |
+| `systemd-journal.plugin` | Rust | Linux | `src/crates/systemd-journal-plugin/` | Log explorer via Functions |
+| `windows-events.plugin` | C | Windows | `src/collectors/windows-events.plugin/` | Event explorer via Functions |
 | `systemd-units.plugin` | C | Linux | `src/collectors/systemd-units.plugin/` | systemd unit state |
 | `windows.plugin` | C | Windows | `src/collectors/windows.plugin/` | Windows performance counters |
 | `freebsd.plugin` / `macos.plugin` | C | platform-specific | `src/collectors/{freebsd,macos}.plugin/` | OS analogs of `proc.plugin` |
@@ -44,7 +45,7 @@ Path conventions: internal C plugins → `src/collectors/<name>.plugin/`; Go orc
   `src/crates/Cargo.toml` workspace. Reference impl: `src/crates/netflow-plugin/`. When to call
   `PluginRuntime::run()` at startup: its doc-comment and `src/plugins.d/README.md#operation`.
 - **Rust journal crates** at `src/crates/journal*/` — read, write, index and query systemd journal files (`journal` is the
-  high-level API). `netflow-plugin` stores flows with them. Change them here; do not add the published
+  high-level API). `netflow-plugin` stores flows with them and `systemd-journal-plugin` queries them. Change them here; do not add the published
   `systemd-journal-sdk-*` crates as dependencies.
 - **Internal C plugins** — mirror an adjacent collector under `src/collectors/<name>.plugin/`; reuse `src/libnetdata/`.
   `libnetdata.h` includes most of libnetdata so individual headers are usually unnecessary. Allocators with the `z`
@@ -202,7 +203,7 @@ response serialization is stated above the `*_to_stdout()` helpers in
 `src/go/tools/functions-validation/`.
 
 Reference implementations: `src/collectors/network-viewer.plugin/` (topology + connections),
-`src/collectors/systemd-journal.plugin/` (log explorer), `src/collectors/apps.plugin/` (processes).
+`src/crates/systemd-journal-plugin/` (log explorer), `src/collectors/apps.plugin/` (processes).
 
 Backend docs: `src/go/plugin/framework/functions/README.md` (Go), `src/crates/netdata-plugin/rt/src/lib.rs` (Rust
 `FunctionHandler`). UI/protocol: `src/plugins.d/FUNCTION_UI_DEVELOPER_GUIDE.md`,
