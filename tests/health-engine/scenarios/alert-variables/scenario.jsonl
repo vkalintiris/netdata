@@ -1,0 +1,12 @@
+{"do":"start","labels":{"_os":"linux"}}
+{"do":"chart","id":"test.eth0","context":"test.net","labels":{"device":"eth0","zone":"x"},"dims":[{"id":"rx","name":"received"},{"id":"tx","name":"sent","mul":-1}]}
+{"do":"chart","id":"test.eth1","context":"test.net","labels":{"device":"eth1","zone":"x"},"dims":[{"id":"rx","name":"received"},{"id":"tx","name":"sent","mul":-1}]}
+{"do":"chart","id":"test.cap0","context":"test.capacity","labels":{"device":"eth0","zone":"x"},"dims":[{"id":"total"}]}
+{"do":"chart","id":"test.cap1","context":"test.capacity","labels":{"device":"eth1","zone":"x"},"dims":[{"id":"total"}]}
+{"do":"variable","chart":"test.eth0","name":"speed","value":100}
+{"do":"variable","name":"limit","value":30}
+{"do":"run","n":15,"set":{"test.eth0":{"rx":10,"tx":5},"test.eth1":{"rx":20,"tx":10},"test.cap0":{"total":100},"test.cap1":{"total":200}}}
+{"do":"variable","name":"speed","value":1000}
+{"do":"run","n":15,"set":{"test.eth0":{"rx":60,"tx":5},"test.eth1":{"rx":20,"tx":40},"test.cap0":{"total":100},"test.cap1":{"total":30}}}
+{"do":"variable","chart":"test.eth0","name":"speed","value":0}
+{"do":"run","n":15,"set":{"test.eth0":{"rx":60,"tx":null},"test.eth1":{"rx":2000,"tx":40},"test.cap0":{"total":0}}}

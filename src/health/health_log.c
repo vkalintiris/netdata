@@ -3,6 +3,7 @@
 #include "health.h"
 #include "health_internals.h"
 #include "health-alert-entry.h"
+#include "health-trace.h"
 
 // ----------------------------------------------------------------------------
 // ARAL memory management for ALARM_ENTRY structures
@@ -78,7 +79,9 @@ inline void health_alarm_log_save(RRDHOST *host, ALARM_ENTRY *ae, bool async)
 
 void health_log_alert_transition_with_trace(RRDHOST *host, ALARM_ENTRY *ae, int line, const char *file, const char *function) {
     if(!host || !ae) return;
-    
+
+    HEALTH_TRACE(entry(ae));
+
     ND_LOG_STACK lgs[] = {
             ND_LOG_FIELD_UUID(NDF_MESSAGE_ID, &health_alert_transition_msgid),
             ND_LOG_FIELD_STR(NDF_NIDL_NODE, host->hostname),

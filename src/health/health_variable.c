@@ -2,6 +2,7 @@
 
 #include "health.h"
 #include "health_internals.h"
+#include "health-trace.h"
 
 struct variable_lookup_score {
     RRDSET *st;
@@ -516,6 +517,8 @@ find_best_scored:
     }
 
 log:
+    HEALTH_TRACE(variable(rc, variable, found, *result, source, source_st));
+
 #ifdef NETDATA_LOG_HEALTH_VARIABLES_LOOKUP
     if(found) {
         nd_log(NDLS_DAEMON, NDLP_INFO,

@@ -148,6 +148,14 @@ int now_boottime_timeval(struct timeval *tv);
 time_t now_boottime_sec(void);
 usec_t now_boottime_usec(void);
 
+#if defined(ENABLE_UNITTESTS) && defined(NETDATA_INTERNAL_CHECKS)
+#define NETDATA_TEST_CLOCK 1
+
+// Replaces all the clocks above with two values that only the caller moves. Every read adds one microsecond, because
+// some callers use the time as a unique id. For tests that run on one thread. Once set, it stays for the process.
+void test_clock_set(usec_t realtime_ut, usec_t monotonic_ut);
+#endif
+
 usec_t timeval_usec(struct timeval *tv);
 msec_t timeval_msec(struct timeval *tv);
 

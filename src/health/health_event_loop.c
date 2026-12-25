@@ -2,6 +2,7 @@
 
 #include "health.h"
 #include "health_internals.h"
+#include "health-trace.h"
 #include "health-alert-entry.h"
 
 #define WORKER_HEALTH_JOB_RRD_LOCK              0
@@ -303,7 +304,10 @@ static void do_eval_expression(
     }
     rrdcalc_rrdset_read_unlock(st);
 
-    if (unlikely(!expression_evaluate(expression))) {
+    bool evaluated = expression_evaluate(expression);
+    HEALTH_TRACE(expression(rc, expression, evaluated));
+
+    if (unlikely(!evaluated)) {
         // calculation failed
         rc->run_flags |= error_type;
         if (result)
@@ -565,6 +569,8 @@ static void health_event_loop_for_host(RRDHOST *host, bool apply_hibernation_del
                                           NULL, NULL, NULL,
                                           &value_is_null, NULL, 0, 0,
                                           QUERY_SOURCE_HEALTH, STORAGE_PRIORITY_SYNCHRONOUS);
+
+            HEALTH_TRACE(lookup(rc, ret, value_is_null));
 
             if (unlikely(ret != 200)) {
                 // database lookup failed
@@ -1027,6 +1033,8 @@ static void health_event_loop(void) {
             schedule_node_state_update(localhost, 10);
         }
 
+        HEALTH_TRACE(pass(now, apply_hibernation_delay));
+
         if (unlikely(health_silencers_all_alarms_disabled())) {
             static int logged=0;
             if (!logged) {
@@ -1072,7 +1080,16 @@ static void health_event_loop(void) {
         worker_is_busy(WORKER_HEALTH_JOB_WAIT_EXEC);
         wait_for_all_notifications_to_finish_before_allowing_health_to_be_cleaned_up();
         worker_is_idle();
-        
+
+#ifdef NETDATA_HEALTH_TRACE
+        if(health_trace_enabled) {
+            if(!health_trace_wait(next_run))
+                break;
+
+            continue;
+        }
+#endif
+
         health_sleep(next_run);
     } // forever
 }

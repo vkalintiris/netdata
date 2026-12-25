@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The engine decides today what it decided when the traces in scenarios/ were stored."""
+
+import itertools
+import shutil
+from pathlib import Path
+
+import pytest
+
+SCENARIOS = sorted(p.parent for p in (Path(__file__).parent / "scenarios").glob("*/scenario.jsonl"))
+
+
+@pytest.mark.parametrize("directory", SCENARIOS, ids=[d.name for d in SCENARIOS])
+def test_trace_is_unchanged(play, request, directory):
+    steps = (directory / "scenario.jsonl").read_text().splitlines()
+    trace = play(steps, {"alerts.conf": (directory / "alerts.conf").read_text()})
+    stored = directory / "trace.jsonl"
+
+    if request.config.getoption("--update"):
+        shutil.copyfile(trace, stored)
+        return
+
+    with open(stored) as expected, open(trace) as actual:
+        for number, (want, have) in enumerate(itertools.zip_longest(expected, actual), 1):
+            assert have == want, f"first difference at line {number} of {stored}"

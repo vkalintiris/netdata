@@ -1,0 +1,905 @@
+{"r":"host","name":"unittest","labels":{"_os":"linux"}}
+{"r":"rules"}
+{"r":"rule","name":"cpu","kind":"template","on":"test.cpu","hash":"004d0796-4ae6-45eb-8033-0d78a84c6533"}
+{"r":"pass","now":1700000000}
+{"r":"sleep","until":1700000010}
+{"r":"chart","c":0,"id":"test.cpu0","name":"test.cpu0","context":"test.cpu","family":"family","units":"%","every":1,"labels":{"host":"a","_collect_plugin":"health-trace","_collect_module":"[none]"},"dims":[["user","user"],["system","system"]]}
+{"r":"data","c":0,"collected":1700000010,"collections":10,"first":1700000001,"last":1700000010,"dims":[[10,10,1700000010],[5,5,1700000010]]}
+{"r":"pass","now":1700000010}
+{"r":"entry","e":0,"a":0,"event":1,"name":"cpu","chart":"test.cpu0","hash":"004d0796-4ae6-45eb-8033-0d78a84c6533","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"flags":0}
+{"r":"entry","e":1,"a":0,"event":2,"when":1700000010,"from":"UNINITIALIZED","to":"REMOVED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":0,"flags":0}
+{"r":"entry","e":2,"a":0,"event":3,"name":"cpu","chart":"test.cpu0","hash":"004d0796-4ae6-45eb-8033-0d78a84c6533","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":1,"flags":0}
+{"r":"lookup","a":0,"v":10,"after":1700000000,"before":1700000009}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":0,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":0,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"entry","e":3,"a":0,"event":4,"when":1700000010,"from":"UNINITIALIZED","to":"CLEAR","old":"nan","new":10,"old_text":"-","new_text":"10%","delay":5,"delay_until":1700000015,"duration":0,"raised_for":0,"replaces":2,"flags":0}
+{"r":"state","a":0,"status":"CLEAR","old_status":"UNINITIALIZED","value":10,"old_value":"nan","change_value":10,"change":1700000010,"updated":1700000010,"next":1700000015,"after":1700000000,"before":1700000009,"delay_until":1700000015,"delay_up":5,"delay_down":10,"delay_last":5,"last_repeat":0,"repeats":0,"flags":64,"summary":"","info":"cpu of a"}
+{"r":"sleep","until":1700000015}
+{"r":"data","c":0,"collected":1700000015,"collections":15,"first":1700000001,"last":1700000015,"dims":[[10,10,1700000015],[5,5,1700000015]]}
+{"r":"pass","now":1700000015}
+{"r":"lookup","a":0,"v":10,"after":1700000005,"before":1700000014}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"last_notified","e":3}
+{"r":"notify","e":3,"outcome":"clear, and nothing sent before"}
+{"r":"state","a":0,"old_value":10,"updated":1700000015,"next":1700000020,"after":1700000005,"before":1700000014}
+{"r":"sleep","until":1700000020}
+{"r":"data","c":0,"collected":1700000020,"collections":20,"first":1700000001,"last":1700000020,"dims":[[10,10,1700000020],[5,5,1700000020]]}
+{"r":"pass","now":1700000020}
+{"r":"lookup","a":0,"v":10,"after":1700000010,"before":1700000019}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"updated":1700000020,"next":1700000025,"after":1700000010,"before":1700000019}
+{"r":"sleep","until":1700000025}
+{"r":"data","c":0,"collected":1700000025,"collections":25,"first":1700000001,"last":1700000025,"dims":[[10,10,1700000025],[5,5,1700000025]]}
+{"r":"pass","now":1700000025}
+{"r":"lookup","a":0,"v":10,"after":1700000015,"before":1700000024}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"updated":1700000025,"next":1700000030,"after":1700000015,"before":1700000024}
+{"r":"sleep","until":1700000030}
+{"r":"data","c":0,"collected":1700000030,"collections":30,"first":1700000001,"last":1700000030,"dims":[[10,10,1700000030],[5,5,1700000030]]}
+{"r":"pass","now":1700000030}
+{"r":"lookup","a":0,"v":10,"after":1700000020,"before":1700000029}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"updated":1700000030,"next":1700000035,"after":1700000020,"before":1700000029}
+{"r":"sleep","until":1700000035}
+{"r":"data","c":0,"collected":1700000035,"collections":35,"first":1700000001,"last":1700000035,"dims":[[85,85,1700000035],[5,5,1700000035]]}
+{"r":"pass","now":1700000035}
+{"r":"lookup","a":0,"v":40,"after":1700000025,"before":1700000034}
+{"r":"var","a":0,"name":"this","v":40,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":0,"name":"this","v":40,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"value":40,"updated":1700000035,"next":1700000040,"after":1700000025,"before":1700000034}
+{"r":"sleep","until":1700000040}
+{"r":"data","c":0,"collected":1700000040,"collections":40,"first":1700000001,"last":1700000040,"dims":[[85,85,1700000040],[5,5,1700000040]]}
+{"r":"pass","now":1700000040}
+{"r":"lookup","a":0,"v":77.5,"after":1700000030,"before":1700000039}
+{"r":"var","a":0,"name":"this","v":77.5,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":0,"name":"this","v":77.5,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"value":77.5,"old_value":40,"updated":1700000040,"next":1700000045,"after":1700000030,"before":1700000039}
+{"r":"sleep","until":1700000045}
+{"r":"data","c":0,"collected":1700000045,"collections":45,"first":1700000001,"last":1700000045,"dims":[[85,85,1700000045],[5,5,1700000045]]}
+{"r":"pass","now":1700000045}
+{"r":"lookup","a":0,"v":85,"after":1700000035,"before":1700000044}
+{"r":"var","a":0,"name":"this","v":85,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":1}
+{"r":"var","a":0,"name":"this","v":85,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"entry","e":4,"a":0,"event":5,"when":1700000045,"from":"CLEAR","to":"WARNING","old":77.5,"new":85,"old_text":"77.5%","new_text":"85%","delay":5,"delay_until":1700000050,"duration":35,"raised_for":0,"replaces":3,"flags":0}
+{"r":"state","a":0,"status":"WARNING","old_status":"CLEAR","value":85,"old_value":77.5,"change_value":85,"change":1700000045,"updated":1700000045,"next":1700000050,"after":1700000035,"before":1700000044,"delay_until":1700000050}
+{"r":"sleep","until":1700000050}
+{"r":"data","c":0,"collected":1700000050,"collections":50,"first":1700000001,"last":1700000050,"dims":[[85,85,1700000050],[5,5,1700000050]]}
+{"r":"pass","now":1700000050}
+{"r":"lookup","a":0,"v":85,"after":1700000040,"before":1700000049}
+{"r":"var","a":0,"name":"this","v":85,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":3,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":1}
+{"r":"var","a":0,"name":"this","v":85,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":3,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"last_notified","e":4}
+{"r":"notify","e":4,"outcome":"sent"}
+{"r":"message","e":4,"exec":"/bin/true","to":"sysadmin","expression":"$this > (($status >= $WARNING) ? (50) : (80))","error":"[ ${this} = 85 ] [ ${status} = 3 ] [ ${WARNING} = 3 ] ","warnings":"","criticals":""}
+{"r":"state","a":0,"old_value":85,"updated":1700000050,"next":1700000055,"after":1700000040,"before":1700000049}
+{"r":"sleep","until":1700000055}
+{"r":"data","c":0,"collected":1700000055,"collections":55,"first":1700000001,"last":1700000055,"dims":[[85,85,1700000055],[5,5,1700000055]]}
+{"r":"pass","now":1700000055}
+{"r":"lookup","a":0,"v":85,"after":1700000045,"before":1700000054}
+{"r":"var","a":0,"name":"this","v":85,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":3,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":1}
+{"r":"var","a":0,"name":"this","v":85,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":3,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"updated":1700000055,"next":1700000060,"after":1700000045,"before":1700000054}
+{"r":"sleep","until":1700000060}
+{"r":"data","c":0,"collected":1700000060,"collections":60,"first":1700000001,"last":1700000060,"dims":[[85,85,1700000060],[5,5,1700000060]]}
+{"r":"pass","now":1700000060}
+{"r":"lookup","a":0,"v":85,"after":1700000050,"before":1700000059}
+{"r":"var","a":0,"name":"this","v":85,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":3,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":1}
+{"r":"var","a":0,"name":"this","v":85,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":3,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"updated":1700000060,"next":1700000065,"after":1700000050,"before":1700000059}
+{"r":"sleep","until":1700000065}
+{"r":"data","c":0,"collected":1700000065,"collections":65,"first":1700000001,"last":1700000065,"dims":[[60,60,1700000065],[5,5,1700000065]]}
+{"r":"pass","now":1700000065}
+{"r":"lookup","a":0,"v":75,"after":1700000055,"before":1700000064}
+{"r":"var","a":0,"name":"this","v":75,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":3,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":1}
+{"r":"var","a":0,"name":"this","v":75,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":3,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"value":75,"updated":1700000065,"next":1700000070,"after":1700000055,"before":1700000064}
+{"r":"sleep","until":1700000070}
+{"r":"data","c":0,"collected":1700000070,"collections":70,"first":1700000001,"last":1700000070,"dims":[[60,60,1700000070],[5,5,1700000070]]}
+{"r":"pass","now":1700000070}
+{"r":"lookup","a":0,"v":62.5,"after":1700000060,"before":1700000069}
+{"r":"var","a":0,"name":"this","v":62.5,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":3,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":1}
+{"r":"var","a":0,"name":"this","v":62.5,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":3,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"value":62.5,"old_value":75,"updated":1700000070,"next":1700000075,"after":1700000060,"before":1700000069}
+{"r":"sleep","until":1700000075}
+{"r":"data","c":0,"collected":1700000075,"collections":75,"first":1700000001,"last":1700000075,"dims":[[60,60,1700000075],[5,5,1700000075]]}
+{"r":"pass","now":1700000075}
+{"r":"lookup","a":0,"v":60.000000000000014,"after":1700000065,"before":1700000074}
+{"r":"var","a":0,"name":"this","v":60.000000000000014,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":3,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":1}
+{"r":"var","a":0,"name":"this","v":60.000000000000014,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":3,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"value":60.000000000000014,"old_value":62.5,"updated":1700000075,"next":1700000080,"after":1700000065,"before":1700000074}
+{"r":"sleep","until":1700000080}
+{"r":"data","c":0,"collected":1700000080,"collections":80,"first":1700000001,"last":1700000080,"dims":[[60,60,1700000080],[5,5,1700000080]]}
+{"r":"pass","now":1700000080}
+{"r":"lookup","a":0,"v":60.000000000000014,"after":1700000070,"before":1700000079}
+{"r":"var","a":0,"name":"this","v":60.000000000000014,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":3,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":1}
+{"r":"var","a":0,"name":"this","v":60.000000000000014,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":3,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"old_value":60.000000000000014,"updated":1700000080,"next":1700000085,"after":1700000070,"before":1700000079}
+{"r":"sleep","until":1700000085}
+{"r":"data","c":0,"collected":1700000085,"collections":85,"first":1700000001,"last":1700000085,"dims":[[60,60,1700000085],[5,5,1700000085]]}
+{"r":"pass","now":1700000085}
+{"r":"lookup","a":0,"v":60.000000000000014,"after":1700000075,"before":1700000084}
+{"r":"var","a":0,"name":"this","v":60.000000000000014,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":3,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":1}
+{"r":"var","a":0,"name":"this","v":60.000000000000014,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":3,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"updated":1700000085,"next":1700000090,"after":1700000075,"before":1700000084}
+{"r":"sleep","until":1700000090}
+{"r":"data","c":0,"collected":1700000090,"collections":90,"first":1700000001,"last":1700000090,"dims":[[60,60,1700000090],[5,5,1700000090]]}
+{"r":"pass","now":1700000090}
+{"r":"lookup","a":0,"v":60.000000000000014,"after":1700000080,"before":1700000089}
+{"r":"var","a":0,"name":"this","v":60.000000000000014,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":3,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":1}
+{"r":"var","a":0,"name":"this","v":60.000000000000014,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":3,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"updated":1700000090,"next":1700000095,"after":1700000080,"before":1700000089}
+{"r":"sleep","until":1700000095}
+{"r":"data","c":0,"collected":1700000095,"collections":95,"first":1700000001,"last":1700000095,"dims":[[100,100,1700000095],[5,5,1700000095]]}
+{"r":"pass","now":1700000095}
+{"r":"lookup","a":0,"v":76.000000000000014,"after":1700000085,"before":1700000094}
+{"r":"var","a":0,"name":"this","v":76.000000000000014,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":3,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":1}
+{"r":"var","a":0,"name":"this","v":76.000000000000014,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":3,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"value":76.000000000000014,"updated":1700000095,"next":1700000100,"after":1700000085,"before":1700000094}
+{"r":"sleep","until":1700000100}
+{"r":"data","c":0,"collected":1700000100,"collections":100,"first":1700000001,"last":1700000100,"dims":[[100,100,1700000100],[5,5,1700000100]]}
+{"r":"pass","now":1700000100}
+{"r":"lookup","a":0,"v":96.000000000000014,"after":1700000090,"before":1700000099}
+{"r":"var","a":0,"name":"this","v":96.000000000000014,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":3,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":1}
+{"r":"var","a":0,"name":"this","v":96.000000000000014,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":3,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":1}
+{"r":"entry","e":5,"a":0,"event":6,"when":1700000100,"from":"WARNING","to":"CRITICAL","old":76.000000000000014,"new":96.000000000000014,"old_text":"76%","new_text":"96%","delay":5,"delay_until":1700000105,"duration":55,"raised_for":55,"replaces":4,"flags":0}
+{"r":"state","a":0,"status":"CRITICAL","old_status":"WARNING","value":96.000000000000014,"old_value":76.000000000000014,"change_value":96.000000000000014,"change":1700000100,"updated":1700000100,"next":1700000105,"after":1700000090,"before":1700000099,"delay_until":1700000105}
+{"r":"sleep","until":1700000105}
+{"r":"data","c":0,"collected":1700000105,"collections":105,"first":1700000001,"last":1700000105,"dims":[[100,100,1700000105],[5,5,1700000105]]}
+{"r":"pass","now":1700000105}
+{"r":"lookup","a":0,"v":100.00000000000001,"after":1700000095,"before":1700000104}
+{"r":"var","a":0,"name":"this","v":100.00000000000001,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":4,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":1}
+{"r":"var","a":0,"name":"this","v":100.00000000000001,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":4,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":1}
+{"r":"last_notified","e":5,"status":"WARNING"}
+{"r":"notify","e":5,"outcome":"sent"}
+{"r":"message","e":5,"exec":"/bin/true","to":"sysadmin","expression":"$this > (($status == $CRITICAL) ? (90) : (95))","error":"[ ${this} = 100 ] [ ${status} = 4 ] [ ${CRITICAL} = 4 ] ","warnings":"","criticals":""}
+{"r":"state","a":0,"value":100.00000000000001,"old_value":96.000000000000014,"updated":1700000105,"next":1700000110,"after":1700000095,"before":1700000104}
+{"r":"sleep","until":1700000110}
+{"r":"data","c":0,"collected":1700000110,"collections":110,"first":1700000001,"last":1700000110,"dims":[[100,100,1700000110],[5,5,1700000110]]}
+{"r":"pass","now":1700000110}
+{"r":"lookup","a":0,"v":100.00000000000001,"after":1700000100,"before":1700000109}
+{"r":"var","a":0,"name":"this","v":100.00000000000001,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":4,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":1}
+{"r":"var","a":0,"name":"this","v":100.00000000000001,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":4,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":1}
+{"r":"state","a":0,"old_value":100.00000000000001,"updated":1700000110,"next":1700000115,"after":1700000100,"before":1700000109}
+{"r":"sleep","until":1700000115}
+{"r":"data","c":0,"collected":1700000115,"collections":115,"first":1700000001,"last":1700000115,"dims":[[100,100,1700000115],[5,5,1700000115]]}
+{"r":"pass","now":1700000115}
+{"r":"lookup","a":0,"v":100.00000000000001,"after":1700000105,"before":1700000114}
+{"r":"var","a":0,"name":"this","v":100.00000000000001,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":4,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":1}
+{"r":"var","a":0,"name":"this","v":100.00000000000001,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":4,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":1}
+{"r":"state","a":0,"updated":1700000115,"next":1700000120,"after":1700000105,"before":1700000114}
+{"r":"sleep","until":1700000120}
+{"r":"data","c":0,"collected":1700000120,"collections":120,"first":1700000001,"last":1700000120,"dims":[[100,100,1700000120],[5,5,1700000120]]}
+{"r":"pass","now":1700000120}
+{"r":"lookup","a":0,"v":100.00000000000001,"after":1700000110,"before":1700000119}
+{"r":"var","a":0,"name":"this","v":100.00000000000001,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":4,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":1}
+{"r":"var","a":0,"name":"this","v":100.00000000000001,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":4,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":1}
+{"r":"state","a":0,"updated":1700000120,"next":1700000125,"after":1700000110,"before":1700000119}
+{"r":"sleep","until":1700000125}
+{"r":"data","c":0,"collected":1700000125,"collections":125,"first":1700000001,"last":1700000125,"dims":[[92,92,1700000125],[5,5,1700000125]]}
+{"r":"pass","now":1700000125}
+{"r":"lookup","a":0,"v":96.800000000000011,"after":1700000115,"before":1700000124}
+{"r":"var","a":0,"name":"this","v":96.800000000000011,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":4,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":1}
+{"r":"var","a":0,"name":"this","v":96.800000000000011,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":4,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":1}
+{"r":"state","a":0,"value":96.800000000000011,"updated":1700000125,"next":1700000130,"after":1700000115,"before":1700000124}
+{"r":"sleep","until":1700000130}
+{"r":"data","c":0,"collected":1700000130,"collections":130,"first":1700000001,"last":1700000130,"dims":[[92,92,1700000130],[5,5,1700000130]]}
+{"r":"pass","now":1700000130}
+{"r":"lookup","a":0,"v":92.800000000000011,"after":1700000120,"before":1700000129}
+{"r":"var","a":0,"name":"this","v":92.800000000000011,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":4,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":1}
+{"r":"var","a":0,"name":"this","v":92.800000000000011,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":4,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":1}
+{"r":"state","a":0,"value":92.800000000000011,"old_value":96.800000000000011,"updated":1700000130,"next":1700000135,"after":1700000120,"before":1700000129}
+{"r":"sleep","until":1700000135}
+{"r":"data","c":0,"collected":1700000135,"collections":135,"first":1700000001,"last":1700000135,"dims":[[92,92,1700000135],[5,5,1700000135]]}
+{"r":"pass","now":1700000135}
+{"r":"lookup","a":0,"v":92.000000000000014,"after":1700000125,"before":1700000134}
+{"r":"var","a":0,"name":"this","v":92.000000000000014,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":4,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":1}
+{"r":"var","a":0,"name":"this","v":92.000000000000014,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":4,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":1}
+{"r":"state","a":0,"value":92.000000000000014,"old_value":92.800000000000011,"updated":1700000135,"next":1700000140,"after":1700000125,"before":1700000134}
+{"r":"sleep","until":1700000140}
+{"r":"data","c":0,"collected":1700000140,"collections":140,"first":1700000001,"last":1700000140,"dims":[[92,92,1700000140],[5,5,1700000140]]}
+{"r":"pass","now":1700000140}
+{"r":"lookup","a":0,"v":92.000000000000014,"after":1700000130,"before":1700000139}
+{"r":"var","a":0,"name":"this","v":92.000000000000014,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":4,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":1}
+{"r":"var","a":0,"name":"this","v":92.000000000000014,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":4,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":1}
+{"r":"state","a":0,"old_value":92.000000000000014,"updated":1700000140,"next":1700000145,"after":1700000130,"before":1700000139}
+{"r":"sleep","until":1700000145}
+{"r":"data","c":0,"collected":1700000145,"collections":145,"first":1700000001,"last":1700000145,"dims":[[92,92,1700000145],[5,5,1700000145]]}
+{"r":"pass","now":1700000145}
+{"r":"lookup","a":0,"v":92.000000000000014,"after":1700000135,"before":1700000144}
+{"r":"var","a":0,"name":"this","v":92.000000000000014,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":4,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":1}
+{"r":"var","a":0,"name":"this","v":92.000000000000014,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":4,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":1}
+{"r":"state","a":0,"updated":1700000145,"next":1700000150,"after":1700000135,"before":1700000144}
+{"r":"sleep","until":1700000150}
+{"r":"data","c":0,"collected":1700000150,"collections":150,"first":1700000001,"last":1700000150,"dims":[[92,92,1700000150],[5,5,1700000150]]}
+{"r":"pass","now":1700000150}
+{"r":"lookup","a":0,"v":92.000000000000014,"after":1700000140,"before":1700000149}
+{"r":"var","a":0,"name":"this","v":92.000000000000014,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":4,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":1}
+{"r":"var","a":0,"name":"this","v":92.000000000000014,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":4,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":1}
+{"r":"state","a":0,"updated":1700000150,"next":1700000155,"after":1700000140,"before":1700000149}
+{"r":"sleep","until":1700000155}
+{"r":"data","c":0,"collected":1700000155,"collections":155,"first":1700000001,"last":1700000155,"dims":[[10,10,1700000155],[5,5,1700000155]]}
+{"r":"pass","now":1700000155}
+{"r":"lookup","a":0,"v":59.20000000000001,"after":1700000145,"before":1700000154}
+{"r":"var","a":0,"name":"this","v":59.20000000000001,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":4,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":1}
+{"r":"var","a":0,"name":"this","v":59.20000000000001,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":4,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"entry","e":6,"a":0,"event":7,"when":1700000155,"from":"CRITICAL","to":"WARNING","old":92.000000000000014,"new":59.20000000000001,"old_text":"92%","new_text":"59.2%","delay":10,"delay_until":1700000165,"duration":55,"raised_for":110,"replaces":5,"flags":0}
+{"r":"state","a":0,"status":"WARNING","old_status":"CRITICAL","value":59.20000000000001,"change_value":59.20000000000001,"change":1700000155,"updated":1700000155,"next":1700000160,"after":1700000145,"before":1700000154,"delay_until":1700000165,"delay_last":10}
+{"r":"sleep","until":1700000160}
+{"r":"data","c":0,"collected":1700000160,"collections":160,"first":1700000001,"last":1700000160,"dims":[[100,100,1700000160],[5,5,1700000160]]}
+{"r":"pass","now":1700000160}
+{"r":"lookup","a":0,"v":45.200000000000003,"after":1700000150,"before":1700000159}
+{"r":"var","a":0,"name":"this","v":45.200000000000003,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":3,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":0,"name":"this","v":45.200000000000003,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":3,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"entry","e":7,"a":0,"event":8,"when":1700000160,"from":"WARNING","to":"CLEAR","old":59.20000000000001,"new":45.200000000000003,"old_text":"59.2%","new_text":"45.2%","delay":15,"delay_until":1700000175,"duration":5,"raised_for":115,"replaces":6,"flags":0}
+{"r":"state","a":0,"status":"CLEAR","old_status":"WARNING","value":45.200000000000003,"old_value":59.20000000000001,"change_value":45.200000000000003,"change":1700000160,"updated":1700000160,"next":1700000165,"after":1700000150,"before":1700000159,"delay_until":1700000175,"delay_up":7,"delay_down":15,"delay_last":15}
+{"r":"sleep","until":1700000165}
+{"r":"data","c":0,"collected":1700000165,"collections":165,"first":1700000001,"last":1700000165,"dims":[[10,10,1700000165],[5,5,1700000165]]}
+{"r":"pass","now":1700000165}
+{"r":"lookup","a":0,"v":64.000000000000014,"after":1700000155,"before":1700000164}
+{"r":"var","a":0,"name":"this","v":64.000000000000014,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":0,"name":"this","v":64.000000000000014,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"value":64.000000000000014,"old_value":45.200000000000003,"updated":1700000165,"next":1700000170,"after":1700000155,"before":1700000164}
+{"r":"sleep","until":1700000170}
+{"r":"data","c":0,"collected":1700000170,"collections":170,"first":1700000001,"last":1700000170,"dims":[[100,100,1700000170],[5,5,1700000170]]}
+{"r":"pass","now":1700000170}
+{"r":"lookup","a":0,"v":46.000000000000007,"after":1700000160,"before":1700000169}
+{"r":"var","a":0,"name":"this","v":46.000000000000007,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":0,"name":"this","v":46.000000000000007,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"value":46.000000000000007,"old_value":64.000000000000014,"updated":1700000170,"next":1700000175,"after":1700000160,"before":1700000169}
+{"r":"sleep","until":1700000175}
+{"r":"data","c":0,"collected":1700000175,"collections":175,"first":1700000001,"last":1700000175,"dims":[[10,10,1700000175],[5,5,1700000175]]}
+{"r":"pass","now":1700000175}
+{"r":"lookup","a":0,"v":64,"after":1700000165,"before":1700000174}
+{"r":"var","a":0,"name":"this","v":64,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":0,"name":"this","v":64,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"last_notified","e":7,"status":"CRITICAL"}
+{"r":"notify","e":7,"outcome":"sent"}
+{"r":"message","e":7,"exec":"/bin/true","to":"sysadmin","expression":"$this > (($status >= $WARNING) ? (50) : (80))","error":"[ ${this} = 64 ] [ ${status} = 1 ] [ ${WARNING} = 3 ] ","warnings":"","criticals":""}
+{"r":"state","a":0,"value":64,"old_value":46.000000000000007,"updated":1700000175,"next":1700000180,"after":1700000165,"before":1700000174}
+{"r":"sleep","until":1700000180}
+{"r":"data","c":0,"collected":1700000180,"collections":180,"first":1700000001,"last":1700000180,"dims":[[10,10,1700000180],[5,5,1700000180]]}
+{"r":"pass","now":1700000180}
+{"r":"lookup","a":0,"v":55,"after":1700000170,"before":1700000179}
+{"r":"var","a":0,"name":"this","v":55,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":0,"name":"this","v":55,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"value":55,"old_value":64,"updated":1700000180,"next":1700000185,"after":1700000170,"before":1700000179}
+{"r":"sleep","until":1700000185}
+{"r":"data","c":0,"collected":1700000185,"collections":185,"first":1700000001,"last":1700000185,"dims":[[100,100,1700000185],[5,5,1700000185]]}
+{"r":"pass","now":1700000185}
+{"r":"lookup","a":0,"v":46,"after":1700000175,"before":1700000184}
+{"r":"var","a":0,"name":"this","v":46,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":0,"name":"this","v":46,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"value":46,"old_value":55,"updated":1700000185,"next":1700000190,"after":1700000175,"before":1700000184}
+{"r":"sleep","until":1700000190}
+{"r":"data","c":0,"collected":1700000190,"collections":190,"first":1700000001,"last":1700000190,"dims":[[10,10,1700000190],[5,5,1700000190]]}
+{"r":"pass","now":1700000190}
+{"r":"lookup","a":0,"v":64.000000000000014,"after":1700000180,"before":1700000189}
+{"r":"var","a":0,"name":"this","v":64.000000000000014,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":0,"name":"this","v":64.000000000000014,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"value":64.000000000000014,"old_value":46,"updated":1700000190,"next":1700000195,"after":1700000180,"before":1700000189}
+{"r":"sleep","until":1700000195}
+{"r":"data","c":0,"collected":1700000195,"collections":195,"first":1700000001,"last":1700000195,"dims":[[100,100,1700000195],[5,5,1700000195]]}
+{"r":"pass","now":1700000195}
+{"r":"lookup","a":0,"v":46,"after":1700000185,"before":1700000194}
+{"r":"var","a":0,"name":"this","v":46,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":0,"name":"this","v":46,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"value":46,"old_value":64.000000000000014,"updated":1700000195,"next":1700000200,"after":1700000185,"before":1700000194}
+{"r":"sleep","until":1700000200}
+{"r":"data","c":0,"collected":1700000200,"collections":200,"first":1700000001,"last":1700000200,"dims":[[10,10,1700000200],[5,5,1700000200]]}
+{"r":"pass","now":1700000200}
+{"r":"lookup","a":0,"v":64,"after":1700000190,"before":1700000199}
+{"r":"var","a":0,"name":"this","v":64,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":0,"name":"this","v":64,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"value":64,"old_value":46,"updated":1700000200,"next":1700000205,"after":1700000190,"before":1700000199}
+{"r":"sleep","until":1700000205}
+{"r":"data","c":0,"collected":1700000205,"collections":205,"first":1700000001,"last":1700000205,"dims":[[100,100,1700000205],[5,5,1700000205]]}
+{"r":"pass","now":1700000205}
+{"r":"lookup","a":0,"v":46.000000000000007,"after":1700000195,"before":1700000204}
+{"r":"var","a":0,"name":"this","v":46.000000000000007,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":0,"name":"this","v":46.000000000000007,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"value":46.000000000000007,"old_value":64,"updated":1700000205,"next":1700000210,"after":1700000195,"before":1700000204}
+{"r":"sleep","until":1700000210}
+{"r":"data","c":0,"collected":1700000210,"collections":210,"first":1700000001,"last":1700000210,"dims":[[100,100,1700000210],[5,5,1700000210]]}
+{"r":"pass","now":1700000210}
+{"r":"lookup","a":0,"v":55,"after":1700000200,"before":1700000209}
+{"r":"var","a":0,"name":"this","v":55,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":0,"name":"this","v":55,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"value":55,"old_value":46.000000000000007,"updated":1700000210,"next":1700000215,"after":1700000200,"before":1700000209}
+{"r":"sleep","until":1700000215}
+{"r":"pass","now":1700000215}
+{"r":"lookup","a":0,"v":64,"after":1700000201,"before":1700000210}
+{"r":"var","a":0,"name":"this","v":64,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":0,"name":"this","v":64,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"value":64,"old_value":55,"updated":1700000215,"next":1700000220,"after":1700000201,"before":1700000210}
+{"r":"sleep","until":1700000220}
+{"r":"pass","now":1700000220}
+{"r":"lookup","a":0,"v":64,"after":1700000201,"before":1700000210}
+{"r":"var","a":0,"name":"this","v":64,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":0,"name":"this","v":64,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"old_value":64,"updated":1700000220,"next":1700000225}
+{"r":"sleep","until":1700000225}
+{"r":"pass","now":1700000225}
+{"r":"state","a":0,"flags":0}
+{"r":"sleep","until":1700000235}
+{"r":"pass","now":1700000235}
+{"r":"sleep","until":1700000245}
+{"r":"pass","now":1700000245}
+{"r":"sleep","until":1700000255}
+{"r":"pass","now":1700000255}
+{"r":"sleep","until":1700000265}
+{"r":"pass","now":1700000265}
+{"r":"sleep","until":1700000275}
+{"r":"data","c":0,"collected":1700000275,"collections":215,"first":1700000001,"last":1700000275,"dims":[[10,10,1700000275],[5,5,1700000275]]}
+{"r":"pass","now":1700000275}
+{"r":"lookup","a":0,"v":10,"after":1700000265,"before":1700000274}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"value":10,"updated":1700000275,"next":1700000280,"after":1700000265,"before":1700000274,"flags":64}
+{"r":"sleep","until":1700000280}
+{"r":"data","c":0,"collected":1700000280,"collections":220,"first":1700000001,"last":1700000280,"dims":[[10,10,1700000280],[5,5,1700000280]]}
+{"r":"pass","now":1700000280}
+{"r":"lookup","a":0,"v":10,"after":1700000270,"before":1700000279}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"old_value":10,"updated":1700000280,"next":1700000285,"after":1700000270,"before":1700000279}
+{"r":"sleep","until":1700000285}
+{"r":"data","c":0,"collected":1700000285,"collections":225,"first":1700000001,"last":1700000285,"dims":[[10,10,1700000285],[5,5,1700000285]]}
+{"r":"pass","now":1700000285}
+{"r":"lookup","a":0,"v":10,"after":1700000275,"before":1700000284}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"updated":1700000285,"next":1700000290,"after":1700000275,"before":1700000284}
+{"r":"sleep","until":1700000290}
+{"r":"data","c":0,"collected":1700000290,"collections":230,"first":1700000001,"last":1700000290,"dims":[[10,10,1700000290],[5,5,1700000290]]}
+{"r":"pass","now":1700000290}
+{"r":"lookup","a":0,"v":10,"after":1700000280,"before":1700000289}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"updated":1700000290,"next":1700000295,"after":1700000280,"before":1700000289}
+{"r":"sleep","until":1700000295}
+{"r":"data","c":0,"collected":1700000295,"collections":235,"first":1700000001,"last":1700000295,"dims":[[10,10,1700000295],[5,5,1700000295]]}
+{"r":"pass","now":1700000295}
+{"r":"lookup","a":0,"v":10,"after":1700000285,"before":1700000294}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"updated":1700000295,"next":1700000300,"after":1700000285,"before":1700000294}
+{"r":"sleep","until":1700000300}
+{"r":"data","c":0,"collected":1700000300,"collections":240,"first":1700000001,"last":1700000300,"dims":[[10,10,1700000300],[5,5,1700000300]]}
+{"r":"pass","now":1700000300}
+{"r":"lookup","a":0,"v":10,"after":1700000290,"before":1700000299}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"updated":1700000300,"next":1700000305,"after":1700000290,"before":1700000299}
+{"r":"sleep","until":1700000305}
+{"r":"data","c":0,"collected":1700000305,"collections":245,"first":1700000001,"last":1700000305,"dims":[[10,10,1700000305],[5,5,1700000305]]}
+{"r":"pass","now":1700000305}
+{"r":"lookup","a":0,"v":10,"after":1700000295,"before":1700000304}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"updated":1700000305,"next":1700000310,"after":1700000295,"before":1700000304}
+{"r":"sleep","until":1700000310}
+{"r":"data","c":0,"collected":1700000310,"collections":250,"first":1700000001,"last":1700000310,"dims":[[10,10,1700000310],[5,5,1700000310]]}
+{"r":"pass","now":1700000310}
+{"r":"lookup","a":0,"v":10,"after":1700000300,"before":1700000309}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"updated":1700000310,"next":1700000315,"after":1700000300,"before":1700000309}
+{"r":"sleep","until":1700000315}
+{"r":"data","c":0,"collected":1700000315,"collections":255,"first":1700000001,"last":1700000315,"dims":[[10,10,1700000315],[5,5,1700000315]]}
+{"r":"pass","now":1700000315}
+{"r":"lookup","a":0,"v":10,"after":1700000305,"before":1700000314}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"updated":1700000315,"next":1700000320,"after":1700000305,"before":1700000314}
+{"r":"sleep","until":1700000320}
+{"r":"data","c":0,"collected":1700000320,"collections":260,"first":1700000001,"last":1700000320,"dims":[[10,10,1700000320],[5,5,1700000320]]}
+{"r":"pass","now":1700000320}
+{"r":"lookup","a":0,"v":10,"after":1700000310,"before":1700000319}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"updated":1700000320,"next":1700000325,"after":1700000310,"before":1700000319}
+{"r":"sleep","until":1700000325}
+{"r":"data","c":0,"collected":1700000325,"collections":265,"first":1700000001,"last":1700000325,"dims":[[10,10,1700000325],[5,5,1700000325]]}
+{"r":"pass","now":1700000325}
+{"r":"lookup","a":0,"v":10,"after":1700000315,"before":1700000324}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"updated":1700000325,"next":1700000330,"after":1700000315,"before":1700000324}
+{"r":"sleep","until":1700000330}
+{"r":"data","c":0,"collected":1700000330,"collections":270,"first":1700000001,"last":1700000330,"dims":[[10,10,1700000330],[5,5,1700000330]]}
+{"r":"pass","now":1700000330}
+{"r":"lookup","a":0,"v":10,"after":1700000320,"before":1700000329}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"updated":1700000330,"next":1700000335,"after":1700000320,"before":1700000329}
+{"r":"sleep","until":1700000335}
+{"r":"data","c":0,"collected":1700000335,"collections":275,"first":1700000001,"last":1700000335,"dims":[[10,10,1700000335],[5,5,1700000335]]}
+{"r":"pass","now":1700000335}
+{"r":"lookup","a":0,"v":10,"after":1700000325,"before":1700000334}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"updated":1700000335,"next":1700000340,"after":1700000325,"before":1700000334}
+{"r":"sleep","until":1700000340}
+{"r":"data","c":0,"collected":1700000340,"collections":280,"first":1700000001,"last":1700000340,"dims":[[10,10,1700000340],[5,5,1700000340]]}
+{"r":"pass","now":1700000340}
+{"r":"lookup","a":0,"v":10,"after":1700000330,"before":1700000339}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"updated":1700000340,"next":1700000345,"after":1700000330,"before":1700000339}
+{"r":"sleep","until":1700000345}
+{"r":"data","c":0,"collected":1700000345,"collections":285,"first":1700000001,"last":1700000345,"dims":[[10,10,1700000345],[5,5,1700000345]]}
+{"r":"pass","now":1700000345}
+{"r":"lookup","a":0,"v":10,"after":1700000335,"before":1700000344}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"updated":1700000345,"next":1700000350,"after":1700000335,"before":1700000344}
+{"r":"sleep","until":1700000350}
+{"r":"data","c":0,"collected":1700000350,"collections":290,"first":1700000001,"last":1700000350,"dims":[[10,10,1700000350],[5,5,1700000350]]}
+{"r":"pass","now":1700000350}
+{"r":"lookup","a":0,"v":10,"after":1700000340,"before":1700000349}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"updated":1700000350,"next":1700000355,"after":1700000340,"before":1700000349}
+{"r":"sleep","until":1700000355}
+{"r":"data","c":0,"collected":1700000355,"collections":295,"first":1700000001,"last":1700000355,"dims":[[10,10,1700000355],[5,5,1700000355]]}
+{"r":"pass","now":1700000355}
+{"r":"lookup","a":0,"v":10,"after":1700000345,"before":1700000354}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"updated":1700000355,"next":1700000360,"after":1700000345,"before":1700000354}
+{"r":"sleep","until":1700000360}
+{"r":"data","c":0,"collected":1700000360,"collections":300,"first":1700000001,"last":1700000360,"dims":[[10,10,1700000360],[5,5,1700000360]]}
+{"r":"pass","now":1700000360}
+{"r":"lookup","a":0,"v":10,"after":1700000350,"before":1700000359}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"updated":1700000360,"next":1700000365,"after":1700000350,"before":1700000359}
+{"r":"sleep","until":1700000365}
+{"r":"data","c":0,"collected":1700000365,"collections":305,"first":1700000001,"last":1700000365,"dims":[[10,10,1700000365],[5,5,1700000365]]}
+{"r":"pass","now":1700000365}
+{"r":"lookup","a":0,"v":10,"after":1700000355,"before":1700000364}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"updated":1700000365,"next":1700000370,"after":1700000355,"before":1700000364}
+{"r":"sleep","until":1700000370}
+{"r":"data","c":0,"collected":1700000370,"collections":310,"first":1700000001,"last":1700000370,"dims":[[10,10,1700000370],[5,5,1700000370]]}
+{"r":"pass","now":1700000370}
+{"r":"lookup","a":0,"v":10,"after":1700000360,"before":1700000369}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"updated":1700000370,"next":1700000375,"after":1700000360,"before":1700000369}
+{"r":"sleep","until":1700000375}
+{"r":"data","c":0,"collected":1700000375,"collections":315,"first":1700000001,"last":1700000375,"dims":[[10,10,1700000375],[5,5,1700000375]]}
+{"r":"pass","now":1700000375}
+{"r":"lookup","a":0,"v":10,"after":1700000365,"before":1700000374}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"updated":1700000375,"next":1700000380,"after":1700000365,"before":1700000374}
+{"r":"sleep","until":1700000380}
+{"r":"data","c":0,"collected":1700000380,"collections":320,"first":1700000001,"last":1700000380,"dims":[[10,10,1700000380],[5,5,1700000380]]}
+{"r":"pass","now":1700000380}
+{"r":"lookup","a":0,"v":10,"after":1700000370,"before":1700000379}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"updated":1700000380,"next":1700000385,"after":1700000370,"before":1700000379}
+{"r":"sleep","until":1700000385}
+{"r":"data","c":0,"collected":1700000385,"collections":325,"first":1700000001,"last":1700000385,"dims":[[10,10,1700000385],[5,5,1700000385]]}
+{"r":"pass","now":1700000385}
+{"r":"lookup","a":0,"v":10,"after":1700000375,"before":1700000384}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"updated":1700000385,"next":1700000390,"after":1700000375,"before":1700000384}
+{"r":"sleep","until":1700000390}
+{"r":"data","c":0,"collected":1700000390,"collections":330,"first":1700000001,"last":1700000390,"dims":[[10,10,1700000390],[5,5,1700000390]]}
+{"r":"pass","now":1700000390}
+{"r":"lookup","a":0,"v":10,"after":1700000380,"before":1700000389}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"WARNING","v":3,"from":"warning status constant","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":0,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"var","a":0,"name":"status","v":1,"from":"current alert status","c":0}
+{"r":"var","a":0,"name":"CRITICAL","v":4,"from":"critical status constant","c":0}
+{"r":"eval","a":0,"x":"crit","v":0}
+{"r":"state","a":0,"updated":1700000390,"next":1700000395,"after":1700000380,"before":1700000389}
+{"r":"sleep","until":1700000395}

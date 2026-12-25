@@ -1,0 +1,53 @@
+# Tests of the health engine
+
+They play scenarios on the engine that runs in the Agent and check what it decided. No daemon, no waiting: a test clock
+moves the time, so ten minutes of samples take milliseconds.
+
+```
+python3 -m pytest tests/health-engine --agent <netdata>
+```
+
+`<netdata>` is a binary built with `ENABLE_UNITTESTS` (the default) and `-DNETDATA_INTERNAL_CHECKS=1` in `CFLAGS`. Other
+builds do not contain the driver. Without `--agent` the tests are skipped.
+
+- `test_scenarios.py` compares the trace of each directory in `scenarios/` with the stored `trace.jsonl`. If a change of
+  behavior is intended, run it with `--update` and review the difference.
+- `test_stock_alerts.py` checks that stock alerts fire and clear on charts as their collectors send them.
+
+## How it works
+
+`netdata -c <netdata.conf> -W health-trace=DIR` (`src/health/health-trace.c`) reads `DIR/scenario.jsonl` and the alerts in
+`DIR/health.d`, runs the real `health_event_loop()`, and writes `DIR/trace.jsonl`. Where the loop would sleep, the driver
+plays the scenario until the time of the next pass. Notifications run `/bin/true`.
+
+## Scenario
+
+One JSON object per line; lines that start with `#` are comments. The first line is `start`.
+
+| `do` | Members |
+|---|---|
+| `start` | `at` (Unix time), `labels` (of the host), `history` (samples kept per dimension) |
+| `chart` | `id` (`type.name`), `context`, `family`, `units`, `every`, `labels`, `dims`: a list of `id`, `name`, `algo`, `mul`, `div`. A second one with the same `id` changes the labels |
+| `run` | `n` seconds, `set`: chart to dimension to value, or to a list of values that repeats. `null`: not collected |
+| `variable` | `name`, `value`; `chart` for a chart variable, else it is a host variable |
+| `labels` | `labels`: the new labels of the host |
+| `obsolete` | `chart` |
+| `silence` | `query`: as for `/api/v1/manage/health` |
+| `suspend` | `seconds` that the machine sleeps |
+| `reload` | reads the alert files again |
+
+## Trace
+
+One JSON object per line, its kind in `r`. Alerts (`a`), charts (`c`) and transitions (`e`) are numbered as they appear.
+Charts and alert states are written only when they change.
+
+| `r` | What it is |
+|---|---|
+| `host`, `rules`, `rule`, `chart`, `setvar`, `silence` | the setup, in the order that the engine uses |
+| `data` | a chart before a pass: times, and per dimension the stored value, the raw value, its time |
+| `pass`, `sleep` | the engine runs; the time of its next run |
+| `lookup` | the result of a database query |
+| `var`, `eval` | what a name in an expression resolved to; the result of an expression, or its error |
+| `entry` | a transition, or a repetition |
+| `last_notified`, `notify`, `message` | the status sent before; sent, or why not; what the notification said |
+| `state` | the members of an alert that this pass changed |

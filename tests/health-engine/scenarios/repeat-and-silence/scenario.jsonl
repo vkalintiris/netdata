@@ -1,0 +1,18 @@
+{"do":"start","labels":{"_os":"linux"}}
+{"do":"chart","id":"test.a","context":"test.a","dims":[{"id":"value"}]}
+{"do":"run","n":12,"set":{"test.a":{"value":0}}}
+{"do":"run","n":35,"set":{"test.a":{"value":15}}}
+{"do":"run","n":15,"set":{"test.a":{"value":25}}}
+{"do":"run","n":15,"set":{"test.a":{"value":0}}}
+# raised while silenced: nothing is sent, not even after the silence ends
+{"do":"silence","query":"cmd=SILENCE&alarm=plain"}
+{"do":"run","n":15,"set":{"test.a":{"value":15}}}
+{"do":"silence","query":"cmd=RESET"}
+{"do":"run","n":15,"set":{"test.a":{"value":15}}}
+{"do":"run","n":15,"set":{"test.a":{"value":0}}}
+{"do":"silence","query":"cmd=DISABLE&alarm=repeats"}
+{"do":"run","n":15,"set":{"test.a":{"value":15}}}
+{"do":"silence","query":"cmd=DISABLE ALL"}
+{"do":"run","n":15,"set":{"test.a":{"value":0}}}
+{"do":"silence","query":"cmd=RESET"}
+{"do":"run","n":15,"set":{"test.a":{"value":0}}}

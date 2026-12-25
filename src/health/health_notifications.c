@@ -2,6 +2,7 @@
 
 #include "health_internals.h"
 #include "health-alert-entry.h"
+#include "health-trace.h"
 
 // the queue of executed alarm notifications that haven't been waited for yet
 static ALARM_ENTRY *alarm_notifications_in_progress = NULL;
@@ -390,6 +391,7 @@ void health_send_notification(RRDHOST *host, ALARM_ENTRY *ae, struct health_rais
 
     if(unlikely(ae->new_status < RRDCALC_STATUS_CLEAR)) {
         // do not send notifications for internal statuses
+        HEALTH_TRACE(notification(ae, "internal status"));
         goto done;
     }
 
@@ -401,6 +403,7 @@ void health_send_notification(RRDHOST *host, ALARM_ENTRY *ae, struct health_rais
                rrdhost_hostname(host), ae_chart_id(ae), ae_name(ae), rrdcalc_status2string(ae->new_status));
 
         // mark it as run, so that we will send the same alarm if it happens again
+        HEALTH_TRACE(notification(ae, "no-clear-notification"));
         goto done;
     }
 
@@ -410,6 +413,7 @@ void health_send_notification(RRDHOST *host, ALARM_ENTRY *ae, struct health_rais
     RRDCALC_STATUS last_executed_status = -3;
     if(likely(!(flags & HEALTH_ENTRY_FLAG_NO_CLEAR_NOTIFICATION))) {
         int ret = sql_health_get_last_executed_event(host, ae, &last_executed_status);
+        HEALTH_TRACE(last_notified(ae, ret, last_executed_status));
 
         if (likely(ret == 1)) {
             // we have executed this alarm notification in the past
@@ -419,6 +423,7 @@ void health_send_notification(RRDHOST *host, ALARM_ENTRY *ae, struct health_rais
                        "[%s]: Health not sending again notification for alarm '%s.%s' status %s",
                        rrdhost_hostname(host), ae_chart_id(ae), ae_name(ae),
                        rrdcalc_status2string(ae->new_status));
+                HEALTH_TRACE(notification(ae, "same as the last one sent"));
                 goto done;
             }
         }
@@ -427,6 +432,7 @@ void health_send_notification(RRDHOST *host, ALARM_ENTRY *ae, struct health_rais
             // so, don't send CLEAR notifications
             if(unlikely(ae->new_status == RRDCALC_STATUS_CLEAR)) {
                 if((!(flags & HEALTH_ENTRY_RUN_ONCE)) || (flags & HEALTH_ENTRY_RUN_ONCE && ae->old_status < RRDCALC_STATUS_RAISED) ) {
+                    HEALTH_TRACE(notification(ae, "clear, and nothing sent before"));
                     goto done;
                 }
             }
@@ -439,8 +445,11 @@ void health_send_notification(RRDHOST *host, ALARM_ENTRY *ae, struct health_rais
                "[%s]: Health not sending notification for alarm '%s.%s' status %s "
                "(command API has disabled notifications)",
                rrdhost_hostname(host), ae_chart_id(ae), ae_name(ae), rrdcalc_status2string(ae->new_status));
+        HEALTH_TRACE(notification(ae, "silenced"));
         goto done;
     }
+
+    HEALTH_TRACE(notification(ae, "sent"));
 
     nd_log(NDLS_DAEMON, NDLP_DEBUG,
            "[%s]: Sending notification for alarm '%s.%s' status %s.",
@@ -502,6 +511,11 @@ void health_send_notification(RRDHOST *host, ALARM_ENTRY *ae, struct health_rais
                               string2str(ae->component),
                               string2str(ae->type)
     );
+
+    HEALTH_TRACE(message(ae, exec, recipient,
+                         health_raised_summary_my_expression_source(hrm, ae),
+                         health_raised_summary_my_expression_error(hrm, ae),
+                         buffer_tostring(warn_alarms), buffer_tostring(crit_alarms)));
 
     const char *command_to_run = buffer_tostring(wb);
     if (ok) {

@@ -1,0 +1,689 @@
+{"r":"host","name":"unittest","labels":{"_os":"linux"}}
+{"r":"rules"}
+{"r":"rule","name":"early","kind":"template","on":"test.net","hash":"c4c7f996-435f-4752-b19a-a9d078922be6"}
+{"r":"rule","name":"traffic","kind":"template","on":"test.net","hash":"6d8780d9-5eb1-493e-ab42-8739afe1559e"}
+{"r":"rule","name":"late","kind":"template","on":"test.net","hash":"64b52b16-781c-4a89-a18d-d9fe0f30eb44"}
+{"r":"rule","name":"other_chart","kind":"template","on":"test.net","hash":"eefe8564-5472-4fcf-99bc-b97886da5b0b"}
+{"r":"rule","name":"broken","kind":"template","on":"test.net","hash":"bc410d56-2193-4f20-9308-c803022bc80a"}
+{"r":"pass","now":1700000000}
+{"r":"sleep","until":1700000010}
+{"r":"chart","c":0,"id":"test.eth0","name":"test.eth0","context":"test.net","family":"family","units":"units","every":1,"labels":{"zone":"x","_collect_module":"[none]","device":"eth0","_collect_plugin":"health-trace"},"dims":[["rx","received"],["tx","sent"]]}
+{"r":"chart","c":1,"id":"test.eth1","name":"test.eth1","context":"test.net","family":"family","units":"units","every":1,"labels":{"zone":"x","_collect_module":"[none]","_collect_plugin":"health-trace","device":"eth1"},"dims":[["rx","received"],["tx","sent"]]}
+{"r":"chart","c":2,"id":"test.cap0","name":"test.cap0","context":"test.capacity","family":"family","units":"units","every":1,"labels":{"zone":"x","_collect_module":"[none]","device":"eth0","_collect_plugin":"health-trace"},"dims":[["total","total"]]}
+{"r":"chart","c":3,"id":"test.cap1","name":"test.cap1","context":"test.capacity","family":"family","units":"units","every":1,"labels":{"zone":"x","_collect_module":"[none]","_collect_plugin":"health-trace","device":"eth1"},"dims":[["total","total"]]}
+{"r":"setvar","c":0,"name":"speed","v":100}
+{"r":"setvar","name":"limit","v":30}
+{"r":"data","c":0,"collected":1700000010,"collections":10,"first":1700000001,"last":1700000010,"dims":[[10,10,1700000010],[-5,5,1700000010]]}
+{"r":"data","c":1,"collected":1700000010,"collections":10,"first":1700000001,"last":1700000010,"dims":[[20,20,1700000010],[-10,10,1700000010]]}
+{"r":"data","c":2,"collected":1700000010,"collections":10,"first":1700000001,"last":1700000010,"dims":[[100,100,1700000010]]}
+{"r":"data","c":3,"collected":1700000010,"collections":10,"first":1700000001,"last":1700000010,"dims":[[200,200,1700000010]]}
+{"r":"pass","now":1700000010}
+{"r":"entry","e":0,"a":0,"event":1,"name":"early","chart":"test.eth0","hash":"c4c7f996-435f-4752-b19a-a9d078922be6","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"flags":0}
+{"r":"entry","e":1,"a":1,"event":1,"name":"traffic","chart":"test.eth0","hash":"6d8780d9-5eb1-493e-ab42-8739afe1559e","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"flags":0}
+{"r":"entry","e":2,"a":2,"event":1,"name":"late","chart":"test.eth0","hash":"64b52b16-781c-4a89-a18d-d9fe0f30eb44","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"flags":0}
+{"r":"entry","e":3,"a":3,"event":1,"name":"other_chart","chart":"test.eth0","hash":"eefe8564-5472-4fcf-99bc-b97886da5b0b","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"flags":0}
+{"r":"entry","e":4,"a":4,"event":1,"name":"broken","chart":"test.eth0","hash":"bc410d56-2193-4f20-9308-c803022bc80a","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"flags":0}
+{"r":"entry","e":5,"a":5,"event":1,"name":"early","chart":"test.eth1","hash":"c4c7f996-435f-4752-b19a-a9d078922be6","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"flags":0}
+{"r":"entry","e":6,"a":6,"event":1,"name":"traffic","chart":"test.eth1","hash":"6d8780d9-5eb1-493e-ab42-8739afe1559e","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"flags":0}
+{"r":"entry","e":7,"a":7,"event":1,"name":"late","chart":"test.eth1","hash":"64b52b16-781c-4a89-a18d-d9fe0f30eb44","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"flags":0}
+{"r":"entry","e":8,"a":8,"event":1,"name":"other_chart","chart":"test.eth1","hash":"eefe8564-5472-4fcf-99bc-b97886da5b0b","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"flags":0}
+{"r":"entry","e":9,"a":9,"event":1,"name":"broken","chart":"test.eth1","hash":"bc410d56-2193-4f20-9308-c803022bc80a","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"flags":0}
+{"r":"entry","e":10,"a":0,"event":2,"when":1700000010,"from":"UNINITIALIZED","to":"REMOVED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":0,"flags":0}
+{"r":"entry","e":11,"a":1,"event":2,"when":1700000010,"from":"UNINITIALIZED","to":"REMOVED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":1,"flags":0}
+{"r":"entry","e":12,"a":2,"event":2,"when":1700000010,"from":"UNINITIALIZED","to":"REMOVED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":2,"flags":0}
+{"r":"entry","e":13,"a":3,"event":2,"when":1700000010,"from":"UNINITIALIZED","to":"REMOVED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":3,"flags":0}
+{"r":"entry","e":14,"a":4,"event":2,"when":1700000010,"from":"UNINITIALIZED","to":"REMOVED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":4,"flags":0}
+{"r":"entry","e":15,"a":0,"event":3,"name":"early","chart":"test.eth0","hash":"c4c7f996-435f-4752-b19a-a9d078922be6","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":10,"flags":0}
+{"r":"entry","e":16,"a":1,"event":3,"name":"traffic","chart":"test.eth0","hash":"6d8780d9-5eb1-493e-ab42-8739afe1559e","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":11,"flags":0}
+{"r":"entry","e":17,"a":2,"event":3,"name":"late","chart":"test.eth0","hash":"64b52b16-781c-4a89-a18d-d9fe0f30eb44","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":12,"flags":0}
+{"r":"entry","e":18,"a":3,"event":3,"name":"other_chart","chart":"test.eth0","hash":"eefe8564-5472-4fcf-99bc-b97886da5b0b","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":13,"flags":0}
+{"r":"entry","e":19,"a":4,"event":3,"name":"broken","chart":"test.eth0","hash":"bc410d56-2193-4f20-9308-c803022bc80a","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":14,"flags":0}
+{"r":"entry","e":20,"a":5,"event":2,"when":1700000010,"from":"UNINITIALIZED","to":"REMOVED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":5,"flags":0}
+{"r":"entry","e":21,"a":6,"event":2,"when":1700000010,"from":"UNINITIALIZED","to":"REMOVED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":6,"flags":0}
+{"r":"entry","e":22,"a":7,"event":2,"when":1700000010,"from":"UNINITIALIZED","to":"REMOVED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":7,"flags":0}
+{"r":"entry","e":23,"a":8,"event":2,"when":1700000010,"from":"UNINITIALIZED","to":"REMOVED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":8,"flags":0}
+{"r":"entry","e":24,"a":9,"event":2,"when":1700000010,"from":"UNINITIALIZED","to":"REMOVED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":9,"flags":0}
+{"r":"entry","e":25,"a":5,"event":3,"name":"early","chart":"test.eth1","hash":"c4c7f996-435f-4752-b19a-a9d078922be6","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":20,"flags":0}
+{"r":"entry","e":26,"a":6,"event":3,"name":"traffic","chart":"test.eth1","hash":"6d8780d9-5eb1-493e-ab42-8739afe1559e","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":21,"flags":0}
+{"r":"entry","e":27,"a":7,"event":3,"name":"late","chart":"test.eth1","hash":"64b52b16-781c-4a89-a18d-d9fe0f30eb44","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":22,"flags":0}
+{"r":"entry","e":28,"a":8,"event":3,"name":"other_chart","chart":"test.eth1","hash":"eefe8564-5472-4fcf-99bc-b97886da5b0b","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":23,"flags":0}
+{"r":"entry","e":29,"a":9,"event":3,"name":"broken","chart":"test.eth1","hash":"bc410d56-2193-4f20-9308-c803022bc80a","when":1700000010,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":24,"flags":0}
+{"r":"var","a":0,"name":"traffic","v":"nan","from":"alarm value","c":0}
+{"r":"eval","a":0,"x":"calc","error":"[ ${traffic} = nan ] ; failed to evaluate expression with error 103 (value is unset)"}
+{"r":"lookup","a":1,"v":10,"after":1700000005,"before":1700000009}
+{"r":"var","a":2,"name":"traffic","v":10,"from":"alarm value","c":0}
+{"r":"var","a":2,"name":"speed","v":100,"from":"chart variable","c":0}
+{"r":"eval","a":2,"x":"calc","v":10}
+{"r":"var","a":3,"name":"received","v":10,"from":"last stored value of dimension","c":0}
+{"r":"var","a":3,"name":"test.capacity.total","v":100,"from":"last stored value of dimension","c":2}
+{"r":"eval","a":3,"x":"calc","v":10}
+{"r":"var","a":4,"name":"received","v":10,"from":"last stored value of dimension","c":0}
+{"r":"var","a":4,"name":"sent","v":-5,"from":"last stored value of dimension","c":0}
+{"r":"eval","a":4,"x":"calc","v":2}
+{"r":"var","a":5,"name":"traffic","v":"nan","from":"alarm value","c":1}
+{"r":"eval","a":5,"x":"calc","error":"[ ${traffic} = nan ] ; failed to evaluate expression with error 103 (value is unset)"}
+{"r":"lookup","a":6,"v":20,"after":1700000005,"before":1700000009}
+{"r":"var","a":7,"name":"traffic","v":20,"from":"alarm value","c":1}
+{"r":"var","a":7,"name":"speed"}
+{"r":"eval","a":7,"x":"calc","error":"[ ${traffic} = 20 ] [ undefined variable 'speed' ] ; failed to evaluate expression with error 105 (undefined variable)"}
+{"r":"var","a":8,"name":"received","v":20,"from":"last stored value of dimension","c":1}
+{"r":"var","a":8,"name":"test.capacity.total","v":200,"from":"last stored value of dimension","c":3}
+{"r":"eval","a":8,"x":"calc","v":10}
+{"r":"var","a":9,"name":"received","v":20,"from":"last stored value of dimension","c":1}
+{"r":"var","a":9,"name":"sent","v":-10,"from":"last stored value of dimension","c":1}
+{"r":"eval","a":9,"x":"calc","error":"[ ${received} = 20 ] [ ${sent} = -10 ] ; failed to evaluate expression with error 104 (computed value is infinite)"}
+{"r":"var","a":0,"name":"this","v":"nan","from":"current alert value","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"entry","e":30,"a":0,"event":4,"when":1700000010,"from":"UNINITIALIZED","to":"CLEAR","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":15,"flags":0}
+{"r":"entry","e":31,"a":1,"event":4,"when":1700000010,"from":"UNINITIALIZED","to":"UNDEFINED","old":"nan","new":10,"old_text":"-","new_text":"10 units","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":16,"flags":0}
+{"r":"var","a":2,"name":"traffic","v":10,"from":"alarm value","c":0}
+{"r":"eval","a":2,"x":"warn","v":0}
+{"r":"var","a":2,"name":"received_raw","v":10,"from":"last collected value of dimension","c":0}
+{"r":"eval","a":2,"x":"crit","v":0}
+{"r":"entry","e":32,"a":2,"event":4,"when":1700000010,"from":"UNINITIALIZED","to":"CLEAR","old":"nan","new":10,"old_text":"-","new_text":"10 units","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":17,"flags":0}
+{"r":"var","a":3,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"eval","a":3,"x":"warn","v":0}
+{"r":"var","a":3,"name":"limit","v":30,"from":"host variable","c":0}
+{"r":"var","a":3,"name":"sent","v":-5,"from":"last stored value of dimension","c":0}
+{"r":"var","a":3,"name":"limit","v":30,"from":"host variable","c":0}
+{"r":"eval","a":3,"x":"crit","v":0}
+{"r":"entry","e":33,"a":3,"event":4,"when":1700000010,"from":"UNINITIALIZED","to":"CLEAR","old":"nan","new":10,"old_text":"-","new_text":"10 units","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":18,"flags":0}
+{"r":"var","a":4,"name":"nosuchname"}
+{"r":"eval","a":4,"x":"warn","v":0}
+{"r":"var","a":4,"name":"received","v":10,"from":"last stored value of dimension","c":0}
+{"r":"eval","a":4,"x":"crit","error":"[ ${received} = 10 ] ; failed to evaluate expression with error 104 (computed value is infinite)"}
+{"r":"entry","e":34,"a":4,"event":4,"when":1700000010,"from":"UNINITIALIZED","to":"CLEAR","old":"nan","new":2,"old_text":"-","new_text":"2 units","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":19,"flags":0}
+{"r":"var","a":5,"name":"this","v":"nan","from":"current alert value","c":1}
+{"r":"eval","a":5,"x":"warn","v":0}
+{"r":"entry","e":35,"a":5,"event":4,"when":1700000010,"from":"UNINITIALIZED","to":"CLEAR","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":25,"flags":0}
+{"r":"entry","e":36,"a":6,"event":4,"when":1700000010,"from":"UNINITIALIZED","to":"UNDEFINED","old":"nan","new":20,"old_text":"-","new_text":"20 units","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":26,"flags":0}
+{"r":"var","a":7,"name":"traffic","v":20,"from":"alarm value","c":1}
+{"r":"eval","a":7,"x":"warn","v":0}
+{"r":"var","a":7,"name":"received_raw","v":20,"from":"last collected value of dimension","c":1}
+{"r":"eval","a":7,"x":"crit","v":0}
+{"r":"entry","e":37,"a":7,"event":4,"when":1700000010,"from":"UNINITIALIZED","to":"CLEAR","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":27,"flags":0}
+{"r":"var","a":8,"name":"this","v":10,"from":"current alert value","c":1}
+{"r":"eval","a":8,"x":"warn","v":0}
+{"r":"var","a":8,"name":"limit","v":30,"from":"host variable","c":1}
+{"r":"var","a":8,"name":"sent","v":-10,"from":"last stored value of dimension","c":1}
+{"r":"var","a":8,"name":"limit","v":30,"from":"host variable","c":1}
+{"r":"eval","a":8,"x":"crit","v":0}
+{"r":"entry","e":38,"a":8,"event":4,"when":1700000010,"from":"UNINITIALIZED","to":"CLEAR","old":"nan","new":10,"old_text":"-","new_text":"10 units","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":28,"flags":0}
+{"r":"var","a":9,"name":"nosuchname"}
+{"r":"eval","a":9,"x":"warn","v":0}
+{"r":"var","a":9,"name":"received","v":20,"from":"last stored value of dimension","c":1}
+{"r":"eval","a":9,"x":"crit","v":0}
+{"r":"entry","e":39,"a":9,"event":4,"when":1700000010,"from":"UNINITIALIZED","to":"CLEAR","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000010,"duration":0,"raised_for":0,"replaces":29,"flags":0}
+{"r":"last_notified","e":39}
+{"r":"notify","e":39,"outcome":"clear, and nothing sent before"}
+{"r":"last_notified","e":38}
+{"r":"notify","e":38,"outcome":"clear, and nothing sent before"}
+{"r":"last_notified","e":37}
+{"r":"notify","e":37,"outcome":"clear, and nothing sent before"}
+{"r":"notify","e":36,"outcome":"internal status"}
+{"r":"last_notified","e":35}
+{"r":"notify","e":35,"outcome":"clear, and nothing sent before"}
+{"r":"last_notified","e":34}
+{"r":"notify","e":34,"outcome":"clear, and nothing sent before"}
+{"r":"last_notified","e":33}
+{"r":"notify","e":33,"outcome":"clear, and nothing sent before"}
+{"r":"last_notified","e":32}
+{"r":"notify","e":32,"outcome":"clear, and nothing sent before"}
+{"r":"notify","e":31,"outcome":"internal status"}
+{"r":"last_notified","e":30}
+{"r":"notify","e":30,"outcome":"clear, and nothing sent before"}
+{"r":"state","a":0,"status":"CLEAR","old_status":"UNINITIALIZED","value":"nan","old_value":"nan","change_value":"nan","change":1700000010,"updated":1700000010,"next":1700000015,"after":0,"before":0,"delay_until":1700000010,"delay_up":0,"delay_down":0,"delay_last":0,"last_repeat":0,"repeats":0,"flags":72,"summary":"","info":""}
+{"r":"state","a":1,"status":"UNDEFINED","old_status":"UNINITIALIZED","value":10,"old_value":"nan","change_value":10,"change":1700000010,"updated":1700000010,"next":1700000015,"after":1700000005,"before":1700000009,"delay_until":1700000010,"delay_up":0,"delay_down":0,"delay_last":0,"last_repeat":0,"repeats":0,"flags":64,"summary":"","info":""}
+{"r":"state","a":2,"status":"CLEAR","old_status":"UNINITIALIZED","value":10,"old_value":"nan","change_value":10,"change":1700000010,"updated":1700000010,"next":1700000015,"after":0,"before":0,"delay_until":1700000010,"delay_up":0,"delay_down":0,"delay_last":0,"last_repeat":0,"repeats":0,"flags":64,"summary":"","info":""}
+{"r":"state","a":3,"status":"CLEAR","old_status":"UNINITIALIZED","value":10,"old_value":"nan","change_value":10,"change":1700000010,"updated":1700000010,"next":1700000015,"after":0,"before":0,"delay_until":1700000010,"delay_up":0,"delay_down":0,"delay_last":0,"last_repeat":0,"repeats":0,"flags":64,"summary":"","info":""}
+{"r":"state","a":4,"status":"CLEAR","old_status":"UNINITIALIZED","value":2,"old_value":"nan","change_value":2,"change":1700000010,"updated":1700000010,"next":1700000015,"after":0,"before":0,"delay_until":1700000010,"delay_up":0,"delay_down":0,"delay_last":0,"last_repeat":0,"repeats":0,"flags":96,"summary":"","info":""}
+{"r":"state","a":5,"status":"CLEAR","old_status":"UNINITIALIZED","value":"nan","old_value":"nan","change_value":"nan","change":1700000010,"updated":1700000010,"next":1700000015,"after":0,"before":0,"delay_until":1700000010,"delay_up":0,"delay_down":0,"delay_last":0,"last_repeat":0,"repeats":0,"flags":72,"summary":"","info":""}
+{"r":"state","a":6,"status":"UNDEFINED","old_status":"UNINITIALIZED","value":20,"old_value":"nan","change_value":20,"change":1700000010,"updated":1700000010,"next":1700000015,"after":1700000005,"before":1700000009,"delay_until":1700000010,"delay_up":0,"delay_down":0,"delay_last":0,"last_repeat":0,"repeats":0,"flags":64,"summary":"","info":""}
+{"r":"state","a":7,"status":"CLEAR","old_status":"UNINITIALIZED","value":"nan","old_value":"nan","change_value":"nan","change":1700000010,"updated":1700000010,"next":1700000015,"after":0,"before":0,"delay_until":1700000010,"delay_up":0,"delay_down":0,"delay_last":0,"last_repeat":0,"repeats":0,"flags":72,"summary":"","info":""}
+{"r":"state","a":8,"status":"CLEAR","old_status":"UNINITIALIZED","value":10,"old_value":"nan","change_value":10,"change":1700000010,"updated":1700000010,"next":1700000015,"after":0,"before":0,"delay_until":1700000010,"delay_up":0,"delay_down":0,"delay_last":0,"last_repeat":0,"repeats":0,"flags":64,"summary":"","info":""}
+{"r":"state","a":9,"status":"CLEAR","old_status":"UNINITIALIZED","value":"nan","old_value":"nan","change_value":"nan","change":1700000010,"updated":1700000010,"next":1700000015,"after":0,"before":0,"delay_until":1700000010,"delay_up":0,"delay_down":0,"delay_last":0,"last_repeat":0,"repeats":0,"flags":72,"summary":"","info":""}
+{"r":"sleep","until":1700000015}
+{"r":"data","c":0,"collected":1700000015,"collections":15,"first":1700000001,"last":1700000015,"dims":[[10,10,1700000015],[-5,5,1700000015]]}
+{"r":"data","c":1,"collected":1700000015,"collections":15,"first":1700000001,"last":1700000015,"dims":[[20,20,1700000015],[-10,10,1700000015]]}
+{"r":"data","c":2,"collected":1700000015,"collections":15,"first":1700000001,"last":1700000015,"dims":[[100,100,1700000015]]}
+{"r":"data","c":3,"collected":1700000015,"collections":15,"first":1700000001,"last":1700000015,"dims":[[200,200,1700000015]]}
+{"r":"pass","now":1700000015}
+{"r":"var","a":0,"name":"traffic","v":10,"from":"alarm value","c":0}
+{"r":"eval","a":0,"x":"calc","v":20}
+{"r":"lookup","a":1,"v":10,"after":1700000010,"before":1700000014}
+{"r":"var","a":2,"name":"traffic","v":10,"from":"alarm value","c":0}
+{"r":"var","a":2,"name":"speed","v":100,"from":"chart variable","c":0}
+{"r":"eval","a":2,"x":"calc","v":10}
+{"r":"var","a":3,"name":"received","v":10,"from":"last stored value of dimension","c":0}
+{"r":"var","a":3,"name":"test.capacity.total","v":100,"from":"last stored value of dimension","c":2}
+{"r":"eval","a":3,"x":"calc","v":10}
+{"r":"var","a":4,"name":"received","v":10,"from":"last stored value of dimension","c":0}
+{"r":"var","a":4,"name":"sent","v":-5,"from":"last stored value of dimension","c":0}
+{"r":"eval","a":4,"x":"calc","v":2}
+{"r":"var","a":5,"name":"traffic","v":20,"from":"alarm value","c":1}
+{"r":"eval","a":5,"x":"calc","v":40}
+{"r":"lookup","a":6,"v":20,"after":1700000010,"before":1700000014}
+{"r":"var","a":7,"name":"traffic","v":20,"from":"alarm value","c":1}
+{"r":"var","a":7,"name":"speed"}
+{"r":"eval","a":7,"x":"calc","error":"[ ${traffic} = 20 ] [ undefined variable 'speed' ] ; failed to evaluate expression with error 105 (undefined variable)"}
+{"r":"var","a":8,"name":"received","v":20,"from":"last stored value of dimension","c":1}
+{"r":"var","a":8,"name":"test.capacity.total","v":200,"from":"last stored value of dimension","c":3}
+{"r":"eval","a":8,"x":"calc","v":10}
+{"r":"var","a":9,"name":"received","v":20,"from":"last stored value of dimension","c":1}
+{"r":"var","a":9,"name":"sent","v":-10,"from":"last stored value of dimension","c":1}
+{"r":"eval","a":9,"x":"calc","error":"[ ${received} = 20 ] [ ${sent} = -10 ] ; failed to evaluate expression with error 104 (computed value is infinite)"}
+{"r":"var","a":0,"name":"this","v":20,"from":"current alert value","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":2,"name":"traffic","v":10,"from":"alarm value","c":0}
+{"r":"eval","a":2,"x":"warn","v":0}
+{"r":"var","a":2,"name":"received_raw","v":10,"from":"last collected value of dimension","c":0}
+{"r":"eval","a":2,"x":"crit","v":0}
+{"r":"var","a":3,"name":"this","v":10,"from":"current alert value","c":0}
+{"r":"eval","a":3,"x":"warn","v":0}
+{"r":"var","a":3,"name":"limit","v":30,"from":"host variable","c":0}
+{"r":"var","a":3,"name":"sent","v":-5,"from":"last stored value of dimension","c":0}
+{"r":"var","a":3,"name":"limit","v":30,"from":"host variable","c":0}
+{"r":"eval","a":3,"x":"crit","v":0}
+{"r":"var","a":4,"name":"nosuchname"}
+{"r":"eval","a":4,"x":"warn","v":0}
+{"r":"var","a":4,"name":"received","v":10,"from":"last stored value of dimension","c":0}
+{"r":"eval","a":4,"x":"crit","error":"[ ${received} = 10 ] ; failed to evaluate expression with error 104 (computed value is infinite)"}
+{"r":"var","a":5,"name":"this","v":40,"from":"current alert value","c":1}
+{"r":"eval","a":5,"x":"warn","v":0}
+{"r":"var","a":7,"name":"traffic","v":20,"from":"alarm value","c":1}
+{"r":"eval","a":7,"x":"warn","v":0}
+{"r":"var","a":7,"name":"received_raw","v":20,"from":"last collected value of dimension","c":1}
+{"r":"eval","a":7,"x":"crit","v":0}
+{"r":"var","a":8,"name":"this","v":10,"from":"current alert value","c":1}
+{"r":"eval","a":8,"x":"warn","v":0}
+{"r":"var","a":8,"name":"limit","v":30,"from":"host variable","c":1}
+{"r":"var","a":8,"name":"sent","v":-10,"from":"last stored value of dimension","c":1}
+{"r":"var","a":8,"name":"limit","v":30,"from":"host variable","c":1}
+{"r":"eval","a":8,"x":"crit","v":0}
+{"r":"var","a":9,"name":"nosuchname"}
+{"r":"eval","a":9,"x":"warn","v":0}
+{"r":"var","a":9,"name":"received","v":20,"from":"last stored value of dimension","c":1}
+{"r":"eval","a":9,"x":"crit","v":0}
+{"r":"state","a":0,"value":20,"updated":1700000015,"next":1700000020,"flags":64}
+{"r":"state","a":1,"old_value":10,"updated":1700000015,"next":1700000020,"after":1700000010,"before":1700000014}
+{"r":"state","a":2,"old_value":10,"updated":1700000015,"next":1700000020}
+{"r":"state","a":3,"old_value":10,"updated":1700000015,"next":1700000020}
+{"r":"state","a":4,"old_value":2,"updated":1700000015,"next":1700000020}
+{"r":"state","a":5,"value":40,"updated":1700000015,"next":1700000020,"flags":64}
+{"r":"state","a":6,"old_value":20,"updated":1700000015,"next":1700000020,"after":1700000010,"before":1700000014}
+{"r":"state","a":7,"updated":1700000015,"next":1700000020}
+{"r":"state","a":8,"old_value":10,"updated":1700000015,"next":1700000020}
+{"r":"state","a":9,"updated":1700000015,"next":1700000020}
+{"r":"sleep","until":1700000020}
+{"r":"setvar","name":"speed","v":1000}
+{"r":"data","c":0,"collected":1700000020,"collections":20,"first":1700000001,"last":1700000020,"dims":[[60,60,1700000020],[-5,5,1700000020]]}
+{"r":"data","c":1,"collected":1700000020,"collections":20,"first":1700000001,"last":1700000020,"dims":[[20,20,1700000020],[-40,40,1700000020]]}
+{"r":"data","c":2,"collected":1700000020,"collections":20,"first":1700000001,"last":1700000020,"dims":[[100,100,1700000020]]}
+{"r":"data","c":3,"collected":1700000020,"collections":20,"first":1700000001,"last":1700000020,"dims":[[30,30,1700000020]]}
+{"r":"pass","now":1700000020}
+{"r":"var","a":0,"name":"traffic","v":10,"from":"alarm value","c":0}
+{"r":"eval","a":0,"x":"calc","v":20}
+{"r":"lookup","a":1,"v":50,"after":1700000015,"before":1700000019}
+{"r":"var","a":2,"name":"traffic","v":50,"from":"alarm value","c":0}
+{"r":"var","a":2,"name":"speed","v":100,"from":"chart variable","c":0}
+{"r":"eval","a":2,"x":"calc","v":50}
+{"r":"var","a":3,"name":"received","v":60,"from":"last stored value of dimension","c":0}
+{"r":"var","a":3,"name":"test.capacity.total","v":100,"from":"last stored value of dimension","c":2}
+{"r":"eval","a":3,"x":"calc","v":60}
+{"r":"var","a":4,"name":"received","v":60,"from":"last stored value of dimension","c":0}
+{"r":"var","a":4,"name":"sent","v":-5,"from":"last stored value of dimension","c":0}
+{"r":"eval","a":4,"x":"calc","v":12}
+{"r":"var","a":5,"name":"traffic","v":20,"from":"alarm value","c":1}
+{"r":"eval","a":5,"x":"calc","v":40}
+{"r":"lookup","a":6,"v":20,"after":1700000015,"before":1700000019}
+{"r":"var","a":7,"name":"traffic","v":20,"from":"alarm value","c":1}
+{"r":"var","a":7,"name":"speed","v":1000,"from":"host variable","c":1}
+{"r":"eval","a":7,"x":"calc","v":2}
+{"r":"var","a":8,"name":"received","v":20,"from":"last stored value of dimension","c":1}
+{"r":"var","a":8,"name":"test.capacity.total","v":30,"from":"last stored value of dimension","c":3}
+{"r":"eval","a":8,"x":"calc","v":66.666666666666671}
+{"r":"var","a":9,"name":"received","v":20,"from":"last stored value of dimension","c":1}
+{"r":"var","a":9,"name":"sent","v":-40,"from":"last stored value of dimension","c":1}
+{"r":"eval","a":9,"x":"calc","v":-0.66666666666666663}
+{"r":"var","a":0,"name":"this","v":20,"from":"current alert value","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":2,"name":"traffic","v":50,"from":"alarm value","c":0}
+{"r":"var","a":2,"name":"this","v":50,"from":"current alert value","c":0}
+{"r":"eval","a":2,"x":"warn","v":1}
+{"r":"var","a":2,"name":"received_raw","v":60,"from":"last collected value of dimension","c":0}
+{"r":"eval","a":2,"x":"crit","v":0}
+{"r":"entry","e":40,"a":2,"event":5,"when":1700000020,"from":"CLEAR","to":"WARNING","old":10,"new":50,"old_text":"10 units","new_text":"50 units","delay":0,"delay_until":1700000020,"duration":10,"raised_for":0,"replaces":32,"flags":0}
+{"r":"var","a":3,"name":"this","v":60,"from":"current alert value","c":0}
+{"r":"eval","a":3,"x":"warn","v":1}
+{"r":"var","a":3,"name":"limit","v":30,"from":"host variable","c":0}
+{"r":"var","a":3,"name":"sent","v":-5,"from":"last stored value of dimension","c":0}
+{"r":"var","a":3,"name":"limit","v":30,"from":"host variable","c":0}
+{"r":"eval","a":3,"x":"crit","v":0}
+{"r":"entry","e":41,"a":3,"event":5,"when":1700000020,"from":"CLEAR","to":"WARNING","old":10,"new":60,"old_text":"10 units","new_text":"60 units","delay":0,"delay_until":1700000020,"duration":10,"raised_for":0,"replaces":33,"flags":0}
+{"r":"var","a":4,"name":"nosuchname"}
+{"r":"eval","a":4,"x":"warn","v":0}
+{"r":"var","a":4,"name":"received","v":60,"from":"last stored value of dimension","c":0}
+{"r":"eval","a":4,"x":"crit","v":0}
+{"r":"var","a":5,"name":"this","v":40,"from":"current alert value","c":1}
+{"r":"eval","a":5,"x":"warn","v":0}
+{"r":"var","a":7,"name":"traffic","v":20,"from":"alarm value","c":1}
+{"r":"eval","a":7,"x":"warn","v":0}
+{"r":"var","a":7,"name":"received_raw","v":20,"from":"last collected value of dimension","c":1}
+{"r":"eval","a":7,"x":"crit","v":0}
+{"r":"var","a":8,"name":"this","v":66.666666666666671,"from":"current alert value","c":1}
+{"r":"eval","a":8,"x":"warn","v":1}
+{"r":"var","a":8,"name":"limit","v":30,"from":"host variable","c":1}
+{"r":"var","a":8,"name":"sent","v":-40,"from":"last stored value of dimension","c":1}
+{"r":"var","a":8,"name":"limit","v":30,"from":"host variable","c":1}
+{"r":"eval","a":8,"x":"crit","v":1}
+{"r":"entry","e":42,"a":8,"event":5,"when":1700000020,"from":"CLEAR","to":"CRITICAL","old":10,"new":66.666666666666671,"old_text":"10 units","new_text":"66.7 units","delay":0,"delay_until":1700000020,"duration":10,"raised_for":0,"replaces":38,"flags":0}
+{"r":"var","a":9,"name":"nosuchname"}
+{"r":"eval","a":9,"x":"warn","v":0}
+{"r":"var","a":9,"name":"received","v":20,"from":"last stored value of dimension","c":1}
+{"r":"eval","a":9,"x":"crit","v":0}
+{"r":"last_notified","e":42}
+{"r":"notify","e":42,"outcome":"sent"}
+{"r":"message","e":42,"exec":"/bin/true","to":"sysadmin","expression":"$limit > 0 AND $sent < -$limit","error":"[ ${limit} = 30 ] [ ${sent} = -40 ] [ ${limit} = 30 ] ","warnings":"late=1700000020,other_chart=1700000020","criticals":""}
+{"r":"last_notified","e":41}
+{"r":"notify","e":41,"outcome":"sent"}
+{"r":"message","e":41,"exec":"/bin/true","to":"sysadmin","expression":"$this > 50","error":"[ ${this} = 60 ] ","warnings":"late=1700000020","criticals":"other_chart=1700000020"}
+{"r":"last_notified","e":40}
+{"r":"notify","e":40,"outcome":"sent"}
+{"r":"message","e":40,"exec":"/bin/true","to":"sysadmin","expression":"$traffic > 40 AND $this != nan","error":"[ ${traffic} = 50 ] [ ${this} = 50 ] ","warnings":"other_chart=1700000020","criticals":"other_chart=1700000020"}
+{"r":"state","a":0,"old_value":20,"updated":1700000020,"next":1700000025}
+{"r":"state","a":1,"value":50,"updated":1700000020,"next":1700000025,"after":1700000015,"before":1700000019}
+{"r":"state","a":2,"status":"WARNING","old_status":"CLEAR","value":50,"change_value":50,"change":1700000020,"updated":1700000020,"next":1700000025,"delay_until":1700000020}
+{"r":"state","a":3,"status":"WARNING","old_status":"CLEAR","value":60,"change_value":60,"change":1700000020,"updated":1700000020,"next":1700000025,"delay_until":1700000020}
+{"r":"state","a":4,"value":12,"updated":1700000020,"next":1700000025,"flags":64}
+{"r":"state","a":5,"old_value":40,"updated":1700000020,"next":1700000025}
+{"r":"state","a":6,"updated":1700000020,"next":1700000025,"after":1700000015,"before":1700000019}
+{"r":"state","a":7,"value":2,"updated":1700000020,"next":1700000025,"flags":64}
+{"r":"state","a":8,"status":"CRITICAL","old_status":"CLEAR","value":66.666666666666671,"change_value":66.666666666666671,"change":1700000020,"updated":1700000020,"next":1700000025,"delay_until":1700000020}
+{"r":"state","a":9,"value":-0.66666666666666663,"updated":1700000020,"next":1700000025,"flags":64}
+{"r":"sleep","until":1700000025}
+{"r":"data","c":0,"collected":1700000025,"collections":25,"first":1700000001,"last":1700000025,"dims":[[60,60,1700000025],[-5,5,1700000025]]}
+{"r":"data","c":1,"collected":1700000025,"collections":25,"first":1700000001,"last":1700000025,"dims":[[20,20,1700000025],[-40,40,1700000025]]}
+{"r":"data","c":2,"collected":1700000025,"collections":25,"first":1700000001,"last":1700000025,"dims":[[100,100,1700000025]]}
+{"r":"data","c":3,"collected":1700000025,"collections":25,"first":1700000001,"last":1700000025,"dims":[[30,30,1700000025]]}
+{"r":"pass","now":1700000025}
+{"r":"var","a":0,"name":"traffic","v":50,"from":"alarm value","c":0}
+{"r":"eval","a":0,"x":"calc","v":100}
+{"r":"lookup","a":1,"v":60.000000000000014,"after":1700000020,"before":1700000024}
+{"r":"var","a":2,"name":"traffic","v":60.000000000000014,"from":"alarm value","c":0}
+{"r":"var","a":2,"name":"speed","v":100,"from":"chart variable","c":0}
+{"r":"eval","a":2,"x":"calc","v":60.000000000000021}
+{"r":"var","a":3,"name":"received","v":60,"from":"last stored value of dimension","c":0}
+{"r":"var","a":3,"name":"test.capacity.total","v":100,"from":"last stored value of dimension","c":2}
+{"r":"eval","a":3,"x":"calc","v":60}
+{"r":"var","a":4,"name":"received","v":60,"from":"last stored value of dimension","c":0}
+{"r":"var","a":4,"name":"sent","v":-5,"from":"last stored value of dimension","c":0}
+{"r":"eval","a":4,"x":"calc","v":12}
+{"r":"var","a":5,"name":"traffic","v":20,"from":"alarm value","c":1}
+{"r":"eval","a":5,"x":"calc","v":40}
+{"r":"lookup","a":6,"v":20,"after":1700000020,"before":1700000024}
+{"r":"var","a":7,"name":"traffic","v":20,"from":"alarm value","c":1}
+{"r":"var","a":7,"name":"speed","v":1000,"from":"host variable","c":1}
+{"r":"eval","a":7,"x":"calc","v":2}
+{"r":"var","a":8,"name":"received","v":20,"from":"last stored value of dimension","c":1}
+{"r":"var","a":8,"name":"test.capacity.total","v":30,"from":"last stored value of dimension","c":3}
+{"r":"eval","a":8,"x":"calc","v":66.666666666666671}
+{"r":"var","a":9,"name":"received","v":20,"from":"last stored value of dimension","c":1}
+{"r":"var","a":9,"name":"sent","v":-40,"from":"last stored value of dimension","c":1}
+{"r":"eval","a":9,"x":"calc","v":-0.66666666666666663}
+{"r":"var","a":0,"name":"this","v":100,"from":"current alert value","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":2,"name":"traffic","v":60.000000000000014,"from":"alarm value","c":0}
+{"r":"var","a":2,"name":"this","v":60.000000000000021,"from":"current alert value","c":0}
+{"r":"eval","a":2,"x":"warn","v":1}
+{"r":"var","a":2,"name":"received_raw","v":60,"from":"last collected value of dimension","c":0}
+{"r":"eval","a":2,"x":"crit","v":0}
+{"r":"var","a":3,"name":"this","v":60,"from":"current alert value","c":0}
+{"r":"eval","a":3,"x":"warn","v":1}
+{"r":"var","a":3,"name":"limit","v":30,"from":"host variable","c":0}
+{"r":"var","a":3,"name":"sent","v":-5,"from":"last stored value of dimension","c":0}
+{"r":"var","a":3,"name":"limit","v":30,"from":"host variable","c":0}
+{"r":"eval","a":3,"x":"crit","v":0}
+{"r":"var","a":4,"name":"nosuchname"}
+{"r":"eval","a":4,"x":"warn","v":0}
+{"r":"var","a":4,"name":"received","v":60,"from":"last stored value of dimension","c":0}
+{"r":"eval","a":4,"x":"crit","v":0}
+{"r":"var","a":5,"name":"this","v":40,"from":"current alert value","c":1}
+{"r":"eval","a":5,"x":"warn","v":0}
+{"r":"var","a":7,"name":"traffic","v":20,"from":"alarm value","c":1}
+{"r":"eval","a":7,"x":"warn","v":0}
+{"r":"var","a":7,"name":"received_raw","v":20,"from":"last collected value of dimension","c":1}
+{"r":"eval","a":7,"x":"crit","v":0}
+{"r":"var","a":8,"name":"this","v":66.666666666666671,"from":"current alert value","c":1}
+{"r":"eval","a":8,"x":"warn","v":1}
+{"r":"var","a":8,"name":"limit","v":30,"from":"host variable","c":1}
+{"r":"var","a":8,"name":"sent","v":-40,"from":"last stored value of dimension","c":1}
+{"r":"var","a":8,"name":"limit","v":30,"from":"host variable","c":1}
+{"r":"eval","a":8,"x":"crit","v":1}
+{"r":"var","a":9,"name":"nosuchname"}
+{"r":"eval","a":9,"x":"warn","v":0}
+{"r":"var","a":9,"name":"received","v":20,"from":"last stored value of dimension","c":1}
+{"r":"eval","a":9,"x":"crit","v":0}
+{"r":"state","a":0,"value":100,"updated":1700000025,"next":1700000030}
+{"r":"state","a":1,"value":60.000000000000014,"old_value":50,"updated":1700000025,"next":1700000030,"after":1700000020,"before":1700000024}
+{"r":"state","a":2,"value":60.000000000000021,"old_value":50,"updated":1700000025,"next":1700000030}
+{"r":"state","a":3,"old_value":60,"updated":1700000025,"next":1700000030}
+{"r":"state","a":4,"old_value":12,"updated":1700000025,"next":1700000030}
+{"r":"state","a":5,"updated":1700000025,"next":1700000030}
+{"r":"state","a":6,"updated":1700000025,"next":1700000030,"after":1700000020,"before":1700000024}
+{"r":"state","a":7,"old_value":2,"updated":1700000025,"next":1700000030}
+{"r":"state","a":8,"old_value":66.666666666666671,"updated":1700000025,"next":1700000030}
+{"r":"state","a":9,"old_value":-0.66666666666666663,"updated":1700000025,"next":1700000030}
+{"r":"sleep","until":1700000030}
+{"r":"data","c":0,"collected":1700000030,"collections":30,"first":1700000001,"last":1700000030,"dims":[[60,60,1700000030],[-5,5,1700000030]]}
+{"r":"data","c":1,"collected":1700000030,"collections":30,"first":1700000001,"last":1700000030,"dims":[[20,20,1700000030],[-40,40,1700000030]]}
+{"r":"data","c":2,"collected":1700000030,"collections":30,"first":1700000001,"last":1700000030,"dims":[[100,100,1700000030]]}
+{"r":"data","c":3,"collected":1700000030,"collections":30,"first":1700000001,"last":1700000030,"dims":[[30,30,1700000030]]}
+{"r":"pass","now":1700000030}
+{"r":"var","a":0,"name":"traffic","v":60.000000000000014,"from":"alarm value","c":0}
+{"r":"eval","a":0,"x":"calc","v":120.00000000000003}
+{"r":"lookup","a":1,"v":60.000000000000014,"after":1700000025,"before":1700000029}
+{"r":"var","a":2,"name":"traffic","v":60.000000000000014,"from":"alarm value","c":0}
+{"r":"var","a":2,"name":"speed","v":100,"from":"chart variable","c":0}
+{"r":"eval","a":2,"x":"calc","v":60.000000000000021}
+{"r":"var","a":3,"name":"received","v":60,"from":"last stored value of dimension","c":0}
+{"r":"var","a":3,"name":"test.capacity.total","v":100,"from":"last stored value of dimension","c":2}
+{"r":"eval","a":3,"x":"calc","v":60}
+{"r":"var","a":4,"name":"received","v":60,"from":"last stored value of dimension","c":0}
+{"r":"var","a":4,"name":"sent","v":-5,"from":"last stored value of dimension","c":0}
+{"r":"eval","a":4,"x":"calc","v":12}
+{"r":"var","a":5,"name":"traffic","v":20,"from":"alarm value","c":1}
+{"r":"eval","a":5,"x":"calc","v":40}
+{"r":"lookup","a":6,"v":20,"after":1700000025,"before":1700000029}
+{"r":"var","a":7,"name":"traffic","v":20,"from":"alarm value","c":1}
+{"r":"var","a":7,"name":"speed","v":1000,"from":"host variable","c":1}
+{"r":"eval","a":7,"x":"calc","v":2}
+{"r":"var","a":8,"name":"received","v":20,"from":"last stored value of dimension","c":1}
+{"r":"var","a":8,"name":"test.capacity.total","v":30,"from":"last stored value of dimension","c":3}
+{"r":"eval","a":8,"x":"calc","v":66.666666666666671}
+{"r":"var","a":9,"name":"received","v":20,"from":"last stored value of dimension","c":1}
+{"r":"var","a":9,"name":"sent","v":-40,"from":"last stored value of dimension","c":1}
+{"r":"eval","a":9,"x":"calc","v":-0.66666666666666663}
+{"r":"var","a":0,"name":"this","v":120.00000000000003,"from":"current alert value","c":0}
+{"r":"eval","a":0,"x":"warn","v":1}
+{"r":"entry","e":43,"a":0,"event":5,"when":1700000030,"from":"CLEAR","to":"WARNING","old":100,"new":120.00000000000003,"old_text":"100 units","new_text":"120 units","delay":0,"delay_until":1700000030,"duration":20,"raised_for":0,"replaces":30,"flags":0}
+{"r":"var","a":2,"name":"traffic","v":60.000000000000014,"from":"alarm value","c":0}
+{"r":"var","a":2,"name":"this","v":60.000000000000021,"from":"current alert value","c":0}
+{"r":"eval","a":2,"x":"warn","v":1}
+{"r":"var","a":2,"name":"received_raw","v":60,"from":"last collected value of dimension","c":0}
+{"r":"eval","a":2,"x":"crit","v":0}
+{"r":"var","a":3,"name":"this","v":60,"from":"current alert value","c":0}
+{"r":"eval","a":3,"x":"warn","v":1}
+{"r":"var","a":3,"name":"limit","v":30,"from":"host variable","c":0}
+{"r":"var","a":3,"name":"sent","v":-5,"from":"last stored value of dimension","c":0}
+{"r":"var","a":3,"name":"limit","v":30,"from":"host variable","c":0}
+{"r":"eval","a":3,"x":"crit","v":0}
+{"r":"var","a":4,"name":"nosuchname"}
+{"r":"eval","a":4,"x":"warn","v":0}
+{"r":"var","a":4,"name":"received","v":60,"from":"last stored value of dimension","c":0}
+{"r":"eval","a":4,"x":"crit","v":0}
+{"r":"var","a":5,"name":"this","v":40,"from":"current alert value","c":1}
+{"r":"eval","a":5,"x":"warn","v":0}
+{"r":"var","a":7,"name":"traffic","v":20,"from":"alarm value","c":1}
+{"r":"eval","a":7,"x":"warn","v":0}
+{"r":"var","a":7,"name":"received_raw","v":20,"from":"last collected value of dimension","c":1}
+{"r":"eval","a":7,"x":"crit","v":0}
+{"r":"var","a":8,"name":"this","v":66.666666666666671,"from":"current alert value","c":1}
+{"r":"eval","a":8,"x":"warn","v":1}
+{"r":"var","a":8,"name":"limit","v":30,"from":"host variable","c":1}
+{"r":"var","a":8,"name":"sent","v":-40,"from":"last stored value of dimension","c":1}
+{"r":"var","a":8,"name":"limit","v":30,"from":"host variable","c":1}
+{"r":"eval","a":8,"x":"crit","v":1}
+{"r":"var","a":9,"name":"nosuchname"}
+{"r":"eval","a":9,"x":"warn","v":0}
+{"r":"var","a":9,"name":"received","v":20,"from":"last stored value of dimension","c":1}
+{"r":"eval","a":9,"x":"crit","v":0}
+{"r":"last_notified","e":43}
+{"r":"notify","e":43,"outcome":"sent"}
+{"r":"message","e":43,"exec":"/bin/true","to":"silent","expression":"$this > 100","error":"[ ${this} = 120 ] ","warnings":"late=1700000020,other_chart=1700000020","criticals":"other_chart=1700000020"}
+{"r":"state","a":0,"status":"WARNING","old_status":"CLEAR","value":120.00000000000003,"old_value":100,"change_value":120.00000000000003,"change":1700000030,"updated":1700000030,"next":1700000035,"delay_until":1700000030}
+{"r":"state","a":1,"old_value":60.000000000000014,"updated":1700000030,"next":1700000035,"after":1700000025,"before":1700000029}
+{"r":"state","a":2,"old_value":60.000000000000021,"updated":1700000030,"next":1700000035}
+{"r":"state","a":3,"updated":1700000030,"next":1700000035}
+{"r":"state","a":4,"updated":1700000030,"next":1700000035}
+{"r":"state","a":5,"updated":1700000030,"next":1700000035}
+{"r":"state","a":6,"updated":1700000030,"next":1700000035,"after":1700000025,"before":1700000029}
+{"r":"state","a":7,"updated":1700000030,"next":1700000035}
+{"r":"state","a":8,"updated":1700000030,"next":1700000035}
+{"r":"state","a":9,"updated":1700000030,"next":1700000035}
+{"r":"sleep","until":1700000035}
+{"r":"setvar","c":0,"name":"speed","v":0}
+{"r":"data","c":0,"collected":1700000035,"collections":35,"first":1700000001,"last":1700000035,"dims":[[60,60,1700000035],["nan",5,1700000030]]}
+{"r":"data","c":1,"collected":1700000035,"collections":35,"first":1700000001,"last":1700000035,"dims":[[2000,2000,1700000035],[-40,40,1700000035]]}
+{"r":"data","c":2,"collected":1700000035,"collections":35,"first":1700000001,"last":1700000035,"dims":[[0,0,1700000035]]}
+{"r":"pass","now":1700000035}
+{"r":"var","a":0,"name":"traffic","v":60.000000000000014,"from":"alarm value","c":0}
+{"r":"eval","a":0,"x":"calc","v":120.00000000000003}
+{"r":"lookup","a":1,"v":60.000000000000014,"after":1700000030,"before":1700000034}
+{"r":"var","a":2,"name":"traffic","v":60.000000000000014,"from":"alarm value","c":0}
+{"r":"var","a":2,"name":"speed","v":0,"from":"chart variable","c":0}
+{"r":"eval","a":2,"x":"calc","error":"[ ${traffic} = 60 ] [ ${speed} = 0 ] ; failed to evaluate expression with error 104 (computed value is infinite)"}
+{"r":"var","a":3,"name":"received","v":60,"from":"last stored value of dimension","c":0}
+{"r":"var","a":3,"name":"test.capacity.total","v":0,"from":"last stored value of dimension","c":2}
+{"r":"eval","a":3,"x":"calc","error":"[ ${received} = 60 ] [ ${test.capacity.total} = 0 ] ; failed to evaluate expression with error 104 (computed value is infinite)"}
+{"r":"var","a":4,"name":"received","v":60,"from":"last stored value of dimension","c":0}
+{"r":"var","a":4,"name":"sent","v":"nan","from":"last stored value of dimension","c":0}
+{"r":"eval","a":4,"x":"calc","error":"[ ${received} = 60 ] [ ${sent} = nan ] ; failed to evaluate expression with error 103 (value is unset)"}
+{"r":"var","a":5,"name":"traffic","v":20,"from":"alarm value","c":1}
+{"r":"eval","a":5,"x":"calc","v":40}
+{"r":"lookup","a":6,"v":1604,"after":1700000030,"before":1700000034}
+{"r":"var","a":7,"name":"traffic","v":1604,"from":"alarm value","c":1}
+{"r":"var","a":7,"name":"speed","v":1000,"from":"host variable","c":1}
+{"r":"eval","a":7,"x":"calc","v":160.40000000000001}
+{"r":"var","a":8,"name":"received","v":2000,"from":"last stored value of dimension","c":1}
+{"r":"var","a":8,"name":"test.capacity.total","v":30,"from":"last stored value of dimension","c":3}
+{"r":"eval","a":8,"x":"calc","v":6666.666666666667}
+{"r":"var","a":9,"name":"received","v":2000,"from":"last stored value of dimension","c":1}
+{"r":"var","a":9,"name":"sent","v":-40,"from":"last stored value of dimension","c":1}
+{"r":"eval","a":9,"x":"calc","v":-66.666666666666671}
+{"r":"var","a":0,"name":"this","v":120.00000000000003,"from":"current alert value","c":0}
+{"r":"eval","a":0,"x":"warn","v":1}
+{"r":"var","a":2,"name":"traffic","v":60.000000000000014,"from":"alarm value","c":0}
+{"r":"var","a":2,"name":"this","v":"nan","from":"current alert value","c":0}
+{"r":"eval","a":2,"x":"warn","v":0}
+{"r":"var","a":2,"name":"received_raw","v":60,"from":"last collected value of dimension","c":0}
+{"r":"eval","a":2,"x":"crit","v":0}
+{"r":"entry","e":44,"a":2,"event":6,"when":1700000035,"from":"WARNING","to":"CLEAR","old":60.000000000000021,"new":"nan","old_text":"60 units","new_text":"-","delay":0,"delay_until":1700000035,"duration":15,"raised_for":15,"replaces":40,"flags":0}
+{"r":"var","a":3,"name":"this","v":"nan","from":"current alert value","c":0}
+{"r":"eval","a":3,"x":"warn","v":0}
+{"r":"var","a":3,"name":"limit","v":30,"from":"host variable","c":0}
+{"r":"var","a":3,"name":"sent","v":"nan","from":"last stored value of dimension","c":0}
+{"r":"var","a":3,"name":"limit","v":30,"from":"host variable","c":0}
+{"r":"eval","a":3,"x":"crit","v":0}
+{"r":"entry","e":45,"a":3,"event":6,"when":1700000035,"from":"WARNING","to":"CLEAR","old":60,"new":"nan","old_text":"60 units","new_text":"-","delay":0,"delay_until":1700000035,"duration":15,"raised_for":15,"replaces":41,"flags":0}
+{"r":"var","a":4,"name":"nosuchname"}
+{"r":"eval","a":4,"x":"warn","v":0}
+{"r":"var","a":4,"name":"received","v":60,"from":"last stored value of dimension","c":0}
+{"r":"eval","a":4,"x":"crit","v":0}
+{"r":"var","a":5,"name":"this","v":40,"from":"current alert value","c":1}
+{"r":"eval","a":5,"x":"warn","v":0}
+{"r":"var","a":7,"name":"traffic","v":1604,"from":"alarm value","c":1}
+{"r":"var","a":7,"name":"this","v":160.40000000000001,"from":"current alert value","c":1}
+{"r":"eval","a":7,"x":"warn","v":1}
+{"r":"var","a":7,"name":"received_raw","v":2000,"from":"last collected value of dimension","c":1}
+{"r":"eval","a":7,"x":"crit","v":1}
+{"r":"entry","e":46,"a":7,"event":5,"when":1700000035,"from":"CLEAR","to":"CRITICAL","old":2,"new":160.40000000000001,"old_text":"2 units","new_text":"160.4 units","delay":0,"delay_until":1700000035,"duration":25,"raised_for":0,"replaces":37,"flags":0}
+{"r":"var","a":8,"name":"this","v":6666.666666666667,"from":"current alert value","c":1}
+{"r":"eval","a":8,"x":"warn","v":1}
+{"r":"var","a":8,"name":"limit","v":30,"from":"host variable","c":1}
+{"r":"var","a":8,"name":"sent","v":-40,"from":"last stored value of dimension","c":1}
+{"r":"var","a":8,"name":"limit","v":30,"from":"host variable","c":1}
+{"r":"eval","a":8,"x":"crit","v":1}
+{"r":"var","a":9,"name":"nosuchname"}
+{"r":"eval","a":9,"x":"warn","v":0}
+{"r":"var","a":9,"name":"received","v":2000,"from":"last stored value of dimension","c":1}
+{"r":"eval","a":9,"x":"crit","v":0}
+{"r":"last_notified","e":46}
+{"r":"notify","e":46,"outcome":"sent"}
+{"r":"message","e":46,"exec":"/bin/true","to":"sysadmin","expression":"$received_raw > 1000","error":"[ ${received_raw} = 2000 ] ","warnings":"early=1700000030","criticals":"other_chart=1700000020"}
+{"r":"last_notified","e":45,"status":"WARNING"}
+{"r":"notify","e":45,"outcome":"sent"}
+{"r":"message","e":45,"exec":"/bin/true","to":"sysadmin","expression":"$this > 50","error":"[ ${this} = nan ] ","warnings":"early=1700000030","criticals":"late=1700000035,other_chart=1700000020"}
+{"r":"last_notified","e":44,"status":"WARNING"}
+{"r":"notify","e":44,"outcome":"sent"}
+{"r":"message","e":44,"exec":"/bin/true","to":"sysadmin","expression":"$traffic > 40 AND $this != nan","error":"[ ${traffic} = 60 ] [ ${this} = nan ] ","warnings":"early=1700000030","criticals":"late=1700000035,other_chart=1700000020"}
+{"r":"state","a":0,"old_value":120.00000000000003,"updated":1700000035,"next":1700000040}
+{"r":"state","a":1,"updated":1700000035,"next":1700000040,"after":1700000030,"before":1700000034}
+{"r":"state","a":2,"status":"CLEAR","old_status":"WARNING","value":"nan","change_value":"nan","change":1700000035,"updated":1700000035,"next":1700000040,"delay_until":1700000035,"flags":72}
+{"r":"state","a":3,"status":"CLEAR","old_status":"WARNING","value":"nan","change_value":"nan","change":1700000035,"updated":1700000035,"next":1700000040,"delay_until":1700000035,"flags":72}
+{"r":"state","a":4,"value":"nan","updated":1700000035,"next":1700000040,"flags":72}
+{"r":"state","a":5,"updated":1700000035,"next":1700000040}
+{"r":"state","a":6,"value":1604,"updated":1700000035,"next":1700000040,"after":1700000030,"before":1700000034}
+{"r":"state","a":7,"status":"CRITICAL","old_status":"CLEAR","value":160.40000000000001,"change_value":160.40000000000001,"change":1700000035,"updated":1700000035,"next":1700000040,"delay_until":1700000035}
+{"r":"state","a":8,"value":6666.666666666667,"updated":1700000035,"next":1700000040}
+{"r":"state","a":9,"value":-66.666666666666671,"updated":1700000035,"next":1700000040}
+{"r":"sleep","until":1700000040}
+{"r":"data","c":0,"collected":1700000040,"collections":40,"first":1700000001,"last":1700000040,"dims":[[60,60,1700000040],["nan",5,1700000030]]}
+{"r":"data","c":1,"collected":1700000040,"collections":40,"first":1700000001,"last":1700000040,"dims":[[2000,2000,1700000040],[-40,40,1700000040]]}
+{"r":"data","c":2,"collected":1700000040,"collections":40,"first":1700000001,"last":1700000040,"dims":[[0,0,1700000040]]}
+{"r":"pass","now":1700000040}
+{"r":"var","a":0,"name":"traffic","v":60.000000000000014,"from":"alarm value","c":0}
+{"r":"eval","a":0,"x":"calc","v":120.00000000000003}
+{"r":"lookup","a":1,"v":60.000000000000014,"after":1700000035,"before":1700000039}
+{"r":"var","a":2,"name":"traffic","v":60.000000000000014,"from":"alarm value","c":0}
+{"r":"var","a":2,"name":"speed","v":0,"from":"chart variable","c":0}
+{"r":"eval","a":2,"x":"calc","error":"[ ${traffic} = 60 ] [ ${speed} = 0 ] ; failed to evaluate expression with error 104 (computed value is infinite)"}
+{"r":"var","a":3,"name":"received","v":60,"from":"last stored value of dimension","c":0}
+{"r":"var","a":3,"name":"test.capacity.total","v":0,"from":"last stored value of dimension","c":2}
+{"r":"eval","a":3,"x":"calc","error":"[ ${received} = 60 ] [ ${test.capacity.total} = 0 ] ; failed to evaluate expression with error 104 (computed value is infinite)"}
+{"r":"var","a":4,"name":"received","v":60,"from":"last stored value of dimension","c":0}
+{"r":"var","a":4,"name":"sent","v":"nan","from":"last stored value of dimension","c":0}
+{"r":"eval","a":4,"x":"calc","error":"[ ${received} = 60 ] [ ${sent} = nan ] ; failed to evaluate expression with error 103 (value is unset)"}
+{"r":"var","a":5,"name":"traffic","v":1604,"from":"alarm value","c":1}
+{"r":"eval","a":5,"x":"calc","v":3208}
+{"r":"lookup","a":6,"v":2000,"after":1700000035,"before":1700000039}
+{"r":"var","a":7,"name":"traffic","v":2000,"from":"alarm value","c":1}
+{"r":"var","a":7,"name":"speed","v":1000,"from":"host variable","c":1}
+{"r":"eval","a":7,"x":"calc","v":200}
+{"r":"var","a":8,"name":"received","v":2000,"from":"last stored value of dimension","c":1}
+{"r":"var","a":8,"name":"test.capacity.total","v":30,"from":"last stored value of dimension","c":3}
+{"r":"eval","a":8,"x":"calc","v":6666.666666666667}
+{"r":"var","a":9,"name":"received","v":2000,"from":"last stored value of dimension","c":1}
+{"r":"var","a":9,"name":"sent","v":-40,"from":"last stored value of dimension","c":1}
+{"r":"eval","a":9,"x":"calc","v":-66.666666666666671}
+{"r":"var","a":0,"name":"this","v":120.00000000000003,"from":"current alert value","c":0}
+{"r":"eval","a":0,"x":"warn","v":1}
+{"r":"var","a":2,"name":"traffic","v":60.000000000000014,"from":"alarm value","c":0}
+{"r":"var","a":2,"name":"this","v":"nan","from":"current alert value","c":0}
+{"r":"eval","a":2,"x":"warn","v":0}
+{"r":"var","a":2,"name":"received_raw","v":60,"from":"last collected value of dimension","c":0}
+{"r":"eval","a":2,"x":"crit","v":0}
+{"r":"var","a":3,"name":"this","v":"nan","from":"current alert value","c":0}
+{"r":"eval","a":3,"x":"warn","v":0}
+{"r":"var","a":3,"name":"limit","v":30,"from":"host variable","c":0}
+{"r":"var","a":3,"name":"sent","v":"nan","from":"last stored value of dimension","c":0}
+{"r":"var","a":3,"name":"limit","v":30,"from":"host variable","c":0}
+{"r":"eval","a":3,"x":"crit","v":0}
+{"r":"var","a":4,"name":"nosuchname"}
+{"r":"eval","a":4,"x":"warn","v":0}
+{"r":"var","a":4,"name":"received","v":60,"from":"last stored value of dimension","c":0}
+{"r":"eval","a":4,"x":"crit","v":0}
+{"r":"var","a":5,"name":"this","v":3208,"from":"current alert value","c":1}
+{"r":"eval","a":5,"x":"warn","v":1}
+{"r":"entry","e":47,"a":5,"event":5,"when":1700000040,"from":"CLEAR","to":"WARNING","old":40,"new":3208,"old_text":"40 units","new_text":"3208 units","delay":0,"delay_until":1700000040,"duration":30,"raised_for":0,"replaces":35,"flags":0}
+{"r":"var","a":7,"name":"traffic","v":2000,"from":"alarm value","c":1}
+{"r":"var","a":7,"name":"this","v":200,"from":"current alert value","c":1}
+{"r":"eval","a":7,"x":"warn","v":1}
+{"r":"var","a":7,"name":"received_raw","v":2000,"from":"last collected value of dimension","c":1}
+{"r":"eval","a":7,"x":"crit","v":1}
+{"r":"var","a":8,"name":"this","v":6666.666666666667,"from":"current alert value","c":1}
+{"r":"eval","a":8,"x":"warn","v":1}
+{"r":"var","a":8,"name":"limit","v":30,"from":"host variable","c":1}
+{"r":"var","a":8,"name":"sent","v":-40,"from":"last stored value of dimension","c":1}
+{"r":"var","a":8,"name":"limit","v":30,"from":"host variable","c":1}
+{"r":"eval","a":8,"x":"crit","v":1}
+{"r":"var","a":9,"name":"nosuchname"}
+{"r":"eval","a":9,"x":"warn","v":0}
+{"r":"var","a":9,"name":"received","v":2000,"from":"last stored value of dimension","c":1}
+{"r":"eval","a":9,"x":"crit","v":0}
+{"r":"last_notified","e":47}
+{"r":"notify","e":47,"outcome":"sent"}
+{"r":"message","e":47,"exec":"/bin/true","to":"silent","expression":"$this > 100","error":"[ ${this} = 3208 ] ","warnings":"early=1700000030","criticals":"late=1700000035,other_chart=1700000020"}
+{"r":"state","a":0,"updated":1700000040,"next":1700000045}
+{"r":"state","a":1,"updated":1700000040,"next":1700000045,"after":1700000035,"before":1700000039}
+{"r":"state","a":2,"old_value":"nan","updated":1700000040,"next":1700000045}
+{"r":"state","a":3,"old_value":"nan","updated":1700000040,"next":1700000045}
+{"r":"state","a":4,"old_value":"nan","updated":1700000040,"next":1700000045}
+{"r":"state","a":5,"status":"WARNING","old_status":"CLEAR","value":3208,"change_value":3208,"change":1700000040,"updated":1700000040,"next":1700000045,"delay_until":1700000040}
+{"r":"state","a":6,"value":2000,"old_value":1604,"updated":1700000040,"next":1700000045,"after":1700000035,"before":1700000039}
+{"r":"state","a":7,"value":200,"old_value":160.40000000000001,"updated":1700000040,"next":1700000045}
+{"r":"state","a":8,"old_value":6666.666666666667,"updated":1700000040,"next":1700000045}
+{"r":"state","a":9,"old_value":-66.666666666666671,"updated":1700000040,"next":1700000045}
+{"r":"sleep","until":1700000045}
+{"r":"data","c":0,"collected":1700000045,"collections":45,"first":1700000001,"last":1700000045,"dims":[[60,60,1700000045],["nan",5,1700000030]]}
+{"r":"data","c":1,"collected":1700000045,"collections":45,"first":1700000001,"last":1700000045,"dims":[[2000,2000,1700000045],[-40,40,1700000045]]}
+{"r":"data","c":2,"collected":1700000045,"collections":45,"first":1700000001,"last":1700000045,"dims":[[0,0,1700000045]]}
+{"r":"pass","now":1700000045}
+{"r":"var","a":0,"name":"traffic","v":60.000000000000014,"from":"alarm value","c":0}
+{"r":"eval","a":0,"x":"calc","v":120.00000000000003}
+{"r":"lookup","a":1,"v":60.000000000000014,"after":1700000040,"before":1700000044}
+{"r":"var","a":2,"name":"traffic","v":60.000000000000014,"from":"alarm value","c":0}
+{"r":"var","a":2,"name":"speed","v":0,"from":"chart variable","c":0}
+{"r":"eval","a":2,"x":"calc","error":"[ ${traffic} = 60 ] [ ${speed} = 0 ] ; failed to evaluate expression with error 104 (computed value is infinite)"}
+{"r":"var","a":3,"name":"received","v":60,"from":"last stored value of dimension","c":0}
+{"r":"var","a":3,"name":"test.capacity.total","v":0,"from":"last stored value of dimension","c":2}
+{"r":"eval","a":3,"x":"calc","error":"[ ${received} = 60 ] [ ${test.capacity.total} = 0 ] ; failed to evaluate expression with error 104 (computed value is infinite)"}
+{"r":"var","a":4,"name":"received","v":60,"from":"last stored value of dimension","c":0}
+{"r":"var","a":4,"name":"sent","v":"nan","from":"last stored value of dimension","c":0}
+{"r":"eval","a":4,"x":"calc","error":"[ ${received} = 60 ] [ ${sent} = nan ] ; failed to evaluate expression with error 103 (value is unset)"}
+{"r":"var","a":5,"name":"traffic","v":2000,"from":"alarm value","c":1}
+{"r":"eval","a":5,"x":"calc","v":4000}
+{"r":"lookup","a":6,"v":2000,"after":1700000040,"before":1700000044}
+{"r":"var","a":7,"name":"traffic","v":2000,"from":"alarm value","c":1}
+{"r":"var","a":7,"name":"speed","v":1000,"from":"host variable","c":1}
+{"r":"eval","a":7,"x":"calc","v":200}
+{"r":"var","a":8,"name":"received","v":2000,"from":"last stored value of dimension","c":1}
+{"r":"var","a":8,"name":"test.capacity.total","v":30,"from":"last stored value of dimension","c":3}
+{"r":"eval","a":8,"x":"calc","v":6666.666666666667}
+{"r":"var","a":9,"name":"received","v":2000,"from":"last stored value of dimension","c":1}
+{"r":"var","a":9,"name":"sent","v":-40,"from":"last stored value of dimension","c":1}
+{"r":"eval","a":9,"x":"calc","v":-66.666666666666671}
+{"r":"var","a":0,"name":"this","v":120.00000000000003,"from":"current alert value","c":0}
+{"r":"eval","a":0,"x":"warn","v":1}
+{"r":"var","a":2,"name":"traffic","v":60.000000000000014,"from":"alarm value","c":0}
+{"r":"var","a":2,"name":"this","v":"nan","from":"current alert value","c":0}
+{"r":"eval","a":2,"x":"warn","v":0}
+{"r":"var","a":2,"name":"received_raw","v":60,"from":"last collected value of dimension","c":0}
+{"r":"eval","a":2,"x":"crit","v":0}
+{"r":"var","a":3,"name":"this","v":"nan","from":"current alert value","c":0}
+{"r":"eval","a":3,"x":"warn","v":0}
+{"r":"var","a":3,"name":"limit","v":30,"from":"host variable","c":0}
+{"r":"var","a":3,"name":"sent","v":"nan","from":"last stored value of dimension","c":0}
+{"r":"var","a":3,"name":"limit","v":30,"from":"host variable","c":0}
+{"r":"eval","a":3,"x":"crit","v":0}
+{"r":"var","a":4,"name":"nosuchname"}
+{"r":"eval","a":4,"x":"warn","v":0}
+{"r":"var","a":4,"name":"received","v":60,"from":"last stored value of dimension","c":0}
+{"r":"eval","a":4,"x":"crit","v":0}
+{"r":"var","a":5,"name":"this","v":4000,"from":"current alert value","c":1}
+{"r":"eval","a":5,"x":"warn","v":1}
+{"r":"var","a":7,"name":"traffic","v":2000,"from":"alarm value","c":1}
+{"r":"var","a":7,"name":"this","v":200,"from":"current alert value","c":1}
+{"r":"eval","a":7,"x":"warn","v":1}
+{"r":"var","a":7,"name":"received_raw","v":2000,"from":"last collected value of dimension","c":1}
+{"r":"eval","a":7,"x":"crit","v":1}
+{"r":"var","a":8,"name":"this","v":6666.666666666667,"from":"current alert value","c":1}
+{"r":"eval","a":8,"x":"warn","v":1}
+{"r":"var","a":8,"name":"limit","v":30,"from":"host variable","c":1}
+{"r":"var","a":8,"name":"sent","v":-40,"from":"last stored value of dimension","c":1}
+{"r":"var","a":8,"name":"limit","v":30,"from":"host variable","c":1}
+{"r":"eval","a":8,"x":"crit","v":1}
+{"r":"var","a":9,"name":"nosuchname"}
+{"r":"eval","a":9,"x":"warn","v":0}
+{"r":"var","a":9,"name":"received","v":2000,"from":"last stored value of dimension","c":1}
+{"r":"eval","a":9,"x":"crit","v":0}
+{"r":"state","a":0,"updated":1700000045,"next":1700000050}
+{"r":"state","a":1,"updated":1700000045,"next":1700000050,"after":1700000040,"before":1700000044}
+{"r":"state","a":2,"updated":1700000045,"next":1700000050}
+{"r":"state","a":3,"updated":1700000045,"next":1700000050}
+{"r":"state","a":4,"updated":1700000045,"next":1700000050}
+{"r":"state","a":5,"value":4000,"old_value":3208,"updated":1700000045,"next":1700000050}
+{"r":"state","a":6,"old_value":2000,"updated":1700000045,"next":1700000050,"after":1700000040,"before":1700000044}
+{"r":"state","a":7,"old_value":200,"updated":1700000045,"next":1700000050}
+{"r":"state","a":8,"updated":1700000045,"next":1700000050}
+{"r":"state","a":9,"updated":1700000045,"next":1700000050}
+{"r":"sleep","until":1700000050}

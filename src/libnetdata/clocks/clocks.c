@@ -113,9 +113,34 @@ static __attribute__((destructor)) void clocks_fin(void) {
     netdata_mutex_destroy(&uptime_msec_mutex);
 }
 
+#ifdef NETDATA_TEST_CLOCK
+static bool test_clock_enabled = false;
+static usec_t test_clock_realtime_ut = 0;
+static usec_t test_clock_monotonic_ut = 0;
+
+void test_clock_set(usec_t realtime_ut, usec_t monotonic_ut) {
+    __atomic_store_n(&test_clock_realtime_ut, realtime_ut, __ATOMIC_RELAXED);
+    __atomic_store_n(&test_clock_monotonic_ut, monotonic_ut, __ATOMIC_RELAXED);
+    __atomic_store_n(&test_clock_enabled, true, __ATOMIC_RELEASE);
+}
+
+static inline int clock_read(clockid_t clk_id, struct timespec *ts) {
+    if(likely(!__atomic_load_n(&test_clock_enabled, __ATOMIC_ACQUIRE)))
+        return clock_gettime(clk_id, ts);
+
+    usec_t *clock_ut = (clk_id == CLOCK_REALTIME) ? &test_clock_realtime_ut : &test_clock_monotonic_ut;
+    usec_t now_ut = __atomic_fetch_add(clock_ut, 1, __ATOMIC_RELAXED);
+    ts->tv_sec = (time_t)(now_ut / USEC_PER_SEC);
+    ts->tv_nsec = (long)((now_ut % USEC_PER_SEC) * NSEC_PER_USEC);
+    return 0;
+}
+#else
+#define clock_read(clk_id, ts) clock_gettime(clk_id, ts)
+#endif
+
 ALWAYS_INLINE time_t now_sec(clockid_t clk_id) {
     struct timespec ts;
-    if(unlikely(clock_gettime(clk_id, &ts) == -1)) {
+    if(unlikely(clock_read(clk_id, &ts) == -1)) {
         netdata_log_error("clock_gettime(%ld, &timespec) failed.", (long int)clk_id);
         return 0;
     }
@@ -124,7 +149,7 @@ ALWAYS_INLINE time_t now_sec(clockid_t clk_id) {
 
 ALWAYS_INLINE usec_t now_usec(clockid_t clk_id) {
     struct timespec ts;
-    if(unlikely(clock_gettime(clk_id, &ts) == -1)) {
+    if(unlikely(clock_read(clk_id, &ts) == -1)) {
         netdata_log_error("clock_gettime(%ld, &timespec) failed.", (long int)clk_id);
         return 0;
     }
@@ -134,7 +159,7 @@ ALWAYS_INLINE usec_t now_usec(clockid_t clk_id) {
 ALWAYS_INLINE int now_timeval(clockid_t clk_id, struct timeval *tv) {
     struct timespec ts;
 
-    if(unlikely(clock_gettime(clk_id, &ts) == -1)) {
+    if(unlikely(clock_read(clk_id, &ts) == -1)) {
         netdata_log_error("clock_gettime(%ld, &timespec) failed.", (long int)clk_id);
         tv->tv_sec = 0;
         tv->tv_usec = 0;
