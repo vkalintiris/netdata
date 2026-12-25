@@ -171,6 +171,7 @@ mod tests {
         for (index, page_time) in page_times.iter().enumerate() {
             if page_accepts(&rows, limit, direction, *page_time) {
                 let row = ExplorerRow {
+                    entry_offset: None,
                     realtime_usec: *page_time,
                     cursor: index.to_string(),
                     payloads: Vec::new(),

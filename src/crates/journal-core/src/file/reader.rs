@@ -164,6 +164,26 @@ impl<'a, M: MemoryMap> JournalReader<'a, M> {
             }
         }
     }
+
+    /// Like `recover_after_error()`, but if the tail of the file is not what is
+    /// damaged, the reader stays at the damaged entry and the next step moves
+    /// past it.
+    #[doc(hidden)]
+    #[cold]
+    #[inline(never)]
+    pub fn recover_or_pass_entry(
+        &mut self,
+        file: &'a JournalFile<M>,
+        before: Location,
+        err: &crate::error::JournalError,
+    ) -> Result<()> {
+        self.drop_guards();
+        if file.recover_reader_tail(err).unwrap_or(false) {
+            self.cursor.reset_after_recovery(file, before)?;
+        }
+        Ok(())
+    }
+
     pub fn dump(&self, _journal_file: &'a JournalFile<M>) -> Result<String> {
         if let Some(_filter_expr) = self.cursor.filter_expr.as_ref() {
             Ok(String::from("filter expr active"))

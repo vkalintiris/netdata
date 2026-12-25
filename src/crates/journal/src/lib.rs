@@ -431,6 +431,26 @@ fn key_from_metadata(metadata: CurrentRowMetadata) -> DirectoryEntryKey {
     }
 }
 
+/// Entries that a scan could not read and passed over.
+#[derive(Debug, Default)]
+struct DamagedEntries {
+    passed: u64,
+    last_offset: Option<NonZeroU64>,
+}
+
+impl DamagedEntries {
+    /// A filtered step looks for the next entry by its offset. If a damaged list of entries has a
+    /// wrong offset, that search can go back to entries that were already read, without end.
+    fn moves_on(&mut self, offset: NonZeroU64, direction: Direction, filtered: bool) -> bool {
+        let goes_back = self.last_offset.is_some_and(|last| match direction {
+            Direction::Forward => offset <= last,
+            Direction::Backward => offset >= last,
+        });
+        self.last_offset = Some(offset);
+        !(goes_back && filtered && self.passed != 0)
+    }
+}
+
 enum StepStatus {
     Valid,
     Skip,
@@ -614,6 +634,19 @@ impl FileReader {
         });
     }
 
+    /// Makes the entry at an offset that this file gave before the current one.
+    pub(crate) fn move_to_entry(&mut self, offset: NonZeroU64) -> Result<()> {
+        let row = &mut self.row;
+        self.inner
+            .with_mut(|fields| {
+                fields.reader.release_object_guards();
+                fields.reader.set_location(Location::ResolvedEntry(offset));
+                row.load_entry(fields.file, offset)
+            })
+            .map_err(SdkError::from)?;
+        Ok(())
+    }
+
     /// Position inclusively using native cursor indexes in the requested direction.
     /// The existing `seek_cursor` method retains its original behavior.
     pub fn seek_cursor_direction(&mut self, cursor: &str, direction: Direction) -> Result<()> {
@@ -689,14 +722,20 @@ impl FileReader {
     }
 
     pub fn next(&mut self) -> Result<bool> {
-        self.step_valid(Direction::Forward)
+        self.step_valid(Direction::Forward, None)
     }
 
     pub fn previous(&mut self) -> Result<bool> {
-        self.step_valid(Direction::Backward)
+        self.step_valid(Direction::Backward, None)
     }
 
-    fn step_valid(&mut self, direction: Direction) -> Result<bool> {
+    /// With `damage`, entries that cannot be read are passed over, as libsystemd does. Without it,
+    /// they are an error, and the reader does not move.
+    fn step_valid(
+        &mut self,
+        direction: Direction,
+        mut damage: Option<&mut DamagedEntries>,
+    ) -> Result<bool> {
         self.inner
             .with_file(|file| self.row.clear_current(file))
             .map_err(SdkError::from)?;
@@ -709,16 +748,46 @@ impl FileReader {
                 } else {
                     Location::Head
                 };
-                if !fields.reader.step(fields.file, direction)? {
-                    return Ok(StepStatus::End);
+                match fields.reader.step(fields.file, direction) {
+                    Ok(true) => {}
+                    Ok(false) => return Ok(StepStatus::End),
+                    Err(err)
+                        if damage.is_some()
+                            && err.is_damaged_object()
+                            && matches!(before_anchor, Location::Realtime(_)) =>
+                    {
+                        // The search by time met a damaged entry. A scan checks the time of every
+                        // entry, so it can start from the end of the file.
+                        fields.reader.set_location(match direction {
+                            Direction::Forward => Location::Head,
+                            Direction::Backward => Location::Tail,
+                        });
+                        return Ok(StepStatus::Skip);
+                    }
+                    Err(err) => return Err(err),
                 }
 
-                match fields
-                    .reader
-                    .get_entry_offset()
-                    .and_then(|offset| row.load_entry(fields.file, offset))
-                {
+                let offset = fields.reader.get_entry_offset();
+                if let (Some(damage), Ok(offset)) = (damage.as_deref_mut(), &offset) {
+                    if !damage.moves_on(*offset, direction, fields.reader.has_filter()) {
+                        return Ok(StepStatus::End);
+                    }
+                }
+                match offset.and_then(|offset| row.load_entry(fields.file, offset)) {
                     Ok(_) => Ok(StepStatus::Valid),
+                    Err(err) if damage.is_some() && err.is_damaged_object() => {
+                        if let Some(damage) = damage.as_deref_mut() {
+                            damage.passed = damage.passed.saturating_add(1);
+                        }
+                        fields.reader.recover_or_pass_entry(
+                            fields.file,
+                            before_entry
+                                .map(Location::ResolvedEntry)
+                                .unwrap_or(before_anchor),
+                            &err,
+                        )?;
+                        Ok(StepStatus::Skip)
+                    }
                     Err(err)
                         if fields.reader.recover_after_error(
                             fields.file,

@@ -136,13 +136,24 @@ impl JournalError {
     /// keep the entry, as sd_journal_enumerate_data does for -EBADMSG. Corrupt
     /// xz is included although systemd reports it as -ENOMEM.
     pub fn is_recoverable_entry_data(&self) -> bool {
-        matches!(
-            self,
+        matches!(self, JournalError::DecompressorError)
+            || (self.is_damaged_object() && !matches!(self, JournalError::Io(_)))
+    }
+
+    /// The object that was asked for is damaged or missing, but the rest of the
+    /// file may be fine.
+    pub fn is_damaged_object(&self) -> bool {
+        match self {
             JournalError::InvalidOffset
-                | JournalError::InvalidObjectSize(_)
-                | JournalError::InvalidObjectType
-                | JournalError::ObjectExceedsFileBounds
-                | JournalError::DecompressorError
-        )
+            | JournalError::InvalidObjectSize(_)
+            | JournalError::InvalidObjectType
+            | JournalError::InvalidObjectLocation
+            | JournalError::InvalidZeroCopySize
+            | JournalError::ZerocopyFailure
+            | JournalError::ObjectExceedsFileBounds
+            | JournalError::MisalignedOffset(_) => true,
+            JournalError::Io(err) => err.kind() == io::ErrorKind::UnexpectedEof,
+            _ => false,
+        }
     }
 }

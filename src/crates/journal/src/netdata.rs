@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+const UNSET_VALUE: &[u8] = b"-";
 const DEFAULT_FUNCTION_HELP: &str = "View, search and analyze systemd journal entries.";
 const DEFAULT_FUNCTION_NAME: &str = "systemd-journal";
 const DEFAULT_SOURCE_SELECTOR_NAME: &str = "Journal Sources";
@@ -236,7 +237,7 @@ pub trait NetdataFunctionProfile {
     }
 
     fn row_options(&self, fields: &BTreeMap<String, Vec<Vec<u8>>>) -> Value {
-        if let Some(priority) = first_value(fields, "PRIORITY") {
+        if let Some(priority) = last_value(fields, "PRIORITY") {
             return json!({ "severity": priority_to_row_severity(priority) });
         }
         json!({ "severity": "normal" })
@@ -550,10 +551,21 @@ where
                 progress_context(file_index, total_files, started),
                 file.order.journal_vs_realtime_delta_usec,
             );
-            let Some((result, stop_reason)) = record_explore_result(explored, path, &mut combined)
-            else {
-                continue;
+            let ExploredFile {
+                result,
+                stop_reason,
+                error,
+            } = match explored {
+                Ok(explored) => explored,
+                Err(err) => {
+                    combined.record_file_error(path, &err);
+                    combined.skipped_files = combined.skipped_files.saturating_add(1);
+                    continue;
+                }
             };
+            if let Some(err) = error {
+                combined.record_file_error(path, &err);
+            }
             combined.matched_files = combined.matched_files.saturating_add(1);
             combined.matched_paths.push(path.clone());
             let duration = file_started.elapsed();
@@ -594,11 +606,8 @@ where
         match FileReader::open_with_options(path, self.config.reader_options) {
             Ok(reader) => Ok(Some(reader)),
             Err(err) => {
-                combined.partial = true;
+                combined.record_file_error(path, &err.into());
                 combined.skipped_files = combined.skipped_files.saturating_add(1);
-                combined
-                    .file_errors
-                    .push(format!("{}: {err}", path.display()));
                 emit_progress_for_combined(options, combined, progress);
                 Ok(None)
             }
@@ -618,13 +627,14 @@ where
         sampling_state: Option<&mut ExplorerSamplingState>,
         progress: ProgressContext,
         realtime_delta_usec: u64,
-    ) -> Result<(ExplorerResult, Option<ExplorerStopReason>)> {
+    ) -> Result<ExploredFile> {
         let cancellation_callback = options.cancellation_callback;
         let progress_interval = options.progress_interval;
         let mut explorer_progress = |explorer_progress: ExplorerProgress| {
             emit_explorer_progress(options, combined, explorer_progress, progress);
         };
         let mut control = ExplorerControl::new();
+        control.keep_result_on_error();
         control.set_deadline(deadline);
         control.set_cancellation_callback(cancellation_callback);
         control.set_progress_interval(progress_interval);
@@ -648,7 +658,11 @@ where
             self.config.explorer_strategy,
             &mut control,
         )?;
-        Ok((result, control.stop_reason()))
+        Ok(ExploredFile {
+            result,
+            stop_reason: control.stop_reason(),
+            error: control.take_scan_error(),
+        })
     }
 
     fn info_response(
@@ -741,6 +755,7 @@ where
         let histogram = self.query_histogram_artifact(request, combined, &context);
         let message = query_message(
             combined.timed_out,
+            combined.partial && !combined.timed_out,
             options
                 .state
                 .as_deref()
@@ -895,7 +910,7 @@ where
                     let value = match column.as_str() {
                         "timestamp" => Value::from(located.row.realtime_usec),
                         "rowOptions" => self.profile.row_options(&fields),
-                        field => first_value(&fields, field)
+                        field => last_value(&fields, field)
                             .map(|value| {
                                 self.profile.field_display_value(
                                     context,
@@ -928,7 +943,7 @@ where
                 .into_iter()
                 .flat_map(|values| values.iter())
                 .filter(|(value, count)| {
-                    (!value.is_empty() && value.as_slice() != b"-")
+                    (!value.is_empty() && value.as_slice() != UNSET_VALUE)
                         || (**count == 0 && value.is_empty())
                 })
                 .map(|(value, count)| {
@@ -984,7 +999,7 @@ where
         let actual_dimension_ids = dimension_ids.clone();
         if let Some(known_values) = known_values {
             for value in known_values.keys() {
-                if value.is_empty() || value.as_slice() == b"-" {
+                if value.is_empty() || value.as_slice() == UNSET_VALUE {
                     continue;
                 }
                 dimension_ids.insert(value.clone());
@@ -1534,7 +1549,6 @@ impl NetdataRequest {
         let requested_limit = request_limit(object);
         let limit = requested_limit.max(2);
         let requested_facets = parse_string_array(object.get("facets"));
-        let facets = request_facets(&requested_facets, config);
         let requested_histogram = request_histogram(object);
         let histogram = request_histogram_or_default(&requested_histogram, config);
         let requested_query = request_query(object);
@@ -1544,6 +1558,17 @@ impl NetdataRequest {
             .unwrap_or_default();
         let source_selection = parse_source_selection(object.get("selections"));
         let filters = parse_filters(object.get("selections"));
+        let facets = request_facets(&requested_facets, &filters, config);
+        let field_names = facets
+            .iter()
+            .map(Vec::as_slice)
+            .chain(histogram.iter().map(String::as_bytes));
+        for name in field_names {
+            if name.is_empty() || name.contains(&b'=') {
+                let name = String::from_utf8_lossy(name);
+                return Err(format!("'{name}' is not a journal field name"));
+            }
+        }
 
         let echo_input = RequestEchoInput {
             info,
@@ -1593,7 +1618,9 @@ impl NetdataRequest {
     }
 
     fn matches_source(&self, source_type: u64, source_name: Option<&str>) -> bool {
-        self.source_type & (SOURCE_TYPE_ALL | source_type) != 0
+        let nothing_is_selected = self.source_type == 0 && self.exact_sources.is_empty();
+        nothing_is_selected
+            || self.source_type & (SOURCE_TYPE_ALL | source_type) != 0
             || source_name.is_some_and(|name| {
                 self.exact_sources
                     .iter()
@@ -1701,8 +1728,8 @@ impl NetdataRequest {
             fts_terms: self.fts_terms.clone(),
             fts_patterns: self.fts_patterns.clone(),
             fts_negative_patterns: self.fts_negative_patterns.clone(),
-            field_mode: ExplorerFieldMode::FirstValue,
-            exclude_facet_field_filters: !self.slice || self.distinct_filter_fields() > 1,
+            field_mode: ExplorerFieldMode::LastValue,
+            exclude_facet_field_filters: !self.slice,
             use_source_realtime: true,
             realtime_slack_usec: normalize_journal_vs_realtime_delta_usec(realtime_slack_usec),
             stop_when_rows_full: self.data_only && !(self.tail && self.anchor.is_some()),
@@ -1727,14 +1754,6 @@ impl NetdataRequest {
             query.stop_when_rows_full = false;
         }
         query
-    }
-
-    fn distinct_filter_fields(&self) -> usize {
-        self.filters
-            .iter()
-            .map(|filter| filter.field.as_slice())
-            .collect::<HashSet<_>>()
-            .len()
     }
 }
 
@@ -1857,7 +1876,15 @@ fn expand_located_row_payloads(
     reader_options: ReaderOptions,
 ) -> Result<()> {
     let mut reader = FileReader::open_with_options(&located.file_path, reader_options)?;
-    reader.seek_cursor(&located.row.cursor)?;
+    // The search for a cursor can fail in a damaged file, so go to the offset of the entry first.
+    // The cursor tells if the file still has the same entry there.
+    let is_at_entry = located.row.entry_offset.is_some_and(|offset| {
+        reader.move_to_entry(offset).is_ok()
+            && matches!(reader.test_cursor(&located.row.cursor), Ok(true))
+    });
+    if !is_at_entry {
+        reader.seek_cursor(&located.row.cursor)?;
+    }
     if !reader.test_cursor(&located.row.cursor)? {
         return Err(SdkError::InvalidCursor(format!(
             "selected row cursor is no longer available: {}",
@@ -1948,15 +1975,19 @@ impl NetdataPageWindow {
     }
 
     fn candidate_to_keep(&self, realtime_usec: u64) -> bool {
-        if self.limit == 0 || !self.entry_within_anchor_readonly(realtime_usec) {
+        if self.limit == 0 {
             return false;
         }
+        // Entries before the anchor count too while the page has room. Without them the scan spends
+        // its sampling budget, and ends, before it gets to the page.
         if self.retained_len() < self.limit {
             return true;
         }
-        self.oldest_retained_usec
-            .zip(self.newest_retained_usec)
-            .is_some_and(|(oldest, newest)| realtime_usec >= oldest && realtime_usec <= newest)
+        self.entry_within_anchor_readonly(realtime_usec)
+            && self
+                .oldest_retained_usec
+                .zip(self.newest_retained_usec)
+                .is_some_and(|(oldest, newest)| realtime_usec >= oldest && realtime_usec <= newest)
     }
 
     fn observe(&mut self, realtime_usec: u64) {
@@ -2178,7 +2209,12 @@ impl CombinedResult {
             ..
         } = result;
 
-        if let Some(histogram) = histogram {
+        if let Some(mut histogram) = histogram {
+            for bucket in &mut histogram.buckets {
+                if let Some(count) = bucket.values.remove(b"".as_slice()) {
+                    *bucket.values.entry(UNSET_VALUE.to_vec()).or_default() += count;
+                }
+            }
             merge_histogram(&mut self.histogram, histogram)?;
         }
 
@@ -2202,6 +2238,11 @@ impl CombinedResult {
         }
         self.sort_and_limit(direction, limit);
         Ok(())
+    }
+
+    fn record_file_error(&mut self, path: &Path, err: &SdkError) {
+        self.partial = true;
+        self.file_errors.push(format!("{}: {err}", path.display()));
     }
 
     fn add_column_fields<I>(&mut self, fields: I)
@@ -2251,6 +2292,10 @@ impl CombinedResult {
 
     fn merge_stats(&mut self, stats: ExplorerStats) {
         self.stats.rows_examined = self.stats.rows_examined.saturating_add(stats.rows_examined);
+        self.stats.damaged_entries = self
+            .stats
+            .damaged_entries
+            .saturating_add(stats.damaged_entries);
         self.stats.rows_matched = self.stats.rows_matched.saturating_add(stats.rows_matched);
         self.stats.facet_rows_matched = self
             .stats
@@ -2379,7 +2424,12 @@ fn netdata_function_error(status: u64, message: &str) -> Value {
     })
 }
 
-fn query_message(timed_out: bool, scan_complete: bool, stats: &ExplorerStats) -> Value {
+fn query_message(
+    timed_out: bool,
+    unreadable_files: bool,
+    scan_complete: bool,
+    stats: &ExplorerStats,
+) -> Value {
     let total = stats
         .sampling_sampled
         .saturating_add(stats.rows_unsampled)
@@ -2406,6 +2456,13 @@ fn query_message(timed_out: bool, scan_complete: bool, stats: &ExplorerStats) ->
         title.push_str("Query timed-out, incomplete data. ");
         description.push_str(
             "QUERY TIMEOUT: The query timed out and may not include all the data of the selected window. ",
+        );
+        status = "warning";
+    }
+    if unreadable_files {
+        title.push_str("Some journal files could not be read, incomplete data. ");
+        description.push_str(
+            "UNREADABLE FILES: Some journal files are damaged or could not be opened, so their data may be missing. ",
         );
         status = "warning";
     }
@@ -2664,7 +2721,7 @@ fn merge_histogram(
 fn facet_group_is_reportable(values: &BTreeMap<Vec<u8>, u64>) -> bool {
     values
         .iter()
-        .any(|(value, _count)| !value.is_empty() && value.as_slice() != b"-")
+        .any(|(value, _count)| !value.is_empty() && value.as_slice() != UNSET_VALUE)
 }
 
 fn netdata_facet_value(value: &[u8]) -> &[u8] {
@@ -2676,6 +2733,12 @@ fn netdata_facet_value(value: &[u8]) -> &[u8] {
 }
 
 fn add_netdata_facet_count(target: &mut BTreeMap<Vec<u8>, u64>, value: &[u8], count: u64) {
+    // An entry with an empty value counts as an entry without the field.
+    let value = if value.is_empty() && count != 0 {
+        UNSET_VALUE
+    } else {
+        value
+    };
     *target
         .entry(netdata_facet_value(value).to_vec())
         .or_default() += count;
@@ -2856,22 +2919,11 @@ fn collect_column_fields_for_file(
     }
 }
 
-fn record_explore_result(
-    result: Result<(ExplorerResult, Option<ExplorerStopReason>)>,
-    path: &Path,
-    combined: &mut CombinedResult,
-) -> Option<(ExplorerResult, Option<ExplorerStopReason>)> {
-    match result {
-        Ok(result) => Some(result),
-        Err(err) => {
-            combined.partial = true;
-            combined.skipped_files = combined.skipped_files.saturating_add(1);
-            combined
-                .file_errors
-                .push(format!("{}: {err}", path.display()));
-            None
-        }
-    }
+struct ExploredFile {
+    result: ExplorerResult,
+    stop_reason: Option<ExplorerStopReason>,
+    /// The scan ended here, but `result` has what was read before.
+    error: Option<SdkError>,
 }
 
 fn delta_scan_can_stop(
@@ -2883,9 +2935,10 @@ fn delta_scan_can_stop(
 ) -> bool {
     let mut page_window = page_window.borrow_mut();
     page_window.observe(realtime_usec);
-    // Exact delta aggregates include matches beyond the retained rows.
+    // The counters of a tail request are about everything after its anchor, not only the page.
     request.data_only
         && request.delta
+        && !(request.tail && request.anchor.is_some())
         && rows_matched % DATA_ONLY_CHECK_EVERY_ROWS == 0
         && page_window.can_stop_delta_file(realtime_usec, realtime_delta_usec)
 }
@@ -3054,26 +3107,27 @@ fn remaining_files_cannot_affect_data_page(
     files: &[SelectedJournalFile],
     next_file_index: usize,
 ) -> bool {
-    let Some(next) = files.get(next_file_index) else {
-        return true;
+    let retained = combined.rows.iter().map(|row| row.row.realtime_usec);
+    let page_end = match request.direction {
+        Direction::Backward => retained.min(),
+        Direction::Forward => retained.max(),
     };
-    let slack = next.order.journal_vs_realtime_delta_usec;
-    match request.direction {
-        Direction::Backward => {
-            let Some(oldest_retained) = combined.rows.iter().map(|row| row.row.realtime_usec).min()
-            else {
-                return false;
-            };
-            next.order.msg_last_realtime_usec < oldest_retained.saturating_sub(slack)
+    let Some(page_end) = page_end else {
+        return next_file_index >= files.len();
+    };
+    // The files are in the order of their last entry, so in a forward scan any of the remaining
+    // files may start before the page ends.
+    files.iter().skip(next_file_index).all(|file| {
+        let slack = file.order.journal_vs_realtime_delta_usec;
+        match request.direction {
+            Direction::Backward => {
+                file.order.msg_last_realtime_usec < page_end.saturating_sub(slack)
+            }
+            Direction::Forward => {
+                file.order.msg_first_realtime_usec > page_end.saturating_add(slack)
+            }
         }
-        Direction::Forward => {
-            let Some(newest_retained) = combined.rows.iter().map(|row| row.row.realtime_usec).max()
-            else {
-                return false;
-            };
-            next.order.msg_first_realtime_usec > newest_retained.saturating_add(slack)
-        }
-    }
+    })
 }
 
 fn journal_file_order_may_overlap_request(
@@ -3197,7 +3251,7 @@ fn response_boot_ids(
         boot_ids.extend(
             values
                 .keys()
-                .filter(|value| !value.is_empty() && value.as_slice() != b"-")
+                .filter(|value| !value.is_empty() && value.as_slice() != UNSET_VALUE)
                 .cloned(),
         );
     }
@@ -3207,7 +3261,7 @@ fn response_boot_ids(
                 bucket
                     .values
                     .keys()
-                    .filter(|value| !value.is_empty() && value.as_slice() != b"-")
+                    .filter(|value| !value.is_empty() && value.as_slice() != UNSET_VALUE)
                     .cloned(),
             );
         }
@@ -3251,15 +3305,15 @@ fn row_fields(row: &LocatedRow) -> BTreeMap<String, Vec<Vec<u8>>> {
 }
 
 fn dynamic_process_name(fields: &BTreeMap<String, Vec<Vec<u8>>>) -> String {
-    let base = first_value(fields, "CONTAINER_NAME")
-        .or_else(|| first_value(fields, "SYSLOG_IDENTIFIER"))
-        .or_else(|| first_value(fields, "_COMM"))
+    let base = last_value(fields, "CONTAINER_NAME")
+        .or_else(|| last_value(fields, "SYSLOG_IDENTIFIER"))
+        .or_else(|| last_value(fields, "_COMM"))
         .map(|value| String::from_utf8_lossy(value).into_owned())
         .unwrap_or_default();
     if base.is_empty() {
         return "-".to_string();
     }
-    match first_value(fields, "_PID") {
+    match last_value(fields, "_PID") {
         Some(pid) if !pid.is_empty() => {
             let pid = String::from_utf8_lossy(pid);
             format!("{base}[{pid}]")
@@ -3268,11 +3322,14 @@ fn dynamic_process_name(fields: &BTreeMap<String, Vec<Vec<u8>>>) -> String {
     }
 }
 
-fn first_value<'a>(fields: &'a BTreeMap<String, Vec<Vec<u8>>>, field: &str) -> Option<&'a [u8]> {
+/// The value that is shown and counted for a field that an entry has more than once.
+/// An empty value is the same as no value.
+fn last_value<'a>(fields: &'a BTreeMap<String, Vec<Vec<u8>>>, field: &str) -> Option<&'a [u8]> {
     fields
         .get(field)
-        .and_then(|values| values.first())
+        .and_then(|values| values.last())
         .map(Vec::as_slice)
+        .filter(|value| !value.is_empty())
 }
 
 fn split_payload(payload: &[u8]) -> Option<(&[u8], &[u8])> {
@@ -3708,15 +3765,21 @@ fn request_limit(object: &Map<String, Value>) -> usize {
         .unwrap_or(DEFAULT_ITEMS_TO_RETURN)
 }
 
+/// The requested or default facets, and the fields that have a selection.
 fn request_facets(
     requested_facets: &Option<Vec<String>>,
+    filters: &[ExplorerFilter],
     config: &NetdataFunctionConfig,
 ) -> Vec<Vec<u8>> {
+    let mut seen = HashSet::new();
     requested_facets
-        .clone()
-        .unwrap_or_else(|| config.default_facets.clone())
-        .into_iter()
-        .map(Vec::from)
+        .as_ref()
+        .unwrap_or(&config.default_facets)
+        .iter()
+        .map(|facet| facet.as_bytes())
+        .chain(filters.iter().map(|filter| filter.field.as_slice()))
+        .filter(|facet| seen.insert(*facet))
+        .map(<[u8]>::to_vec)
         .collect()
 }
 
@@ -5336,8 +5399,8 @@ mod tests {
     }
 
     #[test]
-    fn netdata_multi_filter_facet_counts_exclude_same_field_filter() {
-        let request = json!({
+    fn only_unsliced_requests_count_what_the_filter_of_a_facet_leaves_out() {
+        let mut request = json!({
             "after": 200_000_000,
             "before": 200_000_100,
             "facets": ["PRIORITY", "_BOOT_ID"],
@@ -5347,12 +5410,15 @@ mod tests {
             }
         });
 
-        let parsed = NetdataRequest::parse(&request, &NetdataFunctionConfig::systemd_journal())
-            .expect("parse request");
-        let query =
-            parsed.to_explorer_query(1, None, NETDATA_JOURNAL_VS_REALTIME_DELTA_DEFAULT_USEC);
-
-        assert!(query.exclude_facet_field_filters);
+        for slice in [true, false] {
+            request["slice"] = Value::from(slice);
+            let parsed = NetdataRequest::parse(&request, &NetdataFunctionConfig::systemd_journal())
+                .expect("parse request");
+            let query =
+                parsed.to_explorer_query(1, None, NETDATA_JOURNAL_VS_REALTIME_DELTA_DEFAULT_USEC);
+            assert_eq!(query.exclude_facet_field_filters, !slice);
+            assert_eq!(query.sampling.is_some(), slice);
+        }
     }
 
     #[test]
@@ -5516,8 +5582,9 @@ mod tests {
             .expect("run function");
 
         let facets = response["facets"].as_array().expect("facets");
-        assert_eq!(facets.len(), 1);
+        assert_eq!(facets.len(), 2);
         assert_eq!(facets[0]["id"], "PRIORITY");
+        assert_eq!(facets[1]["id"], "SERVICE");
         let options = facets[0]["options"].as_array().expect("options");
         assert!(options.iter().any(|option| {
             option["id"] == "6" && option["name"] == "info" && option["count"] == 0
@@ -7030,6 +7097,7 @@ mod tests {
         LocatedRow {
             file_path: PathBuf::from(file_path),
             row: ExplorerRow {
+                entry_offset: None,
                 realtime_usec,
                 cursor: cursor.to_string(),
                 payloads: Vec::new(),
@@ -7309,6 +7377,301 @@ mod tests {
         NetdataJournalFunction::systemd_journal_plugin_compatible()
             .run_files_request_json(files.to_vec(), &request, options)
             .expect("run function")
+    }
+
+    fn write_payload_test_journal(
+        directory: &std::path::Path,
+        name: &str,
+        entries: &[(u64, &[&str])],
+    ) -> PathBuf {
+        let path = directory.join(name);
+        let repo_file = RepoFile::from_path(&path).expect("repo file");
+        let options = JournalFileOptions::new(test_uuid(1), test_uuid(2), test_uuid(3));
+        let mut file = JournalFile::<MmapMut>::create(&repo_file, options).expect("create journal");
+        let mut writer = JournalWriter::new(&mut file, 1, test_uuid(4)).expect("writer");
+        for (realtime, payloads) in entries {
+            let payloads: Vec<&[u8]> = payloads.iter().map(|payload| payload.as_bytes()).collect();
+            writer
+                .add_entry(&mut file, &payloads, *realtime, *realtime)
+                .expect("write entry");
+        }
+        file.sync().expect("sync journal");
+        path
+    }
+
+    fn facet_counts(response: &Value, field: &str) -> BTreeMap<String, u64> {
+        ["facets", "facets_delta"]
+            .iter()
+            .filter_map(|key| response[key].as_array())
+            .flatten()
+            .filter(|facet| facet["id"] == field)
+            .flat_map(|facet| facet["options"].as_array().expect("options"))
+            .map(|option| {
+                (
+                    option["id"].as_str().expect("id").to_string(),
+                    option["count"].as_u64().expect("count"),
+                )
+            })
+            .filter(|(_, count)| *count != 0)
+            .collect()
+    }
+
+    fn counts(expected: &[(&str, u64)]) -> BTreeMap<String, u64> {
+        expected
+            .iter()
+            .map(|(value, count)| (value.to_string(), *count))
+            .collect()
+    }
+
+    fn row_times(response: &Value) -> Vec<u64> {
+        response["data"]
+            .as_array()
+            .expect("data")
+            .iter()
+            .map(|row| row[0].as_u64().expect("timestamp"))
+            .collect()
+    }
+
+    #[test]
+    fn forward_pages_include_a_long_file_that_ends_last() {
+        let directory = TempDir::new().unwrap();
+        let second = 1_000_000;
+        // The files are read in the order they end: a, b, c. File c has entries from the start.
+        for (name, count, start, step) in [
+            ("a.journal", 100, 0, second),
+            ("b.journal", 100, 1_000 * second, second),
+            ("c.journal", 100, second / 2, 20 * second),
+        ] {
+            let start = PAGING_START_USEC + start;
+            write_stepped_netdata_test_journal(directory.path(), name, count, start, step);
+        }
+        let mut request = json!({
+            "after": 1_700_000_000, "before": 1_700_010_000,
+            "direction": "forward", "data_only": true, "last": 50,
+        });
+        let mut seen = HashSet::new();
+        loop {
+            let times = row_times(&run_netdata_contract_request(
+                directory.path(),
+                request.clone(),
+            ));
+            let Some(newest) = times.iter().max() else {
+                break;
+            };
+            request["anchor"] = Value::from(*newest);
+            seen.extend(times);
+        }
+        assert_eq!(seen.len(), 300);
+    }
+
+    #[test]
+    fn tail_counters_cover_everything_after_the_anchor() {
+        let directory = TempDir::new().unwrap();
+        let (count, step) = (2_000, 1_000_000);
+        write_stepped_netdata_test_journal(
+            directory.path(),
+            "a.journal",
+            count,
+            PAGING_START_USEC,
+            step,
+        );
+        let anchor = PAGING_START_USEC + 499 * step;
+        let response = run_netdata_contract_request(
+            directory.path(),
+            json!({
+                "after": 1_700_000_000, "before": 1_700_010_000,
+                "data_only": true, "delta": true, "tail": true, "last": 20,
+                "anchor": anchor, "if_modified_since": anchor,
+                "facets": ["PRIORITY"], "histogram": "PRIORITY",
+            }),
+        );
+        assert_eq!(row_times(&response).len(), 20);
+        assert_eq!(response["items_delta"]["matched"], 1_500);
+        assert_eq!(facet_counts(&response, "PRIORITY"), counts(&[("6", 1_500)]));
+    }
+
+    #[test]
+    fn a_page_far_from_the_start_of_a_sampled_scan_is_not_skipped() {
+        let request = NetdataRequest::parse(
+            &json!({"anchor": 1_700_000_500_000_000_u64, "last": 2,
+                "after": 1_700_000_000, "before": 1_700_001_000}),
+            &NetdataFunctionConfig::systemd_journal(),
+        )
+        .expect("parse request");
+        let mut window = NetdataPageWindow::for_request(&request);
+        let anchor = request.anchor.expect("anchor");
+        assert!(window.candidate_to_keep(anchor + 1));
+        window.observe(anchor - 10);
+        window.observe(anchor - 20);
+        assert!(window.candidate_to_keep(anchor - 15));
+        assert!(!window.candidate_to_keep(anchor + 1));
+        assert!(!window.candidate_to_keep(anchor - 30));
+    }
+
+    #[test]
+    fn selections_on_several_fields_count_only_the_selected_entries() {
+        let directory = TempDir::new().unwrap();
+        let entries: [(u64, &[&str]); 5] = [
+            (PAGING_START_USEC, &["A=1", "B=1", "C=x"]),
+            (PAGING_START_USEC + 1, &["A=1", "B=2", "C=x"]),
+            (PAGING_START_USEC + 2, &["A=2", "B=1", "C=y"]),
+            (PAGING_START_USEC + 3, &["A=1", "B=1", "C=y"]),
+            (PAGING_START_USEC + 4, &["A=3", "C=x"]),
+        ];
+        write_payload_test_journal(directory.path(), "a.journal", &entries);
+        let mut request = json!({
+            "after": 1_700_000_000, "before": 1_700_000_200,
+            "facets": ["C"], "selections": {"A": ["1"], "B": ["1"]},
+        });
+        let response = run_netdata_contract_request(directory.path(), request.clone());
+        assert_eq!(row_times(&response).len(), 2);
+        assert_eq!(facet_counts(&response, "A"), counts(&[("1", 2)]));
+        assert_eq!(facet_counts(&response, "B"), counts(&[("1", 2)]));
+        assert_eq!(facet_counts(&response, "C"), counts(&[("x", 1), ("y", 1)]));
+
+        request["slice"] = Value::from(false);
+        let response = run_netdata_contract_request(directory.path(), request);
+        assert_eq!(row_times(&response).len(), 2);
+        assert_eq!(facet_counts(&response, "A"), counts(&[("1", 2), ("2", 1)]));
+        assert_eq!(facet_counts(&response, "B"), counts(&[("1", 2), ("2", 1)]));
+    }
+
+    #[test]
+    fn a_field_counts_and_shows_its_last_value() {
+        let directory = TempDir::new().unwrap();
+        let entries: [(u64, &[&str]); 3] = [
+            (
+                PAGING_START_USEC,
+                &["UNIT=first", "UNIT=last", "PRIORITY=6"],
+            ),
+            (PAGING_START_USEC + 1, &["UNIT=", "PRIORITY=6"]),
+            (PAGING_START_USEC + 2, &["PRIORITY=6"]),
+        ];
+        write_payload_test_journal(directory.path(), "a.journal", &entries);
+        let response = run_netdata_contract_request(
+            directory.path(),
+            json!({
+                "after": 1_700_000_000, "before": 1_700_000_200,
+                "facets": ["UNIT"], "histogram": "UNIT",
+            }),
+        );
+        assert_eq!(facet_counts(&response, "UNIT"), counts(&[("last", 1)]));
+        let unit = response["columns"]["UNIT"]["index"]
+            .as_u64()
+            .expect("index") as usize;
+        let shown: Vec<&Value> = response["data"]
+            .as_array()
+            .expect("data")
+            .iter()
+            .map(|row| &row[unit])
+            .collect();
+        assert_eq!(shown, [&Value::Null, &Value::Null, &Value::from("last")]);
+        let result = &response["histogram"]["chart"]["result"];
+        let labels = result["labels"].as_array().expect("labels");
+        let count = |label: &str| -> u64 {
+            let index = labels.iter().position(|value| value == label);
+            let index = index.unwrap_or_else(|| panic!("{label} is not in {labels:?}"));
+            result["data"]
+                .as_array()
+                .expect("points")
+                .iter()
+                .filter_map(|point| point[index][0].as_u64())
+                .sum()
+        };
+        assert_eq!((count("first"), count("last"), count("-")), (0, 1, 2));
+        assert!(!labels.contains(&Value::from("")));
+    }
+
+    #[test]
+    fn last_modified_is_the_newest_scanned_entry() {
+        let directory = TempDir::new().unwrap();
+        write_netdata_test_journal(directory.path(), 5);
+        let response = run_netdata_contract_request(
+            directory.path(),
+            json!({
+                "after": 1_699_999_000, "before": 1_700_001_000, "query": "no such text",
+            }),
+        );
+        assert_eq!(row_times(&response).len(), 0);
+        assert_eq!(response["last_modified"], 1_700_000_000_000_004_u64);
+    }
+
+    #[test]
+    fn no_selected_source_is_every_source() {
+        let directory = TempDir::new().unwrap();
+        write_netdata_test_journal(directory.path(), 5);
+        let window = json!({
+            "after": 1_699_999_000, "before": 1_700_001_000,
+            "selections": {"__logs_sources": []},
+        });
+        let response = run_netdata_contract_request(directory.path(), window);
+        assert_eq!(row_times(&response).len(), 5);
+    }
+
+    #[test]
+    fn repeated_facets_are_one_and_impossible_field_names_are_refused() {
+        let parse = |request: Value| {
+            NetdataRequest::parse(&request, &NetdataFunctionConfig::systemd_journal())
+        };
+        let request = parse(json!({"facets": ["A", "B", "A"], "selections": {"B": ["1"]}}));
+        assert_eq!(
+            request.expect("parse request").facets,
+            [b"A".to_vec(), b"B".to_vec()]
+        );
+        for request in [
+            json!({"facets": ["A", ""]}),
+            json!({"facets": ["A=B"]}),
+            json!({"histogram": "A=B"}),
+            json!({"selections": {"A=B": ["1"]}}),
+        ] {
+            assert!(parse(request.clone()).is_err(), "{request}");
+        }
+    }
+
+    #[test]
+    fn a_damaged_entry_costs_only_itself() {
+        let directory = TempDir::new().unwrap();
+        let count = 200;
+        write_netdata_test_journal(directory.path(), count);
+        let path = directory.path().join("netdata-api-test.journal");
+        let healthy = std::fs::read(&path).unwrap();
+        let time = 1_700_000_000_000_100_u64.to_le_bytes();
+        // Type 3 objects are entries, and their time is 24 bytes after their start.
+        let entry = (0..healthy.len() - 32)
+            .step_by(8)
+            .find(|offset| healthy[*offset] == 3 && healthy[offset + 24..offset + 32] == time)
+            .expect("entry");
+        let damages: [(usize, &[u8]); 4] =
+            [(0, &[9]), (8, &[0; 8]), (24, &[0; 8]), (0, &[0xff; 64])];
+        for (at, bytes) in damages {
+            let mut damaged = healthy.clone();
+            damaged[entry + at..entry + at + bytes.len()].copy_from_slice(bytes);
+            std::fs::write(&path, damaged).unwrap();
+            for direction in ["backward", "forward"] {
+                for selections in [json!({}), json!({"PRIORITY": ["6"]})] {
+                    let response = run_netdata_contract_request(
+                        directory.path(),
+                        json!({
+                            "after": 1_699_999_000, "before": 1_700_001_000, "last": 500,
+                            "direction": direction, "selections": selections,
+                            "facets": ["PRIORITY"],
+                        }),
+                    );
+                    let case = format!("{at} {direction} {selections}");
+                    assert_eq!(response["status"], 200, "{case}");
+                    assert_eq!(row_times(&response).len(), count - 1, "{case}");
+                    assert_eq!(
+                        facet_counts(&response, "PRIORITY"),
+                        counts(&[("6", count as u64 - 1)]),
+                        "{case}"
+                    );
+                    assert_eq!(
+                        response["_stats"]["sdk_explorer"]["damaged_entries"], 1,
+                        "{case}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

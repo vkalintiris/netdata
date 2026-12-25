@@ -20,6 +20,8 @@ const EXPLORER_ESTIMATED_VALUE: &[u8] = b"[estimated]";
 pub enum ExplorerFieldMode {
     AllValues,
     FirstValue,
+    /// Costs more than `FirstValue`, because every row is read to its end.
+    LastValue,
 }
 
 impl Default for ExplorerFieldMode {
@@ -205,6 +207,8 @@ impl ExplorerQuery {
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub struct ExplorerStats {
     pub rows_examined: u64,
+    /// Entries that could not be read and were passed over.
+    pub damaged_entries: u64,
     pub rows_matched: u64,
     pub facet_rows_matched: u64,
     pub rows_returned: u64,
@@ -232,6 +236,7 @@ pub struct ExplorerStats {
 
 #[derive(Debug, Clone)]
 pub struct ExplorerRow {
+    pub(crate) entry_offset: Option<NonZeroU64>,
     pub realtime_usec: u64,
     pub cursor: String,
     pub payloads: Vec<Vec<u8>>,
@@ -298,6 +303,8 @@ pub struct ExplorerControl<'a> {
     last_progress: Instant,
     next_check_rows: u64,
     stop_reason: Option<ExplorerStopReason>,
+    keep_result_on_error: bool,
+    scan_error: Option<SdkError>,
 }
 
 impl<'a> ExplorerControl<'a> {
@@ -315,7 +322,19 @@ impl<'a> ExplorerControl<'a> {
             last_progress: now,
             next_check_rows: EXPLORER_CONTROL_CHECK_EVERY_ROWS,
             stop_reason: None,
+            keep_result_on_error: false,
+            scan_error: None,
         }
+    }
+
+    /// Damaged entries are passed over. Any other error ends the scan, but what was read before it
+    /// is returned; `take_scan_error()` tells about it.
+    pub(crate) fn keep_result_on_error(&mut self) {
+        self.keep_result_on_error = true;
+    }
+
+    pub(crate) fn take_scan_error(&mut self) -> Option<SdkError> {
+        self.scan_error.take()
     }
 
     /// The deadline is asked for at every check, because it may move while the query runs.
@@ -1268,14 +1287,14 @@ impl FileReader {
         validate_query(query)?;
         let mut result = explorer_result_for_query(query);
         let facet_groups = facet_pass_groups(query);
-        if can_run_combined_explorer_pass(&facet_groups) {
+        let scanned = if can_run_combined_explorer_pass(&facet_groups) {
             self.explore_traversal_combined(
                 query,
                 row_payload_mode,
                 &mut result,
                 &facet_groups,
                 control.as_deref_mut(),
-            )?;
+            )
         } else {
             self.explore_traversal_split(
                 query,
@@ -1283,7 +1302,14 @@ impl FileReader {
                 &mut result,
                 facet_groups,
                 control.as_deref_mut(),
-            )?;
+            )
+        };
+        result.stats.rows_returned = result.rows.len() as u64;
+        if let Err(err) = scanned {
+            match control {
+                Some(control) if control.keep_result_on_error => control.scan_error = Some(err),
+                _ => return Err(err),
+            }
         }
         self.configure_explorer_filters(query, None)?;
         Ok(result)
@@ -1302,16 +1328,17 @@ impl FileReader {
             self.configure_explorer_filters(query, None)?;
             let mut accumulator =
                 ExplorerAccumulator::for_combined(query, &facet_indices, result.histogram.as_ref());
-            self.scan_explorer_combined(
+            let scanned = self.scan_explorer_combined(
                 query,
                 &mut accumulator,
                 result,
                 !facet_indices.is_empty(),
                 row_payload_mode,
                 control,
-            )?;
+            );
             accumulator.finish_facets(result);
             accumulator.finish_histogram(result.histogram.as_mut());
+            scanned?;
         }
         Ok(())
     }
@@ -1324,17 +1351,20 @@ impl FileReader {
         facet_groups: Vec<FacetPassGroup>,
         mut control: Option<&mut ExplorerControl<'_>>,
     ) -> Result<()> {
+        let mut scan_error = None;
         if query_needs_main_pass(query) {
             self.configure_explorer_filters(query, None)?;
             let mut accumulator = ExplorerAccumulator::for_main(query, result.histogram.as_ref());
-            self.scan_explorer_main(
+            let scanned = self.scan_explorer_main(
                 query,
                 &mut accumulator,
                 result,
                 row_payload_mode,
                 control.as_deref_mut(),
-            )?;
+            );
             accumulator.finish_histogram(result.histogram.as_mut());
+            // The facets are still worth counting: their passes end at the same damage.
+            scan_error = scanned.err();
         }
 
         for group in facet_groups {
@@ -1347,15 +1377,16 @@ impl FileReader {
                 &group.facet_indices,
                 facet_pass_needs_source_realtime(query),
             );
-            self.scan_explorer_facet(
+            let scanned = self.scan_explorer_facet(
                 query,
                 &mut accumulator,
                 &mut result.stats,
                 control.as_deref_mut(),
-            )?;
+            );
             accumulator.finish_facets(result);
+            scan_error = scan_error.or(scanned.err());
         }
-        Ok(())
+        scan_error.map_or(Ok(()), Err)
     }
 
     fn explore_compare(
@@ -1395,6 +1426,7 @@ impl FileReader {
         validate_indexed_query(query)?;
         let mut result = explorer_result_for_query(query);
         self.indexed_collect_rows(query, row_payload_mode, &mut result, control.as_deref_mut())?;
+        result.stats.rows_returned = result.rows.len() as u64;
         self.indexed_collect_facets(query, &mut result, control.as_deref())?;
         self.indexed_collect_histogram(query, &mut result, control.as_deref())?;
         self.configure_explorer_filters(query, None)?;
@@ -1519,10 +1551,19 @@ impl FileReader {
         &mut self,
         query: &ExplorerQuery,
         rows_seen: &mut u64,
-        stats: &ExplorerStats,
+        damage: &mut DamagedEntries,
+        stats: &mut ExplorerStats,
         control: Option<&mut ExplorerControl<'_>>,
     ) -> Result<ExplorerLoopStep> {
-        if !self.step_for_explorer(query.direction)? {
+        let pass_damage = control
+            .as_ref()
+            .is_some_and(|control| control.keep_result_on_error);
+        let passed_before = damage.passed;
+        let moved = self.step_valid(query.direction, pass_damage.then_some(&mut *damage))?;
+        stats.damaged_entries = stats
+            .damaged_entries
+            .saturating_add(damage.passed - passed_before);
+        if !moved {
             return Ok(ExplorerLoopStep::Stop);
         }
         *rows_seen = rows_seen.saturating_add(1);
@@ -1532,12 +1573,18 @@ impl FileReader {
         let Some(metadata) = self.row.metadata() else {
             return Ok(ExplorerLoopStep::Skip);
         };
+        if pass_damage && !journal_core::file::valid_realtime(metadata.realtime) {
+            // The time of a damaged entry must not look like the end of the time window.
+            stats.damaged_entries = stats.damaged_entries.saturating_add(1);
+            return Ok(ExplorerLoopStep::Skip);
+        }
         if stop_by_commit_time(query, metadata.realtime) {
             return Ok(ExplorerLoopStep::Stop);
         }
         if skip_by_commit_time(query, metadata.realtime) {
             return Ok(ExplorerLoopStep::Skip);
         }
+        record_last_realtime(stats, metadata.realtime);
         Ok(ExplorerLoopStep::Row(ExplorerRowFrame {
             commit_realtime: metadata.realtime,
             seqnum: metadata.seqnum,
@@ -1608,7 +1655,6 @@ impl FileReader {
         if query.debug_collect_column_fields_by_row_traversal {
             result.column_fields.extend(scanned.scan.column_fields);
         }
-        record_last_realtime(&mut result.stats, scanned.commit_realtime);
         result.stats.rows_matched = result.stats.rows_matched.saturating_add(1);
         let stop_after_matched_row = control
             .is_some_and(|control| control.emit_matched_row(page_time, result.stats.rows_matched));
@@ -1699,13 +1745,7 @@ impl FileReader {
                 SamplingRowAction::Scan
             }
             ExplorerSamplingDecision::SkipFields => {
-                record_combined_unsampled_row(
-                    &mut result.stats,
-                    mode,
-                    frame.commit_realtime,
-                    1,
-                    true,
-                );
+                record_combined_unsampled_row(&mut result.stats, mode, 1, true);
                 add_special_histogram_value(
                     result.histogram.as_mut(),
                     frame.commit_realtime,
@@ -1720,13 +1760,7 @@ impl FileReader {
                 from_realtime_usec,
                 to_realtime_usec,
             } => {
-                record_combined_unsampled_row(
-                    &mut result.stats,
-                    mode,
-                    frame.commit_realtime,
-                    remaining_rows,
-                    false,
-                );
+                record_combined_unsampled_row(&mut result.stats, mode, remaining_rows, false);
                 result.stats.rows_estimated =
                     result.stats.rows_estimated.saturating_add(remaining_rows);
                 result.stats.sampling_estimated = result
@@ -1759,7 +1793,6 @@ impl FileReader {
         if query.debug_collect_column_fields_by_row_traversal {
             result.column_fields.extend(scanned.scan.column_fields);
         }
-        record_last_realtime(&mut result.stats, scanned.commit_realtime);
         let stop_after_matched_row =
             update_combined_matched_stats(&mut result.stats, mode, page_time, control);
         let value_realtime = query
@@ -1800,13 +1833,15 @@ impl FileReader {
         self.seek_for_explorer(query);
         let mut row_id = 0u64;
         let mut rows_seen = 0u64;
+        let mut damage = DamagedEntries::default();
         let mut deferred_values = Vec::new();
         let mut clock = row_clock(query);
         loop {
             let frame = match self.next_explorer_row_frame(
                 query,
                 &mut rows_seen,
-                &result.stats,
+                &mut damage,
+                &mut result.stats,
                 control.as_deref_mut(),
             )? {
                 ExplorerLoopStep::Stop => break,
@@ -1830,7 +1865,6 @@ impl FileReader {
             };
             let page_time = clock.page_time(effective_realtime);
             if query.page.ignores(page_time) {
-                record_last_realtime(&mut result.stats, frame.commit_realtime);
                 if let Some(control) = control.as_deref_mut() {
                     control.emit_matched_row(page_time, result.stats.rows_matched);
                 }
@@ -1855,7 +1889,6 @@ impl FileReader {
                 break;
             }
         }
-        result.stats.rows_returned = result.rows.len() as u64;
         Ok(())
     }
 
@@ -1875,6 +1908,7 @@ impl FileReader {
         };
         let mut row_id = 0u64;
         let mut rows_seen = 0u64;
+        let mut damage = DamagedEntries::default();
         let mut deferred_values = Vec::new();
         let mut clock = row_clock(query);
         let mut sampling = Self::sampling_state_for_combined(query, result, control.as_deref_mut());
@@ -1882,7 +1916,8 @@ impl FileReader {
             let frame = match self.next_explorer_row_frame(
                 query,
                 &mut rows_seen,
-                &result.stats,
+                &mut damage,
+                &mut result.stats,
                 control.as_deref_mut(),
             )? {
                 ExplorerLoopStep::Stop => break,
@@ -1919,7 +1954,6 @@ impl FileReader {
             };
             let page_time = clock.page_time(effective_realtime);
             if query.page.ignores(page_time) {
-                record_last_realtime(&mut result.stats, frame.commit_realtime);
                 if let Some(control) = control.as_deref_mut() {
                     control.emit_matched_row(page_time, result.stats.rows_matched);
                 }
@@ -1945,7 +1979,6 @@ impl FileReader {
                 break;
             }
         }
-        result.stats.rows_returned = result.rows.len() as u64;
         Ok(())
     }
 
@@ -1957,18 +1990,21 @@ impl FileReader {
         mut control: Option<&mut ExplorerControl<'_>>,
     ) -> Result<()> {
         self.seek_for_explorer(query);
-        let defer_apply = query.after_realtime_usec.is_some()
+        let defer_apply = query.field_mode == ExplorerFieldMode::LastValue
+            || query.after_realtime_usec.is_some()
             || query.before_realtime_usec.is_some()
             || query.page.ignore_rows_outside
             || query_has_fts(query);
         let mut row_id = 0u64;
         let mut rows_seen = 0u64;
+        let mut damage = DamagedEntries::default();
         let mut deferred_values = Vec::new();
         let mut clock = row_clock(query);
         loop {
             let frame = match self.next_explorer_row_frame(
                 query,
                 &mut rows_seen,
+                &mut damage,
                 stats,
                 control.as_deref_mut(),
             )? {
@@ -1994,7 +2030,6 @@ impl FileReader {
             else {
                 continue;
             };
-            record_last_realtime(stats, frame.commit_realtime);
             if query.page.ignores(clock.page_time(effective_realtime)) {
                 continue;
             }
@@ -2105,6 +2140,7 @@ impl FileReader {
             stats.returned_row_expansions = stats.returned_row_expansions.saturating_add(1);
         }
         Ok(ExplorerRow {
+            entry_offset: self.row.entry_offset(),
             realtime_usec,
             cursor,
             payloads,
@@ -2147,6 +2183,7 @@ struct MainScannedRow<'a> {
 
 struct RowScanState {
     use_first_value: bool,
+    use_last_value: bool,
     needs_fts: bool,
     collect_column_fields: bool,
     fields_missing_from_row: usize,
@@ -2157,6 +2194,7 @@ impl RowScanState {
         let use_first_value = query.field_mode == ExplorerFieldMode::FirstValue;
         Self {
             use_first_value,
+            use_last_value: query.field_mode == ExplorerFieldMode::LastValue,
             needs_fts: query_has_fts(query),
             collect_column_fields: query.debug_collect_column_fields_by_row_traversal,
             fields_missing_from_row: if use_first_value {
@@ -2593,7 +2631,19 @@ fn handle_row_value_class(
         }
         match apply {
             ScanApply::Immediate => accumulator.apply_value(value_index, None, stats),
-            ScanApply::Deferred(values) => values.push(value_index),
+            ScanApply::Deferred(values) => {
+                let previous = (state.use_last_value && !first_for_field)
+                    .then(|| {
+                        values.iter_mut().find(|previous| {
+                            accumulator.value_field_indices[**previous] == field_index
+                        })
+                    })
+                    .flatten();
+                match previous {
+                    Some(previous) => *previous = value_index,
+                    None => values.push(value_index),
+                }
+            }
         }
     }
 }
@@ -2942,11 +2992,9 @@ fn combined_facet_indices(facet_groups: &[FacetPassGroup]) -> Vec<usize> {
 fn record_combined_unsampled_row(
     stats: &mut ExplorerStats,
     mode: CombinedScanMode,
-    commit_realtime: u64,
     row_count: u64,
     count_rows_unsampled: bool,
 ) {
-    record_last_realtime(stats, commit_realtime);
     if mode.include_main {
         stats.rows_matched = stats.rows_matched.saturating_add(row_count);
     }
