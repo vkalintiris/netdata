@@ -1,4 +1,5 @@
 use super::*;
+use crate::page::{RowClock, insert_page_row, page_accepts};
 use journal_core::file::{DataObject, offset_array::InlinedCursor};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -14,20 +15,6 @@ const SOURCE_REALTIME_FIELD: &[u8] = b"_SOURCE_REALTIME_TIMESTAMP";
 const UNSET_VALUE: &[u8] = b"-";
 const EXPLORER_UNSAMPLED_VALUE: &[u8] = b"[unsampled]";
 const EXPLORER_ESTIMATED_VALUE: &[u8] = b"[estimated]";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ExplorerAnchor {
-    Auto,
-    Head,
-    Tail,
-    Realtime(u64),
-}
-
-impl Default for ExplorerAnchor {
-    fn default() -> Self {
-        Self::Auto
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExplorerFieldMode {
@@ -77,7 +64,7 @@ impl ExplorerFilter {
 pub struct ExplorerQuery {
     pub after_realtime_usec: Option<u64>,
     pub before_realtime_usec: Option<u64>,
-    pub anchor: ExplorerAnchor,
+    pub page: ExplorerPage,
     pub direction: Direction,
     pub limit: usize,
     pub filters: Vec<ExplorerFilter>,
@@ -107,7 +94,7 @@ impl Default for ExplorerQuery {
         Self {
             after_realtime_usec: None,
             before_realtime_usec: None,
-            anchor: ExplorerAnchor::Auto,
+            page: ExplorerPage::default(),
             direction: Direction::Forward,
             limit: 200,
             filters: Vec::new(),
@@ -1596,14 +1583,13 @@ impl FileReader {
         query: &ExplorerQuery,
         result: &mut ExplorerResult,
         row_payload_mode: ExplorerRowPayloadMode,
-        effective_realtime: u64,
+        page_time: u64,
     ) -> Result<()> {
-        if row_within_anchor(query, effective_realtime) && result.rows.len() < query.limit {
-            result.rows.push(self.current_explorer_row(
-                effective_realtime,
-                &mut result.stats,
-                row_payload_mode,
-            )?);
+        if query.page.contains(page_time)
+            && page_accepts(&result.rows, query.limit, query.direction, page_time)
+        {
+            let row = self.current_explorer_row(page_time, &mut result.stats, row_payload_mode)?;
+            insert_page_row(&mut result.rows, query.limit, query.direction, row);
         }
         Ok(())
     }
@@ -1617,7 +1603,7 @@ impl FileReader {
         scanned: MainScannedRow<'_>,
         control: Option<&mut ExplorerControl<'_>>,
     ) -> Result<bool> {
-        let page_time = scanned.effective_realtime;
+        let page_time = scanned.page_time;
         if query.debug_collect_column_fields_by_row_traversal {
             result.column_fields.extend(scanned.scan.column_fields);
         }
@@ -1768,7 +1754,7 @@ impl FileReader {
         scanned: MainScannedRow<'_>,
         control: Option<&mut ExplorerControl<'_>>,
     ) -> Result<bool> {
-        let page_time = scanned.effective_realtime;
+        let page_time = scanned.page_time;
         if query.debug_collect_column_fields_by_row_traversal {
             result.column_fields.extend(scanned.scan.column_fields);
         }
@@ -1814,6 +1800,7 @@ impl FileReader {
         let mut row_id = 0u64;
         let mut rows_seen = 0u64;
         let mut deferred_values = Vec::new();
+        let mut clock = row_clock(query);
         loop {
             let frame = match self.next_explorer_row_frame(
                 query,
@@ -1840,10 +1827,19 @@ impl FileReader {
             ) else {
                 continue;
             };
+            let page_time = clock.page_time(effective_realtime);
+            if query.page.ignores(page_time) {
+                record_last_realtime(&mut result.stats, frame.commit_realtime);
+                if let Some(control) = control.as_deref_mut() {
+                    control.emit_matched_row(page_time, result.stats.rows_matched);
+                }
+                continue;
+            }
             let scanned = MainScannedRow {
                 row_id,
                 commit_realtime: frame.commit_realtime,
                 effective_realtime,
+                page_time,
                 scan,
                 deferred_values: &deferred_values,
             };
@@ -1879,6 +1875,7 @@ impl FileReader {
         let mut row_id = 0u64;
         let mut rows_seen = 0u64;
         let mut deferred_values = Vec::new();
+        let mut clock = row_clock(query);
         let mut sampling = Self::sampling_state_for_combined(query, result, control.as_deref_mut());
         loop {
             let frame = match self.next_explorer_row_frame(
@@ -1919,10 +1916,19 @@ impl FileReader {
             ) else {
                 continue;
             };
+            let page_time = clock.page_time(effective_realtime);
+            if query.page.ignores(page_time) {
+                record_last_realtime(&mut result.stats, frame.commit_realtime);
+                if let Some(control) = control.as_deref_mut() {
+                    control.emit_matched_row(page_time, result.stats.rows_matched);
+                }
+                continue;
+            }
             let scanned = MainScannedRow {
                 row_id,
                 commit_realtime: frame.commit_realtime,
                 effective_realtime,
+                page_time,
                 scan,
                 deferred_values: &deferred_values,
             };
@@ -1952,10 +1958,12 @@ impl FileReader {
         self.seek_for_explorer(query);
         let defer_apply = query.after_realtime_usec.is_some()
             || query.before_realtime_usec.is_some()
+            || query.page.ignore_rows_outside
             || query_has_fts(query);
         let mut row_id = 0u64;
         let mut rows_seen = 0u64;
         let mut deferred_values = Vec::new();
+        let mut clock = row_clock(query);
         loop {
             let frame = match self.next_explorer_row_frame(
                 query,
@@ -1980,12 +1988,15 @@ impl FileReader {
             } else {
                 self.scan_current_row(query, accumulator, row_id, ScanApply::Immediate, stats)?
             };
-            if Self::accepted_effective_realtime(query, &scan, frame.commit_realtime, stats)
-                .is_none()
-            {
+            let Some(effective_realtime) =
+                Self::accepted_effective_realtime(query, &scan, frame.commit_realtime, stats)
+            else {
+                continue;
+            };
+            record_last_realtime(stats, frame.commit_realtime);
+            if query.page.ignores(clock.page_time(effective_realtime)) {
                 continue;
             }
-            record_last_realtime(stats, frame.commit_realtime);
             stats.facet_rows_matched = stats.facet_rows_matched.saturating_add(1);
             if defer_apply {
                 for value_index in &deferred_values {
@@ -2055,48 +2066,20 @@ impl FileReader {
         Ok(out)
     }
 
+    /// Seeks far enough outside the scan window to meet the entries that were committed later than
+    /// their own timestamp says, and all entries that share the timestamp a page starts at.
     fn seek_for_explorer(&mut self, query: &ExplorerQuery) {
-        let anchor = if query.stop_when_rows_full {
-            query.anchor
-        } else {
-            ExplorerAnchor::Auto
-        };
+        let (after, before) = scan_window(query);
         match query.direction {
-            Direction::Forward => match anchor {
-                ExplorerAnchor::Auto => {
-                    if let Some(after) = query.after_realtime_usec {
-                        self.seek_realtime(after.saturating_sub(query.realtime_slack_usec));
-                    } else {
-                        self.seek_head();
-                    }
-                }
-                ExplorerAnchor::Realtime(usec) => self.seek_realtime(usec),
-                ExplorerAnchor::Tail => self.seek_tail(),
-                ExplorerAnchor::Head => {
-                    if let Some(after) = query.after_realtime_usec {
-                        self.seek_realtime(after.saturating_sub(query.realtime_slack_usec));
-                    } else {
-                        self.seek_head();
-                    }
-                }
+            Direction::Forward => match after {
+                Some(after) => self.seek_realtime(after.saturating_sub(query.realtime_slack_usec)),
+                None => self.seek_head(),
             },
-            Direction::Backward => match anchor {
-                ExplorerAnchor::Auto => {
-                    if let Some(before) = query.before_realtime_usec {
-                        self.seek_realtime(before.saturating_add(query.realtime_slack_usec));
-                    } else {
-                        self.seek_tail();
-                    }
+            Direction::Backward => match before {
+                Some(before) => {
+                    self.seek_realtime(before.saturating_add(query.realtime_slack_usec))
                 }
-                ExplorerAnchor::Realtime(usec) => self.seek_realtime(usec),
-                ExplorerAnchor::Head => self.seek_head(),
-                ExplorerAnchor::Tail => {
-                    if let Some(before) = query.before_realtime_usec {
-                        self.seek_realtime(before.saturating_add(query.realtime_slack_usec));
-                    } else {
-                        self.seek_tail();
-                    }
-                }
+                None => self.seek_tail(),
             },
         }
     }
@@ -2155,6 +2138,8 @@ struct MainScannedRow<'a> {
     row_id: u64,
     commit_realtime: u64,
     effective_realtime: u64,
+    /// Time that orders the row in the result; see [`RowClock`].
+    page_time: u64,
     scan: RowScan,
     deferred_values: &'a [usize],
 }
@@ -2842,6 +2827,11 @@ fn validate_no_debug_column_collection(query: &ExplorerQuery) -> Result<()> {
 }
 
 fn validate_indexed_query(query: &ExplorerQuery) -> Result<()> {
+    if query.page.ignore_rows_outside {
+        return Err(SdkError::Unsupported(
+            "indexed explorer strategy counts the whole query window, not one page",
+        ));
+    }
     if query.field_mode != ExplorerFieldMode::AllValues {
         return Err(SdkError::Unsupported(
             "indexed explorer strategy requires ExplorerFieldMode::AllValues",
@@ -3000,56 +2990,35 @@ fn should_stop_when_rows_full(
     if rows_matched == 0 || rows_matched % every != 0 {
         return false;
     }
+    let page_end = rows[query.limit - 1].realtime_usec;
     match query.direction {
         Direction::Backward => {
-            rows.iter()
-                .map(|row| row.realtime_usec)
-                .min()
-                .is_some_and(|oldest| {
-                    effective_realtime < oldest.saturating_sub(query.realtime_slack_usec)
-                })
+            effective_realtime < page_end.saturating_sub(query.realtime_slack_usec)
         }
         Direction::Forward => {
-            rows.iter()
-                .map(|row| row.realtime_usec)
-                .max()
-                .is_some_and(|newest| {
-                    effective_realtime > newest.saturating_add(query.realtime_slack_usec)
-                })
+            effective_realtime > page_end.saturating_add(query.realtime_slack_usec)
         }
     }
 }
 
 fn row_candidate_to_keep(query: &ExplorerQuery, rows: &[ExplorerRow], realtime_usec: u64) -> bool {
-    if query.limit == 0 {
-        return false;
-    }
-    if !row_within_anchor(query, realtime_usec) {
-        return false;
-    }
-    if rows.len() < query.limit {
-        return true;
-    }
-    match query.direction {
-        Direction::Backward => rows
-            .iter()
-            .map(|row| row.realtime_usec)
-            .min()
-            .is_some_and(|oldest| realtime_usec >= oldest),
-        Direction::Forward => rows
-            .iter()
-            .map(|row| row.realtime_usec)
-            .max()
-            .is_some_and(|newest| realtime_usec <= newest),
-    }
+    query.page.contains(realtime_usec)
+        && page_accepts(rows, query.limit, query.direction, realtime_usec)
 }
 
-fn row_within_anchor(query: &ExplorerQuery, realtime_usec: u64) -> bool {
-    match (query.direction, query.anchor) {
-        (Direction::Forward, ExplorerAnchor::Realtime(anchor)) => realtime_usec > anchor,
-        (Direction::Backward, ExplorerAnchor::Realtime(anchor)) => realtime_usec <= anchor,
-        _ => true,
-    }
+fn row_clock(query: &ExplorerQuery) -> RowClock {
+    RowClock::new(
+        query.direction,
+        query.after_realtime_usec,
+        query.before_realtime_usec,
+        &query.page,
+    )
+}
+
+fn scan_window(query: &ExplorerQuery) -> (Option<u64>, Option<u64>) {
+    query
+        .page
+        .scan_window(query.after_realtime_usec, query.before_realtime_usec)
 }
 
 fn add_special_histogram_value(
@@ -3298,8 +3267,8 @@ fn stop_by_commit_time(query: &ExplorerQuery, commit_realtime: u64) -> bool {
         Direction::Forward => query.before_realtime_usec.is_some_and(|before| {
             commit_realtime > before.saturating_add(query.realtime_slack_usec)
         }),
-        Direction::Backward => query
-            .after_realtime_usec
+        Direction::Backward => scan_window(query)
+            .0
             .is_some_and(|after| commit_realtime < after),
     }
 }

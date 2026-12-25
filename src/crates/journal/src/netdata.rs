@@ -3,10 +3,10 @@ use crate::explorer::{
     ExplorerSamplingState, empty_histogram_for_query, histogram_bucket_count_for_query,
 };
 use crate::{
-    Direction, ExplorerAnchor, ExplorerControl, ExplorerFieldMode, ExplorerFilter,
-    ExplorerFtsPattern, ExplorerHistogram, ExplorerProgress, ExplorerQuery, ExplorerResult,
-    ExplorerRow, ExplorerSampling, ExplorerStats, ExplorerStopReason, ExplorerStrategy, FileHeader,
-    FileReader, ReaderOptions, Result, SdkError,
+    Direction, ExplorerControl, ExplorerFieldMode, ExplorerFilter, ExplorerFtsPattern,
+    ExplorerHistogram, ExplorerPage, ExplorerProgress, ExplorerQuery, ExplorerResult, ExplorerRow,
+    ExplorerSampling, ExplorerStats, ExplorerStopReason, ExplorerStrategy, FileHeader, FileReader,
+    ReaderOptions, Result, SdkError,
 };
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value, json};
@@ -1389,7 +1389,7 @@ struct NetdataRequest {
     after_realtime_usec: Option<u64>,
     before_realtime_usec: Option<u64>,
     if_modified_since_usec: u64,
-    anchor: ExplorerAnchor,
+    anchor: Option<u64>,
     direction: Direction,
     limit: usize,
     data_only: bool,
@@ -1512,6 +1512,11 @@ impl NetdataRequest {
             .any(|source| source_name.as_deref() == Some(source.as_str()))
     }
 
+    /// A tail request returns what is newer than its anchor, although it reads backward.
+    fn pages_backward(&self) -> bool {
+        self.direction == Direction::Backward && !self.tail
+    }
+
     fn to_explorer_query(
         &self,
         matched_files: u64,
@@ -1519,26 +1524,23 @@ impl NetdataRequest {
         realtime_slack_usec: u64,
     ) -> ExplorerQuery {
         let analysis_enabled = !self.data_only || self.delta;
-        let tail_anchor = self.tail && matches!(self.anchor, ExplorerAnchor::Realtime(_));
-        let backward_page_anchor = !tail_anchor
-            && self.direction == Direction::Backward
-            && matches!(self.anchor, ExplorerAnchor::Realtime(_));
-        let after_realtime_usec = if tail_anchor {
-            tail_after_realtime_bound(self.after_realtime_usec, self.anchor)
-        } else {
-            self.after_realtime_usec
+        // Rows beyond the anchor of a page are still part of the counters, unless only data was asked.
+        let page = ExplorerPage {
+            ignore_rows_outside: self.data_only,
+            ..match (self.anchor, self.pages_backward()) {
+                (anchor, true) => ExplorerPage {
+                    older_than_usec: anchor,
+                    ..ExplorerPage::default()
+                },
+                (anchor, false) => ExplorerPage {
+                    newer_than_usec: anchor,
+                    ..ExplorerPage::default()
+                },
+            }
         };
-        let before_realtime_usec = if backward_page_anchor {
-            before_realtime_bound_excluding_anchor(self.before_realtime_usec, self.anchor)
-        } else {
-            self.before_realtime_usec
-        };
-        let anchor = if tail_anchor || backward_page_anchor {
-            ExplorerAnchor::Auto
-        } else {
-            self.anchor
-        };
-        let sampling = (analysis_enabled
+        let after_realtime_usec = self.after_realtime_usec;
+        let before_realtime_usec = self.before_realtime_usec;
+        let sampling = (!self.data_only
             && self.sampling != 0
             && matched_files != 0
             && after_realtime_usec.is_some()
@@ -1590,7 +1592,7 @@ impl NetdataRequest {
         ExplorerQuery {
             after_realtime_usec,
             before_realtime_usec,
-            anchor,
+            page,
             direction: self.direction,
             limit: self.limit,
             filters: self.filters.clone(),
@@ -1614,7 +1616,7 @@ impl NetdataRequest {
             exclude_facet_field_filters: self.distinct_filter_fields() > 1,
             use_source_realtime: true,
             realtime_slack_usec: normalize_journal_vs_realtime_delta_usec(realtime_slack_usec),
-            stop_when_rows_full: self.data_only && !tail_anchor,
+            stop_when_rows_full: self.data_only && !(self.tail && self.anchor.is_some()),
             stop_when_rows_full_check_every: DATA_ONLY_CHECK_EVERY_ROWS,
             sampling,
             debug_collect_column_fields_by_row_traversal: false,
@@ -1842,10 +1844,10 @@ struct NetdataPageWindow {
 
 impl NetdataPageWindow {
     fn for_request(request: &NetdataRequest) -> Self {
-        let (anchor_start_usec, anchor_stop_usec) = match (request.tail, request.anchor) {
-            (true, ExplorerAnchor::Realtime(anchor)) => (None, Some(anchor)),
-            (false, ExplorerAnchor::Realtime(anchor)) => (Some(anchor), None),
-            _ => (None, None),
+        let (anchor_start_usec, anchor_stop_usec) = if request.tail {
+            (None, request.anchor)
+        } else {
+            (request.anchor, None)
         };
         let heap = match request.direction {
             Direction::Backward => NetdataPageHeap::Backward(BinaryHeap::new()),
@@ -1861,14 +1863,7 @@ impl NetdataPageWindow {
             newest_retained_usec: None,
             matched: 0,
             skips_before: 0,
-            skips_after: if request.tail
-                && request.delta
-                && matches!(request.anchor, ExplorerAnchor::Realtime(_))
-            {
-                1
-            } else {
-                0
-            },
+            skips_after: 0,
             shifts: 0,
         }
     }
@@ -2138,9 +2133,8 @@ impl CombinedResult {
     }
 
     fn sort_and_limit(&mut self, direction: Direction, limit: usize) {
-        sort_rows_by_raw_realtime(&mut self.rows, direction);
+        sort_rows(&mut self.rows, direction);
         retain_boundary_group(&mut self.rows, direction, limit);
-        make_row_timestamps_unique_same_file(&mut self.rows, direction);
         self.stats.rows_returned = self.rows.len() as u64;
     }
 
@@ -3125,17 +3119,15 @@ fn split_payload(payload: &[u8]) -> Option<(&[u8], &[u8])> {
     Some((&payload[..split], &payload[split + 1..]))
 }
 
-fn sort_rows_by_raw_realtime(rows: &mut [LocatedRow], direction: Direction) {
+/// Rows of one file that share a time are already in scan order, and the sort is stable.
+fn sort_rows(rows: &mut [LocatedRow], direction: Direction) {
     rows.sort_by(|left, right| {
-        let left_usec = left.row.realtime_usec;
-        let right_usec = right.row.realtime_usec;
-        let timestamp = match direction {
-            Direction::Forward => left_usec.cmp(&right_usec),
-            Direction::Backward => right_usec.cmp(&left_usec),
-        };
-        timestamp
-            .then_with(|| left.file_path.cmp(&right.file_path))
-            .then_with(|| left.row.cursor.cmp(&right.row.cursor))
+        let time = left.row.realtime_usec.cmp(&right.row.realtime_usec);
+        match direction {
+            Direction::Forward => time,
+            Direction::Backward => time.reverse(),
+        }
+        .then_with(|| left.file_path.cmp(&right.file_path))
     });
 }
 
@@ -3163,34 +3155,6 @@ fn retain_boundary_group(rows: &mut Vec<LocatedRow>, direction: Direction, limit
             .unwrap_or(0),
     };
     rows.truncate(keep_count);
-}
-
-fn make_row_timestamps_unique_same_file(rows: &mut [LocatedRow], direction: Direction) {
-    let mut last_from = 0u64;
-    let mut last_to = 0u64;
-    let mut last_file: Option<&std::path::Path> = None;
-    let mut initialized = false;
-    for row in rows.iter_mut() {
-        let timestamp = row.row.realtime_usec;
-        let same_file = last_file == Some(row.file_path.as_path());
-        if initialized && same_file && timestamp >= last_from && timestamp <= last_to {
-            match direction {
-                Direction::Backward => {
-                    last_from = last_from.saturating_sub(1);
-                    row.row.realtime_usec = last_from;
-                }
-                Direction::Forward => {
-                    last_to = last_to.saturating_add(1);
-                    row.row.realtime_usec = last_to;
-                }
-            }
-            continue;
-        }
-        last_from = timestamp;
-        last_to = timestamp;
-        last_file = Some(row.file_path.as_path());
-        initialized = true;
-    }
 }
 
 fn column_metadata(key: &str, index: usize) -> Value {
@@ -3507,67 +3471,27 @@ fn request_tail(data_only: bool, if_modified_since_usec: u64, object: &Map<Strin
     data_only && if_modified_since_usec != 0 && get_bool(object, "tail").unwrap_or(false)
 }
 
-fn tail_after_realtime_bound(
-    after_realtime_usec: Option<u64>,
-    anchor: ExplorerAnchor,
-) -> Option<u64> {
-    let ExplorerAnchor::Realtime(anchor) = anchor else {
-        return after_realtime_usec;
-    };
-    let tail_after = anchor.saturating_add(1);
-    Some(
-        after_realtime_usec
-            .map(|after| after.max(tail_after))
-            .unwrap_or(tail_after),
-    )
-}
-
-fn before_realtime_bound_excluding_anchor(
-    before_realtime_usec: Option<u64>,
-    anchor: ExplorerAnchor,
-) -> Option<u64> {
-    let ExplorerAnchor::Realtime(anchor) = anchor else {
-        return before_realtime_usec;
-    };
-    let before_anchor = anchor.saturating_sub(1);
-    Some(
-        before_realtime_usec
-            .map(|before| before.min(before_anchor))
-            .unwrap_or(before_anchor),
-    )
-}
-
 fn request_anchor_and_direction(
     object: &Map<String, Value>,
     tail: bool,
     direction: Direction,
     after_realtime_usec: Option<u64>,
     before_realtime_usec: Option<u64>,
-) -> (ExplorerAnchor, Direction) {
-    let anchor = match get_u64(object, "anchor") {
-        None | Some(0) => ExplorerAnchor::Auto,
-        Some(value) => ExplorerAnchor::Realtime(normalize_timestamp_to_usec(value)),
-    };
-    if tail && matches!(anchor, ExplorerAnchor::Realtime(_)) {
-        return (anchor, Direction::Backward);
-    }
-    if anchor_outside_window(anchor, after_realtime_usec, before_realtime_usec) {
-        (ExplorerAnchor::Auto, Direction::Backward)
+) -> (Option<u64>, Direction) {
+    let anchor = get_u64(object, "anchor")
+        .filter(|anchor| *anchor != 0)
+        .map(normalize_timestamp_to_usec);
+    let outside_window = anchor.is_some_and(|anchor| {
+        after_realtime_usec.is_some_and(|after| anchor < after)
+            || before_realtime_usec.is_some_and(|before| anchor > before)
+    });
+    if tail && anchor.is_some() {
+        (anchor, Direction::Backward)
+    } else if outside_window {
+        (None, Direction::Backward)
     } else {
         (anchor, direction)
     }
-}
-
-fn anchor_outside_window(
-    anchor: ExplorerAnchor,
-    after_realtime_usec: Option<u64>,
-    before_realtime_usec: Option<u64>,
-) -> bool {
-    let ExplorerAnchor::Realtime(anchor_usec) = anchor else {
-        return false;
-    };
-    after_realtime_usec.is_some_and(|after| anchor_usec < after)
-        || before_realtime_usec.is_some_and(|before| anchor_usec > before)
 }
 
 fn request_limit(object: &Map<String, Value>) -> usize {
@@ -3699,7 +3623,7 @@ struct RequestEchoInput<'a> {
     after_realtime_usec: Option<u64>,
     before_realtime_usec: Option<u64>,
     if_modified_since_usec: u64,
-    anchor: ExplorerAnchor,
+    anchor: Option<u64>,
     direction: Direction,
     limit: usize,
     data_only: bool,
@@ -3714,10 +3638,6 @@ struct RequestEchoInput<'a> {
 }
 
 fn normalized_request_echo(input: &RequestEchoInput<'_>) -> Value {
-    let anchor_usec = match input.anchor {
-        ExplorerAnchor::Realtime(usec) => usec,
-        ExplorerAnchor::Auto | ExplorerAnchor::Head | ExplorerAnchor::Tail => 0,
-    };
     let mut out = json!({
         "info": input.info,
         // This module always uses indexed slice semantics. The
@@ -3732,7 +3652,7 @@ fn normalized_request_echo(input: &RequestEchoInput<'_>) -> Value {
         "after": input.after_realtime_usec.unwrap_or(0) / 1_000_000,
         "before": input.before_realtime_usec.unwrap_or(0) / 1_000_000,
         "if_modified_since": input.if_modified_since_usec,
-        "anchor": anchor_usec,
+        "anchor": input.anchor.unwrap_or(0),
         "direction": match input.direction {
             Direction::Forward => "forward",
             Direction::Backward => "backward",
@@ -5759,39 +5679,6 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_row_timestamps_match_plugin_direction_adjustment() {
-        let mut backward = vec![
-            test_located_row(100),
-            test_located_row(100),
-            test_located_row(100),
-            test_located_row(90),
-        ];
-        make_row_timestamps_unique_same_file(&mut backward, Direction::Backward);
-        assert_eq!(
-            backward
-                .iter()
-                .map(|row| row.row.realtime_usec)
-                .collect::<Vec<_>>(),
-            vec![100, 99, 98, 90]
-        );
-
-        let mut forward = vec![
-            test_located_row(90),
-            test_located_row(100),
-            test_located_row(100),
-            test_located_row(100),
-        ];
-        make_row_timestamps_unique_same_file(&mut forward, Direction::Forward);
-        assert_eq!(
-            forward
-                .iter()
-                .map(|row| row.row.realtime_usec)
-                .collect::<Vec<_>>(),
-            vec![90, 100, 101, 102]
-        );
-    }
-
-    #[test]
     fn sort_and_limit_retains_full_raw_boundary_group_when_last_cuts_through_it() {
         let mut rows = vec![
             test_located_row_in_file("c.journal", 100, "c0"),
@@ -5803,9 +5690,8 @@ mod tests {
                 .cmp(&right.file_path)
                 .then_with(|| left.row.cursor.cmp(&right.row.cursor))
         });
-        sort_rows_by_raw_realtime(&mut rows, Direction::Backward);
+        sort_rows(&mut rows, Direction::Backward);
         retain_boundary_group(&mut rows, Direction::Backward, 2);
-        make_row_timestamps_unique_same_file(&mut rows, Direction::Backward);
 
         assert_eq!(rows.len(), 3);
         let messages: Vec<&str> = rows
@@ -5827,9 +5713,8 @@ mod tests {
                 .cmp(&right.file_path)
                 .then_with(|| left.row.cursor.cmp(&right.row.cursor))
         });
-        sort_rows_by_raw_realtime(&mut rows, Direction::Forward);
+        sort_rows(&mut rows, Direction::Forward);
         retain_boundary_group(&mut rows, Direction::Forward, 2);
-        make_row_timestamps_unique_same_file(&mut rows, Direction::Forward);
 
         assert_eq!(rows.len(), 3);
     }
@@ -5842,8 +5727,7 @@ mod tests {
             test_located_row_in_file("a.journal", 100, "a0"),
             test_located_row_in_file("d.journal", 90, "d0"),
         ];
-        sort_rows_by_raw_realtime(&mut rows, Direction::Backward);
-        make_row_timestamps_unique_same_file(&mut rows, Direction::Backward);
+        sort_rows(&mut rows, Direction::Backward);
 
         let boundary_group: Vec<u64> = rows
             .iter()
@@ -5851,25 +5735,6 @@ mod tests {
             .map(|row| row.row.realtime_usec)
             .collect();
         assert_eq!(boundary_group.len(), 3);
-    }
-
-    #[test]
-    fn sort_and_limit_keeps_same_file_duplicate_display_adjustment() {
-        let mut rows = vec![
-            test_located_row_in_file("a.journal", 100, "a0"),
-            test_located_row_in_file("a.journal", 100, "a1"),
-            test_located_row_in_file("a.journal", 100, "a2"),
-            test_located_row_in_file("a.journal", 90, "a3"),
-        ];
-        sort_rows_by_raw_realtime(&mut rows, Direction::Backward);
-        make_row_timestamps_unique_same_file(&mut rows, Direction::Backward);
-
-        let same_file_timestamps: Vec<u64> = rows
-            .iter()
-            .filter(|row| row.file_path == Path::new("a.journal"))
-            .map(|row| row.row.realtime_usec)
-            .collect();
-        assert_eq!(same_file_timestamps, vec![100, 99, 98, 90]);
     }
 
     #[test]
@@ -5889,8 +5754,8 @@ mod tests {
         let query =
             parsed.to_explorer_query(1, None, NETDATA_JOURNAL_VS_REALTIME_DELTA_DEFAULT_USEC);
 
-        assert_eq!(query.before_realtime_usec, Some(1_700_000_004_999_999));
-        assert!(matches!(query.anchor, ExplorerAnchor::Auto));
+        assert_eq!(query.page.older_than_usec, Some(1_700_000_005_000_000));
+        assert_eq!(query.page.ignore_rows_outside, parsed.data_only);
     }
 
     #[test]
@@ -5911,8 +5776,8 @@ mod tests {
         let query =
             parsed.to_explorer_query(1, None, NETDATA_JOURNAL_VS_REALTIME_DELTA_DEFAULT_USEC);
 
-        assert_eq!(query.before_realtime_usec, Some(1_700_000_004_999_999));
-        assert!(matches!(query.anchor, ExplorerAnchor::Auto));
+        assert_eq!(query.page.older_than_usec, Some(1_700_000_005_000_000));
+        assert_eq!(query.page.ignore_rows_outside, parsed.data_only);
     }
 
     #[test]
@@ -5921,7 +5786,7 @@ mod tests {
             test_located_row_in_file("a.journal", 100, "a0"),
             test_located_row_in_file("b.journal", 90, "b0"),
         ];
-        sort_rows_by_raw_realtime(&mut rows, Direction::Backward);
+        sort_rows(&mut rows, Direction::Backward);
         retain_boundary_group(&mut rows, Direction::Backward, 0);
 
         assert!(rows.is_empty());
@@ -6831,17 +6696,6 @@ mod tests {
         assert!(is_journal_file_name(Path::new("archived.journal~.zst")));
     }
 
-    fn test_located_row(realtime_usec: u64) -> LocatedRow {
-        LocatedRow {
-            file_path: PathBuf::from("test.journal"),
-            row: ExplorerRow {
-                realtime_usec,
-                cursor: String::new(),
-                payloads: Vec::new(),
-            },
-        }
-    }
-
     fn test_located_row_in_file(file_path: &str, realtime_usec: u64, cursor: &str) -> LocatedRow {
         LocatedRow {
             file_path: PathBuf::from(file_path),
@@ -6881,5 +6735,186 @@ mod tests {
             )
             .expect("write entry");
         file.sync().expect("sync journal");
+    }
+
+    /// Writes one entry per `(commit, source, message)`, in order. An entry
+    /// without a source timestamp has `source == commit`.
+    fn write_timed_test_journal(
+        directory: &std::path::Path,
+        name: &str,
+        entries: &[(u64, u64, String)],
+    ) {
+        std::fs::create_dir_all(directory).expect("create journal dir");
+        let path = directory.join(name);
+        let repo_file = RepoFile::from_path(&path).expect("repo file");
+        let options = JournalFileOptions::new(test_uuid(1), test_uuid(2), test_uuid(3));
+        let mut file = JournalFile::<MmapMut>::create(&repo_file, options).expect("create journal");
+        let mut writer = JournalWriter::new(&mut file, 1, test_uuid(4)).expect("writer");
+        for (commit, source, message) in entries {
+            let message = format!("MESSAGE={message}");
+            let source_field = format!("_SOURCE_REALTIME_TIMESTAMP={source}");
+            let mut payloads: Vec<&[u8]> = vec![message.as_bytes(), b"PRIORITY=6"];
+            if source != commit {
+                payloads.push(source_field.as_bytes());
+            }
+            writer
+                .add_entry(&mut file, &payloads, *commit, *commit)
+                .expect("write entry");
+        }
+        file.sync().expect("sync journal");
+    }
+
+    const PAGING_START_USEC: u64 = 1_700_000_100_000_000;
+
+    #[test]
+    fn rows_with_equal_timestamps_follow_sequence_order() {
+        // More than 16 entries: sequence numbers in cursors are hexadecimal, so
+        // comparing cursors as text puts entry 16 before entry 2.
+        let directory = TempDir::new().unwrap();
+        let entries: Vec<_> = (0..40)
+            .map(|index| (PAGING_START_USEC, PAGING_START_USEC, format!("m{index}")))
+            .collect();
+        write_timed_test_journal(directory.path(), "equal.journal", &entries);
+        let written: Vec<String> = entries.iter().map(|entry| entry.2.clone()).collect();
+        let newest_first: Vec<String> = written.iter().rev().cloned().collect();
+
+        for direction in ["backward", "forward"] {
+            let response = run_netdata_contract_request(
+                directory.path(),
+                json!({
+                    "after": 1_700_000_000,
+                    "before": 1_800_000_000,
+                    "last": 100,
+                    "direction": direction,
+                }),
+            );
+            assert_eq!(
+                response_column_strings(&response, "MESSAGE"),
+                newest_first,
+                "{direction}"
+            );
+        }
+    }
+
+    #[test]
+    fn paging_returns_every_row_once_when_timestamps_repeat() {
+        let directory = TempDir::new().unwrap();
+        // A burst wider than a page, followed by rows whose own timestamps fall
+        // inside the range the burst is spread over.
+        let mut entries: Vec<_> = (0..25)
+            .map(|index| {
+                (
+                    PAGING_START_USEC,
+                    PAGING_START_USEC,
+                    format!("burst{index}"),
+                )
+            })
+            .collect();
+        entries.extend((1..10).map(|index| {
+            let realtime = PAGING_START_USEC + index;
+            (realtime, realtime, format!("after{index}"))
+        }));
+        write_timed_test_journal(directory.path(), "burst.journal", &entries);
+        let mut want: Vec<String> = entries.iter().map(|entry| entry.2.clone()).collect();
+        want.sort();
+
+        for direction in [Direction::Backward, Direction::Forward] {
+            for page_size in [3, 7, 25, 200] {
+                let pages = collect_netdata_pages(directory.path(), direction, page_size);
+                let mut got = pages.messages.clone();
+                got.sort();
+                assert_eq!(got, want, "{direction:?} pages of {page_size}");
+                let unique: HashSet<_> = pages.timestamps.iter().collect();
+                assert_eq!(unique.len(), pages.timestamps.len());
+            }
+        }
+    }
+
+    #[test]
+    fn page_holds_the_newest_rows_when_source_timestamps_are_out_of_order() {
+        // The last committed entries have the oldest source timestamps, so the
+        // first rows of a backward scan do not belong on the first page.
+        let directory = TempDir::new().unwrap();
+        let mut entries: Vec<_> = (0..10)
+            .map(|index| {
+                let realtime = PAGING_START_USEC + index * 1_000;
+                (realtime, realtime, format!("recent{index}"))
+            })
+            .collect();
+        entries.extend((0..5).map(|index| {
+            (
+                PAGING_START_USEC + 20_000 + index,
+                PAGING_START_USEC - 1_000_000 + index,
+                format!("late{index}"),
+            )
+        }));
+        write_timed_test_journal(directory.path(), "late.journal", &entries);
+
+        let response = run_netdata_contract_request(
+            directory.path(),
+            json!({
+                "after": 1_700_000_000,
+                "before": 1_800_000_000,
+                "last": 5,
+                "direction": "backward",
+            }),
+        );
+        assert_eq!(
+            response_column_strings(&response, "MESSAGE"),
+            ["recent9", "recent8", "recent7", "recent6", "recent5"]
+        );
+    }
+
+    #[test]
+    fn paging_returns_every_row_once_when_files_share_timestamps() {
+        let directory = TempDir::new().unwrap();
+        let mut want = Vec::new();
+        for file in ["a", "b"] {
+            let entries: Vec<_> = (0..12)
+                .map(|index| {
+                    let realtime = PAGING_START_USEC + index / 6;
+                    (realtime, realtime, format!("{file}{index}"))
+                })
+                .collect();
+            want.extend(entries.iter().map(|entry| entry.2.clone()));
+            write_timed_test_journal(directory.path(), &format!("{file}.journal"), &entries);
+        }
+        want.sort();
+        for direction in [Direction::Backward, Direction::Forward] {
+            for page_size in [2, 5, 200] {
+                let mut got =
+                    collect_netdata_pages(directory.path(), direction, page_size).messages;
+                got.sort();
+                assert_eq!(got, want, "{direction:?} pages of {page_size}");
+            }
+        }
+    }
+
+    #[test]
+    fn tail_returns_all_new_rows_that_share_a_timestamp() {
+        let directory = TempDir::new().unwrap();
+        let entries: Vec<_> = [(0, "old"), (1, "new0"), (1, "new1"), (1, "new2")]
+            .into_iter()
+            .map(|(offset, message)| {
+                let realtime = PAGING_START_USEC + offset;
+                (realtime, realtime, message.to_string())
+            })
+            .collect();
+        write_timed_test_journal(directory.path(), "tail.journal", &entries);
+        let response = run_netdata_contract_request(
+            directory.path(),
+            json!({
+                "after": 1_700_000_000,
+                "before": 1_800_000_000,
+                "data_only": true,
+                "tail": true,
+                "if_modified_since": PAGING_START_USEC,
+                "anchor": PAGING_START_USEC,
+            }),
+        );
+        assert_eq!(
+            response_column_strings(&response, "MESSAGE"),
+            ["new2", "new1", "new0"]
+        );
     }
 }

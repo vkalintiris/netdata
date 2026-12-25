@@ -16,6 +16,7 @@ mod explorer;
 mod export;
 mod facade;
 pub mod netdata;
+mod page;
 mod parse;
 mod reader_helpers;
 mod sealed_verify;
@@ -23,15 +24,15 @@ mod verify_graph;
 
 pub use directory::{DirectoryReader, directory_files, unique_files};
 pub use explorer::{
-    ExplorerAnchor, ExplorerComparison, ExplorerControl, ExplorerFieldMode, ExplorerFilter,
-    ExplorerFtsPattern, ExplorerHistogram, ExplorerHistogramBucket, ExplorerProgress,
-    ExplorerQuery, ExplorerResult, ExplorerRow, ExplorerSampling, ExplorerStats,
-    ExplorerStopReason, ExplorerStrategy,
+    ExplorerComparison, ExplorerControl, ExplorerFieldMode, ExplorerFilter, ExplorerFtsPattern,
+    ExplorerHistogram, ExplorerHistogramBucket, ExplorerProgress, ExplorerQuery, ExplorerResult,
+    ExplorerRow, ExplorerSampling, ExplorerStats, ExplorerStopReason, ExplorerStrategy,
 };
 pub use export::{
     EntryEncoder, EntryOutputOptions, export_entry, export_entry_bytes, format_entry_text,
     is_printable_text, json_entry,
 };
+pub use page::ExplorerPage;
 pub use parse::{ParseError, ParsedCursor, parse_cursor, parse_match_bytes, parse_match_string};
 pub use sealed_verify::{
     VerificationKey, parse_verification_key, verify_file, verify_file_with_key, verify_index,
