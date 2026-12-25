@@ -730,8 +730,6 @@ time_t rrddim_query_oldest_time_s(STORAGE_METRIC_HANDLE *smh) {
 
 // The counter before a slot that is `skipped` samples after the oldest one of the counter.
 static double rrddim_metric_total_before(const struct mem_metric_handle *mh, size_t slot, size_t skipped) {
-    size_t entries = rrddim_metric_handle_entries_load(mh);
-
     // The closest known total before the slot, unless newer samples have overwritten the place that it is for.
     size_t missing = slot % RRDDIM_TOTAL_SLOTS;
     double total = mh->totals[slot / RRDDIM_TOTAL_SLOTS];
@@ -740,11 +738,8 @@ static double rrddim_metric_total_before(const struct mem_metric_handle *mh, siz
         total = mh->oldest_total;
     }
 
-    slot = slot >= missing ? slot - missing : slot + entries - missing;
-    for(size_t i = 0; i < missing; i++) {
-        rrddim_metric_add_slot(mh, slot, &total);
-        slot = slot + 1 >= entries ? 0 : slot + 1;
-    }
+    for(size_t i = slot - missing; i < slot; i++)
+        rrddim_metric_add_slot(mh, i, &total);
     return total;
 }
 

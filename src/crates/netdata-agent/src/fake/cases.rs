@@ -266,7 +266,13 @@ fn add_ring(host: FakeHost) {
         ],
     };
     let turned = chart.metric("ring_turned").set_counter(true);
-    turned.set_pages(0, vec![page(11, 1, 10, 2.0)]);
+    turned.set_pages(
+        0,
+        vec![StoredPage {
+            start: Some(10.0),
+            ..page(11, 1, 10, 2.0)
+        }],
+    );
     for (name, first, slots) in [("ring_slow", 12000, 101), ("ring_slower", 3810, 4096)] {
         let metric = context.instance(&format!("cases.{name}")).metric(name);
         let page = StoredPage {

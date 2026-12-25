@@ -1136,8 +1136,8 @@ pub(crate) fn slow_value(name: &str, second: i64) -> f64 {
 /// What a second of a metric in the ring stores.
 pub(crate) fn ring_slot(name: &str, second: i64) -> Option<f64> {
     let value = match name {
-        // As a gauge it had another value.
-        "ring_wrapped" if second <= 10 => 0,
+        // It is a gauge there, which does not count.
+        "ring_wrapped" if (6..=10).contains(&second) => 0,
         "ring_native" | "ring_wrapped" => 2,
         "ring_restarts" if second % 37 == 0 => return None,
         "ring_restarts" => 1 + second % 5,
@@ -1212,8 +1212,8 @@ pub(super) fn a_metric_has_no_samples_before_its_first_one(agent: Agent) {
     let late = (4901..=RING_POINTS).map(|second| (second, Some(42.0)));
     reads_again(agent, "ring_late_gauge", &late.collect(), &[1, 4901, 4950]);
     assert!(open_tiers(agent, "ring_late_gauge", 4000, 4900, None, None).is_none());
-    // What the metric was before it became a counter is not a part of the counter.
-    let turned = (11..=20).map(|second| (second, Some((2 * (second - 10)) as f64)));
+    // The counter goes on from what it was before the metric was a gauge.
+    let turned = (11..=20).map(|second| (second, Some((10 + 2 * (second - 10)) as f64)));
     reads_again(agent, "ring_turned", &turned.collect(), &[1, 11, 15]);
 }
 

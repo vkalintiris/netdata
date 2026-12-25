@@ -168,10 +168,13 @@ static bool each_thousand(unsigned second) {
     return second % 1000 == 0;
 }
 
-static void add_ring_after_a_gauge(RRDSET *chart, const char *id, unsigned last) {
+// A counter that is a gauge for some seconds.
+static void add_ring_around_a_gauge(RRDSET *chart, const char *id, unsigned last) {
     RRDDIM *metric = new_metric(chart, id, true);
-    for(unsigned second = 1; second <= last; second++)
-        store(metric, 0, second, second > 10 ? 2 : 7, 0, 1, second > 10, SN_FLAG_NONE);
+    for(unsigned second = 1; second <= last; second++) {
+        bool counter = second <= 5 || second > 10;
+        store(metric, 0, second, counter ? 2 : 7, 0, 1, counter, SN_FLAG_NONE);
+    }
     rrddim_finalize_collection_and_check_retention(metric);
 }
 
@@ -207,8 +210,8 @@ static bool add_ring(RRDHOST *host) {
     add_ring_seconds(chart, "ring_restarts", true, 1, with_empty_slots, each_thousand);
     add_ring_seconds(chart, "ring_gauge", false, 1, with_a_hole, NULL);
 
-    add_ring_after_a_gauge(chart, "ring_turned", 20);
-    add_ring_after_a_gauge(chart, "ring_wrapped", CASES_RING_POINTS);
+    add_ring_around_a_gauge(chart, "ring_turned", 20);
+    add_ring_around_a_gauge(chart, "ring_wrapped", CASES_RING_POINTS);
     add_slow_ring(samples_chart(host, "ring_slow"), "ring_slow");
     add_slower_ring(samples_chart(host, "ring_slower"), "ring_slower");
 

@@ -60,7 +60,8 @@ RRDENG_READER_WORK rrdeng_reader_work(const RRDENG_READER *reader);
 
 bool rrdeng_read_freeze_metric(METRIC *metric, RRDENG_READ_PROMISE *promise, time_t first, time_t last);
 // A copy of what the modes ram and alloc keep of a metric in an interval. The readers take it for pages of the finest tier.
-// Without samples, the ring is only for the planner. Returns NULL when they have no samples of it. The caller frees it after the readers and the promises.
+// Without samples, the ring is only for the planner. Returns NULL when they have no samples of it. The caller frees it after
+// the readers and the promises.
 RRDENG_RING *rrdeng_ring_create(nd_uuid_t *uuid, time_t first, time_t last, bool with_samples);
 void rrdeng_ring_free(RRDENG_RING *ring);
 void rrdeng_ring_promise(const RRDENG_RING *ring, RRDENG_READ_PROMISE *promise);

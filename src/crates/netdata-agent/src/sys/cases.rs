@@ -100,8 +100,8 @@ pub enum CasesStep {
     ///   counter starts again at the multiples of 1000.
     /// - `ring_gauge` has the value `n` in each second `n` up to 5000, but 4941 to 4949 were never stored.
     /// - `ring_late_gauge` has the value 42 in the seconds 4901 to 5000. Its chart was collected before that.
-    /// - `ring_turned` has the seconds 1 to 10 as a gauge with the value 7. It counts 2 in each of the seconds 11 to 20.
-    /// - `ring_wrapped` has the same seconds as a gauge. Then it counts 2 in each second up to 5000.
+    /// - `ring_turned` counts 2 in each of the seconds 1 to 5 and 11 to 20. Between them it is a gauge with the value 7.
+    /// - `ring_wrapped` is the same up to second 20. Then it goes on to count 2 in each second up to 5000.
     /// - `ring_slow` counts 5 in each of the seconds 1 to 10. Then its interval is 2 seconds, and a slot counts 3 for each of
     ///   them: from 22 to 1000, and from 12000 to 12200. From 12 to 20 it is a gauge with the value 7.
     /// - `ring_slower` has the same seconds 1 to 10. Then its slots from 12 to 12000 count 3 for each of their 2 seconds.
