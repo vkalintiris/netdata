@@ -1,5 +1,6 @@
 //! `--test`: runs one Function request over the journals of a directory, without an Agent.
 
+use crate::function::DEFAULT_TIMEOUT_SECONDS;
 use anyhow::{Context, Result, bail};
 use journal::netdata::{NetdataFunctionRunOptions, NetdataJournalFunction};
 use std::ffi::OsString;
@@ -69,7 +70,7 @@ impl TestCommand {
             directory: directory.ok_or("missing --dir")?.into(),
             timeout_seconds: match timeout {
                 Some(timeout) => parse_seconds(&timeout)?,
-                None => 0,
+                None => u64::from(DEFAULT_TIMEOUT_SECONDS),
             },
         }))
     }
@@ -158,8 +159,8 @@ mod tests {
         ] {
             assert_eq!(parse(args).unwrap().as_ref(), Some(&want));
         }
-        let unlimited = parse(&["--test", "systemd-journal", "--dir", "/journals"]);
-        assert_eq!(unlimited.unwrap().unwrap().timeout_seconds, 0);
+        let default = parse(&["--test", "systemd-journal", "--dir", "/journals"]);
+        assert_eq!(default.unwrap().unwrap().timeout_seconds, 60);
     }
 
     #[test]

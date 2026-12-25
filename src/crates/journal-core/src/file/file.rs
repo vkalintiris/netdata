@@ -635,10 +635,12 @@ impl<M: MemoryMap> JournalFile<M> {
         debug_assert_eq!(window_size % OBJECT_ALIGNMENT, 0);
 
         // Open file and check its size
-        let fd = OpenOptions::new()
-            .read(true)
-            .write(false)
-            .open(file.as_path())?;
+        let mut open_options = OpenOptions::new();
+        open_options.read(true);
+        // Without this, opening a FIFO waits for a writer.
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut open_options, libc::O_NONBLOCK);
+        let fd = open_options.open(file.as_path())?;
 
         // Create a memory map for the header
         let header_size = std::mem::size_of::<JournalHeader>() as u64;

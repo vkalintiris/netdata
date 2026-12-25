@@ -11,10 +11,12 @@ use netdata_plugin_rt::{FunctionCallContext, ResultHandler};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 const ID: &str = "systemd-journal:monitored-directories";
 const MEMBER: &str = "journalDirectories";
 const MAX_DIRECTORIES: usize = 100;
+const CHECK_FOR: Duration = Duration::from_secs(3);
 
 pub(crate) fn declaration() -> ConfigDeclaration {
     ConfigDeclaration {
@@ -39,7 +41,7 @@ pub(crate) struct DirectoriesConfig {
 #[async_trait]
 impl ResultHandler for DirectoriesConfig {
     async fn on_call(&self, _ctx: FunctionCallContext, call: &FunctionCall) -> FunctionResult {
-        let (status, body) = self.respond(&call.args, call.payload.as_deref());
+        let (status, body) = self.respond(&call.args, call.payload.as_deref()).await;
         FunctionResult {
             transaction: call.transaction.clone(),
             status,
@@ -51,7 +53,7 @@ impl ResultHandler for DirectoriesConfig {
 }
 
 impl DirectoriesConfig {
-    fn respond(&self, args: &[String], payload: Option<&[u8]>) -> (u32, Value) {
+    async fn respond(&self, args: &[String], payload: Option<&[u8]>) -> (u32, Value) {
         let message =
             |status, message: &str| (status, json!({"status": status, "message": message}));
         match args {
@@ -67,9 +69,9 @@ impl DirectoriesConfig {
                 }
                 "update" => match parse_directories(payload.unwrap_or_default()) {
                     Ok(directories) => {
-                        let are_found = directories.iter().all(|path| path.is_dir());
-                        self.files.set_directories(directories);
+                        self.files.set_directories(directories.clone());
                         self.watcher.directories_changed();
+                        let are_found = are_found(directories).await;
                         message(
                             200,
                             match are_found {
@@ -87,6 +89,20 @@ impl DirectoriesConfig {
             _ => message(400, "dyncfg node: action is missing from the request"),
         }
     }
+}
+
+/// Whether all of these are directories. Those of a remote file system that does not answer are not.
+async fn are_found(directories: Vec<PathBuf>) -> bool {
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    // Not a thread of the runtime: it may never end, and the queries need those.
+    let thread = std::thread::Builder::new().spawn(move || {
+        let _ = sender.send(directories.iter().all(|path| path.is_dir()));
+    });
+    thread.is_ok()
+        && matches!(
+            tokio::time::timeout(CHECK_FOR, receiver).await,
+            Ok(Ok(true))
+        )
 }
 
 fn parse_directories(payload: &[u8]) -> Result<Vec<PathBuf>, String> {
@@ -181,8 +197,8 @@ mod tests {
         assert!(parse_directories(b"{}").is_err());
     }
 
-    #[test]
-    fn the_agent_can_read_and_change_the_directories() {
+    #[tokio::test]
+    async fn the_agent_can_read_and_change_the_directories() {
         let directory = tempfile::tempdir().unwrap();
         let files = Arc::new(JournalFiles::new(None));
         files.set_directories(vec![directory.path().to_path_buf()]);
@@ -190,27 +206,33 @@ mod tests {
             watcher: crate::watcher::start(Arc::clone(&files)).unwrap(),
             files,
         };
-        let call = |args: &[&str], payload: Option<&[u8]>| {
+        let call = async |args: &[&str], payload: Option<&[u8]>| {
             let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
-            config.respond(&args, payload)
+            config.respond(&args, payload).await
         };
         let update = |path: &Path| json!({ MEMBER: [path] }).to_string();
 
         let missing = directory.path().join("missing");
-        let (status, body) = call(&[ID, "update"], Some(update(&missing).as_bytes()));
+        let (status, body) = call(&[ID, "update"], Some(update(&missing).as_bytes())).await;
         assert_eq!(status, 200);
         assert_eq!(
             body["message"],
             "added, but some directories are not found in the filesystem"
         );
         assert_eq!(
-            call(&[ID, "get"], None),
+            call(&[ID, "get"], None).await,
             (200, json!({ MEMBER: [missing] }))
         );
-        assert_eq!(call(&[ID, "update"], None).0, 400);
-        assert_eq!(call(&[ID, "get"], None).1, json!({ MEMBER: [missing] }));
-        assert_eq!(call(&[ID, "restart"], None).0, 400);
-        assert_eq!(call(&[ID], None).0, 400);
-        assert_eq!(call(&["other", "get"], None).0, 404);
+        let found = update(directory.path());
+        let (_, body) = call(&[ID, "update"], Some(found.as_bytes())).await;
+        assert_eq!(body["message"], "");
+        assert_eq!(call(&[ID, "update"], None).await.0, 400);
+        assert_eq!(
+            call(&[ID, "get"], None).await.1,
+            json!({ MEMBER: [directory.path()] })
+        );
+        assert_eq!(call(&[ID, "restart"], None).await.0, 400);
+        assert_eq!(call(&[ID], None).await.0, 400);
+        assert_eq!(call(&["other", "get"], None).await.0, 404);
     }
 }

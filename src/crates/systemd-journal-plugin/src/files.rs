@@ -41,7 +41,7 @@ struct JournalFile {
     metadata: NetdataJournalFileMetadata,
     /// The boots of the file whose first time is known.
     boots: HashSet<Vec<u8>>,
-    /// Files that cannot be opened are not queried until they change.
+    /// Files that cannot be opened are queried too, so that users learn about them.
     is_readable: bool,
 }
 
@@ -50,8 +50,10 @@ struct JournalFile {
 struct Scan {
     directories: HashSet<PathBuf>,
     files: BTreeSet<PathBuf>,
-    /// Symbolic links to files, and the files they lead to.
-    links: Vec<(PathBuf, PathBuf)>,
+    /// Symbolic links to journal files, and the files they lead to.
+    file_links: Vec<(PathBuf, PathBuf)>,
+    /// All symbolic links to directories and journal files.
+    links: HashSet<PathBuf>,
 }
 
 impl JournalFiles {
@@ -85,22 +87,19 @@ impl JournalFiles {
 
     /// The files to query.
     pub(crate) fn paths(&self) -> Vec<PathBuf> {
-        self.read()
-            .files
-            .iter()
-            .filter(|(_, file)| file.is_readable)
-            .map(|(path, _)| path.clone())
-            .collect()
+        self.read().files.keys().cloned().collect()
     }
 
     /// Finds the files of all directories again. `on_directory` is called for each directory before
-    /// it is read, so that a watch set there misses nothing.
-    pub(crate) fn rescan(&self, on_directory: &mut dyn FnMut(&Path)) {
+    /// it is read, so that a watch set there misses nothing. Returns the symbolic links on the way.
+    pub(crate) fn rescan(&self, on_directory: &mut dyn FnMut(&Path)) -> HashSet<PathBuf> {
+        // The name service may answer now.
+        self.write().hostnames.retain(|_, name| name.is_some());
         let mut scan = Scan::default();
         for directory in self.directories() {
             scan.directory(&directory, 0, on_directory);
         }
-        let paths = scan.into_paths();
+        let (paths, links) = scan.into_paths();
         let gone: Vec<PathBuf> = {
             let state = self.read();
             state
@@ -124,26 +123,22 @@ impl JournalFiles {
         state.user_names = user_names;
         state.group_names = group_names;
         state.is_scan_complete = true;
-    }
-
-    /// Adds the files of a directory that appeared.
-    pub(crate) fn add_directory(&self, directory: &Path, on_directory: &mut dyn FnMut(&Path)) {
-        let mut scan = Scan::default();
-        scan.directory(directory, 0, on_directory);
-        for path in scan.into_paths() {
-            self.update(&path);
-        }
+        links
     }
 
     /// Reads the times of a file that is new or changed.
     pub(crate) fn update(&self, path: &Path) {
-        let Ok(metadata) = std::fs::metadata(path) else {
-            self.remove(path);
-            return;
+        let metadata = match std::fs::metadata(path) {
+            Ok(metadata) if metadata.is_file() => metadata,
+            _ => {
+                self.remove(path);
+                return;
+            }
         };
         let modified = metadata.modified().map(realtime_usec).unwrap_or_default();
         let known = self.read().files.get(path).cloned();
         if let Some(known) = &known
+            && known.is_readable
             && known.metadata.file_last_modified_usec == Some(modified)
         {
             return;
@@ -173,6 +168,8 @@ impl JournalFiles {
                 if was_readable {
                     tracing::warn!("cannot open journal file '{}': {err}", path.display());
                 }
+                file.metadata.msg_first_realtime_usec = Some(0);
+                file.metadata.msg_last_realtime_usec = Some(modified);
                 file.is_readable = false;
             }
         }
@@ -316,29 +313,32 @@ impl Scan {
                     continue;
                 };
                 if target.is_dir() {
+                    self.links.insert(path);
                     self.directory(&target, depth + 1, on_directory);
-                } else if is_journal_file(&path) {
-                    self.links.push((path, target));
+                } else if is_journal_file(&path) && target.is_file() {
+                    self.links.insert(path.clone());
+                    self.file_links.push((path, target));
                 }
-            } else if is_journal_file(&path) {
+            } else if file_type.is_file() && is_journal_file(&path) {
                 self.files.insert(path);
             }
         }
     }
 
-    /// Links to a file that was found itself are left out: its entries would count twice.
-    fn into_paths(self) -> BTreeSet<PathBuf> {
+    /// The files, and the links on the way. Links to a file that was found itself are left out of the
+    /// files: its entries would count twice.
+    fn into_paths(self) -> (BTreeSet<PathBuf>, HashSet<PathBuf>) {
         let mut paths = self.files;
         let mut targets: HashSet<PathBuf> = paths
             .iter()
             .map(|path| std::fs::canonicalize(path).unwrap_or_else(|_| path.clone()))
             .collect();
-        for (link, target) in self.links {
+        for (link, target) in self.file_links {
             if targets.insert(target) {
                 paths.insert(link);
             }
         }
-        paths
+        (paths, self.links)
     }
 }
 
@@ -404,6 +404,10 @@ pub(crate) mod tests {
         file.sync().unwrap();
     }
 
+    pub(crate) fn make_fifo(path: &Path) {
+        nix::unistd::mkfifo(path, nix::sys::stat::Mode::S_IRWXU).unwrap();
+    }
+
     fn scanned(directory: &Path) -> JournalFiles {
         let files = JournalFiles::new(None);
         files.set_directories(vec![directory.to_path_buf()]);
@@ -420,7 +424,12 @@ pub(crate) mod tests {
         write_journal(&journals.join("machine.web/system.journal"), 1, &[50]);
         write_journal(&root.path().join("other/user-1.journal"), 2, &[300]);
         std::fs::write(journals.join("machine/notes.txt"), "x").unwrap();
-        std::fs::write(journals.join("machine/broken.journal"), "x").unwrap();
+        make_fifo(&journals.join("machine/fifo.journal"));
+        symlink(
+            journals.join("machine/fifo.journal"),
+            journals.join("machine/link.journal"),
+        )
+        .unwrap();
         symlink(root.path().join("other"), journals.join("linked")).unwrap();
         symlink(&journals, journals.join("machine/loop")).unwrap();
         symlink(&system, journals.join("again.journal")).unwrap();
@@ -452,16 +461,30 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_broken_file_is_queried_once_it_can_be_read() {
+    fn a_file_that_could_not_be_read_is_tried_again() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("system.journal");
         std::fs::write(&path, "x").unwrap();
         let files = scanned(root.path());
-        assert!(files.paths().is_empty());
+        // The query reports it.
+        assert_eq!(files.paths(), [path.clone()]);
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let times = |files: &JournalFiles| {
+            let metadata = QueryState(files).file_metadata(&path).unwrap();
+            (
+                metadata.msg_first_realtime_usec,
+                metadata.msg_last_realtime_usec,
+            )
+        };
+        assert_eq!(times(&files), (Some(0), Some(realtime_usec(modified))));
+
         std::fs::remove_file(&path).unwrap();
         write_journal(&path, 1, &[100]);
-        files.update(&path);
-        assert_eq!(files.paths(), [path]);
+        // The same modification time as when it could not be read.
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(modified).unwrap();
+        files.rescan(&mut |_| {});
+        assert_eq!(times(&files), (Some(100_000_000), Some(100_000_000)));
     }
 
     #[test]
