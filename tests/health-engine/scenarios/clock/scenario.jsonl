@@ -17,3 +17,7 @@
 {"do":"run","n":100,"set":{"test.a":{"value":20}}}
 {"do":"reload"}
 {"do":"run","n":20,"set":{"test.a":{"value":20}}}
+# back to a time before the last changes: the alerts are deleted earlier than they changed
+{"do":"suspend","seconds":-60}
+{"do":"reload"}
+{"do":"run","n":90,"set":{"test.a":{"value":1}}}

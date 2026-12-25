@@ -1135,6 +1135,108 @@
 {"r":"state","a":0,"updated":1700000640,"next":1700000645}
 {"r":"state","a":1,"updated":1700000640,"next":1700000645}
 {"r":"sleep","until":1700000645}
+{"r":"reload","now":1700000580}
+{"r":"file","name":"alerts.conf","text":"# the clock: a pause after the machine slept, that does not come back when the clock is set back; samples of the future\n template: plain\n       on: test.context\n     calc: $value\n    every: 5s\n     warn: $this > 5\n       to: sysadmin\n\n template: window\n       on: test.context\n   lookup: average -20s of value\n    every: 5s\n     warn: $this > 5\n       to: sysadmin\n"}
+{"r":"config","line":2,"hash":"3ba05782-9a07-4bb5-8de2-b392542fa008","text":"{\"format_version\":1,\"name\":\"plain\",\"rules\":[{\"enabled\":true,\"type\":\"template\",\"config\":{\"match\":{\"on\":\"test.context\",\"host_labels\":\"*\",\"instance_labels\":\"*\"},\"summary\":\"\",\"info\":\"\",\"type\":\"\",\"component\":\"\",\"classification\":\"\",\"value\":{\"database_lookup\":{\"after\":0,\"before\":0,\"time_group\":\"average\",\"time_group_condition\":\"=\",\"time_group_value\":0,\"dims_group\":\"sum\",\"data_source\":\"samples\",\"options\":[],\"dimensions\":\"\"},\"calculation\":\"$value\",\"units\":\"\",\"update_every\":5},\"conditions\":{\"warning_condition\":\"$this > 5\",\"critical_condition\":\"\"},\"action\":{\"options\":[],\"execute\":\"\",\"recipient\":\"sysadmin\",\"delay\":{\"up\":0,\"down\":0,\"max\":0,\"multiplier\":1},\"repeat\":{\"enabled\":false,\"warning\":0,\"critical\":0}}}}]}","options":0,"operand":0,"multiplier":1}
+{"r":"config","line":9,"hash":"bd0f3a2c-5418-46bc-a0c8-dbf741068220","text":"{\"format_version\":1,\"name\":\"window\",\"rules\":[{\"enabled\":true,\"type\":\"template\",\"config\":{\"match\":{\"on\":\"test.context\",\"host_labels\":\"*\",\"instance_labels\":\"*\"},\"summary\":\"\",\"info\":\"\",\"type\":\"\",\"component\":\"\",\"classification\":\"\",\"value\":{\"database_lookup\":{\"after\":-20,\"before\":0,\"time_group\":\"average\",\"time_group_condition\":\"=\",\"time_group_value\":null,\"dims_group\":\"sum\",\"data_source\":\"samples\",\"options\":[],\"dimensions\":\"value\"},\"calculation\":\"\",\"units\":\"\",\"update_every\":5},\"conditions\":{\"warning_condition\":\"$this > 5\",\"critical_condition\":\"\"},\"action\":{\"options\":[],\"execute\":\"\",\"recipient\":\"sysadmin\",\"delay\":{\"up\":0,\"down\":0,\"max\":0,\"multiplier\":1},\"repeat\":{\"enabled\":false,\"warning\":0,\"critical\":0}}}}]}","options":0,"operand":"nan","multiplier":1}
+{"r":"entry","e":44,"a":0,"event":15,"when":1700000580,"from":"WARNING","to":"REMOVED","old":20,"new":20,"old_text":"20 units","new_text":"20 units","delay":0,"delay_until":1700000580,"duration":0,"raised_for":0,"replaces":42,"flags":0}
+{"r":"entry","e":45,"a":1,"event":9,"when":1700000580,"from":"WARNING","to":"REMOVED","old":20,"new":20,"old_text":"20 units","new_text":"20 units","delay":0,"delay_until":1700000580,"duration":0,"raised_for":0,"replaces":43,"flags":0}
+{"r":"entry","e":46,"a":0,"event":16,"name":"plain","chart":"test.a","hash":"3ba05782-9a07-4bb5-8de2-b392542fa008","when":1700000580,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000580,"duration":0,"raised_for":0,"replaces":44,"flags":0}
+{"r":"entry","e":47,"a":1,"event":10,"name":"window","chart":"test.a","hash":"bd0f3a2c-5418-46bc-a0c8-dbf741068220","when":1700000580,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000580,"duration":0,"raised_for":0,"replaces":45,"flags":0}
+{"r":"entry","e":48,"a":2,"event":15,"name":"plain","chart":"test.b","hash":"3ba05782-9a07-4bb5-8de2-b392542fa008","when":1700000580,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000580,"duration":0,"raised_for":0,"replaces":40,"flags":0}
+{"r":"entry","e":49,"a":3,"event":9,"name":"window","chart":"test.b","hash":"bd0f3a2c-5418-46bc-a0c8-dbf741068220","when":1700000580,"from":"REMOVED","to":"UNINITIALIZED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000580,"duration":0,"raised_for":0,"replaces":41,"flags":0}
+{"r":"rules"}
+{"r":"rule","name":"plain","kind":"template","on":"test.context","hash":"3ba05782-9a07-4bb5-8de2-b392542fa008"}
+{"r":"rule","name":"window","kind":"template","on":"test.context","hash":"bd0f3a2c-5418-46bc-a0c8-dbf741068220"}
+{"r":"data","c":0,"collected":1700000645,"collections":345,"first":1700000001,"last":1700000645,"dims":[[1,1,1700000645]]}
+{"r":"pass","now":1700000645}
+{"r":"var","a":0,"name":"value","v":1,"from":"last stored value of dimension","c":0}
+{"r":"eval","a":0,"x":"calc","v":1}
+{"r":"lookup","a":1,"v":20,"after":1700000621,"before":1700000640}
+{"r":"entry","e":50,"a":2,"event":16,"when":1700000645,"from":"UNINITIALIZED","to":"REMOVED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000645,"duration":65,"raised_for":0,"replaces":48,"flags":0}
+{"r":"entry","e":51,"a":3,"event":10,"when":1700000645,"from":"UNINITIALIZED","to":"REMOVED","old":"nan","new":"nan","old_text":"-","new_text":"-","delay":0,"delay_until":1700000645,"duration":65,"raised_for":0,"replaces":49,"flags":0}
+{"r":"var","a":0,"name":"this","v":1,"from":"current alert value","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"entry","e":52,"a":0,"event":17,"when":1700000645,"from":"UNINITIALIZED","to":"CLEAR","old":"nan","new":1,"old_text":"-","new_text":"1 units","delay":0,"delay_until":1700000645,"duration":65,"raised_for":0,"replaces":46,"flags":0}
+{"r":"var","a":1,"name":"this","v":20,"from":"current alert value","c":0}
+{"r":"eval","a":1,"x":"warn","v":1}
+{"r":"entry","e":53,"a":1,"event":11,"when":1700000645,"from":"UNINITIALIZED","to":"WARNING","old":"nan","new":20,"old_text":"-","new_text":"20 units","delay":0,"delay_until":1700000645,"duration":65,"raised_for":0,"replaces":47,"flags":0}
+{"r":"last_notified","e":53,"status":"WARNING"}
+{"r":"notify","e":53,"outcome":"same as the last one sent"}
+{"r":"last_notified","e":52,"status":"WARNING"}
+{"r":"notify","e":52,"outcome":"sent"}
+{"r":"message","e":52,"exec":"/bin/true","to":"sysadmin","summary":"plain","info":"","expression":"$this > 5","error":"[ ${this} = 1 ] ","raised_for":0,"warning_count":1,"critical_count":0,"warnings":"window=1700000645","criticals":""}
+{"r":"notify","e":51,"outcome":"internal status"}
+{"r":"notify","e":50,"outcome":"internal status"}
+{"r":"state","a":0,"status":"CLEAR","value":1,"old_value":"nan","change_value":1,"change":1700000645,"updated":1700000645,"next":1700000650,"delay_until":1700000645}
+{"r":"state","a":1,"old_value":"nan","change":1700000645,"updated":1700000645,"next":1700000650,"after":1700000621,"before":1700000640,"delay_until":1700000645}
+{"r":"state","a":2,"change":1700000645,"updated":1700000645}
+{"r":"state","a":3,"change":1700000645,"updated":1700000645}
+{"r":"sleep","until":1700000650}
+{"r":"data","c":0,"collected":1700000650,"collections":350,"first":1700000001,"last":1700000650,"dims":[[1,1,1700000650]]}
+{"r":"pass","now":1700000650}
+{"r":"var","a":0,"name":"value","v":1,"from":"last stored value of dimension","c":0}
+{"r":"eval","a":0,"x":"calc","v":1}
+{"r":"lookup","a":1,"v":20,"after":1700000621,"before":1700000640}
+{"r":"var","a":0,"name":"this","v":1,"from":"current alert value","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":1,"name":"this","v":20,"from":"current alert value","c":0}
+{"r":"eval","a":1,"x":"warn","v":1}
+{"r":"state","a":0,"old_value":1,"updated":1700000650,"next":1700000655}
+{"r":"state","a":1,"old_value":20,"updated":1700000650,"next":1700000655}
+{"r":"sleep","until":1700000655}
+{"r":"data","c":0,"collected":1700000655,"collections":355,"first":1700000001,"last":1700000655,"dims":[[1,1,1700000655]]}
+{"r":"pass","now":1700000655}
+{"r":"var","a":0,"name":"value","v":1,"from":"last stored value of dimension","c":0}
+{"r":"eval","a":0,"x":"calc","v":1}
+{"r":"lookup","a":1,"v":20,"after":1700000621,"before":1700000640}
+{"r":"var","a":0,"name":"this","v":1,"from":"current alert value","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":1,"name":"this","v":20,"from":"current alert value","c":0}
+{"r":"eval","a":1,"x":"warn","v":1}
+{"r":"state","a":0,"updated":1700000655,"next":1700000660}
+{"r":"state","a":1,"updated":1700000655,"next":1700000660}
+{"r":"sleep","until":1700000660}
+{"r":"data","c":0,"collected":1700000660,"collections":360,"first":1700000001,"last":1700000660,"dims":[[1,1,1700000660]]}
+{"r":"pass","now":1700000660}
+{"r":"var","a":0,"name":"value","v":1,"from":"last stored value of dimension","c":0}
+{"r":"eval","a":0,"x":"calc","v":1}
+{"r":"lookup","a":1,"v":20,"after":1700000621,"before":1700000640}
+{"r":"var","a":0,"name":"this","v":1,"from":"current alert value","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":1,"name":"this","v":20,"from":"current alert value","c":0}
+{"r":"eval","a":1,"x":"warn","v":1}
+{"r":"state","a":0,"updated":1700000660,"next":1700000665}
+{"r":"state","a":1,"updated":1700000660,"next":1700000665}
+{"r":"sleep","until":1700000665}
+{"r":"data","c":0,"collected":1700000665,"collections":365,"first":1700000001,"last":1700000665,"dims":[[1,1,1700000665]]}
+{"r":"pass","now":1700000665}
+{"r":"var","a":0,"name":"value","v":1,"from":"last stored value of dimension","c":0}
+{"r":"eval","a":0,"x":"calc","v":1}
+{"r":"lookup","a":1,"v":1,"after":1700000641,"before":1700000660}
+{"r":"var","a":0,"name":"this","v":1,"from":"current alert value","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":1,"name":"this","v":1,"from":"current alert value","c":0}
+{"r":"eval","a":1,"x":"warn","v":0}
+{"r":"entry","e":54,"a":1,"event":12,"when":1700000665,"from":"WARNING","to":"CLEAR","old":20,"new":1,"old_text":"20 units","new_text":"1 units","delay":0,"delay_until":1700000665,"duration":20,"raised_for":20,"replaces":53,"flags":0}
+{"r":"last_notified","e":54,"status":"WARNING"}
+{"r":"notify","e":54,"outcome":"sent"}
+{"r":"message","e":54,"exec":"/bin/true","to":"sysadmin","summary":"window","info":"","expression":"$this > 5","error":"[ ${this} = 1 ] ","raised_for":20,"warning_count":0,"critical_count":0,"warnings":"","criticals":""}
+{"r":"state","a":0,"updated":1700000665,"next":1700000670}
+{"r":"state","a":1,"status":"CLEAR","old_status":"WARNING","value":1,"change_value":1,"change":1700000665,"updated":1700000665,"next":1700000670,"after":1700000641,"before":1700000660,"delay_until":1700000665}
+{"r":"sleep","until":1700000670}
+{"r":"data","c":0,"collected":1700000670,"collections":370,"first":1700000001,"last":1700000670,"dims":[[1,1,1700000670]]}
+{"r":"pass","now":1700000670}
+{"r":"var","a":0,"name":"value","v":1,"from":"last stored value of dimension","c":0}
+{"r":"eval","a":0,"x":"calc","v":1}
+{"r":"lookup","a":1,"v":1,"after":1700000641,"before":1700000660}
+{"r":"var","a":0,"name":"this","v":1,"from":"current alert value","c":0}
+{"r":"eval","a":0,"x":"warn","v":0}
+{"r":"var","a":1,"name":"this","v":1,"from":"current alert value","c":0}
+{"r":"eval","a":1,"x":"warn","v":0}
+{"r":"state","a":0,"updated":1700000670,"next":1700000675}
+{"r":"state","a":1,"old_value":1,"updated":1700000670,"next":1700000675}
+{"r":"sleep","until":1700000675}
 {"r":"saved","e":0,"a":0,"status":"UNINITIALIZED","when":1700000010,"replaced_by":4,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
 {"r":"saved","e":1,"a":1,"status":"UNINITIALIZED","when":1700000010,"replaced_by":5,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
 {"r":"saved","e":2,"a":2,"status":"UNINITIALIZED","when":1700000010,"replaced_by":8,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
@@ -1175,7 +1277,18 @@
 {"r":"saved","e":37,"a":1,"status":"UNINITIALIZED","when":1700000620,"replaced_by":43,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000620,"last_repeat":0}
 {"r":"saved","e":38,"a":2,"status":"UNINITIALIZED","when":1700000620,"replaced_by":40,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000620,"last_repeat":0}
 {"r":"saved","e":39,"a":3,"status":"UNINITIALIZED","when":1700000620,"replaced_by":41,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000620,"last_repeat":0}
-{"r":"saved","e":40,"a":2,"status":"REMOVED","when":1700000625,"flags":268435457,"sent":0,"exit_code":0,"delay_until":1700000625,"last_repeat":0}
-{"r":"saved","e":41,"a":3,"status":"REMOVED","when":1700000625,"flags":268435457,"sent":0,"exit_code":0,"delay_until":1700000625,"last_repeat":0}
-{"r":"saved","e":42,"a":0,"status":"WARNING","when":1700000625,"flags":268435457,"sent":0,"exit_code":0,"delay_until":1700000625,"last_repeat":0}
-{"r":"saved","e":43,"a":1,"status":"WARNING","when":1700000625,"flags":268435457,"sent":0,"exit_code":0,"delay_until":1700000625,"last_repeat":0}
+{"r":"saved","e":40,"a":2,"status":"REMOVED","when":1700000625,"replaced_by":48,"flags":268435459,"sent":0,"exit_code":0,"delay_until":1700000625,"last_repeat":0}
+{"r":"saved","e":41,"a":3,"status":"REMOVED","when":1700000625,"replaced_by":49,"flags":268435459,"sent":0,"exit_code":0,"delay_until":1700000625,"last_repeat":0}
+{"r":"saved","e":42,"a":0,"status":"WARNING","when":1700000625,"replaced_by":44,"flags":268435459,"sent":0,"exit_code":0,"delay_until":1700000625,"last_repeat":0}
+{"r":"saved","e":43,"a":1,"status":"WARNING","when":1700000625,"replaced_by":45,"flags":268435459,"sent":0,"exit_code":0,"delay_until":1700000625,"last_repeat":0}
+{"r":"saved","e":44,"a":0,"status":"REMOVED","when":1700000580,"replaced_by":46,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000580,"last_repeat":0}
+{"r":"saved","e":45,"a":1,"status":"REMOVED","when":1700000580,"replaced_by":47,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000580,"last_repeat":0}
+{"r":"saved","e":46,"a":0,"status":"UNINITIALIZED","when":1700000580,"replaced_by":52,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000580,"last_repeat":0}
+{"r":"saved","e":47,"a":1,"status":"UNINITIALIZED","when":1700000580,"replaced_by":53,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000580,"last_repeat":0}
+{"r":"saved","e":48,"a":2,"status":"UNINITIALIZED","when":1700000580,"replaced_by":50,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000580,"last_repeat":0}
+{"r":"saved","e":49,"a":3,"status":"UNINITIALIZED","when":1700000580,"replaced_by":51,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000580,"last_repeat":0}
+{"r":"saved","e":50,"a":2,"status":"REMOVED","when":1700000645,"flags":268435457,"sent":0,"exit_code":0,"delay_until":1700000645,"last_repeat":0}
+{"r":"saved","e":51,"a":3,"status":"REMOVED","when":1700000645,"flags":268435457,"sent":0,"exit_code":0,"delay_until":1700000645,"last_repeat":0}
+{"r":"saved","e":52,"a":0,"status":"CLEAR","when":1700000645,"flags":268435525,"sent":1700000645,"exit_code":0,"delay_until":1700000645,"last_repeat":0}
+{"r":"saved","e":53,"a":1,"status":"WARNING","when":1700000645,"replaced_by":54,"flags":268435459,"sent":0,"exit_code":0,"delay_until":1700000645,"last_repeat":0}
+{"r":"saved","e":54,"a":1,"status":"CLEAR","when":1700000665,"flags":268435525,"sent":1700000665,"exit_code":0,"delay_until":1700000665,"last_repeat":0}
