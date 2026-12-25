@@ -307,9 +307,8 @@ fn entry_array_link_inside_current_array_is_rejected() {
     );
 }
 
-/// An acyclic backward ENTRY_ARRAY link stays readable, but one
-/// whose target extends over the current array shares its storage and is
-/// rejected.
+/// A backward ENTRY_ARRAY link is rejected, also if its target is a valid array that extends
+/// over the current one.
 #[test]
 fn backward_entry_array_link_over_current_array_is_rejected() {
     let dir = tempfile::tempdir().unwrap();

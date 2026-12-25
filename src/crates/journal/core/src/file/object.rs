@@ -544,6 +544,10 @@ impl<B: ByteSlice> OffsetArrayObject<B> {
         if self.is_empty(remaining_items) {
             return Err(JournalError::EmptyOffsetArrayNode);
         }
+        // The size can have changed since the caller read it: another process owns the file.
+        if index >= self.capacity() {
+            return Err(JournalError::ObjectExceedsFileBounds);
+        }
 
         Ok(self.items.get(index))
     }

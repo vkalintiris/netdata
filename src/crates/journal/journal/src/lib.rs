@@ -435,6 +435,8 @@ fn key_from_metadata(metadata: CurrentRowMetadata) -> DirectoryEntryKey {
 #[derive(Debug, Default)]
 struct DamagedEntries {
     passed: u64,
+    /// The scan ended before the end of a damaged list of entries.
+    lost: bool,
     last_offset: Option<NonZeroU64>,
 }
 
@@ -448,6 +450,13 @@ impl DamagedEntries {
         });
         self.last_offset = Some(offset);
         !(goes_back && filtered && self.passed != 0)
+    }
+}
+
+fn scan_start(direction: Direction) -> Location {
+    match direction {
+        Direction::Forward => Location::Head,
+        Direction::Backward => Location::Tail,
     }
 }
 
@@ -737,7 +746,12 @@ impl FileReader {
         mut damage: Option<&mut DamagedEntries>,
     ) -> Result<bool> {
         self.inner
-            .with_file(|file| self.row.clear_current(file))
+            .with_file(|file| {
+                if damage.is_none() {
+                    file.pass_array_damage(false);
+                }
+                self.row.clear_current(file)
+            })
             .map_err(SdkError::from)?;
         loop {
             let row = &mut self.row;
@@ -748,9 +762,31 @@ impl FileReader {
                 } else {
                     Location::Head
                 };
-                match fields.reader.step(fields.file, direction) {
+                let moved = fields.reader.step(fields.file, direction);
+                if let Some(damage) = damage.as_deref_mut() {
+                    let missing = fields.file.take_missing_array_items();
+                    damage.passed = damage.passed.saturating_add(missing);
+                }
+                match moved {
                     Ok(true) => {}
                     Ok(false) => return Ok(StepStatus::End),
+                    Err(err)
+                        if damage.is_some()
+                            && err.is_damaged_array()
+                            && !fields.file.passes_array_damage() =>
+                    {
+                        // Only now: the error is what starts the recovery of a file with a
+                        // lost tail, and that recovery did not help.
+                        fields.file.pass_array_damage(true);
+                        // The search by time uses the main list of entries. The lists of the
+                        // selected values can be complete, so a scan of them reads more.
+                        if matches!(before_anchor, Location::Realtime(_))
+                            && fields.reader.has_filter()
+                        {
+                            fields.reader.set_location(scan_start(direction));
+                        }
+                        return Ok(StepStatus::Skip);
+                    }
                     Err(err)
                         if damage.is_some()
                             && err.is_damaged_object()
@@ -758,10 +794,7 @@ impl FileReader {
                     {
                         // The search by time met a damaged entry. A scan checks the time of every
                         // entry, so it can start from the end of the file.
-                        fields.reader.set_location(match direction {
-                            Direction::Forward => Location::Head,
-                            Direction::Backward => Location::Tail,
-                        });
+                        fields.reader.set_location(scan_start(direction));
                         return Ok(StepStatus::Skip);
                     }
                     Err(err) => return Err(err),
@@ -770,6 +803,7 @@ impl FileReader {
                 let offset = fields.reader.get_entry_offset();
                 if let (Some(damage), Ok(offset)) = (damage.as_deref_mut(), &offset) {
                     if !damage.moves_on(*offset, direction, fields.reader.has_filter()) {
+                        damage.lost = true;
                         return Ok(StepStatus::End);
                     }
                 }

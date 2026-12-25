@@ -120,7 +120,7 @@ fn counted_array_cycles_reject_required_revisit() {
                 let mut failed = false;
                 for _ in 0..=count + 1 {
                     match reader.next() {
-                        Err(SdkError::Journal(JournalError::CyclicObjectChain)) => {
+                        Err(SdkError::Journal(JournalError::InvalidOffsetArrayOffset)) => {
                             failed = true;
                             break;
                         }
@@ -141,7 +141,7 @@ fn counted_array_nodes_reject_required_revisit() {
     use std::num::{NonZeroU64, NonZeroUsize};
     assert_eq!(
         std::mem::size_of::<Node>(),
-        2 * std::mem::size_of::<u64>() + 2 * std::mem::size_of::<usize>()
+        std::mem::size_of::<u64>() + 2 * std::mem::size_of::<usize>()
     );
     for postings in [false, true] {
         for descending in [false, true] {
@@ -154,10 +154,17 @@ fn counted_array_nodes_reject_required_revisit() {
                 NonZeroUsize::new(count).unwrap(),
             );
             let head = list.head(&file).unwrap();
+            if descending {
+                assert!(matches!(
+                    head.next(&file),
+                    Err(JournalError::InvalidOffsetArrayOffset)
+                ));
+                continue;
+            }
             let second = head.next(&file).unwrap().unwrap();
             assert!(matches!(
                 second.next(&file),
-                Err(JournalError::CyclicObjectChain)
+                Err(JournalError::InvalidOffsetArrayOffset)
             ));
             let cursor = Cursor::at_position(
                 &file,
@@ -169,14 +176,14 @@ fn counted_array_nodes_reject_required_revisit() {
             .unwrap();
             assert!(matches!(
                 cursor.node(&file).unwrap().next(&file),
-                Err(JournalError::CyclicObjectChain)
+                Err(JournalError::InvalidOffsetArrayOffset)
             ));
         }
     }
 }
 
 #[test]
-fn counted_array_accepts_acyclic_backward_link() {
+fn counted_array_refuses_backward_link() {
     for compact in [false, true] {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("system.journal");
@@ -200,11 +207,14 @@ fn counted_array_accepts_acyclic_backward_link() {
         source[a.0 + 16..a.0 + 24].fill(0);
         std::fs::write(&path, source).unwrap();
         let mut reader = FileReader::open_with_options(&path, ReaderOptions::snapshot()).unwrap();
-        for index in 0..entries.len() {
+        for index in 0..b.1.len() {
             assert!(reader.next().unwrap());
             assert_eq!(reader.get_realtime_usec().unwrap(), 1000 + index as u64);
         }
-        assert!(!reader.next().unwrap());
+        assert!(matches!(
+            reader.next(),
+            Err(SdkError::Journal(JournalError::InvalidOffsetArrayOffset))
+        ));
     }
 }
 
@@ -1461,7 +1471,7 @@ fn directory_recovery_merge_error_retains_prefetched_row() {
                 reader.want(true, time * 1000);
             }
             let cursor = reader.cursor();
-            for (index, row, damage) in [(0, 2, vec![0; 16]), (2, 1, vec![2])] {
+            for (index, row, damage) in [(0, 2, vec![0; 16]), (2, 0, vec![2])] {
                 let path = temp.path().join(format!("{index}.journal"));
                 let mut file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
                 file.seek(SeekFrom::Start(entries[index][row])).unwrap();
@@ -1472,7 +1482,7 @@ fn directory_recovery_merge_error_retains_prefetched_row() {
             assert_eq!(reader.cursor(), cursor);
             let path = temp.path().join("2.journal");
             let mut file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
-            file.seek(SeekFrom::Start(entries[2][1])).unwrap();
+            file.seek(SeekFrom::Start(entries[2][0])).unwrap();
             file.write_all(&[3]).unwrap();
             reader.want(true, 2000);
             reader.want(true, 1000);

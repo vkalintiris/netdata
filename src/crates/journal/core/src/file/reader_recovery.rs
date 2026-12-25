@@ -1,7 +1,7 @@
-use super::array_chain::reject_array_revisit;
 use super::file::{JournalFile, validate_offset_alignment};
 use super::mmap::MemoryMap;
 use super::object::*;
+use super::offset_array::require_forward_link;
 use super::value_guard::ValueGuard;
 use crate::error::{JournalError, Result};
 use std::num::NonZeroU64;
@@ -311,8 +311,6 @@ impl<M: MemoryMap> JournalFile<M> {
         let mut count = 0u64;
         let mut last_entry = None;
         let mut loss = None;
-        let head = offset;
-        let mut highest = offset;
         let compact = header.has_incompatible_flag(HeaderIncompatibleFlags::Compact);
         let item_size = if compact { 4 } else { 8 };
         let mut slots = [0u8; 4096];
@@ -372,16 +370,7 @@ impl<M: MemoryMap> JournalFile<M> {
             remaining -= wanted;
             if remaining > 0 {
                 if let Some(next) = array.next {
-                    self.reject_recovery_link_overlap(array_offset, array.size, next, extent)?;
-                    if Some(next) <= highest {
-                        reject_array_revisit(head.unwrap(), array_offset, next, |at| {
-                            self.recovery_array_prefix(at, extent)?
-                                .map(|array| array.next)
-                                .ok_or(JournalError::ObjectExceedsFileBounds)
-                        })?;
-                    } else {
-                        highest = Some(next);
-                    }
+                    require_forward_link(array_offset, array.size, next)?;
                 }
             }
             offset = array.next;
@@ -532,7 +521,6 @@ impl<M: MemoryMap> JournalFile<M> {
         };
         let extent = self.reader_file_size()?;
         let (mut offset, mut remaining, mut count) = (Some(head), total, 0);
-        let mut highest = head;
         while remaining > 0 {
             let Some(at) = offset else {
                 if previous == last {
@@ -574,44 +562,12 @@ impl<M: MemoryMap> JournalFile<M> {
             remaining -= wanted;
             if remaining > 0 {
                 if let Some(next) = array.next {
-                    self.reject_recovery_link_overlap(at, array.size, next, extent)?;
-                    if next <= highest {
-                        reject_array_revisit(head, at, next, |prior| {
-                            self.recovery_array_prefix(prior, extent)?
-                                .map(|array| array.next)
-                                .ok_or(JournalError::ObjectExceedsFileBounds)
-                        })?;
-                    } else {
-                        highest = next;
-                    }
+                    require_forward_link(at, array.size, next)?;
                 }
             }
             offset = array.next;
         }
         Ok(count)
-    }
-
-    /// A link into the current array, or to an earlier array that extends
-    /// over it, makes two arrays share storage (the same rule as
-    /// `offset_array::Node::next`).
-    fn reject_recovery_link_overlap(
-        &self,
-        at: NonZeroU64,
-        size: u64,
-        next: NonZeroU64,
-        extent: u64,
-    ) -> Result<()> {
-        if next > at && next.get() - at.get() < size {
-            return Err(JournalError::InvalidOffsetArrayOffset);
-        }
-        if next < at {
-            if let Some(target) = self.recovery_array_prefix(next, extent)? {
-                if at.get() - next.get() < target.size {
-                    return Err(JournalError::InvalidOffsetArrayOffset);
-                }
-            }
-        }
-        Ok(())
     }
 
     pub(super) fn recovered_last_entry(&self) -> Option<Option<NonZeroU64>> {

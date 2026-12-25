@@ -2218,6 +2218,13 @@ impl CombinedResult {
             merge_histogram(&mut self.histogram, histogram)?;
         }
 
+        if stats.entries_lost {
+            self.partial = true;
+            self.file_errors.push(format!(
+                "{}: the list of entries is damaged and hides some of them",
+                path.display()
+            ));
+        }
         self.merge_stats(stats);
         for row in rows {
             self.rows.push(LocatedRow {
@@ -2291,6 +2298,7 @@ impl CombinedResult {
     }
 
     fn merge_stats(&mut self, stats: ExplorerStats) {
+        self.stats.entries_lost |= stats.entries_lost;
         self.stats.rows_examined = self.stats.rows_examined.saturating_add(stats.rows_examined);
         self.stats.damaged_entries = self
             .stats
@@ -7670,6 +7678,158 @@ mod tests {
                         "{case}"
                     );
                 }
+            }
+        }
+    }
+
+    /// The offset of each array of the main entry list, and the offsets of its items.
+    fn entry_arrays(bytes: &[u8]) -> Vec<(usize, Vec<usize>)> {
+        let number = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+        let (mut array, mut left) = (number(176) as usize, number(152) as usize);
+        let mut arrays = Vec::new();
+        while left > 0 {
+            let items = (number(array + 8) as usize - 24) / 8;
+            let used = items.min(left);
+            arrays.push((array, (0..used).map(|item| array + 24 + item * 8).collect()));
+            left -= used;
+            array = number(array + 16) as usize;
+        }
+        arrays
+    }
+
+    fn damage_query(directory: &Path, direction: &str, selections: &Value) -> Value {
+        run_netdata_contract_request(
+            directory,
+            json!({
+                "after": 1_699_999_000, "before": 1_700_001_000, "last": 500,
+                "direction": direction, "selections": selections, "facets": ["PRIORITY"],
+            }),
+        )
+    }
+
+    #[test]
+    fn missing_items_of_an_entry_array_cost_only_themselves() {
+        let directory = TempDir::new().unwrap();
+        let count = 400;
+        write_netdata_test_journal(directory.path(), count);
+        let path = directory.path().join("netdata-api-test.journal");
+        let healthy = std::fs::read(&path).unwrap();
+        let arrays = entry_arrays(&healthy);
+        assert!(arrays.len() > 3, "{}", arrays.len());
+        let items: Vec<_> = arrays
+            .iter()
+            .flat_map(|(_, items)| items)
+            .copied()
+            .collect();
+        let second = arrays[0].1.len();
+        for missing in [
+            0..1,
+            second - 1..second + 2,
+            second..second + arrays[1].1.len(),
+            150..250,
+            count - 1..count,
+        ] {
+            let mut damaged = healthy.clone();
+            for item in &items[missing.clone()] {
+                damaged[*item..item + 8].fill(0);
+            }
+            std::fs::write(&path, damaged).unwrap();
+            for direction in ["backward", "forward"] {
+                let response = damage_query(directory.path(), direction, &json!({}));
+                assert_eq!(
+                    row_times(&response).len(),
+                    count - missing.len(),
+                    "{missing:?} {direction}"
+                );
+                // The entries of a value have their own list. A missing end is a lost tail, and
+                // nothing after a lost tail is read.
+                let lost_tail = missing.end == count && direction == "backward";
+                let selections = json!({"PRIORITY": ["6"]});
+                let response = damage_query(directory.path(), direction, &selections);
+                assert_eq!(
+                    row_times(&response).len(),
+                    count - usize::from(lost_tail),
+                    "{missing:?} {direction}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_clock_that_moved_back_does_not_hide_the_newest_entries() {
+        let directory = TempDir::new().unwrap();
+        let path = directory.path().join("netdata-api-test.journal");
+        let (start, count) = (1_700_000_000_000_000_u64, 3000);
+        let mut tested = 0;
+        for ahead in (0..count - 400).step_by(173) {
+            let repo_file = RepoFile::from_path(&path).unwrap();
+            let options = JournalFileOptions::new(test_uuid(1), test_uuid(2), test_uuid(3));
+            let mut file = JournalFile::<MmapMut>::create(&repo_file, options).unwrap();
+            let mut writer = JournalWriter::new(&mut file, 1, test_uuid(4)).unwrap();
+            for index in 0..count {
+                let step = if (ahead..ahead + 300).contains(&index) {
+                    86_400
+                } else {
+                    0
+                };
+                let time = start + (index + step) * 1_000_000;
+                writer
+                    .add_entry(&mut file, &[b"PRIORITY=6"], time, index + 1)
+                    .unwrap();
+            }
+            file.sync().unwrap();
+            // The ends of the arrays guide the search, in libsystemd too.
+            let mut first = 0;
+            let misled = entry_arrays(&std::fs::read(&path).unwrap())
+                .iter()
+                .any(|(_, items)| {
+                    let last = first + items.len() as u64 - 1;
+                    let ends = [std::mem::replace(&mut first, last + 1), last];
+                    ends.iter().any(|end| (ahead..ahead + 300).contains(end))
+                });
+            if misled {
+                continue;
+            }
+            tested += 1;
+            let end = 1_700_000_000 + count;
+            for selections in [json!({}), json!({"PRIORITY": ["6"]})] {
+                let response = run_netdata_contract_request(
+                    directory.path(),
+                    json!({
+                        "after": end - 100, "before": end, "last": 200, "selections": selections,
+                    }),
+                );
+                assert_eq!(row_times(&response).len(), 100, "{ahead} {selections}");
+            }
+        }
+        assert!(tested > 5, "{tested}");
+    }
+
+    #[test]
+    fn a_damaged_entry_array_hides_only_the_later_ones() {
+        let directory = TempDir::new().unwrap();
+        let count = 400;
+        write_netdata_test_journal(directory.path(), count);
+        let path = directory.path().join("netdata-api-test.journal");
+        let healthy = std::fs::read(&path).unwrap();
+        let arrays = entry_arrays(&healthy);
+        let before: usize = arrays[..2].iter().map(|(_, items)| items.len()).sum();
+        let array = arrays[2].0;
+        let back = (arrays[0].0 as u64).to_le_bytes();
+        let damages: [(&str, usize, &[u8]); 4] = [
+            ("empty header", array, &[0; 24]),
+            ("no size", array + 8, &[0; 8]),
+            ("other type", array, &[1]),
+            ("link back", arrays[1].0 + 16, &back),
+        ];
+        for (name, at, bytes) in damages {
+            let mut damaged = healthy.clone();
+            damaged[at..at + bytes.len()].copy_from_slice(bytes);
+            std::fs::write(&path, damaged).unwrap();
+            for direction in ["backward", "forward"] {
+                let response = damage_query(directory.path(), direction, &json!({}));
+                assert_eq!(row_times(&response).len(), before, "{name} {direction}");
+                assert_eq!(response["partial"], true, "{name} {direction}");
             }
         }
     }

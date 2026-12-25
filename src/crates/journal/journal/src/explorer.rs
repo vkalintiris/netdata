@@ -209,6 +209,8 @@ pub struct ExplorerStats {
     pub rows_examined: u64,
     /// Entries that could not be read and were passed over.
     pub damaged_entries: u64,
+    /// The file has more entries, but a damaged list of entries hides them.
+    pub entries_lost: bool,
     pub rows_matched: u64,
     pub facet_rows_matched: u64,
     pub rows_returned: u64,
@@ -1563,6 +1565,10 @@ impl FileReader {
         stats.damaged_entries = stats
             .damaged_entries
             .saturating_add(damage.passed - passed_before);
+        if pass_damage {
+            stats.entries_lost |=
+                damage.lost || self.inner.with_file(|file| file.has_lost_entries());
+        }
         if !moved {
             return Ok(ExplorerLoopStep::Stop);
         }

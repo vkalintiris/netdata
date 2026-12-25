@@ -140,6 +140,15 @@ impl JournalError {
             || (self.is_damaged_object() && !matches!(self, JournalError::Io(_)))
     }
 
+    /// Damage of an entry array or of the links between entry arrays.
+    #[doc(hidden)]
+    pub fn is_damaged_array(&self) -> bool {
+        matches!(
+            self,
+            JournalError::InvalidOffsetArrayOffset | JournalError::EmptyOffsetArrayNode
+        ) || self.is_damaged_object()
+    }
+
     /// The object that was asked for is damaged or missing, but the rest of the
     /// file may be fine.
     pub fn is_damaged_object(&self) -> bool {

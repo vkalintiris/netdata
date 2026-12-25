@@ -258,8 +258,9 @@ impl JournalCursor {
         &mut self,
         journal_file: &JournalFile<M>,
         cursor: offset_array::Cursor,
+        direction: Direction,
     ) -> Result<Option<Location>> {
-        let Some((cursor, offset)) = cursor.materialize_value(journal_file)? else {
+        let Some((cursor, offset)) = cursor.materialize_value(journal_file, direction)? else {
             return Ok(None);
         };
         self.array_cursor = Some(cursor);
@@ -274,7 +275,7 @@ impl JournalCursor {
             return Ok(None);
         };
         let cursor = list.cursor_head();
-        self.store_array_cursor_value(journal_file, cursor)
+        self.store_array_cursor_value(journal_file, cursor, Direction::Forward)
     }
 
     fn resolve_tail_array<M: MemoryMap>(
@@ -285,7 +286,7 @@ impl JournalCursor {
             return Ok(None);
         };
         let cursor = entry_list.cursor_tail(journal_file)?;
-        self.store_array_cursor_value(journal_file, cursor)
+        self.store_array_cursor_value(journal_file, cursor, Direction::Backward)
     }
 
     fn realtime_array_cursor<M: MemoryMap>(
@@ -316,7 +317,7 @@ impl JournalCursor {
         let Some(cursor) = Self::realtime_array_cursor(journal_file, realtime, direction)? else {
             return Ok(None);
         };
-        self.store_array_cursor_value(journal_file, cursor)
+        self.store_array_cursor_value(journal_file, cursor, direction)
     }
 
     fn step_array_cursor<M: MemoryMap>(
@@ -338,7 +339,7 @@ impl JournalCursor {
         let Some(next) = next else {
             return self.array_cursor_end(journal_file, direction);
         };
-        self.store_array_cursor_value(journal_file, next)
+        self.store_array_cursor_value(journal_file, next, direction)
     }
 
     // The array cursor keeps the population it was resolved against; like
@@ -381,7 +382,7 @@ impl JournalCursor {
         else {
             return Ok(None);
         };
-        self.store_array_cursor_value(journal_file, cursor)
+        self.store_array_cursor_value(journal_file, cursor, direction)
     }
 
     fn resolve_array_cursor<M: MemoryMap>(

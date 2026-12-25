@@ -1,5 +1,4 @@
 // Modules - keep some public for advanced usage
-mod array_chain;
 mod chain_guard;
 pub mod cursor;
 mod cursor_direction;

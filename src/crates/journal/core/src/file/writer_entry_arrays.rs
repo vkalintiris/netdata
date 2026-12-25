@@ -1,5 +1,6 @@
 use super::mmap::MmapMut;
 use super::object::*;
+use super::offset_array::require_forward_link;
 use super::writer::{JOURNAL_COMPACT_SIZE_MAX, JournalWriter, OBJECT_ALIGNMENT};
 use crate::error::{JournalError, Result};
 use crate::file::JournalFile;
@@ -202,8 +203,6 @@ impl JournalWriter {
         mut offset: NonZeroU64,
         mut remaining: u64,
     ) -> Result<NonZeroU64> {
-        let head = offset;
-        let mut highest = offset;
         loop {
             let array_guard = journal_file.offset_array_ref(offset)?;
             let capacity = array_guard.capacity() as u64;
@@ -218,14 +217,9 @@ impl JournalWriter {
                 .header
                 .next_offset_array
                 .ok_or(JournalError::InvalidOffsetArrayOffset)?;
+            let size = array_guard.header.object_header.size;
             drop(array_guard);
-            if next <= highest {
-                super::array_chain::reject_array_revisit(head, offset, next, |at| {
-                    Ok(journal_file.offset_array_ref(at)?.header.next_offset_array)
-                })?;
-            } else {
-                highest = next;
-            }
+            require_forward_link(offset, size, next)?;
             offset = next;
         }
     }
@@ -256,8 +250,6 @@ impl JournalWriter {
         tail_offset: NonZeroU64,
         mut entries: u64,
     ) -> Result<u64> {
-        let head = offset;
-        let mut highest = offset;
         while offset != tail_offset {
             let array_guard = journal_file.offset_array_ref(offset)?;
             let capacity = array_guard.capacity() as u64;
@@ -271,14 +263,9 @@ impl JournalWriter {
                 .header
                 .next_offset_array
                 .ok_or(JournalError::InvalidOffsetArrayOffset)?;
+            let size = array_guard.header.object_header.size;
             drop(array_guard);
-            if next <= highest {
-                super::array_chain::reject_array_revisit(head, offset, next, |at| {
-                    Ok(journal_file.offset_array_ref(at)?.header.next_offset_array)
-                })?;
-            } else {
-                highest = next;
-            }
+            require_forward_link(offset, size, next)?;
             offset = next;
         }
         Ok(entries)
@@ -324,8 +311,6 @@ impl JournalWriter {
         let mut current_index = 0u64;
         let tail_offset;
         let tail_capacity;
-        let head = array_offset;
-        let mut highest = array_offset;
 
         loop {
             let array_guard = journal_file.offset_array_ref(array_offset)?;
@@ -348,14 +333,9 @@ impl JournalWriter {
                 return Err(JournalError::InvalidOffsetArrayOffset);
             };
 
+            let size = array_guard.header.object_header.size;
             drop(array_guard);
-            if next_offset <= highest {
-                super::array_chain::reject_array_revisit(head, array_offset, next_offset, |at| {
-                    Ok(journal_file.offset_array_ref(at)?.header.next_offset_array)
-                })?;
-            } else {
-                highest = next_offset;
-            }
+            require_forward_link(array_offset, size, next_offset)?;
             array_offset = next_offset;
         }
 

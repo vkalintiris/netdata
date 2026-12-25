@@ -1,5 +1,3 @@
-use super::array_chain::reject_array_revisit;
-use super::file::validate_offset_alignment;
 use super::mmap::MemoryMap;
 use crate::error::{JournalError, Result};
 use crate::file::JournalFile;
@@ -13,13 +11,20 @@ pub enum Direction {
     Backward,
 }
 
+/// Objects are only appended, so a link must move past the end of its array. systemd requires
+/// the same; a link back makes a cycle, or arrays that share storage.
+pub(super) fn require_forward_link(at: NonZeroU64, size: u64, next: NonZeroU64) -> Result<()> {
+    if next.get() < at.get().saturating_add(size) {
+        return Err(JournalError::InvalidOffsetArrayOffset);
+    }
+    Ok(())
+}
+
 /// A reference to a single array of offsets in the journal file
 #[derive(Clone, Copy)]
 #[cfg_attr(feature = "allocative", derive(allocative::Allocative))]
 pub struct Node {
     offset: NonZeroU64,
-    // Array offsets are aligned; bit zero retains exceptional link ordering.
-    head_and_order: NonZeroU64,
     capacity: NonZeroUsize,
     // Number of items remaining in this array and subsequent arrays
     remaining_items: NonZeroUsize,
@@ -31,17 +36,13 @@ impl Node {
         journal_file: &JournalFile<M>,
         offset: NonZeroU64,
         remaining_items: NonZeroUsize,
-        head: NonZeroU64,
-        unordered: bool,
     ) -> Result<Self> {
-        validate_offset_alignment(head)?;
         let array = journal_file.reader_offset_array_ref(offset)?;
         let capacity =
             NonZeroUsize::new(array.capacity()).ok_or(JournalError::EmptyOffsetArrayNode)?;
 
         Ok(Self {
             offset,
-            head_and_order: NonZeroU64::new(head.get() | u64::from(unordered)).unwrap(),
             capacity,
             remaining_items,
         })
@@ -81,63 +82,117 @@ impl Node {
                 .ok_or(JournalError::ObjectExceedsFileBounds)?;
             (next, array.header.object_header.size)
         };
-        // A forward link must start past this array: one inside it makes two
-        // arrays share storage (systemd requires each link to move forward,
-        // journal-file.c:1061).
-        if next_offset > self.offset && next_offset.get() - self.offset.get() < size {
-            return Err(JournalError::InvalidOffsetArrayOffset);
-        }
-        // Acyclic backward links stay readable, but one whose
-        // target extends over this array shares its storage too.
-        if next_offset < self.offset {
-            let next_size = journal_file
-                .reader_offset_array_ref(next_offset)?
-                .header
-                .object_header
-                .size;
-            if self.offset.get() - next_offset.get() < next_size {
-                return Err(JournalError::InvalidOffsetArrayOffset);
-            }
-        }
+        require_forward_link(self.offset, size, next_offset)?;
         let remaining_items = {
             let n = self.remaining_items.get().saturating_sub(self.len().get());
             NonZeroUsize::new(n).ok_or(JournalError::EmptyOffsetArrayNode)?
         };
-        let head = NonZeroU64::new(self.head_and_order.get() & !1).unwrap();
-        let unordered = self.head_and_order.get() & 1 != 0 || next_offset <= self.offset;
-        if unordered {
-            reject_array_revisit(head, self.offset, next_offset, |at| {
-                Ok(journal_file
-                    .reader_offset_array_ref(at)?
-                    .header
-                    .next_offset_array)
-            })?;
-        }
-        Self::new(journal_file, next_offset, remaining_items, head, unordered).map(Some)
+        Self::new(journal_file, next_offset, remaining_items).map(Some)
     }
 
-    /// Get an item at the specified index
+    /// Like `next()`, but if the reader passes over damage, a damaged array ends the chain.
+    fn next_readable<M: MemoryMap>(&self, journal_file: &JournalFile<M>) -> Result<Option<Self>> {
+        match self.next(journal_file) {
+            Err(err) if journal_file.array_damage.pass.get() && err.is_damaged_array() => {
+                journal_file.array_damage.lost_arrays.set(true);
+                Ok(None)
+            }
+            result => result,
+        }
+    }
+
+    /// Get an item at the specified index. It is `None` if the item is missing and the reader
+    /// passes over damage.
     pub fn get<M: MemoryMap>(
         &self,
         journal_file: &JournalFile<M>,
         index: usize,
     ) -> Result<Option<NonZeroU64>> {
-        self.required_offset(journal_file, index).map(Some)
-    }
-
-    fn required_offset<M: MemoryMap>(
-        &self,
-        journal_file: &JournalFile<M>,
-        index: usize,
-    ) -> Result<NonZeroU64> {
         if index >= self.len().get() {
             return Err(JournalError::InvalidOffsetArrayIndex);
         }
 
         let array = journal_file.reader_offset_array_ref(self.offset)?;
-        array
-            .get(index, self.remaining_items.get())?
-            .ok_or(JournalError::InvalidOffset)
+        let item = array.get(index, self.remaining_items.get())?;
+        if item.is_none() && !journal_file.array_damage.pass.get() {
+            return Err(JournalError::InvalidOffset);
+        }
+        Ok(item)
+    }
+
+    /// The first or last item in a range that is not missing.
+    fn outer_item<M: MemoryMap>(
+        &self,
+        journal_file: &JournalFile<M>,
+        mut range: std::ops::Range<usize>,
+        direction: Direction,
+    ) -> Result<Option<(usize, NonZeroU64)>> {
+        while let Some(index) = match direction {
+            Direction::Forward => range.next(),
+            Direction::Backward => range.next_back(),
+        } {
+            if let Some(offset) = self.get(journal_file, index)? {
+                return Ok(Some((index, offset)));
+            }
+        }
+        Ok(None)
+    }
+
+    fn search<M, F>(
+        &self,
+        journal_file: &JournalFile<M>,
+        predicate: &F,
+        direction: Direction,
+    ) -> Result<NodeSearch>
+    where
+        M: MemoryMap,
+        F: Fn(NonZeroU64) -> Result<bool>,
+    {
+        let end = self.len().get();
+        let mut start = 0;
+        let mut found = None;
+        if direction == Direction::Backward {
+            let Some((first, offset)) =
+                self.outer_item(journal_file, start..end, Direction::Forward)?
+            else {
+                return Ok(NodeSearch::Later(None));
+            };
+            match predicate(offset) {
+                Ok(true) => {}
+                Ok(false) => return Ok(NodeSearch::Earlier),
+                // The items after it can still answer.
+                Err(err) if err.is_damaged_object() => {}
+                Err(err) => return Err(err),
+            }
+            found = Some(first);
+            start = first + 1;
+        }
+        let Some((last, offset)) =
+            self.outer_item(journal_file, start..end, Direction::Backward)?
+        else {
+            return Ok(NodeSearch::Later(found));
+        };
+        let index = match predicate(offset) {
+            Ok(true) => return Ok(NodeSearch::Later(Some(last))),
+            Ok(false) => self.partition_point(journal_file, start, last, predicate)?,
+            // A crash can tear the last entry. That matters only if all the others are before
+            // the wanted position.
+            Err(err) if err.is_damaged_object() => {
+                match self.partition_point(journal_file, start, last, predicate)? {
+                    index if index == last => return Err(err),
+                    index => index,
+                }
+            }
+            Err(err) => return Err(err),
+        };
+        if direction == Direction::Forward {
+            return Ok(NodeSearch::Here(index));
+        }
+        let before = self.outer_item(journal_file, start..index, Direction::Backward)?;
+        Ok(before
+            .map(|(index, _)| index)
+            .or(found)
+            .map_or(NodeSearch::Earlier, NodeSearch::Here))
     }
 
     /// Returns the first index where the predicate returns false, or array length if
@@ -161,63 +216,30 @@ impl Node {
 
         while left != right {
             let mid = left.midpoint(right);
-            let Some(offset) = self.get(journal_file, mid)? else {
-                return Err(JournalError::InvalidOffset);
-            };
-
-            if predicate(offset)? {
-                left = mid + 1;
-            } else {
-                right = mid;
+            // A missing item cannot be compared: the closest one before it decides.
+            match self.outer_item(journal_file, left..mid + 1, Direction::Backward)? {
+                Some((index, offset)) if !predicate(offset)? => right = index,
+                _ => left = mid + 1,
             }
         }
 
         Ok(left)
     }
+}
 
-    /// Find the forward or backward (depending on direction) position that matches the predicate.
-    pub fn directed_partition_point<M, F>(
-        &self,
-        journal_file: &JournalFile<M>,
-        left: usize,
-        right: usize,
-        predicate: F,
-        direction: Direction,
-    ) -> Result<Option<usize>>
-    where
-        M: MemoryMap,
-        F: Fn(NonZeroU64) -> Result<bool>,
-    {
-        let index = self.partition_point(journal_file, left, right, predicate)?;
-
-        Ok(match direction {
-            Direction::Forward => {
-                if index < self.len().get() {
-                    Some(index)
-                } else {
-                    None
-                }
-            }
-            Direction::Backward => {
-                if index > 0 {
-                    Some(index - 1)
-                } else {
-                    None
-                }
-            }
-        })
-    }
+/// Where a search in the order of the arrays has to look for the item.
+enum NodeSearch {
+    Here(usize),
+    /// The last item of an earlier array, if there is one.
+    Earlier,
+    /// This array has no item after the wanted position. Has the last item of this array.
+    Later(Option<usize>),
 }
 
 impl std::fmt::Debug for Node {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Node")
             .field("offset", &format!("0x{:x}", self.offset))
-            .field(
-                "head_offset",
-                &format!("0x{:x}", self.head_and_order.get() & !1),
-            )
-            .field("unordered", &(self.head_and_order.get() & 1 != 0))
             .field("capacity", &self.capacity)
             .field("len", &self.len())
             .field("remaining_items", &self.remaining_items)
@@ -253,13 +275,7 @@ impl List {
 
     /// Get the head array of this chain
     pub fn head<M: MemoryMap>(&self, journal_file: &JournalFile<M>) -> Result<Node> {
-        Node::new(
-            journal_file,
-            self.head_offset,
-            self.total_items,
-            self.head_offset,
-            false,
-        )
+        Node::new(journal_file, self.head_offset, self.total_items)
     }
 
     /// Get the tail array of this list by traversing from head to tail
@@ -279,7 +295,7 @@ impl List {
 
         loop {
             nodes.push(current);
-            let Some(next) = current.next(journal_file)? else {
+            let Some(next) = current.next_readable(journal_file)? else {
                 break;
             };
             current = next;
@@ -298,43 +314,12 @@ impl List {
         Cursor::at_tail(journal_file, self)
     }
 
-    /// Finds the first/last array item position where the predicate function becomes false
-    /// in a chain of offset arrays.
+    /// Finds the first item for which the predicate is false (forward), or the last item for
+    /// which it is true (backward).
     ///
-    /// # Parameters
-    /// * `predicate` - Function that takes an array item value and returns true if the search should continue.
-    /// * `direction` - Direction of the search (Forward or Backward)
-    fn cursor_at_node_index(self, node: &Node, index: usize) -> Cursor {
-        Cursor::at_cached_position(self, *node, index, None, None)
-    }
-
-    fn node_partition_cursor<M, F>(
-        self,
-        journal_file: &JournalFile<M>,
-        node: &Node,
-        predicate: &F,
-        direction: Direction,
-    ) -> Result<Option<(Cursor, usize)>>
-    where
-        M: MemoryMap,
-        F: Fn(NonZeroU64) -> Result<bool>,
-    {
-        let left = 0;
-        let right = node.len().get();
-        let Some(index) =
-            node.directed_partition_point(journal_file, left, right, predicate, direction)?
-        else {
-            return Ok(None);
-        };
-
-        let cursor = self.cursor_at_node_index(node, index);
-        Ok(Some((cursor, index)))
-    }
-
-    fn backward_search_must_continue(node: &Node, index: usize) -> bool {
-        index == node.len().get() - 1 && node.has_next()
-    }
-
+    /// Like `generic_array_bisect()` of libsystemd, it tests the ends of each array before it
+    /// searches inside. If the entries are not in the order of the predicate (a clock moved
+    /// back), a search in every array could stop too early and hide the newest entries.
     pub fn directed_partition_point<M, F>(
         self,
         journal_file: &JournalFile<M>,
@@ -345,40 +330,29 @@ impl List {
         M: MemoryMap,
         F: Fn(NonZeroU64) -> Result<bool>,
     {
-        let mut last_cursor: Option<Cursor> = None;
+        let mut before = None;
         let mut node = self.head(journal_file)?;
 
         loop {
-            if let Some((cursor, index)) =
-                self.node_partition_cursor(journal_file, &node, &predicate, direction)?
-            {
-                match direction {
-                    Direction::Forward => {
-                        return Ok(Some(cursor));
-                    }
-                    Direction::Backward => {
-                        last_cursor = Some(cursor);
-                        if !Self::backward_search_must_continue(&node, index) {
-                            return Ok(last_cursor);
-                        }
+            match node.search(journal_file, &predicate, direction)? {
+                NodeSearch::Here(index) => {
+                    before = Some((node, index));
+                    break;
+                }
+                NodeSearch::Earlier => break,
+                NodeSearch::Later(last) => {
+                    if direction == Direction::Backward {
+                        before = last.map(|index| (node, index)).or(before);
                     }
                 }
-            } else if direction == Direction::Backward {
-                return Ok(last_cursor);
             }
-
-            if let Some(nd) = node.next(journal_file)? {
-                node = nd;
-            } else {
-                break;
+            match node.next_readable(journal_file)? {
+                Some(next) => node = next,
+                None => break,
             }
         }
 
-        if direction == Direction::Backward {
-            return Ok(last_cursor);
-        }
-
-        Ok(None)
+        Ok(before.map(|(node, index)| Cursor::at_cached_position(self, node, index, None, None)))
     }
 
     /// Collect all offsets in the entire list into the given vector
@@ -496,13 +470,7 @@ impl Cursor {
         debug_assert!(offset_array_list.total_items >= remaining_items);
 
         // Verify the array exists
-        let array = Node::new(
-            journal_file,
-            array_offset,
-            remaining_items,
-            offset_array_list.head_offset,
-            array_offset != offset_array_list.head_offset,
-        )?;
+        let array = Node::new(journal_file, array_offset, remaining_items)?;
 
         // Verify the index is valid
         if array_index >= array.len().get() {
@@ -542,13 +510,7 @@ impl Cursor {
         if let Some(node) = self.node {
             return Ok(node);
         }
-        Node::new(
-            journal_file,
-            self.array_offset,
-            self.remaining_items,
-            self.list.head_offset,
-            self.array_offset != self.list.head_offset,
-        )
+        Node::new(journal_file, self.array_offset, self.remaining_items)
     }
 
     pub fn value<M: MemoryMap>(&self, journal_file: &JournalFile<M>) -> Result<Option<NonZeroU64>> {
@@ -558,19 +520,33 @@ impl Cursor {
         self.node(journal_file)?.get(journal_file, self.array_index)
     }
 
+    /// Reads the item at the cursor. If the item is missing and the reader passes over damage,
+    /// the cursor moves to the next one in the direction; `None` is the end of the list.
     pub(crate) fn materialize_value<M: MemoryMap>(
         mut self,
         journal_file: &JournalFile<M>,
+        direction: Direction,
     ) -> Result<Option<(Self, NonZeroU64)>> {
-        if let Some(value) = self.cached_value {
-            return Ok(Some((self, value)));
-        }
+        loop {
+            if let Some(value) = self.cached_value {
+                return Ok(Some((self, value)));
+            }
 
-        let node = self.node(journal_file)?;
-        let value = node.required_offset(journal_file, self.array_index)?;
-        self.node = Some(node);
-        self.cached_value = Some(value);
-        Ok(Some((self, value)))
+            let node = self.node(journal_file)?;
+            self.node = Some(node);
+            self.cached_value = node.get(journal_file, self.array_index)?;
+            if self.cached_value.is_none() {
+                let missing = &journal_file.array_damage.missing_items;
+                missing.set(missing.get().saturating_add(1));
+                let Some(next) = (match direction {
+                    Direction::Forward => self.next(journal_file)?,
+                    Direction::Backward => self.previous(journal_file)?,
+                }) else {
+                    return Ok(None);
+                };
+                self = next;
+            }
+        }
     }
 
     fn node_chain_position<M: MemoryMap>(
@@ -629,13 +605,16 @@ impl Cursor {
             if let (Some(chain), Some(index)) = (&self.node_chain, self.node_index) {
                 let next_index = index + 1;
                 let Some(next_array) = chain.get(next_index).copied() else {
+                    if journal_file.array_damage.lost_arrays.get() {
+                        return Ok(None);
+                    }
                     return Err(JournalError::InvalidOffsetArrayOffset);
                 };
                 (next_array, Some(next_index), Some(Arc::clone(chain)))
             } else {
-                let next_array = array_node
-                    .next(journal_file)?
-                    .ok_or(JournalError::InvalidOffsetArrayOffset)?;
+                let Some(next_array) = array_node.next_readable(journal_file)? else {
+                    return Ok(None);
+                };
                 (next_array, None, None)
             };
 
@@ -1005,15 +984,17 @@ impl InlinedCursor {
                 index
             };
             let selected = Cursor::at_cached_position(list, node, slot, None, None);
-            let (selected, value) = selected
-                .materialize_value(file)?
-                .ok_or(JournalError::InvalidOffset)?;
+            let selected = selected.materialize_value(file, direction)?;
+            let Some((selected, value)) = selected else {
+                // Only missing items are left in this direction.
+                return Ok((direction == Direction::Backward).then_some(self.inlined_offset));
+            };
             self.cursor = Some(selected);
             self.at_inlined_offset = false;
-            if index < length {
+            if index < length || value >= needle && direction == Direction::Forward {
                 return Ok(Some(value));
             }
-            let Some(next) = node.next(file)? else {
+            let Some(next) = node.next_readable(file)? else {
                 return Ok((direction == Direction::Backward).then_some(value));
             };
             node = next;
@@ -1025,27 +1006,21 @@ impl InlinedCursor {
         journal_file: &JournalFile<M>,
         offset: NonZeroU64,
     ) -> Result<Option<NonZeroU64>> {
-        let Some(current_offset) = self.value(journal_file)? else {
+        if self.is_empty() {
             return Ok(None);
-        };
-
-        if current_offset >= offset {
-            return Ok(Some(current_offset));
         }
-
-        while let Some(ic) = self.next(journal_file)? {
-            *self = ic;
-
-            let Some(current_offset) = self.value(journal_file)? else {
-                break;
-            };
-
-            if current_offset >= offset {
-                return Ok(Some(current_offset));
+        loop {
+            // There is no value if the item is missing: go on with the next one.
+            if let Some(current_offset) = self.value(journal_file)? {
+                if current_offset >= offset {
+                    return Ok(Some(current_offset));
+                }
             }
+            let Some(ic) = self.next(journal_file)? else {
+                return Ok(None);
+            };
+            *self = ic;
         }
-
-        Ok(None)
     }
 
     pub fn previous_until<M: MemoryMap>(
@@ -1053,27 +1028,21 @@ impl InlinedCursor {
         journal_file: &JournalFile<M>,
         offset: NonZeroU64,
     ) -> Result<Option<NonZeroU64>> {
-        let Some(current_offset) = self.value(journal_file)? else {
+        if self.is_empty() {
             return Ok(None);
-        };
-
-        if current_offset <= offset {
-            return Ok(Some(current_offset));
         }
-
-        while let Some(ic) = self.previous(journal_file)? {
-            *self = ic;
-
-            let Some(current_offset) = self.value(journal_file)? else {
-                break;
-            };
-
-            if current_offset <= offset {
-                return Ok(Some(current_offset));
+        loop {
+            // There is no value if the item is missing: go on with the next one.
+            if let Some(current_offset) = self.value(journal_file)? {
+                if current_offset <= offset {
+                    return Ok(Some(current_offset));
+                }
             }
+            let Some(ic) = self.previous(journal_file)? else {
+                return Ok(None);
+            };
+            *self = ic;
         }
-
-        Ok(None)
     }
 
     pub fn directed_partition_point<M, F>(

@@ -443,6 +443,17 @@ pub struct JournalFile<M: MemoryMap> {
     pub(super) recovery: super::reader_recovery::ReaderRecoveryCell,
     pub(super) recovery_changed: std::cell::Cell<bool>,
     pub(super) filter_recovery_seen: std::cell::Cell<bool>,
+    pub(super) array_damage: ArrayDamage,
+}
+
+/// What a reader does with damaged entry arrays, and what it could not read because of them.
+#[derive(Default)]
+pub(super) struct ArrayDamage {
+    /// Pass over the damage, as libsystemd does, instead of returning an error.
+    pub(super) pass: std::cell::Cell<bool>,
+    pub(super) missing_items: std::cell::Cell<u64>,
+    /// The entries after a damaged array cannot be found.
+    pub(super) lost_arrays: std::cell::Cell<bool>,
 }
 
 pub(super) fn map_hash_table<M: MemoryMap>(
@@ -683,6 +694,7 @@ impl<M: MemoryMap> JournalFile<M> {
             recovery: Default::default(),
             recovery_changed: std::cell::Cell::new(false),
             filter_recovery_seen: std::cell::Cell::new(false),
+            array_damage: ArrayDamage::default(),
             file,
             header_map,
             sanitized_header,
@@ -921,6 +933,28 @@ impl<M: MemoryMap> JournalFile<M> {
 
     pub fn tag_ref(&self, offset: NonZeroU64) -> Result<ValueGuard<'_, TagObject<&[u8]>>> {
         self.journal_object_ref(offset)
+    }
+
+    #[doc(hidden)]
+    pub fn pass_array_damage(&self, pass: bool) {
+        self.array_damage.pass.set(pass);
+    }
+
+    #[doc(hidden)]
+    pub fn passes_array_damage(&self) -> bool {
+        self.array_damage.pass.get()
+    }
+
+    /// The number of missing items that readers passed over since the last call.
+    #[doc(hidden)]
+    pub fn take_missing_array_items(&self) -> u64 {
+        self.array_damage.missing_items.take()
+    }
+
+    /// Whether a damaged entry array hides the entries after it.
+    #[doc(hidden)]
+    pub fn has_lost_entries(&self) -> bool {
+        self.array_damage.lost_arrays.get() || self.recovery_status().incomplete()
     }
 
     pub fn find_field_offset(&self, hash: u64, payload: &[u8]) -> Result<Option<NonZeroU64>> {
