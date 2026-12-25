@@ -6,7 +6,7 @@
 //!
 //! Rendering:
 //! - pluginsd wire: the `<status>` word of
-//!   `CONFIG <id> CREATE <status> <type> <path> <source_type> <source>
+//!   `CONFIG <id> create <status> <type> <path> <source_type> <source>
 //!   <cmds> <view_access> <edit_access>`, printed lowercase via `Display` by
 //!   the netdata-plugin-protocol encoder and parsed by pluginsd_config
 //!   (src/plugins.d/pluginsd_dyncfg.c) through `dyncfg_status2id`. The same

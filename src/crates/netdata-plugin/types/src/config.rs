@@ -12,18 +12,13 @@ use crate::{DynCfgCmds, DynCfgSourceType, DynCfgStatus, DynCfgType, HttpAccess};
 
 /// A dyncfg configuration entry a plugin registers with the agent: the payload
 /// of the pluginsd `CONFIG` line, encoded by `Message::ConfigDeclaration`
-/// (netdata-plugin-protocol) as `CONFIG <id> CREATE <status> <type> <path>
+/// (netdata-plugin-protocol) as `CONFIG <id> create <status> <type> <path>
 /// <source_type> <source> <cmds> <view_access> <edit_access>` and parsed by
 /// `pluginsd_config()` (src/plugins.d/pluginsd_dyncfg.c). On the wire,
 /// `status`, `type` and `source_type` print their lowercase vocabulary names,
 /// `cmds` prints pipe-separated (`get | schema`) and the access masks print as
 /// `0x…` hex; `id`, `path` and `source` are quoted with `quote_if_needed`
 /// (single quotes, embedded `'` escaped as `\'`).
-///
-/// Note: the codec sends the action word uppercase (`CREATE`) while the agent
-/// compares it case-sensitively against `create`, so a declaration sent through
-/// `MessageWriter` is logged as an unknown action instead of registered — see
-/// the `Message::ConfigDeclaration` comment in the protocol crate.
 ///
 /// Two agent-side normalizations apply at registration (`dyncfg_add_low_level`,
 /// src/daemon/dyncfg/dyncfg.c): an empty access mask means the agent's default
