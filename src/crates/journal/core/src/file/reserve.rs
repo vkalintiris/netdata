@@ -226,6 +226,32 @@ pub(super) fn release_file_space(file: &File, from: u64, to: u64) {
     let _ = (file, from, to);
 }
 
+/// Returns the storage of the zeros at the end of a file that takes no more entries. A crash can
+/// leave data after the last object that the header counts, so only the bytes themselves tell
+/// what is unused. The contents do not change.
+pub fn release_trailing_zeros(file: &File) -> io::Result<()> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let size = file.metadata()?.len();
+        let mut buffer = vec![0; RESERVATION_CHUNK];
+        let mut end = size;
+        while end > 0 {
+            let start = end.saturating_sub(RESERVATION_CHUNK as u64);
+            let chunk = &mut buffer[..(end - start) as usize];
+            file.read_exact_at(chunk, start)?;
+            if let Some(last) = chunk.iter().rposition(|byte| *byte != 0) {
+                end = start + last as u64 + 1;
+                break;
+            }
+            end = start;
+        }
+        release_file_space(file, end.next_multiple_of(4096), size);
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let _ = file;
+    Ok(())
+}
+
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
     use super::*;
@@ -300,5 +326,21 @@ mod tests {
         release_file_space(&file, MIB, 4 * MIB);
         assert!(allocated(&file) < 2 * MIB, "{}", allocated(&file));
         assert_data(&file, data, 4 * MIB);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_the_zeros_at_the_end_are_released() {
+        let last = MIB + 4096 * 3 + 17;
+        let data: &[(u64, &[u8])] = &[(0, b"head"), (last, b"x")];
+        let file = file_with(data, last + 1);
+        reserve_file_space(&file, 0, 4 * MIB).unwrap();
+        release_trailing_zeros(&file).unwrap();
+        assert!(allocated(&file) < 2 * MIB, "{}", allocated(&file));
+        assert_data(&file, data, 4 * MIB);
+
+        let empty = file_with(&[], 2 * MIB);
+        release_trailing_zeros(&empty).unwrap();
+        assert_data(&empty, &[], 2 * MIB);
     }
 }

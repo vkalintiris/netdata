@@ -117,9 +117,11 @@ fn tail_state_from_raw_header(file: &repository::File) -> Option<TailState> {
     })
 }
 
-pub(super) fn is_online_with_entries(file: &repository::File) -> bool {
+/// The number of entries of a file that is not closed.
+pub(super) fn online_entries(file: &repository::File) -> Option<u64> {
     tail_state_from_raw_header(file)
-        .is_some_and(|tail| tail.state == JournalState::Online as u8 && tail.n_entries != 0)
+        .filter(|tail| tail.state == JournalState::Online as u8)
+        .map(|tail| tail.n_entries)
 }
 
 /// Reads a chain file's tail state from its parsed header, or from the raw
@@ -236,7 +238,12 @@ impl OwnedChain {
     /// header that the checks of a full open refuse, but the committed entries are still good.
     pub(super) fn mark_file_archived(&self, file: &repository::File, sync: bool) -> Result<()> {
         const STATE_OFFSET: u64 = 16;
-        let mut handle = std::fs::OpenOptions::new().write(true).open(file.path())?;
+        let mut handle = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(file.path())?;
+        // Retention does not count the space that the writer took ahead.
+        journal_core::file::release_trailing_zeros(&handle)?;
         handle.seek(SeekFrom::Start(STATE_OFFSET))?;
         handle.write_all(&[JournalState::Archived as u8])?;
         if sync {

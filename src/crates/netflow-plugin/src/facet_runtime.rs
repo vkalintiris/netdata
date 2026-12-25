@@ -523,8 +523,21 @@ impl FacetRuntime {
             return self.observe_finished_file(archived_path, None);
         }
         // An earlier process left the file open. An index made before that process ended can
-        // miss its last flows, so forget what is known about the file and scan it again.
-        self.observe_deleted_paths(&[archived_path.to_path_buf()])
+        // miss its last flows, so scan the file again. The values it has are still true. The
+        // stored state must know this too: this process can end before the scan.
+        let persist_snapshot = {
+            let mut state = self
+                .state
+                .lock()
+                .map_err(|_| anyhow::anyhow!("facet runtime lock poisoned"))?;
+            if !state.indexed_archived_paths.remove(path.as_ref()) {
+                return Ok(());
+            }
+            mark_topology_changed(&mut state);
+            mark_dirty(&mut state);
+            self.prepare_persist_snapshot_locked(&mut state)?
+        };
+        self.persist_snapshot(persist_snapshot)
     }
 
     fn observe_finished_file(

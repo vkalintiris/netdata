@@ -206,32 +206,38 @@ pub(super) enum UnsupportedActive {
     Archive { sync_on_archive: bool },
 }
 
+fn remove_if_present(file: &repository::File) -> Result<()> {
+    match std::fs::remove_file(file.path()) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err.into()),
+        _ => Ok(()),
+    }
+}
+
 pub(super) fn open_existing_active_file(
     chain: &mut OwnedChain,
     repository_file: repository::File,
     boot_id: uuid::Uuid,
     unsupported: UnsupportedActive,
 ) -> Result<Option<ActiveFile>> {
-    let opened = if chain::is_online_with_entries(&repository_file) {
-        // A crash left it open: see `close_crashed_files()`.
-        Err(JournalError::UnsupportedJournalFile.into())
-    } else {
-        ActiveFile::open(repository_file.clone(), boot_id)
+    // A crash left an online file open: see `close_crashed_files()`.
+    let (opened, is_empty) = match chain::online_entries(&repository_file) {
+        Some(0) => (Ok(None), true),
+        Some(_) => (Err(JournalError::UnsupportedJournalFile.into()), false),
+        None => match ActiveFile::open(repository_file.clone(), boot_id) {
+            Ok(opened) => {
+                let is_empty = opened.journal_file.journal_header_ref().n_entries == 0;
+                (Ok(Some(opened)), is_empty)
+            }
+            Err(err) => (Err(err), false),
+        },
     };
     match opened {
-        Ok(opened) => {
-            if opened.journal_file.journal_header_ref().n_entries == 0 {
-                match std::fs::remove_file(repository_file.path()) {
-                    Ok(()) => {}
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(err) => return Err(err.into()),
-                }
-                chain.remove_tracked_file(&repository_file);
-                Ok(None)
-            } else {
-                Ok(Some(opened))
-            }
+        Ok(_) if is_empty => {
+            remove_if_present(&repository_file)?;
+            chain.remove_tracked_file(&repository_file);
+            Ok(None)
         }
+        Ok(opened) => Ok(opened),
         Err(err) if replaceable_active_open_error(&err) => {
             match unsupported {
                 UnsupportedActive::Dispose => {
@@ -258,36 +264,65 @@ pub(super) fn initial_sequence_identity(
     Ok((boot_id, seqnum_id, current_seqnum))
 }
 
-/// Closes the chain files that a crash left online, and returns those it kept.
+/// Closes the chain files that a crash left online.
 ///
 /// Like journald, the writer never appends to such a file: the crash can have interrupted an
 /// entry. Its header can then be out of step with its objects, and an append could overwrite
 /// objects that the interrupted entry already linked. Readers stop at the committed entries.
-fn close_crashed_files(chain: &mut OwnedChain, sync: bool) -> Result<Vec<repository::File>> {
-    let mut closed = Vec::new();
+///
+/// A file that cannot be closed stays as it is for the next start.
+fn close_crashed_files(
+    chain: &mut OwnedChain,
+    sync: bool,
+    observer: Option<&dyn LogLifecycleObserver>,
+) -> Result<()> {
     for (file, entries) in chain.online_chain_files()? {
-        if entries == 0 {
-            match std::fs::remove_file(file.path()) {
-                Ok(()) => {}
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                Err(err) => return Err(err.into()),
-            }
-            chain.remove_tracked_file(&file);
-            continue;
-        }
-        match JournalFile::<journal_core::file::Mmap>::open(&file, 4096) {
-            Ok(_) => {
-                chain.mark_file_archived(&file, sync)?;
-                closed.push(file);
-            }
-            Err(JournalError::Io(err)) if err.kind() != std::io::ErrorKind::UnexpectedEof => {
-                return Err(JournalError::Io(err).into());
-            }
-            // Nothing can read it, so keep it out of the way of readers.
-            Err(_) => chain.dispose_replaceable_active_file(&file)?,
+        if let Err(err) = close_crashed_file(chain, &file, entries, sync, observer) {
+            tracing::warn!(
+                "cannot close {}, which an earlier process left open: {err}",
+                file.path()
+            );
         }
     }
-    Ok(closed)
+    Ok(())
+}
+
+fn close_crashed_file(
+    chain: &mut OwnedChain,
+    file: &repository::File,
+    entries: u64,
+    sync: bool,
+    observer: Option<&dyn LogLifecycleObserver>,
+) -> Result<()> {
+    let notify = |event| {
+        if let Some(observer) = observer {
+            observer.on_event(&event);
+        }
+    };
+    if entries == 0 {
+        remove_if_present(file)?;
+        chain.remove_tracked_file(file);
+        notify(LogLifecycleEvent::RetainedDeleted {
+            files: vec![file.clone()],
+        });
+        return Ok(());
+    }
+    match JournalFile::<journal_core::file::Mmap>::open(file, 4096) {
+        Ok(_) => {
+            // First the event. If this process ends before the file is closed, the next one
+            // finds it open again and repeats the event.
+            notify(LogLifecycleEvent::Archived {
+                archived: file.clone(),
+                reason: LogLifecycleReason::Recovery,
+            });
+            chain.mark_file_archived(file, sync)
+        }
+        Err(JournalError::Io(err)) if err.kind() != std::io::ErrorKind::UnexpectedEof => {
+            Err(JournalError::Io(err).into())
+        }
+        // Nothing can read it, so keep it out of the way of readers.
+        Err(_) => chain.dispose_replaceable_active_file(file),
+    }
 }
 
 pub(super) fn open_existing_active_for_config(
@@ -338,7 +373,6 @@ pub(super) fn initial_log_clock(chain: &OwnedChain, config: &Config) -> Result<R
 }
 
 pub(super) struct StartupActiveFile {
-    pub(super) crashed_files: Vec<repository::File>,
     pub(super) active_file: Option<ActiveFile>,
     pub(super) boot_id: uuid::Uuid,
     pub(super) seqnum_id: uuid::Uuid,
@@ -346,7 +380,6 @@ pub(super) struct StartupActiveFile {
 }
 
 pub(super) struct StartupState {
-    pub(super) crashed_files: Vec<repository::File>,
     pub(super) chain: OwnedChain,
     pub(super) config: Config,
     pub(super) active_file: Option<ActiveFile>,
@@ -372,9 +405,10 @@ pub(super) fn create_startup_chain(path: &Path, config: &Config) -> Result<Owned
 pub(super) fn open_startup_active_file(
     chain: &mut OwnedChain,
     config: &Config,
+    observer: Option<&dyn LogLifecycleObserver>,
 ) -> Result<StartupActiveFile> {
     let (boot_id, mut seqnum_id, mut current_seqnum) = initial_sequence_identity(chain, config)?;
-    let crashed_files = close_crashed_files(chain, config.sync_on_archive)?;
+    close_crashed_files(chain, config.sync_on_archive, observer)?;
     let active_file = open_existing_active_for_config(chain, config, boot_id)?;
     if let Some(active_file) = &active_file {
         let header = active_file.journal_file.journal_header_ref();
@@ -383,7 +417,6 @@ pub(super) fn open_startup_active_file(
     }
 
     Ok(StartupActiveFile {
-        crashed_files,
         active_file,
         boot_id,
         seqnum_id,
@@ -391,7 +424,11 @@ pub(super) fn open_startup_active_file(
     })
 }
 
-pub(super) fn build_startup_state(path: &Path, config: Config) -> Result<StartupState> {
+pub(super) fn build_startup_state(
+    path: &Path,
+    config: Config,
+    observer: Option<&dyn LogLifecycleObserver>,
+) -> Result<StartupState> {
     let config = normalize_config(config)?;
     if config.root_retention {
         match std::fs::symlink_metadata(path) {
@@ -402,14 +439,13 @@ pub(super) fn build_startup_state(path: &Path, config: Config) -> Result<Startup
         }
     }
     let mut chain = create_startup_chain(path, &config)?;
-    let startup_active = open_startup_active_file(&mut chain, &config)?;
+    let startup_active = open_startup_active_file(&mut chain, &config, observer)?;
     let rotation_state =
         rotation_state_for_active(&config.rotation_policy, startup_active.active_file.as_ref());
     let last_boot_clock = chain.tail_boot_clock(config.strict_systemd_naming)?;
     let clock = initial_log_clock(&chain, &config)?;
 
     Ok(StartupState {
-        crashed_files: startup_active.crashed_files,
         chain,
         config,
         active_file: startup_active.active_file,

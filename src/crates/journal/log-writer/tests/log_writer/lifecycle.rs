@@ -220,3 +220,82 @@ fn two_writers_of_one_directory_do_not_write_to_one_file() {
         verify_journalctl_file(&path);
     }
 }
+
+#[test]
+fn startup_reports_a_crashed_file_before_it_closes_it() {
+    struct StateObserver(Mutex<Vec<u8>>);
+    impl LogLifecycleObserver for StateObserver {
+        fn on_event(&self, event: &LogLifecycleEvent) {
+            if let LogLifecycleEvent::Archived { archived, .. } = event {
+                let state = fs::read(archived.path()).unwrap()[16];
+                self.0.lock().unwrap().push(state);
+            }
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = Log::new(dir.path(), test_config()).unwrap();
+    write_test_entry(&mut log, &[b"MESSAGE=before"]).unwrap();
+    let crashed = log.active_path().unwrap().to_path_buf();
+    std::mem::forget(log);
+    let observer = Arc::new(StateObserver(Mutex::default()));
+    Log::new_with_lifecycle_observer(dir.path(), test_config(), observer.clone()).unwrap();
+    assert_eq!(*observer.0.lock().unwrap(), [JournalState::Online as u8]);
+    assert_eq!(
+        fs::read(&crashed).unwrap()[16],
+        JournalState::Archived as u8
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_crashed_file_gives_back_the_space_it_took_ahead() {
+    use std::os::unix::fs::MetadataExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = Log::new(dir.path(), test_config()).unwrap();
+    write_test_entry(&mut log, &[b"MESSAGE=before"]).unwrap();
+    let crashed = log.active_path().unwrap().to_path_buf();
+    std::mem::forget(log);
+    let used = || fs::metadata(&crashed).unwrap().blocks() * 512;
+    let before = (used(), fs::read(&crashed).unwrap());
+    Log::new(dir.path(), test_config()).unwrap();
+    let mut closed = fs::read(&crashed).unwrap();
+    closed[16] = JournalState::Online as u8;
+    assert!(closed == before.1, "only the state changes");
+    assert!(used() + (1 << 20) < before.0, "{} {}", used(), before.0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_crashed_file_that_cannot_be_closed_does_not_stop_the_writer() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = Log::new(dir.path(), test_config()).unwrap();
+    write_test_entry(&mut log, &[b"MESSAGE=before"]).unwrap();
+    let crashed = log.active_path().unwrap().to_path_buf();
+    std::mem::forget(log);
+    fs::set_permissions(&crashed, fs::Permissions::from_mode(0o400)).unwrap();
+    let mut log = Log::new(dir.path(), test_config()).unwrap();
+    write_test_entry(&mut log, &[b"MESSAGE=after"]).unwrap();
+    assert_ne!(log.active_path().unwrap(), crashed);
+}
+
+#[test]
+fn a_kill_inside_the_first_entry_does_not_stop_a_writer_with_strict_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = || {
+        test_config()
+            .with_strict_systemd_naming(true)
+            .with_open_mode(LogOpenMode::Eager)
+    };
+    let log = Log::new(dir.path(), config()).unwrap();
+    let active = log.active_path().unwrap().to_path_buf();
+    std::mem::forget(log);
+    let mut bytes = fs::read(&active).unwrap();
+    assert_eq!(bytes[152..160], [0; 8], "no entries");
+    bytes[208] = 200; // n_data, counted before n_objects
+    fs::write(&active, bytes).unwrap();
+    let mut log = Log::new(dir.path(), config()).unwrap();
+    write_test_entry(&mut log, &[b"MESSAGE=after"]).unwrap();
+}

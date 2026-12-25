@@ -26,6 +26,8 @@ pub mod reader;
 mod reader_recovery;
 mod reserve;
 pub use reader_recovery::{RecoveryReason, RecoveryStatus};
+#[doc(hidden)]
+pub use reserve::release_trailing_zeros;
 mod row_view;
 pub mod sigbus;
 mod value_guard;

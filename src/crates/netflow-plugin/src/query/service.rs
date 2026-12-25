@@ -626,8 +626,19 @@ mod tests {
         }
     }
 
+    fn offline_inventory(tier: &Path) -> Vec<FileInfo> {
+        journal_registry::repository::file::scan_journal_files(tier.to_str().unwrap())
+            .unwrap()
+            .into_iter()
+            .map(|file| FileInfo {
+                file,
+                time_range: TimeRange::Unknown,
+            })
+            .collect()
+    }
+
     #[tokio::test]
-    async fn startup_reconcile_recovers_cached_archived_journal_reopened_as_active() {
+    async fn startup_reconcile_recovers_cached_archived_journal_that_a_crash_left_open() {
         use crate::facet_runtime::FacetRuntime;
         use journal_log_writer::{
             Compression, Config, EntryTimestamps, Log, RetentionPolicy, RotationPolicy,
@@ -722,6 +733,11 @@ mod tests {
         )
         .expect("reopen writer");
         assert!(reopened.active_file().is_none());
+        // This process can end before it scans the file. The next one finds the file closed.
+        let plan = FacetRuntime::new(tmp.path())
+            .build_reconcile_plan(&offline_inventory(&tmp.path().join("raw")));
+        assert_eq!(plan.archived_files_to_scan.len(), 1);
+        assert!(!plan.rebuild_archived, "the other files stay indexed");
         let startup = facet_test_service(tmp.path(), runtime);
         startup
             .initialize_facets_before_ingest()
