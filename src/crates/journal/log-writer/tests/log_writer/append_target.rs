@@ -6,14 +6,20 @@ fn patch(path: &Path, offset: u64, value: &[u8]) {
     file.write_all(value).unwrap();
 }
 
-fn read_u32(path: &Path, offset: usize) -> u32 {
-    let bytes = fs::read(path).unwrap();
-    u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
+fn read<const N: usize>(path: &Path, offset: u64) -> [u8; N] {
+    let mut file = fs::File::open(path).unwrap();
+    file.seek(SeekFrom::Start(offset)).unwrap();
+    let mut bytes = [0; N];
+    file.read_exact(&mut bytes).unwrap();
+    bytes
 }
 
-fn read_u64(path: &Path, offset: usize) -> u64 {
-    let bytes = fs::read(path).unwrap();
-    u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap())
+fn read_u32(path: &Path, offset: u64) -> u32 {
+    u32::from_le_bytes(read(path, offset))
+}
+
+fn read_u64(path: &Path, offset: u64) -> u64 {
+    u64::from_le_bytes(read(path, offset))
 }
 
 const LIMIT: u64 = 1 << 55;
@@ -103,7 +109,7 @@ fn log_sets_aside_active_file_it_cannot_extend() {
                 "{name}, strict={strict}"
             );
             if kept {
-                assert_eq!(fs::read(&path).unwrap()[16], JournalState::Archived as u8);
+                assert_eq!(read::<1>(&path, 16)[0], JournalState::Archived as u8);
             }
             // An out-of-range tail is not a clock floor for the new file. A fresh
             // Rust chain floors realtime at the current time.
