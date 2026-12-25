@@ -36,7 +36,8 @@ One JSON object per line; lines that start with `#` are comments. The first line
 | `labels` | `labels`: the new labels of the host |
 | `obsolete` | `chart` |
 | `silence` | `query`: as for `/api/v1/manage/health` |
-| `suspend` | `seconds` that the machine sleeps |
+| `suspend` | `seconds` that the machine sleeps; a negative number sets the clock back |
+| `file` | `name`, `text`: writes an alert file, for the next `reload` |
 | `reload` | reads the alert files again |
 
 ## Trace
@@ -47,6 +48,7 @@ Charts and alert states are written only when they change.
 | `r` | What it is |
 |---|---|
 | `config`, `rejected` | a rule as read from a file: the text that its hash is computed from; a rule that is not used |
+| `settings` | what netdata.conf says about health |
 | `host`, `rules`, `rule`, `chart`, `setvar`, `silence` | the setup, in the order that the engine uses |
 | `data` | a chart before a pass: times, and per dimension the stored value, the raw value, its time |
 | `pass`, `sleep` | the engine runs; the time of its next run |

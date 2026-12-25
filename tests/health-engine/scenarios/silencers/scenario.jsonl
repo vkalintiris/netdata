@@ -1,0 +1,41 @@
+# each selector on its own, then a list with a pattern, then two selectors that both have to match
+{"do":"start","labels":{"_os":"linux"}}
+{"do":"chart","id":"test.a","context":"test.first","dims":[{"id":"value"}]}
+{"do":"chart","id":"test.b","name":"bee","context":"test.second","dims":[{"id":"value"}]}
+{"do": "run", "n": 12, "set": {"test.a": {"value": 0}, "test.b": {"value": 0}}}
+{"do": "silence", "query": "cmd=SILENCE&chart=test.a"}
+{"do": "run", "n": 10, "set": {"test.a": {"value": 9}, "test.b": {"value": 9}}}
+{"do": "run", "n": 10, "set": {"test.a": {"value": 0}, "test.b": {"value": 0}}}
+{"do": "silence", "query": "cmd=RESET"}
+{"do": "silence", "query": "cmd=SILENCE&chart=test.bee"}
+{"do": "run", "n": 10, "set": {"test.a": {"value": 9}, "test.b": {"value": 9}}}
+{"do": "run", "n": 10, "set": {"test.a": {"value": 0}, "test.b": {"value": 0}}}
+{"do": "silence", "query": "cmd=RESET"}
+{"do": "silence", "query": "cmd=SILENCE&context=test.second"}
+{"do": "run", "n": 10, "set": {"test.a": {"value": 9}, "test.b": {"value": 9}}}
+{"do": "run", "n": 10, "set": {"test.a": {"value": 0}, "test.b": {"value": 0}}}
+{"do": "silence", "query": "cmd=RESET"}
+{"do": "silence", "query": "cmd=SILENCE&hosts=unit*"}
+{"do": "run", "n": 10, "set": {"test.a": {"value": 9}, "test.b": {"value": 9}}}
+{"do": "run", "n": 10, "set": {"test.a": {"value": 0}, "test.b": {"value": 0}}}
+{"do": "silence", "query": "cmd=RESET"}
+{"do": "silence", "query": "cmd=SILENCE&hosts=other"}
+{"do": "run", "n": 10, "set": {"test.a": {"value": 9}, "test.b": {"value": 9}}}
+{"do": "run", "n": 10, "set": {"test.a": {"value": 0}, "test.b": {"value": 0}}}
+{"do": "silence", "query": "cmd=RESET"}
+{"do": "silence", "query": "cmd=SILENCE&template=t* !one"}
+{"do": "run", "n": 10, "set": {"test.a": {"value": 9}, "test.b": {"value": 9}}}
+{"do": "run", "n": 10, "set": {"test.a": {"value": 0}, "test.b": {"value": 0}}}
+{"do": "silence", "query": "cmd=RESET"}
+{"do": "silence", "query": "cmd=SILENCE&alarm=one&context=test.second"}
+{"do": "run", "n": 10, "set": {"test.a": {"value": 9}, "test.b": {"value": 9}}}
+{"do": "run", "n": 10, "set": {"test.a": {"value": 0}, "test.b": {"value": 0}}}
+{"do": "silence", "query": "cmd=RESET"}
+{"do": "silence", "query": "cmd=DISABLE&context=test.first"}
+{"do": "run", "n": 10, "set": {"test.a": {"value": 9}, "test.b": {"value": 9}}}
+{"do": "run", "n": 10, "set": {"test.a": {"value": 0}, "test.b": {"value": 0}}}
+{"do": "silence", "query": "cmd=RESET"}
+{"do": "silence", "query": "cmd=SILENCE ALL"}
+{"do": "run", "n": 10, "set": {"test.a": {"value": 9}, "test.b": {"value": 9}}}
+{"do": "run", "n": 10, "set": {"test.a": {"value": 0}, "test.b": {"value": 0}}}
+{"do": "silence", "query": "cmd=RESET"}

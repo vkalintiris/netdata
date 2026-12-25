@@ -1,0 +1,16 @@
+{"do":"start","labels":{"_os":"linux","role":"db"}}
+{"do":"chart","id":"test.one","context":"test.context","labels":{"kind":"abc"},"dims":[{"id":"value"}]}
+{"do":"chart","id":"test.two","name":"nice","context":"test.context","labels":{"kind":"abc"},"dims":[{"id":"value"}]}
+{"do":"run","n":12,"set":{"test.one":{"value":1},"test.two":{"value":1}}}
+# a chart that comes later
+{"do":"chart","id":"test.three","context":"test.context","labels":{"kind":"b"},"dims":[{"id":"value"}]}
+{"do":"run","n":12,"set":{"test.one":{"value":1},"test.two":{"value":1},"test.three":{"value":1}}}
+# the host gets another label: a rule fits now, and later not any more
+{"do":"labels","labels":{"_os":"linux","role":"webserver"}}
+{"do":"run","n":12,"set":{"test.one":{"value":1},"test.two":{"value":1},"test.three":{"value":1}}}
+{"do":"labels","labels":{"_os":"linux"}}
+{"do":"run","n":12,"set":{"test.one":{"value":1},"test.two":{"value":1},"test.three":{"value":1}}}
+# the rules change: one goes, one is new, one is different
+{"do":"file","name":"alerts.conf","text":"template: first\non: test.context\ncalc: 8\nevery: 5s\n\ntemplate: added\non: test.context\ncalc: 9\nevery: 5s\nwarn: $this > 1\n"}
+{"do":"reload"}
+{"do":"run","n":12,"set":{"test.one":{"value":1},"test.two":{"value":1},"test.three":{"value":1}}}

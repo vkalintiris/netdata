@@ -13,7 +13,8 @@ SCENARIOS = sorted(p.parent for p in (Path(__file__).parent / "scenarios").glob(
 @pytest.mark.parametrize("directory", SCENARIOS, ids=[d.name for d in SCENARIOS])
 def test_trace_is_unchanged(play, request, directory):
     steps = (directory / "scenario.jsonl").read_text().splitlines()
-    trace = play(steps, {"alerts.conf": (directory / "alerts.conf").read_text()})
+    conf = directory / "netdata.conf"
+    trace = play(steps, {"alerts.conf": (directory / "alerts.conf").read_text()}, conf.read_text() if conf.exists() else "")
     stored = directory / "trace.jsonl"
 
     if request.config.getoption("--update"):

@@ -178,6 +178,30 @@ def test_the_expression_in_a_message(history):
     assert [m["expression"] for m in h.messages["a"]] == ["$this > 80", "$this > 95", "$this > 80"]
 
 
+def test_a_delay_and_a_repeat_send_the_first_message_twice(history):
+    def sent(repeat):
+        return history(alert("a", "calc: $value", "every: 5s", "delay: up 20s", f"repeat: warning {repeat}",
+                             "warn: $this > 80"), run(20, 0), run(26, 90)).sent["a"]
+
+    assert sent("60s") == ["WARNING"]
+    assert sent("10s") == ["WARNING", "WARNING"]  # both when the delay ends
+
+
+def test_a_repeating_alert_goes_on_after_its_chart_is_gone(history):
+    h = history(alert("gone", "calc: $value", "every: 5s", "repeat: warning 30s", "warn: $this > 80") +
+                alert("alive", "calc: $value", "every: 5s", "warn: $this > 80", on="test.b"),
+                {"do": "run", "n": 20, "set": {"test.a": {"value": 90}, "test.b": {"value": 0}}},
+                {"do": "obsolete", "chart": "test.a"}, run(600, 0, id="test.b"), charts=[chart(), chart("test.b")])
+    assert "REMOVED" not in h.statuses["gone"]
+    assert len(h.sent["gone"]) > 15
+
+
+def test_a_silencer_by_template_silences_everything(history):
+    h = history(alert("a", "calc: $value", "every: 5s", "warn: $this > 80"),
+                run(20, 0), {"do": "silence", "query": "cmd=SILENCE&template=other"}, run(20, 90))
+    assert "a" not in h.sent
+
+
 def test_a_restart_sends_a_raised_alert_again(history):
     """The loading of the log adds REMOVED to each alert and copies "sent" from the event before: REMOVED was sent last."""
     rule = alert("a", "calc: $value", "every: 5s", "warn: $this > (($status >= $WARNING) ? (50) : (80))")

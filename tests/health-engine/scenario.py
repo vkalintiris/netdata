@@ -17,11 +17,14 @@ NETDATA_CONF = """
 """
 
 
-def play(agent, root, steps, alerts):
-    """Returns the path of the trace. steps: the lines of a scenario. alerts: file name -> text of an alert file."""
+def play(agent, root, steps, alerts, conf=""):
+    """Returns the path of the trace. steps: the lines of a scenario. alerts: file name -> text of an alert file.
+
+    conf is added to the netdata.conf of the run.
+    """
     for name in ("etc", "lib", "cache", "log", "run", "health.d"):
         (root / name).mkdir(parents=True, exist_ok=True)
-    (root / "etc/netdata.conf").write_text(NETDATA_CONF.format(root=root))
+    (root / "etc/netdata.conf").write_text(NETDATA_CONF.format(root=root) + conf)
     for name, text in alerts.items():
         (root / "health.d" / name).write_text(text)
     with open(root / "scenario.jsonl", "w") as out:

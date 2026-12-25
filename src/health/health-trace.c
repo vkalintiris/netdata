@@ -258,6 +258,18 @@ void health_trace_rejected(RRD_ALERT_PROTOTYPE *ap, const char *reason) {
     out_end();
 }
 
+static void write_settings(void) {
+    out_begin("settings");
+    out_int("run_at_least_every", health_globals.config.run_at_least_every_seconds);
+    out_int("postpone_after_suspend", health_globals.config.postpone_alarms_during_hibernation_for_seconds);
+    out_int("repeat_warning", health_globals.config.default_warn_repeat_every);
+    out_int("repeat_critical", health_globals.config.default_crit_repeat_every);
+    out_text("enabled_alarms", inicfg_get(&netdata_config, CONFIG_SECTION_HEALTH, "enabled alarms", "*"));
+    out_text("exec", string2str(health_globals.config.default_exec));
+    out_text("recipient", string2str(health_globals.config.default_recipient));
+    out_end();
+}
+
 static void write_rules(void) {
     RRD_ALERT_PROTOTYPE *ap;
     out_begin("rules");
@@ -693,6 +705,17 @@ static void play_silence(struct json_object *step) {
     out_end();
 }
 
+// changes an alert file; the engine sees it at the next reload
+static void play_file(struct json_object *step) {
+    char filename[FILENAME_MAX + 1];
+    snprintfz(filename, FILENAME_MAX, "%s/health.d/%s", trace.directory, member_text(step, "name", ""));
+
+    const char *text = member_text(step, "text", "");
+    FILE *fp = fopen(filename, "w");
+    if(!fp || fputs(text, fp) == EOF || fclose(fp) != 0)
+        scenario_fatal("cannot write '%s'", filename);
+}
+
 static void play_step(struct json_object *step) {
     const char *what = member_text(step, "do", "");
 
@@ -712,6 +735,9 @@ static void play_step(struct json_object *step) {
 
     else if(strcmp(what, "obsolete") == 0)
         rrdset_is_obsolete___safe_from_collector_thread(trace.chart[find_chart(member_text(step, "chart", NULL))].st);
+
+    else if(strcmp(what, "file") == 0)
+        play_file(step);
 
     else if(strcmp(what, "reload") == 0) {
         health_plugin_reload();
@@ -895,6 +921,7 @@ int health_trace_run(void) {
     }
 
     health_plugin_init();
+    write_settings();
     write_rules();
 
     health_main(NULL);

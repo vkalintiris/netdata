@@ -21,7 +21,7 @@ def play(request, tmp_path):
     if not agent:
         pytest.skip("no --agent given")
 
-    def run(steps, alerts):
-        return scenario.play(Path(agent).resolve(), tmp_path, steps, alerts)
+    def run(steps, alerts, conf=""):
+        return scenario.play(Path(agent).resolve(), tmp_path, steps, alerts, conf)
 
     return run
