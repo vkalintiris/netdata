@@ -2357,6 +2357,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "netdata-health-engine"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "netdata-plugin-error"
 version = "0.1.3"
 dependencies = [

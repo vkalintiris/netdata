@@ -12,6 +12,9 @@ import scenario
 def pytest_addoption(parser):
     parser.addoption("--agent", default=os.environ.get("HEALTH_ENGINE_AGENT"),
                      help="a netdata binary built with unit tests and NETDATA_INTERNAL_CHECKS")
+    parser.addoption("--health-check", default=os.environ.get("HEALTH_CHECK"),
+                     help="the helper program of src/crates/health-engine, built with the feature 'fixtures'")
+    parser.addoption("--count", type=int, default=20000, help="how many random inputs C and Rust are compared on")
     parser.addoption("--update", action="store_true", help="store the traces of this run as the expected ones")
 
 
@@ -25,3 +28,11 @@ def play(request, tmp_path):
         return scenario.play(Path(agent).resolve(), tmp_path, steps, alerts, conf)
 
     return run
+
+
+@pytest.fixture
+def health_check(request):
+    program = request.config.getoption("--health-check")
+    if not program:
+        pytest.skip("no --health-check given")
+    return Path(program).resolve()

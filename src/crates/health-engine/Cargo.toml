@@ -1,0 +1,26 @@
+[package]
+name = "netdata-health-engine"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+publish = false
+autobins = false
+
+[lints]
+workspace = true
+
+[features]
+fixtures = ["dep:serde_json"]
+
+[dependencies]
+# The traces hold doubles with all their digits: they must be read to the last bit.
+serde_json = { workspace = true, optional = true, features = ["float_roundtrip"] }
+
+[dev-dependencies]
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+
+[[bin]]
+name = "health-check"
+path = "src/bin/health_check.rs"
+required-features = ["fixtures"]

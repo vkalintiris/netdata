@@ -50,6 +50,9 @@ members = [
     "promql-engine",
     "netdata-promql",
 
+    # The alert engine, compared with the C one in src/health.
+    "health-engine",
+
     # The Agent's data for Rust code that is linked into the daemon, and the C headers of such crates.
     "c-header",
     "netdata-agent",
