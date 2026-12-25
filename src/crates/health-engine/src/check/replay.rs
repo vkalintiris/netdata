@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 
 use super::{Report, bytes, double, number, same, text, uuid};
 use crate::engine::{
-    Alert, Answer, Change, Chart, ChartId, Collection, Engine, Event, Known, Message, Node, Part,
+    Alert, Answer, Chart, ChartId, Collection, Engine, Event, Known, Message, Node, Outbox, Part,
     Reading, Resolved, Rules, Status, Unsent,
 };
 use crate::expression::Error;
@@ -42,13 +42,16 @@ pub(super) struct Replay {
     node: Recorded,
     /// Read from the files since they were last used.
     rules: Vec<Rule>,
-    first_rules: Arc<Rules>,
+    /// Those of `used` that the alerts are made from.
+    in_use: Rules,
     /// All rules in use, and the names of the alerts that a user switched off.
     used: Vec<Rule>,
     switched_off: BTreeSet<Vec<u8>>,
     /// C has begun with the node.
     is_running: bool,
     resumed: bool,
+    /// The charts to look at again, and whether their alerts are made again.
+    changed: Vec<(ChartId, bool)>,
     /// All that C wrote about each alert.
     states: BTreeMap<u64, Map<String, Value>>,
 }
@@ -59,7 +62,6 @@ struct Recorded {
     now: i64,
     /// By their numbers.
     charts: Vec<Series>,
-    changed: Vec<(ChartId, Change)>,
     contexts: HashMap<Vec<u8>, Vec<ChartId>>,
     variables: HashMap<Vec<u8>, f64>,
     /// By their kind, with their lines.
@@ -101,7 +103,6 @@ impl Replay {
                 settings,
                 now: 0,
                 charts: Vec::new(),
-                changed: Vec::new(),
                 contexts: HashMap::new(),
                 variables: HashMap::new(),
                 records: HashMap::new(),
@@ -109,11 +110,12 @@ impl Replay {
                 report: Report::default(),
             },
             rules: Vec::new(),
-            first_rules: Arc::default(),
+            in_use: Rules::default(),
             used: Vec::new(),
             switched_off: BTreeSet::new(),
             is_running: false,
             resumed: false,
+            changed: Vec::new(),
             states: BTreeMap::new(),
         }
     }
@@ -149,13 +151,8 @@ impl Replay {
             }
             "changed" => {
                 let is_labels = !record["labels"].is_null();
-                let change = if is_labels {
-                    Change::Labels
-                } else {
-                    Change::New
-                };
                 let chart = ChartId(integer(&record, "c") as u64);
-                self.node.changed.push((chart, change));
+                self.changed.push((chart, is_labels));
             }
             "freed" => {
                 self.node.now = integer(&record, "now");
@@ -200,13 +197,13 @@ impl Replay {
         self.node.report.differences.is_empty()
     }
 
-    fn rules_in_use(&self) -> Arc<Rules> {
+    fn rules_in_use(&self) -> Rules {
         let enabled = member(&self.node.settings, "enabled_alarms");
         let mut rules = self.used.clone();
         for rule in &mut rules {
             rule.enabled &= !self.switched_off.contains(&rule.name);
         }
-        Arc::new(Rules::new(rules, &Pattern::new(&enabled)))
+        Rules::new(rules, &Pattern::new(&enabled))
     }
 
     /// A user switched an alert on or off.
@@ -219,11 +216,10 @@ impl Replay {
             None => false,
         };
         if is_changed {
-            let rules = self.rules_in_use();
+            self.in_use = self.rules_in_use();
             if self.is_running {
-                self.engine.set_rules_of(&name, rules, &mut self.node);
-            } else {
-                self.first_rules = rules;
+                self.engine.detach_name(&name, &mut self.node);
+                self.attach_all(Some(&name));
             }
         }
         self.node.finish(line);
@@ -233,12 +229,25 @@ impl Replay {
         self.used = std::mem::take(&mut self.rules);
         // in an Agent, DynCfg then switches off again what the user switched off
         self.switched_off.clear();
-        let rules = self.rules_in_use();
+        self.in_use = self.rules_in_use();
         if self.is_running {
-            self.engine.set_rules(rules, &mut self.node);
+            self.engine.detach_all(&mut self.node);
+            self.attach_all(None);
             self.node.finish(line);
-        } else {
-            self.first_rules = rules;
+        }
+    }
+
+    fn attach_all(&mut self, name: Option<&[u8]>) {
+        for chart in 0..self.node.charts.len() {
+            if !self.node.charts[chart].is_freed {
+                self.attach(ChartId(chart as u64), name);
+            }
+        }
+    }
+
+    fn attach(&mut self, chart: ChartId, name: Option<&[u8]>) {
+        for rule in self.engine.missing(chart, name, &self.in_use, &self.node) {
+            self.engine.attach(chart, &rule, &mut self.node);
         }
     }
 
@@ -257,18 +266,25 @@ impl Replay {
                     self.engine.restore(alert as u32, entry_number as u32, due);
                 }
             }
-            self.engine
-                .set_rules(self.first_rules.clone(), &mut self.node);
+            self.attach_all(None);
         }
 
         let now = self.node.now;
         let longest = now + integer(&self.node.settings, "run_at_least_every");
-        let next = if self.is_running {
-            self.engine.run(now, self.resumed, &mut self.node)
-        } else {
-            None
-        };
-        let next = next.map_or(longest, |next| next.min(longest));
+        let mut next = longest;
+        if self.is_running {
+            for (chart, is_labels) in std::mem::take(&mut self.changed) {
+                if is_labels {
+                    self.engine.detach_chart(chart, &mut self.node);
+                }
+                self.attach(chart, None);
+            }
+            if self.engine.begin(now, self.resumed) {
+                let pass = self.engine.run(now, &mut self.node);
+                pass.notify(&mut self.node);
+                next = pass.next.map_or(longest, |next| next.min(longest));
+            }
+        }
         let mine = json!({"until": next});
         self.node.compare(line, record, &mine);
         self.compare_states(line);
@@ -398,16 +414,6 @@ impl Node for Recorded {
         self.now
     }
 
-    fn charts(&mut self) -> Vec<ChartId> {
-        let charts = (0..).map(ChartId).zip(&self.charts);
-        let charts = charts.filter(|(_, chart)| !chart.is_freed);
-        charts.map(|(id, _)| id).collect()
-    }
-
-    fn changed_charts(&mut self) -> Vec<(ChartId, Change)> {
-        std::mem::take(&mut self.changed)
-    }
-
     fn chart(&self, chart: ChartId) -> Chart<'_> {
         let chart = self.series(chart);
         Chart {
@@ -465,7 +471,7 @@ impl Node for Recorded {
         self.variables.get(name).copied()
     }
 
-    fn charts_of(&self, name: &[u8]) -> Vec<ChartId> {
+    fn charts_of(&self, name: &[u8], visit: &mut dyn FnMut(ChartId)) {
         let charts = (0..).map(ChartId).zip(&self.charts);
         let same_id = charts.filter(|(_, chart)| {
             chart.id == name && !chart.is_freed && chart.data["obsolete"].is_null()
@@ -476,7 +482,7 @@ impl Node for Recorded {
             let chart = self.series(*chart);
             chart.context == name && !chart.is_freed
         });
-        same_id.map(|(id, _)| id).chain(of_context).collect()
+        same_id.map(|(id, _)| id).chain(of_context).for_each(visit);
     }
 
     fn query(&mut self, alert: u32, _chart: ChartId, _rule: &Rule) -> Answer {
@@ -504,12 +510,6 @@ impl Node for Recorded {
             alert: number("a"),
             next_event: number("event"),
         }
-    }
-
-    fn last_sent(&mut self, _alert: u32, entry: u32) -> Option<Status> {
-        let c = self.next("last_notified", &json!({"e": entry}))?;
-        let status = c["status"].as_str()?;
-        Some(status_of(status))
     }
 
     fn record(&mut self, event: &Event<'_>) -> u32 {
@@ -556,6 +556,44 @@ impl Node for Recorded {
         entry
     }
 
+    fn resolved(&mut self, alert: u32, name: &[u8], value: Option<Resolved>) {
+        self.next(
+            "var",
+            &json!({
+                "a": alert,
+                "name": text(name),
+                "v": value.map(|resolved| double(resolved.value)),
+                "from": value.map(|resolved| resolved.source),
+                "c": value.map(|resolved| resolved.chart.0),
+            }),
+        );
+    }
+
+    fn evaluated(&mut self, alert: u32, part: Part, result: Result<f64, Error>, log: &[u8]) {
+        let part = match part {
+            Part::Calculation => "calc",
+            Part::Warning => "warn",
+            Part::Critical => "crit",
+        };
+        self.next(
+            "eval",
+            &json!({
+                "a": alert,
+                "x": part,
+                "v": result.ok().map(double),
+                "error": result.is_err().then(|| text(log)),
+            }),
+        );
+    }
+}
+
+impl Outbox for Recorded {
+    fn last_sent(&mut self, _alert: u32, entry: u32) -> Option<Status> {
+        let c = self.next("last_notified", &json!({"e": entry}))?;
+        let status = c["status"].as_str()?;
+        Some(status_of(status))
+    }
+
     fn not_sent(&mut self, entry: u32, why: Unsent) {
         let outcome = match why {
             Unsent::InternalStatus => "internal status",
@@ -587,36 +625,6 @@ impl Node for Recorded {
             ours["info"] = texts.info.clone();
         }
         self.next("message", &ours);
-    }
-
-    fn resolved(&mut self, alert: u32, name: &[u8], value: Option<Resolved>) {
-        self.next(
-            "var",
-            &json!({
-                "a": alert,
-                "name": text(name),
-                "v": value.map(|resolved| double(resolved.value)),
-                "from": value.map(|resolved| resolved.source),
-                "c": value.map(|resolved| resolved.chart.0),
-            }),
-        );
-    }
-
-    fn evaluated(&mut self, alert: u32, part: Part, result: Result<f64, Error>, log: &[u8]) {
-        let part = match part {
-            Part::Calculation => "calc",
-            Part::Warning => "warn",
-            Part::Critical => "crit",
-        };
-        self.next(
-            "eval",
-            &json!({
-                "a": alert,
-                "x": part,
-                "v": result.ok().map(double),
-                "error": result.is_err().then(|| text(log)),
-            }),
-        );
     }
 }
 

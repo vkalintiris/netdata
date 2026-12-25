@@ -17,14 +17,6 @@ pub struct Chart<'a> {
     pub family: &'a [u8],
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Change {
-    /// The chart gets the alerts that it does not have.
-    New,
-    /// The labels of the chart or of the node, or the name of the chart: its alerts are made again.
-    Labels,
-}
-
 /// Times are in seconds since 1970, 0 for never.
 #[derive(Debug, Clone, Copy)]
 pub struct Collection {
@@ -34,7 +26,7 @@ pub struct Collection {
     pub samples: u64,
     /// The chart is not collected any more.
     pub obsolete: bool,
-    /// Another number when the labels of the chart are others: they can change without a [`Change`].
+    /// Another number when the labels of the chart are others.
     pub labels_version: u32,
 }
 
@@ -172,14 +164,9 @@ pub struct Resolved {
     pub chart: ChartId,
 }
 
+/// What the engine asks while it is locked: nothing here may walk all charts or wait for a script.
 pub trait Node {
     fn clock(&mut self) -> i64;
-
-    /// All charts, in the order of the node.
-    fn charts(&mut self) -> Vec<ChartId>;
-
-    /// The charts that changed since the last call, in the same order.
-    fn changed_charts(&mut self) -> Vec<(ChartId, Change)>;
 
     fn chart(&self, chart: ChartId) -> Chart<'_>;
 
@@ -200,24 +187,17 @@ pub trait Node {
 
     fn node_variable(&self, name: &[u8]) -> Option<f64>;
 
-    /// The chart with this id, then the charts of the context with this name, in the order in which they joined it: the first
-    /// of several that fit equally gives the value.
-    fn charts_of(&self, name: &[u8]) -> Vec<ChartId>;
+    /// Visits the chart with this id, then the charts of the context with this name, in the order in which they joined it: the
+    /// first of several that fit equally gives the value. A chart is there only during its visit.
+    fn charts_of(&self, name: &[u8], visit: &mut dyn FnMut(ChartId));
 
     /// Runs the `lookup` of the rule.
     fn query(&mut self, alert: u32, chart: ChartId, rule: &Rule) -> Answer;
 
     fn known(&mut self, name: &[u8], chart: ChartId, hash: &[u8; 16]) -> Known;
 
-    /// The status in the last message that was sent for the alert, before this entry.
-    fn last_sent(&mut self, alert: u32, entry: u32) -> Option<Status>;
-
     /// Writes the event to the log and gives the number of the entry.
     fn record(&mut self, event: &Event<'_>) -> u32;
-
-    fn not_sent(&mut self, entry: u32, why: Unsent);
-
-    fn send(&mut self, message: &Message<'_>);
 
     fn resolved(&mut self, _alert: u32, _name: &[u8], _value: Option<Resolved>) {}
 
@@ -229,4 +209,14 @@ pub trait Node {
         _log: &[u8],
     ) {
     }
+}
+
+/// Where the notifications of a pass go, once the engine is not locked any more.
+pub trait Outbox {
+    /// The status in the last message that was sent for the alert, before this entry.
+    fn last_sent(&mut self, alert: u32, entry: u32) -> Option<Status>;
+
+    fn not_sent(&mut self, entry: u32, why: Unsent);
+
+    fn send(&mut self, message: &Message<'_>);
 }

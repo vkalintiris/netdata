@@ -13,10 +13,11 @@ use std::sync::Arc;
 
 pub use alert::{Alert, Flags};
 pub use node::{
-    Answer, Change, Chart, ChartId, Collection, Event, Known, Message, Node, Others, Part, Reading,
+    Answer, Chart, ChartId, Collection, Event, Known, Message, Node, Others, Outbox, Part, Reading,
     Resolved, Status, Unsent,
 };
-pub use rules::Rules;
+pub use notifications::Pass;
+pub use rules::{Rules, Shared};
 
 use crate::expression::{Error, Workspace};
 use crate::pattern::Label;
@@ -27,6 +28,9 @@ use notifications::{Transition, Waiting};
 const OBSOLETE_AFTER: i64 = 60;
 
 /// The alerts of one node.
+///
+/// Each method is one step: between two of them the node is free to do what takes long, such as to save the log, to look for
+/// the number of an alert, or to run scripts.
 #[derive(Debug, Default)]
 pub struct Engine {
     pub host: Vec<u8>,
@@ -36,7 +40,6 @@ pub struct Engine {
     pause: i64,
     paused_until: i64,
 
-    rules: Arc<Rules>,
     /// In the order in which they were made: an alert that uses another one sees its value of this pass if the other
     /// one is older. A deleted alert leaves a hole.
     alerts: Vec<Option<Alert>>,
@@ -67,17 +70,57 @@ impl Engine {
         self.wait(alert, Waiting::removed(entry, due));
     }
 
-    /// Makes all alerts again.
-    pub fn set_rules(&mut self, rules: Arc<Rules>, node: &mut impl Node) {
-        self.detach_all(node);
-        self.rules = rules;
-        for chart in node.charts() {
-            self.attach(chart, None, node);
-        }
+    /// The rules that fit a chart, without those whose alerts it has; with `name` only those of that name.
+    pub fn missing(
+        &self,
+        id: ChartId,
+        name: Option<&[u8]>,
+        rules: &Rules,
+        node: &impl Node,
+    ) -> Vec<Arc<Shared>> {
+        let mut matching = rules.matching(name, &node.chart(id), &self.labels, || node.labels(id));
+        matching.retain(|shared| !self.has(id, &shared.name));
+        matching
     }
 
-    /// The rules of one name changed: only their alerts are made again. `rules` are all rules.
-    pub fn set_rules_of(&mut self, name: &[u8], rules: Arc<Rules>, node: &mut impl Node) {
+    fn has(&self, chart: ChartId, name: &[u8]) -> bool {
+        let of_chart = self.of_chart.get(&chart).into_iter().flatten();
+        let mut alerts = of_chart.flat_map(|place| &self.alerts[*place]);
+        alerts.any(|alert| *alert.shared.name == *name)
+    }
+
+    /// A chart has one alert of a name: the first of several rules wins.
+    pub fn attach(&mut self, chart: ChartId, shared: &Arc<Shared>, node: &mut impl Node) {
+        if self.has(chart, &shared.name) {
+            return;
+        }
+
+        let now = node.clock();
+        let mut alert = Alert::new(shared.clone(), chart, now);
+        alert.labels_version = node.collection(chart).labels_version;
+        alert.fill_texts(&node.chart(chart), || node.labels(chart));
+        let known = node.known(&shared.name, chart, &shared.hash);
+        alert.id = known.alert;
+        alert.next_event = known.next_event;
+
+        let place = self.alerts.len();
+        self.alerts.push(Some(alert));
+        self.of_chart.entry(chart).or_default().push(place);
+        let of_name = self.of_name.entry(shared.name.clone()).or_default();
+        of_name.insert(place);
+        let made = Transition {
+            old: Status::Removed,
+            new: Status::Uninitialized,
+            old_value: f64::NAN,
+            value: f64::NAN,
+            time: now,
+            delay: 0,
+        };
+        self.change(place, &made, node);
+    }
+
+    /// The rules of a name changed.
+    pub fn detach_name(&mut self, name: &[u8], node: &mut impl Node) {
         for place in self.of_name.remove(name).unwrap_or_default() {
             if let Some(alert) = self.delete(place, node)
                 && let Some(places) = self.of_chart.get_mut(&alert.chart)
@@ -86,13 +129,9 @@ impl Engine {
             }
         }
         self.fill_holes();
-        self.rules = rules;
-        for chart in node.charts() {
-            self.attach(chart, Some(name), node);
-        }
     }
 
-    /// The node is not collected any more. If it returns, all its charts are [`Change::New`].
+    /// The node is not collected any more, or all rules changed.
     pub fn detach_all(&mut self, node: &mut impl Node) {
         for place in 0..self.alerts.len() {
             self.delete(place, node);
@@ -103,7 +142,7 @@ impl Engine {
         self.of_name.clear();
     }
 
-    /// The chart does not exist any more: the node is not asked for it again.
+    /// The labels or the name of the chart changed, or it does not exist any more: the node is not asked for it again.
     pub fn detach_chart(&mut self, chart: ChartId, node: &mut impl Node) {
         for place in self.of_chart.remove(&chart).unwrap_or_default() {
             if let Some(alert) = self.delete(place, node)
@@ -115,24 +154,21 @@ impl Engine {
         self.fill_holes();
     }
 
-    /// One pass over the alerts. Gives the time at which the next one is due.
-    pub fn run(&mut self, now: i64, resumed: bool, node: &mut impl Node) -> Option<i64> {
-        for (chart, change) in node.changed_charts() {
-            if change == Change::Labels {
-                self.detach_chart(chart, node);
-            }
-            self.attach(chart, None, node);
-        }
-
+    /// `false` while the alerts pause, after the machine was suspended.
+    pub fn begin(&mut self, now: i64, resumed: bool) -> bool {
         if resumed {
             self.paused_until = now.saturating_add(self.pause);
         }
         if now < self.paused_until {
-            return None;
+            return false;
         }
         // a clock that is set back does not bring the pause back
         self.paused_until = 0;
+        true
+    }
 
+    /// Evaluates the alerts that are due.
+    pub fn run(&mut self, now: i64, node: &mut impl Node) -> Pass {
         let mut next = None;
         let mut any = false;
         for place in 0..self.alerts.len() {
@@ -143,47 +179,7 @@ impl Engine {
                 self.decide_status(place, now, &mut next, node);
             }
         }
-        self.notify(now, any, node);
-        next
-    }
-
-    fn attach(&mut self, id: ChartId, name: Option<&[u8]>, node: &mut impl Node) {
-        let chart = node.chart(id);
-        for shared in self
-            .rules
-            .matching(name, &chart, &self.labels, || node.labels(id))
-        {
-            let of_chart = self.of_chart.get(&id).into_iter().flatten();
-            let mut names = of_chart.flat_map(|place| &self.alerts[*place]);
-            if names.any(|alert| alert.shared.name == shared.name) {
-                continue;
-            }
-
-            let now = node.clock();
-            let mut alert = Alert::new(shared.clone(), id, now);
-            alert.labels_version = node.collection(id).labels_version;
-            alert.fill_texts(&node.chart(id), || node.labels(id));
-            let known = node.known(&shared.name, id, &shared.hash);
-            alert.id = known.alert;
-            alert.next_event = known.next_event;
-
-            let place = self.alerts.len();
-            self.alerts.push(Some(alert));
-            self.of_chart.entry(id).or_default().push(place);
-            self.of_name
-                .entry(shared.name.clone())
-                .or_default()
-                .insert(place);
-            let made = Transition {
-                old: Status::Removed,
-                new: Status::Uninitialized,
-                old_value: f64::NAN,
-                value: f64::NAN,
-                time: now,
-                delay: 0,
-            };
-            self.change(place, &made, node);
-        }
+        self.finish(now, any, next, node)
     }
 
     /// The indexes are left to the caller.

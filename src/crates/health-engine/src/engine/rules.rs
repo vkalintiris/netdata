@@ -11,10 +11,10 @@ use crate::rule::Rule;
 
 /// A rule that all its alerts share.
 #[derive(Debug)]
-pub(super) struct Shared {
-    pub rule: Rule,
-    pub hash: [u8; 16],
-    pub name: Arc<[u8]>,
+pub struct Shared {
+    pub(super) rule: Rule,
+    pub(super) hash: [u8; 16],
+    pub(super) name: Arc<[u8]>,
     host_labels: LabelPattern,
     chart_labels: LabelPattern,
 }

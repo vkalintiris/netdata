@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Events of alerts, and which of them become messages.
 
-use super::node::{Event, Message, Node, Others, Status, Unsent};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use super::node::{Event, Message, Node, Others, Outbox, Status, Unsent};
 use super::{Alert, Engine, Flags};
+use crate::expression::Expression;
 
 /// The space for one argument of the script, with its final zero.
 const ARGUMENT_SIZE: usize = 8191;
@@ -47,8 +51,33 @@ pub(super) struct Transition {
     pub delay: i32,
 }
 
-/// The raised alerts of the node, the last raised first. Made for the first message of a pass.
-type Raised = Option<Vec<usize>>;
+/// An event that is due, with what its message needs.
+#[derive(Debug)]
+struct Due {
+    alert: u32,
+    event: Waiting,
+    expression: Box<[u8]>,
+    log: Box<[u8]>,
+}
+
+#[derive(Debug)]
+struct Raised {
+    alert: u32,
+    name: Arc<[u8]>,
+    status: Status,
+    since: i64,
+}
+
+/// What came out of a pass over the alerts.
+#[derive(Debug)]
+pub struct Pass {
+    /// When the next one is due.
+    pub next: Option<i64>,
+    /// Repetitions first, then the events, the newest first.
+    due: Vec<Due>,
+    /// The last raised first. Empty if there is no message to send.
+    raised: Vec<Raised>,
+}
 
 impl Engine {
     /// Records a transition. The members of the alert that it changes are left to the caller.
@@ -85,47 +114,52 @@ impl Engine {
         self.waiting.insert(alert, Waiting { order, ..waiting });
     }
 
-    /// The end of a pass: repetitions first, then the events that are due.
-    pub(super) fn notify(&mut self, now: i64, repeat: bool, node: &mut impl Node) {
+    pub(super) fn finish(
+        &mut self,
+        now: i64,
+        repeat: bool,
+        next: Option<i64>,
+        node: &mut impl Node,
+    ) -> Pass {
         let clock = node.clock();
-        let mut due: Vec<(u32, Waiting)> = Vec::new();
-        self.waiting.retain(|alert, waiting| {
-            let is_due = clock >= waiting.due;
-            if is_due {
-                due.push((*alert, *waiting));
-            }
-            !is_due
-        });
-        due.sort_unstable_by_key(|(_, waiting)| std::cmp::Reverse(waiting.order));
+        let mut waiting: Vec<(u32, Waiting)> = self
+            .waiting
+            .extract_if(|_, waiting| clock >= waiting.due)
+            .collect();
+        waiting.sort_unstable_by_key(|(_, waiting)| std::cmp::Reverse(waiting.order));
 
-        let mut raised = None;
+        let mut events = Vec::new();
         if repeat {
             for place in 0..self.alerts.len() {
-                self.repeat(place, now, &mut raised, node);
+                events.extend(self.repeat(place, now, node));
             }
         }
-        for (alert, waiting) in due {
-            self.decide(alert, &waiting, &mut raised, node);
-        }
+        events.append(&mut waiting);
+
+        let raised = if events.iter().any(|(_, event)| event.never_sent().is_none()) {
+            self.raised(node)
+        } else {
+            Vec::new()
+        };
+        let due = self.with_expressions(events, node);
+        Pass { next, due, raised }
     }
 
-    fn repeat(&mut self, place: usize, now: i64, raised: &mut Raised, node: &mut impl Node) {
-        let Some(alert) = &mut self.alerts[place] else {
-            return;
-        };
+    fn repeat(&mut self, place: usize, now: i64, node: &mut impl Node) -> Option<(u32, Waiting)> {
+        let alert = self.alerts[place].as_mut()?;
         let every = match alert.status {
             Status::Warning => alert.rule().repeat.warning,
             Status::Critical => alert.rule().repeat.critical,
-            _ => return,
+            _ => return None,
         };
         if !alert.is_repeating() || alert.delay_until > now {
-            return;
+            return None;
         }
         alert.flags.set(Flags::REPEATED, false);
         // as in C, where a number that does not fit is negative
         let every = every as i32;
         if every <= 0 || alert.last_repeat.saturating_add(every.into()) > now {
-            return;
+            return None;
         }
 
         alert.last_repeat = now;
@@ -157,82 +191,122 @@ impl Engine {
         let entry = node.record(&event(alert, &last, &waiting, true));
         alert.next_event += 1;
         alert.flags.set(Flags::REPEATED, true);
-        let id = alert.id;
-        self.decide(id, &Waiting { entry, ..waiting }, raised, node);
+        Some((alert.id, Waiting { entry, ..waiting }))
     }
 
-    fn decide(&self, alert: u32, event: &Waiting, raised: &mut Raised, node: &mut impl Node) {
-        let why = if event.status < Status::Clear {
+    /// C looks for the alert among those of collected charts, and takes the expression of the status that it has now.
+    fn with_expressions(&self, events: Vec<(u32, Waiting)>, node: &impl Node) -> Vec<Due> {
+        let sendable = events
+            .iter()
+            .filter(|(_, event)| event.never_sent().is_none());
+        let mut places: HashMap<u32, Option<usize>> = sendable.map(|(id, _)| (*id, None)).collect();
+        if !places.is_empty() {
+            for (place, alert) in self.alerts.iter().enumerate() {
+                if let Some(alert) = alert
+                    && let Some(found @ None) = places.get_mut(&alert.id)
+                    && node.collection(alert.chart).last != 0
+                {
+                    *found = Some(place);
+                }
+            }
+        }
+        let with_expression = |(id, event): (u32, Waiting)| {
+            let place = places.get(&id).copied().flatten();
+            let alert = place.and_then(|place| self.alerts[place].as_ref());
+            let (expression, log) = alert.map_or((None, &[][..]), |alert| {
+                if alert.status == Status::Critical {
+                    (alert.rule().critical.as_ref(), &alert.critical_log[..])
+                } else {
+                    (alert.rule().warning.as_ref(), &alert.warning_log[..])
+                }
+            });
+            Due {
+                alert: id,
+                event,
+                expression: expression.map_or(&[][..], Expression::source).into(),
+                log: log.into(),
+            }
+        };
+        events.into_iter().map(with_expression).collect()
+    }
+
+    fn raised(&self, node: &impl Node) -> Vec<Raised> {
+        let is_shown =
+            |alert: &&Alert| alert.status.is_raised() && node.collection(alert.chart).last != 0;
+        let mut raised: Vec<Raised> = self
+            .alerts()
+            .filter(is_shown)
+            .map(|alert| Raised {
+                alert: alert.id,
+                name: alert.shared.name.clone(),
+                status: alert.status,
+                since: alert.changed,
+            })
+            .collect();
+        raised.sort_by_key(|raised| (std::cmp::Reverse(raised.since), raised.alert));
+        raised
+    }
+}
+
+impl Waiting {
+    /// Why there will be no message, if that does not depend on the ones sent before.
+    fn never_sent(&self) -> Option<Unsent> {
+        if self.status < Status::Clear {
             Some(Unsent::InternalStatus)
-        } else if event.no_clear && event.status == Status::Clear {
+        } else if self.no_clear && self.status == Status::Clear {
             Some(Unsent::NoClearNotification)
         } else {
-            let last = if event.no_clear {
-                None
-            } else {
-                Some(node.last_sent(alert, event.entry))
-            };
-            match last {
-                Some(Some(last)) if last == event.status && !event.repeating => {
-                    Some(Unsent::SameAsLastSent)
-                }
-                Some(None) if event.status == Status::Clear => Some(Unsent::NothingToClear),
-                _ => event.silenced.then_some(Unsent::Silenced),
-            }
-        };
-        if let Some(why) = why {
-            node.not_sent(event.entry, why);
-            return;
+            None
         }
+    }
 
-        let raised = raised.get_or_insert_with(|| self.raised(node));
-        let others = |status| self.others(raised, alert, status);
-        // C looks for it among the alerts of collected charts, and takes the status it has now
-        let own = self
-            .alerts()
-            .find(|own| own.id == alert && node.collection(own.chart).last != 0);
-        let (expression, log) = own.map_or((None, &[][..]), |own| {
-            if own.status == Status::Critical {
-                (own.rule().critical.as_ref(), &own.critical_log[..])
-            } else {
-                (own.rule().warning.as_ref(), &own.warning_log[..])
+    fn why_not_sent(&self, alert: u32, outbox: &mut impl Outbox) -> Option<Unsent> {
+        if let Some(why) = self.never_sent() {
+            return Some(why);
+        }
+        if !self.no_clear {
+            match outbox.last_sent(alert, self.entry) {
+                Some(last) if last == self.status && !self.repeating => {
+                    return Some(Unsent::SameAsLastSent);
+                }
+                None if self.status == Status::Clear => return Some(Unsent::NothingToClear),
+                _ => {}
             }
-        });
-        let raised_for = if event.repeating && event.status.is_raised() {
-            event.duration
-        } else {
-            event.raised_for
-        };
-        node.send(&Message {
-            entry: event.entry,
-            expression: expression.map_or(&[], |expression| expression.source()),
-            log,
-            raised_for: u32::try_from(raised_for).unwrap_or(u32::MAX),
-            warnings: &others(Status::Warning),
-            criticals: &others(Status::Critical),
-        });
+        }
+        self.silenced.then_some(Unsent::Silenced)
+    }
+}
+
+impl Pass {
+    /// Decides the notifications one after the other: each one depends on what was sent before it.
+    pub fn notify(&self, outbox: &mut impl Outbox) {
+        for due in &self.due {
+            let event = &due.event;
+            if let Some(why) = event.why_not_sent(due.alert, outbox) {
+                outbox.not_sent(event.entry, why);
+                continue;
+            }
+            let raised_for = if event.repeating && event.status.is_raised() {
+                event.duration
+            } else {
+                event.raised_for
+            };
+            outbox.send(&Message {
+                entry: event.entry,
+                expression: &due.expression,
+                log: &due.log,
+                raised_for: u32::try_from(raised_for).unwrap_or(u32::MAX),
+                warnings: &self.others(due.alert, Status::Warning),
+                criticals: &self.others(due.alert, Status::Critical),
+            });
+        }
     }
 
-    fn raised(&self, node: &impl Node) -> Vec<usize> {
-        let is_shown =
-            |alert: &Alert| alert.status.is_raised() && node.collection(alert.chart).last != 0;
-        let mut raised: Vec<(std::cmp::Reverse<i64>, u32, usize)> = self
-            .alerts
-            .iter()
-            .enumerate()
-            .filter_map(|(place, alert)| Some((place, alert.as_ref()?)))
-            .filter(|(_, alert)| is_shown(alert))
-            .map(|(place, alert)| (std::cmp::Reverse(alert.changed), alert.id, place))
-            .collect();
-        raised.sort_unstable();
-        raised.into_iter().map(|(_, _, place)| place).collect()
-    }
-
-    fn others(&self, raised: &[usize], than: u32, status: Status) -> Others {
+    fn others(&self, than: u32, status: Status) -> Others {
         let mut others = Others::default();
         let mut is_full = false;
-        for alert in raised.iter().flat_map(|place| &self.alerts[*place]) {
-            if alert.status != status || alert.id == than {
+        for raised in &self.raised {
+            if raised.status != status || raised.alert == than {
                 continue;
             }
             others.count += 1;
@@ -243,10 +317,10 @@ impl Engine {
             if length > 0 {
                 others.list.push(b',');
             }
-            others.list.extend_from_slice(&alert.shared.name);
+            others.list.extend_from_slice(&raised.name);
             others
                 .list
-                .extend_from_slice(format!("={}", alert.changed).as_bytes());
+                .extend_from_slice(format!("={}", raised.since).as_bytes());
             if others.list.len() >= ARGUMENT_SIZE {
                 others.list.truncate(length);
                 is_full = true;

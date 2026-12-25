@@ -116,14 +116,14 @@ impl Engine {
             dots.next();
             for (dot, _) in dots.rev() {
                 let (charts, dimension) = (&dimension[..dot], &dimension[dot + 1..]);
-                for chart in node.charts_of(charts) {
+                node.charts_of(charts, &mut |chart| {
                     if let Some(value) = node.dimension(chart, dimension, reading) {
                         best.add(node, chart, source, value);
                     }
                     if let Some(value) = node.chart_variable(chart, name) {
                         best.add(node, chart, "chart variable", value);
                     }
-                }
+                });
             }
         }
         best.found.map(|(_, resolved)| resolved)
