@@ -18,6 +18,7 @@ builds do not contain the driver. Without `--agent` the tests are skipped.
   `drive.py` makes from the text of the alerts. It takes minutes; run it with `-n 6` of pytest-xdist.
 - `test_rust.py` compares the Rust engine (`src/crates/health-engine`) with the C engine on random input: expressions,
   alert files, and whole runs of the engine (`random_engine.py`). `--count` sets how many inputs, `--seed` gives others.
+- `test_nodes.py` plays alerts on several nodes.
 - `test_stock_alerts.py` checks that stock alerts fire and clear on charts as their collectors send them.
 
 ## The Rust engine
@@ -43,10 +44,11 @@ One JSON object per line; lines that start with `#` are comments. The first line
 | `do` | Members |
 |---|---|
 | `start` | `at` (Unix time), `labels` (of the host), `history` (samples kept per dimension). `save`: keep the database of the run in `DIR/state.db`; `restart`: start with it, as after a restart of the Agent |
-| `chart` | `id` (`type.name`), `context`, `family`, `units`, `every`, `labels`, `dims`: a list of `id`, `name`, `algo`, `mul`, `div`. A second one with the same `id` changes all but the dimensions |
+| `node` | `node`: its name, `labels`. One more node, always online; its charts are `node:chart` in the other steps |
+| `chart` | `id` (`type.name`), `context`, `family`, `units`, `every`, `labels`, `dims`: a list of `id`, `name`, `algo`, `mul`, `div`. A second one with the same `id` changes all but the dimensions. `node`: not the first one |
 | `run` | `n` seconds, `set`: chart to dimension to value, or to a list of values that repeats. `null`: not collected |
-| `variable` | `name`, `value`; `chart` for a chart variable, else it is a host variable |
-| `labels` | `labels`: the new labels of the host |
+| `variable` | `name`, `value`; `chart` for a chart variable, else it is a variable of `node` or of the first one |
+| `labels` | `labels`: the new labels of `node` or of the first one |
 | `label` | `chart`, `name`, `value`: adds a label as `tc.plugin` does, without a new look at the alerts of the chart |
 | `obsolete` | `chart` |
 | `free` | `chart`: it does not exist any more, as after the cleanup of obsolete charts |
@@ -63,7 +65,8 @@ The run ends at the first pass that the steps do not reach. Samples after the la
 ## Trace
 
 One JSON object per line, its kind in `r`. Alerts (`a`), charts (`c`) and transitions (`e`) are numbered as they appear.
-Charts and alert states are written only when they change.
+Charts and alert states are written only when they change. The numbers of the alerts and transitions of a second node
+start at 1,000,000. `node` is left out for the first one.
 
 | `r` | What it is |
 |---|---|
@@ -83,5 +86,6 @@ Charts and alert states are written only when they change.
 | `entry` | a transition, or a repetition |
 | `expression` | the step, and what C made of it: `at`, the place of an error, or the text as printed, the result and the log |
 | `last_notified`, `notify`, `message` | the status sent before; sent, or why not; what the notification said |
-| `state`, `gone` | the members of an alert that this pass changed; the alert does not exist any more |
+| `state`, `gone` | the members of an alert that this pass changed, as everybody else reads them, with the number of the last transition; the alert does not exist any more |
+| `counts`, `alerts` | how many alerts of a node have each status; the names of the alerts of a chart |
 | `saved` | the log in the database at the end of the run, which a restart starts from |

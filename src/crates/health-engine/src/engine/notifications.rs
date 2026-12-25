@@ -372,7 +372,7 @@ fn event<'a>(
         alert: alert.id,
         number: alert.next_event,
         rule: alert.rule(),
-        hash: alert.shared.hash,
+        rule_number: alert.shared.number,
         chart: alert.chart,
         summary: alert.summary(),
         info: alert.info(),

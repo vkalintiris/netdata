@@ -27,13 +27,13 @@ def play(request, tmp_path):
     if not agent:
         pytest.skip("no --agent given")
 
-    def run(steps, alerts, conf=""):
+    def run(steps, alerts, conf="", replay=True):
         steps = list(steps)
         trace = scenario.play(Path(agent).resolve(), tmp_path / "c", steps, alerts, conf)
         rust = scenario.play(Path(agent).resolve(), tmp_path / "rust", steps, alerts, conf, engine="rust")
         scenario.assert_same(trace, rust)
         health_check = request.config.getoption("--health-check")
-        if health_check:
+        if health_check and replay:
             scenario.compare(Path(health_check).resolve(), trace)
         return trace
 

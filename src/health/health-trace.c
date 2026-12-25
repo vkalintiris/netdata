@@ -36,6 +36,8 @@ struct trace_chart {
 
     size_t dimensions;
     struct trace_dimension *dimension;
+
+    char *alerts;                   // the last record of them
 };
 
 // what a state record shows, as of the last record of the alert
@@ -48,7 +50,19 @@ struct trace_alert {
     int delay_up, delay_down, delay_last;
     uint32_t repeats;
     RRDCALC_FLAGS flags;
+    int64_t transition;             // the entry of the log that its readers are told about, -1 for none
+    usec_t transition_at;
     STRING *summary, *info;
+};
+
+// The numbers of the alerts and entries of each further node start here: the ids of a node start from a random number.
+#define NUMBERS_PER_NODE 1000000
+
+struct trace_node {
+    RRDHOST *host;
+    struct health_alert_status_counts counts;
+    size_t alerts;
+    struct trace_alert *alert;
 };
 
 static struct {
@@ -76,8 +90,8 @@ static struct {
     uint32_t first_alert, first_entry;
 
     size_t passes;
-    size_t alerts;
-    struct trace_alert *alert;
+    size_t nodes;
+    struct trace_node node[4];      // the first one is localhost
 } trace;
 
 // ----------------------------------------------------------------------------
@@ -180,6 +194,20 @@ static uint32_t entry_number(uint32_t id) {
     return id - trace.first_entry;
 }
 
+static size_t node_number(RRDHOST *host) {
+    for(size_t i = 0; i < trace.nodes; i++)
+        if(trace.node[i].host == host)
+            return i;
+
+    fatal("HEALTH TRACE: unknown node '%s'", rrdhost_hostname(host));
+}
+
+// only if it is not the first one
+static void out_node(size_t node) {
+    if(node)
+        out_text("node", rrdhost_hostname(trace.node[node].host));
+}
+
 static int64_t chart_number(RRDSET *st) {
     for(size_t i = 0; i < trace.charts; i++)
         if(trace.chart[i].st == st)
@@ -234,10 +262,10 @@ static void out_labels(RRDLABELS *labels) {
     freez(list.label);
 }
 
-static void write_host(void) {
+static void write_host(RRDHOST *host) {
     out_begin("host");
-    out_text("name", rrdhost_hostname(localhost));
-    out_labels(localhost->rrdlabels);
+    out_text("name", rrdhost_hostname(host));
+    out_labels(host->rrdlabels);
     out_end();
 }
 
@@ -246,6 +274,7 @@ static void write_chart(size_t c) {
 
     out_begin("chart");
     out_int("c", (int64_t)c);
+    out_node(node_number(st->rrdhost));
     out_text("id", rrdset_id(st));
     out_text("name", rrdset_name(st));
     out_text("context", rrdset_context(st));
@@ -404,11 +433,11 @@ static int add_chart_of_context(RRDSET *st, void *data) {
 static void write_changed_context(size_t c) {
     RRDSET *st = trace.chart[c].st;
     for(size_t i = 0; i < c; i++)
-        if(trace.chart[i].st && trace.chart[i].st->context == st->context)
+        if(trace.chart[i].st && trace.chart[i].st->context == st->context && trace.chart[i].st->rrdhost == st->rrdhost)
             return;
 
     CLEAN_BUFFER *numbers = buffer_create(0, NULL);
-    rrdcontext_foreach_instance_with_rrdset_in_context(localhost, rrdset_context(st), add_chart_of_context, numbers);
+    rrdcontext_foreach_instance_with_rrdset_in_context(st->rrdhost, rrdset_context(st), add_chart_of_context, numbers);
 
     // with its name: the first chart of a context may move to another one
     CLEAN_BUFFER *context = buffer_create(0, NULL);
@@ -420,6 +449,7 @@ static void write_changed_context(size_t c) {
     trace.chart[c].context = strdupz(buffer_tostring(context));
 
     out_begin("context");
+    out_node(node_number(st->rrdhost));
     out_text("name", rrdset_context(st));
     out_key("charts");
     buffer_sprintf(trace.wb, "[%s]", buffer_tostring(numbers));
@@ -575,7 +605,19 @@ void health_trace_entry(ALARM_ENTRY *ae) {
 
 // the engine begins with the host: the log that it starts with, newest first
 void health_trace_loaded(RRDHOST *host) {
+    size_t node = node_number(host);
+    if(node) {
+        // localhost came first: its numbers begin where the ids of its next alert and entry are, if it has none yet
+        if(!localhost->health_log.next_alarm_id)
+            localhost->health_log.next_alarm_id = get_uint32_id();
+        alert_number(localhost->health_log.next_alarm_id);
+        entry_number(localhost->health_log.next_log_id);
+        host->health_log.next_alarm_id = trace.first_alert + node * NUMBERS_PER_NODE;
+        host->health_log.next_log_id = trace.first_entry + node * NUMBERS_PER_NODE;
+    }
+
     out_begin("begin");
+    out_node(node);
     out_end();
     for(ALARM_ENTRY *ae = host->health_log.alarms; ae; ae = ae->next) {
         out_begin("loaded");
@@ -630,48 +672,72 @@ void health_trace_message(ALARM_ENTRY *ae, const char *exec, const char *recipie
     out_end();
 }
 
-static void write_changed_states(void) {
-    trace.passes++;
+// The entry of the log with the transition that the readers of an alert are told about, -1 for none.
+static int64_t published_transition(RRDHOST *host, const RRDCALC_RUNTIME_SNAPSHOT *seen) {
+    int64_t number = -1;
+    rw_spinlock_read_lock(&host->health_log.spinlock);
+    for(ALARM_ENTRY *ae = host->health_log.alarms; ae && number < 0; ae = ae->next)
+        if(ae->global_id == seen->global_id && uuid_eq(ae->transition_id, seen->last_transition_id))
+            number = entry_number(ae->unique_id);
+    rw_spinlock_read_unlock(&host->health_log.spinlock);
+    return number;
+}
+
+static void write_changed_states_of(size_t node) {
+    struct trace_node *tn = &trace.node[node];
 
     RRDCALC *rc;
-    foreach_rrdcalc_in_rrdhost_read(localhost, rc) {
-        size_t n = alert_number(rc->id);
+    foreach_rrdcalc_in_rrdhost_read(tn->host, rc) {
+        size_t n = alert_number(rc->id) - node * NUMBERS_PER_NODE;
 
-        if(n >= trace.alerts) {
-            size_t alerts = MAX(n + 1, trace.alerts * 2);
-            trace.alert = reallocz(trace.alert, alerts * sizeof(*trace.alert));
-            memset(&trace.alert[trace.alerts], 0, (alerts - trace.alerts) * sizeof(*trace.alert));
-            trace.alerts = alerts;
+        if(n >= tn->alerts) {
+            size_t alerts = MAX(n + 1, tn->alerts * 2);
+            tn->alert = reallocz(tn->alert, alerts * sizeof(*tn->alert));
+            memset(&tn->alert[tn->alerts], 0, (alerts - tn->alerts) * sizeof(*tn->alert));
+            tn->alerts = alerts;
         }
 
-        struct trace_alert *old = &trace.alert[n];
+        // the copy that everybody outside health reads
+        RRDCALC_RUNTIME_SNAPSHOT seen;
+        rrdcalc_runtime_snapshot_get(rc, &seen);
+
+        struct trace_alert *old = &tn->alert[n];
         struct trace_alert now = {
             .written = true,
             .pass = trace.passes,
-            .status = rc->status,
+            .status = seen.status,
             .old_status = rc->old_status,
-            .value = rc->value,
+            .value = seen.value,
             .old_value = rc->old_value,
-            .change_value = rc->last_status_change_value,
-            .updated = rc->last_updated,
-            .next = rc->next_update,
-            .change = rc->last_status_change,
-            .delay_until = rc->delay_up_to_timestamp,
-            .last_repeat = rc->last_repeat,
-            .after = rc->db_after,
-            .before = rc->db_before,
+            .change_value = seen.last_status_change_value,
+            .updated = seen.last_updated,
+            .next = seen.next_update,
+            .change = seen.last_status_change,
+            .delay_until = seen.delay_up_to_timestamp,
+            .last_repeat = seen.last_repeat,
+            .after = seen.db_after,
+            .before = seen.db_before,
             .delay_up = rc->delay_up_current,
             .delay_down = rc->delay_down_current,
-            .delay_last = rc->delay_last,
-            .repeats = rc->times_repeat,
-            .flags = rc->run_flags,
+            .delay_last = seen.delay_last,
+            .repeats = seen.times_repeat,
+            .flags = seen.run_flags,
+            .transition = old->transition,
+            .transition_at = seen.global_id,
             .summary = string_dup(rc->summary),
             .info = string_dup(rc->info),
         };
+        // later the log may not have it any more
+        if(!old->written || now.transition_at != old->transition_at)
+            now.transition = published_transition(tn->host, &seen);
+
+        if(rc->status != seen.status || !same_double(rc->value, seen.value) || rc->run_flags != seen.run_flags ||
+           rc->last_updated != seen.last_updated || rc->next_update != seen.next_update)
+            fatal("HEALTH TRACE: the readers of alert '%s' see something else than it has", string2str(rc->key));
 
         bool all = !old->written, begun = false;
 
-#define BEGIN_STATE() do { if(!begun) { begun = true; out_begin("state"); out_int("a", (int64_t)n); } } while(0)
+#define BEGIN_STATE() do { if(!begun) { begun = true; out_begin("state"); out_int("a", (int64_t)(n + node * NUMBERS_PER_NODE)); } } while(0)
 #define STATE_INT(field) do { if(all || now.field != old->field) { BEGIN_STATE(); out_int(#field, now.field); } } while(0)
 #define STATE_DOUBLE(field) \
         do { if(all || !same_double(now.field, old->field)) { BEGIN_STATE(); out_double(#field, now.field); } } while(0)
@@ -697,6 +763,7 @@ static void write_changed_states(void) {
         STATE_INT(last_repeat);
         STATE_INT(repeats);
         STATE_INT(flags);
+        STATE_INT(transition);
         STATE_STRING(summary);
         STATE_STRING(info);
 
@@ -715,14 +782,63 @@ static void write_changed_states(void) {
     }
     foreach_rrdcalc_in_rrdhost_done(rc);
 
-    for(size_t n = 0; n < trace.alerts; n++) {
-        if(trace.alert[n].written && trace.alert[n].pass != trace.passes) {
-            trace.alert[n].written = false;
+    for(size_t n = 0; n < tn->alerts; n++) {
+        if(tn->alert[n].written && tn->alert[n].pass != trace.passes) {
+            tn->alert[n].written = false;
             out_begin("gone");
-            out_int("a", (int64_t)n);
+            out_int("a", (int64_t)(n + node * NUMBERS_PER_NODE));
             out_end();
         }
     }
+
+    struct health_alert_status_counts counts = tn->host->health.alert_status_snapshot.counts;
+    if(memcmp(&counts, &tn->counts, sizeof(counts)) != 0) {
+        tn->counts = counts;
+        out_begin("counts");
+        out_node(node);
+        out_int("clear", counts.clear);
+        out_int("warning", counts.warning);
+        out_int("critical", counts.critical);
+        out_int("undefined", counts.undefined);
+        out_int("uninitialized", counts.uninitialized);
+        out_end();
+    }
+}
+
+// the alerts of each chart, as its readers find them
+static void write_changed_lists(void) {
+    CLEAN_BUFFER *names = buffer_create(0, NULL);
+
+    for(size_t c = 0; c < trace.charts; c++) {
+        struct trace_chart *tc = &trace.chart[c];
+        if(!tc->st)
+            continue;
+
+        buffer_flush(names);
+        buffer_strcat(names, rrdset_flag_check(tc->st, RRDSET_FLAG_HAS_RRDCALC_LINKED) ? "linked:" : "");
+        rw_spinlock_read_lock(&tc->st->alerts.spinlock);
+        for(RRDCALC *rc = tc->st->alerts.base; rc; rc = rc->next)
+            buffer_sprintf(names, " %s", string2str(rc->config.name));
+        rw_spinlock_read_unlock(&tc->st->alerts.spinlock);
+
+        if(strcmp(buffer_tostring(names), tc->alerts ? tc->alerts : "") == 0)
+            continue;
+
+        freez(tc->alerts);
+        tc->alerts = strdupz(buffer_tostring(names));
+        out_begin("alerts");
+        out_int("c", (int64_t)c);
+        out_text("names", tc->alerts);
+        out_end();
+    }
+}
+
+static void write_changed_states(void) {
+    trace.passes++;
+    for(size_t node = 0; node < trace.nodes; node++)
+        write_changed_states_of(node);
+
+    write_changed_lists();
 }
 
 // ----------------------------------------------------------------------------
@@ -770,10 +886,23 @@ static void set_clock(usec_t realtime_ut, usec_t monotonic_ut) {
     test_clock_set(realtime_ut, monotonic_ut);
 }
 
+static size_t find_node(const char *name) {
+    for(size_t i = 0; i < trace.nodes; i++)
+        if(!name || strcmp(rrdhost_hostname(trace.node[i].host), name) == 0)
+            return i;
+
+    scenario_fatal("unknown node '%s'", name);
+}
+
+// a chart of another node than the first is "node:chart"
 static size_t find_chart(const char *id) {
     if(id) {
+        const char *colon = strchr(id, ':');
+        CLEAN_CHAR_P *name = colon ? strndupz(id, colon - id) : NULL;
+        RRDHOST *host = trace.node[find_node(name)].host;
         for(size_t c = 0; c < trace.charts; c++)
-            if(trace.chart[c].st && strcmp(rrdset_id(trace.chart[c].st), id) == 0)
+            if(trace.chart[c].st && trace.chart[c].st->rrdhost == host &&
+               strcmp(rrdset_id(trace.chart[c].st), colon ? colon + 1 : id) == 0)
                 return c;
     }
 
@@ -798,11 +927,36 @@ static RRDLABELS *labels_from_json(struct json_object *members) {
 }
 
 static void play_host_labels(struct json_object *step) {
+    RRDHOST *host = trace.node[find_node(member_text(step, "node", NULL))].host;
     RRDLABELS *labels = labels_from_json(member(step, "labels"));
-    rrdlabels_migrate_to_these(localhost->rrdlabels, labels);
+    rrdlabels_migrate_to_these(host->rrdlabels, labels);
     rrdlabels_destroy(labels);
-    rrdhost_flag_set(localhost, RRDHOST_FLAG_PENDING_LABEL_RECHECK);
-    write_host();
+    rrdhost_flag_set(host, RRDHOST_FLAG_PENDING_LABEL_RECHECK);
+    write_host(host);
+}
+
+// a virtual node, which counts as online without a connection
+static void play_node(struct json_object *step) {
+    if(trace.nodes == _countof(trace.node))
+        scenario_fatal("too many nodes");
+
+    const char *name = member_text(step, "node", "");
+    char guid[UUID_STR_LEN];
+    snprintfz(guid, sizeof(guid), "00000000-0000-4000-8000-%012zu", trace.nodes);
+    struct rrdhost_system_info *info = rrdhost_system_info_create();
+    RRDHOST *host = rrdhost_find_or_create(
+        name, name, guid, "linux", "UTC", "UTC", 0, "netdata", "v1", 1, default_rrd_history_entries, RRD_DB_MODE_RAM,
+        true, false, NULL, NULL, NULL, false, 0, 0, info, false);
+    rrdhost_system_info_free(info);
+    if(!host)
+        scenario_fatal("cannot make node '%s'", name);
+
+    object_state_activate_if_not_activated(&host->state_id);
+    rrdhost_flag_set(host, RRDHOST_FLAG_VIRTUAL_HOST | RRDHOST_FLAG_COLLECTOR_ONLINE);
+
+    trace.node[trace.nodes++].host = host;
+    rrdhost_pin_release(host);
+    play_host_labels(step);
 }
 
 static void play_chart(struct json_object *step) {
@@ -813,8 +967,8 @@ static void play_chart(struct json_object *step) {
         scenario_fatal("a chart needs an id with a dot");
     *id++ = '\0';
 
-    RRDSET *st = rrdset_create_localhost(
-        type, id, member_text(step, "name", NULL), member_text(step, "family", "family"),
+    RRDSET *st = rrdset_create(
+        trace.node[find_node(member_text(step, "node", NULL))].host, type, id, member_text(step, "name", NULL), member_text(step, "family", "family"),
         member_text(step, "context", NULL), "title", member_text(step, "units", "units"),
         "health-trace", NULL, 1, (int)member_int(step, "every", 1), RRDSET_TYPE_LINE);
 
@@ -856,12 +1010,14 @@ static void play_label(struct json_object *step) {
 static void play_free(struct json_object *step) {
     size_t c = find_chart(member_text(step, "chart", NULL));
     struct trace_chart *tc = &trace.chart[c];
+    RRDHOST *host = tc->st->rrdhost;
     rrdset_flag_set(tc->st, RRDSET_FLAG_OBSOLETE);
     rrdset_free(tc->st);
-    dictionary_garbage_collect(localhost->rrdset_root_index_name);
-    dictionary_garbage_collect(localhost->rrdset_root_index);
+    dictionary_garbage_collect(host->rrdset_root_index_name);
+    dictionary_garbage_collect(host->rrdset_root_index);
     freez(tc->dimension);
     freez(tc->context);
+    freez(tc->alerts);
     *tc = (struct trace_chart){ 0 };
 
     out_begin("freed");
@@ -905,9 +1061,12 @@ static void play_variable(struct json_object *step) {
         out_int("c", (int64_t)c);
     }
     else {
-        const RRDVAR_ACQUIRED *rva = rrdvar_host_variable_add_and_acquire(localhost, name);
-        rrdvar_host_variable_set(localhost, rva, value);
-        rrdvar_host_variable_release(localhost, rva);
+        size_t node = find_node(member_text(step, "node", NULL));
+        RRDHOST *host = trace.node[node].host;
+        const RRDVAR_ACQUIRED *rva = rrdvar_host_variable_add_and_acquire(host, name);
+        rrdvar_host_variable_set(host, rva, value);
+        rrdvar_host_variable_release(host, rva);
+        out_node(node);
     }
 
     out_text("name", name);
@@ -1018,6 +1177,9 @@ static void play_step(struct json_object *step) {
     else if(strcmp(what, "chart") == 0)
         play_chart(step);
 
+    else if(strcmp(what, "node") == 0)
+        play_node(step);
+
     else if(strcmp(what, "labels") == 0)
         play_host_labels(step);
 
@@ -1102,7 +1264,8 @@ static void play_second(void) {
     }
 
     // a thread of the Agent does this every second; without it the host never counts as online, and health skips it
-    rrdcontext_post_process_queued_contexts(localhost);
+    for(size_t i = 0; i < trace.nodes; i++)
+        rrdcontext_post_process_queued_contexts(trace.node[i].host);
 
     trace.second++;
     if(--trace.seconds_left <= 0) {
@@ -1253,6 +1416,7 @@ int health_trace_run(void) {
     localhost->health.enabled = true;
 
     trace.wb = buffer_create(0, NULL);
+    trace.node[trace.nodes++].host = localhost;
     health_trace_enabled = true;
 
     play_host_labels(trace.start);

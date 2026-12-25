@@ -71,7 +71,8 @@ struct Recorded {
     /// By their kind, with their lines.
     records: HashMap<&'static str, VecDeque<(usize, Value)>>,
     /// By the identity of a rule: `exec` and `to`.
-    scripts: HashMap<[u8; 16], [Vec<u8>; 2]>,
+    /// Of each rule that was ever used, at its number: its hash, `exec` and `to`.
+    sources: Vec<([u8; 16], [Vec<u8>; 2])>,
     /// By the number of the entry: what its message says of the rule and the chart.
     entries: HashMap<u32, Texts>,
     report: Report,
@@ -114,7 +115,7 @@ impl Replay {
                 contexts: HashMap::new(),
                 variables: HashMap::new(),
                 records: HashMap::new(),
-                scripts: HashMap::new(),
+                sources: Vec::new(),
                 entries: HashMap::new(),
                 report: Report::default(),
             },
@@ -210,10 +211,11 @@ impl Replay {
     fn rules_in_use(&self) -> Rules {
         let enabled = member(&self.node.settings, "enabled_alarms");
         let mut rules = Rules::new(Pattern::new(&enabled));
-        for (number, definition) in self.used.iter().enumerate() {
+        let first = self.node.sources.len() - self.used.len();
+        for (number, definition) in (first..).zip(&self.used) {
             let mut rule = definition.rule.clone();
             rule.enabled &= !self.switched_off.contains(&rule.name);
-            rules.add(number, rule, definition.hash());
+            rules.add(number, rule);
         }
         rules
     }
@@ -241,7 +243,7 @@ impl Replay {
         self.used = std::mem::take(&mut self.definitions);
         for definition in &self.used {
             let script = [&definition.exec, &definition.recipient].map(Clone::clone);
-            self.node.scripts.insert(definition.hash(), script);
+            self.node.sources.push((definition.hash(), script));
         }
         // in an Agent, DynCfg then switches off again what the user switched off
         self.switched_off.clear();
@@ -573,13 +575,13 @@ impl Node for Recorded {
         if event.old_status == Status::Removed {
             ours["name"] = text(&event.rule.name);
             ours["chart"] = text(&self.series(event.chart).id);
-            ours["hash"] = text(&uuid(event.hash));
+            ours["hash"] = text(&uuid(self.sources[event.rule_number].0));
         }
         let c = self.next("entry", &ours);
         let entry = c.map_or(u32::MAX, |c| integer(&c, "e") as u32);
 
         let has_summary = self.settings["use_summary"] == 1 && !event.summary.is_empty();
-        let [exec, recipient] = &self.scripts[&event.hash];
+        let (_, [exec, recipient]) = &self.sources[event.rule_number];
         let texts = Texts {
             exec: self.setting(exec, "exec"),
             recipient: self.setting(recipient, "recipient"),

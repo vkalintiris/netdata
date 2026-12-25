@@ -70,7 +70,6 @@ pub struct Rule {
     /// A copy that belongs to Rust, which gives it back with `nd_health_prototype_free`. The alerts are made from it. Null for
     /// a rule that is switched off: then only `name` counts, which keeps its place among the names.
     pub prototype: *mut RRD_ALERT_PROTOTYPE,
-    pub hash: [u8; 16],
     pub name: Bytes,
     /// `on` is the context of charts, not the id or the name of one chart.
     pub is_template: bool,

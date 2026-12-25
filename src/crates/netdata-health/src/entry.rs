@@ -34,7 +34,7 @@ impl RuleSet {
             self.prototypes.insert(number, prototype);
         }
         // SAFETY: the caller promises it.
-        self.rules.add(number, unsafe { read(rule) }, rule.hash);
+        self.rules.add(number, unsafe { read(rule) });
     }
 
     /// Takes out the rules of a name, which keeps its place among the others.

@@ -51,9 +51,12 @@
 {"r":"last_notified","e":9}
 {"r":"notify","e":9,"outcome":"sent"}
 {"r":"message","e":9,"exec":"/bin/true","to":"sysadmin","summary":"with_lookup","info":"disk sda of kind physical","expression":"$this > (($status >= $WARNING) ? (50) : (80))","error":"[ ${this} = 90 ] [ ${status} = 0 ] [ ${WARNING} = 3 ] ","raised_for":0,"warning_count":2,"critical_count":0,"warnings":"without_lookup=1700000010,without_lookup=1700000010","criticals":""}
-{"r":"state","a":0,"status":"WARNING","old_status":"UNINITIALIZED","value":90.000000000000014,"old_value":"nan","change_value":90.000000000000014,"change":1700000010,"updated":1700000010,"next":1700000015,"after":1700000005,"before":1700000009,"delay_until":1700000010,"delay_up":0,"delay_down":0,"delay_last":0,"last_repeat":0,"repeats":0,"flags":64,"summary":"","info":"disk sda of kind physical"}
-{"r":"state","a":1,"status":"WARNING","old_status":"UNINITIALIZED","value":90,"old_value":"nan","change_value":90,"change":1700000010,"updated":1700000010,"next":1700000015,"after":0,"before":0,"delay_until":1700000010,"delay_up":0,"delay_down":0,"delay_last":0,"last_repeat":0,"repeats":0,"flags":64,"summary":"","info":""}
-{"r":"state","a":2,"status":"WARNING","old_status":"UNINITIALIZED","value":90,"old_value":"nan","change_value":90,"change":1700000010,"updated":1700000010,"next":1700000015,"after":0,"before":0,"delay_until":1700000010,"delay_up":0,"delay_down":0,"delay_last":0,"last_repeat":0,"repeats":0,"flags":64,"summary":"","info":""}
+{"r":"state","a":0,"status":"WARNING","old_status":"UNINITIALIZED","value":90.000000000000014,"old_value":"nan","change_value":90.000000000000014,"change":1700000010,"updated":1700000010,"next":1700000015,"after":1700000005,"before":1700000009,"delay_until":1700000010,"delay_up":0,"delay_down":0,"delay_last":0,"last_repeat":0,"repeats":0,"flags":64,"transition":9,"summary":"","info":"disk sda of kind physical"}
+{"r":"state","a":1,"status":"WARNING","old_status":"UNINITIALIZED","value":90,"old_value":"nan","change_value":90,"change":1700000010,"updated":1700000010,"next":1700000015,"after":0,"before":0,"delay_until":1700000010,"delay_up":0,"delay_down":0,"delay_last":0,"last_repeat":0,"repeats":0,"flags":64,"transition":10,"summary":"","info":""}
+{"r":"state","a":2,"status":"WARNING","old_status":"UNINITIALIZED","value":90,"old_value":"nan","change_value":90,"change":1700000010,"updated":1700000010,"next":1700000015,"after":0,"before":0,"delay_until":1700000010,"delay_up":0,"delay_down":0,"delay_last":0,"last_repeat":0,"repeats":0,"flags":64,"transition":11,"summary":"","info":""}
+{"r":"counts","clear":0,"warning":3,"critical":0,"undefined":0,"uninitialized":0}
+{"r":"alerts","c":0,"names":"linked: with_lookup without_lookup"}
+{"r":"alerts","c":1,"names":"linked: without_lookup"}
 {"r":"sleep","until":1700000015}
 {"r":"data","c":0,"collected":1700000015,"collections":15,"first":1700000001,"last":1700000015,"dims":[[90,90,1700000015]]}
 {"r":"data","c":1,"collected":1700000015,"collections":15,"first":1700000001,"last":1700000015,"dims":[[90,90,1700000015]]}
@@ -121,10 +124,12 @@
 {"r":"message","e":20,"exec":"/bin/true","to":"sysadmin","summary":"without_lookup","info":"","expression":"$this > 80","error":"[ ${this} = 60 ] ","raised_for":0,"warning_count":3,"critical_count":0,"warnings":"with_lookup=1700000020,without_lookup=1700000020,with_lookup=1700000020","criticals":""}
 {"r":"last_notified","e":19,"status":"WARNING"}
 {"r":"notify","e":19,"outcome":"same as the last one sent"}
-{"r":"state","a":0,"old_value":"nan","change":1700000020,"updated":1700000020,"next":1700000025,"after":1700000015,"before":1700000019,"delay_until":1700000020,"info":"disk sda of kind ssd"}
-{"r":"state","a":1,"status":"CLEAR","value":60,"old_value":"nan","change_value":60,"change":1700000020,"updated":1700000020,"next":1700000025,"delay_until":1700000020}
-{"r":"state","a":3,"status":"WARNING","old_status":"UNINITIALIZED","value":90.000000000000014,"old_value":"nan","change_value":90.000000000000014,"change":1700000020,"updated":1700000020,"next":1700000025,"after":1700000015,"before":1700000019,"delay_until":1700000020,"delay_up":0,"delay_down":0,"delay_last":0,"last_repeat":0,"repeats":0,"flags":64,"summary":"","info":"disk loop0 of kind physical"}
-{"r":"state","a":2,"old_value":"nan","change":1700000020,"updated":1700000020,"next":1700000025,"delay_until":1700000020}
+{"r":"state","a":0,"old_value":"nan","change":1700000020,"updated":1700000020,"next":1700000025,"after":1700000015,"before":1700000019,"delay_until":1700000020,"transition":19,"info":"disk sda of kind ssd"}
+{"r":"state","a":1,"status":"CLEAR","value":60,"old_value":"nan","change_value":60,"change":1700000020,"updated":1700000020,"next":1700000025,"delay_until":1700000020,"transition":20}
+{"r":"state","a":3,"status":"WARNING","old_status":"UNINITIALIZED","value":90.000000000000014,"old_value":"nan","change_value":90.000000000000014,"change":1700000020,"updated":1700000020,"next":1700000025,"after":1700000015,"before":1700000019,"delay_until":1700000020,"delay_up":0,"delay_down":0,"delay_last":0,"last_repeat":0,"repeats":0,"flags":64,"transition":21,"summary":"","info":"disk loop0 of kind physical"}
+{"r":"state","a":2,"old_value":"nan","change":1700000020,"updated":1700000020,"next":1700000025,"delay_until":1700000020,"transition":22}
+{"r":"counts","clear":1,"warning":3,"critical":0,"undefined":0,"uninitialized":0}
+{"r":"alerts","c":1,"names":"linked: with_lookup without_lookup"}
 {"r":"sleep","until":1700000025}
 {"r":"data","c":0,"collected":1700000025,"collections":25,"first":1700000001,"last":1700000025,"dims":[[60,60,1700000025]]}
 {"r":"data","c":1,"collected":1700000025,"collections":25,"first":1700000001,"last":1700000025,"dims":[[90,90,1700000025]]}
@@ -227,10 +232,11 @@
 {"r":"message","e":32,"exec":"/bin/true","to":"sysadmin","summary":"without_lookup","info":"","expression":"$this > 80","error":"[ ${this} = 90 ] ","raised_for":0,"warning_count":3,"critical_count":0,"warnings":"with_lookup=1700000035,without_lookup=1700000035,with_lookup=1700000035","criticals":""}
 {"r":"last_notified","e":31,"status":"WARNING"}
 {"r":"notify","e":31,"outcome":"same as the last one sent"}
-{"r":"state","a":0,"value":90.000000000000014,"old_value":"nan","change":1700000035,"updated":1700000035,"next":1700000040,"after":1700000030,"before":1700000034,"delay_until":1700000035}
-{"r":"state","a":1,"status":"WARNING","value":90,"old_value":"nan","change_value":90,"change":1700000035,"updated":1700000035,"next":1700000040,"delay_until":1700000035}
-{"r":"state","a":3,"old_value":"nan","change":1700000035,"updated":1700000035,"next":1700000040,"after":1700000030,"before":1700000034,"delay_until":1700000035}
-{"r":"state","a":2,"old_value":"nan","change":1700000035,"updated":1700000035,"next":1700000040,"delay_until":1700000035}
+{"r":"state","a":0,"value":90.000000000000014,"old_value":"nan","change":1700000035,"updated":1700000035,"next":1700000040,"after":1700000030,"before":1700000034,"delay_until":1700000035,"transition":31}
+{"r":"state","a":1,"status":"WARNING","value":90,"old_value":"nan","change_value":90,"change":1700000035,"updated":1700000035,"next":1700000040,"delay_until":1700000035,"transition":32}
+{"r":"state","a":3,"old_value":"nan","change":1700000035,"updated":1700000035,"next":1700000040,"after":1700000030,"before":1700000034,"delay_until":1700000035,"transition":33}
+{"r":"state","a":2,"old_value":"nan","change":1700000035,"updated":1700000035,"next":1700000040,"delay_until":1700000035,"transition":34}
+{"r":"counts","clear":0,"warning":4,"critical":0,"undefined":0,"uninitialized":0}
 {"r":"sleep","until":1700000040}
 {"r":"data","c":0,"collected":1700000040,"collections":40,"first":1700000001,"last":1700000040,"dims":[[90,90,1700000040]]}
 {"r":"data","c":1,"collected":1700000040,"collections":40,"first":1700000001,"last":1700000040,"dims":[[90,90,1700000040]]}
@@ -470,10 +476,11 @@
 {"r":"eval","a":2,"x":"warn","v":1}
 {"r":"notify","e":36,"outcome":"internal status"}
 {"r":"notify","e":35,"outcome":"internal status"}
-{"r":"state","a":0,"status":"REMOVED","old_status":"WARNING","value":"nan","change":1700000110,"updated":1700000110}
-{"r":"state","a":1,"status":"REMOVED","old_status":"WARNING","value":"nan","change":1700000110,"updated":1700000110}
+{"r":"state","a":0,"status":"REMOVED","old_status":"WARNING","value":"nan","change":1700000110,"updated":1700000110,"transition":35}
+{"r":"state","a":1,"status":"REMOVED","old_status":"WARNING","value":"nan","change":1700000110,"updated":1700000110,"transition":36}
 {"r":"state","a":3,"updated":1700000110,"next":1700000115,"after":1700000105,"before":1700000109}
 {"r":"state","a":2,"updated":1700000110,"next":1700000115}
+{"r":"counts","clear":0,"warning":2,"critical":0,"undefined":0,"uninitialized":0}
 {"r":"sleep","until":1700000115}
 {"r":"data","c":1,"collected":1700000115,"collections":115,"first":1700000001,"last":1700000115,"dims":[[90,90,1700000115]]}
 {"r":"pass","now":1700000115}
@@ -544,10 +551,11 @@
 {"r":"notify","e":38,"outcome":"same as the last one sent"}
 {"r":"last_notified","e":37,"status":"WARNING"}
 {"r":"notify","e":37,"outcome":"same as the last one sent"}
-{"r":"state","a":0,"status":"WARNING","old_status":"REMOVED","value":90.000000000000014,"old_value":"nan","change":1700000130,"updated":1700000130,"next":1700000135,"after":1700000125,"before":1700000129,"delay_until":1700000130,"flags":64}
-{"r":"state","a":1,"status":"WARNING","old_status":"REMOVED","value":90,"old_value":"nan","change":1700000130,"updated":1700000130,"next":1700000135,"delay_until":1700000130,"flags":64}
+{"r":"state","a":0,"status":"WARNING","old_status":"REMOVED","value":90.000000000000014,"old_value":"nan","change":1700000130,"updated":1700000130,"next":1700000135,"after":1700000125,"before":1700000129,"delay_until":1700000130,"flags":64,"transition":37}
+{"r":"state","a":1,"status":"WARNING","old_status":"REMOVED","value":90,"old_value":"nan","change":1700000130,"updated":1700000130,"next":1700000135,"delay_until":1700000130,"flags":64,"transition":38}
 {"r":"state","a":3,"updated":1700000130,"next":1700000135,"after":1700000125,"before":1700000129}
 {"r":"state","a":2,"updated":1700000130,"next":1700000135}
+{"r":"counts","clear":0,"warning":4,"critical":0,"undefined":0,"uninitialized":0}
 {"r":"sleep","until":1700000135}
 {"r":"data","c":0,"collected":1700000135,"collections":55,"first":1700000001,"last":1700000135,"dims":[[90,90,1700000135]]}
 {"r":"data","c":1,"collected":1700000135,"collections":135,"first":1700000001,"last":1700000135,"dims":[[90,90,1700000135]]}
@@ -660,10 +668,11 @@
 {"r":"last_notified","e":39,"status":"WARNING"}
 {"r":"notify","e":39,"outcome":"sent"}
 {"r":"message","e":39,"exec":"/bin/true","to":"sysadmin","summary":"with_lookup","info":"disk sda of kind ssd","expression":"$this > (($status >= $WARNING) ? (50) : (80))","error":"[ ${this} = 10 ] [ ${status} = 3 ] [ ${WARNING} = 3 ] ","raised_for":670,"warning_count":0,"critical_count":0,"warnings":"","criticals":""}
-{"r":"state","a":0,"status":"CLEAR","old_status":"WARNING","value":10,"change_value":10,"change":1700000800,"updated":1700000800,"next":1700000805,"after":1700000795,"before":1700000799,"delay_until":1700000800}
-{"r":"state","a":1,"status":"CLEAR","old_status":"WARNING","value":10,"change_value":10,"change":1700000800,"updated":1700000800,"next":1700000805,"delay_until":1700000800}
-{"r":"state","a":3,"status":"CLEAR","old_status":"WARNING","value":10,"change_value":10,"change":1700000800,"updated":1700000800,"next":1700000805,"after":1700000795,"before":1700000799,"delay_until":1700000800}
-{"r":"state","a":2,"status":"CLEAR","old_status":"WARNING","value":10,"change_value":10,"change":1700000800,"updated":1700000800,"next":1700000805,"delay_until":1700000800}
+{"r":"state","a":0,"status":"CLEAR","old_status":"WARNING","value":10,"change_value":10,"change":1700000800,"updated":1700000800,"next":1700000805,"after":1700000795,"before":1700000799,"delay_until":1700000800,"transition":39}
+{"r":"state","a":1,"status":"CLEAR","old_status":"WARNING","value":10,"change_value":10,"change":1700000800,"updated":1700000800,"next":1700000805,"delay_until":1700000800,"transition":40}
+{"r":"state","a":3,"status":"CLEAR","old_status":"WARNING","value":10,"change_value":10,"change":1700000800,"updated":1700000800,"next":1700000805,"after":1700000795,"before":1700000799,"delay_until":1700000800,"transition":41}
+{"r":"state","a":2,"status":"CLEAR","old_status":"WARNING","value":10,"change_value":10,"change":1700000800,"updated":1700000800,"next":1700000805,"delay_until":1700000800,"transition":42}
+{"r":"counts","clear":4,"warning":0,"critical":0,"undefined":0,"uninitialized":0}
 {"r":"sleep","until":1700000805}
 {"r":"data","c":0,"collected":1700000805,"collections":125,"first":1700000001,"last":1700000805,"dims":[[10,10,1700000805]]}
 {"r":"data","c":1,"collected":1700000805,"collections":205,"first":1700000001,"last":1700000805,"dims":[[10,10,1700000805]]}

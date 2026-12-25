@@ -90,7 +90,8 @@ pub struct Event<'a> {
     /// Counts the events of the alert.
     pub number: u32,
     pub rule: &'a Rule,
-    pub hash: [u8; 16],
+    /// The number that [`Rules::add`](super::Rules::add) got for it.
+    pub rule_number: usize,
     pub chart: ChartId,
     pub summary: &'a [u8],
     pub info: &'a [u8],

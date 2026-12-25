@@ -58,7 +58,6 @@ static netdata_health_rule_t rule_of(RRD_ALERT_PROTOTYPE *t) {
         .repeat_warning = ac->warn_repeat_every,
         .repeat_critical = ac->crit_repeat_every,
     };
-    memcpy(rule.hash, ac->hash_id, sizeof(rule.hash));
     return rule;
 }
 
@@ -391,6 +390,7 @@ netdata_health_answer_t nd_health_query(RRDCALC *alert, RRDSET *chart, void *scr
 
     int is_null = 0;
     int code = health_query_alert(alert, chart, scratch, &is_null);
+    worker_is_busy(WORKER_HEALTH_JOB_CALC_EVAL);
     return (netdata_health_answer_t){
         .has_failed = code != HTTP_RESP_OK,
         .is_empty = is_null,
@@ -508,6 +508,11 @@ netdata_health_recorded_t nd_health_record(RRDHOST *host, RRDCALC *alert, const 
     if(event->kind == NETDATA_HEALTH_EVENT_KIND_OUTSIDE && event->status == RRDCALC_STATUS_REMOVED && exit_initiated_get())
         return (netdata_health_recorded_t){ 0 };
 
+    // the thread that makes or deletes a chart has no such jobs
+    bool in_pass = event->kind != NETDATA_HEALTH_EVENT_KIND_OUTSIDE;
+    if(in_pass)
+        worker_is_busy(WORKER_HEALTH_JOB_ALARM_LOG_ENTRY);
+
     ALARM_ENTRY *ae = health_create_alarm_entry(
         host, rc, event->time, event->duration, event->old_value, event->value, event->old_status, event->status, event->delay,
         (event->no_clear_notification ? HEALTH_ENTRY_FLAG_NO_CLEAR_NOTIFICATION : 0) |
@@ -527,6 +532,10 @@ netdata_health_recorded_t nd_health_record(RRDHOST *host, RRDCALC *alert, const 
         case NETDATA_HEALTH_EVENT_KIND_IN_PASS:
             health_pending_saves_add(host, ae);
             health_log_alert(host, ae);
+            nd_log(NDLS_DAEMON, NDLP_DEBUG,
+                   "[%s]: Alert event for [%s.%s], value [%s], status [%s].",
+                   rrdhost_hostname(host), ae_chart_id(ae), ae_name(ae),
+                   ae_new_value_string(ae), rrdcalc_status2string(ae->new_status));
             break;
 
         case NETDATA_HEALTH_EVENT_KIND_REPETITION:
@@ -536,6 +545,9 @@ netdata_health_recorded_t nd_health_record(RRDHOST *host, RRDCALC *alert, const 
             kept.repetitions++;
             break;
     }
+
+    if(in_pass)
+        worker_is_busy(WORKER_HEALTH_JOB_CALC_EVAL);
     return recorded;
 }
 

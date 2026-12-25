@@ -14,7 +14,6 @@ use crate::rule::Rule;
 #[derive(Debug)]
 pub struct Shared {
     pub(super) rule: Rule,
-    pub(super) hash: [u8; 16],
     pub(super) name: Arc<[u8]>,
     /// What the caller of [`Rules::add`] knows it by.
     pub number: usize,
@@ -60,7 +59,7 @@ impl Rules {
     }
 
     /// Adds a valid rule after those of the same name. One that is switched off only gives its name a place.
-    pub fn add(&mut self, number: usize, mut rule: Rule, hash: [u8; 16]) {
+    pub fn add(&mut self, number: usize, mut rule: Rule) {
         let name = match self.of_name.get_key_value(&rule.name[..]) {
             Some((name, _)) => name.clone(),
             None => rule.name.clone().into(),
@@ -83,7 +82,6 @@ impl Rules {
                 .and_then(|parsed| Expression::parse(parsed.source()).ok());
         }
         let shared = Arc::new(Shared {
-            hash,
             name,
             number,
             place: Place {

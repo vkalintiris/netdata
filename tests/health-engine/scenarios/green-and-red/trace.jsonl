@@ -49,9 +49,11 @@
 {"r":"message","e":10,"exec":"/bin/true","to":"root","summary":"infinite","info":"","expression":"$this < inf","error":"[ ${this} = 1 ] ","raised_for":0,"warning_count":0,"critical_count":1,"warnings":"","criticals":"longer_name=1700000010"}
 {"r":"last_notified","e":9}
 {"r":"notify","e":9,"outcome":"clear, and nothing sent before"}
-{"r":"state","a":0,"status":"CLEAR","old_status":"UNINITIALIZED","value":12345678900,"old_value":"nan","change_value":12345678900,"change":1700000010,"updated":1700000010,"next":1700000011,"after":0,"before":0,"delay_until":1700000010,"delay_up":0,"delay_down":0,"delay_last":0,"last_repeat":0,"repeats":0,"flags":64,"summary":"","info":""}
-{"r":"state","a":1,"status":"CRITICAL","old_status":"UNINITIALIZED","value":1,"old_value":"nan","change_value":1,"change":1700000010,"updated":1700000010,"next":1700000011,"after":0,"before":0,"delay_until":1700000010,"delay_up":0,"delay_down":0,"delay_last":0,"last_repeat":0,"repeats":0,"flags":64,"summary":"","info":""}
-{"r":"state","a":2,"status":"CRITICAL","old_status":"UNINITIALIZED","value":"nan","old_value":"nan","change_value":"nan","change":1700000010,"updated":1700000010,"next":1700000011,"after":0,"before":0,"delay_until":1700000010,"delay_up":0,"delay_down":0,"delay_last":0,"last_repeat":0,"repeats":0,"flags":64,"summary":"","info":""}
+{"r":"state","a":0,"status":"CLEAR","old_status":"UNINITIALIZED","value":12345678900,"old_value":"nan","change_value":12345678900,"change":1700000010,"updated":1700000010,"next":1700000011,"after":0,"before":0,"delay_until":1700000010,"delay_up":0,"delay_down":0,"delay_last":0,"last_repeat":0,"repeats":0,"flags":64,"transition":9,"summary":"","info":""}
+{"r":"state","a":1,"status":"CRITICAL","old_status":"UNINITIALIZED","value":1,"old_value":"nan","change_value":1,"change":1700000010,"updated":1700000010,"next":1700000011,"after":0,"before":0,"delay_until":1700000010,"delay_up":0,"delay_down":0,"delay_last":0,"last_repeat":0,"repeats":0,"flags":64,"transition":10,"summary":"","info":""}
+{"r":"state","a":2,"status":"CRITICAL","old_status":"UNINITIALIZED","value":"nan","old_value":"nan","change_value":"nan","change":1700000010,"updated":1700000010,"next":1700000011,"after":0,"before":0,"delay_until":1700000010,"delay_up":0,"delay_down":0,"delay_last":0,"last_repeat":0,"repeats":0,"flags":64,"transition":11,"summary":"","info":""}
+{"r":"counts","clear":1,"warning":0,"critical":2,"undefined":0,"uninitialized":0}
+{"r":"alerts","c":0,"names":"linked: seven_digits infinite longer_name"}
 {"r":"sleep","until":1700000011}
 {"r":"data","c":0,"collected":1700000011,"collections":11,"first":1700000001,"last":1700000011,"dims":[[1,1,1700000011]]}
 {"r":"pass","now":1700000011}
