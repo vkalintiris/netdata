@@ -51,6 +51,9 @@ members = [
     "journal-log-writer",
     "journal-registry",
 
+    # systemd journal plugin.
+    "systemd-journal-plugin",
+
     # NetFlow plugin.
     "netflow-plugin",
 
@@ -76,6 +79,7 @@ netdata-plugin-rt = { path = "netdata-plugin/rt" }
 netdata-plugin-types = { path = "netdata-plugin/types" }
 
 # Internal crates: systemd journal files.
+journal = { path = "journal" }
 journal-common = { path = "journal-common" }
 journal-core = { path = "journal-core" }
 journal-host = { path = "journal-host" }

@@ -1,0 +1,23 @@
+[package]
+name = "systemd-journal-plugin"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+# Cargo does not accept a dot in a binary name. The build installs it as
+# `systemd-journal.plugin`.
+[[bin]]
+name = "systemd-journal-plugin"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+journal = { workspace = true }
+journal-core = { workspace = true }
+serde_json = { workspace = true, features = ["preserve_order"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }

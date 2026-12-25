@@ -4745,6 +4745,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "systemd-journal-plugin"
+version = "0.1.3"
+dependencies = [
+ "anyhow",
+ "journal",
+ "journal-core",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "tagptr"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
