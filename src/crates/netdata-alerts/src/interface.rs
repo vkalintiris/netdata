@@ -13,6 +13,7 @@
 //! - A panic never reaches C. The rules stop then, until the files are loaded again.
 use crate::entry;
 use netdata_promql::Settings;
+use std::ffi::c_void;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -41,12 +42,16 @@ impl Bytes {
     }
 }
 
-/// Where the rule files are.
 #[repr(C)]
-pub struct Directories {
+pub struct Options {
+    /// The directory with the rule files of the user.
     pub user: Bytes,
-    /// Empty when the rules of the package are not wanted.
+    /// That of the package. Empty when its rules are not wanted.
     pub stock: Bytes,
+    /// How long the log of transitions is kept.
+    pub retention_ms: i64,
+    /// The number of the first alert, when there was none before.
+    pub first_number: u32,
 }
 
 /// A node, when the rules run.
@@ -100,6 +105,7 @@ pub enum Reason {
 /// The level of an alert changed.
 #[repr(C)]
 pub struct Transition {
+    pub uuid: [u8; 16],
     /// The number of the alert, which no other one of this kind has.
     pub alert: u32,
     pub time_ms: i64,
@@ -129,6 +135,32 @@ pub struct Transition {
     pub r#type: Bytes,
 }
 
+/// How something with the database `alerts.db` ended.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[expect(dead_code, reason = "C makes these values")]
+pub enum DbResult {
+    Done,
+    /// There is no such file.
+    Missing,
+    /// The content is broken, and no repetition helps.
+    Damaged,
+    /// It may work later, for example when the disk has space again.
+    Failed,
+}
+
+/// A value of the database: a text or a number.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct Cell {
+    pub is_text: bool,
+    pub text: Bytes,
+    pub number: i64,
+}
+
+/// Gets each row of an answer. The cells are valid for the call.
+pub type RowVisitor = unsafe extern "C" fn(context: *mut c_void, row: *const Cell);
+
 unsafe extern "C" {
     /// Whether an alert of `health.d` with this name is switched on. Both would be one alert on the dashboard and in Cloud.
     pub fn nd_alerts_is_taken(name: Bytes) -> bool;
@@ -139,24 +171,33 @@ unsafe extern "C" {
     pub fn nd_alerts_problem(text: Bytes);
 
     pub fn nd_alerts_changed(transition: *const Transition);
+
+    /// Opens `alerts.db`. The other functions on it need this first.
+    pub fn nd_alerts_db_open(create: bool) -> DbResult;
+
+    /// Runs one statement for each of the `rows` groups of `columns` cells, or once without any.
+    pub fn nd_alerts_db_run(
+        sql: Bytes,
+        cells: *const Cell,
+        columns: usize,
+        rows: usize,
+        visit: RowVisitor,
+        context: *mut c_void,
+    ) -> DbResult;
+
+    /// Takes back what is not committed. With `set_aside`, the file gets another name, so that the next open makes a new one.
+    pub fn nd_alerts_db_close(set_aside: bool);
 }
 
-/// Reads the rule files, at the start and whenever they changed. The rules go on with their alerts. `first_number` is the number of
-/// the first alert, when there was none before.
+/// Reads the rule files, at the start and whenever they changed. The rules go on with their alerts, at the start with those in the
+/// database.
 ///
 /// # Safety
 /// The arguments must follow the rules of this file.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn netdata_alerts_load(
-    directories: *const Directories,
-    settings: *const Settings,
-    first_number: u32,
-) {
+pub unsafe extern "C" fn netdata_alerts_load(options: *const Options, settings: *const Settings) {
     // SAFETY: the caller follows the rules above.
-    unsafe {
-        let Directories { user, stock } = &*directories;
-        entry::load(&user.text(), &stock.text(), *settings, first_number);
-    }
+    unsafe { entry::load(&*options, *settings) }
 }
 
 /// Evaluates the rules that are due. Returns the time at which the next one is, or the largest value when there is none.
@@ -184,8 +225,8 @@ pub extern "C" fn netdata_alerts_after_outage(time_ms: i64) {
     entry::after_outage(time_ms);
 }
 
-/// Frees everything, at the end of the Agent.
+/// Stores and frees everything, at the end of the Agent.
 #[unsafe(no_mangle)]
-pub extern "C" fn netdata_alerts_forget() {
-    entry::forget();
+pub extern "C" fn netdata_alerts_stop(time_ms: i64) {
+    entry::stop(time_ms);
 }

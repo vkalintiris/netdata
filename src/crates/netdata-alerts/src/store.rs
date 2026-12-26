@@ -1,0 +1,396 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The database of the alert rules, `alerts.db`: their state and the log of transitions. One commit has both, and comes before
+//! anybody is told. So after a crash nobody is told twice, and nobody waits for an end that was forgotten.
+use crate::{
+    files::Files,
+    interface::{self as c, DbResult},
+    place::Place,
+};
+use netdata_alert_rules::engine::{Alert, Engine, Message, Saved, value_as_text};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{HashMap, VecDeque},
+    ffi::c_void,
+};
+use uuid::Uuid;
+
+/// How an alert is shown, and its last change.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct Shown {
+    pub(crate) place: Place,
+    /// The number of its last transition.
+    pub(crate) transition: Option<i64>,
+    pub(crate) changed_ms: Option<i64>,
+    #[serde(with = "value_as_text")]
+    pub(crate) value: Option<f64>,
+}
+
+/// The level of an alert changed. All of it is in the log.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct Transition {
+    /// Grows, also when the clock goes back: the time in microseconds, if that is not taken.
+    #[serde(skip)]
+    pub(crate) id: i64,
+    #[serde(skip)]
+    pub(crate) uuid: Uuid,
+    pub(crate) place: Place,
+    pub(crate) message: Message,
+    /// The value at the change before.
+    #[serde(with = "value_as_text")]
+    pub(crate) old_value: Option<f64>,
+    /// For how long the alert had the old level.
+    pub(crate) duration_ms: i64,
+}
+
+#[derive(Deserialize)]
+struct StoredAlert {
+    alert: Alert,
+    shown: Shown,
+}
+
+#[derive(Serialize)]
+struct AlertToStore<'a> {
+    alert: &'a Alert,
+    shown: &'a Shown,
+}
+
+/// What an earlier Agent left.
+#[derive(Default)]
+pub(crate) struct Past {
+    /// None when there is nothing.
+    pub(crate) saved: Option<Saved>,
+    pub(crate) shown: HashMap<u32, Shown>,
+    /// Names and texts of the rule files.
+    pub(crate) files: Vec<(String, String)>,
+}
+
+/// What a commit stores, besides the transitions.
+pub(crate) struct State<'a> {
+    pub(crate) engine: &'a Engine,
+    pub(crate) shown: &'a HashMap<u32, Shown>,
+    pub(crate) files: &'a Files,
+}
+
+#[derive(Default)]
+pub(crate) struct Store {
+    is_open: bool,
+    /// A number for each alert in the database, that tells whether it changed.
+    alerts: HashMap<u32, u64>,
+    /// The rule files in the database are those in use.
+    pub(crate) has_files: bool,
+    /// Transitions that are not in the database yet.
+    waiting: VecDeque<Transition>,
+    last_transition: i64,
+    stored_ms: i64,
+    cleaned_ms: i64,
+    pub(crate) retention_ms: i64,
+    /// The last commit failed, and that was told.
+    is_failing: bool,
+}
+
+/// After so long the state is stored even if nothing changed: it says when the rules last ran.
+const LONGEST_MS: i64 = 60_000;
+const CLEAN_MS: i64 = 60 * 60_000;
+/// How many transitions wait for a disk that does not work.
+const MOST_WAITING: usize = 100_000;
+
+const TABLES: [&str; 4] = [
+    "CREATE TABLE IF NOT EXISTS state (name TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID",
+    "CREATE TABLE IF NOT EXISTS file (name TEXT PRIMARY KEY, text TEXT NOT NULL) WITHOUT ROWID",
+    // `rule`: see `Engine::keyed_alerts`.
+    "CREATE TABLE IF NOT EXISTS alert (id INTEGER PRIMARY KEY, rule INTEGER NOT NULL, transition_id INTEGER NOT NULL, state TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS transition (id INTEGER PRIMARY KEY, uuid TEXT NOT NULL, alert INTEGER NOT NULL, node TEXT NOT NULL, \
+     record TEXT NOT NULL)",
+];
+
+#[derive(Clone, Debug)]
+enum Value {
+    Text(String),
+    Number(i64),
+}
+
+type Rows = Vec<Vec<Value>>;
+
+extern "C" fn no_row(_: *mut c_void, _: *const c::Cell) {}
+
+fn run(sql: &str, rows: &[Vec<Value>]) -> Result<(), DbResult> {
+    let cell = |value: &Value| match value {
+        Value::Text(text) => c::Cell {
+            is_text: true,
+            text: c::Bytes::of(text),
+            number: 0,
+        },
+        Value::Number(number) => c::Cell {
+            is_text: false,
+            text: c::Bytes::of(""),
+            number: *number,
+        },
+    };
+    let cells: Vec<_> = rows.iter().flatten().map(cell).collect();
+    let columns = rows.first().map_or(0, Vec::len);
+    // SAFETY: the cells and their texts are valid for the call, and `no_row` uses nothing.
+    let result = unsafe {
+        c::nd_alerts_db_run(
+            c::Bytes::of(sql),
+            cells.as_ptr(),
+            columns,
+            rows.len(),
+            no_row,
+            std::ptr::null_mut(),
+        )
+    };
+    match result {
+        DbResult::Done => Ok(()),
+        result => Err(result),
+    }
+}
+
+/// One statement for all rows. Without a row there is nothing to do.
+fn run_each(sql: &str, rows: Rows) -> Result<(), DbResult> {
+    match rows.is_empty() {
+        true => Ok(()),
+        false => run(sql, &rows),
+    }
+}
+
+/// The rows of a query with `N` columns.
+fn read<const N: usize>(sql: &str) -> Result<Vec<[Value; N]>, DbResult> {
+    extern "C" fn visit<const N: usize>(context: *mut c_void, row: *const c::Cell) {
+        // SAFETY: the context is the vector below, which nothing else uses during the call.
+        let rows = unsafe { &mut *context.cast::<Vec<[Value; N]>>() };
+        // SAFETY: a row has as many cells as the query has columns.
+        let cells = unsafe { &*row.cast::<[c::Cell; N]>() };
+        rows.push(cells.map(|cell| match cell.is_text {
+            // SAFETY: the texts are valid for the call.
+            true => Value::Text(unsafe { cell.text.text() }),
+            false => Value::Number(cell.number),
+        }));
+    }
+    let mut rows: Vec<[Value; N]> = Vec::new();
+    // SAFETY: there are no cells to read, and the context is what `visit` expects.
+    let result = unsafe {
+        c::nd_alerts_db_run(
+            c::Bytes::of(sql),
+            std::ptr::null(),
+            0,
+            0,
+            visit::<N>,
+            (&raw mut rows).cast(),
+        )
+    };
+    match result {
+        DbResult::Done => Ok(rows),
+        result => Err(result),
+    }
+}
+
+fn json(value: &impl Serialize) -> Value {
+    Value::Text(serde_json::to_string(value).expect("the state is JSON"))
+}
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        self.close(false);
+    }
+}
+
+impl Store {
+    fn open(&mut self, create: bool) -> Result<(), DbResult> {
+        // SAFETY: has no arguments that could be wrong.
+        let result = unsafe { c::nd_alerts_db_open(create) };
+        self.is_open = result == DbResult::Done;
+        if !self.is_open {
+            return Err(result);
+        }
+        TABLES.iter().try_for_each(|sql| run(sql, &[]))
+    }
+
+    fn close(&mut self, set_aside: bool) {
+        if self.is_open || set_aside {
+            // SAFETY: as above.
+            unsafe { c::nd_alerts_db_close(set_aside) };
+        }
+        self.is_open = false;
+    }
+
+    /// What is in the database. A damaged one is set aside, and then the alerts start from nothing.
+    pub(crate) fn load(&mut self, tell_problem: impl Fn(&str)) -> Past {
+        match self.open(false).and_then(|()| self.read()) {
+            Ok(past) => past,
+            Err(DbResult::Missing) => Past::default(),
+            Err(trouble) => {
+                self.trouble(trouble, tell_problem);
+                Past::default()
+            }
+        }
+    }
+
+    fn read(&mut self) -> Result<Past, DbResult> {
+        let mut past = Past::default();
+        for [name, text] in read("SELECT name, text FROM file")? {
+            if let (Value::Text(name), Value::Text(text)) = (name, text) {
+                past.files.push((name, text));
+            }
+        }
+        for [last] in read("SELECT COALESCE(MAX(id), 0) FROM transition")? {
+            if let Value::Number(last) = last {
+                self.last_transition = last;
+            }
+        }
+        let mut alerts = Vec::new();
+        for [rule, state] in read("SELECT rule, state FROM alert ORDER BY id")? {
+            let (Value::Number(rule), Value::Text(state)) = (rule, state) else {
+                continue;
+            };
+            let StoredAlert { alert, shown } =
+                serde_json::from_str(&state).map_err(|_| DbResult::Damaged)?;
+            let rule = rule.cast_unsigned();
+            self.alerts.insert(alert.id, changes(rule, &alert, &shown));
+            past.shown.insert(alert.id, shown);
+            alerts.push((rule, alert));
+        }
+        for [value] in read("SELECT value FROM state WHERE name = 'rules'")? {
+            if let Value::Text(value) = value {
+                let mut saved: Saved =
+                    serde_json::from_str(&value).map_err(|_| DbResult::Damaged)?;
+                saved.add_alerts(std::mem::take(&mut alerts));
+                past.saved = Some(saved);
+            }
+        }
+        Ok(past)
+    }
+
+    fn trouble(&mut self, trouble: DbResult, tell_problem: impl Fn(&str)) {
+        let is_damaged = trouble == DbResult::Damaged;
+        self.close(is_damaged);
+        if is_damaged {
+            self.alerts.clear();
+            self.has_files = false;
+            tell_problem(
+                "alerts.db is damaged. It is now alerts.db.bad, and a new one begins without its history",
+            );
+        } else if !self.is_failing {
+            tell_problem(
+                "alerts.db cannot be used. Alerts go on, but after a restart they begin from the last state that was stored",
+            );
+        }
+        self.is_failing = !is_damaged;
+    }
+
+    pub(crate) fn next_transition(&mut self, time_ms: i64) -> i64 {
+        self.last_transition = (self.last_transition + 1).max(time_ms.saturating_mul(1000));
+        self.last_transition
+    }
+
+    /// Stores what changed since the last time. When that fails, it is tried again at the next call.
+    pub(crate) fn save(
+        &mut self,
+        time_ms: i64,
+        state: &State<'_>,
+        transitions: &[Transition],
+        is_last: bool,
+        tell_problem: impl Fn(&str),
+    ) {
+        self.waiting.extend(transitions.iter().cloned());
+        let excess = self.waiting.len().saturating_sub(MOST_WAITING);
+        self.waiting.drain(..excess);
+
+        let rules = state.engine.save_rules();
+        let (mut now, mut changed) = (HashMap::new(), Vec::new());
+        for (rule, alert) in state.engine.keyed_alerts(&rules) {
+            // One that never ran has no place yet, and nothing that is worth to be stored.
+            let Some(shown) = state.shown.get(&alert.id) else {
+                continue;
+            };
+            let changes = changes(rule, alert, shown);
+            now.insert(alert.id, changes);
+            // At the end the values too, for the next message.
+            if is_last || self.alerts.get(&alert.id) != Some(&changes) {
+                changed.push(vec![
+                    Value::Number(alert.id.into()),
+                    Value::Number(rule.cast_signed()),
+                    Value::Number(shown.transition.unwrap_or_default()),
+                    json(&AlertToStore { alert, shown }),
+                ]);
+            }
+        }
+        let gone = self.alerts.keys().filter(|id| !now.contains_key(id));
+        let gone: Rows = gone.map(|&id| vec![Value::Number(id.into())]).collect();
+        let is_due = is_last || (time_ms - self.stored_ms).abs() >= LONGEST_MS;
+        let has_news = !changed.is_empty() || !gone.is_empty() || !self.waiting.is_empty();
+        if !is_due && !has_news && self.has_files {
+            return;
+        }
+
+        let result = (|| {
+            if !self.is_open {
+                self.open(true)?;
+            }
+            run("BEGIN IMMEDIATE", &[])?;
+            run_each(
+                "INSERT OR REPLACE INTO alert (id, rule, transition_id, state) VALUES (?, ?, ?, ?)",
+                changed,
+            )?;
+            run_each("DELETE FROM alert WHERE id = ?", gone)?;
+            let row = |transition: &Transition| {
+                vec![
+                    Value::Number(transition.id),
+                    Value::Text(transition.uuid.to_string()),
+                    Value::Number(transition.message.alert.into()),
+                    Value::Text(transition.place.node.clone()),
+                    json(transition),
+                ]
+            };
+            // A commit that failed can be in the file all the same, and is repeated.
+            run_each(
+                "INSERT OR REPLACE INTO transition (id, uuid, alert, node, record) VALUES (?, ?, ?, ?, ?)",
+                self.waiting.iter().map(row).collect(),
+            )?;
+            if !self.has_files {
+                run("DELETE FROM file", &[])?;
+                let row = |(name, text): (&str, &str)| {
+                    vec![Value::Text(name.into()), Value::Text(text.into())]
+                };
+                run_each(
+                    "INSERT INTO file (name, text) VALUES (?, ?)",
+                    state.files.texts().map(row).collect(),
+                )?;
+            }
+            run(
+                "INSERT OR REPLACE INTO state (name, value) VALUES ('rules', ?)",
+                &[vec![json(&rules)]],
+            )?;
+            if (time_ms - self.cleaned_ms).abs() >= CLEAN_MS {
+                // The last one of an alert that is still there stays.
+                let oldest = Value::Number((time_ms - self.retention_ms).saturating_mul(1000));
+                run(
+                    "DELETE FROM transition WHERE id < ? AND id NOT IN (SELECT transition_id FROM alert)",
+                    &[vec![oldest]],
+                )?;
+                self.cleaned_ms = time_ms;
+            }
+            run("COMMIT", &[])
+        })();
+        match result {
+            Ok(()) => {
+                self.alerts = now;
+                self.waiting.clear();
+                self.has_files = true;
+                self.stored_ms = time_ms;
+                self.is_failing = false;
+            }
+            Err(trouble) => self.trouble(trouble, tell_problem),
+        }
+    }
+}
+
+/// Another number when the alert has to be stored again.
+fn changes(rule: u64, alert: &Alert, shown: &Shown) -> u64 {
+    use twox_hash::XxHash64;
+    let numbers = [
+        rule,
+        alert.fingerprint(),
+        shown.transition.unwrap_or_default().cast_unsigned(),
+    ];
+    XxHash64::oneshot(0, &numbers.map(u64::to_le_bytes).concat())
+}

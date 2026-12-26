@@ -1157,13 +1157,19 @@ static void play_silence(struct json_object *step) {
     out_end();
 }
 
-// changes an alert file; the engine sees it at the next reload
+// changes a file, or without a text deletes it; the engine sees that of an alert file at the next reload
 static void play_file(struct json_object *step) {
     char filename[FILENAME_MAX + 1];
     snprintfz(filename, FILENAME_MAX, "%s/%s/%s", trace.directory,
               member_text(step, "in", "health.d"), member_text(step, "name", ""));
 
-    const char *text = member_text(step, "text", "");
+    const char *text = member_text(step, "text", NULL);
+    if(!text) {
+        if(remove(filename) != 0)
+            scenario_fatal("cannot delete '%s'", filename);
+        return;
+    }
+
     FILE *fp = fopen(filename, "w");
     if(!fp || fputs(text, fp) == EOF || fclose(fp) != 0)
         scenario_fatal("cannot write '%s'", filename);
@@ -1325,6 +1331,11 @@ static void play_step(struct json_object *step) {
         // each reading moves the test clock on, and this one never goes back
         set_clock(trace.realtime_ut + (usec_t)member_int(step, "seconds", 0) * USEC_PER_SEC, now_monotonic_usec());
 
+    else if(strcmp(what, "crash") == 0) {
+        // the Agent ends without a word; what follows is for the run after it
+        fclose(trace.trace);
+        _exit(0);
+    }
     else if(strcmp(what, "silence") == 0)
         play_silence(step);
 
@@ -1551,6 +1562,7 @@ int health_trace_run(void) {
     play_host_labels(trace.start);
     bool save = member_int(trace.start, "save", 0);
     bool restart = member_int(trace.start, "restart", 0);
+    bool pause = member_int(trace.start, "pause", 0);
     json_object_put(trace.start);
 
     if(sqlite3_create_function(db_meta, "unixepoch", 0, SQLITE_UTF8, NULL, sql_unixepoch, NULL, NULL) != SQLITE_OK) {
@@ -1570,8 +1582,11 @@ int health_trace_run(void) {
     write_settings();
     write_rules();
     alert_rules_load();
+    if(pause)
+        alert_rules_pause();
 
     health_main(NULL);
+    alert_rules_stop();
 
     write_saved_entries();
     play_exit();

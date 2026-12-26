@@ -4,8 +4,10 @@
 What a rule means is tested in src/crates/alert-rules.
 """
 
+import itertools
 import json
 import random
+import sqlite3
 import subprocess
 from pathlib import Path
 
@@ -47,9 +49,13 @@ def rules(request, tmp_path):
     if not agent:
         pytest.skip("no --agent given")
 
-    def go(steps, text=USAGE, alerts=None):
-        return scenario.play(Path(agent).resolve(), tmp_path, [{"do": "start"}, *steps], alerts or {}, engine="rust",
-                             rules={"a.yaml": text})
+    stories = itertools.count()
+
+    def go(steps, text=USAGE, alerts=None, start={}, root=None, pause=0):
+        """Without `root`, the Agent knows nothing of the story before."""
+        root = root or tmp_path / f"story{next(stories)}"
+        return scenario.play(Path(agent).resolve(), root, [{"do": "start", **start}, *steps], alerts or {}, engine="rust",
+                             conf=f"\n[health]\n    postpone alarms during hibernation for = {pause}\n", rules={"a.yaml": text})
 
     return go
 
@@ -145,9 +151,9 @@ groups:
 def test_sleep_and_a_clock_that_goes_back(rules):
     held = USAGE.replace("        unit:", "        for: 5m\n        unit:")
     before = [chart("disk.root", "/"), run(120, {"disk.root": 95})]
-    trace = rules([*before, {"do": "suspend", "seconds": 7200}, run(200, {"disk.root": 95})], held)
+    trace = rules([*before, {"do": "suspend", "seconds": 7200}, run(350, {"disk.root": 95})], held, pause=60)
     assert changes(trace) == []
-    trace = rules([*before, {"do": "suspend", "seconds": 7200}, run(400, {"disk.root": 95})], held)
+    trace = rules([*before, {"do": "suspend", "seconds": 7200}, run(400, {"disk.root": 95})], held, pause=60)
     assert [change[4] for change in changes(trace)] == ["critical"]
     trace = rules([*before, {"do": "suspend", "seconds": -7200}, run(60, {"disk.root": 95})],
                   USAGE.replace("        unit:", "        no_data: clear\n        unit:"))
@@ -207,3 +213,138 @@ def test_the_agent_decides_as_the_engine_alone(request, rules, number):
                 for at, answer in zip(times, replay(script)[-len(times):]) for m in answer["messages"]]
     got = [(r["now"], r["name"], r["from"], r["to"], float(r["value"])) for r in scenario.records(trace, "alert_rule")]
     assert got == expected
+
+
+BEGIN = 1_700_000_000
+
+
+def restart(rules, root, charts, steps, cuts, text, end):
+    """Plays the steps in several runs of the Agent. Each run ends at one of the cuts, in seconds after the begin: with `crash`
+    at once, else as usual. Returns all changes of level."""
+    parts, second = [[]], 0
+    for step in steps:
+        left = step["n"]
+        while cuts and second + left > cuts[0]:
+            now = cuts.pop(0) - second
+            if now:
+                parts[-1].append({**step, "n": now})
+            left, second = left - now, second + now
+            parts.append([])
+        parts[-1].append({**step, "n": left})
+        second += left
+
+    found, at = [], BEGIN
+    for number, part in enumerate(parts):
+        last = [{"do": end}] if end == "crash" and number < len(parts) - 1 else []
+        trace = rules([*charts, *part, *last], text, start={"at": at, "pause": int(number > 0)}, root=root, pause=2)
+        found += list(scenario.records(trace, "alert_rule"))
+        at += sum(step["n"] for step in part)
+    return [{key: value for key, value in record.items() if key != "a"} for record in found]
+
+
+def database(root, query):
+    connection = sqlite3.connect(root / "cache/alerts.db")
+    try:
+        return connection.execute(query).fetchall()
+    finally:
+        connection.close()
+
+
+@pytest.mark.parametrize("end", ("stop", "crash"))
+@pytest.mark.parametrize("number", range(8))
+def test_a_restart_changes_nothing(request, rules, tmp_path, number, end):
+    """The same story whole, and cut by restarts: the same changes, told once, with the same numbers of the alerts."""
+    rng = random.Random(f"{request.config.getoption('--seed')} {number} {end}")
+    ids = ["disk.root", "disk.data", "disk.home"]
+    more = ("",) if end == "crash" else ("", ", for: 30s", ", keep_firing_for: 40s", ", no_data: {critical: 1m}")
+    texts = []
+    for rule in range(3):
+        low = rng.randint(20, 70)
+        texts.append(f"{{alert: rule{rule}, expr: 'max by ({BY_NODE}, mount_point) (context_disk)', "
+                     f"warning: {{above: {low}, clear: {low - 10}}}, critical: {{above: {low + 20}}}{rng.choice(more)}}}")
+    texts.append("{alert: ordinary, expr: 'context_disk > 50', labels: {severity: critical}}")
+    text = f"groups: [{{name: g, interval: 10s, rules: [{', '.join(texts)}]}}]"
+    steps = [run(rng.randint(10, 90), {id: rng.randint(0, 100) for id in ids}) for _ in range(12)]
+    length = sum(step["n"] for step in steps)
+    # a chart has its first value after two seconds, and the rules run at each tenth
+    cuts = sorted({second // 10 * 10 + rng.randint(0, 6) for second in rng.sample(range(20, length - 20), 4)})
+    charts = [chart(id, "/" + id) for id in ids]
+    whole = restart(rules, tmp_path / "whole", charts, steps, [], text, end)
+    parts = restart(rules, tmp_path / "parts", charts, steps, cuts, text, end)
+    if end == "crash":
+        # The time of the last run and the last values were not stored, so the first run comes a few seconds early.
+        def coarse(records):
+            return [(r["name"], r["chart"], r["from"], r["to"], -(-r["now"] // 10)) for r in records]
+        whole, parts = coarse(whole), coarse(parts)
+    assert whole and parts == whole
+
+    def log(root):
+        rows = database(root, "SELECT alert, record FROM transition ORDER BY id")
+        first = min(alert for alert, _ in rows)
+        records = [(alert - first, json.loads(record)) for alert, record in rows]
+        times = (lambda r: ()) if end == "crash" else (lambda r: (r["message"]["time_ms"], r["duration_ms"]))
+        return [(alert, r["message"]["to"], r["place"]["chart"], *times(r)) for alert, r in records]
+
+    assert log(tmp_path / "parts") == log(tmp_path / "whole")
+    assert len(log(tmp_path / "whole")) == len(whole)
+
+
+FULL = [chart("disk.root", "/"), run(60, {"disk.root": 95})]
+
+
+def test_a_rule_without_its_file_after_a_restart(rules, tmp_path):
+    rules(FULL, root=tmp_path)
+    trace = rules(FULL, "groups: [", start={"at": BEGIN + 60, "pause": 1}, root=tmp_path)
+    assert changes(trace) == [] and "still in use" in problems(trace)[1]
+    trace = rules(FULL, "groups: []", start={"at": BEGIN + 120, "pause": 1}, root=tmp_path)
+    assert changes(trace) == [("disk_usage", None, "disk.root", "critical", "clear", ", because its rule was changed")]
+    assert database(tmp_path, "SELECT COUNT(*) FROM alert") == [(0,)]
+
+
+def test_a_damaged_database(rules, tmp_path):
+    rules(FULL, root=tmp_path)
+    for junk in (b"junk" * 5000, None):
+        file = tmp_path / "cache/alerts.db"
+        if junk:
+            file.write_bytes(junk)
+        else:
+            connection = sqlite3.connect(file)
+            connection.execute("UPDATE alert SET state = '{}'")
+            connection.commit()
+            connection.close()
+        trace = rules(FULL, root=tmp_path)
+        assert [change[4] for change in changes(trace)] == ["critical"]
+        assert problems(trace) == ["alerts.db is damaged. It is now alerts.db.bad, and a new one begins without its history"]
+        assert (tmp_path / "cache/alerts.db.bad").exists()
+        assert database(tmp_path, "SELECT COUNT(*) FROM transition") == [(1,)]
+
+
+def test_a_disk_that_cannot_be_written(rules, tmp_path):
+    (tmp_path / "cache/alerts.db").mkdir(parents=True)
+    trace = rules([*FULL, run(60, {"disk.root": 10})], root=tmp_path)
+    assert [change[4] for change in changes(trace)] == ["critical", "clear"]
+    assert len(problems(trace)) == 1 and problems(trace)[0].startswith("alerts.db cannot be used")
+
+
+def test_a_disk_that_works_again(rules, tmp_path):
+    (tmp_path / "cache/alerts.db").mkdir(parents=True)
+    trace = rules([*FULL, {"do": "file", "in": "cache", "name": "alerts.db"}, run(60, {"disk.root": 10})], root=tmp_path)
+    assert [change[4] for change in changes(trace)] == ["critical", "clear"]
+    rows = [json.loads(record) for record, in database(tmp_path, "SELECT record FROM transition ORDER BY id")]
+    assert [r["message"]["to"] for r in rows] == ["Critical", "Clear"]
+
+
+def test_old_transitions_are_deleted(rules, tmp_path):
+    day = 86400
+    steps = [chart("disk.root", "/"), chart("disk.data", "/data"), run(60, {"disk.root": 95, "disk.data": 95}),
+             run(60, {"disk.root": 10, "disk.data": 95}), {"do": "suspend", "seconds": 6 * day},
+             run(60, {"disk.root": 95, "disk.data": 95})]
+    rules(steps, root=tmp_path)
+    rows = [json.loads(record) for record, in database(tmp_path, "SELECT record FROM transition ORDER BY id")]
+    # the first one of disk.data is old too, but it says since when the alert is raised
+    assert [(r["place"]["chart"], r["message"]["to"]) for r in rows] == [("disk.data", "Critical"), ("disk.root", "Critical")]
+
+
+def test_no_rules_no_database(rules, tmp_path):
+    rules(FULL, "groups: []", root=tmp_path)
+    assert not (tmp_path / "cache/alerts.db").exists()

@@ -8,6 +8,8 @@ This crate runs the alert rules of `alerts.d` in the Agent. They are not the ale
 - What a rule means belongs into [alert-rules](../alert-rules), which MUST NOT know the Agent, a clock or files.
 - `interface.rs` is the border to C; its C side is `src/health/alert-rules.c`. The build makes the C header from it: never
   write or edit the header.
-- Only `entry.rs` and `interface.rs` need the Agent. Keep the rest testable with `cargo test`.
+- `store.rs` keeps the state in `alerts.db`. A change of level MUST be stored before anybody is told. An Agent reads what an
+  older one stored: a new field needs a default.
+- Only `entry.rs`, `interface.rs` and `store.rs` need the Agent. Keep the rest testable with `cargo test`.
 - The chart that an alert is shown with is a part of its identity in Netdata Cloud. You MUST NOT change by accident what
   `place.rs` gives for an alert.

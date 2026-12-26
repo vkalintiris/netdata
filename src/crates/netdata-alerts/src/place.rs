@@ -6,12 +6,13 @@ use netdata_alert_rules::{
     file::Rule,
     query::{DIMENSION, Labels, Row},
 };
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use twox_hash::XxHash64;
 
 /// Made when the alert appears, and the same as long as it lives: with the name of the rule, it is the identity of the alert
 /// in Netdata Cloud.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct Place {
     /// The GUID of the node.
     pub(crate) node: String,
@@ -179,7 +180,11 @@ pub(crate) fn is_removed(
     chart: impl Fn(&str, &str) -> Option<Chart>,
 ) -> bool {
     let node = match nodes.named(labels) {
-        Named::Gone => return true,
+        // A moment after the start, not all nodes are known yet.
+        Named::Gone => {
+            let own = nodes.own().online_since_ms;
+            return own.is_some_and(|since| time_ms - since >= GONE_MS);
+        }
         Named::Node(node) => node,
         Named::Unclear | Named::Nobody => nodes.own(),
     };

@@ -47,7 +47,7 @@ One JSON object per line; lines that start with `#` are comments. The first line
 
 | `do` | Members |
 |---|---|
-| `start` | `at` (Unix time), `labels` (of the host), `history` (samples kept per dimension). `save`: keep the database of the run in `DIR/state.db`; `restart`: start with it, as after a restart of the Agent |
+| `start` | `at` (Unix time), `labels` (of the host), `history` (samples kept per dimension). `save`: keep the database of the run in `DIR/state.db`; `restart`: start with it, as after a restart of the Agent. `pause`: the rules of `alerts.d` wait at the start, as in a real Agent. Their database, `DIR/cache/alerts.db`, stays from run to run |
 | `node` | `node`: its name, `labels`. One more node, always online; its charts are `node:chart` in the other steps |
 | `chart` | `id` (`type.name`), `context`, `family`, `units`, `every`, `labels`, `dims`: a list of `id`, `name`, `algo`, `mul`, `div`. A second one with the same `id` changes all but the dimensions. `node`: not the first one |
 | `run` | `n` seconds, `set`: chart to dimension to value, or to a list of values that repeats. `null`: not collected |
@@ -60,7 +60,8 @@ One JSON object per line; lines that start with `#` are comments. The first line
 | `switch` | `alert`, `on`: switches an alert on or off as in the dashboard; a `reload` switches all on |
 | `silence` | `query`: as for `/api/v1/manage/health` |
 | `suspend` | `seconds` that the machine sleeps; a negative number sets the clock back |
-| `file` | `name`, `text`: writes an alert file, for the next `reload`; `in`: its directory, `health.d` by default |
+| `crash` | the Agent ends at once and stores nothing more; for a second run in the same directory |
+| `file` | `name`, `text`: writes an alert file, for the next `reload`, or without `text` deletes the file; `in`: its directory, `health.d` by default |
 | `reload` | reads the alert files again |
 | `expression` | `text`; `values`: name to number; `constants`: a list of name and number, put in place of the names first, one after the other, as for `$green`. No alert is involved |
 | `promql` | `queries`; `every` seconds, 1 by default: from now on asks these PromQL queries after the samples of each such second, on the data that the alerts see. Replaces the last such step |

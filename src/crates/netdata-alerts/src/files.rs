@@ -14,7 +14,8 @@ pub(crate) struct Files(BTreeMap<String, Loaded>);
 
 struct Loaded {
     path: PathBuf,
-    /// The last content without a problem.
+    /// The last text without a problem.
+    text: String,
     content: File,
 }
 
@@ -22,6 +23,28 @@ struct Loaded {
 const DEEPEST: usize = 4;
 
 impl Files {
+    /// The files as an earlier Agent used them, by their names. Before the first [`Files::load`], which needs only those that are
+    /// broken now.
+    pub(crate) fn restore(files: Vec<(String, String)>, options: EngineOptions) -> Self {
+        let read = |(name, text): (String, String)| {
+            let content = file::parse(&text, options).ok()?;
+            let path = PathBuf::from(&name);
+            Some((
+                name,
+                Loaded {
+                    path,
+                    text,
+                    content,
+                },
+            ))
+        };
+        Self(files.into_iter().filter_map(read).collect())
+    }
+
+    pub(crate) fn texts(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.0.iter().map(|(name, loaded)| (&**name, &*loaded.text))
+    }
+
     /// Reads all files again. A file of the user hides that of the package with the same path in the directory. One that
     /// cannot be used now stays as it was, and so do all of a directory that cannot be read. The problems tell which.
     pub(crate) fn load(
@@ -49,20 +72,28 @@ impl Files {
                 })
                 .and_then(|text| {
                     let texts = |problems: Vec<netdata_alert_rules::Problem>| {
-                        problems.iter().map(ToString::to_string).collect()
+                        problems.iter().map(ToString::to_string).collect::<Vec<_>>()
                     };
-                    file::parse(&text, options).map_err(texts)
+                    let content = file::parse(&text, options).map_err(texts)?;
+                    Ok((text, content))
                 });
             let last = before.remove(&name);
             match content {
-                Ok(content) => _ = self.0.insert(name, Loaded { path, content }),
+                Ok((text, content)) => {
+                    let loaded = Loaded {
+                        path,
+                        text,
+                        content,
+                    };
+                    self.0.insert(name, loaded);
+                }
                 Err(wrong) => {
                     let place = |problem| format!("{}:{problem}", path.display());
                     problems.extend(wrong.into_iter().map(place));
                     if let Some(last) = last {
-                        let path = path.display();
-                        problems.push(format!("{path}: its last correct version is still in use"));
-                        self.0.insert(name, last);
+                        let shown = path.display();
+                        problems.push(format!("{shown}: its last correct version is still in use"));
+                        self.0.insert(name, Loaded { path, ..last });
                     }
                 }
             }
@@ -193,6 +224,11 @@ mod tests {
         assert_eq!(problems.len(), 3, "{problems:?}");
         assert!(problems[0].contains("a.yaml:1:"), "{problems:?}");
         assert!(problems[1].contains("still in use"));
+        // After a restart too.
+        let texts = files.texts().map(|(name, text)| (name.into(), text.into()));
+        let mut files = Files::restore(texts.collect(), Default::default());
+        assert_eq!(files.load(&user.0, None, Default::default()).len(), 3);
+        assert_eq!(names(&files), ["a", "c"]);
         // One that is deleted is no error.
         fs::remove_file(user.0.join("a.yaml")).expect("a file");
         fs::remove_file(user.0.join("new.yaml")).expect("a file");

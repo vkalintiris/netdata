@@ -30,3 +30,5 @@ mod files;
 mod interface;
 mod nodes;
 mod place;
+#[cfg(not(test))]
+mod store;

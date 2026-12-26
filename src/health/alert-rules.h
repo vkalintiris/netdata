@@ -18,12 +18,17 @@ void alert_rules_load(void);
 // Evaluates the rules that are due now.
 void alert_rules_tick(void);
 
-void alert_rules_forget(void);
+// As after a sleep of the computer: for some time there is no run, and it does not count.
+void alert_rules_pause(void);
+
+// Stores the state. No run comes after it.
+void alert_rules_stop(void);
 
 #else
 
 static inline void alert_rules_load(void) { }
-static inline void alert_rules_forget(void) { }
+static inline void alert_rules_pause(void) { }
+static inline void alert_rules_stop(void) { }
 
 #endif
 

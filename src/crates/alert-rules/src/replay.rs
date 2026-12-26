@@ -191,7 +191,7 @@ impl Replay {
                 json!({})
             }
             Step::Restart { at } => {
-                let saved = self.engine.as_ref().map(Engine::save).unwrap_or_default();
+                let saved = self.engine.as_ref().map(taken_apart).unwrap_or_default();
                 let text = serde_json::to_string(&saved).expect("a state is JSON");
                 let answer = self.load(serde_json::from_str(&text).expect("a saved state"));
                 if let (Some(engine), Some(at)) = (&mut self.engine, at) {
@@ -260,6 +260,18 @@ impl Replay {
             }
         }
     }
+}
+
+/// The state as the Agent stores it: the rules, and each alert on its own.
+fn taken_apart(engine: &Engine) -> Saved {
+    let mut saved = engine.save_rules();
+    let alerts = engine.keyed_alerts(&saved);
+    let alerts: Vec<_> = alerts
+        .into_iter()
+        .map(|(key, alert)| (key, alert.clone()))
+        .collect();
+    saved.add_alerts(alerts);
+    saved
 }
 
 fn map(labels: &Labels) -> BTreeMap<&str, &str> {

@@ -7,6 +7,7 @@
 #include "health_internals.h"
 #include "health-trace.h"
 #include "netdata-alerts.h"
+#include "database/sqlite/sqlite_functions.h"
 #include "streaming/stream-control.h"
 #include "web/api/promql/api.h"
 #include "web/api/promql/operations.h"
@@ -18,6 +19,9 @@
 
 // In milliseconds. Another thread that loads the files sets it to 0.
 static int64_t next_run_ms = 0;
+
+// Only the thread of the rules uses it. 0: they run.
+static usec_t paused_until_ut = 0;
 
 static netdata_alerts_bytes_t bytes_of(const char *text) {
     return (netdata_alerts_bytes_t){ .data = (const uint8_t *)text, .len = text ? strlen(text) : 0 };
@@ -140,6 +144,7 @@ void nd_alerts_changed(const netdata_alerts_transition_t *t) {
         ND_LOG_FIELD_TXT(NDF_NIDL_INSTANCE, chart_name),
         ND_LOG_FIELD_TXT(NDF_NIDL_CONTEXT, context),
         ND_LOG_FIELD_U64(NDF_ALERT_ID, t->alert),
+        ND_LOG_FIELD_UUID(NDF_ALERT_TRANSITION_ID, (const nd_uuid_t *)&t->uuid),
         ND_LOG_FIELD_TXT(NDF_ALERT_NAME, name),
         ND_LOG_FIELD_TXT(NDF_ALERT_CLASS, classification),
         ND_LOG_FIELD_TXT(NDF_ALERT_COMPONENT, component),
@@ -165,6 +170,108 @@ void nd_alerts_changed(const netdata_alerts_transition_t *t) {
     nd_log(NDLS_HEALTH, priority, "ALERT '%s' of '%s' on node '%s', %s from %s to %s%s.\n%s",
            name, chart_name, node, from < to ? "raised" : "lowered", rrdcalc_status2string(from),
            rrdcalc_status2string(to), because(t->reason), summary);
+}
+
+// ----------------------------------------------------------------------------
+// the database
+
+// Rust calls these functions with its lock, so one thread at a time uses it.
+static sqlite3 *alerts_db = NULL;
+
+static void db_filename(char *filename, size_t size, const char *end) {
+    snprintfz(filename, size - 1, "%s/alerts.db%s", netdata_configured_cache_dir, end);
+}
+
+static netdata_alerts_db_result_t db_result(int rc) {
+    if(rc == SQLITE_OK || rc == SQLITE_DONE)
+        return NETDATA_ALERTS_DB_RESULT_DONE;
+
+    nd_log_limit_static_global_var(erl, 60, 0);
+    nd_log_limit(&erl, NDLS_DAEMON, NDLP_ERR, "ALERT RULES: alerts.db: %s: %s", sqlite3_errstr(rc),
+                 alerts_db ? sqlite3_errmsg(alerts_db) : "");
+    return rc == SQLITE_CORRUPT || rc == SQLITE_NOTADB ? NETDATA_ALERTS_DB_RESULT_DAMAGED : NETDATA_ALERTS_DB_RESULT_FAILED;
+}
+
+netdata_alerts_db_result_t nd_alerts_db_open(bool create) {
+    char filename[FILENAME_MAX + 1];
+    db_filename(filename, sizeof(filename), "");
+    if(!create && access(filename, F_OK) != 0 && errno == ENOENT)
+        return NETDATA_ALERTS_DB_RESULT_MISSING;
+
+    int rc = sqlite3_open(filename, &alerts_db);
+    if(rc == SQLITE_OK && configure_sqlite_database(alerts_db, 1, "alert_rules") != 0)
+        rc = sqlite3_errcode(alerts_db) == SQLITE_OK ? SQLITE_ERROR : sqlite3_errcode(alerts_db);
+    // a power cut must not take back what was told
+    if(rc == SQLITE_OK)
+        rc = sqlite3_exec(alerts_db, "PRAGMA synchronous=FULL", NULL, NULL, NULL);
+
+    netdata_alerts_db_result_t result = db_result(rc);
+    if(result != NETDATA_ALERTS_DB_RESULT_DONE)
+        nd_alerts_db_close(false);
+    return result;
+}
+
+void nd_alerts_db_close(bool set_aside) {
+    // what is not committed is lost with the connection
+    sqlite3_close_v2(alerts_db);
+    alerts_db = NULL;
+    if(!set_aside)
+        return;
+
+    static const char *ends[] = { "", "-wal", "-shm" };
+    for(size_t i = 0; i < _countof(ends); i++) {
+        char from[FILENAME_MAX + 1], to[FILENAME_MAX + 1], end[20];
+        db_filename(from, sizeof(from), ends[i]);
+        snprintfz(end, sizeof(end) - 1, ".bad%s", ends[i]);
+        db_filename(to, sizeof(to), end);
+        (void)unlink(to);
+        if(rename(from, to) != 0 && errno != ENOENT)
+            nd_log(NDLS_DAEMON, NDLP_ERR, "ALERT RULES: cannot rename %s to %s", from, to);
+    }
+}
+
+static int bind_cell(sqlite3_stmt *res, int position, const netdata_alerts_cell_t *cell) {
+    if(cell->is_text)
+        return sqlite3_bind_text(res, position, (const char *)cell->text.data, (int)cell->text.len, SQLITE_STATIC);
+    return sqlite3_bind_int64(res, position, cell->number);
+}
+
+netdata_alerts_db_result_t nd_alerts_db_run(netdata_alerts_bytes_t sql, const netdata_alerts_cell_t *cells, size_t columns,
+                                            size_t rows, netdata_alerts_row_visitor_t visit, void *context) {
+    CLEAN_CHAR_P *text = text_of(sql);
+    sqlite3_stmt *res = NULL;
+    int rc = simple_prepare_statement(alerts_db, text, &res);
+    if(rc != SQLITE_OK)
+        return db_result(rc);
+
+    size_t row = 0;
+    do {
+        for(size_t i = 0; i < columns && rc == SQLITE_OK; i++)
+            rc = bind_cell(res, (int)i + 1, &cells[row * columns + i]);
+        if(rc != SQLITE_OK)
+            break;
+
+        while((rc = sqlite3_step_monitored(res)) == SQLITE_ROW) {
+            netdata_alerts_cell_t answer[8] = { 0 };
+            int count = MIN(sqlite3_column_count(res), (int)_countof(answer));
+            for(int i = 0; i < count; i++) {
+                answer[i].is_text = sqlite3_column_type(res, i) == SQLITE_TEXT;
+                if(answer[i].is_text) {
+                    answer[i].text.data = sqlite3_column_text(res, i);
+                    answer[i].text.len = (size_t)sqlite3_column_bytes(res, i);
+                }
+                else
+                    answer[i].number = sqlite3_column_int64(res, i);
+            }
+            visit(context, answer);
+        }
+        if(rc == SQLITE_DONE)
+            rc = sqlite3_reset(res);
+    } while(rc == SQLITE_OK && ++row < rows);
+
+    netdata_alerts_db_result_t result = db_result(rc);
+    SQLITE_FINALIZE(res);
+    return result;
 }
 
 // ----------------------------------------------------------------------------
@@ -234,29 +341,34 @@ void alert_rules_load(void) {
     char user[FILENAME_MAX + 1], stock[FILENAME_MAX + 1];
     snprintfz(user, FILENAME_MAX, "%s/alerts.d", netdata_configured_user_config_dir);
     snprintfz(stock, FILENAME_MAX, "%s/alerts.d", netdata_configured_stock_config_dir);
-    netdata_alerts_directories_t directories = {
+    netdata_alerts_options_t options = {
         .user = bytes_of(inicfg_get_path(&netdata_config, CONFIG_SECTION_DIRECTORIES, "alerts config", user)),
+        .retention_ms = (int64_t)health_globals.config.health_log_retention_s * MSEC_PER_SEC,
+        // The numbers of the alerts of health.d start at the clock, those of these alerts far from there.
+        .first_number = (1U << 31) | (os_random32() >> 2),
     };
     const char *stock_directory =
         inicfg_get_path(&netdata_config, CONFIG_SECTION_DIRECTORIES, "stock alerts config", stock);
     if(health_globals.config.stock_enabled)
-        directories.stock = bytes_of(stock_directory);
+        options.stock = bytes_of(stock_directory);
 
-    // The numbers of the alerts of health.d start at the clock, those of these alerts far from there.
-    uint32_t first_number = (1U << 31) | (os_random32() >> 2);
-    netdata_alerts_load(&directories, promql_settings(), first_number);
+    netdata_alerts_load(&options, promql_settings());
     __atomic_store_n(&next_run_ms, 0, __ATOMIC_RELEASE);
+}
+
+void alert_rules_pause(void) {
+    paused_until_ut = now_realtime_usec() +
+                      health_globals.config.postpone_alarms_during_hibernation_for_seconds * USEC_PER_SEC;
 }
 
 void alert_rules_tick(void) {
     static usec_t last_ut = 0, last_monotonic_ut = 0;
-    static usec_t paused_until_ut = 0;
 
     usec_t now_ut = now_realtime_usec(), monotonic_ut = now_monotonic_usec();
     if(now_ut < last_ut)
         __atomic_store_n(&next_run_ms, 0, __ATOMIC_RELEASE);
     else if(last_ut && now_ut - last_ut > monotonic_ut - last_monotonic_ut + SLEPT_UT)
-        paused_until_ut = now_ut + health_globals.config.postpone_alarms_during_hibernation_for_seconds * USEC_PER_SEC;
+        alert_rules_pause();
     last_ut = now_ut;
     last_monotonic_ut = monotonic_ut;
 
@@ -288,8 +400,8 @@ void alert_rules_tick(void) {
     __atomic_compare_exchange_n(&next_run_ms, &due_ms, next_ms, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
 }
 
-void alert_rules_forget(void) {
-    netdata_alerts_forget();
+void alert_rules_stop(void) {
+    netdata_alerts_stop((int64_t)now_realtime_msec());
 }
 
 static void alert_rules_main_cleanup(void *pptr) {
@@ -297,6 +409,7 @@ static void alert_rules_main_cleanup(void *pptr) {
     if(!static_thread)
         return;
 
+    alert_rules_stop();
     worker_unregister();
     static_thread->enabled = NETDATA_MAIN_THREAD_EXITED;
 }
@@ -311,6 +424,8 @@ void alert_rules_main(void *ptr) {
         return;
 
     alert_rules_load();
+    // until the collectors run and the nodes are back, missing data says nothing
+    alert_rules_pause();
 
     heartbeat_t hb;
     heartbeat_init(&hb, USEC_PER_SEC);

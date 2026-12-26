@@ -2382,7 +2382,10 @@ dependencies = [
  "netdata-alert-rules",
  "netdata-promql",
  "netdata-promql-engine",
+ "serde",
+ "serde_json",
  "twox-hash",
+ "uuid",
 ]
 
 [[package]]

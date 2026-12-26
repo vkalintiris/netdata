@@ -4,7 +4,8 @@ use crate::{
     files::Files,
     interface as c,
     nodes::{Node, Nodes},
-    place::{self, Chart, LOOK_BACK, Place},
+    place::{self, Chart, LOOK_BACK},
+    store::{Shown, State, Store, Transition},
 };
 use netdata_agent::Agent;
 use netdata_alert_rules::{
@@ -21,9 +22,13 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
     rc::Rc,
-    sync::{Mutex, MutexGuard, PoisonError, atomic::AtomicBool},
+    sync::{
+        Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
+use uuid::Uuid;
 
 /// As in Prometheus, for a group without an interval.
 const DEFAULT_INTERVAL_MS: i64 = 60_000;
@@ -36,19 +41,13 @@ struct Alerts {
     settings: Settings,
     files: Files,
     engine: Engine,
+    store: Store,
     /// The rules that do not run, because an alert of `health.d` has their name.
     refused: BTreeSet<String>,
     /// What is known of each alert besides its state, by its number.
     shown: HashMap<u32, Shown>,
     /// The problems of the rules, as they were told.
     problems: BTreeSet<String>,
-}
-
-/// How an alert is shown, and its last change.
-struct Shown {
-    place: Place,
-    changed_ms: Option<i64>,
-    value: Option<f64>,
 }
 
 fn lock() -> MutexGuard<'static, Option<Alerts>> {
@@ -60,7 +59,8 @@ fn tell_problem(text: &str) {
     unsafe { c::nd_alerts_problem(c::Bytes::of(text)) }
 }
 
-/// Runs `operation`, whose panic must not unwind into C. After one the alerts can be wrong, so the rules stop.
+/// Runs `operation`, whose panic must not unwind into C. After one the alerts can be wrong, so the rules stop. When the files are
+/// loaded again, they go on from what is in the database.
 fn contain<T>(operation: impl FnOnce(&mut Option<Alerts>) -> T) -> Option<T> {
     let mut alerts = lock();
     let result = catch_unwind(AssertUnwindSafe(|| operation(&mut alerts)));
@@ -71,38 +71,54 @@ fn contain<T>(operation: impl FnOnce(&mut Option<Alerts>) -> T) -> Option<T> {
     result.ok()
 }
 
-pub(crate) fn load(user: &str, stock: &str, settings: Settings, first_number: u32) {
-    contain(|alerts| {
-        let alerts = alerts.get_or_insert_with(|| Alerts {
-            settings,
-            files: Files::default(),
-            engine: Engine::new(
-                Vec::new(),
-                DEFAULT_INTERVAL_MS,
-                Saved::starting_at(first_number),
-            ),
-            refused: BTreeSet::new(),
-            shown: HashMap::new(),
-            problems: BTreeSet::new(),
-        });
-        let stock = (!stock.is_empty()).then(|| Path::new(stock));
-        let options = EngineOptions::from(settings);
-        for problem in alerts.files.load(Path::new(user), stock, options) {
+/// # Safety
+/// The texts must be valid.
+pub(crate) unsafe fn load(options: &c::Options, settings: Settings) {
+    // SAFETY: the caller promises it.
+    let (user, stock) = unsafe { (options.user.text(), options.stock.text()) };
+    contain(|current| {
+        let engine_options = EngineOptions::from(settings);
+        let (mut alerts, saved) = match current.take() {
+            Some(alerts) => {
+                let saved = alerts.engine.save();
+                (alerts, saved)
+            }
+            None => {
+                let mut store = Store::default();
+                let past = store.load(tell_problem);
+                let alerts = Alerts {
+                    settings,
+                    files: Files::restore(past.files, engine_options),
+                    engine: Engine::new(Vec::new(), DEFAULT_INTERVAL_MS, Saved::default()),
+                    store,
+                    refused: BTreeSet::new(),
+                    shown: past.shown,
+                    problems: BTreeSet::new(),
+                };
+                let new = Saved::starting_at(options.first_number);
+                (alerts, past.saved.unwrap_or(new))
+            }
+        };
+        alerts.store.retention_ms = options.retention_ms;
+        alerts.store.has_files = false;
+        let stock = (!stock.is_empty()).then(|| Path::new(&stock));
+        for problem in alerts.files.load(Path::new(&user), stock, engine_options) {
             tell_problem(&problem);
         }
         alerts.refused.clear();
-        alerts.start(alerts.taken());
+        alerts.start(alerts.taken(), saved);
         for problem in alerts.engine.override_problems() {
             tell_problem(&problem);
         }
+        *current = Some(alerts);
     });
 }
 
 /// # Safety
 /// The caller must follow the rules of `netdata_alerts_run`.
 pub(crate) unsafe fn run(time_ms: i64, nodes: &[c::Node], stop: *const bool) -> i64 {
-    let next = contain(|alerts| {
-        let alerts = alerts.as_mut()?;
+    let next = contain(|current| {
+        let alerts = current.as_mut()?;
         // SAFETY: the flag is valid for the call, and changes only atomically. No value below outlives the call: what gets it only
         // borrows it, and MUST NOT keep a clone of the control.
         let stop: &'static AtomicBool = unsafe { AtomicBool::from_ptr(stop.cast_mut()) };
@@ -115,7 +131,12 @@ pub(crate) unsafe fn run(time_ms: i64, nodes: &[c::Node], stop: *const bool) -> 
         );
         // SAFETY: the caller follows the rules of `netdata_alerts_run`, which are those of `attach`.
         let agent = unsafe { Agent::attach() };
-        alerts.run(time_ms, &nodes, agent, stop)
+        let next = alerts.run(time_ms, &nodes, agent, stop);
+        // Queries that were stopped look like queries that failed. The Agent ends, and the next one goes on from the run before.
+        if stop.load(Ordering::Relaxed) {
+            *current = None;
+        }
+        next
     });
     next.flatten().unwrap_or(i64::MAX)
 }
@@ -128,8 +149,14 @@ pub(crate) fn after_outage(time_ms: i64) {
     });
 }
 
-pub(crate) fn forget() {
-    *lock() = None;
+pub(crate) fn stop(time_ms: i64) {
+    contain(|current| {
+        if let Some(mut alerts) = current.take()
+            && alerts.engine.next_run_ms(time_ms).is_some()
+        {
+            alerts.save(time_ms, &[], true);
+        }
+    });
 }
 
 /// # Safety
@@ -162,7 +189,7 @@ impl Alerts {
     }
 
     /// Takes the files into use, without the rules of these names.
-    fn start(&mut self, refused: BTreeSet<String>) {
+    fn start(&mut self, refused: BTreeSet<String>, saved: Saved) {
         for (name, path) in self.files.alerts() {
             if refused.contains(name) && !self.refused.contains(name) {
                 let path = path.display();
@@ -173,7 +200,7 @@ impl Alerts {
             }
         }
         let files = self.files.rules(|name| refused.contains(name));
-        self.engine = Engine::new(files, DEFAULT_INTERVAL_MS, self.engine.save());
+        self.engine = Engine::new(files, DEFAULT_INTERVAL_MS, saved);
         self.refused = refused;
     }
 
@@ -186,7 +213,8 @@ impl Alerts {
     ) -> Option<i64> {
         let taken = self.taken();
         if taken != self.refused {
-            self.start(taken);
+            let saved = self.engine.save();
+            self.start(taken, saved);
         }
         if self.engine.next_run_ms(time_ms)? > time_ms {
             return self.engine.next_run_ms(time_ms);
@@ -200,17 +228,30 @@ impl Alerts {
             answers: RefCell::default(),
         };
         let messages = self.engine.run(time_ms, &world);
-        // A query that was stopped looks like one that failed.
-        if !stop.load(std::sync::atomic::Ordering::Relaxed) {
-            self.find_places(time_ms, &world);
-            for message in &messages {
-                self.tell(message);
-            }
-            self.tell_problems();
-            let alive: HashSet<u32> = alerts(&self.engine).map(|(_, alert)| alert.id).collect();
-            self.shown.retain(|number, _| alive.contains(number));
+        if stop.load(Ordering::Relaxed) {
+            return None;
         }
+        self.find_places(time_ms, &world);
+        let transitions: Vec<_> = messages
+            .into_iter()
+            .filter_map(|message| self.transition(message))
+            .collect();
+        let alive: HashSet<u32> = alerts(&self.engine).map(|(_, alert)| alert.id).collect();
+        self.shown.retain(|number, _| alive.contains(number));
+        self.save(time_ms, &transitions, false);
+        transitions.iter().for_each(tell);
+        self.tell_problems();
         self.engine.next_run_ms(time_ms)
+    }
+
+    fn save(&mut self, time_ms: i64, transitions: &[Transition], is_last: bool) {
+        let state = State {
+            engine: &self.engine,
+            shown: &self.shown,
+            files: &self.files,
+        };
+        self.store
+            .save(time_ms, &state, transitions, is_last, tell_problem);
     }
 
     /// Gives each new alert its place.
@@ -235,6 +276,7 @@ impl Alerts {
             used.insert((&rule.name, place.node.clone(), place.chart.clone()));
             let shown = Shown {
                 place,
+                transition: None,
                 changed_ms: None,
                 value: None,
             };
@@ -242,48 +284,25 @@ impl Alerts {
         }
     }
 
-    fn tell(&mut self, message: &Message) {
-        // The rule ended an alert that never ran here.
-        let Some(shown) = self.shown.get_mut(&message.alert) else {
-            return;
+    /// None for an alert that never ran here.
+    fn transition(&mut self, message: Message) -> Option<Transition> {
+        let shown = self.shown.get_mut(&message.alert)?;
+        let id = self.store.next_transition(message.time_ms);
+        let duration_ms = shown
+            .changed_ms
+            .map_or(0, |changed| message.time_ms - changed);
+        let transition = Transition {
+            id,
+            uuid: Uuid::new_v4(),
+            place: shown.place.clone(),
+            old_value: shown.value,
+            duration_ms: duration_ms.max(0),
+            message,
         };
-        let label = |name: &str| text_of(&message.labels, name);
-        let annotation = |name: &str| text_of(&message.annotations, name);
-        let name = label("alertname");
-        let summary = Some(annotation("summary")).filter(|text| !text.is_empty());
-        let transition = c::Transition {
-            alert: message.alert,
-            time_ms: message.time_ms,
-            name: c::Bytes::of(name),
-            node: c::Bytes::of(&shown.place.node),
-            context: c::Bytes::of(&shown.place.context),
-            chart: c::Bytes::of(&shown.place.chart),
-            chart_name: c::Bytes::of(&shown.place.chart_name),
-            from: level(message.from),
-            to: level(message.to),
-            reason: match message.reason {
-                Reason::Value => c::Reason::Value,
-                Reason::NoData => c::Reason::NoData,
-                Reason::RuleChanged => c::Reason::RuleChanged,
-                Reason::Limit => c::Reason::Limit,
-                Reason::Removed => c::Reason::Removed,
-            },
-            value: message.value.unwrap_or(f64::NAN),
-            old_value: shown.value.unwrap_or(f64::NAN),
-            duration_ms: shown
-                .changed_ms
-                .map_or(0, |changed| (message.time_ms - changed).max(0)),
-            unit: c::Bytes::of(&message.unit),
-            summary: c::Bytes::of(summary.unwrap_or(name)),
-            info: c::Bytes::of(annotation("description")),
-            recipient: c::Bytes::of(message.notify.as_deref().unwrap_or_default()),
-            class: c::Bytes::of(label("class")),
-            component: c::Bytes::of(label("component")),
-            r#type: c::Bytes::of(label("type")),
-        };
-        // SAFETY: all texts live until the call returns.
-        unsafe { c::nd_alerts_changed(&transition) };
-        (shown.changed_ms, shown.value) = (Some(message.time_ms), message.value);
+        shown.transition = Some(id);
+        shown.changed_ms = Some(transition.message.time_ms);
+        shown.value = transition.message.value;
+        Some(transition)
     }
 
     /// Tells each problem of a rule once, as long as it lasts.
@@ -297,6 +316,45 @@ impl Alerts {
         }
         self.problems = problems;
     }
+}
+
+fn tell(transition: &Transition) {
+    let Transition { place, message, .. } = transition;
+    let label = |name: &str| c::Bytes::of(text_of(&message.labels, name));
+    let annotation = |name: &str| text_of(&message.annotations, name);
+    let name = text_of(&message.labels, "alertname");
+    let summary = Some(annotation("summary")).filter(|text| !text.is_empty());
+    let transition = c::Transition {
+        uuid: transition.uuid.into_bytes(),
+        alert: message.alert,
+        time_ms: message.time_ms,
+        name: c::Bytes::of(name),
+        node: c::Bytes::of(&place.node),
+        context: c::Bytes::of(&place.context),
+        chart: c::Bytes::of(&place.chart),
+        chart_name: c::Bytes::of(&place.chart_name),
+        from: level(message.from),
+        to: level(message.to),
+        reason: match message.reason {
+            Reason::Value => c::Reason::Value,
+            Reason::NoData => c::Reason::NoData,
+            Reason::RuleChanged => c::Reason::RuleChanged,
+            Reason::Limit => c::Reason::Limit,
+            Reason::Removed => c::Reason::Removed,
+        },
+        value: message.value.unwrap_or(f64::NAN),
+        old_value: transition.old_value.unwrap_or(f64::NAN),
+        duration_ms: transition.duration_ms,
+        unit: c::Bytes::of(&message.unit),
+        summary: c::Bytes::of(summary.unwrap_or(name)),
+        info: c::Bytes::of(annotation("description")),
+        recipient: c::Bytes::of(message.notify.as_deref().unwrap_or_default()),
+        class: label("class"),
+        component: label("component"),
+        r#type: label("type"),
+    };
+    // SAFETY: all texts live until the call returns.
+    unsafe { c::nd_alerts_changed(&transition) };
 }
 
 fn alerts(engine: &Engine) -> impl Iterator<Item = (&Rule, &Alert)> {

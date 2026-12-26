@@ -10,7 +10,7 @@ use crate::{
     template::{Context, Template},
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use twox_hash::XxHash64;
 
 /// Where the rows come from.
@@ -56,7 +56,7 @@ pub struct Alert {
 }
 
 /// JSON has neither NaN nor infinity.
-mod value_as_text {
+pub mod value_as_text {
     use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
 
     pub fn serialize<S: Serializer>(value: &Option<f64>, to: S) -> Result<S::Ok, S::Error> {
@@ -95,13 +95,41 @@ impl Alert {
         self.level.max(self.no_data_level)
     }
 
+    /// Another one when anything was decided about the alert. The value and the texts made from it change all the time, and do not
+    /// count.
+    pub fn fingerprint(&self) -> u64 {
+        let Self {
+            id: _,
+            labels: _,
+            annotations: _,
+            unit: _,
+            value: _,
+            level,
+            no_data_level,
+            no_data_since_ms,
+            since_ms,
+            raised_ms,
+            calm_since_ms,
+            told,
+            told_to,
+            notify_clear,
+            judged_by: Basis { query, limits },
+        } = self;
+        let levels = (level, no_data_level, told, told_to, notify_clear);
+        let times = (no_data_since_ms, since_ms, raised_ms, calm_since_ms);
+        XxHash64::oneshot(
+            0,
+            format!("{levels:?} {times:?} {query} {limits}").as_bytes(),
+        )
+    }
+
     /// The condition holds, but not for long enough yet.
     pub fn is_pending(&self) -> bool {
         self.level == Level::Clear && self.since_ms.iter().any(Option::is_some)
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum Reason {
     /// The value, or for how long it was so.
     Value,
@@ -114,7 +142,7 @@ pub enum Reason {
 }
 
 /// What a person is told: the level of an alert changed.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Message {
     /// The number of the alert.
     pub alert: u32,
@@ -122,6 +150,7 @@ pub struct Message {
     pub labels: Labels,
     pub annotations: Labels,
     pub unit: String,
+    #[serde(with = "value_as_text")]
     pub value: Option<f64>,
     pub from: Level,
     pub to: Level,
@@ -185,6 +214,32 @@ impl Saved {
             next_id,
             ..Self::default()
         }
+    }
+
+    /// The way back from [`Engine::save_rules`] and [`Engine::keyed_alerts`].
+    pub fn add_alerts(&mut self, alerts: impl IntoIterator<Item = (u64, Alert)>) {
+        let places = self.keys().into_iter().zip(0..);
+        let places: HashMap<u64, usize> = places.collect();
+        for (key, alert) in alerts {
+            if let Some(&place) = places.get(&key) {
+                self.rules[place].alerts.push(alert);
+            }
+        }
+    }
+
+    /// A number for each rule, that it has as long as its file, group, name, labels and query are the same.
+    fn keys(&self) -> Vec<u64> {
+        let mut same = HashMap::new();
+        let key = |rule: &SavedRule| {
+            let mut texts = vec![&*rule.file, &rule.group, &rule.name, &rule.query];
+            let labels = rule.label_texts.iter();
+            texts.extend(labels.flat_map(|(name, value)| [&**name, &**value]));
+            let key = XxHash64::oneshot(0, texts.join("\0").as_bytes());
+            let before: &mut u64 = same.entry(key).or_default();
+            *before += 1;
+            key.wrapping_add(*before)
+        };
+        self.rules.iter().map(key).collect()
     }
 }
 
@@ -384,6 +439,31 @@ impl Engine {
     }
 
     pub fn save(&self) -> Saved {
+        let mut saved = self.save_rules();
+        for (rule, alerts) in saved.rules.iter_mut().zip(self.alerts_of_rules()) {
+            rule.alerts = alerts.into_iter().cloned().collect();
+        }
+        saved
+    }
+
+    /// In the order of [`Engine::save_rules`].
+    fn alerts_of_rules(&self) -> impl Iterator<Item = Vec<&Alert>> {
+        let rules = self
+            .rules()
+            .map(|running| running.alerts.values().collect());
+        rules.chain(self.gone.iter().map(|rule| rule.alerts.iter().collect()))
+    }
+
+    /// All alerts, each with a number for its rule, see [`Saved::add_alerts`]. To store only those that changed.
+    pub fn keyed_alerts(&self, rules: &Saved) -> Vec<(u64, &Alert)> {
+        let rules = rules.keys().into_iter().zip(self.alerts_of_rules());
+        rules
+            .flat_map(|(key, alerts)| alerts.into_iter().map(move |alert| (key, alert)))
+            .collect()
+    }
+
+    /// The state without the alerts.
+    pub fn save_rules(&self) -> Saved {
         let mut saved = Saved::starting_at(self.next_id);
         for group in &self.groups {
             let place = (group.file.clone(), group.name.clone(), group.last_run_ms);
@@ -398,10 +478,13 @@ impl Engine {
                     query: running.rule.query.text.clone(),
                     last_run_ms: running.last_run_ms,
                     error: running.error.clone(),
-                    alerts: running.alerts.values().cloned().collect(),
+                    alerts: Vec::new(),
                 }));
         }
-        saved.rules.extend(self.gone.iter().cloned());
+        saved.rules.extend(self.gone.iter().map(|rule| SavedRule {
+            alerts: Vec::new(),
+            ..rule.clone()
+        }));
         saved
     }
 
