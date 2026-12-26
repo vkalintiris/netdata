@@ -2193,7 +2193,7 @@ static int test_reader_touches_obsolete_chart(void) {
 
     int rc = 0;
     RRDSET *st = rrdset_create_localhost(
-        "netdata", "unittest-health-acquire", "unittest-health-acquire", "netdata", NULL,
+        "netdata", "unittest-health-acquire", "unittest-health-acquire", "netdata", "unittest.obsolete",
         "Unit Testing", "x", "unittest", NULL, 1, nd_profile.update_every, RRDSET_TYPE_LINE);
 
     rrdset_is_obsolete___safe_from_collector_thread(st);
