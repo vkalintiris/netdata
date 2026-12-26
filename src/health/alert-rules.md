@@ -208,7 +208,7 @@ overrides:
 
 An override can have `enabled`, `warning`, `critical`, `no_data`, `for`, `keep_firing_for`, `notify` and `notify_clear`. Write only the fields that change. An override with labels adds to the one without labels: in this example, `/mnt/backup` also has `for: 5m`. If more than one override with labels is for an alert, the first one is used.
 
-A level of an override can become wrong when the rule changes, for example when its `clear` value is above the new limit. Netdata then does not use this level, and writes the cause to the log. It continues to use all other fields of the override.
+A level of an override can become wrong when the rule changes, for example when its `clear` value is above the new limit. Netdata then does not use this level, and writes the cause to the log. It continues to use all other fields of the override. If your override sets all levels that the rule has to `off`, the alert is disabled.
 
 ## Change Alerts on the Dashboard
 
@@ -218,6 +218,7 @@ Go to **Space Settings → Configurations → Alerts**. You can change the level
 - **Test** runs the rule on the stored data of up to 7 days. It tells you how many times the alert is raised with your change, and how many times without it. Nothing is changed.
 - **Remove** deletes your change. An alert of a file then has the values of its file again.
 - A change does not write to your files.
+- If the name of an alert is too long for a file name, you can change the alert only in its file. The dashboard tells you this.
 
 If more than one place sets the same field, the order is:
 

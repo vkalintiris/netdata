@@ -243,6 +243,31 @@ def test_an_alert_of_health_d_takes_the_name(rules):
         assert seen.states() == [("unittest", "disk_usage", "disk.root", "CLEAR")]
 
 
+@pytest.mark.parametrize("condition, end", [(" warn: $this > 90\n", "CLEAR"), ("", None)], ids=["has a limit", "only calculates"])
+def test_an_alert_that_goes_back_to_health_d(rules, condition, end):
+    """What Cloud last heard is of the alert in between, so it hears of the first one again although that did not change."""
+    old = "template: disk_usage\n on: context.disk\n calc: $used\n every: 10s\n" + condition
+    low, high = {"disk.root": 10}, {"disk.root": 95}
+    trace = rules([chart("disk.root", "/"), *KNOWN, run(LONG, low), {"do": "file", "name": "old.conf"}, file(USAGE), {"do": "reload"},
+                   run(60, high), file(NO_RULES), {"do": "file", "name": "old.conf", "text": old}, {"do": "reload"}, run(60, low), run(LONG, low), cloud("version")],
+                  NO_RULES, alerts={"old.conf": old})
+    seen = Cloud().play(trace)
+    assert [step[-1] for step in seen.steps_told()] == ["CRITICAL", "CLEAR"]
+    assert [state[-1] for state in seen.states()] == ([end] if end else [])
+
+
+@pytest.mark.parametrize("is_new", (True, False), ids=["alerts.d", "health.d"])
+def test_an_end_that_waits_for_cloud_over_a_restart(rules, tmp_path, is_new):
+    high, seen = {"disk.root": 95}, Cloud()
+    end = file(NO_RULES) if is_new else {"do": "file", "name": "old.conf"}
+    seen.play(rules([chart("disk.root", "/"), *KNOWN, run(60, high), cloud("offline"), end, {"do": "reload"}, run(30, high)],
+                    USAGE if is_new else NO_RULES, alerts={} if is_new else OLD, root=tmp_path, start={"save": 1}))
+    assert seen.states()
+    seen.play(rules([chart("disk.root", "/"), *known(seen), run(900, high), cloud("version")], NO_RULES, root=tmp_path,
+                    start={"at": BEGIN + 150, "restart": 1}))
+    assert seen.states() == []
+
+
 def test_a_node_that_is_away(rules):
     """The alerts of health.d wait for it. Those of alerts.d go on, and `no_data` is for this."""
     text = USAGE.replace('unit: "%"', 'unit: "%"\n        no_data: {warning: 1m}')

@@ -39,6 +39,7 @@ typedef struct health {
     uint64_t evloop_iteration;                      // the last health iteration that evaluated this host
     time_t alert_queue_next_due_s;                  // earliest time an alert_queue row of this host can be due
                                                     // (0 = not known yet, check; nd_time_t_max() = nothing queued)
+    time_t alerts_d_queue_next_s;                   // while the node is away: when the queue is read again for alerts.d
 } HEALTH;
 
 #endif //NETDATA_HEALTH_ALERT_LOG_H

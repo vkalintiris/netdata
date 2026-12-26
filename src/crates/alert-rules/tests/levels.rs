@@ -895,10 +895,6 @@ fn an_override_that_makes_no_sense_is_reported() {
             "{alert: disk, warning: {above: 70}}",
             "the level would end while it is raised",
         ),
-        (
-            "{alert: disk, warning: off, critical: off}",
-            "no level is left",
-        ),
         // The labels are for one rule of the two, or for none; this fits neither.
         (
             "{alert: disk, labels: {disk: /}, critical: {clear: 99}}",
@@ -929,6 +925,17 @@ fn a_level_that_does_not_fit_is_all_that_is_passed_over() {
     let limits = settings.limits.map(|limit| limit.map(|limit| limit.limit));
     assert_eq!(limits, [Some(90.0), Some(97.0)]);
     assert!(!settings.enabled && settings.hold_ms == MINUTE * 1000);
+}
+
+#[test]
+fn levels_that_are_switched_off_do_not_come_back() {
+    // The user switched off the only level that a later version of the rule has.
+    let rule = RULE.lines().filter(|line| !line.contains("critical:"));
+    let rule = rule.map(|line| format!("{line}\n")).collect::<String>();
+    let change = "overrides: [{alert: disk, warning: off}]\n";
+    let mut story = Story::new(&format!("{rule}{change}"));
+    assert_eq!(story.for_seconds(5 * MINUTE, 99.0), []);
+    assert!(story.engine.override_problems()[0].contains("no level is left"));
 }
 
 #[test]

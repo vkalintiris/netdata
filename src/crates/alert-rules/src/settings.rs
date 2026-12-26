@@ -238,19 +238,21 @@ impl Override {
             }
         }
         changed.no_data = self.no_data.clone().unwrap_or(changed.no_data);
-        let levels = match (settings.has_levels(), changed.has_levels()) {
-            (true, false) => {
-                Err("no level is left; use `enabled: false` to switch the alert off".into())
-            }
-            (false, true) => Err("the rule has no levels, so its condition is in `expr`".into()),
-            _ => changed.check(&rule.query),
-        };
-        if let Err(error) = levels {
+        if let Err(error) = changed.check(&rule.query) {
             problem = Some(error);
-            changed.limits = settings.limits.clone();
             changed.no_data = settings.no_data.clone();
         }
         changed.enabled = self.enabled.unwrap_or(changed.enabled);
+        if settings.has_levels() != changed.has_levels() {
+            problem = Some(match changed.has_levels() {
+                true => "the rule has no levels, so its condition is in `expr`".into(),
+                false => "no level is left, so the alert is off; `enabled: false` says so".into(),
+            });
+            // The user switched off all that the rule has now.
+            changed.enabled &= changed.has_levels();
+            changed.limits = settings.limits.clone();
+            changed.no_data = settings.no_data.clone();
+        }
         changed.hold_ms = self.hold_ms.unwrap_or(changed.hold_ms);
         changed.keep_firing_ms = self.keep_firing_ms.unwrap_or(changed.keep_firing_ms);
         changed.notify = self.notify.clone().or(changed.notify);

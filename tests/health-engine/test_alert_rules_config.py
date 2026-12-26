@@ -160,6 +160,14 @@ def test_an_own_alert_that_is_switched_off(rules, tmp_path):
     assert before["new"][1] == "disabled" and after["other"][1] == "disabled" and levels(trace) == []
 
 
+def test_a_name_that_dyncfg_cannot_store(rules):
+    """It can only be changed in the file; the page would say that it is off, until a restart."""
+    name, id = "\u03b1" * 50, "%CE%B1" * 50
+    text = USAGE.replace("alert: disk_usage", f"alert: {name}")
+    trace = rules([ROOT, run(20, {"disk.root": 95}), ask("disable", ALL + ":" + id), run(20, {"disk.root": 95})], text)
+    assert answers(trace)[-1][0] == 400 and [end for _, _, end in levels(trace)] == ["critical"]
+
+
 def test_an_update_of_the_package_does_not_switch_an_alert_on(rules):
     """A level of the user that the new file has no place for is passed over, and nothing else."""
     form = answers(rules([ROOT, run(1, {"disk.root": 10}), ask("get")]))[0][1]

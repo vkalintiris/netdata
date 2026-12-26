@@ -974,7 +974,8 @@ static int alert_rules_dyncfg_cb(const char *transaction, const char *id, DYNCFG
             return dyncfg_default_response(result, HTTP_RESP_BAD_REQUEST, "alerts do not have this command");
     }
 
-    if(command == NETDATA_ALERTS_COMMAND_CHANGE) {
+    if(cmd & (DYNCFG_CMD_ADD | DYNCFG_CMD_UPDATE | DYNCFG_CMD_ENABLE | DYNCFG_CMD_DISABLE) &&
+        !dyncfg_transaction_is_echo(transaction)) {
         // else the change is in use, but DynCfg cannot store it
         CLEAN_CHAR_P *whole_id = dyncfg_id_of(alert), *file = dyncfg_escape_id_for_filename(whole_id);
         if(strlen(file) + strlen(".dyncfg") > NAME_MAX)

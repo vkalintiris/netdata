@@ -843,12 +843,11 @@ done:
 
     // A row left behind (re-pointed during the drain, or a failed delete) is already due, so it brings the gate
     // back to the past and the next call drains it.
-    time_t next_due, retry = nd_time_t_add_saturating(now, ALERT_QUEUE_RETRY_S);
+    time_t next_due;
     if (drained && alert_queue_get_next_due(host, &next_due))
-        // those of health.d that are left here can be due for as long as the node is away
-        alert_queue_next_due_lower(host, only_alerts_d && next_due < retry ? retry : next_due);
+        alert_queue_next_due_lower(host, next_due);
     else
-        alert_queue_next_due_lower(host, retry);
+        alert_queue_next_due_lower(host, nd_time_t_add_saturating(now, ALERT_QUEUE_RETRY_S));
 
     return added > 0;
 }
@@ -862,7 +861,13 @@ bool process_alert_pending_queue(RRDHOST *host)
 void process_alert_pending_queue_of_alerts_d(RRDHOST *host)
 {
     struct aclk_sync_cfg_t *aclk_host_config = __atomic_load_n(&host->aclk_host_config, __ATOMIC_ACQUIRE);
-    if (aclk_host_config && process_alert_pending_queue_of(host, true))
+    time_t now = now_realtime_sec(), *next = &host->health.alerts_d_queue_next_s;
+    // an entry of health.d can be due for as long as the node is away, and would have the queue read each second
+    if (!aclk_host_config || (now < *next && *next - now <= ALERT_QUEUE_RETRY_S))
+        return;
+
+    *next = nd_time_t_add_saturating(now, ALERT_QUEUE_RETRY_S);
+    if (process_alert_pending_queue_of(host, true))
         rrdhost_flag_set(host, RRDHOST_FLAG_ACLK_STREAM_ALERTS);
 }
 
@@ -2237,8 +2242,8 @@ void aclk_start_alert_streaming(char *node_id, uint64_t cloud_version)
         aclk_host_config->host ? rrdhost_hostname(aclk_host_config->host) : "N/A");
     schedule_alert_snapshot_if_needed(aclk_host_config, cloud_version);
     aclk_alert_streaming_set(aclk_host_config, true);
-    if (aclk_alert_snapshot_state_get(aclk_host_config) != ACLK_ALERT_SNAPSHOT_IDLE)
-        rrdhost_flag_set(aclk_host_config->host, RRDHOST_FLAG_ACLK_STREAM_ALERTS);
+    // also for what waits since before a restart, which nothing else would send
+    rrdhost_flag_set(aclk_host_config->host, RRDHOST_FLAG_ACLK_STREAM_ALERTS);
 }
 
 // Do checkpoint alert version check

@@ -63,6 +63,9 @@ struct trace_alert {
 
 // The numbers of the alerts and entries of each further node start here: the ids of a node start from a random number.
 #define NUMBERS_PER_NODE 1000000
+// The ids that localhost begins with. The Agent takes them from the clock, which is later than this. Fixed, so that a run after a
+// restart knows the numbers of the run before.
+#define FIRST_ID 1000000000U
 
 struct trace_node {
     RRDHOST *host;
@@ -94,8 +97,8 @@ static struct {
     struct trace_chart *chart;
 
     // ids start from a random number: they are written relative to the first one seen
-    bool has_first_alert, has_first_entry, has_first_rule_alert;
-    uint32_t first_alert, first_entry, first_rule_alert;
+    bool has_first_rule_alert;
+    uint32_t first_rule_alert;
 
     size_t passes;
     size_t nodes;
@@ -194,19 +197,11 @@ static uint32_t alert_number(uint32_t id) {
     if(id > ALERT_RULES_FIRST_NUMBER)
         return NUMBERS_PER_NODE / 100 + (id - ALERT_RULES_FIRST_NUMBER);
 
-    if(!trace.has_first_alert) {
-        trace.has_first_alert = true;
-        trace.first_alert = id;
-    }
-    return id - trace.first_alert;
+    return id - FIRST_ID;
 }
 
 static uint32_t entry_number(uint32_t id) {
-    if(!trace.has_first_entry) {
-        trace.has_first_entry = true;
-        trace.first_entry = id;
-    }
-    return id - trace.first_entry;
+    return id - FIRST_ID;
 }
 
 static size_t node_number(RRDHOST *host) {
@@ -685,18 +680,12 @@ void health_trace_entry(ALARM_ENTRY *ae) {
 // the engine begins with the host: the log that it starts with, newest first
 void health_trace_loaded(RRDHOST *host) {
     size_t node = node_number(host);
-    if(node) {
-        // localhost came first: its numbers begin where the ids of its next alert and entry are, if it has none yet
-        if(!localhost->health_log.next_alarm_id)
-            localhost->health_log.next_alarm_id = get_uint32_id();
-        alert_number(localhost->health_log.next_alarm_id);
-        entry_number(localhost->health_log.next_log_id);
-        // after a restart it goes on where its log ends
-        if(!host->health_log.alarms) {
-            host->health_log.next_alarm_id = trace.first_alert + node * NUMBERS_PER_NODE;
-            host->health_log.next_log_id = trace.first_entry + node * NUMBERS_PER_NODE;
-        }
-    }
+    uint32_t first = FIRST_ID + node * NUMBERS_PER_NODE;
+    // after a restart it goes on where its log ends
+    if(host->health_log.next_alarm_id - first >= NUMBERS_PER_NODE)
+        host->health_log.next_alarm_id = first;
+    if(host->health_log.next_log_id - first >= NUMBERS_PER_NODE)
+        host->health_log.next_log_id = first;
 
     out_begin("begin");
     out_node(node);
@@ -1690,20 +1679,6 @@ static void play_exit(void) {
     }
 }
 
-// the numbers of alerts and entries go on from the run before
-static void continue_ids(void) {
-    sqlite3_stmt *res = NULL;
-    if(sqlite3_prepare_v2(db_meta,
-                          "SELECT MIN(l.alarm_id), MIN(d.unique_id) FROM health_log l, health_log_detail d "
-                          "WHERE d.health_log_id = l.health_log_id AND l.kind IS NOT 1",
-                          -1, &res, NULL) == SQLITE_OK && sqlite3_step(res) == SQLITE_ROW &&
-        sqlite3_column_type(res, 0) != SQLITE_NULL && sqlite3_column_type(res, 1) != SQLITE_NULL) {
-        alert_number((uint32_t)sqlite3_column_int64(res, 0));
-        entry_number((uint32_t)sqlite3_column_int64(res, 1));
-    }
-    sqlite3_finalize(res);
-}
-
 int health_trace_run(void) {
     char filename[FILENAME_MAX + 1];
     snprintfz(filename, FILENAME_MAX, "%s/health.d", trace.directory);
@@ -1742,11 +1717,8 @@ int health_trace_run(void) {
         return 1;
     }
 
-    if(restart) {
-        if(!copy_database(false))
-            return 1;
-        continue_ids();
-    }
+    if(restart && !copy_database(false))
+        return 1;
 
     health_plugin_init();
     // not in the trace, which is the same for both

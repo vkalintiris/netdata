@@ -29,6 +29,10 @@ use uuid::Uuid;
 
 /// How long the rest of an end waits before the queues are looked at again.
 const WAIT_MS: i64 = 10_000;
+/// How long an end waits for the first status of an alert of `health.d` that goes on in its place. One without data has none.
+const HEIR_WAIT_S: i64 = 60;
+/// `RRDCALC_STATUS_UNINITIALIZED`, which no entry of ours has.
+const UNINITIALIZED: i64 = 0;
 /// The longest context that Cloud takes, in letters.
 const LONGEST_CONTEXT: usize = 255;
 
@@ -318,10 +322,21 @@ impl Cloud {
             let Some(row) = rows.get_mut(&key) else {
                 continue;
             };
-            if is_taken_over(db, &key)? {
-                delete(db, row.id)?;
-                rows.remove(&key);
-                continue;
+            match heir(db, &key)? {
+                Some(Heir::Ready { id, number }) => {
+                    delete(db, row.id)?;
+                    rows.remove(&key);
+                    // Cloud has the status of ours, and the Agent leaves out what is as the last one that this row sent.
+                    send_row(&key, id, number);
+                    continue;
+                }
+                Some(Heir::Starts { when_s })
+                    if (0..HEIR_WAIT_S).contains(&(seconds(time_ms) - when_s)) =>
+                {
+                    self.is_busy = true;
+                    continue;
+                }
+                _ => {}
             }
             if row.status.is_raised() {
                 if transitions.is_none() {
@@ -645,28 +660,64 @@ fn delete(db: &Db, id: i64) -> Result<(), DbResult> {
     .try_for_each(|sql| db.run(sql, &[vec![Value::Number(id)]]))
 }
 
-/// Whether an alert of `health.d` goes on with the name and the chart. Cloud takes both for one, so the end of ours would end it.
-fn is_taken_over(db: &Db, key: &Key) -> Result<bool, DbResult> {
-    let mut is_there = false;
+/// An alert of `health.d` with the name and the chart of one of ours that is gone. Cloud takes both for one, so the end of ours
+/// would end it.
+enum Heir {
+    Starts {
+        when_s: i64,
+    },
+    /// Its last entry has a status for Cloud.
+    Ready {
+        id: i64,
+        number: i64,
+    },
+}
+
+fn heir(db: &Db, key: &Key) -> Result<Option<Heir>, DbResult> {
+    let mut found = None;
     db.each(
-        "SELECT 1 FROM health_log l JOIN health_log_detail d ON d.health_log_id = l.health_log_id \
-         AND d.transition_id = l.last_transition_id \
-         WHERE l.host_id = ? AND l.name = ? AND l.chart = ? AND l.kind IS NOT 1 AND d.new_status <> ?",
-        vec![
-            blob(key.node),
-            text(&key.name),
-            text(&key.chart),
-            Value::Number(Status::Removed.number()),
-        ],
-        |[_]| is_there = true,
+        "SELECT l.health_log_id, d.unique_id, d.new_status, d.when_key FROM health_log l \
+         JOIN health_log_detail d ON d.health_log_id = l.health_log_id AND d.transition_id = l.last_transition_id \
+         WHERE l.host_id = ? AND l.name = ? AND l.chart = ? AND l.kind IS NOT 1 ORDER BY d.unique_id",
+        vec![blob(key.node), text(&key.name), text(&key.chart)],
+        |[id, unique_id, status, when_s]| {
+            let number = |value| number(value).unwrap_or_default();
+            found = match number(&status) {
+                UNINITIALIZED => Some(Heir::Starts {
+                    when_s: number(&when_s),
+                }),
+                // Not the ones that are removed, and those without a condition, of which Cloud hears nothing.
+                status if Status::read(status) != Status::Removed => Some(Heir::Ready {
+                    id: number(&id),
+                    number: number(&unique_id),
+                }),
+                _ => return,
+            };
+        },
     )?;
-    Ok(is_there)
+    Ok(found)
 }
 
 fn is_listening(key: &Key) -> bool {
     let node = key.node.to_string();
     // SAFETY: the text is valid for the call.
     unsafe { c::nd_alerts_is_cloud_listening(c::Bytes::of(&node)) }
+}
+
+/// Sends the last entry of a row of `health.d`, whatever that row sent before.
+fn send_row(key: &Key, id: i64, number: i64) {
+    let node = key.node.to_string();
+    let entry = c::CloudEntry {
+        node: c::Bytes::of(&node),
+        row: id,
+        number,
+        uuid: [0; 16],
+        from: Status::Clear,
+        to: Status::Clear,
+        is_again: true,
+    };
+    // SAFETY: the text is valid for the call.
+    unsafe { c::nd_alerts_tell_cloud(&entry) }
 }
 
 fn send(key: &Key, row: &Row, from: Status, is_again: bool) {
