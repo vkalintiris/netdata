@@ -19,9 +19,13 @@ on:
       - 'src/libnetdata/eval/**'
       - 'src/libnetdata/simple_pattern/**'
       - 'src/database/rrdlabels.*'
+      - 'src/database/sqlite/sqlite_aclk_alert.*'
+      - 'src/database/sqlite/sqlite_health.*'
+      - 'src/database/contexts/api_v2_contexts_alert*'
       - 'src/web/api/queries/**'
       - 'packaging/cmake/Modules/NetdataRust.cmake'
       - 'packaging/cmake/Modules/NetdataDaemon.cmake'
+      - 'packaging/cmake/Modules/NetdataOptions.cmake'
       - 'tests/health-engine/**'
   push:
     branches:
@@ -41,9 +45,13 @@ on:
       - 'src/libnetdata/eval/**'
       - 'src/libnetdata/simple_pattern/**'
       - 'src/database/rrdlabels.*'
+      - 'src/database/sqlite/sqlite_aclk_alert.*'
+      - 'src/database/sqlite/sqlite_health.*'
+      - 'src/database/contexts/api_v2_contexts_alert*'
       - 'src/web/api/queries/**'
       - 'packaging/cmake/Modules/NetdataRust.cmake'
       - 'packaging/cmake/Modules/NetdataDaemon.cmake'
+      - 'packaging/cmake/Modules/NetdataOptions.cmake'
       - 'tests/health-engine/**'
 permissions:
   contents: read
@@ -52,9 +60,20 @@ concurrency: # A new push to a pull request cancels its older run; every push to
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   scenarios:
-    name: Scenarios on both alert engines
+    name: Scenarios on both alert engines (${{ matrix.build }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - build: all alerts
+            promql: 'On'
+            ignore: ''
+          # Neither PromQL nor DBengine, and so without alerts.d.
+          - build: only health.d
+            promql: 'Off'
+            ignore: --ignore-glob=*alert_rules*
     env:
       CARGO_INCREMENTAL: 0
     defaults:
@@ -90,7 +109,7 @@ jobs:
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Debug -DDEFAULT_FEATURE_STATE=Off \
             -DENABLE_PLUGIN_SCRIPTS=Off -DENABLE_DASHBOARD=Off -DENABLE_LOG2JOURNAL=Off \
-            -DENABLE_DBENGINE=On -DENABLE_PROMQL=On -DENABLE_UNITTESTS=On
+            -DENABLE_DBENGINE=${{ matrix.promql }} -DENABLE_PROMQL=${{ matrix.promql }} -DENABLE_UNITTESTS=On
       - name: Build the Agent
         run: cmake --build build --target netdata
       - name: Build the programs that replay a run
@@ -100,7 +119,8 @@ jobs:
           cargo build --locked -p netdata-alert-rules
       - name: Play the scenarios
         run: |
-          python3 -m pytest tests/health-engine -n auto --agent build/netdata \
+          set -f # the pattern is for pytest
+          python3 -m pytest tests/health-engine ${{ matrix.ignore }} -n auto --agent build/netdata \
             --health-check src/crates/target/debug/health-check \
             --alert-replay src/crates/target/debug/alert-replay --junitxml="${RUNNER_TEMP}/health-engine.xml"
       - name: Fail on skipped tests

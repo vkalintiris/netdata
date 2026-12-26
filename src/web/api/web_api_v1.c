@@ -57,8 +57,6 @@ static struct web_api_command api_commands_v1[] = {
         .access = HTTP_ACCESS_ANONYMOUS_DATA,
         .callback = api_v1_promql_metadata,
     },
-#endif
-#ifdef ENABLE_HEALTH_RUST
     {
         .api = "rules",
         .acl = HTTP_ACL_ALERTS,

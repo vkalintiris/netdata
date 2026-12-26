@@ -160,7 +160,7 @@ These require `HTTP_ACL_ACLK` - **ONLY accessible via Netdata Cloud (ACLK)**:
 ## V1 APIs (31 total with PromQL enabled)
 
 The six Prometheus-shaped PromQL routes are maintained under `ENABLE_PROMQL`, independently of `ENABLE_API_V1`.
-The routes `rules` and `alerts`, also of Prometheus, are maintained under `ENABLE_HEALTH_RUST`.
+The routes `rules` and `alerts`, also of Prometheus, are maintained under `ENABLE_PROMQL`.
 The remaining legacy v1 routes retain their existing compatibility status.
 
 ### V1 anonymous-data APIs

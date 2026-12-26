@@ -15,7 +15,7 @@ extern __thread bool is_health_thread;
 
 // The tables also have a copy of the alerts of alerts.d, for Netdata Cloud (src/crates/netdata-alerts/src/cloud.rs). Nothing
 // here cares for them, but a build without them ends them as its own.
-#ifdef ENABLE_HEALTH_RUST
+#ifdef ENABLE_PROMQL
 #define SQL_NOT_OF_ALERTS_D(table) " AND " table ".kind IS NOT 1 "
 #else
 #define SQL_NOT_OF_ALERTS_D(table) " "

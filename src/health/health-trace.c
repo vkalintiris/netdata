@@ -219,7 +219,7 @@ static void out_node(size_t node) {
         out_text("node", rrdhost_hostname(trace.node[node].host));
 }
 
-#ifdef ENABLE_HEALTH_RUST
+#ifdef ENABLE_PROMQL
 static void out_bytes(const char *key, netdata_alerts_bytes_t text) {
     CLEAN_CHAR_P *copy = strndupz(text.len ? (const char *)text.data : "", text.len);
     out_text(key, copy);
@@ -1576,8 +1576,6 @@ static void play_second(void) {
 
 #ifdef ENABLE_PROMQL
     ask_promql();
-#endif
-#ifdef ENABLE_HEALTH_RUST
     alert_rules_tick();
 #endif
     push_to_cloud();
@@ -1646,6 +1644,8 @@ bool health_trace_open(const char *directory) {
     set_clock((usec_t)member_int(trace.start, "at", 1700000000) * USEC_PER_SEC, 86400 * USEC_PER_SEC);
     netdata_start_time = now_realtime_sec();
     default_rrd_history_entries = (int)member_int(trace.start, "history", 3600);
+    // a build without DBengine reads it again
+    inicfg_set_duration_seconds(&netdata_config, CONFIG_SECTION_DB, "retention", default_rrd_history_entries);
     return true;
 }
 

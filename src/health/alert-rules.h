@@ -19,7 +19,7 @@ typedef void (*alert_rules_show_t)(struct sql_alert_instance_v2_entry *entry, ST
 // Their numbers begin here, and those of the alerts of health.d stay below. Both are in the tables for Netdata Cloud.
 #define ALERT_RULES_FIRST_NUMBER (1U << 31)
 
-#ifdef ENABLE_HEALTH_RUST
+#ifdef ENABLE_PROMQL
 
 void alert_rules_main(void *ptr);
 

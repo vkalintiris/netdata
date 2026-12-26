@@ -30,8 +30,9 @@ builds do not contain the driver. Without `--agent` the tests are skipped.
 
 Every test plays its scenario twice through the whole Agent: with the Rust engine, and with the C engine, which
 `engine = c` in the section `[health]` of `netdata.conf` selects. Both have to write the same trace, byte for byte. The
-binary needs both engines: the Rust engine is in every build with `ENABLE_PROMQL`, and only a build with a test clock
-(internal checks) reads the setting. Every other build with Rust always uses the Rust engine.
+binary needs both engines: the Rust engine is in every build, and only a build with a test clock
+(internal checks) reads the setting. Every other build always uses the Rust engine. A build without `ENABLE_PROMQL` does not
+have the alerts of `alerts.d`: there, leave out `test_alert_rules*.py`.
 
 With `--health-check src/crates/target/debug/health-check` a test also gives the trace of the C engine to the Rust engine
 alone, without an Agent, and fails at the first pass where it does something else. That tells which pass went wrong and why. `cargo build -p netdata-health-engine --features fixtures` makes the
@@ -58,6 +59,7 @@ One JSON object per line; lines that start with `#` are comments. The first line
 | `label` | `chart`, `name`, `value`: adds a label as `tc.plugin` does, without a new look at the alerts of the chart |
 | `obsolete` | `chart` |
 | `free` | `chart`: it does not exist any more, as after the cleanup of obsolete charts |
+| `free_when_told` | `alert`, `chart`: the chart is freed while the next message of this alert is sent |
 | `disconnect` | the node disconnects; it is there again at the next pass |
 | `switch` | `alert`, `on`: switches an alert on or off as in the dashboard; a `reload` switches all on |
 | `silence` | `query`: as for `/api/v1/manage/health` |
@@ -105,3 +107,4 @@ start at 1,000,000. `node` is left out for the first one.
 | `state`, `gone` | the members of an alert that this pass changed, as everybody else reads them, with the number of the last transition; the alert does not exist any more |
 | `counts`, `alerts` | how many alerts of a node have each status; the names of the alerts of a chart |
 | `saved` | the log in the database at the end of the run, which a restart starts from |
+| `end` | the last record: a trace without it was cut off |

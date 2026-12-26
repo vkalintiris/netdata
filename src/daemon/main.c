@@ -887,6 +887,15 @@ int netdata_main(int argc, char **argv) {
                             unittest_running = true;
                             return stream_sender_commit_unittest();
                         }
+                        else if(strcmp(optarg, "healthconfigtest") == 0)
+                            return unittest_run_with_rrd(health_config_unittest_with_dyncfg);
+#ifdef NETDATA_HEALTH_TRACE
+                        else if(strncmp(optarg, "health-trace=", 13) == 0) {
+                            if(!health_trace_open(&optarg[13]))
+                                return 1;
+                            return unittest_run_with_rrd(health_trace_run);
+                        }
+#endif
 #ifdef ENABLE_DBENGINE
                         else if(strcmp(optarg, "mctest") == 0) {
                             unittest_running = true;
@@ -941,15 +950,6 @@ int netdata_main(int argc, char **argv) {
                             unittest_running = true;
                             return duration_unittest();
                         }
-                        else if(strcmp(optarg, "healthconfigtest") == 0)
-                            return unittest_run_with_rrd(health_config_unittest_with_dyncfg);
-#ifdef NETDATA_HEALTH_TRACE
-                        else if(strncmp(optarg, "health-trace=", 13) == 0) {
-                            if(!health_trace_open(&optarg[13]))
-                                return 1;
-                            return unittest_run_with_rrd(health_trace_run);
-                        }
-#endif
                         else if(strcmp(optarg, "dyncfgtest") == 0)
                             return unittest_run_with_rrd(dyncfg_unittest);
                         else if(strcmp(optarg, "functionsaccesstest") == 0)

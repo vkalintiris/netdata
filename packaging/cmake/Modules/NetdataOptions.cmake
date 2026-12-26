@@ -72,8 +72,6 @@ option(ENABLE_ML "Enable machine learning features" ${DEFAULT_FEATURE_STATE})
 
 option(ENABLE_DBENGINE "Enable dbengine metrics storage" True)
 cmake_dependent_option(ENABLE_PROMQL "Enable the PromQL query and discovery APIs" True "ENABLE_DBENGINE" False)
-# The alert engine in Rust is in the same archive as PromQL. A build without that archive has only the C engine.
-set(ENABLE_HEALTH_RUST ${ENABLE_PROMQL})
 option(ENABLE_UNITTESTS "Build the unit tests and test tools behind netdata -W into the agent" True)
 option(ENABLE_DASHBOARD "Enable local dashboard" True)
 mark_as_advanced(ENABLE_DASHBOARD)

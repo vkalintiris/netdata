@@ -995,7 +995,6 @@ static bool health_evaluate_and_notify(RRDHOST *host, time_t now, time_t *next_r
     return true;
 }
 
-#ifdef ENABLE_HEALTH_RUST
 // The same with the Rust engine.
 static bool health_evaluate_and_notify_rust(RRDHOST *host, time_t now, time_t *next_run, ONEWAYALLOC *owa) {
     worker_is_busy(WORKER_HEALTH_JOB_CALC_EVAL);
@@ -1013,20 +1012,16 @@ static bool health_evaluate_and_notify_rust(RRDHOST *host, time_t now, time_t *n
     health_alarm_log_free_finished(host);
     return true;
 }
-#endif
 
 static void health_event_loop_for_host(RRDHOST *host, bool apply_hibernation_delay, time_t now, time_t *next_run, ONEWAYALLOC *owa) {
     if(!health_prepare_host(host, apply_hibernation_delay, now))
         return;
 
-#ifdef ENABLE_HEALTH_RUST
     if(health_rust_is_used()) {
         if(!health_evaluate_and_notify_rust(host, now, next_run, owa))
             return;
     }
-    else
-#endif
-    if(!health_evaluate_and_notify(host, now, next_run, owa))
+    else if(!health_evaluate_and_notify(host, now, next_run, owa))
         return;
 
     int32_t pending = __atomic_load_n(&host->health.pending_transitions, __ATOMIC_RELAXED);

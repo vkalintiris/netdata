@@ -56,13 +56,11 @@ void health_load_config_defaults(void) {
                            "enable stock health configuration",
                            health_globals.config.stock_enabled);
 
-#ifdef ENABLE_HEALTH_RUST
     health_globals.config.rust_engine = true;
 #ifdef NETDATA_HEALTH_TRACE
     // test builds can still use the C engine, to compare the two
     health_globals.config.rust_engine =
         strcmp(inicfg_get(&netdata_config, CONFIG_SECTION_HEALTH, "engine", "rust"), "c") != 0;
-#endif
 #endif
 
     health_globals.config.use_summary_for_notifications =

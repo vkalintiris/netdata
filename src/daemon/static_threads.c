@@ -10,7 +10,7 @@
 void aclk_main(void *ptr);
 void cpuidlejitter_main(void *ptr);
 void health_main(void *ptr);
-#ifdef ENABLE_HEALTH_RUST
+#ifdef ENABLE_PROMQL
 void alert_rules_main(void *ptr);
 #endif
 void pluginsd_main(void *ptr);
@@ -44,7 +44,7 @@ const struct netdata_static_thread static_threads_common[] = {
         .init_routine = NULL,
         .start_routine = health_main
     },
-#ifdef ENABLE_HEALTH_RUST
+#ifdef ENABLE_PROMQL
     {
         .name = "ALERTRULES",
         .enabled = 1,

@@ -20,6 +20,8 @@ to build and run successfully:
 - OpenSSL 1.0.2 or newer, or LibreSSL 3.0.0 or newer
 - liblz4 r129 or newer
 - libcurl 7.21 or newer
+- Rust 1.91 or newer. The alert engine is written in Rust. Cargo needs network access, or a cache that has all locked
+  dependencies.
 
 The following additional dependencies are also needed, but will be prepared automatically by CMake if they are not available on the build system.
 
@@ -34,12 +36,10 @@ extension is not part of the library.
 Additionally, the following build time features require additional dependencies:
 
 - PromQL query API (enabled by default with DBengine):
-  - Rust 1.91 or newer and locked Cargo dependencies. The source is included under `src/crates/promql-engine` and
-    `src/crates/netdata-promql`.
-  - Network access or a populated Cargo cache for those dependencies. The library uses `panic=unwind` to contain
-    ordinary Rust panics at the C boundary.
+  - The source is included under `src/crates/promql-engine` and `src/crates/netdata-promql`.
   - Custom builds can opt out with `-DENABLE_PROMQL=Off`; disabling DBengine also disables PromQL.
-    The older alert engine, written in C, then evaluates the alerts.
+    Such a build does not have the alerts of `alerts.d`, because their rules are PromQL queries. The alerts of `health.d` do not
+    change.
 - Netdata Cloud support:
   - A working internet connection
   - protobuf (Google Protocol Buffers) and protoc compiler. If protobuf is not available on the system,

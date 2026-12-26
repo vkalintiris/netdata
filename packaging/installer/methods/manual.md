@@ -139,10 +139,8 @@ cd netdata
 
 - If your server does not have access to the internet and you have manually put the installation directory on your server, you will need to pass the option `--disable-go` to the installer. The option will prevent the installer from attempting to download and install `go.d.plugin`.
 
-- PromQL is enabled by default with DBengine and requires Rust 1.91 or newer and locked Cargo dependencies.
-  Its engine source is included in the Netdata checkout. An offline build needs those dependencies cached in advance
-  or `--disable-promql`.
-  Disabling Go alone does not disable the Rust PromQL build.
+- Netdata requires Rust 1.91 or newer and locked Cargo dependencies. The alert engine is written in Rust. An offline build needs
+  those dependencies cached in advance.
 
 ## Optional parameters to alter your installation
 
@@ -157,8 +155,8 @@ cd netdata
 - `--use-system-protobuf`: Use a system-installed copy of `libprotobuf` instead of the bundled copy. Requires the
   system `protobuf` and `protobuf-compiler` development packages to be installed beforehand.
 - `--disable-exporting-prometheus-remote-write`: Disable the Prometheus remote write exporting connector.
-- `--disable-promql`: Disable the PromQL query and discovery API for a custom build. The older alert engine, written in C, then
-  evaluates the alerts.
+- `--disable-promql`: Disable the PromQL query and discovery API for a custom build. Such a build does not have the
+  alerts of `alerts.d`, because their rules are PromQL queries. The alerts of `health.d` do not change.
 
 ### Connect node to Netdata Cloud during installation
 

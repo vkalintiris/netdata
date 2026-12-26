@@ -12,6 +12,8 @@ compile_error!(
 );
 
 // The name brings each crate, with its exported functions, into the library.
+#[cfg(feature = "promql")]
 use netdata_alerts as _;
 use netdata_health as _;
+#[cfg(feature = "promql")]
 use netdata_promql as _;

@@ -76,7 +76,7 @@ static inline char command_reply_prefix(const struct command_context *cmd_ctx, c
 /* Forward declarations */
 static cmd_status_t cmd_help_execute(char *args, char **message);
 static cmd_status_t cmd_reload_health_execute(char *args, char **message);
-#ifdef ENABLE_HEALTH_RUST
+#ifdef ENABLE_PROMQL
 static cmd_status_t cmd_reload_alerts_execute(char *args, char **message);
 #endif
 static cmd_status_t cmd_reopen_logs_execute(char *args, char **message);
@@ -115,7 +115,7 @@ static command_info_t command_info_array[] = {
     {"remove-stale-node", "<node_id | machine_guid | hostname | ALL_NODES>",
      "Marks one or all disconnected nodes as ephemeral, and removes them\n      so that they are no longer available for queries, from both this\n      Netdata Agent dashboard and Netdata Cloud.", cmd_remove_stale_node, CMD_TYPE_ORTHOGONAL, CMD_INIT_STATUS_FULL},
     {"update-node-info", "", "Schedules an node update message for localhost to Netdata Cloud.", cmd_update_node_info, CMD_TYPE_ORTHOGONAL, CMD_INIT_STATUS_FULL},
-#ifdef ENABLE_HEALTH_RUST
+#ifdef ENABLE_PROMQL
     {"reload-alerts", "", "Reload the alert rules of alerts.d, and print what is wrong with them. Exit 1 when something is.", cmd_reload_alerts_execute, CMD_TYPE_ORTHOGONAL, CMD_INIT_STATUS_FULL},
 #endif
 };
@@ -195,7 +195,7 @@ static cmd_status_t cmd_reload_health_execute(char *args, char **message)
     return CMD_STATUS_SUCCESS;
 }
 
-#ifdef ENABLE_HEALTH_RUST
+#ifdef ENABLE_PROMQL
 static cmd_status_t cmd_reload_alerts_execute(char *args __maybe_unused, char **message)
 {
     netdata_log_info("COMMAND: Reloading the alert rules.");
