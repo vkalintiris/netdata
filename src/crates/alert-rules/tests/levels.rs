@@ -696,6 +696,25 @@ fn an_alert_can_be_only_about_missing_data() {
 }
 
 #[test]
+fn the_end_of_an_alert_can_stay_untold() {
+    let quiet = RULE.to_owned() + "        notify_clear: false\n";
+    let loud = quiet.clone() + "overrides: [{alert: disk, notify_clear: true}]\n";
+    for (rule, end_is_sent) in [(&quiet, false), (&loud, true)] {
+        let mut story = Story::new(rule);
+        story.world.rows.insert("used", vec![("/", 99.0)]);
+        let raised = story.go(2 * MINUTE);
+        assert!(raised[0].is_sent);
+        story.world.rows.insert("used", vec![("/", 50.0)]);
+        let end = story.go(20 * MINUTE);
+        assert_eq!((end.len(), end[0].is_sent), (1, end_is_sent));
+        story.world.rows.insert("used", vec![("/", 99.0)]);
+        story.go(2 * MINUTE);
+        story.change("");
+        assert_eq!(story.go(30)[0].is_sent, end_is_sent);
+    }
+}
+
+#[test]
 fn no_data_can_mean_well() {
     let mut story = Story::raised(&(RULE.to_owned() + "        no_data: clear\n"));
     assert_eq!(

@@ -289,6 +289,7 @@ fn message(message: &Message) -> Value {
             Reason::Limit => "limit",
         },
         "notify": message.notify,
+        "is_sent": message.is_sent,
     })
 }
 

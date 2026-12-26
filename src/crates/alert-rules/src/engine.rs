@@ -45,6 +45,7 @@ pub struct Alert {
     /// The level in the last message, and who got it.
     pub told: Level,
     told_to: Option<String>,
+    notify_clear: bool,
     judged_by: Basis,
 }
 
@@ -104,6 +105,8 @@ pub struct Message {
     pub to: Level,
     pub reason: Reason,
     pub notify: Option<String>,
+    /// False for an end that only the log and the dashboard tell.
+    pub is_sent: bool,
 }
 
 struct Running {
@@ -409,7 +412,7 @@ fn is_due(last_run_ms: &mut Option<i64>, interval_ms: i64, time_ms: i64) -> bool
     due
 }
 
-/// Goes to whom the alert was told.
+/// The end of an alert, to whom the alert was told.
 fn ending(alert: &Alert, time_ms: i64, reason: Reason) -> Message {
     Message {
         time_ms,
@@ -420,6 +423,7 @@ fn ending(alert: &Alert, time_ms: i64, reason: Reason) -> Message {
         to: Level::Clear,
         reason,
         notify: alert.told_to.clone(),
+        is_sent: alert.notify_clear,
     }
 }
 
@@ -551,6 +555,7 @@ impl Running {
                 .entry(labels.clone())
                 .or_insert_with(|| Alert::new(labels.clone(), basis.clone()));
             alert.not_after(time_ms);
+            alert.notify_clear = settings.notify_clear;
             let missing = leveled && subject.is_none();
             let changed = !settings.enabled || (missing && alert.judged_by.query != basis.query);
             let gone = if changed {
@@ -598,6 +603,7 @@ impl Running {
                 }
                 messages.push(Message {
                     to: shown,
+                    is_sent: shown > Level::Clear || alert.notify_clear,
                     ..ending(alert, time_ms, reason)
                 });
                 alert.told = shown;
@@ -749,6 +755,7 @@ impl Alert {
             calm_since_ms: None,
             told: Level::Clear,
             told_to: None,
+            notify_clear: true,
             judged_by,
         }
     }

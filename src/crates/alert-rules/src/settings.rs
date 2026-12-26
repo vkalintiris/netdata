@@ -141,6 +141,8 @@ pub struct Settings {
     pub hold_ms: i64,
     pub keep_firing_ms: i64,
     pub notify: Option<String>,
+    /// Whether the end of the alert is sent too.
+    pub notify_clear: bool,
 }
 
 /// The fields of a level that an override has.
@@ -168,6 +170,7 @@ pub struct Override {
     pub hold_ms: Option<i64>,
     pub keep_firing_ms: Option<i64>,
     pub notify: Option<String>,
+    pub notify_clear: Option<bool>,
 }
 
 impl Settings {
@@ -225,6 +228,7 @@ impl Override {
         changed.hold_ms = self.hold_ms.unwrap_or(changed.hold_ms);
         changed.keep_firing_ms = self.keep_firing_ms.unwrap_or(changed.keep_firing_ms);
         changed.notify = self.notify.clone().or(changed.notify);
+        changed.notify_clear = self.notify_clear.unwrap_or(changed.notify_clear);
         match (settings.has_levels(), changed.has_levels()) {
             (true, false) => {
                 Err("no level is left; use `enabled: false` to switch the alert off".into())

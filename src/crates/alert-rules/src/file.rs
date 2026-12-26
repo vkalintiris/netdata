@@ -29,7 +29,8 @@ pub struct Group {
     pub recordings: usize,
 }
 
-/// One alert. What Prometheus does not have: `warning`, `critical`, `when`, `no_data`, `unit`, `notify`, `every`, `enabled`.
+/// One alert. What Prometheus does not have: `warning`, `critical`, `when`, `no_data`, `unit`, `notify`, `notify_clear`,
+/// `every`, `enabled`.
 #[derive(Clone, Debug)]
 pub struct Rule {
     pub name: String,
@@ -429,6 +430,7 @@ impl Reader {
                 hold_ms: self.duration(fields.take("for")).unwrap_or(0),
                 keep_firing_ms: self.duration(fields.take("keep_firing_for")).unwrap_or(0),
                 notify: self.text(fields.take("notify")),
+                notify_clear: self.switch(fields.take("notify_clear")).unwrap_or(true),
             },
             query: match query {
                 Some(query) => query,
@@ -528,6 +530,7 @@ impl Reader {
             hold_ms: self.duration(fields.take("for")),
             keep_firing_ms: self.duration(fields.take("keep_firing_for")),
             notify: self.text(fields.take("notify")),
+            notify_clear: self.switch(fields.take("notify_clear")),
         };
         self.rest(fields);
         Some(change)
