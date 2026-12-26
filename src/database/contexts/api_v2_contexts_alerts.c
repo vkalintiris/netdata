@@ -595,7 +595,12 @@ static void add_alert(struct rrdcontext_to_json_v2_data *ctl, struct alert_v2_it
 
     if(ctl->request->options & CONTEXTS_OPTION_SUMMARY) {
         struct alert_v2_entry t = { .tmp = item };
+        // NULL for a name that cannot be a key
         struct alert_v2_entry *a2e = dictionary_set(ctl->alerts.summary, string2str(instance->name), &t, sizeof(t));
+        if(!a2e) {
+            alert_instance_free_strings(instance);
+            return;
+        }
         instance->ati = a2e->ati;
 
         add_to_group(ctl->alerts.by_type, instance->type, item);

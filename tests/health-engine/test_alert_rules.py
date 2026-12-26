@@ -200,6 +200,14 @@ def test_a_new_name_of_a_group_or_file(rules, tmp_path, files):
     assert database(tmp_path, "SELECT * FROM mail") == []
 
 
+def test_a_name_that_cannot_be_shown(rules):
+    """The Agent keeps names as C strings, so nothing would be left of this one."""
+    trace = rules([chart("disk.root", "/"), run(20, {"disk.root": 95}), {"do": "get", "path": "/api/v3/alerts", "query": "options=summary"}],
+                  USAGE.replace("alert: disk_usage", 'alert: "\\0abc"'))
+    problem, *_ = problems(trace)
+    assert "control character" in problem and changes(trace) == []
+
+
 @pytest.mark.parametrize("seconds", [3, 8, 9, 15, 7200])
 def test_a_clock_that_jumps_clears_nothing(rules, seconds):
     """HEALTH and the rules do not see a sleep at the same lengths, and HEALTH then holds back its nodes."""

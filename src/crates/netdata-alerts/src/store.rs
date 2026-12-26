@@ -11,7 +11,10 @@ use crate::{
 };
 use netdata_alert_rules::engine::{Alert, Engine, Saved};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    sync::atomic::{AtomicBool, Ordering},
+};
 use uuid::Uuid;
 
 #[derive(Deserialize)]
@@ -86,6 +89,18 @@ const CLEAN_MS: i64 = 60 * 60_000;
 /// How many transitions wait for a disk that does not work.
 const MOST_WAITING: usize = 100_000;
 
+/// The database has its tables, and the Agent does not end yet. A reader that opened it earlier would keep it from getting the
+/// tables.
+static IS_READABLE: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn is_readable() -> bool {
+    IS_READABLE.load(Ordering::Relaxed)
+}
+
+pub(crate) fn end_readers() {
+    IS_READABLE.store(false, Ordering::Relaxed);
+}
+
 const TABLES: [&str; 7] = [
     "CREATE TABLE IF NOT EXISTS state (name TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID",
     "CREATE TABLE IF NOT EXISTS file (name TEXT PRIMARY KEY, text TEXT NOT NULL) WITHOUT ROWID",
@@ -112,7 +127,9 @@ impl Store {
 
     fn open(&mut self, mode: Mode) -> Result<(), DbResult> {
         let db = self.db.insert(Db::open(mode)?);
-        TABLES.iter().try_for_each(|sql| db.run(sql, &[]))
+        TABLES.iter().try_for_each(|sql| db.run(sql, &[]))?;
+        IS_READABLE.store(true, Ordering::Relaxed);
+        Ok(())
     }
 
     /// What is in the database. A damaged one is set aside, and then the alerts start from nothing.
@@ -179,6 +196,7 @@ impl Store {
         let is_damaged = trouble == DbResult::Damaged;
         self.db = None;
         if is_damaged {
+            end_readers();
             // SAFETY: has no arguments that could be wrong.
             unsafe { c::nd_alerts_db_set_aside() };
             self.alerts.clear();

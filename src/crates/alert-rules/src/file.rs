@@ -294,7 +294,13 @@ impl Reader {
                     self.recording(name, fields);
                     group.recordings += 1;
                 }
-                (None, Some(name)) => group.rules.extend(self.rule(name, fields, &shared)),
+                (None, Some(name)) => {
+                    // The Agent, its log and the scripts cannot show it.
+                    if name.contains(char::is_control) {
+                        self.problem(node.position, "the name has a control character");
+                    }
+                    group.rules.extend(self.rule(name, fields, &shared));
+                }
             }
         }
         self.rest(fields);

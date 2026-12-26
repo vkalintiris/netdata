@@ -5,6 +5,7 @@ use crate::{
     definition::{Definition, text_of},
     entry,
     interface::{self as c, DbResult},
+    store::is_readable,
     transition::Transition,
 };
 use std::ffi::c_void;
@@ -43,9 +44,14 @@ pub(crate) unsafe fn one(uuid: Uuid, to: To<c::LogVisitor>) {
     read(&sql, vec![Value::Text(uuid.to_string())], show);
 }
 
+/// None when there is no database yet, and so no alert.
+fn open() -> Option<Db> {
+    // C has logged what is wrong.
+    is_readable().then(|| Db::open(Mode::Read).ok()).flatten()
+}
+
 fn read(sql: &str, values: Vec<Value>, mut show: impl FnMut(&c::Logged, bool)) {
-    // C has logged what is wrong; without a file there was no alert yet.
-    let _: Result<(), DbResult> = Db::open(Mode::Read).and_then(|db| {
+    let _: Option<Result<(), DbResult>> = open().map(|db| {
         db.each(sql, values, |[record, sent_ms, exit_code]| {
             let (Value::Text(record), Value::Number(sent_ms), Value::Number(exit_code)) =
                 (record, sent_ms, exit_code)
@@ -103,8 +109,8 @@ pub(crate) unsafe fn definition(uuid: Uuid, to: To<c::DefinitionVisitor>) {
         unsafe { (to.visit)(to.context, &shown) }
     };
     let values = vec![Value::Text(uuid.to_string())];
-    let _: Result<(), DbResult> = Db::open(Mode::Read)
-        .and_then(|db| db.each("SELECT record FROM definition WHERE uuid = ?", values, show));
+    let _: Option<Result<(), DbResult>> =
+        open().map(|db| db.each("SELECT record FROM definition WHERE uuid = ?", values, show));
 }
 
 /// The dashboard shows an expression as HTML, where `a <b` begins a tag.
