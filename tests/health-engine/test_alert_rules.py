@@ -360,10 +360,30 @@ def test_a_restart_changes_nothing(request, rules, tmp_path, number, end):
         return [(alert, r["message"]["to"], r["place"]["chart"], *times(r)) for alert, r in records]
 
     assert log(tmp_path / "parts") == log(tmp_path / "whole")
-    assert len(log(tmp_path / "whole")) == len(whole)
+    beginnings, = database(tmp_path / "whole", """SELECT count(*) FROM transition
+        WHERE json_extract(record, '$.message.from') = json_extract(record, '$.message.to')""")
+    assert len(log(tmp_path / "whole")) == len(whole) + beginnings[0]
 
 
 FULL = [chart("disk.root", "/"), run(60, {"disk.root": 95})]
+
+
+def test_what_the_log_knows_of_an_alert(rules, tmp_path):
+    """Each alert has a last transition from its first run on, and each transition the text of its rule at that time."""
+    own = "overrides: [{alert: disk_usage, labels: {mount_point: /data}, critical: {above: 99}}]\n"
+    steps = [chart("disk.root", "/"), chart("disk.data", "/data"), run(30, {"disk.root": 10, "disk.data": 10}), write("a.yaml", USAGE + own),
+             {"do": "reload"}, run(30, {"disk.root": 85, "disk.data": 85})]
+    trace = rules(steps, root=tmp_path)
+    assert [change[2:5] for change in changes(trace)] == [("disk.root", "clear", "warning"), ("disk.data", "clear", "warning")]
+    assert [m["event_id"] for m in messages(trace)] == ["2", "2"]
+    found = database(tmp_path, """SELECT t.record, d.record FROM transition t JOIN definition d ON d.uuid = t.definition ORDER BY t.id""")
+    found = [(json.loads(record), json.loads(definition)["levels"]) for record, definition in found]
+    usual = ["above: 80, clear: 70", "above: 90, clear: 80"]
+    assert [(t["place"]["chart"], t["message"]["from"], t["message"]["to"], t["duration_ms"], levels) for t, levels in found] == [
+        ("disk.root", "Clear", "Clear", 0, usual), ("disk.data", "Clear", "Clear", 0, usual),
+        ("disk.root", "Clear", "Warning", 30_000, usual), ("disk.data", "Clear", "Warning", 30_000, ["above: 80, clear: 70", "above: 99, clear: 80"])]
+    last = database(tmp_path, "SELECT count(*) FROM alert a JOIN transition t ON t.id = a.transition_id AND t.definition = a.definition")
+    assert last == [(2,)]
 
 
 def test_a_rule_without_its_file_after_a_restart(rules, tmp_path):

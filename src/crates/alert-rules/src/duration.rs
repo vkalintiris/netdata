@@ -45,9 +45,42 @@ pub fn parse(text: &str) -> Result<i64, String> {
     Ok(total as i64)
 }
 
+/// The shortest text that [`parse`] reads as this.
+pub fn text(milliseconds: i64) -> String {
+    let mut left = milliseconds.unsigned_abs();
+    if left == 0 {
+        return "0s".into();
+    }
+    let mut text = String::new();
+    for (unit, length) in UNITS {
+        // As in Prometheus, 14 days are 2 weeks, and 10 days are not one week and 3 days.
+        let whole = matches!(unit, "y" | "w" | "d");
+        if left >= length && (!whole || left.is_multiple_of(length)) {
+            text += &format!("{}{unit}", left / length);
+            left %= length;
+        }
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
-    use super::parse;
+    use super::{parse, text};
+
+    #[test]
+    fn a_text_for_each_duration() {
+        for (milliseconds, expected) in [
+            (0, "0s"),
+            (60_000, "1m"),
+            (90_500, "1m30s500ms"),
+            (14 * 86_400_000, "2w"),
+            (10 * 86_400_000, "10d"),
+            (86_400_000 + 1, "24h1ms"),
+        ] {
+            assert_eq!(text(milliseconds), expected);
+            assert_eq!(parse(expected), Ok(milliseconds));
+        }
+    }
 
     #[test]
     fn units_from_the_longest_to_the_shortest() {

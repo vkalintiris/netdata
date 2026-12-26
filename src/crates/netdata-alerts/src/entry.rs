@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The one engine of the Agent, and what the Agent gives it.
 use crate::{
+    definition::Definition,
     files::Files,
     interface as c,
     mail::{Mails, Post, Told},
     nodes::{Node, Nodes},
-    place::{self, Chart, LOOK_BACK},
+    place::{self, Chart, LOOK_BACK, Place},
     store::{News, State, Store},
     transition::{Origin, Shown, Transition},
 };
 use netdata_agent::Agent;
 use netdata_alert_rules::{
-    engine::{Alert, Data, Engine, Message, Reason, Saved},
+    engine::{Alert, Data, Described, Engine, Message, Reason, Saved},
     file::Rule,
     query::{Labels, Query, Row},
     settings::Level,
@@ -232,6 +233,17 @@ impl Alerts {
         let files = self.files.rules(|name| refused.contains(name));
         self.engine = Engine::new(files, DEFAULT_INTERVAL_MS, saved);
         self.refused = refused;
+        for described in self.engine.described_alerts() {
+            if let Some(shown) = self.shown.get_mut(&described.alert.id) {
+                shown.origin = origin(
+                    &self.files,
+                    &mut self.store,
+                    &self.engine,
+                    &described,
+                    &shown.place,
+                );
+            }
+        }
     }
 
     fn run(
@@ -257,7 +269,7 @@ impl Alerts {
         let next = self.engine.next_run_ms(time_ms);
         if next.is_some_and(|next| next <= time_ms) {
             news.transitions = self.evaluate(time_ms, nodes, agent, stop)?;
-            for transition in &news.transitions {
+            for transition in changes(&news.transitions) {
                 self.mails.add(transition);
             }
         }
@@ -265,7 +277,7 @@ impl Alerts {
             return None;
         }
         self.save(time_ms, &mut news, false);
-        news.transitions.iter().for_each(tell);
+        changes(&news.transitions).for_each(tell);
         self.tell_problems();
         if self.mails.is_busy() {
             let raised = self.raised();
@@ -298,16 +310,19 @@ impl Alerts {
             options: EngineOptions::from(self.settings),
             answers: RefCell::default(),
         };
-        let messages = self.engine.run(time_ms, &world);
+        let mut messages = self.engine.run(time_ms, &world);
         if stop.load(Ordering::Relaxed) {
             return None;
         }
-        self.find_places(time_ms, &world);
-        let origins = self.origins(&messages);
-        let transitions: Vec<_> = messages
-            .into_iter()
-            .filter_map(|message| self.transition(message, &origins))
-            .collect();
+        messages.extend(self.find_places(time_ms, &world, &messages));
+        let mut transitions = Vec::new();
+        for message in messages {
+            // None for an alert that never ran here.
+            if let Some(shown) = self.shown.get_mut(&message.alert) {
+                let id = self.store.next_transition(message.time_ms);
+                transitions.push(shown.change(id, message));
+            }
+        }
         let alive: HashSet<u32> = alerts(&self.engine).map(|(_, alert)| alert.id).collect();
         self.shown.retain(|number, _| alive.contains(number));
         Some(transitions)
@@ -328,15 +343,23 @@ impl Alerts {
         }
     }
 
-    /// Gives each new alert its place.
-    fn find_places(&mut self, time_ms: i64, world: &World<'_>) {
+    /// Gives each new alert its place. For those that are well and stay, returns that they begin.
+    fn find_places(
+        &mut self,
+        time_ms: i64,
+        world: &World<'_>,
+        messages: &[Message],
+    ) -> Vec<Message> {
+        let changed: HashSet<u32> = messages.iter().map(|message| message.alert).collect();
+        let mut beginnings = Vec::new();
         let mut used: HashSet<(&str, String, String)> = HashSet::new();
         for (rule, alert) in alerts(&self.engine) {
             if let Some(Shown { place, .. }) = self.shown.get(&alert.id) {
                 used.insert((&rule.name, place.node.clone(), place.chart.clone()));
             }
         }
-        for (rule, alert) in alerts(&self.engine) {
+        for described in self.engine.described_alerts() {
+            let Described { rule, alert, .. } = described;
             if self.shown.contains_key(&alert.id) {
                 continue;
             }
@@ -348,39 +371,19 @@ impl Alerts {
             let rows = rows.as_deref().map_or(&[][..], Vec::as_slice);
             let place = place::place(rule, &alert.labels, rows, world.nodes, is_used);
             used.insert((&rule.name, place.node.clone(), place.chart.clone()));
-            self.shown.insert(alert.id, Shown::new(place));
+            let origin = origin(
+                &self.files,
+                &mut self.store,
+                &self.engine,
+                &described,
+                &place,
+            );
+            self.shown.insert(alert.id, Shown::new(place, origin));
+            if rule.settings.has_levels() && !changed.contains(&alert.id) {
+                beginnings.push(alert.beginning(time_ms));
+            }
         }
-    }
-
-    /// Where the rules of these alerts are. That of a rule which is gone was the last one known.
-    fn origins(&self, messages: &[Message]) -> HashMap<u32, Origin> {
-        if messages.is_empty() {
-            return HashMap::new();
-        }
-        let changed: HashSet<u32> = messages.iter().map(|message| message.alert).collect();
-        let origin = |(name, rule, alert): (&str, &Rule, &Alert)| {
-            let path = self.files.path(name).unwrap_or(Path::new(name));
-            let origin = Origin {
-                name: name.into(),
-                path: path.display().to_string(),
-                line: rule.line,
-                expr: rule.query.text.clone(),
-            };
-            changed.contains(&alert.id).then_some((alert.id, origin))
-        };
-        self.engine.alerts_with_files().filter_map(origin).collect()
-    }
-
-    /// None for an alert that never ran here.
-    fn transition(
-        &mut self,
-        message: Message,
-        origins: &HashMap<u32, Origin>,
-    ) -> Option<Transition> {
-        let shown = self.shown.get_mut(&message.alert)?;
-        let id = self.store.next_transition(message.time_ms);
-        let origin = origins.get(&message.alert).cloned();
-        Some(shown.change(id, message, origin))
+        beginnings
     }
 
     /// The raised alerts, the newest first.
@@ -411,6 +414,33 @@ impl Alerts {
         }
         self.problems = problems;
     }
+}
+
+fn origin(
+    files: &Files,
+    store: &mut Store,
+    engine: &Engine,
+    described: &Described<'_>,
+    place: &Place,
+) -> Origin {
+    let Described {
+        file, rule, alert, ..
+    } = described;
+    let settings = engine.settings(rule, alert);
+    let definition = Definition::new(&place.context, rule, &settings, described.every_ms);
+    let path = files.path(file).unwrap_or(Path::new(file));
+    Origin {
+        name: (*file).into(),
+        path: path.display().to_string(),
+        line: rule.line,
+        expr: rule.query.text.clone(),
+        definition: store.define(&definition),
+    }
+}
+
+/// Without the beginnings, which nobody is told.
+fn changes(transitions: &[Transition]) -> impl Iterator<Item = &Transition> {
+    transitions.iter().filter(|one| !one.is_beginning())
 }
 
 fn tell(transition: &Transition) {

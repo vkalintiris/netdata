@@ -23,6 +23,7 @@
 // The tests have neither of the two that need the Agent, and so not all users of the rest.
 #![cfg_attr(test, allow(dead_code))]
 
+mod definition;
 #[cfg(not(test))]
 mod entry;
 mod files;

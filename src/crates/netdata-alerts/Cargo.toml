@@ -16,7 +16,7 @@ netdata-promql = { workspace = true }
 netdata-promql-engine = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
-twox-hash = { workspace = true, features = ["xxhash64"] }
+twox-hash = { workspace = true, features = ["xxhash3_128", "xxhash64"] }
 uuid = { workspace = true, features = ["serde", "v4"] }
 
 [build-dependencies]

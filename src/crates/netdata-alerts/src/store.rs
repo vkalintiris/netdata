@@ -2,6 +2,7 @@
 //! The database of the alert rules, `alerts.db`: their state and the log of transitions. One commit has both, and comes before
 //! anybody is told. So after a crash nobody is told twice, and nobody waits for an end that was forgotten.
 use crate::{
+    definition::Definition,
     files::Files,
     interface::{self as c, DbResult},
     mail::{Mail, Sent},
@@ -13,6 +14,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     ffi::c_void,
 };
+use uuid::Uuid;
 
 #[derive(Deserialize)]
 struct StoredAlert {
@@ -61,6 +63,10 @@ pub(crate) struct Store {
     alerts: HashMap<u32, u64>,
     /// The alerts with a mail in the database.
     mails: HashSet<u32>,
+    /// What the rules say about the alerts of now, and perhaps earlier.
+    definitions: BTreeMap<Uuid, String>,
+    /// Those in the database.
+    stored_definitions: HashSet<Uuid>,
     /// The rule files in the database are those in use.
     pub(crate) has_files: bool,
     /// Transitions that are not in the database yet.
@@ -81,13 +87,16 @@ const CLEAN_MS: i64 = 60 * 60_000;
 /// How many transitions wait for a disk that does not work.
 const MOST_WAITING: usize = 100_000;
 
-const TABLES: [&str; 5] = [
+const TABLES: [&str; 6] = [
     "CREATE TABLE IF NOT EXISTS state (name TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID",
     "CREATE TABLE IF NOT EXISTS file (name TEXT PRIMARY KEY, text TEXT NOT NULL) WITHOUT ROWID",
     // `rule`: see `Engine::keyed_alerts`.
-    "CREATE TABLE IF NOT EXISTS alert (id INTEGER PRIMARY KEY, rule INTEGER NOT NULL, transition_id INTEGER NOT NULL, state TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS alert (id INTEGER PRIMARY KEY, rule INTEGER NOT NULL, transition_id INTEGER NOT NULL, \
+     definition TEXT NOT NULL, state TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS transition (id INTEGER PRIMARY KEY, uuid TEXT NOT NULL, alert INTEGER NOT NULL, node TEXT NOT NULL, \
-     record TEXT NOT NULL, sent_ms INTEGER, exit_code INTEGER)",
+     definition TEXT NOT NULL, record TEXT NOT NULL, sent_ms INTEGER, exit_code INTEGER)",
+    // `uuid`: see `definition.rs`. The two tables above refer to it.
+    "CREATE TABLE IF NOT EXISTS definition (uuid TEXT PRIMARY KEY, record TEXT NOT NULL) WITHOUT ROWID",
     // See `mail.rs`; `alert` is not always in the table of this name, because the end of one can wait too.
     "CREATE TABLE IF NOT EXISTS mail (alert INTEGER PRIMARY KEY, state TEXT NOT NULL)",
 ];
@@ -271,6 +280,7 @@ impl Store {
         if is_damaged {
             self.alerts.clear();
             self.mails.clear();
+            self.stored_definitions.clear();
             self.has_files = false;
             self.is_unread = false;
             tell_problem(
@@ -282,6 +292,12 @@ impl Store {
             );
         }
         self.is_failing = !is_damaged;
+    }
+
+    pub(crate) fn define(&mut self, definition: &Definition) -> Uuid {
+        let (uuid, text) = definition.text();
+        self.definitions.insert(uuid, text);
+        uuid
     }
 
     pub(crate) fn next_transition(&mut self, time_ms: i64) -> i64 {
@@ -321,6 +337,7 @@ impl Store {
                     Value::Number(alert.id.into()),
                     Value::Number(rule.cast_signed()),
                     Value::Number(shown.transition.unwrap_or_default()),
+                    Value::Text(shown.origin.definition.to_string()),
                     json(&AlertToStore { alert, shown }),
                 ]);
             }
@@ -345,6 +362,7 @@ impl Store {
             return true;
         }
 
+        let is_cleaning = (time_ms - self.cleaned_ms).abs() >= CLEAN_MS;
         let result = (|| {
             if !self.is_open {
                 self.open(true)?;
@@ -355,22 +373,31 @@ impl Store {
                 run("DELETE FROM mail", &[])?;
             }
             run_each(
-                "INSERT OR REPLACE INTO alert (id, rule, transition_id, state) VALUES (?, ?, ?, ?)",
+                "INSERT OR REPLACE INTO alert (id, rule, transition_id, definition, state) VALUES (?, ?, ?, ?, ?)",
                 changed,
             )?;
             run_each("DELETE FROM alert WHERE id = ?", gone)?;
+            let definitions = self.definitions.iter();
+            let new = definitions.filter(|(uuid, _)| !self.stored_definitions.contains(uuid));
+            let new = new
+                .map(|(uuid, text)| vec![Value::Text(uuid.to_string()), Value::Text(text.clone())]);
+            run_each(
+                "INSERT OR IGNORE INTO definition (uuid, record) VALUES (?, ?)",
+                new.collect(),
+            )?;
             let row = |transition: &Transition| {
                 vec![
                     Value::Number(transition.id),
                     Value::Text(transition.uuid.to_string()),
                     Value::Number(transition.message.alert.into()),
                     Value::Text(transition.place.node.clone()),
+                    Value::Text(transition.origin.definition.to_string()),
                     json(transition),
                 ]
             };
             // A commit that failed can be in the file all the same, and is repeated.
             run_each(
-                "INSERT OR REPLACE INTO transition (id, uuid, alert, node, record) VALUES (?, ?, ?, ?, ?)",
+                "INSERT OR REPLACE INTO transition (id, uuid, alert, node, definition, record) VALUES (?, ?, ?, ?, ?, ?)",
                 self.waiting.iter().map(row).collect(),
             )?;
             let row = |(time_ms, sent): &(i64, Sent)| {
@@ -401,14 +428,17 @@ impl Store {
                 "INSERT OR REPLACE INTO state (name, value) VALUES ('rules', ?)",
                 &[vec![json(&rules)]],
             )?;
-            if (time_ms - self.cleaned_ms).abs() >= CLEAN_MS {
+            if is_cleaning {
                 // The last one of an alert that is still there stays.
                 let oldest = Value::Number((time_ms - self.retention_ms).saturating_mul(1000));
                 run(
                     "DELETE FROM transition WHERE id < ? AND id NOT IN (SELECT transition_id FROM alert)",
                     &[vec![oldest]],
                 )?;
-                self.cleaned_ms = time_ms;
+                run(
+                    "DELETE FROM definition WHERE uuid NOT IN (SELECT definition FROM alert UNION SELECT definition FROM transition)",
+                    &[],
+                )?;
             }
             run("COMMIT", &[])
         })();
@@ -422,6 +452,13 @@ impl Store {
                 self.has_files = true;
                 self.is_unread = false;
                 self.stored_ms = time_ms;
+                if is_cleaning {
+                    self.cleaned_ms = time_ms;
+                    let used = state.shown.values().map(|shown| shown.origin.definition);
+                    let used: HashSet<_> = used.collect();
+                    self.definitions.retain(|uuid, _| used.contains(uuid));
+                }
+                self.stored_definitions = self.definitions.keys().copied().collect();
                 self.is_failing = false;
             }
             Err(trouble) => self.trouble(trouble, tell_problem),
@@ -433,8 +470,11 @@ impl Store {
 /// Another number when the alert has to be stored again.
 fn changes(rule: u64, alert: &Alert, shown: &Shown) -> u64 {
     use twox_hash::XxHash64;
+    let (high, low) = shown.origin.definition.as_u64_pair();
     let numbers = [
         rule,
+        high,
+        low,
         alert.fingerprint(),
         shown.transition.unwrap_or_default().cast_unsigned(),
     ];

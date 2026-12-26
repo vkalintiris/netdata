@@ -10,7 +10,10 @@ use crate::{
     template::{Context, Template},
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, HashMap},
+};
 use twox_hash::XxHash64;
 
 /// Where the rows come from.
@@ -123,6 +126,14 @@ impl Alert {
         )
     }
 
+    /// What the log has first of an alert that is well.
+    pub fn beginning(&self, time_ms: i64) -> Message {
+        Message {
+            is_sent: false,
+            ..ending(self, time_ms, Reason::Value)
+        }
+    }
+
     /// The condition holds, but not for long enough yet.
     pub fn is_pending(&self) -> bool {
         self.level == Level::Clear && self.since_ms.iter().any(Option::is_some)
@@ -178,6 +189,15 @@ struct RunningGroup {
     limit: usize,
     last_run_ms: Option<i64>,
     rules: Vec<Running>,
+}
+
+/// An alert and its rule.
+pub struct Described<'a> {
+    pub file: &'a str,
+    pub rule: &'a Rule,
+    /// How often the rule runs.
+    pub every_ms: i64,
+    pub alert: &'a Alert,
 }
 
 pub struct Engine {
@@ -494,14 +514,24 @@ impl Engine {
             .map(|running| (&running.rule, &running.alerts, running.error.as_deref()))
     }
 
-    /// Each alert with its rule and the file of it.
-    pub fn alerts_with_files(&self) -> impl Iterator<Item = (&str, &Rule, &Alert)> {
+    /// Each alert with what is known of its rule.
+    pub fn described_alerts(&self) -> impl Iterator<Item = Described<'_>> {
         self.groups.iter().flat_map(|group| {
             group.rules.iter().flat_map(|running| {
                 let alerts = running.alerts.values();
-                alerts.map(|alert| (&*group.file, &running.rule, alert))
+                alerts.map(|alert| Described {
+                    file: &group.file,
+                    rule: &running.rule,
+                    every_ms: running.rule.every_ms.unwrap_or(group.interval_ms),
+                    alert,
+                })
             })
         })
+    }
+
+    /// Those of the rule, with the overrides for this alert.
+    pub fn settings<'a>(&self, rule: &'a Rule, alert: &Alert) -> Cow<'a, Settings> {
+        effective(rule, &self.overrides, &alert.labels).0
     }
 
     /// Tells the end of an alert whose rule is gone. When another rule raised the same alert in this run, as after a new name of

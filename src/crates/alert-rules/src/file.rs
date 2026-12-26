@@ -44,6 +44,7 @@ pub struct Rule {
     /// The labels as they are in the file. With the name, they tell which rule of a changed file is this one.
     pub label_texts: Labels,
     pub annotations: Vec<(String, Template)>,
+    pub annotation_texts: Labels,
     pub settings: Settings,
 }
 
@@ -62,6 +63,13 @@ pub fn parse(text: &str, options: EngineOptions) -> Result<File, Vec<Problem>> {
     }
     reader.problems.sort_by_key(|problem| problem.position);
     Err(reader.problems)
+}
+
+fn without_positions(texts: &[(String, String, Position)]) -> Labels {
+    let pairs = texts.iter();
+    pairs
+        .map(|(name, text, _)| (name.clone(), text.clone()))
+        .collect()
 }
 
 /// The entries of a map, taken one by one, so that what is left is not known.
@@ -360,12 +368,10 @@ impl Reader {
         labels.retain(|label| !label.1.is_empty());
         labels.sort();
         let places: Vec<_> = labels.iter().map(|label| label.2).collect();
-        let label_texts = labels
-            .iter()
-            .map(|label| (label.0.clone(), label.1.clone()))
-            .collect();
+        let label_texts = without_positions(&labels);
         let labels = self.templates(labels);
         let annotations = self.texts(fields.take("annotations"), "annotation");
+        let annotation_texts = without_positions(&annotations);
         let annotations = self.templates(annotations);
 
         let limits = RAISED.map(|level| {
@@ -426,6 +432,7 @@ impl Reader {
             labels,
             label_texts,
             annotations,
+            annotation_texts,
             settings: Settings {
                 enabled: self.switch(fields.take("enabled")).unwrap_or(true),
                 limits,
