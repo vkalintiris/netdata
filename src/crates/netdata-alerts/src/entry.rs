@@ -7,6 +7,7 @@ use crate::{
     mail::{Mails, Post, Told},
     nodes::{Node, Nodes},
     place::{self, Chart, LOOK_BACK, Place},
+    readers,
     store::{News, State, Store},
     transition::{Origin, Shown, Transition},
 };
@@ -59,6 +60,8 @@ struct Alerts {
     shown: HashMap<u32, Shown>,
     /// The problems of the rules, as they were told.
     problems: BTreeSet<String>,
+    /// The rules are other ones than at the last run.
+    has_new_rules: bool,
 }
 
 fn lock() -> MutexGuard<'static, Option<Alerts>> {
@@ -77,6 +80,7 @@ fn contain<T>(operation: impl FnOnce(&mut Option<Alerts>) -> T) -> Option<T> {
     let result = catch_unwind(AssertUnwindSafe(|| operation(&mut alerts)));
     if result.is_err() {
         *alerts = None;
+        readers::clear();
         tell_problem("a defect stopped the alert rules, until the files are loaded again");
     }
     result.ok()
@@ -109,6 +113,7 @@ pub(crate) unsafe fn load(options: &c::Options, settings: Settings) {
                     default_recipient: String::new(),
                     shown: past.shown,
                     problems: BTreeSet::new(),
+                    has_new_rules: true,
                 };
                 let new = Saved::starting_at(options.first_number);
                 (alerts, past.saved.unwrap_or(new))
@@ -127,6 +132,7 @@ pub(crate) unsafe fn load(options: &c::Options, settings: Settings) {
         for problem in alerts.engine.override_problems() {
             tell_problem(&problem);
         }
+        readers::publish(&alerts.engine, &alerts.shown);
         *current = Some(alerts);
     });
 }
@@ -180,6 +186,7 @@ pub(crate) fn stop(time_ms: i64) {
             alerts.save(time_ms, &mut news, false);
             std::thread::sleep(Duration::from_millis(20));
         }
+        readers::clear();
         if alerts.store.is_open() || alerts.engine.next_run_ms(time_ms).is_some() {
             alerts.save(time_ms, &mut News::default(), true);
         }
@@ -233,6 +240,11 @@ impl Alerts {
         let files = self.files.rules(|name| refused.contains(name));
         self.engine = Engine::new(files, DEFAULT_INTERVAL_MS, saved);
         self.refused = refused;
+        self.has_new_rules = true;
+    }
+
+    /// What the rules say now about the alerts that were there before.
+    fn find_origins(&mut self) {
         for described in self.engine.described_alerts() {
             if let Some(shown) = self.shown.get_mut(&described.alert.id) {
                 shown.origin = origin(
@@ -257,6 +269,7 @@ impl Alerts {
         if taken != self.refused {
             let saved = self.engine.save();
             self.start(taken, saved);
+            readers::publish(&self.engine, &self.shown);
         }
         let mut news = News {
             sent: self.mails.collect(),
@@ -267,7 +280,8 @@ impl Alerts {
             self.save(time_ms, &mut news, false);
         }
         let next = self.engine.next_run_ms(time_ms);
-        if next.is_some_and(|next| next <= time_ms) {
+        let is_due = next.is_some_and(|next| next <= time_ms);
+        if is_due {
             news.transitions = self.evaluate(time_ms, nodes, agent, stop)?;
             for transition in changes(&news.transitions) {
                 self.mails.add(transition);
@@ -277,6 +291,10 @@ impl Alerts {
             return None;
         }
         self.save(time_ms, &mut news, false);
+        if is_due {
+            // After the log, where the readers look for the transitions of these alerts.
+            readers::publish(&self.engine, &self.shown);
+        }
         changes(&news.transitions).for_each(tell);
         self.tell_problems();
         if self.mails.is_busy() {
@@ -314,7 +332,11 @@ impl Alerts {
         if stop.load(Ordering::Relaxed) {
             return None;
         }
-        messages.extend(self.find_places(time_ms, &world, &messages));
+        if std::mem::take(&mut self.has_new_rules) {
+            self.find_origins();
+        }
+        self.find_places(time_ms, &world);
+        messages.extend(self.beginnings(time_ms, &messages));
         let mut transitions = Vec::new();
         for message in messages {
             // None for an alert that never ran here.
@@ -343,15 +365,21 @@ impl Alerts {
         }
     }
 
-    /// Gives each new alert its place. For those that are well and stay, returns that they begin.
-    fn find_places(
-        &mut self,
-        time_ms: i64,
-        world: &World<'_>,
-        messages: &[Message],
-    ) -> Vec<Message> {
+    /// The first transitions of the alerts with levels that are well.
+    fn beginnings(&self, time_ms: i64, messages: &[Message]) -> Vec<Message> {
         let changed: HashSet<u32> = messages.iter().map(|message| message.alert).collect();
-        let mut beginnings = Vec::new();
+        let is_new = |id: u32| {
+            let shown = self.shown.get(&id);
+            shown.is_some_and(|shown| shown.transition.is_none()) && !changed.contains(&id)
+        };
+        alerts(&self.engine)
+            .filter(|(rule, alert)| rule.settings.has_levels() && is_new(alert.id))
+            .map(|(_, alert)| alert.beginning(time_ms))
+            .collect()
+    }
+
+    /// Gives each new alert its place.
+    fn find_places(&mut self, time_ms: i64, world: &World<'_>) {
         let mut used: HashSet<(&str, String, String)> = HashSet::new();
         for (rule, alert) in alerts(&self.engine) {
             if let Some(Shown { place, .. }) = self.shown.get(&alert.id) {
@@ -379,11 +407,7 @@ impl Alerts {
                 &place,
             );
             self.shown.insert(alert.id, Shown::new(place, origin));
-            if rule.settings.has_levels() && !changed.contains(&alert.id) {
-                beginnings.push(alert.beginning(time_ms));
-            }
         }
-        beginnings
     }
 
     /// The raised alerts, the newest first.
@@ -449,22 +473,15 @@ fn tell(transition: &Transition) {
 }
 
 /// The texts in it are those of `transition`.
-fn for_c(transition: &Transition) -> c::Transition {
+pub(crate) fn for_c(transition: &Transition) -> c::Transition {
     let Transition { place, message, .. } = transition;
-    let label = |name: &str| c::Bytes::of(text_of(&message.labels, name));
-    let annotation = |name: &str| text_of(&message.annotations, name);
-    let name = text_of(&message.labels, "alertname");
-    let summary = Some(annotation("summary")).filter(|text| !text.is_empty());
+    let texts = (&message.labels, &message.annotations);
     c::Transition {
+        about: about(place, texts, &message.unit, message.notify.as_deref()),
         uuid: transition.uuid.into_bytes(),
         alert: message.alert,
         number: transition.number,
         time_ms: message.time_ms,
-        name: c::Bytes::of(name),
-        node: c::Bytes::of(&place.node),
-        context: c::Bytes::of(&place.context),
-        chart: c::Bytes::of(&place.chart),
-        chart_name: c::Bytes::of(&place.chart_name),
         from: level(message.from),
         to: level(message.to),
         reason: match message.reason {
@@ -478,14 +495,38 @@ fn for_c(transition: &Transition) -> c::Transition {
         old_value: transition.old_value.unwrap_or(f64::NAN),
         duration_ms: transition.duration_ms,
         raised_for_ms: transition.raised_for_ms,
-        unit: c::Bytes::of(&message.unit),
-        summary: c::Bytes::of(summary.unwrap_or(name)),
-        info: c::Bytes::of(annotation("description")),
-        recipient: c::Bytes::of(message.notify.as_deref().unwrap_or_default()),
+    }
+}
+
+/// `texts`: the labels and the annotations.
+pub(crate) fn about(
+    place: &Place,
+    texts: (&Labels, &Labels),
+    unit: &str,
+    notify: Option<&str>,
+) -> c::About {
+    let (labels, annotations) = texts;
+    let label = |name: &str| c::Bytes::of(text_of(labels, name));
+    let name = text_of(labels, "alertname");
+    c::About {
+        name: c::Bytes::of(name),
+        node: c::Bytes::of(&place.node),
+        context: c::Bytes::of(&place.context),
+        chart: c::Bytes::of(&place.chart),
+        chart_name: c::Bytes::of(&place.chart_name),
+        unit: c::Bytes::of(unit),
+        summary: c::Bytes::of(summary(annotations, name)),
+        info: c::Bytes::of(text_of(annotations, "description")),
+        recipient: c::Bytes::of(notify.unwrap_or_default()),
         class: label("class"),
         component: label("component"),
         r#type: label("type"),
     }
+}
+
+pub(crate) fn summary<'a>(annotations: &'a Labels, name: &'a str) -> &'a str {
+    let summary = Some(text_of(annotations, "summary"));
+    summary.filter(|text| !text.is_empty()).unwrap_or(name)
 }
 
 struct Raised {
@@ -550,13 +591,12 @@ impl Post for Script {
             .map(|one| &**one.unwrap_or(&self.default_recipient))
             .collect();
         let to = to.join(" ");
+        let mut shown = for_c(transition);
+        shown.from = level(before.level);
+        shown.old_value = before.value.unwrap_or(f64::NAN);
+        shown.about.recipient = c::Bytes::of(&to);
         let letter = c::Letter {
-            transition: c::Transition {
-                from: level(before.level),
-                old_value: before.value.unwrap_or(f64::NAN),
-                recipient: c::Bytes::of(&to),
-                ..for_c(transition)
-            },
+            transition: shown,
             file: c::Bytes::of(&origin.name),
             path: c::Bytes::of(&origin.path),
             line: origin.line,
@@ -590,12 +630,12 @@ fn alerts(engine: &Engine) -> impl Iterator<Item = (&Rule, &Alert)> {
         .flat_map(|(rule, alerts, _)| alerts.values().map(move |alert| (rule, alert)))
 }
 
-fn text_of<'a>(labels: &'a Labels, name: &str) -> &'a str {
+pub(crate) fn text_of<'a>(labels: &'a Labels, name: &str) -> &'a str {
     let label = labels.iter().find(|label| label.0 == name);
     label.map_or("", |label| &label.1)
 }
 
-fn level(level: Level) -> c::Level {
+pub(crate) fn level(level: Level) -> c::Level {
     match level {
         Level::Clear => c::Level::Clear,
         Level::Warning => c::Level::Warning,

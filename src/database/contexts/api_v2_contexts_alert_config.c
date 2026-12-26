@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "api_v2_contexts_alerts.h"
+#include "health/alert-rules.h"
 
 void contexts_v2_alert_config_to_json_from_sql_alert_config_data(struct sql_alert_config_data *t, void *data) {
     struct alert_transitions_callback_data *d = data;
@@ -121,6 +122,11 @@ int contexts_v2_alert_config_to_json(struct web_client *w, const char *config_ha
     buffer_json_initialize(w->response.data, "\"", "\"", 0, true, BUFFER_JSON_OPTIONS_DEFAULT);
 
     int added = sql_get_alert_configuration(configs, contexts_v2_alert_config_to_json_from_sql_alert_config_data, &data, false);
+    if(added <= 0) {
+        int rules = alert_rules_configs(configs, contexts_v2_alert_config_to_json_from_sql_alert_config_data, &data);
+        if(rules)
+            added = rules;
+    }
     buffer_json_finalize(w->response.data);
 
     int ret = HTTP_RESP_OK;

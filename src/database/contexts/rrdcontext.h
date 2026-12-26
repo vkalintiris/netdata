@@ -514,6 +514,7 @@ struct sql_alert_transition_data {
     time_t last_repeat;
     NETDATA_DOUBLE new_value;
     NETDATA_DOUBLE old_value;
+    bool omits_missing_values; // the dashboard shows null as 0
 };
 
 struct sql_alert_config_data {
@@ -579,9 +580,8 @@ struct sql_alert_config_data {
 
 int contexts_v2_alert_config_to_json(struct web_client *w, const char *config_hash_id);
 
+// an alert as the API shows it; owns its strings
 struct sql_alert_instance_v2_entry {
-    RRDCALC *tmp;
-
     size_t ati;
 
     STRING *context;
@@ -609,6 +609,7 @@ struct sql_alert_instance_v2_entry {
     uint32_t alarm_id;
     RRDHOST *host;
     size_t ni;
+    bool omits_missing_values; // the dashboard shows null as 0
 };
 
 static inline NEVERNULL QUERY_NODE *query_node(QUERY_TARGET *qt, size_t id) {

@@ -23,15 +23,21 @@
 // The tests have neither of the two that need the Agent, and so not all users of the rest.
 #![cfg_attr(test, allow(dead_code))]
 
+#[cfg(not(test))]
+mod db;
 mod definition;
 #[cfg(not(test))]
 mod entry;
 mod files;
 #[cfg(not(test))]
 mod interface;
+#[cfg(not(test))]
+mod log;
 mod mail;
 mod nodes;
 mod place;
+#[cfg(not(test))]
+mod readers;
 #[cfg(not(test))]
 mod store;
 mod transition;

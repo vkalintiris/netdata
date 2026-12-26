@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "api_v2_contexts_alerts.h"
+#include "health/alert-rules.h"
 #include "libnetdata/json/json-keys.h"
 
 struct alert_transitions_facets alert_transition_facets[] = {
@@ -104,6 +105,7 @@ struct sql_alert_transition_fixed_size {
     time_t last_repeat;
     NETDATA_DOUBLE new_value;
     NETDATA_DOUBLE old_value;
+    bool omits_missing_values;
 
     char machine_guid[UUID_STR_LEN];
     struct sql_alert_transition_fixed_size *next;
@@ -139,8 +141,8 @@ static void alert_transition_host_snapshot_release(struct alert_transition_host_
     rrdhost_identity_release(&snapshot->identity);
 }
 
-static struct sql_alert_transition_fixed_size *contexts_v2_alert_transition_dup(struct sql_alert_transition_data *t, const char *machine_guid, struct sql_alert_transition_fixed_size *dst) {
-    struct sql_alert_transition_fixed_size *n = dst ? dst : mallocz(sizeof(*n));
+static struct sql_alert_transition_fixed_size *contexts_v2_alert_transition_dup(struct sql_alert_transition_data *t, const char *machine_guid) {
+    struct sql_alert_transition_fixed_size *n = mallocz(sizeof(*n));
 
     n->global_id = t->global_id;
     uuid_copy(n->transition_id, *t->transition_id);
@@ -173,6 +175,7 @@ static struct sql_alert_transition_fixed_size *contexts_v2_alert_transition_dup(
     n->last_repeat = t->last_repeat;
     n->new_value = t->new_value;
     n->old_value = t->old_value;
+    n->omits_missing_values = t->omits_missing_values;
 
     memcpy(n->machine_guid, machine_guid, sizeof(n->machine_guid));
     n->next = n->prev = NULL;
@@ -193,65 +196,44 @@ static inline void contexts_v2_alert_transition_keep(struct alert_transitions_ca
         return;
     }
 
-    if(unlikely(!d->base)) {
-        d->last_added = contexts_v2_alert_transition_dup(t, machine_guid, NULL);
-        DOUBLE_LINKED_LIST_APPEND_ITEM_UNSAFE(d->base, d->last_added, prev, next);
-        d->items_to_return++;
-        d->operations.first++;
-        return;
-    }
-
-    struct sql_alert_transition_fixed_size *last = d->last_added;
-    while(last->prev != d->base->prev && t->global_id > last->prev->global_id) {
-        last = last->prev;
+    // The list has the newest first, and so has each source of transitions: the place is near that of the one before.
+    struct sql_alert_transition_fixed_size *newer = d->last_added, *older = newer ? newer->next : NULL;
+    while(newer && newer->global_id < t->global_id) {
+        older = newer;
+        newer = newer == d->base ? NULL : newer->prev;
         d->operations.backwards++;
     }
 
-    while(last->next && t->global_id < last->next->global_id) {
-        last = last->next;
+    while(older && older->global_id > t->global_id) {
+        newer = older;
+        older = older->next;
         d->operations.forwards++;
     }
 
-    if(d->items_to_return >= d->max_items_to_return) {
-        if(last == d->base->prev && t->global_id < last->global_id) {
+    if(d->base && d->items_to_return >= d->max_items_to_return) {
+        if(!older) {
             d->operations.skips_after++;
             return;
         }
-    }
 
-    d->items_to_return++;
-
-    if(t->global_id > last->global_id) {
-        if(d->items_to_return > d->max_items_to_return) {
-            d->items_to_return--;
-            d->operations.shifts++;
-            d->last_added = d->base->prev;
-            DOUBLE_LINKED_LIST_REMOVE_ITEM_UNSAFE(d->base, d->last_added, prev, next);
-            d->last_added = contexts_v2_alert_transition_dup(t, machine_guid, d->last_added);
-        }
-        DOUBLE_LINKED_LIST_PREPEND_ITEM_UNSAFE(d->base, d->last_added, prev, next);
-        d->operations.prepend++;
-    }
-    else {
-        d->last_added = contexts_v2_alert_transition_dup(t, machine_guid, NULL);
-        DOUBLE_LINKED_LIST_APPEND_ITEM_UNSAFE(d->base, d->last_added, prev, next);
-        d->operations.append++;
-    }
-
-    while(d->items_to_return > d->max_items_to_return) {
-        // we have to remove something
-
-        struct sql_alert_transition_fixed_size *tmp = d->base->prev;
-        DOUBLE_LINKED_LIST_REMOVE_ITEM_UNSAFE(d->base, tmp, prev, next);
+        // the oldest one makes room
+        struct sql_alert_transition_fixed_size *oldest = d->base->prev;
+        DOUBLE_LINKED_LIST_REMOVE_ITEM_UNSAFE(d->base, oldest, prev, next);
+        contexts_v2_alert_transition_free(oldest);
         d->items_to_return--;
-
-        if(unlikely(d->last_added == tmp))
-            d->last_added = d->base;
-
-        contexts_v2_alert_transition_free(tmp);
-
         d->operations.shifts++;
     }
+
+    if(!d->base)
+        d->operations.first++;
+    else if(older)
+        d->operations.prepend++;
+    else
+        d->operations.append++;
+
+    d->last_added = contexts_v2_alert_transition_dup(t, machine_guid);
+    DOUBLE_LINKED_LIST_INSERT_ITEM_AFTER_UNSAFE(d->base, newer, d->last_added, prev, next);
+    d->items_to_return++;
 }
 
 static void contexts_v2_alert_transition_callback(struct sql_alert_transition_data *t, void *data) {
@@ -351,6 +333,16 @@ void contexts_v2_alert_transitions_to_json(BUFFER *wb, struct rrdcontext_to_json
         &data,
         debug);
 
+    alert_rules_transitions(
+        ctl->nodes.dict,
+        ctl->window.after,
+        ctl->window.before,
+        ctl->request->contexts,
+        ctl->request->alerts.alert,
+        ctl->request->alerts.transition,
+        contexts_v2_alert_transition_callback,
+        &data);
+
     if(!(ctl->request->options & CONTEXTS_OPTION_MCP)) {
         buffer_json_member_add_array(wb, "facets");
         for (size_t i = 0; i < ATF_TOTAL_ENTRIES; i++) {
@@ -436,14 +428,16 @@ void contexts_v2_alert_transitions_to_json(BUFFER *wb, struct rrdcontext_to_json
             buffer_json_member_add_object(wb, "new");
             {
                 buffer_json_member_add_string(wb, "status", rrdcalc_status2string(t->new_status));
-                buffer_json_member_add_double(wb, "value", t->new_value);
+                if(!t->omits_missing_values || isfinite(t->new_value))
+                    buffer_json_member_add_double(wb, "value", t->new_value);
             }
             buffer_json_object_close(wb); // new
 
             buffer_json_member_add_object(wb, "old");
             {
                 buffer_json_member_add_string(wb, "status", rrdcalc_status2string(t->old_status));
-                buffer_json_member_add_double(wb, "value", t->old_value);
+                if(!t->omits_missing_values || isfinite(t->old_value))
+                    buffer_json_member_add_double(wb, "value", t->old_value);
                 buffer_json_member_add_time_t(wb, "duration", t->duration);
                 buffer_json_member_add_time_t(wb, "raised_duration", t->non_clear_duration);
             }
@@ -476,6 +470,7 @@ void contexts_v2_alert_transitions_to_json(BUFFER *wb, struct rrdcontext_to_json
 
         buffer_json_member_add_array(wb, "configurations");
         sql_get_alert_configuration(configs, contexts_v2_alert_config_to_json_from_sql_alert_config_data, &data, debug);
+        alert_rules_configs(configs, contexts_v2_alert_config_to_json_from_sql_alert_config_data, &data);
         buffer_json_array_close(wb);
 
         dictionary_destroy(configs);

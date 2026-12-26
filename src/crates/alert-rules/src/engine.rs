@@ -39,6 +39,8 @@ pub struct Alert {
     /// The last one that there was. None before the first.
     #[serde(with = "value_as_text")]
     pub value: Option<f64>,
+    /// When that was.
+    pub value_ms: Option<i64>,
     /// What the values say, without `no_data`. An ordinary rule only knows whether it fires; that is critical when the alert
     /// has the label `severity: critical`, else warning.
     pub level: Level,
@@ -107,6 +109,7 @@ impl Alert {
             annotations: _,
             unit: _,
             value: _,
+            value_ms: _,
             level,
             no_data_level,
             no_data_since_ms,
@@ -789,6 +792,7 @@ impl Running {
                 alert.annotations = subject.annotations;
                 alert.unit.clone_from(&rule.unit);
                 alert.value = Some(subject.row.value);
+                alert.value_ms = Some(time_ms);
             }
             let mut reason = Reason::Value;
             if leveled && alert.judged_by != basis && alert.judge_again(&seen) {
@@ -963,6 +967,7 @@ impl Alert {
             annotations: Labels::new(),
             unit: String::new(),
             value: None,
+            value_ms: None,
             level: Level::Clear,
             no_data_level: Level::Clear,
             no_data_since_ms: None,

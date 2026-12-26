@@ -43,6 +43,10 @@ struct alert_transitions_callback_data {
 
 void contexts_v2_alerts_to_json(BUFFER *wb, struct rrdcontext_to_json_v2_data *ctl, bool debug);
 bool rrdcontext_matches_alert(struct rrdcontext_to_json_v2_data *ctl, RRDCONTEXT *rc);
+
+// Adds the alerts of alerts.d on this node. True when the request selects any.
+bool rrdcontexts_v2_add_alert_rules(struct rrdcontext_to_json_v2_data *ctl, RRDHOST *host);
+
 void contexts_v2_alert_config_to_json_from_sql_alert_config_data(struct sql_alert_config_data *t, void *data);
 void contexts_v2_alert_transitions_to_json(BUFFER *wb, struct rrdcontext_to_json_v2_data *ctl, bool debug);
 

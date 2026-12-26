@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "rrdcontext-internal.h"
+#include "health/alert-rules.h"
 #include "database/pattern-array.h"
 
 #define QUERY_TARGET_MAX_REALLOC_INCREASE 500
@@ -1559,6 +1560,7 @@ QUERY_TARGET *query_target_create(QUERY_TARGET_REQUEST *qtr) {
         qt->versions.contexts_soft_hash = rrdcontext_queue_version(&host->rrdctx.hub_queue);
         qt->versions.alerts_hard_hash = dictionary_version(host->rrdcalc_root_index);
         qt->versions.alerts_soft_hash = __atomic_load_n(&host->health_transitions, __ATOMIC_RELAXED);
+        alert_rules_add_versions(host, &qt->versions.alerts_hard_hash, &qt->versions.alerts_soft_hash);
         query_node_add(&qtl, host, true);
     }
     else {

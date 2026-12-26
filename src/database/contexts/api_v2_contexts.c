@@ -3,6 +3,7 @@
 #include "api_v2_contexts.h"
 #include "../rrdlabels-aggregated.h"
 #include "aclk/aclk_capas.h"
+#include "health/alert-rules.h"
 #include "web/mcp/mcp.h"
 #include "libnetdata/json/json-keys.h"
 
@@ -706,6 +707,13 @@ static ssize_t rrdcontext_to_json_v2_add_host(void *data, RRDHOST *host, bool qu
             last_time_s = ctl->now; // if the host is online, use the current time as the last time
 
         if(query_matches_retention(ctl->window.after, ctl->window.before, first_time_s, last_time_s, 0))
+            host_matched = true;
+    }
+
+    if(ctl->mode & CONTEXTS_V2_ALERTS) {
+        struct health_alert_status_counts rules = alert_rules_counts(host);
+        if(rrdhost_alert_status_snapshot_matches_filter(ctl->request->alerts.status, &rules) &&
+           rrdcontexts_v2_add_alert_rules(ctl, host))
             host_matched = true;
     }
 

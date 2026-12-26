@@ -28,6 +28,7 @@ pub(crate) struct Shown {
     pub(crate) origin: Origin,
     /// The number of its last transition.
     pub(crate) transition: Option<i64>,
+    pub(crate) transition_uuid: Uuid,
     /// How many there were.
     pub(crate) transitions: u32,
     pub(crate) changed_ms: Option<i64>,
@@ -63,6 +64,7 @@ impl Shown {
             place,
             origin,
             transition: None,
+            transition_uuid: Uuid::nil(),
             transitions: 0,
             changed_ms: None,
             raised_ms: None,
@@ -89,6 +91,7 @@ impl Shown {
             message,
         };
         self.transition = Some(id);
+        self.transition_uuid = transition.uuid;
         self.changed_ms = Some(time_ms);
         self.value = transition.message.value;
         transition

@@ -119,6 +119,11 @@ static RRDCALC_STATUS status_of(netdata_alerts_level_t level) {
     }
 }
 
+// A rule has labels for these when its author wants it. Dashboard and Cloud group alerts by them.
+static netdata_alerts_bytes_t class_of(netdata_alerts_bytes_t text) {
+    return text.len ? text : bytes_of("Other");
+}
+
 static const char *because(netdata_alerts_reason_t reason) {
     switch(reason) {
         case NETDATA_ALERTS_REASON_NO_DATA:
@@ -134,17 +139,28 @@ static const char *because(netdata_alerts_reason_t reason) {
     }
 }
 
+// free with freez()
+static char *info_with_reason(const netdata_alerts_transition_t *t) {
+    CLEAN_CHAR_P *info = text_of(t->about.info);
+    const char *why = because(t->reason);
+    CLEAN_BUFFER *wb = buffer_create(0, NULL);
+    if(*why)
+        buffer_sprintf(wb, "The %s%s. ", t->to == NETDATA_ALERTS_LEVEL_CLEAR ? "alert ended" : "status changed", why);
+    buffer_strcat(wb, info);
+    return strdupz(buffer_tostring(wb));
+}
+
 void nd_alerts_changed(const netdata_alerts_transition_t *t) {
     HEALTH_TRACE(rule_transition(t, because(t->reason)));
 
-    CLEAN_CHAR_P *name = text_of(t->name), *context = text_of(t->context), *chart_name = text_of(t->chart_name),
-                 *unit = text_of(t->unit), *summary = text_of(t->summary), *info = text_of(t->info),
-                 *recipient = text_of(t->recipient), *classification = text_of(t->class_),
-                 *component = text_of(t->component), *type = text_of(t->type);
+    CLEAN_CHAR_P *name = text_of(t->about.name), *context = text_of(t->about.context), *chart_name = text_of(t->about.chart_name),
+                 *unit = text_of(t->about.unit), *summary = text_of(t->about.summary), *info = text_of(t->about.info),
+                 *recipient = text_of(t->about.recipient), *classification = text_of(t->about.class_),
+                 *component = text_of(t->about.component), *type = text_of(t->about.type);
     RRDCALC_STATUS from = status_of(t->from), to = status_of(t->to);
 
-    RRDHOST *host = pin_node(t->node);
-    CLEAN_CHAR_P *node = host ? strdupz(rrdhost_hostname(host)) : text_of(t->node);
+    RRDHOST *host = pin_node(t->about.node);
+    CLEAN_CHAR_P *node = host ? strdupz(rrdhost_hostname(host)) : text_of(t->about.node);
     if(host)
         rrdhost_pin_release(host);
 
@@ -186,8 +202,8 @@ void nd_alerts_changed(const netdata_alerts_transition_t *t) {
 // messages
 
 bool nd_alerts_is_silenced(const netdata_alerts_transition_t *t) {
-    CLEAN_CHAR_P *name = text_of(t->name), *context = text_of(t->context), *chart = text_of(t->chart);
-    RRDHOST *pinned = pin_node(t->node), *host = pinned ? pinned : localhost;
+    CLEAN_CHAR_P *name = text_of(t->about.name), *context = text_of(t->about.context), *chart = text_of(t->about.chart);
+    RRDHOST *pinned = pin_node(t->about.node), *host = pinned ? pinned : localhost;
     // To disable an alert of health.d stops it. A rule cannot leave out one of its alerts, so it is only silent.
     SILENCE_TYPE silence = health_silencers_check(name, context, rrdhost_hostname(host), chart);
     if(pinned)
@@ -237,26 +253,24 @@ struct letter {
 void *nd_alerts_send(const netdata_alerts_letter_t *l) {
     const netdata_alerts_transition_t *t = &l->transition;
     // the Agent's own node when that of the alert is not known any more
-    RRDHOST *pinned = pin_node(t->node), *host = pinned ? pinned : localhost;
+    RRDHOST *pinned = pin_node(t->about.node), *host = pinned ? pinned : localhost;
     RRDCALC_STATUS from = status_of(t->from), to = status_of(t->to);
 
-    CLEAN_CHAR_P *name = argument_of(t->name), *context = argument_of(t->context), *chart = argument_of(t->chart),
-                 *chart_name = argument_of(t->chart_name), *unit = argument_of(t->unit), *info = argument_of(t->info),
-                 *summary = argument_of(health_globals.config.use_summary_for_notifications ? t->summary : t->name),
-                 *recipient = argument_of(t->recipient), *classification = argument_of(t->class_),
-                 *component = argument_of(t->component), *type = argument_of(t->type),
+    CLEAN_CHAR_P *name = argument_of(t->about.name), *context = argument_of(t->about.context), *chart = argument_of(t->about.chart),
+                 *chart_name = argument_of(t->about.chart_name), *unit = argument_of(t->about.unit), *info = argument_of(t->about.info),
+                 *summary = argument_of(health_globals.config.use_summary_for_notifications ? t->about.summary : t->about.name),
+                 *recipient = argument_of(t->about.recipient), *classification = argument_of(t->about.class_),
+                 *component = argument_of(t->about.component), *type = argument_of(t->about.type),
                  *expression = argument_of(l->expression), *labels = argument_of(l->labels),
                  *warnings = argument_of(l->other_warnings), *criticals = argument_of(l->other_criticals),
                  *file = text_of(l->file), *path = text_of(l->path);
 
     // the settings are not read from the node: HEALTH may not have seen it yet
-    const char *why = because(t->reason);
-    if(to == RRDCALC_STATUS_CLEAR && *why) {
+    if(to == RRDCALC_STATUS_CLEAR) {
         // the script would say that it recovered
-        CLEAN_BUFFER *text = buffer_create(0, &netdata_buffers_statistics.buffers_health);
-        buffer_sprintf(text, "The alert ended%s. %s", why, info);
+        CLEAN_CHAR_P *text = info_with_reason(t);
         freez(info);
-        info = argument_of(bytes_of(buffer_tostring(text)));
+        info = argument_of(bytes_of(text));
     }
 
     // a missing value is why it was raised, so the last one would mislead
@@ -356,51 +370,298 @@ int32_t nd_alerts_letter_result(void *sent, bool give_up) {
 }
 
 // ----------------------------------------------------------------------------
-// the database
+// what the API shows
 
-// Rust calls these functions with its lock, so one thread at a time uses it.
-static sqlite3 *alerts_db = NULL;
+static STRING *string_of(netdata_alerts_bytes_t text) {
+    return text.len ? string_strndupz((const char *)text.data, text.len) : NULL;
+}
+
+// The dashboard has no status for missing data, so its text says it.
+static STRING *info_of(const netdata_alerts_alert_t *a) {
+    if(!a->lacks_data)
+        return string_of(a->about.info);
+
+    CLEAN_BUFFER *wb = buffer_create(0, NULL);
+    if(isnan(a->value))
+        buffer_strcat(wb, "No data");
+    else {
+        time_t since = (time_t)(a->value_ms / (int64_t)MSEC_PER_SEC);
+        struct tm tm;
+        char when[50], value[100];
+        gmtime_r(&since, &tm);
+        strftime(when, sizeof(when), "%Y-%m-%d %H:%M UTC", &tm);
+        CLEAN_CHAR_P *unit = text_of(a->about.unit);
+        buffer_sprintf(wb, "No data since %s, last value %s", when, value_text(value, sizeof(value), a->value, unit));
+    }
+    buffer_strcat(wb, a->about.info.len ? ". " : ".");
+    buffer_memcat(wb, a->about.info.data, a->about.info.len);
+    return string_strdupz(buffer_tostring(wb));
+}
+
+struct shown_node {
+    RRDHOST *host;
+    alert_rules_show_t show;
+    void *data;
+};
+
+static void show_alert(void *context, const netdata_alerts_alert_t *a) {
+    struct shown_node *node = context;
+    CLEAN_CHAR_P *path = text_of(a->path);
+    char source[FILENAME_MAX + 1];
+    snprintfz(source, sizeof(source) - 1, "line=%zu,file=%s", a->line, path);
+
+    struct sql_alert_instance_v2_entry entry = {
+        .context = string_of(a->about.context),
+        .chart_id = string_of(a->about.chart),
+        .chart_name = string_of(a->about.chart_name),
+        .name = string_of(a->about.name),
+        .units = string_of(a->about.unit),
+        .source = string_strdupz(source),
+        .classification = string_of(class_of(a->about.class_)),
+        .type = string_of(class_of(a->about.type)),
+        .component = string_of(class_of(a->about.component)),
+        .recipient = a->about.recipient.len ? string_of(a->about.recipient)
+                                            : string_dup(health_globals.config.default_recipient),
+        .status = status_of(a->level),
+        .info = info_of(a),
+        .summary = string_of(a->about.summary),
+        .value = a->lacks_data ? NAN : a->value,
+        .last_updated = (time_t)(a->value_ms / (int64_t)MSEC_PER_SEC),
+        .last_status_change = (time_t)(a->changed_ms / (int64_t)MSEC_PER_SEC),
+        .last_status_change_value = a->changed_value,
+        .global_id = (usec_t)a->transition_id,
+        .alarm_id = a->number,
+        .host = node->host,
+        .omits_missing_values = true,
+    };
+    memcpy(&entry.config_hash_id, a->definition, sizeof(entry.config_hash_id));
+    memcpy(&entry.last_transition_id, a->transition_uuid, sizeof(entry.last_transition_id));
+
+    STRING *summary = string_of(a->summary_text);
+    node->show(&entry, summary, node->data);
+    string_freez(summary);
+}
+
+void alert_rules_foreach(RRDHOST *host, alert_rules_show_t show, void *data) {
+    struct shown_node node = { .host = host, .show = show, .data = data };
+    netdata_alerts_visit(bytes_of(host->machine_guid), show_alert, &node);
+}
+
+struct health_alert_status_counts alert_rules_counts(RRDHOST *host) {
+    netdata_alerts_counts_t counts = netdata_alerts_counts(bytes_of(host->machine_guid));
+    return (struct health_alert_status_counts){
+        .clear = counts.clear, .warning = counts.warning, .critical = counts.critical };
+}
+
+void alert_rules_add_versions(RRDHOST *host, uint64_t *alerts, uint64_t *transitions) {
+    netdata_alerts_counts_t counts = netdata_alerts_counts(bytes_of(host->machine_guid));
+    *alerts += counts.alerts_hash;
+    *transitions += counts.transitions_hash;
+}
+
+// The log and the definitions, in the shape that the API gets from the tables of the alerts of health.d.
+
+struct shown_log {
+    DICTIONARY *nodes;
+    const char *context, *name;
+    void (*show)(struct sql_alert_transition_data *, void *);
+    void *data;
+};
+
+static void show_transition(void *context, const netdata_alerts_logged_t *l) {
+    const struct shown_log *log = context;
+    const netdata_alerts_transition_t *t = &l->transition;
+
+    CLEAN_CHAR_P *node = text_of(t->about.node), *name = text_of(t->about.name), *on = text_of(t->about.context);
+    nd_uuid_t host_id, config_id, transition_id;
+    if((log->nodes && !dictionary_get(log->nodes, node)) || (log->context && strcmp(log->context, on) != 0) ||
+       (log->name && strcmp(log->name, name) != 0) || uuid_parse(node, host_id) != 0)
+        return;
+
+    memcpy(&config_id, l->definition, sizeof(config_id));
+    memcpy(&transition_id, t->uuid, sizeof(transition_id));
+    CLEAN_CHAR_P *chart = text_of(t->about.chart), *chart_name = text_of(t->about.chart_name),
+                 *recipient = text_of(t->about.recipient), *unit = text_of(t->about.unit),
+                 *summary = text_of(t->about.summary), *info = info_with_reason(t),
+                 *classification = text_of(class_of(t->about.class_)), *type = text_of(class_of(t->about.type)),
+                 *component = text_of(class_of(t->about.component));
+    time_t when = (time_t)(t->time_ms / (int64_t)MSEC_PER_SEC);
+
+    struct sql_alert_transition_data entry = {
+        .global_id = (usec_t)l->id,
+        .transition_id = &transition_id,
+        .host_id = &host_id,
+        .config_hash_id = &config_id,
+        .alarm_id = t->alert,
+        .alert_name = name,
+        .chart = chart,
+        .chart_name = chart_name,
+        .chart_context = on,
+        .recipient = *recipient ? recipient : string2str(health_globals.config.default_recipient),
+        .units = unit,
+        .info = info,
+        .summary = summary,
+        .classification = classification,
+        .type = type,
+        .component = component,
+        .when_key = when,
+        .duration = (time_t)(t->duration_ms / (int64_t)MSEC_PER_SEC),
+        .non_clear_duration = (time_t)(t->raised_for_ms / (int64_t)MSEC_PER_SEC),
+        .flags = HEALTH_ENTRY_FLAG_PROCESSED | (l->sent_ms ? HEALTH_ENTRY_FLAG_EXEC_RUN : 0) |
+                 (l->exit_code ? HEALTH_ENTRY_FLAG_EXEC_FAILED : 0),
+        .delay_up_to_timestamp = when,
+        .exec_run_timestamp = (time_t)(l->sent_ms / (int64_t)MSEC_PER_SEC),
+        .exec_code = l->exit_code,
+        .new_status = status_of(t->to),
+        .old_status = status_of(t->from),
+        .new_value = t->reason == NETDATA_ALERTS_REASON_NO_DATA ? NAN : t->value,
+        .old_value = t->old_value,
+        .omits_missing_values = true,
+    };
+    log->show(&entry, log->data);
+}
+
+void alert_rules_transitions(DICTIONARY *nodes, time_t after, time_t before, const char *context, const char *name,
+                             const char *transition, void (*show)(struct sql_alert_transition_data *, void *), void *data) {
+    struct shown_log log = { .nodes = nodes, .context = context, .name = name, .show = show, .data = data };
+    if(!transition) {
+        netdata_alerts_log((int64_t)after * MSEC_PER_SEC, (int64_t)before * MSEC_PER_SEC, show_transition, &log);
+        return;
+    }
+
+    // one that is named is wanted whatever the other conditions say, as in sql_alert_transitions()
+    log.nodes = NULL;
+    log.context = log.name = NULL;
+    nd_uuid_t uuid;
+    if(uuid_parse(transition, uuid) == 0)
+        netdata_alerts_log_one((const uint8_t *)&uuid, show_transition, &log);
+}
+
+struct found_transition {
+    void (*found)(const char *machine_guid, const char *context, time_t alert_id, void *data);
+    void *data;
+    bool is_found;
+};
+
+static void find_transition(void *context, const netdata_alerts_logged_t *l) {
+    struct found_transition *f = context;
+    CLEAN_CHAR_P *node = text_of(l->transition.about.node), *on = text_of(l->transition.about.context);
+    f->found(node, on, l->transition.alert, f->data);
+    f->is_found = true;
+}
+
+bool alert_rules_find_transition(const char *transition,
+                                 void (*found)(const char *machine_guid, const char *context, time_t alert_id, void *data),
+                                 void *data) {
+    struct found_transition f = { .found = found, .data = data };
+    nd_uuid_t uuid;
+    if(uuid_parse(transition, uuid) == 0)
+        netdata_alerts_log_one((const uint8_t *)&uuid, find_transition, &f);
+    return f.is_found;
+}
+
+struct shown_configs {
+    void (*show)(struct sql_alert_config_data *, void *);
+    void *data;
+    int shown;
+};
+
+static void show_config(void *context, const netdata_alerts_definition_t *d) {
+    struct shown_configs *configs = context;
+    nd_uuid_t uuid;
+    memcpy(&uuid, d->uuid, sizeof(uuid));
+    CLEAN_CHAR_P *name = text_of(d->name), *on = text_of(d->context), *expression = text_of(d->expression),
+                 *unit = text_of(d->unit), *warning = text_of(d->warning), *critical = text_of(d->critical),
+                 *recipient = text_of(d->recipient), *summary = text_of(d->summary), *info = text_of(d->info),
+                 *classification = text_of(class_of(d->class_)), *type = text_of(class_of(d->type)),
+                 *component = text_of(class_of(d->component));
+
+    struct sql_alert_config_data config = {
+        .config_hash_id = &uuid,
+        .name = name,
+        .selectors.on_template = on,
+        .info = info,
+        .classification = classification,
+        .component = component,
+        .type = type,
+        .summary = summary,
+        .value.calc = expression,
+        .value.units = unit,
+        .value.update_every = (int32_t)(d->every_ms / (int64_t)MSEC_PER_SEC),
+        .status.warn = *warning ? warning : NULL,
+        .status.crit = *critical ? critical : NULL,
+        .notification.to_key = *recipient ? recipient : string2str(health_globals.config.default_recipient),
+    };
+    configs->show(&config, configs->data);
+    configs->shown++;
+}
+
+int alert_rules_configs(DICTIONARY *ids, void (*show)(struct sql_alert_config_data *, void *), void *data) {
+    struct shown_configs configs = { .show = show, .data = data };
+    void *t;
+    dfe_start_read(ids, t) {
+        nd_uuid_t uuid;
+        if(uuid_parse(t_dfe.name, uuid) == 0)
+            netdata_alerts_definition((const uint8_t *)&uuid, show_config, &configs);
+    }
+    dfe_done(t);
+    return configs.shown;
+}
+
+// ----------------------------------------------------------------------------
+// the database
 
 static void db_filename(char *filename, size_t size, const char *end) {
     snprintfz(filename, size - 1, "%s/alerts.db%s", netdata_configured_cache_dir, end);
 }
 
-static netdata_alerts_db_result_t db_result(int rc) {
+static netdata_alerts_db_result_t db_result(sqlite3 *db, int rc) {
     if(rc == SQLITE_OK || rc == SQLITE_DONE)
         return NETDATA_ALERTS_DB_RESULT_DONE;
 
     nd_log_limit_static_global_var(erl, 60, 0);
     nd_log_limit(&erl, NDLS_DAEMON, NDLP_ERR, "ALERT RULES: alerts.db: %s: %s", sqlite3_errstr(rc),
-                 alerts_db ? sqlite3_errmsg(alerts_db) : "");
+                 db ? sqlite3_errmsg(db) : "");
     return rc == SQLITE_CORRUPT || rc == SQLITE_NOTADB ? NETDATA_ALERTS_DB_RESULT_DAMAGED : NETDATA_ALERTS_DB_RESULT_FAILED;
 }
 
-netdata_alerts_db_result_t nd_alerts_db_open(bool create) {
+netdata_alerts_db_result_t nd_alerts_db_open(netdata_alerts_db_mode_t mode, void **answer) {
     char filename[FILENAME_MAX + 1];
     db_filename(filename, sizeof(filename), "");
-    if(!create && access(filename, F_OK) != 0 && errno == ENOENT)
+    *answer = NULL;
+    if(mode != NETDATA_ALERTS_DB_MODE_CREATE && access(filename, F_OK) != 0 && errno == ENOENT)
         return NETDATA_ALERTS_DB_RESULT_MISSING;
 
-    int rc = sqlite3_open(filename, &alerts_db);
-    if(rc == SQLITE_OK && configure_sqlite_database(alerts_db, 1, "alert_rules") != 0)
-        rc = sqlite3_errcode(alerts_db) == SQLITE_OK ? SQLITE_ERROR : sqlite3_errcode(alerts_db);
-    // a power cut must not take back what was told
-    if(rc == SQLITE_OK)
-        rc = sqlite3_exec(alerts_db, "PRAGMA synchronous=FULL", NULL, NULL, NULL);
+    sqlite3 *db = NULL;
+    int rc;
+    if(mode == NETDATA_ALERTS_DB_MODE_READ) {
+        rc = sqlite3_open_v2(filename, &db, SQLITE_OPEN_READONLY, NULL);
+        if(rc == SQLITE_OK)
+            rc = sqlite3_busy_timeout(db, SQLITE_BUSY_DELAY_MS);
+    }
+    else {
+        rc = sqlite3_open(filename, &db);
+        if(rc == SQLITE_OK && configure_sqlite_database(db, 1, "alert_rules") != 0)
+            rc = sqlite3_errcode(db) == SQLITE_OK ? SQLITE_ERROR : sqlite3_errcode(db);
+        // a power cut must not take back what was told
+        if(rc == SQLITE_OK)
+            rc = sqlite3_exec(db, "PRAGMA synchronous=FULL", NULL, NULL, NULL);
+    }
 
-    netdata_alerts_db_result_t result = db_result(rc);
-    if(result != NETDATA_ALERTS_DB_RESULT_DONE)
-        nd_alerts_db_close(false);
+    netdata_alerts_db_result_t result = db_result(db, rc);
+    if(result == NETDATA_ALERTS_DB_RESULT_DONE)
+        *answer = db;
+    else
+        sqlite3_close_v2(db);
     return result;
 }
 
-void nd_alerts_db_close(bool set_aside) {
+void nd_alerts_db_close(void *db) {
     // what is not committed is lost with the connection
-    sqlite3_close_v2(alerts_db);
-    alerts_db = NULL;
-    if(!set_aside)
-        return;
+    sqlite3_close_v2(db);
+}
 
+void nd_alerts_db_set_aside(void) {
     static const char *ends[] = { "", "-wal", "-shm" };
     for(size_t i = 0; i < _countof(ends); i++) {
         char from[FILENAME_MAX + 1], to[FILENAME_MAX + 1], end[20];
@@ -419,13 +680,13 @@ static int bind_cell(sqlite3_stmt *res, int position, const netdata_alerts_cell_
     return sqlite3_bind_int64(res, position, cell->number);
 }
 
-netdata_alerts_db_result_t nd_alerts_db_run(netdata_alerts_bytes_t sql, const netdata_alerts_cell_t *cells, size_t columns,
-                                            size_t rows, netdata_alerts_row_visitor_t visit, void *context) {
+netdata_alerts_db_result_t nd_alerts_db_run(void *db, netdata_alerts_bytes_t sql, const netdata_alerts_cell_t *cells,
+                                            size_t columns, size_t rows, netdata_alerts_row_visitor_t visit, void *context) {
     CLEAN_CHAR_P *text = text_of(sql);
     sqlite3_stmt *res = NULL;
-    int rc = simple_prepare_statement(alerts_db, text, &res);
+    int rc = simple_prepare_statement(db, text, &res);
     if(rc != SQLITE_OK)
-        return db_result(rc);
+        return db_result(db, rc);
 
     size_t row = 0;
     do {
@@ -452,7 +713,7 @@ netdata_alerts_db_result_t nd_alerts_db_run(netdata_alerts_bytes_t sql, const ne
             rc = sqlite3_reset(res);
     } while(rc == SQLITE_OK && ++row < rows);
 
-    netdata_alerts_db_result_t result = db_result(rc);
+    netdata_alerts_db_result_t result = db_result(db, rc);
     SQLITE_FINALIZE(res);
     return result;
 }

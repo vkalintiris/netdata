@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "api_v2_contexts.h"
+#include "health/alert-rules.h"
 #include "libnetdata/json/json-keys.h"
+
+#define NO_MODULE "[unset]"
 
 struct alert_counts {
     size_t critical;
@@ -10,15 +13,15 @@ struct alert_counts {
     size_t error;
 };
 
-struct alert_runtime_snapshot {
-    RRDCALC *rc;
-    RRDCALC_RUNTIME_SNAPSHOT state;
+// An alert of either kind, of health.d or alerts.d, on its way into the answer.
+struct alert_v2_item {
+    struct sql_alert_instance_v2_entry instance;
+    STRING *summary;    // before the labels were put into it, the same for all instances of the alert
+    const char *module;
 };
 
 struct alert_v2_entry {
-    RRDCALC *tmp;
-    RRDCALC_STATUS tmp_status;
-    NETDATA_DOUBLE tmp_value;
+    const struct alert_v2_item *tmp;
 
     STRING *name;
     STRING *summary;
@@ -49,140 +52,6 @@ struct alert_by_x_entry {
     } prototypes;
 };
 
-bool rrdcontext_matches_alert(struct rrdcontext_to_json_v2_data *ctl, RRDCONTEXT *rc) {
-    const bool summary_requested = (ctl->request->options & CONTEXTS_OPTION_SUMMARY);
-    size_t matches = 0;
-    RRDINSTANCE *ri;
-    dfe_start_read(rc->rrdinstances, ri) {
-        RRDSET_ACQUIRED *rsa = rrdinstance_rrdset_acquire((RRDINSTANCE_ACQUIRED *)ri_dfe.item);
-        if(rsa) {
-            RRDSET *st = rrdset_acquired_to_rrdset(rsa);
-            rw_spinlock_read_lock(&st->alerts.spinlock);
-            for (RRDCALC *rcl = st->alerts.base; rcl; rcl = rcl->next) {
-                if(ctl->alerts.alert_name_pattern && !simple_pattern_matches_string(ctl->alerts.alert_name_pattern, rcl->config.name))
-                    continue;
-
-                if(ctl->alerts.alarm_id_filter && ctl->alerts.alarm_id_filter != (time_t)rcl->id)
-                    continue;
-
-                struct alert_runtime_snapshot alert = { .rc = rcl };
-                rrdcalc_runtime_snapshot_get(rcl, &alert.state);
-
-                size_t m = ctl->request->alerts.status & CONTEXTS_ALERT_STATUSES ? 0 : 1;
-
-                if (!m) {
-                    if ((ctl->request->alerts.status & CONTEXT_ALERT_UNINITIALIZED) &&
-                        alert.state.status == RRDCALC_STATUS_UNINITIALIZED)
-                        m++;
-
-                    if ((ctl->request->alerts.status & CONTEXT_ALERT_UNDEFINED) &&
-                        alert.state.status == RRDCALC_STATUS_UNDEFINED)
-                        m++;
-
-                    if ((ctl->request->alerts.status & CONTEXT_ALERT_CLEAR) &&
-                        alert.state.status == RRDCALC_STATUS_CLEAR)
-                        m++;
-
-                    if ((ctl->request->alerts.status & CONTEXT_ALERT_RAISED) &&
-                        alert.state.status >= RRDCALC_STATUS_RAISED)
-                        m++;
-
-                    if ((ctl->request->alerts.status & CONTEXT_ALERT_WARNING) &&
-                        alert.state.status == RRDCALC_STATUS_WARNING)
-                        m++;
-
-                    if ((ctl->request->alerts.status & CONTEXT_ALERT_CRITICAL) &&
-                        alert.state.status == RRDCALC_STATUS_CRITICAL)
-                        m++;
-
-                    if(!m)
-                        continue;
-                }
-
-                size_t ati = 0;
-                if(summary_requested) {
-                    struct alert_v2_entry t = {
-                        .tmp = rcl,
-                        .tmp_status = alert.state.status,
-                        .tmp_value = alert.state.value,
-                    };
-                    struct alert_v2_entry *a2e =
-                        dictionary_set(ctl->alerts.summary, string2str(rcl->config.name),
-                                       &t, sizeof(struct alert_v2_entry));
-                    ati = a2e->ati;
-
-                    dictionary_set_advanced(ctl->alerts.by_type,
-                                            string2str(rcl->config.type),
-                                            (ssize_t)string_strlen(rcl->config.type),
-                                            NULL,
-                                            sizeof(struct alert_by_x_entry),
-                                            &alert);
-
-                    dictionary_set_advanced(ctl->alerts.by_component,
-                                            string2str(rcl->config.component),
-                                            (ssize_t)string_strlen(rcl->config.component),
-                                            NULL,
-                                            sizeof(struct alert_by_x_entry),
-                                            &alert);
-
-                    dictionary_set_advanced(ctl->alerts.by_classification,
-                                            string2str(rcl->config.classification),
-                                            (ssize_t)string_strlen(rcl->config.classification),
-                                            NULL,
-                                            sizeof(struct alert_by_x_entry),
-                                            &alert);
-
-                    dictionary_set_advanced(ctl->alerts.by_recipient,
-                                            string2str(rcl->config.recipient),
-                                            (ssize_t)string_strlen(rcl->config.recipient),
-                                            NULL,
-                                            sizeof(struct alert_by_x_entry),
-                                            &alert);
-
-                    char module[128];
-                    rrdlabels_get_value_strcpyz(st->rrdlabels, module, sizeof(module), "_collect_module");
-                    if(!*module)
-                        strncpyz(module, "[unset]", sizeof(module) - 1);
-
-                    dictionary_set_advanced(ctl->alerts.by_module,
-                                            module,
-                                            -1,
-                                            NULL,
-                                            sizeof(struct alert_by_x_entry),
-                                            &alert);
-                }
-
-                matches++;
-
-                if (ctl->options & (CONTEXTS_OPTION_INSTANCES | CONTEXTS_OPTION_VALUES)) {
-                    char key[20 + 1];
-                    // not the address of the alert: a freed alert can give its address to a new one while we walk
-                    snprintfz(key, sizeof(key) - 1, "%zu", dictionary_entries(ctl->alerts.alert_instances));
-
-                    struct sql_alert_instance_v2_entry z = {
-                        .ati = ati,
-                        .tmp = rcl,
-                        .status = alert.state.status,
-                        .flags = alert.state.run_flags,
-                        .value = alert.state.value,
-                        .last_updated = alert.state.last_updated,
-                        .last_status_change = alert.state.last_status_change,
-                        .last_status_change_value = alert.state.last_status_change_value,
-                        .global_id = alert.state.global_id,
-                    };
-                    uuid_copy(z.last_transition_id, alert.state.last_transition_id);
-                    dictionary_set(ctl->alerts.alert_instances, key, &z, sizeof(z));
-                }
-            }
-            rw_spinlock_read_unlock(&st->alerts.spinlock);
-            rrdset_acquired_release(rsa);
-        }
-    }
-    dfe_done(ri);
-
-    return matches != 0;
-}
-
 static void alert_counts_add(struct alert_counts *t, RRDCALC_STATUS status, NETDATA_DOUBLE value) {
     switch(status) {
         case RRDCALC_STATUS_CRITICAL:
@@ -210,16 +79,27 @@ static void alert_counts_add(struct alert_counts *t, RRDCALC_STATUS status, NETD
     }
 }
 
-static void alerts_v2_add(
-    struct alert_v2_entry *t, RRDCALC *rc, RRDCALC_STATUS status, NETDATA_DOUBLE value) {
+static void alerts_v2_add(struct alert_v2_entry *t, const struct alert_v2_item *item) {
+    const struct sql_alert_instance_v2_entry *i = &item->instance;
+    if (string_strlen(i->context))
+        rrdlabels_add(t->context, string2str(i->context), "yes", RRDLABEL_SRC_AUTO);
+    if (string_strlen(i->recipient))
+        rrdlabels_add(t->recipient, string2str(i->recipient), "yes", RRDLABEL_SRC_AUTO);
+    if (string_strlen(i->classification))
+        rrdlabels_add(t->classification, string2str(i->classification), "yes", RRDLABEL_SRC_AUTO);
+    if (string_strlen(i->component))
+        rrdlabels_add(t->component, string2str(i->component), "yes", RRDLABEL_SRC_AUTO);
+    if (string_strlen(i->type))
+        rrdlabels_add(t->type, string2str(i->type), "yes", RRDLABEL_SRC_AUTO);
+
     t->instances++;
 
-    alert_counts_add(&t->counts, status, value);
+    alert_counts_add(&t->counts, i->status, i->value);
 
-    dictionary_set(t->nodes, rc->rrdset->rrdhost->machine_guid, NULL, 0);
+    dictionary_set(t->nodes, i->host->machine_guid, NULL, 0);
 
     char key[UUID_STR_LEN + 1];
-    uuid_unparse_lower(rc->config.hash_id, key);
+    uuid_unparse_lower(i->config_hash_id, key);
     dictionary_set(t->configs, key, NULL, 0);
 }
 
@@ -234,18 +114,17 @@ static void alerts_by_x_insert_callback(const DICTIONARY_ITEM *item __maybe_unus
         silent_string = string_strdupz("silent");
 
     struct alert_by_x_entry *b = value;
-    struct alert_runtime_snapshot *alert = data;
+    const struct alert_v2_item *alert = data;
     if(!alert) {
         // prototype
         b->prototypes.available++;
     }
     else {
-        RRDCALC *rc = alert->rc;
-        alert_counts_add(&b->running.counts, alert->state.status, alert->state.value);
+        alert_counts_add(&b->running.counts, alert->instance.status, alert->instance.value);
 
         b->running.total++;
 
-        if (rc->config.recipient == silent_string)
+        if (alert->instance.recipient == silent_string)
             b->running.silent++;
     }
 }
@@ -258,47 +137,25 @@ static bool alerts_by_x_conflict_callback(const DICTIONARY_ITEM *item __maybe_un
 static void alerts_v2_insert_callback(const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data) {
     struct rrdcontext_to_json_v2_data *ctl = data;
     struct alert_v2_entry *t = value;
-    RRDCALC *rc = t->tmp;
-    // the entry outlives the chart reference held while the alerts are walked, so it owns its strings
-    t->name = string_dup(rc->config.name);
-    t->summary = string_dup(rc->config.summary); // the original summary
+    // the entry outlives the item, so it owns its strings
+    t->name = string_dup(t->tmp->instance.name);
+    t->summary = string_dup(t->tmp->summary);
     t->context = rrdlabels_create();
     t->recipient = rrdlabels_create();
     t->classification = rrdlabels_create();
     t->component = rrdlabels_create();
     t->type = rrdlabels_create();
-    if (string_strlen(rc->rrdset->context))
-        rrdlabels_add(t->context, string2str(rc->rrdset->context), "yes", RRDLABEL_SRC_AUTO);
-    if (string_strlen(rc->config.recipient))
-        rrdlabels_add(t->recipient, string2str(rc->config.recipient), "yes", RRDLABEL_SRC_AUTO);
-    if (string_strlen(rc->config.classification))
-        rrdlabels_add(t->classification, string2str(rc->config.classification), "yes", RRDLABEL_SRC_AUTO);
-    if (string_strlen(rc->config.component))
-        rrdlabels_add(t->component, string2str(rc->config.component), "yes", RRDLABEL_SRC_AUTO);
-    if (string_strlen(rc->config.type))
-        rrdlabels_add(t->type, string2str(rc->config.type), "yes", RRDLABEL_SRC_AUTO);
     t->ati = ctl->alerts.ati++;
 
     t->nodes = dictionary_create(DICT_OPTION_SINGLE_THREADED|DICT_OPTION_VALUE_LINK_DONT_CLONE|DICT_OPTION_NAME_LINK_DONT_CLONE);
     t->configs = dictionary_create(DICT_OPTION_SINGLE_THREADED|DICT_OPTION_VALUE_LINK_DONT_CLONE);
 
-    alerts_v2_add(t, rc, t->tmp_status, t->tmp_value);
+    alerts_v2_add(t, t->tmp);
 }
 
 static bool alerts_v2_conflict_callback(const DICTIONARY_ITEM *item __maybe_unused, void *old_value, void *new_value, void *data __maybe_unused) {
     struct alert_v2_entry *t = old_value, *n = new_value;
-    RRDCALC *rc = n->tmp;
-    if (string_strlen(rc->rrdset->context))
-        rrdlabels_add(t->context, string2str(rc->rrdset->context), "yes", RRDLABEL_SRC_AUTO);
-    if (string_strlen(rc->config.recipient))
-        rrdlabels_add(t->recipient, string2str(rc->config.recipient), "yes", RRDLABEL_SRC_AUTO);
-    if (string_strlen(rc->config.classification))
-        rrdlabels_add(t->classification, string2str(rc->config.classification), "yes", RRDLABEL_SRC_AUTO);
-    if (string_strlen(rc->config.component))
-        rrdlabels_add(t->component, string2str(rc->config.component), "yes", RRDLABEL_SRC_AUTO);
-    if (string_strlen(rc->config.type))
-        rrdlabels_add(t->type, string2str(rc->config.type), "yes", RRDLABEL_SRC_AUTO);
-    alerts_v2_add(t, rc, n->tmp_status, n->tmp_value);
+    alerts_v2_add(t, n->tmp);
     return true;
 }
 
@@ -363,7 +220,8 @@ static int contexts_v2_alert_instance_to_json_callback(const DICTIONARY_ITEM *it
             buffer_json_member_add_string(wb, JSKEY(summary), string2str(t->summary));
             buffer_json_member_add_string(wb, "units", string2str(t->units));
             buffer_json_member_add_uuid(wb, JSKEY(last_transition_id), t->last_transition_id);
-            buffer_json_member_add_double(wb,  JSKEY(last_transition_value), t->last_status_change_value);
+            if(!t->omits_missing_values || isfinite(t->last_status_change_value))
+                buffer_json_member_add_double(wb,  JSKEY(last_transition_value), t->last_status_change_value);
             buffer_json_member_add_time_t_formatted(wb, JSKEY(last_transition_timestamp), t->last_status_change, ctl->options & CONTEXTS_OPTION_RFC3339);
             buffer_json_member_add_uuid(wb, JSKEY(config_hash_id), t->config_hash_id);
             buffer_json_member_add_string(wb, JSKEY(source), string2str(t->source));
@@ -378,7 +236,8 @@ static int contexts_v2_alert_instance_to_json_callback(const DICTIONARY_ITEM *it
 
         if(ctl->request->options & CONTEXTS_OPTION_VALUES) {
             // Netdata Cloud fetched these by querying the agents
-            buffer_json_member_add_double(wb, JSKEY(last_updated_value), t->value);
+            if(!t->omits_missing_values || isfinite(t->value))
+                buffer_json_member_add_double(wb, JSKEY(last_updated_value), t->value);
             buffer_json_member_add_time_t_formatted(wb, JSKEY(last_updated_timestamp), t->last_updated, ctl->options & CONTEXTS_OPTION_RFC3339);
         }
     }
@@ -700,39 +559,12 @@ void contexts_v2_alerts_to_json(BUFFER *wb, struct rrdcontext_to_json_v2_data *c
     }
 }
 
-static void alert_instances_v2_insert_callback(const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data) {
-    struct rrdcontext_to_json_v2_data *ctl = data;
-    struct sql_alert_instance_v2_entry *t = value;
-    RRDCALC *rc = t->tmp;
-
-    // the entry outlives the chart reference held while the alerts are walked, so it owns its strings
-    t->context = rrdset_text_dup(rc->rrdset, &rc->rrdset->context);
-    t->chart_id = string_dup(rc->rrdset->id);
-    t->chart_name = rrdset_text_dup(rc->rrdset, &rc->rrdset->name);
-    t->family = rrdset_text_dup(rc->rrdset, &rc->rrdset->family);
-    t->units = string_dup(rc->config.units);
-    t->classification = string_dup(rc->config.classification);
-    t->type = string_dup(rc->config.type);
-    t->recipient = string_dup(rc->config.recipient);
-    t->component = string_dup(rc->config.component);
-    t->name = string_dup(rc->config.name);
-    t->source = string_dup(rc->config.source);
-    t->info = string_dup(rc->config.info);
-    rrdcalc_runtime_strings_acquire(rc, &t->summary, NULL);
-    t->host = rc->rrdset->rrdhost;
-    t->alarm_id = rc->id;
-    t->ni = ctl->nodes.ni;
-
-    uuid_copy(t->config_hash_id, rc->config.hash_id);
-}
-
 static bool alert_instances_v2_conflict_callback(const DICTIONARY_ITEM *item __maybe_unused, void *old_value __maybe_unused, void *new_value __maybe_unused, void *data __maybe_unused) {
     internal_fatal(true, "This should never happen!");
     return true;
 }
 
-static void alert_instances_delete_callback(const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data __maybe_unused) {
-    struct sql_alert_instance_v2_entry *t = value;
+static void alert_instance_free_strings(struct sql_alert_instance_v2_entry *t) {
     string_freez(t->context);
     string_freez(t->chart_id);
     string_freez(t->chart_name);
@@ -746,6 +578,148 @@ static void alert_instances_delete_callback(const DICTIONARY_ITEM *item __maybe_
     string_freez(t->source);
     string_freez(t->info);
     string_freez(t->summary);
+}
+
+static void alert_instances_delete_callback(const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data __maybe_unused) {
+    alert_instance_free_strings(value);
+}
+
+static void add_to_group(DICTIONARY *group, STRING *name, struct alert_v2_item *item) {
+    dictionary_set_advanced(group, string2str(name), (ssize_t)string_strlen(name), NULL, sizeof(struct alert_by_x_entry), item);
+}
+
+// takes the strings of the instance
+static void add_alert(struct rrdcontext_to_json_v2_data *ctl, struct alert_v2_item *item) {
+    struct sql_alert_instance_v2_entry *instance = &item->instance;
+    instance->ni = ctl->nodes.ni;
+
+    if(ctl->request->options & CONTEXTS_OPTION_SUMMARY) {
+        struct alert_v2_entry t = { .tmp = item };
+        struct alert_v2_entry *a2e = dictionary_set(ctl->alerts.summary, string2str(instance->name), &t, sizeof(t));
+        instance->ati = a2e->ati;
+
+        add_to_group(ctl->alerts.by_type, instance->type, item);
+        add_to_group(ctl->alerts.by_component, instance->component, item);
+        add_to_group(ctl->alerts.by_classification, instance->classification, item);
+        add_to_group(ctl->alerts.by_recipient, instance->recipient, item);
+        dictionary_set_advanced(ctl->alerts.by_module, item->module, -1, NULL, sizeof(struct alert_by_x_entry), item);
+    }
+
+    if(ctl->options & (CONTEXTS_OPTION_INSTANCES | CONTEXTS_OPTION_VALUES)) {
+        char key[20 + 1];
+        snprintfz(key, sizeof(key) - 1, "%zu", dictionary_entries(ctl->alerts.alert_instances));
+        dictionary_set(ctl->alerts.alert_instances, key, instance, sizeof(*instance));
+    }
+    else
+        alert_instance_free_strings(instance);
+}
+
+static bool is_status_selected(CONTEXTS_ALERT_STATUS filter, RRDCALC_STATUS status) {
+    if(!(filter & CONTEXTS_ALERT_STATUSES))
+        return true;
+
+    return ((filter & CONTEXT_ALERT_UNINITIALIZED) && status == RRDCALC_STATUS_UNINITIALIZED) ||
+           ((filter & CONTEXT_ALERT_UNDEFINED) && status == RRDCALC_STATUS_UNDEFINED) ||
+           ((filter & CONTEXT_ALERT_CLEAR) && status == RRDCALC_STATUS_CLEAR) ||
+           ((filter & CONTEXT_ALERT_RAISED) && status >= RRDCALC_STATUS_RAISED) ||
+           ((filter & CONTEXT_ALERT_WARNING) && status == RRDCALC_STATUS_WARNING) ||
+           ((filter & CONTEXT_ALERT_CRITICAL) && status == RRDCALC_STATUS_CRITICAL);
+}
+
+static bool is_alert_selected(struct rrdcontext_to_json_v2_data *ctl, STRING *name, uint32_t id) {
+    if(ctl->alerts.alert_name_pattern && !simple_pattern_matches_string(ctl->alerts.alert_name_pattern, name))
+        return false;
+
+    return !ctl->alerts.alarm_id_filter || ctl->alerts.alarm_id_filter == (time_t)id;
+}
+
+bool rrdcontext_matches_alert(struct rrdcontext_to_json_v2_data *ctl, RRDCONTEXT *rc) {
+    bool matches = false;
+    RRDINSTANCE *ri;
+    dfe_start_read(rc->rrdinstances, ri) {
+        RRDSET_ACQUIRED *rsa = rrdinstance_rrdset_acquire((RRDINSTANCE_ACQUIRED *)ri_dfe.item);
+        if(rsa) {
+            RRDSET *st = rrdset_acquired_to_rrdset(rsa);
+            rw_spinlock_read_lock(&st->alerts.spinlock);
+            for (RRDCALC *rcl = st->alerts.base; rcl; rcl = rcl->next) {
+                if(!is_alert_selected(ctl, rcl->config.name, rcl->id))
+                    continue;
+
+                RRDCALC_RUNTIME_SNAPSHOT state;
+                rrdcalc_runtime_snapshot_get(rcl, &state);
+                if(!is_status_selected(ctl->request->alerts.status, state.status))
+                    continue;
+
+                char module[128];
+                rrdlabels_get_value_strcpyz(st->rrdlabels, module, sizeof(module), "_collect_module");
+
+                struct alert_v2_item item = {
+                    .instance = {
+                        .context = rrdset_text_dup(st, &st->context),
+                        .chart_id = string_dup(st->id),
+                        .chart_name = rrdset_text_dup(st, &st->name),
+                        .name = string_dup(rcl->config.name),
+                        .family = rrdset_text_dup(st, &st->family),
+                        .units = string_dup(rcl->config.units),
+                        .source = string_dup(rcl->config.source),
+                        .classification = string_dup(rcl->config.classification),
+                        .type = string_dup(rcl->config.type),
+                        .component = string_dup(rcl->config.component),
+                        .recipient = string_dup(rcl->config.recipient),
+                        .status = state.status,
+                        .flags = state.run_flags,
+                        .info = string_dup(rcl->config.info),
+                        .value = state.value,
+                        .last_updated = state.last_updated,
+                        .last_status_change = state.last_status_change,
+                        .last_status_change_value = state.last_status_change_value,
+                        .global_id = state.global_id,
+                        .alarm_id = rcl->id,
+                        .host = st->rrdhost,
+                    },
+                    .summary = rcl->config.summary,
+                    .module = *module ? module : NO_MODULE,
+                };
+                rrdcalc_runtime_strings_acquire(rcl, &item.instance.summary, NULL);
+                uuid_copy(item.instance.config_hash_id, rcl->config.hash_id);
+                uuid_copy(item.instance.last_transition_id, state.last_transition_id);
+                add_alert(ctl, &item);
+                matches = true;
+            }
+            rw_spinlock_read_unlock(&st->alerts.spinlock);
+            rrdset_acquired_release(rsa);
+        }
+    }
+    dfe_done(ri);
+
+    return matches;
+}
+
+struct alert_rules_to_add {
+    struct rrdcontext_to_json_v2_data *ctl;
+    bool matches;
+};
+
+static void add_alert_rule(struct sql_alert_instance_v2_entry *entry, STRING *summary, void *data) {
+    struct alert_rules_to_add *d = data;
+    struct rrdcontext_to_json_v2_data *ctl = d->ctl;
+
+    if((ctl->contexts.scope_pattern && !simple_pattern_matches_string(ctl->contexts.scope_pattern, entry->context)) ||
+       !is_alert_selected(ctl, entry->name, entry->alarm_id) ||
+       !is_status_selected(ctl->request->alerts.status, entry->status)) {
+        alert_instance_free_strings(entry);
+        return;
+    }
+
+    struct alert_v2_item item = { .instance = *entry, .summary = summary, .module = NO_MODULE };
+    add_alert(ctl, &item);
+    d->matches = true;
+}
+
+bool rrdcontexts_v2_add_alert_rules(struct rrdcontext_to_json_v2_data *ctl, RRDHOST *host) {
+    struct alert_rules_to_add d = { .ctl = ctl };
+    alert_rules_foreach(host, add_alert_rule, &d);
+    return d.matches;
 }
 
 static void rrdcontext_v2_set_transition_filter(const char *machine_guid, const char *context, time_t alarm_id, void *data) {
@@ -781,7 +755,8 @@ bool rrdcontexts_v2_init_alert_dictionaries(struct rrdcontext_to_json_v2_data *c
 
     if(req->alerts.transition) {
         ctl->options |= CONTEXTS_OPTION_INSTANCES | CONTEXTS_OPTION_VALUES;
-        if(!sql_find_alert_transition(req->alerts.transition, rrdcontext_v2_set_transition_filter, ctl))
+        if(!sql_find_alert_transition(req->alerts.transition, rrdcontext_v2_set_transition_filter, ctl) &&
+           !alert_rules_find_transition(req->alerts.transition, rrdcontext_v2_set_transition_filter, ctl))
             return false;
     }
 
@@ -841,7 +816,6 @@ bool rrdcontexts_v2_init_alert_dictionaries(struct rrdcontext_to_json_v2_data *c
             DICT_OPTION_SINGLE_THREADED | DICT_OPTION_DONT_OVERWRITE_VALUE | DICT_OPTION_FIXED_SIZE,
             NULL, sizeof(struct sql_alert_instance_v2_entry));
 
-        dictionary_register_insert_callback(ctl->alerts.alert_instances, alert_instances_v2_insert_callback, ctl);
         dictionary_register_conflict_callback(ctl->alerts.alert_instances, alert_instances_v2_conflict_callback, ctl);
         dictionary_register_delete_callback(ctl->alerts.alert_instances, alert_instances_delete_callback, ctl);
     }

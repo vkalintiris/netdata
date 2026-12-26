@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "rrdhost-status.h"
+#include "health/alert-rules.h"
 #include "streaming/stream-receiver-internals.h"
 #include "streaming/stream-sender-internals.h"
 
@@ -412,6 +413,11 @@ static void rrdhost_status_health_internal(RRDHOST_STATUS *s, RRDHOST_FLAGS flag
             rrdcalc_rrdset_read_unlock(st);
         }
         foreach_rrdcalc_in_rrdhost_done(rc);
+
+        struct health_alert_status_counts rules = alert_rules_counts(host);
+        s->health.alerts.clear += rules.clear;
+        s->health.alerts.warning += rules.warning;
+        s->health.alerts.critical += rules.critical;
     }
     else
         s->health.status = RRDHOST_HEALTH_STATUS_DISABLED;

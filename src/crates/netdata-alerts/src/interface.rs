@@ -7,13 +7,21 @@
 //!   way round.
 //! - There is one engine for all nodes, with one lock. Rust holds it when it calls `nd_alerts_*`, so these MUST NOT call
 //!   `netdata_alerts_*`, and who calls `netdata_alerts_*` MUST NOT hold a lock of the Agent.
+//! - Those that are for the threads that show alerts never wait for a run, and may be called with any lock: `netdata_alerts_visit`
+//!   and `netdata_alerts_counts` read a copy of what the last run left, `netdata_alerts_log`, `netdata_alerts_log_one` and
+//!   `netdata_alerts_definition` read the database.
 //! - Every pointer is valid for the call that receives it and never null, unless its comment says more. A text is UTF-8 without
 //!   a terminator. The pointer of `Bytes` may be null when the length is 0.
 //! - `_ms` is milliseconds. A time is counted from 1970.
 //! - A panic never reaches C. The rules stop then, until the files are loaded again.
-use crate::entry;
+use crate::{
+    entry,
+    log::{self, To},
+    readers,
+};
 use netdata_promql::Settings;
 use std::ffi::c_void;
+use uuid::Uuid;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -115,15 +123,9 @@ pub enum Reason {
     Removed,
 }
 
-/// The level of an alert changed.
+/// What an alert is about, as it is shown.
 #[repr(C)]
-pub struct Transition {
-    pub uuid: [u8; 16],
-    /// The number of the alert, which no other one of this kind has.
-    pub alert: u32,
-    /// 1 for the first transition of the alert.
-    pub number: u32,
-    pub time_ms: i64,
+pub struct About {
     pub name: Bytes,
     /// The GUID of the node.
     pub node: Bytes,
@@ -131,6 +133,26 @@ pub struct Transition {
     /// A chart or a text that no chart has. Empty when all charts of the context on the node are meant.
     pub chart: Bytes,
     pub chart_name: Bytes,
+    pub unit: Bytes,
+    pub summary: Bytes,
+    pub info: Bytes,
+    /// Who is told. Empty for the default.
+    pub recipient: Bytes,
+    pub class: Bytes,
+    pub component: Bytes,
+    pub r#type: Bytes,
+}
+
+/// The level of an alert changed.
+#[repr(C)]
+pub struct Transition {
+    pub about: About,
+    pub uuid: [u8; 16],
+    /// The number of the alert, which no other one of this kind has.
+    pub alert: u32,
+    /// 1 for the first transition of the alert.
+    pub number: u32,
+    pub time_ms: i64,
     pub from: Level,
     pub to: Level,
     pub reason: Reason,
@@ -142,14 +164,6 @@ pub struct Transition {
     pub duration_ms: i64,
     /// For how long it has been raised, or was.
     pub raised_for_ms: i64,
-    pub unit: Bytes,
-    pub summary: Bytes,
-    pub info: Bytes,
-    /// Who is told. Empty for the default.
-    pub recipient: Bytes,
-    pub class: Bytes,
-    pub component: Bytes,
-    pub r#type: Bytes,
 }
 
 /// A message for people.
@@ -169,6 +183,99 @@ pub struct Letter {
     pub criticals: usize,
     pub other_warnings: Bytes,
     pub other_criticals: Bytes,
+}
+
+/// An alert as the last run left it.
+#[repr(C)]
+pub struct Alert {
+    pub about: About,
+    pub number: u32,
+    /// The summary before the labels and the value were put into it, which is the same for all alerts of a rule.
+    pub summary_text: Bytes,
+    pub level: Level,
+    /// The last one that there was, or NaN.
+    pub value: f64,
+    pub value_ms: i64,
+    /// There is no new value.
+    pub lacks_data: bool,
+    /// The last transition: its two names, its time and the value then, or NaN.
+    pub transition_uuid: [u8; 16],
+    pub transition_id: i64,
+    pub changed_ms: i64,
+    pub changed_value: f64,
+    /// What the rule says about it.
+    pub definition: [u8; 16],
+    /// The file of the rule.
+    pub path: Bytes,
+    pub line: usize,
+}
+
+/// Gets each alert. It is valid for the call.
+pub type AlertVisitor = unsafe extern "C" fn(context: *mut c_void, alert: *const Alert);
+
+/// The alerts of a node.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Counts {
+    pub clear: u32,
+    pub warning: u32,
+    pub critical: u32,
+    /// Another number when there are other alerts, or their rules say something else.
+    pub alerts_hash: u32,
+    /// Another number after each transition.
+    pub transitions_hash: u32,
+}
+
+/// A transition in the log.
+#[repr(C)]
+pub struct Logged {
+    pub transition: Transition,
+    /// Grows with each transition; usually its time in microseconds.
+    pub id: i64,
+    pub definition: [u8; 16],
+    /// When the script that sent the message ended, or 0, and its exit code.
+    pub sent_ms: i64,
+    pub exit_code: i32,
+}
+
+/// Gets each transition. It is valid for the call.
+pub type LogVisitor = unsafe extern "C" fn(context: *mut c_void, transition: *const Logged);
+
+/// What a rule says about an alert, or said.
+#[repr(C)]
+pub struct Definition {
+    pub uuid: [u8; 16],
+    pub name: Bytes,
+    pub context: Bytes,
+    pub expression: Bytes,
+    pub unit: Bytes,
+    pub every_ms: i64,
+    /// When the two levels begin and end. Empty for a level that the alert does not have.
+    pub warning: Bytes,
+    pub critical: Bytes,
+    /// Empty for the default.
+    pub recipient: Bytes,
+    /// Before the labels were put into them, as the rest.
+    pub summary: Bytes,
+    pub info: Bytes,
+    pub class: Bytes,
+    pub component: Bytes,
+    pub r#type: Bytes,
+}
+
+/// Gets the definition. It is valid for the call.
+pub type DefinitionVisitor =
+    unsafe extern "C" fn(context: *mut c_void, definition: *const Definition);
+
+/// What a connection to the database is for.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub enum DbMode {
+    /// Only to read, beside the one that writes.
+    Read,
+    Write,
+    /// To write, also when there is no file yet.
+    Create,
 }
 
 /// How something with the database `alerts.db` ended.
@@ -217,11 +324,12 @@ unsafe extern "C" {
     /// The exit code of the script, or -1 while it runs. After an exit code, `sent` is gone. With `give_up` it ends now.
     pub fn nd_alerts_letter_result(sent: *mut c_void, give_up: bool) -> i32;
 
-    /// Opens `alerts.db`. The other functions on it need this first.
-    pub fn nd_alerts_db_open(create: bool) -> DbResult;
+    /// Opens `alerts.db`. When that is done, `db` is a connection for one thread at a time, else it is null.
+    pub fn nd_alerts_db_open(mode: DbMode, db: *mut *mut c_void) -> DbResult;
 
     /// Runs one statement for each of the `rows` groups of `columns` cells, or once without any.
     pub fn nd_alerts_db_run(
+        db: *mut c_void,
         sql: Bytes,
         cells: *const Cell,
         columns: usize,
@@ -230,8 +338,11 @@ unsafe extern "C" {
         context: *mut c_void,
     ) -> DbResult;
 
-    /// Takes back what is not committed. With `set_aside`, the file gets another name, so that the next open makes a new one.
-    pub fn nd_alerts_db_close(set_aside: bool);
+    /// Takes back what is not committed.
+    pub fn nd_alerts_db_close(db: *mut c_void);
+
+    /// Gives the file another name, so that the next open makes a new one.
+    pub fn nd_alerts_db_set_aside();
 }
 
 /// Reads the rule files, at the start and whenever they changed. The rules go on with their alerts, at the start with those in the
@@ -268,6 +379,78 @@ pub unsafe extern "C" fn netdata_alerts_run(
 #[unsafe(no_mangle)]
 pub extern "C" fn netdata_alerts_after_outage(time_ms: i64) {
     entry::after_outage(time_ms);
+}
+
+/// Shows the alerts of a node.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_alerts_visit(
+    node: Bytes,
+    visit: AlertVisitor,
+    context: *mut c_void,
+) {
+    // SAFETY: the caller follows the rules above.
+    unsafe { readers::visit(&node.text(), visit, context) }
+}
+
+/// # Safety
+/// The argument must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_alerts_counts(node: Bytes) -> Counts {
+    // SAFETY: the caller follows the rules above.
+    readers::counts(&unsafe { node.text() })
+}
+
+/// Shows the transitions of a time, the newest first. Not those that only say that an alert is there now.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_alerts_log(
+    after_ms: i64,
+    before_ms: i64,
+    visit: LogVisitor,
+    context: *mut c_void,
+) {
+    // SAFETY: the caller follows the rules above.
+    unsafe { log::between(after_ms, before_ms, To { visit, context }) }
+}
+
+/// Shows the transition with this UUID of 16 bytes, if there is one.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_alerts_log_one(
+    uuid: *const u8,
+    visit: LogVisitor,
+    context: *mut c_void,
+) {
+    // SAFETY: the caller follows the rules above.
+    unsafe { log::one(read_uuid(uuid), To { visit, context }) }
+}
+
+/// Shows the definition with this UUID of 16 bytes, if there is one.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_alerts_definition(
+    uuid: *const u8,
+    visit: DefinitionVisitor,
+    context: *mut c_void,
+) {
+    // SAFETY: the caller follows the rules above.
+    unsafe { log::definition(read_uuid(uuid), To { visit, context }) }
+}
+
+/// # Safety
+/// There must be 16 bytes.
+unsafe fn read_uuid(bytes: *const u8) -> Uuid {
+    // SAFETY: the caller promises it.
+    Uuid::from_bytes(unsafe { bytes.cast::<[u8; 16]>().read() })
 }
 
 /// Stores and frees everything, at the end of the Agent.

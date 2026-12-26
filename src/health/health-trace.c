@@ -251,28 +251,28 @@ void health_trace_rule_transition(const netdata_alerts_transition_t *t, const ch
     out_begin("alert_rule");
     out_int("now", t->time_ms / (int64_t)MSEC_PER_SEC);
     out_int("a", t->alert - trace.first_rule_alert);
-    out_bytes("name", t->name);
+    out_bytes("name", t->about.name);
     // the own node has another GUID in each run
     char own[UUID_STR_LEN];
     strncpyz(own, localhost->machine_guid, sizeof(own) - 1);
-    if(t->node.len != strlen(own) || memcmp(t->node.data, own, t->node.len) != 0) {
-        CLEAN_CHAR_P *guid = strndupz((const char *)t->node.data, t->node.len);
+    if(t->about.node.len != strlen(own) || memcmp(t->about.node.data, own, t->about.node.len) != 0) {
+        CLEAN_CHAR_P *guid = strndupz((const char *)t->about.node.data, t->about.node.len);
         RRDHOST *host = rrdhost_find_by_guid(guid);
         out_text("node", host ? rrdhost_hostname(host) : guid);
     }
-    out_bytes("context", t->context);
-    out_bytes("chart", t->chart);
-    out_bytes("chart_name", t->chart_name);
+    out_bytes("context", t->about.context);
+    out_bytes("chart", t->about.chart);
+    out_bytes("chart_name", t->about.chart_name);
     out_text("from", level_name(t->from));
     out_text("to", level_name(t->to));
     out_text("because", because);
     out_double("value", t->value);
     out_double("old_value", t->old_value);
     out_int("duration", t->duration_ms / (int64_t)MSEC_PER_SEC);
-    out_bytes("unit", t->unit);
-    out_bytes("summary", t->summary);
-    out_bytes("info", t->info);
-    out_bytes("recipient", t->recipient);
+    out_bytes("unit", t->about.unit);
+    out_bytes("summary", t->about.summary);
+    out_bytes("info", t->about.info);
+    out_bytes("recipient", t->about.recipient);
     out_end();
 }
 #endif
@@ -1165,6 +1165,28 @@ static void play_silence(struct json_object *step) {
     out_end();
 }
 
+// what the API answers now
+static void play_get(struct json_object *step) {
+    CLEAN_CHAR_P *path = strdupz(member_text(step, "path", ""));
+    size_t memory = 0;
+    struct web_client *w = web_client_create(&memory);
+    w->mode = HTTP_REQUEST_MODE_GET;
+    w->port_acl = w->acl = HTTP_ACL_ALL_FEATURES;
+    web_client_set_permissions(w, HTTP_ACCESS_ALL, HTTP_USER_ROLE_ADMIN, USER_AUTH_METHOD_GOD);
+    buffer_strcat(w->url_as_received, path);
+    buffer_strcat(w->url_query_string_decoded, member_text(step, "query", ""));
+    now_realtime_timeval(&w->timings.tv_in);
+    int code = web_client_api_request_with_node_selection(localhost, w, path);
+
+    out_begin("get");
+    out_int("now", now_realtime_sec());
+    out_text("path", member_text(step, "path", ""));
+    out_int("code", code);
+    out_text("answer", buffer_tostring(w->response.data));
+    out_end();
+    web_client_free(w);
+}
+
 // changes a file, or without a text deletes it; the engine sees that of an alert file at the next reload
 static void play_file(struct json_object *step) {
     char filename[FILENAME_MAX + 1];
@@ -1346,6 +1368,9 @@ static void play_step(struct json_object *step) {
     }
     else if(strcmp(what, "silence") == 0)
         play_silence(step);
+
+    else if(strcmp(what, "get") == 0)
+        play_get(step);
 
     else
         scenario_fatal("unknown step '%s'", what);

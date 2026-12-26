@@ -2,6 +2,7 @@
 //! The database of the alert rules, `alerts.db`: their state and the log of transitions. One commit has both, and comes before
 //! anybody is told. So after a crash nobody is told twice, and nobody waits for an end that was forgotten.
 use crate::{
+    db::{Db, Mode, Rows, Value},
     definition::Definition,
     files::Files,
     interface::{self as c, DbResult},
@@ -10,10 +11,7 @@ use crate::{
 };
 use netdata_alert_rules::engine::{Alert, Engine, Saved};
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::{BTreeMap, HashMap, HashSet, VecDeque},
-    ffi::c_void,
-};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use uuid::Uuid;
 
 #[derive(Deserialize)]
@@ -56,7 +54,8 @@ pub(crate) struct News {
 
 #[derive(Default)]
 pub(crate) struct Store {
-    is_open: bool,
+    /// Without it the database is opened again, or made, at the next commit.
+    db: Option<Db>,
     /// The database could not be read at the start. What it has is older than the alerts of now, and MUST NOT mix with them.
     is_unread: bool,
     /// A number for each alert in the database, that tells whether it changed.
@@ -87,7 +86,7 @@ const CLEAN_MS: i64 = 60 * 60_000;
 /// How many transitions wait for a disk that does not work.
 const MOST_WAITING: usize = 100_000;
 
-const TABLES: [&str; 6] = [
+const TABLES: [&str; 7] = [
     "CREATE TABLE IF NOT EXISTS state (name TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID",
     "CREATE TABLE IF NOT EXISTS file (name TEXT PRIMARY KEY, text TEXT NOT NULL) WITHOUT ROWID",
     // `rule`: see `Engine::keyed_alerts`.
@@ -95,129 +94,30 @@ const TABLES: [&str; 6] = [
      definition TEXT NOT NULL, state TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS transition (id INTEGER PRIMARY KEY, uuid TEXT NOT NULL, alert INTEGER NOT NULL, node TEXT NOT NULL, \
      definition TEXT NOT NULL, record TEXT NOT NULL, sent_ms INTEGER, exit_code INTEGER)",
+    "CREATE INDEX IF NOT EXISTS transition_uuid ON transition (uuid)",
     // `uuid`: see `definition.rs`. The two tables above refer to it.
     "CREATE TABLE IF NOT EXISTS definition (uuid TEXT PRIMARY KEY, record TEXT NOT NULL) WITHOUT ROWID",
     // See `mail.rs`; `alert` is not always in the table of this name, because the end of one can wait too.
     "CREATE TABLE IF NOT EXISTS mail (alert INTEGER PRIMARY KEY, state TEXT NOT NULL)",
 ];
 
-#[derive(Clone, Debug)]
-enum Value {
-    Text(String),
-    Number(i64),
-}
-
-type Rows = Vec<Vec<Value>>;
-
-extern "C" fn no_row(_: *mut c_void, _: *const c::Cell) {}
-
-fn run(sql: &str, rows: &[Vec<Value>]) -> Result<(), DbResult> {
-    let cell = |value: &Value| match value {
-        Value::Text(text) => c::Cell {
-            is_text: true,
-            text: c::Bytes::of(text),
-            number: 0,
-        },
-        Value::Number(number) => c::Cell {
-            is_text: false,
-            text: c::Bytes::of(""),
-            number: *number,
-        },
-    };
-    let cells: Vec<_> = rows.iter().flatten().map(cell).collect();
-    let columns = rows.first().map_or(0, Vec::len);
-    // SAFETY: the cells and their texts are valid for the call, and `no_row` uses nothing.
-    let result = unsafe {
-        c::nd_alerts_db_run(
-            c::Bytes::of(sql),
-            cells.as_ptr(),
-            columns,
-            rows.len(),
-            no_row,
-            std::ptr::null_mut(),
-        )
-    };
-    match result {
-        DbResult::Done => Ok(()),
-        result => Err(result),
-    }
-}
-
-/// One statement for all rows. Without a row there is nothing to do.
-fn run_each(sql: &str, rows: Rows) -> Result<(), DbResult> {
-    match rows.is_empty() {
-        true => Ok(()),
-        false => run(sql, &rows),
-    }
-}
-
-/// The rows of a query with `N` columns.
-fn read<const N: usize>(sql: &str) -> Result<Vec<[Value; N]>, DbResult> {
-    extern "C" fn visit<const N: usize>(context: *mut c_void, row: *const c::Cell) {
-        // SAFETY: the context is the vector below, which nothing else uses during the call.
-        let rows = unsafe { &mut *context.cast::<Vec<[Value; N]>>() };
-        // SAFETY: a row has as many cells as the query has columns.
-        let cells = unsafe { &*row.cast::<[c::Cell; N]>() };
-        rows.push(cells.map(|cell| match cell.is_text {
-            // SAFETY: the texts are valid for the call.
-            true => Value::Text(unsafe { cell.text.text() }),
-            false => Value::Number(cell.number),
-        }));
-    }
-    let mut rows: Vec<[Value; N]> = Vec::new();
-    // SAFETY: there are no cells to read, and the context is what `visit` expects.
-    let result = unsafe {
-        c::nd_alerts_db_run(
-            c::Bytes::of(sql),
-            std::ptr::null(),
-            0,
-            0,
-            visit::<N>,
-            (&raw mut rows).cast(),
-        )
-    };
-    match result {
-        DbResult::Done => Ok(rows),
-        result => Err(result),
-    }
-}
-
 fn json(value: &impl Serialize) -> Value {
     Value::Text(serde_json::to_string(value).expect("the state is JSON"))
 }
 
-impl Drop for Store {
-    fn drop(&mut self) {
-        self.close(false);
-    }
-}
-
 impl Store {
     pub(crate) fn is_open(&self) -> bool {
-        self.is_open
+        self.db.is_some()
     }
 
-    fn open(&mut self, create: bool) -> Result<(), DbResult> {
-        // SAFETY: has no arguments that could be wrong.
-        let result = unsafe { c::nd_alerts_db_open(create) };
-        self.is_open = result == DbResult::Done;
-        if !self.is_open {
-            return Err(result);
-        }
-        TABLES.iter().try_for_each(|sql| run(sql, &[]))
-    }
-
-    fn close(&mut self, set_aside: bool) {
-        if self.is_open || set_aside {
-            // SAFETY: as above.
-            unsafe { c::nd_alerts_db_close(set_aside) };
-        }
-        self.is_open = false;
+    fn open(&mut self, mode: Mode) -> Result<(), DbResult> {
+        let db = self.db.insert(Db::open(mode)?);
+        TABLES.iter().try_for_each(|sql| db.run(sql, &[]))
     }
 
     /// What is in the database. A damaged one is set aside, and then the alerts start from nothing.
     pub(crate) fn load(&mut self, tell_problem: impl Fn(&str)) -> Past {
-        match self.open(false).and_then(|()| self.read()) {
+        match self.open(Mode::Write).and_then(|()| self.read()) {
             Ok(past) => past,
             Err(DbResult::Missing) => Past::default(),
             Err(trouble) => {
@@ -231,19 +131,20 @@ impl Store {
     }
 
     fn read(&mut self) -> Result<Past, DbResult> {
+        let db = self.db.as_ref().ok_or(DbResult::Failed)?;
         let mut past = Past::default();
-        for [name, text] in read("SELECT name, text FROM file")? {
+        for [name, text] in db.read("SELECT name, text FROM file")? {
             if let (Value::Text(name), Value::Text(text)) = (name, text) {
                 past.files.push((name, text));
             }
         }
-        for [last] in read("SELECT COALESCE(MAX(id), 0) FROM transition")? {
+        for [last] in db.read("SELECT COALESCE(MAX(id), 0) FROM transition")? {
             if let Value::Number(last) = last {
                 self.last_transition = last;
             }
         }
         let mut alerts = Vec::new();
-        for [rule, state] in read("SELECT rule, state FROM alert ORDER BY id")? {
+        for [rule, state] in db.read("SELECT rule, state FROM alert ORDER BY id")? {
             let (Value::Number(rule), Value::Text(state)) = (rule, state) else {
                 continue;
             };
@@ -254,7 +155,7 @@ impl Store {
             past.shown.insert(alert.id, shown);
             alerts.push((rule, alert));
         }
-        for [alert, state] in read("SELECT alert, state FROM mail")? {
+        for [alert, state] in db.read("SELECT alert, state FROM mail")? {
             let (Value::Number(alert), Value::Text(state)) = (alert, state) else {
                 continue;
             };
@@ -263,7 +164,7 @@ impl Store {
             past.mails.insert(alert, mail);
             self.mails.insert(alert);
         }
-        for [value] in read("SELECT value FROM state WHERE name = 'rules'")? {
+        for [value] in db.read("SELECT value FROM state WHERE name = 'rules'")? {
             if let Value::Text(value) = value {
                 let mut saved: Saved =
                     serde_json::from_str(&value).map_err(|_| DbResult::Damaged)?;
@@ -276,8 +177,10 @@ impl Store {
 
     fn trouble(&mut self, trouble: DbResult, tell_problem: impl Fn(&str)) {
         let is_damaged = trouble == DbResult::Damaged;
-        self.close(is_damaged);
+        self.db = None;
         if is_damaged {
+            // SAFETY: has no arguments that could be wrong.
+            unsafe { c::nd_alerts_db_set_aside() };
             self.alerts.clear();
             self.mails.clear();
             self.stored_definitions.clear();
@@ -364,24 +267,25 @@ impl Store {
 
         let is_cleaning = (time_ms - self.cleaned_ms).abs() >= CLEAN_MS;
         let result = (|| {
-            if !self.is_open {
-                self.open(true)?;
+            if self.db.is_none() {
+                self.open(Mode::Create)?;
             }
-            run("BEGIN IMMEDIATE", &[])?;
+            let db = self.db.as_ref().ok_or(DbResult::Failed)?;
+            db.run("BEGIN IMMEDIATE", &[])?;
             if self.is_unread {
-                run("DELETE FROM alert", &[])?;
-                run("DELETE FROM mail", &[])?;
+                db.run("DELETE FROM alert", &[])?;
+                db.run("DELETE FROM mail", &[])?;
             }
-            run_each(
+            db.run_each(
                 "INSERT OR REPLACE INTO alert (id, rule, transition_id, definition, state) VALUES (?, ?, ?, ?, ?)",
                 changed,
             )?;
-            run_each("DELETE FROM alert WHERE id = ?", gone)?;
+            db.run_each("DELETE FROM alert WHERE id = ?", gone)?;
             let definitions = self.definitions.iter();
             let new = definitions.filter(|(uuid, _)| !self.stored_definitions.contains(uuid));
             let new = new
                 .map(|(uuid, text)| vec![Value::Text(uuid.to_string()), Value::Text(text.clone())]);
-            run_each(
+            db.run_each(
                 "INSERT OR IGNORE INTO definition (uuid, record) VALUES (?, ?)",
                 new.collect(),
             )?;
@@ -396,7 +300,7 @@ impl Store {
                 ]
             };
             // A commit that failed can be in the file all the same, and is repeated.
-            run_each(
+            db.run_each(
                 "INSERT OR REPLACE INTO transition (id, uuid, alert, node, definition, record) VALUES (?, ?, ?, ?, ?, ?)",
                 self.waiting.iter().map(row).collect(),
             )?;
@@ -405,42 +309,42 @@ impl Store {
                     .map(Value::Number)
                     .into()
             };
-            run_each(
+            db.run_each(
                 "UPDATE transition SET sent_ms = ?, exit_code = ? WHERE id = ?",
                 self.sent.iter().map(row).collect(),
             )?;
-            run_each(
+            db.run_each(
                 "INSERT OR REPLACE INTO mail (alert, state) VALUES (?, ?)",
                 mails,
             )?;
-            run_each("DELETE FROM mail WHERE alert = ?", ended)?;
+            db.run_each("DELETE FROM mail WHERE alert = ?", ended)?;
             if !self.has_files {
-                run("DELETE FROM file", &[])?;
+                db.run("DELETE FROM file", &[])?;
                 let row = |(name, text): (&str, &str)| {
                     vec![Value::Text(name.into()), Value::Text(text.into())]
                 };
-                run_each(
+                db.run_each(
                     "INSERT INTO file (name, text) VALUES (?, ?)",
                     state.files.texts().map(row).collect(),
                 )?;
             }
-            run(
+            db.run(
                 "INSERT OR REPLACE INTO state (name, value) VALUES ('rules', ?)",
                 &[vec![json(&rules)]],
             )?;
             if is_cleaning {
                 // The last one of an alert that is still there stays.
                 let oldest = Value::Number((time_ms - self.retention_ms).saturating_mul(1000));
-                run(
+                db.run(
                     "DELETE FROM transition WHERE id < ? AND id NOT IN (SELECT transition_id FROM alert)",
                     &[vec![oldest]],
                 )?;
-                run(
+                db.run(
                     "DELETE FROM definition WHERE uuid NOT IN (SELECT definition FROM alert UNION SELECT definition FROM transition)",
                     &[],
                 )?;
             }
-            run("COMMIT", &[])
+            db.run("COMMIT", &[])
         })();
         let is_stored = result.is_ok();
         match result {

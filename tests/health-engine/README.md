@@ -59,6 +59,7 @@ One JSON object per line; lines that start with `#` are comments. The first line
 | `disconnect` | the node disconnects; it is there again at the next pass |
 | `switch` | `alert`, `on`: switches an alert on or off as in the dashboard; a `reload` switches all on |
 | `silence` | `query`: as for `/api/v1/manage/health` |
+| `get` | `path`, `query`: asks the API |
 | `suspend` | `seconds` that the machine sleeps; a negative number sets the clock back |
 | `crash` | the Agent ends at once and stores nothing more; for a second run in the same directory |
 | `file` | `name`, `text`: writes an alert file, for the next `reload`, or without `text` deletes the file; `in`: its directory, `health.d` by default |
@@ -94,6 +95,7 @@ start at 1,000,000. `node` is left out for the first one.
 | `alert_rule` | an alert of `alerts.d` (`a`) has another level: `because` says why when it was not the value |
 | `alert_rule_message` | the shell command that sends a message about such an alert |
 | `alert_rule_problem` | what is wrong with a rule, as in the log |
+| `get` | the time, the path, the HTTP code and the answer as text |
 | `promql` | the time, the number of the query, and the answer as the API gives it |
 | `last_notified`, `notify`, `message` | the status sent before; sent, or why not; what the notification said |
 | `state`, `gone` | the members of an alert that this pass changed, as everybody else reads them, with the number of the last transition; the alert does not exist any more |
