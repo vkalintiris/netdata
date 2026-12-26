@@ -331,6 +331,9 @@ pub struct MetricInfo {
     pub name: Text,
     /// The metric counts up, so its rate matters and not its value.
     pub counter: bool,
+    /// The second up to which nothing is on its way any more, see [`SeriesRequest::settled_s`](crate::SeriesRequest).
+    /// It is [`i64::MAX`] when the chart has ended: for some time no sample has arrived.
+    pub settled_s: i64,
 }
 
 impl Metric {
@@ -379,6 +382,7 @@ impl Metric {
             // SAFETY: the reference is ours, and it is used once.
             name: unsafe { Text::from_raw(info.name) },
             counter: info.counter,
+            settled_s: info.settled,
         })
     }
 }

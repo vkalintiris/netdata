@@ -25,6 +25,10 @@ pub struct SeriesRequest {
     pub tier: Option<u32>,
     /// Coarser samples than the finest ones are enough.
     pub resolution: Option<Resolution>,
+    /// The second up to which nothing is on its way any more, from [`MetricInfo::settled_s`](crate::MetricInfo::settled_s).
+    /// Read it before the series is opened. When nothing is stored after the last sample, although it is settled that one is
+    /// missing, the rest of the range is a hole as between two pages.
+    pub settled_s: i64,
     /// The caller only wants to know whether there is data, and makes no cursor. A host that keeps its samples in memory
     /// then does not copy them.
     pub only_presence: bool,
@@ -56,6 +60,8 @@ struct SeriesRef {
     spans: Box<[sys::SeriesSpan]>,
     first: i64,
     last: i64,
+    /// The first missing second after all that is stored, when nothing will come there.
+    end_hole: Option<i64>,
     counter: bool,
     only_presence: bool,
     /// The series belongs to the storage of the host.
@@ -118,20 +124,23 @@ impl Series {
         };
         // SAFETY: C has written what it returns.
         match unsafe { sys::SeriesOpen::known(open) } {
-            Some(sys::SeriesOpen::Ready) => Ok(Some(Self(Rc::new(SeriesRef {
-                // SAFETY: C has written the series.
-                raw: unsafe { NonNull::new_unchecked(raw) },
+            Some(sys::SeriesOpen::Ready) => {
                 // SAFETY: C has written `count` spans, and `MaybeUninit<T>` has the layout of `T`.
-                spans: unsafe {
+                let spans = unsafe {
                     &*(ptr::from_ref(&spans[..count as usize]) as *const [sys::SeriesSpan])
-                }
-                .into(),
-                first,
-                last,
-                counter: request.counter,
-                only_presence: request.only_presence,
-                _host: host.clone(),
-            })))),
+                };
+                Ok(Some(Self(Rc::new(SeriesRef {
+                    // SAFETY: C has written the series.
+                    raw: unsafe { NonNull::new_unchecked(raw) },
+                    spans: spans.into(),
+                    first,
+                    last,
+                    end_hole: end_hole(spans, request.settled_s),
+                    counter: request.counter,
+                    only_presence: request.only_presence,
+                    _host: host.clone(),
+                }))))
+            }
             Some(sys::SeriesOpen::NoData) => Ok(None),
             // SAFETY: C has written the error.
             Some(sys::SeriesOpen::Failed) => Err(unsafe { ReadError::from_c(error) }),
@@ -166,9 +175,23 @@ impl Series {
         self.0.last
     }
 
+    /// The first missing second after all that is stored, when nothing will come there. It can be after `last`.
+    pub(super) fn end_hole(&self) -> Option<i64> {
+        self.0.end_hole
+    }
+
     pub(super) fn is_counter(&self) -> bool {
         self.0.counter
     }
+}
+
+fn end_hole(spans: &[sys::SeriesSpan], settled: i64) -> Option<i64> {
+    let span = spans.last()?;
+    let cadence = i64::from(span.cadence).max(1);
+    let hole = span.stored_to + cadence;
+    // The Agent keeps a slot of a coarse tier for up to one more cadence before it stores it.
+    let stored_by = if span.tier == 0 { hole } else { hole + cadence };
+    (stored_by <= settled).then_some(hole)
 }
 
 /// Cursors that read ahead for each other.

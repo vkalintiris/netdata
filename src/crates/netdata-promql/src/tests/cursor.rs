@@ -87,8 +87,9 @@ fn a_gap_is_a_stale_marker() {
         );
         assert_eq!(
             [next(9000), next(9000), next(9000)],
-            ["5=stale", "6=6", "end"]
+            ["5=stale", "6=6", "7=stale"]
         );
+        assert_eq!(next(9000), "end", "the chart has ended");
     });
 }
 

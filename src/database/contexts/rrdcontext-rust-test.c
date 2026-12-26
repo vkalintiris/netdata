@@ -248,6 +248,11 @@ bool nd_agent_cases_step(nd_agent_cases_step_t step, uint32_t page) {
             break;
         }
 
+        case ND_AGENT_CASES_STEP_ARRIVE:
+            live->last_updated.tv_sec = CASES_BASE + 100;
+            live->last_arrival_s = now_boottime_sec() - (time_t)page;
+            break;
+
         case ND_AGENT_CASES_STEP_ADD_SAMPLES:
         case ND_AGENT_CASES_STEP_ADD_RING:
         case ND_AGENT_CASES_STEP_EVICT_PAGE:

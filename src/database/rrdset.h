@@ -201,6 +201,7 @@ struct rrdset {
 
     struct timeval last_updated;                    // when this data set was last updated (updated every time the rrd_stats_done() function)
     struct timeval last_collected_time;             // when did this data set last collected values
+    time_t last_arrival_s;                          // boottime clock: when the last live sample arrived, 0 = none since the start
 
     size_t rrdlabels_last_saved_version;
 
@@ -301,6 +302,11 @@ struct rrdset {
 
 static inline uint32_t rrdset_metadata_version(RRDSET *st) {
     return __atomic_load_n(&st->version, __ATOMIC_RELAXED);
+}
+
+// Replicated samples are not live. The clock is the one of this Agent, so a wrong clock of a child does not matter.
+static inline void rrdset_touch_last_arrival_s(RRDSET *st) {
+    __atomic_store_n(&st->last_arrival_s, now_boottime_sec(), __ATOMIC_RELAXED);
 }
 
 static inline time_t rrdset_last_accessed_time_s(RRDSET *st) {

@@ -381,7 +381,7 @@ impl<'a> Selection<'a> {
                 return Ok(None);
             }
             let host = metric.instance().context().host();
-            let Some(data) = self.query.open(host, info.uuid, info.counter)? else {
+            let Some(data) = self.query.open(host, &info)? else {
                 continue;
             };
             if !self.is_new(info.uuid) {

@@ -58,6 +58,20 @@ fn open(agent: Agent, name: &str, first: i64, last: i64) -> Series {
 }
 
 #[track_caller]
+fn open_settled(agent: Agent, name: &str, first: i64, last: i64, settled_s: i64) -> Series {
+    let request = SeriesRequest {
+        start_ms: ms(first),
+        end_ms: ms(last),
+        counter: false,
+        tier: None,
+        resolution: None,
+        settled_s,
+        only_presence: false,
+    };
+    open_request(agent, name, request).expect("there is data")
+}
+
+#[track_caller]
 fn open_tiers(
     agent: Agent,
     name: &str,
@@ -66,20 +80,28 @@ fn open_tiers(
     tier: Option<u32>,
     resolution: Option<Resolution>,
 ) -> Option<Series> {
+    let request = SeriesRequest {
+        start_ms: ms(first),
+        end_ms: ms(last),
+        counter: false,
+        tier,
+        resolution,
+        settled_s: i64::MIN,
+        only_presence: false,
+    };
+    open_request(agent, name, request)
+}
+
+/// The metric says whether it is a counter.
+#[track_caller]
+fn open_request(agent: Agent, name: &str, mut request: SeriesRequest) -> Option<Series> {
     let host = open_host(agent);
     let context = host.context(b"cases.samples").expect("a context");
     let metrics = context.instances().flat_map(|instance| instance.metrics());
     let mut infos = metrics.filter_map(|metric| metric.info());
     let info = infos.find(|info| info.name.as_bytes() == name.as_bytes());
     let info = info.expect("a metric");
-    let request = SeriesRequest {
-        start_ms: ms(first),
-        end_ms: ms(last),
-        counter: info.counter,
-        tier,
-        resolution,
-        only_presence: false,
-    };
+    request.counter = info.counter;
     let series = Series::open(&host, info.uuid, &request, &Stop::never());
     series.expect("the series opens")
 }
@@ -942,6 +964,44 @@ fn ends_in_a_hole(agent: Agent, values: Range<i64>, last: i64, hole: Option<i64>
     }
 }
 
+pub(super) fn silence_at_the_end_is_a_hole_when_it_is_settled(agent: Agent) {
+    step(Step::AddSamples);
+    ends_when_settled(agent, "holes_gauge", 200, 201, 201);
+    // The Agent can keep a coarse slot for one more interval.
+    ends_when_settled(agent, "mean_gauge", 400, 410, 420);
+}
+
+pub(super) fn silence_after_the_ring_is_a_hole_when_it_is_settled(agent: Agent) {
+    step(Step::AddRing);
+    let end = RING_POINTS;
+    ends_when_settled(agent, "ring_gauge", end, end + 1, end + 1);
+}
+
+/// The last sample of a gauge is at `last`, and the read goes on for 25 seconds. The hole is there from `settled` on.
+#[track_caller]
+fn ends_when_settled(agent: Agent, name: &str, last: i64, hole: i64, settled: i64) {
+    let options = CursorOptions {
+        start_ms: ms(last),
+        end_ms: ms(last + 25),
+        pin_window: false,
+        absolute: false,
+    };
+    for (settled_s, is_hole) in [
+        (i64::MIN, false),
+        (BASE + settled - 1, false),
+        (BASE + settled, true),
+        (i64::MAX, true),
+    ] {
+        let series = open_settled(agent, name, last, last + 25, settled_s);
+        let mut cursor = series.cursor(&ReadGroup::new(agent), options);
+        let next = || one(cursor.next(options.end_ms, &Stop::never()));
+        let found = iter::from_fn(next).map(|(time, value)| (time, value.is_some()));
+        let end = is_hole.then_some((ms(hole), false));
+        let expected: Vec<_> = iter::once((ms(last), true)).chain(end).collect();
+        assert_eq!(found.collect::<Vec<_>>(), expected, "{name}, {settled_s}");
+    }
+}
+
 /// The sums of `empty_native` or `empty_legacy`, by the second.
 fn sums_with_empty_slots(is_new: bool) -> Vec<Option<u64>> {
     let mut sum = 0;
@@ -1357,6 +1417,7 @@ pub(super) fn a_series_without_samples_is_there(agent: Agent) {
                 counter: info.counter,
                 tier: None,
                 resolution: None,
+                settled_s: info.settled_s,
                 only_presence: false,
             };
             let is_there = |only_presence| {

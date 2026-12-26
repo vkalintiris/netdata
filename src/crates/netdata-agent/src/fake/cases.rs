@@ -351,6 +351,9 @@ agent_functions! { cases:
             }
             CasesStep::AddSamples => add_samples(host),
             CasesStep::AddRing => add_ring(host),
+            CasesStep::Arrive => {
+                live.set_settled(if page > 32 { i64::MAX } else { BASE + 98 });
+            }
             CasesStep::EvictPage => {
                 let samples = host.context("cases.samples").instance("cases.samples");
                 return !samples.metric("native").holds_page(page as usize);

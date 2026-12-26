@@ -2,7 +2,7 @@
 //! One series of a selection, and its samples as the engine reads them.
 use super::{errors, labels, selection::Dimension, store::Query};
 use netdata_agent::{
-    CursorError, CursorOptions, Host, Next, Resolution, Sample, SeriesRequest, Uuid,
+    CursorError, CursorOptions, Host, MetricInfo, Next, Resolution, Sample, SeriesRequest,
 };
 use netdata_promql_engine::storage::{
     self, Control, CursorNext, LabelRef, Row, SampleRef, StorageError, TierPlan, TimeBounds,
@@ -103,18 +103,19 @@ impl Query<'_> {
     pub(super) fn open(
         &self,
         host: &Host,
-        uuid: Uuid,
-        counter: bool,
+        metric: &MetricInfo,
     ) -> Result<Option<netdata_agent::Series>, StorageError> {
+        let counter = metric.counter;
         let request = SeriesRequest {
             start_ms: self.bounds.start_ms,
             end_ms: self.bounds.end_ms,
             counter,
             tier: self.reading.tier,
             resolution: self.plan.get().and_then(|plan| resolution(&plan, counter)),
+            settled_s: metric.settled_s,
             only_presence: self.reading.only_labels,
         };
-        netdata_agent::Series::open(host, uuid, &request, &self.stop)
+        netdata_agent::Series::open(host, metric.uuid, &request, &self.stop)
             .map_err(|error| errors::read(error, &self.stop))
     }
 }

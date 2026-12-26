@@ -32,6 +32,7 @@ pub(super) enum Data {
         units: Shared,
         labels: Vec<(Shared, Shared)>,
         label_state: super::LabelState,
+        settled: i64,
     },
     Metric {
         name: Shared,
@@ -108,6 +109,15 @@ impl State {
     /// An object that is known to exist.
     pub(super) fn object(&mut self, address: usize) -> &mut Object {
         self.objects.get_mut(&address).expect("an object")
+    }
+
+    /// The second up to which nothing is on its way to the instance of a metric.
+    pub(super) fn settled_of(&self, metric: usize) -> i64 {
+        let instance = self.objects[&metric].parent.map(|at| &self.objects[&at]);
+        match instance.map(|instance| &instance.data) {
+            Some(Data::Instance { settled, .. }) => *settled,
+            _ => unreachable!("a metric is below an instance"),
+        }
     }
 
     fn list(&self, parent: Option<usize>) -> &[usize] {

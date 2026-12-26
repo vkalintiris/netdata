@@ -83,6 +83,7 @@ cases! {
     a_deleted_context_stays_for_who_holds_an_instance,
     a_metric_has_a_uuid_a_name_and_a_kind,
     a_metric_without_a_uuid_has_no_info,
+    a_chart_ends_when_no_sample_arrives,
     the_flag_for_no_data_is_seen_at_each_level,
     names_of_the_prometheus_exporter,
     a_new_counter_is_read_from_anywhere,
@@ -130,6 +131,8 @@ cases! {
     a_window_holds_the_pages_of_its_ends,
     a_replay_goes_on_after_a_hole,
     a_hole_ends_a_value_also_when_the_read_ends_inside,
+    silence_at_the_end_is_a_hole_when_it_is_settled,
+    silence_after_the_ring_is_a_hole_when_it_is_settled,
     an_empty_slot_ends_what_is_read_at_once,
     a_replay_goes_over_the_end_of_a_coarse_slot,
     a_counter_goes_over_three_tiers,
@@ -172,6 +175,13 @@ pub fn run(agent: Agent, name: &str) -> Outcome {
 fn can(step: Step) -> bool {
     // SAFETY: the cases are called with an `Agent`, so this thread may work on its data and holds no lock.
     unsafe { nd_agent_cases_step(step, 0) }
+}
+
+/// The last sample of `cases.live` arrived this many seconds ago.
+#[track_caller]
+fn arrive(seconds_ago: u32) {
+    // SAFETY: as in `can`.
+    assert!(unsafe { nd_agent_cases_step(Step::Arrive, seconds_ago) });
 }
 
 /// Takes a page of `native` out of the page cache, if no cursor holds it.
@@ -556,6 +566,22 @@ fn a_metric_without_a_uuid_has_no_info(agent: Agent) {
     assert!(level.info().is_none());
     assert_eq!(level.is_counter(), None);
     assert!(metric(agent, "up").info().is_some());
+}
+
+fn a_chart_ends_when_no_sample_arrives(agent: Agent) {
+    let old = instance(agent, "cases.archived").metrics().next();
+    let settled = |metric: Metric| metric.info().expect("a UUID").settled_s;
+    assert_eq!(settled(old.expect("a metric")), i64::MAX, "no chart");
+    let level = || settled(metric(agent, "level"));
+    assert_eq!(level(), i64::MAX, "no sample since the start");
+
+    // Two intervals and 30 seconds. The clock of the Agent can go on by a second between two calls.
+    arrive(0);
+    assert_eq!(level(), BASE + 98);
+    arrive(30);
+    assert_eq!(level(), BASE + 98);
+    arrive(33);
+    assert_eq!(level(), i64::MAX);
 }
 
 fn the_flag_for_no_data_is_seen_at_each_level(agent: Agent) {

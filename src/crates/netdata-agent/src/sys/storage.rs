@@ -112,6 +112,8 @@ pub struct SeriesSpan {
     pub boundary: u32,
     /// The cadence that the tier has here.
     pub cadence: u32,
+    /// The last second that the tier has of the metric, also when it is after the request.
+    pub stored_to: i64,
 }
 
 /// What `nd_agent_series_open` did.

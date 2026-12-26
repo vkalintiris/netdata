@@ -60,6 +60,7 @@
 //!         counter: info.counter,
 //!         tier: None,
 //!         resolution: None,
+//!         settled_s: info.settled_s,
 //!         only_presence: false,
 //!     };
 //!     let Some(series) = Series::open(host, info.uuid, &request, stop)? else { return Ok(None) };

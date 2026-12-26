@@ -9,7 +9,6 @@
 #include "rrdengineapi.h"
 #include "database/rrddim-collection.h"
 
-#define CASES_BASE INT64_C(1700002800)
 #define CASES_POINTS 1028
 #define CASES_PAGE 4
 #define CASES_COST_POINTS 256

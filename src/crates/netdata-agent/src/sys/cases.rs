@@ -108,6 +108,9 @@ pub enum CasesStep {
     /// - `ring_boundary` has in tier 1, on pages, the seconds 10, 20 and so on to 60, each with 10 samples of the value 2,
     ///   in the new format. The ring has the seconds 52 to 90 with the value 3.
     AddRing,
+    /// The last sample of `cases.live` is the one of second 100, on an interval of 1 second. It arrived live, the `page`
+    /// seconds before now.
+    Arrive,
     /// Takes one page of `native` out of the page cache. Returns false when a cursor holds it.
     EvictPage,
 }
@@ -115,6 +118,7 @@ pub enum CasesStep {
 unsafe extern "C" {
     /// Does one step on the thread of the caller. Returns false when it cannot, and the case then fails.
     ///
-    /// The case may hold handles while it calls this, but no lock. `page` is for `EvictPage`, and 0 is the first one.
+    /// The case may hold handles while it calls this, but no lock. `page` is for `EvictPage`, where 0 is the first
+    /// one, and for `Arrive`.
     pub fn nd_agent_cases_step(step: CasesStep, page: u32) -> bool;
 }

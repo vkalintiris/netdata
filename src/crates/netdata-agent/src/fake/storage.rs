@@ -150,7 +150,7 @@ impl FakeMetric {
 }
 
 impl StoredPage {
-    fn last(&self) -> i64 {
+    pub(crate) fn last(&self) -> i64 {
         self.time(self.slots.len() - 1)
     }
 
@@ -418,6 +418,7 @@ fn plan(stored: &Stored, request: &SeriesRequest) -> Vec<SeriesSpan> {
         tier: tier as u32,
         boundary: 0,
         cadence: tiers[tier].as_ref().map_or(0, |tier| tier.cadence),
+        stored_to: tiers[tier].as_ref().map_or(0, |tier| tier.last),
     };
 
     // Each second belongs to the finest tier that has it.
