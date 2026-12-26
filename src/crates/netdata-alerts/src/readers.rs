@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The alerts as the last run left them, for the threads that show them. A run can take long, and nobody waits for it here.
-use crate::{entry, interface as c, transition::Shown};
-use netdata_alert_rules::{
-    engine::{Alert, Described, Engine},
-    settings::Level,
+use crate::{
+    entry, interface as c, prometheus,
+    published::{One, Published},
 };
+use netdata_alert_rules::settings::Level;
 use std::{
     collections::HashMap,
     ffi::c_void,
@@ -12,28 +12,33 @@ use std::{
 };
 use twox_hash::XxHash64;
 
-/// Held only to take or to change the pointer.
-static NODES: Mutex<Option<Arc<HashMap<String, Node>>>> = Mutex::new(None);
+#[derive(Default)]
+struct Shelf {
+    all: Published,
+    /// What the dashboard shows of each node.
+    nodes: HashMap<String, Node>,
+}
 
+#[derive(Default)]
 struct Node {
-    alerts: Vec<One>,
+    alerts: Vec<Arc<One>>,
     counts: c::Counts,
 }
 
-struct One {
-    alert: Alert,
-    shown: Shown,
-    /// See `c::Alert`.
-    summary_text: String,
-    notify: Option<String>,
-}
+/// Held only to take or to change the pointer.
+static SHELF: Mutex<Option<Arc<Shelf>>> = Mutex::new(None);
 
-fn exchange(new: Option<Arc<HashMap<String, Node>>>) {
+fn exchange(new: Option<Arc<Shelf>>) {
     let old = {
-        let mut nodes = NODES.lock().unwrap_or_else(PoisonError::into_inner);
-        std::mem::replace(&mut *nodes, new)
+        let mut shelf = SHELF.lock().unwrap_or_else(PoisonError::into_inner);
+        std::mem::replace(&mut *shelf, new)
     };
     drop(old);
+}
+
+fn shelf() -> Option<Arc<Shelf>> {
+    let shelf = SHELF.lock().unwrap_or_else(PoisonError::into_inner);
+    shelf.clone()
 }
 
 /// There are no alerts any more.
@@ -41,40 +46,23 @@ pub(crate) fn clear() {
     exchange(None);
 }
 
-pub(crate) fn publish(engine: &Engine, all_shown: &HashMap<u32, Shown>) {
+pub(crate) fn publish(all: Published) {
     let mut nodes: HashMap<String, Node> = HashMap::new();
-    for Described { rule, alert, .. } in engine.described_alerts() {
-        // One that never ran, or an ordinary one that is not raised, is no alert yet for these readers.
-        let Some(shown) = all_shown.get(&alert.id) else {
-            continue;
-        };
-        if shown.transition.is_none() || (alert.told == Level::Clear && !rule.settings.has_levels())
-        {
-            continue;
-        }
-        let node = nodes
-            .entry(shown.place.node.clone())
-            .or_insert_with(|| Node {
-                alerts: Vec::new(),
-                counts: c::Counts::default(),
-            });
-        node.alerts.push(One {
-            alert: alert.clone(),
-            shown: shown.clone(),
-            summary_text: entry::summary(&rule.annotation_texts, &rule.name).to_owned(),
-            notify: engine.settings(rule, alert).notify.clone(),
-        });
+    for one in all.alerts().filter(|one| one.is_on_dashboard()) {
+        let node = nodes.entry(one.shown.place.node.clone()).or_default();
+        node.alerts.push(one.clone());
     }
     for node in nodes.values_mut() {
         node.counts = count(&node.alerts);
     }
-    exchange((!nodes.is_empty()).then(|| Arc::new(nodes)));
+    exchange(Some(Arc::new(Shelf { all, nodes })));
 }
 
-fn count(alerts: &[One]) -> c::Counts {
+fn count(alerts: &[Arc<One>]) -> c::Counts {
     let mut counts = c::Counts::default();
     let (mut definitions, mut transitions) = (Vec::new(), Vec::new());
-    for One { alert, shown, .. } in alerts {
+    for one in alerts {
+        let One { alert, shown, .. } = &**one;
         *match alert.told {
             Level::Clear => &mut counts.clear,
             Level::Warning => &mut counts.warning,
@@ -91,26 +79,33 @@ fn count(alerts: &[One]) -> c::Counts {
     counts
 }
 
-fn nodes() -> Option<Arc<HashMap<String, Node>>> {
-    let nodes = NODES.lock().unwrap_or_else(PoisonError::into_inner);
-    nodes.clone()
-}
-
 pub(crate) fn counts(node: &str) -> c::Counts {
-    let nodes = nodes();
-    let node = nodes.as_ref().and_then(|nodes| nodes.get(node));
+    let shelf = shelf();
+    let node = shelf.as_ref().and_then(|shelf| shelf.nodes.get(node));
     node.map_or_else(c::Counts::default, |node| node.counts)
 }
 
 /// # Safety
 /// `visit` must take the context.
 pub(crate) unsafe fn visit(node: &str, visit: c::AlertVisitor, context: *mut c_void) {
-    let nodes = nodes();
-    let node = nodes.as_ref().and_then(|nodes| nodes.get(node));
+    let shelf = shelf();
+    let node = shelf.as_ref().and_then(|shelf| shelf.nodes.get(node));
     for one in node.iter().flat_map(|node| &node.alerts) {
         // SAFETY: the texts live until the call returns; the caller promises the rest.
         unsafe { visit(context, &for_c(one)) }
     }
+}
+
+/// An answer of the API of Prometheus: the HTTP status and the JSON.
+pub(crate) fn respond(
+    endpoint: &prometheus::Endpoint,
+    node: Option<&str>,
+    query: &str,
+) -> (u16, String) {
+    let shelf = shelf();
+    let nothing = Published::default();
+    let all = shelf.as_ref().map_or(&nothing, |shelf| &shelf.all);
+    prometheus::respond(all, endpoint, node, query)
 }
 
 /// The texts in it are those of `one`.

@@ -2378,6 +2378,8 @@ name = "netdata-alerts"
 version = "0.1.0"
 dependencies = [
  "c-header",
+ "form_urlencoded",
+ "go-std",
  "netdata-agent",
  "netdata-alert-rules",
  "netdata-promql",

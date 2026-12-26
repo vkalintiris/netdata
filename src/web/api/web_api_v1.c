@@ -7,6 +7,7 @@
 #ifdef ENABLE_PROMQL
 #include "promql/api.h"
 #endif
+#include "health/alert-rules.h"
 
 static struct web_api_command api_commands_v1[] = {
     // time-series data APIs
@@ -55,6 +56,20 @@ static struct web_api_command api_commands_v1[] = {
         .acl = HTTP_ACL_METRICS,
         .access = HTTP_ACCESS_ANONYMOUS_DATA,
         .callback = api_v1_promql_metadata,
+    },
+#endif
+#ifdef ENABLE_HEALTH_RUST
+    {
+        .api = "rules",
+        .acl = HTTP_ACL_ALERTS,
+        .access = HTTP_ACCESS_ANONYMOUS_DATA,
+        .callback = api_v1_rules,
+    },
+    {
+        .api = "alerts",
+        .acl = HTTP_ACL_ALERTS,
+        .access = HTTP_ACCESS_ANONYMOUS_DATA,
+        .callback = api_v1_alerts,
     },
 #endif
 #if defined(ENABLE_API_V1)

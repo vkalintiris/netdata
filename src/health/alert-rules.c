@@ -459,6 +459,29 @@ void alert_rules_add_versions(RRDHOST *host, uint64_t *alerts, uint64_t *transit
     *transitions += counts.transitions_hash;
 }
 
+static void write_answer(void *wb, netdata_alerts_bytes_t text) {
+    buffer_memcat(wb, text.data, text.len);
+}
+
+static int respond(struct web_client *w, bool wants_rules) {
+    const char *query = strchr(buffer_tostring(w->url_as_received), '?');
+    BUFFER *wb = w->response.data;
+    buffer_flush(wb);
+    wb->content_type = CT_APPLICATION_JSON;
+    buffer_no_cacheable(wb);
+    // of all nodes, unless the path names one
+    return netdata_alerts_respond(wants_rules, bytes_of(w->promql_scoped ? w->promql_host_guid : ""),
+                                  bytes_of(query ? query + 1 : ""), write_answer, wb);
+}
+
+int api_v1_rules(RRDHOST *host __maybe_unused, struct web_client *w, char *url __maybe_unused) {
+    return respond(w, true);
+}
+
+int api_v1_alerts(RRDHOST *host __maybe_unused, struct web_client *w, char *url __maybe_unused) {
+    return respond(w, false);
+}
+
 // The log and the definitions, in the shape that the API gets from the tables of the alerts of health.d.
 
 struct shown_log {

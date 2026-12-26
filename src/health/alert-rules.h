@@ -8,6 +8,7 @@
 struct sql_alert_instance_v2_entry;
 struct sql_alert_transition_data;
 struct sql_alert_config_data;
+struct web_client;
 
 // Gets an alert, and its summary before the labels were put into it. The strings of the entry are the receiver's to free.
 typedef void (*alert_rules_show_t)(struct sql_alert_instance_v2_entry *entry, STRING *summary, void *data);
@@ -46,6 +47,10 @@ bool alert_rules_find_transition(const char *transition,
                                  void (*found)(const char *machine_guid, const char *context, time_t alert_id, void *data),
                                  void *data);
 int alert_rules_configs(DICTIONARY *ids, void (*show)(struct sql_alert_config_data *, void *), void *data);
+
+// /api/v1/rules and /api/v1/alerts of Prometheus. They have no alerts of health.d.
+int api_v1_rules(RRDHOST *host, struct web_client *w, char *url);
+int api_v1_alerts(RRDHOST *host, struct web_client *w, char *url);
 
 #else
 

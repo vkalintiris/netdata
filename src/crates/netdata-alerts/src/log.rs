@@ -2,7 +2,7 @@
 //! Reads the log of transitions for the API, with a connection of its own: a run of the rules goes on meanwhile.
 use crate::{
     db::{Db, Mode, Value},
-    definition::Definition,
+    definition::{Definition, summary, text_of},
     entry,
     interface::{self as c, DbResult},
     transition::Transition,
@@ -93,11 +93,11 @@ pub(crate) unsafe fn definition(uuid: Uuid, to: To<c::DefinitionVisitor>) {
             warning: c::Bytes::of(&levels[0]),
             critical: c::Bytes::of(&levels[1]),
             recipient: c::Bytes::of(definition.notify.as_deref().unwrap_or_default()),
-            summary: c::Bytes::of(entry::summary(annotations, &definition.name)),
-            info: c::Bytes::of(entry::text_of(annotations, "description")),
-            class: c::Bytes::of(entry::text_of(labels, "class")),
-            component: c::Bytes::of(entry::text_of(labels, "component")),
-            r#type: c::Bytes::of(entry::text_of(labels, "type")),
+            summary: c::Bytes::of(summary(annotations, &definition.name)),
+            info: c::Bytes::of(text_of(annotations, "description")),
+            class: c::Bytes::of(text_of(labels, "class")),
+            component: c::Bytes::of(text_of(labels, "component")),
+            r#type: c::Bytes::of(text_of(labels, "type")),
         };
         // SAFETY: the texts live until the call returns; the caller promises the rest.
         unsafe { (to.visit)(to.context, &shown) }

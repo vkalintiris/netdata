@@ -176,22 +176,22 @@ pub struct Message {
     pub is_sent: bool,
 }
 
-struct Running {
+pub struct Running {
     rule: Rule,
-    alerts: BTreeMap<Labels, Alert>,
-    last_run_ms: Option<i64>,
+    pub alerts: BTreeMap<Labels, Alert>,
+    pub last_run_ms: Option<i64>,
     /// Why the last evaluation failed; the alerts are then as they were before it. Or which part of the rule does not work.
-    error: Option<String>,
+    pub error: Option<String>,
 }
 
-struct RunningGroup {
+pub struct RunningGroup {
     file: String,
     name: String,
-    interval_ms: i64,
+    pub interval_ms: i64,
     query_offset_ms: i64,
     limit: usize,
-    last_run_ms: Option<i64>,
-    rules: Vec<Running>,
+    pub last_run_ms: Option<i64>,
+    pub rules: Vec<Running>,
 }
 
 /// An alert and its rule.
@@ -509,6 +509,11 @@ impl Engine {
             ..rule.clone()
         }));
         saved
+    }
+
+    /// In the order of the files.
+    pub fn groups(&self) -> &[RunningGroup] {
+        &self.groups
     }
 
     /// Each rule with its alerts, and with the error of its last evaluation.

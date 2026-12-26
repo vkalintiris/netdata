@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The one engine of the Agent, and what the Agent gives it.
 use crate::{
-    definition::Definition,
+    definition::{Definition, summary, text_of},
     files::Files,
     interface as c,
     mail::{Mails, Post, Told},
     nodes::{Node, Nodes},
     place::{self, Chart, LOOK_BACK, Place},
+    published::{Published, refusal},
     readers,
     store::{News, State, Store},
     transition::{Origin, Shown, Transition},
@@ -132,7 +133,7 @@ pub(crate) unsafe fn load(options: &c::Options, settings: Settings) {
         for problem in alerts.engine.override_problems() {
             tell_problem(&problem);
         }
-        readers::publish(&alerts.engine, &alerts.shown);
+        alerts.publish();
         *current = Some(alerts);
     });
 }
@@ -231,16 +232,19 @@ impl Alerts {
         for (name, path) in self.files.alerts() {
             if refused.contains(name) && !self.refused.contains(name) {
                 let path = path.display();
-                tell_problem(&format!(
-                    "{path}: the alert {name} does not run, because health.d has an alert with this name. Switch that one off, or \
-                     take another name"
-                ));
+                tell_problem(&format!("{path}: {}", refusal(name)));
             }
         }
         let files = self.files.rules(|name| refused.contains(name));
         self.engine = Engine::new(files, DEFAULT_INTERVAL_MS, saved);
         self.refused = refused;
         self.has_new_rules = true;
+    }
+
+    /// For the threads that show alerts.
+    fn publish(&self) {
+        let published = Published::new(&self.files, &self.engine, &self.refused, &self.shown);
+        readers::publish(published);
     }
 
     /// What the rules say now about the alerts that were there before.
@@ -269,7 +273,7 @@ impl Alerts {
         if taken != self.refused {
             let saved = self.engine.save();
             self.start(taken, saved);
-            readers::publish(&self.engine, &self.shown);
+            self.publish();
         }
         let mut news = News {
             sent: self.mails.collect(),
@@ -293,7 +297,7 @@ impl Alerts {
         self.save(time_ms, &mut news, false);
         if is_due {
             // After the log, where the readers look for the transitions of these alerts.
-            readers::publish(&self.engine, &self.shown);
+            self.publish();
         }
         changes(&news.transitions).for_each(tell);
         self.tell_problems();
@@ -524,11 +528,6 @@ pub(crate) fn about(
     }
 }
 
-pub(crate) fn summary<'a>(annotations: &'a Labels, name: &'a str) -> &'a str {
-    let summary = Some(text_of(annotations, "summary"));
-    summary.filter(|text| !text.is_empty()).unwrap_or(name)
-}
-
 struct Raised {
     alert: u32,
     name: String,
@@ -628,11 +627,6 @@ fn alerts(engine: &Engine) -> impl Iterator<Item = (&Rule, &Alert)> {
     engine
         .alerts()
         .flat_map(|(rule, alerts, _)| alerts.values().map(move |alert| (rule, alert)))
-}
-
-pub(crate) fn text_of<'a>(labels: &'a Labels, name: &str) -> &'a str {
-    let label = labels.iter().find(|label| label.0 == name);
-    label.map_or("", |label| &label.1)
 }
 
 pub(crate) fn level(level: Level) -> c::Level {

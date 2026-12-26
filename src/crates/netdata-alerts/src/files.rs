@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The rule files of the user and of the package.
-use netdata_alert_rules::file::{self, File};
+use netdata_alert_rules::file::{self, File, Group};
 use netdata_promql_engine::EngineOptions;
 use std::{
     collections::BTreeMap,
@@ -114,6 +114,14 @@ impl Files {
             (name.clone(), content)
         };
         self.0.iter().map(content).collect()
+    }
+
+    /// All groups, each with its file, in the order of [`Files::rules`].
+    pub(crate) fn groups(&self) -> impl Iterator<Item = (&Path, &Group)> {
+        self.0.values().flat_map(|loaded| {
+            let groups = loaded.content.groups.iter();
+            groups.map(|group| (&*loaded.path, group))
+        })
     }
 
     pub(crate) fn path(&self, name: &str) -> Option<&Path> {

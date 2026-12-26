@@ -17,6 +17,7 @@
 use crate::{
     entry,
     log::{self, To},
+    prometheus::Endpoint,
     readers,
 };
 use netdata_promql::Settings;
@@ -267,6 +268,9 @@ pub struct Definition {
 pub type DefinitionVisitor =
     unsafe extern "C" fn(context: *mut c_void, definition: *const Definition);
 
+/// Gets a text, which is valid for the call.
+pub type TextVisitor = unsafe extern "C" fn(context: *mut c_void, text: Bytes);
+
 /// What a connection to the database is for.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -401,6 +405,32 @@ pub unsafe extern "C" fn netdata_alerts_visit(
 pub unsafe extern "C" fn netdata_alerts_counts(node: Bytes) -> Counts {
     // SAFETY: the caller follows the rules above.
     readers::counts(&unsafe { node.text() })
+}
+
+/// The answer to `/api/v1/rules` or `/api/v1/alerts`, as Prometheus gives it: the HTTP status, and to `write` the JSON.
+/// `node`: empty for the alerts of all nodes. `query`: the parameters as in the URL.
+///
+/// # Safety
+/// The arguments must follow the rules of this file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netdata_alerts_respond(
+    wants_rules: bool,
+    node: Bytes,
+    query: Bytes,
+    write: TextVisitor,
+    context: *mut c_void,
+) -> u16 {
+    let endpoint = match wants_rules {
+        true => Endpoint::Rules,
+        false => Endpoint::Alerts,
+    };
+    // SAFETY: the caller follows the rules above.
+    let (node, query) = unsafe { (node.text(), query.text()) };
+    let node = (!node.is_empty()).then_some(&*node);
+    let (status, body) = readers::respond(&endpoint, node, &query);
+    // SAFETY: as above.
+    unsafe { write(context, Bytes::of(&body)) };
+    status
 }
 
 /// Shows the transitions of a time, the newest first. Not those that only say that an alert is there now.

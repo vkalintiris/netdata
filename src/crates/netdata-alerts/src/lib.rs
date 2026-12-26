@@ -36,6 +36,8 @@ mod log;
 mod mail;
 mod nodes;
 mod place;
+mod prometheus;
+mod published;
 #[cfg(not(test))]
 mod readers;
 #[cfg(not(test))]

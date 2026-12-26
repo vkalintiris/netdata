@@ -12,6 +12,7 @@ This crate runs the alert rules of `alerts.d` in the Agent. They are not the ale
   older one stored: a new field needs a default.
 - `mail.rs` decides what people are told, with `alarm-notify.sh`, the script of the alerts of `health.d`. Users have their own
   copies of it: you MUST NOT change what its arguments mean.
-- Only `entry.rs`, `interface.rs` and `store.rs` need the Agent. Keep the rest testable with `cargo test`.
+- Only `entry.rs`, `interface.rs`, `readers.rs`, `log.rs`, `db.rs` and `store.rs` need the Agent. Keep the rest testable
+  with `cargo test`.
 - The chart that an alert is shown with is a part of its identity in Netdata Cloud. You MUST NOT change by accident what
   `place.rs` gives for an alert.

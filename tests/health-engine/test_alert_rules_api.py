@@ -151,3 +151,61 @@ def test_versions_change_with_the_alerts(rules):
              run(20, {"disk.root": 95}), get("/api/v3/versions"), chart("disk.data", "/data"), run(20, {"disk.data": 10}), get("/api/v3/versions")]
     first, same, raised, more = [(a["versions"]["alerts_hard_hash"], a["versions"]["alerts_soft_hash"]) for a in answers(rules(steps))]
     assert first == same and first[0] == raised[0] and first[1] != raised[1] and more[0] != raised[0]
+
+
+def test_rules_and_alerts_of_prometheus(rules):
+    """/api/v1/rules and /api/v1/alerts have the fields of Prometheus, for Grafana; those that it does not have are added."""
+    text = """groups:
+  - name: plain
+    interval: 10s
+    limit: 5
+    rules:
+      - {alert: Full, expr: 'context_disk > 80', for: 20s, keep_firing_for: 1m, labels: {severity: critical, team: "a{{ $value }}"}, annotations: {summary: s}}
+      - {alert: Never, expr: 'context_disk > 1000'}
+      - {record: r, expr: context_disk}
+  - name: levels
+    rules:
+      - {alert: usage, every: 10s, unit: "%", expr: 'max by (netdata_host_id, mount_point) (context_disk)', warning: {above: 80, clear: 70}, no_data: {critical: 1m}}
+      - {alert: old_usage, expr: context_disk, warning: {above: 1}}
+      - {alert: broken, every: 10s, expr: 'context_disk * on () group_left () (context_disk)'}
+"""
+    asked = ["/api/v1/rules", "/api/v1/alerts"]
+    trace = rules([{"do": "node", "node": "web"}, chart("disk.root", "/"), chart("disk.web", "/", node="web"), get(asked[0]),
+                   run(10, {"disk.root": 90, "web:disk.web": 85}), *map(get, asked),
+                   run(30, {"disk.root": 90, "web:disk.web": 85}), *map(get, asked), get("/host/web/api/v1/alerts"), get("/host/web/api/v1/rules"),
+                   get(asked[0], "rule_name[]=usage&rule_name%5B%5D=Never&exclude_alerts=true"), get(asked[0], "type=record"), get(asked[0], "rule_group[]=no"),
+                   get(asked[0], "type=x"),
+                   run(20, {"disk.root": 50, "web:disk.web": 50}), get(asked[1])], text, alerts=OLD)
+    records = list(scenario.records(trace, "get"))
+    assert [r["code"] for r in records] == [200] * 10 + [400, 200]
+    first, early, pending, whole, raised, of_web, rules_of_web, some, recordings, none, wrong, ended = [json.loads(r["answer"]) for r in records]
+    assert [rule["state"] for group in first["data"]["groups"] for rule in group["rules"]] == ["unknown"] * 5
+
+    assert {(a["labels"]["alertname"], a["state"]) for a in pending["data"]["alerts"]} == {("Full", "pending"), ("usage", "firing")}
+    assert all("level" not in a and "transitionId" not in a for a in pending["data"]["alerts"] if a["state"] == "pending")
+    assert [rule["state"] for rule in early["data"]["groups"][0]["rules"]] == ["pending", "inactive"]
+
+    plain, levels = whole["data"]["groups"]
+    assert (plain["name"], plain["interval"], plain["limit"], plain["file"].endswith("/a.yaml")) == ("plain", 10, 5, True)
+    assert plain["lastEvaluation"] == "2023-11-14T22:14:00Z"
+    full = plain["rules"][0]
+    assert (full["state"], full["health"], full["type"], full["duration"], full["keepFiringFor"]) == ("firing", "ok", "alerting", 20, 60)
+    assert full["query"] == "context_disk > 80" and full["labels"] == {"severity": "critical", "team": "a{{ $value }}"} and "warning" not in full
+    usage, old, broken = levels["rules"]
+    assert (usage["warning"], usage["critical"], usage["unit"], usage["interval"]) == ("above: 80, clear: 70", "no_data: 1m", "%", 10)
+    assert (old["health"], old["state"]) == ("err", "unknown") and "health.d has an alert with this name" in old["lastError"]
+    assert broken["health"] == "err" and broken["lastError"] and broken["alerts"] == []
+
+    alerts = {(a["labels"]["alertname"], a["labels"]["netdata_host_name"] if "netdata_host_name" in a["labels"] else a["value"]): a
+              for a in raised["data"]["alerts"]}
+    assert len(alerts) == 4 and {a["state"] for a in alerts.values()} == {"firing"}
+    one = alerts["Full", "web"]
+    assert (one["value"], one["level"], one["activeAt"], one["labels"]["team"]) == ("8.5e+01", "critical", "2023-11-14T22:13:30Z", "a85")
+    assert {a["node"] for a in of_web["data"]["alerts"]} == {one["node"]} and len(of_web["data"]["alerts"]) == 2
+    assert [len(rule["alerts"]) for group in rules_of_web["data"]["groups"] for rule in group["rules"]] == [1, 0, 1, 0, 0]
+
+    assert [(rule["name"], rule["alerts"]) for group in some["data"]["groups"] for rule in group["rules"]] == [("Never", None), ("usage", None)]
+    assert recordings["data"] == none["data"] == {"groups": []}
+    assert wrong == {"status": "error", "errorType": "bad_data", "error": 'invalid parameter "type": not supported value "x"'}
+    # the level alert is well, the ordinary one is held by keep_firing_for
+    assert {(a["labels"]["alertname"], "keepFiringSince" in a) for a in ended["data"]["alerts"]} == {("Full", True)}

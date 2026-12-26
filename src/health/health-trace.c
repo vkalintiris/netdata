@@ -1173,8 +1173,9 @@ static void play_get(struct json_object *step) {
     w->mode = HTTP_REQUEST_MODE_GET;
     w->port_acl = w->acl = HTTP_ACL_ALL_FEATURES;
     web_client_set_permissions(w, HTTP_ACCESS_ALL, HTTP_USER_ROLE_ADMIN, USER_AUTH_METHOD_GOD);
-    buffer_strcat(w->url_as_received, path);
-    buffer_strcat(w->url_query_string_decoded, member_text(step, "query", ""));
+    const char *query = member_text(step, "query", "");
+    buffer_sprintf(w->url_as_received, "%s?%s", path, query);
+    buffer_strcat(w->url_query_string_decoded, query);
     now_realtime_timeval(&w->timings.tv_in);
     int code = web_client_api_request_with_node_selection(localhost, w, path);
 
