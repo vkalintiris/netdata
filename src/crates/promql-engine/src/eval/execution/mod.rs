@@ -5,7 +5,7 @@ use crate::plan::rules::metadata;
 use crate::{
     base::accounting::{QueryAccounting, QueryObservations},
     frontend::{
-        ast::{Expr, NodeId, ParseError, ParsedExpression, ParserOptions, ValueType},
+        ast::{Expr, Matcher, NodeId, ParseError, ParsedExpression, ParserOptions, ValueType},
         parser, token as tokens,
     },
     functions::label_functions::{self, LabelOperation},
@@ -243,6 +243,15 @@ impl CompiledQuery {
     /// What an evaluation at one time gives. Over a range, a scalar or a vector becomes a matrix, and the others are errors.
     pub fn value_type(&self) -> ValueType {
         self.expression.arena[self.expression.root].value_type
+    }
+
+    /// What each selector of the text wants, in the order of the text. Those that an evaluation would not read are there too.
+    pub fn selectors(&self) -> impl Iterator<Item = impl Iterator<Item = &Matcher>> {
+        let nodes = self.expression.arena.nodes.iter();
+        nodes.filter_map(|node| match &node.expression {
+            Expr::Selector(selector) => Some(selector.matchers.iter().flatten()),
+            _ => None,
+        })
     }
 
     /// Test-only projection of preprocessing, including matrix roots in range contexts.

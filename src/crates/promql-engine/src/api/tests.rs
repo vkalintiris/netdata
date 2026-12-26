@@ -165,6 +165,33 @@ fn a_matrix_has_the_order_of_its_labels() {
 }
 
 #[test]
+fn a_query_gives_the_selectors_of_its_text() {
+    let query = compile(
+        r#"max_over_time(sum by (a) (rate(up{a="1", b!="2"}[1m]))[5m:1m])
+           and on () ({c=~"3.*", d!~"4"} * 0 or time_total) or vector(1)"#,
+    );
+    let selectors = query.selectors().map(|matchers| {
+        let texts = matchers.map(|matcher| {
+            let text = |bytes| std::str::from_utf8(bytes).unwrap();
+            (text(matcher.name()), matcher.kind(), text(matcher.value()))
+        });
+        texts.collect::<Vec<_>>()
+    });
+    use crate::storage::MatchType::*;
+    let expected = [
+        vec![
+            ("a", Equal, "1"),
+            ("b", NotEqual, "2"),
+            ("__name__", Equal, "up"),
+        ],
+        vec![("c", Regex, "3.*"), ("d", NotRegex, "4")],
+        vec![("__name__", Equal, "time_total")],
+    ];
+    assert_eq!(selectors.collect::<Vec<_>>(), expected);
+    assert_eq!(compile("1 + time()").selectors().count(), 0);
+}
+
+#[test]
 fn a_selector_visits_the_series_that_it_matches() {
     let selector = |text| Selector::new(text, ParserOptions::default()).unwrap();
     let bounds = TimeBounds {
