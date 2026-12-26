@@ -78,6 +78,17 @@ def readers(draw, steps, payloads, hashes):
     return found + reads + [{"do": "cloud", "what": "version"}] * clouded
 
 
+def one_after_another(runs):
+    """Starts each run after the end of the one before, which may have slept past it. In a second that both have, the order of the transitions
+    would be that of the microseconds, and these say how often an engine read the clock."""
+    end = 0
+    for steps in runs:
+        start = max(steps[0].get("at", 1_700_000_000), end)
+        end = start + 100 + sum(step.get("n", 1) for step in steps if step["do"] == "run")
+        end += sum(max(step["seconds"], 0) for step in steps if step["do"] == "suspend")
+        yield [{**steps[0], "at": start}, *steps[1:]]
+
+
 @pytest.fixture
 def agents(pytestconfig):
     if not pytestconfig.getoption("--agent") or not pytestconfig.getoption("--reference"):
@@ -101,7 +112,7 @@ def test_random_readers(pytestconfig, agents, tmp_path, part):
         payloads = [(json.loads(r["text"])["name"], r["text"]) for r in scenario.records(rules, "config")]
         payloads = [(name, text) for name, text in payloads if name]
         hashes = [r["hash"] for r in scenario.records(rules, "config")]
-        difference, c = outside.play_on_both(agent, reference, root, [readers(draw, steps, payloads, hashes) for steps in runs], alerts, conf)
+        difference, c = outside.play_on_both(agent, reference, root, [readers(draw, steps, payloads, hashes) for steps in one_after_another(runs)], alerts, conf)
         history += sum(len(json.loads(r["answer"]).get("transitions", [])) for r in scenario.records(c, "get") if "transitions" in r["path"])
         told += sum(1 for _ in outside.told(root / "refc"))
         if difference:
@@ -122,7 +133,7 @@ def test_there_and_back(pytestconfig, agents, tmp_path, part):
             continue
         first, later = runs
         runs = [first, *([{**later[0], "at": 1_700_000_000 + 100_000 * turn}, *later[1:]] for turn in (1, 2, 3))]
-        difference, _ = outside.play_on_both(*agents, tmp_path / str(number), [readers(draw, steps, [], []) for steps in runs], alerts, conf, turns=True)
+        difference, _ = outside.play_on_both(*agents, tmp_path / str(number), [readers(draw, steps, [], []) for steps in one_after_another(runs)], alerts, conf, turns=True)
         assert not difference, f"{number}, {difference}"
         played += 1
     assert played, "nothing was played"
