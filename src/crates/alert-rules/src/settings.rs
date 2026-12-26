@@ -256,22 +256,24 @@ fn change_limit(limit: Option<&Limit>, change: &LimitChange) -> Result<Limit, St
     })
 }
 
-/// The settings of one alert: those of the rule with the first override that is for it. One that does not fit changes nothing,
+/// The settings of one alert: those of the rule with the first override that is for it. One that does not fit is passed over,
 /// and the text says why.
 pub fn effective<'a>(
     rule: &'a Rule,
     overrides: &[Override],
     labels: &Labels,
 ) -> (Cow<'a, Settings>, Option<String>) {
-    let mut fitting = overrides.iter();
-    let Some(change) = fitting.find(|change| change.is_for(&rule.name, labels)) else {
-        return (Cow::Borrowed(&rule.settings), None);
-    };
-    match change.apply(rule) {
-        Ok(settings) => (Cow::Owned(settings), None),
-        Err(error) => (
-            Cow::Borrowed(&rule.settings),
-            Some(format!("an override of the alert is not used: {error}")),
-        ),
+    let mut problem = None;
+    for change in overrides {
+        if !change.is_for(&rule.name, labels) {
+            continue;
+        }
+        match change.apply(rule) {
+            Ok(settings) => return (Cow::Owned(settings), problem),
+            Err(error) => {
+                problem.get_or_insert(format!("an override of the alert is not used: {error}"));
+            }
+        }
     }
+    (Cow::Borrowed(&rule.settings), problem)
 }

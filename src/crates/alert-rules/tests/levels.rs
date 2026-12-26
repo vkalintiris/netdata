@@ -418,6 +418,56 @@ fn a_value_that_is_well_needs_no_guard() {
 }
 
 #[test]
+fn missing_data_of_the_guard_of_a_level_is_shown_and_counts() {
+    let rule = RULE.replace("clear: 90}", "clear: 90, when: free < 5}")
+        + "        no_data: {critical: 10m}\n";
+    let mut story = Story::new(&rule);
+    assert_eq!(
+        story.for_seconds(20 * MINUTE, 99.0),
+        [
+            (60, Clear, Warning, Reason::Value),
+            (600, Warning, Critical, Reason::NoData)
+        ]
+    );
+    assert_eq!(story.alert().no_data_since_ms, Some(0));
+    // At 95 the guard cannot change anything.
+    story.for_seconds(MINUTE, 95.0);
+    assert_eq!(story.alert().no_data_since_ms, None);
+    assert_eq!(story.level(), Warning);
+}
+
+#[test]
+fn a_guard_that_is_not_a_number_is_missing_data() {
+    let mut story = Story::new(&(RULE.to_owned() + "        when: busy\n"));
+    story.world.rows.insert("busy", vec![("/", f64::NAN)]);
+    assert_eq!(story.for_seconds(10 * MINUTE, 99.0), []);
+    assert_eq!(story.alert().no_data_since_ms, Some(0));
+}
+
+#[test]
+fn an_alert_that_another_rule_still_has_raised_does_not_end() {
+    let rule = "
+      - alert: disk
+        expr: used > 5
+";
+    let start = |files: &[&str], saved: Saved| {
+        let read = |name: &&str| {
+            let file = file::parse(&text(rule), Default::default()).expect("correct rules");
+            (name.to_string(), file)
+        };
+        Engine::new(files.iter().map(read).collect(), 60_000, saved).expect("an engine")
+    };
+    let mut world = World::default();
+    world.rows.insert("used > 5", vec![("/", 9.0)]);
+    for files in [["a"], ["c"]] {
+        let mut engine = start(&["a", "b"], Saved::default());
+        assert_eq!(engine.run(0, &world).len(), 2);
+        let mut engine = start(&files, engine.save());
+        assert_eq!(engine.run(30_000, &world), []);
+    }
+}
+
+#[test]
 fn a_changed_rule_keeps_a_level_whose_guard_has_no_data() {
     let rule = RULE.replace("clear: 90}", "clear: 90, when: free < 5}");
     let mut story = Story::new(&rule);
@@ -919,6 +969,15 @@ fn an_override_can_be_for_one_of_two_rules_with_a_name() {
         story.for_seconds(2 * MINUTE, 91.0),
         [(0, Clear, Warning, Reason::Value)]
     );
+    // It goes on to the next override too.
+    let off = change.replace("}]\n", "}, {alert: disk, enabled: false}]\n");
+    let mut switched_off = Story::new(&(RULE.to_owned() + other + &off));
+    switched_off
+        .world
+        .rows
+        .insert("other > 5", vec![("/", 9.0)]);
+    let messages = switched_off.for_seconds(2 * MINUTE, 91.0);
+    assert_eq!(messages, []);
     let errors = story.engine.alerts().map(|(_, _, error)| error.is_some());
     assert_eq!(errors.collect::<Vec<_>>(), [false, true]);
 }

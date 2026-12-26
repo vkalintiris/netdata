@@ -164,6 +164,8 @@ enum Seen {
         /// None: it would, but the data of its guard is missing.
         raises: [Option<bool>; 2],
         stays: [bool; 2],
+        /// Data is missing that could change the level.
+        lacks_data: bool,
     },
     Nothing,
 }
@@ -171,6 +173,7 @@ enum Seen {
 const CALM: Seen = Seen::Judged {
     raises: [Some(false); 2],
     stays: [false; 2],
+    lacks_data: false,
 };
 
 /// As in Prometheus: how much of a `for` is left at least after a time without evaluations, and after how long it starts again.
@@ -334,6 +337,33 @@ impl Engine {
             .map(|running| (&running.rule, &running.alerts, running.error.as_deref()))
     }
 
+    /// Tells the end of an alert whose rule is gone. When another rule has the same alert raised, as after a new name of the group,
+    /// only a new level is worth telling.
+    fn replace(&self, end: Message, messages: &mut Vec<Message>) {
+        let mut alerts = self.rules().flat_map(|running| running.alerts.values());
+        let goes_on = alerts.any(|alert| {
+            alert.told > Level::Clear && alert.labels == end.labels && alert.told_to == end.notify
+        });
+        if !goes_on {
+            messages.push(end);
+            return;
+        }
+        let raised = |message: &Message| {
+            message.from == Level::Clear
+                && message.labels == end.labels
+                && message.notify == end.notify
+        };
+        let Some(at) = messages.iter().position(raised) else {
+            return;
+        };
+        if messages[at].to == end.from {
+            messages.remove(at);
+        } else {
+            messages[at].from = end.from;
+            messages[at].reason = end.reason;
+        }
+    }
+
     /// Evaluates the rules that are due: those for which a multiple of their interval has come since their last run.
     pub fn run(&mut self, time_ms: i64, data: &impl Data) -> Vec<Message> {
         let mut messages = Vec::new();
@@ -361,7 +391,7 @@ impl Engine {
         }
         for rule in std::mem::take(&mut self.gone) {
             for alert in &rule.alerts {
-                replace(ending(alert, time_ms, Reason::RuleChanged), &mut messages);
+                self.replace(ending(alert, time_ms, Reason::RuleChanged), &mut messages);
             }
         }
         messages
@@ -377,22 +407,6 @@ fn is_due(last_run_ms: &mut Option<i64>, interval_ms: i64, time_ms: i64) -> bool
         *last_run_ms = Some(time_ms);
     }
     due
-}
-
-/// Tells the end of an alert whose rule is gone. When another rule has raised the same alert now, as after a new name of the
-/// group, only a new level is worth telling.
-fn replace(end: Message, messages: &mut Vec<Message>) {
-    let same = messages.iter().position(|raised| {
-        raised.from == Level::Clear && raised.labels == end.labels && raised.notify == end.notify
-    });
-    match same {
-        None => messages.push(end),
-        Some(at) if messages[at].to == end.from => _ = messages.remove(at),
-        Some(at) => {
-            messages[at].from = end.from;
-            messages[at].reason = end.reason;
-        }
-    }
 }
 
 /// Goes to whom the alert was told.
@@ -618,6 +632,7 @@ fn ordinary(row: bool) -> Seen {
     Seen::Judged {
         raises: [Some(row), Some(false)],
         stays: [row, false],
+        lacks_data: false,
     }
 }
 
@@ -649,7 +664,15 @@ impl Guards {
         };
         let mut rows = self.0[&query.text].iter().filter(about).peekable();
         rows.peek()?;
-        Some(rows.any(|row| row.value != 0.0))
+        let mut answer = Some(false);
+        for row in rows {
+            match row.value {
+                value if value.is_nan() => answer = None,
+                0.0 => {}
+                _ => return Some(true),
+            }
+        }
+        answer
     }
 
     /// A guard with a label that no alert has is never true or false, and nobody would see why.
@@ -673,14 +696,15 @@ impl Guards {
         let missing_is_well = settings.no_data == NoData::Clear;
         let allows =
             |guard: Option<&Query>| self.allows(guard, row).or(missing_is_well.then_some(false));
-        let allowed = allows(rule.when.as_ref());
-        if allowed == Some(false) || row.value.is_nan() && missing_is_well {
+        let rule_allows = allows(rule.when.as_ref());
+        if rule_allows == Some(false) || row.value.is_nan() && missing_is_well {
             return CALM;
         }
         if row.value.is_nan() {
             return Seen::Nothing;
         }
         let (mut raises, mut stays) = ([Some(false); 2], [false; 2]);
+        let mut lacks_data = false;
         for (index, limit) in settings.limits.iter().enumerate() {
             let Some(limit) = limit else {
                 continue;
@@ -690,13 +714,17 @@ impl Guards {
                 raises[index] = allowed;
             }
             stays[index] = limit.stays(row.value) && allowed != Some(false);
+            // A value that is well is well with any guard.
+            let matters = raises[index] != Some(false) || stays[index] && RAISED[index] <= level;
+            if matters && rule_allows.is_none() {
+                return Seen::Nothing;
+            }
+            lacks_data |= matters && allowed.is_none();
         }
-        // A value that is well is well with any guard.
-        let matters =
-            |index: usize| raises[index] != Some(false) || stays[index] && RAISED[index] <= level;
-        match allowed.is_none() && [0, 1].into_iter().any(matters) {
-            true => Seen::Nothing,
-            false => Seen::Judged { raises, stays },
+        Seen::Judged {
+            raises,
+            stays,
+            lacks_data,
         }
     }
 }
@@ -792,26 +820,29 @@ impl Alert {
         leveled: bool,
         time_ms: i64,
     ) -> bool {
-        let Seen::Judged { raises, stays } = seen else {
+        let lacks_data = match seen {
+            Seen::Judged { lacks_data, .. } => *lacks_data,
+            Seen::Nothing => true,
+        };
+        let since = lacks_data.then(|| self.no_data_since_ms.unwrap_or(time_ms));
+        self.no_data_since_ms = since;
+        self.no_data_level = match (&settings.no_data, since) {
+            (NoData::Raise(after), Some(since)) => {
+                highest(|index| after[index].is_some_and(|after| time_ms - since >= after))
+            }
+            _ => Level::Clear,
+        };
+        let Seen::Judged { raises, stays, .. } = seen else {
             // The level is frozen, and what was being counted starts again with the data.
-            let since = *self.no_data_since_ms.get_or_insert(time_ms);
             self.calm_since_ms = None;
             for (index, start) in self.since_ms.iter_mut().enumerate() {
                 if RAISED[index] > self.level {
                     *start = None;
                 }
             }
-            self.no_data_level = match settings.no_data {
-                NoData::Raise(after) => {
-                    highest(|index| after[index].is_some_and(|after| time_ms - since >= after))
-                }
-                _ => Level::Clear,
-            };
             return false;
         };
         let raises = raises.map(|raises| raises == Some(true));
-        self.no_data_since_ms = None;
-        self.no_data_level = Level::Clear;
         for index in [0, 1] {
             if raises[index] {
                 self.since_ms[index].get_or_insert(time_ms);
