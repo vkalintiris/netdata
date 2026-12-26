@@ -433,6 +433,30 @@ fn no_data_can_raise_and_leaves_the_level_below_it_alone() {
 }
 
 #[test]
+fn an_alert_can_be_only_about_missing_data() {
+    let rule = "
+      - alert: silent
+        expr: used
+        no_data: {warning: 1m, critical: 10m}
+";
+    let mut story = Story::new(rule);
+    assert_eq!(story.for_seconds(MINUTE, 1e9), []);
+    let messages = story.for_seconds(20 * MINUTE, None);
+    assert_eq!(
+        messages,
+        [
+            (120, Clear, Warning, Reason::NoData),
+            (660, Warning, Critical, Reason::NoData)
+        ]
+    );
+    let back = story.seconds;
+    assert_eq!(
+        story.for_seconds(MINUTE, 0.0),
+        [(back, Critical, Clear, Reason::Value)]
+    );
+}
+
+#[test]
 fn no_data_can_mean_well() {
     let mut story = Story::raised(&(RULE.to_owned() + "        no_data: clear\n"));
     assert_eq!(

@@ -428,7 +428,7 @@ impl Running {
             }
             settings.push(own);
         }
-        let leveled = rule.has_levels();
+        let leveled = rule.settings.has_levels();
         if leveled && limit > 0 && judged.len() > limit {
             return Err(format!(
                 "the rule has {} alerts, and its group allows {limit}",

@@ -113,7 +113,7 @@ pub enum NoData {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub enabled: bool,
-    /// In the order of [`RAISED`]. A rule without any level is an ordinary rule of Prometheus.
+    /// In the order of [`RAISED`].
     pub limits: [Option<Limit>; 2],
     pub no_data: NoData,
     pub hold_ms: i64,
@@ -148,6 +148,13 @@ pub struct Override {
     pub notify: Option<String>,
 }
 
+impl Settings {
+    /// Whether the alerts have levels. Else the rule is an ordinary one of Prometheus.
+    pub fn has_levels(&self) -> bool {
+        self.limits.iter().any(Option::is_some) || matches!(self.no_data, NoData::Raise(_))
+    }
+}
+
 impl Override {
     fn is_for(&self, alert: &str, labels: &Labels) -> bool {
         self.alert == alert && self.labels.iter().all(|wanted| labels.contains(wanted))
@@ -167,15 +174,18 @@ impl Override {
                 }
             }
         }
-        if settings.limits != changed.limits && changed.limits.iter().all(Option::is_none) {
-            return Err("no level is left; use `enabled: false` to switch the alert off".into());
-        }
         changed.enabled = self.enabled.unwrap_or(changed.enabled);
         changed.no_data = self.no_data.clone().unwrap_or(changed.no_data);
         changed.hold_ms = self.hold_ms.unwrap_or(changed.hold_ms);
         changed.keep_firing_ms = self.keep_firing_ms.unwrap_or(changed.keep_firing_ms);
         changed.notify = self.notify.clone().or(changed.notify);
-        Ok(changed)
+        match (settings.has_levels(), changed.has_levels()) {
+            (true, false) => {
+                Err("no level is left; use `enabled: false` to switch the alert off".into())
+            }
+            (false, true) => Err("the rule has no levels, so its condition is in `expr`".into()),
+            _ => Ok(changed),
+        }
     }
 }
 

@@ -45,12 +45,6 @@ pub struct Rule {
     pub settings: Settings,
 }
 
-impl Rule {
-    pub fn has_levels(&self) -> bool {
-        self.settings.limits.iter().any(Option::is_some)
-    }
-}
-
 /// All problems of the file, or the file.
 pub fn parse(text: &str, options: EngineOptions) -> Result<File, Vec<Problem>> {
     let mut reader = Reader {
@@ -378,16 +372,23 @@ impl Reader {
             self.check(node.position, limit.check());
             Some(limit)
         });
-        let levels = limits.iter().any(Option::is_some);
-        for name in ["when", "no_data"] {
-            if let Some(entry) = fields
-                .left
-                .iter()
-                .find(|entry| entry.key == name && !levels)
-            {
-                let message = format!("{name} is only for a rule with warning or critical");
-                self.problem(entry.position, message);
-            }
+        let limited = limits.iter().any(Option::is_some);
+        let no_data_at = fields
+            .left
+            .iter()
+            .find(|entry| entry.key == "no_data")
+            .map(|entry| entry.position);
+        let no_data = self.no_data(fields.take("no_data")).unwrap_or_default();
+        let levels = limited || matches!(no_data, NoData::Raise(_));
+        if !levels && let Some(position) = no_data_at {
+            let message = "without warning and critical, no_data needs a level with a time such as {critical: 10m}";
+            self.problem(position, message);
+        }
+        if !limited && let Some(entry) = fields.left.iter().find(|entry| entry.key == "when") {
+            self.problem(
+                entry.position,
+                "when is only for a rule with warning or critical",
+            );
         }
         for ((name, template), position) in labels.iter().zip(places) {
             if levels && template.uses_value() {
@@ -410,7 +411,7 @@ impl Reader {
             settings: Settings {
                 enabled: self.switch(fields.take("enabled")).unwrap_or(true),
                 limits,
-                no_data: self.no_data(fields.take("no_data")).unwrap_or_default(),
+                no_data,
                 hold_ms: self.duration(fields.take("for")).unwrap_or(0),
                 keep_firing_ms: self.duration(fields.take("keep_firing_for")).unwrap_or(0),
                 notify: self.text(fields.take("notify")),
