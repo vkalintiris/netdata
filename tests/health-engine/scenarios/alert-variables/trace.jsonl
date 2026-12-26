@@ -756,3 +756,4 @@
 {"r":"saved","e":45,"a":3,"status":"CLEAR","when":1700000035,"flags":268435525,"sent":1700000035,"exit_code":0,"delay_until":1700000035,"last_repeat":0}
 {"r":"saved","e":46,"a":7,"status":"CRITICAL","when":1700000035,"flags":268435525,"sent":1700000035,"exit_code":0,"delay_until":1700000035,"last_repeat":0}
 {"r":"saved","e":47,"a":5,"status":"WARNING","when":1700000040,"flags":268435525,"sent":1700000040,"exit_code":0,"delay_until":1700000040,"last_repeat":0}
+{"r":"end"}

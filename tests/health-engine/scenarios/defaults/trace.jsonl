@@ -4167,3 +4167,4 @@
 {"r":"saved","e":94,"a":2,"status":"CRITICAL","when":1700000644,"flags":2147483845,"sent":1700000644,"exit_code":0,"delay_until":1700000644,"last_repeat":1700000644}
 {"r":"saved","e":95,"a":0,"status":"CRITICAL","when":1700000648,"flags":197,"sent":1700000648,"exit_code":0,"delay_until":1700000660,"last_repeat":1700000648}
 {"r":"saved","e":96,"a":2,"status":"CRITICAL","when":1700000652,"flags":2147483845,"sent":1700000652,"exit_code":0,"delay_until":1700000652,"last_repeat":1700000652}
+{"r":"end"}

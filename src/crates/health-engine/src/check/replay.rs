@@ -10,7 +10,7 @@ use super::{Report, bytes, double, number, same, text, uuid};
 use crate::definition::{Definition, alert_name};
 use crate::engine::{
     Alert, Answer, Chart, ChartId, Collection, Engine, Event, Handle, Made, Message, Node, Outbox,
-    Part, Reading, Resolved, Rules, Shared, Status, Unsent,
+    Part, Reading, Reminder, Resolved, Rules, Shared, Status, Unsent,
 };
 use crate::expression::Error;
 use crate::pattern::{Label, Pattern};
@@ -19,9 +19,29 @@ use crate::silencers::{Selector, Silence, Silencers};
 /// Flags of an entry, as `HEALTH_ENTRY_FLAGS` in C.
 const PROCESSED: u64 = 1;
 const UPDATED: u64 = 1 << 1;
+const EXEC_RUN: u64 = 1 << 2;
 const SILENCED: u64 = 1 << 4;
 const REPEATING: u64 = 1 << 7;
 const NO_CLEAR_NOTIFICATION: u64 = 1 << 31;
+
+/// The kinds of records that say nothing of the engine: what the Agent shows and sends, and the alerts of `alerts.d`.
+const OTHER_KINDS: [&str; 12] = [
+    "settings",
+    "rule",
+    "counts",
+    "alerts",
+    "get",
+    "promql",
+    "alert_rule",
+    "alert_rule_message",
+    "alert_rule_problem",
+    "cloud",
+    "cloud_node",
+    "cloud_version",
+];
+
+/// What the Agent notes of its own work: the script failed or runs, the entry is in the database or on its way to Cloud.
+const OF_THE_AGENT: u64 = 1 << 3 | 1 << 6 | 1 << 28 | 1 << 29;
 
 /// The kinds of records that belong to what the engine does at one time.
 const KINDS: [&str; 9] = [
@@ -56,6 +76,10 @@ pub(super) struct Replay {
     changed: Vec<(ChartId, bool)>,
     /// All that C wrote about each alert.
     states: BTreeMap<u64, Map<String, Value>>,
+    /// The line of the last state that is not compared yet.
+    open_state: Option<usize>,
+    /// The trace has its last record.
+    is_ended: bool,
 }
 
 /// The node as the trace shows it.
@@ -75,8 +99,31 @@ struct Recorded {
     sources: Vec<([u8; 16], [Vec<u8>; 2])>,
     /// By the number of the entry: what its message says of the rule and the chart.
     entries: HashMap<u32, Texts>,
+    /// What the log has to have of each entry at the end, by its number.
+    history: BTreeMap<u32, Kept>,
+    /// The engine knows all entries from this number on. Those before it are of an earlier run, which loads only some.
+    known_from: u32,
     report: Report,
 }
+
+/// An entry of the log.
+struct Kept {
+    alert: u32,
+    status: Value,
+    when: i64,
+    delay_until: i64,
+    /// Of this run, not of the one before.
+    is_new: bool,
+    is_repetition: bool,
+    flags: u64,
+    sent: Option<i64>,
+    replaced_by: Option<u32>,
+    /// The Agent does not have it in memory any more, so the next one of the alert does not replace it.
+    is_forgotten: bool,
+}
+
+/// Seconds that the Agent remembers the end of an alert.
+const REMEMBERED: i64 = 86_400;
 
 struct Series {
     id: Vec<u8>,
@@ -104,6 +151,8 @@ impl Replay {
     pub(super) fn new(settings: Value) -> Self {
         let mut engine = Engine::default();
         engine.silencers = Arc::new(silencers(&settings["silencers"]));
+        let is_restart = !settings["restart"].is_null();
+        let known_from = if is_restart { u32::MAX } else { 0 };
         Self {
             engine,
             node: Recorded {
@@ -117,6 +166,8 @@ impl Replay {
                 records: HashMap::new(),
                 sources: Vec::new(),
                 entries: HashMap::new(),
+                history: BTreeMap::new(),
+                known_from,
                 report: Report::default(),
             },
             definitions: Vec::new(),
@@ -128,6 +179,8 @@ impl Replay {
             paused_until: 0,
             changed: Vec::new(),
             states: BTreeMap::new(),
+            open_state: None,
+            is_ended: false,
         }
     }
 
@@ -136,7 +189,23 @@ impl Replay {
         self.definitions.extend(valid.cloned());
     }
 
-    pub(super) fn into_report(self) -> Report {
+    pub(super) fn into_report(mut self) -> Report {
+        // after a difference the rest was not played
+        if self.node.report.differences.is_empty() {
+            if !self.is_ended {
+                self.node.differ(0, "the trace has no end".into());
+            }
+            if let Some(line) = self.open_state {
+                self.node
+                    .differ(line, "a state that no pass is compared with".into());
+            }
+            self.node.finish(0);
+            let kept = std::mem::take(&mut self.node.history);
+            for (entry, _) in kept.iter().filter(|(_, kept)| kept.is_new) {
+                self.node
+                    .differ(0, format!("entry {entry} is not in the log at the end"));
+            }
+        }
         self.node.report
     }
 
@@ -197,13 +266,16 @@ impl Replay {
                 let state = self.states.entry(integer(&record, "a") as u64);
                 let members = record.as_object().expect("an object").clone();
                 state.or_default().extend(members);
-                self.node.report.compared += 1;
+                self.open_state = Some(line);
             }
+            "saved" => self.node.compare_saved(line, &record),
+            "end" => self.is_ended = true,
             "gone" => {
                 self.states.remove(&(integer(&record, "a") as u64));
             }
             "sleep" => self.run(line, &record),
-            _ => {}
+            other if OTHER_KINDS.contains(&other) => {}
+            other => self.node.differ(line, format!("unknown record: {other}")),
         }
         self.node.report.differences.is_empty()
     }
@@ -277,6 +349,21 @@ impl Replay {
             // the newest is the first in the trace
             let loaded = self.node.records.remove("loaded").unwrap_or_default();
             for (_, entry) in loaded.into_iter().rev() {
+                self.node.history.insert(
+                    integer(&entry, "e") as u32,
+                    Kept {
+                        alert: integer(&entry, "a") as u32,
+                        status: entry["to"].clone(),
+                        when: integer(&entry, "when"),
+                        delay_until: integer(&entry, "delay_until"),
+                        is_new: false,
+                        is_repetition: false,
+                        flags: 0,
+                        sent: None,
+                        replaced_by: None,
+                        is_forgotten: false,
+                    },
+                );
                 if integer(&entry, "flags") as u64 & (PROCESSED | UPDATED) == 0
                     && entry["to"] == "REMOVED"
                 {
@@ -308,6 +395,9 @@ impl Replay {
                 let pass = self.engine.run(now, &mut self.node);
                 let pass = pass.expect("nothing ends it");
                 pass.notify(&mut self.node);
+                for kept in self.node.history.values_mut() {
+                    kept.is_forgotten |= kept.status == "REMOVED" && kept.when + REMEMBERED < now;
+                }
                 next = pass.next.map_or(longest, |next| next.min(longest));
             }
         }
@@ -318,6 +408,8 @@ impl Replay {
     }
 
     fn compare_states(&mut self, line: usize) {
+        self.open_state = None;
+        self.node.report.compared += self.states.len();
         let mut ours: BTreeMap<u64, Value> = self
             .engine
             .alerts()
@@ -424,6 +516,57 @@ impl Recorded {
                 self.differ(line, format!("{kind}: only in C, line {at}: {c}"));
             }
         }
+    }
+
+    /// What the database has of an entry at the end.
+    fn compare_saved(&mut self, line: usize, c: &Value) {
+        let entry = integer(c, "e") as u32;
+        let Some(kept) = self.history.get(&entry) else {
+            if entry >= self.known_from {
+                self.differ(line, format!("an entry that is only in C: {c}"));
+            }
+            return;
+        };
+        let mut ours = json!({
+            "a": kept.alert,
+            "status": kept.status,
+            "when": kept.when,
+            "delay_until": kept.delay_until,
+        });
+        let mut c = c.clone();
+        if kept.is_new {
+            ours["sent"] = kept.sent.unwrap_or(0).into();
+            let is_repetition = i64::from(kept.is_repetition);
+            ours["last_repeat"] = (is_repetition * kept.when).into();
+            let more = [
+                (kept.replaced_by.is_some(), UPDATED),
+                (kept.sent.is_some(), EXEC_RUN),
+            ];
+            let more = more.iter().filter(|(on, _)| *on).map(|(_, flag)| flag);
+            ours["flags"] = (kept.flags | more.sum::<u64>()).into();
+            c["flags"] = (integer(&c, "flags") as u64 & !OF_THE_AGENT).into();
+        }
+        if let Some(next) = kept.replaced_by {
+            ours["replaced_by"] = next.into();
+        }
+        self.compare(line, &c, &ours);
+        self.history.remove(&entry);
+    }
+
+    /// The entry takes the place of the last one of its alert, unless it is a repetition.
+    fn keep(&mut self, entry: u32, kept: Kept) {
+        let mut before = self.history.values_mut().rev();
+        let is_before = |before: &&mut Kept| before.alert == kept.alert && !before.is_repetition;
+        if !kept.is_repetition
+            && let Some(before) = before.find(is_before).filter(|before| !before.is_forgotten)
+        {
+            before.replaced_by = Some(entry);
+        }
+        let last = self.history.last_key_value();
+        if last.is_none_or(|(_, last)| !last.is_new) {
+            self.known_from = self.known_from.min(entry);
+        }
+        self.history.insert(entry, kept);
     }
 
     fn setting(&self, own: &[u8], key: &str) -> Value {
@@ -559,6 +702,7 @@ impl Node for Recorded {
             (event.no_clear, NO_CLEAR_NOTIFICATION),
         ];
         let flags = flags.iter().filter(|(on, _)| *on).map(|(_, flag)| flag);
+        let flags = flags.sum::<u64>();
         let mut ours = json!({
             "a": event.alert,
             "event": event.number,
@@ -571,8 +715,22 @@ impl Node for Recorded {
             "delay_until": event.time + i64::from(event.delay),
             "duration": event.duration,
             "raised_for": event.raised_for,
-            "flags": flags.sum::<u64>(),
+            "flags": flags,
         });
+        let is_before = |kept: &&Kept| kept.alert == event.alert && !kept.is_repetition;
+        if !event.repetition {
+            let before = self.history.iter().rev().find(|(_, kept)| is_before(kept));
+            let before = before.filter(|(_, kept)| !kept.is_forgotten);
+            ours["replaces"] = before.map(|(entry, _)| *entry).into();
+        }
+        // the first number comes from the Agent
+        if let Some((last, _)) = self
+            .history
+            .last_key_value()
+            .filter(|(_, kept)| kept.is_new)
+        {
+            ours["e"] = (last + 1).into();
+        }
         if event.old_status == Status::Removed {
             ours["name"] = text(&event.rule.name);
             ours["chart"] = text(&self.series(event.chart).id);
@@ -594,6 +752,21 @@ impl Node for Recorded {
             info: text(event.info),
         };
         self.entries.insert(entry, texts);
+        self.keep(
+            entry,
+            Kept {
+                alert: event.alert,
+                status: status_name(event.status).into(),
+                when: event.time,
+                delay_until: event.time + i64::from(event.delay),
+                is_new: true,
+                is_repetition: event.repetition,
+                flags,
+                sent: None,
+                replaced_by: None,
+                is_forgotten: false,
+            },
+        );
         entry
     }
 
@@ -633,6 +806,10 @@ impl Outbox for Recorded {
         true
     }
 
+    fn has(&self, _reminder: &Reminder) -> bool {
+        true
+    }
+
     fn last_sent(&mut self, _alert: u32, entry: u32) -> Option<Status> {
         let c = self.next("last_notified", &json!({"e": entry}))?;
         let status = c["status"].as_str()?;
@@ -648,11 +825,24 @@ impl Outbox for Recorded {
             Unsent::Silenced => "silenced",
         };
         self.next("notify", &json!({"e": entry, "outcome": outcome}));
+        if let Some(kept) = self.history.get_mut(&entry) {
+            kept.flags |= PROCESSED;
+        }
     }
 
     fn send(&mut self, message: &Message<'_>) {
         // whether the script takes arguments of this length is not the matter of the engine: then C has the message too
-        self.next("notify", &json!({"e": message.entry}));
+        let too_long = "an argument of the command is too long";
+        let c = self.records.get("notify").and_then(VecDeque::front);
+        let outcome = match c.is_some_and(|(_, c)| c["outcome"] == too_long) {
+            true => too_long,
+            false => "sent",
+        };
+        self.next("notify", &json!({"e": message.entry, "outcome": outcome}));
+        if let Some(kept) = self.history.get_mut(&message.entry) {
+            kept.flags |= PROCESSED;
+            kept.sent = Some(self.now);
+        }
         let mut ours = json!({
             "e": message.entry,
             "expression": text(message.expression),

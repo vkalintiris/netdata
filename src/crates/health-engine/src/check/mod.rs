@@ -260,24 +260,134 @@ fn expression(record: &Value) -> Vec<(&'static str, Value)> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use super::*;
+    use std::{collections::BTreeSet, fs, path::PathBuf};
+
+    fn traces() -> Vec<PathBuf> {
+        let scenarios =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/health-engine/scenarios");
+        let directories = fs::read_dir(scenarios).expect("the scenarios");
+        directories
+            .map(|directory| directory.expect("a directory").path().join("trace.jsonl"))
+            .collect()
+    }
 
     #[test]
     fn stored_traces() {
-        let scenarios =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/health-engine/scenarios");
-        let mut compared = 0;
-        for directory in std::fs::read_dir(scenarios).unwrap() {
-            let trace = directory.unwrap().path().join("trace.jsonl");
-            let report = super::check(&trace).unwrap();
-            assert!(
-                report.differences.is_empty(),
-                "{}: {:#?}",
-                trace.display(),
-                report.differences
-            );
-            compared += report.compared;
+        for trace in traces() {
+            let report = check(&trace).expect("a trace");
+            let name = trace.display();
+            assert!(report.compared > 0, "{name}");
+            assert_eq!(report.differences, [""; 0], "{name}");
         }
-        assert!(compared > 0);
+    }
+
+    /// Whether the check finds a difference. A panic is one too: the trace is not one of our driver.
+    fn is_refused(lines: &[String]) -> bool {
+        let thread = std::thread::current().id();
+        let name = format!("health-check-{}-{thread:?}.jsonl", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        fs::write(&path, lines.join("\n")).expect("a file");
+        let report = std::panic::catch_unwind(|| check(&path).expect("a file"));
+        fs::remove_file(&path).expect("the file");
+        report.map_or(true, |report| !report.differences.is_empty())
+    }
+
+    fn lines(trace: &Path) -> Vec<String> {
+        let text = fs::read_to_string(trace).expect("a trace");
+        text.lines().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn a_trace_that_is_cut_off_is_refused() {
+        for trace in traces() {
+            let lines = lines(&trace);
+            // In the log at the end, in the middle, and only without the last record.
+            for left in [lines.len() * 2 / 3, lines.len() - 2, lines.len() - 1] {
+                assert!(is_refused(&lines[..left]), "{}: {left}", trace.display());
+            }
+        }
+    }
+
+    #[test]
+    fn an_entry_of_the_log_that_is_too_much_or_missing_is_refused() {
+        let mut tried = 0;
+        for trace in traces() {
+            let lines = lines(&trace);
+            let is_saved = |line: &&String| line.starts_with(r#"{"r":"saved""#);
+            let Some(last) = lines.iter().rposition(|line| is_saved(&line)) else {
+                continue;
+            };
+            let (mut more, mut less) = (lines.clone(), lines.clone());
+            more.insert(last, lines[last].clone());
+            less.remove(last);
+            assert!(
+                is_refused(&more) && is_refused(&less),
+                "{}",
+                trace.display()
+            );
+            tried += 1;
+        }
+        assert!(tried > 5);
+    }
+
+    #[test]
+    fn each_member_that_is_changed_makes_a_difference() {
+        /// The answers of C. The others are what the engine is given.
+        const ANSWERS: [&str; 13] = [
+            "expression",
+            "problem",
+            "rejected",
+            "config",
+            "entry",
+            "eval",
+            "last_notified",
+            "lookup",
+            "message",
+            "notify",
+            "saved",
+            "state",
+            "var",
+        ];
+        /// What the engine is given, and what the Agent makes of its answers. The comparison of both engines in the Agent has it.
+        const NOT_DECIDED: [&str; 6] = [
+            "entry.new_text",
+            "entry.old_text",
+            "expression.values",
+            "lookup.null",
+            "saved.exit_code",
+            "state.transition",
+        ];
+        let (mut done, mut missed) = (BTreeSet::new(), BTreeSet::new());
+        for trace in traces() {
+            let mut lines = lines(&trace);
+            for line in 0..lines.len() {
+                let record: Value = serde_json::from_str(&lines[line]).expect("JSON");
+                let kind = record["r"].as_str().expect("a kind").to_owned();
+                if !ANSWERS.contains(&&*kind) {
+                    continue;
+                }
+                for (key, value) in record.as_object().expect("an object") {
+                    if key == "r" || !done.insert(format!("{kind}.{key}")) {
+                        continue;
+                    }
+                    let mut changed = record.clone();
+                    changed[key] = match value {
+                        Value::Number(number) => match number.as_i64() {
+                            Some(number) => (number + 1_000_000).into(),
+                            None => (number.as_f64().expect("a number") + 1e6).into(),
+                        },
+                        _ => "CHANGED".into(),
+                    };
+                    let line_before = std::mem::replace(&mut lines[line], changed.to_string());
+                    if !is_refused(&lines) {
+                        missed.insert(format!("{kind}.{key}"));
+                    }
+                    lines[line] = line_before;
+                }
+            }
+        }
+        assert!(done.len() > 80, "{done:?}");
+        assert_eq!(missed, NOT_DECIDED.map(String::from).into());
     }
 }

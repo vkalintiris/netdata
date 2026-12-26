@@ -14,7 +14,7 @@ use std::sync::Arc;
 pub use alert::{Alert, Flags};
 pub use node::{
     Answer, Chart, ChartId, Collection, Event, Handle, Made, Message, Node, Others, Outbox, Part,
-    Reading, Resolved, Status, Unsent,
+    Reading, Reminder, Resolved, Status, Unsent,
 };
 pub use notifications::Pass;
 pub use rules::{Rules, Shared};

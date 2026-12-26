@@ -124,3 +124,4 @@
 {"r":"saved","e":9,"a":0,"status":"CLEAR","when":1700000010,"flags":268435457,"sent":0,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
 {"r":"saved","e":10,"a":1,"status":"CRITICAL","when":1700000010,"flags":268435525,"sent":1700000010,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
 {"r":"saved","e":11,"a":2,"status":"CRITICAL","when":1700000010,"flags":268435525,"sent":1700000010,"exit_code":0,"delay_until":1700000010,"last_repeat":0}
+{"r":"end"}

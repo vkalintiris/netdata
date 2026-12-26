@@ -241,3 +241,4 @@
 {"r":"expression","text":"$gg + ${g}","constants":[["g",123456]],"values":{"this":85,"greenish":5,"gg":2},"source":"123456g + ${g}","printed":"(${gg} + ${g})","v":123458,"log":"[ ${gg} = 2 ] "}
 {"r":"expression","text":"${g} + ${g}","constants":[["g",1e+300]],"values":{"this":85,"greenish":5,"gg":2},"source":"1e+300 + 1e+300","printed":"(${g} + ${g})","v":2.0000000000000001e+300,"log":""}
 {"r":"expression","text":"$g$g","constants":[["g",1]],"values":{"this":85,"greenish":5,"gg":2},"source":"$g$g","printed":"${g$g}","log":"[ undefined variable 'g$g' ] ; failed to evaluate expression with error 105 (undefined variable)"}
+{"r":"end"}

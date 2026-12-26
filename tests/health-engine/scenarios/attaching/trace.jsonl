@@ -602,3 +602,4 @@
 {"r":"saved","e":111,"a":14,"status":"WARNING","when":1700000050,"flags":268435525,"sent":1700000050,"exit_code":0,"delay_until":1700000050,"last_repeat":0}
 {"r":"saved","e":112,"a":7,"status":"UNDEFINED","when":1700000050,"flags":268435457,"sent":0,"exit_code":0,"delay_until":1700000050,"last_repeat":0}
 {"r":"saved","e":113,"a":16,"status":"WARNING","when":1700000050,"flags":268435525,"sent":1700000050,"exit_code":0,"delay_until":1700000050,"last_repeat":0}
+{"r":"end"}

@@ -92,6 +92,7 @@ static struct {
     int64_t second;
 
     struct json_object *promql;     // the last such step, or NULL
+    struct json_object *free_when_told; // the same
 
     size_t charts;
     struct trace_chart *chart;
@@ -454,7 +455,7 @@ void health_trace_rejected(RRD_ALERT_PROTOTYPE *ap, const char *reason) {
     out_end();
 }
 
-static void write_settings(void) {
+static void write_settings(bool restart) {
     BUFFER *silencers = buffer_create(0, NULL);
     health_silencers2json(silencers);
     struct json_object *json = json_tokener_parse(buffer_tostring(silencers));
@@ -468,6 +469,8 @@ static void write_settings(void) {
     out_text("exec", string2str(health_globals.config.default_exec));
     out_text("recipient", string2str(health_globals.config.default_recipient));
     out_int("use_summary", health_globals.config.use_summary_for_notifications);
+    if(restart)
+        out_int("restart", 1); // the log has entries of the run before
     out_key("silencers");
     buffer_strcat(trace.wb, json_object_to_json_string_ext(json, JSON_C_TO_STRING_PLAIN));
     out_end();
@@ -725,6 +728,9 @@ void health_trace_notification(ALARM_ENTRY *ae, const char *outcome) {
     out_end();
 }
 
+static const char *member_text(struct json_object *step, const char *key, const char *fallback);
+static void play_free(struct json_object *step);
+
 void health_trace_message(ALARM_ENTRY *ae, const char *exec, const char *recipient, const char *summary,
                           const struct health_notification *n) {
     out_begin("message");
@@ -741,6 +747,13 @@ void health_trace_message(ALARM_ENTRY *ae, const char *exec, const char *recipie
     out_text("warnings", n->other_warnings);
     out_text("criticals", n->other_criticals);
     out_end();
+
+    if(trace.free_when_told && strcmp(ae_name(ae), member_text(trace.free_when_told, "alert", "")) == 0) {
+        struct json_object *step = trace.free_when_told;
+        trace.free_when_told = NULL;
+        play_free(step);
+        json_object_put(step);
+    }
 }
 
 // The entry of the log with the transition that the readers of an alert are told about, -1 for none.
@@ -1465,6 +1478,10 @@ static void play_step(struct json_object *step) {
     else if(strcmp(what, "free") == 0)
         play_free(step);
 
+    // the chart is deleted while the message of an alert is sent
+    else if(strcmp(what, "free_when_told") == 0)
+        trace.free_when_told = json_object_get(step);
+
     else if(strcmp(what, "switch") == 0)
         play_switch(step);
 
@@ -1723,7 +1740,7 @@ int health_trace_run(void) {
     health_plugin_init();
     // not in the trace, which is the same for both
     fprintf(stderr, "alert engine: %s\n", health_rust_is_used() ? "rust" : "c");
-    write_settings();
+    write_settings(restart);
     write_rules();
     alert_rules_load();
     if(pause)
@@ -1738,6 +1755,9 @@ int health_trace_run(void) {
     if(trace.save && !copy_database(true))
         return 1;
 
+    // without this, a trace that was cut off looks like a shorter one
+    out_begin("end");
+    out_end();
     if(fclose(trace.trace) != 0) {
         fprintf(stderr, "cannot write %s/trace.jsonl\n", trace.directory);
         return 1;

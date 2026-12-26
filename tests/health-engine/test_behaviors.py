@@ -5,6 +5,8 @@ Nobody may depend on all of it, but another engine that runs the same alerts has
 the behavior changes: then change the test together with the documentation in src/health.
 """
 
+import json
+
 import pytest
 
 import scenario
@@ -202,6 +204,20 @@ def test_a_delay_and_a_repeat_send_the_first_message_twice(history):
     assert sent("10s") == ["WARNING", "WARNING"]  # both when the delay ends
 
 
+@pytest.mark.parametrize("deleted, reminded", [(None, "ab"), ("test.b", "a")])
+def test_no_reminder_of_an_alert_that_is_deleted_meanwhile(play, deleted, reminded):
+    """Its chart goes while the script of the reminder before it runs."""
+    rule = ("calc: $value", "every: 5s", "repeat: warning 30s", "warn: $this > 80")
+    steps = [chart(), chart("test.b"), {"do": "run", "n": 10, "set": {id: {"value": 90} for id in ("test.a", "test.b")}},
+             *([{"do": "free_when_told", "alert": "a", "chart": deleted}] if deleted else []), run(30, 90)]
+    # the replay plays a pass as a whole
+    trace = play([{"do": "start", "at": START}, *steps], {"a.conf": alert("a", *rule) + alert("b", *rule, on="test.b")}, replay=False)
+    names = {r["a"]: r["name"] for r in scenario.records(trace, "entry") if "name" in r}
+    entries = {r["e"]: names[r["a"]] for r in scenario.records(trace, "entry")}
+    late = [entries[r["e"]] for r in list(scenario.records(trace, "message"))[2:]]
+    assert "".join(late) == reminded
+
+
 def test_a_repeating_alert_goes_on_after_its_chart_is_gone(history):
     h = history(alert("gone", "calc: $value", "every: 5s", "repeat: warning 30s", "warn: $this > 80") +
                 alert("alive", "calc: $value", "every: 5s", "warn: $this > 80", on="test.b"),
@@ -270,3 +286,34 @@ def test_a_restart_drops_a_message_that_waits(history):
     assert "a" not in h.sent
     h = history(rule, run(200, 0), start={"at": START + 60, "restart": True})
     assert h.outcomes["a"] == [("CLEAR", "clear, and nothing sent before")]
+
+
+def test_a_delay_that_ends_at_the_moment_of_a_change(history):
+    """The multiplier still counts: only after the delay it starts again."""
+    h = history(alert("a", "calc: $value", "every: 1s", "delay: up 5s down 5s multiplier 2 max 1m", "warn: $this > 80", "crit: $this > 95"),
+                run(15, 0), run(5, 90), run(30, 100))
+    assert h.delays["a"]["CLEAR", "WARNING"] == 5 and h.delays["a"]["WARNING", "CRITICAL"] == 10
+
+
+def test_a_lookup_that_begins_one_sample_after_the_last_one(history):
+    h = history(alert("a", "lookup: average -10s unaligned of value", "every: 1s", "warn: $this > 80"), run(40, 90), run(25))
+    assert h.statuses["a"][0] == "WARNING"
+
+
+@pytest.mark.parametrize("length", (4094, 4095, 4096))
+def test_a_line_as_long_as_the_buffer(play, length):
+    """What comes after the longest line is not joined to it, in all builds: some versions of fgets() do that."""
+    long = "alarm: a\non: test.a\nevery: 1s\nwarn: 1\ninfo: " + "x" * (length - 8) + "\\\\\n"
+    trace = play([{"do": "start"}], {"a.conf": long + alert("b", "calc: $value", "every: 1s", "warn: $this > 5")})
+    rules = [json.loads(r["text"])["name"] for r in scenario.records(trace, "config")]
+    assert rules == (["a"] if length == 4094 else ["a", "b"])
+
+
+@pytest.mark.parametrize("length, seen", [(10, 2), (1018, 1)])
+def test_two_charts_and_a_name_that_is_too_long(play, length, seen):
+    """The Agent cuts the key of an alert, so the second one is not made. The replay has no such keys."""
+    steps = [{"do": "start"}, chart("test.a"), chart("test.b"),
+             {"do": "run", "n": 10, "set": {"test.a": {"value": 1}, "test.b": {"value": 10}}}]
+    rule = alert("x" * length, "calc: $value", "every: 1s", "warn: $this > 5", on="test.context", kind="template")
+    trace = play(steps, {"a.conf": rule}, replay=length == 10)
+    assert len({r["chart"] for r in scenario.records(trace, "entry") if "chart" in r}) == seen

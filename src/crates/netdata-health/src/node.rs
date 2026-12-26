@@ -6,7 +6,7 @@ use std::ptr;
 
 use netdata_health_engine::engine::{
     Alert, Answer, Chart, ChartId, Collection, Event, Handle, Made, Message, Node, Outbox, Reading,
-    Shared, Status, Unsent,
+    Reminder, Shared, Status, Unsent,
 };
 use netdata_health_engine::pattern::Label;
 #[cfg(feature = "agent-tests")]
@@ -15,6 +15,7 @@ use netdata_health_engine::{
     expression,
 };
 
+use crate::entry::Host;
 use crate::interface as c;
 
 /// The engine knows a chart by its address.
@@ -384,16 +385,23 @@ impl Node for Agent {
 }
 
 /// Where the messages of a pass go.
-pub(crate) struct Letters<'a>(pub(crate) &'a Agent);
+pub(crate) struct Letters<'a> {
+    pub(crate) agent: &'a Agent,
+    pub(crate) host: &'a Host,
+}
 
 impl Outbox for Letters<'_> {
     fn goes_on(&self) -> bool {
-        self.0.goes_on()
+        self.agent.goes_on()
+    }
+
+    fn has(&self, reminder: &Reminder) -> bool {
+        self.host.has(reminder)
     }
 
     fn last_sent(&mut self, _alert: u32, entry: u32) -> Option<Status> {
         // SAFETY: the host is valid.
-        let status = unsafe { c::nd_health_last_sent(self.0.host, entry) };
+        let status = unsafe { c::nd_health_last_sent(self.agent.host, entry) };
         let all = [
             Status::Removed,
             Status::Undefined,
@@ -414,7 +422,7 @@ impl Outbox for Letters<'_> {
             Unsent::Silenced => c"silenced",
         };
         // SAFETY: the host and the text are valid.
-        unsafe { c::nd_health_not_sent(self.0.host, entry, reason.as_ptr()) }
+        unsafe { c::nd_health_not_sent(self.agent.host, entry, reason.as_ptr()) }
     }
 
     fn send(&mut self, message: &Message<'_>) {
@@ -432,6 +440,6 @@ impl Outbox for Letters<'_> {
             criticals: criticals.as_ptr().cast(),
         };
         // SAFETY: the host and the message are valid.
-        unsafe { c::nd_health_send(self.0.host, message.entry, &given) }
+        unsafe { c::nd_health_send(self.agent.host, message.entry, &given) }
     }
 }

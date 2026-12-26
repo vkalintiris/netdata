@@ -1507,3 +1507,4 @@
 {"r":"saved","e":33,"a":2,"status":"WARNING","when":1700000124,"replaced_by":35,"flags":268435463,"sent":1700000124,"exit_code":0,"delay_until":1700000124,"last_repeat":0}
 {"r":"saved","e":34,"a":1,"status":"CLEAR","when":1700000158,"flags":2415919105,"sent":0,"exit_code":0,"delay_until":1700000158,"last_repeat":0}
 {"r":"saved","e":35,"a":2,"status":"CLEAR","when":1700000158,"flags":268435525,"sent":1700000158,"exit_code":0,"delay_until":1700000158,"last_repeat":0}
+{"r":"end"}

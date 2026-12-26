@@ -682,7 +682,8 @@ int health_readfile(const char *filename, void *data __maybe_unused, bool stock_
 
     size_t line = 0, append = 0;
     char *s;
-    while((s = fgets(&buffer[append], (int)(HEALTH_CONF_MAX_LINE - append), fp)) || append) {
+    // Without room for a character, some versions of fgets() give an empty text and others the end of the file.
+    while((s = append < HEALTH_CONF_MAX_LINE - 1 ? fgets(&buffer[append], (int)(HEALTH_CONF_MAX_LINE - append), fp) : NULL) || append) {
         int stop_appending = !s;
         line++;
         s = trim(buffer);

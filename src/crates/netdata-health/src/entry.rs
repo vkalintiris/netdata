@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
-use netdata_health_engine::engine::{Engine, Pass, Rules, Status};
+use netdata_health_engine::engine::{Engine, Pass, Reminder, Rules, Status};
 use netdata_health_engine::expression::Expression;
 use netdata_health_engine::pattern::Pattern;
 use netdata_health_engine::rule::{Delay, Repeat, Rule};
@@ -263,12 +263,20 @@ impl Host {
         let mut outcome = c::Outcome::default();
         if let Some((pass, evaluated)) = evaluated {
             outcome = evaluated;
-            if !pass.notify(&mut Letters(&agent)) {
+            if !pass.notify(&mut Letters {
+                agent: &agent,
+                host: self,
+            }) {
                 lock(&self.0).engine.keep(&pass);
             }
         }
         agent.end_pass();
         outcome
+    }
+
+    /// Whether the alert is still there. As in C, it can go between this answer and the script.
+    pub(crate) fn has(&self, reminder: &Reminder) -> bool {
+        lock(&self.0).engine.has_reminded(reminder)
     }
 
     fn evaluate(&self, now: i64, agent: &mut Agent) -> Option<(Pass, c::Outcome)> {

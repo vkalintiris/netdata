@@ -663,3 +663,4 @@
 {"r":"saved","e":85,"a":18,"status":"CLEAR","when":1700000015,"replaced_by":87,"flags":268435463,"sent":1700000015,"exit_code":0,"delay_until":1700000015,"last_repeat":0}
 {"r":"saved","e":86,"a":13,"status":"WARNING","when":1700000020,"flags":268435525,"sent":1700000020,"exit_code":0,"delay_until":1700000020,"last_repeat":0}
 {"r":"saved","e":87,"a":18,"status":"WARNING","when":1700000020,"flags":268435525,"sent":1700000020,"exit_code":0,"delay_until":1700000020,"last_repeat":0}
+{"r":"end"}

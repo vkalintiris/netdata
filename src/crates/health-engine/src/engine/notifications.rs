@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::node::{Event, Message, Node, Others, Outbox, Status, Unsent};
+use super::node::{Event, Message, Node, Others, Outbox, Reminder, Status, Unsent};
 use super::{Alert, Engine, Flags};
 use crate::expression::Expression;
 
@@ -54,6 +54,8 @@ pub(super) struct Transition {
 /// An event that is due, with what its message needs.
 #[derive(Debug)]
 struct Due {
+    /// None for an event.
+    reminder: Option<Reminder>,
     alert: u32,
     event: Waiting,
     expression: Box<[u8]>,
@@ -209,6 +211,12 @@ impl Engine {
         Some((id, Waiting { entry, ..waiting }))
     }
 
+    /// Whether the alert was not deleted since the pass, while the messages before its own were sent.
+    pub fn has_reminded(&self, reminder: &Reminder) -> bool {
+        let alert = self.alerts.get(reminder.place).and_then(Option::as_ref);
+        alert.is_some_and(|alert| alert.id == reminder.alert)
+    }
+
     /// C looks for the alert among those of collected charts, and takes the expression of the status that it has now.
     fn with_expressions(&self, events: Vec<(u32, Waiting)>, node: &impl Node) -> Vec<Due> {
         let sendable = events
@@ -218,8 +226,7 @@ impl Engine {
         if !places.is_empty() {
             for (place, alert) in self.alerts.iter().enumerate() {
                 if let Some(alert) = alert
-                    && let Some(found @ None) = places.get_mut(&alert.id)
-                    && node.collection(alert.chart).last != 0
+                    && let Some(found) = places.get_mut(&alert.id)
                 {
                     *found = Some(place);
                 }
@@ -228,6 +235,7 @@ impl Engine {
         let with_expression = |(id, event): (u32, Waiting)| {
             let place = places.get(&id).copied().flatten();
             let alert = place.and_then(|place| self.alerts[place].as_ref());
+            let alert = alert.filter(|alert| node.collection(alert.chart).last != 0);
             let (expression, log) = alert.map_or((None, &[][..]), |alert| {
                 if alert.status == Status::Critical {
                     (alert.rule().critical.as_ref(), &alert.critical_log[..])
@@ -236,6 +244,9 @@ impl Engine {
                 }
             });
             Due {
+                reminder: place
+                    .filter(|_| event.order == 0)
+                    .map(|place| Reminder { place, alert: id }),
                 alert: id,
                 event,
                 expression: expression.map_or(&[][..], Expression::source).into(),
@@ -311,6 +322,12 @@ impl Pass {
                     return false;
                 }
                 are_events = event.order != 0;
+            }
+            // Each message can take as long as its script.
+            if let Some(reminder) = &due.reminder
+                && !outbox.has(reminder)
+            {
+                continue;
             }
             if let Some(why) = event.why_not_sent(due.alert, outbox) {
                 outbox.not_sent(event.entry, why);

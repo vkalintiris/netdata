@@ -462,3 +462,4 @@
 {"r":"rule","name":"last","kind":"template","on":"test.context","hash":"52c06d62-808c-48cb-91d5-4faf61c042aa"}
 {"r":"pass","now":1700000000}
 {"r":"sleep","until":1700000010}
+{"r":"end"}

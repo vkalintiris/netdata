@@ -1309,3 +1309,4 @@
 {"r":"saved","e":52,"a":0,"status":"CLEAR","when":1700000645,"flags":268435525,"sent":1700000645,"exit_code":0,"delay_until":1700000645,"last_repeat":0}
 {"r":"saved","e":53,"a":1,"status":"WARNING","when":1700000645,"replaced_by":54,"flags":268435459,"sent":0,"exit_code":0,"delay_until":1700000645,"last_repeat":0}
 {"r":"saved","e":54,"a":1,"status":"CLEAR","when":1700000665,"flags":268435525,"sent":1700000665,"exit_code":0,"delay_until":1700000665,"last_repeat":0}
+{"r":"end"}

@@ -729,3 +729,4 @@
 {"r":"saved","e":39,"a":1,"status":"WARNING","when":1700000175,"replaced_by":41,"flags":268435475,"sent":0,"exit_code":0,"delay_until":1700000175,"last_repeat":0}
 {"r":"saved","e":40,"a":0,"status":"CLEAR","when":1700000185,"flags":268435473,"sent":0,"exit_code":0,"delay_until":1700000185,"last_repeat":0}
 {"r":"saved","e":41,"a":1,"status":"CLEAR","when":1700000185,"flags":268435473,"sent":0,"exit_code":0,"delay_until":1700000185,"last_repeat":0}
+{"r":"end"}

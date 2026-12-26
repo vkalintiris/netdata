@@ -923,3 +923,4 @@
 {"r":"saved","e":5,"a":0,"status":"CRITICAL","when":1700000100,"replaced_by":6,"flags":268435463,"sent":1700000105,"exit_code":0,"delay_until":1700000105,"last_repeat":0}
 {"r":"saved","e":6,"a":0,"status":"WARNING","when":1700000155,"replaced_by":7,"flags":268435458,"sent":0,"exit_code":0,"delay_until":1700000165,"last_repeat":0}
 {"r":"saved","e":7,"a":0,"status":"CLEAR","when":1700000160,"flags":268435525,"sent":1700000175,"exit_code":0,"delay_until":1700000175,"last_repeat":0}
+{"r":"end"}

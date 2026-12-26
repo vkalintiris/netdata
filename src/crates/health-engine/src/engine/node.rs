@@ -115,6 +115,13 @@ pub struct Event<'a> {
     pub repetition: bool,
 }
 
+/// The repeated message of an alert that is still raised.
+#[derive(Debug)]
+pub struct Reminder {
+    pub(super) place: usize,
+    pub(super) alert: u32,
+}
+
 /// Why no message is sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unsent {
@@ -231,6 +238,9 @@ pub trait Node {
 pub trait Outbox {
     /// `false` once nothing may be sent any more, as [`Node::goes_on`].
     fn goes_on(&self) -> bool;
+
+    /// `false` for an alert that was deleted while the messages before this one were sent. See [`super::Engine::has_reminded`].
+    fn has(&self, reminder: &Reminder) -> bool;
 
     /// The status in the last message that was sent for the alert, before this entry.
     fn last_sent(&mut self, alert: u32, entry: u32) -> Option<Status>;
