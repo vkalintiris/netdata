@@ -22,13 +22,6 @@ pub struct Query {
     compiled: Arc<CompiledQuery>,
 }
 
-/// Two queries are the same when they are written in the same way.
-impl PartialEq for Query {
-    fn eq(&self, other: &Self) -> bool {
-        self.text == other.text
-    }
-}
-
 /// The labels that tell the dimensions of a chart from each other.
 pub const DIMENSION: [&str; 2] = ["netdata_dimension_id", "netdata_dimension_name"];
 

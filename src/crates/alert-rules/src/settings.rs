@@ -2,7 +2,7 @@
 //! When an alert is raised and when it ends: what a rule says, and what the user changed for some of its alerts.
 use crate::query::{Labels, Query};
 use serde::{Deserialize, Serialize};
-use std::borrow::Cow;
+use std::{borrow::Cow, fmt};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub enum Level {
@@ -25,7 +25,7 @@ impl Level {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Comparison {
     Above,
     AtLeast,
@@ -40,6 +40,11 @@ impl Comparison {
         ("below", Self::Below),
         ("at_most", Self::AtMost),
     ];
+
+    fn name(self) -> &'static str {
+        let named = Self::NAMES.iter().find(|named| named.1 == self);
+        named.expect("each comparison has a name").0
+    }
 
     fn upward(self) -> bool {
         matches!(self, Self::Above | Self::AtLeast)
@@ -56,7 +61,7 @@ impl Comparison {
 }
 
 /// When one level is raised, and when it ends.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Limit {
     pub comparison: Comparison,
     pub limit: f64,
@@ -97,6 +102,20 @@ impl Limit {
     }
 }
 
+/// As in a file. The state of an alert has this text, to see whether the level is another one now.
+impl fmt::Display for Limit {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(out, "{}: {}", self.comparison.name(), self.limit)?;
+        if let Some(clear) = self.clear {
+            write!(out, ", clear: {clear}")?;
+        }
+        if let Some(when) = &self.when {
+            write!(out, ", when: {}", when.text)?;
+        }
+        Ok(())
+    }
+}
+
 /// What missing data does to an alert with levels.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum NoData {
@@ -110,7 +129,7 @@ pub enum NoData {
 }
 
 /// What can differ between the alerts of one rule.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Settings {
     pub enabled: bool,
     /// In the order of [`RAISED`].
@@ -156,8 +175,18 @@ impl Settings {
 }
 
 impl Override {
+    /// As in Prometheus, a label without a text is one that is not there.
     fn is_for(&self, alert: &str, labels: &Labels) -> bool {
-        self.alert == alert && self.labels.iter().all(|wanted| labels.contains(wanted))
+        let has = |wanted: &(String, String)| match wanted.1.is_empty() {
+            true => labels.iter().all(|label| label.0 != wanted.0),
+            false => labels.contains(wanted),
+        };
+        self.alert == alert && self.labels.iter().all(has)
+    }
+
+    /// Whether this one is for all alerts that the other is for.
+    pub fn covers(&self, other: &Self) -> bool {
+        self.alert == other.alert && self.labels.iter().all(|label| other.labels.contains(label))
     }
 
     pub fn apply(&self, settings: &Settings) -> Result<Settings, String> {
@@ -197,10 +226,12 @@ fn change_limit(limit: Option<&Limit>, change: &LimitChange) -> Result<Limit, St
                 .into(),
         );
     };
+    // The clear value of a limit in the other direction says nothing about this one.
+    let same_side = limit.filter(|limit| limit.comparison.upward() == comparison.upward());
     Ok(Limit {
         comparison,
         limit: value,
-        clear: change.clear.or(limit.and_then(|limit| limit.clear)),
+        clear: change.clear.or(same_side.and_then(|limit| limit.clear)),
         when: change
             .when
             .clone()

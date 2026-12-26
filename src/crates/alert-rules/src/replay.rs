@@ -46,8 +46,10 @@ pub enum Step {
     },
     /// Forgets everything.
     New,
-    /// Saves the state as text and starts again from it.
-    Restart,
+    /// Saves the state as text and starts again from it. With `at`, the Agent was off until then.
+    Restart {
+        at: Option<i64>,
+    },
     Run {
         at: i64,
     },
@@ -183,10 +185,14 @@ impl Replay {
                 *self = Self::default();
                 json!({})
             }
-            Step::Restart => {
+            Step::Restart { at } => {
                 let saved = self.engine.as_ref().map(Engine::save).unwrap_or_default();
                 let text = serde_json::to_string(&saved).expect("a state is JSON");
-                self.load(serde_json::from_str(&text).expect("a saved state"))
+                let answer = self.load(serde_json::from_str(&text).expect("a saved state"));
+                if let (Some(engine), Some(at)) = (&mut self.engine, at) {
+                    engine.after_outage(at);
+                }
+                answer
             }
             Step::Run { at } => {
                 // Files with a problem are not loaded, so there can be no rules yet.
@@ -256,6 +262,7 @@ fn message(message: &Message) -> Value {
             Reason::NoData => "no data",
             Reason::RuleChanged => "rule changed",
             Reason::Removed => "removed",
+            Reason::Limit => "limit",
         },
         "notify": message.notify,
     })

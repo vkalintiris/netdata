@@ -228,7 +228,16 @@ impl Reader {
             file.groups.push(group);
         }
         for node in self.list(fields.take("overrides")) {
-            file.overrides.extend(self.change(node));
+            let Some(change) = self.change(node) else {
+                continue;
+            };
+            if file.overrides.iter().any(|before| before.covers(&change)) {
+                self.problem(
+                    node.position,
+                    "this override is never used: one before it is for the same alerts",
+                );
+            }
+            file.overrides.push(change);
         }
         self.rest(fields);
         file
@@ -478,6 +487,12 @@ impl Reader {
         let mut fields = self.fields(node);
         let times = RAISED.map(|level| self.duration(fields.take(level.name())));
         self.rest(fields);
+        if times == [None; 2] {
+            self.problem(
+                node.position,
+                "no_data needs a level with a time such as {critical: 10m}",
+            );
+        }
         Some(NoData::Raise(times))
     }
 
