@@ -2374,6 +2374,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "netdata-alerts"
+version = "0.1.0"
+dependencies = [
+ "c-header",
+ "netdata-agent",
+ "netdata-alert-rules",
+ "netdata-promql",
+ "netdata-promql-engine",
+ "twox-hash",
+]
+
+[[package]]
 name = "netdata-health"
 version = "0.1.0"
 dependencies = [
@@ -2473,6 +2485,7 @@ dependencies = [
 name = "netdata-rust"
 version = "0.1.0"
 dependencies = [
+ "netdata-alerts",
  "netdata-health",
  "netdata-promql",
 ]

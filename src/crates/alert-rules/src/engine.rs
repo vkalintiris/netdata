@@ -31,6 +31,8 @@ pub struct Alert {
     /// With `alertname`.
     pub labels: Labels,
     pub annotations: Labels,
+    /// The one of the value.
+    pub unit: String,
     /// The last one that there was. None before the first.
     #[serde(with = "value_as_text")]
     pub value: Option<f64>,
@@ -119,6 +121,7 @@ pub struct Message {
     pub time_ms: i64,
     pub labels: Labels,
     pub annotations: Labels,
+    pub unit: String,
     pub value: Option<f64>,
     pub from: Level,
     pub to: Level,
@@ -495,6 +498,7 @@ fn ending(alert: &Alert, time_ms: i64, reason: Reason) -> Message {
         time_ms,
         labels: alert.labels.clone(),
         annotations: alert.annotations.clone(),
+        unit: alert.unit.clone(),
         value: alert.value,
         from: alert.told,
         to: Level::Clear,
@@ -656,6 +660,7 @@ impl Running {
             };
             if let Some(subject) = subject {
                 alert.annotations = subject.annotations;
+                alert.unit.clone_from(&rule.unit);
                 alert.value = Some(subject.row.value);
             }
             let mut reason = Reason::Value;
@@ -829,6 +834,7 @@ impl Alert {
             id,
             labels,
             annotations: Labels::new(),
+            unit: String::new(),
             value: None,
             level: Level::Clear,
             no_data_level: Level::Clear,

@@ -4,6 +4,9 @@
 #define NETDATA_HEALTH_TRACE_H
 
 #include "health_internals.h"
+#ifdef ENABLE_HEALTH_RUST
+#include "netdata-alerts.h"
+#endif
 
 // Plays a scenario against the health engine and writes down everything the engine reads and decides:
 //   netdata -c <netdata.conf> -W health-trace=DIR
@@ -39,6 +42,10 @@ void health_trace_last_notified(ALARM_ENTRY *ae, int found, RRDCALC_STATUS statu
 void health_trace_notification(ALARM_ENTRY *ae, const char *outcome);
 void health_trace_message(ALARM_ENTRY *ae, const char *exec, const char *recipient, const char *summary,
                           const struct health_notification *n);
+#ifdef ENABLE_HEALTH_RUST
+void health_trace_rule_problem(const char *text);
+void health_trace_rule_transition(const netdata_alerts_transition_t *t, const char *because);
+#endif
 #else
 #define HEALTH_TRACE(call) do { } while(0)
 #endif

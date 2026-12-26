@@ -19,6 +19,9 @@ builds do not contain the driver. Without `--agent` the tests are skipped.
 - `test_rust.py` compares the Rust engine (`src/crates/health-engine`) with the C engine on random input: expressions,
   alert files, and whole runs of the engine (`random_engine.py`). `--count` sets how many inputs, `--seed` gives others.
 - `test_nodes.py` plays alerts on several nodes.
+- `test_alert_rules.py` plays the rules of `alerts.d`: on which node and chart an alert is, files that change, what ends an
+  alert. With `--alert-replay src/crates/target/debug/alert-replay` (`cargo build -p netdata-alert-rules`) it also gives
+  random rules and data to the engine of these rules alone, which has to decide the same.
 - `test_stock_alerts.py` checks that stock alerts fire and clear on charts as their collectors send them.
 
 ## The Rust engine
@@ -57,7 +60,7 @@ One JSON object per line; lines that start with `#` are comments. The first line
 | `switch` | `alert`, `on`: switches an alert on or off as in the dashboard; a `reload` switches all on |
 | `silence` | `query`: as for `/api/v1/manage/health` |
 | `suspend` | `seconds` that the machine sleeps; a negative number sets the clock back |
-| `file` | `name`, `text`: writes an alert file, for the next `reload` |
+| `file` | `name`, `text`: writes an alert file, for the next `reload`; `in`: its directory, `health.d` by default |
 | `reload` | reads the alert files again |
 | `expression` | `text`; `values`: name to number; `constants`: a list of name and number, put in place of the names first, one after the other, as for `$green`. No alert is involved |
 | `promql` | `queries`; `every` seconds, 1 by default: from now on asks these PromQL queries after the samples of each such second, on the data that the alerts see. Replaces the last such step |
@@ -87,6 +90,8 @@ start at 1,000,000. `node` is left out for the first one.
 | `begin`, `loaded` | the first pass that looks at the host; an entry of the log that a restart begins with |
 | `entry` | a transition, or a repetition |
 | `expression` | the step, and what C made of it: `at`, the place of an error, or the text as printed, the result and the log |
+| `alert_rule` | an alert of `alerts.d` (`a`) has another level: `because` says why when it was not the value |
+| `alert_rule_problem` | what is wrong with a rule, as in the log |
 | `promql` | the time, the number of the query, and the answer as the API gives it |
 | `last_notified`, `notify`, `message` | the status sent before; sent, or why not; what the notification said |
 | `state`, `gone` | the members of an alert that this pass changed, as everybody else reads them, with the number of the last transition; the alert does not exist any more |

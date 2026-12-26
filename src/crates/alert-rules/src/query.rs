@@ -82,6 +82,35 @@ impl Query {
             })
     }
 
+    /// The selectors that the text reads, each as a query of its own, without a range and an offset.
+    pub fn selector_texts(&self) -> Vec<String> {
+        let text = |bytes: &[u8]| {
+            String::from_utf8_lossy(bytes)
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"")
+                .replace('\n', "\\n")
+        };
+        let selectors = self.compiled.selectors().map(|selector| {
+            let matchers: Vec<_> = selector
+                .map(|matcher| {
+                    let operator = match matcher.kind() {
+                        MatchType::Equal => "=",
+                        MatchType::NotEqual => "!=",
+                        MatchType::Regex => "=~",
+                        MatchType::NotRegex => "!~",
+                    };
+                    format!(
+                        "\"{}\"{operator}\"{}\"",
+                        text(matcher.name()),
+                        text(matcher.value())
+                    )
+                })
+                .collect();
+            format!("{{{}}}", matchers.join(","))
+        });
+        selectors.collect()
+    }
+
     /// A single number is a row without labels, as in Prometheus. `control` can end it early, with an error.
     pub fn rows(
         &self,
@@ -115,5 +144,24 @@ impl Query {
                 );
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_selector_is_a_query_of_its_own() {
+        let options = EngineOptions::default();
+        let text = r#"rate(disk_io{mount_point="/a\"b", x!~"c\\d"}[5m] offset 1h) / ignoring(x) system_cpu > 5"#;
+        let query = Query::new(text, options).expect("a correct query");
+        let texts = query.selector_texts();
+        assert_eq!(texts.len(), 2);
+        for text in &texts {
+            let again = Query::new(text, options).expect("a correct query");
+            assert_eq!(&again.selector_texts(), std::slice::from_ref(text));
+        }
+        assert!(texts[0].contains(r#""mount_point"="/a\"b""#), "{texts:?}");
     }
 }

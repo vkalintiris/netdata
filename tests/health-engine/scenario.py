@@ -19,17 +19,20 @@ NETDATA_CONF = """
 """
 
 
-def play(agent, root, steps, alerts, conf="", engine="c"):
+def play(agent, root, steps, alerts, conf="", engine="c", rules=None):
     """Returns the path of the trace. engine: "c" or "rust". steps: the lines of a scenario. alerts: file name -> text of an alert file.
+    rules: the same for the files of alerts.d.
 
     conf is added to the netdata.conf of the run.
     """
-    for name in ("etc", "lib", "cache", "log", "run", "health.d"):
+    for name in ("etc", "lib", "cache", "log", "run", "health.d", "alerts.d"):
         (root / name).mkdir(parents=True, exist_ok=True)
     (root / "etc/netdata.conf").write_text(
         NETDATA_CONF.format(root=root) + conf + ("\n[health]\n    engine = c\n" if engine == "c" else ""))
     for name, text in alerts.items():
         (root / "health.d" / name).write_text(text, errors="surrogateescape")
+    for name, text in (rules or {}).items():
+        (root / "alerts.d" / name).write_text(text)
     with open(root / "scenario.jsonl", "w") as out:
         for step in steps:
             out.write((step if isinstance(step, str) else json.dumps(step)).rstrip("\n") + "\n")

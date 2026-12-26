@@ -132,6 +132,7 @@ static inline size_t workers_chart_context_job_name_max_length(const char *worke
 static struct worker_utilization all_workers_utilization[] = {
     { .name = "PULSE",       .family = "workers pulse",                   .priority = 1000000 },
     { .name = "HEALTH",      .family = "workers health alerts",           .priority = 1000000 },
+    { .name = "ALERTRULES",  .family = "workers alert rules",             .priority = 1000000 },
     { .name = "MLTRAIN",     .family = "workers ML training",             .priority = 1000000 },
     { .name = "MLDETECT",    .family = "workers ML detection",            .priority = 1000000 },
     { .name = "STREAM",      .family = "workers streaming",               .priority = 1000000 },

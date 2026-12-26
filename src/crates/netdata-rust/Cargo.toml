@@ -14,6 +14,7 @@ workspace = true
 agent-tests = ["netdata-health/agent-tests", "netdata-promql/agent-tests"]
 
 [dependencies]
+netdata-alerts = { workspace = true }
 netdata-health = { workspace = true }
 netdata-promql = { workspace = true }
 

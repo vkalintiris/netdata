@@ -6,9 +6,11 @@ on:
   pull_request:
     paths:
       - '.github/workflows/health-engine.yml'
+      - 'src/crates/alert-rules/**'
       - 'src/crates/c-header/**'
       - 'src/crates/health-engine/**'
       - 'src/crates/netdata-agent/**'
+      - 'src/crates/netdata-alerts/**'
       - 'src/crates/netdata-health/**'
       - 'src/crates/netdata-rust/**'
       - 'src/crates/Cargo.toml'
@@ -26,9 +28,11 @@ on:
       - master
     paths:
       - '.github/workflows/health-engine.yml'
+      - 'src/crates/alert-rules/**'
       - 'src/crates/c-header/**'
       - 'src/crates/health-engine/**'
       - 'src/crates/netdata-agent/**'
+      - 'src/crates/netdata-alerts/**'
       - 'src/crates/netdata-health/**'
       - 'src/crates/netdata-rust/**'
       - 'src/crates/Cargo.toml'
@@ -89,13 +93,16 @@ jobs:
             -DENABLE_DBENGINE=On -DENABLE_PROMQL=On -DENABLE_UNITTESTS=On
       - name: Build the Agent
         run: cmake --build build --target netdata
-      - name: Build the program that replays a trace
+      - name: Build the programs that replay a run
         working-directory: src/crates
-        run: cargo build --locked -p netdata-health-engine --features fixtures
+        run: |
+          cargo build --locked -p netdata-health-engine --features fixtures
+          cargo build --locked -p netdata-alert-rules
       - name: Play the scenarios
         run: |
           python3 -m pytest tests/health-engine -n auto --agent build/netdata \
-            --health-check src/crates/target/debug/health-check --junitxml="${RUNNER_TEMP}/health-engine.xml"
+            --health-check src/crates/target/debug/health-check \
+            --alert-replay src/crates/target/debug/alert-replay --junitxml="${RUNNER_TEMP}/health-engine.xml"
       - name: Fail on skipped tests
         run: |
           python3 - "${RUNNER_TEMP}/health-engine.xml" <<'EOP'

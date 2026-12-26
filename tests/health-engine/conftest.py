@@ -15,6 +15,8 @@ def pytest_addoption(parser):
     parser.addoption("--health-check", default=os.environ.get("HEALTH_CHECK"),
                      help="the helper program of src/crates/health-engine, built with the feature 'fixtures'. "
                           "All tests then compare the Rust engine with the C engine")
+    parser.addoption("--alert-replay", default=os.environ.get("ALERT_REPLAY"),
+                     help="the helper program of src/crates/alert-rules, to compare the rules of alerts.d with")
     parser.addoption("--count", type=int, default=20000, help="how many random inputs C and Rust are compared on")
     parser.addoption("--seed", type=int, default=1, help="another number gives other random inputs")
     parser.addoption("--update", action="store_true", help="store the traces of this run as the expected ones")

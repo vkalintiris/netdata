@@ -195,6 +195,8 @@ void health_plugin_destroy(void) {
 
     spinlock_lock(&health_globals.initialization.spinlock);
 
+    alert_rules_forget();
+
     // Clean up health prototypes dictionary
     if(health_globals.prototypes.dict) {
         dictionary_destroy(health_globals.prototypes.dict);
@@ -227,4 +229,5 @@ void health_plugin_destroy(void) {
 void health_plugin_reload(void) {
     health_reload_prototypes();
     health_apply_prototypes_to_all_hosts();
+    alert_rules_load();
 }

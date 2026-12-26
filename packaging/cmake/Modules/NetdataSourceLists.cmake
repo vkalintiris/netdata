@@ -329,6 +329,7 @@ set(HEALTH_PLUGIN_FILES
         src/health/health-trace.c
         src/health/health-trace.h
         src/health/health-rust.h
+        src/health/alert-rules.h
         src/health/health_json.c
         src/health/health_log.c
         src/health/health_prototypes.c

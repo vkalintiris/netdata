@@ -23,4 +23,8 @@ of the notification script.
   a header.
 - `health-engine` MUST NOT know C or the Agent. What it needs from a node is in its trait `Node`.
 
+The rules of `alerts.d` are another kind of alert, with the language and the meaning of the rules of Prometheus:
+[alert-rules](../crates/alert-rules) is their engine, [netdata-alerts](../crates/netdata-alerts) joins it with the Agent, and
+`alert-rules.c` is its C side. Only builds with Rust have them. An alert of one kind MUST NOT have the name of one of the other.
+
 For the text of alerts, use the skill [health-alert-authoring](../../.agents/skills/health-alert-authoring/SKILL.md).

@@ -51,9 +51,9 @@ if(ENABLE_PROMQL)
     list(APPEND RRD_PLUGIN_FILES ${_nd_agent_crate_files})
     unset(_nd_agent_crate_files)
 
-    # The same for the crate netdata-health.
-    set_source_files_properties(src/health/health-rust.c PROPERTIES COMPILE_OPTIONS "-Werror=missing-prototypes")
-    list(APPEND HEALTH_PLUGIN_FILES src/health/health-rust.c)
+    # The same for the crates netdata-health and netdata-alerts.
+    set_source_files_properties(src/health/health-rust.c src/health/alert-rules.c PROPERTIES COMPILE_OPTIONS "-Werror=missing-prototypes")
+    list(APPEND HEALTH_PLUGIN_FILES src/health/health-rust.c src/health/alert-rules.c)
 
     list(APPEND API_PLUGIN_FILES
         src/web/api/promql/body.h
@@ -263,6 +263,7 @@ if(ENABLE_PROMQL)
     set(_nd_rust_include "${CMAKE_BINARY_DIR}/rust-headers")
     set(_nd_rust_headers
             netdata-agent.h
+            netdata-alerts.h
             netdata-health-engine.h
             netdata-promql.h)
     set(_nd_rust_header_copies "")

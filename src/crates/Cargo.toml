@@ -52,6 +52,7 @@ members = [
 
     # The alert engine, compared with the C one in src/health.
     "health-engine",
+    "netdata-alerts",
     "netdata-health",
 
     # The new alerts: Prometheus rules with levels. An experiment, not in the Agent.
@@ -111,6 +112,8 @@ wal = { path = "wal" }
 # Internal crates: Rust code that is linked into the daemon.
 c-header = { path = "c-header" }
 netdata-agent = { path = "netdata-agent" }
+netdata-alert-rules = { path = "alert-rules" }
+netdata-alerts = { path = "netdata-alerts" }
 netdata-health = { path = "netdata-health" }
 netdata-promql = { path = "netdata-promql" }
 

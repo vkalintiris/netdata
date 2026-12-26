@@ -5,6 +5,7 @@
 
 #include "health.h"
 #include "health-rust.h"
+#include "alert-rules.h"
 #include "../web/api/queries/tg-expression.h"
 
 // The legacy condition/value pair is DERIVED from the written expression,

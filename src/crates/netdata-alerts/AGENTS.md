@@ -1,0 +1,13 @@
+# Rules for the crate `netdata-alerts`
+
+Follow the root [AGENTS.md](../../../AGENTS.md) and [src/crates/AGENTS.md](../AGENTS.md).
+
+This crate runs the alert rules of `alerts.d` in the Agent. They are not the alerts of `health.d`, which
+[netdata-health](../netdata-health) runs.
+
+- What a rule means belongs into [alert-rules](../alert-rules), which MUST NOT know the Agent, a clock or files.
+- `interface.rs` is the border to C; its C side is `src/health/alert-rules.c`. The build makes the C header from it: never
+  write or edit the header.
+- Only `entry.rs` and `interface.rs` need the Agent. Keep the rest testable with `cargo test`.
+- The chart that an alert is shown with is a part of its identity in Netdata Cloud. You MUST NOT change by accident what
+  `place.rs` gives for an alert.

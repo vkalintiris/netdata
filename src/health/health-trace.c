@@ -91,8 +91,8 @@ static struct {
     struct trace_chart *chart;
 
     // ids start from a random number: they are written relative to the first one seen
-    bool has_first_alert, has_first_entry;
-    uint32_t first_alert, first_entry;
+    bool has_first_alert, has_first_entry, has_first_rule_alert;
+    uint32_t first_alert, first_entry, first_rule_alert;
 
     size_t passes;
     size_t nodes;
@@ -212,6 +212,62 @@ static void out_node(size_t node) {
     if(node)
         out_text("node", rrdhost_hostname(trace.node[node].host));
 }
+
+#ifdef ENABLE_HEALTH_RUST
+static void out_bytes(const char *key, netdata_alerts_bytes_t text) {
+    CLEAN_CHAR_P *copy = strndupz(text.len ? (const char *)text.data : "", text.len);
+    out_text(key, copy);
+}
+
+static const char *level_name(netdata_alerts_level_t level) {
+    return level == NETDATA_ALERTS_LEVEL_CRITICAL ? "critical" : level == NETDATA_ALERTS_LEVEL_WARNING ? "warning" : "clear";
+}
+
+void health_trace_rule_problem(const char *text) {
+    // without the directory, which is another one in each run
+    size_t len = strlen(trace.directory);
+    if(strncmp(text, trace.directory, len) == 0 && text[len] == '/')
+        text += len + 1;
+
+    out_begin("alert_rule_problem");
+    out_text("text", text);
+    out_end();
+}
+
+void health_trace_rule_transition(const netdata_alerts_transition_t *t, const char *because) {
+    if(!trace.has_first_rule_alert) {
+        trace.has_first_rule_alert = true;
+        trace.first_rule_alert = t->alert;
+    }
+
+    out_begin("alert_rule");
+    out_int("now", t->time_ms / (int64_t)MSEC_PER_SEC);
+    out_int("a", t->alert - trace.first_rule_alert);
+    out_bytes("name", t->name);
+    // the own node has another GUID in each run
+    char own[UUID_STR_LEN];
+    strncpyz(own, localhost->machine_guid, sizeof(own) - 1);
+    if(t->node.len != strlen(own) || memcmp(t->node.data, own, t->node.len) != 0) {
+        CLEAN_CHAR_P *guid = strndupz((const char *)t->node.data, t->node.len);
+        RRDHOST *host = rrdhost_find_by_guid(guid);
+        out_text("node", host ? rrdhost_hostname(host) : guid);
+    }
+    out_bytes("context", t->context);
+    out_bytes("chart", t->chart);
+    out_bytes("chart_name", t->chart_name);
+    out_text("from", level_name(t->from));
+    out_text("to", level_name(t->to));
+    out_text("because", because);
+    out_double("value", t->value);
+    out_double("old_value", t->old_value);
+    out_int("duration", t->duration_ms / (int64_t)MSEC_PER_SEC);
+    out_bytes("unit", t->unit);
+    out_bytes("summary", t->summary);
+    out_bytes("info", t->info);
+    out_bytes("recipient", t->recipient);
+    out_end();
+}
+#endif
 
 static int64_t chart_number(RRDSET *st) {
     for(size_t i = 0; i < trace.charts; i++)
@@ -1104,7 +1160,8 @@ static void play_silence(struct json_object *step) {
 // changes an alert file; the engine sees it at the next reload
 static void play_file(struct json_object *step) {
     char filename[FILENAME_MAX + 1];
-    snprintfz(filename, FILENAME_MAX, "%s/health.d/%s", trace.directory, member_text(step, "name", ""));
+    snprintfz(filename, FILENAME_MAX, "%s/%s/%s", trace.directory,
+              member_text(step, "in", "health.d"), member_text(step, "name", ""));
 
     const char *text = member_text(step, "text", "");
     FILE *fp = fopen(filename, "w");
@@ -1265,7 +1322,8 @@ static void play_step(struct json_object *step) {
         write_rules();
     }
     else if(strcmp(what, "suspend") == 0)
-        set_clock(trace.realtime_ut + (usec_t)member_int(step, "seconds", 0) * USEC_PER_SEC, trace.monotonic_ut);
+        // each reading moves the test clock on, and this one never goes back
+        set_clock(trace.realtime_ut + (usec_t)member_int(step, "seconds", 0) * USEC_PER_SEC, now_monotonic_usec());
 
     else if(strcmp(what, "silence") == 0)
         play_silence(step);
@@ -1316,6 +1374,9 @@ static void play_second(void) {
 
 #ifdef ENABLE_PROMQL
     ask_promql();
+#endif
+#ifdef ENABLE_HEALTH_RUST
+    alert_rules_tick();
 #endif
 
     trace.second++;
@@ -1380,6 +1441,7 @@ bool health_trace_open(const char *directory) {
     }
 
     set_clock((usec_t)member_int(trace.start, "at", 1700000000) * USEC_PER_SEC, 86400 * USEC_PER_SEC);
+    netdata_start_time = now_realtime_sec();
     default_rrd_history_entries = (int)member_int(trace.start, "history", 3600);
     return true;
 }
@@ -1465,6 +1527,8 @@ int health_trace_run(void) {
     char filename[FILENAME_MAX + 1];
     snprintfz(filename, FILENAME_MAX, "%s/health.d", trace.directory);
     inicfg_set(&netdata_config, CONFIG_SECTION_DIRECTORIES, "health config", filename);
+    snprintfz(filename, FILENAME_MAX, "%s/alerts.d", trace.directory);
+    inicfg_set(&netdata_config, CONFIG_SECTION_DIRECTORIES, "alerts config", filename);
     inicfg_set(&netdata_config, CONFIG_SECTION_HEALTH, "enable stock health configuration", "no");
     inicfg_set(&netdata_config, CONFIG_SECTION_HEALTH, "script to execute on alarm", "/bin/true");
 
@@ -1505,6 +1569,7 @@ int health_trace_run(void) {
     fprintf(stderr, "alert engine: %s\n", health_rust_is_used() ? "rust" : "c");
     write_settings();
     write_rules();
+    alert_rules_load();
 
     health_main(NULL);
 
