@@ -120,8 +120,8 @@ def demangled(names):
     return done.stdout.splitlines()
 
 
-# Public functions whose first user is another crate that is not there yet: the one that evaluates alert rules.
-AWAITED = {"<netdata_promql::agent::store::Data>::new"}
+# Public functions whose first user is not there yet.
+AWAITED = set()
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="the flags are those of the linkers on Linux")
