@@ -79,10 +79,7 @@ fn parts(mut word: &[u8]) -> Vec<Part> {
     while parts.len() < MOST_PARTS {
         let stars = word.iter().take_while(|c| **c == b'*').count();
         let next = word[stars..].iter().position(|c| *c == b'*');
-        let end = match next {
-            Some(next) if stars + next + 1 < word.len() => stars + next,
-            _ => word.len(),
-        };
+        let end = next.map_or(word.len(), |next| stars + next);
         let has_more = end < word.len();
         let text = &word[..if has_more { end + 1 } else { end }];
 

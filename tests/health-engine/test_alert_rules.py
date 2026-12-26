@@ -56,7 +56,7 @@ def rules(request, tmp_path):
     def go(steps, text=USAGE, alerts=None, start={}, root=None, pause=0):
         """Without `root`, the Agent knows nothing of the story before."""
         root = root or tmp_path / f"story{next(stories)}"
-        return scenario.play(Path(agent).resolve(), root, [{"do": "start", **start}, *steps], alerts or {}, engine="rust",
+        return scenario.play(Path(agent).resolve(), root, [{"do": "start", **start}, *steps], alerts or {},
                              conf=f"\n[health]\n    postpone alarms during hibernation for = {pause}\n", rules={"a.yaml": text})
 
     return go

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The Rust engine (src/crates/health-engine) gives the same answers as the C engine on generated input.
 
-The driver runs the C code and records input and answer; `health-check` of the crate runs the Rust code on the same input.
+The driver of the --reference runs the C code and records input and answer; `health-check` of the crate runs the Rust code on the same input.
 """
 
 import random
@@ -170,23 +170,23 @@ def alert_file(draw):
     return "\n".join(lines) + draw.choice(["\n", "\n", "", "\\", "\n\\", "\\\n"])
 
 
-def test_expressions(play, health_check, pytestconfig):
+def test_expressions(play_on_reference, health_check, pytestconfig):
     draw = random.Random(pytestconfig.getoption("--seed"))
     count = pytestconfig.getoption("--count")
-    trace = play([{"do": "start"}, *(expression(draw) for _ in range(count))], {"none.conf": "# no alerts\n"})
+    trace = play_on_reference([{"do": "start"}, *(expression(draw) for _ in range(count))], {"none.conf": "# no alerts\n"})
     assert scenario.compare(health_check, trace) >= count
 
 
-def test_stock_files(play, health_check):
+def test_stock_files(play_on_reference, health_check):
     names = [path.name for path in scenario.STOCK_ALERTS.glob("*.conf")]
-    trace = play([{"do": "start"}], scenario.stock(*names))
+    trace = play_on_reference([{"do": "start"}], scenario.stock(*names))
     assert scenario.compare(health_check, trace) > 500
 
 
-def test_random_files(play, health_check, pytestconfig):
+def test_random_files(play_on_reference, health_check, pytestconfig):
     draw = random.Random(pytestconfig.getoption("--seed"))
     count = pytestconfig.getoption("--count") // 100
-    trace = play([{"do": "start"}], {f"{n}.conf": alert_file(draw) for n in range(count)})
+    trace = play_on_reference([{"do": "start"}], {f"{n}.conf": alert_file(draw) for n in range(count)})
     assert scenario.compare(health_check, trace) > count
 
 
@@ -199,6 +199,19 @@ def test_random_engines(play, health_check, pytestconfig, part):
         runs, alerts, conf = random_engine.scenario(random.Random(name))
         for steps in runs:
             try:
-                play(steps, alerts, conf)
+                play(steps, alerts, conf, place=str(number))
             except (AssertionError, RuntimeError) as error:
                 pytest.fail(f"scenario '{name}': {error}")
+
+
+STORED = random_engine.stored()
+
+
+@pytest.mark.parametrize("part", range(8))
+def test_random_engines_as_stored(play, part):
+    """The same runs without a reference: random_engine.py has stored what they gave with the C engine."""
+    for name in list(STORED)[part::8]:
+        runs, alerts, conf = random_engine.scenario(random.Random(name))
+        for steps, digest in zip(runs, STORED[name], strict=True):
+            if random_engine.digest(play(steps, alerts, conf, place=name)) != digest:
+                pytest.fail(f"scenario '{name}' is not as with the C engine; compare it with a --reference")

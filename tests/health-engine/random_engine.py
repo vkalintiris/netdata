@@ -3,8 +3,22 @@
 
 The rules use each other, all sources of values, delays, repeats, labels. In between, labels, names and variables change,
 charts come and go, alerts are silenced or switched off, files are read again, the machine sleeps, the node disconnects,
-and the Agent starts again.
+the Agent starts again, and the API is asked what names stand for.
+
+random_engine.txt has the digests of the traces that the C engine gave in many such runs. To store them again, after a change of the
+steps here, of the trace, or of what alerts shall do: python3 random_engine.py AGENT [ENGINE]
 """
+
+import concurrent.futures
+import hashlib
+import random
+import sys
+import tempfile
+from pathlib import Path
+
+import scenario as player
+
+DIGESTS = Path(__file__).with_name("random_engine.txt")
 
 CONTEXTS = ["test.disk", "test.net", "test.dotted.name", "test.a"]
 CHARTS = ["test.a", "test.b", "test.c", "test.d", "test.e", "test.dotted.name"]
@@ -47,6 +61,12 @@ def variable(draw):
     if kind > 0.9:
         name += draw.choice(["_raw", "_last_collected_t"])
     return f"${{{name}}}"
+
+
+def ask(draw, charts):
+    """Asks the API what a name stands for."""
+    name = variable(draw).strip("${}")
+    return {"do": "get", "path": "/api/v1/variable", "query": f"chart={draw.choice(charts)}&variable={name}"}
 
 
 def expression(draw):
@@ -193,6 +213,8 @@ class Run:
         steps = [start, *(self.chart() for _ in range(self.draw.randint(1, 5))), self.run()]
         for _ in range(self.draw.randint(5, 25)):
             steps += self.run(), *(self.other() if self.draw.random() < 0.5 else [])
+            if self.present and self.draw.random() < 0.3:
+                steps += (ask(self.draw, self.present) for _ in range(5))
         return steps
 
 
@@ -222,3 +244,27 @@ def scenario(draw):
         runs[0][0] = {**start, "save": True}
         runs.append(Run(draw, charts).steps({**start, "at": 1_700_000_000 + draw.choice([2000, 100_000]), "restart": True}))
     return runs, {"a.conf": alert_file(draw), "b.conf": alert_file(draw)}, conf
+
+
+def digest(trace):
+    return hashlib.sha256(trace.read_bytes()).hexdigest()[:16]
+
+
+def stored():
+    """The name of each stored scenario, with the digests of its runs."""
+    return {f"{seed} {number}": digests for seed, number, *digests in map(str.split, DIGESTS.read_text().splitlines())}
+
+
+def store(agent, engine="c", count=400):
+    def line(name):
+        runs, alerts, conf = scenario(random.Random(name))
+        with tempfile.TemporaryDirectory() as root:
+            digests = [digest(player.play(Path(agent).resolve(), Path(root), steps, alerts, conf, engine)) for steps in runs]
+        return " ".join([name, *digests]) + "\n"
+
+    with concurrent.futures.ThreadPoolExecutor(6) as pool:
+        DIGESTS.write_text("".join(pool.map(line, (f"stored {number}" for number in range(count)))))
+
+
+if __name__ == "__main__":
+    store(*sys.argv[1:])

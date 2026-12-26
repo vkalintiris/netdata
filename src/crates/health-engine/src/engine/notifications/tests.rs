@@ -17,6 +17,8 @@ struct Fake {
     /// The time of the oldest sample.
     first: i64,
     values: Vec<f64>,
+    /// A chart that has no samples yet since the node came back.
+    is_new: Option<ChartId>,
     /// How often it still goes on.
     left: Cell<usize>,
     made: u32,
@@ -59,10 +61,14 @@ impl Node for Fake {
         0
     }
 
-    fn collection(&self, _: ChartId) -> Collection {
+    fn collection(&self, chart: ChartId) -> Collection {
         Collection {
             every: 1,
-            last: self.now,
+            last: if self.is_new == Some(chart) {
+                0
+            } else {
+                self.now
+            },
             samples: 100,
             obsolete: false,
             labels_version: 0,
@@ -247,15 +253,15 @@ fn messages_that_were_not_decided_are_kept() {
 
 /// A pass with reminders of the first two alerts and the event of the third.
 fn reminders() -> (Engine, Fake, Pass) {
-    let (mut engine, mut node) = engine(3, 10);
+    let (mut engine, mut node) = engine(6, 10);
     pass(&mut engine, &mut node).expect("a pass");
-    node.values = vec![9.0, 9.0, 0.0];
+    node.values = vec![9.0, 9.0, 0.0, 0.0, 0.0, 0.0];
     pass(&mut engine, &mut node).expect("a pass");
     for _ in 0..9 {
         let quiet = pass(&mut engine, &mut node).expect("a pass");
         assert!(quiet.due.is_empty());
     }
-    node.values = vec![9.0; 3];
+    node.values[2] = 9.0;
     let last = pass(&mut engine, &mut node).expect("a pass");
     (engine, node, last)
 }
@@ -305,9 +311,11 @@ fn the_engine_knows_which_alerts_are_gone() {
     assert_eq!(has(&engine), [true, true]);
     engine.detach_chart(ChartId(0), &mut node);
     assert_eq!(has(&engine), [false, true]);
-    // Now most places are empty, and the one that is left gets another place.
-    engine.detach_chart(ChartId(2), &mut node);
-    assert_eq!(engine.alerts.len(), 1);
+    // Now most places are empty, and the two that are left get other places.
+    for chart in 2..5 {
+        engine.detach_chart(ChartId(chart), &mut node);
+    }
+    assert_eq!(engine.alerts.len(), 2);
     assert_eq!(has(&engine), [false, true]);
 }
 
@@ -379,4 +387,19 @@ fn an_alert_waits_while_all_samples_are_in_the_future() {
     // From one interval before the first sample on.
     let waits = Status::Uninitialized;
     assert_eq!(statuses, [waits, waits, Clear, Clear]);
+}
+
+#[test]
+fn an_alert_without_new_samples_is_not_among_the_others() {
+    let (mut engine, mut node) = engine(4, 0);
+    pass(&mut engine, &mut node).expect("a pass");
+    node.values = vec![9.0, 9.0, 9.0, 0.0];
+    let raised = pass(&mut engine, &mut node).expect("a pass");
+    assert_eq!(raised.others(0, Status::Warning).count, 3);
+    // The list is only made when there is something to send.
+    node.values = vec![9.0; 4];
+    node.is_new = Some(ChartId(1));
+    let next = pass(&mut engine, &mut node).expect("a pass");
+    assert_eq!(statuses(&engine), [Warning; 4]);
+    assert_eq!(next.others(0, Status::Warning).count, 3);
 }

@@ -262,3 +262,11 @@
 {"do": "expression", "text": "1844674407370955161.5"}
 {"do": "expression", "text": "1844674407370955161e1"}
 {"do": "expression", "text": "184467440737095516.1"}
+{"do": "expression", "text": "$gg + $g", "values": {"this": 85, "greenish": 5, "gg": 2}, "constants": [["g", 123]]}
+{"do": "expression", "text": "$gg + $g", "values": {"this": 85, "greenish": 5, "gg": 2}, "constants": [["g", 1234]]}
+{"do": "expression", "text": "$gg + $g + ${g}", "values": {"this": 85, "greenish": 5, "gg": 2}, "constants": [["g", 5]]}
+{"do": "expression", "text": "5 % 0 > 1 && $this", "values": {"this": 85}}
+{"do": "expression", "text": "5 / 0 > 1 && $this", "values": {"this": 85}}
+{"do": "expression", "text": "1 ? 0 : 3 || 4"}
+{"do": "expression", "text": "0 ? 2 : 0 && 4"}
+{"do": "expression", "text": "1 ? 2 : 3 ? 4 : 5"}

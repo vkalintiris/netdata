@@ -258,4 +258,12 @@
 {"r":"expression","text":"1844674407370955161.5","source":"1844674407370955161.5","printed":"1.844674407370955392e+18","v":1.8446744073709553e+18,"log":""}
 {"r":"expression","text":"1844674407370955161e1","source":"1844674407370955161e1","printed":"1.844674407370955136e+19","v":1.8446744073709552e+19,"log":""}
 {"r":"expression","text":"184467440737095516.1","source":"184467440737095516.1","printed":"184467440737095520","v":1.8446744073709552e+17,"log":""}
+{"r":"expression","text":"$gg + $g","constants":[["g",123]],"values":{"this":85,"greenish":5,"gg":2},"source":"$gg + $g","printed":"(${gg} + ${g})","v":125,"log":"[ ${gg} = 2 ] "}
+{"r":"expression","text":"$gg + $g","constants":[["g",1234]],"values":{"this":85,"greenish":5,"gg":2},"source":"$gg + $g","printed":"(${gg} + ${g})","v":1236,"log":"[ ${gg} = 2 ] "}
+{"r":"expression","text":"$gg + $g + ${g}","constants":[["g",5]],"values":{"this":85,"greenish":5,"gg":2},"source":"5g + 5 + ${g}","printed":"((${gg} + ${g}) + ${g})","v":12,"log":"[ ${gg} = 2 ] "}
+{"r":"expression","text":"5 % 0 > 1 && $this","values":{"this":85},"source":"5 % 0 > 1 && $this","printed":"(((5 % 0) > 1) && ${this})","log":"failed to evaluate expression with error 104 (computed value is infinite)"}
+{"r":"expression","text":"5 / 0 > 1 && $this","values":{"this":85},"source":"5 / 0 > 1 && $this","printed":"(((5 / 0) > 1) && ${this})","log":"[ ${this} = 85 ] ; failed to evaluate expression with error 104 (computed value is infinite)"}
+{"r":"expression","text":"1 ? 0 : 3 || 4","source":"1 ? 0 : 3 || 4","printed":"1 ? 0 : (3 || 4)","v":0,"log":""}
+{"r":"expression","text":"0 ? 2 : 0 && 4","source":"0 ? 2 : 0 && 4","printed":"0 ? 2 : (0 && 4)","v":0,"log":""}
+{"r":"expression","text":"1 ? 2 : 3 ? 4 : 5","source":"1 ? 2 : 3 ? 4 : 5","printed":"1 ? 2 : 3 ? 4 : 5","v":2,"log":""}
 {"r":"end"}

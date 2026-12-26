@@ -120,7 +120,7 @@ jobs:
       - name: Play the scenarios
         run: |
           set -f # the pattern is for pytest
-          python3 -m pytest tests/health-engine ${{ matrix.ignore }} -n auto --agent build/netdata \
+          python3 -m pytest tests/health-engine ${{ matrix.ignore }} -n auto --agent build/netdata --reference build/netdata \
             --health-check src/crates/target/debug/health-check \
             --alert-replay src/crates/target/debug/alert-replay --junitxml="${RUNNER_TEMP}/health-engine.xml"
       - name: Fail on skipped tests

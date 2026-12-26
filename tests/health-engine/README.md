@@ -1,6 +1,6 @@
 # Tests of the health engine
 
-They play scenarios on the engines that run in the Agent and check what they decided. No daemon, no waiting: a test clock
+They play scenarios on the engine that runs in the Agent and check what they decided. No daemon, no waiting: a test clock
 moves the time, so ten minutes of samples take milliseconds.
 
 ```
@@ -18,6 +18,9 @@ builds do not contain the driver. Without `--agent` the tests are skipped.
   `drive.py` makes from the text of the alerts. It takes minutes; run it with `-n 6` of pytest-xdist.
 - `test_rust.py` compares the Rust engine (`src/crates/health-engine`) with the C engine on random input: expressions,
   alert files, and whole runs of the engine (`random_engine.py`). `--count` sets how many inputs, `--seed` gives others.
+  Without a `--reference` it still compares 400 runs with what the C engine gave then: `random_engine.txt` has the digests.
+- `test_reference_readers.py` does the same for everybody else who reads or changes alerts: random runs with requests to the
+  API, edits on the configuration page and messages to Netdata Cloud between their steps.
 - `test_nodes.py` plays alerts on several nodes.
 - `test_alert_rules.py` plays the rules of `alerts.d`: on which node and chart an alert is, files that change, what ends an
   alert. With `--alert-replay src/crates/target/debug/alert-replay` (`cargo build -p netdata-alert-rules`) it also gives
@@ -26,15 +29,16 @@ builds do not contain the driver. Without `--agent` the tests are skipped.
   configuration page of the dashboard and Netdata Cloud, of which `cloud.py` is a model.
 - `test_stock_alerts.py` checks that stock alerts fire and clear on charts as their collectors send them.
 
-## The Rust engine
+## The C engine
 
-Every test plays its scenario twice through the whole Agent: with the Rust engine, and with the C engine, which
-`engine = c` in the section `[health]` of `netdata.conf` selects. Both have to write the same trace, byte for byte. The
-binary needs both engines: the Rust engine is in every build, and only a build with a test clock
-(internal checks) reads the setting. Every other build always uses the Rust engine. A build without `ENABLE_PROMQL` does not
-have the alerts of `alerts.d`: there, leave out `test_alert_rules*.py`.
+The engine is written in Rust, and has to do what the one in C did. With `--reference <netdata>` every test plays its scenario
+a second time, on the C engine of that binary, which `engine = c` in the section `[health]` of `netdata.conf` selects. Both
+have to write the same trace, byte for byte. Only a build with a test clock (internal checks) reads that setting. Some
+mistakes are only noticed this way, so run it after a change of the engine.
 
-With `--health-check src/crates/target/debug/health-check` a test also gives the trace of the C engine to the Rust engine
+A build without `ENABLE_PROMQL` does not have the alerts of `alerts.d`: there, leave out `test_alert_rules*.py`.
+
+With `--health-check src/crates/target/debug/health-check` a test also gives the trace to the Rust engine
 alone, without an Agent, and fails at the first pass where it does something else. That tells which pass went wrong and why. `cargo build -p netdata-health-engine --features fixtures` makes the
 program. `cargo test -p netdata-health-engine` does the same with the stored traces, without an Agent.
 
