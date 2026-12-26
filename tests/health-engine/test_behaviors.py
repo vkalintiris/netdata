@@ -129,6 +129,16 @@ def test_silence_and_disable_share_one_switch(history):
     assert h.statuses == {"a": ["CLEAR"], "b": ["CLEAR"]}
 
 
+def test_what_is_silenced_stays_so_after_a_restart(play, tmp_path):
+    """The Agent keeps it in a file, and reads that at the start."""
+    file = tmp_path / "silencers.json"
+    file.write_text('{"all": false, "type": "SILENCE", "silencers": [{"alarm": "a"}]}')
+    rules = "".join(alert(name, "calc: $value", "every: 5s", "warn: $this > 80") for name in "ab")
+    trace = play([{"do": "start", "at": START}, chart(), run(20, 0), run(20, 90)], {"a.conf": rules},
+                 conf=f"\n[health]\n    silencers file = {file}\n")
+    assert [outcomes[-1] for outcomes in map(History(trace).outcomes.get, "ab")] == [("WARNING", "silenced"), ("WARNING", "sent")]
+
+
 def test_a_change_during_a_delay_drops_the_waiting_message(history):
     h = history(alert("a", "calc: $value", "every: 5s", "delay: up 20s", "warn: $this > 80", "crit: $this > 95"),
                 run(20, 0), run(60, 90), run(10, 100), run(60, 90))
