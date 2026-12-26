@@ -6,7 +6,7 @@ use super::{
     labels::{ChartField, ChartLabels, ChartTexts, HostLabels, Names},
     matching::Matching,
     series::Series,
-    store::Query,
+    store::{Query, Scope},
 };
 use netdata_agent::{
     Agent, Context, Host, HostEntry, Hosts, Instance, InstanceKey, Instances, Metric, Metrics,
@@ -63,23 +63,26 @@ impl Drop for HostState {
     }
 }
 
-/// The hosts of the Agent that can be read, or the one that the request names.
+/// The hosts of a request that can be read.
 pub(super) struct HostWalk<'a> {
     agent: Agent,
     /// The GUID of the only host. Taken when the walk was there.
     only: Option<&'a [u8]>,
-    all: Option<Hosts>,
+    /// All hosts, and which of them to read.
+    all: Option<(Hosts, &'a dyn Fn(&[u8]) -> bool)>,
     known: Rc<KnownHosts>,
 }
 
 impl<'a> HostWalk<'a> {
-    /// An empty `guid` stands for all hosts.
-    pub(super) fn new(agent: Agent, guid: &'a [u8], known: Rc<KnownHosts>) -> Self {
-        let all = guid.is_empty();
+    pub(super) fn new(agent: Agent, scope: Scope<'a>, known: Rc<KnownHosts>) -> Self {
+        let (only, all) = match scope {
+            Scope::One(guid) => (Some(guid), None),
+            Scope::Where(reads) => (None, Some((agent.hosts(), reads))),
+        };
         Self {
             agent,
-            only: (!all).then_some(guid),
-            all: all.then(|| agent.hosts()),
+            only,
+            all,
             known,
         }
     }
@@ -102,7 +105,7 @@ impl<'a> HostWalk<'a> {
             }
             return Ok(None);
         }
-        while let Some(entry) = self.all.as_mut().and_then(Iterator::next) {
+        while let Some(entry) = self.next_entry() {
             if let Some(host) = self.known(entry.guid()) {
                 return Ok(Some(host));
             }
@@ -111,6 +114,11 @@ impl<'a> HostWalk<'a> {
             }
         }
         Ok(None)
+    }
+
+    fn next_entry(&mut self) -> Option<HostEntry> {
+        let (hosts, reads) = self.all.as_mut()?;
+        hosts.find(|entry| reads(entry.guid()))
     }
 
     fn known(&self, guid: &[u8]) -> Option<Rc<HostState>> {
@@ -198,7 +206,7 @@ impl Drop for Chart {
 }
 
 /// The series of one selector. Each `next` goes on from the place where the last one ended.
-pub(crate) struct Selection<'a> {
+pub struct Selection<'a> {
     query: &'a Query<'a>,
     matching: Matching<'a>,
     /// One series of each context is enough, and it needs no other labels than the names.
@@ -246,7 +254,7 @@ impl<'a> Selection<'a> {
             query,
             matching,
             names_only,
-            hosts: HostWalk::new(store.agent, store.host, query.known.hosts.clone()),
+            hosts: HostWalk::new(store.agent, store.scope, query.known.hosts.clone()),
             host: None,
             context: None,
             chart: None,

@@ -5,6 +5,10 @@
 
 #include "database/rrd.h"
 #include "web/server/web_client.h"
+#include "netdata-promql.h"
+
+// The options of the section [promql] of netdata.conf. The first call reads them.
+const netdata_promql_settings_t *promql_settings(void);
 
 int api_v1_promql_query(RRDHOST *host, struct web_client *client, char *query_string);
 int api_v1_promql_query_range(RRDHOST *host, struct web_client *client, char *query_string);

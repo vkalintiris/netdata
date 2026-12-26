@@ -28,7 +28,7 @@ pub(super) fn resolution(plan: &TierPlan, counter: bool) -> Option<Resolution> {
 }
 
 /// A dimension of a chart under one of its two names.
-pub(crate) struct Series<'a> {
+pub struct Series<'a> {
     pub(super) query: &'a Query<'a>,
     pub(super) names: Rc<labels::Names>,
     pub(super) is_alias: bool,
@@ -120,7 +120,7 @@ impl Query<'_> {
     }
 }
 
-pub(crate) struct Cursor<'a> {
+pub struct Cursor<'a> {
     query: &'a Query<'a>,
     samples: netdata_agent::Cursor,
 }

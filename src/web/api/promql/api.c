@@ -6,8 +6,6 @@
 #include "netdata-promql.h"
 #include "daemon/config/netdata-conf-profile.h"
 
-static netdata_promql_settings_t settings;
-
 static int64_t configured_duration_ms(const char *name, time_t fallback) {
     time_t value = inicfg_get_duration_seconds(&netdata_config, "promql", name, fallback);
     if(value <= 0) {
@@ -21,6 +19,8 @@ static bool configured_switch(const char *name) {
     return inicfg_get_boolean(&netdata_config, "promql", name, CONFIG_BOOLEAN_NO);
 }
 
+static netdata_promql_settings_t settings;
+
 static void read_configuration(void) {
     settings = (netdata_promql_settings_t){
         .experimental_functions = configured_switch("experimental functions"),
@@ -32,6 +32,12 @@ static void read_configuration(void) {
         .subquery_step_ms = configured_duration_ms("default subquery step", 60),
         .pin_window_pages = inicfg_get_boolean(&netdata_config, "promql", "pin window pages", netdata_conf_is_parent()),
     };
+}
+
+const netdata_promql_settings_t *promql_settings(void) {
+    static pthread_once_t configured = PTHREAD_ONCE_INIT;
+    pthread_once(&configured, read_configuration);
+    return &settings;
 }
 
 typedef struct {
@@ -67,8 +73,6 @@ static netdata_promql_bytes_t buffer_bytes(BUFFER *buffer) {
 // Returns the HTTP status, also when there is no body.
 static int answer(struct web_client *client, netdata_promql_endpoint_t endpoint, const bool *stop,
                   RESPONSE_BODY *response) {
-    static pthread_once_t configured = PTHREAD_ONCE_INIT;
-    pthread_once(&configured, read_configuration);
     netdata_promql_request_t request = {
         .endpoint = endpoint,
         .method = client->mode == HTTP_REQUEST_MODE_GET ? NETDATA_PROMQL_METHOD_GET :
@@ -76,7 +80,7 @@ static int answer(struct web_client *client, netdata_promql_endpoint_t endpoint,
         .url = buffer_bytes(client->url_as_received),
         .content_type = text_bytes(client->request_content_type),
         .body = client->payload ? buffer_bytes(client->payload) : (netdata_promql_bytes_t){0},
-        .settings = settings,
+        .settings = *promql_settings(),
         .host = client->promql_scoped ? text_bytes(client->promql_host_guid) : (netdata_promql_bytes_t){0},
         .tiers = (uint32_t)nd_profile.storage_tiers,
         .timeout_us = time_left(client),
