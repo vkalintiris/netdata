@@ -21,10 +21,6 @@ static STRING *string_of(netdata_health_bytes_t text) {
     return text.len ? string_strndupz((const char *)text.data, text.len) : NULL;
 }
 
-bool health_rust_is_used(void) {
-    return health_globals.config.rust_engine;
-}
-
 // ----------------------------------------------------------------------------
 // the rules and the silencers of all hosts
 
@@ -83,9 +79,6 @@ static void add_rules_of(struct rule_list *list, RRD_ALERT_PROTOTYPE *ap) {
 static SPINLOCK rules_spinlock = SPINLOCK_INITIALIZER;
 
 void health_rust_rules_changed(void) {
-    if(!health_rust_is_used())
-        return;
-
     spinlock_lock(&rules_spinlock);
 
     struct rule_list list = { 0 };
@@ -103,9 +96,6 @@ void health_rust_rules_changed(void) {
 }
 
 void health_rust_rules_of_changed(STRING *name) {
-    if(!health_rust_is_used())
-        return;
-
     spinlock_lock(&rules_spinlock);
 
     // not the prototype of the caller: a reload may have taken it out meanwhile
@@ -176,9 +166,6 @@ void health_rust_free(RRDHOST *host) {
 }
 
 void health_rust_restore(RRDHOST *host) {
-    if(!health_rust_is_used())
-        return;
-
     // the lock of the engine is not taken under the lock of the log
     struct { uint32_t alert, entry; time_t due; } *left = NULL;
     size_t used = 0, size = 0;
@@ -448,7 +435,6 @@ netdata_health_known_t nd_health_find(RRDHOST *host, RRDSET *chart, RRD_ALERT_PR
 netdata_health_made_t
 nd_health_make(RRDHOST *host, RRDSET *chart, RRD_ALERT_PROTOTYPE *prototype, netdata_health_known_t known) {
     RRDCALC *rc = rrdcalc_make(host, chart, prototype, &(struct rrdcalc_alarm_id_prep){
-        .ready = true,
         .from_log = known.is_from_log,
         .alarm_id = known.alert,
         .next_event_id = known.next_event,
@@ -536,7 +522,7 @@ static ALARM_ENTRY *kept_find(uint32_t entry) {
 netdata_health_recorded_t nd_health_record(RRDHOST *host, RRDCALC *alert, const netdata_health_event_t *event) {
     RRDCALC *rc = alert;
 
-    // as rrdcalc_unlink_from_rrdset()
+    // an alert that goes because the Agent ends is not gone
     if(event->kind == NETDATA_HEALTH_EVENT_KIND_OUTSIDE && event->status == RRDCALC_STATUS_REMOVED && exit_initiated_get())
         return (netdata_health_recorded_t){ 0 };
 

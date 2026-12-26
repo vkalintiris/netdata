@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Attaches rules to the charts of a node, evaluates them when they are due, and decides what to notify, as the C code in
-//! `health_event_loop.c`, `rrdcalc.c` and `health_notifications.c` does.
+//! Attaches rules to the charts of a node, evaluates them when they are due, and decides what to notify.
 
 mod alert;
 mod node;

@@ -60,16 +60,6 @@ typedef struct rrdcalc_runtime_snapshot {
     uint32_t times_repeat;
 } RRDCALC_RUNTIME_SNAPSHOT;
 
-// Tracks this alert's membership in host->rrdcalc_by_name. Three states, not a
-// bool: an alert that has been unlinked must be distinguishable from one that was
-// never linked, otherwise the internal-checks verification cannot tell a
-// legitimate in-flight removal from an alert insert() forgot to index.
-typedef enum __attribute__((packed)) {
-    RRDCALC_NAME_INDEX_NEVER = 0,   // never linked into the index
-    RRDCALC_NAME_INDEX_LINKED,      // currently linked
-    RRDCALC_NAME_INDEX_UNLINKED,    // was linked, then removed
-} RRDCALC_NAME_INDEX_STATE;
-
 struct rrdcalc {
     uint32_t id;                    // the unique id of this alarm
     uint32_t next_event_id;         // the next event id that will be used for this alarm
@@ -116,24 +106,10 @@ struct rrdcalc {
     // ------------------------------------------------------------------------
     // the chart this alarm it is linked to
 
-    uint32_t labels_version;
     struct rrdset *rrdset;
 
     struct rrdcalc *next;
     struct rrdcalc *prev;
-
-    // ------------------------------------------------------------------------
-    // host->rrdcalc_by_name list links
-    // Distinct from next/prev above, which thread the chart's alert list.
-
-    struct rrdcalc *name_next;
-    struct rrdcalc *name_prev;
-    RRDCALC_NAME_INDEX_STATE name_index_state;
-
-    // The rrdcalc_root_index item owning this RRDCALC, captured in the insert
-    // callback. Readers reaching this alert through the name index acquire a
-    // reference on it, which is what keeps the RRDCALC alive for them.
-    const DICTIONARY_ITEM *name_item;
 };
 
 #define rrdcalc_name(rc) string2str((rc)->config.name)
@@ -147,14 +123,8 @@ struct rrdcalc {
 #define rrdcalc_units(rc) string2str((rc)->config.units)
 #define rrdcalc_dimensions(rc) string2str((rc)->config.dimensions)
 
-#define foreach_rrdcalc_in_rrdhost_write(host, rc) \
-    dfe_start_write((host)->rrdcalc_root_index, rc) \
-
 #define foreach_rrdcalc_in_rrdhost_read(host, rc) \
     dfe_start_read((host)->rrdcalc_root_index, rc) \
-
-#define foreach_rrdcalc_in_rrdhost_reentrant(host, rc) \
-    dfe_start_reentrant((host)->rrdcalc_root_index, rc)
 
 #define foreach_rrdcalc_in_rrdhost_done(rc) \
     dfe_done(rc)
@@ -193,34 +163,7 @@ static inline void rrdcalc_rrdset_read_unlock(RRDSET *st) {
     rw_spinlock_read_unlock(&st->alerts.spinlock);
 }
 
-static inline RRDSET_ACQUIRED *rrdcalc_rrdset_acquire_linked(RRDHOST *host, RRDCALC *rc, RRDSET **rrdset) {
-    *rrdset = NULL;
-
-    // not rrdset_find_and_acquire(): health is not a reader, and touching last_accessed
-    // on every pass keeps obsolete charts with alerts from ever being freed
-    RRDSET_ACQUIRED *rsa = rrdset_acquire(host, rrdcalc_chart_name(rc));
-    if(unlikely(!rsa))
-        return NULL;
-
-    RRDSET *st = rrdset_acquired_to_rrdset(rsa);
-    if(unlikely(!st)) {
-        dictionary_acquired_item_release(host->rrdset_root_index, (const DICTIONARY_ITEM *)rsa);
-        return NULL;
-    }
-
-    if(unlikely(!rrdcalc_rrdset_read_lock_if_matches(rc, st))) {
-        rrdset_acquired_release(rsa);
-        return NULL;
-    }
-
-    rrdcalc_rrdset_read_unlock(st);
-    *rrdset = st;
-    return rsa;
-}
-
 #define RRDCALC_HAS_DB_LOOKUP(rc) ((rc)->config.after)
-
-void rrdcalc_update_info_using_rrdset_labels(RRDCALC *rc);
 
 const RRDCALC_ACQUIRED *rrdcalc_from_rrdset_get(RRDSET *st, const char *alert_name);
 void rrdcalc_from_rrdset_release(RRDSET *st, const RRDCALC_ACQUIRED *rca);
@@ -229,56 +172,20 @@ RRDCALC *rrdcalc_acquired_to_rrdcalc(const RRDCALC_ACQUIRED *rca);
 const char *rrdcalc_status2string(RRDCALC_STATUS status);
 
 void rrdcalc_runtime_snapshot_publish(RRDCALC *rc, usec_t global_id, const nd_uuid_t *transition_id);
-void rrdcalc_runtime_snapshot_publish_run_flags(RRDCALC *rc);
-void rrdcalc_runtime_snapshot_publish_repeat_state(RRDCALC *rc);
 void rrdcalc_runtime_snapshot_get(RRDCALC *rc, RRDCALC_RUNTIME_SNAPSHOT *snapshot);
 void rrdcalc_runtime_strings_acquire(RRDCALC *rc, STRING **summary, STRING **info);
 
-static inline int rrdcalc_isrepeating(RRDCALC *rc) {
-    if (unlikely(rc->config.warn_repeat_every > 0 || rc->config.crit_repeat_every > 0)) {
-        return 1;
-    }
-    return 0;
-}
-
-void rrdcalc_unlink_and_delete_all_rrdset_alerts(RRDSET *st);
 void rrdcalc_delete_all(RRDHOST *host);
 void rrdcalc_delete_all_of_name(RRDHOST *host, STRING *name);
 
 void rrdcalc_rrdhost_index_init(RRDHOST *host);
 void rrdcalc_rrdhost_index_destroy(RRDHOST *host);
 
-// Snapshot the host's alerts whose config.name is `name`, returning how many
-// exist. Each returned entry is an ACQUIRED rrdcalc_root_index item that the
-// caller MUST release with dictionary_acquired_item_release(); use
-// dictionary_acquired_item_value() to reach the RRDCALC.
-//
-// If the count exceeds dst_size nothing is acquired and nothing is written - the
-// caller retries with a larger buffer - so there is never a partial set to
-// release.
-//
-// Alerts being deleted are skipped, so the count can be lower than the number of
-// links in the index.
-//
-// The name-index lock is taken and released inside, deliberately: it must not be
-// held while the caller acquires chart locks (see rrdcalc_name_index_del()).
-size_t rrdcalc_by_name_snapshot(RRDHOST *host, STRING *name, const DICTIONARY_ITEM **dst, size_t dst_size);
-
-#ifdef NETDATA_INTERNAL_CHECKS
-// Verifies that `rc` and the name index agree about `rc`, and fatal()s if they do
-// not. `rc` must be alive for the duration of the call (the caller holds a
-// reference on it).
-void rrdcalc_name_index_verify(RRDHOST *host, RRDCALC *rc);
-#endif
-
-void rrdcalc_unlink_and_delete(RRDHOST *host, RRDCALC *rc, bool having_ll_wrlock);
-
 // The id of a new alert: re-used from the in-memory health log, else from the database, else a new one.
 // The database lookup is the slow part (synchronous SQLite, scanning the host's health_log rows), so it is
 // split out: prepare runs it, commit picks the id. Commit is cheap and must run under the alert index write
 // lock (it allocates ids); prepare may run before that lock is taken.
 struct rrdcalc_alarm_id_prep {
-    bool ready;                 // prepare ran for this insert
     bool from_log;              // alarm_id was copied from the in-memory health log
     uint32_t alarm_id;          // found in the health log or the database; 0 = none
     uint32_t next_event_id;
@@ -290,16 +197,11 @@ bool rrdcalc_caller_owns_host(RRDHOST *host);
 
 struct rrd_alert_prototype;
 
-// For the Rust engine, which decides itself what happens to an alert: these neither fill in its texts nor add anything to the
+// For the engine, which decides itself what happens to an alert: these neither fill in its texts nor add anything to the
 // health log. The caller holds the lock of the engine.
 RRDCALC *rrdcalc_make(RRDHOST *host, RRDSET *st, struct rrd_alert_prototype *ap, const struct rrdcalc_alarm_id_prep *id);
 void rrdcalc_unmake(RRDHOST *host, RRDCALC *rc);
 void rrdcalc_set_texts(RRDCALC *rc, STRING *summary, STRING *info);
-
-#define RRDCALC_VAR_MAX 100
-#define RRDCALC_VAR_FAMILY "${family}"
-#define RRDCALC_VAR_LABEL "${label:"
-#define RRDCALC_VAR_LABEL_LEN (sizeof(RRDCALC_VAR_LABEL)-1)
 
 void rrdcalc_child_disconnected(RRDHOST *host);
 

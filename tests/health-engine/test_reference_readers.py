@@ -94,6 +94,7 @@ def normal(trace, root):
         yield UUID.sub(lambda m: ids.setdefault(m[0], f"id{len(ids)}"), line).replace(str(root), "ROOT")
 
 
+@pytest.mark.reference
 @pytest.mark.parametrize("part", range(8))
 def test_random_readers(pytestconfig, tmp_path, part):
     if not pytestconfig.getoption("--agent") or not pytestconfig.getoption("--reference"):

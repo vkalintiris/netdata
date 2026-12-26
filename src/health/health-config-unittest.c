@@ -1255,62 +1255,6 @@ static int test_prototype_rejects_missing_on(int *passed) {
     return failed;
 }
 
-static int test_prototype_without_on_matches_nothing(int *passed) {
-    struct {
-        bool is_template;
-        const char *on;
-        const char *chart;
-        const char *context;
-        bool expected_match;
-        const char *description;
-    } tests[] = {
-        { true,  NULL, "service.not-services_cpu_utilization", "service.cpu_utilization", false,
-          "template without a context matches nothing" },
-        { false, NULL, "service.not-services_cpu_utilization", "service.cpu_utilization", false,
-          "instance without a chart matches nothing" },
-        { true, "system.cpu", "service.not-services_cpu_utilization", "service.cpu_utilization", false,
-          "system CPU template does not match the reported service chart" },
-        { true, "system.cpu", "system.cpu", "system.cpu", true,
-          "system CPU template still matches the intended chart" },
-        { true, "service.cpu_utilization", "service.not-services_cpu_utilization", "service.cpu_utilization", true,
-          "template of this context matches" },
-        { false, "service.not-services_cpu_utilization", "service.not-services_cpu_utilization", "service.cpu_utilization", true,
-          "instance of this chart matches" },
-    };
-
-    int failed = 0;
-    for(size_t i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
-        // health_prototype_matches_rrdset() only reads these chart fields.
-        RRDSET st = { 0 };
-        st.id = string_strdupz(tests[i].chart);
-        st.name = string_dup(st.id);
-        st.context = string_strdupz(tests[i].context);
-
-        RRD_ALERT_PROTOTYPE ap = { 0 };
-        ap.match.enabled = true;
-        ap.match.is_template = tests[i].is_template;
-        ap.match.on.context = tests[i].on ? string_strdupz(tests[i].on) : NULL;
-
-        bool matched = health_prototype_matches_rrdset(&st, &ap);
-        if(matched != tests[i].expected_match) {
-            fprintf(stderr, "FAILED [%s]: expected=%s actual=%s\n",
-                    tests[i].description,
-                    tests[i].expected_match ? "match" : "no match",
-                    matched ? "match" : "no match");
-            failed++;
-        }
-        else
-            (*passed)++;
-
-        rrd_alert_match_cleanup(&ap.match);
-        string_freez(st.context);
-        string_freez(st.name);
-        string_freez(st.id);
-    }
-
-    return failed;
-}
-
 static int test_dyncfg_rejects_empty_on(int *passed) {
     // string_strdupz("") returns NULL, so an empty 'on' must be refused at the payload boundary
     // instead of silently becoming a rule that matches every chart
@@ -1551,19 +1495,8 @@ static int test_file_invalid_same_name_rule_is_skipped(int *passed) {
             windows = t;
     }
 
-    RRDSET system_cpu = { 0 };
-    system_cpu.id = string_strdupz("system.cpu");
-    system_cpu.name = string_dup(system_cpu.id);
-    system_cpu.context = string_dup(system_cpu.id);
-
-    RRDSET service_cpu = { 0 };
-    service_cpu.id = string_strdupz("service.not-services_cpu_utilization");
-    service_cpu.name = string_dup(service_cpu.id);
-    service_cpu.context = string_strdupz("service.cpu_utilization");
-
     if(!loaded || !cpu || cpu_rules != 2 || !windows ||
-       !health_prototype_matches_rrdset(&system_cpu, windows) ||
-       health_prototype_matches_rrdset(&service_cpu, windows) ||
+       !windows->match.is_template || string_strcmp(windows->match.on.context, "system.cpu") != 0 ||
        !dictionary_get(health_globals.prototypes.dict, "unittest_unrelated")) {
         fprintf(stderr, "FAILED [file invalid same-name rule]: valid Windows rule was not retained and correctly scoped\n");
         failed++;
@@ -1571,12 +1504,6 @@ static int test_file_invalid_same_name_rule_is_skipped(int *passed) {
     else
         (*passed)++;
 
-    string_freez(service_cpu.context);
-    string_freez(service_cpu.name);
-    string_freez(service_cpu.id);
-    string_freez(system_cpu.context);
-    string_freez(system_cpu.name);
-    string_freez(system_cpu.id);
     dictionary_flush(health_globals.prototypes.dict);
     unlink(filename);
     return failed;
@@ -2211,7 +2138,7 @@ static int test_alarms_json_escapes_alert_text(int *passed) {
     localhost->hostname = saved_hostname;
 
 cleanup_chart:
-    rrdcalc_unlink_and_delete_all_rrdset_alerts(st);
+    health_rust_detach_chart(st);
     rrdset_is_obsolete___safe_from_collector_thread(st);
 
 cleanup:
@@ -2342,7 +2269,7 @@ static int test_alarm_id_lookup_does_not_block_alert_walkers(int *passed) {
     else
         (*passed)++;
 
-    rrdcalc_unlink_and_delete_all_rrdset_alerts(st);
+    health_rust_detach_chart(st);
     rrdset_is_obsolete___safe_from_collector_thread(st);
 
     buffer_flush(result);
@@ -2478,7 +2405,6 @@ int health_config_unittest(void) {
     failed += test_prototype_rejects_non_finite_delay_multiplier(&passed);
     failed += test_prototype_rejects_non_positive_update_every(&passed);
     failed += test_prototype_rejects_missing_on(&passed);
-    failed += test_prototype_without_on_matches_nothing(&passed);
     failed += test_dyncfg_rejects_empty_on(&passed);
     failed += test_dyncfg_rejection_keeps_detail_in_response(&passed);
     failed += test_dyncfg_exec_is_agent_local(&passed);

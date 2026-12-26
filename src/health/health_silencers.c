@@ -432,21 +432,6 @@ SILENCE_TYPE health_silencers_check(const char *alert, const char *context, cons
     return st;
 }
 
-static SILENCE_TYPE health_silencers_check_silenced_unsafe(RRDCALC *rc, const char *host) {
-    return silencers_check_unsafe(rc->config.name ? string2str(rc->config.name) : NULL,
-                                  rc->rrdset && rc->rrdset->context ? string2str(rc->rrdset->context) : NULL,
-                                  host,
-                                  rc->chart ? string2str(rc->chart) : NULL);
-}
-
-SILENCE_TYPE health_silencers_check_silenced(RRDCALC *rc, const char *host) {
-    rw_spinlock_read_lock(&silencers_rw_spinlock);
-    SILENCE_TYPE st = health_silencers_check_silenced_unsafe(rc, host);
-    rw_spinlock_read_unlock(&silencers_rw_spinlock);
-
-    return st;
-}
-
 void health_silencers_log_change(RRDHOST *host, RRDCALC *rc, uint32_t old_flags) {
     if(!((old_flags ^ rc->run_flags) & (RRDCALC_FLAG_DISABLED | RRDCALC_FLAG_SILENCED)))
         return;
@@ -459,26 +444,6 @@ void health_silencers_log_change(RRDHOST *host, RRDCALC *rc, uint32_t old_flags)
         (rc->run_flags & RRDCALC_FLAG_DISABLED) ? "true" : "false",
         (old_flags & RRDCALC_FLAG_SILENCED) ? "true" : "false",
         (rc->run_flags & RRDCALC_FLAG_SILENCED) ? "true" : "false");
-}
-
-int health_silencers_update_disabled_silenced(RRDHOST *host, RRDCALC *rc) {
-    uint32_t rrdcalc_flags_old = rc->run_flags;
-    // Clear the flags
-    rc->run_flags &= ~(RRDCALC_FLAG_DISABLED | RRDCALC_FLAG_SILENCED);
-
-    rw_spinlock_read_lock(&silencers_rw_spinlock);
-    SILENCE_TYPE st =
-        silencers->all_alarms ? silencers->stype : health_silencers_check_silenced_unsafe(rc, rrdhost_hostname(host));
-    rw_spinlock_read_unlock(&silencers_rw_spinlock);
-
-    if (st == STYPE_DISABLE_ALARMS) rc->run_flags |= RRDCALC_FLAG_DISABLED;
-    else if (st == STYPE_SILENCE_NOTIFICATIONS) rc->run_flags |= RRDCALC_FLAG_SILENCED;
-
-    health_silencers_log_change(host, rc, rrdcalc_flags_old);
-    if (rc->run_flags & RRDCALC_FLAG_DISABLED)
-        return 1;
-    else
-        return 0;
 }
 
 bool health_silencers_all_alarms_disabled(void) {

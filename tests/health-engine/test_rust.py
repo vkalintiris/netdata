@@ -170,6 +170,7 @@ def alert_file(draw):
     return "\n".join(lines) + draw.choice(["\n", "\n", "", "\\", "\n\\", "\\\n"])
 
 
+@pytest.mark.reference
 def test_expressions(play_on_reference, health_check, pytestconfig):
     draw = random.Random(pytestconfig.getoption("--seed"))
     count = pytestconfig.getoption("--count")
@@ -177,12 +178,14 @@ def test_expressions(play_on_reference, health_check, pytestconfig):
     assert scenario.compare(health_check, trace) >= count
 
 
+@pytest.mark.reference
 def test_stock_files(play_on_reference, health_check):
     names = [path.name for path in scenario.STOCK_ALERTS.glob("*.conf")]
     trace = play_on_reference([{"do": "start"}], scenario.stock(*names))
     assert scenario.compare(health_check, trace) > 500
 
 
+@pytest.mark.reference
 def test_random_files(play_on_reference, health_check, pytestconfig):
     draw = random.Random(pytestconfig.getoption("--seed"))
     count = pytestconfig.getoption("--count") // 100

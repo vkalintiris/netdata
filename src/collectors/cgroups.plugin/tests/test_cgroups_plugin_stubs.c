@@ -29,12 +29,3 @@ void pulse_aral_unregister_statistics(struct aral_statistics *stats) {
 void rrdset_metadata_updated(void *st) {
     (void)st;
 }
-
-// Health helper reached only by rrdlabels pattern-matching paths the parser
-// test does not use.
-void *trim_and_add_key_to_values(void *pa, const char *key, void *input) {
-    (void)pa;
-    (void)key;
-    (void)input;
-    return NULL;
-}

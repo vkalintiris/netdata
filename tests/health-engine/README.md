@@ -32,9 +32,12 @@ builds do not contain the driver. Without `--agent` the tests are skipped.
 ## The C engine
 
 The engine is written in Rust, and has to do what the one in C did. With `--reference <netdata>` every test plays its scenario
-a second time, on the C engine of that binary, which `engine = c` in the section `[health]` of `netdata.conf` selects. Both
-have to write the same trace, byte for byte. Only a build with a test clock (internal checks) reads that setting. Some
-mistakes are only noticed this way, so run it after a change of the engine.
+a second time, on the C engine of that binary, and both have to write the same trace, byte for byte. Some mistakes are only
+noticed this way, so run it after a change of the engine. Tests with the mark `reference` do nothing without it.
+
+The C engine is not in the source any more. A binary that has it is a test build, as above, of commit `3466588264` or of an
+earlier one of the branch that brought the Rust engine, and `engine = c` in the section `[health]` of `netdata.conf` selects it
+there.
 
 A build without `ENABLE_PROMQL` does not have the alerts of `alerts.d`: there, leave out `test_alert_rules*.py`.
 

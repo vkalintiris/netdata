@@ -1,6 +1,6 @@
 ---
-# The alert engine in the Agent. Every scenario of tests/health-engine runs on the engine in C and on the engine in Rust,
-# through the whole Agent and with a clock that the test sets, and both have to write the same trace.
+# The alert engine in the Agent. The scenarios of tests/health-engine run through the whole Agent, with a clock that the test
+# sets. The engine has to decide what the one in C decided, whose answers are stored.
 name: Alert engine
 on:
   pull_request:
@@ -60,7 +60,7 @@ concurrency: # A new push to a pull request cancels its older run; every push to
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   scenarios:
-    name: Scenarios on both alert engines (${{ matrix.build }})
+    name: Scenarios (${{ matrix.build }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -120,7 +120,7 @@ jobs:
       - name: Play the scenarios
         run: |
           set -f # the pattern is for pytest
-          python3 -m pytest tests/health-engine ${{ matrix.ignore }} -n auto --agent build/netdata --reference build/netdata \
+          python3 -m pytest tests/health-engine ${{ matrix.ignore }} -m 'not reference' -n auto --agent build/netdata \
             --health-check src/crates/target/debug/health-check \
             --alert-replay src/crates/target/debug/alert-replay --junitxml="${RUNNER_TEMP}/health-engine.xml"
       - name: Fail on skipped tests

@@ -95,7 +95,6 @@ char *health_edit_command_from_source(const char *source);
 void health_log_alert_transition_with_trace(RRDHOST *host, ALARM_ENTRY *ae, int line, const char *file, const char *function);
 #define health_log_alert(host, ae) health_log_alert_transition_with_trace(host, ae, __LINE__, __FILE__, __FUNCTION__)
 
-int alert_variable_lookup_trace(RRDHOST *host, RRDSET *st, const char *variable, BUFFER *wb);
 
 #include "health_prototypes.h"
 #include "health_silencers.h"
@@ -109,6 +108,5 @@ uint64_t rrdhost_health_evloop_last_iteration(RRDHOST *host);
 
 void health_load_config_defaults(void);
 
-void alert_variable_lookup_cleanup(void);
 
 #endif //NETDATA_HEALTH_H

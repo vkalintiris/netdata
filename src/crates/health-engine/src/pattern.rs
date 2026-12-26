@@ -205,3 +205,45 @@ fn without_space_around_equal(text: &[u8]) -> Vec<u8> {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn labels() {
+        let label = |name: &str, value: &str| (name.into(), value.into());
+        let labels = [
+            label("_hostname", "hostname1"),
+            label("_os", "linux"),
+            label("_distro", "ubuntu"),
+        ];
+        for (pattern, expected) in [
+            ("_hostname=*", true),
+            ("_hostname=!*", false),
+            ("_hostname=* _os=!*", false),
+            ("_hostname=!* _os=*", false),
+            ("_not_a_key=*", false),
+            ("_not_a_key=!*", false),
+            ("_not_a_key=* _hostname=* _os=*", false),
+            ("_not_a_key=!* _hostname=* _os=*", false),
+            ("_hostname=!*invalid* !*bad* *name*", true),
+            ("_hostname=*name* !*invalid* !*bad*", true),
+            ("_hostname=!*invalid* !*bad* *", true),
+            ("_hostname=* !*invalid* !*bad*", true),
+            ("_hostname=!*invalid* !*name* *", false),
+            ("_hostname=* !*invalid* !*name*", true),
+            ("_hostname=*name* !*", true),
+            ("_hostname=!*name* _os=l*", false),
+            ("_os=l* hostname=!*name*", false),
+            ("_hostname=*name* _hostname=*", true),
+            ("_hostname=*name* _os=l*", true),
+            ("_os=l* _hostname=*name*", true),
+            ("=_hostname", false),
+            ("_hostname=", true),
+        ] {
+            let accepts = LabelPattern::new(pattern.as_bytes()).accepts(&labels);
+            assert_eq!(accepts, expected, "{pattern}");
+        }
+    }
+}

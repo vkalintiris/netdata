@@ -24,7 +24,7 @@ names, contexts and equivalent generic alerts. Select the affected references:
 | Identity, scope, variables and expression syntax | `docs/NIDL-Framework.md`, `src/health/REFERENCE.md`; current variable/evaluator code when affected |
 | Template/alarm ownership or overrides | `src/health/alert-configuration-ordering.md` and existing named/generic rules |
 | Lifecycle, gaps or timing | `src/health/README.md`, relevant lookup/delay sections of `src/health/REFERENCE.md`, and runtime owners below |
-| Runtime semantics changed or uncertain | `src/crates/health-engine/src/engine/` (default builds), `health_event_loop.c` and `health_variable.c` under `src/health/` (builds without PromQL); `src/web/api/queries/query-execute.c`, selected grouping implementation and `src/libnetdata/eval/eval-evaluate.c` as applicable |
+| Runtime semantics changed or uncertain | `src/crates/health-engine/src/engine/` and `src/crates/health-engine/src/expression/evaluate.rs`; `src/web/api/queries/query-execute.c` and the selected grouping implementation as applicable |
 | Collector/profile signal or identity changes | Matching collector/profile skill and its affected references; this skill does not replace them |
 
 For review, use the contract and completion sections as questions against the complete assigned change and existing
@@ -316,14 +316,14 @@ delay: down 5m multiplier 1.5 max 1h
 
 - `up` is selected when the new numeric status is greater than the old; `down` otherwise.
   This includes `UNDEFINED (-1)` → `CLEAR (1)` using `up`, not just warning/critical escalation.
-  Owners: `src/crates/health-engine/src/engine/mod.rs` (delay selection; in C `src/health/health_event_loop.c`), `src/health/rrdcalc.h` (status values).
+  Owners: `src/crates/health-engine/src/engine/mod.rs` (delay selection), `src/health/rrdcalc.h` (status values).
 - `multiplier` grows the delay when the state changes during the delay.
 - `max` caps the accumulated delay.
 
 This is the only layer that postpones an alert transition notification. It can suppress rapid clear/reactivate
 notification cycles, but it can also postpone notice of a real incident. Use it sparingly and record the expected
-notification delay in the alert contract. The status still changes on the evaluation beat: `health_event_loop.c`
-updates it immediately, while `health_notifications.c` checks the notification due time.
+notification delay in the alert contract. The status still changes on the evaluation beat: the engine
+updates it immediately, and `src/crates/health-engine/src/engine/notifications.rs` checks the notification due time.
 
 ### Selection procedure
 
@@ -353,8 +353,8 @@ state space, set an explicit `every:`, and disclose the differences:
 - A new chart may become runnable with up to one chart update interval less history than the requested lookup window.
   Therefore an already-active condition can raise up to roughly one source beat before `D` after chart creation. Do not
   conceal this with a hand-authored "window complete" flag.
-- A restart does not make a lookup wait for a window of new samples. `rrdcalc_isrunnable`
-  (`src/health/health_event_loop.c`) needs two collections since the chart's collection state started (reset by an
+- A restart does not make a lookup wait for a window of new samples. `is_due`
+  (`src/crates/health-engine/src/engine/mod.rs`) needs two collections since the chart's collection state started (reset by an
   Agent restart or by a collection gap long enough for `rrdset_timed_done` to reset the chart; a shorter collector
   restart keeps it), then checks only that the oldest stored entry is no newer, and the newest no older, than the
   window start (within one update interval). The stopped period is a gap, so a `min` or `countif` persistence check
@@ -473,10 +473,9 @@ Before requesting review, confirm all of the following:
 - State model and missing-data summary: `src/health/README.md`
 - NIDL component/instance/dimension/label model: `docs/NIDL-Framework.md`
 - Template/alarm and user/stock precedence: `src/health/alert-configuration-ordering.md`
-- Alert eligibility, lookup execution, and `REMOVED`: `src/crates/health-engine/src/engine/mod.rs`; the C engine, which
-  behaves the same, in `src/health/health_event_loop.c`
+- Alert eligibility, lookup execution, and `REMOVED`: `src/crates/health-engine/src/engine/mod.rs`
 - `$now`, `$last_collected_t`, `$update_every`, dimension freshness, same-chart variables, cross-chart/context
-  variables, alert variables, and label-score selection: `src/health/health_variable.c`
+  variables, alert variables, and label-score selection: `src/crates/health-engine/src/engine/variables.rs`
 - Equal-label score implementation: `src/database/rrdlabels.c:rrdlabels_common_count()`
 - Query gaps and grouping: `src/web/api/queries/query-execute.c` and the relevant grouping implementation
 - `NaN` expression semantics: `src/libnetdata/eval/eval-evaluate.c`

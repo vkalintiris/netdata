@@ -299,106 +299,6 @@ void health_init_prototypes(void) {
 
 // ---------------------------------------------------------------------------------------------------------------------
 
-static inline struct pattern_array *health_config_add_key_to_values(struct pattern_array *pa, const char *input_key, char *value)
-{
-    size_t value_len = strlen(value);
-    size_t input_key_len = input_key ? strlen(input_key) : 0;
-    size_t key_len = value_len > input_key_len ? value_len : input_key_len;
-    size_t pair_len = key_len + value_len + 4;
-    char *key = mallocz(key_len + 1);
-    char *data = mallocz(value_len + 1);
-    char *pair = mallocz(pair_len);
-
-    char *s = value;
-    size_t i = 0;
-
-    if (input_key)
-        strncpyz(key, input_key, key_len);
-    else
-        key[0] = '\0';
-
-    while(*s) {
-        if (*s == '=') {
-            //hold the key
-            data[i]='\0';
-            strncpyz(key, data, key_len);
-            i=0;
-        } else if (*s == ' ') {
-            data[i]='\0';
-            if (data[0]=='!')
-                snprintfz(pair, pair_len, "!%s=%s ", key, data + 1);
-            else
-                snprintfz(pair, pair_len, "%s=%s ", key, data);
-
-            pa = pattern_array_add_key_simple_pattern(pa, key, simple_pattern_create(pair, NULL, SIMPLE_PATTERN_EXACT, true));
-            i=0;
-        } else {
-            data[i++] = *s;
-        }
-        s++;
-    }
-    data[i]='\0';
-    if (data[0]) {
-        if (data[0]=='!')
-            snprintfz(pair, pair_len, "!%s=%s ", key, data + 1);
-        else
-            snprintfz(pair, pair_len, "%s=%s ", key, data);
-
-        pa = pattern_array_add_key_simple_pattern(pa, key, simple_pattern_create(pair, NULL, SIMPLE_PATTERN_EXACT, true));
-    }
-
-    freez(key);
-    freez(data);
-    freez(pair);
-
-    return pa;
-}
-
-static char *simple_pattern_trim_around_equal(const char *src) {
-    char *store = mallocz(strlen(src) + 1);
-
-    char *dst = store;
-    while (*src) {
-        if (*src == '=') {
-            if (dst > store && *(dst - 1) == ' ')
-                dst--;
-
-            *dst++ = *src++;
-            if (*src == ' ')
-                src++;
-
-            if (!*src)
-                break;
-        }
-
-        *dst++ = *src++;
-    }
-    *dst = 0x00;
-
-    return store;
-}
-
-struct pattern_array *trim_and_add_key_to_values(struct pattern_array *pa, const char *key, STRING *input) {
-    char *tmp = simple_pattern_trim_around_equal(string2str(input));
-    pa = health_config_add_key_to_values(pa, key, tmp);
-    freez(tmp);
-    return pa;
-}
-
-static void health_prototype_activate_match_patterns(struct rrd_alert_match *am) {
-    if(am->host_labels) {
-        pattern_array_free(am->host_labels_pattern);
-        am->host_labels_pattern = NULL;
-        am->host_labels_pattern = trim_and_add_key_to_values(am->host_labels_pattern, NULL, am->host_labels);
-    }
-
-    if(am->chart_labels) {
-        pattern_array_free(am->chart_labels_pattern);
-        am->chart_labels_pattern = NULL;
-        am->chart_labels_pattern = trim_and_add_key_to_values(am->chart_labels_pattern, NULL, am->chart_labels);
-    }
-}
-
 void health_prototype_hash_id(RRD_ALERT_PROTOTYPE *ap) {
     CLEAN_BUFFER *wb = buffer_create(100, NULL);
     health_prototype_to_json(wb, ap, true);
@@ -418,8 +318,8 @@ void health_prototype_hash_id(RRD_ALERT_PROTOTYPE *ap) {
 }
 
 // Alerts sharing a name are kept as a chain of rules (one per OS, per label set, ...).
-// Every rule has to stand on its own, because health_prototype_matches_rrdset() and the health
-// loop only ever look at the single rule they are given. Validating just the head of the chain let
+// Every rule has to stand on its own, because the alert engine
+// only ever looks at the single rule it is given. Validating just the head of the chain let
 // a rule with no 'on' through, and such a rule then attached the alert to every chart of the host
 // (netdata/netdata#23483).
 static const char *health_prototype_rule_validate(RRD_ALERT_PROTOTYPE *t) {
@@ -463,7 +363,6 @@ bool health_prototype_add(RRD_ALERT_PROTOTYPE *ap, const char **msg) {
         return false;
     }
 
-    // activate the match patterns in it
     bool enabled = false;
     for(RRD_ALERT_PROTOTYPE *t = ap; t ;t = t->_internal.next) {
         // we need to generate config_hash_id for each instance included
@@ -481,8 +380,6 @@ bool health_prototype_add(RRD_ALERT_PROTOTYPE *ap, const char **msg) {
             t->config.name = string_dup(ap->config.name);
 
         health_prototype_hash_id(t);
-
-        health_prototype_activate_match_patterns(&t->match);
 
         if (!t->config.exec)
             t->config.exec = string_dup(health_globals.config.default_exec);
@@ -535,38 +432,6 @@ void health_reload_prototypes(void) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-
-static bool prototype_matches_host(RRDHOST *host, RRD_ALERT_PROTOTYPE *ap) {
-    if(health_globals.config.enabled_alerts &&
-        !simple_pattern_matches(health_globals.config.enabled_alerts, string2str(ap->config.name)))
-        return false;
-
-    if (host->rrdlabels && ap->match.host_labels_pattern &&
-        !pattern_array_label_match(ap->match.host_labels_pattern, host->rrdlabels, '=', NULL))
-        return false;
-
-    return true;
-}
-
-bool health_prototype_matches_rrdset(RRDSET *st, RRD_ALERT_PROTOTYPE *ap) {
-    // A template is defined by its context and an instance alert by its chart, so a rule without
-    // one matches nothing. This must fail closed: treating a missing 'on' as "no constraint" turned
-    // such a rule into a host-wide alert, attaching e.g. the system.cpu 10min_cpu_usage template to
-    // every chart of the node (netdata/netdata#23483).
-    if(ap->match.is_template) {
-        if(!ap->match.on.context || ap->match.on.context != st->context)
-            return false;
-    }
-    else if(!ap->match.on.chart ||
-             (ap->match.on.chart != st->id && ap->match.on.chart != st->name))
-        return false;
-
-    if (st->rrdlabels && ap->match.chart_labels_pattern &&
-        !pattern_array_label_match(ap->match.chart_labels_pattern, st->rrdlabels, '=', NULL))
-        return false;
-
-    return true;
-}
 
 void health_prototype_copy_match_without_patterns(struct rrd_alert_match *dst, struct rrd_alert_match *src) {
     dst->enabled = src->enabled;
@@ -636,58 +501,17 @@ static void health_prototype_apply_to_rrdset(RRDSET *st, RRD_ALERT_PROTOTYPE *ap
     if(!ap->_internal.enabled)
         return;
 
-    if(health_rust_is_used()) {
-        health_rust_attach(st, ap->config.name);
-        return;
-    }
-
-    rw_spinlock_read_lock(&ap->_internal.rw_spinlock);
-    for(size_t template = 0; template < 2; template++) {
-        bool want_template = template ? true : false;
-
-        for (RRD_ALERT_PROTOTYPE *t = ap; t; t = t->_internal.next) {
-            if (!t->match.enabled)
-                continue;
-
-            bool is_template = t->match.is_template ? true : false;
-
-            if (is_template != want_template)
-                continue;
-
-            // the chart selector rejects almost every prototype with pointer compares, before any chart
-            // label match, so it runs before the host checks, which pattern-match the name and, when
-            // configured, the host labels
-            if (!health_prototype_matches_rrdset(st, t))
-                continue;
-
-            if (!prototype_matches_host(st->rrdhost, t))
-                continue;
-
-            rrdcalc_add_from_prototype(st->rrdhost, st, t);
-        }
-    }
-    rw_spinlock_read_unlock(&ap->_internal.rw_spinlock);
+    health_rust_attach(st, ap->config.name);
 }
 
 extern __thread bool is_health_thread;
 
 void health_prototype_alerts_for_rrdset_incrementally(RRDSET *st) {
-    if(health_rust_is_used()) {
-        health_rust_attach(st, NULL);
-        return;
-    }
-
-    RRD_ALERT_PROTOTYPE *ap;
-    dfe_start_read(health_globals.prototypes.dict, ap) {
-        if (is_health_thread && !service_running(SERVICE_HEALTH))
-            break;
-        health_prototype_apply_to_rrdset(st, ap);
-    }
-    dfe_done(ap);
+    health_rust_attach(st, NULL);
 }
 
 void health_prototype_reset_alerts_for_rrdset(RRDSET *st) {
-    rrdcalc_unlink_and_delete_all_rrdset_alerts(st);
+    health_rust_detach_chart(st);
     health_prototype_alerts_for_rrdset_incrementally(st);
 }
 

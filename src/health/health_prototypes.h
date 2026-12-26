@@ -51,8 +51,6 @@ struct rrd_alert_match {
     STRING *host_labels;                    // the label read from an alarm file
     STRING *chart_labels;                   // the chart label read from an alarm file
 
-    struct pattern_array *host_labels_pattern;
-    struct pattern_array *chart_labels_pattern;
 };
 void rrd_alert_match_cleanup(struct rrd_alert_match *am);
 

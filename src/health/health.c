@@ -56,13 +56,6 @@ void health_load_config_defaults(void) {
                            "enable stock health configuration",
                            health_globals.config.stock_enabled);
 
-    health_globals.config.rust_engine = true;
-#ifdef NETDATA_HEALTH_TRACE
-    // test builds can still use the C engine, to compare the two
-    health_globals.config.rust_engine =
-        strcmp(inicfg_get(&netdata_config, CONFIG_SECTION_HEALTH, "engine", "rust"), "c") != 0;
-#endif
-
     health_globals.config.use_summary_for_notifications =
         inicfg_get_boolean(&netdata_config, CONFIG_SECTION_HEALTH,
                            "use summary for notifications",
@@ -216,8 +209,6 @@ void health_plugin_destroy(void) {
     health_globals.config.default_recipient = NULL;
     health_globals.config.silencers_filename = NULL;
     health_globals.config.enabled_alerts = NULL;
-
-    alert_variable_lookup_cleanup();
 
     health_globals.initialization.done = false;
 

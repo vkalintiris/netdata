@@ -368,18 +368,7 @@ struct rrdhost {
     // The alert engine in Rust, for as long as the host exists. See src/health/health-rust.h.
     struct netdata_health_engine_t *health_engine;
 
-    // Secondary index of rrdcalc_root_index, keyed by the interned STRING* of
-    // rc->config.name, so health expression variable lookups can resolve an
-    // alert name without scanning every alert of the host. Alert names are not
-    // unique per host (the primary key is "{alert},on[{chart}]"), so each entry
-    // is the head of a list threaded through RRDCALC.name_next / name_prev.
-    struct {
-        RW_SPINLOCK spinlock;
-        Pvoid_t JudyL;
-    } rrdcalc_by_name;
-
     ALARM_LOG health_log;                           // alarms historical events (event log)
-    uint32_t health_last_processed_id;              // the last processed health id from the log
     uint32_t health_max_unique_id;                  // the max alarm log unique id given for the host
     uint32_t health_max_alarm_id;                   // the max alarm id given for the host
     size_t health_transitions;                      // the number of times an alert changed state

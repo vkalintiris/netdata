@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "rrdset-index-id.h"
+#include "health/health-rust.h"
 #include "rrdset-index-name.h"
 #include "rrdset-slots.h"
 
@@ -171,7 +172,7 @@ static void rrdset_delete_callback(const DICTIONARY_ITEM *item __maybe_unused, v
 
     rrdset_stream_send_chart_slot_release(st);
 
-    rrdcalc_unlink_and_delete_all_rrdset_alerts(st);
+    health_rust_detach_chart(st);
 
     // ------------------------------------------------------------------------
     // the order of destruction is important here

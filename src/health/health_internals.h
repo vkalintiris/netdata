@@ -28,14 +28,11 @@ static inline ALERT_LOOKUP_TIME_GROUP_CONDITION alert_lookup_condition_from_expr
 #define WORKER_HEALTH_JOB_HOST_LOCK             1
 #define WORKER_HEALTH_JOB_DB_QUERY              2
 #define WORKER_HEALTH_JOB_CALC_EVAL             3
-#define WORKER_HEALTH_JOB_WARNING_EVAL          4
-#define WORKER_HEALTH_JOB_CRITICAL_EVAL         5
-#define WORKER_HEALTH_JOB_ALARM_LOG_ENTRY       6
-#define WORKER_HEALTH_JOB_ALARM_LOG_PROCESS     7
-#define WORKER_HEALTH_JOB_ALARM_LOG_QUEUE       8
-#define WORKER_HEALTH_JOB_WAIT_EXEC             9
-#define WORKER_HEALTH_JOB_DELAYED_INIT_RRDSET   10
-#define WORKER_HEALTH_JOB_DELAYED_INIT_RRDDIM   11
+#define WORKER_HEALTH_JOB_ALARM_LOG_ENTRY       4
+#define WORKER_HEALTH_JOB_ALARM_LOG_PROCESS     5
+#define WORKER_HEALTH_JOB_ALARM_LOG_QUEUE       6
+#define WORKER_HEALTH_JOB_WAIT_EXEC             7
+#define WORKER_HEALTH_JOB_DELAYED_INIT_RRDSET   8
 
 #if WORKER_UTILIZATION_MAX_JOB_TYPES < 10
 #error WORKER_UTILIZATION_MAX_JOB_TYPES has to be at least 10
@@ -131,7 +128,6 @@ typedef struct rrd_alert_prototype {
     } _internal;
 } RRD_ALERT_PROTOTYPE;
 bool health_prototype_add(RRD_ALERT_PROTOTYPE *ap, const char **msg);
-bool health_prototype_matches_rrdset(RRDSET *st, RRD_ALERT_PROTOTYPE *ap);
 RRD_ALERT_PROTOTYPE *health_prototype_payload_parse(
     const char *payload, size_t payload_len, BUFFER *error, const char *name, unsigned flags);
 bool health_prototype_exec_is_allowed(RRD_ALERT_PROTOTYPE *base, bool replay, BUFFER *error);
@@ -147,7 +143,6 @@ struct health_plugin_globals {
     struct {
         bool enabled;
         bool stock_enabled;
-        bool rust_engine;                       // alerts are evaluated by the Rust engine, not by the C one
         bool use_summary_for_notifications;
 
         unsigned int health_log_entries_max;
@@ -188,8 +183,6 @@ void wait_for_all_notifications_to_finish_before_allowing_health_to_be_cleaned_u
 
 void health_alarm_wait_for_execution(ALARM_ENTRY *ae);
 
-bool rrdcalc_add_from_prototype(RRDHOST *host, RRDSET *st, RRD_ALERT_PROTOTYPE *ap);
-
 int dyncfg_health_cb(const char *transaction, const char *id, DYNCFG_CMDS cmd, const char *add_name,
                      BUFFER *payload, usec_t *stop_monotonic_ut, bool *cancelled,
                      BUFFER *result, HTTP_ACCESS access, const char *source, void *data);
@@ -198,13 +191,11 @@ void health_dyncfg_unregister_all_prototypes(void);
 void health_dyncfg_register_all_prototypes(void);
 void health_prototype_to_json(BUFFER *wb, RRD_ALERT_PROTOTYPE *ap, bool for_hashing);
 
-bool alert_variable_lookup(STRING *variable, void *data, NETDATA_DOUBLE *result);
-
-// The query of the lookup of an alert, for both engines. Writes the value and the times of the result to rc; returns 200 if the
+// The query of the lookup of an alert. Writes the value and the times of the result to rc; returns 200 if the
 // query worked.
 int health_query_alert(RRDCALC *rc, RRDSET *st, ONEWAYALLOC *owa, int *value_is_null);
 
-// Transitions that a pass links into the health log now and saves to SQLite later, for both engines.
+// Transitions that a pass links into the health log now and saves to SQLite later.
 void health_pending_saves_add(RRDHOST *host, ALARM_ENTRY *ae);
 void health_pending_saves_drain(RRDHOST *host);
 
@@ -261,19 +252,6 @@ bool health_notification_command(BUFFER *wb,
 void health_notification_not_sent(RRDHOST *host, ALARM_ENTRY *ae, const char *reason);
 int health_notification_last_sent(RRDHOST *host, ALARM_ENTRY *ae, RRDCALC_STATUS *status);
 void health_alarm_log_free_finished(RRDHOST *host);
-
-struct health_raised_summary;
-struct health_raised_summary *alerts_raised_summary_create(RRDHOST *host);
-void alerts_raised_summary_populate(struct health_raised_summary *hrm);
-void alerts_raised_summary_free(struct health_raised_summary *hrm);
-void health_send_notification(RRDHOST *host, ALARM_ENTRY *ae, struct health_raised_summary *hrm);
-// Collect pins the host's due entries into a per-thread buffer. On the same thread, each collect MUST be followed by
-// exactly one send (or discard) for the same host before the next collect: a second collect drops the buffer and leaks
-// its pins. Only builds with internal checks catch that.
-void health_alarm_log_collect_notifications(RRDHOST *host);
-bool health_alarm_log_notifications_collected(void);
-void health_alarm_log_send_notifications(RRDHOST *host, struct health_raised_summary *hrm);
-void health_alarm_log_discard_notifications(void);
 
 // Links a transition into the health log and pins it, and the earlier entry it marks UPDATED (returned, may be NULL).
 // The caller MUST pass both to health_alarm_log_save_linked(), which saves them and drops the pins.

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The alert engine of Netdata, without the Agent: it gives the same answers as the C engine in `src/health`.
+//! The alert engine of Netdata, without the Agent. It replaced one in C, and gives the same answers.
 //!
 //! Text is bytes: alert files may hold any, and the identity of an alert is a hash over them.
 //!
 //! With the feature `fixtures` there is also what only the tests use: reading alert files, which the Agent still does in C, and
-//! the comparison with a trace of the C engine.
+//! the comparison with a trace of the engine, in Rust or in C.
 
 #[cfg(any(test, feature = "fixtures"))]
 pub mod check;

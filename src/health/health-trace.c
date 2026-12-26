@@ -1738,8 +1738,8 @@ int health_trace_run(void) {
         return 1;
 
     health_plugin_init();
-    // not in the trace, which is the same for both
-    fprintf(stderr, "alert engine: %s\n", health_rust_is_used() ? "rust" : "c");
+    // for the tests; not in the trace, which is the same as that of the C engine
+    fprintf(stderr, "alert engine: rust\n");
     write_settings(restart);
     write_rules();
     alert_rules_load();

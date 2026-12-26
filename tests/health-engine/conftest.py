@@ -9,6 +9,10 @@ import pytest
 import scenario
 
 
+def pytest_configure(config):
+    config.addinivalue_line("markers", "reference: needs a --reference, and tests nothing without one")
+
+
 def pytest_addoption(parser):
     parser.addoption("--agent", default=os.environ.get("HEALTH_ENGINE_AGENT"),
                      help="a netdata binary built with unit tests and NETDATA_INTERNAL_CHECKS")

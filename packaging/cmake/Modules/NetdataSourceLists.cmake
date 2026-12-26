@@ -340,7 +340,6 @@ set(HEALTH_PLUGIN_FILES
         src/health/health_notifications.c
         src/health/health_event_loop.c
         src/health/health_dyncfg.c
-        src/health/health_variable.c
         src/health/rrdcalc.c
         src/health/rrdcalc.h
         src/health/rrdvar.c
