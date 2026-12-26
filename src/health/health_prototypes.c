@@ -242,7 +242,7 @@ bool health_prototype_conflict_cb(const DICTIONARY_ITEM *item __maybe_unused, vo
 
     bool replace = nap->config.source_type == DYNCFG_SOURCE_TYPE_DYNCFG;
 
-    if(ap->config.source_type != DYNCFG_SOURCE_TYPE_DYNCFG || nap->config.source_type != DYNCFG_SOURCE_TYPE_DYNCFG)
+    if(ap->_internal.is_on_disk || nap->config.source_type != DYNCFG_SOURCE_TYPE_DYNCFG)
         ap->_internal.is_on_disk = nap->_internal.is_on_disk = true;
 
     if(!replace) {
@@ -707,8 +707,10 @@ bool health_host_pin(const DICTIONARY_ITEM *item, RRDHOST *host) {
     while(true) {
         // the walk keeps the item, not the host: see query_scope_foreach_host_pinned()
         rrd_rdlock();
+        // an archived host has none, and who removes it may wait for Netdata Cloud
         bool has_alerts = !dictionary_acquired_item_is_deleted(item) && host->health.enabled &&
-                          rrdhost_flag_check(host, RRDHOST_FLAG_INITIALIZED_HEALTH);
+                          rrdhost_flag_check(host, RRDHOST_FLAG_INITIALIZED_HEALTH) &&
+                          !rrdhost_flag_check(host, RRDHOST_FLAG_ARCHIVED);
         bool pinned = has_alerts && rrdhost_pin_try(host);
         rrd_rdunlock();
 
