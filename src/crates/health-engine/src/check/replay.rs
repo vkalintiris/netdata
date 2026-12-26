@@ -264,7 +264,8 @@ impl Replay {
     }
 
     fn attach(&mut self, chart: ChartId, name: Option<&[u8]>) {
-        for rule in self.engine.missing(chart, name, &self.in_use, &self.node) {
+        let matching = self.in_use.matching(name, chart, &self.node);
+        for rule in self.engine.missing(chart, matching) {
             self.engine.attach(chart, &rule, &mut self.node);
         }
     }

@@ -582,7 +582,8 @@ pub unsafe extern "C" fn netdata_health_detach_name(
     unsafe { (*engine).host.detach_name(host, name.get()) }
 }
 
-/// Removes all alerts. With `close`, the host gets no new ones until `netdata_health_open`.
+/// Removes all alerts. With `close`, the messages that wait are dropped too, and the host gets no new alerts until
+/// `netdata_health_open`.
 ///
 /// # Safety
 /// The arguments must follow the rules of this file.

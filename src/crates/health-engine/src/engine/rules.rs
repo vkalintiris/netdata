@@ -134,12 +134,7 @@ impl Rules {
     }
 
     /// The rules that fit a chart, some of them twice; with `name` only those of that name.
-    pub(super) fn matching(
-        &self,
-        name: Option<&[u8]>,
-        id: ChartId,
-        node: &impl Node,
-    ) -> Vec<Arc<Shared>> {
+    pub fn matching(&self, name: Option<&[u8]>, id: ChartId, node: &impl Node) -> Vec<Arc<Shared>> {
         let chart = node.chart(id);
         let mut rules: Vec<&Arc<Shared>> = [
             self.of_context.get(&chart.context[..]),

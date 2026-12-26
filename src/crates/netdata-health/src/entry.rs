@@ -199,7 +199,12 @@ impl Host {
     fn attach_from(&self, agent: &mut Agent, chart: *mut c::RRDSET, name: Option<&[u8]>) -> bool {
         let id = chart_id(chart);
         let set = lock(&RULES).clone();
-        let missing = lock(&self.0).engine.missing(id, name, &set.rules, agent);
+        // Most rules fit no chart of most hosts: then nobody has to wait for the pass of the host.
+        let matching = set.rules.matching(name, id, agent);
+        if matching.is_empty() {
+            return true;
+        }
+        let missing = lock(&self.0).engine.missing(id, matching);
         for shared in missing {
             let prototype = set.prototypes[&shared.number].0;
             // not under the lock of the engine if it can be: this may wait for the disk, and who deletes a chart waits for us
@@ -237,8 +242,11 @@ impl Host {
         // SAFETY: the caller promises that the host is valid.
         let mut agent = unsafe { Agent::new(host) };
         let mut state = lock(&self.0);
-        state.is_open &= !close;
         state.engine.detach_all(&mut agent);
+        if close {
+            // its log goes too, with the events that wait; a host that does not come back would keep their memory
+            *state = State::default();
+        }
     }
 
     pub(crate) unsafe fn pass(

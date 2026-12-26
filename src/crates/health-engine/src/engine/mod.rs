@@ -57,15 +57,8 @@ impl Engine {
         self.wait(alert, Waiting::removed(entry, due));
     }
 
-    /// The rules that fit a chart, without those whose alerts it has; with `name` only those of that name.
-    pub fn missing(
-        &self,
-        id: ChartId,
-        name: Option<&[u8]>,
-        rules: &Rules,
-        node: &impl Node,
-    ) -> Vec<Arc<Shared>> {
-        let mut matching = rules.matching(name, id, node);
+    /// The rules that fit a chart, without those whose alerts it has.
+    pub fn missing(&self, id: ChartId, mut matching: Vec<Arc<Shared>>) -> Vec<Arc<Shared>> {
         matching.retain(|shared| !self.has(id, &shared.name));
         matching
     }
