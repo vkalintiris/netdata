@@ -147,8 +147,9 @@ def test_every_public_function_has_a_user(toolbox, tmp_path):
     build.run(["cc", "-shared", f"-Wl,--gc-sections,--version-script={script},--unresolved-symbols=ignore-all",
                *(f"-Wl,-u,{entry}" for entry in sorted(exported)), archive, "-o", linked], layout.LIBRARY_CRATE, env)
 
-    # Its own build uses the same compiled engine, so the names are the same.
-    build.run(["cargo", "build", "--locked", "--example", EXAMPLE, "--target-dir", target], layout.CRATE, env)
+    # With both packages, the crates below have the same features as in the archive, and so the names are the same.
+    build.run(["cargo", "build", "--locked", "-p", "netdata-rust", "-p", "netdata-promql-engine",
+               "--example", EXAMPLE, "--target-dir", target], layout.CRATE, env)
 
     crates = archive_crates()
     every, used = functions(archive, crates), functions(linked, crates)
