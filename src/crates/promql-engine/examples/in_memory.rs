@@ -186,7 +186,7 @@ fn main() -> Result<(), Error> {
         let source = format!("{left} bool{right}");
         println!("{source} at the same time:");
         let query = CompiledQuery::new(&source, EngineOptions::default())?;
-        assert!(!query.has_filter());
+        assert!(!query.drops_rows());
         print(&query.evaluate(&memory, instant, &Control::default())?);
     }
     for matcher in query.selectors().flatten() {

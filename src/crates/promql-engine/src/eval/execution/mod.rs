@@ -281,19 +281,26 @@ impl CompiledQuery {
         }
     }
 
-    /// Whether the text has an operator anywhere that leaves rows out by their values or by the other side: a comparison
-    /// without `bool`, `and` or `unless`.
-    pub fn has_filter(&self) -> bool {
+    /// Whether rows can come and go with the values, while all data is there. This is so when the text has any of these: a
+    /// comparison without `bool`, `and`, `unless`, `topk`, `bottomk`, `limitk`, `limit_ratio`, `count_values`, `absent` and
+    /// `absent_over_time`.
+    pub fn drops_rows(&self) -> bool {
+        use TokenKind::{BOTTOMK, COUNT_VALUES, LAND, LIMIT_RATIO, LIMITK, LUNLESS, TOPK};
         let mut nodes = self.expression.arena.nodes.iter();
-        nodes.any(|node| match node.expression {
+        nodes.any(|node| match &node.expression {
             Expr::Binary {
                 operator,
                 return_bool,
                 ..
-            } => {
-                operator.is_comparison() && !return_bool
-                    || matches!(operator, TokenKind::LAND | TokenKind::LUNLESS)
+            } => operator.is_comparison() && !return_bool || matches!(operator, LAND | LUNLESS),
+            Expr::Aggregate { operator, .. } => {
+                matches!(
+                    operator,
+                    TOPK | BOTTOMK | LIMITK | LIMIT_RATIO | COUNT_VALUES
+                )
             }
+            Expr::Call { function, .. } => function
+                .is_some_and(|function| matches!(function.name, "absent" | "absent_over_time")),
             _ => false,
         })
     }
