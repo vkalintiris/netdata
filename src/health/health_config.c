@@ -472,12 +472,17 @@ char *health_edit_command_from_source(const char *source)
             }
         }
 
+        // the files of alerts.d can be in directories below it
+        const char *rules = strstr(source, "/alerts.d/");
+        char file[FILENAME_MAX + 1];
+        snprintfz(file, FILENAME_MAX, "%s%s", rules ? "" : "health.d/", (rules ? rules : file_no_path) + 1);
+
         snprintfz(
             buffer,
             FILENAME_MAX,
-            "sudo %s/edit-config health.d/%s=%s=%s",
+            "sudo %s/edit-config %s=%s=%s",
             netdata_configured_user_config_dir,
-            file_no_path + 1,
+            file,
             line_p,
             rrdhost_registry_hostname(localhost));
     } else {

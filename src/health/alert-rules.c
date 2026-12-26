@@ -7,7 +7,10 @@
 #include "health_internals.h"
 #include "health-trace.h"
 #include "netdata-alerts.h"
+#include "database/sqlite/sqlite_aclk.h"
+#include "database/sqlite/sqlite_aclk_alert.h"
 #include "database/sqlite/sqlite_functions.h"
+#include "database/sqlite/sqlite_health.h"
 #include "streaming/stream-control.h"
 #include "web/api/promql/api.h"
 #include "web/api/promql/operations.h"
@@ -269,7 +272,7 @@ void *nd_alerts_send(const netdata_alerts_letter_t *l) {
                  *component = argument_of(t->about.component), *type = argument_of(t->about.type),
                  *expression = argument_of(l->expression), *labels = argument_of(l->labels),
                  *warnings = argument_of(l->other_warnings), *criticals = argument_of(l->other_criticals),
-                 *file = text_of(l->file), *path = text_of(l->path);
+                 *source = argument_of(l->source), *file = text_of(l->file);
 
     // the settings are not read from the node: HEALTH may not have seen it yet
     if(to == RRDCALC_STATUS_CLEAR) {
@@ -282,10 +285,10 @@ void *nd_alerts_send(const netdata_alerts_letter_t *l) {
     // a missing value is why it was raised, so the last one would mislead
     NETDATA_DOUBLE value = t->reason == NETDATA_ALERTS_REASON_NO_DATA ? NAN : t->value;
     char value_buffer[100], old_value_buffer[100];
-    char source[FILENAME_MAX + 1], edit[FILENAME_MAX + 1];
-    snprintfz(source, sizeof(source) - 1, "line=%zu,file=%s", l->line, path);
-    snprintfz(edit, sizeof(edit) - 1, "sudo %s/edit-config alerts.d/%s=%zu=%s",
-              netdata_configured_user_config_dir, file, l->line, rrdhost_registry_hostname(localhost));
+    char edit[FILENAME_MAX + 1] = "";
+    if(*file)
+        snprintfz(edit, sizeof(edit) - 1, "sudo %s/edit-config alerts.d/%s=%zu=%s",
+                  netdata_configured_user_config_dir, file, l->line, rrdhost_registry_hostname(localhost));
     nd_uuid_t transition_id;
     memcpy(&transition_id, t->uuid, sizeof(transition_id));
 
@@ -412,22 +415,17 @@ struct shown_node {
 
 static void show_alert(void *context, const netdata_alerts_alert_t *a) {
     struct shown_node *node = context;
-    CLEAN_CHAR_P *path = text_of(a->path);
-    char source[FILENAME_MAX + 1];
-    snprintfz(source, sizeof(source) - 1, "line=%zu,file=%s", a->line, path);
-
     struct sql_alert_instance_v2_entry entry = {
         .context = string_of(a->about.context),
         .chart_id = string_of(a->about.chart),
         .chart_name = string_of(a->about.chart_name),
         .name = string_of(a->about.name),
         .units = string_of(a->about.unit),
-        .source = string_strdupz(source),
+        .source = string_of(a->source),
         .classification = string_of(class_of(a->about.class_)),
         .type = string_of(class_of(a->about.type)),
         .component = string_of(class_of(a->about.component)),
-        .recipient = a->about.recipient.len ? string_of(a->about.recipient)
-                                            : string_dup(health_globals.config.default_recipient),
+        .recipient = string_of(a->about.recipient),
         .status = status_of(a->level),
         .info = info_of(a),
         .summary = string_of(a->about.summary),
@@ -619,7 +617,7 @@ static void show_config(void *context, const netdata_alerts_definition_t *d) {
         .value.update_every = (int32_t)(d->every_ms / (int64_t)MSEC_PER_SEC),
         .status.warn = *warning ? warning : NULL,
         .status.crit = *critical ? critical : NULL,
-        .notification.to_key = *recipient ? recipient : string2str(health_globals.config.default_recipient),
+        .notification.to_key = recipient,
     };
     configs->show(&config, configs->data);
     configs->shown++;
@@ -649,8 +647,8 @@ static netdata_alerts_db_result_t db_result(sqlite3 *db, int rc) {
         return NETDATA_ALERTS_DB_RESULT_DONE;
 
     nd_log_limit_static_global_var(erl, 60, 0);
-    nd_log_limit(&erl, NDLS_DAEMON, NDLP_ERR, "ALERT RULES: alerts.db: %s: %s", sqlite3_errstr(rc),
-                 db ? sqlite3_errmsg(db) : "");
+    nd_log_limit(&erl, NDLS_DAEMON, NDLP_ERR, "ALERT RULES: %s: %s: %s", db == db_meta ? "the copy for Cloud" : "alerts.db",
+                 sqlite3_errstr(rc), db ? sqlite3_errmsg(db) : "");
     return rc == SQLITE_CORRUPT || rc == SQLITE_NOTADB ? NETDATA_ALERTS_DB_RESULT_DAMAGED : NETDATA_ALERTS_DB_RESULT_FAILED;
 }
 
@@ -658,6 +656,13 @@ netdata_alerts_db_result_t nd_alerts_db_open(netdata_alerts_db_mode_t mode, void
     char filename[FILENAME_MAX + 1];
     db_filename(filename, sizeof(filename), "");
     *answer = NULL;
+    if(mode == NETDATA_ALERTS_DB_MODE_AGENT) {
+        if(!db_meta)
+            return NETDATA_ALERTS_DB_RESULT_FAILED;
+        aclk_alert_snapshot_lock();
+        *answer = db_meta;
+        return NETDATA_ALERTS_DB_RESULT_DONE;
+    }
     if(mode != NETDATA_ALERTS_DB_MODE_CREATE && access(filename, F_OK) != 0 && errno == ENOENT)
         return NETDATA_ALERTS_DB_RESULT_MISSING;
 
@@ -687,7 +692,10 @@ netdata_alerts_db_result_t nd_alerts_db_open(netdata_alerts_db_mode_t mode, void
 
 void nd_alerts_db_close(void *db) {
     // what is not committed is lost with the connection
-    sqlite3_close_v2(db);
+    if(db != db_meta)
+        sqlite3_close_v2(db);
+    else
+        aclk_alert_snapshot_unlock();
 }
 
 void nd_alerts_db_set_aside(void) {
@@ -704,9 +712,16 @@ void nd_alerts_db_set_aside(void) {
 }
 
 static int bind_cell(sqlite3_stmt *res, int position, const netdata_alerts_cell_t *cell) {
-    if(cell->is_text)
-        return sqlite3_bind_text(res, position, (const char *)cell->text.data, (int)cell->text.len, SQLITE_STATIC);
-    return sqlite3_bind_int64(res, position, cell->number);
+    switch(cell->kind) {
+        case NETDATA_ALERTS_CELL_KIND_TEXT:
+            return sqlite3_bind_text(res, position, (const char *)cell->text.data, (int)cell->text.len, SQLITE_STATIC);
+        case NETDATA_ALERTS_CELL_KIND_BYTES:
+            return sqlite3_bind_blob(res, position, cell->text.data, (int)cell->text.len, SQLITE_STATIC);
+        case NETDATA_ALERTS_CELL_KIND_REAL:
+            return sqlite3_bind_double(res, position, cell->real);
+        default:
+            return sqlite3_bind_int64(res, position, cell->number);
+    }
 }
 
 netdata_alerts_db_result_t nd_alerts_db_run(void *db, netdata_alerts_bytes_t sql, const netdata_alerts_cell_t *cells,
@@ -725,16 +740,19 @@ netdata_alerts_db_result_t nd_alerts_db_run(void *db, netdata_alerts_bytes_t sql
             break;
 
         while((rc = sqlite3_step_monitored(res)) == SQLITE_ROW) {
-            netdata_alerts_cell_t answer[8] = { 0 };
+            netdata_alerts_cell_t answer[NETDATA_ALERTS_MOST_COLUMNS] = { 0 };
             int count = MIN(sqlite3_column_count(res), (int)_countof(answer));
             for(int i = 0; i < count; i++) {
-                answer[i].is_text = sqlite3_column_type(res, i) == SQLITE_TEXT;
-                if(answer[i].is_text) {
-                    answer[i].text.data = sqlite3_column_text(res, i);
+                int type = sqlite3_column_type(res, i);
+                if(type == SQLITE_TEXT || type == SQLITE_BLOB) {
+                    answer[i].kind = type == SQLITE_TEXT ? NETDATA_ALERTS_CELL_KIND_TEXT : NETDATA_ALERTS_CELL_KIND_BYTES;
+                    answer[i].text.data = type == SQLITE_TEXT ? sqlite3_column_text(res, i) : sqlite3_column_blob(res, i);
                     answer[i].text.len = (size_t)sqlite3_column_bytes(res, i);
                 }
-                else
+                else {
+                    answer[i].kind = NETDATA_ALERTS_CELL_KIND_NUMBER;
                     answer[i].number = sqlite3_column_int64(res, i);
+                }
             }
             visit(context, answer);
         }
@@ -745,6 +763,53 @@ netdata_alerts_db_result_t nd_alerts_db_run(void *db, netdata_alerts_bytes_t sql
     netdata_alerts_db_result_t result = db_result(db, rc);
     SQLITE_FINALIZE(res);
     return result;
+}
+
+// ----------------------------------------------------------------------------
+// Netdata Cloud
+
+_Static_assert((int)NETDATA_ALERTS_CLOUD_STATUS_REMOVED == (int)RRDCALC_STATUS_REMOVED &&
+               (int)NETDATA_ALERTS_CLOUD_STATUS_CLEAR == (int)RRDCALC_STATUS_CLEAR &&
+               (int)NETDATA_ALERTS_CLOUD_STATUS_WARNING == (int)RRDCALC_STATUS_WARNING &&
+               (int)NETDATA_ALERTS_CLOUD_STATUS_CRITICAL == (int)RRDCALC_STATUS_CRITICAL, "both are stored");
+
+void nd_alerts_tell_cloud(const netdata_alerts_cloud_entry_t *e) {
+    RRDHOST *host = pin_node(e->node);
+    if(!host)
+        return;
+
+    nd_uuid_t uuid;
+    memcpy(&uuid, e->uuid, sizeof(uuid));
+    if(e->is_again)
+        aclk_queue_alert_again(host, e->row, (uint32_t)e->number);
+    else
+        // The queue has one place for each row and alarm id. A row of these can go on with another alert, so it has no id.
+        insert_alert_queue(host, (uint64_t)e->row, e->number, 0, &uuid, (RRDCALC_STATUS)e->from, (RRDCALC_STATUS)e->to,
+                           now_realtime_sec());
+    rrdhost_pin_release(host);
+}
+
+bool nd_alerts_is_cloud_listening(netdata_alerts_bytes_t node) {
+    RRDHOST *host = pin_node(node);
+    if(!host)
+        return false;
+
+    struct aclk_sync_cfg_t *config = __atomic_load_n(&host->aclk_host_config, __ATOMIC_ACQUIRE);
+    bool listens = config && aclk_alert_streaming_enabled(config) &&
+                   aclk_alert_snapshot_state_get(config) == ACLK_ALERT_SNAPSHOT_IDLE;
+    rrdhost_pin_release(host);
+    return listens;
+}
+
+void nd_alerts_info_of_transition(const netdata_alerts_transition_t *t, netdata_alerts_text_visitor_t write, void *context) {
+    CLEAN_CHAR_P *info = info_with_reason(t);
+    write(context, bytes_of(info));
+}
+
+void nd_alerts_info_of_alert(const netdata_alerts_alert_t *a, netdata_alerts_text_visitor_t write, void *context) {
+    STRING *info = info_of(a);
+    write(context, bytes_of(string2str(info)));
+    string_freez(info);
 }
 
 // ----------------------------------------------------------------------------
@@ -776,6 +841,7 @@ static void add_node(struct nodes *nodes, RRDHOST *host, time_t now) {
                 __atomic_load_n(&host->rrdctx.initial_load, __ATOMIC_ACQUIRE) == RRD_CONTEXT_LOAD_COMPLETE,
         .is_online = online,
         .online_since_ms = (int64_t)(rrdhost_is_local(host) ? netdata_start_time : connected) * MSEC_PER_SEC,
+        .is_in_cloud = !UUIDiszero(host->node_id) && __atomic_load_n(&host->aclk_host_config, __ATOMIC_ACQUIRE),
     };
 }
 

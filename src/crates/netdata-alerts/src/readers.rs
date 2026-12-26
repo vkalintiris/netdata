@@ -14,7 +14,7 @@ use twox_hash::XxHash64;
 
 #[derive(Default)]
 struct Shelf {
-    all: Published,
+    all: Arc<Published>,
     /// What the dashboard shows of each node.
     nodes: HashMap<String, Node>,
 }
@@ -46,7 +46,7 @@ pub(crate) fn clear() {
     exchange(None);
 }
 
-pub(crate) fn publish(all: Published) {
+pub(crate) fn publish(all: Arc<Published>) {
     let mut nodes: HashMap<String, Node> = HashMap::new();
     for one in all.alerts().filter(|one| one.is_on_dashboard()) {
         let node = nodes.entry(one.shown.place.node.clone()).or_default();
@@ -109,11 +109,11 @@ pub(crate) fn respond(
 }
 
 /// The texts in it are those of `one`.
-fn for_c(one: &One) -> c::Alert {
+pub(crate) fn for_c(one: &One) -> c::Alert {
     let One { alert, shown, .. } = one;
     let texts = (&alert.labels, &alert.annotations);
     c::Alert {
-        about: entry::about(&shown.place, texts, &alert.unit, one.notify.as_deref()),
+        about: entry::about(&shown.place, texts, &alert.unit, &one.recipient),
         number: alert.id,
         summary_text: c::Bytes::of(&one.summary_text),
         level: entry::level(alert.told),
@@ -125,7 +125,6 @@ fn for_c(one: &One) -> c::Alert {
         changed_ms: shown.changed_ms.unwrap_or_default(),
         changed_value: shown.value.unwrap_or(f64::NAN),
         definition: shown.origin.definition.into_bytes(),
-        path: c::Bytes::of(&shown.origin.path),
-        line: shown.origin.line,
+        source: c::Bytes::of(&one.source),
     }
 }

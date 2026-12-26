@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The one engine of the Agent, and what the Agent gives it.
 use crate::{
+    cloud::Cloud,
     config::{self, Answer, BUSY, Changes, Command, DEFAULT_INTERVAL_MS, Listed, REFUSED},
     definition::{Definition, text_of},
-    files::Files,
+    files::{DASHBOARD, Files},
     interface as c,
     mail::{Mails, Post, Told},
     nodes::{Node, Nodes},
@@ -31,7 +32,7 @@ use std::{
     path::Path,
     rc::Rc,
     sync::{
-        Mutex, MutexGuard, PoisonError, TryLockError,
+        Arc, Mutex, MutexGuard, PoisonError, TryLockError,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -66,6 +67,9 @@ struct Alerts {
     has_new_rules: bool,
     /// The changes of the dashboard that are in use, without their rules, which are in `files`.
     changes: Changes,
+    /// The alerts as the last run left them.
+    published: Arc<Published>,
+    cloud: Cloud,
 }
 
 fn lock() -> MutexGuard<'static, Option<Alerts>> {
@@ -124,6 +128,8 @@ pub(crate) unsafe fn load(options: &c::Options, settings: Settings) {
                     problems: BTreeSet::new(),
                     has_new_rules: true,
                     changes: Changes::default(),
+                    published: Arc::default(),
+                    cloud: Cloud::default(),
                 };
                 let new = Saved::starting_at(options.first_number);
                 (alerts, past.saved.unwrap_or(new))
@@ -304,6 +310,7 @@ unsafe fn read_node(node: &c::Node) -> Node {
         has_health: node.has_health,
         runs: node.runs,
         online_since_ms: node.is_online.then_some(node.online_since_ms),
+        is_in_cloud: node.is_in_cloud,
     }
 }
 
@@ -365,9 +372,15 @@ impl Alerts {
     }
 
     /// For the threads that show alerts.
-    fn publish(&self) {
-        let published = Published::new(&self.files, &self.engine, &self.refused, &self.shown);
-        readers::publish(published);
+    fn publish(&mut self) {
+        self.published = Arc::new(Published::new(
+            &self.files,
+            &self.engine,
+            &self.refused,
+            &self.shown,
+            &self.default_recipient,
+        ));
+        readers::publish(self.published.clone());
     }
 
     /// What the rules say now about the alerts that were there before.
@@ -380,6 +393,7 @@ impl Alerts {
                     &self.engine,
                     &described,
                     &shown.place,
+                    &self.default_recipient,
                 );
             }
         }
@@ -419,8 +433,10 @@ impl Alerts {
                 self.mails.add(transition);
             }
         }
+        // Without a rule nothing is stored, but alerts that Cloud knows have to end.
         if next.is_none() && !self.mails.is_busy() && is_listed {
-            return None;
+            self.update_cloud(time_ms, nodes, Some(&news.transitions));
+            return self.cloud.next_ms(time_ms);
         }
         self.save(time_ms, &mut news, false);
         if is_due {
@@ -428,6 +444,10 @@ impl Alerts {
             self.publish();
         }
         changes(&news.transitions).for_each(tell);
+        let transitions = (is_due || next.is_none()).then_some(&*news.transitions);
+        if transitions.is_some() || self.cloud.is_busy() {
+            self.update_cloud(time_ms, nodes, transitions);
+        }
         self.tell_problems();
         if self.mails.is_busy() {
             let raised = self.raised();
@@ -440,8 +460,14 @@ impl Alerts {
         // Messages on their way, and silenced ones, are looked at each second.
         let soon = (self.mails.is_busy() || !is_listed).then_some(time_ms + 1000);
         soon.into_iter()
+            .chain(self.cloud.next_ms(time_ms))
             .chain(self.engine.next_run_ms(time_ms))
             .min()
+    }
+
+    fn update_cloud(&mut self, time_ms: i64, nodes: &Nodes, transitions: Option<&[Transition]>) {
+        self.cloud
+            .update(time_ms, nodes, &self.published, transitions, &self.store);
     }
 
     /// Runs the rules that are due. None when the Agent stops.
@@ -531,6 +557,7 @@ impl Alerts {
                 &self.engine,
                 &described,
                 &place,
+                &self.default_recipient,
             );
             self.shown.insert(alert.id, Shown::new(place, origin));
         }
@@ -572,12 +599,19 @@ fn origin(
     engine: &Engine,
     described: &Described<'_>,
     place: &Place,
+    default_recipient: &str,
 ) -> Origin {
     let Described {
         file, rule, alert, ..
     } = described;
     let settings = engine.settings(rule, alert);
-    let definition = Definition::new(&place.context, rule, &settings, described.every_ms);
+    let definition = Definition::new(
+        &place.context,
+        rule,
+        &settings,
+        described.every_ms,
+        default_recipient,
+    );
     let path = files.path(file).unwrap_or(Path::new(file));
     Origin {
         name: (*file).into(),
@@ -603,7 +637,12 @@ pub(crate) fn for_c(transition: &Transition) -> c::Transition {
     let Transition { place, message, .. } = transition;
     let texts = (&message.labels, &message.annotations);
     c::Transition {
-        about: about(place, texts, &message.unit, message.notify.as_deref()),
+        about: about(
+            place,
+            texts,
+            &message.unit,
+            message.notify.as_deref().unwrap_or_default(),
+        ),
         uuid: transition.uuid.into_bytes(),
         alert: message.alert,
         number: transition.number,
@@ -629,7 +668,7 @@ pub(crate) fn about(
     place: &Place,
     texts: (&Labels, &Labels),
     unit: &str,
-    notify: Option<&str>,
+    recipient: &str,
 ) -> c::About {
     let (labels, annotations) = texts;
     let label = |name: &str| c::Bytes::of(text_of(labels, name));
@@ -642,7 +681,7 @@ pub(crate) fn about(
         unit: c::Bytes::of(unit),
         summary: c::Bytes::of(text_of(annotations, "summary")),
         info: c::Bytes::of(text_of(annotations, "description")),
-        recipient: c::Bytes::of(notify.unwrap_or_default()),
+        recipient: c::Bytes::of(recipient),
         class: label("class"),
         component: label("component"),
         r#type: label("type"),
@@ -715,10 +754,15 @@ impl Post for Script {
         shown.from = level(before.level);
         shown.old_value = before.value.unwrap_or(f64::NAN);
         shown.about.recipient = c::Bytes::of(&to);
+        let source = origin.source();
+        let file = match origin.name == DASHBOARD {
+            true => "",
+            false => &origin.name,
+        };
         let letter = c::Letter {
             transition: shown,
-            file: c::Bytes::of(&origin.name),
-            path: c::Bytes::of(&origin.path),
+            source: c::Bytes::of(&source),
+            file: c::Bytes::of(file),
             line: origin.line,
             expression: c::Bytes::of(&origin.expr),
             labels: c::Bytes::of(&labels),

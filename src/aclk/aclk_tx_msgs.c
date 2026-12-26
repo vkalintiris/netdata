@@ -4,6 +4,7 @@
 #include "aclk_util.h"
 #include "aclk.h"
 #include "aclk_capas.h"
+#include "health/health-trace.h"
 
 #include "schema-wrappers/proto_2_json.h"
 #ifdef ENABLE_PROMQL
@@ -42,6 +43,10 @@ int aclk_send_bin_message_subtopic_pid(mqtt_wss_client client, char *msg, size_t
 {
 #ifndef ACLK_LOG_CONVERSATION_DIR
     UNUSED(msgname);
+#endif
+#ifdef NETDATA_HEALTH_TRACE
+    if (health_trace_enabled)
+        return health_trace_to_cloud(msgname, msg, msg_len);
 #endif
     uint16_t pid = 0;
     const char *topic = aclk_get_topic(subtopic);

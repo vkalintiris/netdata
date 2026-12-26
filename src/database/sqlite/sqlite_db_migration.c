@@ -186,6 +186,16 @@ const char *database_migrate_v18_v19[] = {
     NULL
 };
 
+const char *database_migrate_v19_v20_log[] = {
+    "ALTER TABLE health_log ADD kind INT",
+    NULL
+};
+
+const char *database_migrate_v19_v20_hash[] = {
+    "ALTER TABLE alert_hash ADD kind INT",
+    NULL
+};
+
 
 static int do_migration_v1_v2(sqlite3 *database)
 {
@@ -462,6 +472,19 @@ static int do_migration_v18_v19(sqlite3 *database)
     return 0;
 }
 
+static int do_migration_v19_v20(sqlite3 *database)
+{
+    int rc = 0;
+
+    if (table_exists_in_database(database, "health_log") && !column_exists_in_table(database, "health_log", "kind"))
+        rc = init_database_batch(database, &database_migrate_v19_v20_log[0], "meta_migrate");
+
+    if (!rc && table_exists_in_database(database, "alert_hash") && !column_exists_in_table(database, "alert_hash", "kind"))
+        rc = init_database_batch(database, &database_migrate_v19_v20_hash[0], "meta_migrate");
+
+    return rc;
+}
+
 
 static int do_migration_v12_v13(sqlite3 *database)
 {
@@ -564,6 +587,7 @@ DATABASE_FUNC_MIGRATION_LIST migration_action[] = {
     {.name = "v16 to v17",  .func = do_migration_v16_v17},
     {.name = "v17 to v18",  .func = do_migration_v17_v18},
     {.name = "v18 to v19",  .func = do_migration_v18_v19},
+    {.name = "v19 to v20",  .func = do_migration_v19_v20},
     // the terminator of this array
     {.name = NULL, .func = NULL}
 };

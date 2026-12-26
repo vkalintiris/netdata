@@ -221,6 +221,11 @@ impl Store {
         uuid
     }
 
+    pub(crate) fn definition(&self, uuid: Uuid) -> Option<Definition> {
+        let text = self.definitions.get(&uuid)?;
+        serde_json::from_str(text).ok()
+    }
+
     pub(crate) fn next_transition(&mut self, time_ms: i64) -> i64 {
         self.last_transition = (self.last_transition + 1).max(time_ms.saturating_mul(1000));
         self.last_transition

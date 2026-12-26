@@ -1,0 +1,300 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""What Netdata Cloud hears of the alerts of alerts.d, beside those of health.d. `cloud.py` takes the place of Cloud."""
+
+import contextlib
+import random
+import sqlite3
+import uuid
+
+import pytest
+
+from cloud import Cloud, RAISED
+from test_alert_rules import BEGIN, USAGE, chart, random_run, rules, run  # noqa: F401  rules is a fixture
+from test_alert_rules_api import OLD, WHOLE, answers, get
+from test_alert_rules_config import ALL, ask
+
+# longer than the time after which Cloud hears that an alert which is well was removed
+LONG = 700
+NO_RULES = "groups: []"
+
+
+def cloud(what, **more):
+    return {"do": "cloud", "what": what, **more}
+
+
+KNOWN = [cloud("know"), cloud("online"), cloud("stream")]
+
+
+def known(seen):
+    """An Agent comes back to a Cloud that remembers it, and says the sums it has."""
+    ids = {name: id for id, name in seen.nodes.items()}
+    return [cloud("know"), cloud("online"), cloud("stream", versions=[seen.version(ids[name]) for name in ("unittest", "web") if name in ids])]
+
+
+def file(text):
+    return {"do": "file", "in": "alerts.d", "name": "a.yaml", "text": text}
+
+
+def told_ends(told):
+    """Each start has one end, and nobody hears the same twice."""
+    levels = {}
+    for _, key, before, status, _ in told:
+        assert levels.get(key, "CLEAR") == before != status, [(at - BEGIN, *more) for at, one, *more, _ in told if one == key]
+        levels[key] = status
+
+
+def listed(answer):
+    """The raised alerts that the Agent shows."""
+    names = {node["ni"]: node["nm"] for node in answer["nodes"]}
+    return sorted((names[one["ni"]], one["nm"], one["ch"], one["st"]) for one in answer["alert_instances"])
+
+
+def raised(cloud):
+    return [state for state in cloud.states() if state[-1] in RAISED]
+
+
+def test_the_life_of_an_alert(rules):
+    trace = rules([chart("disk.root", "/"), chart("disk.data", "/data"), *KNOWN, run(30, {"disk.root": 10, "disk.data": 10}),
+                   cloud("version"), run(30, {"disk.root": 85}), run(30, {"disk.root": 95}), cloud("version"), run(60, {"disk.root": 10}),
+                   cloud("version"), cloud("configs")])
+    seen = Cloud().play(trace)
+    assert seen.steps_told() == [("disk_usage", "disk.root", "CLEAR", "WARNING"), ("disk_usage", "disk.root", "WARNING", "CRITICAL"),
+                                 ("disk_usage", "disk.root", "CRITICAL", "CLEAR")]
+    assert seen.states() == [("unittest", "disk_usage", "disk.data", "CLEAR"), ("unittest", "disk_usage", "disk.root", "CLEAR")]
+    warning, critical = [entry for entry in seen.entries if entry["status"] in RAISED]
+    assert (warning["when"], warning["old_status"], warning["duration"]) == (BEGIN + 40, "CLEAR", 30)
+    assert (critical["when"], critical["old_status"], critical["duration"], critical["non_clear_duration"]) == (BEGIN + 70, "WARNING", 30, 30)
+    assert (critical["value"], critical["old_value"], critical["value_string"], critical["old_value_string"]) == (95, 85, "95%", "85%")
+    assert (critical["summary"], critical["chart_name"], critical["chart_context"]) == ("Disk / is 95% full", "disk.root", "context.disk")
+    assert critical["conf_source"].startswith("line=6,file=/") and "/edit-config alerts.d/a.yaml=6=" in critical["command"]
+    assert critical["silenced"] == 0 and critical["last_repeat"] == 0
+    config = seen.configs[critical["config_hash"]]
+    assert (config["template"], config["alarm"], config["on_chart"]) == ("disk_usage", "", "context.disk")
+    assert (config["warning_expr"], config["critical_expr"]) == ("above: 80, clear: 70", "above: 90, clear: 80")
+    assert config["calculation_expr"].startswith("max by (") and config["recipient"] == "sysadmin" and config["units"] == "%"
+    assert (config["classification"], config["type"], config["component"]) == ("Other",) * 3 and config["p_update_every"] == 10
+
+
+def test_an_end_without_the_alert(rules):
+    """People hear that a rule or a chart is gone. Cloud then forgets the alert, a second later at the earliest."""
+    trace = rules([chart("disk.root", "/"), chart("disk.data", "/data"), *KNOWN, run(60, {"disk.root": 95, "disk.data": 85}),
+                   {"do": "obsolete", "chart": "disk.data"}, run(330, {"disk.root": 95}), cloud("version"), file(NO_RULES), {"do": "reload"},
+                   run(30, {}), cloud("version"), run(LONG, {}), cloud("version")])
+    seen = Cloud().play(trace)
+    ends = [(chart, info) for _, (_, _, chart), _, status, info in seen.told if status == "CLEAR"]
+    assert ends == [("disk.data", "The alert ended, because what it watched is gone. "),
+                    ("disk.root", "The alert ended, because its rule was changed. ")]
+    assert seen.states() == [] and [entry["status"] for entry in seen.entries[-2:]] == ["REMOVED", "REMOVED"]
+    told_ends(seen.told)
+
+
+def test_an_end_that_nobody_wants_to_hear(rules):
+    text = USAGE.replace("notify: sysadmin", "notify_clear: false")
+    trace = rules([chart("disk.root", "/"), *KNOWN, run(60, {"disk.root": 95}), run(40, {"disk.root": 10}), cloud("version"),
+                   run(60, {"disk.root": 95}), cloud("version"), cloud("configs")], text)
+    seen = Cloud().play(trace)
+    assert seen.steps_told() == [("disk_usage", "disk.root", "CLEAR", "CRITICAL")] * 2
+    config, = seen.configs.values()
+    assert (config["options"], config["recipient"]) == ("no-clear-notification", "root")
+
+
+def test_missing_data(rules):
+    """A raised alert says since when, and nobody is told: the entry comes again with its old time."""
+    trace = rules([chart("disk.root", "/"), *KNOWN, run(30, {"disk.root": 95}), run(LONG, {}), cloud("version"),
+                   run(60, {"disk.root": 95}), cloud("version")])
+    seen = Cloud().play(trace)
+    first, missing, back = [entry for entry in seen.entries if entry["status"] == "CRITICAL"]
+    assert first["when"] == missing["when"] == back["when"] and first["transition_id"] == missing["transition_id"] == back["transition_id"]
+    assert first["rendered_info"] == back["rendered_info"] == "" and missing["rendered_info"].startswith("No data since 2023-11-14 22:14 UTC, last value 95%")
+    assert len(seen.told) == 1
+
+
+def test_data_that_is_missing_too_long(rules):
+    trace = rules([chart("disk.root", "/"), *KNOWN, run(30, {"disk.root": 10}), run(LONG, {}), cloud("version")],
+                  USAGE.replace('unit: "%"', 'unit: "%"\n        no_data: {warning: 1m}'))
+    seen = Cloud().play(trace)
+    (*_, info), = seen.told
+    assert info.startswith("No data since") and seen.entries[-1]["value_string"] == "-"
+
+
+def test_a_rule_that_changed(rules):
+    """The raised alert has another configuration then, and nobody is told."""
+    trace = rules([chart("disk.root", "/"), *KNOWN, run(30, {"disk.root": 95}), file(USAGE.replace("clear: 70", "clear: 60")), {"do": "reload"},
+                   run(60, {"disk.root": 95}), cloud("version"), cloud("configs")])
+    seen = Cloud().play(trace)
+    first, second = [entry for entry in seen.entries if entry["status"] == "CRITICAL"]
+    assert first["config_hash"] != second["config_hash"] and first["when"] == second["when"] and len(seen.told) == 1
+    assert seen.configs[second["config_hash"]]["warning_expr"] == "above: 80, clear: 60"
+
+
+def test_an_infinite_value(rules):
+    text = f"groups: [{{name: g, interval: 10s, rules: [{{alert: ratio, expr: 'context_disk / 0', warning: {{above: 5}}}}]}}]"
+    seen = Cloud().play(rules([chart("disk.root", "/"), *KNOWN, run(60, {"disk.root": 95}), cloud("version")], text))
+    entry, = seen.entries
+    assert entry["value"] > 1e300 and entry["value_string"] == "infinite"
+
+
+def test_an_agent_that_cloud_does_not_know(rules):
+    """It writes nothing for Cloud. When it is claimed, Cloud hears of what is raised."""
+    steps = [chart("disk.root", "/"), run(60, {"disk.root": 95})]
+    trace = rules([*steps, *KNOWN, run(30, {"disk.root": 95}), cloud("version")])
+    seen = Cloud().play(trace)
+    entry, = seen.entries
+    assert (entry["status"], entry["when"]) == ("CRITICAL", BEGIN + 10)
+
+
+@pytest.mark.parametrize("end", ("stop", "crash"))
+def test_what_happened_while_the_agent_was_away(rules, tmp_path, end):
+    """After a restart Cloud hears only of what is another now. In a crash, the tables for Cloud are those of an earlier time."""
+    charts = [chart("disk.root", "/"), chart("disk.data", "/data"), chart("disk.home", "/home")]
+    seen = Cloud()
+    seen.play(rules([*charts, *KNOWN, run(60, {"disk.root": 95, "disk.data": 95, "disk.home": 10}), cloud("version")], root=tmp_path, start={"save": 1}))
+    told, at = len(seen.told), BEGIN + 60
+    if end == "crash":
+        seen.play(rules([*charts, *known(seen), run(60, {"disk.root": 95, "disk.data": 10, "disk.home": 95}), {"do": "crash"}], root=tmp_path,
+                        start={"at": at, "restart": 1}))
+        at += 60
+    assert len(seen.told) >= told
+    trace = rules([*charts, *known(seen), run(LONG, {"disk.root": 95, "disk.data": 10, "disk.home": 95}), cloud("version"),
+                   get("/api/v3/alerts", WHOLE + "&status=raised")], root=tmp_path, start={"at": at, "restart": 1})
+    seen.play(trace)
+    assert raised(seen) == listed(answers(trace)[0])
+    told_ends(seen.told)
+    assert [step for step in seen.steps_told() if step[1] == "disk.root"] == [("disk_usage", "disk.root", "CLEAR", "CRITICAL")]
+
+
+def test_rules_that_went_while_the_agent_was_away(rules, tmp_path):
+    seen = Cloud()
+    seen.play(rules([chart("disk.root", "/"), *KNOWN, run(60, {"disk.root": 95})], root=tmp_path, start={"save": 1}))
+    (tmp_path / "cache/alerts.db").unlink()
+    seen.play(rules([chart("disk.root", "/"), *KNOWN, run(LONG, {"disk.root": 95}), cloud("version")], NO_RULES, root=tmp_path,
+                    start={"at": BEGIN + 60, "restart": 1}))
+    assert seen.states() == [] and [step[-1] for step in seen.steps_told()] == ["CRITICAL", "CLEAR"]
+    assert seen.told[-1][-1] == "The alert ended. "
+
+
+def test_a_clock_that_is_set_back(rules):
+    """Cloud ignores what is older than what it has."""
+    trace = rules([chart("disk.root", "/"), *KNOWN, run(60, {"disk.root": 95}), {"do": "suspend", "seconds": -70}, file(NO_RULES),
+                   {"do": "reload"}, run(200, {}), cloud("version")])
+    seen = Cloud().play(trace)
+    assert [step[-1] for step in seen.steps_told()] == ["CRITICAL", "CLEAR"]
+    assert [entry["when"] - BEGIN for entry in seen.entries] == [10, 11]
+
+
+def test_a_rule_that_went_before_cloud_asks(rules, tmp_path):
+    """After a start, the Agent takes all as sent until Cloud asks for the alerts. People still hear of the end."""
+    seen = Cloud()
+    seen.play(rules([chart("disk.root", "/"), *KNOWN, run(60, {"disk.root": 95})], root=tmp_path, start={"save": 1}))
+    *begin, stream = known(seen)
+    seen.play(rules([chart("disk.root", "/"), *begin, run(120, {"disk.root": 95}), stream, run(LONG, {"disk.root": 95}), cloud("version")],
+                    NO_RULES, root=tmp_path, start={"at": BEGIN + 60, "restart": 1}))
+    assert seen.states() == [] and [step[-1] for step in seen.steps_told()] == ["CRITICAL", "CLEAR"]
+
+
+def test_an_older_agent_in_between(rules, tmp_path):
+    """It takes the alerts for its own, and ends them at its start. This one raises them again."""
+    seen = Cloud()
+    seen.play(rules([chart("disk.root", "/"), *KNOWN, run(60, {"disk.root": 95}), cloud("version")], root=tmp_path, start={"save": 1}))
+    with contextlib.closing(sqlite3.connect(tmp_path / "state.db")) as state, state:
+        state.create_function("unixepoch", 0, lambda: BEGIN + 60)
+        end = uuid.uuid4().bytes
+        state.execute("""INSERT INTO health_log_detail (health_log_id, unique_id, alarm_id, alarm_event_id, updated_by_id, updates_id, when_key,
+                      new_status, old_status, transition_id) SELECT health_log_id, 99, alarm_id, 2, 0, unique_id, ?, -2, new_status, ? FROM health_log_detail""",
+                      (BEGIN + 60, end))
+        state.execute("UPDATE health_log SET last_transition_id = ?", (end,))
+        state.execute("UPDATE alert_version SET status = -2, unique_id = 99, version = ?", (BEGIN + 60,))
+    seen.alerts.clear()
+    seen.play(rules([chart("disk.root", "/"), *known(seen), run(60, {"disk.root": 95}), cloud("version")], root=tmp_path,
+                    start={"at": BEGIN + 120, "restart": 1}))
+    assert [step[-1] for step in seen.steps_told()] == ["CRITICAL", "CRITICAL"]
+
+
+def test_a_rule_of_the_dashboard(rules):
+    """There is no file to edit. Cloud shows where the rule is from, and what the form says."""
+    form = {"expr": "max(context_disk)", "warning": {"is": "above", "limit": 30}, "every": "10s"}
+    trace = rules([chart("disk.root", "/"), *KNOWN, ask("add", ALL, form, name="mine"), run(30, {"disk.root": 50}), cloud("version"), cloud("configs")],
+                  NO_RULES)
+    seen = Cloud().play(trace)
+    entry, = seen.entries
+    assert (entry["name"], entry["status"], entry["conf_source"], entry["command"]) == ("mine", "WARNING", "dashboard", "")
+    assert seen.configs[entry["config_hash"]]["warning_expr"] == "above: 30"
+
+
+def test_a_snapshot(rules):
+    """Cloud lost all, and gets all alerts of both kinds."""
+    trace = rules([chart("disk.root", "/"), chart("disk.data", "/data"), *KNOWN, run(60, {"disk.root": 95, "disk.data": 10}),
+                   cloud("check", versions=[0, 0]), run(30, {"disk.root": 95, "disk.data": 10}), cloud("version")], alerts=OLD)
+    seen = Cloud().play(trace)
+    assert seen.snapshots == 1 and len(seen.states()) == 4 and len(seen.told) == 2
+
+
+def test_cloud_away_for_long(rules):
+    """What was raised and ended meanwhile is no news, of both kinds."""
+    trace = rules([chart("disk.root", "/"), chart("disk.data", "/data"), *KNOWN, run(60, {"disk.root": 10, "disk.data": 95}), cloud("offline"),
+                   run(60, {"disk.root": 95, "disk.data": 95}), run(LONG, {"disk.root": 10, "disk.data": 10}), cloud("online"),
+                   run(30, {"disk.root": 10, "disk.data": 10}), cloud("version")], alerts=OLD)
+    seen = Cloud().play(trace)
+    assert [step for step in seen.steps_told() if step[1] == "disk.root"] == []
+    assert sorted(step[0] for step in seen.steps_told() if step[-1] == "CLEAR") == ["disk_usage", "old_usage"]
+    assert {status for *_, status in seen.states()} == {"CLEAR"}
+
+
+def test_an_ordinary_alert_that_comes_back(rules):
+    """It is another alert then, with the same name and chart, so the end of the first must not end it."""
+    text = "groups: [{name: g, interval: 10s, rules: [{alert: Full, expr: 'context_disk > 80'}]}]"
+    for pause in (10, 20, 40, 590, 620, LONG):
+        trace = rules([chart("disk.root", "/"), *KNOWN, run(60, {"disk.root": 95}), run(pause, {"disk.root": 10}), run(LONG, {"disk.root": 95}),
+                       cloud("version"), run(2 * LONG, {"disk.root": 10}), cloud("version")], text)
+        seen = Cloud().play(trace)
+        told_ends(seen.told)
+        assert seen.states() == [] and seen.told[-1][3] == "CLEAR", pause
+
+
+OLD_RANDOM = {"old.conf": """
+template: old_usage
+      on: context.disk
+    calc: $used
+   every: 10s
+    warn: $this > 60
+    crit: $this > 80
+"""}
+
+
+@pytest.mark.parametrize("number", range(16))
+def test_random_runs(request, rules, tmp_path, number):
+    """Both kinds, two nodes, restarts, other rules, and a Cloud that is away at times. In the end it knows what the Agent shows."""
+    rng = random.Random(f"{request.config.getoption('--seed')} cloud {number}")
+    (node, *steps), text = random_run(rng)
+    charts = [step for step in steps if step["do"] == "chart"]
+    runs = [step for step in steps if step["do"] == "run"]
+    seen, at = Cloud(), BEGIN
+    parts = rng.randint(1, 4)
+    for part in range(parts):
+        *begin, stream = known(seen) if part else KNOWN
+        played = [node, *charts, *begin, *([run(rng.randint(1, 60), {})] if rng.random() < 0.4 else []), stream]
+        for step in rng.sample(runs, rng.randint(1, len(runs))):
+            chance = rng.random()
+            if chance < 0.15:
+                text = random_run(rng)[1]
+                played += [file(text), {"do": "reload"}]
+            elif chance < 0.3:
+                played.append(cloud(rng.choice(("offline", "online"))))
+            elif chance < 0.4:
+                played.append(cloud("check", versions=[0, 0]))
+            played.append({**step, "set": {id: value for id, value in step["set"].items()}})
+        last = part == parts - 1
+        if last:
+            # what is gone needs two rounds: nobody waits for data, so it is the same for both
+            still = {id: rng.randint(0, 100) for id in runs[-1]["set"]}
+            played += [cloud("online"), run(2 * LONG, still), cloud("version"), cloud("configs"),
+                       get("/api/v3/alerts", WHOLE + "&status=raised")]
+        elif part and rng.random() < 0.5:
+            played.append({"do": "crash"})
+        trace = rules(played, text, alerts=OLD_RANDOM, start={"at": at, "save": 1, "restart": int(part > 0)}, root=tmp_path)
+        at += sum(step.get("n", 0) for step in played)
+        seen.play(trace)
+    assert raised(seen) == listed(answers(trace)[0])
+    # those of health.d end without a word when their rules are read again
+    told_ends([one for one in seen.told if one[1][1] != "old_usage"])
+    assert {entry["config_hash"] for entry in seen.alerts.values()} <= set(seen.configs)

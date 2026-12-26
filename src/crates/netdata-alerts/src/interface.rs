@@ -35,6 +35,10 @@ pub struct Bytes {
 
 impl Bytes {
     pub(crate) fn of(value: &str) -> Self {
+        Self::of_bytes(value.as_bytes())
+    }
+
+    pub(crate) fn of_bytes(value: &[u8]) -> Self {
         Self {
             data: value.as_ptr(),
             len: value.len(),
@@ -44,12 +48,18 @@ impl Bytes {
     /// # Safety
     /// The bytes must be valid.
     pub(crate) unsafe fn text(self) -> String {
+        // SAFETY: the caller promises it.
+        String::from_utf8_lossy(unsafe { self.bytes() }).into_owned()
+    }
+
+    /// # Safety
+    /// The bytes must be valid as long as they are used.
+    pub(crate) unsafe fn bytes<'a>(self) -> &'a [u8] {
         if self.len == 0 {
-            return String::new();
+            return &[];
         }
         // SAFETY: the pointer may be null only when the length is 0; the caller has the rest.
-        let bytes = unsafe { std::slice::from_raw_parts(self.data, self.len) };
-        String::from_utf8_lossy(bytes).into_owned()
+        unsafe { std::slice::from_raw_parts(self.data, self.len) }
     }
 }
 
@@ -78,6 +88,8 @@ pub struct Node {
     pub runs: bool,
     pub is_online: bool,
     pub online_since_ms: i64,
+    /// Netdata Cloud knows it, and gets its alerts.
+    pub is_in_cloud: bool,
 }
 
 /// What `nd_alerts_is_taken` found.
@@ -175,9 +187,10 @@ pub struct Transition {
 pub struct Letter {
     /// `from` and `old_value` are those of the message before, not of the change before. `recipient` is never empty.
     pub transition: Transition,
-    /// The file of the rule, below `alerts.d`.
+    /// As in `Alert`.
+    pub source: Bytes,
+    /// The file of the rule, below `alerts.d`, and the line in it. Empty when a person made it on the dashboard.
     pub file: Bytes,
-    pub path: Bytes,
     pub line: usize,
     /// The query of the rule.
     pub expression: Bytes,
@@ -209,9 +222,8 @@ pub struct Alert {
     pub changed_value: f64,
     /// What the rule says about it.
     pub definition: [u8; 16],
-    /// The file of the rule.
-    pub path: Bytes,
-    pub line: usize,
+    /// Where the rule is: `line=…,file=…`, or another text.
+    pub source: Bytes,
 }
 
 /// Gets each alert. It is valid for the call.
@@ -257,7 +269,6 @@ pub struct Definition {
     /// When the two levels begin and end. Empty for a level that the alert does not have.
     pub warning: Bytes,
     pub critical: Bytes,
-    /// Empty for the default.
     pub recipient: Bytes,
     /// Before the labels were put into them, as the rest.
     pub summary: Bytes,
@@ -283,6 +294,9 @@ pub enum DbMode {
     Write,
     /// To write, also when there is no file yet.
     Create,
+    /// Not `alerts.db`, but the database of the Agent with the tables of the alerts of `health.d`. All threads share it, so there
+    /// MUST NOT be a transaction.
+    Agent,
 }
 
 /// How something with the database `alerts.db` ended.
@@ -299,17 +313,57 @@ pub enum DbResult {
     Failed,
 }
 
-/// A value of the database: a text or a number.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub enum CellKind {
+    /// Also NULL, which is 0.
+    Number,
+    Text,
+    Bytes,
+    /// Only for a statement. NaN is NULL.
+    Real,
+}
+
+/// A value of the database.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct Cell {
-    pub is_text: bool,
+    pub kind: CellKind,
+    /// The text or the bytes.
     pub text: Bytes,
     pub number: i64,
+    pub real: f64,
 }
+
+/// How many cells a row of an answer has. Those that the statement does not have are NULL.
+pub const MOST_COLUMNS: usize = 16;
 
 /// Gets each row of an answer. The cells are valid for the call.
 pub type RowVisitor = unsafe extern "C" fn(context: *mut c_void, row: *const Cell);
+
+/// The `RRDCALC_STATUS` that the tables of the alerts of `health.d` have.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CloudStatus {
+    Removed = -2,
+    Clear = 1,
+    Warning = 3,
+    Critical = 4,
+}
+
+/// A transition in the tables of the alerts of `health.d`.
+#[repr(C)]
+pub struct CloudEntry {
+    pub node: Bytes,
+    /// `health_log_id` and `unique_id`.
+    pub row: i64,
+    pub number: i64,
+    pub uuid: [u8; 16],
+    pub from: CloudStatus,
+    pub to: CloudStatus,
+    /// Cloud has it already, but the texts are new.
+    pub is_again: bool,
+}
 
 /// Where an alert comes from, for the dynamic configuration.
 #[repr(C)]
@@ -394,6 +448,23 @@ unsafe extern "C" {
 
     /// Gives the file another name, so that the next open makes a new one.
     pub fn nd_alerts_db_set_aside();
+
+    /// Puts an entry of the tables on the way to Cloud.
+    pub fn nd_alerts_tell_cloud(entry: *const CloudEntry);
+
+    /// Whether what left the queue of this node was sent. While Cloud has not asked for the alerts, or a snapshot of them is due,
+    /// the queue is emptied without that.
+    pub fn nd_alerts_is_cloud_listening(node: Bytes) -> bool;
+
+    /// The info of a transition as Cloud and the dashboard show it: with the reason, when that is not the value.
+    pub fn nd_alerts_info_of_transition(
+        transition: *const Transition,
+        write: TextVisitor,
+        context: *mut c_void,
+    );
+
+    /// The same for an alert as it is now: with the time since when there is no data.
+    pub fn nd_alerts_info_of_alert(alert: *const Alert, write: TextVisitor, context: *mut c_void);
 }
 
 /// Reads the rule files, at the start and whenever they changed. The rules go on with their alerts, at the start with those in the

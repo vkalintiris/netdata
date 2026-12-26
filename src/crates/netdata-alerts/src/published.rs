@@ -53,7 +53,10 @@ pub(crate) struct One {
     pub(crate) shown: Shown,
     /// See `interface::Alert`.
     pub(crate) summary_text: String,
-    pub(crate) notify: Option<String>,
+    /// See `Origin::source`.
+    pub(crate) source: String,
+    pub(crate) recipient: String,
+    pub(crate) notifies_clear: bool,
     has_levels: bool,
 }
 
@@ -78,6 +81,7 @@ impl Published {
         engine: &Engine,
         refused: &BTreeSet<String>,
         shown: &HashMap<u32, Shown>,
+        default_recipient: &str,
     ) -> Self {
         let groups = files
             .groups()
@@ -90,11 +94,19 @@ impl Published {
                         .flatten();
                     let alerts = state.iter().flat_map(|state| state.alerts.values());
                     let one = |alert: &Alert| {
+                        let settings = engine.settings(rule, alert);
+                        let shown = shown.get(&alert.id)?;
                         Some(Arc::new(One {
                             alert: alert.clone(),
-                            shown: shown.get(&alert.id)?.clone(),
+                            shown: shown.clone(),
+                            source: shown.origin.source(),
                             summary_text: text_of(&rule.annotation_texts, "summary").to_owned(),
-                            notify: engine.settings(rule, alert).notify.clone(),
+                            recipient: settings
+                                .notify
+                                .as_deref()
+                                .unwrap_or(default_recipient)
+                                .into(),
+                            notifies_clear: settings.notify_clear,
                             has_levels: rule.settings.has_levels(),
                         }))
                     };

@@ -60,8 +60,9 @@ One JSON object per line; lines that start with `#` are comments. The first line
 | `switch` | `alert`, `on`: switches an alert on or off as in the dashboard; a `reload` switches all on |
 | `silence` | `query`: as for `/api/v1/manage/health` |
 | `get` | `path`, `query`: asks the API |
+| `cloud` | what Netdata Cloud does with all nodes, `what`: `know` them, `online` and `offline`, `stream` (asks for the alerts), `check` the sum of the versions, `configs` (asks for all configurations), `version` (writes the sum of the Agent). `versions`: the sums that Cloud has, by node, for `stream` and `check`; without them, those of the Agent |
 | `suspend` | `seconds` that the machine sleeps; a negative number sets the clock back |
-| `crash` | the Agent ends at once and stores nothing more; for a second run in the same directory |
+| `crash` | the Agent ends at once and stores nothing more; for a second run in the same directory. With `save`, `DIR/state.db` is as SQLite has it then |
 | `file` | `name`, `text`: writes an alert file, for the next `reload`, or without `text` deletes the file; `in`: its directory, `health.d` by default |
 | `reload` | reads the alert files again |
 | `expression` | `text`; `values`: name to number; `constants`: a list of name and number, put in place of the names first, one after the other, as for `$green`. No alert is involved |
@@ -97,6 +98,7 @@ start at 1,000,000. `node` is left out for the first one.
 | `alert_rule_problem` | what is wrong with a rule, as in the log |
 | `get` | the time, the path, the HTTP code and the answer as text |
 | `promql` | the time, the number of the query, and the answer as the API gives it |
+| `cloud`, `cloud_node`, `cloud_version` | a message to Netdata Cloud, as bytes: `cloud.py` reads it, and is a model of what Cloud does with it; the id that a node has there; the sum of the versions |
 | `last_notified`, `notify`, `message` | the status sent before; sent, or why not; what the notification said |
 | `state`, `gone` | the members of an alert that this pass changed, as everybody else reads them, with the number of the last transition; the alert does not exist any more |
 | `counts`, `alerts` | how many alerts of a node have each status; the names of the alerts of a chart |

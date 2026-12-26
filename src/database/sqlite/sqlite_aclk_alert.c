@@ -17,9 +17,9 @@ extern __thread bool is_health_thread;
 #define SQL_SELECT_VARIABLE_ALERT_BY_UNIQUE_ID                                                                         \
     "SELECT hld.unique_id FROM health_log hl, alert_hash ah, health_log_detail hld "                                   \
     "WHERE hld.unique_id = @unique_id AND hl.config_hash_id = ah.hash_id AND hld.health_log_id = hl.health_log_id "    \
-    "AND hl.host_id = @host_id AND ah.warn IS NULL AND ah.crit IS NULL"
+    "AND hl.health_log_id = @health_log_id AND hl.host_id = @host_id AND ah.warn IS NULL AND ah.crit IS NULL"
 
-static inline bool is_event_from_alert_variable_config(int64_t unique_id, nd_uuid_t *host_id)
+static inline bool is_event_from_alert_variable_config(int64_t health_log_id, int64_t unique_id, nd_uuid_t *host_id)
 {
     static __thread sqlite3_stmt *compiled_res = NULL;
     sqlite3_stmt *res = NULL;
@@ -31,6 +31,7 @@ static inline bool is_event_from_alert_variable_config(int64_t unique_id, nd_uui
 
     int param = 0;
     SQLITE_BIND_FAIL(done, sqlite3_bind_int64(res, ++param, unique_id));
+    SQLITE_BIND_FAIL(done, sqlite3_bind_int64(res, ++param, health_log_id));
     SQLITE_BIND_FAIL(done, sqlite3_bind_blob(res, ++param, host_id, sizeof(*host_id), SQLITE_STATIC));
 
     param = 0;
@@ -69,9 +70,13 @@ done:
 
 //decide if some events should be sent or not
 
-#define SQL_SELECT_LAST_ALERT_STATUS "SELECT status FROM alert_version WHERE health_log_id = @health_log_id "
+// What still waits in the submit queue will change what Cloud knows. Without a connection an alert can be raised and be
+// well again meanwhile: Cloud would then hear of the first change only.
+#define SQL_SELECT_LAST_ALERT_STATUS                                                                                   \
+    "SELECT status FROM alert_version WHERE health_log_id = @health_log_id AND NOT EXISTS "                            \
+    "(SELECT 1 FROM aclk_queue q WHERE q.host_id = @host_id AND q.health_log_id = alert_version.health_log_id)"
 
-static bool cloud_status_matches(int64_t health_log_id, RRDCALC_STATUS status)
+static bool cloud_status_matches(nd_uuid_t *host_id, int64_t health_log_id, RRDCALC_STATUS status)
 {
     static __thread sqlite3_stmt *compiled_res = NULL;
     sqlite3_stmt *res = NULL;
@@ -83,6 +88,7 @@ static bool cloud_status_matches(int64_t health_log_id, RRDCALC_STATUS status)
 
     int param = 0;
     SQLITE_BIND_FAIL(done, sqlite3_bind_int64(res, ++param, health_log_id));
+    SQLITE_BIND_FAIL(done, sqlite3_bind_blob(res, ++param, host_id, sizeof(*host_id), SQLITE_STATIC));
 
     param = 0;
     int rc = sqlite3_step_monitored(res);
@@ -103,27 +109,11 @@ done:
     " ON CONFLICT(host_id, health_log_id) DO UPDATE SET unique_id=excluded.unique_id, "                                \
     " date_created=excluded.date_created"
 
-//
-// Attempt to insert an alert to the submit queue to reach the cloud
-//
-// The alert will NOT be added in the submit queue if
-// - Cloud is already aware of the alert status
-// - The transition refers to a variable
-//
-// Returns 0 when queued, 1 or 2 when there is nothing to queue, -1 when the queue could not be written.
-//
-static int insert_alert_to_submit_queue(nd_uuid_t *host_id, int64_t health_log_id, uint32_t unique_id, RRDCALC_STATUS status)
+// Returns 0 when queued, -1 when the queue could not be written.
+static int queue_alert_to_cloud(nd_uuid_t *host_id, int64_t health_log_id, uint32_t unique_id)
 {
     static __thread sqlite3_stmt *compiled_res = NULL;
     sqlite3_stmt *res = NULL;
-
-    if (cloud_status_matches(health_log_id, status)) {
-        update_alert_version_transition(health_log_id, unique_id);
-        return 1;
-    }
-
-    if (is_event_from_alert_variable_config(unique_id, host_id))
-        return 2;
 
     if (!SQLITE_ACQUIRE_STATEMENT(is_health_thread, db_meta, SQL_QUEUE_ALERT_TO_CLOUD, &compiled_res, &res))
         return -1;
@@ -145,6 +135,37 @@ done:
     REPORT_BIND_FAIL(res, param);
     SQLITE_RELEASE_STATEMENT(is_health_thread, res);
     return ret;
+}
+
+//
+// Attempt to insert an alert to the submit queue to reach the cloud
+//
+// The alert will NOT be added in the submit queue if
+// - Cloud is already aware of the alert status, and nothing else of the alert waits to be sent
+// - The transition refers to a variable
+//
+// Returns 0 when queued, 1 or 2 when there is nothing to queue, -1 when the queue could not be written.
+//
+static int insert_alert_to_submit_queue(nd_uuid_t *host_id, int64_t health_log_id, uint32_t unique_id, RRDCALC_STATUS status)
+{
+    if (cloud_status_matches(host_id, health_log_id, status)) {
+        update_alert_version_transition(health_log_id, unique_id);
+        return 1;
+    }
+
+    if (is_event_from_alert_variable_config(health_log_id, unique_id, host_id))
+        return 2;
+
+    return queue_alert_to_cloud(host_id, health_log_id, unique_id);
+}
+
+bool aclk_queue_alert_again(RRDHOST *host, int64_t health_log_id, uint32_t unique_id)
+{
+    if (queue_alert_to_cloud(&host->host_id.uuid, health_log_id, unique_id) != 0)
+        return false;
+
+    rrdhost_flag_set(host, RRDHOST_FLAG_ACLK_STREAM_ALERTS);
+    return true;
 }
 
 #define SQL_DELETE_QUEUE_ALERT_TO_CLOUD                                                                                \
@@ -406,15 +427,33 @@ typedef enum {
     VERSION
 } HealthLogDetails;
 
+// Cloud cannot store an infinite number, and loses the message with it. A missing one is 0.
+static NETDATA_DOUBLE cloud_value(double value)
+{
+    if (isnan(value))
+        return 0;
+    return isinf(value) ? copysign(DBL_MAX, value) : (NETDATA_DOUBLE)value;
+}
+
+static char *cloud_value_string(sqlite3_stmt *res, int column)
+{
+    char text[100 + 1];
+
+    if (sqlite3_column_type(res, column) == SQLITE_NULL)
+        return strdupz("-");
+
+    double value = sqlite3_column_double(res, column);
+    if (isinf(value))
+        return strdupz(value < 0 ? "-infinite" : "infinite");
+    return strdupz(format_value_and_unit(text, 100, value, (const char *)sqlite3_column_text(res, UNITS), -1));
+}
+
 void health_alarm_log_populate(
     struct alarm_log_entry *alarm_log,
     sqlite3_stmt *res,
     RRDHOST *host,
     RRDCALC_STATUS *status)
 {
-    char old_value_string[100 + 1];
-    char new_value_string[100 + 1];
-
     RRDCALC_STATUS current_status = (RRDCALC_STATUS)sqlite3_column_int(res, NEW_STATUS);
     if (status)
         *status = current_status;
@@ -459,23 +498,10 @@ void health_alarm_log_populate(
     alarm_log->silenced =
         ((flags & HEALTH_ENTRY_FLAG_SILENCED) || (recipient && !strncmp(recipient, "silent", 6))) ? 1 : 0;
 
-    double value = sqlite3_column_double(res, NEW_VALUE);
-    double old_value = sqlite3_column_double(res, OLD_VALUE);
-
-    alarm_log->value_string =
-        sqlite3_column_type(res, NEW_VALUE) == SQLITE_NULL ?
-            strdupz((char *)"-") :
-            strdupz((char *)format_value_and_unit(
-                new_value_string, 100, value, (char *)sqlite3_column_text(res, UNITS), -1));
-
-    alarm_log->old_value_string =
-        sqlite3_column_type(res, OLD_VALUE) == SQLITE_NULL ?
-            strdupz((char *)"-") :
-            strdupz((char *)format_value_and_unit(
-                old_value_string, 100, old_value, (char *)sqlite3_column_text(res, UNITS), -1));
-
-    alarm_log->value = (!isnan(value)) ? (NETDATA_DOUBLE)value : 0;
-    alarm_log->old_value = (!isnan(old_value)) ? (NETDATA_DOUBLE)old_value : 0;
+    alarm_log->value_string = cloud_value_string(res, NEW_VALUE);
+    alarm_log->old_value_string = cloud_value_string(res, OLD_VALUE);
+    alarm_log->value = cloud_value(sqlite3_column_double(res, NEW_VALUE));
+    alarm_log->old_value = cloud_value(sqlite3_column_double(res, OLD_VALUE));
 
     alarm_log->updated = (flags & HEALTH_ENTRY_FLAG_UPDATED) ? 1 : 0;
     alarm_log->rendered_info = sqlite3_text_strdupz_empty(res, INFO);
@@ -896,6 +922,23 @@ done:
     return failed ? -1 : reaped;
 }
 
+static netdata_mutex_t snapshot_mutex;
+
+static void __attribute__((constructor)) snapshot_mutex_init(void)
+{
+    netdata_mutex_init(&snapshot_mutex);
+}
+
+void aclk_alert_snapshot_lock(void)
+{
+    netdata_mutex_lock(&snapshot_mutex);
+}
+
+void aclk_alert_snapshot_unlock(void)
+{
+    netdata_mutex_unlock(&snapshot_mutex);
+}
+
 void aclk_push_alert_events_for_all_hosts(void)
 {
     RRDHOST *host;
@@ -944,17 +987,19 @@ void aclk_push_alert_events_for_all_hosts(void)
             rrdhost_flag_set(host, RRDHOST_FLAG_ACLK_STREAM_ALERTS);
             if (snapshot_state == ACLK_ALERT_SNAPSHOT_PENDING)
                 continue;
+            aclk_alert_snapshot_lock();
             (void)process_alert_pending_queue(host);
             // the snapshot itself is rebuilt from the health log, not from what is still queued, so a capped
             // drain cannot make it stale; the flag is already set on this path for the remainder
             (void)commit_alert_events(host);
             // the flag is already set on this path, so a deferred or failed rebuild is retried on the next pass,
             // and the snapshot is only sent from a rebuilt table
-            if (!rebuild_host_alert_version_table(host))
-                continue;
-            send_alert_snapshot_to_cloud(host);
-            aclk_host_config->snapshot_count++;
-            aclk_alert_snapshot_complete(aclk_host_config);
+            if (rebuild_host_alert_version_table(host)) {
+                send_alert_snapshot_to_cloud(host);
+                aclk_host_config->snapshot_count++;
+                aclk_alert_snapshot_complete(aclk_host_config);
+            }
+            aclk_alert_snapshot_unlock();
         }
         else
             aclk_push_alert_event(host, &res, &res_version, &res_delete);
@@ -1662,6 +1707,18 @@ int alert_queue_unittest(void)
     (void)delete_alert_from_submit_queue(&host_id, sequence_id, queued_during_send_unique_id, &res_delete);
     rows = aq_test_queue(&host_id, NULL, NULL);
     AQ_CHECK(rows == 0, "the queue is empty once the newer transition is sent too (rows=%d)", rows);
+
+    // Cloud knows the alert as clear; it is raised and clears again before anything can be sent
+    (void)db_execute(db_meta, "INSERT INTO alert_version (health_log_id, unique_id, status, version) VALUES (1, 1002, 1, 1)", NULL);
+    (void)insert_alert_to_submit_queue(&host_id, health_log_id, 1003, RRDCALC_STATUS_CLEAR);
+    AQ_CHECK(aq_test_queue(&host_id, NULL, NULL) == 0, "a status that Cloud knows is not queued");
+    (void)insert_alert_to_submit_queue(&host_id, health_log_id, 1004, RRDCALC_STATUS_WARNING);
+    (void)insert_alert_to_submit_queue(&host_id, health_log_id, 1005, RRDCALC_STATUS_CLEAR);
+    AQ_CHECK(
+        aq_test_queue(&host_id, NULL, &unique_id) == 1 && unique_id == 1005,
+        "the raise that was not sent is replaced by the clear (unique_id=%" PRId64 ", expected 1005)", unique_id);
+    (void)db_execute(db_meta, "DELETE FROM alert_version", NULL);
+    (void)db_execute(db_meta, "DELETE FROM aclk_queue", NULL);
 
     // a row whose transition no longer exists can never be sent, so it must be reaped - but only once it is
     // old enough that we cannot be racing its insert

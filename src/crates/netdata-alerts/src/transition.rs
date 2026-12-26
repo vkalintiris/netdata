@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What is known of an alert besides its state in the engine, and of each change of its level.
-use crate::place::Place;
+use crate::{files::DASHBOARD, place::Place};
 use netdata_alert_rules::{
-    engine::{Message, value_as_text},
+    engine::{Message, Reason, value_as_text},
     settings::Level,
 };
 use serde::{Deserialize, Serialize};
@@ -98,7 +98,23 @@ impl Shown {
     }
 }
 
+impl Origin {
+    /// Where the rule is, in the form of the alerts of `health.d`.
+    pub(crate) fn source(&self) -> String {
+        match self.name == DASHBOARD {
+            true => DASHBOARD.into(),
+            false => format!("line={},file={}", self.line, self.path),
+        }
+    }
+}
+
 impl Transition {
+    /// None for a level that `no_data` raised: the last value would mislead.
+    pub(crate) fn shown_value(&self) -> Option<f64> {
+        let value = self.message.value;
+        value.filter(|_| self.message.reason != Reason::NoData)
+    }
+
     /// The alert was not there before, and is well. Only the log has it: the dashboard opens an alert by its last transition.
     pub(crate) fn is_beginning(&self) -> bool {
         self.message.from == self.message.to
@@ -118,7 +134,7 @@ impl Transition {
             from: Level::Clear,
             to: Level::Warning,
             raised_ms: None,
-            reason: netdata_alert_rules::engine::Reason::Value,
+            reason: Reason::Value,
             notify: None,
             is_sent: true,
         };

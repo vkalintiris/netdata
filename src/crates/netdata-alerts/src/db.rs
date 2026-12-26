@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! SQL on `alerts.db`, through the SQLite of the Agent. `store.rs` writes it, and `log.rs` reads it for the API.
+//! SQL on `alerts.db`, through the SQLite of the Agent. `store.rs` writes it, and `log.rs` reads it for the API. And on the
+//! database of the Agent, for `cloud.rs`.
 use crate::interface::{self as c, DbResult};
 pub(crate) use c::DbMode as Mode;
 use std::ffi::c_void;
@@ -14,6 +15,9 @@ unsafe impl Send for Db {}
 pub(crate) enum Value {
     Text(String),
     Number(i64),
+    Bytes(Vec<u8>),
+    /// NaN is NULL.
+    Real(f64),
 }
 
 pub(crate) type Rows = Vec<Vec<Value>>;
@@ -47,31 +51,37 @@ impl Db {
         rows: &[Vec<Value>],
         mut visit: V,
     ) -> Result<(), DbResult> {
+        const { assert!(N <= c::MOST_COLUMNS) }
         extern "C" fn row<const N: usize, V: FnMut([Value; N])>(
             context: *mut c_void,
             row: *const c::Cell,
         ) {
             // SAFETY: the context is `visit` below, which nothing else uses during the call.
             let visit = unsafe { &mut *context.cast::<V>() };
-            // SAFETY: a row has at least as many cells as the query has columns.
+            // SAFETY: a row always has `MOST_COLUMNS` cells.
             let cells = unsafe { &*row.cast::<[c::Cell; N]>() };
-            visit(cells.map(|cell| match cell.is_text {
+            visit(cells.map(|cell| match cell.kind {
                 // SAFETY: the texts are valid for the call.
-                true => Value::Text(unsafe { cell.text.text() }),
-                false => Value::Number(cell.number),
+                c::CellKind::Text => Value::Text(unsafe { cell.text.text() }),
+                // SAFETY: as above.
+                c::CellKind::Bytes => Value::Bytes(unsafe { cell.text.bytes() }.to_vec()),
+                c::CellKind::Number => Value::Number(cell.number),
+                c::CellKind::Real => Value::Real(cell.real),
             }));
         }
-        let cell = |value: &Value| match value {
-            Value::Text(text) => c::Cell {
-                is_text: true,
-                text: c::Bytes::of(text),
-                number: 0,
-            },
-            Value::Number(number) => c::Cell {
-                is_text: false,
-                text: c::Bytes::of(""),
-                number: *number,
-            },
+        let cell = |value: &Value| {
+            let (kind, text, number, real) = match value {
+                Value::Text(text) => (c::CellKind::Text, text.as_bytes(), 0, 0.0),
+                Value::Bytes(bytes) => (c::CellKind::Bytes, &**bytes, 0, 0.0),
+                Value::Number(number) => (c::CellKind::Number, &[][..], *number, 0.0),
+                Value::Real(real) => (c::CellKind::Real, &[][..], 0, *real),
+            };
+            c::Cell {
+                kind,
+                text: c::Bytes::of_bytes(text),
+                number,
+                real,
+            }
         };
         let cells: Vec<_> = rows.iter().flatten().map(cell).collect();
         let columns = rows.first().map_or(0, Vec::len);

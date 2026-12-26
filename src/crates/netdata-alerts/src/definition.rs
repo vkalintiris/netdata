@@ -20,7 +20,7 @@ pub(crate) struct Definition {
     pub(crate) every_ms: i64,
     /// When the two levels are raised and end, in the words of the file.
     pub(crate) levels: [Option<String>; 2],
-    pub(crate) notify: Option<String>,
+    pub(crate) notify: String,
     pub(crate) notify_clear: bool,
     /// As in the file, before the values are put into them.
     pub(crate) labels: Labels,
@@ -28,7 +28,14 @@ pub(crate) struct Definition {
 }
 
 impl Definition {
-    pub(crate) fn new(context: &str, rule: &Rule, settings: &Settings, every_ms: i64) -> Self {
+    /// `default_recipient`: of a rule without `notify`.
+    pub(crate) fn new(
+        context: &str,
+        rule: &Rule,
+        settings: &Settings,
+        every_ms: i64,
+        default_recipient: &str,
+    ) -> Self {
         Self {
             name: rule.name.clone(),
             context: context.into(),
@@ -36,7 +43,11 @@ impl Definition {
             unit: rule.unit.clone(),
             every_ms,
             levels: levels(rule, settings),
-            notify: settings.notify.clone(),
+            notify: settings
+                .notify
+                .as_deref()
+                .unwrap_or(default_recipient)
+                .into(),
             notify_clear: settings.notify_clear,
             labels: rule.label_texts.clone(),
             annotations: rule.annotation_texts.clone(),
@@ -104,7 +115,7 @@ mod tests {
         let text = format!("groups: [{{name: g, rules: [{{alert: a, expr: m, {rule}}}]}}]");
         let file = file::parse(&text, Default::default()).expect("a correct file");
         let rule = &file.groups[0].rules[0];
-        Definition::new("disk.space", rule, &rule.settings, 10_000)
+        Definition::new("disk.space", rule, &rule.settings, 10_000, "root")
     }
 
     #[test]

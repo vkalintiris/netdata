@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The nodes of the Agent as they are at one run of the rules.
 use netdata_alert_rules::query::Labels;
+use uuid::Uuid;
 
 pub(crate) const HOST_ID: &str = "netdata_host_id";
 pub(crate) const HOST_NAME: &str = "netdata_host_name";
@@ -14,6 +15,8 @@ pub(crate) struct Node {
     /// Its alerts are evaluated now: it is online and its data is complete.
     pub(crate) runs: bool,
     pub(crate) online_since_ms: Option<i64>,
+    /// Netdata Cloud knows it.
+    pub(crate) is_in_cloud: bool,
 }
 
 /// The first one is the Agent's own.
@@ -37,6 +40,11 @@ impl Nodes {
 
     pub(crate) fn own(&self) -> &Node {
         &self.0[0]
+    }
+
+    pub(crate) fn in_cloud(&self) -> impl Iterator<Item = Uuid> + '_ {
+        let nodes = self.0.iter().filter(|node| node.is_in_cloud);
+        nodes.filter_map(|node| Uuid::parse_str(&node.guid).ok())
     }
 
     pub(crate) fn is_only_one(&self) -> bool {

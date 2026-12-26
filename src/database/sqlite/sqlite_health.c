@@ -12,6 +12,15 @@
 extern __thread bool is_health_thread;
 
 #define MAX_HEALTH_SQL_SIZE 2048
+
+// The tables also have a copy of the alerts of alerts.d, for Netdata Cloud (src/crates/netdata-alerts/src/cloud.rs). Nothing
+// here cares for them, but a build without them ends them as its own.
+#ifdef ENABLE_HEALTH_RUST
+#define SQL_NOT_OF_ALERTS_D(table) " AND " table ".kind IS NOT 1 "
+#else
+#define SQL_NOT_OF_ALERTS_D(table) " "
+#endif
+
 #define SQLITE3_BIND_STRING_OR_NULL(res, param, key)                                                                   \
     ((key) ? sqlite3_bind_text((res), (param), string2str(key), -1, SQLITE_STATIC) : sqlite3_bind_null((res), (param)))
 
@@ -179,7 +188,7 @@ int calculate_delay(RRDCALC_STATUS old_status, RRDCALC_STATUS new_status)
     " DO UPDATE SET status = excluded.status, unique_id = excluded.unique_id, "                                        \
     " date_scheduled = MIN(date_scheduled, excluded.date_scheduled)"
 
-static void insert_alert_queue(
+void insert_alert_queue(
     RRDHOST *host,
     uint64_t health_log_id,
     int64_t unique_id,
@@ -591,7 +600,8 @@ done:
 
 #define SQL_SELECT_LAST_STATUSES                                                                                       \
      "SELECT hld.new_status, hld.unique_id, hld.alarm_id, hld.alarm_event_id, hld.transition_id FROM health_log hl, "  \
-     "health_log_detail hld WHERE hl.host_id = @host_id AND hl.last_transition_id = hld.transition_id"
+     "health_log_detail hld WHERE hl.host_id = @host_id AND hl.last_transition_id = hld.transition_id"                 \
+     SQL_NOT_OF_ALERTS_D("hl")
 
 void sql_check_removed_alerts_state(RRDHOST *host)
 {
@@ -680,7 +690,7 @@ done:
 
 #define SQL_DELETE_MISSING_CHART_ALERT                                                                                 \
     "DELETE FROM health_log WHERE host_id = @host_id AND chart NOT IN "                                                \
-    "(SELECT type||'.'||id FROM chart WHERE host_id = @host_id)"
+    "(SELECT type||'.'||id FROM chart WHERE host_id = @host_id)" SQL_NOT_OF_ALERTS_D("health_log")
 
 static void sql_remove_alerts_from_deleted_charts(RRDHOST *host, nd_uuid_t *host_uuid)
 {
@@ -759,7 +769,8 @@ void sql_alert_cleanup(bool cli)
     "hld.info, hld.exec_code, hld.new_status, hld.old_status, hld.delay, hld.new_value, hld.old_value, "               \
     "hld.last_repeat, ah.class, ah.component, ah.type, hl.chart_context, hld.transition_id, hld.global_id, "           \
     "hl.chart_name, hld.summary FROM health_log hl, alert_hash ah, health_log_detail hld "                             \
-    "WHERE hl.config_hash_id = ah.hash_id and hl.host_id = @host_id and hl.last_transition_id = hld.transition_id"
+    "WHERE hl.config_hash_id = ah.hash_id and hl.host_id = @host_id and hl.last_transition_id = hld.transition_id"     \
+    SQL_NOT_OF_ALERTS_D("hl")
 
 void sql_health_alarm_log_load(RRDHOST *host)
 {
@@ -1119,7 +1130,8 @@ done:
      "hl.units, hld.info, hld.exec_code, hld.new_status, hld.old_status, hld.delay, hld.new_value, hld.old_value, "    \
      "hld.last_repeat, ah.class, ah.component, ah.type, hl.chart_context, hld.transition_id, hld.summary "             \
      "FROM health_log hl, alert_hash ah, health_log_detail hld WHERE hl.config_hash_id = ah.hash_id and "              \
-     "hl.health_log_id = hld.health_log_id and hl.host_id = @host_id AND hld.unique_id > @after "
+     "hl.health_log_id = hld.health_log_id and hl.host_id = @host_id AND hld.unique_id > @after "                      \
+     SQL_NOT_OF_ALERTS_D("hl")
 
 void sql_health_alarm_log2json(RRDHOST *host, BUFFER *wb, time_t after, const char *chart)
 {
@@ -1433,7 +1445,8 @@ done:
 }
 
 #define SQL_GET_ALARM_ID                                                                                               \
-    "SELECT alarm_id, health_log_id FROM health_log WHERE host_id = @host_id AND chart = @chart AND name = @name"
+    "SELECT alarm_id, health_log_id FROM health_log WHERE host_id = @host_id AND chart = @chart AND name = @name"      \
+    SQL_NOT_OF_ALERTS_D("health_log")
 
 // unit tests only: called at the start of every lookup; NULL otherwise
 void (*sql_get_alarm_id_test_hook)(RRDHOST *host) = NULL;
@@ -1473,7 +1486,7 @@ done:
 #define SQL_GET_ALARM_ID_FROM_TRANSITION_ID                                                                            \
      "SELECT hld.alarm_id, hl.host_id, hl.chart_context FROM health_log_detail hld, health_log hl "                    \
      "WHERE hld.transition_id = @transition_id "                                                                       \
-     "AND hld.health_log_id = hl.health_log_id"
+     "AND hld.health_log_id = hl.health_log_id" SQL_NOT_OF_ALERTS_D("hl")
 
 bool sql_find_alert_transition(
     const char *transition,
@@ -1523,7 +1536,8 @@ done:
     "d.info, d.exec_code, d.new_status, d.old_status, d.delay, d.new_value, d.old_value, d.last_repeat, "                     \
     "d.transition_id, d.global_id, ah.class, ah.type, ah.component, d.exec_run_timestamp, d.summary"
 
-#define SQL_SEARCH_ALERT_TRANSITION_COMMON_WHERE "h.config_hash_id = ah.hash_id AND h.health_log_id = d.health_log_id"
+#define SQL_SEARCH_ALERT_TRANSITION_COMMON_WHERE                                                                       \
+    "h.config_hash_id = ah.hash_id AND h.health_log_id = d.health_log_id" SQL_NOT_OF_ALERTS_D("h")
 
 #define SQL_SEARCH_ALERT_TRANSITION                                                                                    \
     SQL_SEARCH_ALERT_TRANSITION_SELECT                                                                                 \
@@ -1720,7 +1734,7 @@ done_only_drop:
     " exec, to_key, info, delay, options, repeat, host_labels, p_db_lookup_dimensions, p_db_lookup_method, "           \
     " p_db_lookup_options, p_db_lookup_after, p_db_lookup_before, p_update_every, source, chart_labels, summary,  "    \
     " time_group_condition, time_group_value, time_group_options, dims_group, data_source "                            \
-    " FROM alert_hash ah, c_%p t where ah.hash_id = t.hash_id"
+    " FROM alert_hash ah, c_%p t where ah.hash_id = t.hash_id" SQL_NOT_OF_ALERTS_D("ah")
 
 int sql_get_alert_configuration(
     DICTIONARY *configs,

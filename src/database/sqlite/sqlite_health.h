@@ -16,6 +16,9 @@ struct rrd_alert_prototype;
 void sql_health_alarm_log_load(RRDHOST *host);
 void sql_health_alarm_log_save(RRDHOST *host, ALARM_ENTRY *ae);
 void sql_health_alarm_log_cleanup(RRDHOST *host);
+// Cloud hears of the transition later, when the alert has not changed again meanwhile.
+void insert_alert_queue(RRDHOST *host, uint64_t health_log_id, int64_t unique_id, uint32_t alarm_id, nd_uuid_t *transition_id,
+                        RRDCALC_STATUS old_status, RRDCALC_STATUS new_status, time_t trigger_time);
 void sql_alert_store_config(struct rrd_alert_prototype *ap);
 int sql_health_get_last_executed_event(RRDHOST *host, ALARM_ENTRY *ae, RRDCALC_STATUS *last_executed_status);
 void sql_health_alarm_log2json(RRDHOST *host, BUFFER *wb, time_t after, const char *chart);

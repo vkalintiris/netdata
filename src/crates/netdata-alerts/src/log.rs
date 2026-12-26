@@ -98,7 +98,7 @@ pub(crate) unsafe fn definition(uuid: Uuid, to: To<c::DefinitionVisitor>) {
             every_ms: definition.every_ms,
             warning: c::Bytes::of(&levels[0]),
             critical: c::Bytes::of(&levels[1]),
-            recipient: c::Bytes::of(definition.notify.as_deref().unwrap_or_default()),
+            recipient: c::Bytes::of(&definition.notify),
             summary: c::Bytes::of(text_of(annotations, "summary")),
             info: c::Bytes::of(text_of(annotations, "description")),
             class: c::Bytes::of(text_of(labels, "class")),
@@ -114,7 +114,7 @@ pub(crate) unsafe fn definition(uuid: Uuid, to: To<c::DefinitionVisitor>) {
 }
 
 /// The dashboard shows an expression as HTML, where `a <b` begins a tag.
-fn no_tag(text: &str) -> String {
+pub(crate) fn no_tag(text: &str) -> String {
     let mut shown = String::with_capacity(text.len());
     let mut before = ' ';
     for letter in text.chars() {

@@ -25,6 +25,10 @@ int health_trace_run(void);
 // Called where the event loop would sleep. Plays the scenario until next_run; false when the scenario is over.
 bool health_trace_wait(time_t next_run);
 
+// Takes the place of the connection to Cloud. Frees the message, and says as the connection whether it was taken.
+int health_trace_to_cloud(const char *name, char *message, size_t size);
+bool health_trace_is_cloud_online(void);
+
 void health_trace_file(const char *filename);
 void health_trace_problem(const char *format, ...) PRINTFLIKE(1, 2);
 void health_trace_config(RRD_ALERT_PROTOTYPE *ap, const char *hashed_text);

@@ -14,8 +14,14 @@ void aclk_alert_version_check(char *node_id, char *claim_id, uint64_t cloud_vers
 
 void send_alert_snapshot_to_cloud(RRDHOST *host __maybe_unused);
 bool process_alert_pending_queue(RRDHOST *host);
+// Sends the entry of a transition once more, because its texts are other ones now.
+bool aclk_queue_alert_again(RRDHOST *host, int64_t health_log_id, uint32_t unique_id);
 void alert_queue_next_due_lower(RRDHOST *host, time_t when);
 void aclk_push_alert_events_for_all_hosts(void);
+
+// Whoever changes many alerts at once in the tables holds this, so that a snapshot has all of the change or nothing.
+void aclk_alert_snapshot_lock(void);
+void aclk_alert_snapshot_unlock(void);
 uint64_t calculate_node_alert_version(RRDHOST *host);
 int alert_queue_unittest(void);
 

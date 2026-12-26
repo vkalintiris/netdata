@@ -11,6 +11,7 @@ void sanity_check(void) {
 #include "sqlite_aclk_node.h"
 #include "aclk/aclk_query_queue.h"
 #include "aclk/aclk_query.h"
+#include "health/health-trace.h"
 
 static void create_node_instance_result_job(const char *machine_guid, const char *node_id)
 {
@@ -1496,6 +1497,15 @@ void aclk_execute_query(aclk_query_t *query)
 {
     if (unlikely(!query))
         return;
+
+#ifdef NETDATA_HEALTH_TRACE
+    if (health_trace_enabled) {
+        // there is no event loop
+        (void)send_bin_msg(NULL, query);
+        aclk_query_free(query);
+        return;
+    }
+#endif
 
     bool queued = queue_aclk_sync_cmd(ACLK_QUERY_EXECUTE, query, NULL);
     if (unlikely(!queued)) {

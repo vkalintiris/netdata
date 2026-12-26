@@ -277,6 +277,7 @@ mod tests {
             has_health: true,
             runs: true,
             online_since_ms: Some(0),
+            is_in_cloud: false,
         }
     }
 

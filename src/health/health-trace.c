@@ -6,7 +6,10 @@
 
 #ifdef NETDATA_HEALTH_TRACE
 
+#include "claim/claim_id.h"
 #include "database/contexts/rrdcontext-internal.h"
+#include "database/sqlite/sqlite_aclk.h"
+#include "database/sqlite/sqlite_aclk_alert.h"
 #include "nrpc/nrpc.h"
 #include "web/api/web_api.h"
 #include "web/api/web_api_v1.h"
@@ -97,6 +100,9 @@ static struct {
     size_t passes;
     size_t nodes;
     struct trace_node node[4];      // the first one is localhost
+
+    bool save;                      // the database at the end of the run
+    bool cloud_online;
 } trace;
 
 // ----------------------------------------------------------------------------
@@ -681,8 +687,11 @@ void health_trace_loaded(RRDHOST *host) {
             localhost->health_log.next_alarm_id = get_uint32_id();
         alert_number(localhost->health_log.next_alarm_id);
         entry_number(localhost->health_log.next_log_id);
-        host->health_log.next_alarm_id = trace.first_alert + node * NUMBERS_PER_NODE;
-        host->health_log.next_log_id = trace.first_entry + node * NUMBERS_PER_NODE;
+        // after a restart it goes on where its log ends
+        if(!host->health_log.alarms) {
+            host->health_log.next_alarm_id = trace.first_alert + node * NUMBERS_PER_NODE;
+            host->health_log.next_log_id = trace.first_entry + node * NUMBERS_PER_NODE;
+        }
     }
 
     out_begin("begin");
@@ -1165,6 +1174,101 @@ static void play_silence(struct json_object *step) {
     out_end();
 }
 
+// ----------------------------------------------------------------------------
+// Netdata Cloud
+
+bool health_trace_is_cloud_online(void) {
+    return trace.cloud_online;
+}
+
+int health_trace_to_cloud(const char *name, char *message, size_t size) {
+    if(!trace.cloud_online) {
+        freez(message);
+        return 1;
+    }
+
+    out_begin("cloud");
+    out_int("now", now_realtime_sec());
+    out_text("name", name);
+    out_key("hex");
+    buffer_putc(trace.wb, '"');
+    for(size_t i = 0; i < size; i++)
+        buffer_sprintf(trace.wb, "%02x", (unsigned char)message[i]);
+    buffer_putc(trace.wb, '"');
+    out_end();
+    freez(message);
+    return 0;
+}
+
+static void push_to_cloud(void) {
+    if(trace.cloud_online)
+        aclk_push_alert_events_for_all_hosts();
+}
+
+// Cloud asks for each configuration when it sees the first alert that has it: here at once for all that there are
+static void send_configs(const char *node_id) {
+    sqlite3_stmt *res = NULL;
+    if(sqlite3_prepare_v2(db_meta, "SELECT hash_id FROM alert_hash", -1, &res, NULL) != SQLITE_OK)
+        fatal("HEALTH TRACE: cannot read the configurations: %s", sqlite3_errmsg(db_meta));
+
+    while(sqlite3_step(res) == SQLITE_ROW) {
+        char hash[UUID_STR_LEN];
+        uuid_unparse_lower(*(const nd_uuid_t *)sqlite3_column_blob(res, 0), hash);
+        aclk_push_alert_config_event(strdupz(node_id), strdupz(hash));
+    }
+    sqlite3_finalize(res);
+}
+
+// What Cloud does with the Agent, for all nodes. `versions` are those that Cloud has, by node: without them, as the Agent.
+static void play_cloud(struct json_object *step) {
+    const char *what = member_text(step, "what", "");
+    struct json_object *versions = member(step, "versions");
+
+    if(strcmp(what, "know") == 0 && !claim_id_set_str("00000000-0000-4000-9000-000000000000"))
+        scenario_fatal("cannot claim");
+    else if(strcmp(what, "online") == 0)
+        trace.cloud_online = true;
+    else if(strcmp(what, "offline") == 0)
+        trace.cloud_online = false;
+
+    for(size_t i = 0; i < trace.nodes; i++) {
+        RRDHOST *host = trace.node[i].host;
+        nd_uuid_t node;
+        uuid_copy(node, host->host_id.uuid);
+        node[0] ^= 0xff;
+        char node_id[UUID_STR_LEN];
+        uuid_unparse_lower(node, node_id);
+        char *claim_id = "00000000-0000-4000-9000-000000000000";
+        uint64_t own = calculate_node_alert_version(host);
+        uint64_t asked = versions ? json_object_get_uint64(json_object_array_get_idx(versions, i)) : own;
+
+        if(strcmp(what, "know") == 0) {
+            create_aclk_config(host, &host->host_id.uuid, &node);
+            out_begin("cloud_node");
+            out_text("node", rrdhost_hostname(host));
+            out_text("guid", host->machine_guid);
+            out_text("id", node_id);
+            out_end();
+        }
+        else if(strcmp(what, "stream") == 0)
+            aclk_start_alert_streaming(node_id, asked);
+        else if(strcmp(what, "check") == 0)
+            aclk_alert_version_check(node_id, claim_id, asked);
+        else if(strcmp(what, "configs") == 0)
+            send_configs(node_id);
+        else if(strcmp(what, "version") == 0) {
+            out_begin("cloud_version");
+            out_int("now", now_realtime_sec());
+            out_text("id", node_id);
+            out_int("version", (int64_t)own);
+            out_end();
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// the API
+
 // what the API answers now
 // there is no connection, which would make the configuration drop the request
 static bool is_client_gone(struct web_client *w __maybe_unused, void *data __maybe_unused) {
@@ -1313,6 +1417,25 @@ static void ask_promql(void) {
 }
 #endif
 
+// The database of the run, in memory, to or from DIR/state.db: a later run that loads it continues as after a restart.
+static bool copy_database(bool save) {
+    char filename[FILENAME_MAX + 1];
+    snprintfz(filename, FILENAME_MAX, "%s/state.db", trace.directory);
+
+    sqlite3 *file = NULL;
+    bool ok = sqlite3_open(filename, &file) == SQLITE_OK;
+    if(ok) {
+        sqlite3_backup *copy = sqlite3_backup_init(save ? file : db_meta, "main", save ? db_meta : file, "main");
+        ok = copy && sqlite3_backup_step(copy, -1) == SQLITE_DONE;
+        ok = sqlite3_backup_finish(copy) == SQLITE_OK && ok;
+    }
+    sqlite3_close(file);
+
+    if(!ok)
+        fprintf(stderr, "cannot %s %s\n", save ? "write" : "read", filename);
+    return ok;
+}
+
 static void play_step(struct json_object *step) {
     const char *what = member_text(step, "do", "");
 
@@ -1376,11 +1499,16 @@ static void play_step(struct json_object *step) {
 
     else if(strcmp(what, "crash") == 0) {
         // the Agent ends without a word; what follows is for the run after it
+        if(trace.save)
+            copy_database(true);
         fclose(trace.trace);
         _exit(0);
     }
     else if(strcmp(what, "silence") == 0)
         play_silence(step);
+
+    else if(strcmp(what, "cloud") == 0)
+        play_cloud(step);
 
     else if(strcmp(what, "get") == 0)
         play_get(step);
@@ -1435,6 +1563,7 @@ static void play_second(void) {
 #ifdef ENABLE_HEALTH_RUST
     alert_rules_tick();
 #endif
+    push_to_cloud();
 
     trace.second++;
     if(--trace.seconds_left <= 0) {
@@ -1503,25 +1632,6 @@ bool health_trace_open(const char *directory) {
     return true;
 }
 
-// The database of the run, in memory, to or from DIR/state.db: a later run that loads it continues as after a restart.
-static bool copy_database(bool save) {
-    char filename[FILENAME_MAX + 1];
-    snprintfz(filename, FILENAME_MAX, "%s/state.db", trace.directory);
-
-    sqlite3 *file = NULL;
-    bool ok = sqlite3_open(filename, &file) == SQLITE_OK;
-    if(ok) {
-        sqlite3_backup *copy = sqlite3_backup_init(save ? file : db_meta, "main", save ? db_meta : file, "main");
-        ok = copy && sqlite3_backup_step(copy, -1) == SQLITE_DONE;
-        ok = sqlite3_backup_finish(copy) == SQLITE_OK && ok;
-    }
-    sqlite3_close(file);
-
-    if(!ok)
-        fprintf(stderr, "cannot %s %s\n", save ? "write" : "read", filename);
-    return ok;
-}
-
 // SQLite reads the clock of the system
 static void sql_unixepoch(sqlite3_context *context, int argc __maybe_unused, sqlite3_value **argv __maybe_unused) {
     sqlite3_result_int64(context, now_realtime_sec());
@@ -1532,7 +1642,8 @@ static void write_saved_entries(void) {
     sqlite3_stmt *res = NULL;
     if(sqlite3_prepare_v2(db_meta,
                           "SELECT unique_id, alarm_id, new_status, when_key, updated_by_id, flags, exec_run_timestamp, "
-                          "exec_code, delay_up_to_timestamp, last_repeat FROM health_log_detail ORDER BY unique_id, rowid",
+                          "exec_code, delay_up_to_timestamp, last_repeat FROM health_log_detail WHERE health_log_id NOT IN "
+                          "(SELECT health_log_id FROM health_log WHERE kind IS 1) ORDER BY unique_id, rowid",
                           -1, &res, NULL) != SQLITE_OK)
         fatal("HEALTH TRACE: cannot read the log: %s", sqlite3_errmsg(db_meta));
 
@@ -1571,7 +1682,9 @@ static void play_exit(void) {
 // the numbers of alerts and entries go on from the run before
 static void continue_ids(void) {
     sqlite3_stmt *res = NULL;
-    if(sqlite3_prepare_v2(db_meta, "SELECT (SELECT MIN(alarm_id) FROM health_log), (SELECT MIN(unique_id) FROM health_log_detail)",
+    if(sqlite3_prepare_v2(db_meta,
+                          "SELECT MIN(l.alarm_id), MIN(d.unique_id) FROM health_log l, health_log_detail d "
+                          "WHERE d.health_log_id = l.health_log_id AND l.kind IS NOT 1",
                           -1, &res, NULL) == SQLITE_OK && sqlite3_step(res) == SQLITE_ROW &&
         sqlite3_column_type(res, 0) != SQLITE_NULL && sqlite3_column_type(res, 1) != SQLITE_NULL) {
         alert_number((uint32_t)sqlite3_column_int64(res, 0));
@@ -1608,7 +1721,7 @@ int health_trace_run(void) {
     health_trace_enabled = true;
 
     play_host_labels(trace.start);
-    bool save = member_int(trace.start, "save", 0);
+    trace.save = member_int(trace.start, "save", 0);
     bool restart = member_int(trace.start, "restart", 0);
     bool pause = member_int(trace.start, "pause", 0);
     json_object_put(trace.start);
@@ -1639,7 +1752,7 @@ int health_trace_run(void) {
     write_saved_entries();
     play_exit();
     health_trace_enabled = false;
-    if(save && !copy_database(true))
+    if(trace.save && !copy_database(true))
         return 1;
 
     if(fclose(trace.trace) != 0) {
